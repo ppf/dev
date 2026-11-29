@@ -256,3 +256,35 @@ func TestPromptWaitHelp(t *testing.T) {
 		t.Errorf("help = %q", help)
 	}
 }
+
+func TestCodexHooked(t *testing.T) {
+	cmdOn := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"$HOME/go/bin/dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"$HOME/go/bin/dev state --codex idle"}]}]}}`
+	tests := []struct {
+		name, file  string
+		hooked, bad bool
+	}{
+		{"both events", cmdOn, true, false},
+		{"no Stop", `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}]}}`, false, false},
+		{"other command", `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"x"}]}],"Stop":[{"hooks":[{"command":"x"}]}]}}`, false, false},
+		{"not JSON", `{`, false, true},
+		{"missing", "", false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			if tt.file != "" {
+				if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(home, ".codex", "hooks.json"), []byte(tt.file), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			hooked, err := codexHooked()
+			if hooked != tt.hooked || (err != nil) != tt.bad {
+				t.Errorf("codexHooked = %v, %v; want %v, error %v", hooked, err, tt.hooked, tt.bad)
+			}
+		})
+	}
+}

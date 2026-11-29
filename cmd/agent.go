@@ -410,9 +410,10 @@ func newAgentStartCmd() *cobra.Command {
 		Use:   "start <project> [worktree] | --from <worker>",
 		Short: "Open a project (or its worktree) in the background and wait until its agent is registered",
 		Long: `Open a project's session, or its worktree's (created when missing), without attaching to it, and
-wait until its agent's first hook registers it (a Codex or Grok pane counts once its CLI runs, so read its
-screen before the first prompt). An agy pane counts once its input box shows, recorded idle (agy runs no hook
-before its first turn); dev confirms its trust dialog only in a worktree this start made, and leaves any other
+wait until its agent's first hook registers it (a Grok pane counts once its CLI runs, so read its
+screen before the first prompt). A Codex or agy pane counts once its input box shows, recorded idle (neither runs
+a hook before its first turn; Codex only when ~/.codex/hooks.json runs dev state --codex on UserPromptSubmit and Stop,
+else no state: send with plain prompt and read); dev confirms agy's trust dialog only in a worktree this start made, and leaves any other
 screen (a login, a dialog) to the user, saying so on stderr. An existing session is reused; one running another
 agent than an explicit --agent is an error. A new session started from a tmux pane, or with --boss, is that
 session's worker.
@@ -528,6 +529,23 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 			}
+			if a.Label == "Codex" && a.State == "" {
+				hooked, herr := codexHooked()
+				if herr != nil {
+					// Read as no hooks: its start records nothing, and says so
+					fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
+				}
+				left, err := control.CodexReady(c, control.RealClock, a.Pane, hooked, timeout)
+				if err != nil {
+					return err
+				}
+				if left != "" {
+					fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+				}
+				if a, err = control.Resolve(c, session); err != nil {
+					return err
+				}
+			}
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
 		},
 	}
@@ -585,6 +603,45 @@ func agyHooked(dir string) (hooked bool, err error) {
 		}
 	}
 	return found["PreInvocation"] && found["Stop"], err
+}
+
+// codexHooked reports ~/.codex/hooks.json running dev state --codex at a prompt's start (UserPromptSubmit) and a
+// turn's end (Stop): else no turn would count, and prompt --wait would stall. A missing file is no hooks; one dev
+// can't read or parse is err.
+func codexHooked() (bool, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false, err
+	}
+	file := filepath.Join(home, ".codex", "hooks.json")
+	raw, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	var cfg struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &cfg)
+	}
+	if err != nil {
+		return false, fmt.Errorf("codex hooks file %s: %w", file, err)
+	}
+	runs := func(event string) bool {
+		for _, g := range cfg.Hooks[event] {
+			for _, h := range g.Hooks {
+				if strings.Contains(h.Command, "state --codex") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return runs("UserPromptSubmit") && runs("Stop"), nil
 }
 
 // agyStateHooks are the events an agy hooks file (named groups of events, each a list of hooks or of matchers
