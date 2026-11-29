@@ -1,0 +1,40 @@
+
+  \x1b[38;2;99;168;248m>_ \x1b[1m\x1b[39mOpenAI Codex\x1b[0;2m (v0.172.0)\x1b[0m
+     \x1b[2m~/PhpstormProjects/ppf/dev/.claude/worktrees/fix-codex-start-state\x1b[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+\x1b[1m›\x1b[0m Ask Codex to do anything
+
+  \x1b[38;2;246;226;183mGPT-6.2-Sol medium\x1b[39m · \x1b[38;2;171;223;167m~/PhpstormProjects/ppf/dev/.claude/worktrees/fix-codex-start-state\x1b[39m · \x1b[38;2;143;179;239mfix-codex-start-state\x1b[39m ·
+  \x1b[38;2;242;181;144mContext 0% used\x1b[39m · \x1b[38;2;233;144;169m5h 81% left\x1b[39m · \x1b[38;2;233;144;169mweekly 97% left\x1b[39m · \x1b[38;2;200;169;238mStandard\x1b[39m
+

@@ -122,7 +122,7 @@ A session you close with the sidebar's `x` or `×`, the boss previews' `x`, or `
 dev agent list [--json]                        # session, pane, agent, state, branch, path, cost
 dev agent list --mine                          # only the workers this session started (its child sessions)
 dev agent start <project> [<worktree>]         # open detached, return once its Claude registered
-dev agent start <project> [<worktree>] --agent codex  # a new session runs codex; returns once codex runs
+dev agent start <project> [<worktree>] --agent codex  # a new session runs codex; returns once its input box shows, recorded idle (with the Codex hooks)
 dev agent start <project> [<worktree>] --agent grok   # same with grok
 dev agent start <project> [<worktree>] --agent agy [--model <slug>] [--effort high]  # agy; returns once its input box shows, or (exit 0, ⚠ on stderr) on a screen it leaves to you
 dev agent start <project> [<worktree>] --model sonnet --effort medium  # a new session's Claude starts with them
