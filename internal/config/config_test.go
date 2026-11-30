@@ -64,7 +64,7 @@ description = "Zeta"
 name = "alpha"
 path = "/a"
 `,
-			want: []Project{{"zeta", "~/z", "Zeta"}, {"alpha", "/a", ""}},
+			want: []Project{{Name: "zeta", Path: "~/z", Description: "Zeta"}, {Name: "alpha", Path: "/a"}},
 		},
 		{name: "empty file", toml: "", want: nil},
 		{name: "missing name", toml: "[[project]]\npath = \"/a\"\n", wantErr: "project #1 has no name"},
@@ -100,6 +100,41 @@ path = "/a"
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.toml"), nil); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+}
+
+func TestGroups(t *testing.T) {
+	path := write(t, "projects.toml", `[[project]]
+name = "dev"
+path = "/dev"
+
+[[project]]
+name = "shop-agent-platform"
+path = "/p"
+group = "shop-agent"
+
+[[project]]
+name = "shop-agent-business"
+path = "/b"
+group = "shop-agent"
+`)
+	got, err := Groups(path)
+	want := map[string]string{"shop-agent-platform": "shop-agent", "shop-agent-business": "shop-agent"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("Groups = %v, %v; want %v", got, err, want)
+	}
+	if got, err := Groups(filepath.Join(t.TempDir(), "nope.toml")); err != nil || got != nil {
+		t.Fatalf("Groups(missing) = %v, %v; want none", got, err)
+	}
+	for name, content := range map[string]string{
+		"bad toml":              "[[project]\n",
+		"duplicate":             "[[project]]\nname = \"a\"\ngroup = \"x\"\n[[project]]\nname = \"a\"\ngroup = \"y\"\n",
+		"no name":               "[[project]]\ngroup = \"x\"\n",
+		"line break in a group": "[[project]]\nname = \"a\"\ngroup = \"x\\ny\"\n",
+	} {
+		if _, err := Groups(write(t, "bad.toml", content)); err == nil {
+			t.Errorf("Groups(%s): no error", name)
+		}
 	}
 }
 
@@ -145,19 +180,19 @@ func TestImport(t *testing.T) {
 				"\n" +
 				"alpha|/a|\n" +
 				"beta|/b\n",
-			want: []Project{{"zeta", "~/z", "Zeta Project"}, {"alpha", "/a", ""}, {"beta", "/b", ""}},
+			want: []Project{{Name: "zeta", Path: "~/z", Description: "Zeta Project"}, {Name: "alpha", Path: "/a"}, {Name: "beta", Path: "/b"}},
 		},
 		{
 			name: "description stops at the third field like awk $3",
 			conf: "a|/a|one|two\n",
-			want: []Project{{"a", "/a", "one"}},
+			want: []Project{{Name: "a", Path: "/a", Description: "one"}},
 		},
 		{
 			name: "fields not trimmed",
 			conf: "a | /a |  d \n",
-			want: []Project{{"a ", " /a ", "  d "}},
+			want: []Project{{Name: "a ", Path: " /a ", Description: "  d "}},
 		},
-		{name: "indented hash is not a comment", conf: "a|/a\n #x|/x\n", want: []Project{{"a", "/a", ""}, {" #x", "/x", ""}}},
+		{name: "indented hash is not a comment", conf: "a|/a\n #x|/x\n", want: []Project{{Name: "a", Path: "/a"}, {Name: " #x", Path: "/x"}}},
 		{name: "only comments", conf: "# nothing\n", want: nil},
 		{name: "no path", conf: "# c\na|/a\nb\n", wantErr: ":3: want name|path|description"},
 		{name: "empty path", conf: "b||desc\n", wantErr: ":1:"},

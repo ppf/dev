@@ -147,6 +147,32 @@ say('a session named me is no user', whoOf({ list: live, it: { id: 1, assignee: 
 `)
 }
 
+// A group of projects (projects.toml's group): its filter takes its projects, the choices list it before them, sorted as
+// one under its name.
+func TestModelProjectGroups(t *testing.T) {
+	runModel(t, `
+const say = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) console.log(name + ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); };
+const item = (id, text) => ({ id, text, column: 'todo', assignee: { kind: 'you' } });
+const board = { project_groups: { 'shop-agent-platform': 'shop-agent', 'shop-agent-business': 'shop-agent' }, lists: [
+  { boss: 'boss-shop-agent-platform', items: [item(1, 'cart')] }, { boss: 'boss-dev', items: [item(2, 'board')] },
+  { boss: 'boss-shop-agent-business', items: [item(3, 'prices')] }, { boss: 'boss-shop-agent', items: [item(4, 'same name')] },
+  { boss: 'boss-zeta', items: [item(5, 'z')] }] };
+const all = cards(board);
+say('cards: their group', all.map(x => x.group), ['shop-agent', '', 'shop-agent', '', '']);
+say('choices', projectsOf(all).map(c => [c.key, c.label, c.project, c.group]), [['dev', 'dev', 'dev', ''], ['shop-agent', 'shop-agent', 'shop-agent', ''],
+  ['shop-agent:', 'shop-agent', 'shop-agent-platform', 'shop-agent'], ['shop-agent-business', 'business', 'shop-agent-business', 'shop-agent'],
+  ['shop-agent-platform', 'platform', 'shop-agent-platform', 'shop-agent'], ['zeta', 'zeta', 'zeta', '']]);
+const names = p => all.filter(x => matches(x, { project: p, who: [], needs: false })).map(x => x.it.text);
+say('the group', names('shop-agent:'), ['cart', 'prices']);
+say('a project of the group', names('shop-agent-business'), ['prices']);
+say('a project named as the group', names('shop-agent'), ['same name']);
+say('whos: follows the group', whos(all, 'shop-agent:'), [[ME, 2]]);
+say('subLabel', [subLabel('shop-agent-platform', 'shop-agent'), subLabel('storefront', 'shop'), subLabel('shop-', 'shop'), subLabel('dev', '')],
+  ['platform', 'storefront', 'shop-', 'dev']);
+say('an older server: no groups', cards({ lists: board.lists }).map(x => x.group), ['', '', '', '', '']);
+`)
+}
+
 // The sheet's Start and a drop on In progress agree, on what todo.Start takes: a To do card or a late start, no ask.
 func TestStartable(t *testing.T) {
 	runModel(t, rows+`

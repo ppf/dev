@@ -653,6 +653,39 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await past('RELEASE_MS');
   check('… and the board redraws after its click', doneA() !== link && walk(els.view, n => n.attrs?.href === '#/item/boss-a/31').length === 1);
 
+  // A group of projects: a chip for it and its projects' after it, a rule apart; on the phone an optgroup; cards say both
+  ctx.location.hash = '#/';
+  const item = (id, text) => ({ id, text, status: 'yours', column: 'todo', assignee: { kind: 'you' } });
+  run(`state.board = { project_colours: { 'shop-agent-platform': pc.x, 'shop-agent-business': pc.x, dev: pc.a },
+    project_groups: { 'shop-agent-platform': 'shop-agent', 'shop-agent-business': 'shop-agent' },
+    lists: [{ boss: 'boss-shop-agent-platform', items: [${JSON.stringify(item(1, 'Cart'))}] }, { boss: 'boss-dev', items: [${JSON.stringify(item(2, 'Board'))}] },
+      { boss: 'boss-shop-agent-business', items: [${JSON.stringify(item(3, 'Prices'))}] }] }; state.filter = { project: '', who: [], needs: false }`);
+  media.matches = true;
+  const seg = run('board()').flatMap(n => walk(n, c => c.className === 'seg'))[0];
+  const segText = (seg?.children || []).map(c => c.className === 'gsep' ? '|' : (c.className ? c.className + ':' : '') + textOf(c));
+  check('wide: the group\'s chip, its projects after it: ' + JSON.stringify(segText), JSON.stringify(segText) === JSON.stringify(['All', 'dev', '|', 'shop-agent', 'sp:business', 'sp:platform']));
+  const groupDot = walk(seg?.children[3], c => c.className === 'pdot')[0];
+  check('wide: the group\'s dot in its colour', groupDot?.style['--hl'] === pc.x.light);
+  const cart = run('board()').flatMap(n => walk(n, c => /^card\b/.test(c.className || ''))).find(c => /Cart/.test(textOf(c)));
+  check('a grouped card names its group, then its project', JSON.stringify(walk(cart, c => ['pn', 'pj'].includes(c.className)).map(textOf)) === JSON.stringify(['shop-agent', 'platform']));
+  run("state.filter.project = 'shop-agent:'");
+  check('the group\'s chip shows its projects\' cards', JSON.stringify(run('board()').flatMap(n => walk(n, c => /^card\b/.test(c.className || ''))).map(c => textOf(c).match(/Cart|Board|Prices/)?.[0]).sort()) === JSON.stringify(['Cart', 'Prices']));
+  media.matches = false;
+  const select = run('board()').flatMap(n => walk(n, c => c.tag === 'select'))[0];
+  const opts = (select?.children || []).map(c => c.tag === 'optgroup' ? [c.attrs.label, c.children.map(o => textOf(o) + (o.attrs.selected === '' ? '*' : ''))] : textOf(c));
+  check('phone: the group an optgroup, its whole first: ' + JSON.stringify(opts), JSON.stringify(opts) === JSON.stringify(['All projects', 'dev', ['shop-agent', ['All of shop-agent*', 'business', 'platform']]]));
+  run("state.filter.project = 'shop-agent:'; delete state.board.project_groups; board()");
+  check('the group gone (an older server, or no group left): its filter goes', run('state.filter.project') === '');
+  run("state.board.groups_error = 'project groups not read: bad toml'");
+  check('groups not read: why, first', textOf(run('board()')[0]) === 'project groups not read: bad toml');
+  run("delete state.board.groups_error");
+  run("state.board.project_groups = Object.create({ dev: 'inherited' }); board()");
+  check('a group only by the board\'s own key', run("cards(state.board).every(x => x.group === '')"));
+  run(`state.board.project_groups = { 'shop-agent-platform': 'shop-agent' }; state.board.lists[0].finished = [{ id: 9, text: 'Shipped', done_at: 1, assignee: { kind: 'you' } }]`);
+  const doneLabel = run('board()').flatMap(n => walk(n, c => /^card done/.test(c.className || '')))[0]?.attrs['aria-label'] || '';
+  check('a finished card names its group, then its project: ' + doneLabel, doneLabel.startsWith('shop-agent / platform #9'));
+  run("state.filter = { project: '', who: [], needs: false }");
+
   // The foot's callouts and toasts leave after FLASH_MS: wait it out, so the timer fires in the test, not after it
   await past('FLASH_MS');
   check('a callout and a toast leave the foot after FLASH_MS', !ctx.document.body.children.some(c => c.className === 'refuse' || c.className === 'toast'));

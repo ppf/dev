@@ -67,7 +67,7 @@ func (m Model) render() frame {
 	unwrapped := len(needs) + listLines(m.snap.sessions, lists)
 	rolls := Subtree(m.snap.sessions, lists)
 	for i, s := range m.snap.sessions {
-		if h, ok := headFor(m.snap.sessions, i); ok {
+		for _, h := range headsFor(m.snap.sessions, i) {
 			if h.gap {
 				f.lines = append(f.lines, "")
 			}
@@ -218,7 +218,7 @@ func listLines(sessions []Session, lists map[string]ListCount) int {
 	n := 2
 	rolls := Subtree(sessions, lists)
 	for i := range sessions {
-		if h, ok := headFor(sessions, i); ok {
+		for _, h := range headsFor(sessions, i) {
 			n++
 			if h.gap {
 				n++
@@ -232,7 +232,8 @@ func listLines(sessions []Session, lists map[string]ListCount) int {
 	return n
 }
 
-// head is a divider line above sessions[i]: a group's, a manager's, or a boss's group inside a manager's.
+// head is a divider line above sessions[i]: a group's, a manager's, a boss's group inside a manager's, or a group of
+// projects' (projects.toml's group) and its projects'.
 type head struct {
 	label string
 	kind  headKind
@@ -244,30 +245,43 @@ type headKind int
 const (
 	headGroup   headKind = iota // ─ label ───
 	headManager                 // ┌─ MANAGER ───, opening a manager's group
-	headSub                     // ├─ label ───, a boss's group inside it
+	headSub                     // ├─ label ───, a boss's group inside it, or a project inside a group of projects
+	headParent                  // ┌─ label ───, opening a group of projects
 )
 
-// headFor is the divider above sessions[i], if any: a manager's group has one header, then a divider
-// each time its boss's group changes; other rows get one per group, and one right after a manager's group.
-func headFor(sessions []Session, i int) (head, bool) {
+// headsFor are the dividers above sessions[i], if any: a manager's group has one header, then a divider each time its
+// boss's group changes; a group of projects (Parent) has its own header, then one per project, by its SubLabel; other
+// rows get one per group, and one right after a manager's group or a group of projects.
+func headsFor(sessions []Session, i int) []head {
 	s := sessions[i]
+	parent := []head{{label: s.Parent, kind: headParent, gap: i > 0}, {label: SubLabel(s.Group, s.Parent), kind: headSub}}
 	if i == 0 {
-		if s.Root != "" {
-			return head{label: "MANAGER", kind: headManager}, true
+		switch {
+		case s.Root != "":
+			return []head{{label: "MANAGER", kind: headManager}}
+		case s.Parent != "":
+			return parent
 		}
-		return head{label: s.Group}, true
+		return []head{{label: s.Group}}
 	}
 	prev := sessions[i-1]
 	switch {
 	case s.Root != prev.Root && s.Root != "":
-		return head{label: "MANAGER", kind: headManager, gap: true}, true
+		return []head{{label: "MANAGER", kind: headManager, gap: true}}
 	case s.Root != "" && s.Root == prev.Root:
 		// Each boss opens its own, even in the manager's group
-		return head{label: s.Group, kind: headSub}, s.Group != prev.Group || s.Depth == 0
+		if s.Group != prev.Group || s.Depth == 0 {
+			return []head{{label: s.Group, kind: headSub}}
+		}
+		return nil
+	case s.Parent != "" && (s.Parent != prev.Parent || prev.Root != ""):
+		return parent
+	case s.Parent != "" && s.Group != prev.Group:
+		return parent[1:]
 	case s.Group != prev.Group || prev.Root != "":
-		return head{label: s.Group, gap: true}, true
+		return []head{{label: s.Group, gap: true}}
 	}
-	return head{}, false
+	return nil
 }
 
 func (h head) line(width int) string {
@@ -277,6 +291,8 @@ func (h head) line(width int) string {
 		start, colour = faint+"┌─"+reset, gold+bold
 	case headSub:
 		start = faint + "├─" + reset
+	case headParent:
+		start = faint + "┌─" + reset
 	}
 	label := truncate(h.label, width-6)
 	// printf '%*s' pads a negative width to its absolute value, so a cut label gets one dash
@@ -287,9 +303,9 @@ func (h head) line(width int) string {
 	return start + " " + colour + label + reset + " " + faint + strings.Repeat("─", n) + reset
 }
 
-// lead is a row's first column: a faint rail inside a manager's group, else a space.
+// lead is a row's first column: a faint rail inside a manager's group or a group of projects, else a space.
 func (s Session) lead() string {
-	if s.Root == "" {
+	if s.Root == "" && s.Parent == "" {
 		return " "
 	}
 	return faint + "│" + reset
@@ -316,6 +332,9 @@ func (m Model) bottomRow() string {
 		return " " + green + truncate("↻ dev "+m.reload.Flash, m.snap.width-1) + reset
 	case m.boardsErr != nil && m.todoShown(m.snap.height):
 		return AlertRow(m.boardsErr.Error(), m.snap.width)
+	case m.snap.groupsErr != nil:
+		// Below the passing errors: it stays until projects.toml is fixed
+		return AlertRow("project groups not read: "+m.snap.groupsErr.Error(), m.snap.width)
 	case m.snap.focused && len(m.snap.sessions) > 0:
 		return hint
 	}

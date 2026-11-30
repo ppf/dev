@@ -3,6 +3,7 @@ package serve
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,6 +27,8 @@ type Config struct {
 	Lists func() (json.RawMessage, error)
 	// ManagerRuns is whether the manager's session is open: it takes a closed boss's starts. nil: it isn't.
 	ManagerRuns func() bool
+	// Groups is each grouped project's group (projects.toml). nil: none.
+	Groups func() (map[string]string, error)
 	// Answer answers ask id of boss's list as the user while it still reads question; Done ticks the user's own item
 	// id while it still reads text; Start asks for that item to be started while it still reads text. Refused tells
 	// the page why not.
@@ -126,8 +129,11 @@ type board struct {
 	// ManagerRuns: Start on a closed boss's item needs it
 	ManagerRuns bool            `json:"manager_runs"`
 	Lists       json.RawMessage `json:"lists"`
-	// ProjectColours are the lists' projects' colours, by sidebar.BoardProject (model.js project)
+	// ProjectColours are the lists' projects' colours, by sidebar.BoardProject (model.js project): a group's for its projects
 	ProjectColours map[string]sidebar.ProjectColour `json:"project_colours"`
+	// ProjectGroups are the lists' grouped projects' groups; GroupsError why none, when projects.toml can't be read
+	ProjectGroups map[string]string `json:"project_groups"`
+	GroupsError   string            `json:"groups_error,omitempty"`
 }
 
 func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
@@ -168,11 +174,23 @@ func (cfg Config) read() (board, string, error) {
 	if err := json.Unmarshal(lists, &statuses); err != nil {
 		return board{}, "", fmt.Errorf("board not decoded: %w", err)
 	}
+	var groups map[string]string
+	groupsErr := ""
+	if cfg.Groups != nil {
+		// A broken projects.toml: the board ungrouped, why on the page, as the sidebar does
+		if groups, err = cfg.Groups(); err != nil {
+			groupsErr = "project groups not read: " + err.Error()
+		}
+	}
 	b := board{Version: cfg.Version, Statuses: todo.Statuses, Lists: lists, ManagerRuns: cfg.ManagerRuns != nil && cfg.ManagerRuns(),
-		ProjectColours: map[string]sidebar.ProjectColour{}}
+		ProjectColours: map[string]sidebar.ProjectColour{}, ProjectGroups: map[string]string{}, GroupsError: groupsErr}
 	for _, l := range statuses {
 		p := sidebar.BoardProject(l.Boss)
-		b.ProjectColours[p] = sidebar.ProjectColourOf(p)
+		g := groups[p]
+		if g != "" {
+			b.ProjectGroups[p] = g
+		}
+		b.ProjectColours[p] = sidebar.ProjectColourOf(cmp.Or(g, p))
 		for _, it := range l.Items {
 			if it.Quiet || it.Done {
 				continue

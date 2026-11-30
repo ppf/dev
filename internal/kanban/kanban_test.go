@@ -1006,3 +1006,73 @@ func TestAskingLine(t *testing.T) {
 		t.Errorf("not asking: %q", lines[4])
 	}
 }
+
+// A group of projects: its name then its projects by their sub-labels on the filter line, in the group's colour; p picks
+// the group, then each project; a card names the group and the project.
+func TestProjectGroups(t *testing.T) {
+	item := func(id int, text string) []todo.Shown {
+		return []todo.Shown{{ID: id, Text: text, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnWaiting}}}
+	}
+	lists := []List{{Boss: "boss-shop-agent-platform", Items: item(1, "Cart")}, {Boss: "boss-dev", Items: item(2, "Board")},
+		{Boss: "boss-shop-agent-business", Items: item(3, "Prices")}}
+	groups := map[string]string{"shop-agent-platform": "shop-agent", "shop-agent-business": "shop-agent"}
+	m, _ := board(t, lists, 200, 55)
+	m = load(t, m, Loaded{Lists: lists, ManagerRuns: true, Groups: groups})
+	shop, dev := sidebar.ProjectColourOf("shop-agent").ANSI(), sidebar.ProjectColourOf("dev").ANSI()
+	out := strings.Join(m.lines(time.Now()), "\n")
+	for _, want := range []string{
+		sidebar.Muted + "project " + reset + bold + "all" + reset + "  " + dev + "dev" + reset + "  " + shop + "shop-agent" + reset + "  " +
+			shop + "business" + reset + "  " + shop + "platform" + reset,
+		shop + "shop-agent/platform #1" + reset,
+		shop + "shop-agent/business #3" + reset,
+		dev + "dev #2" + reset,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("❌ %q missing:\n%q", want, out)
+		}
+	}
+	for _, tt := range []struct {
+		project    string
+		shown, not []string
+	}{
+		{"dev", []string{"dev #2"}, []string{"shop-agent/"}},
+		{"shop-agent:", []string{"shop-agent/platform #1", "shop-agent/business #3"}, []string{"dev #2"}},
+		{"shop-agent-business", []string{"shop-agent/business #3"}, []string{"shop-agent/platform #1"}},
+		{"shop-agent-platform", []string{"shop-agent/platform #1"}, []string{"shop-agent/business #3"}},
+	} {
+		m = keys(t, m, "p")
+		if m.project != tt.project {
+			t.Fatalf("❌ p: project %q, want %q", m.project, tt.project)
+		}
+		for _, s := range tt.shown {
+			if !strings.Contains(plain(m), s) {
+				t.Errorf("❌ %s: %q missing", tt.project, s)
+			}
+		}
+		for _, s := range tt.not {
+			if strings.Contains(plain(m), s) {
+				t.Errorf("❌ %s: %q shown", tt.project, s)
+			}
+		}
+	}
+}
+
+// A project named as a group sorts before the group, as on the page and in the sidebar; the group's filter goes once
+// its group does.
+func TestProjectGroupsOrderAndGone(t *testing.T) {
+	item := []todo.Shown{{ID: 1, Text: "x", Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}}}
+	lists := []List{{Boss: "boss-shop-agent-platform", Items: item}, {Boss: "boss-shop-agent", Items: item}, {Boss: "boss-zeta", Items: item}}
+	m, _ := board(t, lists, 200, 55)
+	m = load(t, m, Loaded{Lists: lists, Groups: map[string]string{"shop-agent-platform": "shop-agent"}})
+	if got, want := m.projects(), []string{"", "shop-agent", "shop-agent:", "shop-agent-platform", "zeta"}; !slices.Equal(got, want) {
+		t.Errorf("❌ projects = %q, want %q", got, want)
+	}
+	m = keys(t, m, "p", "p")
+	if m.project != "shop-agent:" {
+		t.Fatalf("❌ p p: project %q", m.project)
+	}
+	m = load(t, m, Loaded{Lists: lists})
+	if m.project != "" {
+		t.Errorf("❌ group gone: filter %q, want all", m.project)
+	}
+}

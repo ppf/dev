@@ -1,0 +1,23 @@
+package cmd
+
+import (
+	"os"
+	"testing"
+)
+
+// TestMain keeps the user's projects.toml (its project groups among them) out of the tests: a test that wants one
+// writes its own (withConfig).
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "dev-cmd-config")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		panic(err)
+	}
+	code := m.Run()
+	if err := os.RemoveAll(dir); err != nil {
+		panic(err)
+	}
+	os.Exit(code)
+}

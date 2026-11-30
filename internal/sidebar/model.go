@@ -75,12 +75,13 @@ func (r paneRow) agentPane() agent.Pane {
 
 // snapshot is what one refresh saw.
 type snapshot struct {
-	sessions []Session // display order (Order)
-	current  string    // the sidebar's own session
-	width    int       // own pane
-	height   int
-	focused  bool // own pane is its window's active pane
-	clients  []Client
+	sessions  []Session // display order (Order)
+	current   string    // the sidebar's own session
+	width     int       // own pane
+	height    int
+	focused   bool // own pane is its window's active pane
+	clients   []Client
+	groupsErr error // projects.toml's groups not read: the rows show ungrouped
 }
 
 // Model is the Bubble Tea sidebar.
@@ -327,7 +328,10 @@ func buildSnapshot(rows []paneRow, clients []Client, pane, host string, branch f
 	if err := LoadSpent(sessions, socket, created); err != nil {
 		return snapshot{}, err
 	}
-	s.sessions = Order(sessions)
+	// A broken projects.toml shows on the bottom row; the rows go on, ungrouped, as LoadOrder has them
+	groups, groupsErr := ProjectGroups()
+	SetParents(sessions, groups)
+	s.sessions, s.groupsErr = Order(sessions), groupsErr
 	return s, nil
 }
 

@@ -833,3 +833,113 @@ func TestViewAsksNote(t *testing.T) {
 		}
 	}
 }
+
+func groupSessions() []Session {
+	ss := []Session{
+		{Name: "shop-agent-platform-cart", Group: "shop-agent-platform", ID: "$6", StartedBy: "boss-shop-agent-platform"},
+		{Name: "boss-shop-agent-platform", Group: "shop-agent-platform", ID: "$5", Boss: true},
+		{Name: "shop-agent-business-prices", Group: "shop-agent-business", ID: "$4", StartedBy: "boss-shop-agent-business"},
+		{Name: "boss-shop-agent-business", Group: "shop-agent-business", ID: "$3", Boss: true},
+		{Name: "boss-dev", Group: "dev", ID: "$1", Boss: true},
+		{Name: "zeta", Group: "zeta", ID: "$7"},
+	}
+	SetParents(ss, map[string]string{"shop-agent-platform": "shop-agent", "shop-agent-business": "shop-agent"})
+	return ss
+}
+
+// A group of projects: one header, a sub-label per project, the rail down its rows; projects outside it as today.
+func TestViewProjectGroup(t *testing.T) {
+	ss := groupSessions()
+	for i := range ss {
+		ss[i].Agent, ss[i].State = "Claude", "idle"
+	}
+	f, got := managerFrame(40, 40, ss)
+	want := []string{
+		" SESSIONS                           +",
+		"",
+		" ─ dev ──────────────────────────────",
+		"  ● boss-dev                        ×",
+		"    idle",
+		"",
+		"┌─ shop-agent ───────────────────────",
+		"├─ business ─────────────────────────",
+		"│ ● boss-shop-agent-business        ×",
+		"│   idle",
+		"│   idle",
+		"│ └ ● shop-agent-business-prices    ×",
+		"│     idle",
+		"├─ platform ─────────────────────────",
+		"│ ● boss-shop-agent-platform        ×",
+		"│   idle",
+		"│   idle",
+		"│ └ ● shop-agent-platform-cart      ×",
+		"│     idle",
+		"",
+		" ─ zeta ─────────────────────────────",
+		"  ● zeta                            ×",
+		"    idle",
+	}
+	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Errorf("layout =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if n := listLines(Order(ss), nil); n != len(want) {
+		t.Errorf("listLines = %d, render drew %d", n, len(want))
+	}
+	if l := f.lines[f.header+6]; !strings.HasPrefix(l, faint+"┌─"+reset+" "+muted+"shop-agent") {
+		t.Errorf("group header colour: %q", l)
+	}
+}
+
+// A group's project whose name doesn't start with the group shows whole.
+func TestSubLabel(t *testing.T) {
+	for _, tt := range [][3]string{
+		{"shop-agent-platform", "shop-agent", "platform"},
+		{"storefront", "shop", "storefront"},
+		{"shop-agent-", "shop-agent", "shop-agent-"},
+		{"dev", "", "dev"},
+	} {
+		if got := SubLabel(tt[0], tt[1]); got != tt[2] {
+			t.Errorf("SubLabel(%q, %q) = %q, want %q", tt[0], tt[1], got, tt[2])
+		}
+	}
+}
+
+// A grouped boss a manager started sits in the manager's group as any boss does; its group opens again after it.
+func TestViewProjectGroupWithManager(t *testing.T) {
+	ss := managerSessions()
+	for _, s := range groupSessions()[2:4] { // boss-shop-agent-business and its worker
+		s.ID += "0"
+		ss = append(ss, s)
+	}
+	ss = append(ss, Session{Name: "boss-shop-agent-platform", Group: "shop-agent-platform", Parent: "shop-agent", ID: "$50", Boss: true, StartedBy: "manager"})
+	_, got := managerFrame(40, 60, ss)
+	want := []string{
+		"├─ shop-agent-platform ──────────────",
+		"│ ○ boss-shop-agent-platform        ×",
+		"│   no agent",
+		"",
+		"┌─ shop-agent ───────────────────────",
+		"├─ business ─────────────────────────",
+		"│ ○ boss-shop-agent-business        ×",
+	}
+	i := slices.Index(got, want[0])
+	if i < 0 || len(got) < i+len(want) || !slices.Equal(got[i:i+len(want)], want) {
+		t.Errorf("layout =\n%s\nwant in it\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	drawn := len(got)
+	for drawn > 0 && got[drawn-1] == "" {
+		drawn--
+	}
+	if n := listLines(Order(ss), nil); n != drawn {
+		t.Errorf("listLines = %d, render drew %d", n, drawn)
+	}
+}
+
+// projects.toml's groups not read: the rows ungrouped, why on the bottom row.
+func TestViewGroupsError(t *testing.T) {
+	m := Model{snap: snapshot{width: 40, height: 8, current: "x", sessions: Order(groupSessions()[:2]), groupsErr: errors.New("config: bad toml")}}
+	lines := m.render().lines
+	if got := ansi.Strip(lines[len(lines)-1]); !strings.Contains(got, "project groups not read: config") {
+		t.Errorf("bottom row = %q", got)
+	}
+}

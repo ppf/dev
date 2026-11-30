@@ -14,7 +14,16 @@ go install github.com/ppf/dev@latest
 
 ## Usage
 
-Projects live in `~/.config/dev/projects.toml` (`[[project]]` entries with `name`, `path`, `description`).
+Projects live in `~/.config/dev/projects.toml` (`[[project]]` entries with `name`, `path`, `description`, and an optional `group`).
+
+Projects with the same `group = "<name>"` show under one parent in the sidebar (and `dev goto`'s numbers) and on the boards, each keeping its own folder and boss. In the sidebar they are one `┌─ <name>` header with a `├─ <project>` divider per project (its name less `<name>-`, else whole) and a rail down their rows. On the boards (`dev todo board`, the web and phone page) they share the group's colour; a card reads `<name>/<project> #id`, and the Project filter has a choice for the whole group before its projects' (on the phone, an option group). Projects without `group` show as before. dev reads the key each time projects.toml changes. While projects.toml can't be read, the sidebar shows why on its bottom row and its rows ungrouped (kill and goto go on working), and the boards show why and their cards ungrouped.
+
+```toml
+[[project]]
+name = "shop-agent-platform"
+path = "~/code/shop-agent-platform"
+group = "shop-agent"
+```
 
 ```bash
 dev                         # picker: ⏎ opens or attaches the project's boss (see Coordinator view), ctrl-o its plain session
