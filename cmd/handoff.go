@@ -25,9 +25,9 @@ import (
 
 const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only on the user's \"Hand it on\" pick of a question whose first line starts \"Hand on to <target>\" and that holds the brief's first line as a line of its own, or with --go or --command), question (state or a fact), pick (a follow-up to a relayed pick) or own (its easy decision)"
 
-const goHelp = "with --kind work: the user's words, quoted, from their latest message here, typed by them (not an inbox batch, another session's or a plugin's prompt, pasted text or a pick) and not used for a send before; recorded as a typed go"
+const goHelp = "with --kind work: the user's words, quoted, from their latest message here (or an earlier one of that turn, see dev agent prompt --help), typed by them (not an inbox batch, another session's or a plugin's prompt, pasted text or a pick) and not used for a send before; recorded as a typed go"
 
-const commandHelp = "with --kind work: the user's plain command, quoted, from their latest message here, as --go checks it and holding no \"?\" outside a URL; recorded as a command"
+const commandHelp = "with --kind work: the user's plain command, quoted, from their latest message here, as --go checks it and holding no \"?\" outside a URL, once per boss; recorded as a command"
 
 // handOn is a send from the manager's pane to a boss, let through by gateHandOn; nil for any other pane.
 type handOn struct {
@@ -101,6 +101,10 @@ func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handO
 		typed, err := latest(strings.TrimSpace(transcript), words)
 		if err != nil {
 			return nil, err
+		}
+		// A command may name several bosses ("continue all work"): spent once per boss, a go once
+		if command != "" {
+			typed.UUID += " " + boss
 		}
 		if err := self.Box.ClaimGo(typed); err != nil {
 			return nil, fmt.Errorf("%s: %w", flag, err)
