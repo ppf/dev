@@ -76,14 +76,17 @@ func TestNoteRefusals(t *testing.T) {
 	if _, err := s.AddNote(Note{Kind: NoteRisk, Text: strings.Repeat("é", MaxNote)}, now); err != nil {
 		t.Errorf("a text of %d characters: %v", MaxNote, err)
 	}
-	for i := 1; i < MaxNotes; i++ {
+	if _, err := s.AddNote(Note{Kind: NoteSaid, Text: strings.Repeat("é", MaxNote), Until: now.Add(time.Hour).Unix()}, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i < MaxNotes; i++ {
 		if _, err := s.AddNote(Note{Kind: NoteRisk, Text: "r"}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// At the cap the oldest goes (the first risk, n1 being the 1st added, a "é" one), and is named
+	// At the cap the said note goes, not the older risk, and is named
 	_, dropped, err := s.AddNoteDropping(Note{Kind: NoteRisk, Text: "one more"}, now)
-	if err != nil || dropped == nil || dropped.Text != strings.Repeat("é", MaxNote) {
+	if err != nil || dropped == nil || dropped.Kind != NoteSaid {
 		t.Errorf("13th note: dropped %+v, %v; want the oldest dropped", dropped, err)
 	}
 	if notes, _ := s.Notes(now); len(notes) != MaxNotes || notes[len(notes)-1].Text != "one more" {
@@ -278,25 +281,26 @@ func TestNotesTextStale(t *testing.T) {
 	}
 }
 
-// At the cap the oldest note whose item is done goes before an older one still open; said and state notes are never
-// dropped; a failed add drops nothing.
+// At the cap the oldest said or state note whose item is done goes before an older one still open; decided and risk
+// notes are never dropped; a failed add drops nothing.
 func TestNoteCapDropsDelivered(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1700000000, 0)
+	until := now.Add(time.Hour).Unix()
 	if _, err := s.Add(Item{Text: "Merge #4"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddNote(Note{Kind: NoteState, Text: "state"}, now); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddNote(Note{Kind: NoteRisk, Text: "old open"}, now); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AddNote(Note{Kind: NoteDecided, Text: "tied", Item: 1}, now); err != nil {
-		t.Fatal(err)
+	for i, n := range []Note{
+		{Kind: NoteDecided, Text: "oldest decision"},
+		{Kind: NoteSaid, Text: "old open", Until: until},
+		{Kind: NoteSaid, Text: "tied", Item: 1},
+	} {
+		if _, err := s.AddNote(n, now.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for i := 3; i < MaxNotes; i++ {
-		if _, err := s.AddNote(Note{Kind: NoteRisk, Text: "r"}, now); err != nil {
+		if _, err := s.AddNote(Note{Kind: NoteRisk, Text: "r"}, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -306,79 +310,48 @@ func TestNoteCapDropsDelivered(t *testing.T) {
 	if _, d, err := s.AddNoteDropping(Note{Kind: NoteSaid, Text: "no end", Item: 99}, now); err == nil || d != nil {
 		t.Errorf("a note on no open item: dropped %+v, %v; want an error and nothing dropped", d, err)
 	}
-	_, d, err := s.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now)
+	_, d, err := s.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now.Add(2*time.Minute))
 	if err != nil || d == nil || d.Text != "tied" {
-		t.Fatalf("dropped %+v, %v; want the note whose item is done", d, err)
+		t.Fatalf("dropped %+v, %v; want the said note whose item is done", d, err)
 	}
-	_, d, err = s.AddNoteDropping(Note{Kind: NoteRisk, Text: "newer"}, now)
+	_, d, err = s.AddNoteDropping(Note{Kind: NoteDecided, Text: "newer"}, now.Add(3*time.Minute))
 	if err != nil || d == nil || d.Text != "old open" {
-		t.Fatalf("dropped %+v, %v; want the oldest decided or risk note", d, err)
+		t.Fatalf("dropped %+v, %v; want the oldest said note, not the older decided one", d, err)
 	}
 }
 
-// said and state notes are never dropped at the cap: the oldest decided or risk goes, and with only said and state
-// notes left the add is refused with the count.
-func TestNoteCapKeepsSaid(t *testing.T) {
+// decided and risk notes are never dropped at the cap: said and state go first, and with only decided and risk
+// notes left any new note is refused with the count and the drop hint, nothing dropped.
+func TestNoteCapKeepsDecidedAndRisk(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1700000000, 0)
-	if _, err := s.AddNote(Note{Kind: NoteSaid, Text: "Opus default", Until: now.Add(time.Hour).Unix()}, now); err != nil {
+	if _, err := s.AddNote(Note{Kind: NoteDecided, Text: "decision"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddNote(Note{Kind: NoteDecided, Text: "decision"}, now.Add(time.Second)); err != nil {
+	if _, err := s.AddNote(Note{Kind: NoteState, Text: "state"}, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	for i := 2; i < MaxNotes; i++ {
-		if _, err := s.AddNote(Note{Kind: NoteSaid, Text: "rule", Until: now.Add(time.Hour).Unix()}, now.Add(time.Minute)); err != nil {
+		if _, err := s.AddNote(Note{Kind: NoteRisk, Text: "risk"}, now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	_, d, err := s.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now.Add(2*time.Minute))
-	if err != nil || d == nil || d.Text != "decision" {
-		t.Fatalf("dropped %+v, %v; want the decided note, not the older said one", d, err)
+	if err != nil || d == nil || d.Text != "state" {
+		t.Fatalf("dropped %+v, %v; want the state note, not the older decided one", d, err)
 	}
-	_, d, err = s.AddNoteDropping(Note{Kind: NoteSaid, Text: "x", Until: now.Add(time.Hour).Unix()}, now.Add(3*time.Minute))
-	if err != nil || d == nil || d.Text != "new" {
-		t.Fatalf("dropped %+v, %v; want the risk note", d, err)
-	}
-	_, d, err = s.AddNoteDropping(Note{Kind: NoteRisk, Text: "refused"}, now.Add(4*time.Minute))
-	if err == nil || d != nil || !strings.Contains(err.Error(), "12 notes") {
-		t.Fatalf("dropped %+v, %v; want a refusal naming 12 notes", d, err)
-	}
-	if notes, _ := s.Notes(now); len(notes) != MaxNotes {
-		t.Errorf("%d notes after the refusal, want %d", len(notes), MaxNotes)
-	}
-}
-
-// A said note tied to a finished item is still kept; state plus said notes alone refuse the add.
-func TestNoteCapKeepsDoneSaid(t *testing.T) {
-	s := store(t)
-	now := time.Unix(1700000000, 0)
-	if _, err := s.Add(Item{Text: "Merge #4"}, now); err != nil {
-		t.Fatal(err)
-	}
-	for _, n := range []Note{
-		{Kind: NoteSaid, Text: "tied", Item: 1},
-		{Kind: NoteState, Text: "state"},
-		{Kind: NoteRisk, Text: "risk"},
+	for name, n := range map[string]Note{
+		"risk":    {Kind: NoteRisk, Text: "refused"},
+		"decided": {Kind: NoteDecided, Text: "refused"},
+		"said":    {Kind: NoteSaid, Text: "refused", Until: now.Add(time.Hour).Unix()},
 	} {
-		if _, err := s.AddNote(n, now); err != nil {
-			t.Fatal(err)
+		_, d, err = s.AddNoteDropping(n, now.Add(3*time.Minute))
+		if err == nil || d != nil || !strings.Contains(err.Error(), "12 notes") || !strings.Contains(err.Error(), "dev todo note drop <n>") {
+			t.Errorf("%s: dropped %+v, %v; want a refusal naming 12 notes and the drop hint", name, d, err)
 		}
 	}
-	for i := 3; i < MaxNotes; i++ {
-		if _, err := s.AddNote(Note{Kind: NoteSaid, Text: "rule", Until: now.Add(time.Hour).Unix()}, now); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := s.Done([]int{1}, now); err != nil {
-		t.Fatal(err)
-	}
-	_, d, err := s.AddNoteDropping(Note{Kind: NoteSaid, Text: "new", Until: now.Add(time.Hour).Unix()}, now)
-	if err != nil || d == nil || d.Text != "risk" {
-		t.Fatalf("dropped %+v, %v; want the risk note, not the said note with its item done", d, err)
-	}
-	if _, d, err = s.AddNoteDropping(Note{Kind: NoteRisk, Text: "refused"}, now); err == nil || d != nil {
-		t.Fatalf("dropped %+v, %v; want a refusal with only said and state notes left", d, err)
+	if notes, _ := s.Notes(now); len(notes) != MaxNotes || notes[0].Text != "decision" {
+		t.Errorf("%d notes after the refusals, first %q; want %d, the decision kept", len(notes), notes[0].Text, MaxNotes)
 	}
 }
 
