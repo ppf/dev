@@ -422,11 +422,16 @@ func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
 
 // create builds the boss layout and returns the coordinator's pane, start recorded on the session.
 func create(c *tmux.Client, session, project, dir string, start agent.Start) (string, error) {
+	// A relative project path is the caller's, not the server's (started from home) or the pane's
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
 	}
-	coordinator, err := coordinatorCmd(c, session, start.Args(false)...)
+	coordinator, err := coordinatorCmd(c, session, dir, start.Args(false)...)
 	if err != nil {
 		return "", err
 	}
@@ -440,8 +445,10 @@ func create(c *tmux.Client, session, project, dir string, start agent.Start) (st
 		res, err = c.Run(args...)
 		return strings.TrimSpace(res)
 	}
-	claude := run(append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
+	// From home: with no server yet, this starts it
+	claude, err := c.RunFromHome(append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
 		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}"}, coordinator...)...)
+	claude = strings.TrimSpace(claude)
 	run("set-option", "-t", target, OptHerd, "1")
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
@@ -468,12 +475,16 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 	if err != nil {
 		return err
 	}
-	coordinator, err := coordinatorCmd(c, session, args...)
+	// The coordinator starts where the restored shell is, the directory restoreBoss checked
+	dir, err := c.Run("display-message", "-t", claude, "-p", "#{pane_current_path}")
+	if err != nil {
+		return err
+	}
+	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), args...)
 	if err != nil {
 		return err
 	}
 	target := tmux.SessionTarget(session)
-	// Each respawned pane keeps the directory it was restored in
 	if _, err := c.Run(append([]string{"respawn-pane", "-k", "-t", claude}, coordinator...)...); err != nil {
 		return err
 	}
@@ -489,10 +500,11 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 }
 
 // coordinatorCmd is the coordinator's pane command: run by tmux's default-shell as an interactive login
-// shell, as a worker's is typed into one, so claude resolves on the user's PATH, not the tmux server's.
-func coordinatorCmd(c *tmux.Client, session string, args ...string) ([]string, error) {
+// shell, as a worker's is typed into one, so claude resolves on the user's PATH, not the tmux server's. It
+// changes to dir itself: in a removed server directory tmux 3.8 starts panes there, ignoring -c.
+func coordinatorCmd(c *tmux.Client, session, dir string, args ...string) ([]string, error) {
 	// start-server: with no server yet (first boss after a reboot) the query alone fails
-	shell, err := c.Run("start-server", ";", "show-option", "-gv", "default-shell")
+	shell, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell")
 	if err != nil {
 		return nil, fmt.Errorf("reading tmux default-shell: %w", err)
 	}
@@ -522,7 +534,7 @@ func coordinatorCmd(c *tmux.Client, session string, args ...string) ([]string, e
 	if err != nil {
 		return nil, err
 	}
-	return viaLoginShell(shell, argv), nil
+	return viaLoginShell(shell, dir, argv), nil
 }
 
 // posixShell reports whether shell takes `-l -i -c` with sh quoting.
@@ -530,8 +542,8 @@ func posixShell(shell string) bool {
 	return slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, filepath.Base(shell))
 }
 
-func viaLoginShell(shell string, argv []string) []string {
-	return []string{shell, "-l", "-i", "-c", "exec " + tmux.ShellJoin(argv...)}
+func viaLoginShell(shell, dir string, argv []string) []string {
+	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && exec " + tmux.ShellJoin(argv...)}
 }
 
 // coordinatorSettings is the coordinator's --settings: a SessionStart hook on a compaction running exe's dev state, which

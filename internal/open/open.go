@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -229,7 +230,7 @@ func RestoreOnce(c *tmux.Client, home string, out io.Writer) error {
 	} else {
 		fmt.Fprintf(out, "⚠  %s set: saved sessions not restored\n", agent.ProofEnv)
 	}
-	res, err := c.Run(cmd...)
+	res, err := c.RunFromHome(cmd...)
 	fmt.Fprint(out, res)
 	if err != nil {
 		// Like bash, a failed restore is reported but doesn't stop the session from opening.
@@ -283,6 +284,11 @@ func agentCommand(kind, session string, worker bool, start agent.Start) (string,
 // left) and Files (nvim | two terminals), finishing on the agent pane; start is recorded on the session.
 func createLayout(c *tmux.Client, session, project, path, agentCmd string, start agent.Start, width, height int) error {
 	target := tmux.SessionTarget(session)
+	// A relative project path is the caller's, not the server's (started from home) or a pane's
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
 	sidebarCmd, err := sidebar.PaneCommand()
 	if err != nil {
 		return err
@@ -296,23 +302,31 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, start
 		return strings.TrimSpace(res)
 	}
 
-	run("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
-		"-s", session, "-c", path, "-n", "Agent")
+	// From home: with no server yet, this starts it
+	if _, err := c.RunFromHome("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
+		"-s", session, "-c", path, "-n", "Agent"); err != nil {
+		return err
+	}
 	run("set-option", "-t", target, "@project", project)
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
 	}
-	run("send-keys", "-t", target+"1", agentCmd, "Enter")
+	// cd first: in a removed server directory tmux 3.8 starts panes there, ignoring -c
+	cd := "cd " + tmux.ShellJoin(path) + " && "
+	run("send-keys", "-t", target+"1", cd+agentCmd, "Enter")
 	claude := run("display-message", "-t", target+"1.1", "-p", "#{pane_id}")
 	lazygit := run("split-window", "-t", claude, "-h", "-l", "50%", "-c", path, "-PF", "#{pane_id}")
-	run("send-keys", "-t", lazygit, "lazygit status --screen-mode=half", "Enter")
-	run("split-window", "-t", lazygit, "-v", "-c", path)
+	run("send-keys", "-t", lazygit, cd+"lazygit status --screen-mode=half", "Enter")
+	shells := []string{run("split-window", "-t", lazygit, "-v", "-c", path, "-PF", "#{pane_id}")}
 
 	run("new-window", "-t", target+"2", "-c", path, "-n", "Files")
 	nvim := run("display-message", "-t", target+"2.1", "-p", "#{pane_id}")
-	run("send-keys", "-t", nvim, "nvim .", "Enter")
+	run("send-keys", "-t", nvim, cd+"nvim .", "Enter")
 	right := run("split-window", "-t", nvim, "-h", "-l", "80", "-c", path, "-PF", "#{pane_id}")
-	run("split-window", "-t", right, "-v", "-c", path)
+	shells = append(shells, right, run("split-window", "-t", right, "-v", "-c", path, "-PF", "#{pane_id}"))
+	for _, shell := range shells {
+		run("send-keys", "-t", shell, cd+"clear", "Enter")
+	}
 	run("select-pane", "-t", nvim)
 
 	run("select-window", "-t", target+"1")
