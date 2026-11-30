@@ -7,14 +7,20 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only on the user's \"Hand it on\" pick of a question whose first line starts \"Hand on to <target>\" and that holds the brief's first line as a line of its own, or with --go or --command), question (state or a fact), pick (a follow-up to a relayed pick) or own (its easy decision)"
@@ -196,6 +202,100 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// listBlock is dev's block for a hand-on of work (a claimed pick, go or command): the target boss's list state, read
+// now, which the send appends to the brief and prints; "" for any other send.
+func (g *handOn) listBlock(stderr io.Writer, now time.Time) (string, error) {
+	if g == nil || g.pick == nil && g.typed == nil {
+		return "", nil
+	}
+	boss := g.h.Boss
+	unread := func(err error) error {
+		return fmt.Errorf("--kind work: reading %s's list for the brief: %w", boss, err)
+	}
+	s, closed, err := listStore(boss, false, stderr)
+	if err != nil {
+		return "", unread(err)
+	}
+	l, err := s.Read(now)
+	if err != nil {
+		return "", unread(err)
+	}
+	if closed {
+		l.MarkBossClosed()
+	}
+	setStatus(s, l, boss, closed, stderr)
+	return listState(boss, l, now), nil
+}
+
+// withListState appends g's listBlock to text and prints the block to out; a non-nil check can refuse the result.
+func withListState(out, stderr io.Writer, g *handOn, text string, check func(string) error) (string, error) {
+	block, err := g.listBlock(stderr, time.Now())
+	if err != nil || block == "" {
+		return text, err
+	}
+	full := text + "\n\n" + block
+	if check != nil {
+		if err := check(full); err != nil {
+			return "", fmt.Errorf("--kind work: the brief with dev's list block (%d characters) appended: %w", len([]rune(block)), err)
+		}
+	}
+	fmt.Fprintln(out, "appending to the brief:\n"+block)
+	return full, nil
+}
+
+// listStateMax is how many open asks, and items in progress, listState names before "+N more".
+const listStateMax = 3
+
+// listState is boss's open asks and items in progress on l at now, under dev's own heading.
+func listState(boss string, l todo.List, now time.Time) string {
+	var asks, progress []todo.Shown
+	unread := false
+	for _, it := range l.Items {
+		onOther := it.On != "" && !todo.Own(it.On, it.Session, boss) && !todo.OnBoss(it.On, it.Session)
+		switch {
+		case it.OpenAsk(boss):
+			asks = append(asks, it)
+		case !it.Done && !it.Quiet && it.Column == sidebar.ColumnProgress:
+			progress = append(progress, it)
+		}
+		// SetStatus leaves an open item on someone without a status only when the workers weren't read
+		unread = unread || !it.Done && onOther && it.Status == ""
+	}
+	row := func(name string, items []todo.Shown) string {
+		if len(items) == 0 {
+			return name + ": none"
+		}
+		var parts []string
+		for _, it := range items[:min(len(items), listStateMax)] {
+			part := "#" + strconv.Itoa(it.ID) + " " + ansi.Truncate(oneLine(it.Text), 60, "…")
+			if it.On != "" && !todo.Own(it.On, it.Session, boss) && !todo.OnBoss(it.On, it.Session) {
+				part += " (on " + it.On + ")"
+			}
+			parts = append(parts, part)
+		}
+		if n := len(items) - listStateMax; n > 0 {
+			parts = append(parts, fmt.Sprintf("+%d more: dev todo --boss %s", n, boss))
+		}
+		return name + ": " + strings.Join(parts, "; ")
+	}
+	block := fmt.Sprintf("%s %s's list at %s:\n%s\n%s", herd.ListStateHeading, boss, now.Format("15:04"), row("Open asks", asks), row("In progress", progress))
+	if unread {
+		block += "\nWorkers not read: items on them may be missing from In progress"
+	}
+	return block
+}
+
+// oneLine is s as plain text on one line: no escapes or other control characters, which a prompt would type as keys.
+func oneLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, ansi.Strip(s))
+	return strings.Join(strings.Fields(s), " ")
 }
 
 // reached is err from a send whose text reached the pane anyway, saying so for a gated one: its pick, go or command is used.

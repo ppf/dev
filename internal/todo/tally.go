@@ -184,9 +184,14 @@ func Tally(events []Event, open map[string]int, since int64) (rows []ListCount, 
 func (l List) OpenAsks(boss string) int {
 	n := 0
 	for _, it := range l.Items {
-		if !it.Done && len(it.Options) > 0 && !it.Quiet && Own(it.On, it.Session, boss) {
+		if it.OpenAsk(boss) {
 			n++
 		}
 	}
 	return n
+}
+
+// OpenAsk reports it, on boss's list, an open ask of the user's (not a test item's).
+func (it Shown) OpenAsk(boss string) bool {
+	return !it.Done && len(it.Options) > 0 && !it.Quiet && Own(it.On, it.Session, boss)
 }
