@@ -58,6 +58,7 @@ type Session struct {
 	Name     string
 	Group    string    // see Group, regrouped under its starter's root by Order
 	Project  string    // Group before Order regroups it
+	Parent   string    // Group's group in projects.toml (SetParents), "" for none
 	Branch   string    // the agent pane's branch; "" without an agent pane
 	Named    bool      // Name is SessionName(Group before Order regroups it, Branch), so the row leaves the branch out
 	Agent    string    // "Claude", "Codex", "Grok", "Agy", or "" for no agent

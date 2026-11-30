@@ -351,6 +351,7 @@ func serveConfig(stderr io.Writer, dir string, loopback bool) serve.Config {
 		Now:         time.Now,
 		Lists:       boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now),
 		ManagerRuns: func() bool { return running(tmux.New(), sidebar.Manager) },
+		Groups:      sidebar.ProjectGroups,
 		Answer:      pageAnswer,
 		Done:        pageDone(stderr),
 		Start:       pageStart(stderr),

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/BurntSushi/toml"
 )
@@ -19,6 +20,7 @@ type Project struct {
 	Name        string `toml:"name"`
 	Path        string `toml:"path"` // as written; may start with ~
 	Description string `toml:"description"`
+	Group       string `toml:"group,omitempty"` // the panels show the project under this parent; "" for none
 }
 
 type file struct {
@@ -133,6 +135,38 @@ func checkName(name string, seen map[string]bool, reserved []string) error {
 	}
 	seen[name] = true
 	return nil
+}
+
+// Groups is each grouped project's group in projects.toml at path, none without the file.
+func Groups(path string) (map[string]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	if _, err := toml.Decode(string(data), &f); err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	groups := map[string]string{}
+	seen := map[string]bool{}
+	for i, p := range f.Project {
+		if p.Name == "" {
+			return nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
+		}
+		if err := checkName(p.Name, seen, nil); err != nil {
+			return nil, fmt.Errorf("config: %s: %w", path, err)
+		}
+		if strings.ContainsFunc(p.Group, unicode.IsControl) {
+			return nil, fmt.Errorf("config: %s: project %q: group %q holds a control character", path, p.Name, p.Group)
+		}
+		if p.Group != "" {
+			groups[p.Name] = p.Group
+		}
+	}
+	return groups, nil
 }
 
 // Find returns the project called name.

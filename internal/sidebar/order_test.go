@@ -2,6 +2,8 @@ package sidebar
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -177,5 +179,52 @@ func managerSessions() []Session {
 		{Name: "boss-dev", Group: "dev", ID: "$2", Boss: true, StartedBy: "manager"},
 		{Name: "m-helper", Group: "manager", ID: "$4", StartedBy: "manager"},
 		{Name: "manager", Group: "manager", ID: "$1", Boss: true},
+	}
+}
+
+// A group of projects sorts as one under its name, after a project of that very name.
+func TestOrderProjectGroup(t *testing.T) {
+	ss := append(groupSessions(), Session{Name: "shop-agent", Group: "shop-agent", ID: "$8"}, Session{Name: "shop", Group: "shop", ID: "$9"})
+	var names []string
+	for _, s := range Order(ss) {
+		names = append(names, s.Name)
+	}
+	want := []string{"boss-dev", "shop", "shop-agent", "boss-shop-agent-business", "shop-agent-business-prices", "boss-shop-agent-platform", "shop-agent-platform-cart", "zeta"}
+	if !slices.Equal(names, want) {
+		t.Errorf("Order = %q, want %q", names, want)
+	}
+	if got := Order(ss)[4]; got.Parent != "shop-agent" || got.Depth != 1 {
+		t.Errorf("worker = %+v, want in its boss's group of projects", got)
+	}
+}
+
+// LoadOrder groups by projects.toml, as the sidebar does, so dev goto's numbers stay its rows; ungrouped when it can't
+// read it.
+func TestLoadOrderProjectGroups(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	if err := os.MkdirAll(filepath.Join(dir, "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := "[[project]]\nname = \"z-two\"\npath = \"/z\"\ngroup = \"a\"\n\n[[project]]\nname = \"m\"\npath = \"/m\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "dev", "projects.toml"), []byte(toml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := recorder(func([]string) (string, error) {
+		return tmux.FormatRow("m", "m", "$1", "", "") + tmux.FormatRow("z-two", "z-two", "$2", "", ""), nil
+	})
+	names, err := LoadOrder(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"z-two", "m"}; !slices.Equal(names, want) {
+		t.Errorf("LoadOrder = %q, want %q", names, want)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dev", "projects.toml"), []byte("[[project]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Ungrouped, as the sidebar shows it then: a kill or goto still works
+	if names, err := LoadOrder(c); err != nil || !slices.Equal(names, []string{"m", "z-two"}) {
+		t.Errorf("LoadOrder with a broken projects.toml = %q, %v; want ungrouped", names, err)
 	}
 }

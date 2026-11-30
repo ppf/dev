@@ -84,8 +84,13 @@ func kanbanLists(c *tmux.Client, bosses []string) kanban.Loaded {
 			out = append(out, kanban.List{Boss: bl.Boss, Closed: bl.Closed, Error: bl.Error, Items: bl.Items, Finished: bl.Finished})
 		}
 	}
+	// A broken projects.toml: the lists ungrouped, why in the warning, as the sidebar does
+	groups, err := sidebar.ProjectGroups()
+	if err != nil {
+		fmt.Fprintf(&warn, "\nproject groups not read: %v", err)
+	}
 	_, managerErr := c.Run("has-session", "-t", tmux.SessionTarget(sidebar.Manager))
-	return kanban.Loaded{Lists: out, Warn: strings.TrimSpace(warn.String()), ManagerRuns: managerErr == nil}
+	return kanban.Loaded{Lists: out, Warn: strings.TrimSpace(warn.String()), ManagerRuns: managerErr == nil, Groups: groups}
 }
 
 // knownBosses refuses a name that's neither a server session nor a list's boss (closed too): its board stays empty.
