@@ -99,7 +99,7 @@ func TestNeedsRender(t *testing.T) {
 	m := deciding(needsModel(&calls))
 	f := m.render()
 	plain := func(i int) string { return strings.TrimRight(ansi.Strip(f.lines[i]), " ") }
-	for i, want := range []string{" TO DO  2 need you · 2 mine · n", "", " w1  ● w1", " dev  ? Merge #148?", " dev  ☐ Call Vince", "", " SESSIONS                           +"} {
+	for i, want := range []string{" TO DO  Mac off · Tailscale off · n", "", " w1  ● w1", " dev  ? Merge #148?", " dev  ☐ Call Vince", "", " SESSIONS                           +"} {
 		if got := plain(i); got != want {
 			t.Errorf("line %d = %q, want %q", i, got, want)
 		}
@@ -107,7 +107,7 @@ func TestNeedsRender(t *testing.T) {
 	if f.header != 6 || len(f.needs) != 3 || f.needs[1] != (needHit{line: 3, idx: 1}) {
 		t.Errorf("header %d, hits %v", f.header, f.needs)
 	}
-	if !strings.Contains(f.lines[0], bold+"TO DO") || !strings.Contains(f.lines[0], red+"2 need you") || !strings.Contains(f.lines[2], red+"●") {
+	if !strings.Contains(f.lines[0], bold+"TO DO") || !strings.Contains(f.lines[0], faint+"Mac off") || !strings.Contains(f.lines[2], red+"●") {
 		t.Errorf("colours: %q %q", f.lines[0], f.lines[2])
 	}
 
@@ -407,7 +407,7 @@ func TestNeedsStaleHeader(t *testing.T) {
 	var calls []answerCall
 	m := needsModel(&calls)
 	m.needsErr = errors.New("boom")
-	if got := ansi.Strip(m.render().lines[0]); !strings.Contains(got, "TO DO  1 need you · 2 mine (stale)") {
+	if got := ansi.Strip(m.render().lines[0]); !strings.Contains(got, "TO DO  Mac off · Tailscale off (stale)") {
 		t.Errorf("header = %q", got)
 	}
 }
@@ -645,18 +645,19 @@ func TestBoards(t *testing.T) {
 	}
 }
 
-// With a boss on the server TO DO is one line, its counts the boards' blocks'; n focuses it, ⏎ goes to the first
-// board with any and asks it to focus its block; a click does too.
-func TestNeedsBoardLine(t *testing.T) {
+// With a boss on the server TO DO leaves out what the boards show: all on them, it is the header alone, for its links;
+// b goes to the first board with any and asks it to focus its block, in TO DO too.
+func TestNeedsAllOnBoards(t *testing.T) {
 	var calls []answerCall
 	m := boardModel(&calls)
 	m.snap.sessions[5].Deciding = false
-	if r := m.needRows(); len(r) != 1 || r[0].Kind != needBoard || r[0].ID != 3 || r[0].Session != "manager" {
+	m.boardURLs.Mac = LocalBoard
+	if r := m.needRows(); len(r) != 0 {
 		t.Fatalf("rows = %+v", r)
 	}
 	f := m.render()
-	if got := strings.TrimRight(ansi.Strip(f.lines[0]), " "); !strings.HasPrefix(got, " TO DO  2 need you · 2 mine") || f.header != 2 {
-		t.Errorf("line %q header %d", got, f.header)
+	if got := strings.TrimRight(ansi.Strip(f.lines[0]), " "); got != " TO DO  Mac · Tailscale off" || f.header != 2 || len(f.links) != 1 {
+		t.Errorf("line %q header %d links %v", got, f.header, f.links)
 	}
 	var ran []string
 	m.c = tmux.NewFake(func(args []string) (string, error) {
@@ -666,44 +667,55 @@ func TestNeedsBoardLine(t *testing.T) {
 		}
 		return "", nil
 	})
-	want := []string{
-		"list-panes -s -t =manager: -F #{pane_id}\t#{@dev_boss_pane}",
+	if m, _ := key(m, "n"); m.needMode {
+		t.Error("n: TO DO mode with no rows")
 	}
-	m, _ = key(m, "n")
-	if !m.needMode || !strings.Contains(m.needsHint(), "⏎ board") {
-		t.Fatalf("n: mode %v hint %q", m.needMode, m.needsHint())
-	}
-	m, cmd := key(m, "enter")
-	if m.needMode || cmd == nil {
-		t.Fatalf("⏎: mode %v", m.needMode)
-	}
-	cmd()
-	if len(ran) < 3 || !slices.Equal(ran[:1], want) || !slices.ContainsFunc(ran, func(c string) bool { return strings.HasPrefix(c, "switch-client") && strings.Contains(c, "=manager:") }) ||
-		!slices.Contains(ran, "set-option -p -t %11 @dev_needs_focus 1 ; select-window -t %11 ; select-pane -t %11") {
-		t.Errorf("ran %q", ran)
-	}
+	m.openBoard = func(string, []string) error { t.Error("b opened the popup"); return nil }
 	ran = nil
-	next, cmd := m.Update(tea.MouseMsg{X: 3, Y: 0, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	_, cmd := key(m, "b")
 	if cmd == nil {
-		t.Fatal("click: no jump")
+		t.Fatal("b: no jump")
 	}
-	_ = next
 	cmd()
-	if len(ran) < 2 || !slices.Equal(ran[:1], want) {
-		t.Errorf("click ran %q", ran)
+	if len(ran) < 3 || ran[0] != "list-panes -s -t =manager: -F #{pane_id}\t#{@dev_boss_pane}" || !slices.ContainsFunc(ran, func(c string) bool { return strings.HasPrefix(c, "switch-client") && strings.Contains(c, "=manager:") }) ||
+		!slices.Contains(ran, "set-option -p -t %11 @dev_needs_focus 1 ; select-window -t %11 ; select-pane -t %11") {
+		t.Errorf("b ran %q", ran)
 	}
-	// A session under no boss shows here, under the boards' row
+	// A session under no boss shows here; b in TO DO goes to the board too
 	m.snap.sessions[5].Deciding = true
 	f = m.render()
-	for i, want := range []string{" TO DO  3 need you · 2 mine", "", " board  → 3 on the board", " vitay  ● vitay"} {
+	for i, want := range []string{" TO DO  Mac · Tailscale off · n", "", " vitay  ● vitay", "", " SESSIONS"} {
 		if got := strings.TrimRight(ansi.Strip(f.lines[i]), " "); !strings.HasPrefix(got, want) {
 			t.Errorf("line %d = %q, want %q", i, got, want)
 		}
 	}
-	// Nothing on any board nor off them: no section
+	m, _ = key(m, "n")
+	if !m.needMode || !strings.Contains(m.needsHint(), "b board") {
+		t.Fatalf("n: mode %v hint %q", m.needMode, m.needsHint())
+	}
+	ran = nil
+	m, _ = key(m, "enter") // b from an open row leaves it closed: an open row holds a reload
+	var next tea.Model
+	if next, cmd = m.handleNeedsKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}}); cmd == nil || next.(Model).needOpen || next.(Model).needMode {
+		t.Fatal("b in TO DO: no jump, or TO DO left open")
+	}
+	cmd()
+	if len(ran) < 1 || !strings.Contains(ran[0], "=manager:") {
+		t.Errorf("b in TO DO ran %q", ran)
+	}
+	// Nothing on any board nor off them: no section, b still goes to the first board
+	m.needMode = false
 	m.needs, m.snap.sessions[2].Deciding, m.snap.sessions[5].Deciding = nil, false, false
 	if f := m.render(); f.header != 0 {
 		t.Errorf("no rows: header %d", f.header)
+	}
+	ran = nil
+	if _, cmd = key(m, "b"); cmd == nil {
+		t.Fatal("b with nothing on the boards: no jump")
+	}
+	cmd()
+	if len(ran) < 1 || !strings.Contains(ran[0], "=manager:") {
+		t.Errorf("b with nothing on the boards ran %q", ran)
 	}
 }
 
@@ -799,7 +811,7 @@ func TestNeedsOpenLongOptionsFitPane(t *testing.T) {
 	m.needs[0].Items[0].Options = []string{long, long, long, long}
 	m.snap.height = 12
 	m.needMode, m.needOpen, m.needIdx, m.needKey = true, true, 0, m.needRows()[0].key()
-	lines, _ := m.renderNeeds(40, 12)
+	lines, _, _ := m.renderNeeds(40, 12)
 	if len(lines) > 12 || !strings.Contains(ansi.Strip(lines[0]), "TO DO") {
 		t.Errorf("%d lines, first %q", len(lines), lines[0])
 	}
@@ -946,22 +958,25 @@ func TestNeedsOpenItem(t *testing.T) {
 	}
 }
 
-// b opens every boss's board.
+// With no boss on the server b opens the board popup for every list.
 func TestNeedsOpenBoard(t *testing.T) {
 	var calls []answerCall
-	m, _ := key(needsModel(&calls), "n")
 	var opened [][]string
+	m := needsModel(&calls)
 	m.openBoard = func(client string, bosses []string) error {
 		opened = append(opened, bosses)
 		return nil
 	}
-	_, cmd := key(m, "b")
-	if cmd == nil {
-		t.Fatal("b opened nothing")
+	inTodo, _ := key(m, "n")
+	for _, m := range []Model{m, inTodo} {
+		_, cmd := key(m, "b")
+		if cmd == nil {
+			t.Fatal("b opened nothing")
+		}
+		cmd()
 	}
-	cmd()
-	if len(opened) != 1 || opened[0] != nil {
-		t.Errorf("opened %q, want every boss's board", opened)
+	if len(opened) != 2 || opened[0] != nil || opened[1] != nil {
+		t.Errorf("opened %q, want every boss's board, from the sidebar and from TO DO", opened)
 	}
 }
 
@@ -1005,8 +1020,8 @@ func TestNeedsYourCards(t *testing.T) {
 	if want := []string{"w1", "Merged", "Plain", "Closed", "Doing"}; !slices.Equal(got, want) {
 		t.Errorf("rows %q, want %q", got, want)
 	}
-	if got := ansi.Strip(m.needCounts()); got != "2 need you · 4 mine" {
-		t.Errorf("counts %q", got)
+	if c := Count(m.yourRows("")); c.NeedYou != 2 || c.Mine != 4 {
+		t.Errorf("counts %+v", c)
 	}
 }
 

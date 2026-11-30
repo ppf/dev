@@ -40,7 +40,7 @@ func needsBoss(t *testing.T, d *devServer) (pane, log string, dev func(argv ...s
 	return pane, log, dev
 }
 
-// A boss asks a decision: the sidebar points its TO DO at its board, n and ⏎ go there and focus the board's block, and 1
+// A boss asks a decision: the sidebar's TO DO is its header alone (the board shows it), b goes there and focuses the board's block, and 1
 // answers it as dev todo answer does: the item ticks and the boss's inbox gets "you answered". The server carries
 // CLAUDECODE, as one started from a Claude session does: the board still answers, as the user.
 func TestSidebarNeedsYouAnswer(t *testing.T) {
@@ -59,11 +59,9 @@ func TestSidebarNeedsYouAnswer(t *testing.T) {
 	d.T("set-option", "-p", "-t", pane, "@dev_boss_pane", "coordinator")
 	d.T("set-option", "-p", "-t", previews, "@dev_boss_pane", "previews")
 	sidebar := actEnsure(d, "boss-a")
-	waitScreen(t, d.server, sidebar, "TO DO  1 need you · 1 mine  → board")
+	waitScreen(t, d.server, sidebar, "TO DO  Mac off · Tailscale off")
 	d.T("select-pane", "-t", sidebar)
-	d.T("send-keys", "-t", sidebar, "n")
-	waitScreen(t, d.server, sidebar, "⏎ board")
-	d.T("send-keys", "-t", sidebar, "Enter")
+	d.T("send-keys", "-t", sidebar, "b")
 	waitScreen(t, d.server, previews, "esc cards")
 	waitScreen(t, d.server, previews, "1 ★ Merge   2 Wait")
 	check(t, "the board focused", d.T("display", "-t", previews, "-p", "#{pane_active}"), "1")
@@ -76,8 +74,8 @@ func TestSidebarNeedsYouAnswer(t *testing.T) {
 	waitFor(t, "TO DO gone", func() bool { return !strings.Contains(d.T("capture-pane", "-p", "-t", sidebar), "TO DO") })
 }
 
-// d on a plain item ticks it as dev todo done does, on the board's TO DO and on the sidebar's own: a boss started
-// by a session that is no boss has no board, so its list shows in the sidebar.
+// d on a plain item ticks it as dev todo done does, on the board's TO DO (reached by b on the sidebar) and on the
+// sidebar's own: a boss started by a session that is no boss has no board, so its list shows in the sidebar.
 func TestNeedsYouTick(t *testing.T) {
 	d := actServer(t)
 	pane, _, dev := needsBoss(t, d)
@@ -88,10 +86,9 @@ func TestNeedsYouTick(t *testing.T) {
 	d.T("set-option", "-p", "-t", pane, "@dev_boss_pane", "coordinator")
 	d.T("set-option", "-p", "-t", previews, "@dev_boss_pane", "previews")
 	sidebar := actEnsure(d, "boss-a")
-	waitScreen(t, d.server, sidebar, "TO DO  1 need you · 2 mine  → board")
+	waitScreen(t, d.server, sidebar, "TO DO  Mac off · Tailscale off")
 	d.T("select-pane", "-t", sidebar)
-	d.T("send-keys", "-t", sidebar, "n")
-	d.T("send-keys", "-t", sidebar, "Enter")
+	d.T("send-keys", "-t", sidebar, "b")
 	waitScreen(t, d.server, previews, "esc cards")
 	t.Logf("board, before:\n%s", d.T("capture-pane", "-p", "-t", previews))
 	d.T("send-keys", "-t", previews, "d")
@@ -114,7 +111,7 @@ func TestSidebarNeedsYouTick(t *testing.T) {
 	dev("todo", "add", "--no-details", "Call Vince")
 	dev("todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait")
 	sidebar := actEnsure(d, "boss-a")
-	waitScreen(t, d.server, sidebar, "TO DO  1 need you · 2 mine")
+	waitScreen(t, d.server, sidebar, "TO DO  Mac off · Tailscale off")
 	d.T("select-pane", "-t", sidebar)
 	d.T("send-keys", "-t", sidebar, "n")
 	d.T("send-keys", "-t", sidebar, "j")
@@ -122,9 +119,6 @@ func TestSidebarNeedsYouTick(t *testing.T) {
 	t.Logf("sidebar, before:\n%s", d.T("capture-pane", "-p", "-t", sidebar))
 	d.T("send-keys", "-t", sidebar, "d")
 	waitFor(t, "Call Vince ticked", func() bool { return strings.Contains(dev("todo"), "☑\tCall Vince") })
-	waitFor(t, "mine count down", func() bool {
-		s := d.T("capture-pane", "-p", "-t", sidebar)
-		return strings.Contains(s, "TO DO  1 need you · 1 mine")
-	})
+	waitFor(t, "Call Vince gone", func() bool { return !strings.Contains(d.T("capture-pane", "-p", "-t", sidebar), "Call Vince") })
 	t.Logf("sidebar, after:\n%s", d.T("capture-pane", "-p", "-t", sidebar))
 }

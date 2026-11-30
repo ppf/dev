@@ -165,7 +165,7 @@ func Tag(quiet bool, text string) string {
 	return muted + "TEST" + reset + " " + text
 }
 
-// Tally is what TO DO's rows count, as the boss pane's and the sidebar's headers say it (the web board's tally, plus
+// Tally is what TO DO's rows count, as the boss pane's TO DO header says it (the web board's tally, plus
 // the sessions): what needs the user (sessions waiting on them, cards marked needs you), the user's cards.
 type Tally struct{ NeedYou, Mine int }
 
@@ -413,36 +413,46 @@ func (m Model) readNeeds(chain bool) tea.Cmd {
 	}
 }
 
-// needBoard is the sidebar's row standing for the boards' rows: ⏎ goes to the first board with any.
-const needBoard = NeedUnread + 1
-
-// needRows are the lines of the sidebar's TO DO, the rows the user acts on (Yours): with a boss on the server, a row
-// for what its boards show (Boards), then what no board shows (a session under no boss, a list whose boss is gone);
-// else every row.
+// needRows are the lines of the sidebar's TO DO, the rows the user acts on (Yours): with a boss on the server, what no
+// board (Boards) shows: a session under no boss, a list whose boss is gone; else every row.
 func (m Model) needRows() []NeedRow {
 	all := m.yourRows("")
-	boards := Boards(m.snap.sessions)
-	if len(boards) == 0 {
-		return all
-	}
 	shown := map[string]bool{}
-	board := NeedRow{Kind: needBoard}
-	for _, b := range boards {
-		rows := m.yourRows(b)
-		if len(rows) > 0 && board.Session == "" {
-			board.Session = b
-		}
-		board.ID += len(rows)
-		for _, r := range rows {
+	for _, b := range Boards(m.snap.sessions) {
+		for _, r := range m.yourRows(b) {
 			shown[r.key()] = true
 		}
 	}
-	var out []NeedRow
-	if board.ID > 0 {
-		board.Text = fmt.Sprintf("%d on the board", board.ID)
-		out = append(out, board)
+	return slices.DeleteFunc(all, func(r NeedRow) bool { return shown[r.key()] })
+}
+
+// onBoard is the board b goes to: the first with rows the user acts on, else the first; on reports any has such rows.
+func (m Model) onBoard() (board string, on bool) {
+	boards := Boards(m.snap.sessions)
+	for _, b := range boards {
+		if len(m.yourRows(b)) > 0 {
+			return b, true
+		}
 	}
-	return append(out, slices.DeleteFunc(all, func(r NeedRow) bool { return shown[r.key()] })...)
+	if len(boards) > 0 {
+		return boards[0], false
+	}
+	return "", false
+}
+
+// todoShown: the sidebar draws TO DO in a pane h high, for rows of its own or on the boards.
+func (m Model) todoShown(h int) bool {
+	_, on := m.onBoard()
+	return (on || len(m.needRows()) > 0) && h >= needsMinHeight
+}
+
+// board goes to the tmux board (onBoard), or opens the board popup (dev todo board) with no boss on the server.
+func (m Model) board() (tea.Model, tea.Cmd) {
+	if b, _ := m.onBoard(); b != "" {
+		return m.gotoBoard(b)
+	}
+	client, open := m.client(), m.openBoard
+	return m, m.runAction(client, func() error { return open(client, nil) })
 }
 
 // yourRows are NeedRows under root the user acts on (Yours): the sessions', then the user's cards needing them, then
@@ -455,26 +465,11 @@ func (m Model) yourRows(root string) []NeedRow {
 	return rows
 }
 
-// needCounts is the sidebar's TO DO header after its title: what its rows and the boards' count, "N need you" red,
-// "N mine" muted; "" for none.
-func (m Model) needCounts() string {
-	t := Count(m.yourRows(""))
-	var parts []string
-	add := func(n int, colour, word string) {
-		if n > 0 {
-			parts = append(parts, colour+fmt.Sprintf("%d %s", n, word)+reset)
-		}
-	}
-	add(t.NeedYou, red, NeedYouWord)
-	add(t.Mine, muted, MineWord)
-	return strings.Join(parts, muted+" · "+reset)
-}
-
 // gotoBoard leaves TO DO for board's TO DO.
 func (m Model) gotoBoard(board string) (tea.Model, tea.Cmd) {
 	c, client := m.c, m.client()
 	from := Origin{Session: m.snap.current, Pane: m.pane}
-	m.needMode = false
+	m.needMode, m.needOpen = false, false
 	return m, m.runAction(client, func() error { return focusBoard(c, client, board, from) })
 }
 
@@ -656,8 +651,8 @@ func (m *Model) fixNeeds() {
 	m.needKey, m.needOpen = rows[m.needIdx].key(), false
 }
 
-// handleNeedsKey: j/k move, ⏎ opens a row, then goes to its session (the boards' row to its board), 1-9 answers an
-// open ask, d ticks the user's card (Tickable), space opens a list item in its popup (dev todo show), b the board (dev todo board),
+// handleNeedsKey: j/k move, ⏎ opens a row, then goes to its session, 1-9 answers an open ask, d ticks the user's card
+// (Tickable), space opens a list item in its popup (dev todo show), b goes to the board (board),
 // esc/q leaves.
 func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rows := m.needRows()
@@ -694,15 +689,14 @@ func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		quit := m.reload.Quit()
 		return m, quit
 	case " ":
-		if row.Boss == "" || row.Kind == NeedUnread || row.Kind == needBoard {
+		if row.Boss == "" || row.Kind == NeedUnread {
 			showMessage(m.c, m.client(), "space opens a list item")
 			return m, nil
 		}
 		client, open := m.client(), m.openItem
 		return m, m.runAction(client, func() error { return open(client, row.Boss, row.ID, row.Text) })
 	case "b":
-		client, open := m.client(), m.openBoard
-		return m, m.runAction(client, func() error { return open(client, nil) })
+		return m.board()
 	case "d":
 		if !row.Tickable() {
 			showMessage(m.c, m.client(), "d ticks your own item, not an ask")
@@ -733,8 +727,6 @@ func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) openNeed(row NeedRow) (tea.Model, tea.Cmd) {
 	switch {
-	case row.Kind == needBoard:
-		return m.gotoBoard(row.Session)
 	case row.Kind == NeedListAsk:
 		m.needOpen = !m.needOpen
 		return m, nil
@@ -799,22 +791,21 @@ func needsBudget(h int) int { return max(5, h/2) }
 // needHit is a click target: row idx's line, or its open ask's option opt (1-9) on it.
 type needHit struct{ line, idx, opt int }
 
-func (m Model) renderNeeds(w, h int) ([]string, []needHit) {
+func (m Model) renderNeeds(w, h int) ([]string, []needHit, []link) {
+	if !m.todoShown(h) {
+		return nil, nil, nil
+	}
 	rows := m.needRows()
-	if len(rows) == 0 || h < needsMinHeight {
-		return nil, nil
-	}
-	head := " " + bold + "TO DO" + reset
-	if counts := m.needCounts(); counts != "" {
-		head += "  " + counts
-	}
+	head, links := m.boardLinks(" " + bold + "TO DO" + reset)
 	if m.needsErr != nil {
 		head += muted + " (stale)" + reset
 	}
-	if len(rows) == 1 && rows[0].Kind == needBoard {
-		// All on the boards: one line pointing there
-		line := truncate(head+faint+"  → board"+reset, w)
-		return []string{cardLine(line, ansi.StringWidth(line), w, m.needMode), ""}, []needHit{{line: 0}}
+	// A link cut off isn't on screen to click: past w, or at it with truncate's … in its last column
+	cut := ansi.StringWidth(head) > w
+	links = slices.DeleteFunc(links, func(l link) bool { return l.to > w || cut && l.to == w })
+	if len(rows) == 0 {
+		// All on the boards: the header for its links
+		return []string{truncate(head, w), ""}, nil, links
 	}
 	if m.snap.focused && !m.needMode && ansi.StringWidth(head)+4 <= w {
 		// The key in, where the bottom row's hint has no room for it
@@ -868,7 +859,7 @@ func (m Model) renderNeeds(w, h int) ([]string, []needHit) {
 			lines = append(lines, m.needLine(rows[i], w, m.needMode && i == m.needIdx))
 		}
 	}
-	return append(lines, ""), hits
+	return append(lines, ""), hits, links
 }
 
 func (m Model) needLine(r NeedRow, w int, selected bool) string {
@@ -881,8 +872,6 @@ func (m Model) needLine(r NeedRow, w int, selected bool) string {
 		mark = gold + bold + "?" + reset
 	case NeedUnread:
 		mark = gold + "⚠" + reset
-	case needBoard:
-		mark = faint + "→" + reset
 	}
 	vis := 1 + ansi.StringWidth(project) + 2 + 1 + 1
 	room, age := max(1, w-vis-1), r.Age(time.Now())
@@ -904,9 +893,6 @@ func (m Model) needLine(r NeedRow, w int, selected bool) string {
 
 // label is the row's project column: a session's name, else the list owner's project.
 func (r NeedRow) label() string {
-	if r.Kind == needBoard {
-		return "board"
-	}
 	if r.Kind == NeedDialog || r.Kind == NeedAsk {
 		return r.Session
 	}
@@ -970,8 +956,6 @@ func (m Model) needsHint() string {
 	ask := row.Kind == NeedListAsk
 	var hint string
 	switch {
-	case row.Kind == needBoard:
-		return " " + faint + "⏎ board · esc leave" + reset
 	case m.needOpen && ask:
 		return " " + faint + "1-9 answer · esc back" + reset
 	case m.needOpen:
@@ -983,7 +967,7 @@ func (m Model) needsHint() string {
 	default:
 		hint = "j/k ⏎ expand"
 	}
-	// The popups' keys, each where it fits whole
+	// The board's and the popup's keys, each where it fits whole
 	keys := []string{"b board"}
 	if row.Boss != "" && row.Kind != NeedUnread {
 		keys = append(keys, "space open")
