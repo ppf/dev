@@ -988,6 +988,13 @@ func TestViewProjectGroupGroupedManager(t *testing.T) {
 	if i := slices.Index(got, want[0]); i < 0 || len(got) < i+len(want) || !slices.Equal(got[i:i+len(want)], want) {
 		t.Errorf("layout =\n%s\nwant in it\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	drawn := len(got)
+	for drawn > 0 && got[drawn-1] == "" {
+		drawn--
+	}
+	if n := listLines(Order(ss), nil); n != drawn {
+		t.Errorf("listLines = %d, render drew %d", n, drawn)
+	}
 }
 
 // projects.toml's groups not read: the rows ungrouped, why on the bottom row.
