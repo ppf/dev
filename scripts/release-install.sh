@@ -23,10 +23,10 @@ fi
 echo "GitHub serves $version"
 
 start=$SECONDS
-# poll "<label> <url>" until 200: the proxy first, then the checksum DB that go install also asks
-for target in "proxy $proxy/$version.info" "sumdb $sumdb@$version"; do
+# poll "<label> <url>" until 200: the .info/.mod/.zip go install fetches, then the checksum DB it also asks
+for target in "proxy $proxy/$version.info" "proxy $proxy/$version.mod" "proxy $proxy/$version.zip" "sumdb $sumdb@$version"; do
   while :; do
-    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "${target#* }" || true)
+    code=$(curl -sI -o /dev/null -w '%{http_code}' --max-time 20 "${target#* }" || true)
     echo "$(date +%T) ${target%% *} $version: $code"
     [[ $code == 200 ]] && break
     if (( SECONDS - start >= timeout )); then
