@@ -121,13 +121,14 @@ type watcher struct {
 	execve  func(path string, args, env []string) error
 	stagger func(time.Duration) time.Duration
 
-	seen    os.FileInfo // the file as last decided on; nil to decide again
-	target  string      // the version decided on; "" while none
-	pid     int         // this process, named in its canary claim
-	waitFor string      // the version held by another pane's canary
-	heldBy  string      // the claim holding waitFor
-	claimed string      // the claim value this process last wrote
-	waited  int         // polls held by heldBy
+	seen     os.FileInfo // the file as last decided on; nil to decide again
+	target   string      // the version decided on; "" while none
+	pid      int         // this process, named in its canary claim
+	waitFor  string      // the version held by another pane's canary
+	heldBy   string      // the claim holding waitFor
+	claimed  string      // the claim value this process last wrote
+	replaced string      // the claim claimed took over; "" for a first claim
+	waited   int         // polls held by heldBy
 
 	mu     sync.Mutex // warned: markOK and the watch loop warn at once
 	warned string     // the last warning
@@ -311,7 +312,8 @@ func (w *watcher) stale(claim string) bool {
 	if c.takeOver {
 		return false
 	}
-	if claim == w.heldBy && w.waited >= canaryStalePolls {
+	// waited counts the first sight too: past canaryStalePolls, the full canaryStale has passed since
+	if claim == w.heldBy && w.waited > canaryStalePolls {
 		return true
 	}
 	if !ok {
@@ -335,7 +337,7 @@ func (w *watcher) claim(version string) error {
 	if err != nil {
 		return err
 	}
-	w.claimed = mine
+	w.claimed, w.replaced = mine, ""
 	if held == "" {
 		if _, err := w.o.Tmux.Run("set-option", "-go", name, mine); err != nil {
 			// -o fails when another pane claimed first; read back so tmux's wording doesn't matter
@@ -351,14 +353,15 @@ func (w *watcher) claim(version string) error {
 		return ErrNotNow
 	}
 	mine += takeOverMark
-	w.claimed = mine
+	w.claimed, w.replaced = mine, held
 	// Only from the claim judged stale: another pane that took it over meanwhile keeps it
 	if err := w.ifClaim(name, held, "set-option -g "+name+" "+mine); err != nil {
 		return fmt.Errorf("selfreload: canary take-over: %w", err)
 	}
 	now, err := w.option(name)
 	if err != nil {
-		return err
+		// It may have landed: a take-over claim left behind would hold every pane
+		return w.dropClaim(true, version, err)
 	}
 	if now != mine {
 		return ErrNotNow
@@ -548,13 +551,18 @@ func (w *watcher) exec(args, env []string) error {
 	return err
 }
 
-// dropClaim returns err, after unsetting version's canary claim when this process made it and still holds it.
+// dropClaim returns err, after undoing version's canary claim when this process made it and still holds it: unset,
+// or the claim a take-over replaced put back, so the next take-over still counts as the second.
 func (w *watcher) dropClaim(claimed bool, version string, err error) error {
 	if !claimed {
 		return err
 	}
 	name := canaryOption(version)
-	if uerr := w.ifClaim(name, w.claimed, "set-option -gu "+name); uerr != nil {
+	undo := "set-option -gu " + name
+	if w.replaced != "" {
+		undo = "set-option -g " + name + " '" + w.replaced + "'"
+	}
+	if uerr := w.ifClaim(name, w.claimed, undo); uerr != nil {
 		return errors.Join(err, fmt.Errorf("selfreload: drop canary claim: %w", uerr))
 	}
 	return err

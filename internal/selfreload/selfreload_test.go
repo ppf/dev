@@ -129,7 +129,7 @@ func (r *rig) withTmux(canary bool) *rig {
 				return "", errors.New("unexpected if-shell " + strings.Join(args[2:], " "))
 			case r.opts[m[1]] != m[2]:
 			case set[1] == "-g" && len(set) == 4:
-				r.opts[set[2]] = set[3]
+				r.opts[set[2]] = strings.Trim(set[3], "'")
 			case set[1] == "-gu" && len(set) == 3:
 				delete(r.opts, set[2])
 			default:
@@ -839,7 +839,7 @@ func TestCanaryTakeOver(t *testing.T) {
 	})
 	t.Run("live canary past the wait", func(t *testing.T) {
 		_, b := canaryAt(t)
-		for range canaryStalePolls - 1 {
+		for range canaryStalePolls {
 			b.wantNone(t)
 		}
 		takesOver(t, b)
@@ -850,7 +850,7 @@ func TestCanaryTakeOver(t *testing.T) {
 	t.Run("an older dev's claim: only the wait", func(t *testing.T) {
 		r := newRig(t).withTmux(true)
 		r.opts[canaryOption(newV)] = newV
-		for range canaryStalePolls - 1 {
+		for range canaryStalePolls {
 			r.wantNone(t)
 		}
 		takesOver(t, r)
@@ -929,6 +929,39 @@ func TestCanaryTakeOver(t *testing.T) {
 		}
 		if got := a.opts[canaryOption(newV)]; got != b.claimOf()+takeOverMark {
 			t.Fatalf("claim %q, want b's take-over kept", got)
+		}
+	})
+	t.Run("an aborted take-over puts the replaced claim back", func(t *testing.T) {
+		a, b := canaryAt(t)
+		deadPids(t, a.w.pid)
+		rb, _ := b.step(t)
+		b.execErr = errors.New("exec format error")
+		if err := Exec(rb, []string{"dev"}); err == nil {
+			t.Fatal("Exec succeeded, want the exec error")
+		}
+		if got := b.opts[canaryOption(newV)]; got != a.claimOf() {
+			t.Fatalf("claim %q, want a's %q back: the next take-over must still be the second", got, a.claimOf())
+		}
+	})
+	t.Run("take-over read back failing: undone", func(t *testing.T) {
+		a, b := canaryAt(t)
+		deadPids(t, a.w.pid)
+		rb, _ := b.step(t)
+		landed := false
+		b.failOn = func(args []string) error {
+			if args[0] == "if-shell" {
+				landed = true
+			} else if landed && args[0] == "show-options" {
+				landed = false
+				return errors.New("boom")
+			}
+			return nil
+		}
+		if err := Exec(rb, []string{"dev"}); err == nil || errors.Is(err, ErrNotNow) || len(b.execs) != 0 {
+			t.Fatalf("Exec = %v (%d execs), want the read error and no exec", err, len(b.execs))
+		}
+		if got := b.opts[canaryOption(newV)]; got != a.claimOf() {
+			t.Fatalf("claim %q, want a's %q back", got, a.claimOf())
 		}
 	})
 	t.Run("a canary that reloaded again retires its older claim", func(t *testing.T) {
