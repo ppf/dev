@@ -29,7 +29,7 @@ func sent(t *testing.T) func(Msg, error) Msg {
 	}
 }
 
-// A thread: a first message, replies between its two bosses with the line each inbox gets, ended by --done.
+// A thread: a first message, replies between its two bosses with the line each inbox gets, closed by the last.
 func TestMessageThread(t *testing.T) {
 	s := messages(t)
 	now := time.Unix(1_700_000_000, 0)
@@ -46,8 +46,8 @@ func TestMessageThread(t *testing.T) {
 	if want := "m3 from boss-a (thread m1, reply to m1, done: the thread is closed): Thanks"; again.Line() != want || again.To != "boss-b" {
 		t.Errorf("follow-up = %+v, line %q", again, again.Line())
 	}
-	if _, err := s.Reply("boss-b", "m3", "one more", false, now, nil); err == nil || !strings.Contains(err.Error(), "ended with --done") {
-		t.Errorf("reply after --done = %v, want refused", err)
+	if _, err := s.Reply("boss-b", "m3", "one more", false, now, nil); err == nil || !strings.Contains(err.Error(), "closed by a reply") {
+		t.Errorf("reply after a closing one = %v, want refused", err)
 	}
 	ts, err := s.Threads("boss-a", now)
 	if err != nil || len(ts) != 1 || ts[0].State != ThreadDone || len(ts[0].Messages) != 3 {
@@ -133,13 +133,17 @@ func TestMessageCaps(t *testing.T) {
 	}
 }
 
-// The manager writes at most once in a thread a boss started with it; in its own threads, like any boss.
+// The manager writes at most once in a thread a boss started with it, closing it; in its own threads, like any boss.
 func TestMessageManager(t *testing.T) {
 	s := messages(t)
 	now := time.Unix(1_700_000_000, 0)
 	sent(t)(s.Post("boss-a", Manager, "can you ask boss-b?", false, now))
-	sent(t)(s.Reply(Manager, "m1", "asking", false, now, nil))
-	if _, err := s.Reply(Manager, "m1", "again", false, now, nil); err == nil || !strings.Contains(err.Error(), "the manager already wrote in thread m1") {
+	// Its one message there closes the thread: --more is refused
+	if _, err := s.Reply(Manager, "m1", "checking", false, now, nil); err == nil || !strings.Contains(err.Error(), "reply without --more") {
+		t.Errorf("manager's --more = %v", err)
+	}
+	sent(t)(s.Reply(Manager, "m1", "asking", true, now, nil))
+	if _, err := s.Reply(Manager, "m1", "again", true, now, nil); err == nil || !strings.Contains(err.Error(), "closed by a reply") {
 		t.Errorf("manager's second message = %v", err)
 	}
 	sent(t)(s.Post(Manager, "boss-b", "boss-a asks", false, now))
@@ -204,5 +208,22 @@ func TestMessageNote(t *testing.T) {
 	}
 	if got := (Batch{Notes: []Note{fin}}).String(); strings.Contains(got, "dev agent reply") {
 		t.Errorf("batch without messages has the hint: %q", got)
+	}
+}
+
+// Undone reopens the thread a reply closed, for one that never reached its inbox.
+func TestUndone(t *testing.T) {
+	s := messages(t)
+	now := time.Unix(1_700_000_000, 0)
+	sent(t)(s.Post("boss-a", "boss-b", "ready?", false, now))
+	sent(t)(s.Reply("boss-b", "m1", "yes", true, now, nil))
+	if err := s.Undone("m2", now); err != nil {
+		t.Fatal(err)
+	}
+	if ts, err := s.Threads("boss-a", now); err != nil || ts[0].State != ThreadOpen {
+		t.Errorf("threads = %+v, %v; want m1 open", ts, err)
+	}
+	if err := s.Undone("m9", now); err == nil {
+		t.Error("Undone(m9) = nil, want no message")
 	}
 }

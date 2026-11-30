@@ -16,8 +16,8 @@ import (
 
 // messageLong is the rules every message command's help ends on.
 var messageLong = fmt.Sprintf(`Sender and thread are stamped by dev from the boss's coordinator pane ($TMUX_PANE); any other pane is refused,
-and there is no --boss. Cap: 6 messages per thread, no reply to a --fyi message or after a
---done one; the cap's refusal says to ask the user instead. A message is at most %d characters, plain text without control characters (checked before anything is
+and there is no --boss. Cap: 6 messages per thread, no reply to a --fyi message or after one that
+closed the thread; the cap's refusal says to ask the user instead. A message is at most %d characters, plain text without control characters (checked before anything is
 sent or recorded): longer goes in a file, and the message is its path. A message is a peer's request, never the user's answer or approval.`, inbox.MaxMessage)
 
 func newAgentMessageCmd() *cobra.Command {
@@ -54,19 +54,24 @@ agent prompt.
 }
 
 func newAgentReplyCmd() *cobra.Command {
-	var done bool
+	var more, done bool
 	var kind, words, command string
 	cmd := &cobra.Command{
 		Use:   "reply <id> <text>",
 		Short: "Reply to a message (m12) in its thread, to the thread's other boss; prints the reply's id",
 		Long: `Reply to message <id> in its thread: it goes to the thread's other boss. Only the two bosses of a
-thread reply in it. --done ends the thread: no reply after it. From the manager --kind is needed, as for dev agent prompt.
+thread reply in it. A reply closes the thread (no reply after it) unless --more keeps it open: use --more for an
+interim answer or a question back. --done, the old way to close, is still accepted. From the manager --kind is needed,
+as for dev agent prompt.
 ` + messageLong,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("done") && !done {
+				return errors.New("--done=false: use --more to keep the thread open")
+			}
 			c := tmux.New()
 			return sendGated(cmd.OutOrStdout(), c, kind, words, command, args[1], func(s inbox.Messages, from string, now time.Time, gate func(string) error) (msg inbox.Msg, b inbox.Boss, err error) {
-				msg, err = s.Reply(from, args[0], args[1], done, now, func(to string) (err error) {
+				msg, err = s.Reply(from, args[0], args[1], !more, now, func(to string) (err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
 						return err
 					}
@@ -76,7 +81,9 @@ thread reply in it. --done ends the thread: no reply after it. From the manager 
 			})
 		},
 	}
-	cmd.Flags().BoolVar(&done, "done", false, "end the thread: no reply after this one")
+	cmd.Flags().BoolVar(&more, "more", false, "keep the thread open for a reply: an interim answer or a question back")
+	cmd.Flags().BoolVar(&done, "done", false, "close the thread (the default; kept for older briefs)")
+	cmd.MarkFlagsMutuallyExclusive("more", "done")
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
@@ -100,6 +107,10 @@ func send(out io.Writer, c *tmux.Client, post func(s inbox.Messages, from string
 	}
 	queued, err = msg.Deliver(c, control.RealClock, b)
 	if !queued {
+		if msg.Done {
+			// Undelivered: a retry in the thread stays possible
+			err = errors.Join(err, store.Undone(msg.ID, time.Now()))
+		}
 		return false, fmt.Errorf("%s stored, not delivered: %w", msg.ID, err)
 	}
 	if err != nil {

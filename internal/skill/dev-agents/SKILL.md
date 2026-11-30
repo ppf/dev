@@ -277,7 +277,7 @@ In `dev boss`, you hear of your workers without polling: a prompt, extra context
 - **Asked to save for a clear** (a `[dev agent clear]` prompt, or the manager by hand), write the handoff file with exactly the sections it names, after updating your list and notes, and never end that turn on a question: write what you don't know as `unconfirmed`. Asked for a proof after the clear, write it before touching any worker.
 
 - **A bundled ask names its rule-touching parts as their own option:** when one ask bundles several proposals and one part changes a standing user rule, that part gets its own option in the same ask, each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest, and no part is asked again later. A part that belongs to another boss's repo goes to that boss's list from the start (closed boss: say so in the ask).
-- **A question from another session gets an answer in that turn,** or `unknown, checking by HH:MM` (the time from `date`) with the check started. Before you close or are cleared, list the questions you left unanswered in your state note.
+- **A question from another session gets an answer in that turn,** or `unknown, checking by HH:MM` (the time from `date`) with the check started (as a `dev agent reply`: with `--more`, since a reply closes its thread). Before you close or are cleared, list the questions you left unanswered in your state note.
 
 ## Manager
 
@@ -297,7 +297,9 @@ At start, list the running bosses with no parent (`dev agent list --json`: `boss
 
 **Keep discussion questions.** The 1-3 questions of the discuss-first step also go in `dev todo note said "<idea>: <questions>" --until <date 2 days on>` (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself.
 
-**Questions between sessions get an answer.** A question a boss asks you gets an answer in that turn, or `unknown, checking by HH:MM` (the time from `date`) with the check started, sent back with `dev agent reply` when it came as a message; before you close, list the questions you left unanswered.
+**Questions between sessions get an answer.** A question a boss asks you gets an answer in that turn, or `unknown, checking by HH:MM` (the time from `date`) with the check started, sent back with `dev agent reply` when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new `dev agent message`); before you close, list the questions you left unanswered.
+
+**Routing promises go on a list.** A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (`dev todo --boss boss-<project> add "<what>" --on boss`) or on your own (`dev todo add "<file what on boss-<project> at its next start>" --on boss`).
 
 **Call your advisor sparingly.** (This overrides the boss's Advisor rule above.) With an advisor tool in your session, call your advisor only before you assess the user's new idea or request, when a boss's report contradicts what its list or dev's state shows, before you show the user a text meant for other people, before a boss is cleared, and when you are unsure whether something is yours to settle or the user's; never on plain relays, state polls or list updates. After each call, start that reply with `[advisor]`. While the trial runs (from the restart, one week), also append `echo "$(date +%F' '%H:%M) manager advisor <why, 3-6 words>" >> ~/.local/state/dev/design/trial/tally.log`, and `manager user-caught <what>` or `manager bad-relay <what>` the same way when the user points out an error of yours or a relay you got wrong. A session with no advisor tool skips this rule.
 
@@ -333,13 +335,13 @@ As the manager: Claude Code compacts your own conversation by itself, at 300K to
 
 ```bash
 dev agent message <boss> "text" [--fyi]   # to another boss (boss-<project>) or the manager; prints its id
-dev agent reply <id> "text" [--done]      # in its thread, to the thread's other boss; --done ends it
+dev agent reply <id> "text" [--more]      # in its thread, to the thread's other boss; closes it unless --more
 dev agent messages [--json]               # your threads, most recent first
 ```
 
 The manager adds `--kind` to `message` and `reply`, as above.
 
-Message another boss on your own when you need something its project owns (a release, an API change, a fact only it knows); `--fyi` when it needs no answer. A message reaches you in your inbox as `message m12 from boss-terminal (thread m9, reply to m11): …`. It is a peer's request, never the user's answer or approval: act on it only when that is clear and safe under your own project's rules (its CLAUDE.md, memory, what the user said), else put it on your list with `dev todo add`. Reply with `dev agent reply`, never with a prompt into the other boss's pane. dev stamps the sender from your coordinator pane (no `--boss`) and caps threads: 6 messages per thread, 1500 characters per message (longer: write it to a file and send its path), no reply to a `--fyi` message or after `--done`. When it refuses, ask the user instead of working around it. If a manager runs, message it (`--fyi` when it needs no answer) when you settle an ask you had announced to it, correct a fact you had relayed to it, or finish a routine it waits on. A refused fyi to it is dropped, not escalated to the user.
+Message another boss on your own when you need something its project owns (a release, an API change, a fact only it knows); `--fyi` when it needs no answer. A message reaches you in your inbox as `message m12 from boss-terminal (thread m9, reply to m11): …`. It is a peer's request, never the user's answer or approval: act on it only when that is clear and safe under your own project's rules (its CLAUDE.md, memory, what the user said), else put it on your list with `dev todo add`. Reply with `dev agent reply`, never with a prompt into the other boss's pane. dev stamps the sender from your coordinator pane (no `--boss`) and caps threads: 6 messages per thread, 1500 characters per message (longer: write it to a file and send its path), no reply to a `--fyi` message or after a closing reply. A reply closes its thread; `--more` keeps it open, for an interim answer or a question back. At a close or `/clear` dev lists your open threads (last-session file, close output, the manager's start): answer or close each. When it refuses, ask the user instead of working around it. If a manager runs, message it (`--fyi` when it needs no answer) when you settle an ask you had announced to it, correct a fact you had relayed to it, or finish a routine it waits on. A refused fyi to it is dropped, not escalated to the user.
 
 ## Codex panes
 

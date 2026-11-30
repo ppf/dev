@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,7 @@ func TestLastSessionText(t *testing.T) {
 		{Name: "dev-other", Started: at("26.11.2026 18:00")},
 	}
 	msgs := []Msg{{ID: "m845", From: "boss-dev", To: "manager", Text: "Analysis done\nmore", At: at("26.11.2026 17:08").Unix()}}
+	open := []Thread{{ID: "m840", State: ThreadOpen, Messages: []Msg{{ID: "m840", From: "manager", To: "boss-dev", Text: "Release when?\nmore"}}}}
 	want := `# boss-dev: last session
 
 Session 26.11 09:23 → 26.11 20:38, closed. Written by dev at 26.11 20:38, over the session before; your list: dev todo.
@@ -71,10 +73,14 @@ PR #335 · terminal#158
 ## Messages
 - m845 to manager (26.11 17:08): Analysis done
 
+## Open threads
+Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); one waiting on the other boss: ask again or close it.
+- m840 with manager, your turn: Release when?
+
 ## Left from the session before, still open
 - #314 Finding: the board asks to pair
 `
-	if got := LastSessionText("boss-dev", EndedClosed, f, workers, nil, msgs); got != want {
+	if got := LastSessionText("boss-dev", EndedClosed, f, workers, nil, msgs, open); got != want {
 		t.Errorf("text =\n%s\nwant\n%s", got, want)
 	}
 }
@@ -157,7 +163,8 @@ func TestBossStartLastSession(t *testing.T) {
 	}
 }
 
-// The manager's start writes the files of bosses gone without one and names the files there are; none for itself.
+// The manager's start writes the files of bosses gone without one and names the files there are, and its open threads;
+// no file for itself.
 func TestManagerStartLastSession(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	state := t.TempDir()
@@ -197,6 +204,17 @@ func TestManagerStartLastSession(t *testing.T) {
 		}
 		return inner.Run(args...)
 	})
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Post("boss-live", Manager, "Need a pick", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"startup"}`), noHint)
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +233,8 @@ func TestManagerStartLastSession(t *testing.T) {
 	dir, _ := LastSessionDir()
 	if ctx := startContext(t, out); !strings.Contains(ctx, "Bosses' last-session files in "+dir+" (boss-gone)") {
 		t.Errorf("context = %q, want the files named", ctx)
+	} else if !strings.Contains(ctx, "Your open threads: m1 with boss-live, your turn: Need a pick. Answer or close each") {
+		t.Errorf("context = %q, want its open thread", ctx)
 	}
 	if _, err := os.Stat(strings.Replace(path, "boss-gone", Manager, 1)); !os.IsNotExist(err) {
 		t.Errorf("the manager got a file: %v", err)
@@ -243,6 +263,7 @@ func TestBossClosing(t *testing.T) {
 	if _, err := s.Add(todo.Item{Text: "made before the upgrade", On: "boss"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	post(t, c, "manager", "boss-x", "Which release?")
 	undo, err := BossClosing(c, "boss-x", created)
 	if err != nil || undo == nil {
 		t.Fatalf("BossClosing: undo %t, %v", undo != nil, err)
@@ -252,7 +273,8 @@ func TestBossClosing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text := string(data); !strings.Contains(text, ", closed.") || !strings.Contains(text, "- #1 made before the upgrade") {
+	if text := string(data); !strings.Contains(text, ", closed.") || !strings.Contains(text, "- #1 made before the upgrade") ||
+		!strings.Contains(text, "## Open threads\nAnswer or close each") || !strings.Contains(text, "- m1 with manager, your turn: Which release?") {
 		t.Errorf("file =\n%s", text)
 	}
 	if again, err := BossClosing(c, "boss-x", created); err != nil || again != nil {
@@ -313,7 +335,7 @@ func TestSessionWorkersAndMessages(t *testing.T) {
 	if unread == nil || !strings.Contains(unread.Error(), "w-bad") {
 		t.Errorf("unread = %v, want w-bad named", unread)
 	}
-	if text := LastSessionText("boss-x", EndedClosed, f, ws, unread, nil); !strings.Contains(text, "⚠ archive records not read") {
+	if text := LastSessionText("boss-x", EndedClosed, f, ws, unread, nil, nil); !strings.Contains(text, "⚠ archive records not read") {
 		t.Errorf("text without the unread line:\n%s", text)
 	}
 	var names []string
@@ -338,5 +360,93 @@ func TestSessionWorkersAndMessages(t *testing.T) {
 	msgs, err := sessionMessages(c, "boss-x", f)
 	if err != nil || len(msgs) != 1 || msgs[0].From != "manager" {
 		t.Errorf("messages = %+v, %v: want only the manager's in the session", msgs, err)
+	}
+}
+
+// The open threads are those a session is in, from before its session too, none closed, fyi or of other sessions;
+// the manager's own only.
+func TestOpenThreads(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := tmux.NewFake(func(args []string) (string, error) { return "/tmp/tmux-1/default\n", nil })
+	store, err := OpenMessages("/tmp/tmux-1/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	post := func(from, to, text string, fyi bool, at time.Time) {
+		t.Helper()
+		if _, err := store.Post(from, to, text, fyi, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	post("manager", "boss-x", "Old question\nmore", false, now.Add(-48*time.Hour)) // m1: open, from an earlier session
+	post("boss-x", "boss-y", "Closed one", false, now)                             // m2: closed by m3
+	if _, err := store.Reply("boss-y", "m2", "Done", true, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	post("boss-x", "manager", "fyi only", true, now)        // m4: fyi
+	post("boss-y", "manager", "Other's thread", false, now) // m5: not boss-x's
+	post("boss-x", "boss-y", "Still asking", false, now)    // m6: open
+	if _, err := store.Reply("boss-y", "m6", "Partial", false, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	post("boss-x", "boss-z", "Full one", false, now) // m8: full after 5 replies
+	for i := 9; i <= 13; i++ {
+		from := "boss-z"
+		if i%2 == 0 {
+			from = "boss-x"
+		}
+		if _, err := store.Reply(from, "m"+strconv.Itoa(i-1), "more", false, now, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	brief := func(session string) string {
+		t.Helper()
+		ts, err := OpenThreads(c, session, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, th := range ts {
+			out = append(out, th.Brief(session))
+		}
+		return strings.Join(out, "; ")
+	}
+	if got, want := brief("boss-x"), "m6 with boss-y, your turn: Still asking; m1 with manager, your turn: Old question"; got != want {
+		t.Errorf("boss-x open threads = %q, want %q", got, want)
+	}
+	if got, want := brief(Manager), "m5 with boss-y, your turn: Other's thread; m1 with boss-x, waits on boss-x: Old question"; got != want {
+		t.Errorf("manager open threads = %q, want %q", got, want)
+	}
+}
+
+// post stores a message from from to to on the tmux server c reaches.
+func post(t *testing.T, c *tmux.Client, from, to, text string) {
+	t.Helper()
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Post(from, to, text, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The manager's start line names its open threads with no last-session file, and is empty with neither.
+func TestManagerLastLineThreads(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	if line, err := managerLastLine(c, time.Now()); err != nil || line != "" {
+		t.Errorf("nothing open: %q, %v; want none", line, err)
+	}
+	post(t, c, "boss-a", Manager, "Need a pick")
+	line, err := managerLastLine(c, time.Now())
+	if want := "Your open threads: m1 with boss-a, your turn: Need a pick. " + answerOpenThreads +
+		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
+		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
 }
