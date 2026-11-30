@@ -116,8 +116,6 @@ func TestManagerAdoptClose(t *testing.T) {
 	refused(manager, "boss-app still has workers (app-w)", "agent", "close", "boss-app")
 	d.T("kill-session", "-t", "=app-w:")
 	ok(app, "todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait")
-	refused(manager, "boss-app has open asks on its list (#3)", "agent", "close", "boss-app")
-	ok(app, "todo", "done", "3")
 	state(app, "working", working)
 	refused(manager, "boss-app is working", "agent", "close", "boss-app")
 	if _, err := d.Try("has-session", "-t", "=boss-app:"); err != nil {
@@ -132,9 +130,9 @@ func TestManagerAdoptClose(t *testing.T) {
 	if _, err := d.Try("has-session", "-t", "=boss-app:"); err == nil {
 		t.Error("❌ boss-app still there")
 	}
-	// Reopened under its name, it gets its list back
+	// Reopened under its name, it gets its list back, its open ask too (an open ask doesn't block the close)
 	again := session("boss-app", "", true)
-	if list := ok(again, "todo"); !strings.Contains(list, "Before") || !strings.Contains(list, "Pick a name") {
+	if list := ok(again, "todo"); !strings.Contains(list, "Before") || !strings.Contains(list, "Pick a name") || !strings.Contains(list, "Merge #148?") {
 		t.Errorf("❌ boss-app's list after the close:\n%s", list)
 	}
 }

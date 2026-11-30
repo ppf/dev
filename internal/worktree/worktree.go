@@ -194,6 +194,24 @@ func Ahead(wt, ref string) (int, error) {
 	return strconv.Atoi(out)
 }
 
+// Unpushed counts the commits of rev (in wt) that no origin remote-tracking branch has, as of the last fetch.
+func Unpushed(wt, rev string) (int, error) {
+	out, err := gitOutput(wt, "rev-list", "--count", rev, "--not", "--remotes=origin")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(out)
+}
+
+// LocalDefault is origin's default branch as last fetched (origin/HEAD), without a fetch, for an origin that can't be reached.
+func LocalDefault(root string) (string, error) {
+	ref, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return "", fmt.Errorf("no origin/HEAD (git remote set-head origin <default branch> sets it): %w", err)
+	}
+	return ref, nil
+}
+
 // FetchDefault fetches origin into the repo at root and returns origin's default branch (origin/HEAD), e.g. origin/main.
 // Without an origin remote it returns the branch checked out at root, which Ensure branches from then.
 func FetchDefault(root string) (string, error) {

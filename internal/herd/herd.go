@@ -244,7 +244,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`An item on your list that a boss does gets ` + "`dev todo add --on boss-<project>`" + `: your board shows its live ` +
 	`state, or that it's gone; your own task --on boss (the word itself: yours, not a project's boss), one a person owes --waiting-for <who>. A brief you hand a boss says, in ` +
 	`place of a worker's "end your turn with the question as text": "` + bossBriefAsk + `" Close one of your bosses only when the user asks, ` +
-	`with ` + "`dev agent close boss-<project>`" + `: refused unless it is idle with no workers and no open asks left ` +
+	`with ` + "`dev agent close boss-<project>`" + `: refused unless it is idle with no workers left (its open asks stay on its list) ` +
 	`(relay the reason); its list stays. To look at a boss, the user runs ` + "`dev goto boss-<project>`" + `. Your bosses are ` +
 	"`dev agent list --mine`" + `; on start and after a /clear, read ` + "`dev todo --all`" + ` and dev agent list before acting. ` +
 	`Each boss's last session is in its file (` + lastSessionFile + `, written by dev at its close or /clear, after a crash at its next start or yours; your start names them): read a boss's before you hand it work. ` +
