@@ -1036,6 +1036,8 @@ func TestPromptSessionRules(t *testing.T) {
 		"goes to that boss's list from the start (closed boss: say so in the ask)",
 		"before you close or are cleared, list the questions you left unanswered in your state note",
 		"with --more, since a reply closes its thread",
+		"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
+		"Ask bodies are in the user's language",
 	}
 	manager := []string{
 		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
@@ -1045,6 +1047,8 @@ func TestPromptSessionRules(t *testing.T) {
 		"don't re-ask an order the user gave",
 		"sent back with",
 		"reply to the user in the language they type (commits, items and other artefacts keep theirs)",
+		"A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.",
+		"Your own questions go on your list (dev todo ask --boss manager), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.",
 		"or on your own when it has an open item whose text names today (say so in one line; none: only when asked)",
 		`dev todo note said "<idea>: <questions>" --until <date 2 days on>`,
 		"before you close, list the questions you left unanswered",
@@ -1058,6 +1062,8 @@ func TestPromptSessionRules(t *testing.T) {
 		"goes to that boss's list from the start (closed boss: say so in the ask)",
 		"Before you close or are cleared, list the questions you left unanswered in your state note.",
 		"with `--more`, since a reply closes its thread",
+		"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
+		"Ask bodies are in the user's language",
 	}
 	skillManager := []string{
 		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
@@ -1067,6 +1073,8 @@ func TestPromptSessionRules(t *testing.T) {
 		"don't re-ask an order the user gave",
 		"sent back with",
 		"reply to the user in the language they type (commits, items and other artefacts keep theirs)",
+		"A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.",
+		"Your own questions go on your list (`dev todo ask --boss manager`), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.",
 		"or on your own when it has an open item whose text names today (say so in one line; none: only when asked)",
 		"`dev todo note said \"<idea>: <questions>\" --until <date 2 days on>`",
 		"before you close, list the questions you left unanswered",
