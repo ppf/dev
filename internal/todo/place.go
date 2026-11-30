@@ -117,7 +117,7 @@ func (o Owner) place(it Shown) Placement {
 	case sidebar.RankWaiting:
 		return at(sidebar.ColumnWaiting, false)
 	}
-	if it.PRState == PROpen {
+	if it.PRState == PROpen && o.OnWorkers[w.Name] == 0 {
 		return at(sidebar.ColumnReview, false)
 	}
 	return at(sidebar.ColumnProgress, false)

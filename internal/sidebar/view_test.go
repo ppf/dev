@@ -594,8 +594,8 @@ func TestViewBossRollup(t *testing.T) {
 		got = append(got, strings.TrimRight(ansi.Strip(l), " "))
 	}
 	want := []string{
-		"  ● boss                            ×",
-		"    idle · $1.00 · t",
+		"  ◐ boss                            ×",
+		"    working · 2 workers · $1.00 · t",
 		"    1 need you · 2 working · $4.00",
 		"  └ ● w1                            ×",
 		"      waiting · $2.50",
@@ -608,6 +608,25 @@ func TestViewBossRollup(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("rows =\n%q\nwant\n%q", got, want)
+	}
+	if !strings.Contains(f.lines[off+3], WorkersDot) {
+		t.Errorf("boss row %q, want the gold half dot", f.lines[off+3])
+	}
+	// Claude's idle reminder (waiting, no dialog) under working workers: the label, not red
+	reminder := rollupSessions()[:4]
+	reminder[0].State = "waiting"
+	rf := Model{snap: snapshot{width: 40, height: 20, current: "x", sessions: reminder}}.render()
+	if l := rf.lines[rf.header+4]; strings.Contains(l, red) || ansi.Strip(strings.TrimSpace(l)) != "working · 2 workers · $1.00 · t" {
+		t.Errorf("idle reminder line 2 = %q, want the label, not red", l)
+	}
+	if h := Header(reminder[0], 2, 60, false); strings.Contains(h, red) {
+		t.Errorf("idle reminder Header %q is red", h)
+	}
+	// Its dialog's header says the same
+	for on, want := range map[int]string{2: "◐ boss Claude · working · 2 workers · $1.00", 0: "● boss Claude · idle · $1.00"} {
+		if got := strings.TrimSpace(ansi.Strip(Header(rollupSessions()[0], on, 60, false))); got != want {
+			t.Errorf("Header(%d) = %q, want %q", on, got, want)
+		}
 	}
 	if !strings.Contains(f.lines[off+5], red+"1 need you") {
 		t.Errorf("need-you colour: %q", f.lines[off+5])
@@ -716,8 +735,8 @@ func TestViewManagerGroup(t *testing.T) {
 		" SESSIONS                           +",
 		"",
 		"┌─ MANAGER ──────────────────────────",
-		"│ ● manager                         ×",
-		"│   idle",
+		"│ ◐ manager                         ×",
+		"│   working · 1 worker",
 		"│   1 need you · 2 bosses · 4 workers",
 		"│ └ ● m-helper                      ×",
 		"│     idle",
@@ -728,8 +747,8 @@ func TestViewManagerGroup(t *testing.T) {
 		"│ └ ● dev-w1                        ×",
 		"│     idle",
 		"├─ noc ──────────────────────────────",
-		"│ ● boss-noc                        ×",
-		"│   idle",
+		"│ ◐ boss-noc                        ×",
+		"│   working · 1 worker",
 		"│   1 need you · 1 working",
 		"│ └ ● noc-w1                        ×",
 		"│     working",

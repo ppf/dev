@@ -72,6 +72,9 @@ type Agent struct {
 	Deciding bool `json:"deciding,omitempty"`
 	// Wait is its planned wait (dev agent wait-until); omitted when none.
 	Wait *wait.Wait `json:"wait,omitempty"`
+	// WorkersWorking counts a resting boss's working sessions, its whole subtree (sidebar.Rollup.OnWorkers): State stays as
+	// it is (idle, or waiting for Claude's idle reminder); omitted when none, and in its own turn, dialog, ask, planned wait or resume.
+	WorkersWorking int `json:"workers_working,omitempty"`
 	// HideCost is @dev_cost off: text output leaves the cost out, --json keeps cost_usd.
 	HideCost bool `json:"-"`
 }
@@ -139,6 +142,9 @@ type row struct {
 	Socket       string `tmux:"socket_path"`
 	Created      string `tmux:"session_created"`
 	Conversation string `tmux:"@agent_session"`
+	// A boss's own inbox note and rate-limit resume, which rank it as the sidebar does (sidebar.Session.Rank)
+	Note     string `tmux:"@dev_boss_note"`
+	ResumeAt string `tmux:"@dev_resume_at"`
 }
 
 // List returns every session's agent, in tmux's session order; sessions without one are left out.
@@ -230,7 +236,10 @@ func list(c *tmux.Client) ([]Agent, error) {
 			sessions = append(sessions, s)
 			continue
 		}
-		s.Agent, s.State, s.CostUSD, s.HasCost, s.Conversation = a.Label, a.State, a.Cost, a.CostOK, byID[a.Pane.ID].Conversation
+		p := byID[a.Pane.ID]
+		s.Agent, s.State, s.CostUSD, s.HasCost, s.Conversation = a.Label, a.State, a.Cost, a.CostOK, p.Conversation
+		// As the sidebar reads them, so the roll-ups' counts agree
+		s.Deciding, s.Note, s.Resume, s.Wait = agent.Deciding(a.State, p.WaitingFor), p.Note, p.ResumeAt != "", wait.FromOptions(p.WaitUntil, p.WaitReason)
 		sessions = append(sessions, s)
 		ag := Agent{
 			Session: r.Session, Pane: a.Pane.ID, Label: a.Label, State: a.State,
@@ -254,7 +263,11 @@ func list(c *tmux.Client) ([]Agent, error) {
 	}
 	rolls := sidebar.Subtree(sidebar.Order(sessions), nil)
 	for i, a := range agents {
-		switch r := rolls[a.Session]; {
+		r := rolls[a.Session]
+		if r != nil {
+			agents[i].WorkersWorking = r.OnWorkers
+		}
+		switch {
 		case r == nil:
 		case r.CostErr != "":
 			agents[i].CostError = r.CostErr

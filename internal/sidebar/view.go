@@ -100,9 +100,17 @@ func (m Model) render() frame {
 		case asksBoss:
 			dotState = agent.Idle
 		}
-		line := lead + " " + statusDot(s.Agent, dotState) + " " + styled
+		onWorkers := 0
+		if r := rolls[s.Name]; r != nil {
+			onWorkers = r.OnWorkers
+		}
+		dot := statusDot(s.Agent, dotState)
+		if onWorkers > 0 {
+			dot = WorkersDot
+		}
+		line := lead + " " + dot + " " + styled
 		if indent != "" {
-			line = lead + " " + faint + indent + reset + statusDot(s.Agent, dotState) + " " + styled
+			line = lead + " " + faint + indent + reset + dot + " " + styled
 		}
 		vis := 4 + iw + ansi.StringWidth(display)
 		if s.Branch != "" && !s.Named {
@@ -141,6 +149,10 @@ func (m Model) render() frame {
 				body, colour = StatusWord(StatusAsks), gold
 			case asksBoss:
 				body, colour = body+" · "+StatusWord(StatusAsks), gold
+			case onWorkers > 0 && s.Agent == "Claude":
+				body = WorkingLabel(onWorkers)
+			case onWorkers > 0:
+				body += " · " + WorkingLabel(onWorkers)
 			case s.State == "":
 			case s.Agent == "Claude":
 				// Claude is the default agent: its name is left out of the line
@@ -150,7 +162,7 @@ func (m Model) render() frame {
 			}
 			cost, title = s.Cost, s.Title
 		}
-		if s.State == agent.Waiting && !asksBoss || asks {
+		if s.State == agent.Waiting && !asksBoss && onWorkers == 0 || asks {
 			colour = red
 		}
 		// The second line starts under the name, past the indent
@@ -397,6 +409,9 @@ func prColour(state string) string {
 	return faint
 }
 
+// WorkersDot is a resting boss's dot while its workers work (Rollup.OnWorkers): half, gold.
+const WorkersDot = gold + "◐" + reset
+
 // statusDot is the coloured dot for an agent label and state (status_dot).
 func statusDot(label, state string) string {
 	if label == "" && state == "" {
@@ -439,7 +454,7 @@ func hasRollLine(r *Rollup) bool {
 }
 
 // rollLine is a boss's roll-up (Subtree) as its third line in width columns and its display width: the state
-// with its ⚠ (a bare idle or working is left out, the row above says it), what waits on the user, "N need you" and
+// with its ⚠ (a bare idle or working, or a WorkingLabel, is left out: the row above says it), what waits on the user, "N need you" and
 // "N decide" red, "N to do" muted, then its counts (a manager's bosses · workers first), what it and everything under
 // it cost, closed sessions included, and "N on others" last and only whole; the cost goes before the counts do,
 // "N on others" before the cost.
@@ -472,14 +487,17 @@ func rollLine(r *Rollup, width int) (string, int) {
 	n := len(parts)
 	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "no workers" })
 	noWorkers := len(parts) < n
-	// A bare idle or working is the row above's, left out; a held wait or resume ("waiting") it doesn't say
+	// A bare idle or working, or a WorkingLabel, is the row above's, left out; a held wait or resume ("waiting") it doesn't say
 	state := ""
-	if r.Rank != RankNeedsYou && len(parts) > 0 && (parts[0] == "idle" || parts[0] == "working") {
+	if r.Rank != RankNeedsYou && len(parts) > 0 && (parts[0] == "idle" || parts[0] == "working" || parts[0] == WorkingLabel(r.OnWorkers)) {
 		state = parts[0]
 	}
 	stateDropped := state != "" && (len(user) > 0 || !r.Warn)
 	if stateDropped {
 		parts = parts[1:]
+	} else if state != "" && state == WorkingLabel(r.OnWorkers) {
+		// Kept for its ⚠: the count, not the row above's words again
+		parts[0], state = fmt.Sprintf("%d working", r.OnWorkers), ""
 	}
 	lead := 0        // the parts before a manager's bosses and workers
 	byState := false // what waits on the user follows the state
@@ -550,8 +568,12 @@ func rollLine(r *Rollup, width int) (string, int) {
 	}
 	if plain == "" && stateDropped {
 		// Nothing else fits: the state rather than an empty line
-		if noWorkers {
+		switch {
+		case noWorkers:
 			state = "no workers"
+		case state == WorkingLabel(r.OnWorkers):
+			// The count, not the row above's words again
+			state = fmt.Sprintf("%d working", r.OnWorkers)
 		}
 		add(muted, state)
 	}

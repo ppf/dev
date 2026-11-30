@@ -1,6 +1,7 @@
 package todo
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,6 +119,34 @@ func TestSetStatus(t *testing.T) {
 		if got := [2]string{l.Items[i].Status, l.Items[i].StatusOn}; got != want {
 			t.Errorf("item %d = %v, want %v", i+1, got, want)
 		}
+	}
+}
+
+// An item on a boss resting while its workers work is working, with their count, in progress even with its PR open; on
+// a resting boss with none working it stays idle.
+func TestSetStatusBossOnWorkers(t *testing.T) {
+	live := []sidebar.Session{
+		{Name: "manager", ID: "$1", Boss: true, Agent: "Claude", State: agent.Idle},
+		{Name: "boss-dev", ID: "$2", Boss: true, StartedBy: "manager", Agent: "Claude", State: agent.Idle},
+		{Name: "dev-w", ID: "$3", StartedBy: "boss-dev", Agent: "Claude", State: agent.Working},
+		{Name: "boss-ops", ID: "$4", Boss: true, StartedBy: "manager", Agent: "Claude", State: agent.Idle},
+	}
+	l := List{Items: []Shown{
+		{ID: 1, On: "boss-dev", Session: &Session{ID: "$2", Name: "boss-dev"}, PRState: PROpen},
+		{ID: 2, On: "boss-ops", Session: &Session{ID: "$4", Name: "boss-ops"}},
+	}}
+	l.SetStatus(OwnerOf(live, "manager", false))
+	for i, want := range []string{"working boss-dev 1 progress", "idle boss-ops 0 progress"} {
+		it := l.Items[i]
+		if got := fmt.Sprintf("%s %s %d %s", it.Status, it.StatusOn, it.WorkersWorking, it.Column); got != want {
+			t.Errorf("item %d = %q, want %q", it.ID, got, want)
+		}
+	}
+	// Its workers rest: idle, the count cleared, back to Review for its open PR
+	live[2].State = agent.Idle
+	l.SetStatus(OwnerOf(live, "manager", false))
+	if it := l.Items[0]; it.Status != StatusIdle || it.WorkersWorking != 0 || it.Column != sidebar.ColumnReview {
+		t.Errorf("after its workers rest: %s %d %s", it.Status, it.WorkersWorking, it.Column)
 	}
 }
 

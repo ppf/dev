@@ -135,15 +135,16 @@ func newAgentGetCmd() *cobra.Command {
 	return cmd
 }
 
-// printAgents prints agents as a JSON array or as tab-separated rows (state "-" when unknown, cost "-" when unknown or hidden).
+// printAgents prints agents as a JSON array or as tab-separated rows (state "-" when unknown, a resting boss's
+// sidebar.WorkingLabel while its workers work, cost "-" when unknown or hidden).
 func printAgents(out io.Writer, asJSON bool, agents []control.Agent) error {
 	if asJSON {
 		return printJSON(out, agents)
 	}
 	for _, a := range agents {
-		state := a.State
-		if state == "" {
-			state = "-"
+		state := cmp.Or(a.State, "-")
+		if a.WorkersWorking > 0 {
+			state = sidebar.WorkingLabel(a.WorkersWorking)
 		}
 		cost := "-"
 		if a.CostUSD != nil && !a.HideCost {

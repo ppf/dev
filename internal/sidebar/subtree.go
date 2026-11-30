@@ -128,6 +128,7 @@ type Rollup struct {
 	Questions int  // sessions that need the user: dialogs and asks notes no running boss answers (AsksBoss), its own too
 	Decide    int  // asks on its and its bosses' lists
 	Working   int  // sessions under it working
+	OnWorkers int  // Working while the boss's agent rests (idle or waiting, own Rank idle): shown as WorkingLabel, its own state unchanged
 	Waiting   int  // sessions under it in a planned wait or rate-limit resume
 	ToDo      int  // plain items on its and its bosses' lists
 	OnOthers  int  // open items on a worker or a person on its and its bosses' lists
@@ -172,6 +173,9 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 					r.addList(l)
 				}
 			}
+		}
+		if (s.State == agent.Idle || s.State == agent.Waiting) && s.Rank() == RankIdle {
+			r.OnWorkers = r.Working
 		}
 		r.ClosedUSD += s.SpentUSD
 		if r.ClosedUSD > 0 {
@@ -235,7 +239,7 @@ func (r *Rollup) addList(l ListCount) {
 }
 
 // Parts is the roll-up as its line's parts: the state, then the counts, strongest first, each only when non-zero;
-// a working or waiting state is said by its count when it has one, needing the user by "N need you" (sessions) and
+// a working or waiting state is said by its count when it has one (a resting boss's working ones by WorkingLabel), needing the user by "N need you" (sessions) and
 // "N decide" (asks). "· N to do · N on others" come last.
 func (r Rollup) Parts() []string {
 	var ps []string
@@ -249,7 +253,10 @@ func (r Rollup) Parts() []string {
 		count(r.Questions, NeedYouWord)
 		count(r.Decide, DecideWord)
 	case RankWorking:
-		if r.Working == 0 {
+		switch {
+		case r.OnWorkers > 0:
+			ps = append(ps, WorkingLabel(r.OnWorkers))
+		case r.Working == 0:
 			ps = append(ps, "working")
 		}
 	case RankWaiting:
@@ -262,7 +269,7 @@ func (r Rollup) Parts() []string {
 			ps = append(ps, "no workers")
 		}
 	}
-	if r.Rank <= RankWorking {
+	if r.Rank < RankWorking || r.Rank == RankWorking && r.OnWorkers == 0 {
 		count(r.Working, "working")
 	}
 	if r.Rank <= RankWaiting {
@@ -280,6 +287,9 @@ const (
 	DecideWord  = "decide"
 	ToDoWord    = "to do"
 )
+
+// WorkingLabel is a resting boss's state while n of its workers work: "working · 1 worker", "working · 2 workers".
+func WorkingLabel(n int) string { return "working · " + plural(n, "worker", "workers") }
 
 // Text is Parts as one line.
 func (r Rollup) Text() string { return strings.Join(r.Parts(), " · ") }

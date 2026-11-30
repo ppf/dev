@@ -50,7 +50,7 @@ export async function readAgents(run: Run, bin: string): Promise<FleetAgent[]> {
     if (typeof a?.session !== 'string') throw new Error('dev agent list --json printed an agent this mod does not read')
     const isBoss = a.boss === true
     if (!isBoss && a.deciding !== true) return []
-    return [{ session: a.session, project: String(a.project ?? ''), isBoss, state: String(a.state ?? ''), model: String(a.model ?? ''), effort: String(a.effort ?? ''), cost: num(a.cost_total_usd, 'cost_total_usd') ?? num(a.cost_usd, 'cost_usd'), closed: num(a.cost_closed_usd, 'cost_closed_usd'), costError: typeof a.cost_error === 'string' ? a.cost_error : undefined }]
+    return [{ session: a.session, project: String(a.project ?? ''), isBoss, state: String(a.state ?? ''), workersWorking: num(a.workers_working, 'workers_working') ?? 0, model: String(a.model ?? ''), effort: String(a.effort ?? ''), cost: num(a.cost_total_usd, 'cost_total_usd') ?? num(a.cost_usd, 'cost_usd'), closed: num(a.cost_closed_usd, 'cost_closed_usd'), costError: typeof a.cost_error === 'string' ? a.cost_error : undefined }]
   })
 }
 
@@ -77,6 +77,9 @@ export async function readFleet(run: Run, bin: string): Promise<{ fleet: Fleet; 
   const [asks, agents, threads] = await Promise.all([take(() => readAsks(run, bin, errors)), take(() => readAgents(run, bin)), take(() => readThreads(run, bin))])
   return { fleet: { asks, agents, threads }, errors }
 }
+
+/** A resting boss's state while its workers work (dev's sidebar.WorkingLabel): `working · 2 workers`. */
+export const workingLabel = (n: number) => `working · ${n} ${n === 1 ? 'worker' : 'workers'}`
 
 /** `$3.80`. */
 export const cost = (usd: number) => `$${usd.toFixed(2)}`

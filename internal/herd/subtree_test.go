@@ -103,8 +103,8 @@ func TestBossCardsRollUp(t *testing.T) {
 		t.Errorf("tiles = %q, want %q", order, want)
 	}
 	for name, want := range map[string]string{
-		"boss-noc": "▸ ● boss-noc 1 need you · 1 decide · 1 working · 1 to do",
-		"boss-dev": "▸ ● boss-dev 2 working",
+		"boss-noc": "▸ ◐ boss-noc 1 need you · 1 decide · 1 working · 1 to do",
+		"boss-dev": "▸ ◐ boss-dev working · 2 workers",
 		"boss-mag": "▸ ● boss-mag idle · no workers",
 	} {
 		if !strings.HasPrefix(got[name], want) {
@@ -193,7 +193,7 @@ func TestRollUpCaptureWins(t *testing.T) {
 	i := index(s.tiles, "noc-triage")
 	s.tiles[i].deciding, s.tiles[i].sess.State = false, agent.Idle
 	s.rollUp()
-	if noc := s.tiles[index(s.tiles, "boss-noc")]; noc.section() != workingSection || noc.roll.Text() != "1 working" {
+	if noc := s.tiles[index(s.tiles, "boss-noc")]; noc.section() != workingSection || noc.roll.Text() != "working · 1 worker" {
 		t.Errorf("boss-noc: section %d, %q", noc.section(), noc.roll.Text())
 	}
 }
@@ -211,7 +211,7 @@ func TestBossCardWaitingAndWarn(t *testing.T) {
 	m := board4()
 	m.snap = s
 	dev := s.tiles[index(s.tiles, "boss-dev")]
-	if row := ansi.Strip(m.headRow(dev, dev.section(), true, 120)); !strings.Contains(row, "boss-dev  1 working · 1 waiting ⚠") {
+	if row := ansi.Strip(m.headRow(dev, dev.section(), true, 120)); !strings.Contains(row, "◐ boss-dev  working · 1 worker · 1 waiting ⚠") {
 		t.Errorf("folded row = %q", row)
 	}
 	m.folds = map[string]bool{"boss-dev": false}
@@ -321,6 +321,12 @@ func TestRollTextCost(t *testing.T) {
 	r.ClosedUSD = 0
 	if got := ansi.Strip(rollText(r)); got != "1 working · 2 on others · $54.93" {
 		t.Errorf("nothing closed: %q", got)
+	} // A resting boss's label gives way to the shorter count before the count goes
+	r.OnWorkers = 1
+	for w, want := range map[int]string{20: "working · 1 worker", 12: "1 working", 8: "working"} {
+		if got := ansi.Strip(rollFit(r, w)); got != want {
+			t.Errorf("resting boss, %d columns: %q, want %q", w, got, want)
+		}
 	}
 }
 

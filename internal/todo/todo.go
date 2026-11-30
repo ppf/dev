@@ -182,6 +182,8 @@ type Shown struct {
 	// Status and StatusOn are what Owner.Status says, once SetStatus ran
 	Status   string `json:"status,omitempty"`
 	StatusOn string `json:"status_on,omitempty"`
+	// WorkersWorking is a working status's count for a resting boss it's on (Owner.OnWorkers): sidebar.WorkingLabel
+	WorkersWorking int `json:"workers_working,omitempty"`
 	// Now is what its worker is doing now (its sidebar.Session.Doing), once SetStatus ran; "" for none
 	Now string `json:"now,omitempty"`
 	// Note is its worker's latest boss inbox note (sidebar.Session.Note), set with Now

@@ -37,7 +37,7 @@ func handoffTmux(t *testing.T, name, todoHerd, handoff string) *tmux.Client {
 	return tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
 		case "list-panes":
-			return tmux.FormatRow(name, "1", "%1", "/p/boss", "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", ""), nil
+			return tmux.FormatRow(name, "1", "%1", "/p/boss", "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
 		case "display-message":
 			switch args[len(args)-1] {
 			case "#{@dev_boss_pane}":

@@ -39,6 +39,8 @@ type Owner struct {
 	Doing func(sidebar.Session) string
 	// Stopped are the IDs of Workers with no live Claude: desktop app sessions not archived, their process ended
 	Stopped []string
+	// OnWorkers are its worker bosses' working workers by name while they rest (sidebar.Rollup.OnWorkers)
+	OnWorkers map[string]int
 }
 
 // OwnerOf is boss's Owner among the live sessions: its workers are those it started, bosses among them; Unread when an
@@ -54,6 +56,12 @@ func OwnerOf(live []sidebar.Session, boss string, closed bool) Owner {
 	for _, s := range live {
 		if s.Name != boss && sidebar.Names(s.StartedBy, id, boss, true) {
 			o.Workers = append(o.Workers, s)
+		}
+	}
+	if slices.ContainsFunc(o.Workers, func(s sidebar.Session) bool { return s.Boss }) {
+		o.OnWorkers = map[string]int{}
+		for name, r := range sidebar.Subtree(sidebar.Order(live), nil) {
+			o.OnWorkers[name] = r.OnWorkers
 		}
 	}
 	return o
@@ -72,10 +80,11 @@ func OwnerOf(live []sidebar.Session, boss string, closed bool) Owner {
 //   - on a worker whose turn ended on a question as text its running boss answers (sidebar.Session.AsksBoss): asks;
 //   - its linked PR moved: check;
 //   - on a name that is none of o's workers with an agent: waiting, on a person;
-//   - on a worker, by its rank: working, waiting (a planned wait or a rate-limit resume), else idle (an agentless
-//     session too).
+//   - on a worker, by its rank: working, waiting (a planned wait or a rate-limit resume), working for a resting boss
+//     whose workers work (OnWorkers), else idle (an agentless session too).
 //
-// A worker's state is its own (sidebar.Session.Rank): not a boss worker's subtree, nor a WAITING marker in its reply.
+// A worker's state is its own (sidebar.Session.Rank), not a WAITING marker in its reply; a boss worker's subtree only
+// counts while it rests.
 // A stuck note isn't blocked: it outlives the stretch it reports until the turn ends.
 func (o Owner) Status(it Shown) (status, on string) {
 	moved := it.Check != nil && it.Check.Event()
@@ -131,6 +140,9 @@ func (o Owner) Status(it Shown) (status, on string) {
 		return StatusWorking, w.Name
 	case sidebar.RankWaiting:
 		return StatusWaiting, w.Name
+	}
+	if o.OnWorkers[w.Name] > 0 {
+		return StatusWorking, w.Name
 	}
 	return StatusIdle, w.Name
 }
@@ -246,16 +258,20 @@ func (o Owner) worker(it Shown) (sidebar.Session, bool) {
 	return o.Workers[i], true
 }
 
-// SetStatus sets each item's Status and StatusOn (Owner.Status), its Placement (Owner.place), and Now for an item on a live worker.
+// SetStatus sets each item's Status and StatusOn (Owner.Status), its Placement (Owner.place), and Now for an item on
+// a live worker, with WorkersWorking for one working on a resting boss.
 func (l List) SetStatus(o Owner) {
 	for i, it := range l.Items {
 		l.Items[i].Status, l.Items[i].StatusOn = o.Status(it)
 		l.Items[i].Placement = o.place(it)
-		l.Items[i].Now, l.Items[i].Note = "", ""
+		l.Items[i].Now, l.Items[i].Note, l.Items[i].WorkersWorking = "", "", 0
 		switch l.Items[i].Status {
 		case StatusWorking, StatusWaiting, StatusBlocked, StatusAsks, StatusIdle, StatusCheck:
 			if w, ok := o.worker(it); ok && !Own(it.On, it.Session, o.Name) && !OnBoss(it.On, it.Session) {
 				l.Items[i].Now, l.Items[i].Note = w.Doing, w.Note
+				if l.Items[i].Status == StatusWorking {
+					l.Items[i].WorkersWorking = o.OnWorkers[w.Name]
+				}
 				if o.Doing != nil {
 					l.Items[i].Now = o.Doing(w)
 				}
