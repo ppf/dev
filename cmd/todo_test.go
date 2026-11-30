@@ -984,23 +984,24 @@ func TestMarkAskedReopened(t *testing.T) {
 
 func TestTodoNoteCapDrops(t *testing.T) {
 	todoEnv(t)
-	for i := 1; i <= todo.MaxNotes; i++ {
+	run(t, "", "todo", "note", "said", "--until", "2099-01-01", "said 1")
+	for i := 2; i <= todo.MaxNotes; i++ {
 		run(t, "", "todo", "note", "risk", fmt.Sprintf("risk %d", i))
 	}
-	want := fmt.Sprintf("noted n%d\ndropped n1, the oldest at the cap: risk risk 1\n", todo.MaxNotes+1)
+	want := fmt.Sprintf("noted n%d\ndropped n1, the oldest at the cap: said said 1\n", todo.MaxNotes+1)
 	if got := run(t, "", "todo", "note", "risk", "one more"); got != want {
 		t.Errorf("note at the cap = %q, want %q", got, want)
 	}
 }
 
-func TestTodoNoteCapRefusesSaid(t *testing.T) {
+func TestTodoNoteCapRefusesRisk(t *testing.T) {
 	todoEnv(t)
 	for i := 1; i <= todo.MaxNotes; i++ {
-		run(t, "", "todo", "note", "said", "--until", "2099-01-01", fmt.Sprintf("said %d", i))
+		run(t, "", "todo", "note", "risk", fmt.Sprintf("risk %d", i))
 	}
 	_, _, err := execute(t, "", "todo", "note", "risk", "one more")
 	if err == nil || !strings.Contains(err.Error(), "12 notes") {
-		t.Errorf("risk note with only said notes = %v, want a refusal naming 12 notes", err)
+		t.Errorf("risk note with only risk notes = %v, want a refusal naming 12 notes", err)
 	}
 }
 
