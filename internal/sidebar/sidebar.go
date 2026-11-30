@@ -132,7 +132,7 @@ type Origin struct {
 	Pane    string
 }
 
-// frame is one rendered screen: at most height lines, where each session row starts and where its PR tag is.
+// frame is one rendered screen: at most height lines, where each session row starts and where its PR tags and board links are.
 type frame struct {
 	lines  []string
 	rows   []rowStart // display order
@@ -141,10 +141,11 @@ type frame struct {
 	header int       // the line of the SESSIONS header
 }
 
-// link is a clickable PR tag: columns [from, to) of line.
+// link is a clickable PR tag, or a web board (board): columns [from, to) of line.
 type link struct {
 	line, from, to int
 	url            string
+	board          bool
 }
 
 // rowStart is the line a session's name row is drawn on (bash's @sidebar_row_map entry).

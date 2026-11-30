@@ -57,8 +57,8 @@ func (m Model) render() frame {
 	if buttons {
 		header += strings.Repeat(" ", btn-9) + gold + bold + "+" + reset
 	}
-	needs, hits := m.renderNeeds(w, h)
-	f := frame{lines: append(needs, header, ""), needs: hits, header: len(needs)}
+	needs, hits, boards := m.renderNeeds(w, h)
+	f := frame{lines: append(needs, header, ""), needs: hits, links: boards, header: len(needs)}
 
 	if len(m.snap.sessions) == 0 {
 		f.lines = append(f.lines, " "+muted+"No sessions"+reset)
@@ -314,6 +314,8 @@ func (m Model) bottomRow() string {
 		return AlertRow(m.needsErr.Error(), m.snap.width)
 	case m.reload.Flash != "":
 		return " " + green + truncate("↻ dev "+m.reload.Flash, m.snap.width-1) + reset
+	case m.boardsErr != nil && m.todoShown(m.snap.height):
+		return AlertRow(m.boardsErr.Error(), m.snap.width)
 	case m.snap.focused && len(m.snap.sessions) > 0:
 		return hint
 	}
@@ -400,10 +402,10 @@ func hasRollLine(r *Rollup) bool {
 }
 
 // rollLine is a boss's roll-up (Subtree) as its third line in width columns and its display width: the state
-// with its ⚠ (a bare idle or working is left out, the row above says it), what waits on the user as the sidebar's TO
-// DO says it, "N need you" and "N decide" red, "N to do" muted, then its counts (a manager's bosses · workers first),
-// what it and everything under it cost, closed sessions included, and "N on others" last and only whole; the cost
-// goes before the counts do, "N on others" before the cost.
+// with its ⚠ (a bare idle or working is left out, the row above says it), what waits on the user, "N need you" and
+// "N decide" red, "N to do" muted, then its counts (a manager's bosses · workers first), what it and everything under
+// it cost, closed sessions included, and "N on others" last and only whole; the cost goes before the counts do,
+// "N on others" before the cost.
 func rollLine(r *Rollup, width int) (string, int) {
 	var plain, styled string
 	add := func(colour, text string) {

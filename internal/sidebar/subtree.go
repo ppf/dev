@@ -274,7 +274,7 @@ func (r Rollup) Parts() []string {
 }
 
 // The roll lines' count words: "need you" for sessions waiting on the user, "decide" for asks, "to do" for the user's
-// own items; TO DO's headers say "need you" and "mine" (MineWord).
+// own items; the boss pane's TO DO header says "need you" and "mine" (MineWord).
 const (
 	NeedYouWord = "need you"
 	DecideWord  = "decide"

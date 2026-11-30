@@ -107,6 +107,9 @@ type Model struct {
 	needsDone   func(boss string, id int, text string) (string, error)
 	openItem    func(client, boss string, id int, text string) error // dev todo show
 	openBoard   func(client string, bosses []string) error           // dev todo board
+	boards      func() (BoardURLs, error)                            // the web boards' lookup; nil: none
+	boardURLs   BoardURLs                                            // its last result
+	boardsErr   error
 	// The cursor is local: @sidebar_selected_session only names sessions. needKey keeps it on its row across reads.
 	answering          bool   // an answer is running: a second key would send another
 	ticked             string // the key of the row d ticked: it takes no second d until a read shows it gone
@@ -133,19 +136,19 @@ type refreshMsg struct {
 }
 
 // newModel returns the sidebar for pane, before its first refresh.
-func newModel(c *tmux.Client, pane string) Model {
+func newModel(c *tmux.Client, pane string, boards func() (BoardURLs, error)) Model {
 	host, err := os.Hostname()
 	if err != nil {
 		// Only the hostname check in isGenericTitle is lost
 		host = ""
 	}
-	return Model{c: c, pane: pane, host: host, branches: newBranchCache(), prs: newPRCache(c), needsLoad: loadNeeds, needsAnswer: AnswerNeed, needsDone: TickNeed(WhereSidebar), openItem: OpenItem, openBoard: OpenBoard,
+	return Model{c: c, pane: pane, host: host, branches: newBranchCache(), prs: newPRCache(c), needsLoad: loadNeeds, needsAnswer: AnswerNeed, needsDone: TickNeed(WhereSidebar), openItem: OpenItem, openBoard: OpenBoard, boards: boards,
 		reload: selfreload.NewPane(selfreload.Version())}
 }
 
 // Init starts the first refresh at once, as bash refreshed before its first render.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.refresh(), m.readNeeds(true), m.reload.Init())
+	return tea.Batch(m.refresh(), m.readNeeds(true), m.readBoards(), m.reload.Init())
 }
 
 // Update routes refreshes to the model and input to the actions.
@@ -169,6 +172,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tick()
 	case needsTickMsg:
 		return m, m.readNeeds(true)
+	case boardsTickMsg:
+		return m, m.readBoards()
+	case boardsMsg:
+		m.boardURLs, m.boardsErr = msg.urls, msg.err
+		return m, boardsTick()
 	case needsMsg:
 		// A failed read keeps the last lists: the section and SESSIONS stay, the bottom row says why
 		m.needsErr = msg.err

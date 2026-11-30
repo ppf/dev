@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -25,7 +27,7 @@ func newSidebarCmd() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("sidebar: binary path for reload: %w", err)
 			}
-			return sidebar.Run(tmux.New(), pane, exe, os.Args)
+			return sidebar.Run(tmux.New(), pane, exe, os.Args, boardURLs)
 		},
 	}
 	cmd.AddCommand(newSidebarToggleCmd(), newSidebarEnsureCmd(), newCloseWorktreeCmd(), newExitedCmd())
@@ -94,4 +96,32 @@ func newExitedCmd() *cobra.Command {
 			return sidebar.Exited(tmux.New(), args[1])
 		},
 	}
+}
+
+var boardsServed = serve.Served // test seam
+
+// boardURLs are the web boards on this Mac's dev serves: loopback and tailnet; none answering is no error.
+func boardURLs() (sidebar.BoardURLs, error) {
+	var b sidebar.BoardURLs
+	dir, err := authDir()
+	if err != nil {
+		return b, fmt.Errorf("web boards: %w", err)
+	}
+	live, err := boardsServed(dir, ownIP, time.Second)
+	if errors.Is(err, serve.ErrNotRunning) {
+		return b, nil
+	}
+	if err != nil {
+		return b, fmt.Errorf("web boards: %w", err)
+	}
+	for _, r := range live {
+		url := "http://" + r.Addr.String() + "/"
+		switch _, kind, _ := serve.Check(r.Addr.String()); {
+		case kind == serve.Loopback && b.Mac == "":
+			b.Mac = url
+		case kind == serve.Tailnet && b.Tailnet == "":
+			b.Tailnet = url
+		}
+	}
+	return b, nil
 }

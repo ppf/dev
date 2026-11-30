@@ -12,9 +12,9 @@ import (
 // Run shows the sidebar in pane until the process is killed (its pane closes) or Ctrl-C. When a new release
 // of exe is installed it re-execs itself with args at an idle point (same pid, same pane); an exec that fails
 // keeps this version running, the error on the bottom row. It never returns to reload.
-func Run(c *tmux.Client, pane, exe string, args []string) error {
+func Run(c *tmux.Client, pane, exe string, args []string, boards func() (BoardURLs, error)) error {
 	o := selfreload.Options{Exe: exe, Own: selfreload.Version(), Tmux: c}
-	if err := selfreload.RunPane(newModel(c, pane), func(m *Model) *selfreload.Pane { return &m.reload }, o, args, nil); err != nil {
+	if err := selfreload.RunPane(newModel(c, pane, boards), func(m *Model) *selfreload.Pane { return &m.reload }, o, args, nil); err != nil {
 		return fmt.Errorf("sidebar: %w", err)
 	}
 	return nil

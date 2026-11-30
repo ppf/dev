@@ -7,7 +7,7 @@ import (
 )
 
 // handleKey runs a key on the focused sidebar: j/k/↑/↓ move (wrapping), ⏎ switch, q back,
-// d/+ picker, x kill, r rename, o open PR, ctrl+c quit.
+// d/+ picker, x kill, r rename, o open PR, n TO DO, b board, ctrl+c quit.
 func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	c, client, current := m.c, m.client(), m.snap.current
 	target := m.selected
@@ -21,6 +21,8 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.String() {
 	case "n":
 		return m.enterNeeds(), nil
+	case "b":
+		return m.board()
 	case "j", "down":
 		return m.moveSelection(client, target, 1), nil
 	case "k", "up":
@@ -60,6 +62,9 @@ func (m Model) handleMouse(ms tea.MouseMsg) (tea.Model, tea.Cmd) {
 	f := m.render()
 	for _, l := range f.links {
 		if ms.Y == l.line && ms.X >= l.from && ms.X < l.to {
+			if l.board {
+				return m, m.runAction(client, func() error { return openURL(l.url) })
+			}
 			return m, m.runAction(client, func() error { return m.prs.open(l.url) })
 		}
 	}
