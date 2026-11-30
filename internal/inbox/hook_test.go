@@ -450,7 +450,7 @@ func TestWorkerHookFinishedWhole(t *testing.T) {
 			if !ok {
 				t.Fatalf("note = %q, want a file path", got)
 			}
-			if want := string([]rune(strings.TrimSpace(tt.last))[:maxFinished]) + "… (whole note, "; !strings.HasPrefix(head, want) {
+			if want := string([]rune(strings.Join(strings.Fields(tt.last), " "))[:maxFinished]) + "… (whole note, "; !strings.HasPrefix(head, want) {
 				t.Errorf("line starts %q, want the first %d characters then the file", head, maxFinished)
 			}
 			if body, err := os.ReadFile(strings.TrimSuffix(path, ")")); err != nil || string(body) != tt.last+"\n" {

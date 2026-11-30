@@ -357,7 +357,7 @@ func clean(s string) string {
 	return s
 }
 
-// spill keeps a finished note within maxFinished: past it the line holds its first maxFinished characters and the path of a file in the inbox's
+// spill keeps a finished note's line to maxFinished characters plus a path suffix: past it the line holds its first maxFinished characters and the path of a file in the inbox's
 // notes directory with the whole message (its original line breaks kept), named by it so a repeat writes the same file.
 func (b Box) spill(n Note) (string, error) {
 	r := []rune(n.Text)
