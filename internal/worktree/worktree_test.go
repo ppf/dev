@@ -1,12 +1,16 @@
 package worktree
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/tmux"
 )
 
 // sandbox keeps the user's git config (hooks, signing) away from both the test helpers and the code under test.
@@ -380,15 +384,54 @@ func TestRemove(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(wt, "dirty.txt"), "uncommitted")
 
-	if err := Remove(root, wt); err != nil {
+	// The "server" is this test process, working in a subdirectory of wt
+	sub := filepath.Join(wt, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+	server := tmux.NewFake(func([]string) (string, error) { return strconv.Itoa(os.Getpid()), nil })
+	if err := Remove(server, root, wt); err == nil || !strings.Contains(err.Error(), "the tmux server works in "+sub) || !exists(wt) {
+		t.Errorf("Remove with the server inside = %v, want refused and kept", err)
+	}
+	// Given through a symlink: lsof reports the real path
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(filepath.Dir(wt), link); err != nil {
+		t.Fatal(err)
+	}
+	if err := Remove(server, root, filepath.Join(link, filepath.Base(wt))); err == nil || !exists(wt) {
+		t.Errorf("Remove through a symlink with the server inside = %v, want refused and kept", err)
+	}
+	// A sibling whose name starts with wt's isn't inside it
+	sibling := wt + "-2"
+	if err := os.Mkdir(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sibling)
+	if err := ServerOutside(server, wt); err != nil {
+		t.Errorf("server in sibling %s: %v, want allowed", sibling, err)
+	}
+	t.Chdir(wd)
+
+	if err := Remove(server, root, wt); err != nil {
 		t.Fatal(err)
 	}
 	if exists(wt) || strings.Contains(git(t, root, "worktree", "list", "--porcelain"), wt) {
 		t.Error("worktree not removed")
 	}
-	if err := Remove(root, wt); err == nil || !strings.Contains(err.Error(), "is not a working tree") {
+	if err := Remove(noServer(), root, wt); err == nil || !strings.Contains(err.Error(), "is not a working tree") {
 		t.Errorf("second Remove err = %v, want git's message", err)
 	}
+}
+
+func noServer() *tmux.Client {
+	return tmux.NewFake(func([]string) (string, error) {
+		return "", &tmux.Error{Stderr: "no server running on /tmp/x", Err: errors.New("exit status 1")}
+	})
 }
 
 func TestDirty(t *testing.T) {
@@ -457,7 +500,7 @@ func TestMerged(t *testing.T) {
 	if _, err := Merged(wt, "origin/nope"); err == nil {
 		t.Error("Merged with an unknown ref: no error")
 	}
-	if err := Remove(root, wt); err != nil {
+	if err := Remove(noServer(), root, wt); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("git", "-C", root, "branch", "-d", "feat").CombinedOutput(); err == nil {

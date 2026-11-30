@@ -46,6 +46,11 @@ func CloseWorktree(c *tmux.Client, a CloseArgs, out io.Writer, readKey func() (b
 	}
 	switch key {
 	case 'y', 'Y':
+		// Before the kill: the worktree would have to stay anyway
+		if err := worktree.ServerOutside(c, a.Worktree); err != nil {
+			showMessage(c, a.Client, "❌ "+err.Error())
+			return nil
+		}
 		order, err := LoadOrder(c)
 		if err != nil {
 			return err
@@ -76,7 +81,7 @@ func CloseWorktree(c *tmux.Client, a CloseArgs, out io.Writer, readKey func() (b
 
 // removeWorktree removes a.Worktree and reports the outcome on a.Client; false means it failed.
 func removeWorktree(c *tmux.Client, a CloseArgs, name string) bool {
-	if err := worktree.Remove(a.MainRoot, a.Worktree); err != nil {
+	if err := worktree.Remove(c, a.MainRoot, a.Worktree); err != nil {
 		showMessage(c, a.Client, "❌ worktree remove failed: "+err.Error())
 		return false
 	}

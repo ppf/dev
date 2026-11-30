@@ -944,8 +944,8 @@ func TestWritePrompt(t *testing.T) {
 
 // The coordinator runs through an interactive login shell, so claude resolves on the user's PATH like a worker's.
 func TestViaLoginShell(t *testing.T) {
-	got := viaLoginShell("/bin/zsh", []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
-	want := []string{"/bin/zsh", "-l", "-i", "-c", `exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
+	got := viaLoginShell("/bin/zsh", "/it's/wt", []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
+	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -955,7 +955,7 @@ func TestViaLoginShell(t *testing.T) {
 func TestCoordinatorCmdRefusesNonPosixShell(t *testing.T) {
 	for shell, ok := range map[string]bool{"/bin/zsh": true, "/usr/bin/bash": true, "/opt/homebrew/bin/fish": false, "": false} {
 		c := tmux.NewFake(func([]string) (string, error) { return shell + "\n", nil })
-		cmd, err := coordinatorCmd(c, "boss-p")
+		cmd, err := coordinatorCmd(c, "boss-p", "/p")
 		if ok && (err != nil || cmd[0] != shell) || !ok && (err == nil || !strings.Contains(err.Error(), "not a POSIX shell")) {
 			t.Errorf("shell %q: %q, %v", shell, cmd, err)
 		}
@@ -971,11 +971,16 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 			if slices.Contains(args, "show-option") {
 				return shell + "\n", nil
 			}
+			if slices.Contains(args, "#{pane_current_path}") {
+				return "/restored\n", nil
+			}
 			return "", nil
 		})
 		err := Adopt(c, "boss-p", "%1", "%2", nil)
-		respawned := slices.ContainsFunc(ran, func(r string) bool { return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c exec ") })
-		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 1 {
+		respawned := slices.ContainsFunc(ran, func(r string) bool {
+			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && exec ")
+		})
+		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 2 {
 			t.Errorf("shell %q: err %v, ran %q", shell, err, ran)
 		}
 	}
@@ -1007,7 +1012,7 @@ func TestManagerArgvFitsTmux(t *testing.T) {
 	path := "/" + strings.Repeat("p", 99)
 	for _, session := range []string{Manager, SessionName(strings.Repeat("p", 30))} {
 		argv := slices.Concat([]string{"new-session", "-d", "-x", "200", "-y", "50", "-s", session, "-c", path, "-n", "Boss", "-PF", "#{pane_id}"},
-			viaLoginShell(path+"/zsh", slices.Concat([]string{path, "pty-wrap", "--"}, coordinatorArgv(session, path, path+"/prompts/manager-0123456789ab.md", 300000))))
+			viaLoginShell(path+"/zsh", path, slices.Concat([]string{path, "pty-wrap", "--"}, coordinatorArgv(session, path, path+"/prompts/manager-0123456789ab.md", 300000))))
 		size := 0
 		for _, a := range argv {
 			size += len(a) + 1
