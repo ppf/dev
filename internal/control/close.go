@@ -223,17 +223,26 @@ func CloseBoss(c *tmux.Client, pane string, a Agent) error {
 	if a.StartedBy != own {
 		return fmt.Errorf("%s wasn't started or adopted by this session (%s), but by %q: close only your own bosses", a.Session, own, a.StartedBy)
 	}
+	if err := bossClosable(c, a); err != nil {
+		return err
+	}
 	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
 		return err
 	}
-	if err := settled(c, a); err != nil {
-		return err
-	}
-	if err := bossEmpty(c, a); err != nil {
+	// Again: the boss may have taken a prompt during the wait
+	if err := bossClosable(c, a); err != nil {
 		return err
 	}
 	_, err = kill(c, a.Session, own, sidebar.Ended{})
 	return err
+}
+
+// bossClosable refuses a working, deciding or hookless boss a, or one bossEmpty refuses.
+func bossClosable(c *tmux.Client, a Agent) error {
+	if err := settled(c, a); err != nil {
+		return err
+	}
+	return bossEmpty(c, a)
 }
 
 // bossEmpty refuses boss a while a session it started is left or its list has an open ask.

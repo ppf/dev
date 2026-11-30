@@ -124,12 +124,23 @@ func (r *rig) withTmux(canary bool) *rig {
 		case args[0] == "if-shell" && args[1] == "-F":
 			m := casCond.FindStringSubmatch(args[2])
 			set := strings.Fields(args[3])
-			if m == nil || len(set) != 4 || set[0] != "set-option" || set[1] != "-g" {
+			switch {
+			case m == nil || len(set) < 3 || set[0] != "set-option":
+				return "", errors.New("unexpected if-shell " + strings.Join(args[2:], " "))
+			case r.opts[m[1]] != m[2]:
+			case set[1] == "-g" && len(set) == 4:
+				r.opts[set[2]] = set[3]
+			case set[1] == "-gu" && len(set) == 3:
+				delete(r.opts, set[2])
+			default:
 				return "", errors.New("unexpected if-shell " + strings.Join(args[2:], " "))
 			}
-			if r.opts[m[1]] == m[2] {
-				r.opts[set[2]] = set[3]
+		case args[0] == "show-options" && len(args) == 2:
+			var b strings.Builder
+			for k, v := range r.opts {
+				fmt.Fprintf(&b, "%s %q\n", k, v)
 			}
+			return b.String(), nil
 		case args[0] == "list-panes" && args[1] == "-a":
 			var ids []string
 			for id := range r.panes {
@@ -809,8 +820,8 @@ func TestCanaryTakeOver(t *testing.T) {
 		if err := Exec(rb, []string{"dev"}); err != nil {
 			t.Fatal(err)
 		}
-		if got := b.opts[canaryOption(newV)]; got != b.claimOf() {
-			t.Fatalf("claim %q, want %q (taken over)", got, b.claimOf())
+		if got := b.opts[canaryOption(newV)]; got != b.claimOf()+takeOverMark {
+			t.Fatalf("claim %q, want %q (taken over)", got, b.claimOf()+takeOverMark)
 		}
 		if v, _ := envValue(b.execs[0], envCanary); v != newV {
 			t.Fatalf("taking-over exec %s=%q, want %q", envCanary, v, newV)
@@ -870,8 +881,8 @@ func TestCanaryTakeOver(t *testing.T) {
 		if err := Exec(rc, []string{"dev"}); !errors.Is(err, ErrNotNow) {
 			t.Fatalf("second take-over Exec = %v, want ErrNotNow", err)
 		}
-		if got := b.opts[canaryOption(newV)]; got != b.claimOf() || len(c.execs) != 0 {
-			t.Fatalf("claim %q (%d execs by the second), want %q and none", got, len(c.execs), b.claimOf())
+		if got := b.opts[canaryOption(newV)]; got != b.claimOf()+takeOverMark || len(c.execs) != 0 {
+			t.Fatalf("claim %q (%d execs by the second), want b's and none", got, len(c.execs))
 		}
 	})
 	t.Run("claim changed before the take-over lands", func(t *testing.T) {
@@ -891,24 +902,49 @@ func TestCanaryTakeOver(t *testing.T) {
 			t.Fatalf("claim %q, want the other pane's kept", got)
 		}
 	})
-	t.Run("live claim taken over by another: the wait starts again", func(t *testing.T) {
-		_, b := canaryAt(t)
+	t.Run("a take-over is never taken over: a failing release stops at two panes", func(t *testing.T) {
+		a, b := canaryAt(t)
 		c := b.clone(t)
-		for range canaryStalePolls - 1 {
-			b.wantNone(t)
-			c.wantNone(t)
-		}
+		deadPids(t, a.w.pid)
 		takesOver(t, b)
-		if rc, ok := c.step(t); ok {
-			t.Fatalf("Ready %q on a fresh take-over's claim", rc.Version)
-		}
-		for range canaryStalePolls - 2 {
+		deadPids(t, a.w.pid, b.w.pid)
+		for range canaryStalePolls + 1 {
 			c.wantNone(t)
 		}
-		if got := c.opts[canaryOption(newV)]; got != b.claimOf() {
-			t.Fatalf("claim %q, want %q kept for a full wait", got, b.claimOf())
+		if len(c.warns) != 1 || !strings.Contains(c.warns[0].Error(), "already taken over once") {
+			t.Fatalf("warns %v, want one naming the held take-over", c.warns)
 		}
-		takesOver(t, c)
+	})
+	t.Run("the replaced canary's failed exec keeps the take-over's claim", func(t *testing.T) {
+		a := newRig(t).withTmux(true)
+		b := a.clone(t)
+		ra, _ := a.step(t)
+		a.w.execve = func(string, []string, []string) error {
+			deadPids(t, a.w.pid) // a stalled here long enough for b to take over
+			takesOver(t, b)
+			return errors.New("exec format error")
+		}
+		if err := Exec(ra, []string{"dev"}); err == nil {
+			t.Fatal("Exec succeeded, want the exec error")
+		}
+		if got := a.opts[canaryOption(newV)]; got != b.claimOf()+takeOverMark {
+			t.Fatalf("claim %q, want b's take-over kept", got)
+		}
+	})
+	t.Run("a canary that reloaded again retires its older claim", func(t *testing.T) {
+		r := newRig(t).withTmux(true)
+		other := r.clone(t)
+		r.w.o.Own = newV
+		r.opts[canaryOption(oldV)] = r.claimOf()
+		r.opts[canaryOption("v0.9.0")] = other.claimOf()
+		r.opts[canaryOption(newV)] = r.claimOf()
+		r.w.retireOwn()
+		if _, set := r.opts[canaryOption(oldV)]; set {
+			t.Fatal("own older claim kept")
+		}
+		if r.opts[canaryOption("v0.9.0")] != other.claimOf() || r.opts[canaryOption(newV)] != r.claimOf() {
+			t.Fatalf("claims %v, want another pane's and this version's kept", r.opts)
+		}
 	})
 	t.Run("claim made outside tmux", func(t *testing.T) {
 		r := newRig(t).withTmux(true)
@@ -996,6 +1032,21 @@ func TestWaitCanary(t *testing.T) {
 		said := run(t, c)
 		if len(said) != 2 || !strings.Contains(said[1], "closing anyway") || slept != canaryWaitMax {
 			t.Fatalf("said %q after %v, want the bound line after %v", said, slept, canaryWaitMax)
+		}
+	})
+	t.Run("claim of a confirmed version: no wait", func(t *testing.T) {
+		deadPids(t)
+		c, _ := server(map[string]string{name: "7:%1", optOK: newV}, nil)
+		if said := run(t, c); len(said) != 0 || slept != 0 {
+			t.Fatalf("said %q after %v, want no wait", said, slept)
+		}
+	})
+	t.Run("no tmux server: no wait", func(t *testing.T) {
+		c := tmux.NewFake(func([]string) (string, error) {
+			return "", &tmux.Error{Stderr: "no server running on /tmp/x", Err: errors.New("exit status 1")}
+		})
+		if err := WaitCanary(c, "s", func(string) {}); err != nil {
+			t.Fatal(err)
 		}
 	})
 	t.Run("tmux errors refuse the close", func(t *testing.T) {

@@ -23,6 +23,9 @@ var sleep = time.Sleep
 // one if it gives up.
 func WaitCanary(c *tmux.Client, session string, say func(string)) error {
 	out, err := c.Run("list-panes", "-s", "-t", tmux.SessionTarget(session), "-F", "#{pane_id}")
+	if tmux.IsNoServer(err) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("selfreload: canary check of %s: %w", session, err)
 	}
@@ -55,13 +58,16 @@ func canaryIn(c *tmux.Client, panes []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	okd := ""
 	for line := range strings.Lines(out) {
-		name, value, _ := strings.Cut(strings.TrimSpace(line), " ")
-		if !strings.HasPrefix(name, optCanary) {
-			continue
+		if v, found := strings.CutPrefix(strings.TrimSpace(line), optOK+" "); found {
+			okd = canaryOption(strings.Trim(v, `"`))
 		}
-		pid, pane, ok := parseClaim(strings.Trim(value, `"`))
-		if ok && slices.Contains(panes, pane) && alive(pid) {
+	}
+	for name, claim := range claims(out) {
+		cl, ok := parseClaim(claim)
+		// A claim whose version is already confirmed is left from an unset that failed
+		if ok && name != okd && slices.Contains(panes, cl.pane) && alive(cl.pid) {
 			return name, nil
 		}
 	}

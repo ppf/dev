@@ -59,7 +59,8 @@ func TestCanaryTakeOverRealTmux(t *testing.T) {
 	if _, err := c.Run("kill-session", "-t", tmux.SessionTarget("canary")); err != nil {
 		t.Fatal(err)
 	}
-	pid, _, _ := parseClaim(claim)
+	cl, _ := parseClaim(claim)
+	pid := cl.pid
 	for deadline := time.Now().Add(5 * time.Second); alive(pid); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatalf("pid %d still runs after its session was killed", pid)
@@ -71,7 +72,7 @@ func TestCanaryTakeOverRealTmux(t *testing.T) {
 	if err := w.claim(v); err != nil {
 		t.Fatal(err)
 	}
-	mine := fmt.Sprintf("%d:%%99", w.pid)
+	mine := fmt.Sprintf("%d:%%99", w.pid) + takeOverMark
 	if got, _ := w.option(canaryOption(v)); got != mine {
 		t.Fatalf("claim %q, want %q", got, mine)
 	}
