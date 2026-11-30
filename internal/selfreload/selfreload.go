@@ -258,7 +258,8 @@ func (w *watcher) decide(ctx context.Context, fi os.FileInfo) (string, error) {
 	return v, nil
 }
 
-// mayGo applies the canary: go when not taking part, when the ok mark names v, or while no pane claimed v.
+// mayGo applies the canary: go when not taking part, when the ok mark names v, while no pane claimed v, or when
+// the claim is stale.
 func (w *watcher) mayGo(v string) bool {
 	if !w.o.Canary || w.o.Tmux == nil {
 		return true

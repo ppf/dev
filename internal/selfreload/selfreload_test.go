@@ -891,6 +891,44 @@ func TestCanaryTakeOver(t *testing.T) {
 			t.Fatalf("claim %q, want the other pane's kept", got)
 		}
 	})
+	t.Run("live claim taken over by another: the wait starts again", func(t *testing.T) {
+		_, b := canaryAt(t)
+		c := b.clone(t)
+		for range canaryStalePolls - 1 {
+			b.wantNone(t)
+			c.wantNone(t)
+		}
+		takesOver(t, b)
+		if rc, ok := c.step(t); ok {
+			t.Fatalf("Ready %q on a fresh take-over's claim", rc.Version)
+		}
+		for range canaryStalePolls - 2 {
+			c.wantNone(t)
+		}
+		if got := c.opts[canaryOption(newV)]; got != b.claimOf() {
+			t.Fatalf("claim %q, want %q kept for a full wait", got, b.claimOf())
+		}
+		takesOver(t, c)
+	})
+	t.Run("claim made outside tmux", func(t *testing.T) {
+		r := newRig(t).withTmux(true)
+		r.opts[canaryOption(newV)] = "555:"
+		r.wantNone(t)
+		deadPids(t, 555)
+		takesOver(t, r)
+	})
+	t.Run("a claim the compare can't hold: never taken over", func(t *testing.T) {
+		r := newRig(t).withTmux(true)
+		r.opts[canaryOption(newV)] = "1:%1}"
+		deadPids(t, 1)
+		rr, ok := r.step(t)
+		if !ok {
+			t.Fatal("no Ready on a dead canary's claim")
+		}
+		if err := Exec(rr, []string{"dev"}); !errors.Is(err, ErrNotNow) || len(r.execs) != 0 {
+			t.Fatalf("Exec = %v (%d execs), want ErrNotNow and no exec", err, len(r.execs))
+		}
+	})
 	t.Run("the old canary still confirms a taken-over claim", func(t *testing.T) {
 		a, b := canaryAt(t)
 		deadPids(t, a.w.pid)
@@ -958,6 +996,20 @@ func TestWaitCanary(t *testing.T) {
 		said := run(t, c)
 		if len(said) != 2 || !strings.Contains(said[1], "closing anyway") || slept != canaryWaitMax {
 			t.Fatalf("said %q after %v, want the bound line after %v", said, slept, canaryWaitMax)
+		}
+	})
+	t.Run("tmux errors refuse the close", func(t *testing.T) {
+		for _, fail := range []string{"list-panes", "show-options"} {
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == fail {
+					return "", errors.New("boom")
+				}
+				return "%1\n", nil
+			})
+			err := WaitCanary(c, "s", func(string) {})
+			if err == nil || !strings.Contains(err.Error(), "canary check of s") {
+				t.Fatalf("%s failing: %v, want a canary check error", fail, err)
+			}
 		}
 	})
 	for _, tc := range []struct{ desc, claim string }{

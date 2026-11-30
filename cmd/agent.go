@@ -896,7 +896,7 @@ Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
 branch force-deleted. A reload canary running in it (a pane first on a release just installed) is waited for up to 40 s
-first, so the other panes don't wait for it.
+first, so it can confirm the release rather than the others starting a new canary; a boss's close waits the same way.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
 unless it is idle, no session it started is left and its to do list has no open ask; its list stays. It prints the
 open message threads it leaves (--json: open_threads).`,
