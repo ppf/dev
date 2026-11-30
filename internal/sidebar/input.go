@@ -7,7 +7,7 @@ import (
 )
 
 // handleKey runs a key on the focused sidebar: j/k/↑/↓ move (wrapping), ⏎ switch, q back,
-// d/+ picker, x kill, r rename, o open PR, n TO DO, b board, ctrl+c quit.
+// d/+ picker, x kill, r rename, o open PR, n TO DO, b board, B popup board, K web board, ctrl+c quit.
 func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	c, client, current := m.c, m.client(), m.snap.current
 	target := m.selected
@@ -23,6 +23,10 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.enterNeeds(), nil
 	case "b":
 		return m.board()
+	case "B":
+		return m.popupBoard()
+	case "K":
+		return m.webBoard()
 	case "j", "down":
 		return m.moveSelection(client, target, 1), nil
 	case "k", "up":

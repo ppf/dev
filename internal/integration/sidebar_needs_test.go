@@ -122,3 +122,37 @@ func TestSidebarNeedsYouTick(t *testing.T) {
 	waitFor(t, "Call Vince gone", func() bool { return !strings.Contains(d.T("capture-pane", "-p", "-t", sidebar), "Call Vince") })
 	t.Logf("sidebar, after:\n%s", d.T("capture-pane", "-p", "-t", sidebar))
 }
+
+// B on the sidebar opens the board popup on the attached client while a boss's tmux board exists; b goes to the tmux board.
+func TestSidebarPopupBoard(t *testing.T) {
+	d := actServer(t)
+	pane, _, dev := needsBoss(t, d)
+	dev("todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait")
+	previews := d.T("split-window", "-t", pane, "-h", "-l", "90", "-PF", "#{pane_id}", devBin+" boss --previews")
+	d.T("set-option", "-p", "-t", pane, "@dev_boss_pane", "coordinator")
+	d.T("set-option", "-p", "-t", previews, "@dev_boss_pane", "previews")
+	sidebar := actEnsure(d, "boss-a")
+	waitScreen(t, d.server, sidebar, "TO DO  Mac off · Tailscale off")
+	out := newServer(t, "")
+	out.T("new-session", "-d", "-s", "out", "-x", "160", "-y", "40")
+	out.T("send-keys", "-t", "out", "TMUX= tmux -L "+d.socket+" attach -t boss-a", "Enter")
+	waitFor(t, "the client attached", func() bool {
+		c, _ := d.Try("list-clients", "-F", "#{client_session}")
+		return strings.Contains(c, "boss-a")
+	})
+	d.T("select-pane", "-t", sidebar)
+	d.T("send-keys", "-t", sidebar, "B")
+	waitScreen(t, out, "out", "TO DO board")
+	t.Logf("B popup:\n%s", out.T("capture-pane", "-p", "-t", "out"))
+	out.T("send-keys", "-t", "out", "Escape")
+	waitFor(t, "popup closed", func() bool { return !strings.Contains(out.T("capture-pane", "-p", "-t", "out"), "TO DO board") })
+	d.T("set-option", "-g", "display-time", "5000")
+	d.T("send-keys", "-t", sidebar, "K")
+	waitScreen(t, out, "out", "Mac web board is off")
+	d.T("send-keys", "-t", sidebar, "b")
+	waitScreen(t, d.server, previews, "1 ★ Merge   2 Wait")
+	waitFor(t, "the board focused", func() bool { return d.T("display", "-t", previews, "-p", "#{pane_active}") == "1" })
+	if strings.Contains(out.T("capture-pane", "-p", "-t", "out"), "TO DO board") {
+		t.Error("❌ b opened the popup")
+	}
+}

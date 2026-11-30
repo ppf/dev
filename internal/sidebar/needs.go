@@ -451,6 +451,11 @@ func (m Model) board() (tea.Model, tea.Cmd) {
 	if b, _ := m.onBoard(); b != "" {
 		return m.gotoBoard(b)
 	}
+	return m.popupBoard()
+}
+
+// popupBoard opens the board popup (dev todo board) for every boss's list, wherever the sidebar is.
+func (m Model) popupBoard() (tea.Model, tea.Cmd) {
 	client, open := m.client(), m.openBoard
 	return m, m.runAction(client, func() error { return open(client, nil) })
 }
@@ -653,7 +658,7 @@ func (m *Model) fixNeeds() {
 
 // handleNeedsKey: j/k move, ⏎ opens a row, then goes to its session, 1-9 answers an open ask, d ticks the user's card
 // (Tickable), space opens a list item in its popup (dev todo show), b goes to the board (board),
-// esc/q leaves.
+// B opens the board popup, K the Mac web board, esc/q leaves.
 func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rows := m.needRows()
 	if m.needIdx >= len(rows) || rows[m.needIdx].key() != m.needKey {
@@ -697,6 +702,10 @@ func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.runAction(client, func() error { return open(client, row.Boss, row.ID, row.Text) })
 	case "b":
 		return m.board()
+	case "B":
+		return m.popupBoard()
+	case "K":
+		return m.webBoard()
 	case "d":
 		if !row.Tickable() {
 			showMessage(m.c, m.client(), "d ticks your own item, not an ask")
@@ -972,6 +981,7 @@ func (m Model) needsHint() string {
 	if row.Boss != "" && row.Kind != NeedUnread {
 		keys = append(keys, "space open")
 	}
+	keys = append(keys, "B popup", "K web")
 	for _, k := range keys {
 		if ansi.StringWidth(hint+" · "+k+" · esc leave") <= m.snap.width-1 {
 			hint += " · " + k

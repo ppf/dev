@@ -54,6 +54,24 @@ var openURL = func(url string) error {
 	return nil
 }
 
+// macBoard is the Mac web board's URL ("" while none answers), LocalBoard while the lookup fails.
+func (m Model) macBoard() string {
+	if m.boardsErr != nil {
+		return LocalBoard
+	}
+	return m.boardURLs.Mac
+}
+
+// webBoard opens the Mac web board as the header's Mac link does; with none answering it shows that on the bottom row.
+func (m Model) webBoard() (tea.Model, tea.Cmd) {
+	url, client := m.macBoard(), m.client()
+	if url == "" {
+		showMessage(m.c, client, "Mac web board is off")
+		return m, nil
+	}
+	return m, m.runAction(client, func() error { return openURL(url) })
+}
+
 // boardLinks is the TO DO header's links after head: the Mac board and the tailnet board, each greyed "off" while
 // none answers there; a failed lookup links the Mac's default (LocalBoard) and mutes "Tailscale error".
 func (m Model) boardLinks(head string) (string, []link) {
@@ -68,11 +86,10 @@ func (m Model) boardLinks(head string) (string, []link) {
 		head += underline + label + reset
 	}
 	head += "  "
+	add("Mac", m.macBoard())
 	if m.boardsErr != nil {
-		add("Mac", LocalBoard)
 		return head + muted + " · Tailscale error" + reset, links
 	}
-	add("Mac", m.boardURLs.Mac)
 	head += muted + " · " + reset
 	add("Tailscale", m.boardURLs.Tailnet)
 	return head, links
