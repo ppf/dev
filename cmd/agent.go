@@ -258,7 +258,8 @@ and that holds the brief's first line as a line of its own, once per pick; a new
 --go '<the user's words>', on their latest message there when they typed it themselves (by the transcript: not an inbox
 batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a pick) and it holds the words, once
 per message, listed as a typed go. Or, with --command '<the user's words>', the same on their plain command, also refused when
-that message holds a "?" outside a URL, listed as a command.`,
+that message holds a "?" outside a URL, listed as a command. dev appends the boss's list state (open asks, in progress)
+to a work send and prints it before sending; a target with no readable list is refused.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
@@ -277,6 +278,9 @@ that message holds a "?" outside a URL, listed as a command.`,
 			g, err := gateHandOn(c, kind, words, command, a.Session, text)
 			if err != nil {
 				return err
+			}
+			if text, err = withListState(cmd.OutOrStdout(), cmd.ErrOrStderr(), g, text, nil); err != nil {
+				return errors.Join(err, g.done(false, time.Now()))
 			}
 			if !wait {
 				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)

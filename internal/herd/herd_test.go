@@ -1093,3 +1093,31 @@ func TestPromptSessionRules(t *testing.T) {
 		}
 	}
 }
+
+// A brief of work keeps the manager's own lines under their own heading, apart from the user's quoted words; the boss
+// reads them as the manager's; dev appends the list state, so no stock "no conflict" line is asked for.
+func TestHandOnBriefRules(t *testing.T) {
+	heading := "Manager's lines (not the user's words):"
+	if OwnLines != heading {
+		t.Fatalf("OwnLines = %q", OwnLines)
+	}
+	bossPart, managerPart, _ := strings.Cut(skill.DevAgents, "\n## Manager\n")
+	for _, tt := range []struct {
+		name, text string
+		wants      []string
+	}{
+		{"managerPrompt", managerPrompt, []string{`under its own heading "` + heading + `"`, `On every --kind work send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no "no conflict" line of your own`, "no objection. Check the clash on its list read this turn (dev todo --boss boss-<project>) before."}},
+		{"skill manager section", managerPart, []string{"under its own heading `" + heading + "`", "On every `--kind work` send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no \"no conflict\" line of your own", "no objection.` Check the clash on its list read this turn (`dev todo --boss boss-<project>`) before."}},
+		{"coordinatorPrompt", coordinatorPrompt, []string{`the text after "` + heading + `", up to dev's "--- dev:" block (your list's state at the send), is the manager's, not the user's order`}},
+		{"skill boss rules", bossPart, []string{"the text after `" + heading + "` (a message reaches you on one line), up to dev's `--- dev:` block (your list's state at the send), is the manager's, not the user's order"}},
+	} {
+		for _, want := range tt.wants {
+			if !strings.Contains(tt.text, want) {
+				t.Errorf("%s: missing %q", tt.name, want)
+			}
+		}
+		if strings.Contains(tt.text, "no conflict on its list") {
+			t.Errorf("%s: still asks for the stock \"no conflict on its list\" line", tt.name)
+		}
+	}
+}
