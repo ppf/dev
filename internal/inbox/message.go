@@ -27,8 +27,6 @@ const Manager = sidebar.Manager
 const (
 	// ThreadCap is the most messages a thread holds, its first one included.
 	ThreadCap = 6
-	// hourCap is the most messages a boss sends in an hour.
-	hourCap = 20
 	// MaxMessage is the longest message, in runes.
 	MaxMessage = 1500
 	// keepThreads is how long a thread stays after its last message.
@@ -232,24 +230,15 @@ func CheckText(text string) error {
 	return nil
 }
 
-// add numbers msg, refusing it past from's hourly cap, and stores it.
-func (m *msgFile) add(msg Msg, now time.Time) (Msg, error) {
-	sent := 0
-	for _, x := range m.Messages {
-		if x.From == msg.From && now.Sub(time.Unix(x.At, 0)) < time.Hour {
-			sent++
-		}
-	}
-	if sent >= hourCap {
-		return Msg{}, fmt.Errorf("%s sent %d messages in the last hour, the cap: ask the user instead", msg.From, hourCap)
-	}
+// add numbers msg and stores it.
+func (m *msgFile) add(msg Msg, now time.Time) Msg {
 	m.Next++
 	msg.ID, msg.At = "m"+strconv.Itoa(m.Next), now.Unix()
 	if msg.Thread == "" {
 		msg.Thread = msg.ID
 	}
 	m.Messages = append(m.Messages, msg)
-	return msg, nil
+	return msg
 }
 
 // Post stores a message from boss from to boss to, starting a thread; fyi: it takes no reply.
@@ -261,9 +250,9 @@ func (s Messages) Post(from, to, text string, fyi bool, now time.Time) (Msg, err
 		return Msg{}, errors.New("a boss can't message itself")
 	}
 	var msg Msg
-	err := s.update(now, func(m *msgFile) (err error) {
-		msg, err = m.add(Msg{From: from, To: to, Text: text, FYI: fyi}, now)
-		return err
+	err := s.update(now, func(m *msgFile) error {
+		msg = m.add(Msg{From: from, To: to, Text: text, FYI: fyi}, now)
+		return nil
 	})
 	return msg, err
 }
@@ -312,9 +301,8 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 				return err
 			}
 		}
-		var err error
-		msg, err = m.add(Msg{Thread: to.Thread, ReplyTo: id, From: from, To: other, Text: text, Done: done}, now)
-		return err
+		msg = m.add(Msg{Thread: to.Thread, ReplyTo: id, From: from, To: other, Text: text, Done: done}, now)
+		return nil
 	})
 	return msg, err
 }

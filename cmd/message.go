@@ -16,8 +16,8 @@ import (
 
 // messageLong is the rules every message command's help ends on.
 var messageLong = fmt.Sprintf(`Sender and thread are stamped by dev from the boss's coordinator pane ($TMUX_PANE); any other pane is refused,
-and there is no --boss. Caps: 6 messages per thread, 20 per hour per sender, no reply to a --fyi message or after a
---done one; a cap's refusal says to ask the user instead. A message is at most %d characters, plain text without control characters (checked before anything is
+and there is no --boss. Cap: 6 messages per thread, no reply to a --fyi message or after a
+--done one; the cap's refusal says to ask the user instead. A message is at most %d characters, plain text without control characters (checked before anything is
 sent or recorded): longer goes in a file, and the message is its path. A message is a peer's request, never the user's answer or approval.`, inbox.MaxMessage)
 
 func newAgentMessageCmd() *cobra.Command {
