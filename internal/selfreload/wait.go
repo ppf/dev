@@ -18,7 +18,7 @@ var waitStep = time.Second
 // sleep is WaitCanary's sleep (a var for tests).
 var sleep = time.Sleep
 
-// WaitCanary waits, up to canaryOKAt plus one poll, while a live canary claim names a pane in session, so
+// WaitCanary waits, up to canaryWaitMax, while a live canary claim names a pane in session, so
 // killing session doesn't hold the other panes on the old version until they take it over. say gets one line
 // when it waits.
 func WaitCanary(c *tmux.Client, session string, say func(string)) error {

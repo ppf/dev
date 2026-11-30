@@ -159,7 +159,6 @@ func (r *rig) clone(t *testing.T) *rig {
 	return c.withTmux(r.w.o.Canary)
 }
 
-// claimOf is r's canary claim value.
 func (r *rig) claimOf() string { return fmt.Sprintf("%d:%s", r.w.pid, r.env[envPane]) }
 
 // deadPids swaps alive for the test: pids listed are gone.
