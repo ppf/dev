@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ppf/dev/internal/tmux"
 )
 
 // Root returns the repo top level of path; ok=false when path is not in a git repo.
@@ -119,9 +121,13 @@ func withMain(top string) (mainRoot, wtPath string, ok bool) {
 	return filepath.Dir(common), top, true
 }
 
-// Remove force-removes the worktree at wtPath from the repo at mainRoot.
-// The error text is git's output, which the sidebar shows as is.
-func Remove(mainRoot, wtPath string) error {
+// Remove force-removes the worktree at wtPath from the repo at mainRoot, unless c's tmux server works in it:
+// once that is gone every new pane starts in it, whatever -c says. A failed removal's text is git's output,
+// which the sidebar shows as is.
+func Remove(c *tmux.Client, mainRoot, wtPath string) error {
+	if err := ServerOutside(c, wtPath); err != nil {
+		return err
+	}
 	out, err := exec.Command("git", "-C", mainRoot, "worktree", "remove", "--force", wtPath).CombinedOutput()
 	if err == nil {
 		return nil
@@ -130,6 +136,30 @@ func Remove(mainRoot, wtPath string) error {
 		return errors.New(msg)
 	}
 	return err
+}
+
+// ServerOutside refuses wt when the tmux server's working directory is in it.
+func ServerOutside(c *tmux.Client, wt string) error {
+	dir, err := c.ServerDir()
+	// No session left (exit-empty off) means no pid to ask for: the close's own check ran before its kill
+	if tmux.IsNoServer(err) || tmux.IsNoSession(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("checking the tmux server's directory: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(wt)
+	if errors.Is(err, fs.ErrNotExist) {
+		// Already gone: git only prunes its record
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if dir == resolved || strings.HasPrefix(dir, resolved+string(filepath.Separator)) {
+		return fmt.Errorf("the tmux server works in %s (started there, or stayed after a pane failed to start): removing it breaks every new pane; restart tmux, then git worktree remove it", dir)
+	}
+	return nil
 }
 
 // Dirty reports whether wt has changes to tracked files, staged or not.

@@ -15,7 +15,7 @@ type call struct{ args, env []string }
 // fake records invocations and answers with fixed output, so no tmux process ever starts.
 func fake(stdout, stderr string, err error) (runner, *[]call) {
 	var calls []call
-	return func(args, env []string) ([]byte, []byte, error) {
+	return func(args, env []string, _ string) ([]byte, []byte, error) {
 		calls = append(calls, call{args, env})
 		return []byte(stdout), []byte(stderr), err
 	}, &calls

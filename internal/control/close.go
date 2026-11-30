@@ -75,6 +75,10 @@ func Close(c *tmux.Client, pane string, a Agent) (Closed, error) {
 	if err := closable(c, a, wt, head); err != nil {
 		return done, err
 	}
+	// Before the kill: the worktree would have to stay anyway
+	if err := worktree.ServerOutside(c, wt); err != nil {
+		return done, err
+	}
 	branch, err := worktree.Branch(wt)
 	if err != nil {
 		return done, err
@@ -113,7 +117,7 @@ func Close(c *tmux.Client, pane string, a Agent) (Closed, error) {
 		return done, fmt.Errorf("killing %s: %w", a.Session, err)
 	}
 	// Only now: panes inside the worktree would block its removal
-	if err := worktree.Remove(mainRoot, wt); err != nil {
+	if err := worktree.Remove(c, mainRoot, wt); err != nil {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)
 	}
 	// Never delete the default branch, even if the worker switched to it

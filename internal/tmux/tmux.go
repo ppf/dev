@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -48,7 +50,7 @@ func IsNoSession(err error) bool {
 	return ok && strings.Contains(e.Stderr, "no current target")
 }
 
-type runner func(args, env []string) (stdout, stderr []byte, err error)
+type runner func(args, env []string, dir string) (stdout, stderr []byte, err error)
 
 // Client runs tmux commands against one server.
 type Client struct {
@@ -75,7 +77,7 @@ func NewIsolated(socket, config string, env ...string) *Client {
 // run gets the command's arguments and returns its stdout or an error; an *Error it returns stands for
 // tmux printing its Stderr and failing with its Err. Interactive is refused under test.
 func NewFake(run func(args []string) (string, error)) *Client {
-	return &Client{fake: true, run: func(args, _ []string) ([]byte, []byte, error) {
+	return &Client{fake: true, run: func(args, _ []string, _ string) ([]byte, []byte, error) {
 		out, err := run(args)
 		if e, ok := errors.AsType[*Error](err); ok {
 			return []byte(out), []byte(e.Stderr), e.Err
@@ -91,11 +93,56 @@ func (c *Client) Env() []string {
 
 // Run executes one tmux command (or a ";"-chained list) and returns its stdout.
 func (c *Client) Run(args ...string) (string, error) {
+	return c.runIn("", args)
+}
+
+// RunFromHome is Run from the home directory, for commands that may start the server: it keeps the starting
+// client's directory, and once that is removed tmux 3.8 starts every pane in it, whatever -c says.
+func (c *Client) RunFromHome(args ...string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return c.runIn(home, args)
+}
+
+// ServerDir returns the tmux server's working directory: where it was started, or a pane's directory tmux 3.8
+// stayed in when starting that pane failed (fork: no pty, EAGAIN).
+func (c *Client) ServerDir() (string, error) {
+	pid, err := c.Run("display-message", "-p", "#{pid}")
+	if err != nil {
+		return "", err
+	}
+	pid = strings.TrimSpace(pid)
+	// lsof -p "" lists every process
+	if _, err := strconv.Atoi(pid); err != nil {
+		return "", fmt.Errorf("tmux server pid %q: %w", pid, err)
+	}
+	if runtime.GOOS == "linux" {
+		return os.Readlink("/proc/" + pid + "/cwd")
+	}
+	// Absolute: popups and run-shell get the tmux server's PATH
+	out, err := exec.Command("/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
+	if err != nil {
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))
+		}
+		return "", fmt.Errorf("lsof on the tmux server (pid %s): %w", pid, err)
+	}
+	for line := range strings.Lines(string(out)) {
+		if name, ok := strings.CutPrefix(line, "n"); ok {
+			return strings.TrimSuffix(name, "\n"), nil
+		}
+	}
+	return "", fmt.Errorf("lsof on the tmux server (pid %s): no cwd in %q", pid, out)
+}
+
+func (c *Client) runIn(dir string, args []string) (string, error) {
 	if c.socket == "" && !c.fake && testing.Testing() {
 		return "", ErrNoSocket
 	}
 	argv := c.argv(args)
-	stdout, stderr, err := c.run(argv, c.env)
+	stdout, stderr, err := c.run(argv, c.env, dir)
 	if err != nil {
 		return "", &Error{Args: argv, Stderr: strings.TrimSpace(string(stderr)), Err: err}
 	}
@@ -118,10 +165,10 @@ func SessionTarget(name string) string {
 	return "=" + name + ":"
 }
 
-func execTmux(args, env []string) ([]byte, []byte, error) {
+func execTmux(args, env []string, dir string) ([]byte, []byte, error) {
 	// -u: in a non-UTF-8 locale outside tmux the client prints control characters (Query's \x1f) as "_"
 	cmd := exec.Command("tmux", append([]string{"-u"}, args...)...)
-	cmd.Env = env
+	cmd.Env, cmd.Dir = env, dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,6 +18,10 @@ func ensTmux(out map[string]string, fail ...string) (*tmux.Client, func() []stri
 		key := strings.Join(args, " ")
 		if slices.Contains(fail, key) {
 			return "", errors.New("tmux failed")
+		}
+		// The "server" is this test process, working outside every test worktree
+		if key == "display-message -p #{pid}" {
+			return strconv.Itoa(os.Getpid()), nil
 		}
 		return out[key], nil
 	})
