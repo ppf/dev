@@ -245,7 +245,7 @@ func latestTyped(path, words string, command bool) (Go, error) {
 		if first == nil {
 			first = errors.New(flag + ": " + why + askAgain)
 		}
-		if missing && withdraws.MatchString(fold(turn[i].text())) {
+		if missing && i > base && withdraws.MatchString(fold(turn[i].text())) {
 			return Go{}, errors.New(flag + ": a newer message of the user's may withdraw it" + askAgain)
 		}
 		if !missing {
