@@ -612,6 +612,16 @@ func TestViewBossRollup(t *testing.T) {
 	if !strings.Contains(f.lines[off+3], WorkersDot) {
 		t.Errorf("boss row %q, want the gold half dot", f.lines[off+3])
 	}
+	// Claude's idle reminder (waiting, no dialog) under working workers: the label, not red
+	reminder := rollupSessions()[:4]
+	reminder[0].State = "waiting"
+	rf := Model{snap: snapshot{width: 40, height: 20, current: "x", sessions: reminder}}.render()
+	if l := rf.lines[rf.header+4]; strings.Contains(l, red) || ansi.Strip(strings.TrimSpace(l)) != "working · 2 workers · $1.00 · t" {
+		t.Errorf("idle reminder line 2 = %q, want the label, not red", l)
+	}
+	if h := Header(reminder[0], 2, 60, false); strings.Contains(h, red) {
+		t.Errorf("idle reminder Header %q is red", h)
+	}
 	// Its dialog's header says the same
 	for on, want := range map[int]string{2: "◐ boss Claude · working · 2 workers · $1.00", 0: "● boss Claude · idle · $1.00"} {
 		if got := strings.TrimSpace(ansi.Strip(Header(rollupSessions()[0], on, 60, false))); got != want {

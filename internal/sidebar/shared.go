@@ -40,7 +40,7 @@ func ActiveClient(clients []Client, session string) (Client, bool) {
 }
 
 // Header is s as one line of width columns in the sidebar's style: dot, name, agent, state, cost, PR
-// tag and branch, red while waiting, on the selection background when selected; a resting boss with onWorkers
+// tag and branch, red while waiting (not with workers working), on the selection background when selected; a resting boss with onWorkers
 // workers working (Rollup.OnWorkers) says WorkingLabel by WorkersDot.
 func Header(s Session, onWorkers, width int, selected bool) string {
 	colour, dot, state := muted, statusDot(s.Agent, s.State), s.State

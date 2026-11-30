@@ -2598,6 +2598,7 @@ test('the all-projects blocks: asks with option buttons, answered ones struck, a
   expect(bosses).toContain('$9.50 · $5.70 closed')
   expect(bosses).toContain('opus·medium')
   expect(bosses).toContain('◐ boss-ops  working · 2 workers')
+  expect(bosses).toContain('● boss-dev  working')
   const messages = readEl((await ui.find({ key: 'fleet:messages' })) as El).join(' ')
   expect(messages).toContain('MESSAGES 1 open')
   expect(messages).toContain('boss-a → boss-dev · m1')

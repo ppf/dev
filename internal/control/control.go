@@ -72,8 +72,8 @@ type Agent struct {
 	Deciding bool `json:"deciding,omitempty"`
 	// Wait is its planned wait (dev agent wait-until); omitted when none.
 	Wait *wait.Wait `json:"wait,omitempty"`
-	// WorkersWorking counts a resting boss's working workers, its whole subtree (sidebar.Rollup.OnWorkers): State stays
-	// idle; omitted when none, for a worker, and while the boss's own turn runs or waits.
+	// WorkersWorking counts a resting boss's working sessions, its whole subtree (sidebar.Rollup.OnWorkers): State stays as
+	// it is (idle, or waiting for Claude's idle reminder); omitted when none, and in its own turn, dialog, ask, planned wait or resume.
 	WorkersWorking int `json:"workers_working,omitempty"`
 	// HideCost is @dev_cost off: text output leaves the cost out, --json keeps cost_usd.
 	HideCost bool `json:"-"`

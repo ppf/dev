@@ -487,7 +487,7 @@ func rollLine(r *Rollup, width int) (string, int) {
 	n := len(parts)
 	parts = slices.DeleteFunc(parts, func(p string) bool { return p == "no workers" })
 	noWorkers := len(parts) < n
-	// A bare idle or working is the row above's, left out; a held wait or resume ("waiting") it doesn't say
+	// A bare idle or working, or a WorkingLabel, is the row above's, left out; a held wait or resume ("waiting") it doesn't say
 	state := ""
 	if r.Rank != RankNeedsYou && len(parts) > 0 && (parts[0] == "idle" || parts[0] == "working" || parts[0] == WorkingLabel(r.OnWorkers)) {
 		state = parts[0]

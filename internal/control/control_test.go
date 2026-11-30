@@ -691,16 +691,19 @@ func TestListStartedByAndHerd(t *testing.T) {
 }
 
 // A boss resting while its workers work keeps state idle and carries workers_working, as the sidebar counts them: a
-// worker in a planned wait doesn't count, and a boss whose turn ended on an ask (its own note) carries none.
+// worker in a planned wait doesn't count, and a boss in an ask (its own note), a dialog or a resume carries none.
 func TestListWorkersWorking(t *testing.T) {
 	held := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
-	line := func(session, id, state, startedBy, herd, waitUntil, note string) string {
+	type opts struct{ waitingFor, waitUntil, note, resume string }
+	line := func(session, id, state, startedBy, herd string, o opts) string {
 		return tmux.FormatRow(session, "1", "%"+id[1:], "/p/"+session, "t", "claude", state, "claude", "", "", "", id, startedBy, herd, "", "",
-			"", "", "", "", waitUntil, "CI", "", "", "", note, "")
+			"", "", o.waitingFor, "", o.waitUntil, "CI", "", "", "", o.note, o.resume)
 	}
-	out := line("boss", "$1", "idle", "", "1", "", "") + line("w1", "$2", "working", "$1", "", "", "") +
-		line("w2", "$3", "working", "$1", "", "", "") + line("w3", "$4", "working", "$1", "", held, "") +
-		line("asking", "$5", "idle", "", "1", "", "asks: VPN?") + line("w4", "$6", "working", "$5", "", "", "")
+	out := line("boss", "$1", "idle", "", "1", opts{}) + line("w1", "$2", "working", "$1", "", opts{}) +
+		line("w2", "$3", "working", "$1", "", opts{}) + line("w3", "$4", "working", "$1", "", opts{waitUntil: held}) +
+		line("asking", "$5", "idle", "", "1", opts{note: "asks: VPN?"}) + line("w4", "$6", "working", "$5", "", opts{}) +
+		line("deciding", "$7", "waiting", "", "1", opts{waitingFor: "permission_prompt"}) + line("w5", "$8", "working", "$7", "", opts{}) +
+		line("resuming", "$9", "idle", "", "1", opts{resume: held}) + line("w6", "$10", "working", "$9", "", opts{})
 	agents, err := list(tmux.NewFake(func([]string) (string, error) { return out, nil }))
 	if err != nil {
 		t.Fatal(err)
@@ -714,7 +717,8 @@ func TestListWorkersWorking(t *testing.T) {
 		got[a.Session] = strings.Join(regexp.MustCompile(`"state":"[^"]*"|"workers_working":\d+`).FindAllString(string(data), -1), ",")
 	}
 	want := map[string]string{"boss": `"state":"idle","workers_working":2`, "w1": `"state":"working"`, "w2": `"state":"working"`,
-		"w3": `"state":"working"`, "asking": `"state":"idle"`, "w4": `"state":"working"`}
+		"w3": `"state":"working"`, "asking": `"state":"idle"`, "w4": `"state":"working"`, "deciding": `"state":"waiting"`,
+		"w5": `"state":"working"`, "resuming": `"state":"idle"`, "w6": `"state":"working"`}
 	if !maps.Equal(got, want) {
 		t.Errorf("state and workers_working = %v, want %v", got, want)
 	}

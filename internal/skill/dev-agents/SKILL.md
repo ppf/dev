@@ -40,7 +40,7 @@ dev agent list --mine --json   # only your workers: the sessions you started wit
 dev agent get <target> --json
 ```
 
-`state` is `working`, `waiting` (a permission prompt or question, or idle for a while), `idle`, or `""` (a Codex pane without the `dev state --codex` hooks). `queued: true` marks a working Claude holding a prompt it hasn't read yet. `workers_working: N` marks a boss that rests while N of its workers work: its `state` stays `idle` (it takes prompts and notes now), the list and boards say `working · N workers`; report it as working on its workers, never as idle. Claude panes without the `dev state` hook aren't listed.
+`state` is `working`, `waiting` (a permission prompt or question, or idle for a while), `idle`, or `""` (a Codex pane without the `dev state --codex` hooks). `queued: true` marks a working Claude holding a prompt it hasn't read yet. `workers_working: N` marks a boss that rests while N of its workers work: its `state` stays as it is (`idle`, or `waiting` for an idle reminder: it takes prompts and notes now), the list and boards say `working · N workers`; report it as working on its workers, never as idle. Claude panes without the `dev state` hook aren't listed.
 
 Outside tmux (e.g. the Claude desktop app), pass `--boss <session>` (a `dev boss` session) to `start`, `list --mine` and `close`: you act as that boss. The workers you start are yours, not its coordinator's: they're marked `outside: true`, its inbox notes about them tell it to leave them to you, and its `close` refuses them. Their notes go to its inbox, not to you: `wait` on them yourself.
 

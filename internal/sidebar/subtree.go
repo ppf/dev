@@ -128,7 +128,7 @@ type Rollup struct {
 	Questions int  // sessions that need the user: dialogs and asks notes no running boss answers (AsksBoss), its own too
 	Decide    int  // asks on its and its bosses' lists
 	Working   int  // sessions under it working
-	OnWorkers int  // Working while the boss itself rests (own Rank idle): shown as WorkingLabel, its state stays idle
+	OnWorkers int  // Working while the boss's agent rests (own Rank idle): shown as WorkingLabel, its own state unchanged
 	Waiting   int  // sessions under it in a planned wait or rate-limit resume
 	ToDo      int  // plain items on its and its bosses' lists
 	OnOthers  int  // open items on a worker or a person on its and its bosses' lists
@@ -174,7 +174,7 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 				}
 			}
 		}
-		if s.Rank() == RankIdle {
+		if s.Agent != "" && s.Rank() == RankIdle {
 			r.OnWorkers = r.Working
 		}
 		r.ClosedUSD += s.SpentUSD
@@ -239,7 +239,7 @@ func (r *Rollup) addList(l ListCount) {
 }
 
 // Parts is the roll-up as its line's parts: the state, then the counts, strongest first, each only when non-zero;
-// a working or waiting state is said by its count when it has one, needing the user by "N need you" (sessions) and
+// a working or waiting state is said by its count when it has one (a resting boss's working ones by WorkingLabel), needing the user by "N need you" (sessions) and
 // "N decide" (asks). "· N to do · N on others" come last.
 func (r Rollup) Parts() []string {
 	var ps []string

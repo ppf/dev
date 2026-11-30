@@ -93,6 +93,7 @@ func TestSubtreeOnWorkers(t *testing.T) {
 		{"own planned wait", tree(Session{State: agent.Idle, Wait: held}, working), 0, "1 working"},
 		{"own resume", tree(Session{State: agent.Idle, Resume: true}, working), 0, "1 working"},
 		{"workers rest", tree(Session{State: agent.Idle}, Session{State: agent.Idle}), 0, "idle"},
+		{"boss's agent gone", func() []Session { ss := tree(Session{}, working); ss[0].Agent = ""; return ss }(), 0, "1 working"},
 		{"worker in a planned wait", tree(Session{State: agent.Idle}, Session{State: agent.Working, Wait: held}, working), 1, "working · 1 worker · 1 waiting"},
 		{"sub-boss's worker", tree(Session{State: agent.Idle}, Session{State: agent.Idle, Boss: true}, Session{State: agent.Working, Depth: 2}), 1, "working · 1 worker"},
 	} {
@@ -476,7 +477,9 @@ func TestRollLineManagerPartsWhole(t *testing.T) {
 
 // A bare idle or working is the row above's: the roll line starts with the next part; a count stays.
 func TestRollLineLeavesOutOwnState(t *testing.T) {
-	boss := func(state string) Session { return Session{Name: "b", ID: "$1", Boss: true, State: state} }
+	boss := func(state string) Session {
+		return Session{Name: "b", ID: "$1", Boss: true, Agent: "Claude", State: state}
+	}
 	worker := func(state string) Session {
 		return Session{Name: "w", ID: "$2", StartedBy: "b", Depth: 1, Agent: "Claude", State: state}
 	}

@@ -142,6 +142,12 @@ func TestSetStatusBossOnWorkers(t *testing.T) {
 			t.Errorf("item %d = %q, want %q", it.ID, got, want)
 		}
 	}
+	// Its workers rest: idle, the count cleared, back to Review for its open PR
+	live[2].State = agent.Idle
+	l.SetStatus(OwnerOf(live, "manager", false))
+	if it := l.Items[0]; it.Status != StatusIdle || it.WorkersWorking != 0 || it.Column != sidebar.ColumnReview {
+		t.Errorf("after its workers rest: %s %d %s", it.Status, it.WorkersWorking, it.Column)
+	}
 }
 
 // SetStatus gives an item on a live worker its Doing as Now and its latest note as Note (its PR moved too), and none
