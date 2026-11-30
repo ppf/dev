@@ -495,6 +495,9 @@ func rollLine(r *Rollup, width int) (string, int) {
 	stateDropped := state != "" && (len(user) > 0 || !r.Warn)
 	if stateDropped {
 		parts = parts[1:]
+	} else if state != "" && state == WorkingLabel(r.OnWorkers) {
+		// Kept for its ⚠: the count, not the row above's words again
+		parts[0], state = fmt.Sprintf("%d working", r.OnWorkers), ""
 	}
 	lead := 0        // the parts before a manager's bosses and workers
 	byState := false // what waits on the user follows the state

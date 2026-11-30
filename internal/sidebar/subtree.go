@@ -128,7 +128,7 @@ type Rollup struct {
 	Questions int  // sessions that need the user: dialogs and asks notes no running boss answers (AsksBoss), its own too
 	Decide    int  // asks on its and its bosses' lists
 	Working   int  // sessions under it working
-	OnWorkers int  // Working while the boss's agent rests (own Rank idle): shown as WorkingLabel, its own state unchanged
+	OnWorkers int  // Working while the boss's agent rests (idle or waiting, own Rank idle): shown as WorkingLabel, its own state unchanged
 	Waiting   int  // sessions under it in a planned wait or rate-limit resume
 	ToDo      int  // plain items on its and its bosses' lists
 	OnOthers  int  // open items on a worker or a person on its and its bosses' lists
@@ -174,7 +174,7 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 				}
 			}
 		}
-		if s.Agent != "" && s.Rank() == RankIdle {
+		if (s.State == agent.Idle || s.State == agent.Waiting) && s.Rank() == RankIdle {
 			r.OnWorkers = r.Working
 		}
 		r.ClosedUSD += s.SpentUSD

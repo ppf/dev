@@ -535,12 +535,12 @@ func rollText(r sidebar.Rollup) string {
 }
 
 // rollFit is rollText dropping whole parts until it fits w columns: the closed cost, "N on others", the total, then
-// "N to do", waiting and working; the caller cuts what still doesn't fit.
+// "N to do", waiting, a resting boss's WorkingLabel for "N working", and working; the caller cuts what still doesn't fit.
 func rollFit(r sidebar.Rollup, w int) string {
 	text := rollText(r)
 	for _, drop := range []func(){
 		func() { r.ClosedUSD = 0 }, func() { r.OnOthers = 0 }, func() { r.HasCost = false },
-		func() { r.ToDo = 0 }, func() { r.Waiting = 0 }, func() { r.Working = 0 },
+		func() { r.ToDo = 0 }, func() { r.Waiting = 0 }, func() { r.OnWorkers = 0 }, func() { r.Working = 0 },
 	} {
 		if ansi.StringWidth(text) <= w {
 			break

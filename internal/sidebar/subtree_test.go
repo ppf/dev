@@ -93,6 +93,7 @@ func TestSubtreeOnWorkers(t *testing.T) {
 		{"own planned wait", tree(Session{State: agent.Idle, Wait: held}, working), 0, "1 working"},
 		{"own resume", tree(Session{State: agent.Idle, Resume: true}, working), 0, "1 working"},
 		{"workers rest", tree(Session{State: agent.Idle}, Session{State: agent.Idle}), 0, "idle"},
+		{"own state unknown (no hooks)", tree(Session{}, working), 0, "1 working"},
 		{"boss's agent gone", func() []Session { ss := tree(Session{}, working); ss[0].Agent = ""; return ss }(), 0, "1 working"},
 		{"worker in a planned wait", tree(Session{State: agent.Idle}, Session{State: agent.Working, Wait: held}, working), 1, "working · 1 worker · 1 waiting"},
 		{"sub-boss's worker", tree(Session{State: agent.Idle}, Session{State: agent.Idle, Boss: true}, Session{State: agent.Working, Depth: 2}), 1, "working · 1 worker"},
@@ -101,6 +102,11 @@ func TestSubtreeOnWorkers(t *testing.T) {
 		if r.OnWorkers != c.want || r.Text() != c.text {
 			t.Errorf("%s: OnWorkers %d %q, want %d %q", c.name, r.OnWorkers, r.Text(), c.want, c.text)
 		}
+	}
+	// A stuck worker's ⚠ keeps the roll line's state: the count, not the label line 2 already says
+	r := Subtree(tree(Session{State: agent.Idle}, working, Session{State: agent.Working, Note: "stuck: 20m"}), nil)["b"]
+	if got, _ := rollLine(r, 40); ansi.Strip(got) != "2 working ⚠" {
+		t.Errorf("warned roll line = %q, want %q", ansi.Strip(got), "2 working ⚠")
 	}
 }
 
