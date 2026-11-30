@@ -103,6 +103,10 @@ func TestSubtreeOnWorkers(t *testing.T) {
 			t.Errorf("%s: OnWorkers %d %q, want %d %q", c.name, r.OnWorkers, r.Text(), c.want, c.text)
 		}
 	}
+	// Nothing else to say: the count, not the label line 2 already says
+	if got, _ := rollLine(Subtree(tree(Session{State: agent.Idle}, working, working), nil)["b"], 40); ansi.Strip(got) != "2 working" {
+		t.Errorf("bare roll line = %q, want %q", ansi.Strip(got), "2 working")
+	}
 	// A stuck worker's ⚠ keeps the roll line's state: the count, not the label line 2 already says
 	r := Subtree(tree(Session{State: agent.Idle}, working, Session{State: agent.Working, Note: "stuck: 20m"}), nil)["b"]
 	if got, _ := rollLine(r, 40); ansi.Strip(got) != "2 working ⚠" {

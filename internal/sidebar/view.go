@@ -568,8 +568,12 @@ func rollLine(r *Rollup, width int) (string, int) {
 	}
 	if plain == "" && stateDropped {
 		// Nothing else fits: the state rather than an empty line
-		if noWorkers {
+		switch {
+		case noWorkers:
 			state = "no workers"
+		case state == WorkingLabel(r.OnWorkers):
+			// The count, not the row above's words again
+			state = fmt.Sprintf("%d working", r.OnWorkers)
 		}
 		add(muted, state)
 	}
