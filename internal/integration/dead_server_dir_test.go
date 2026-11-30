@@ -55,7 +55,7 @@ func TestCloseKeepsServerDir(t *testing.T) {
 }
 
 // With the tmux server's working directory gone, tmux 3.8 starts every pane in it, whatever -c says. dev's panes
-// still start where they belong: a worker's agent, lazygit and nvim in its worktree, its sidebar, and a boss's
+// still start where they belong: every pane of a worker in its worktree, its sidebar, and a boss's
 // coordinator in its folder with its previews.
 func TestDeadServerDir(t *testing.T) {
 	dead := filepath.Join(tempDir(t), "dead")
@@ -73,7 +73,8 @@ func TestDeadServerDir(t *testing.T) {
 	agentStub(t, stubs, "claude")
 	elsewhere := tempDir(t)
 	d.T("new-session", "-d", "-s", "probe", "-c", elsewhere, "sleep 600")
-	check(t, "tmux ignores -c in a dead server dir", d.T("display", "-t", "=probe:", "-p", "#{pane_current_path}"), dead)
+	// Linux reads the cwd from /proc, which marks it " (deleted)"
+	check(t, "tmux ignores -c in a dead server dir", strings.TrimSuffix(d.T("display", "-t", "=probe:", "-p", "#{pane_current_path}"), " (deleted)"), dead)
 
 	root := newRepo(t, "", "")
 	d.T("new-session", "-d", "-s", "coord", "sleep 600")
@@ -90,12 +91,11 @@ func TestDeadServerDir(t *testing.T) {
 	}
 	wt := filepath.Join(root, ".claude", "worktrees", "fix")
 	check(t, "agent in its worktree", d.T("display", "-t", started["pane"], "-p", "#{pane_current_path}"), wt)
-	waitFor(t, "lazygit and nvim started", func() bool {
-		log, _ := os.ReadFile(d.stubLog)
-		return strings.Contains(string(log), " lazygit ") && strings.Contains(string(log), " nvim ")
+	// lazygit, nvim and the three terminals (the agent runs under dev pty-wrap)
+	waitFor(t, "every other pane in the worktree", func() bool {
+		return d.T("list-panes", "-s", "-t", "=repo-fix:", "-f", "#{!=:#{pane_current_command},dev}", "-F", "#{pane_current_path}") ==
+			strings.TrimSuffix(strings.Repeat(wt+"\n", 5), "\n")
 	})
-	sleepers := strings.Fields(d.T("list-panes", "-s", "-t", "=repo-fix:", "-f", "#{==:#{pane_current_command},sleep}", "-F", "#{pane_current_path}"))
-	check(t, "lazygit and nvim in the worktree", strings.Join(sleepers, " "), wt+" "+wt)
 	sidebar := d.T("show-option", "-qv", "-t", "=repo-fix:", "@sidebar_pane")
 	waitFor(t, "sidebar running", func() bool {
 		return d.T("display", "-t", sidebar, "-p", "#{pane_dead} #{pane_current_command}") == "0 dev"

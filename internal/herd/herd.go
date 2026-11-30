@@ -411,6 +411,11 @@ func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
 
 // create builds the boss layout and returns the coordinator's pane, start recorded on the session.
 func create(c *tmux.Client, session, project, dir string, start agent.Start) (string, error) {
+	// A relative project path is the caller's, not the server's (started from home) or the pane's
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return "", err
@@ -464,7 +469,7 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 	if err != nil {
 		return err
 	}
-	coordinator, err := coordinatorCmd(c, session, strings.TrimSpace(dir), args...)
+	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), args...)
 	if err != nil {
 		return err
 	}

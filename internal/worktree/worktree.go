@@ -141,7 +141,8 @@ func Remove(c *tmux.Client, mainRoot, wtPath string) error {
 // ServerOutside refuses wt when the tmux server's working directory is in it.
 func ServerOutside(c *tmux.Client, wt string) error {
 	dir, err := c.ServerDir()
-	if tmux.IsNoServer(err) {
+	// No session left (exit-empty off) means no pid to ask for: the close's own check ran before its kill
+	if tmux.IsNoServer(err) || tmux.IsNoSession(err) {
 		return nil
 	}
 	if err != nil {
