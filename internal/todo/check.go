@@ -452,7 +452,7 @@ const (
 // merged, closed, approved, changes requested, checks green or failing since its first lookup; the worker it is on
 // (Session) not among workers any more; unchanged for two days (as check, an ask and a dated item aside), told again
 // after two more days (seven for one an open ask waits on) without a --replaces (an item waiting for a person, nothing else to check: once only, no news is no
-// reason; the user's own items, --on me or no --on, never: the user ticks or answers those). workers is read only when an open item is on one; with tell, they count as told only once tell took them.
+// reason). Never the user's own items (Own). workers is read only when an open item is on one; with tell, they count as told only once tell took them.
 // The facts of items no longer open go.
 func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell func([]Nudge) error) ([]Nudge, error) {
 	var out []Nudge
