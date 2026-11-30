@@ -103,12 +103,21 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 	refused("work after a new hand-on question, dismissed", `hasn't picked "Hand it on" here yet`, "agent", "prompt", "boss-a", "--kind", "work", brief)
 	ask(question, "Hand it on")
-	if out, stderr, err := work(); err != nil {
+	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-a"]}, "", "todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait"); err != nil {
+		t.Fatal(err, stderr)
+	}
+	// dev appends boss-a's list state to a hand-on of work and prints it
+	out, stderr, err := work()
+	if err != nil {
 		t.Fatalf("❌ work on the pick: %q %v %s", out, err, stderr)
 	}
-	waitFor(t, "boss-a gets the brief", func() bool {
+	block := "\nOpen asks: #1 Merge #148?\nIn progress: none"
+	if !strings.Contains(out, "--- dev: boss-a's list at ") || !strings.Contains(out, block) {
+		t.Errorf("❌ work send didn't print boss-a's list state: %q", out)
+	}
+	waitFor(t, "boss-a gets the brief with dev's block", func() bool {
 		data, _ := os.ReadFile(filepath.Join(tmp, "boss-a.log"))
-		return strings.Contains(string(data), "Cache the CI builds.")
+		return strings.Contains(string(data), "Cache the CI builds.") && strings.Contains(string(data), "Open asks: #1 Merge #148?")
 	})
 	if _, stderr, err := work(); err == nil || !strings.Contains(stderr, "pick was used already") {
 		t.Errorf("❌ work twice on one pick: %v %q", err, stderr)
@@ -125,11 +134,13 @@ func TestManagerHandOnGate(t *testing.T) {
 	ask(question, "Hand it on")
 	// A message refused after the gate gives the pick back
 	refused("work as a too-long message", "too long", "agent", "message", "boss-a", "--kind", "work", brief+strings.Repeat("x", 1501))
-	if out, stderr, err := dev(manager, "", "agent", "message", "boss-a", "--kind", "work", brief); err != nil {
-		t.Fatalf("❌ work as a message on the pick: %q %v %s", out, err, stderr)
+	// One that fits alone but not with dev's block too
+	refused("work as a message too long with dev's block", "too long", "agent", "message", "boss-a", "--kind", "work", brief+strings.Repeat("x", 1450))
+	if out, stderr, err := dev(manager, "", "agent", "message", "boss-a", "--kind", "work", brief); err != nil || !strings.Contains(out, block) {
+		t.Fatalf("❌ work as a message on the pick, with dev's block: %q %v %s", out, err, stderr)
 	}
-	if out, stderr, err := dev(manager, "", "agent", "message", "boss-b", "--kind", "question", "Is #150 merged?"); err != nil {
-		t.Fatalf("❌ an ungated question: %q %v %s", out, err, stderr)
+	if out, stderr, err := dev(manager, "", "agent", "message", "boss-b", "--kind", "question", "Is #150 merged?"); err != nil || strings.Contains(out, "--- dev:") {
+		t.Fatalf("❌ an ungated question, without dev's block: %q %v %s", out, err, stderr)
 	}
 	// A typed go: the user's latest message in the manager's transcript, typed by them, holding the quoted words, once
 	transcript := filepath.Join(tmp, "manager.jsonl")
@@ -165,8 +176,10 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 	refused("--go without --kind work", "--go goes with --kind work", "agent", "prompt", "boss-a", "--kind", "question", "--go", "Tak", brief)
 	say("human", "typed", "Tak, ruszaj z tym dziś")
-	if out, stderr, err := goWork("Tak, ruszaj"); err != nil {
-		t.Fatalf("❌ work on a typed go: %q %v %s", out, err, stderr)
+	// A target whose list can't be read is refused, and the go is given back
+	refused("work to a session with no boss list", "reading plain's list for the brief", "agent", "prompt", "plain", "--kind", "work", "--go", "Tak, ruszaj", brief)
+	if out, stderr, err := goWork("Tak, ruszaj"); err != nil || !strings.Contains(out, block) {
+		t.Fatalf("❌ work on a typed go, with dev's block: %q %v %s", out, err, stderr)
 	}
 	refused("work twice on one typed go", "used for a send already", "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak, ruszaj", brief)
 	for _, c := range []struct{ what, origin, source, want string }{
@@ -210,8 +223,8 @@ func TestManagerHandOnGate(t *testing.T) {
 	cbrief := "Zrób PR z cache CI.\ncontract first"
 	refused("a command whose brief doesn't carry its words", "the brief doesn't carry the user's words word for word", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", brief)
 	say("human", "typed", "Zrób PR z cache CI")
-	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief); err != nil {
-		t.Fatalf("❌ work on a plain command: %q %v %s", out, err, stderr)
+	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief); err != nil || !strings.Contains(out, block) {
+		t.Fatalf("❌ work on a plain command, with dev's block: %q %v %s", out, err, stderr)
 	}
 	refused("work twice on one command", "--command: the user's latest message was used for a send already", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief)
 	say("human", "typed", "a może zrobimy cache CI?")
@@ -242,7 +255,7 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 
 	// The manager's reply to a boss's message is gated the same way
-	out, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-b"], "CLAUDECODE=1"}, "", "agent", "message", "manager", "Shall I rebase #150?")
+	out, stderr, err = dev([]string{"TMUX_PANE=" + pane["boss-b"], "CLAUDECODE=1"}, "", "agent", "message", "manager", "Shall I rebase #150?")
 	if err != nil {
 		t.Fatalf("❌ boss-b's message to the manager: %q %v %s", out, err, stderr)
 	}

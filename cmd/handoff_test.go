@@ -1,10 +1,14 @@
 package cmd
 
 import (
+	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // --kind work passes only on a pick of "Hand it on" for one question naming the boss and the brief's first line.
@@ -56,6 +60,58 @@ func TestGateHandOnFlags(t *testing.T) {
 	} {
 		if _, err := gateHandOn(nil, tt.kind, tt.words, tt.command, "boss-dev", "Zrób PR"); err == nil || err.Error() != tt.want {
 			t.Errorf("%+v: %v, want %q", tt, err, tt.want)
+		}
+	}
+}
+
+// dev's block on a hand-on of work names the boss's open asks and items in progress, "none" for an empty row, at
+// most listStateMax each before "+N more".
+func TestListState(t *testing.T) {
+	now := time.Date(2026, 11, 30, 10, 42, 0, 0, time.Local)
+	ask := func(id int, text string) todo.Shown {
+		return todo.Shown{ID: id, Text: text, Options: []string{"Yes", "No"}}
+	}
+	working := func(id int, text, on string) todo.Shown {
+		return todo.Shown{ID: id, Text: text, On: on, Session: &todo.Session{ID: on, Name: on}, Status: todo.StatusWorking, Placement: todo.Placement{Column: sidebar.ColumnProgress}}
+	}
+	if got, want := listState("boss-a", todo.List{}, now), "--- dev: boss-a's list at 10:42:\nOpen asks: none\nIn progress: none"; got != want {
+		t.Errorf("empty list:\n%s\nwant\n%s", got, want)
+	}
+	quiet := ask(9, "test ask")
+	quiet.Quiet = true
+	done := working(8, "shipped", "w8")
+	done.Done = true
+	l := todo.List{Items: []todo.Shown{ask(1, "Pick the cache?"), working(2, "Fix CI", "fix-ci"), quiet, done, {ID: 7, Text: "later"}}}
+	want := "--- dev: boss-a's list at 10:42:\nOpen asks: #1 Pick the cache?\nIn progress: #2 Fix CI (on fix-ci)"
+	if got := listState("boss-a", l, now); got != want {
+		t.Errorf("asks and progress:\n%s\nwant\n%s", got, want)
+	}
+	l = todo.List{Items: []todo.Shown{ask(1, strings.Repeat("x", 80)), ask(2, "b"), ask(3, "c"), ask(4, "d"), ask(5, "e")}}
+	got := listState("boss-a", l, now)
+	if !strings.Contains(got, "#1 "+strings.Repeat("x", 59)+"…; #2 b; #3 c; +2 more: dev todo --boss boss-a\n") {
+		t.Errorf("long list not cut to %d with +N more:\n%s", listStateMax, got)
+	}
+	// The boss's own item names no one; a worker's ask is no ask of the user's; text stays on one line
+	own := todo.Shown{ID: 3, Text: "Review #12\nthen\x08merge", On: todo.Boss, Status: todo.StatusWorking, Placement: todo.Placement{Column: sidebar.ColumnProgress}}
+	workerAsk := working(4, "Which DB?", "w4")
+	workerAsk.Options = []string{"A", "B"}
+	want = "--- dev: boss-a's list at 10:42:\nOpen asks: none\nIn progress: #3 Review #12 then merge; #4 Which DB? (on w4)"
+	if got := listState("boss-a", todo.List{Items: []todo.Shown{own, workerAsk}}, now); got != want {
+		t.Errorf("own item and a worker's ask:\n%s\nwant\n%s", got, want)
+	}
+	// An item on a worker with no status: the workers weren't read, which the block says
+	unread := working(5, "Fix CI", "fix-ci")
+	unread.Status, unread.Column = "", sidebar.ColumnWaiting
+	if got := listState("boss-a", todo.List{Items: []todo.Shown{unread}}, now); !strings.HasSuffix(got, "\nIn progress: none\nWorkers not read: items on them may be missing from In progress") {
+		t.Errorf("workers not read, not said:\n%s", got)
+	}
+}
+
+// Only a claimed pick, go or command gets the block: other kinds and other panes send text as it is.
+func TestListBlockOnlyForWork(t *testing.T) {
+	for _, g := range []*handOn{nil, {h: inbox.Handoff{Kind: inbox.KindQuestion, Boss: "boss-a"}}} {
+		if block, err := g.listBlock(io.Discard, time.Now()); block != "" || err != nil {
+			t.Errorf("listBlock(%v) = %q, %v: want none", g, block, err)
 		}
 	}
 }

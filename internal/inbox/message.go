@@ -260,8 +260,8 @@ func (s Messages) Post(from, to, text string, fyi bool, now time.Time) (Msg, err
 // Reply stores from's reply to message id, to the thread's other boss; done closes the thread. Refused unless from
 // is in the thread, to a --fyi message, after a reply that closed it, once the thread holds ThreadCap messages, and for the Manager
 // after its one message in a thread sent to it, which closes it. reach (nil: none) checks the recipient before anything is stored, so a
-// reply it refuses neither counts against the caps nor ends the thread.
-func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach func(to string) error) (Msg, error) {
+// reply it refuses neither counts against the caps nor ends the thread, and gives the text stored (text, or more after it).
+func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach func(to string) (string, error)) (Msg, error) {
 	if err := CheckText(text); err != nil {
 		return Msg{}, err
 	}
@@ -300,7 +300,11 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 			return fmt.Errorf("the manager writes once in thread %s, which it didn't start: reply without --more, with the answer", to.Thread)
 		}
 		if reach != nil {
-			if err := reach(other); err != nil {
+			var err error
+			if text, err = reach(other); err != nil {
+				return err
+			}
+			if err = CheckText(text); err != nil {
 				return err
 			}
 		}
