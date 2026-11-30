@@ -900,7 +900,8 @@ with --boss outside tmux is refused unless closed that way.
 Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/dev/results/<session>/ first. A
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
-branch force-deleted.
+branch force-deleted. A reload canary running in it (a pane first on a release just installed) is waited for up to 40 s
+first, so it can confirm the release rather than the others starting a new canary; a boss's close waits the same way.
 --local, for an origin that can't be reached, skips the fetch and the PR/MR lookup: instead it is refused when its
 HEAD has commits on no remote branch (as of the last fetch), as closing loses them, unless --force, which loses them and says how many.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused

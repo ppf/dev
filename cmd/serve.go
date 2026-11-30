@@ -521,7 +521,7 @@ var (
 
 // serveReloading serves on ln until ctx ends or SIGINT/SIGTERM; when o.Exe holds a new release it shuts down and
 // re-execs into it (same pid) with args(). Not a tmux pane, it takes no part in the canary: it reloads after its own
-// checks even when that version's canary pane died. A phone action still running (on any server so far) or args()
+// checks even while the panes still wait on that version's canary. A phone action still running (on any server so far) or args()
 // failing holds the reload before the shutdown, as do requests still open 5 s into it and ErrNotNow (kill switch on,
 // the file changed since checked): it serves again and watches again. An exec that fails serves again and watches no
 // more. The socket stays bound throughout: only the exec closes it.

@@ -14,6 +14,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/worktree"
@@ -85,6 +86,9 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		}
 	}
 	if err := closable(c, a, wt, head); err != nil {
+		return done, err
+	}
+	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
 		return done, err
 	}
 	// Before the kill: the worktree would have to stay anyway
@@ -252,14 +256,26 @@ func CloseBoss(c *tmux.Client, pane string, a Agent) error {
 	if a.StartedBy != own {
 		return fmt.Errorf("%s wasn't started or adopted by this session (%s), but by %q: close only your own bosses", a.Session, own, a.StartedBy)
 	}
-	if err := settled(c, a); err != nil {
+	if err := bossClosable(c, a); err != nil {
 		return err
 	}
-	if err := noWorkers(c, a); err != nil {
+	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
+		return err
+	}
+	// Again: the boss may have taken a prompt during the wait
+	if err := bossClosable(c, a); err != nil {
 		return err
 	}
 	_, err = kill(c, a.Session, own, sidebar.Ended{})
 	return err
+}
+
+// bossClosable refuses a working, deciding or hookless boss a, or one with a session it started left.
+func bossClosable(c *tmux.Client, a Agent) error {
+	if err := settled(c, a); err != nil {
+		return err
+	}
+	return noWorkers(c, a)
 }
 
 // noWorkers refuses a while a session it started is left.
@@ -493,6 +509,9 @@ func remoteRepo(remote string) (host, repo string, err error) {
 	}
 	return host, repo, nil
 }
+
+// sayErr prints a line on stderr, out of the way of --json.
+func sayErr(line string) { fmt.Fprintln(os.Stderr, line) }
 
 // kill switches the clients attached to session over to to, so they aren't detached with it, then closes it
 // for good with record (sidebar.CloseUnasked), returning the record's directory.
