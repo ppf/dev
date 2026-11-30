@@ -452,7 +452,7 @@ const (
 // merged, closed, approved, changes requested, checks green or failing since its first lookup; the worker it is on
 // (Session) not among workers any more; unchanged for two days (as check, an ask and a dated item aside), told again
 // after two more days (seven for one an open ask waits on) without a --replaces (an item waiting for a person, nothing else to check: once only, no news is no
-// reason). workers is read only when an open item is on one; with tell, they count as told only once tell took them.
+// reason; the user's own items, --on me or no --on, never: the user ticks or answers those). workers is read only when an open item is on one; with tell, they count as told only once tell took them.
 // The facts of items no longer open go.
 func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell func([]Nudge) error) ([]Nudge, error) {
 	var out []Nudge
@@ -499,7 +499,7 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 				every = userWaits
 			}
 			age := now.Sub(time.Unix(it.Added, 0))
-			if it.stale(now) && age >= every && now.Sub(time.Unix(fc.Told[toldUnchanged], 0)) >= every && !(waiting && fc.Told[toldUnchanged] != 0) {
+			if it.stale(now) && !Own(it.On, it.Session, s.boss) && age >= every && now.Sub(time.Unix(fc.Told[toldUnchanged], 0)) >= every && !(waiting && fc.Told[toldUnchanged] != 0) {
 				why := (&sidebar.Check{Kind: sidebar.CheckUnchanged, Since: it.Added, Waiting: waiting}).Long(now)
 				if !waiting && s.boss != "" {
 					why = fmt.Sprintf("unchanged %s: dev todo show %s %d", sidebar.AgeSpan(age), tmux.ShellJoin(s.boss), it.ID)
