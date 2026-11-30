@@ -17,6 +17,29 @@ const wordOf = s => s === 'asks' ? 'asks its boss' : s;
 
 // The project is the boss's name without boss-: the board has no project of its own.
 const project = l => l.boss.startsWith('local_') ? 'desktop' : l.boss.replace(/^boss-/, '');
+// groupOf is list l's project's group (projects.toml's group, sidebar.ProjectGroups) on board, '' for none.
+const groupOf = (board, l) => Object.hasOwn(board?.project_groups || {}, project(l)) ? board.project_groups[project(l)] : '';
+// groupKey is a group's Project filter: no project ends in ':', since no tmux session name holds one.
+const groupKey = g => g + ':';
+// subLabel is project p as its group g shows it (sidebar.SubLabel): less "<g>-", else whole.
+const subLabel = (p, g) => g && p.startsWith(g + '-') && p.length > g.length + 1 ? p.slice(g.length + 1) : p;
+// inProject is whether card x is in the Project filter's p: all, its project, or its project's group.
+const inProject = (x, p) => !p || project(x.list) === p || !!x.group && groupKey(x.group) === p;
+
+// projectsOf are the Project filter's choices for xs, each {key, label, project (one whose colour it shows), group (its
+// group, for a group's own choice too)}: sorted by project, a group's projects sorted as one under its name, after its
+// own choice and a project of that name.
+function projectsOf(xs) {
+  const out = new Map();
+  for (const x of xs) {
+    const p = project(x.list), g = x.group;
+    if (g && !out.has(groupKey(g))) out.set(groupKey(g), { key: groupKey(g), label: g, project: p, group: g });
+    if (!out.has(p)) out.set(p, { key: p, label: subLabel(p, g), project: p, group: g });
+  }
+  const top = c => c.group || c.key, own = c => c.key === groupKey(c.group);
+  return [...out.values()].sort((a, b) => top(a) < top(b) ? -1 : top(a) > top(b) ? 1
+    : !!a.group - !!b.group || own(b) - own(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
 
 // age mirrors sidebar.AgeSpan: whole minutes under two days ("18h 19m"), whole days from there.
 function age(unix, now = Date.now()) {
@@ -27,12 +50,14 @@ function age(unix, now = Date.now()) {
 }
 
 // cards are the board's open items and its finished ones (ticked: still in a list's items, or kept in its finished),
-// each {list, it, done}. A finished card's id may be an open one's again: ids restart.
+// each {list, it, done, group: its project's group, '' for none}. A finished card's id may be an open one's again: ids
+// restart.
 function cards(board) {
   const out = [];
   for (const l of board?.lists || []) {
-    for (const it of l.items || []) out.push({ list: l, it, done: !!it.done });
-    for (const it of l.finished || []) out.push({ list: l, it, done: true });
+    const group = groupOf(board, l);
+    for (const it of l.items || []) out.push({ list: l, it, done: !!it.done, group });
+    for (const it of l.finished || []) out.push({ list: l, it, done: true, group });
   }
   return out;
 }
@@ -90,7 +115,7 @@ function checkBand(it, now) {
 
 // matches is whether x passes filter f: {project, who: assignee keys (none: anyone), needs: only what needs the user, as
 // the tally counts it}.
-const matches = (x, f) => (!f.project || project(x.list) === f.project) && (!f.who.length || f.who.includes(whoOf(x))) && (!f.needs || (needsYou(x) && !x.it.quiet));
+const matches = (x, f) => inProject(x, f.project) && (!f.who.length || f.who.includes(whoOf(x))) && (!f.needs || (needsYou(x) && !x.it.quiet));
 
 // tally counts the open cards, test items left out: what needs the user, the user's, all.
 function tally(xs) {
@@ -104,7 +129,7 @@ function whos(xs, proj = '') {
   const n = new Map([[ME, 0]]);
   for (const x of xs) {
     const w = whoOf(x);
-    n.set(w, (n.get(w) || 0) + (!x.done && !x.it.quiet && (!proj || project(x.list) === proj) ? 1 : 0));
+    n.set(w, (n.get(w) || 0) + (!x.done && !x.it.quiet && inProject(x, proj) ? 1 : 0));
   }
   return [...n].sort((a, b) => (b[0] === ME) - (a[0] === ME) || b[1] - a[1] || a[0].localeCompare(b[0]));
 }

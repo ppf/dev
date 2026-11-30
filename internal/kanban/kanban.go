@@ -44,12 +44,14 @@ type List struct {
 	Finished []todo.Finished
 }
 
-// Loaded is a read of the lists: them or why not, its warning, and whether the manager runs (takes closed bosses' starts).
+// Loaded is a read of the lists: them or why not, its warning, whether the manager runs (takes closed bosses' starts) and
+// each grouped project's group (projects.toml).
 type Loaded struct {
 	Lists       []List
 	Warn        string
 	Err         error
 	ManagerRuns bool
+	Groups      map[string]string
 }
 
 // fitCols is how many of the five columns (sidebar.Columns) fit side by side at inner text width w, all from 132 on;
@@ -62,7 +64,8 @@ type card struct {
 	closed bool
 	it     todo.Shown
 	done   bool
-	doneAt int64 // when it was ticked, unix seconds; 0 for one not yet moved out of its list's items
+	doneAt int64  // when it was ticked, unix seconds; 0 for one not yet moved out of its list's items
+	group  string // its project's group, "" for none
 }
 
 // key is the card's identity across reads: ids restart, so a finished #3 is not an open #3.
@@ -104,9 +107,10 @@ type Model struct {
 	shown       int          // the read the board shows: an older one landing late is dropped
 
 	lists   []List
+	groups  map[string]string // Loaded.Groups
 	warn    string
 	loadErr error
-	project string // the project filter, "" for all
+	project string // the project filter, "" for all, a group's groupKey for its projects
 	col     int    // the selected column, in layout's columns
 	card    int    // the selected card in it
 	off     int    // the first column shown
@@ -165,7 +169,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.shown, m.loadErr = msg.seq, msg.Err
 		// A read that failed keeps the lists last read, and the filter on them
 		if msg.Err == nil {
-			m.lists, m.warn, m.managerRuns = msg.Lists, msg.Warn, msg.ManagerRuns
+			m.lists, m.warn, m.managerRuns, m.groups = msg.Lists, msg.Warn, msg.ManagerRuns, msg.Groups
 		}
 		m.fix()
 		return m, nil
@@ -373,11 +377,12 @@ func (m Model) pick(col, card, top int) Model {
 func (m Model) all() []card {
 	var out []card
 	for _, l := range m.lists {
+		group := m.group(l.Boss)
 		for _, it := range l.Items {
-			out = append(out, card{boss: l.Boss, closed: l.Closed, it: it, done: it.Done})
+			out = append(out, card{boss: l.Boss, closed: l.Closed, it: it, done: it.Done, group: group})
 		}
 		for _, f := range l.Finished {
-			out = append(out, card{boss: l.Boss, closed: l.Closed, it: f.Shown(), done: true, doneAt: f.DoneAt})
+			out = append(out, card{boss: l.Boss, closed: l.Closed, it: f.Shown(), done: true, doneAt: f.DoneAt, group: group})
 		}
 	}
 	return out
@@ -387,7 +392,7 @@ func (m Model) cards() []card {
 	if m.project == "" {
 		return m.all()
 	}
-	return slices.DeleteFunc(m.all(), func(c card) bool { return project(c.boss) != m.project })
+	return slices.DeleteFunc(m.all(), func(c card) bool { return project(c.boss) != m.project && groupKey(c.group) != m.project })
 }
 
 // columns are the cards by column, each in the web page's order: Done newest first; the others what needs the user
@@ -439,16 +444,47 @@ func urgency(a, b todo.Shown) int {
 	return cmp.Or(cmp.Compare(a.Until, b.Until), cmp.Compare(a.Added, b.Added))
 }
 
-// projects are "" (all) then every list's project, sorted.
+// projects are "" (all) then every list's project, sorted, a group's projects after its groupKey, sorted as one under
+// the group's name.
 func (m Model) projects() []string {
 	var ps []string
 	for _, l := range m.lists {
-		if p := project(l.Boss); !slices.Contains(ps, p) {
-			ps = append(ps, p)
+		p := project(l.Boss)
+		for _, k := range []string{groupKey(m.group(p)), p} {
+			if k != "" && !slices.Contains(ps, k) {
+				ps = append(ps, k)
+			}
 		}
 	}
-	slices.Sort(ps)
+	// The group's name, then its key before its projects, after a project of that name
+	sortKey := func(k string) (string, bool, string) {
+		if g, ok := strings.CutSuffix(k, ":"); ok {
+			return g, true, ""
+		}
+		if g := m.group(k); g != "" {
+			return g, true, k
+		}
+		return k, false, k
+	}
+	slices.SortFunc(ps, func(a, b string) int {
+		ta, ga, pa := sortKey(a)
+		tb, gb, pb := sortKey(b)
+		return cmp.Or(cmp.Compare(ta, tb), boolRank(ga)-boolRank(gb), cmp.Compare(pa, pb))
+	})
 	return append([]string{""}, ps...)
+}
+
+// group is the group of a list's project, by its boss or project as the page names it (a desktop app boss's: desktop's).
+func (m Model) group(bossOrProject string) string {
+	return m.groups[sidebar.BoardProject(bossOrProject)]
+}
+
+// groupKey is a group's project filter: no list's project ends in ":", since no tmux session name holds one.
+func groupKey(group string) string {
+	if group == "" {
+		return ""
+	}
+	return group + ":"
 }
 
 // fix keeps the selection on its card (selKey) across reads, resizes and the filter, else in its column and in
@@ -501,26 +537,36 @@ func (m Model) cardRows() int { return max(0, m.h-8) }
 // project is a list's project as the boards label it: its boss's name less "boss-".
 func project(boss string) string { return strings.TrimPrefix(boss, "boss-") }
 
-// colourOf is boss's list's project colour, as the page's dot (a desktop app boss's: desktop's).
-func colourOf(boss string) string { return sidebar.ProjectColourOf(sidebar.BoardProject(boss)).ANSI() }
+// colourOf is boss's list's project colour, its group's when in one (group), as the page's dot (a desktop app boss's:
+// desktop's).
+func colourOf(boss, group string) string {
+	return sidebar.ProjectColourOf(cmp.Or(group, sidebar.BoardProject(boss))).ANSI()
+}
 
-// projectName is p on the filter line in its colour ("" is all, muted unless shown), bold when shown.
+// projectName is p on the filter line in its colour ("" is all, muted unless shown), bold when shown: a group by its
+// name, a project in one by its sidebar.SubLabel.
 func (m Model) projectName(p string, shown bool) string {
-	colour := ""
+	colour, label := "", cmp.Or(p, "all")
 	if p == "" && !shown {
 		colour = sidebar.Muted
 	}
-	// By a list of it: its name alone can't tell a desktop app boss's local_… from a project of that name
-	for _, l := range m.lists {
-		if p != "" && project(l.Boss) == p {
-			colour = colourOf(l.Boss)
-			break
+	if g, ok := strings.CutSuffix(p, ":"); ok {
+		colour, label = colourOf("", g), g
+	} else if g := m.group(p); g != "" {
+		colour, label = colourOf("", g), sidebar.SubLabel(p, g)
+	} else {
+		// By a list of it: its name alone can't tell a desktop app boss's local_… from a project of that name
+		for _, l := range m.lists {
+			if p != "" && project(l.Boss) == p {
+				colour = colourOf(l.Boss, "")
+				break
+			}
 		}
 	}
 	if shown {
 		colour = bold + colour
 	}
-	return colour + cmp.Or(p, "all") + reset
+	return colour + label + reset
 }
 
 // View is the board w×h, the item view centred over it while open.
@@ -776,8 +822,12 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 	}
 	// A long project is cut, the number kept
 	id := " #" + strconv.Itoa(it.ID)
-	name := ansi.Truncate(project(c.boss), max(1, cw-ansi.StringWidth(mark+id)), "…")
-	num := ansi.Truncate(mark+colourOf(c.boss)+name+id+reset, cw, "")
+	name := project(c.boss)
+	if c.group != "" {
+		name = c.group + "/" + sidebar.SubLabel(name, c.group)
+	}
+	name = ansi.Truncate(name, max(1, cw-ansi.StringWidth(mark+id)), "…")
+	num := ansi.Truncate(mark+colourOf(c.boss, c.group)+name+id+reset, cw, "")
 	word := ansi.Truncate(mk.state, max(0, cw-ansi.StringWidth(num)-1), "…")
 	lines := []string{num + strings.Repeat(" ", max(0, cw-ansi.StringWidth(num)-ansi.StringWidth(word))) + mk.stateColour + word + reset}
 	style := ""

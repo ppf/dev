@@ -462,6 +462,13 @@ function dot(name) {
   return el('span', { class: 'pdot', vars: { '--hl': light, '--hd': dark } });
 }
 
+// where is list's project as a card or sheet heads it: its dot, and its name, or its group's then its subLabel.
+function where(list, group) {
+  const p = project(list);
+  return [dot(p), el('span', { class: 'pn' }, group || p), group && el('span', { class: 'pj' }, subLabel(p, group))];
+}
+const whereText = (list, group) => group ? group + ' / ' + subLabel(project(list), group) : project(list);
+
 // flag is what a card that needs the user says on its top.
 function flag(it) {
   let why = '';
@@ -494,7 +501,7 @@ function openCard(x) {
   const said = tone => m.red && tone === 'red';
   return el('article', { class: 'card' + (mine ? ' mine' : '') + (m.red ? ' need' : '') + (x.moving ? ' moving' : '') },
     movingBand(x), m.red && !x.moving && flag(it),
-    el('div', { class: 'clab' }, dot(project(list)), el('span', { class: 'pn' }, project(list)), el('span', { class: 'id' }, '#' + it.id),
+    el('div', { class: 'clab' }, where(list, x.group), el('span', { class: 'id' }, '#' + it.id),
       m.word && el('span', { class: 'st ' + statusClass(m.word) }, m.word),
       it.added && el('span', { class: 'age' + (old ? ' old' : '') }, age(it.added))),
     el('a', { class: 'title', href: h, 'data-f': h }, title || it.text),
@@ -520,26 +527,35 @@ function openCard(x) {
 // doneRow is a finished card on one line: its text opens its sheet, read-only.
 function doneRow(x) {
   const { list, it } = x, who = whoOf(x);
-  const named = project(list) + ' #' + it.id + (it.quiet ? ', test' : '') + ', ' + (who === ME ? 'you' : who) + (it.done_at ? ', ' + age(it.done_at) + ' ago' : '') + ': ' + it.text;
+  const named = whereText(list, x.group) + ' #' + it.id + (it.quiet ? ', test' : '') + ', ' + (who === ME ? 'you' : who) + (it.done_at ? ', ' + age(it.done_at) + ' ago' : '') + ': ' + it.text;
   // Focusable, so a card ticked from the keyboard keeps focus
   return el('article', { class: 'card done' + (it.decided || it.done_by === 'dev' ? ' has-dec' : '') + (x.moving ? ' moving' : ''), title: named, 'aria-label': named, tabindex: '-1', 'data-f': 'done:' + itemHash(list.boss, it.id) },
-    movingBand(x), el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), dot(project(list)), el('span', { class: 'pn' }, project(list)), el('span', { class: 'num' }, '#' + it.id),
+    movingBand(x), el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), where(list, x.group), el('span', { class: 'num' }, '#' + it.id),
     el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), prChip(it),
     it.done_at && el('span', { class: 'age' }, age(it.done_at)), avatar(who, kindOf(x), true, 'sm'),
     it.decided && el('span', { class: 'tag wait dec' }, 'decided for you: ' + it.decided.by),
     it.done_by === 'dev' && el('span', { class: 'tag wait dec' }, it.result));
 }
 
-// filters are the Project chips (a menu on the phone) and the Assignee avatars; those toggle, several at once, ME first.
+// filters are the Project chips (a menu on the phone; projectsOf's choices: a group's chip then its projects' without a
+// dot, the lot set apart by rules) and the Assignee avatars; those toggle, several at once, ME first.
 function filters(projects, ws, kinds) {
-  const f = state.filter, all = [['', 'All'], ...projects.map(p => [p, p])];
+  const f = state.filter;
   const setProject = v => { f.project = v; refilter(); };
+  const own = c => c.key === groupKey(c.group);
+  const chip = c => el('button', { type: 'button', class: c.group && !own(c) ? 'sp' : null, 'data-f': 'project:' + c.key, 'aria-pressed': String(f.project === c.key),
+    onclick: () => setProject(c.key) }, (!c.group || own(c)) && dot(c.project), c.label);
+  // A rule before a group, and after one
+  const chips = projects.flatMap((c, i) => own(c) || i > 0 && !c.group && projects[i - 1].group ? [el('span', { class: 'gsep' }), chip(c)] : [chip(c)]);
+  const option = c => el('option', { value: c.key, selected: f.project === c.key }, own(c) ? 'All of ' + c.label : c.label);
+  // A group's choices under its name
+  const options = projects.filter(c => !c.group || own(c)).map(c => own(c)
+    ? el('optgroup', { label: c.group }, projects.filter(m => m.group === c.group).map(option)) : option(c));
   const projectFilter = wide.matches
     ? el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Project'), el('div', { class: 'seg', role: 'group', 'aria-label': 'Project' },
-      all.map(([v, text]) => el('button', { type: 'button', 'data-f': 'project:' + v, 'aria-pressed': String(f.project === v), onclick: () => setProject(v) },
-        v && dot(v), text))))
+      el('button', { type: 'button', 'data-f': 'project:', 'aria-pressed': String(f.project === ''), onclick: () => setProject('') }, 'All'), chips))
     : el('label', { class: 'pselect' }, el('select', { 'aria-label': 'Project', 'data-f': 'project', onchange: e => setProject(e.currentTarget.value), onblur: unpick },
-      all.map(([v, text]) => el('option', { value: v, selected: f.project === v }, v ? text : 'All projects'))));
+      el('option', { value: '', selected: f.project === '' }, 'All projects'), options));
   const shown = state.allWho ? ws : ws.filter(([who], i) => i < WHO_SHOWN || f.who.includes(who)); // a pressed chip stays shown
   return el('div', { class: 'filters' }, projectFilter,
     el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Assignee'), el('div', { class: 'avs', role: 'group', 'aria-label': 'Assignee' },
@@ -722,8 +738,8 @@ function shownAt(x) {
 
 function board() {
   const raw = cards(state.board), all = raw.map(shownAt);
-  const projects = [...new Set(all.map(x => project(x.list)))].sort();
-  if (!projects.includes(state.filter.project)) state.filter.project = '';
+  const projects = projectsOf(all);
+  if (!projects.some(c => c.key === state.filter.project)) state.filter.project = '';
   // A pressed assignee whose cards are gone has no chip left to unpress
   const ws = whos(all, state.filter.project);
   state.filter.who = state.filter.who.filter(w => ws.some(([k]) => k === w));
@@ -735,14 +751,15 @@ function board() {
   // its call settles it, even when a read before its reply has it ticked
   const onWay = x => !!state.moves[key(x.list.boss, x.it.id)] && !!x.list.items?.includes(x.it);
   // (a move can change its assignee, not its project)
-  const ls = lanes(raw.filter(x => matches(x, state.filter) || onWay(x) && (!state.filter.project || project(x.list) === state.filter.project)).map(shownAt)).map(l => ({ ...l, hidden: total.get(l.key) - l.xs.length }));
+  const ls = lanes(raw.filter(x => matches(x, state.filter) || onWay(x) && inProject(x, state.filter.project)).map(shownAt)).map(l => ({ ...l, hidden: total.get(l.key) - l.xs.length }));
   const out = [...listErrors(), filters(projects, ws, kinds), ...(wide.matches ? [columns(ls)] : swipe(ls))];
   if (!all.some(x => !x.done)) out.push(el('p', { class: 'quiet' }, 'No open items.'));
   return out;
 }
 
 function listErrors() {
-  return (state.board.lists || []).filter(l => l.error).map(l => el('p', { class: 'err' }, l.boss + ': its list could not be read: ' + l.error.replace(/^list not read: /, '')));
+  return [state.board.groups_error && el('p', { class: 'err' }, state.board.groups_error),
+    ...(state.board.lists || []).filter(l => l.error).map(l => el('p', { class: 'err' }, l.boss + ': its list could not be read: ' + l.error.replace(/^list not read: /, '')))].filter(Boolean);
 }
 
 // statusRow is the item's column, with its status after it when that adds to it ("start not picked up" overrides it):
@@ -888,7 +905,7 @@ function doneSheet(boss, id, at) {
   const { list, it } = x, k = doneKey(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  const out = [el('div', { class: 'sh-head' }, dot(project(list)), el('span', { class: 'pn' }, project(list)), el('span', null, '#' + it.id + ' ·'), el('span', { class: 'st s-done' }, 'Done'), close)];
+  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), el('span', { class: 'st s-done' }, 'Done'), close)];
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));
   if (rest) out.push(el('p', { class: 'sh-body', id: !title && 'sheet-text' }, rest));
   const ticked = [it.done_at && when(it.done_at), it.done_by && 'by ' + byOf(it)].filter(Boolean).join(' · ');
@@ -942,7 +959,7 @@ function item(boss, id, at) {
   const { list, it } = x, k = key(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  const out = [el('div', { class: 'sh-head' }, dot(project(list)), el('span', { class: 'pn' }, project(list)), el('span', null, '#' + it.id + ' ·'), statusWord(it), close)];
+  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), statusWord(it), close)];
   if (needsYou(x)) out.push(flag(it));
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));
@@ -1018,7 +1035,7 @@ function sheet(r) {
   // An item waiting on an ask redraws with the ask: its form edits the ask's pick
   const ask = x && !x.done && x.it.waits_on ? find(r.boss, x.it.waits_on.id) : null;
   const askK = ask && key(r.boss, ask.it.id);
-  const sig = on ? [location.hash, JSON.stringify(x?.it), JSON.stringify(ask?.it), askK && state.errors[askK], x?.list.closed, state.board?.manager_runs, state.errors[k], !!state.moves[k], state.reachable, listError(r.boss)].join('\n') : '';
+  const sig = on ? [location.hash, JSON.stringify(x?.it), x && groupOf(state.board, x.list), x && JSON.stringify(hue(project(x.list))), JSON.stringify(ask?.it), askK && state.errors[askK], x?.list.closed, state.board?.manager_runs, state.errors[k], !!state.moves[k], state.reachable, listError(r.boss)].join('\n') : '';
   if (on && sig !== state.sheetSig) {
     if (location.hash !== state.opener) s.scrollTop = 0; // another item's sheet starts at its top
     state.opener = location.hash;

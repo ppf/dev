@@ -235,6 +235,45 @@ func TestBoardProjectColours(t *testing.T) {
 	}
 }
 
+// A grouped project takes its group's colour, and the board names its group; groups not read leave it ungrouped, saying why.
+func TestBoardProjectGroups(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	l := `[{"boss":"boss-shop-agent-platform","items":[]},{"boss":"boss-storefront","items":[]},{"boss":"boss-dev","items":[]}]`
+	groups := map[string]string{"shop-agent-platform": "shop", "storefront": "shop", "elsewhere": "x"}
+	var groupsErr error
+	h := Handler(Config{Version: "v1", Now: func() time.Time { return now }, Lists: func() (json.RawMessage, error) { return json.RawMessage(l), nil },
+		Groups: func() (map[string]string, error) {
+			if groupsErr != nil {
+				return nil, groupsErr
+			}
+			return groups, nil
+		}, Guard: noGuard, Pair: http.NotFoundHandler()})
+	w := get(t, h, "/v1/board", "")
+	var b struct {
+		ProjectColours map[string]sidebar.ProjectColour `json:"project_colours"`
+		ProjectGroups  map[string]string                `json:"project_groups"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	shop := sidebar.ProjectColourOf("shop")
+	if want := map[string]sidebar.ProjectColour{"shop-agent-platform": shop, "storefront": shop, "dev": sidebar.ProjectColourOf("dev")}; !reflect.DeepEqual(b.ProjectColours, want) {
+		t.Errorf("project colours %v, want %v", b.ProjectColours, want)
+	}
+	if want := map[string]string{"shop-agent-platform": "shop", "storefront": "shop"}; !reflect.DeepEqual(b.ProjectGroups, want) {
+		t.Errorf("project groups %v, want %v", b.ProjectGroups, want)
+	}
+	groupsErr = errors.New("bad toml")
+	w = get(t, h, "/v1/board", "")
+	var broken struct {
+		ProjectGroups map[string]string `json:"project_groups"`
+		GroupsError   string            `json:"groups_error"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &broken); err != nil || w.Code != http.StatusOK || len(broken.ProjectGroups) != 0 || broken.GroupsError != "project groups not read: bad toml" {
+		t.Errorf("groups not read: %d %+v, %v; want the board ungrouped, saying why", w.Code, broken, err)
+	}
+}
+
 // On a loopback bind (Guard SameOrigin) the board, its stream and the POSTs need no session, but refuse what a browser
 // marks as another site's, reads too; the Host check still holds.
 func TestSameOrigin(t *testing.T) {
