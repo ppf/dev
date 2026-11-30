@@ -334,6 +334,57 @@ func TestAgentClose(t *testing.T) {
 	if out, err := devCmd(coord, "", "agent", "close", "kept"); err != nil {
 		t.Errorf("❌ close with a committed RESULT.md: %v\n%s", err, out)
 	}
+	// --local: origin unreachable, so no fetch and no PR lookup; commits on no remote branch are refused unless --force
+	good := t.TempDir()
+	git(t, root, "remote", "set-url", "origin", filepath.Join(good, "gone.git"))
+	unsent := worker("unsent", true, "idle", idle)
+	writeFile(t, filepath.Join(unsent, "l.txt"), "l")
+	git(t, unsent, "add", "l.txt")
+	git(t, unsent, "commit", "-qm", "l")
+	if out, err := devCmd(coord, "", "agent", "close", "unsent"); err == nil || !strings.Contains(out, "can't check unsent's commits") {
+		t.Errorf("❌ close with origin unreachable = %v, %q; want it refused at the fetch", err, out)
+	}
+	// Without origin/HEAD the default branch can't be told: refused, nothing killed
+	git(t, root, "remote", "set-head", "origin", "-d")
+	if out, err := devCmd(coord, "", "agent", "close", "unsent", "--local", "--force"); err == nil || !strings.Contains(out, "no origin/HEAD") {
+		t.Errorf("❌ close --local without origin/HEAD = %v, %q; want it refused", err, out)
+	}
+	if _, err := d.Try("has-session", "-t", "=unsent:"); err != nil {
+		t.Error("❌ close --local without origin/HEAD killed unsent")
+	}
+	git(t, root, "remote", "set-head", "origin", "main")
+	if out, err := devCmd(coord, "", "agent", "close", "unsent", "--force"); err == nil || !strings.Contains(out, "--force goes with --local") {
+		t.Errorf("❌ close --force alone = %v, %q; want it refused", err, out)
+	}
+	if out, err := devCmd(coord, "", "agent", "close", "unsent", "--local"); err == nil || !strings.Contains(out, "1 commit(s) on no remote branch") {
+		t.Errorf("❌ close --local of unpushed = %v, %q; want it refused", err, out)
+	}
+	if _, err := d.Try("has-session", "-t", "=unsent:"); err != nil {
+		t.Error("❌ refused --local close killed unsent")
+	}
+	if out, err := devCmd(coord, "", "agent", "close", "unsent", "--local", "--force"); err != nil || !strings.Contains(out, "lost 1 commit(s) on no remote branch") || !strings.Contains(out, "Closed unsent") {
+		t.Errorf("❌ close --local --force = %v, %q; want it closed with a warning", err, out)
+	}
+	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/unsent"); err == nil {
+		t.Error("❌ branch unsent still there")
+	}
+	// Its commits on a remote-tracking branch: closed without --force, origin still unreachable
+	saved := worker("saved", true, "idle", idle)
+	writeFile(t, filepath.Join(saved, "s.txt"), "s")
+	git(t, saved, "add", "s.txt")
+	git(t, saved, "commit", "-qm", "s")
+	git(t, saved, "update-ref", "refs/remotes/origin/saved", "HEAD")
+	if out, err := devCmd(coord, "", "agent", "close", "saved", "--local"); err != nil || strings.Contains(out, "lost") {
+		t.Errorf("❌ close --local of pushed = %v, %q; want it closed", err, out)
+	}
+	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/saved"); err == nil {
+		t.Error("❌ branch saved still there")
+	}
+	git(t, root, "remote", "set-url", "origin", "git@github.com:me/repo.git")
+	// A boss has no worktree
+	if out, err := devCmd(coord, "", "agent", "close", "coord", "--local"); err == nil {
+		t.Errorf("❌ close --local of own session = %q; want it refused", out)
+	}
 	// No origin remote: delivered once its commits are in the main checkout's branch, which is kept
 	git(t, root, "remote", "remove", "origin")
 	local := filepath.Join(root, ".claude", "worktrees", "local")

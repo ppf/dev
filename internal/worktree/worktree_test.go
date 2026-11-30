@@ -589,3 +589,27 @@ func TestFetchDefaultNoOrigin(t *testing.T) {
 		t.Errorf("unreachable origin: FetchDefault err = %v; want the fetch's error", err)
 	}
 }
+
+func TestUnpushedAndLocalDefault(t *testing.T) {
+	root := newRepo(t, "", "")
+	if n, err := Unpushed(root, "HEAD"); err != nil || n != 0 {
+		t.Fatalf("❌ Unpushed on pushed main = %d, %v; want 0", n, err)
+	}
+	commit(t, root, "a")
+	commit(t, root, "b")
+	if n, err := Unpushed(root, "HEAD"); err != nil || n != 2 {
+		t.Errorf("❌ Unpushed with 2 new commits = %d, %v; want 2", n, err)
+	}
+	// Pushed to any remote branch counts as kept
+	git(t, root, "push", "-q", "origin", "main:other")
+	if n, err := Unpushed(root, "HEAD"); err != nil || n != 0 {
+		t.Errorf("❌ Unpushed after a push to another branch = %d, %v; want 0", n, err)
+	}
+	if got, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "set-head") {
+		t.Errorf("❌ LocalDefault without origin/HEAD = %q, %v; want an error naming set-head", got, err)
+	}
+	git(t, root, "remote", "set-head", "origin", "main")
+	if got, err := LocalDefault(root); err != nil || got != "origin/main" {
+		t.Errorf("❌ LocalDefault = %q, %v; want origin/main", got, err)
+	}
+}

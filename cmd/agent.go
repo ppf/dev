@@ -885,6 +885,7 @@ func plural(n int, one string) string {
 func newAgentCloseCmd() *cobra.Command {
 	var asJSON bool
 	var boss string
+	var local, force bool
 	cmd := &cobra.Command{
 		Use:   "close <target>",
 		Short: "Close a finished worker this session (or --boss's) started, or nobody did: kill its session, remove its worktree and branch",
@@ -900,11 +901,16 @@ Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
 branch force-deleted.
+--local, for an origin that can't be reached, skips the fetch and the PR/MR lookup: instead it is refused when its
+HEAD has commits on no remote branch (as of the last fetch), as closing loses them, unless --force, which loses them and says how many.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
-unless it is idle, no session it started is left and its to do list has no open ask; its list stays. It prints the
+unless it is idle and no session it started is left; its list stays, open asks too. It prints the
 open message threads it leaves (--json: open_threads).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if force && !local {
+				return errors.New("--force goes with --local")
+			}
 			c := tmux.New()
 			pane, err := callerPane(c, boss)
 			if err != nil {
@@ -921,9 +927,12 @@ open message threads it leaves (--json: open_threads).`,
 				return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
 			}
 			if a.Boss {
+				if local {
+					return errors.New("--local is for workers: a boss has no worktree")
+				}
 				return closeBoss(cmd, c, pane, a, asJSON)
 			}
-			done, closeErr := control.Close(c, pane, a)
+			done, closeErr := control.Close(c, pane, a, local, force)
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {
 				return closeErr
@@ -934,6 +943,9 @@ open message threads it leaves (--json: open_threads).`,
 			}
 			if done.Results != "" {
 				fmt.Fprintf(out, "Saved %s's untracked files to %s: %s\n", done.Session, done.Results, strings.Join(done.Files, ", "))
+			}
+			if done.Unpushed > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ lost %d commit(s) on no remote branch in %s\n", done.Unpushed, done.Worktree)
 			}
 			if closeErr != nil {
 				return closeErr
@@ -947,6 +959,8 @@ open message threads it leaves (--json: open_threads).`,
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
+	cmd.Flags().BoolVar(&local, "local", false, "origin unreachable: skip the fetch and PR/MR lookup; refused when commits are on no remote branch")
+	cmd.Flags().BoolVar(&force, "force", false, "with --local, close despite commits on no remote branch, losing them")
 	addBossFlag(cmd, &boss)
 	return cmd
 }
