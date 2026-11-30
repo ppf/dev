@@ -681,6 +681,18 @@ func TestNeedsAllOnBoards(t *testing.T) {
 		!slices.Contains(ran, "set-option -p -t %11 @dev_needs_focus 1 ; select-window -t %11 ; select-pane -t %11") {
 		t.Errorf("b ran %q", ran)
 	}
+	// B opens the popup though boards exist, and runs no tmux
+	var popped [][]string
+	m.openBoard = func(_ string, bosses []string) error { popped = append(popped, bosses); return nil }
+	ran = nil
+	if _, cmd = key(m, "B"); cmd == nil {
+		t.Fatal("B: no popup")
+	}
+	cmd()
+	if len(popped) != 1 || popped[0] != nil || slices.ContainsFunc(ran, func(c string) bool { return strings.HasPrefix(c, "switch-client") }) {
+		t.Errorf("B opened %q, ran %q", popped, ran)
+	}
+	m.openBoard = func(string, []string) error { t.Error("b opened the popup"); return nil }
 	// A session under no boss shows here; b in TO DO goes to the board too
 	m.snap.sessions[5].Deciding = true
 	f = m.render()
@@ -736,11 +748,11 @@ func TestNeedsTick(t *testing.T) {
 	if hint := ansi.Strip(m.needsHint()); !strings.Contains(hint, "d tick (stays till ticked)") {
 		t.Errorf("hint %q", hint)
 	}
-	// b and space, each where it fits whole
+	// b, B, K and space, each where it fits whole
 	for _, c := range []struct {
 		width int
 		want  string
-	}{{40, " d tick (stays till ticked) · esc leave"}, {60, " d tick (stays till ticked) · b board · esc leave"}, {80, " d tick (stays till ticked) · b board · space open · esc leave"}} {
+	}{{40, " d tick (stays till ticked) · esc leave"}, {50, " d tick (stays till ticked) · b board · esc leave"}, {66, " d tick (stays till ticked) · b board · space open · esc leave"}, {76, " d tick (stays till ticked) · b board · space open · B popup · esc leave"}, {90, " d tick (stays till ticked) · b board · space open · B popup · K web · esc leave"}} {
 		wide := m
 		wide.snap.width = c.width
 		if hint := ansi.Strip(wide.needsHint()); hint != c.want {
@@ -977,6 +989,62 @@ func TestNeedsOpenBoard(t *testing.T) {
 	}
 	if len(opened) != 2 || opened[0] != nil || opened[1] != nil {
 		t.Errorf("opened %q, want every boss's board, from the sidebar and from TO DO", opened)
+	}
+}
+
+// B opens the board popup for every list from the sidebar and from TO DO.
+func TestNeedsOpenPopupBoard(t *testing.T) {
+	var calls []answerCall
+	var opened [][]string
+	m := needsModel(&calls)
+	m.openBoard = func(client string, bosses []string) error {
+		opened = append(opened, bosses)
+		return nil
+	}
+	inTodo, _ := key(m, "n")
+	if !inTodo.needMode {
+		t.Fatal("n: not in TO DO")
+	}
+	for _, m := range []Model{m, inTodo} {
+		_, cmd := key(m, "B")
+		if cmd == nil {
+			t.Fatal("B opened nothing")
+		}
+		cmd()
+	}
+	if len(opened) != 2 || opened[0] != nil || opened[1] != nil {
+		t.Errorf("opened %q, want every boss's board from the sidebar and from TO DO", opened)
+	}
+}
+
+// K opens the Mac web board like the header's Mac link, from the sidebar and from TO DO; with none answering it opens nothing.
+func TestNeedsOpenWebBoard(t *testing.T) {
+	var opened []string
+	defer func(f func(string) error) { openURL = f }(openURL)
+	openURL = func(u string) error { opened = append(opened, u); return nil }
+	var calls []answerCall
+	m := needsModel(&calls)
+	m.boardURLs.Mac = "http://127.0.0.1:9999/"
+	inTodo, _ := key(m, "n")
+	if !inTodo.needMode {
+		t.Fatal("n: not in TO DO")
+	}
+	for _, m := range []Model{m, inTodo} {
+		_, cmd := key(m, "K")
+		if cmd == nil {
+			t.Fatal("K opened nothing")
+		}
+		cmd()
+	}
+	m.boardURLs.Mac, m.boardsErr = "", errors.New("lookup")
+	_, cmd := key(m, "K")
+	cmd()
+	if want := []string{"http://127.0.0.1:9999/", "http://127.0.0.1:9999/", LocalBoard}; !slices.Equal(opened, want) {
+		t.Errorf("opened %q, want %q", opened, want)
+	}
+	m.boardsErr = nil
+	if _, cmd = key(m, "K"); cmd != nil || len(opened) != 3 {
+		t.Errorf("Mac off: cmd %v, opened %q", cmd != nil, opened)
 	}
 }
 
