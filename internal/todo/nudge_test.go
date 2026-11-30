@@ -101,8 +101,8 @@ func TestNudgesGoneUnchanged(t *testing.T) {
 		t.Errorf("gone: %q, want %q", got, want)
 	}
 	day := 24 * time.Hour
-	want := []string{`#2 "Attach the DPA": unchanged 2d: check it at its source`}
-	if got := nudges(t, s, t0.Add(2*day)); !slices.Equal(got, append([]string{`#1 "Rework rounding" (on fix): unchanged 2d: check it at its source`}, want...)) {
+	// #2 is the user's own: never told unchanged
+	if got, want := nudges(t, s, t0.Add(2*day)), []string{`#1 "Rework rounding" (on fix): unchanged 2d: check it at its source`}; !slices.Equal(got, want) {
 		t.Errorf("2d: %q", got)
 	}
 	if got := nudges(t, s, t0.Add(3*day)); len(got) != 0 {
@@ -111,8 +111,8 @@ func TestNudgesGoneUnchanged(t *testing.T) {
 	if err := s.Replace(1, Item{}, t0.Add(3*day)); err != nil {
 		t.Fatal(err)
 	}
-	if got := nudges(t, s, t0.Add(4*day)); !slices.Equal(got, []string{`#2 "Attach the DPA": unchanged 4d: check it at its source`}) {
-		t.Errorf("4d: %q, want only #2 (#1 replaced keeping its text: its worker gone not told again)", got)
+	if got := nudges(t, s, t0.Add(4*day)); len(got) != 0 {
+		t.Errorf("4d: %q, want none (#1 replaced keeping its text: its worker gone not told again)", got)
 	}
 	if err := s.Replace(1, Item{Text: "Rework rounding again"}, t0.Add(4*day)); err != nil {
 		t.Fatal(err)
@@ -401,32 +401,33 @@ func TestNudgesWaitingOnUserPick(t *testing.T) {
 	s := store(t)
 	s.boss = "boss-a"
 	t0 := time.Unix(1_800_000_000, 0)
-	if _, err := s.Add(Item{Text: "Ship the cache fix"}, t0); err != nil {
+	fix := &Session{ID: "fix", Name: "fix"}
+	if _, err := s.Add(Item{Text: "Ship the cache fix", On: "fix", Session: fix}, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Add(Item{Text: "Ship it?", Options: []string{"Yes", "No"}, For: 1}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Add(Item{Text: "Plain item"}, t0); err != nil {
+	if _, err := s.Add(Item{Text: "Plain item", On: "fix", Session: fix}, t0); err != nil {
 		t.Fatal(err)
 	}
 	day := 24 * time.Hour
 	first := func(at time.Duration) []string {
 		var out []string
-		for _, l := range nudges(t, s, t0.Add(at)) {
+		for _, l := range nudges(t, s, t0.Add(at), "fix") {
 			if strings.HasPrefix(l, "#1 ") {
 				out = append(out, l)
 			}
 		}
 		return out
 	}
-	if got, want := nudges(t, s, t0.Add(2*day)), []string{"#3 \"Plain item\": unchanged 2d: dev todo show 'boss-a' 3"}; !slices.Equal(got, want) {
+	if got, want := nudges(t, s, t0.Add(2*day), "fix"), []string{"#3 \"Plain item\" (on fix): unchanged 2d: dev todo show 'boss-a' 3"}; !slices.Equal(got, want) {
 		t.Errorf("2d: %q, want %q", got, want)
 	}
 	if got := first(6 * day); len(got) != 0 {
 		t.Errorf("6d: %q, want none for #1", got)
 	}
-	if got, want := first(7*day), []string{"#1 \"Ship the cache fix\": unchanged 7d: dev todo show 'boss-a' 1"}; !slices.Equal(got, want) {
+	if got, want := first(7*day), []string{"#1 \"Ship the cache fix\" (on fix): unchanged 7d: dev todo show 'boss-a' 1"}; !slices.Equal(got, want) {
 		t.Errorf("7d: %q, want %q", got, want)
 	}
 	if got := first(10 * day); len(got) != 0 {
@@ -465,5 +466,22 @@ func TestNudgesCounterOnlyReplace(t *testing.T) {
 	}
 	if got := nudges(t, s, t0.Add(5*time.Hour)); len(got) != 1 {
 		t.Errorf("new wording: %q, want its worker gone told afresh", got)
+	}
+}
+
+// An item of the user's own (--on me, or no --on) is never told unchanged: the user ticks or answers it.
+func TestNudgesSkipUserOwned(t *testing.T) {
+	s := store(t)
+	s.boss = "boss-a"
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, it := range []Item{{Text: "No on"}, {Text: "On me", On: Me}, {Text: "On own name", On: "boss-a"}} {
+		if _, err := s.Add(it, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []time.Duration{2, 9, 30} {
+		if got := nudges(t, s, t0.Add(d*24*time.Hour)); len(got) != 0 {
+			t.Errorf("%dd: %q, want none", d, got)
+		}
 	}
 }
