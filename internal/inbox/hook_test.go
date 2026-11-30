@@ -405,7 +405,7 @@ func TestWorkerHookBossAsksUp(t *testing.T) {
 	}
 }
 
-// A worker's finished note reaches its boss whole up to maxFinished; past it the line holds the head and the path of a file with all of it.
+// A worker's finished note reaches its boss whole up to maxFinished; past it the line holds its first maxFinished characters and the path of a file with all of it.
 func TestWorkerHookFinishedWhole(t *testing.T) {
 	for _, tt := range []struct {
 		name, last string
@@ -446,9 +446,12 @@ func TestWorkerHookFinishedWhole(t *testing.T) {
 			if len(bt.Notes[0].Key) > len(got)+len(Finished)+1 {
 				t.Errorf("key holds %d bytes, want it to follow the short line", len(bt.Notes[0].Key))
 			}
-			_, path, ok := strings.Cut(got, "characters: ")
+			head, path, ok := strings.Cut(got, "characters: ")
 			if !ok {
 				t.Fatalf("note = %q, want a file path", got)
+			}
+			if want := string([]rune(strings.TrimSpace(tt.last))[:maxFinished]) + "… (whole note, "; !strings.HasPrefix(head, want) {
+				t.Errorf("line starts %q, want the first %d characters then the file", head, maxFinished)
 			}
 			if body, err := os.ReadFile(strings.TrimSuffix(path, ")")); err != nil || string(body) != tt.last+"\n" {
 				t.Errorf("file = %q, %v; want the whole message", body, err)
