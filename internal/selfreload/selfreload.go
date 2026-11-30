@@ -18,12 +18,13 @@
 //     env DEV_NO_RELOAD=1. A missing tmux server isn't "off"; any other tmux error is.
 //   - Canary (Options.Canary with Options.Tmux, panes only; ignored without Tmux): any pane may get
 //     Ready until one claims the version; the first to Exec claims it (set-option -go
-//     @dev_reload_canary_<version>, atomic) and reloads alone with DEV_RELOAD_CANARY=<version>, and the
-//     others' Exec returns ErrNotNow. Watching again, they get Ready only once @dev_reload_ok names the
-//     version, which the canary's new process sets when its Watch (Canary on) has run 30 s, dropping
-//     its claim (a later rollback gets a canary again). A canary whose exec fails drops its claim.
-//     One that dies later holds every other pane on the old version (warned after 60 s): unset
-//     @dev_reload_canary_<version> or set @dev_reload_ok to move on.
+//     @dev_reload_canary_<version> <pid>:<pane>, atomic) and reloads alone with DEV_RELOAD_CANARY=<version>,
+//     and the others' Exec returns ErrNotNow. Watching again, they get Ready only once @dev_reload_ok names
+//     the version, which the canary's new process sets when its Watch (Canary on) has run 30 s, dropping
+//     its claim (a later rollback gets a canary again). A canary whose exec fails drops its claim. A claim
+//     is stale once its process or pane is gone, or a pane has waited on it canaryStale (warned after
+//     60 s): that pane may take it over (only from the claim it judged, atomic) and be the canary. WaitCanary
+//     lets a session close wait out a canary in it.
 //   - DEV_RELOAD_DEVEL=1 (tests, manual swap runs) lifts the release-tag rule, so two local builds swap.
 //
 // Options.Exe is the path captured once at start (os.Executable), never resolved again: on Linux
@@ -40,6 +41,8 @@ import (
 	"os/exec"
 	"regexp"
 	"runtime/debug"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -64,10 +67,19 @@ const (
 	canaryOKAt  = 30 * time.Second
 	// canaryOverdue is the polls held by another pane's canary before it is warned: twice canaryOKAt
 	canaryOverdue = int(2 * canaryOKAt / pollEvery)
+	// canaryStale is how long a pane waits on a live canary claim before taking it over
+	canaryStale      = 2 * time.Minute
+	canaryStalePolls = int(canaryStale / pollEvery)
+	envPane          = "TMUX_PANE"
 )
 
 // checkTimeout bounds `<exe> --version` (a var for tests).
 var checkTimeout = 5 * time.Second
+
+// alive says whether process pid runs (a var for tests); only "no such process" is gone.
+var alive = func(pid int) bool {
+	return !errors.Is(unix.Kill(pid, 0), unix.ESRCH)
+}
 
 // ErrNotNow is Exec refusing without trying: the kill switch is on or another pane is the canary.
 var ErrNotNow = errors.New("selfreload: not now")
@@ -109,8 +121,10 @@ type watcher struct {
 
 	seen    os.FileInfo // the file as last decided on; nil to decide again
 	target  string      // the version decided on; "" while none
+	pid     int         // this process, named in its canary claim
 	waitFor string      // the version held by another pane's canary
-	waited  int         // polls held for waitFor
+	heldBy  string      // the claim holding waitFor
+	waited  int         // polls held by heldBy
 
 	mu     sync.Mutex // warned: markOK and the watch loop warn at once
 	warned string     // the last warning
@@ -125,6 +139,7 @@ func newWatcher(o Options) *watcher {
 		check:  checkVersion,
 		getenv: os.Getenv,
 		execve: syscall.Exec,
+		pid:    os.Getpid(),
 		stagger: func(d time.Duration) time.Duration {
 			if d <= 0 {
 				return 0
@@ -264,13 +279,86 @@ func (w *watcher) mayGo(v string) bool {
 	if claim == "" {
 		return true
 	}
-	if w.waitFor != v {
-		w.waitFor, w.waited = v, 0
+	if w.waitFor != v || w.heldBy != claim {
+		w.waitFor, w.heldBy, w.waited = v, claim, 0
 	}
-	if w.waited++; w.waited == canaryOverdue {
-		w.warn(fmt.Errorf("selfreload: waiting for the canary of %s (%s set, %s not yet)", v, canaryOption(v), optOK))
+	w.waited++
+	if w.stale(claim) {
+		return true
+	}
+	if w.waited == canaryOverdue {
+		w.warn(fmt.Errorf("selfreload: waiting for the canary of %s (%s set, %s not yet; taken over after %s)",
+			v, canaryOption(v), optOK, canaryStale))
 	}
 	return false
+}
+
+// stale says another process's canary claim may be taken over: its process or pane is gone, or this watcher
+// has waited on it canaryStale. A tmux error is not "gone": the wait covers it.
+func (w *watcher) stale(claim string) bool {
+	if claim == w.heldBy && w.waited >= canaryStalePolls {
+		return true
+	}
+	pid, pane, ok := parseClaim(claim)
+	if !ok {
+		return false // an older dev's claim (the version): only the wait
+	}
+	if !alive(pid) {
+		return true
+	}
+	if pane == "" {
+		return false
+	}
+	out, err := w.o.Tmux.Run("list-panes", "-a", "-F", "#{pane_id}")
+	return err == nil && !slices.Contains(strings.Fields(out), pane)
+}
+
+// claim makes this process version's canary: first, or in place of the stale claim held; ErrNotNow when
+// another pane holds it or took it first.
+func (w *watcher) claim(version string) error {
+	name := canaryOption(version)
+	mine := fmt.Sprintf("%d:%s", w.pid, w.getenv(envPane))
+	held, err := w.option(name)
+	if err != nil {
+		return err
+	}
+	if held == "" {
+		if _, err := w.o.Tmux.Run("set-option", "-go", name, mine); err != nil {
+			// -o fails when another pane claimed first; read back so tmux's wording doesn't matter
+			if claim, rerr := w.option(name); rerr == nil && claim != "" {
+				return ErrNotNow
+			}
+			return fmt.Errorf("selfreload: canary claim: %w", err)
+		}
+		return nil
+	}
+	// The compare below can't hold these
+	if strings.ContainsAny(held, ",#{}") || !w.stale(held) {
+		return ErrNotNow
+	}
+	// Only from the claim judged stale: another pane that took it over meanwhile keeps it
+	cond := "#{==:#{" + name + "}," + held + "}"
+	if _, err := w.o.Tmux.Run("if-shell", "-F", cond, "set-option -g "+name+" "+mine); err != nil {
+		return fmt.Errorf("selfreload: canary take-over: %w", err)
+	}
+	now, err := w.option(name)
+	if err != nil {
+		return err
+	}
+	if now != mine {
+		return ErrNotNow
+	}
+	return nil
+}
+
+// parseClaim reads a "<pid>:<pane>" claim value (pane "" outside tmux).
+func parseClaim(claim string) (pid int, pane string, ok bool) {
+	p, pane, found := strings.Cut(claim, ":")
+	pid, err := strconv.Atoi(p)
+	if !found || err != nil || pid <= 0 {
+		return 0, "", false
+	}
+	return pid, pane, true
 }
 
 // isOff is the kill switch for Watch: off warns its error and counts as on.
@@ -349,12 +437,8 @@ func Exec(r Ready, args []string, set ...string) error {
 			return err
 		}
 		if ok != r.Version {
-			if _, err := w.o.Tmux.Run("set-option", "-go", canaryOption(r.Version), r.Version); err != nil {
-				// -o fails when another pane claimed first; read back so tmux's wording doesn't matter
-				if claim, rerr := w.option(canaryOption(r.Version)); rerr == nil && claim != "" {
-					return ErrNotNow
-				}
-				return fmt.Errorf("selfreload: canary claim: %w", err)
+			if err := w.claim(r.Version); err != nil {
+				return err
 			}
 			claimed = true
 		}
