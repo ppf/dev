@@ -246,6 +246,10 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 				}
 				it.Until = t.Unix()
 			}
+			var prev *todo.Shown
+			if cmd.Flags().Changed("replaces") {
+				prev = shownItem(s, replaces, now)
+			}
 			// Only once all is checked: a desktop boss's first call takes over an earlier list
 			if err := tryAdoptable(*boss, func(t todo.Store) error {
 				t = t.NeedDetails()
@@ -268,7 +272,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 				warnLong(cmd.ErrOrStderr(), it.Text)
 				warnNoDetails(s, cmd.ErrOrStderr(), replaces, now)
 				if it.On == todo.Me || it.Text != "" {
-					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now)
+					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now, prev)
 				}
 				baseline(s, cmd.ErrOrStderr())
 				return printCount(cmd.OutOrStdout(), s, "replaced "+strconv.Itoa(replaces)+" · ", now)
@@ -426,7 +430,7 @@ on the list ticked at once with its recommended option, decided for the user by 
 				warnNoDetails(s, cmd.ErrOrStderr(), replaces, now)
 				// Only a new question is news to the boss above: it reads the rest from the list
 				if renamed {
-					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now)
+					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now, nil)
 				}
 				baseline(s, cmd.ErrOrStderr())
 				return printCount(cmd.OutOrStdout(), s, "replaced "+strconv.Itoa(replaces)+" · ", now)
@@ -1136,8 +1140,8 @@ func waitsOnYou(boss string, stderr io.Writer, id int, text string, options []st
 	}
 }
 
-// replacedWaits tells the boss above of item id, just replaced, when it is the user's: given back, or with new text.
-func replacedWaits(s todo.Store, boss string, stderr io.Writer, id int, now time.Time) {
+// replacedWaits tells the boss above of replaced item id when it's the user's, unless prev was told and only counts changed.
+func replacedWaits(s todo.Store, boss string, stderr io.Writer, id int, now time.Time, prev *todo.Shown) {
 	l, err := s.Read(now)
 	if err != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: the boss above wasn't told: "+err.Error())
@@ -1148,9 +1152,42 @@ func replacedWaits(s todo.Store, boss string, stderr io.Writer, id int, now time
 		fmt.Fprintf(stderr, "⚠ dev todo: the boss above wasn't told: #%d left the list\n", id)
 		return
 	}
-	if l.Items[i].On == "" && !l.Items[i].Quiet {
-		waitsOnYou(boss, stderr, id, l.Items[i].Text, l.Items[i].Options)
+	it := l.Items[i]
+	if it.On != "" || it.Quiet {
+		return
 	}
+	if prev == nil || prev.On != "" || prev.Done || prev.Quiet || !sameNews(*prev, it) {
+		waitsOnYou(boss, stderr, id, it.Text, it.Options)
+	}
+}
+
+// count: a count in brackets, "(6 maili)"; other numbers (a PR, an amount, a date) are news.
+var count = regexp.MustCompile(`(\()\d+\s+(\pL+)\)`)
+
+// sameNews: b is a's reminder with only counts bumped by --replaces ("(6 mails)" → "(7 mails)"), so no news to the boss
+// above; a unit keeps all but its last 2 letters (at least 3), so a plural ending may change ("6 maili", "23 maile").
+func sameNews(a, b todo.Shown) bool {
+	fold := func(s string) string {
+		return count.ReplaceAllStringFunc(s, func(m string) string {
+			sub := count.FindStringSubmatch(m)
+			unit := []rune(sub[2])
+			return sub[1] + "# " + string(unit[:max(min(3, len(unit)), len(unit)-2)])
+		})
+	}
+	return fold(a.Text) == fold(b.Text) && slices.Equal(a.Options, b.Options)
+}
+
+// shownItem is item id on s's list, nil when it can't be read or isn't there.
+func shownItem(s todo.Store, id int, now time.Time) *todo.Shown {
+	l, err := s.Read(now)
+	if err != nil {
+		return nil
+	}
+	i := slices.IndexFunc(l.Items, func(x todo.Shown) bool { return x.ID == id })
+	if i < 0 {
+		return nil
+	}
+	return &l.Items[i]
 }
 
 // todoStore is the list of --boss's session, else of the boss session it runs in; adopt lets a desktop one take

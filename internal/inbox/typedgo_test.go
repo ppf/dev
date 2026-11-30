@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -31,7 +32,11 @@ const (
 	lineNested    = `{"type":"assistant","uuid":"a4","message":{"content":[{"type":"tool_use","name":"mcp","input":{"filter":{"type":"user"}}}]}}`
 	lineQuestion  = `{"type":"user","uuid":"q2","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"Tak czy nie, ruszamy?"}}`
 	lineSplit     = `{"type":"user","uuid":"w1","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"Ta[Image #1]k"}}`
-	lineSide      = `{"type":"user","uuid":"x1","timestamp":"2026-11-24T10:02:00.000Z","isSidechain":true,"origin":{"kind":"human"},"promptSource":"typed","message":{"content":"Tak ruszaj"}}`
+	// Typed while a turn ran: an attachment after the running tool's result; a peer's batch comes the same way
+	lineMidTurn     = `{"parentUuid":"t1","isSidechain":false,"attachment":{"type":"queued_command","prompt":"Musimy kontynuować wszystkie prace.","source_uuid":"s9","commandMode":"prompt","origin":{"kind":"human"},"humanTurn":true},"type":"attachment","uuid":"m1","timestamp":"2026-11-30T11:18:08.317Z"}`
+	lineMidTurnPeer = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"[dev boss inbox] 1 worker update(s): zrób PR","commandMode":"prompt","origin":{"kind":"peer","from":"unknown"}},"type":"attachment","uuid":"m2"}`
+	lineMidTurnTask = `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":"<task-notification>zrób PR","commandMode":"task-notification","origin":{"kind":"task-notification"}},"type":"attachment","uuid":"m3"}`
+	lineSide        = `{"type":"user","uuid":"x1","timestamp":"2026-11-24T10:02:00.000Z","isSidechain":true,"origin":{"kind":"human"},"promptSource":"typed","message":{"content":"Tak ruszaj"}}`
 )
 
 func transcript(t *testing.T, lines ...string) string {
@@ -52,6 +57,7 @@ func TestLatestGo(t *testing.T) {
 		{name: "typed", words: "tak,  RUSZAJ", lines: []string{lineReply, lineTyped, lineImage, lineTool}, uuid: "u1"},
 		{name: "queued with an image", words: "„Tak ruszaj”", lines: []string{lineReply, lineQueued, lineImage}, uuid: "u2"},
 		{name: "typed beside a paste", words: "Tak ruszaj", lines: []string{lineTypedOver}, uuid: "v2"},
+		{name: "a go typed mid-turn", words: "Musimy", lines: []string{lineReply, lineTyped, lineTool, lineMidTurn}, uuid: "m1"},
 		{name: "a sidechain's prompt doesn't count", words: "Tak", lines: []string{lineTyped, lineSide}, uuid: "u1"},
 		{name: "nothing yet", words: "Tak", lines: []string{lineReply}, want: "the user has said nothing here yet"},
 		{name: "words elsewhere", words: "start the release", lines: []string{lineTyped}, want: `"start the release" is not in the user's latest message`},
@@ -122,6 +128,15 @@ func TestClaimGo(t *testing.T) {
 	if err := b.ClaimGo(g); err == nil {
 		t.Error("❌ an older go claimed again after a newer one")
 	}
+	// A command goes once to each boss it names, never as a go too
+	for _, tc := range []struct {
+		uuid string
+		ok   bool
+	}{{"c1 boss-a", true}, {"c1 boss-b", true}, {"c1 boss-a", false}, {"c1", false}, {"g1", true}, {"g1 boss-a", false}} {
+		if err := b.ClaimGo(Go{UUID: tc.uuid}); (err == nil) != tc.ok {
+			t.Errorf("❌ claim %q: %v, want ok=%v", tc.uuid, err, tc.ok)
+		}
+	}
 }
 
 // cmdLine is the user's typed message with text, as Claude Code writes it.
@@ -130,11 +145,17 @@ func cmdLine(text string) string {
 	return `{"type":"user","uuid":"c1","timestamp":"2026-11-24T10:03:00.000Z","origin":{"kind":"human"},"promptSource":"typed","message":{"content":` + string(b) + `}}`
 }
 
+// midTurnLine is the user's message with text typed while a turn ran, as Claude Code writes it.
+func midTurnLine(text string) string {
+	b, _ := json.Marshal(text)
+	return `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":` + string(b) + `,"commandMode":"prompt","origin":{"kind":"human"}},"type":"attachment","uuid":"m9"}`
+}
+
 // A plain command passes as a typed go does, and is refused also when a sentence of it ends in "?".
 func TestLatestCommand(t *testing.T) {
 	for _, tc := range []struct {
-		name, words, want string
-		lines             []string
+		name, words, want, uuid string
+		lines                   []string
 	}{
 		{name: "a command", words: "start nocworx morning routine", lines: []string{lineReply, cmdLine("Start nocworx morning routine")}},
 		{name: "a command with a link's query", words: "zrób PR", lines: []string{cmdLine("zrób PR wg https://x.dev/a?b=1 teraz")}},
@@ -153,12 +174,29 @@ func TestLatestCommand(t *testing.T) {
 		{name: "a plugin since", words: "zrób PR", lines: []string{cmdLine("zrób PR"), linePlugin}, want: "a plugin's prompt"},
 		{name: "an accepted suggestion", words: "Tak ruszaj", lines: []string{lineSuggested}, want: `came as "suggestion_accepted"`},
 		{name: "only pasted", words: "Tak ruszaj", lines: []string{linePasted}, want: "pasted text, not typed"},
+		{name: "a command typed mid-turn", words: "Musimy kontynuować wszystkie prace.", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}, uuid: "m1"},
+		{name: "a peer's batch mid-turn stays unseen", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, lineMidTurnTask}},
+		{name: "a pick after a mid-turn command", words: "Musimy", lines: []string{lineMidTurn, linePick}, want: "a pick, not a typed message"},
+		{name: "another message typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}},
+		{name: "a question typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("a może jednak nie?")}, want: "holds a question"},
+		{name: "a later turn's message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTyped}, want: `"zrób PR" is not in the user's latest message`},
+		{name: "a question then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineAsk, midTurnLine("ok")}, want: `"zrób PR" is not in the user's latest message`},
+		{name: "a dismissed question then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineAsk, lineTool, midTurnLine("ok")}, want: `"zrób PR" is not in`},
+		{name: "a question after a mid-turn command", words: "Musimy", lines: []string{lineMidTurn, lineAsk}, want: "a question was asked after"},
+		{name: "an unreadable line then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineBroken, midTurnLine("ok")}, want: `"zrób PR" is not in`},
+		{name: "an unreadable mid-turn line", words: "zrób PR", lines: []string{cmdLine("zrób PR"), `{"type":"attachment","attachment":{"type":"queued_command","prompt":`}, want: "can't be read"},
+		{name: "a withdrawal typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("Nie, stop.")}, want: "may withdraw it"},
+		{name: "a hold typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("jednak nie, poczekaj z tym")}, want: "may withdraw it"},
+		{name: "a mid-turn message of a kind dev doesn't know", words: "zrób PR", lines: []string{cmdLine("zrób PR"), `{"type":"attachment","uuid":"z1","attachment":{"type":"queued_command","prompt":"ls","commandMode":"bash","origin":{"kind":"human"}}}`}, want: "can't be read"},
+		{name: "a peer's batch between", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, midTurnLine("ok")}},
+		{name: "a mid-turn message as blocks", words: "zrób PR", lines: []string{`{"type":"attachment","uuid":"c1","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"zrób PR"}],"commandMode":"prompt","origin":{"kind":"human"}}}`}},
+		{name: "an inbox batch's turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), linePeer, lineMidTurn}, want: `"zrób PR" is not in the user's latest message`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, err := LatestCommand(transcript(t, tc.lines...), tc.words)
 			switch {
-			case tc.want == "" && (err != nil || g.UUID != "c1"):
-				t.Errorf("❌ LatestCommand = %+v, %v; want c1", g, err)
+			case tc.want == "" && (err != nil || g.UUID != cmp.Or(tc.uuid, "c1")):
+				t.Errorf("❌ LatestCommand = %+v, %v; want %s", g, err, cmp.Or(tc.uuid, "c1"))
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), "--command: ") || !strings.HasSuffix(err.Error(), askAgain)):
 				t.Errorf("❌ LatestCommand = %+v, %v; want %q", g, err, tc.want)
 			}

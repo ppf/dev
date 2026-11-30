@@ -85,6 +85,45 @@ var (
 	url = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+`)
 )
 
+// midTurn reads a queued_command attachment (a message sent mid-turn) as e; human only when the user typed it.
+func midTurn(line []byte) (e entry, human bool, err error) {
+	var a struct {
+		UUID        string `json:"uuid"`
+		IsSidechain bool   `json:"isSidechain"`
+		Attachment  struct {
+			Type        string          `json:"type"`
+			Prompt      json.RawMessage `json:"prompt"`
+			CommandMode string          `json:"commandMode"`
+			Origin      *struct {
+				Kind string `json:"kind"`
+			} `json:"origin"`
+		} `json:"attachment"`
+	}
+	if err := json.Unmarshal(line, &a); err != nil {
+		return entry{}, false, err
+	}
+	if a.IsSidechain || a.Attachment.Type != "queued_command" {
+		return entry{}, false, nil
+	}
+	var kind string
+	if a.Attachment.Origin != nil {
+		kind = a.Attachment.Origin.Kind
+	}
+	// Others' messages withdraw none of the user's words; one of a kind dev doesn't know might be theirs
+	switch {
+	case kind == "peer" || kind == "task-notification":
+		return entry{}, false, nil
+	case kind != "human" || a.Attachment.CommandMode != "prompt":
+		return entry{}, false, fmt.Errorf("a message of a kind dev doesn't know came mid-turn (%q, %q)", kind, a.Attachment.CommandMode)
+	}
+	if a.UUID == "" {
+		return entry{}, false, errors.New("a queued message without its uuid")
+	}
+	e = entry{Type: "user", UUID: a.UUID, PromptSource: "queued", Origin: a.Attachment.Origin}
+	e.Message.Content = a.Attachment.Prompt
+	return e, true, nil
+}
+
 // asks reports line a main-session assistant message calling AskUserQuestion.
 func asks(line []byte) bool {
 	type block struct {
@@ -110,13 +149,17 @@ func devPrompt(text string) bool {
 	return strings.HasPrefix(t, "[dev ") || t == ResumePrompt || strings.HasPrefix(t, "Your planned wait ")
 }
 
+// withdraws matches words that may take back an order, in a newer message the walk back to it would pass.
+var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczekaj|wstrzymaj|anuluj|cofnij|zostaw|nie rób|nie wysyłaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
+
 // askAgain ends every refusal of a typed go.
 const askAgain = `: ask with the hand-on question ("Hand it on" / "Drop it")`
 
-// LatestGo is the user's latest message in the transcript at path when they typed it themselves and it holds words:
+// LatestGo is the user's latest message in the transcript at path (one typed mid-turn too) when they typed it themselves and it holds words:
 // refused when the latest message is anyone else's (an inbox batch, another session's, a plugin's, a task's end, a
 // hook's text, one dev typed, one dev can't read or doesn't know), a pick, an accepted suggestion, only pasted text,
-// doesn't hold words, or an AskUserQuestion was asked after it (even dismissed, it asked instead).
+// doesn't hold words, or an AskUserQuestion was asked after it (even dismissed, it asked instead). An earlier message
+// of the turn counts past newer typed ones that only lack the words; mid-turn inbox batches stay unseen.
 func LatestGo(path, words string) (Go, error) {
 	return latestTyped(path, words, false)
 }
@@ -142,9 +185,12 @@ func latestTyped(path, words string, command bool) (Go, error) {
 		return Go{}, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
 	}
 	defer func() { _ = f.Close() }()
-	var last entry
+	// Latest turn's opener plus the user's mid-turn messages (others' withdraw none of the user's words); base is the
+	// oldest one a go may come from, past a question asked or a line dev can't read
+	var turn []entry
 	var broken error
 	asked := false
+	base := 0
 	r := bufio.NewReader(f)
 	for {
 		line, err := r.ReadBytes('\n')
@@ -158,27 +204,66 @@ func latestTyped(path, words string, command bool) (Go, error) {
 		if bytes.Contains(line, []byte(`"type":"user"`)) {
 			var e entry
 			if uerr := json.Unmarshal(line, &e); uerr != nil {
-				broken = uerr
+				broken, base = uerr, len(turn)
 			} else if e.message() {
-				last, asked, broken = e, false, nil
+				turn, asked, broken, base = []entry{e}, false, nil, 0
+			}
+		}
+		if bytes.Contains(line, []byte(`"queued_command"`)) {
+			if e, human, merr := midTurn(line); merr != nil {
+				broken, base = merr, len(turn)
+			} else if human {
+				turn, asked, broken = append(turn, e), false, nil
 			}
 		}
 		if bytes.Contains(line, []byte(`"name":"AskUserQuestion"`)) && asks(line) {
-			asked = true
+			asked, base = true, len(turn)
 		}
 	}
 	if broken != nil {
 		return Go{}, fmt.Errorf("%s: a message in the manager's transcript can't be read: %w%s", flag, broken, askAgain)
 	}
+	if len(turn) == 0 {
+		return Go{}, errors.New(flag + ": the user has said nothing here yet" + askAgain)
+	}
+	if asked {
+		return Go{}, errors.New(flag + ": a question was asked after the user's latest message" + askAgain)
+	}
+	if base == len(turn) {
+		return Go{}, errors.New(flag + ": a line dev can't read came after the user's latest message" + askAgain)
+	}
+	// Newest first: an earlier message of the turn counts only past newer ones that merely lack the words
+	var first error
+	for i := len(turn) - 1; i >= 0; i-- {
+		if i < base {
+			break
+		}
+		g, why, missing := judgeTyped(turn[i], words, command)
+		if why == "" {
+			return g, nil
+		}
+		if first == nil {
+			first = errors.New(flag + ": " + why + askAgain)
+		}
+		if missing && i > base && withdraws.MatchString(fold(turn[i].text())) {
+			return Go{}, errors.New(flag + ": a newer message of the user's may withdraw it" + askAgain)
+		}
+		if !missing {
+			break
+		}
+	}
+	return Go{}, first
+}
+
+// judgeTyped is last as a go (a command) holding words: why it isn't one, "" when it is; missing reports it a message
+// the user typed that only lacks the words.
+func judgeTyped(last entry, words string, command bool) (g Go, why string, missing bool) {
 	text := last.text()
 	// A pasted block or image splits the typed words: no phrase across one
 	typed := strings.TrimSpace(imageMarker.ReplaceAllString(pasted.ReplaceAllString(text, "\x00"), "\x00"))
-	var why string
 	switch {
 	case last.UUID == "":
-		why = "the user has said nothing here yet"
-	case asked:
-		why = "a question was asked after the user's latest message"
+		why = "the user's latest message has no uuid dev can claim"
 	case last.pick():
 		why = "the user's latest words here are a pick, not a typed message"
 	case last.HookText && last.Origin == nil:
@@ -202,11 +287,11 @@ func latestTyped(path, words string, command bool) (Go, error) {
 	case strings.HasSuffix(strings.TrimRight(typed, "\x00 \t\n"), "?"):
 		why = "the user's latest message is a question, not a go"
 	case !holds(fold(typed), fold(words)):
-		why = fmt.Sprintf("%q is not in the user's latest message", words)
+		why, missing = fmt.Sprintf("%q is not in the user's latest message", words), true
 	default:
-		return Go{UUID: last.UUID, Text: strings.ReplaceAll(typed, "\x00", " ")}, nil
+		return Go{UUID: last.UUID, Text: strings.ReplaceAll(typed, "\x00", " ")}, "", false
 	}
-	return Go{}, errors.New(flag + ": " + why + askAgain)
+	return Go{}, why, missing
 }
 
 // Quotes reports whether text holds words as whole words, case, whitespace and quotes aside, as a go's match does.

@@ -113,6 +113,12 @@ func TestBossUnderBoss(t *testing.T) {
 	check(t, "add on a worker", dev(app, "", "todo", "add", "Fix CI", "--on", "app-w"), "added 2 · to do 2, 1 on others\n")
 	check(t, "ask", dev(app, "", "todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait", "--details", "why"), "asked 3 · to do 3, 1 on others\n")
 	check(t, "given back", dev(app, "", "todo", "add", "--replaces", "2", "--on", "me", "--details", "why"), "replaced 2 · to do 3\n")
+	// A reminder whose count a boss bumps goes up once; new words go again
+	check(t, "a reminder", dev(app, "", "todo", "add", "Empty the trash (4 mails)", "--details", "why"), "added 4 · to do 4\n")
+	for _, n := range []string{"6 mails", "21 mails", "1 mail"} {
+		check(t, "its count bumped", dev(app, "", "todo", "add", "--replaces", "4", "Empty the trash ("+n+")"), "replaced 4 · to do 4\n")
+	}
+	check(t, "new words", dev(app, "", "todo", "add", "--replaces", "4", "Empty the Sii trash (2 mails)"), "replaced 4 · to do 4\n")
 	check(t, "a top boss's item", dev(hq, "", "todo", "add", "Book a room", "--details", "why"), "added 1 · to do 1\n")
 	dev(app, "", "agent", "message", "boss-hq", "Which API version?")
 	got := take()
@@ -131,6 +137,12 @@ func TestBossUnderBoss(t *testing.T) {
 	}
 	if n := strings.Count(got, "asks: Merge it?"); n != 2 {
 		t.Errorf("❌ %d asks, want 2 (a prompt between):\n%s", n, got)
+	}
+	if n := strings.Count(got, "Empty the trash"); n != 1 {
+		t.Errorf("❌ %d trash reminders, want 1 (the first; only counts changed since):\n%s", n, got)
+	}
+	if !strings.Contains(got, "- boss-app waits on you: #4 ☐ on you: Empty the Sii trash (2 mails)") {
+		t.Errorf("❌ the reminder's new words weren't sent:\n%s", got)
 	}
 	if n := strings.Count(got, "Fix CI"); n != 1 {
 		t.Errorf("❌ %d Fix CI notes, want 1 (given back only):\n%s", n, got)

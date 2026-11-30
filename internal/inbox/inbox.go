@@ -884,8 +884,12 @@ const maxGoSpent = 50
 
 // ClaimGo spends g, the user's typed go or command: refused once spent.
 func (b Box) ClaimGo(g Go) error {
+	// A command is claimed per boss ("<uuid> <boss>"), a go once ("<uuid>"): neither after the other on one message
+	msg, _, perBoss := strings.Cut(g.UUID, " ")
 	return b.update(func(s *state) error {
-		if slices.Contains(s.GoSpent, g.UUID) {
+		if slices.ContainsFunc(s.GoSpent, func(id string) bool {
+			return id == g.UUID || perBoss && id == msg || !perBoss && strings.HasPrefix(id, msg+" ")
+		}) {
 			return errors.New("the user's latest message was used for a send already" + askAgain)
 		}
 		s.GoSpent = append(s.GoSpent, g.UUID)
