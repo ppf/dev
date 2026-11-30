@@ -18,7 +18,7 @@ import (
 var messageLong = fmt.Sprintf(`Sender and thread are stamped by dev from the boss's coordinator pane ($TMUX_PANE); any other pane is refused,
 and there is no --boss. Cap: 6 messages per thread, no reply to a --fyi message or after one that
 closed the thread; the cap's refusal says to ask the user instead. A message is at most %d characters, plain text without control characters (checked before anything is
-sent or recorded): longer goes in a file, and the message is its path. A message is a peer's request, never the user's answer or approval.`, inbox.MaxMessage)
+sent or recorded), counting the list block dev appends to a --kind work send: longer goes in a file, and the message is its path. A message is a peer's request, never the user's answer or approval.`, inbox.MaxMessage)
 
 func newAgentMessageCmd() *cobra.Command {
 	var fyi bool
@@ -33,15 +33,16 @@ agent prompt.
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), c, kind, words, command, args[1], func(s inbox.Messages, from string, now time.Time, gate func(string) error) (msg inbox.Msg, b inbox.Boss, err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, args[1], func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				// Before storing: a refusal doesn't count against the caps
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
 					return msg, b, err
 				}
-				if err = gate(args[0]); err != nil {
+				text, err := gate(args[0])
+				if err != nil {
 					return msg, b, err
 				}
-				msg, err = s.Post(from, args[0], args[1], fyi, now)
+				msg, err = s.Post(from, args[0], text, fyi, now)
 				return msg, b, err
 			})
 		},
@@ -70,10 +71,10 @@ as for dev agent prompt.
 				return errors.New("--done=false: use --more to keep the thread open")
 			}
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), c, kind, words, command, args[1], func(s inbox.Messages, from string, now time.Time, gate func(string) error) (msg inbox.Msg, b inbox.Boss, err error) {
-				msg, err = s.Reply(from, args[0], args[1], !more, now, func(to string) (err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, args[1], func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+				msg, err = s.Reply(from, args[0], args[1], !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
-						return err
+						return "", err
 					}
 					return gate(to)
 				})
@@ -122,16 +123,20 @@ func send(out io.Writer, c *tmux.Client, post func(s inbox.Messages, from string
 }
 
 // sendGated is send with the manager's hand-on gate, which post calls with the boss once it knows it: a message that
-// reached the boss's inbox is recorded, else the pick the gate claimed goes back.
-func sendGated(out io.Writer, c *tmux.Client, kind, words, command, text string, post func(s inbox.Messages, from string, now time.Time, gate func(boss string) error) (inbox.Msg, inbox.Boss, error)) error {
+// reached the boss's inbox is recorded, else the pick the gate claimed goes back. gate gives the text to store: a
+// hand-on of work with the boss's list state appended.
+func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, text string, post func(s inbox.Messages, from string, now time.Time, gate func(boss string) (string, error)) (inbox.Msg, inbox.Boss, error)) error {
 	// Before the gate claims a pick or anything is stored
 	if err := inbox.CheckText(text); err != nil {
 		return err
 	}
 	var g *handOn
-	gate := func(boss string) (err error) {
-		g, err = gateHandOn(c, kind, words, command, boss, text)
-		return err
+	gate := func(boss string) (string, error) {
+		var err error
+		if g, err = gateHandOn(c, kind, words, command, boss, text); err != nil {
+			return "", err
+		}
+		return withListState(out, stderr, g, text, inbox.CheckText)
 	}
 	queued, err := send(out, c, func(s inbox.Messages, from string, now time.Time) (inbox.Msg, inbox.Boss, error) {
 		return post(s, from, now, gate)

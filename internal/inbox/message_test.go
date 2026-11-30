@@ -102,12 +102,27 @@ func TestMessageReplyUnreachable(t *testing.T) {
 	s := messages(t)
 	now := time.Unix(1_700_000_000, 0)
 	sent(t)(s.Post("boss-a", "boss-b", "q", false, now))
-	gone := func(to string) error { return errors.New("no session " + to) }
+	gone := func(to string) (string, error) { return "", errors.New("no session " + to) }
 	if _, err := s.Reply("boss-b", "m1", "bye", true, now, gone); err == nil || err.Error() != "no session boss-a" {
 		t.Errorf("reply to a gone boss = %v", err)
 	}
 	if msg := sent(t)(s.Reply("boss-b", "m1", "bye", true, now, nil)); msg.ID != "m2" {
 		t.Errorf("retry got %s, want m2: the refused reply took an id", msg.ID)
+	}
+}
+
+// A reply stores the text reach gives (a brief with dev's block appended); one too long with it is refused, nothing stored.
+func TestMessageReplyReachText(t *testing.T) {
+	s := messages(t)
+	now := time.Unix(1_700_000_000, 0)
+	sent(t)(s.Post("boss-a", "boss-b", "q", false, now))
+	long := func(string) (string, error) { return "bye\n\n" + strings.Repeat("x", MaxMessage), nil }
+	if _, err := s.Reply("boss-b", "m1", "bye", true, now, long); err == nil || !strings.Contains(err.Error(), "message too long") {
+		t.Errorf("reply too long with reach's text = %v", err)
+	}
+	more := func(string) (string, error) { return "bye\n\n--- dev: block", nil }
+	if msg := sent(t)(s.Reply("boss-b", "m1", "bye", true, now, more)); msg.ID != "m2" || msg.Text != "bye\n\n--- dev: block" {
+		t.Errorf("reply = %s %q, want m2 with reach's text (the refused one took no id, didn't close the thread)", msg.ID, msg.Text)
 	}
 }
 
