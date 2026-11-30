@@ -28,7 +28,7 @@ func fakeClock() Clock {
 }
 
 func paneRow(session, pane, command, state, stateCmd, project, sidebar string) string {
-	return tmux.FormatRow(session, "1", pane, "/nonexistent/"+session, "title", command, state, stateCmd, "", project, sidebar, "$"+session, "", "", "", "", "", "", "", "", "", "", "", "", "")
+	return tmux.FormatRow(session, "1", pane, "/nonexistent/"+session, "title", command, state, stateCmd, "", project, sidebar, "$"+session, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
 }
 
 func TestList(t *testing.T) {
@@ -101,7 +101,7 @@ func TestListQuestions(t *testing.T) {
 		`{"question":"Add e2e?","header":"Tests","options":[{"label":"yes","description":""},{"label":"no (Recommended)","description":""}],"multiSelect":true}]}`
 	line := func(session, pane, cmd, state, waitingFor, question string) string {
 		return tmux.FormatRow(session, "1", pane, "/p/"+session, "t", cmd, state, cmd, "", "", "%0", "$"+session, "", "", "", "", "", "",
-			waitingFor, question, "", "", "", "", "")
+			waitingFor, question, "", "", "", "", "", "", "")
 	}
 	out := line("asks", "%0", "dev", "", "", "") + line("asks", "%1", "claude", "waiting", "permission_prompt", ask) +
 		line("answered", "%2", "claude", "working", "", ask) + line("idle", "%3", "claude", "waiting", "idle_prompt", ask) +
@@ -649,7 +649,7 @@ func TestListStartedByAndHerd(t *testing.T) {
 	model, effort := map[string]string{"fix-login": "sonnet", "herd": "opus"}, map[string]string{"fix-login": "medium", "mine-too": "low"}
 	line := func(session, id, pane, startedBy, herd string) string {
 		return tmux.FormatRow(session, "1", pane, "/p/"+session, "t", "claude", "idle", "claude", "", "", "", id, startedBy, herd, "", outside[session],
-			model[session], effort[session], "", "", "", "", "", "", "")
+			model[session], effort[session], "", "", "", "", "", "", "", "", "")
 	}
 	out := line("herd", "$1", "%1", "", "1") + line("fix-login", "$2", "%2", "$1", "") + line("mine-too", "$3", "%3", "$1", "") +
 		line("user", "$4", "%4", "", "") + line("orphan", "$5", "%5", "$9", "") +
@@ -690,6 +690,36 @@ func TestListStartedByAndHerd(t *testing.T) {
 	}
 }
 
+// A boss resting while its workers work keeps state idle and carries workers_working, as the sidebar counts them: a
+// worker in a planned wait doesn't count, and a boss whose turn ended on an ask (its own note) carries none.
+func TestListWorkersWorking(t *testing.T) {
+	held := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+	line := func(session, id, state, startedBy, herd, waitUntil, note string) string {
+		return tmux.FormatRow(session, "1", "%"+id[1:], "/p/"+session, "t", "claude", state, "claude", "", "", "", id, startedBy, herd, "", "",
+			"", "", "", "", waitUntil, "CI", "", "", "", note, "")
+	}
+	out := line("boss", "$1", "idle", "", "1", "", "") + line("w1", "$2", "working", "$1", "", "", "") +
+		line("w2", "$3", "working", "$1", "", "", "") + line("w3", "$4", "working", "$1", "", held, "") +
+		line("asking", "$5", "idle", "", "1", "", "asks: VPN?") + line("w4", "$6", "working", "$5", "", "", "")
+	agents, err := list(tmux.NewFake(func([]string) (string, error) { return out, nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, a := range agents {
+		data, err := json.Marshal(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[a.Session] = strings.Join(regexp.MustCompile(`"state":"[^"]*"|"workers_working":\d+`).FindAllString(string(data), -1), ",")
+	}
+	want := map[string]string{"boss": `"state":"idle","workers_working":2`, "w1": `"state":"working"`, "w2": `"state":"working"`,
+		"w3": `"state":"working"`, "asking": `"state":"idle"`, "w4": `"state":"working"`}
+	if !maps.Equal(got, want) {
+		t.Errorf("state and workers_working = %v, want %v", got, want)
+	}
+}
+
 func TestBossPane(t *testing.T) {
 	c := tmux.NewFake(func(args []string) (string, error) {
 		target := args[len(args)-1]
@@ -725,7 +755,7 @@ func TestBossPane(t *testing.T) {
 }
 
 func TestListCostOff(t *testing.T) {
-	row := tmux.FormatRow("app", "1", "%1", "/nonexistent/app", "t", "claude", "idle", "claude", "1.5", "", "", "$app", "", "", "off", "", "", "", "", "", "", "", "", "", "")
+	row := tmux.FormatRow("app", "1", "%1", "/nonexistent/app", "t", "claude", "idle", "claude", "1.5", "", "", "$app", "", "", "off", "", "", "", "", "", "", "", "", "", "", "", "")
 	got, err := List(tmux.NewFake(func([]string) (string, error) { return row, nil }))
 	if err != nil {
 		t.Fatal(err)
@@ -743,8 +773,8 @@ func TestListCostTotal(t *testing.T) {
 	if err := spent.Ended(ended, "%1", "closed"); err != nil {
 		t.Fatal(err)
 	}
-	rows := tmux.FormatRow("boss", "1", "%1", "/nonexistent/boss", "t", "claude", "idle", "claude", "2", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "/s", "100", "c-boss") +
-		tmux.FormatRow("w", "1", "%2", "/nonexistent/w", "t", "claude", "idle", "claude", "4", "", "", "$2", "boss", "", "", "", "", "", "", "", "", "", "/s", "200", "c-w")
+	rows := tmux.FormatRow("boss", "1", "%1", "/nonexistent/boss", "t", "claude", "idle", "claude", "2", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "/s", "100", "c-boss", "", "") +
+		tmux.FormatRow("w", "1", "%2", "/nonexistent/w", "t", "claude", "idle", "claude", "4", "", "", "$2", "boss", "", "", "", "", "", "", "", "", "", "/s", "200", "c-w", "", "")
 	list := func() string {
 		t.Helper()
 		got, err := list(tmux.NewFake(func([]string) (string, error) { return rows, nil }))
@@ -795,8 +825,8 @@ func TestSendText(t *testing.T) {
 
 // An agent pane's planned wait shows in list and get --json; none leaves "wait" out.
 func TestListWait(t *testing.T) {
-	row := tmux.FormatRow("app", "1", "%1", "/nonexistent/app", "t", "claude", "idle", "claude", "", "", "", "$app", "", "", "", "", "", "", "", "", "1700000000", "Codex limit resets", "", "", "") +
-		tmux.FormatRow("web", "1", "%2", "/nonexistent/web", "t", "claude", "idle", "claude", "", "", "", "$web", "", "", "", "", "", "", "", "", "", "", "", "", "")
+	row := tmux.FormatRow("app", "1", "%1", "/nonexistent/app", "t", "claude", "idle", "claude", "", "", "", "$app", "", "", "", "", "", "", "", "", "1700000000", "Codex limit resets", "", "", "", "", "") +
+		tmux.FormatRow("web", "1", "%2", "/nonexistent/web", "t", "claude", "idle", "claude", "", "", "", "$web", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "")
 	got, err := List(tmux.NewFake(func([]string) (string, error) { return row, nil }))
 	if err != nil || len(got) != 2 {
 		t.Fatalf("List = %+v, %v", got, err)

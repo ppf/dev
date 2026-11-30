@@ -427,7 +427,11 @@ func (m Model) headRow(t tile, sec section, folded bool, w int) string {
 	if folded {
 		arrow = "▸"
 	}
-	left := rule + arrow + reset + " " + sidebar.StateColour(t.sess.Agent, t.sess.State) + "●" + reset + " " + bold + t.sess.Name + reset
+	dot := sidebar.StateColour(t.sess.Agent, t.sess.State) + "●" + reset
+	if t.onWorkers() > 0 {
+		dot = sidebar.WorkersDot
+	}
+	left := rule + arrow + reset + " " + dot + " " + bold + t.sess.Name + reset
 	if t.via != "" {
 		left += "  " + sidebar.Muted + "via " + t.via + reset
 	}
@@ -468,6 +472,14 @@ func (m Model) headRow(t tile, sec section, folded bool, w int) string {
 	}
 	left = ansi.Truncate(" "+left, room, "…")
 	return left + strings.Repeat(" ", max(1, w-ansi.StringWidth(left)-ansi.StringWidth(right))) + right
+}
+
+// onWorkers is how many of a resting boss's workers work (sidebar.Rollup.OnWorkers), 0 for a worker.
+func (t tile) onWorkers() int {
+	if t.roll == nil {
+		return 0
+	}
+	return t.roll.OnWorkers
 }
 
 // blockShown reports a pane tall enough for TO DO (needBlock), which then asks what folded cards point at.

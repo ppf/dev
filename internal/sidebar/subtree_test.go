@@ -47,7 +47,7 @@ func TestSubtreeText(t *testing.T) {
 	rolls := Subtree(subtreeSessions(), lists)
 	for name, want := range map[string]string{
 		"boss-noc": "1 need you · 1 decide · 2 working · 1 to do",
-		"boss-dev": "5 working · 1 to do",
+		"boss-dev": "working · 5 workers · 1 to do",
 		"boss-mag": "idle · no workers",
 		"manager":  "1 need you · 1 decide · 7 working · 2 to do",
 	} {
@@ -60,6 +60,46 @@ func TestSubtreeText(t *testing.T) {
 	}
 	if r := rolls["boss-noc"]; r.Rank != RankNeedsYou || r.Under != 4 {
 		t.Errorf("boss-noc = %+v", r)
+	}
+}
+
+// A boss resting while its workers work counts them (OnWorkers) and says WorkingLabel; its own turn, dialog, ask,
+// planned wait or resume outranks it; a worker in a planned wait or resume isn't working, a sub-boss's worker is.
+func TestSubtreeOnWorkers(t *testing.T) {
+	held := wait.Wait{Until: time.Now().Add(time.Hour), Reason: "CI"}
+	tree := func(own Session, workers ...Session) []Session {
+		own.Name, own.ID, own.Boss, own.Agent = "b", "$b", true, "Claude"
+		ss := []Session{own}
+		for i, w := range workers {
+			w.Name, w.ID, w.StartedBy, w.Agent = fmt.Sprintf("w%d", i), fmt.Sprintf("$w%d", i), "b", "Claude"
+			w.Depth = max(w.Depth, 1)
+			ss = append(ss, w)
+		}
+		return ss
+	}
+	working := Session{State: agent.Working}
+	for _, c := range []struct {
+		name     string
+		sessions []Session
+		want     int
+		text     string
+	}{
+		{"resting, 2 working", tree(Session{State: agent.Idle}, working, working), 2, "working · 2 workers"},
+		{"resting, 1 working", tree(Session{State: agent.Idle}, working), 1, "working · 1 worker"},
+		{"idle reminder", tree(Session{State: agent.Waiting}, working), 1, "working · 1 worker"},
+		{"own turn runs", tree(Session{State: agent.Working}, working), 0, "1 working"},
+		{"own dialog", tree(Session{State: agent.Waiting, Deciding: true}, working), 0, "1 need you · 1 working"},
+		{"own ask", tree(Session{State: agent.Idle, Note: "asks: VPN?"}, working), 0, "1 need you · 1 working"},
+		{"own planned wait", tree(Session{State: agent.Idle, Wait: held}, working), 0, "1 working"},
+		{"own resume", tree(Session{State: agent.Idle, Resume: true}, working), 0, "1 working"},
+		{"workers rest", tree(Session{State: agent.Idle}, Session{State: agent.Idle}), 0, "idle"},
+		{"worker in a planned wait", tree(Session{State: agent.Idle}, Session{State: agent.Working, Wait: held}, working), 1, "working · 1 worker · 1 waiting"},
+		{"sub-boss's worker", tree(Session{State: agent.Idle}, Session{State: agent.Idle, Boss: true}, Session{State: agent.Working, Depth: 2}), 1, "working · 1 worker"},
+	} {
+		r := Subtree(c.sessions, nil)["b"]
+		if r.OnWorkers != c.want || r.Text() != c.text {
+			t.Errorf("%s: OnWorkers %d %q, want %d %q", c.name, r.OnWorkers, r.Text(), c.want, c.text)
+		}
 	}
 }
 
@@ -83,10 +123,10 @@ func TestSubtreeEdges(t *testing.T) {
 		{"rate limited", under(Session{State: agent.Idle, Resume: true, Note: "failed: rate limit"}), nil, RankWaiting, "1 waiting", true},
 		{"stale needs a decision note", under(Session{State: agent.Idle, Note: "needs a decision: Bash"}), nil, RankIdle, "idle", false},
 		{"asks note", under(Session{State: agent.Idle, Note: "asks: Merge?"}), nil, RankNeedsYou, "1 need you", false},
-		{"resumed by hand", under(Session{State: agent.Working, Resume: true}), nil, RankWorking, "1 working", false},
-		{"asks note while working", under(Session{State: agent.Working, Note: "asks: Merge?"}), nil, RankWorking, "1 working", false},
+		{"resumed by hand", under(Session{State: agent.Working, Resume: true}), nil, RankWorking, "working · 1 worker", false},
+		{"asks note while working", under(Session{State: agent.Working, Note: "asks: Merge?"}), nil, RankWorking, "working · 1 worker", false},
 		{"idle reminder", under(Session{State: agent.Waiting}), nil, RankIdle, "idle", false},
-		{"stuck worker working", under(Session{State: agent.Working, Note: "stuck: 20m"}), nil, RankWorking, "1 working", true},
+		{"stuck worker working", under(Session{State: agent.Working, Note: "stuck: 20m"}), nil, RankWorking, "working · 1 worker", true},
 		{"list not read", under(Session{State: agent.Idle}), map[string]ListCount{"b": {Unread: true}}, RankIdle, "idle", true},
 		{"plain items only", under(Session{State: agent.Idle}), map[string]ListCount{"b": {Plain: 3}}, RankIdle, "idle · 3 to do", false},
 		{"own asks note", []Session{{Name: "b", Boss: true, Agent: "Claude", State: agent.Idle, Note: "asks: VPN?"}}, nil, RankNeedsYou, "1 need you", false},
@@ -184,7 +224,7 @@ func TestSubtreeFromPanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Subtree(s.sessions, NeedCounts([]NeedList{{Boss: "boss", Items: []NeedItem{{ID: 1, Text: "DM", Status: StatusYours, Column: ColumnTodo, Assignee: you}}}}))["boss"]
-	if got, _ := rollLine(r, 60); ansi.Strip(got) != "1 working ⚠ · 1 to do · 1 waiting" {
+	if got, _ := rollLine(r, 60); ansi.Strip(got) != "1 to do ⚠ · 1 waiting" {
 		t.Errorf("roll-up line = %q", ansi.Strip(got))
 	}
 }
@@ -310,7 +350,7 @@ func TestRollLineCountsMutedCostLast(t *testing.T) {
 
 // "N on others" comes last on the roll line, whole or not at all: a narrow sidebar drops it, never "N to do".
 func TestRollLineOnOthers(t *testing.T) {
-	ss := []Session{{Name: "b", ID: "$1", Boss: true, State: agent.Idle}, {Name: "w", ID: "$2", StartedBy: "b", Depth: 1, Agent: "Claude", State: agent.Working}}
+	ss := []Session{{Name: "b", ID: "$1", Boss: true, State: agent.Working}, {Name: "w", ID: "$2", StartedBy: "b", Depth: 1, Agent: "Claude", State: agent.Working}}
 	r := Subtree(ss, map[string]ListCount{"b": {Plain: 1, On: 3}})["b"]
 	for width, want := range map[int]string{60: "1 working · 1 to do · 3 on others", 30: "1 working · 1 to do"} {
 		if got, _ := rollLine(r, width); ansi.Strip(got) != want {
@@ -349,7 +389,7 @@ func TestSubtreeSpent(t *testing.T) {
 // The cost goes before "N on others", so a 40-column sidebar shows it; "N on others" is dropped first.
 func TestRollLineCostBeforeOnOthers(t *testing.T) {
 	ss := []Session{
-		{Name: "b", ID: "$1", Boss: true, State: agent.Idle, CostUSD: 6.4, HasCost: true},
+		{Name: "b", ID: "$1", Boss: true, State: agent.Working, CostUSD: 6.4, HasCost: true},
 		{Name: "w", ID: "$2", StartedBy: "b", Depth: 1, Agent: "Claude", State: agent.Working, CostUSD: 27.82, HasCost: true},
 	}
 	Spend(ss, map[string]spent.Ledger{"$1": {"c": 20.71}})
@@ -452,7 +492,8 @@ func TestRollLineLeavesOutOwnState(t *testing.T) {
 		{"resuming boss", []Session{{Name: "b", ID: "$1", Boss: true, State: agent.Idle, Resume: true}, worker(agent.Idle)}, "waiting · 7 to do · 6 on others"},
 		{"idle boss, idle worker", []Session{boss(agent.Idle), worker(agent.Idle)}, "7 to do · 6 on others"},
 		{"idle boss, no workers", []Session{boss(agent.Idle)}, "7 to do · 6 on others"},
-		{"idle boss, working worker", []Session{boss(agent.Idle), worker(agent.Working)}, "1 working · 7 to do · 6 on others"},
+		// Its label is on the row above (WorkingLabel)
+		{"idle boss, working worker", []Session{boss(agent.Idle), worker(agent.Working)}, "7 to do · 6 on others"},
 		{"working boss, working worker", []Session{boss(agent.Working), worker(agent.Working)}, "1 working · 7 to do · 6 on others"},
 	} {
 		r := Subtree(tc.ss, list)["b"]
@@ -503,7 +544,7 @@ func TestSubtreeClosedLists(t *testing.T) {
 	if got, want := rolls[Manager].Text(), "1 need you · 1 decide · 7 working · 2 to do"; got != want {
 		t.Errorf("manager = %q, want %q", got, want)
 	}
-	if got, want := rolls["boss-dev"].Text(), "5 working · 1 to do"; got != want {
+	if got, want := rolls["boss-dev"].Text(), "working · 5 workers · 1 to do"; got != want {
 		t.Errorf("boss-dev = %q, want %q", got, want)
 	}
 	r := rolls[Manager]

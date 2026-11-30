@@ -232,7 +232,7 @@ func TestAskRules(t *testing.T) {
 		// An agy worker's decisions, relayed with the keys its lists take
 		"agy's lists take the option's digit alone", "`esc` cancels a permission prompt or skips a question",
 		// Short dialogs
-		"(else one per call). At most 2 while any boss works: a dialog holds every inbox note until it closes, so relay the notes you have first and keep it short.",
+		"(else one per call). At most 2 while any boss or its workers work: a dialog holds every inbox note until it closes, so relay the notes you have first and keep it short.",
 		"(also for a time you stamp on the user's words, in a brief or a note)",
 		"(a go to send a text to a person waits first: see A saved draft, below)",
 		"After a pick to send a text to a person (not one to drop or revise it), or a work prompt from the manager that tells you to send one, neither you",

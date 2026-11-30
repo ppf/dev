@@ -502,7 +502,7 @@ function openCard(x) {
   return el('article', { class: 'card' + (mine ? ' mine' : '') + (m.red ? ' need' : '') + (x.moving ? ' moving' : '') },
     movingBand(x), m.red && !x.moving && flag(it),
     el('div', { class: 'clab' }, where(list, x.group), el('span', { class: 'id' }, '#' + it.id),
-      m.word && el('span', { class: 'st ' + statusClass(m.word) }, m.word),
+      m.word && el('span', { class: 'st ' + statusClass(it.status || m.word) }, m.word),
       it.added && el('span', { class: 'age' + (old ? ' old' : '') }, age(it.added))),
     el('a', { class: 'title', href: h, 'data-f': h }, title || it.text),
     title && rest && el('div', { class: 'sub' }, rest),

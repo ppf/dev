@@ -201,7 +201,7 @@ func (m Model) boxRows(t tile) []string {
 	}
 	title := ""
 	if iw > 4 {
-		title = " " + ansi.Truncate(bold+verb+reset+sidebar.Header(t.sess, iw, false), iw-4, "…") + reset + " "
+		title = " " + ansi.Truncate(bold+verb+reset+sidebar.Header(t.sess, t.onWorkers(), iw, false), iw-4, "…") + reset + " "
 	}
 	rows := []string{" " + accent + "╭─" + reset + title + accent + strings.Repeat("─", max(0, iw-1-ansi.StringWidth(title))) + "╮" + reset}
 	for _, l := range body {

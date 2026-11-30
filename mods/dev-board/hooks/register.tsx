@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
 import type { Ask, Board, BossLine, Checks, Delivered, Fleet, FleetAgent, FleetItem, FleetThread, Picks, PR, Status, Step, Todo, TodoItem, Worker } from '../types'
 import { registerAsk } from './ask'
-import { answerArgv, cost, projectOf, readFleet, startArgv } from './fleet'
+import { answerArgv, cost, projectOf, readFleet, startArgv, workingLabel } from './fleet'
 import { listenForReplies, registerReply, writeReply } from './reply'
 
 // The dev binary with `dev desktop board`: an absolute path when the app's PATH lacks it
@@ -1595,7 +1595,7 @@ export const register: Register = on => {
       )
     }
 
-    /** The tmux bosses: dot by state (red waiting on a prompt, green working, grey idle), name, state and its open items on the person's list, its cost at the right, then model·effort. */
+    /** The tmux bosses: dot by state (red waiting on a prompt, green working, grey idle, a green ◐ resting while its workers work), name, state and its open items on the person's list, its cost at the right, then model·effort. */
     const bossesBlock = (f: Fleet) => {
       const bosses = f.agents.filter(a => a.isBoss)
       if (bosses.length === 0) return null
@@ -1604,16 +1604,18 @@ export const register: Register = on => {
           {fleetHead('bosses', 'BOSSES', String(bosses.length))}
           {bosses.flatMap((a: FleetAgent) => {
             const mine = f.asks.filter(it => it.boss === a.session && !it.done).length
-            const color = a.state === 'waiting' ? TONE.danger : a.state === 'working' ? TONE.ok : TONE.muted
+            const onWorkers = a.workersWorking > 0
+            const color = onWorkers || a.state === 'working' ? TONE.ok : a.state === 'waiting' ? TONE.danger : TONE.muted
+            const state = onWorkers ? workingLabel(a.workersWorking) : a.state === '' ? 'unknown' : a.state
             const model = [a.model, a.effort].filter(s => s !== '').join('·')
             return [
               <Box key={`fleet:boss:${a.session}`} flexDirection="row" alignItems="center" columnGap={SPACE.inline} minWidth={0}>
-                <Text color={color}>●</Text>
+                <Text color={color}>{onWorkers ? '◐' : '●'}</Text>
                 <Box flexGrow={1} flexShrink={1} minWidth={0}>
                   <Text wrap="truncate-end">
                     {a.session}
                     <Text size={SIZE.meta} color={TONE.muted}>
-                      {`  ${a.state === '' ? 'unknown' : a.state}${mine > 0 ? ` · ${mine} on your list` : ''}`}
+                      {`  ${state}${mine > 0 ? ` · ${mine} on your list` : ''}`}
                     </Text>
                   </Text>
                 </Box>

@@ -14,6 +14,8 @@ const ME = ':me'; // the user, as an assignee filter's key: no session name hold
 const WORKER_WORDS = ['working', 'idle', 'waiting'];
 // How the boards say a status (sidebar.StatusWord): asks as "asks its boss", the others as they are
 const wordOf = s => s === 'asks' ? 'asks its boss' : s;
+// workingLabel is a resting boss's working status with its working workers (sidebar.WorkingLabel): "working · 2 workers".
+const workingLabel = n => 'working · ' + n + (n === 1 ? ' worker' : ' workers');
 
 // The project is the boss's name without boss-: the board has no project of its own.
 const project = l => l.boss.startsWith('local_') ? 'desktop' : l.boss.replace(/^boss-/, '');
@@ -91,7 +93,7 @@ function marks(x, now = Date.now()) {
   else if (it.status === 'gone') m.band = ['worker ' + (it.session?.name || it.on) + ' gone', 'soft-red'];
   else m.band = checkBand(it, now);
   if (!it.status) m.word = '?'; // its boss's workers unread
-  else if (it.assignee?.kind === 'worker' && WORKER_WORDS.includes(it.status)) m.word = it.status;
+  else if (it.assignee?.kind === 'worker' && WORKER_WORDS.includes(it.status)) m.word = it.workers_working ? workingLabel(it.workers_working) : it.status;
   if (it.status === 'decide') m.chips.push(['decide', 'red']);
   else if (it.status === 'asks') m.chips.push([wordOf(it.status), 'amber']);
   else if (m.red && !m.band?.[0].includes('needs you') && !it.start_late) m.chips.push(['needs you', 'red']);

@@ -45,7 +45,7 @@ func TestUnchangedInbox(t *testing.T) {
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
 		case "list-panes":
-			return tmux.FormatRow("boss-app", "1", "%1", "/p/boss", "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", ""), nil
+			return tmux.FormatRow("boss-app", "1", "%1", "/p/boss", "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
 		case "capture-pane":
 			return "────────────────────\n❯ \n────────────────────\n", nil
 		case "display-message":

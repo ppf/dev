@@ -66,6 +66,25 @@ func TestPrintAgentsCost(t *testing.T) {
 	}
 }
 
+// A boss resting while its workers work reads as its label in the text list; its JSON state stays idle.
+func TestPrintAgentsWorkersWorking(t *testing.T) {
+	agents := []control.Agent{{Session: "boss-app", Pane: "%1", Label: "Claude", State: "idle", Boss: true, WorkersWorking: 2}}
+	var out bytes.Buffer
+	if err := printAgents(&out, false, agents); err != nil {
+		t.Fatal(err)
+	}
+	if want := "boss-app\t%1\tClaude\tworking · 2 workers\t\t\t-\n"; out.String() != want {
+		t.Errorf("printAgents = %q, want %q", out.String(), want)
+	}
+	out.Reset()
+	if err := printAgents(&out, true, agents); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"state": "idle"`) || !strings.Contains(out.String(), `"workers_working": 2`) {
+		t.Errorf("JSON: %s; want state idle and workers_working 2", out.String())
+	}
+}
+
 func TestStatuslineRecordFailureStillRenders(t *testing.T) {
 	// Under test tmux refuses the default server (ErrNoSocket), so recording fails without reaching one
 	t.Setenv("TMUX_PANE", "%1")
