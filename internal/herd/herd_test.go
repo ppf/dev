@@ -1035,6 +1035,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"no part is asked again later",
 		"goes to that boss's list from the start (closed boss: say so in the ask)",
 		"before you close or are cleared, list the questions you left unanswered in your state note",
+		"with --more, since a reply closes its thread",
 	}
 	manager := []string{
 		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
@@ -1047,6 +1048,8 @@ func TestPromptSessionRules(t *testing.T) {
 		"or on your own when it has an open item whose text names today (say so in one line; none: only when asked)",
 		`dev todo note said "<idea>: <questions>" --until <date 2 days on>`,
 		"before you close, list the questions you left unanswered",
+		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message)",
+		`is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss)`,
 	}
 	skillBoss := []string{
 		"each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest",
@@ -1054,6 +1057,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"no part is asked again later",
 		"goes to that boss's list from the start (closed boss: say so in the ask)",
 		"Before you close or are cleared, list the questions you left unanswered in your state note.",
+		"with `--more`, since a reply closes its thread",
 	}
 	skillManager := []string{
 		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
@@ -1066,6 +1070,8 @@ func TestPromptSessionRules(t *testing.T) {
 		"or on your own when it has an open item whose text names today (say so in one line; none: only when asked)",
 		"`dev todo note said \"<idea>: <questions>\" --until <date 2 days on>`",
 		"before you close, list the questions you left unanswered",
+		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new `dev agent message`)",
+		"is an item in that turn, never only words in a message: on the target boss's list (`dev todo --boss boss-<project> add \"<what>\" --on boss`)",
 	}
 	bossPart, managerPart, _ := strings.Cut(skill.DevAgents, "\n## Manager\n")
 	for _, tt := range []struct {

@@ -250,6 +250,19 @@ func TestMessageLimit(t *testing.T) {
 	}
 }
 
+// reply closes the thread unless --more; --done stays accepted, but not with --more.
+func TestReplyFlags(t *testing.T) {
+	if _, _, err := execute(t, "", "agent", "reply", "m1", "ok", "--more", "--done"); err == nil || !strings.Contains(err.Error(), "none of the others can be") {
+		t.Errorf("--more --done: err = %v, want refused", err)
+	}
+	if _, _, err := execute(t, "", "agent", "reply", "m1", "ok", "--done=false"); err == nil || !strings.Contains(err.Error(), "use --more") {
+		t.Errorf("--done=false: err = %v, want refused", err)
+	}
+	if help := run(t, "", "agent", "reply", "--help"); !strings.Contains(help, "A reply closes the thread") || !strings.Contains(help, "--more") {
+		t.Errorf("help = %q", help)
+	}
+}
+
 // prompt --help names the agents --wait works for.
 func TestPromptWaitHelp(t *testing.T) {
 	if help := run(t, "", "agent", "prompt", "--help"); strings.Contains(help, "--wait (Claude only)") || !strings.Contains(help, "Codex, Grok") {

@@ -137,7 +137,7 @@ dev agent send-keys <target> esc|enter|ctrl+c|1|…
 dev agent close <target> [--json]              # close a finished worker: session, worktree, branch
 dev agent clear <boss> [--facts <file>] [--force]  # clear an idle boss's context: handoff, verify, /clear, proof
 dev agent message <boss> "text" [--fyi]        # message another boss (or manager); prints its id (m12)
-dev agent reply <id> "text" [--done]           # reply in its thread; --done ends it
+dev agent reply <id> "text" [--more]           # reply in its thread; closes it unless --more
 dev agent messages [--json]                    # threads: a boss's own; every thread elsewhere
 dev agent handoffs [--json]                    # what the manager sent its bosses by --kind, ungated first, with counts
 dev delivered <worktree> [--json]              # close's delivered checks only, for a desktop-app boss: exit 0 if delivered

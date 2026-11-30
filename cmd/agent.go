@@ -24,6 +24,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/skill"
@@ -896,7 +897,8 @@ RESULT.md that git ignores is refused unless that folder already holds the same 
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
 branch force-deleted.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
-unless it is idle, no session it started is left and its to do list has no open ask; its list stays.`,
+unless it is idle, no session it started is left and its to do list has no open ask; its list stays. It prints the
+open message threads it leaves (--json: open_threads).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
@@ -954,13 +956,27 @@ func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent,
 	if strings.TrimSpace(own) != herd.Manager {
 		return fmt.Errorf("%s is a boss: only the manager closes a boss; the user closes it with × on its sidebar row", a.Session)
 	}
+	// Before the kill: what it leaves open goes in the output
+	// Only listed: a store it can't read doesn't stop the close
+	open, openErr := inbox.OpenThreads(c, a.Session, time.Now())
 	if err := control.CloseBoss(c, pane, a); err != nil {
 		return err
 	}
+	done := control.Closed{Session: a.Session, OpenThreads: inbox.Briefs(open, a.Session)}
+	out := cmd.OutOrStdout()
 	if asJSON {
-		return printJSON(cmd.OutOrStdout(), control.Closed{Session: a.Session})
+		return printJSON(out, done)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "Closed %s; its to do list stays\n", a.Session)
+	fmt.Fprintf(out, "Closed %s; its to do list stays\n", a.Session)
+	if openErr != nil {
+		fmt.Fprintf(out, "Its open threads aren't listed (%v): check dev agent messages\n", openErr)
+	}
+	if len(open) > 0 {
+		fmt.Fprintln(out, "Open threads it left (in its last-session file; a reply to it is refused until it starts again):")
+		for _, line := range done.OpenThreads {
+			fmt.Fprintf(out, "- %s\n", line)
+		}
+	}
 	return nil
 }
 

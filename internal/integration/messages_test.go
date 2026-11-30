@@ -13,8 +13,9 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 )
 
-// A boss messages the manager, which replies --done: each message reaches the other's inbox as one pasted line,
-// sender and thread stamped by dev. A plain pane can't send, nobody replies after --done, and outside a boss
+// A boss messages the manager, whose plain reply closes the thread: each message reaches the other's inbox as one
+// pasted line, sender and thread stamped by dev. A plain pane can't send, nobody replies after a closing reply, the
+// manager can't --more in a boss's thread, --done is still accepted, --more keeps a thread open, and outside a boss
 // dev agent messages lists every thread.
 func TestBossMessages(t *testing.T) {
 	tmp := t.TempDir()
@@ -80,7 +81,8 @@ func TestBossMessages(t *testing.T) {
 		return strings.Contains(logOf(inbox.Manager), "- message m1 from boss-a: Is 0.57.0 out?\n")
 	})
 
-	out, err = dev(pane[inbox.Manager], "agent", "reply", "m1", "Not yet", "--done", "--kind", "question")
+	refused(pane[inbox.Manager], "reply without --more", "agent", "reply", "m1", "Checking", "--more", "--kind", "question")
+	out, err = dev(pane[inbox.Manager], "agent", "reply", "m1", "Not yet", "--kind", "question")
 	check(t, "reply sent", out, "m2 sent to boss-a\n")
 	if err != nil {
 		t.Fatal(err)
@@ -88,15 +90,31 @@ func TestBossMessages(t *testing.T) {
 	waitFor(t, "boss-a gets the reply", func() bool {
 		return strings.Contains(logOf("boss-a"), "- message m2 from manager (thread m1, reply to m1, done: the thread is closed): Not yet\n")
 	})
-	refused(pane["boss-a"], "thread m1 was ended with --done", "agent", "reply", "m2", "ok")
+	refused(pane["boss-a"], "thread m1 was closed by a reply", "agent", "reply", "m2", "ok")
+
+	// --done is still accepted
+	if _, err := dev(pane["boss-a"], "agent", "message", inbox.Manager, "And 0.58.0?"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := dev(pane[inbox.Manager], "agent", "reply", "m3", "Not yet", "--done", "--kind", "question"); err != nil {
+		t.Fatalf("reply --done: %s, %v", out, err)
+	}
+	// --more keeps a thread open
+	if out, err := dev(pane[inbox.Manager], "agent", "message", "boss-a", "Which branch?", "--kind", "question"); err != nil {
+		t.Fatalf("manager's message: %s, %v", out, err)
+	}
+	if out, err := dev(pane["boss-a"], "agent", "reply", "m5", "Checking", "--more"); err != nil {
+		t.Fatalf("reply --more: %s, %v", out, err)
+	}
 
 	out, err = dev("", "agent", "messages", "--json")
 	var threads []inbox.Thread
-	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 1 || threads[0].State != inbox.ThreadDone || len(threads[0].Messages) != 2 {
+	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 3 || threads[0].State != inbox.ThreadOpen ||
+		threads[1].State != inbox.ThreadDone || threads[2].State != inbox.ThreadDone || len(threads[2].Messages) != 2 {
 		t.Errorf("❌ messages --json = %s, %v", out, err)
 	}
 	out, _ = dev(pane["boss-a"], "agent", "messages")
-	if !strings.HasPrefix(out, "m1 done 2/6 boss-a → manager\n") {
+	if !strings.HasPrefix(out, "m5 open 2/6 manager → boss-a\n") || !strings.Contains(out, "m1 done 2/6 boss-a → manager\n") {
 		t.Errorf("❌ boss-a's messages = %q", out)
 	}
 }

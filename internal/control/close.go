@@ -30,6 +30,8 @@ type Closed struct {
 	// Results is where the worktree's untracked files were copied; omitted when it had none.
 	Results string   `json:"results,omitempty"`
 	Files   []string `json:"files,omitempty"`
+	// OpenThreads are a closed boss's open message threads, "m9 with boss-b: <first line>".
+	OpenThreads []string `json:"open_threads,omitempty"`
 }
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody

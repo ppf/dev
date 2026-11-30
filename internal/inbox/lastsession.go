@@ -54,6 +54,10 @@ func EndBossSession(c *tmux.Client, s todo.Store, boss, how string, from, only i
 		if err != nil {
 			return err
 		}
+		open, err := OpenThreads(c, boss, now)
+		if err != nil {
+			return err
+		}
 		path, err := LastSessionPath(boss)
 		if err != nil {
 			return err
@@ -62,7 +66,7 @@ func EndBossSession(c *tmux.Client, s todo.Store, boss, how string, from, only i
 			return err
 		}
 		tmp := path + ".tmp"
-		if err := os.WriteFile(tmp, []byte(LastSessionText(boss, how, f, workers, unread, msgs)), 0o600); err != nil {
+		if err := os.WriteFile(tmp, []byte(LastSessionText(boss, how, f, workers, unread, msgs, open)), 0o600); err != nil {
 			return err
 		}
 		return os.Rename(tmp, path)
@@ -159,18 +163,7 @@ func sessionWorkers(c *tmux.Client, boss string, f todo.SessionFacts) (ws []Work
 
 // sessionMessages are the messages to or from boss in session f, oldest first.
 func sessionMessages(c *tmux.Client, boss string, f todo.SessionFacts) ([]Msg, error) {
-	socket, err := c.Run("display-message", "-p", "#{socket_path}")
-	if err != nil {
-		if tmux.IsNoServer(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	store, err := OpenMessages(strings.TrimSpace(socket))
-	if err != nil {
-		return nil, err
-	}
-	m, err := store.read()
+	m, err := serverMessages(c)
 	if err != nil {
 		return nil, err
 	}
@@ -183,11 +176,72 @@ func sessionMessages(c *tmux.Client, boss string, f todo.SessionFacts) ([]Msg, e
 	return out, nil
 }
 
+// OpenThreads are the open threads session started or was sent, the most recently active first.
+func OpenThreads(c *tmux.Client, session string, now time.Time) ([]Thread, error) {
+	m, err := serverMessages(c)
+	if err != nil {
+		return nil, err
+	}
+	m.prune(now)
+	var out []Thread
+	for _, t := range m.threads() {
+		if first := t.Messages[0]; t.State == ThreadOpen && (first.From == session || first.To == session) {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// serverMessages is the stored messages of the tmux server c reaches; none without a server.
+func serverMessages(c *tmux.Client) (msgFile, error) {
+	socket, err := Socket(c)
+	if err != nil {
+		if tmux.IsNoServer(err) {
+			return msgFile{}, nil
+		}
+		return msgFile{}, err
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		return msgFile{}, err
+	}
+	return store.read()
+}
+
+// Brief is t as session sees it: "m9 with boss-b, your turn: <its first message's first line>", "waits on boss-b"
+// when session wrote last.
+func (t Thread) Brief(session string) string {
+	first := t.Messages[0]
+	peer := first.To
+	if peer == session {
+		peer = first.From
+	}
+	turn := "your turn"
+	if t.Last().From == session {
+		turn = "waits on " + peer
+	}
+	line, _, _ := strings.Cut(first.Text, "\n")
+	return t.ID + " with " + peer + ", " + turn + ": " + short(line)
+}
+
+// Briefs are open's Brief lines as session sees them.
+func Briefs(open []Thread, session string) []string {
+	out := make([]string, len(open))
+	for i, t := range open {
+		out[i] = t.Brief(session)
+	}
+	return out
+}
+
+// answerOpenThreads heads a list of open threads.
+const answerOpenThreads = `Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); ` +
+	`one waiting on the other boss: ask again or close it.`
+
 var prRef = regexp.MustCompile(`\bPR #\d+|\b[a-z][\w.-]*#\d+`)
 
 // LastSessionText is boss's last-session file: what its session f did, how it ended, its workers (unread: the archive
-// records not read) and messages.
-func LastSessionText(boss, how string, f todo.SessionFacts, workers []Worker, unread error, msgs []Msg) string {
+// records not read), messages and the threads it left open.
+func LastSessionText(boss, how string, f todo.SessionFacts, workers []Worker, unread error, msgs []Msg, open []Thread) string {
 	at := func(t int64) string { return time.Unix(t, 0).Format("02.01 15:04") }
 	var b strings.Builder
 	line := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
@@ -298,6 +352,15 @@ func LastSessionText(boss, how string, f todo.SessionFacts, workers []Worker, un
 		line("- %s %s (%s): %s", m.ID, who, at(m.At), short(first))
 	}
 	none(len(msgs))
+
+	section("Open threads")
+	if len(open) > 0 {
+		line(answerOpenThreads)
+	}
+	for _, brief := range Briefs(open, boss) {
+		line("- %s", brief)
+	}
+	none(len(open))
 
 	section("Left from the session before, still open")
 	for _, it := range f.Left {

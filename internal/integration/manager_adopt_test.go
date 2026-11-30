@@ -125,7 +125,10 @@ func TestManagerAdoptClose(t *testing.T) {
 	}
 	state(app, "idle", idle)
 
-	check(t, "close", ok(manager, "agent", "close", "boss-app"), "Closed boss-app; its to do list stays\n")
+	// The close names the threads it leaves open
+	ok(app, "agent", "message", "manager", "Which release?\nDetails in the file")
+	check(t, "close", ok(manager, "agent", "close", "boss-app"), "Closed boss-app; its to do list stays\n"+
+		"Open threads it left (in its last-session file; a reply to it is refused until it starts again):\n- m1 with manager, waits on manager: Which release?\n")
 	if _, err := d.Try("has-session", "-t", "=boss-app:"); err == nil {
 		t.Error("❌ boss-app still there")
 	}

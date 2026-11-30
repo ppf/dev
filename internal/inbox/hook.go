@@ -254,23 +254,36 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 	return line, err
 }
 
-// managerLastLine writes the last-session files of the bosses gone without one, then names the files there are.
+// managerLastLine writes the last-session files of the bosses gone without one, then names the files there are and
+// the manager's own open threads.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	_, err := WriteGone(c, now)
+	var lines []string
 	dir, derr := LastSessionDir()
 	if derr != nil {
 		return "", errors.Join(err, derr)
 	}
 	paths, gerr := filepath.Glob(filepath.Join(dir, "*.md"))
-	if gerr != nil || len(paths) == 0 {
+	if gerr != nil {
 		return "", errors.Join(err, gerr)
 	}
-	names := make([]string, len(paths))
-	for i, p := range paths {
-		names[i] = strings.TrimSuffix(filepath.Base(p), ".md")
+	if len(paths) > 0 {
+		names := make([]string, len(paths))
+		for i, p := range paths {
+			names[i] = strings.TrimSuffix(filepath.Base(p), ".md")
+		}
+		lines = append(lines, "Bosses' last-session files in "+dir+" ("+strings.Join(names, ", ")+"): read a boss's <boss>.md "+
+			"before handing it work.")
 	}
-	return "Bosses' last-session files in " + dir + " (" + strings.Join(names, ", ") + "): read a boss's <boss>.md " +
-		"before handing it work.", err
+	open, oerr := OpenThreads(c, Manager, now)
+	switch {
+	case oerr != nil:
+		lines = append(lines, "dev couldn't read your open threads ("+oerr.Error()+"): check dev agent messages.")
+	case len(open) > 0:
+		lines = append(lines, "Your open threads: "+strings.Join(Briefs(open, Manager), "; ")+". "+answerOpenThreads+
+			" Yours carry --kind; one with a closed boss waits for its next start.")
+	}
+	return strings.Join(lines, "\n"), errors.Join(err, oerr)
 }
 
 // listContext is startList's output from the boss's list and notes, owed's lines (when any) first and the handoff line
