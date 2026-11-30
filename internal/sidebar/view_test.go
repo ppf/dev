@@ -904,34 +904,89 @@ func TestSubLabel(t *testing.T) {
 	}
 }
 
-// A grouped boss a manager started sits in the manager's group as any boss does; its group opens again after it.
+// Grouped bosses a manager started sit in the manager's group under their group's header, a nested one per project; a
+// grouped boss it didn't start opens its group again outside.
 func TestViewProjectGroupWithManager(t *testing.T) {
-	ss := managerSessions()
-	for _, s := range groupSessions()[2:4] { // boss-shop-agent-business and its worker
-		s.ID += "0"
-		ss = append(ss, s)
+	for name, tt := range map[string]struct {
+		businessByManager bool
+		want              []string
+	}{
+		"both in the manager's group": {true, []string{
+			"├─ shop-agent ───────────────────────",
+			"│ ├─ business ───────────────────────",
+			"│ ○ boss-shop-agent-business        ×",
+			"│   no agent",
+			"│ └ ○ shop-agent-business-prices    ×",
+			"│     no agent",
+			"│ ├─ platform ───────────────────────",
+			"│ ○ boss-shop-agent-platform        ×",
+			"│   no agent",
+			"├─ zeta ─────────────────────────────",
+			"│ ○ boss-zeta                       ×",
+			"│   no agent",
+			"",
+			" ─ vitay ────────────────────────────",
+		}},
+		"split": {false, []string{
+			"├─ shop-agent ───────────────────────",
+			"│ ├─ platform ───────────────────────",
+			"│ ○ boss-shop-agent-platform        ×",
+			"│   no agent",
+			"├─ zeta ─────────────────────────────",
+			"│ ○ boss-zeta                       ×",
+			"│   no agent",
+			"",
+			"┌─ shop-agent ───────────────────────",
+			"├─ business ─────────────────────────",
+			"│ ○ boss-shop-agent-business        ×",
+		}},
+	} {
+		ss := managerSessions()
+		for _, s := range groupSessions()[2:4] { // boss-shop-agent-business and its worker
+			s.ID += "0"
+			if s.Boss && tt.businessByManager {
+				s.StartedBy = "manager"
+			}
+			ss = append(ss, s)
+		}
+		ss = append(ss, Session{Name: "boss-shop-agent-platform", Group: "shop-agent-platform", Parent: "shop-agent", ID: "$50", Boss: true, StartedBy: "manager"},
+			Session{Name: "boss-zeta", Group: "zeta", ID: "$51", Boss: true, StartedBy: "manager"})
+		_, got := managerFrame(40, 60, ss)
+		i := slices.Index(got, tt.want[0])
+		if i < 0 || len(got) < i+len(tt.want) || !slices.Equal(got[i:i+len(tt.want)], tt.want) {
+			t.Errorf("%s: layout =\n%s\nwant in it\n%s", name, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+		drawn := len(got)
+		for drawn > 0 && got[drawn-1] == "" {
+			drawn--
+		}
+		if n := listLines(Order(ss), nil); n != drawn {
+			t.Errorf("%s: listLines = %d, render drew %d", name, n, drawn)
+		}
 	}
-	ss = append(ss, Session{Name: "boss-shop-agent-platform", Group: "shop-agent-platform", Parent: "shop-agent", ID: "$50", Boss: true, StartedBy: "manager"})
-	_, got := managerFrame(40, 60, ss)
+}
+
+// A manager in a grouped project: the first grouped boss below it still opens the group.
+func TestViewProjectGroupGroupedManager(t *testing.T) {
+	ss := []Session{
+		{Name: "boss-shop-agent-business", Group: "shop-agent-business", Parent: "shop-agent", ID: "$1", Boss: true},
+		{Name: "shop-agent-business-prices", Group: "shop-agent-business", Parent: "shop-agent", ID: "$2", StartedBy: "boss-shop-agent-business"},
+		{Name: "boss-shop-agent-platform", Group: "shop-agent-platform", Parent: "shop-agent", ID: "$3", Boss: true, StartedBy: "boss-shop-agent-business"},
+	}
+	_, got := managerFrame(40, 20, ss)
 	want := []string{
-		"├─ shop-agent-platform ──────────────",
-		"│ ○ boss-shop-agent-platform        ×",
-		"│   no agent",
-		"",
-		"┌─ shop-agent ───────────────────────",
-		"├─ business ─────────────────────────",
+		"┌─ MANAGER ──────────────────────────",
 		"│ ○ boss-shop-agent-business        ×",
+		"│   no agent",
+		"│   1 boss",
+		"│ └ ○ shop-agent-business-prices    ×",
+		"│     no agent",
+		"├─ shop-agent ───────────────────────",
+		"│ ├─ platform ───────────────────────",
+		"│ ○ boss-shop-agent-platform        ×",
 	}
-	i := slices.Index(got, want[0])
-	if i < 0 || len(got) < i+len(want) || !slices.Equal(got[i:i+len(want)], want) {
+	if i := slices.Index(got, want[0]); i < 0 || len(got) < i+len(want) || !slices.Equal(got[i:i+len(want)], want) {
 		t.Errorf("layout =\n%s\nwant in it\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
-	}
-	drawn := len(got)
-	for drawn > 0 && got[drawn-1] == "" {
-		drawn--
-	}
-	if n := listLines(Order(ss), nil); n != drawn {
-		t.Errorf("listLines = %d, render drew %d", n, drawn)
 	}
 }
 
