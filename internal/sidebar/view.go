@@ -247,11 +247,13 @@ const (
 	headManager                 // ┌─ MANAGER ───, opening a manager's group
 	headSub                     // ├─ label ───, a boss's group inside it, or a project inside a group of projects
 	headParent                  // ┌─ label ───, opening a group of projects
+	headNested                  // │ ├─ label ───, a project inside a group of projects inside a manager's group
 )
 
 // headsFor are the dividers above sessions[i], if any: a manager's group has one header, then a divider each time its
-// boss's group changes; a group of projects (Parent) has its own header, then one per project, by its SubLabel; other
-// rows get one per group, and one right after a manager's group or a group of projects.
+// boss's group changes; a group of projects (Parent) has its own header, then one per project, by its SubLabel (nested
+// one step inside a manager's group); other rows get one per group, and one right after a manager's group or a group of
+// projects.
 func headsFor(sessions []Session, i int) []head {
 	s := sessions[i]
 	parent := []head{{label: s.Parent, kind: headParent, gap: i > 0}, {label: SubLabel(s.Group, s.Parent), kind: headSub}}
@@ -270,7 +272,13 @@ func headsFor(sessions []Session, i int) []head {
 		return []head{{label: "MANAGER", kind: headManager, gap: true}}
 	case s.Root != "" && s.Root == prev.Root:
 		// Each boss opens its own, even in the manager's group
-		if s.Group != prev.Group || s.Depth == 0 {
+		nested := head{label: SubLabel(s.Group, s.Parent), kind: headNested}
+		switch {
+		case s.Parent != "" && (s.Parent != prev.Parent || s.Depth == 0 && ownRow(sessions, i-1)):
+			return []head{{label: s.Parent, kind: headSub}, nested}
+		case s.Parent != "" && (s.Group != prev.Group || s.Depth == 0):
+			return []head{nested}
+		case s.Group != prev.Group || s.Depth == 0:
 			return []head{{label: s.Group, kind: headSub}}
 		}
 		return nil
@@ -284,6 +292,14 @@ func headsFor(sessions []Session, i int) []head {
 	return nil
 }
 
+// ownRow reports whether sessions[i] is a manager's row or one of its own workers' (no boss header above it yet).
+func ownRow(sessions []Session, i int) bool {
+	for sessions[i].Depth > 0 && i > 0 {
+		i--
+	}
+	return sessions[i].Name == sessions[i].Root
+}
+
 func (h head) line(width int) string {
 	start, colour := " "+faint+"─"+reset, muted
 	switch h.kind {
@@ -293,6 +309,8 @@ func (h head) line(width int) string {
 		start = faint + "├─" + reset
 	case headParent:
 		start = faint + "┌─" + reset
+	case headNested:
+		start, width = faint+"│ ├─"+reset, width-2
 	}
 	label := truncate(h.label, width-6)
 	// printf '%*s' pads a negative width to its absolute value, so a cut label gets one dash

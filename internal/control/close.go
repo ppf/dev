@@ -10,16 +10,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
-	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/worktree"
 )
 
@@ -31,6 +28,8 @@ type Closed struct {
 	// Results is where the worktree's untracked files were copied; omitted when it had none.
 	Results string   `json:"results,omitempty"`
 	Files   []string `json:"files,omitempty"`
+	// Unpushed is how many commits on no remote a --local --force close lost.
+	Unpushed int `json:"unpushed,omitempty"`
 	// OpenThreads are a closed boss's open message threads, "m9 with boss-b: <first line>".
 	OpenThreads []string `json:"open_threads,omitempty"`
 }
@@ -39,7 +38,10 @@ type Closed struct {
 // started), archiving its untracked files. It refuses a worker another session started, and unless a is idle (or
 // waiting only because it sat idle) and a's worktree (under .claude/worktrees, used by no other session) has no
 // tracked changes and its HEAD is in origin's default branch (without origin, the main checkout's branch), or is the head of a PR/MR that is open (into any branch), or merged into that branch.
-func Close(c *tmux.Client, pane string, a Agent) (Closed, error) {
+//
+// With local (origin unreachable) it skips the fetch and the PR lookup: a worker with commits on no remote branch
+// is refused unless force, which loses them.
+func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, error) {
 	done := Closed{Session: a.Session}
 	own := ""
 	if pane != "" {
@@ -63,15 +65,25 @@ func Close(c *tmux.Client, pane string, a Agent) (Closed, error) {
 		return done, fmt.Errorf("%s isn't in a .claude/worktrees worktree (%s)", a.Session, a.Path)
 	}
 	done.Worktree = wt
-	// Slow step first, so the checks after it run as close to the kill as possible
-	base, err := worktree.FetchDefault(mainRoot)
-	if err != nil {
-		return done, fmt.Errorf("can't check %s's commits: %w", a.Session, err)
-	}
-	// Slow too (gh/glab): before the checks, which then only need its HEAD unchanged
-	head, _, err := delivered(wt, base)
-	if err != nil {
-		return done, err
+	var base, head string
+	var unpushed int // commits a --local close loses, counted for head
+	var err error
+	if local {
+		if base, err = worktree.LocalDefault(mainRoot); err != nil {
+			return done, err
+		}
+		if head, unpushed, err = localHead(wt, force); err != nil {
+			return done, err
+		}
+	} else {
+		// Slow step first, so the checks after it run as close to the kill as possible
+		if base, err = worktree.FetchDefault(mainRoot); err != nil {
+			return done, fmt.Errorf("can't check %s's commits: %w", a.Session, err)
+		}
+		// Slow too (gh/glab): before the checks, which then only need its HEAD unchanged
+		if head, _, err = delivered(wt, base); err != nil {
+			return done, err
+		}
 	}
 	if err := closable(c, a, wt, head); err != nil {
 		return done, err
@@ -125,16 +137,37 @@ func Close(c *tmux.Client, pane string, a Agent) (Closed, error) {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)
 	}
 	// Never delete the default branch, even if the worker switched to it
-	if branch != "" && "origin/"+branch != base {
+	keeps := branch != "" && "origin/"+branch == base
+	if branch != "" && !keeps {
 		if err := worktree.DeleteBranch(mainRoot, branch); err != nil {
 			return done, fmt.Errorf("removed %s, but deleting branch %s failed: %w", wt, branch, err)
 		}
 		done.Branch = branch
 	}
+	if !keeps {
+		done.Unpushed = unpushed
+	}
 	if err := sidebar.MarkRemoved(dir); err != nil {
 		return done, fmt.Errorf("closed %s, but its archive record %s: %w", a.Session, dir, err)
 	}
 	return done, nil
+}
+
+// localHead returns wt's HEAD for a --local close and how many of its commits are on no remote, refused unless force.
+func localHead(wt string, force bool) (string, int, error) {
+	// HEAD first: the count is for the commit closable then holds fixed
+	head, err := worktree.Head(wt)
+	if err != nil {
+		return "", 0, err
+	}
+	n, err := worktree.Unpushed(wt, head)
+	if err != nil {
+		return "", 0, err
+	}
+	if n > 0 && !force {
+		return "", 0, fmt.Errorf("%s has %d commit(s) on no remote branch (as of the last fetch), which closing loses: push them, or add --force to lose them", wt, n)
+	}
+	return head, n, nil
 }
 
 const resultFile = "RESULT.md"
@@ -212,8 +245,8 @@ func settled(c *tmux.Client, a Agent) error {
 }
 
 // CloseBoss closes boss a for the coordinator in pane as the sidebar's × does, asking nothing: refused unless
-// pane's session started (or adopted) a, a is idle, no session a started is left and a's list has no open ask.
-// Its list stays, for a boss reopened under its name.
+// pane's session started (or adopted) a, a is idle and no session a started is left.
+// Its list stays, open asks too, for a boss reopened under its name.
 func CloseBoss(c *tmux.Client, pane string, a Agent) error {
 	own, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
 	if err != nil {
@@ -237,37 +270,12 @@ func CloseBoss(c *tmux.Client, pane string, a Agent) error {
 	return err
 }
 
-// bossClosable refuses a working, deciding or hookless boss a, or one bossEmpty refuses.
+// bossClosable refuses a working, deciding or hookless boss a, or one with a session it started left.
 func bossClosable(c *tmux.Client, a Agent) error {
 	if err := settled(c, a); err != nil {
 		return err
 	}
-	return bossEmpty(c, a)
-}
-
-// bossEmpty refuses boss a while a session it started is left or its list has an open ask.
-func bossEmpty(c *tmux.Client, a Agent) error {
-	if err := noWorkers(c, a); err != nil {
-		return err
-	}
-	s, err := todo.ForPane(c, a.Pane)
-	if err != nil {
-		return err
-	}
-	l, err := s.Read(time.Now())
-	if err != nil {
-		return err
-	}
-	var asks []string
-	for _, it := range l.Items {
-		if !it.Done && len(it.Options) > 0 {
-			asks = append(asks, "#"+strconv.Itoa(it.ID))
-		}
-	}
-	if len(asks) > 0 {
-		return fmt.Errorf("%s has open asks on its list (%s): the user answers them first", a.Session, strings.Join(asks, ", "))
-	}
-	return nil
+	return noWorkers(c, a)
 }
 
 // noWorkers refuses a while a session it started is left.
