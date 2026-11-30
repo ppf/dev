@@ -956,7 +956,7 @@ func TestSpillFinished(t *testing.T) {
 		t.Fatal(err)
 	}
 	head, path, ok := strings.Cut(got, " (whole note, ")
-	if !ok || len([]rune(head)) != finishedHead || !strings.HasPrefix(head, "line one line two") {
+	if !ok || len([]rune(head)) != maxFinished+1 || !strings.HasPrefix(head, "line one line two") {
 		t.Fatalf("a long note = %q; want its head and a path", got)
 	}
 	path = path[strings.Index(path, ": ")+2 : len(path)-1]
@@ -984,7 +984,7 @@ func TestSpillFinishedEdges(t *testing.T) {
 	}
 	blocked := Box{path: dir + "/file/inbox.json"}
 	got, err := blocked.spill(finished(strings.Repeat("é", maxFinished+1)))
-	if err == nil || !strings.Contains(got, "whole note not saved") || strings.Contains(got, "whole note,") || len([]rune(got)) < finishedHead {
+	if err == nil || !strings.Contains(got, "whole note not saved") || strings.Contains(got, "whole note,") || len([]rune(got)) < maxFinished {
 		t.Errorf("a failed write = %q, %v; want the head, a not-saved marker and an error", got, err)
 	}
 }
