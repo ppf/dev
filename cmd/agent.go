@@ -992,15 +992,14 @@ func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent,
 	if strings.TrimSpace(own) != herd.Manager {
 		return fmt.Errorf("%s is a boss: only the manager closes a boss; the user closes it with × on its sidebar row", a.Session)
 	}
+	var free func() error
 	if ifFree != "" {
-		if err := bossclear.CheckFree(c, a, ifFree, time.Now()); err != nil {
-			return err
-		}
+		free = func() error { return bossclear.CheckFree(c, a, ifFree, time.Now()) }
 	}
 	// Before the kill: what it leaves open goes in the output
 	// Only listed: a store it can't read doesn't stop the close
 	open, openErr := inbox.OpenThreads(c, a.Session, time.Now())
-	if err := control.CloseBoss(c, pane, a); err != nil {
+	if err := control.CloseBoss(c, pane, a, free); err != nil {
 		return err
 	}
 	done := control.Closed{Session: a.Session, OpenThreads: inbox.Briefs(open, a.Session)}

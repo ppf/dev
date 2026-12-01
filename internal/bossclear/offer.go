@@ -198,7 +198,7 @@ func clearText(idle time.Duration, context int) string {
 }
 
 // closeFree reports boss a, under manager m, free of what its close would lose: no session it started, no open ask on
-// its list, no question its last turn ended on left unanswered.
+// its list, no question its last turn ended on left unanswered, no inbox note waiting for it.
 func closeFree(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (bool, error) {
 	why, err := closeBlock(c, a, m, now)
 	return why == "", err
@@ -226,6 +226,18 @@ func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (s
 	}
 	if asking {
 		return "the question its last turn ended on is unanswered", nil
+	}
+	// Its inbox switched off still keeps what was queued
+	box, ok, err := inbox.Coordinator(c, a.Pane)
+	if err != nil || !ok {
+		return "", err
+	}
+	queued, err := box.Box.Pending()
+	if err != nil {
+		return "", err
+	}
+	if queued {
+		return "inbox notes wait for it", nil
 	}
 	return "", nil
 }

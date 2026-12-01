@@ -248,9 +248,10 @@ func settled(c *tmux.Client, a Agent) error {
 }
 
 // CloseBoss closes boss a for the coordinator in pane as the sidebar's × does, asking nothing: refused unless
-// pane's session started (or adopted) a, a is idle and no session a started is left.
+// pane's session started (or adopted) a, a is idle and no session a started is left, nor when free (nil: none) refuses
+// it, run right before each of those checks.
 // Its list stays, open asks too, for a boss reopened under its name.
-func CloseBoss(c *tmux.Client, pane string, a Agent) error {
+func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 	own, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
 	if err != nil {
 		return err
@@ -259,14 +260,22 @@ func CloseBoss(c *tmux.Client, pane string, a Agent) error {
 	if a.StartedBy != own {
 		return fmt.Errorf("%s wasn't started or adopted by this session (%s), but by %q: close only your own bosses", a.Session, own, a.StartedBy)
 	}
-	if err := bossClosable(c, a); err != nil {
+	closable := func() error {
+		if free != nil {
+			if err := free(); err != nil {
+				return err
+			}
+		}
+		return bossClosable(c, a)
+	}
+	if err := closable(); err != nil {
 		return err
 	}
 	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
 		return err
 	}
 	// Again: the boss may have taken a prompt during the wait
-	if err := bossClosable(c, a); err != nil {
+	if err := closable(); err != nil {
 		return err
 	}
 	_, err = kill(c, a.Session, own, sidebar.Ended{})

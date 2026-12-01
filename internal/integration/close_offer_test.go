@@ -115,6 +115,7 @@ func TestCloseOffer(t *testing.T) {
 	}
 	round("12", past)
 	check(t, "a note queued for it: none", take(), "")
+	refused("a note queued for it", stretch, "inbox notes wait for it")
 	if got := opt(app, bossclear.OptOffered); got != "" {
 		t.Fatalf("❌ a stretch marked offered without a note: %q", got)
 	}
