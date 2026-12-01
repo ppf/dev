@@ -1044,7 +1044,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
 		"Ask bodies are in the user's language",
 		"gets no \"Start?\" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them)",
-		"A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing",
+		"A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item",
 	}
 	manager := []string{
 		"the user's own request with none of these goes on without it, as a plain command (below)",
@@ -1055,6 +1055,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with `dev agent close <worker> --boss boss-<project>`",
 		"send anything outside dev (a send to people waits for the user's explicit send)",
 		"The same reminder reaches the user once: a \"waits on you\" you relayed and that is still open isn't relayed again, only when its words change.",
+		"A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, its question's second line \"earlier pick: <pick>\", and relay that pick.",
 		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
 		"Relay a boss's correction whole, never half.",
 		"is checked against the boss's own rules by that boss (ask it)",
@@ -1080,7 +1081,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
 		"Ask bodies are in the user's language",
 		"gets no \"Start?\" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them)",
-		"**A reminder is no news:** `dev todo add --replaces` that changes only a count (a number and its unit word) sends the boss above nothing",
+		"**A reminder is no news:** `dev todo add --replaces` that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item",
 	}
 	skillManager := []string{
 		"the user's own request with none of these goes on without it, as a plain command (below)",
@@ -1091,6 +1092,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with `dev agent close <worker> --boss boss-<project>`",
 		"a send to people waits for the user's explicit send",
 		"The same reminder reaches the user once: a \"waits on you\" you relayed and that is still open isn't relayed again, only when its words change.",
+		"A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, its question's second line `earlier pick: <pick>`, and relay that pick.",
 		"a short order too, \"Musimy kontynuować wszystkie prace.\": one `--command` per boss it names",
 		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
 		"Relay a boss's correction whole, never half.",

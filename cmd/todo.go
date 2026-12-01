@@ -83,7 +83,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, `print a JSON object: items (id, text, on, session {id, name} when on is a worker, link, done, until, options ("<label> | <detail> (Recommended)" as given), choices (each option as {label, detail, recommended}), context (its lines) and answer for an ask, added, done_on, check {kind, pr, since} when it may be out of date, started {at, to} and start_late (10 minutes on) once dev todo start asked for it, status: decide, yours, starting, working, blocked, asks, waiting, idle, parked, gone, check or boss closed, none when ticked, or on someone when the workers can't be read, status_on: its worker or person, or the boss a start went to, workers_working: with working on a boss resting while its workers work, how many work, quiet for a test item (--quiet), no_details for the user's own item marked --no-details, now: what its worker does now, when known (a desktop app worker's status text; dev serve's board also reads a tmux worker's tool call or wait), pr_state: its GitHub PR's open, merged or closed at the last lookup, column: todo, progress, waiting, review or done, assignee {kind: you, boss or worker, name, running}, waiting_for: the person it waits for, needs_you when it needs the user, parked for the boss's own that no one has taken up, doing {text, at}: who does it says what they do now, part_of: the id of its other half, for: an ask's item that waits on it (dev todo ask --for), waits_on {id, text, options, choices}: the open ask an item waits on, obvious: why its boss marked an open ask obvious, decided {by: manager or boss, pick, over, why, at}: an ask settled for the user with its recommended option, asking: the manager has its question up now (dev todo asking), finished items too), updated (unix seconds), stale; with --all an array of them, each with its boss, closed for a closed boss's, and error for a list it couldn't read (stale, no items)`)
+	cmd.Flags().BoolVar(&asJSON, "json", false, `print a JSON object: items (id, text, on, session {id, name} when on is a worker, link, done, until, options ("<label> | <detail> (Recommended)" as given), choices (each option as {label, detail, recommended}), context (its lines) and answer for an ask, added, done_on, check {kind, pr, since} when it may be out of date, started {at, to} and start_late (10 minutes on) once dev todo start asked for it, status: decide, yours, starting, working, blocked, asks, waiting, idle, parked, gone, check or boss closed, none when ticked, or on someone when the workers can't be read, status_on: its worker or person, or the boss a start went to, workers_working: with working on a boss resting while its workers work, how many work, quiet for a test item (--quiet), no_details for the user's own item marked --no-details, now: what its worker does now, when known (a desktop app worker's status text; dev serve's board also reads a tmux worker's tool call or wait), pr_state: its GitHub PR's open, merged or closed at the last lookup, column: todo, progress, waiting, review or done, assignee {kind: you, boss or worker, name, running}, waiting_for: the person it waits for, needs_you when it needs the user, parked for the boss's own that no one has taken up, doing {text, at}: who does it says what they do now, part_of: the id of its other half, for: an ask's item that waits on it (dev todo ask --for), waits_on {id, text, options, choices}: the open ask an item waits on, obvious: why its boss marked an open ask obvious, decided {by: manager or boss, pick, over, why, at}: an ask settled for the user with its recommended option, earlier {question, pick, at}: an open ask's pick of its earlier question, relayed after it changed (ask it again showing it), asking: the manager has its question up now (dev todo asking), finished items too), updated (unix seconds), stale; with --all an array of them, each with its boss, closed for a closed boss's, and error for a list it couldn't read (stale, no items)`)
 	cmd.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, the bosses with none left out: rows start with the boss")
 	cmd.PersistentFlags().StringVar(&boss, "boss", "", "the boss session whose list it is: a session name, or a desktop app session's local_… id; the list, done and check take a closed boss too")
 	list := &cobra.Command{Use: "list", Short: "Print the list: the same as dev todo", Long: "Print the list, as dev todo does without a subcommand: see dev todo --help for --json's fields and --boss.", Args: cobra.NoArgs, RunE: cmd.RunE}
@@ -284,7 +284,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			warnLong(cmd.ErrOrStderr(), it.Text)
 			warnNoDetails(s, cmd.ErrOrStderr(), id, now)
 			if !it.Quiet && (it.On == "" || it.On == todo.Me) {
-				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, nil)
+				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, nil, true)
 			}
 			baseline(s, cmd.ErrOrStderr())
 			return printCount(cmd.OutOrStdout(), s, "added "+strconv.Itoa(id)+" · ", now)
@@ -423,6 +423,7 @@ on the list ticked at once with its recommended option, decided for the user by 
 				return err
 			}
 			if replace {
+				prev := shownItem(s, replaces, now)
 				renamed, err := s.ReplaceAsk(replaces, it, now)
 				if err != nil {
 					return err
@@ -430,7 +431,7 @@ on the list ticked at once with its recommended option, decided for the user by 
 				warnNoDetails(s, cmd.ErrOrStderr(), replaces, now)
 				// Only a new question is news to the boss above: it reads the rest from the list
 				if renamed {
-					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now, nil)
+					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now, prev)
 				}
 				baseline(s, cmd.ErrOrStderr())
 				return printCount(cmd.OutOrStdout(), s, "replaced "+strconv.Itoa(replaces)+" · ", now)
@@ -441,7 +442,7 @@ on the list ticked at once with its recommended option, decided for the user by 
 			}
 			warnNoDetails(s, cmd.ErrOrStderr(), id, now)
 			if !it.Quiet {
-				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, it.Options)
+				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, it.Options, true)
 			}
 			baseline(s, cmd.ErrOrStderr())
 			return printCount(cmd.OutOrStdout(), s, "asked "+strconv.Itoa(id)+" · ", now)
@@ -653,6 +654,9 @@ func managerPrompt(c *tmux.Client) (inbox.Boss, *inbox.Prompt, error) {
 	return self, p, nil
 }
 
+// asChanged ends a refused pick naming another question: the item's may have changed since the dialog asked it.
+const asChanged = "; a question its boss changed since: give --question as the dialog asked it, so the item keeps the pick to ask again"
+
 // pickFor refuses the user's latest pick to the manager unless one of its questions asks item id of boss, question,
 // answered other than "Leave it open"; i is that question of several (Prompt.Asks), -1 for a pick of one. A question
 // of several names it only by a first line "<project> #<n>: <question>" as written (the session's name when alias).
@@ -689,13 +693,13 @@ func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias boo
 			i = j
 		}
 		if i < 0 {
-			return -1, fmt.Errorf("--via manager: the user's dialog asked %s, not %q (in a dialog of several, a question's first line is \"<project> #<n>: <item text>\" as written, or the session's name for the project's)", strings.Join(asked, ", "), project+item+question)
+			return -1, fmt.Errorf("--via manager: the user's dialog asked %s, not %q (in a dialog of several, a question's first line is \"<project> #<n>: <item text>\" as written, or the session's name for the project's)%s", strings.Join(asked, ", "), project+item+question, asChanged)
 		}
 		p = pick.Ask(i)
 	}
 	switch {
 	case !names(p.Question):
-		return -1, fmt.Errorf("--via manager: the user's pick was for %q, not %s #%d %q", p.Question, boss, id, question)
+		return -1, fmt.Errorf("--via manager: the user's pick was for %q, not %s #%d %q%s", p.Question, boss, id, question, asChanged)
 	case p.Answer == "":
 		return -1, fmt.Errorf("--via manager: the user left %q unanswered: the item stays open", p.Question)
 	case strings.EqualFold(p.Answer, leaveOpen):
@@ -1122,12 +1126,12 @@ func markAsked(lists []bossList, as []inbox.Asking) {
 
 // waitsOnYou tells the boss above the list's boss (a boss under a boss) that item id waits on the user; a failure
 // is only reported, as the item is on the list.
-func waitsOnYou(boss string, stderr io.Writer, id int, text string, options []string) {
+func waitsOnYou(boss string, stderr io.Writer, id int, text string, options []string, news bool) {
 	pane, _, err := todoBoss(boss)
 	queued := false
 	var noState error
 	if err == nil && pane != "" {
-		queued, noState, err = inbox.WaitsOn(tmux.New(), control.RealClock, pane, id, text, options)
+		queued, noState, err = inbox.WaitsOn(tmux.New(), control.RealClock, pane, id, text, options, news)
 	}
 	if noState != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: the boss above's note lacks the item's state: "+noState.Error())
@@ -1140,7 +1144,8 @@ func waitsOnYou(boss string, stderr io.Writer, id int, text string, options []st
 	}
 }
 
-// replacedWaits tells the boss above of replaced item id when it's the user's, unless prev was told and only counts changed.
+// replacedWaits tells the boss above of replaced item id when it's the user's: news unless prev, the item before, was
+// the user's open one too, so a change of only its counts isn't told again (inbox.WaitsOn).
 func replacedWaits(s todo.Store, boss string, stderr io.Writer, id int, now time.Time, prev *todo.Shown) {
 	l, err := s.Read(now)
 	if err != nil {
@@ -1156,25 +1161,7 @@ func replacedWaits(s todo.Store, boss string, stderr io.Writer, id int, now time
 	if it.On != "" || it.Quiet {
 		return
 	}
-	if prev == nil || prev.On != "" || prev.Done || prev.Quiet || !sameNews(*prev, it) {
-		waitsOnYou(boss, stderr, id, it.Text, it.Options)
-	}
-}
-
-// count: a count in brackets, "(6 maili)"; other numbers (a PR, an amount, a date) are news.
-var count = regexp.MustCompile(`(\()\d+\s+(\pL+)\)`)
-
-// sameNews: b is a's reminder with only counts bumped by --replaces ("(6 mails)" → "(7 mails)"), so no news to the boss
-// above; a unit keeps all but its last 2 letters (at least 3), so a plural ending may change ("6 maili", "23 maile").
-func sameNews(a, b todo.Shown) bool {
-	fold := func(s string) string {
-		return count.ReplaceAllStringFunc(s, func(m string) string {
-			sub := count.FindStringSubmatch(m)
-			unit := []rune(sub[2])
-			return sub[1] + "# " + string(unit[:max(min(3, len(unit)), len(unit)-2)])
-		})
-	}
-	return fold(a.Text) == fold(b.Text) && slices.Equal(a.Options, b.Options)
+	waitsOnYou(boss, stderr, id, it.Text, it.Options, prev == nil || prev.On != "" || prev.Done || prev.Quiet)
 }
 
 // shownItem is item id on s's list, nil when it can't be read or isn't there.
@@ -1403,6 +1390,9 @@ func todoLine(it todo.Shown, now time.Time) string {
 	}
 	if it.Obvious != "" && !it.Done {
 		parts = append(parts, "obvious: "+it.Obvious)
+	}
+	if it.Earlier != nil {
+		parts = append(parts, fmt.Sprintf("earlier pick: %s (to %q)", it.Earlier.Pick, it.Earlier.Question))
 	}
 	if it.Check != nil {
 		parts = append(parts, "⚠ "+it.Check.Long(now))

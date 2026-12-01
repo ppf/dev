@@ -10,10 +10,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -448,6 +450,44 @@ type state struct {
 	Asking []Asking `json:"asking_items,omitempty"`
 	// GoSpent is the transcript entries of the user's typed gos sends used (ClaimGo), the latest maxGoSpent
 	GoSpent []string `json:"go_spent,omitempty"`
+	// Told is the last note of a kind about an item of a list (toldKey), within RepeatGap: Repeat dedupes on it
+	Told map[string]Told `json:"told,omitempty"`
+}
+
+// Told is a note's gist (todo.Gist) as last told, at At (unix seconds).
+type Told struct {
+	Gist string `json:"gist"`
+	At   int64  `json:"at"`
+}
+
+// RepeatGap is how long a note on an item that only bumps a count isn't told again.
+const RepeatGap = 2 * time.Hour
+
+// toldKey keys a note of kind about item id of list.
+func toldKey(kind, list string, id int) string {
+	return kind + "\x00" + list + "\x00" + strconv.Itoa(id)
+}
+
+// Repeat reports a note of kind about item id of list with gist told within RepeatGap of now.
+func (b Box) Repeat(kind, list string, id int, gist string, now time.Time) (bool, error) {
+	s, err := b.locked()
+	if err != nil {
+		return false, err
+	}
+	t, ok := s.Told[toldKey(kind, list, id)]
+	return ok && t.Gist == gist && now.Sub(time.Unix(t.At, 0)) < RepeatGap, nil
+}
+
+// SetTold records a note of kind about item id of list with gist told at now, dropping those RepeatGap old.
+func (b Box) SetTold(kind, list string, id int, gist string, now time.Time) error {
+	return b.update(func(s *state) error {
+		maps.DeleteFunc(s.Told, func(_ string, t Told) bool { return now.Sub(time.Unix(t.At, 0)) >= RepeatGap })
+		if s.Told == nil {
+			s.Told = map[string]Told{}
+		}
+		s.Told[toldKey(kind, list, id)] = Told{Gist: gist, At: now.Unix()}
+		return nil
+	})
 }
 
 // Prompt is a prompt the coordinator got at At (unix seconds).

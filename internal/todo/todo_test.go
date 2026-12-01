@@ -1179,8 +1179,8 @@ func TestReplaceAsk(t *testing.T) {
 	if _, err := s.ReplaceAsk(q, Item{Text: "Deploy today?", Options: []string{"Yes", "No", "Later"}}, fixed); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AnswerPick(q, "Deploy?", "Yes", "Yes", ViaManager, before, fixed); err == nil || !strings.Contains(err.Error(), `is "Deploy today?" now`) {
-		t.Errorf("a changed question: %v, want refused", err)
+	if _, err := s.AnswerPick(q, "Deploy?", "Yes", "Yes", ViaManager, before, fixed); !errors.As(err, new(Rewritten)) {
+		t.Errorf("a changed question: %v, want refused as rewritten", err)
 	}
 	if _, err := s.ReplaceAsk(q, Item{Options: []string{"Yes", strings.Repeat("x", 31)}}, fixed); err == nil || !strings.Contains(err.Error(), "at most 30") {
 		t.Errorf("a long label: %v, want refused", err)
@@ -1275,5 +1275,44 @@ func TestReminderNoDetails(t *testing.T) {
 	}
 	if got := (List{Items: []Shown{{ID: 1, Text: "a", Details: "d"}}}).startReminder(false, "now", nil, time.Now()); strings.Contains(got, "no details") {
 		t.Errorf("all documented: %s", got)
+	}
+}
+
+// A pick relayed for an ask whose question changed while the user was asked isn't its answer: it stays on the item
+// as its earlier pick, shown when the ask is put again; a pick of the new question answers it.
+func TestChangedAskKeepsEarlierPick(t *testing.T) {
+	s := store(t)
+	asked := time.Unix(1700000000, 0)
+	fixed, before := asked.Add(time.Minute), asked.Unix()+30
+	q, _ := s.Add(Item{Text: "Teams to Ernest, this text?", Options: []string{"This text", "In English"}}, asked)
+	if _, err := s.ReplaceAsk(q, Item{Text: "Teams to Ernest: this Polish text, or in English?"}, fixed); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		_, err := s.AnswerPick(q, "Teams to Ernest, this text?", "This text", "This text", ViaManager, before, fixed)
+		if !errors.As(err, new(Rewritten)) || !strings.Contains(err.Error(), `earlier pick: This text`) || !strings.Contains(err.Error(), "ask it again once") {
+			t.Fatalf("❌ a pick of the earlier question: %v, want refused, asked again with the earlier pick", err)
+		}
+	}
+	l, err := s.Read(fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	it := l.Items[0]
+	if it.Done || it.Answer != "" {
+		t.Errorf("❌ answered with the earlier pick: %+v", it)
+	}
+	if it.Earlier == nil || it.Earlier.Pick != "This text" || it.Earlier.Question != "Teams to Ernest, this text?" {
+		t.Errorf("❌ earlier = %+v, want the pick of the earlier question", it.Earlier)
+	}
+	// Another number's question, or a typed answer with no pick, keeps nothing
+	if _, err := s.AnswerPick(q, "Something else?", "This text", "This text", ViaManager, before, fixed); err == nil || errors.As(err, new(Rewritten)) {
+		t.Errorf("❌ a question the item never read: %v, want refused as another item", err)
+	}
+	// Asked again: the pick of the new question answers it
+	again := fixed.Add(time.Minute)
+	got, err := s.AnswerPick(q, "Teams to Ernest: this Polish text, or in English?", "This text", "This text", ViaManager, again.Unix(), again)
+	if err != nil || got.Answer != "This text" {
+		t.Fatalf("❌ the pick asked again: %+v, %v", got, err)
 	}
 }
