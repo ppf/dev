@@ -195,16 +195,42 @@ func Ahead(wt, ref string) (int, error) {
 }
 
 // Unpushed counts the commits of rev (in wt) that no origin remote-tracking branch has, as of the last fetch.
-func Unpushed(wt, rev string) (int, error) {
-	out, err := gitOutput(wt, "rev-list", "--count", rev, "--not", "--remotes=origin")
+// Without an origin remote it counts the commits that base (the main checkout's branch) lacks.
+func Unpushed(wt, rev, base string) (int, error) {
+	exclude := "--remotes=origin"
+	_, err := OriginURL(wt)
+	switch {
+	case errors.Is(err, ErrNoOrigin):
+		exclude = "refs/heads/" + base
+	case err != nil:
+		return 0, err
+	}
+	out, err := gitOutput(wt, "rev-list", "--count", rev, "--not", exclude)
 	if err != nil {
 		return 0, err
 	}
 	return strconv.Atoi(out)
 }
 
+// checkedOutBranch is the branch checked out at root, the default branch of a repo without an origin remote.
+func checkedOutBranch(root string) (string, error) {
+	branch, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return "", fmt.Errorf("no origin remote, and %s has no branch checked out", root)
+	}
+	return branch, err
+}
+
 // LocalDefault is origin's default branch as last fetched (origin/HEAD), without a fetch, for an origin that can't be reached.
+// Without an origin remote it returns the branch checked out at root, as FetchDefault does.
 func LocalDefault(root string) (string, error) {
+	_, err := OriginURL(root)
+	switch {
+	case errors.Is(err, ErrNoOrigin):
+		return checkedOutBranch(root)
+	case err != nil:
+		return "", err
+	}
 	ref, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", fmt.Errorf("no origin/HEAD (git remote set-head origin <default branch> sets it): %w", err)
@@ -217,11 +243,7 @@ func LocalDefault(root string) (string, error) {
 func FetchDefault(root string) (string, error) {
 	_, err := OriginURL(root)
 	if errors.Is(err, ErrNoOrigin) {
-		branch, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "HEAD")
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
-			return "", fmt.Errorf("no origin remote, and %s has no branch checked out", root)
-		}
-		return branch, err
+		return checkedOutBranch(root)
 	}
 	if err != nil {
 		return "", err

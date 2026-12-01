@@ -329,6 +329,7 @@ func TestAnalysisRules(t *testing.T) {
 			"check its premise (what happened, what was agreed, who owes what) against the records or the repo's docs", "cite the source line in your note", "A writer subagent's prompt carries the project's writing rules word for word",
 			"neither you nor a worker sends or pastes it in that turn, and you brief or prompt no worker to (relaying the user's go to a worker that asked counts): run `sleep 60` with `run_in_background` and end the turn, so queued inbox notes and the user's later words reach you; when it ends, send it (or prompt its worker to) once they hold nothing against it.",
 			"never write a current time by hand where dev stamps it", "Any other clock time (HH:MM) you write, in a brief or a record, comes from `date` run in that turn, never estimated (a past event keeps the time its source shows); a brief tells the worker the same.", "A release brief's done-when includes `gh release view v<X>`", "never export or install before it exits 0, and a timeout stops the release for the user",
+			"A release that ships a CLI fix bosses need to use (a new flag, say) adds a step to its brief: the worker's finish note names the flag and the version, and once the release is live you send every open boss `dev agent message <boss> --fyi`",
 			"the user's standing rules for this work, the items already on your list it touches", "shared hot files other workers edit too", "the build or test recipe", "never a tracked file such as `RESULT.md` at the repo root",
 		} {
 			if !strings.Contains(text, want) {
