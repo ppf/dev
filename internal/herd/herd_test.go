@@ -1035,6 +1035,7 @@ func TestCoordinatorArgvProofEnv(t *testing.T) {
 // R2, R3, S1-S3 (26.11 and 27.11 analyses): each rule is in the prompt and in the skill, in step.
 func TestPromptSessionRules(t *testing.T) {
 	boss := []string{
+		"a round is one full pass of the review steps plus its fixes; at most 3 rounds, then stop unless a new class of finding appears (name it in the note); the final note states the round count; a failing round that reverses the previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as a question, not into a fix, and the PR is not ready to merge.",
 		"each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest",
 		`gets an answer in that turn, or "unknown, checking by HH:MM"`,
 		"no part is asked again later",
@@ -1072,6 +1073,7 @@ func TestPromptSessionRules(t *testing.T) {
 		`is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss)`,
 	}
 	skillBoss := []string{
+		"a round is one full pass of the review steps plus its fixes; at most 3 rounds, then stop unless a new class of finding appears (name it in the note); the final note states the round count; a failing round that reverses the previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as a question, not into a fix, and the PR is not ready to merge.",
 		"each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest",
 		"gets an answer in that turn,** or `unknown, checking by HH:MM`",
 		"no part is asked again later",
