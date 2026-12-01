@@ -1005,6 +1005,34 @@ func TestTodoNoteCapRefusesRisk(t *testing.T) {
 	}
 }
 
+func TestTodoNoteCapRefusesLiveSaid(t *testing.T) {
+	todoEnv(t)
+	for i := 1; i <= todo.MaxNotes; i++ {
+		run(t, "", "todo", "note", "said", "--until", "2099-01-01", fmt.Sprintf("said %d", i))
+	}
+	_, _, err := execute(t, "", "todo", "note", "risk", "one more")
+	if err == nil || !strings.Contains(err.Error(), "12 notes") || !strings.Contains(err.Error(), "dev todo note drop <n>") {
+		t.Fatalf("risk note with only live said notes = %v, want a refusal naming 12 notes and the drop hint", err)
+	}
+	if got := strings.Count(run(t, "", "todo", "note"), "said: said"); got != todo.MaxNotes {
+		t.Errorf("%d said notes after the refusal, want %d", got, todo.MaxNotes)
+	}
+}
+
+func TestTodoNoteCapDropsDoneSaid(t *testing.T) {
+	todoEnv(t)
+	run(t, "", "todo", "set", "a")
+	run(t, "", "todo", "note", "said", "--item", "1", "for a")
+	for i := 2; i <= todo.MaxNotes; i++ {
+		run(t, "", "todo", "note", "said", "--until", "2099-01-01", fmt.Sprintf("said %d", i))
+	}
+	run(t, "", "todo", "done", "1")
+	want := fmt.Sprintf("noted n%d\ndropped n1, at the cap: said for a\n", todo.MaxNotes+1)
+	if got := run(t, "", "todo", "note", "risk", "one more"); got != want {
+		t.Errorf("note at the cap = %q, want %q", got, want)
+	}
+}
+
 // list is dev todo by another name; show refuses a wrong argument with its usage; a note over the limit is refused
 // before anything is written, and the limits are in --help.
 func TestTodoCLIShape(t *testing.T) {
