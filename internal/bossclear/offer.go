@@ -1,6 +1,7 @@
 package bossclear
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -171,7 +172,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	switch {
 	case offerClose:
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.CloseIt, Key: inbox.CloseIt + "\x00" + r.Since,
-			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + ")"}, now)
+			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + " --if-free " + r.Since + ")"}, now)
 	case manager:
 		err = offerUser(c, r.Pane, clearText(idle, *b.Context), now)
 	default:
@@ -199,15 +200,61 @@ func clearText(idle time.Duration, context int) string {
 // closeFree reports boss a, under manager m, free of what its close would lose: no session it started, no open ask on
 // its list, no question its last turn ended on left unanswered.
 func closeFree(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (bool, error) {
+	why, err := closeBlock(c, a, m, now)
+	return why == "", err
+}
+
+// closeBlock is what boss a's close would lose (closeFree), "" for nothing.
+func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (string, error) {
 	owned, err := startedBy(c, a)
-	if err != nil || len(owned) > 0 {
-		return false, err
+	if err != nil {
+		return "", err
 	}
-	if asks, err := hasOpenAsk(c, a, now); err != nil || asks {
-		return false, err
+	if len(owned) > 0 {
+		return "it has workers (" + strings.Join(owned, ", ") + ")", nil
+	}
+	asks, err := hasOpenAsk(c, a, now)
+	if err != nil {
+		return "", err
+	}
+	if asks {
+		return "an open ask is on its list", nil
 	}
 	asking, err := m.Box.Unanswered(a.Session)
-	return !asking, err
+	if err != nil {
+		return "", err
+	}
+	if asking {
+		return "the question its last turn ended on is unanswered", nil
+	}
+	return "", nil
+}
+
+// CheckFree refuses the close a close offer named (dev agent close --if-free stretch) unless boss a, under its live
+// manager, still rests in that idle stretch (its @agent_since) and its close loses nothing (closeFree).
+func CheckFree(c *tmux.Client, a control.Agent, stretch string, now time.Time) error {
+	since, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_since}")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(since) != stretch {
+		return fmt.Errorf("%s worked since the close offer (idle stretch %s, offered for %s): not closed", a.Session, cmp.Or(strings.TrimSpace(since), "unknown"), stretch)
+	}
+	m, ok, err := inbox.ManagerOver(c, a.Session)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%s has no live manager over it: --if-free is for the manager's close offer", a.Session)
+	}
+	why, err := closeBlock(c, a, m, now)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		return fmt.Errorf("%s not closed: %s", a.Session, why)
+	}
+	return nil
 }
 
 // hasOpenAsk reports whether boss a's list holds an open ask, not a test item's: a closed boss's can't be answered until

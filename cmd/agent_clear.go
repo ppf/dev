@@ -56,7 +56,7 @@ noted to the manager that started or adopted it ("may be cleared: … clear it?"
 manager's own offer is an ask on its list for the user, who runs dev agent clear manager from a plain shell (a
 clear that passes answers it); the manager's also comes after %s of rest at %d%% context or more. A boss with
 no workers (idle ones count), no open asks on its list and no question of its last turn unanswered is offered a close instead, once it rested %s, whatever
-its context (its early clear waits for it): "may be closed: … close it? (dev agent close <boss>)", which the manager
+its context (its early clear waits for it): "may be closed: … close it? (dev agent close <boss> --if-free <stretch>)", which the manager
 runs itself.`,
 			bossclear.MinContext, bossclear.Headings(bossclear.Sections), bossclear.MaxFacts, bossclear.MaxFacts,
 			bossclear.Headings(bossclear.ProofSections), inbox.Span(bossclear.IdleLimit), inbox.Span(bossclear.QuietFor), bossclear.BigContext,

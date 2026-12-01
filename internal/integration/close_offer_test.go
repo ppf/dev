@@ -73,7 +73,22 @@ func TestCloseOffer(t *testing.T) {
 		}
 	}
 	past := bossclear.IdleLimit + time.Minute
-	closeNote := "[dev boss inbox] 1 worker update(s):\n- boss-app may be closed: idle 31m, no workers, no open asks: close it? (dev agent close boss-app)"
+	stretch := strconv.FormatInt(sec, 10)
+	closeNote := "[dev boss inbox] 1 worker update(s):\n- boss-app may be closed: idle 31m, no workers, no open asks: close it? (dev agent close boss-app --if-free " + stretch + ")"
+	// closeIfFree is the manager's close of boss-app as a close offer names it, for stretch
+	closeIfFree := func(stretch string) (string, error) {
+		cmd := exec.Command(devBin, "agent", "close", "boss-app", "--if-free", stretch)
+		cmd.Env = s.scriptEnv("TMUX_PANE=" + manager)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	refused := func(name, stretch, want string) {
+		t.Helper()
+		if out, err := closeIfFree(stretch); err == nil || !strings.Contains(out, want) {
+			t.Fatalf("❌ %s: close --if-free not refused with %q: %v\n%s", name, want, err, out)
+		}
+		t.Logf("✅ %s: close --if-free refused", name)
+	}
 
 	round("45", bossclear.QuietFor+time.Minute)
 	check(t, "big context, quiet: its early clear waits for the close", take(), "")
@@ -112,6 +127,7 @@ func TestCloseOffer(t *testing.T) {
 	take()
 	round("12", past)
 	check(t, "its last turn's question unanswered: none", take(), "")
+	refused("an unanswered question", stretch, "the question its last turn ended on is unanswered")
 	if err := mb.Box.Forget("boss-app"); err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +146,7 @@ func TestCloseOffer(t *testing.T) {
 	check(t, "an open ask: a clear, not a close", take(),
 		"[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 31m, no worker running, context 30%: clear it? (dev agent clear boss-app, in the background)")
 	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	refused("an open ask", stretch, "an open ask is on its list")
 	if _, err := st.Answer(id, "Ship v2?", "No", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -140,8 +157,13 @@ func TestCloseOffer(t *testing.T) {
 	s.T("set-option", "-p", "-t", w, "@agent_state", "idle", ";", "set-option", "-p", "-t", w, "@agent_cmd", "sleep")
 	round("12", past)
 	check(t, "an idle worker: none", take(), "")
+	refused("an idle worker", stretch, "it has workers (app-w)")
 	s.T("kill-session", "-t", "=app-w")
 	round("12", past)
 	check(t, "worker gone, ask answered: a close note", take(), closeNote)
-	t.Log("✅ an idle, empty boss is offered a close, not one with an open ask or a worker")
+	refused("another stretch", strconv.FormatInt(sec-1, 10), "worked since the close offer")
+	if out, err := closeIfFree(stretch); err != nil || !strings.Contains(out, "Closed boss-app") {
+		t.Fatalf("❌ close --if-free of a boss free in its stretch: %v\n%s", err, out)
+	}
+	t.Log("✅ an idle, empty boss is offered a close, not one with an open ask or a worker; --if-free closes only such a boss")
 }

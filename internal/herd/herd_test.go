@@ -1051,8 +1051,9 @@ func TestPromptSessionRules(t *testing.T) {
 		"gets no \"Start?\" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them)",
 		"A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item",
 	}
-	closeNote := `On a "may be closed" note, close that boss yourself with`
-	closeRule := "and report it in one line; a note that waited while you worked: dev agent get the boss first and skip it if the boss or its workers worked since or dev todo --boss boss-<project> shows an open ask; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, the same way"
+	closeNote := `On a "may be closed" note, close that boss yourself with the command it names (`
+	closeRule := "--if-free <stretch>"
+	closeRule2 := ": refused when the boss worked since or its close would lose something) and report it in one line; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, with "
 	manager := []string{
 		"the user's own request with none of these goes on without it, as a plain command (below)",
 		"Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste.",
@@ -1073,7 +1074,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.",
 		"Your own questions go on your list (dev todo ask --boss manager), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.",
 		"or on your own when it has an open item whose text names today (say so in one line; none: only when asked)",
-		closeNote, closeRule,
+		closeNote, closeRule, closeRule2,
 		`dev todo note said "<idea>: <questions>" --until <date 2 days on>`,
 		"before you close, list the questions you left unanswered",
 		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message)",
@@ -1113,7 +1114,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.",
 		"Your own questions go on your list (`dev todo ask --boss manager`), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.",
 		"or on your own when it has an open item whose text names today (say so in one line; none: only when asked)",
-		closeNote, closeRule,
+		closeNote, closeRule, closeRule2,
 		"`dev todo note said \"<idea>: <questions>\" --until <date 2 days on>`",
 		"before you close, list the questions you left unanswered",
 		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new `dev agent message`)",

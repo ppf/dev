@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
@@ -889,6 +890,7 @@ func newAgentCloseCmd() *cobra.Command {
 	var asJSON bool
 	var boss string
 	var local, force bool
+	var ifFree string
 	cmd := &cobra.Command{
 		Use:   "close <target>",
 		Short: "Close a finished worker this session (or --boss's) started, or nobody did: kill its session, remove its worktree and branch",
@@ -910,12 +912,17 @@ HEAD has commits on no remote branch (as of the last fetch), as closing loses th
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
 unless it is idle, its input box holds no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
 manager a boss of its that rested long enough with no workers and no open asks ("may be closed", dev agent clear
---help), which the manager closes itself. It prints the
+--help), which the manager closes itself with the command the note names: --if-free <stretch> also refuses unless the
+boss still rests in that idle stretch (no turn since), with no workers, no open ask on its list and no question of
+its last turn unanswered. It prints the
 open message threads it leaves (--json: open_threads).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if force && !local {
 				return errors.New("--force goes with --local")
+			}
+			if ifFree != "" && local {
+				return errors.New("--if-free is for a boss, --local for a worker")
 			}
 			c := tmux.New()
 			pane, err := callerPane(c, boss)
@@ -936,7 +943,10 @@ open message threads it leaves (--json: open_threads).`,
 				if local {
 					return errors.New("--local is for workers: a boss has no worktree")
 				}
-				return closeBoss(cmd, c, pane, a, asJSON)
+				return closeBoss(cmd, c, pane, a, ifFree, asJSON)
+			}
+			if ifFree != "" {
+				return fmt.Errorf("--if-free is for a boss's close offer: %s is a worker", a.Session)
 			}
 			done, closeErr := control.Close(c, pane, a, local, force)
 			// Once files are archived, print where even if a later step failed
@@ -967,18 +977,25 @@ open message threads it leaves (--json: open_threads).`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().BoolVar(&local, "local", false, "origin unreachable: skip the fetch and PR/MR lookup; refused when commits are on no remote branch")
 	cmd.Flags().BoolVar(&force, "force", false, "with --local, close despite commits on no remote branch, losing them")
+	cmd.Flags().StringVar(&ifFree, "if-free", "", "a boss's close offer: refused unless it still rests in this idle stretch and its close loses nothing")
 	addBossFlag(cmd, &boss)
 	return cmd
 }
 
-// closeBoss is dev agent close of boss a, run in pane, the manager's.
-func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent, asJSON bool) error {
+// closeBoss is dev agent close of boss a, run in pane, the manager's; with ifFree, only as its close offer still holds
+// (bossclear.CheckFree).
+func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent, ifFree string, asJSON bool) error {
 	own, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(own) != herd.Manager {
 		return fmt.Errorf("%s is a boss: only the manager closes a boss; the user closes it with × on its sidebar row", a.Session)
+	}
+	if ifFree != "" {
+		if err := bossclear.CheckFree(c, a, ifFree, time.Now()); err != nil {
+			return err
+		}
 	}
 	// Before the kill: what it leaves open goes in the output
 	// Only listed: a store it can't read doesn't stop the close
