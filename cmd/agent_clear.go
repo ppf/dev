@@ -55,10 +55,12 @@ dev's watch loop offers it once per idle stretch: a boss resting %s with every c
 noted to the manager that started or adopted it ("may be cleared: … clear it?"; none without a live one); the
 manager's own offer is an ask on its list for the user, who runs dev agent clear manager from a plain shell (a
 clear that passes answers it); the manager's also comes after %s of rest at %d%% context or more. A boss with
-no workers (idle ones count) and no open asks on its list is offered a close instead, once it rested as long, whatever
-its context ("may be closed: … close it? (dev agent close <boss>)"), which the manager runs itself.`,
+no workers (idle ones count) and no open asks on its list is offered a close instead, once it rested %s, whatever
+its context (its early clear waits for it): "may be closed: … close it? (dev agent close <boss>)", which the manager
+runs itself.`,
 			bossclear.MinContext, bossclear.Headings(bossclear.Sections), bossclear.MaxFacts, bossclear.MaxFacts,
-			bossclear.Headings(bossclear.ProofSections), inbox.Span(bossclear.IdleLimit), inbox.Span(bossclear.QuietFor), bossclear.BigContext),
+			bossclear.Headings(bossclear.ProofSections), inbox.Span(bossclear.IdleLimit), inbox.Span(bossclear.QuietFor), bossclear.BigContext,
+			inbox.Span(bossclear.IdleLimit)),
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()

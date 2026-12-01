@@ -251,7 +251,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`state, or that it's gone; your own task --on boss (the word itself: yours, not a project's boss), one a person owes --waiting-for <who>. A brief you hand a boss says, in ` +
 	`place of a worker's "end your turn with the question as text": "` + bossBriefAsk + `" On a "may be closed" note, close that boss yourself ` +
 	`with ` + "`dev agent close boss-<project>`" + ` and report it in one line; a note that waited while you worked: dev agent get the boss first ` +
-	`and skip it if the boss or its workers worked since; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, ` +
+	`and skip it if the boss or its workers worked since or dev todo --boss boss-<project> shows an open ask; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, ` +
 	`the same way: refused unless it is idle with no workers left (its open asks stay on its list) ` +
 	`(relay the reason); its list stays. To look at a boss, the user runs ` + "`dev goto boss-<project>`" + `. Your bosses are ` +
 	"`dev agent list --mine`" + `; on start and after a /clear, read ` + "`dev todo --all`" + ` and dev agent list before acting. ` +

@@ -1052,7 +1052,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item",
 	}
 	closeNote := `On a "may be closed" note, close that boss yourself with`
-	closeRule := "and report it in one line; a note that waited while you worked: dev agent get the boss first and skip it if the boss or its workers worked since; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, the same way"
+	closeRule := "and report it in one line; a note that waited while you worked: dev agent get the boss first and skip it if the boss or its workers worked since or dev todo --boss boss-<project> shows an open ask; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, the same way"
 	manager := []string{
 		"the user's own request with none of these goes on without it, as a plain command (below)",
 		"Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste.",

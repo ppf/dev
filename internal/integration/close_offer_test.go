@@ -84,6 +84,28 @@ func TestCloseOffer(t *testing.T) {
 	round("12", past+time.Minute)
 	check(t, "no second note in the stretch", take(), "")
 	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	round("45", past)
+	check(t, "a context a clear qualifies for: a close, not a clear", take(), closeNote)
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered, ";", "set-option", "-pu", "-t", app, "@agent_context")
+	round("", past)
+	check(t, "no context share: a close", take(), closeNote)
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+
+	own, ok, err := inbox.Coordinator(s.tmux, app)
+	if !ok || err != nil {
+		t.Fatalf("❌ no boss-app inbox: %v", err)
+	}
+	if _, err := own.Box.Add(inbox.Note{Worker: "boss-other", Kind: inbox.Message, Text: "hi", Key: "m"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	round("12", past)
+	check(t, "a note queued for it: none", take(), "")
+	if got := opt(app, bossclear.OptOffered); got != "" {
+		t.Fatalf("❌ a stretch marked offered without a note: %q", got)
+	}
+	if _, err := own.Box.Take(); err != nil {
+		t.Fatal(err)
+	}
 
 	st, err := todo.ForPane(s.tmux, app)
 	if err != nil {

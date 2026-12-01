@@ -143,18 +143,27 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
-	b, workers, err := Read(c, a, now)
-	if err != nil {
-		return err
-	}
 	closable := false
-	if !manager && len(workers) == 0 && Check(b, nil, true) == nil {
+	if !manager {
+		owned, err := startedBy(c, a)
+		if err != nil {
+			return err
+		}
 		asks, err := hasOpenAsk(c, a, now)
 		if err != nil {
 			return err
 		}
-		closable = !asks
+		closable = len(owned) == 0 && !asks
+		// Read captures screens: skipped while there is nothing to offer (a close not due yet waits for its stretch)
+		if closable && !mayClose || !closable && !mayClear {
+			return nil
+		}
 	}
+	b, workers, err := Read(c, a, now)
+	if err != nil {
+		return err
+	}
+	closable = closable && len(workers) == 0 && Check(b, nil, true) == nil
 	// A closable boss's early clear waits: at IdleLimit it is offered a close instead, never a clear then a close
 	offerClose := closable && mayClose
 	offerClear := !closable && mayClear && Check(b, workers, false) == nil
@@ -190,13 +199,14 @@ func clearText(idle time.Duration, context int) string {
 	return fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), context)
 }
 
-// hasOpenAsk reports whether boss a's list holds an open ask: a closed boss's can't be answered until it starts again.
+// hasOpenAsk reports whether boss a's list holds an open ask, not a test item's: a closed boss's can't be answered until
+// it starts again.
 func hasOpenAsk(c *tmux.Client, a control.Agent, now time.Time) (bool, error) {
 	l, err := list(c, a, now)
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 }), nil
+	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 && !it.Quiet }), nil
 }
 
 // offerOptions are OfferQuestion's options: with its text, they tell dev's offer from an ask someone wrote alike.
