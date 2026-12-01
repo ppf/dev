@@ -908,7 +908,9 @@ first, so it can confirm the release rather than the others starting a new canar
 --local, for an origin that can't be reached, skips the fetch and the PR/MR lookup: instead it is refused when its
 HEAD has commits on no remote branch (as of the last fetch), as closing loses them, unless --force, which loses them and says how many.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
-unless it is idle and no session it started is left; its list stays, open asks too. It prints the
+unless it is idle and no session it started is left; its list stays, open asks too. dev's watch loop notes the
+manager a boss of its that rested long enough with no workers and no open asks ("may be closed", dev agent clear
+--help), which the manager closes itself. It prints the
 open message threads it leaves (--json: open_threads).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

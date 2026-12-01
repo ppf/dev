@@ -57,9 +57,11 @@ type offerRow struct {
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
 // has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up) and Check passes without --force: a note to the
 // manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run dev agent clear from a shell).
-// None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
-// offered only once told.
+// shows (they run dev agent clear from a shell). A boss with no workers (idle ones count) and no open asks on its list
+// whose Check passes with --force is noted to its manager for a close instead, once it has rested IdleLimit, whatever
+// its context share or transcript; its early clear waits for that.
+// None for a boss without a live manager over it, a clear without a recorded transcript, or while a clear runs; a
+// stretch is marked offered only once told.
 func Offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err := offer(c, clk, pane); err != nil {
 		return fmt.Errorf("clear offer: %w", err)
@@ -84,25 +86,34 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 			return err
 		}
 	}
-	// Cheap checks first: this runs every watch round. Unset: no hook yet, or no dev statusline
-	if r.Since == "" || r.Context == "" || r.Transcript == "" || r.Offered == r.Since {
+	// Cheap checks first: this runs every watch round. Unset: no hook yet
+	if r.Since == "" || r.Offered == r.Since {
 		return nil
 	}
 	since, err := strconv.ParseInt(r.Since, 10, 64)
 	if err != nil {
 		return fmt.Errorf("%s @agent_since: %w", r.Session, err)
 	}
-	used, err := strconv.Atoi(r.Context)
-	if err != nil {
-		return fmt.Errorf("%s %s: %w", r.Session, agent.OptContext, err)
-	}
 	idle := now.Sub(time.Unix(since, 0))
 	st := agent.Trusted(r.State, r.StateCmd, r.Command)
-	limit, early := IdleLimit, false
-	if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) {
-		limit, early = QuietFor, true
+	if st != agent.Idle && (st != agent.Waiting || agent.Deciding(st, r.WaitingFor)) {
+		return nil
 	}
-	if idle < limit || used < MinContext || st != agent.Idle && (st != agent.Waiting || agent.Deciding(st, r.WaitingFor)) {
+	// A boss's close needs no context share or transcript; a clear does (unset: no dev statusline, or no hook yet)
+	mayClose := !manager && idle >= IdleLimit
+	mayClear, early := false, false
+	if r.Context != "" && r.Transcript != "" {
+		used, err := strconv.Atoi(r.Context)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", r.Session, agent.OptContext, err)
+		}
+		limit := IdleLimit
+		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) {
+			limit, early = QuietFor, true
+		}
+		mayClear = idle >= limit && used >= MinContext
+	}
+	if !mayClose && !mayClear {
 		return nil
 	}
 	// Read captures every worker's screen: a stretch Check refused waits a while
@@ -136,16 +147,30 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
-	if Check(b, workers, false) != nil {
+	closable := false
+	if !manager && len(workers) == 0 && Check(b, nil, true) == nil {
+		asks, err := hasOpenAsk(c, a, now)
+		if err != nil {
+			return err
+		}
+		closable = !asks
+	}
+	// A closable boss's early clear waits: at IdleLimit it is offered a close instead, never a clear then a close
+	offerClose := closable && mayClose
+	offerClear := !closable && mayClear && Check(b, workers, false) == nil
+	if !offerClose && !offerClear {
 		_, err := c.Run("set-option", "-p", "-t", r.Pane, OptChecked, r.Since+" "+strconv.FormatInt(now.Unix(), 10))
 		return err
 	}
-	text := fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), *b.Context)
-	if manager {
-		err = offerUser(c, r.Pane, text, now)
-	} else {
+	switch {
+	case offerClose:
+		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.CloseIt, Key: inbox.CloseIt + "\x00" + r.Since,
+			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + ")"}, now)
+	case manager:
+		err = offerUser(c, r.Pane, clearText(idle, *b.Context), now)
+	default:
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.ClearIt, Key: inbox.ClearIt + "\x00" + r.Since,
-			Text: text + ": clear it? (dev agent clear " + r.Session + ", in the background)"}, now)
+			Text: clearText(idle, *b.Context) + ": clear it? (dev agent clear " + r.Session + ", in the background)"}, now)
 	}
 	if err != nil {
 		return err
@@ -158,6 +183,20 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 		return err
 	}
 	return inbox.Deliver(c, clk, m)
+}
+
+// clearText is why a clear is offered.
+func clearText(idle time.Duration, context int) string {
+	return fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), context)
+}
+
+// hasOpenAsk reports whether boss a's list holds an open ask: a closed boss's can't be answered until it starts again.
+func hasOpenAsk(c *tmux.Client, a control.Agent, now time.Time) (bool, error) {
+	l, err := list(c, a, now)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 }), nil
 }
 
 // offerOptions are OfferQuestion's options: with its text, they tell dev's offer from an ask someone wrote alike.
