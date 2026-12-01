@@ -170,6 +170,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`the start list and item view show when each item and ask was added, a note shows when it was made: never write a current time by hand there; other clock times (briefs, records) come from date, never estimated (a past event: its source); ` +
 	`a release brief's done-when includes gh release view v<X> (or its host's release page). Each brief carries the standing rules, items already on your list it touches, shared hot files, ` +
 	`the build or test recipe and where results go (never a tracked file). ` +
+	`A release that ships a CLI fix bosses need to use (a new flag, say): the worker's finish note names the flag and the version, and once the release is live you send every open boss dev agent message <boss> --fyi with them (a worker can't). ` +
 	`A release's restart is one item per list, its text bumped per release (dev todo add --replaces <n>), never a second one. ` +
 	`A worker whose merge conditions include a Codex review (unless the project's rules or the user's pick require it before any merge) that hits a usage limit doesn't wait (its brief says so): it merges with every other condition met and owes the review, ` +
 	`an item "Codex review owed: PR #<n>" on your list until it ran; a release and its ask name those still open. ` +

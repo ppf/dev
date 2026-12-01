@@ -410,4 +410,25 @@ func TestAgentClose(t *testing.T) {
 	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/main"); err != nil {
 		t.Error("❌ branch main deleted")
 	}
+	// --local without origin compares against the main checkout's branch too: unmerged commits refused unless --force
+	nolocal := filepath.Join(root, ".claude", "worktrees", "nolocal")
+	git(t, root, "worktree", "add", "-q", "-b", "nolocal", nolocal, "main")
+	writeFile(t, filepath.Join(nolocal, "n.txt"), "n")
+	git(t, nolocal, "add", "n.txt")
+	git(t, nolocal, "commit", "-qm", "n")
+	d.T("new-session", "-d", "-s", "nolocal", "-c", nolocal, "sleep 600")
+	d.T("set-option", "-t", "=nolocal:", "@dev_started_by", coordID)
+	if out, err := devCmd(d.T("display", "-t", "=nolocal:", "-p", "#{pane_id}"), idle, "state", "idle"); err != nil {
+		t.Fatalf("❌ dev state idle: %v\n%s", err, out)
+	}
+	if out, err := devCmd(coord, "", "agent", "close", "nolocal", "--local"); err == nil || !strings.Contains(out, "1 commit(s) not in main (no origin remote)") {
+		t.Errorf("❌ close --local of unmerged, no origin = %v, %q; want it refused", err, out)
+	}
+	git(t, root, "merge", "-q", "--ff-only", "nolocal")
+	if out, err := devCmd(coord, "", "agent", "close", "nolocal", "--local"); err != nil || !strings.Contains(out, "Closed nolocal") {
+		t.Errorf("❌ close --local, no origin = %v, %q; want it closed", err, out)
+	}
+	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/nolocal"); err == nil {
+		t.Error("❌ branch nolocal still there")
+	}
 }

@@ -592,17 +592,17 @@ func TestFetchDefaultNoOrigin(t *testing.T) {
 
 func TestUnpushedAndLocalDefault(t *testing.T) {
 	root := newRepo(t, "", "")
-	if n, err := Unpushed(root, "HEAD"); err != nil || n != 0 {
+	if n, err := Unpushed(root, "HEAD", ""); err != nil || n != 0 {
 		t.Fatalf("❌ Unpushed on pushed main = %d, %v; want 0", n, err)
 	}
 	commit(t, root, "a")
 	commit(t, root, "b")
-	if n, err := Unpushed(root, "HEAD"); err != nil || n != 2 {
+	if n, err := Unpushed(root, "HEAD", ""); err != nil || n != 2 {
 		t.Errorf("❌ Unpushed with 2 new commits = %d, %v; want 2", n, err)
 	}
 	// Pushed to any remote branch counts as kept
 	git(t, root, "push", "-q", "origin", "main:other")
-	if n, err := Unpushed(root, "HEAD"); err != nil || n != 0 {
+	if n, err := Unpushed(root, "HEAD", ""); err != nil || n != 0 {
 		t.Errorf("❌ Unpushed after a push to another branch = %d, %v; want 0", n, err)
 	}
 	if got, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "set-head") {
@@ -611,5 +611,27 @@ func TestUnpushedAndLocalDefault(t *testing.T) {
 	git(t, root, "remote", "set-head", "origin", "main")
 	if got, err := LocalDefault(root); err != nil || got != "origin/main" {
 		t.Errorf("❌ LocalDefault = %q, %v; want origin/main", got, err)
+	}
+}
+
+func TestLocalDefaultAndUnpushedWithoutOrigin(t *testing.T) {
+	root := newRepo(t, "", "")
+	git(t, root, "remote", "remove", "origin")
+	if got, err := LocalDefault(root); err != nil || got != "main" {
+		t.Fatalf("❌ LocalDefault without origin = %q, %v; want main", got, err)
+	}
+	git(t, root, "checkout", "-q", "-b", "work")
+	commit(t, root, "a")
+	if n, err := Unpushed(root, "HEAD", "main"); err != nil || n != 1 {
+		t.Errorf("❌ Unpushed without origin = %d, %v; want 1 (not in main)", n, err)
+	}
+	git(t, root, "checkout", "-q", "main")
+	git(t, root, "merge", "-q", "--ff-only", "work")
+	if n, err := Unpushed(root, "work", "main"); err != nil || n != 0 {
+		t.Errorf("❌ Unpushed without origin after merge = %d, %v; want 0", n, err)
+	}
+	git(t, root, "checkout", "-q", "--detach")
+	if _, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "no branch checked out") {
+		t.Errorf("❌ LocalDefault detached without origin err = %v; want no branch checked out", err)
 	}
 }

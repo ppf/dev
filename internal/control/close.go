@@ -72,7 +72,7 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		if base, err = worktree.LocalDefault(mainRoot); err != nil {
 			return done, err
 		}
-		if head, unpushed, err = localHead(wt, force); err != nil {
+		if head, unpushed, err = localHead(wt, base, force); err != nil {
 			return done, err
 		}
 	} else {
@@ -154,15 +154,18 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 }
 
 // localHead returns wt's HEAD for a --local close and how many of its commits are on no remote, refused unless force.
-func localHead(wt string, force bool) (string, int, error) {
+func localHead(wt, base string, force bool) (string, int, error) {
 	// HEAD first: the count is for the commit closable then holds fixed
 	head, err := worktree.Head(wt)
 	if err != nil {
 		return "", 0, err
 	}
-	n, err := worktree.Unpushed(wt, head)
+	n, err := worktree.Unpushed(wt, head, base)
 	if err != nil {
 		return "", 0, err
+	}
+	if n > 0 && !force && !strings.HasPrefix(base, "origin/") {
+		return "", 0, fmt.Errorf("%s has %d commit(s) not in %s (no origin remote), which closing loses: merge them into it, or add --force to lose them", wt, n, base)
 	}
 	if n > 0 && !force {
 		return "", 0, fmt.Errorf("%s has %d commit(s) on no remote branch (as of the last fetch), which closing loses: push them, or add --force to lose them", wt, n)
