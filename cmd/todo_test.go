@@ -984,11 +984,11 @@ func TestMarkAskedReopened(t *testing.T) {
 
 func TestTodoNoteCapDrops(t *testing.T) {
 	todoEnv(t)
-	run(t, "", "todo", "note", "said", "--until", "2099-01-01", "said 1")
+	run(t, "", "todo", "note", "state", "state 1")
 	for i := 2; i <= todo.MaxNotes; i++ {
-		run(t, "", "todo", "note", "risk", fmt.Sprintf("risk %d", i))
+		run(t, "", "todo", "note", "said", "--until", "2099-01-01", fmt.Sprintf("said %d", i))
 	}
-	want := fmt.Sprintf("noted n%d\ndropped n1, the oldest at the cap: said said 1\n", todo.MaxNotes+1)
+	want := fmt.Sprintf("noted n%d\ndropped n1, at the cap: state state 1\n", todo.MaxNotes+1)
 	if got := run(t, "", "todo", "note", "risk", "one more"); got != want {
 		t.Errorf("note at the cap = %q, want %q", got, want)
 	}
