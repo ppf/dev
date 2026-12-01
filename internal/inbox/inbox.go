@@ -55,6 +55,8 @@ const (
 	ToDo = "to do"
 	// ClearIt is to the manager: a boss of its rested long enough to be cleared (bossclear.Offer)
 	ClearIt = "may be cleared"
+	// CloseIt is to the manager: a boss of its rested long enough, with no workers and no open asks, to be closed (bossclear.Offer)
+	CloseIt = "may be closed"
 )
 
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
@@ -666,8 +668,8 @@ func (s *state) health(worker string) *health {
 
 func (s *state) add(n Note) bool {
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
-	// key would spoil that worker's dedupe; nor would a clear offer's (once per stretch by itself, bossclear.Offer)
-	if !workerless(n.Kind) && n.Kind != ClearIt {
+	// key would spoil that worker's dedupe; nor would a clear or close offer's (once per stretch by itself, bossclear.Offer)
+	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt {
 		if s.Last[n.Worker] == n.Key {
 			return false
 		}
@@ -1033,6 +1035,16 @@ func (b Box) workers() (map[string]*health, error) {
 	defer func() { _ = lock.Close() }()
 	s, err := b.read()
 	return s.Workers, err
+}
+
+// Unanswered reports whether worker's last turn ended asking a question not answered yet (its next prompt clears it).
+func (b Box) Unanswered(worker string) (bool, error) {
+	ws, err := b.workers()
+	if err != nil {
+		return false, err
+	}
+	h, ok := ws[worker]
+	return ok && h.Question != "", nil
 }
 
 // Pending reports whether notes wait, or a sent batch waits to be shown.
