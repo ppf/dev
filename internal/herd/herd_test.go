@@ -800,6 +800,7 @@ func TestPromptSettleRule(t *testing.T) {
 			"held at most about 30 minutes",
 			"in your final note; file each as a parked item",
 			"carries the dev-agents skill's CI wait loop word for word",
+			"retried 3 times, 10 s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask the user on it, even if the same error comes twice",
 			"never a bare \"#N\"",
 		}},
 		{"managerPrompt", managerPrompt, []string{
@@ -827,6 +828,9 @@ func TestPromptSettleRule(t *testing.T) {
 func TestPromptAskRules(t *testing.T) {
 	if !strings.Contains(skill.DevAgents, "> "+bossBriefAsk+"\n") {
 		t.Error("bossBriefAsk isn't the dev-agents skill's boss brief line")
+	}
+	if !strings.Contains(skill.DevAgents, "retried 3 times, 10 s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask the user on it, even if the same error comes twice") {
+		t.Error("the dev-agents skill lacks the network retry rule")
 	}
 	// The manager pastes it into a double-quoted shell argument.
 	if strings.Contains(bossBriefAsk, "`") {
