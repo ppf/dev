@@ -944,8 +944,11 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if err := it.checkEnds(); err != nil {
 			return err
 		}
-		it.Asked, it.Dropped, it.Was, it.Earlier = 0, nil, old.Was, old.Earlier
-		if len(old.Options) > 0 && it.Text != old.Text {
+		it.Asked, it.Dropped, it.Was, it.Earlier = 0, nil, nil, nil
+		if len(it.Options) > 0 {
+			it.Was, it.Earlier = old.Was, old.Earlier
+		}
+		if len(old.Options) > 0 && len(it.Options) > 0 && it.Text != old.Text {
 			it.Was = append(slices.Clone(old.Was), old.Text)
 			it.Was = it.Was[max(0, len(it.Was)-maxWas):]
 		}

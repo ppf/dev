@@ -1315,4 +1315,8 @@ func TestChangedAskKeepsEarlierPick(t *testing.T) {
 	if err != nil || got.Answer != "This text" {
 		t.Fatalf("❌ the pick asked again: %+v, %v", got, err)
 	}
+	// Reopened, it is asked afresh: no earlier pick
+	if re, err := s.Reopen(q, got.Text, again); err != nil || re.Earlier != nil || re.Was != nil {
+		t.Errorf("❌ reopened: %+v, %v, want no earlier pick", re, err)
+	}
 }
