@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-// count is a count opening brackets, "(6 maili)" or "(35 maili; ostatni …)"; other numbers (a PR, an amount, a date) are news.
+// count is a number and word opening brackets, "(6 maili)" or "(35 maili; ostatni …)", also "(30 listopada)"; other
+// numbers (a PR, an amount, a date) are news.
 var count = regexp.MustCompile(`\(\d+\s+(\pL+)`)
 
 // Gist is an item's text and options with its counts folded, so a note on it that only bumps one ("(6 mails)" → "(7

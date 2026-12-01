@@ -119,6 +119,9 @@ func TestBossUnderBoss(t *testing.T) {
 		check(t, "its count bumped", dev(app, "", "todo", "add", "--replaces", "4", "Empty the trash ("+n+")"), "replaced 4 · to do 4\n")
 	}
 	check(t, "new words", dev(app, "", "todo", "add", "--replaces", "4", "Empty the Sii trash (2 mails)"), "replaced 4 · to do 4\n")
+	// Given back with the same words within 2 h: news again
+	check(t, "on a worker", dev(app, "", "todo", "add", "--replaces", "4", "--on", "app-w"), "replaced 4 · to do 4, 1 on others\n")
+	check(t, "given back unchanged", dev(app, "", "todo", "add", "--replaces", "4", "--on", "me"), "replaced 4 · to do 4\n")
 	check(t, "a top boss's item", dev(hq, "", "todo", "add", "Book a room", "--details", "why"), "added 1 · to do 1\n")
 	dev(app, "", "agent", "message", "boss-hq", "Which API version?")
 	got := take()
@@ -141,8 +144,8 @@ func TestBossUnderBoss(t *testing.T) {
 	if n := strings.Count(got, "Empty the trash"); n != 1 {
 		t.Errorf("❌ %d trash reminders, want 1 (the first; only counts changed since):\n%s", n, got)
 	}
-	if !strings.Contains(got, "- boss-app waits on you: #4 ☐ on you: Empty the Sii trash (2 mails)") {
-		t.Errorf("❌ the reminder's new words weren't sent:\n%s", got)
+	if n := strings.Count(got, "- boss-app waits on you: #4 ☐ on you: Empty the Sii trash (2 mails)"); n != 2 {
+		t.Errorf("❌ %d notes of the new words, want 2 (sent, then given back):\n%s", n, got)
 	}
 	if n := strings.Count(got, "Fix CI"); n != 1 {
 		t.Errorf("❌ %d Fix CI notes, want 1 (given back only):\n%s", n, got)

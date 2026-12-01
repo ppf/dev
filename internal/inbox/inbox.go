@@ -450,7 +450,7 @@ type state struct {
 	Asking []Asking `json:"asking_items,omitempty"`
 	// GoSpent is the transcript entries of the user's typed gos sends used (ClaimGo), the latest maxGoSpent
 	GoSpent []string `json:"go_spent,omitempty"`
-	// Told is the last note of a kind about an item of a list (toldKey), within RepeatGap: Repeat dedupes on it
+	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Repeat dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
 }
 

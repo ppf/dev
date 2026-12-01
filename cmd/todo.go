@@ -655,7 +655,7 @@ func managerPrompt(c *tmux.Client) (inbox.Boss, *inbox.Prompt, error) {
 }
 
 // asChanged ends a refused pick naming another question: the item's may have changed since the dialog asked it.
-const asChanged = "; a question its boss changed since: give --question as the dialog asked it, so the item keeps the pick to ask again"
+const asChanged = "; if its boss changed the question since: give --question as the dialog asked it, so the item keeps the pick to ask again"
 
 // pickFor refuses the user's latest pick to the manager unless one of its questions asks item id of boss, question,
 // answered other than "Leave it open"; i is that question of several (Prompt.Asks), -1 for a pick of one. A question

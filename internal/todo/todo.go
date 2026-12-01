@@ -218,15 +218,14 @@ type Earlier struct {
 // maxWas is how many earlier questions an ask keeps.
 const maxWas = 3
 
-// Rewritten refuses a pick the manager relays for an ask whose question changed while the user was asked: kept on it
-// as Earlier.
+// Rewritten refuses a pick the manager relays for one of an open ask's earlier questions (Was): kept on it as Earlier.
 type Rewritten struct {
 	ID               int
 	Asked, Now, Pick string
 }
 
 func (r Rewritten) Error() string {
-	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: ask it again once, its question's second line \"earlier pick: %s\"", r.ID, r.Now, r.Asked, r.Pick, r.Pick)
+	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: ask it again once, the line under its question's first \"earlier pick: %s\"", r.ID, r.Now, r.Asked, r.Pick, r.Pick)
 }
 
 // NoFor is a replace's For that unlinks the ask from its item (dev todo ask --replaces <n> --for 0).
@@ -1296,9 +1295,11 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 // keepEarlier keeps rw's pick on its ask (Earlier) while it still reads rw.Now.
 func (s Store) keepEarlier(rw Rewritten, now time.Time) error {
 	return s.update(now, func(f *file) error {
-		if i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == rw.ID && it.Done == 0 && it.Text == rw.Now }); i >= 0 {
-			f.Items[i].Earlier = &Earlier{Question: rw.Asked, Pick: rw.Pick, At: now.Unix()}
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == rw.ID && it.Done == 0 && it.Text == rw.Now })
+		if i < 0 {
+			return fmt.Errorf("item %d changed again: the pick %q isn't kept on it", rw.ID, rw.Pick)
 		}
+		f.Items[i].Earlier = &Earlier{Question: rw.Asked, Pick: rw.Pick, At: now.Unix()}
 		return nil
 	})
 }
