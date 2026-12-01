@@ -604,15 +604,22 @@ func setNote(c *tmux.Client, pane, summary string) error {
 
 // WaitsOn tells the boss that started the boss session pane is in (a boss under a boss) that item id of its list
 // waits on the user: a WaitsOnYou note with the item's text and options, delivered. Nothing for a boss no boss
-// started, or whose boss is gone or has its inbox off. queued reports the note in that boss's inbox, err then
-// being its delivery's; noState why the note went without the item's state.
-func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string, options []string) (queued bool, noState, err error) {
+// started, or whose boss is gone or has its inbox off; nor, unless news (a new item, or one given back), for one
+// whose last note there within RepeatGap reads the same but for its counts (todo.Gist). queued reports the note in
+// that boss's inbox, err then being its delivery's; noState why the note went without the item's state.
+func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string, options []string, news bool) (queued bool, noState, err error) {
 	b, w, ok, err := BossOf(c, pane)
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
+	now, gist := clk.Now(), todo.Gist(text, options)
+	if !news {
+		if repeat, err := b.Box.Repeat(WaitsOnYou, w.Session, id, gist, now); repeat || err != nil {
+			return false, nil, err
+		}
+	}
 	// Still sent without its state: the item is on the list
-	state, noState := itemState(c, pane, id, text, clk.Now())
+	state, noState := itemState(c, pane, id, text, now)
 	if len(options) > 0 {
 		text += " (options: " + strings.Join(options, " / ") + ")"
 	}
@@ -622,8 +629,13 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	}
 	text = fmt.Sprintf("#%d %s", id, state) + clean(text)
 	// Each its own: an item given back with the same text is news again
-	key := WaitsOnYou + "\x00" + strconv.FormatInt(clk.Now().UnixNano(), 10)
+	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
 	queued, err = b.Send(c, clk, Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""})
+	if queued {
+		if terr := b.Box.SetTold(WaitsOnYou, w.Session, id, gist, now); terr != nil {
+			err = errors.Join(err, fmt.Errorf("the note went, its repeat record wasn't saved: %w", terr))
+		}
+	}
 	return queued, noState, err
 }
 

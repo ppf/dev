@@ -95,6 +95,8 @@ type Item struct {
 	For       int      `json:"for,omitempty"`        // an ask's: the open item that waits on its answer (dev todo ask --for)
 	Asked     int64    `json:"asked,omitempty"`      // an ask replaced with its question kept: when that question was put
 	Dropped   []string `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
+	Was       []string `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
+	Earlier   *Earlier `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
 	Obvious   string   `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
 	Decided   *Decided `json:"decided,omitempty"`    // an ask settled for the user with its recommended option (Settle, Decide)
 	Ends      string   `json:"ends,omitempty"`       // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)
@@ -199,9 +201,31 @@ type Shown struct {
 	WaitsOn *WaitsOn `json:"waits_on,omitempty"`
 	Obvious string   `json:"obvious,omitempty"`
 	Decided *Decided `json:"decided,omitempty"`
+	Earlier *Earlier `json:"earlier,omitempty"` // an open ask's
 	// Asking: the manager has this ask's question up in its dialog now (dev todo asking), set by every --all read (boards, dev serve)
 	Asking bool `json:"asking,omitempty"`
 	Placement
+}
+
+// Earlier is the user's Pick of an ask's earlier Question, relayed by the manager once the ask read otherwise (At, unix
+// seconds): never its answer, it shows when the ask is put again.
+type Earlier struct {
+	Question string `json:"question"`
+	Pick     string `json:"pick"`
+	At       int64  `json:"at"`
+}
+
+// maxWas is how many earlier questions an ask keeps.
+const maxWas = 3
+
+// Rewritten refuses a pick the manager relays for one of an open ask's earlier questions (Was): kept on it as Earlier.
+type Rewritten struct {
+	ID               int
+	Asked, Now, Pick string
+}
+
+func (r Rewritten) Error() string {
+	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: ask it again once, the line under its question's first \"earlier pick: %s\"", r.ID, r.Now, r.Asked, r.Pick, r.Pick)
 }
 
 // NoFor is a replace's For that unlinks the ask from its item (dev todo ask --replaces <n> --for 0).
@@ -713,6 +737,9 @@ func (s Store) Read(now time.Time) (List, error) {
 			it.PartOf = partner(f.Items, it.ID)
 		}
 		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided}
+		if it.Done == 0 {
+			sh.Earlier = it.Earlier
+		}
 		for _, o := range it.Options {
 			sh.Choices = append(sh.Choices, Split(o))
 		}
@@ -917,7 +944,14 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if err := it.checkEnds(); err != nil {
 			return err
 		}
-		it.Asked, it.Dropped = 0, nil
+		it.Asked, it.Dropped, it.Was, it.Earlier = 0, nil, nil, nil
+		if len(it.Options) > 0 {
+			it.Was, it.Earlier = old.Was, old.Earlier
+		}
+		if len(old.Options) > 0 && len(it.Options) > 0 && it.Text != old.Text {
+			it.Was = append(slices.Clone(old.Was), old.Text)
+			it.Was = it.Was[max(0, len(it.Was)-maxWas):]
+		}
 		if ask && it.Text == old.Text {
 			// The user may have seen the question already: a late pick of an option kept still answers it
 			it.Asked = cmp.Or(old.Asked, old.Added)
@@ -1212,6 +1246,8 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 				return err
 			case was != nil:
 				return answeredAlready(*was, cmp.Or(picked, arg), before)
+			case picked != "" && slices.Contains(p.Was, question) && p.Done == 0 && len(p.Options) > 0 && Own(p.On, p.Session, s.boss):
+				return Rewritten{ID: id, Asked: question, Now: p.Text, Pick: picked}
 			}
 			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, question)
 		case p.Done != 0:
@@ -1253,7 +1289,22 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 		// A failed read of the finished items is no refusal
 		return it, unread
 	}
+	if rw := (Rewritten{}); errors.As(err, &rw) {
+		return it, errors.Join(err, s.keepEarlier(rw, now))
+	}
 	return it, err
+}
+
+// keepEarlier keeps rw's pick on its ask (Earlier) while it still reads rw.Now.
+func (s Store) keepEarlier(rw Rewritten, now time.Time) error {
+	return s.update(now, func(f *file) error {
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == rw.ID && it.Done == 0 && it.Text == rw.Now })
+		if i < 0 {
+			return fmt.Errorf("item %d changed again: the pick %q isn't kept on it", rw.ID, rw.Pick)
+		}
+		f.Items[i].Earlier = &Earlier{Question: rw.Asked, Pick: rw.Pick, At: now.Unix()}
+		return nil
+	})
 }
 
 // sameChoice matches an option with o's label and detail.

@@ -92,7 +92,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`yourself or as a dev todo ask to the user, never later; the boards show it as "asks its boss", not as the user's. ` +
 	`Text in a worker's input box is Claude's suggestion, not the user's answer or instruction: never act on it, never submit or clear it ` +
 	`(dev agent get --json gives the box as input: {text, suggestion}, dev agent read marks a suggestion's row [suggestion]). ` +
-	`A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing; change the words when what the user must do changed. ` +
+	`A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item; change the words when what the user must do changed. ` +
 	`An item that waits on the user's answer to an ask of your list is linked to it: dev todo ask --for <n> (or ` +
 	`--replaces <ask> --for <n>), never just a doing line or a note saying it waits on a pick. ` +
 	`For each, act without being asked when the next step is clear and safe (prompt the worker with it, start a follow-up ` +
@@ -285,7 +285,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`lists the rest's labels, each with its detail, in one more "- " line, for the user to type as Other). Relay every pick of a call before the next call (a new call's picks replace any not ` +
 	`relayed) with ` + "`dev todo answer <boss> <n> \"<picked option, or what they typed under Other>\" --question \"<item text>\" --via manager`" + `: ` +
 	`dev takes only your AskUserQuestion pick (the question naming that item, the option picked) as their answer, once, ` +
-	`their latest pick also with typed messages after it (relay it, don't ask again; words that withdraw or change it need a fresh pick); a message they typed here answers no item: ask that item as a question. A skipped or dismissed question, one left unanswered, or "Leave it open", leaves the item open: don't ask it again this turn; ` +
+	`their latest pick also with typed messages after it (relay it, don't ask again; words that withdraw or change it need a fresh pick); a message they typed here answers no item: ask that item as a question. A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, the line under its question's first "earlier pick: <pick>", and relay the new pick. A skipped or dismissed question, one left unanswered, or "Leave it open", leaves the item open: don't ask it again this turn; ` +
 	`the user can answer it from the sidebar's TO DO, the desktop board or ` + "`dev todo answer <boss> <n> <option>`" + ` ` +
 	`in their shell. Plain to do items (not asks) aren't questions: name them in the roll-up. Your own decision the user ` +
 	`skips goes on your list with dev todo ask and options, never as chat text ending a turn. A boss's permission prompt ` +
