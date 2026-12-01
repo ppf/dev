@@ -629,7 +629,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	}
 	text = fmt.Sprintf("#%d %s", id, state) + clean(text)
 	// Each its own: an item given back with the same text is news again
-	key := WaitsOnYou + "\x00" + strconv.FormatInt(clk.Now().UnixNano(), 10)
+	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
 	queued, err = b.Send(c, clk, Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""})
 	if queued {
 		err = errors.Join(err, b.Box.SetTold(WaitsOnYou, w.Session, id, gist, now))

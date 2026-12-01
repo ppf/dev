@@ -463,7 +463,6 @@ type Told struct {
 // RepeatGap is how long a note on an item that only bumps a count isn't told again.
 const RepeatGap = 2 * time.Hour
 
-// toldKey keys a note of kind about item id of list.
 func toldKey(kind, list string, id int) string {
 	return kind + "\x00" + list + "\x00" + strconv.Itoa(id)
 }
