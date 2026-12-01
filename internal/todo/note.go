@@ -67,8 +67,8 @@ func (s Store) AddNote(n Note, now time.Time) (id int, err error) {
 }
 
 // AddNoteDropping stores n and returns its id (1, 2…, shown as n1), never one used before; a state note replaces the
-// list's earlier one. At MaxNotes the oldest said or state note whose item is done goes, else the oldest said or state
-// note: returned as dropped. decided and risk notes never go: with only those left it is an error naming the count.
+// list's earlier one. At MaxNotes the state note goes: returned as dropped. decided, said and risk notes never go: with
+// only those left it is an error naming the count.
 // An over-long text or why, a said note without Until or Item, or an Item that isn't an open item is an error. The
 // list's Updated stays.
 func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, err error) {
@@ -97,13 +97,9 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 			return fmt.Errorf("no open item %d", n.Item)
 		}
 		if len(notes) >= MaxNotes {
-			droppable := func(o Note) bool { return o.Kind == NoteSaid || o.Kind == NoteState }
-			i := oldest(notes, func(o Note) bool { return o.ItemDone && droppable(o) })
+			i := slices.IndexFunc(notes, func(o Note) bool { return o.Kind == NoteState })
 			if i < 0 {
-				i = oldest(notes, droppable)
-			}
-			if i < 0 {
-				return fmt.Errorf("%d notes, all %s or %s ones, which are never dropped, so no new note fits: dev todo note drop <n> frees one", len(notes), NoteDecided, NoteRisk)
+				return fmt.Errorf("%d notes, all %s, %s or %s ones, which are never dropped, so no new note fits: dev todo note drop <n> frees one", len(notes), NoteDecided, NoteSaid, NoteRisk)
 			}
 			d := notes[i]
 			dropped, notes = &d, slices.Delete(slices.Clone(notes), i, i+1)
@@ -116,17 +112,6 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 		dropped = nil
 	}
 	return id, dropped, err
-}
-
-// oldest is the index of the earliest Added among the notes keep accepts, -1 for none.
-func oldest(notes []Note, keep func(Note) bool) int {
-	best := -1
-	for i, n := range notes {
-		if keep(n) && (best < 0 || n.Added < notes[best].Added) {
-			best = i
-		}
-	}
-	return best
 }
 
 // DropNote removes note id; one that isn't there is an error. The list's Updated stays.
