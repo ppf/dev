@@ -13,6 +13,7 @@ func TestGist(t *testing.T) {
 		{"Opróżnij kosz Sii (35 maili; ostatni: kopia)", "Opróżnij kosz Sii (36 maili; ostatni: kopia)", true},
 		{"Opróżnij kosz Sii (28 maili)", "Opróżnij kosz Sii (35 maili; ostatni: kopia)", false},
 		{"Opróżnij kosz Sii (2 maile: kopie)", "Opróżnij kosz Sii (3 maile: kopie + poprawka)", false},
+		{"Renew hosting (100 USD/month)", "Renew hosting (200 USD/month)", false},
 		{"Review 3 PRs", "Review 3 issues", false},
 		{"Review 3 contracts", "Review 3 configs", false},
 		{"Review (3 contracts)", "Review (3 configs)", false},
