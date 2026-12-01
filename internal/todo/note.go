@@ -67,8 +67,8 @@ func (s Store) AddNote(n Note, now time.Time) (id int, err error) {
 }
 
 // AddNoteDropping stores n and returns its id (1, 2…, shown as n1), never one used before; a state note replaces the
-// list's earlier one. At MaxNotes the state note goes: returned as dropped. decided, said and risk notes never go: with
-// only those left it is an error naming the count.
+// list's earlier one. At MaxNotes the state note goes, else the oldest said note whose item is done: returned as dropped.
+// decided and risk notes and live said notes never go: with only those left it is an error naming the count.
 // An over-long text or why, a said note without Until or Item, or an Item that isn't an open item is an error. The
 // list's Updated stays.
 func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, err error) {
@@ -99,7 +99,10 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 		if len(notes) >= MaxNotes {
 			i := slices.IndexFunc(notes, func(o Note) bool { return o.Kind == NoteState })
 			if i < 0 {
-				return fmt.Errorf("%d notes, all %s, %s or %s ones, which are never dropped, so no new note fits: dev todo note drop <n> frees one", len(notes), NoteDecided, NoteSaid, NoteRisk)
+				i = slices.IndexFunc(notes, func(o Note) bool { return o.Kind == NoteSaid && o.ItemDone })
+			}
+			if i < 0 {
+				return fmt.Errorf("%d notes, all %s, %s or live %s ones, which are never dropped, so no new note fits: dev todo note drop <n> frees one", len(notes), NoteDecided, NoteRisk, NoteSaid)
 			}
 			d := notes[i]
 			dropped, notes = &d, slices.Delete(slices.Clone(notes), i, i+1)

@@ -899,8 +899,9 @@ func newTodoNoteCmd(boss *string) *cobra.Command {
 		Short: "Print the boss's notes: decisions with their why, what the user said, open risks",
 		Long: fmt.Sprintf(`Notes are short dated lines a boss keeps with its list, outliving its /clear and its session: dev todo note
 decided|said|risk|state "<text>" adds one, dev todo note drop <n> removes one, without a subcommand they are printed.
-At most %d notes of at most %d characters each; a new one at the cap drops the state note and prints it. decided, said
-and risk notes are never dropped: with only those left it is refused with the count and a hint to drop one.
+At most %d notes of at most %d characters each; a new one at the cap drops the state note, else the oldest said note whose
+item is done, and prints it. decided, risk and live said notes are never dropped: with only those left it is refused
+with the count and a hint to drop one.
 decided: a choice, --why says why; said: what the user told the boss that changes the work, it needs an end (--until or --item); risk: an open risk to watch; state: the boss's standing
 state, kept off the board ("6 fixes parked for after your testing"), one per list: a new one replaces it; kept current as
 it goes (what is half-way, the next step, --why), it comes first in the boss's last-session file. Not actions (dev todo add), not
