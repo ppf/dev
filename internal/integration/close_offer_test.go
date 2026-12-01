@@ -106,6 +106,15 @@ func TestCloseOffer(t *testing.T) {
 	if _, err := own.Box.Take(); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := mb.Box.Add(inbox.Note{Worker: "boss-app", Kind: inbox.Asks, Text: "Rebase or merge?", Key: "q"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	take()
+	round("12", past)
+	check(t, "its last turn's question unanswered: none", take(), "")
+	if err := mb.Box.Forget("boss-app"); err != nil {
+		t.Fatal(err)
+	}
 
 	st, err := todo.ForPane(s.tmux, app)
 	if err != nil {

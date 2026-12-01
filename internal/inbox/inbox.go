@@ -1037,6 +1037,16 @@ func (b Box) workers() (map[string]*health, error) {
 	return s.Workers, err
 }
 
+// Unanswered reports whether worker's last turn ended asking a question not answered yet (its next prompt clears it).
+func (b Box) Unanswered(worker string) (bool, error) {
+	ws, err := b.workers()
+	if err != nil {
+		return false, err
+	}
+	h, ok := ws[worker]
+	return ok && h.Question != "", nil
+}
+
 // Pending reports whether notes wait, or a sent batch waits to be shown.
 func (b Box) Pending() (bool, error) {
 	lock, err := b.lock()

@@ -273,10 +273,17 @@ func CloseBoss(c *tmux.Client, pane string, a Agent) error {
 	return err
 }
 
-// bossClosable refuses a working, deciding or hookless boss a, or one with a session it started left.
+// bossClosable refuses a working, deciding or hookless boss a, one whose input box holds typed text (maybe the user's
+// draft), or one with a session it started left.
 func bossClosable(c *tmux.Client, a Agent) error {
 	if err := settled(c, a); err != nil {
 		return err
+	}
+	if err := a.ReadInput(c); err != nil {
+		return err
+	}
+	if a.Input != nil && !a.Input.Suggestion && strings.TrimSpace(a.Input.Text) != "" {
+		return fmt.Errorf("%s's input box holds text, maybe the user's draft: leave it to them", a.Session)
 	}
 	return noWorkers(c, a)
 }

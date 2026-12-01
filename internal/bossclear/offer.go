@@ -57,11 +57,11 @@ type offerRow struct {
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
 // has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up) and Check passes without --force: a note to the
 // manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run dev agent clear from a shell). A boss with no workers (idle ones count) and no open asks on its list
-// whose Check passes with --force is noted to its manager for a close instead, once it has rested IdleLimit, whatever
-// its context share or transcript; its early clear waits for that.
-// None for a boss without a live manager over it, a clear without a recorded transcript, or while a clear runs; a
-// stretch is marked offered only once told.
+// shows (they run dev agent clear from a shell). A boss with no workers (idle ones count), no open asks on its list
+// and no unanswered question whose Check passes with --force is noted to its manager for a close instead, once it has
+// rested IdleLimit, whatever its context share; its early clear waits for that.
+// None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
+// offered only once told.
 func Offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err := offer(c, clk, pane); err != nil {
 		return fmt.Errorf("clear offer: %w", err)
@@ -99,8 +99,8 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if st != agent.Idle && (st != agent.Waiting || agent.Deciding(st, r.WaitingFor)) {
 		return nil
 	}
-	// A boss's close needs no context share or transcript; a clear does (unset: no dev statusline, or no hook yet)
-	mayClose := !manager && idle >= IdleLimit
+	// A boss's close needs no context share; a clear does (unset: no dev statusline). Both need the hook's transcript
+	mayClose := !manager && idle >= IdleLimit && r.Transcript != ""
 	mayClear, early := false, false
 	if r.Context != "" && r.Transcript != "" {
 		used, err := strconv.Atoi(r.Context)
@@ -143,20 +143,18 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
+	checked := func() error {
+		_, err := c.Run("set-option", "-p", "-t", r.Pane, OptChecked, r.Since+" "+strconv.FormatInt(now.Unix(), 10))
+		return err
+	}
 	closable := false
 	if !manager {
-		owned, err := startedBy(c, a)
-		if err != nil {
+		if closable, err = closeFree(c, a, m, now); err != nil {
 			return err
 		}
-		asks, err := hasOpenAsk(c, a, now)
-		if err != nil {
-			return err
-		}
-		closable = len(owned) == 0 && !asks
 		// Read captures screens: skipped while there is nothing to offer (a close not due yet waits for its stretch)
 		if closable && !mayClose || !closable && !mayClear {
-			return nil
+			return checked()
 		}
 	}
 	b, workers, err := Read(c, a, now)
@@ -168,8 +166,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	offerClose := closable && mayClose
 	offerClear := !closable && mayClear && Check(b, workers, false) == nil
 	if !offerClose && !offerClear {
-		_, err := c.Run("set-option", "-p", "-t", r.Pane, OptChecked, r.Since+" "+strconv.FormatInt(now.Unix(), 10))
-		return err
+		return checked()
 	}
 	switch {
 	case offerClose:
@@ -197,6 +194,20 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 // clearText is why a clear is offered.
 func clearText(idle time.Duration, context int) string {
 	return fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), context)
+}
+
+// closeFree reports boss a, under manager m, free of what its close would lose: no session it started, no open ask on
+// its list, no question its last turn ended on left unanswered.
+func closeFree(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (bool, error) {
+	owned, err := startedBy(c, a)
+	if err != nil || len(owned) > 0 {
+		return false, err
+	}
+	if asks, err := hasOpenAsk(c, a, now); err != nil || asks {
+		return false, err
+	}
+	asking, err := m.Box.Unanswered(a.Session)
+	return !asking, err
 }
 
 // hasOpenAsk reports whether boss a's list holds an open ask, not a test item's: a closed boss's can't be answered until
