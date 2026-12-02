@@ -35,11 +35,11 @@ func TestViewRenderGolden(t *testing.T) {
 			lines: []string{
 				" \x1b[38;2;192;163;110m\x1b[1mSESSIONS\x1b[0m                           \x1b[38;2;192;163;110m\x1b[1m+\x1b[0m",
 				"",
-				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;114;113;105mapi\x1b[0m \x1b[38;2;84;84;109m──────────────────────────────\x1b[0m",
+				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;224;112;192mapi\x1b[0m \x1b[38;2;84;84;109m──────────────────────────────\x1b[0m",
 				"  \x1b[38;2;192;163;110m●\x1b[0m gamma                    \x1b[38;2;114;113;105m main\x1b[0m  \x1b[38;2;84;84;109m×\x1b[0m",
 				"    \x1b[38;2;114;113;105mworking · Fix login\x1b[0m",
 				"",
-				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;114;113;105mweb\x1b[0m \x1b[38;2;84;84;109m──────────────────────────────\x1b[0m",
+				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;168;220;239mweb\x1b[0m \x1b[38;2;84;84;109m──────────────────────────────\x1b[0m",
 				"  \x1b[38;2;228;104;118m●\x1b[0m \x1b[1malpha\x1b[0m \x1b[38;2;114;113;105m feature/very-long-branc…\x1b[0m \x1b[38;2;84;84;109m×\x1b[0m",
 				"    \x1b[38;2;228;104;118mwaiting\x1b[0m",
 				"  \x1b[38;2;84;84;109m○\x1b[0m beta                            \x1b[38;2;84;84;109m×\x1b[0m",
@@ -62,7 +62,7 @@ func TestViewRenderGolden(t *testing.T) {
 			lines: []string{
 				" \x1b[38;2;192;163;110m\x1b[1mSESSIONS\x1b[0m",
 				"",
-				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;114;113;105mweb\x1b[0m \x1b[38;2;84;84;109m────\x1b[0m",
+				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;168;220;239mweb\x1b[0m \x1b[38;2;84;84;109m────\x1b[0m",
 				"  \x1b[38;2;192;163;110m●\x1b[0m alpha",
 				"    \x1b[38;2;114;113;105mworking …\x1b[0m",
 				"\x1b[48;2;42;42;55m  \x1b[38;2;84;84;109m○\x1b[0m\x1b[48;2;42;42;55m \x1b[1mbeta\x1b[0m\x1b[48;2;42;42;55m      \x1b[0m",
@@ -80,11 +80,11 @@ func TestViewRenderGolden(t *testing.T) {
 			lines: []string{
 				" \x1b[38;2;192;163;110m\x1b[1mSESSIONS\x1b[0m       \x1b[38;2;192;163;110m\x1b[1m+\x1b[0m",
 				"",
-				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;114;113;105maverylonggrou…\x1b[0m \x1b[38;2;84;84;109m─\x1b[0m",
+				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;242;166;216maverylonggrou…\x1b[0m \x1b[38;2;84;84;109m─\x1b[0m",
 				"\x1b[48;2;42;42;55m  \x1b[38;2;84;84;109m○\x1b[0m\x1b[48;2;42;42;55m one         \x1b[38;2;228;104;118m×\x1b[0m\x1b[48;2;42;42;55m   \x1b[0m",
 				"\x1b[48;2;42;42;55m    \x1b[38;2;84;84;109mno agent\x1b[0m\x1b[48;2;42;42;55m        \x1b[0m",
 				"",
-				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;114;113;105mshort\x1b[0m \x1b[38;2;84;84;109m────────\x1b[0m",
+				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;168;220;239mshort\x1b[0m \x1b[38;2;84;84;109m────────\x1b[0m",
 				"  \x1b[38;2;84;84;109m○\x1b[0m two         \x1b[38;2;84;84;109m×\x1b[0m",
 				"    \x1b[38;2;84;84;109mno agent\x1b[0m",
 				"",
@@ -110,7 +110,7 @@ func TestViewRenderGolden(t *testing.T) {
 			lines: []string{
 				" \x1b[38;2;192;163;110m\x1b[1mSESSIONS\x1b[0m                           \x1b[38;2;192;163;110m\x1b[1m+\x1b[0m",
 				"",
-				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;114;113;105mweb\x1b[0m \x1b[38;2;84;84;109m──────────────────────────────\x1b[0m",
+				" \x1b[38;2;84;84;109m─\x1b[0m \x1b[38;2;168;220;239mweb\x1b[0m \x1b[38;2;84;84;109m──────────────────────────────\x1b[0m",
 				"\x1b[48;2;42;42;55m  \x1b[38;2;84;84;109m○\x1b[0m\x1b[48;2;42;42;55m \x1b[1malpha\x1b[0m\x1b[48;2;42;42;55m                           \x1b[38;2;228;104;118m×\x1b[0m\x1b[48;2;42;42;55m   \x1b[0m",
 				" \x1b[38;2;84;84;109mj/k ⏎  d new  x kill  r ren  q back\x1b[0m",
 			},
@@ -192,7 +192,7 @@ func TestViewWideRunes(t *testing.T) {
 		}
 	}
 	// Cut at 33 of 34 columns, as a wide rune doesn't fit the last one: |40-7-33| = 0 dashes
-	if want := " " + faint + "─" + reset + " " + muted + "グループ名がとても長いグループで…" + reset + " " + faint + reset; f.lines[2] != want {
+	if want := " " + faint + "─" + reset + " " + ProjectColourOf("グループ名がとても長いグループですね").ANSI() + "グループ名がとても長いグループで…" + reset + " " + faint + reset; f.lines[2] != want {
 		t.Errorf("rule = %q, want %q", f.lines[2], want)
 	}
 }
@@ -904,7 +904,7 @@ func TestViewProjectGroup(t *testing.T) {
 	if n := listLines(Order(ss), nil); n != len(want) {
 		t.Errorf("listLines = %d, render drew %d", n, len(want))
 	}
-	if l := f.lines[f.header+6]; !strings.HasPrefix(l, faint+"┌─"+reset+" "+muted+"shop-agent") {
+	if l := f.lines[f.header+6]; !strings.HasPrefix(l, faint+"┌─"+reset+" "+ProjectColourOf("shop-agent").ANSI()+"shop-agent") {
 		t.Errorf("group header colour: %q", l)
 	}
 }
@@ -1022,5 +1022,28 @@ func TestViewGroupsError(t *testing.T) {
 	lines := m.render().lines
 	if got := ansi.Strip(lines[len(lines)-1]); !strings.Contains(got, "project groups not read: config") {
 		t.Errorf("bottom row = %q", got)
+	}
+}
+
+// Group headers take their project's colour, a project inside a group of projects its group's; MANAGER stays gold.
+func TestViewGroupHeaderColours(t *testing.T) {
+	ss := managerSessions()
+	ss = append(ss,
+		Session{Name: "boss-storefront", Group: "storefront", Parent: "shop-agent", ID: "$50", Boss: true, StartedBy: "manager"},
+		Session{Name: "boss-zeta", Group: "zeta", ID: "$51", Boss: true, StartedBy: "manager"})
+	f, _ := managerFrame(40, 60, ss)
+	shop, zeta, own := ProjectColourOf("shop-agent").ANSI(), ProjectColourOf("zeta").ANSI(), ProjectColourOf("storefront").ANSI()
+	if shop == own || shop == zeta {
+		t.Fatalf("colours must differ: shop %q, storefront %q, zeta %q", shop, own, zeta)
+	}
+	for _, want := range []string{
+		faint + "┌─" + reset + " " + gold + bold + "MANAGER" + reset,
+		faint + "├─" + reset + " " + shop + "shop-agent" + reset,
+		faint + "│ ├─" + reset + " " + shop + "storefront" + reset,
+		faint + "├─" + reset + " " + zeta + "zeta" + reset,
+	} {
+		if !slices.ContainsFunc(f.lines, func(l string) bool { return strings.HasPrefix(l, want) }) {
+			t.Errorf("no header line starts %q in\n%s", want, strings.Join(f.lines, "\n"))
+		}
 	}
 }
