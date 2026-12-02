@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -247,9 +248,10 @@ func listLines(sessions []Session, lists map[string]ListCount) int {
 // head is a divider line above sessions[i]: a group's, a manager's, a boss's group inside a manager's, or a group of
 // projects' (projects.toml's group) and its projects'.
 type head struct {
-	label string
-	kind  headKind
-	gap   bool // a blank line goes first
+	label   string
+	kind    headKind
+	gap     bool   // a blank line goes first
+	project string // whose board colour the label takes: the group's, else the project's; line() overrides it for a manager's
 }
 
 type headKind int
@@ -262,11 +264,21 @@ const (
 	headNested                  // │ ├─ label ───, a project inside a group of projects inside a manager's group
 )
 
-// headsFor are the dividers above sessions[i], if any: a manager's group has one header, then a divider each time its
+// headsFor is rawHeadsFor's dividers, each tagged with its row's project for its colour.
+func headsFor(sessions []Session, i int) []head {
+	heads := rawHeadsFor(sessions, i)
+	project := cmp.Or(sessions[i].Parent, sessions[i].Group)
+	for j := range heads {
+		heads[j].project = project
+	}
+	return heads
+}
+
+// rawHeadsFor are the dividers above sessions[i], if any: a manager's group has one header, then a divider each time its
 // boss's group changes; a group of projects (Parent) has its own header, then one per project, by its SubLabel (nested
 // one step inside a manager's group); other rows get one per group, and one right after a manager's group or a group of
 // projects.
-func headsFor(sessions []Session, i int) []head {
+func rawHeadsFor(sessions []Session, i int) []head {
 	s := sessions[i]
 	parent := []head{{label: s.Parent, kind: headParent, gap: i > 0}, {label: SubLabel(s.Group, s.Parent), kind: headSub}}
 	if i == 0 {
@@ -314,6 +326,9 @@ func ownRow(sessions []Session, i int) bool {
 
 func (h head) line(width int) string {
 	start, colour := " "+faint+"─"+reset, muted
+	if h.project != "" {
+		colour = ProjectColourOf(h.project).ANSI()
+	}
 	switch h.kind {
 	case headManager:
 		start, colour = faint+"┌─"+reset, gold+bold
