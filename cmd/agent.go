@@ -858,8 +858,12 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 		if _, err := resolveKind(cmd, a.Project, selector.Request{Kind: kind}); err != nil {
 			return err
 		}
-		// No agents entry: Claude's options only, read as a start without --agent
-		res, err := selector.Resolve(selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override})
+		// No agents entry: Claude's options only, the flags read as a plain start reads them
+		r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
+		if cmd.Flags().Changed("agent") {
+			r.Agent = agent.Claude
+		}
+		res, err := selector.Resolve(r)
 		if err != nil {
 			return err
 		}

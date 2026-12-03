@@ -61,8 +61,8 @@ func TestSelectorStart(t *testing.T) {
 	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
 	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
 		"1 ❌ claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
-	took := start("--from", "plain-w2", "--kind", "scoped-code", "--item", "8")
-	check(t, "takeover on the row's Claude option", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude sonnet medium")
+	took := start("--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8")
+	check(t, "takeover's --agent and --effort reach another model of the row", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude fable medium")
 	start("plain", "w3", "--model", "haiku")
 	if _, errOut, status := devAgent(env, "", "close", "plain-w3"); status != "0" {
 		t.Fatalf("❌ close plain-w3: exit %s: %s", status, errOut)
@@ -95,7 +95,7 @@ func TestSelectorStart(t *testing.T) {
 		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
 		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=0 reused=true",
 		"close plain-w2     pick= item=0 reused=false delivered=false",
-		"takeover plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
+		"takeover plain-w2 hardest claude fable medium pick=claude item=8 reused=false",
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",
 		"close plain-w3     pick= item=0 reused=false delivered=true",
 	}, "\n"))
