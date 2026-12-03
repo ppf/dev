@@ -236,7 +236,7 @@ function sectionLabel(p) {
     if (!p.startsWith(l + ':')) continue;
     const rest = p.slice(l.length + 1);
     if (rest && !/^[ \n]/.test(rest)) continue;
-    const text = rest.replace(/^[ \n]+/, '');
+    const text = rest.replace(/^ */, '').replace(/^\n/, '');
     if (text) return [l, text];
   }
   return ['', p];

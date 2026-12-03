@@ -29,6 +29,8 @@
     {"label": "Stan", "text": "b"}]},
   {"name": "not a label: other case, no space, empty, indented, unknown", "in": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z", "want": [
     {"label": "", "text": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z"}]},
+  {"name": "label alone, an indented line under it keeps its indent", "in": "Po co:\n  - sub\n- two", "want": [
+    {"label": "Po co", "text": "  - sub\n- two"}]},
   {"name": "CRLF line ends", "in": "Why: a\r\n\r\nB\r\n", "want": [
     {"label": "Why", "text": "a"},
     {"label": "", "text": "B"}]},

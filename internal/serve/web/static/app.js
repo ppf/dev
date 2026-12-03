@@ -846,15 +846,17 @@ function details(text, apart = true) {
 function detailsBlock(text) {
   const parts = sections(text);
   if (!parts.some(p => p.label)) return details(text);
+  // The plain part holding the details' first line, which stands apart (a draft's state), wherever Stan moved it
+  const lead = !sectionLabel(paragraphs(text)[0])[0] && parts.find(p => !p.label);
   const out = [];
-  for (const [i, p] of parts.entries()) {
+  for (const p of parts) {
     if (!p.label) {
-      out.push(details(p.text, i === 0)); // only the details' own first line stands apart
+      out.push(details(p.text, p === lead));
       continue;
     }
     if (out[out.length - 1]?.tagName !== 'DL') out.push(el('dl', { class: 'secs' }));
     const stan = p.label === 'Stan' || p.label === 'Status';
-    out[out.length - 1].append(el('div', { class: stan ? 'stan' : null }, el('dt', null, p.label), el('dd', null, details(p.text, false))));
+    out[out.length - 1].append(el('div', { class: stan ? 'stan' : '' }, el('dt', null, p.label), el('dd', null, details(p.text, false))));
   }
   return el('div', { class: 'sections' }, out);
 }
@@ -966,7 +968,10 @@ function item(boss, id, at) {
   const { list, it } = x, k = key(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), statusWord(it), close)];
+  // The column the card is in, then its status when that says more (the facts have no Status row)
+  const col = titleOf(columnOf(x)), same = !it.start_late && wordOf(statusOf(it)) === col.toLowerCase();
+  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'),
+    el('span', null, same ? col : col + ' ·'), !same && statusWord(it), close)];
   if (needsYou(x)) out.push(flag(it));
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));

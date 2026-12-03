@@ -59,7 +59,8 @@ func sectionLabel(p string) (string, string) {
 		if !ok || rest != "" && rest[0] != ' ' && rest[0] != '\n' {
 			continue
 		}
-		if text := strings.TrimLeft(rest, " \n"); text != "" {
+		// A text on the label's next line keeps that line's indent
+		if text := strings.TrimPrefix(strings.TrimLeft(rest, " "), "\n"); text != "" {
 			return l, text
 		}
 	}

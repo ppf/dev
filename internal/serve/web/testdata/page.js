@@ -391,6 +391,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const person = (extra = {}) => ({ id: 19, text: 'Ask', status: 'waiting', status_on: 'Alicja Serafin', on: 'Alicja Serafin', waiting_for: 'Alicja Serafin', column: 'waiting',
     assignee: { kind: 'boss', name: 'boss-vitay' }, ...extra });
   const live = await rowsOf('boss-vitay', [person()], false);
+  const waitHead = textOf(run("item('boss-vitay', 19)")[0]);
+  check('the sheet header says a status the column says once: ' + waitHead, waitHead.endsWith('#19 ·Waiting×'));
   check('waiting on a person, live boss: ' + JSON.stringify(live), !('Status' in live) && live['Waiting for'] === 'Alicja Serafin' && live['Follows up'] === 'boss-vitay' && !('On' in live) && live.List === 'boss-vitay');
   const shut = await rowsOf('boss-vitay', [person({ status: 'boss closed', check: { kind: 'boss closed' } })], true);
   check('waiting on a person, closed boss: ' + JSON.stringify(shut), !('Status' in shut) && shut['Waiting for'] === 'Alicja Serafin' && shut['Follows up'] === 'no one (boss-vitay is closed)' && !('On' in shut) && !('Check' in shut) && shut.List === 'boss-vitay (closed)');
@@ -406,6 +408,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('waiting on a person, status not waiting: ' + JSON.stringify(stillWaiting), !('Status' in stillWaiting) && stillWaiting['Waiting for'] === 'Alicja Serafin');
   const lateStart = await rowsOf('boss-a', [{ id: 9, text: 'Go', status: 'starting', status_on: 'boss-a', column: 'progress', start_late: true, assignee: { kind: 'boss', name: 'boss-a' } }], false);
   check('a start not picked up: ' + JSON.stringify(lateStart), !('Status' in lateStart));
+  const head = textOf(run("item('boss-a', 9)")[0]);
+  check('the sheet header says the column, then a status that adds to it: ' + head, head.endsWith('#9 ·In progress ·start not picked up×'));
   const waitsOnWorker = await rowsOf('boss-a', [{ id: 10, text: 'Fix', status: 'waiting', status_on: 'dev-x', waiting_for: 'Carl', column: 'progress', session: { name: 'dev-x' }, assignee: { kind: 'worker', name: 'dev-x', running: true } }], false);
   check('waiting_for on a worker keeps On: ' + JSON.stringify(waitsOnWorker), waitsOnWorker.On === 'dev-x' && !('Waiting for' in waitsOnWorker));
   const mineRows = await rowsOf('boss-a', [{ id: 6, text: 'Mine', status: 'yours', column: 'todo', assignee: { kind: 'you' }, check: { kind: 'merged', pr: 12 } }], false);
@@ -416,6 +420,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const secLabels = walk(secs, n => n.tag === 'dt').map(textOf);
   check('sections: ' + JSON.stringify(secLabels), secs.className === 'sections' && JSON.stringify(secLabels) === '["Stan","Po co"]'
     && walk(secs, n => n.className === 'details').length === 3);
+  const drafted = run("detailsBlock('Draft ready, not sent\\nDear Jan\\n\\nStan: waiting')").children;
+  check('sections: the first line stands apart after Stan moved up', drafted[0].tag === 'dl' && walk(drafted[1], n => n.tag === 'p').length === 2);
   check('no label: details alone', run("detailsBlock('Sent.\\n\\nWhy: ')").className === 'details');
   const grouped = run("detailsBlock('Why: a\\n\\nDue: b\\n\\nplain\\nnext\\n\\nRecord: c\\nd')").children;
   check('sections: adjacent rows one list, plain text between lists: ' + grouped.map(c => c.tag + '.' + c.className),
