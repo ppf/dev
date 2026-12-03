@@ -853,7 +853,8 @@ function detailsBlock(text) {
       continue;
     }
     if (out[out.length - 1]?.tagName !== 'DL') out.push(el('dl', { class: 'secs' }));
-    out[out.length - 1].append(el('div', { class: /^(Stan|Status)$/.test(p.label) ? 'stan' : null }, el('dt', null, p.label), el('dd', null, details(p.text))));
+    const stan = p.label === 'Stan' || p.label === 'Status';
+    out[out.length - 1].append(el('div', { class: stan ? 'stan' : null }, el('dt', null, p.label), el('dd', null, details(p.text))));
   }
   return el('div', { class: 'sections' }, out);
 }

@@ -214,8 +214,7 @@ const SECTION_LABELS = ['Stan', 'Po co', 'Gotowe, gdy', 'Termin', 'Rekord', 'Sta
 // adjacent plain paragraphs (label '') joined back into one.
 function sections(details) {
   const stan = [], rest = [];
-  const paras = details.split('\n').map(l => l.replace(/[ \t\r]+$/, '')).join('\n').split(/\n{2,}/).map(p => p.replace(/^\n+|\n+$/g, '')).filter(Boolean);
-  for (const p of paras) {
+  for (const p of paragraphs(details)) {
     const [label, text] = sectionLabel(p);
     const last = rest[rest.length - 1];
     if (label === 'Stan' || label === 'Status') stan.push({ label, text });
@@ -225,11 +224,19 @@ function sections(details) {
   return [...stan, ...rest];
 }
 
+// paragraphs are text's blank-line separated paragraphs, their line ends trimmed.
+function paragraphs(text) {
+  const trimmed = text.split('\n').map(l => l.replace(/[ \t\r]+$/, '')).join('\n');
+  return trimmed.split(/\n{2,}/).map(p => p.replace(/^\n+|\n+$/g, '')).filter(Boolean);
+}
+
 // sectionLabel is paragraph p's label and the text after it; '' and p for one with none.
 function sectionLabel(p) {
   for (const l of SECTION_LABELS) {
-    const rest = p.startsWith(l + ':') ? p.slice(l.length + 1) : null;
-    const text = rest !== null && (!rest || /^[ \n]/.test(rest)) && rest.replace(/^[ \n]+/, '');
+    if (!p.startsWith(l + ':')) continue;
+    const rest = p.slice(l.length + 1);
+    if (rest && !/^[ \n]/.test(rest)) continue;
+    const text = rest.replace(/^[ \n]+/, '');
     if (text) return [l, text];
   }
   return ['', p];
