@@ -70,8 +70,7 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request) (select
 	return res, nil
 }
 
-// logStart writes a start's (or takeover's) line to the selector log: its kind ("none" without --kind), what
-// started, the table's pick and override with one; a failed write is only a warning, the start stands.
+// logStart writes a start's (or takeover's) line to the selector log; a failed write only warns, the start stands.
 func logStart(cmd *cobra.Command, e selector.Entry, sel *selector.Result, agentCmd string, start agent.Start) {
 	e.Kind, e.Agent, e.Model, e.Effort = "none", agentCmd, start.Model, start.Effort
 	if sel != nil {

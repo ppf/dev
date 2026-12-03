@@ -4,6 +4,7 @@ package selector
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -39,8 +40,7 @@ type Row struct {
 	Options []Option
 }
 
-// Table is the one table every project's workers start by (agent-selector report, 3.12; the user's picks
-// #520-#522). Every row has a Claude option, so every project has a pick.
+// Table is the one table every project's workers start by. Every row has a Claude option, so every project has a pick.
 var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
 		[]Option{{"claude", "opus", "medium"}}},
@@ -123,6 +123,12 @@ func Resolve(r Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	if r.Agent != "" && !slices.Contains(allowed, r.Agent) {
+		return Result{}, fmt.Errorf("the project doesn't allow %s (its agents entry in projects.toml allows %s): not even with --override", r.Agent, strings.Join(allowed, ", "))
+	}
+	if r.Override != "" && strings.TrimSpace(r.Override) == "" {
+		return Result{}, errors.New("--override needs a reason")
+	}
 	var opts []Option
 	for _, o := range row.Options {
 		if slices.Contains(allowed, o.Agent) {
@@ -130,21 +136,15 @@ func Resolve(r Request) (Result, error) {
 		}
 	}
 	res := Result{Kind: r.Kind, Pick: opts[0], Start: opts[0], Alternatives: opts[1:], Allowed: allowed, What: row.What}
-	if r.Agent != "" && !slices.Contains(allowed, r.Agent) {
-		return Result{}, fmt.Errorf("the project doesn't allow %s (its agents entry in projects.toml allows %s): not even with --override", r.Agent, strings.Join(allowed, ", "))
-	}
-	if r.Override != "" && strings.TrimSpace(r.Override) == "" {
-		return Result{}, fmt.Errorf("--override needs a reason")
-	}
 	if r.Agent == "" && r.Model == "" && r.Effort == "" {
 		if r.Override != "" {
 			return Result{}, fmt.Errorf("--override goes with --agent, --model or --effort outside the %s row", r.Kind)
 		}
 		return res, nil
 	}
-	agent := cmp.Or(r.Agent, res.Pick.Agent)
+	given := Option{Agent: cmp.Or(r.Agent, res.Pick.Agent), Model: r.Model, Effort: r.Effort}
 	match := slices.IndexFunc(opts, func(o Option) bool {
-		return o.Agent == agent && (r.Model == "" || o.Model == r.Model) && (r.Effort == "" || o.Effort == r.Effort)
+		return o.Agent == given.Agent && (r.Model == "" || o.Model == r.Model) && (r.Effort == "" || o.Effort == r.Effort)
 	})
 	switch {
 	case match >= 0 && r.Override != "":
@@ -154,10 +154,10 @@ func Resolve(r Request) (Result, error) {
 		return res, nil
 	case r.Override == "":
 		return Result{}, fmt.Errorf("%s is outside the %s row for this project (%s): pick one of them, or pass --override \"<why>\"",
-			Option{agent, r.Model, r.Effort}, r.Kind, joinOptions(opts))
+			given, r.Kind, joinOptions(opts))
 	}
-	res.Start = Option{Agent: agent, Model: r.Model, Effort: r.Effort}
-	if k := slices.IndexFunc(row.Options, func(o Option) bool { return o.Agent == agent }); k >= 0 {
+	res.Start = given
+	if k := slices.IndexFunc(row.Options, func(o Option) bool { return o.Agent == given.Agent }); k >= 0 {
 		res.Start.Model = cmp.Or(r.Model, row.Options[k].Model)
 		res.Start.Effort = cmp.Or(r.Effort, row.Options[k].Effort)
 	}
