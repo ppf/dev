@@ -207,6 +207,12 @@ func sleeper(t *testing.T, name string) string {
 // codexStub is a codex that prints a two-model catalog for codex debug models and otherwise sleeps, as sleeper.
 func codexStub(t *testing.T) string {
 	t.Helper()
+	return codexStubWith(t, `{"models":[{"slug":"gpt-a","supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]},{"slug":"gpt-b","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}`)
+}
+
+// codexStubWith is codexStub printing catalog for debug models.
+func codexStubWith(t *testing.T, catalog string) string {
+	t.Helper()
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "main.go"), `package main
 
@@ -219,7 +225,7 @@ import (
 
 func main() {
 	if strings.Join(os.Args[1:], " ") == "debug models" {
-		fmt.Println(`+"`"+`{"models":[{"slug":"gpt-a","supported_reasoning_levels":[{"effort":"low"},{"effort":"ultra"}]},{"slug":"gpt-b","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"}]}]}`+"`"+`)
+		fmt.Println(`+"`"+catalog+"`"+`)
 		return
 	}
 	time.Sleep(time.Hour)

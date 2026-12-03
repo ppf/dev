@@ -1,0 +1,61 @@
+package selector
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ppf/dev/internal/config"
+)
+
+// Entry is one line of the selector log ($XDG_STATE_HOME/dev/selector.jsonl), for the daily analysis to judge the
+// table by: a worker's start, takeover (--from), close, or rate limit.
+type Entry struct {
+	Time    time.Time `json:"time"`
+	Event   string    `json:"event"` // start, takeover, close, rate_limit
+	Session string    `json:"session"`
+	Project string    `json:"project,omitempty"`
+	// Kind is a start's or takeover's --kind, "none" without one
+	Kind     string  `json:"kind,omitempty"`
+	Agent    string  `json:"agent,omitempty"`
+	Model    string  `json:"model,omitempty"`
+	Effort   string  `json:"effort,omitempty"`
+	Pick     *Option `json:"pick,omitempty"` // with --kind, the table's pick (a takeover's: the row's first Claude option)
+	Override string  `json:"override,omitempty"`
+	Item     int     `json:"item,omitempty"`
+	// Reused is a start that found the session running and started nothing
+	Reused bool `json:"reused,omitempty"`
+	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a
+	// --from takeover's close, which don't check it
+	Delivered *bool `json:"delivered,omitempty"`
+	// Lost is how many commits on no remote a --local --force close lost
+	Lost int `json:"lost,omitempty"`
+}
+
+// Log appends e, stamped now when it has no time, to the selector log.
+func Log(e Entry) error {
+	if e.Time.IsZero() {
+		e.Time = time.Now()
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	dir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "selector.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	return f.Close()
+}

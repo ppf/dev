@@ -1,0 +1,102 @@
+//go:build integration
+
+package integration
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// dev agent start --kind starts the table's pick for the project: Codex where its agents entry allows codex, Claude
+// where it has none, refusing codex there; a reused session, a --from takeover, a start without --kind and a close
+// each write their line to the selector log.
+func TestSelectorStart(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	stubs := filepath.SplitList(d.path)[0]
+	if err := os.Remove(filepath.Join(stubs, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	agentStub(t, stubs, "claude")
+	if err := os.Rename(codexStubWith(t, `{"models":[{"slug":"gpt-6.2-sol","supported_reasoning_levels":[{"effort":"medium"}]}]}`), filepath.Join(stubs, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	pilot, plain := newRepo(t, "", ""), newRepo(t, "", "")
+	config := t.TempDir()
+	writeFile(t, filepath.Join(config, "dev/projects.toml"), fmt.Sprintf(
+		"[[project]]\nname = \"pilot\"\npath = %q\nagents = [\"codex\"]\n\n[[project]]\nname = \"plain\"\npath = %q\n", pilot, plain))
+	d.T("new-session", "-d", "-s", "coord", "sleep 600")
+	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
+	coord := d.T("display", "-t", "=coord:", "-p", "#{pane_id}")
+	env := d.scriptEnv(append(gitEnv, "XDG_CONFIG_HOME="+config, "TMUX_PANE="+coord)...)
+	start := func(args ...string) map[string]any {
+		t.Helper()
+		out, errOut, status := devAgent(env, "", append([]string{"start", "--json", "--timeout", "10s"}, args...)...)
+		var a map[string]any
+		if err := json.Unmarshal([]byte(out), &a); status != "0" || err != nil {
+			t.Fatalf("❌ start %q: exit %s, %v: %s", args, status, err, errOut)
+		}
+		return a
+	}
+
+	w1 := start("pilot", "w1", "--kind", "scoped-code", "--item", "7")
+	check(t, "pilot's pick", fmt.Sprint(w1["agent"], " ", w1["model"], " ", w1["effort"]), "Codex gpt-6.2-sol medium")
+	if args := agentArgs(t, d, fmt.Sprint(w1["pane"])); !strings.Contains(args, "codex -m gpt-6.2-sol -c model_reasoning_effort=medium") {
+		t.Errorf("❌ codex not started with the pick: %q", args)
+	}
+	_, errOut, status := devAgent(env, "", "start", "plain", "w2", "--kind", "scoped-code", "--agent", "codex", "--override", "why")
+	check(t, "codex refused without an agents entry", status+" "+errOut,
+		"1 ❌ plain: the project doesn't allow codex (its agents entry in projects.toml allows claude): not even with --override\n")
+	w2 := start("plain", "w2", "--kind", "scoped-code", "--item", "8")
+	check(t, "plain's pick", fmt.Sprint(w2["agent"], " ", w2["model"], " ", w2["effort"]), "Claude sonnet medium")
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature")
+	check(t, "reused session against another pick", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--model", "opus")
+	check(t, "reused session against another pick's flags", status+" "+errOut,
+		"1 ❌ --kind feature picks claude opus medium: session pilot-w1 was started with --model gpt-6.2-sol, not opus: --model and --effort only apply to a new session\n")
+	start("pilot", "w1", "--kind", "scoped-code")
+	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
+	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
+		"1 ❌ claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
+	took := start("--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8")
+	check(t, "takeover's --agent and --effort reach another model of the row", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude fable medium")
+	start("plain", "w3", "--model", "haiku")
+	if _, errOut, status := devAgent(env, "", "close", "plain-w3"); status != "0" {
+		t.Fatalf("❌ close plain-w3: exit %s: %s", status, errOut)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var e struct {
+			Event, Session, Kind, Agent, Model, Effort string
+			Pick                                       struct{ Agent string }
+			Item                                       int
+			Reused                                     bool
+			Delivered                                  *bool
+		}
+		if err := json.Unmarshal([]byte(l), &e); err != nil {
+			t.Fatalf("❌ log line %q: %v", l, err)
+		}
+		line := fmt.Sprintf("%s %s %s %s %s %s pick=%s item=%d reused=%v", e.Event, e.Session, e.Kind, e.Agent, e.Model, e.Effort, e.Pick.Agent, e.Item, e.Reused)
+		if e.Delivered != nil {
+			line += fmt.Sprintf(" delivered=%v", *e.Delivered)
+		}
+		lines = append(lines, line)
+	}
+	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
+		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=7 reused=false",
+		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
+		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=0 reused=true",
+		"close plain-w2     pick= item=0 reused=false delivered=false",
+		"takeover plain-w2 hardest claude fable medium pick=claude item=8 reused=false",
+		"start plain-w3 none claude haiku  pick= item=0 reused=false",
+		"close plain-w3     pick= item=0 reused=false delivered=true",
+	}, "\n"))
+}

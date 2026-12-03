@@ -77,8 +77,8 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`A mockup (or other HTML file) the user must look at to answer an ask is opened in Chrome on the Mac by default, ` +
 	`without asking, once, by you in the turn you put the ask: open -a "Google Chrome" <file>; the ask's context says ` +
 	`"opened in Chrome". A worker never opens it for the user; without open (not on the Mac's desktop), say so in the ask. ` +
-	`Pass --model and --effort on every dev agent start of a Claude worker, chosen by the table in the dev-agents skill ` +
-	`(Model and effort): without them it runs the user's default, their most expensive setup. Ask the user with dev todo ` +
+	`Pass --kind on every dev agent start of a worker, and --item <n> for the to do item it works on: you classify the ` +
+	`work, dev picks agent, model and effort from its one table (the dev-agents skill's Model and effort). Ask the user with dev todo ` +
 	`ask before every use of ultracode, a word that makes a worker run a workflow of many agents (the rule is ` +
 	`in that section too). The pane on your right previews every worker. ` +
 	`Your workers (child sessions) are ` + "`dev agent list --mine`" + `; the other dev sessions are the user's own, so ` +
