@@ -1,0 +1,46 @@
+[
+  {"name": "none", "in": "", "want": null},
+  {"name": "no labels: one plain part as written", "in": "Draft ready, not sent\nSecond line.\n\n- attach the PDF", "want": [
+    {"label": "", "text": "Draft ready, not sent\nSecond line.\n\n- attach the PDF"}]},
+  {"name": "labels, Stan first, plain text after them", "in": "Po co: the doc and the diagram differ.\n\nStan: Sent 26.11 to Jan.\nOnly the proxy answered.\n\nGotowe, gdy: he answers.\n\nTermin: nie padł.\n\nRekord: architecture/calls/x.md\n\nPytanie: is it a VPN?", "want": [
+    {"label": "Stan", "text": "Sent 26.11 to Jan.\nOnly the proxy answered."},
+    {"label": "Po co", "text": "the doc and the diagram differ."},
+    {"label": "Gotowe, gdy", "text": "he answers."},
+    {"label": "Termin", "text": "nie padł."},
+    {"label": "Rekord", "text": "architecture/calls/x.md"},
+    {"label": "", "text": "Pytanie: is it a VPN?"}]},
+  {"name": "a plain paragraph after a section: the rest is plain (a draft keeps its own labels)", "in": "Stan: Draft ready, not sent\n\nDzień dobry,\n\nTermin: piątek.\n\nStatus: ok", "want": [
+    {"label": "Stan", "text": "Draft ready, not sent"},
+    {"label": "", "text": "Dzień dobry,\n\nTermin: piątek.\n\nStatus: ok"}]},
+  {"name": "plain before the first section: labels still read, Stan moved up", "in": "Sent 26.11 to Jan.\n\nPo co: x\n\nStan: y", "want": [
+    {"label": "Stan", "text": "y"},
+    {"label": "", "text": "Sent 26.11 to Jan."},
+    {"label": "Po co", "text": "x"}]},
+  {"name": "English labels", "in": "Why: so it ships.\n\nDone when: merged.\n\nDue: Fri.\n\nRecord: a.md\n\nStatus: draft ready", "want": [
+    {"label": "Status", "text": "draft ready"},
+    {"label": "Why", "text": "so it ships."},
+    {"label": "Done when", "text": "merged."},
+    {"label": "Due", "text": "Fri."},
+    {"label": "Record", "text": "a.md"}]},
+  {"name": "label only at a paragraph's start", "in": "Gotowe, gdy: he answers. Termin: nie padł.\n\nIntro\nPo co: on a second line", "want": [
+    {"label": "Gotowe, gdy", "text": "he answers. Termin: nie padł."},
+    {"label": "", "text": "Intro\nPo co: on a second line"}]},
+  {"name": "label then a list", "in": "Po co:\n- one\n  - sub\n- two", "want": [
+    {"label": "Po co", "text": "- one\n  - sub\n- two"}]},
+  {"name": "adjacent plain joined, blank lines collapsed", "in": "\n\nA\n\n\n\nB\n\nWhy: x\n\nC\n\nD\n", "want": [
+    {"label": "", "text": "A\n\nB"},
+    {"label": "Why", "text": "x"},
+    {"label": "", "text": "C\n\nD"}]},
+  {"name": "repeated label, two rows", "in": "Stan: a\n\nStan: b", "want": [
+    {"label": "Stan", "text": "a"},
+    {"label": "Stan", "text": "b"}]},
+  {"name": "not a label: other case, no space, empty, indented, unknown", "in": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z", "want": [
+    {"label": "", "text": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z"}]},
+  {"name": "label alone, an indented line under it keeps its indent", "in": "Po co:\n  - sub\n- two", "want": [
+    {"label": "Po co", "text": "  - sub\n- two"}]},
+  {"name": "CRLF line ends", "in": "Why: a\r\n\r\nB\r\n", "want": [
+    {"label": "Why", "text": "a"},
+    {"label": "", "text": "B"}]},
+  {"name": "tab after the colon: not a label", "in": "Why:\tx", "want": [
+    {"label": "", "text": "Why:\tx"}]}
+]

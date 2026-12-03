@@ -206,3 +206,41 @@ function verdict(x, from, to, managerRuns) {
   if (it.started) return no(it.started.to + ' was asked to start it');
   return no((mine ? 'you are' : whoOf(x) + ' is') + ' working on it');
 }
+
+// todo.SectionLabels: a details paragraph starting "<Label>:" then a space or line end, with text after it, is a section
+const SECTION_LABELS = ['Stan', 'Po co', 'Gotowe, gdy', 'Termin', 'Rekord', 'Status', 'Why', 'Done when', 'Due', 'Record'];
+
+// sections are details' parts as todo.Sections reads them: { label, text }, labels read until a plain paragraph
+// follows a section, Stan (Status) first, the rest as written, adjacent plain paragraphs (label '') joined back into one.
+function sections(details) {
+  const stan = [], rest = [];
+  let seen = false, plain = false;
+  for (const p of paragraphs(details)) {
+    const [label, text] = plain ? ['', p] : sectionLabel(p);
+    seen = seen || !!label;
+    plain = plain || seen && !label;
+    const last = rest[rest.length - 1];
+    if (label === 'Stan' || label === 'Status') stan.push({ label, text });
+    else if (!label && last && !last.label) last.text += '\n\n' + text;
+    else rest.push({ label, text });
+  }
+  return [...stan, ...rest];
+}
+
+// paragraphs are text's blank-line separated paragraphs, their line ends trimmed.
+function paragraphs(text) {
+  const trimmed = text.split('\n').map(l => l.replace(/[ \t\r]+$/, '')).join('\n');
+  return trimmed.split(/\n{2,}/).map(p => p.replace(/^\n+|\n+$/g, '')).filter(Boolean);
+}
+
+// sectionLabel is paragraph p's label and the text after it; '' and p for one with none.
+function sectionLabel(p) {
+  for (const l of SECTION_LABELS) {
+    if (!p.startsWith(l + ':')) continue;
+    const rest = p.slice(l.length + 1);
+    if (rest && !/^[ \n]/.test(rest)) continue;
+    const text = rest.replace(/^ */, '').replace(/^\n/, '');
+    if (text) return [l, text];
+  }
+  return ['', p];
+}

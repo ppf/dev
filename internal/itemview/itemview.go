@@ -616,8 +616,56 @@ func clock(at, now time.Time) string {
 	return at.Format("15:04")
 }
 
-// detailLines are details wrapped to in, a blank line between paragraphs, an indented line keeping its indent.
+// sectionLabelW is the label column of a details section; a longer label wraps in it.
+const sectionLabelW = 8
+
+// sectionMax is the most text lines a details section shows; the page shows it whole.
+const sectionMax = 3
+
+// detailLines are details wrapped to in: their sections (todo.Sections) as label rows, plain text as plainLines; details
+// with no label as plainLines alone.
 func detailLines(details string, in int) []string {
+	parts := todo.Sections(details)
+	if !slices.ContainsFunc(parts, func(p todo.Section) bool { return p.Label != "" }) {
+		return plainLines(details, in)
+	}
+	var out []string
+	for i, p := range parts {
+		if i > 0 && (p.Label == "" || parts[i-1].Label == "") {
+			out = append(out, "")
+		}
+		if p.Label == "" {
+			out = append(out, plainLines(p.Text, in)...)
+		} else {
+			out = append(out, sectionLines(p, in)...)
+		}
+	}
+	return out
+}
+
+// sectionLines are section p as rows: its label muted in the label column, its text beside it, cut to sectionMax lines.
+func sectionLines(p todo.Section, in int) []string {
+	labels := strings.Split(ansi.Wrap(p.Label, sectionLabelW-1, ""), "\n")
+	text := plainLines(p.Text, max(1, in-sectionLabelW))
+	if len(text) > sectionMax {
+		text = append(text[:sectionMax], sidebar.Muted+fmt.Sprintf("… %d more lines: open it on the page", len(text)-sectionMax)+reset)
+	}
+	out := make([]string, max(len(labels), len(text)))
+	for i := range out {
+		label, line := "", ""
+		if i < len(labels) {
+			label = sidebar.Muted + labels[i] + reset
+		}
+		if i < len(text) {
+			line = text[i]
+		}
+		out[i] = ansi.Truncate(padTo(label, sectionLabelW)+line, in, "…")
+	}
+	return out
+}
+
+// plainLines are details text wrapped to in, a blank line between paragraphs, an indented line keeping its indent.
+func plainLines(details string, in int) []string {
 	if details == "" {
 		return nil
 	}

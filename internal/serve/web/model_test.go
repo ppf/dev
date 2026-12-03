@@ -1,11 +1,14 @@
 package web
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/todo"
 )
 
 // runModel runs cases after model.js in node; each line they print is a failed check.
@@ -283,4 +286,22 @@ for (const [name, out, want] of got) {
   if (o?.act && !o.hint) console.log(name + ': no hint');
 }
 `)
+}
+
+// sections reads details as todo.Sections does, with its labels: both pass todo's case table.
+func TestSections(t *testing.T) {
+	cases, err := os.ReadFile(filepath.Join("..", "..", "todo", "testdata", "sections.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, err := json.Marshal(todo.SectionLabels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runModel(t, `
+for (const c of `+string(cases)+`) {
+  const got = JSON.stringify(sections(c.in)), want = JSON.stringify(c.want || []);
+  if (got !== want) console.log(c.name + ': ' + got + ', want ' + want);
+}
+if (JSON.stringify(SECTION_LABELS) !== '`+string(labels)+`') console.log('SECTION_LABELS: ' + JSON.stringify(SECTION_LABELS) + ', want todo.SectionLabels');`)
 }

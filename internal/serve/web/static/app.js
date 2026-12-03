@@ -762,17 +762,6 @@ function listErrors() {
     ...(state.board.lists || []).filter(l => l.error).map(l => el('p', { class: 'err' }, l.boss + ': its list could not be read: ' + l.error.replace(/^list not read: /, '')))].filter(Boolean);
 }
 
-// statusRow is the item's column, with its status after it when that adds to it ("start not picked up" overrides it):
-// "yours", a person's "waiting" and "boss closed" say what the column and the rows below say.
-function statusRow(x) {
-  const { it } = x, col = titleOf(columnOf(x)), st = it.start_late ? 'start not picked up' : it.status;
-  if (x.done || !st) return col;
-  const word = ['yours', 'boss closed'].includes(st) || st === 'waiting' && it.waiting_for ? '' : wordOf(st);
-  // The session it names when the card is not on it (a worker gone, a closed boss's: the card is on its boss); a person is in the rows below
-  const on = !it.waiting_for && it.status_on !== whoOf(x) ? it.status_on : '';
-  return [col, word, on].filter(Boolean).join(' · ');
-}
-
 // whoRows say who an item is on: for one waiting on a person, that person and who follows up (the boss it is on, no one
 // when that boss is closed); else the assignee.
 function whoRows(x) {
@@ -786,7 +775,7 @@ const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, 
 
 function facts(x, live = false, session = false) {
   const { list, it } = x;
-  const rows = [['Status', statusRow(x)], ...whoRows(x), ['List', list.boss + (list.closed ? ' (closed)' : '')]];
+  const rows = [...whoRows(x), ['List', list.boss + (list.closed ? ' (closed)' : '')]];
   if (it.link) rows.push(linkRow(it.link));
   if (it.check && it.check.kind !== 'boss closed' && !session) rows.push(['Check', it.check.kind + (it.check.pr ? ' · PR #' + it.check.pr : '')]);
   if (it.now && !live) rows.push(['Now', it.now]);
@@ -827,9 +816,9 @@ function answerForm(list, it, from = false) {
 
 const closeSheet = () => { location.hash = '#/'; };
 
-// details is an item's longer text: its first line a paragraph of its own (a draft's state), a blank line between
-// paragraphs, "- " lines a list (indented: a sub-item).
-function details(text) {
+// details is an item's longer text: its first line a paragraph of its own (a draft's state) unless not apart, a blank
+// line between paragraphs, "- " lines a list (indented: a sub-item).
+function details(text, apart = true) {
   const out = [];
   let p = null, ul = null, item = null;
   for (const line of text.split('\n')) {
@@ -842,7 +831,7 @@ function details(text) {
       item.append('\n' + line.trim()); // an item's next line, indented under it
     } else if (!line.trim()) {
       p = ul = null;
-    } else if (p && out.length > 1) {
+    } else if (p && (out.length > 1 || !apart)) {
       p.append('\n' + line.trim());
     } else {
       ul = null;
@@ -850,6 +839,28 @@ function details(text) {
     }
   }
   return el('div', { class: 'details' }, out);
+}
+
+// detailsBlock is an item's details: its sections (todo.Sections) as label rows, its plain text as details shows it;
+// details with no label exactly as details shows them.
+function detailsBlock(text) {
+  const parts = sections(text);
+  if (!parts.some(p => p.label)) return details(text);
+  // The plain part holding the details' first line, which stands apart (a draft's state), wherever Stan moved it
+  const lead = !sectionLabel(paragraphs(text)[0])[0] && parts.find(p => !p.label);
+  const out = [];
+  for (const p of parts) {
+    if (!p.label) {
+      const d = details(p.text, p === lead);
+      if (p === lead) d.className += ' lead';
+      out.push(d);
+      continue;
+    }
+    if (out[out.length - 1]?.tagName !== 'DL') out.push(el('dl', { class: 'secs' }));
+    const stan = p.label === 'Stan' || p.label === 'Status';
+    out[out.length - 1].append(el('div', { class: stan ? 'stan' : '' }, el('dt', null, p.label), el('dd', null, details(p.text, false))));
+  }
+  return el('div', { class: 'sections' }, out);
 }
 
 // A worker's state as its live block says it, with its class; the others say their status
@@ -922,7 +933,7 @@ function doneSheet(boss, id, at) {
       d.over?.length > 0 && el('div', { class: 'lv-row' }, el('b', null, 'Over'), el('span', null, d.over.map(o => option(o).label).join(' · '))),
       el('div', { class: 'lv-row' }, el('b', null, 'Why'), el('span', null, d.why))));
   } else if (it.answer) out.push(el('div', { class: 'answer' }, el('b', null, 'You answered'), el('span', null, it.answer)));
-  if (it.details) out.push(details(it.details));
+  if (it.details) out.push(detailsBlock(it.details));
   if (it.context?.length) out.push(el('ul', { class: 'context' }, it.context.map(c => el('li', null, c))));
   if (state.errors[k]) out.push(el('p', { class: 'err' }, state.errors[k]));
   const v = verdict(x, 'done', 'todo', managerRuns());
@@ -959,14 +970,17 @@ function item(boss, id, at) {
   const { list, it } = x, k = key(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), statusWord(it), close)];
+  // The column the card is in when its status doesn't say it, then the status (the facts have no Status row)
+  const col = titleOf(columnOf(x)), same = !it.start_late && wordOf(statusOf(it)) === col.toLowerCase();
+  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'),
+    !same && el('span', null, col + ' ·'), statusWord(it), close)];
   if (needsYou(x)) out.push(flag(it));
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));
   if (rest) out.push(el('p', { class: 'sh-body', id: !title && 'sheet-text' }, rest));
   const lv = liveBlock(x);
   if (lv) out.push(lv);
-  if (it.details) out.push(details(it.details));
+  if (it.details) out.push(detailsBlock(it.details));
   if (it.context?.length) out.push(el('ul', { class: 'context' }, it.context.map(c => el('li', null, c))));
   const ask = waitsOn(list, it);
   if (ask && answerable(list, ask)) {

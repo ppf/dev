@@ -26,7 +26,7 @@ const ctx = {
   pc, console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, AbortController,
   setTimeout, clearTimeout, setInterval: () => 0,
   document: { visibilityState: 'visible', activeElement: null, documentElement: node(), getElementById: id => els[id] ||= node(),
-    createElement: tag => Object.assign(node(), { tag }), addEventListener(k, f) { (ctx.docOn[k] ||= []).push(f); }, querySelectorAll: sel => sel.startsWith('body > ') ? ctx.document.body.children.filter(c => ['refuse', 'toast'].includes(c.className)) : [], querySelector: () => null, body: node() },
+    createElement: tag => Object.assign(node(), { tag, tagName: tag.toUpperCase() }), addEventListener(k, f) { (ctx.docOn[k] ||= []).push(f); }, querySelectorAll: sel => sel.startsWith('body > ') ? ctx.document.body.children.filter(c => ['refuse', 'toast'].includes(c.className)) : [], querySelector: () => null, body: node() },
   window: { addEventListener() {}, scrollTo() {} }, innerWidth: 1280, innerHeight: 800,
   location: { hash: '#/', reloads: 0, reload() { this.reloads++; } },
   matchMedia: () => media,
@@ -379,7 +379,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('Done → To do sends a reopen: ' + JSON.stringify(posts), posts.length === 1 && posts[0][0] === '/v1/reopen' && posts[0][1] === JSON.stringify({ boss: 'boss-a', id: 7, text: 'Ship it' }));
 
-  // The panel's rows for an item waiting on a person: who it waits on and who follows up, not On: the boss
+  // The panel's rows for an item waiting on a person: who it waits on and who follows up, not On: the boss; no Status
+  // row (the sheet's header says the status, the live block the session on it)
   const rowsOf = async (boss, items, closed) => {
     lists = [{ boss, closed, items }];
     tag = 'G' + boss + items[0].id + (closed ? 'c' : '');
@@ -390,25 +391,43 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const person = (extra = {}) => ({ id: 19, text: 'Ask', status: 'waiting', status_on: 'Alicja Serafin', on: 'Alicja Serafin', waiting_for: 'Alicja Serafin', column: 'waiting',
     assignee: { kind: 'boss', name: 'boss-vitay' }, ...extra });
   const live = await rowsOf('boss-vitay', [person()], false);
-  check('waiting on a person, live boss: ' + JSON.stringify(live), live.Status === 'Waiting' && live['Waiting for'] === 'Alicja Serafin' && live['Follows up'] === 'boss-vitay' && !('On' in live) && live.List === 'boss-vitay');
+  const waitHead = textOf(run("item('boss-vitay', 19)")[0]);
+  check('the sheet header says a status the column says once: ' + waitHead, waitHead.endsWith('#19 ·waiting×'));
+  check('waiting on a person, live boss: ' + JSON.stringify(live), !('Status' in live) && live['Waiting for'] === 'Alicja Serafin' && live['Follows up'] === 'boss-vitay' && !('On' in live) && live.List === 'boss-vitay');
   const shut = await rowsOf('boss-vitay', [person({ status: 'boss closed', check: { kind: 'boss closed' } })], true);
-  check('waiting on a person, closed boss: ' + JSON.stringify(shut), shut.Status === 'Waiting' && shut['Waiting for'] === 'Alicja Serafin' && shut['Follows up'] === 'no one (boss-vitay is closed)' && !('On' in shut) && !('Check' in shut) && shut.List === 'boss-vitay (closed)');
+  check('waiting on a person, closed boss: ' + JSON.stringify(shut), !('Status' in shut) && shut['Waiting for'] === 'Alicja Serafin' && shut['Follows up'] === 'no one (boss-vitay is closed)' && !('On' in shut) && !('Check' in shut) && shut.List === 'boss-vitay (closed)');
   const onWorkerRows = await rowsOf('boss-a', [{ id: 5, text: 'Fix', status: 'working', status_on: 'dev-x', on: 'dev-x', column: 'progress', session: { name: 'dev-x' }, assignee: { kind: 'worker', name: 'dev-x', running: true } }], false);
-  check('on a worker: ' + JSON.stringify(onWorkerRows), onWorkerRows.Status === 'In progress · working' && onWorkerRows.On === 'dev-x' && !('Follows up' in onWorkerRows));
+  check('on a worker: ' + JSON.stringify(onWorkerRows), !('Status' in onWorkerRows) && onWorkerRows.On === 'dev-x' && !('Follows up' in onWorkerRows));
   const goneRows = await rowsOf('boss-a', [{ id: 7, text: 'Fix', status: 'gone', status_on: 'dev-x', on: 'dev-x', column: 'todo', session: { name: 'dev-x' }, assignee: { kind: 'boss', name: 'boss-a' } }], false);
-  check('a worker gone names it: ' + JSON.stringify(goneRows), goneRows.Status === 'To do · gone · dev-x');
+  check('a worker gone: no Status row, its live block names it: ' + JSON.stringify(goneRows), !('Status' in goneRows) && textOf(run("liveBlock(find('boss-a', 7))")).includes('dev-x'));
   const closedPlain = await rowsOf('boss-shed', [{ id: 8, text: 'Plain', status: 'boss closed', column: 'todo', assignee: { kind: 'boss', name: 'boss-shed' }, check: { kind: 'boss closed' } }], true);
-  check('closed boss, no wait: ' + JSON.stringify(closedPlain), closedPlain.Status === 'To do' && closedPlain.On === 'boss-shed' && closedPlain.List === 'boss-shed (closed)' && !('Check' in closedPlain) && !('Follows up' in closedPlain));
+  check('closed boss, no wait: ' + JSON.stringify(closedPlain), !('Status' in closedPlain) && closedPlain.On === 'boss-shed' && closedPlain.List === 'boss-shed (closed)' && !('Check' in closedPlain) && !('Follows up' in closedPlain));
   const closedLinked = await rowsOf('boss-shed', [{ id: 11, text: 'Linked', status: 'boss closed', status_on: 'dev-x', on: 'dev-x', column: 'todo', session: { name: 'dev-x' }, assignee: { kind: 'boss', name: 'boss-shed' } }], true);
-  check('closed boss, linked to a worker, names it: ' + JSON.stringify(closedLinked), closedLinked.Status === 'To do · dev-x');
+  check('closed boss, linked to a worker: no Status row, its live block names it: ' + JSON.stringify(closedLinked), !('Status' in closedLinked) && textOf(run("liveBlock(find('boss-shed', 11))")).includes('dev-x'));
   const stillWaiting = await rowsOf('boss-vitay', [person({ status: 'blocked', status_on: 'boss-vitay' })], false);
-  check('waiting on a person, status not waiting: ' + JSON.stringify(stillWaiting), stillWaiting.Status === 'Waiting · blocked' && stillWaiting['Waiting for'] === 'Alicja Serafin');
+  check('waiting on a person, status not waiting: ' + JSON.stringify(stillWaiting), !('Status' in stillWaiting) && stillWaiting['Waiting for'] === 'Alicja Serafin');
   const lateStart = await rowsOf('boss-a', [{ id: 9, text: 'Go', status: 'starting', status_on: 'boss-a', column: 'progress', start_late: true, assignee: { kind: 'boss', name: 'boss-a' } }], false);
-  check('a start not picked up: ' + JSON.stringify(lateStart), lateStart.Status === 'In progress · start not picked up');
+  check('a start not picked up: ' + JSON.stringify(lateStart), !('Status' in lateStart));
+  const head = textOf(run("item('boss-a', 9)")[0]);
+  check('the sheet header says the column, then a status that adds to it: ' + head, head.endsWith('#9 ·In progress ·start not picked up×'));
   const waitsOnWorker = await rowsOf('boss-a', [{ id: 10, text: 'Fix', status: 'waiting', status_on: 'dev-x', waiting_for: 'Carl', column: 'progress', session: { name: 'dev-x' }, assignee: { kind: 'worker', name: 'dev-x', running: true } }], false);
   check('waiting_for on a worker keeps On: ' + JSON.stringify(waitsOnWorker), waitsOnWorker.On === 'dev-x' && !('Waiting for' in waitsOnWorker));
   const mineRows = await rowsOf('boss-a', [{ id: 6, text: 'Mine', status: 'yours', column: 'todo', assignee: { kind: 'you' }, check: { kind: 'merged', pr: 12 } }], false);
-  check('the user\'s own: ' + JSON.stringify(mineRows), mineRows.Status === 'To do' && mineRows.On === 'you' && mineRows.Check === 'merged · PR #12' && !('Waiting for' in mineRows));
+  check('the user\'s own: ' + JSON.stringify(mineRows), !('Status' in mineRows) && mineRows.On === 'you' && mineRows.Check === 'merged · PR #12' && !('Waiting for' in mineRows));
+
+  // Details with labels: a row each, Stan first, plain text kept; with none, details as before
+  const secs = run("detailsBlock('Po co: why\\n\\nStan: sent\\n\\nA question')");
+  const secLabels = walk(secs, n => n.tag === 'dt').map(textOf);
+  check('sections: ' + JSON.stringify(secLabels), secs.className === 'sections' && JSON.stringify(secLabels) === '["Stan","Po co"]'
+    && walk(secs, n => n.className === 'details').length === 3);
+  const drafted = run("detailsBlock('Draft ready, not sent\\nDear Jan\\n\\nStan: waiting')").children;
+  check('sections: the first line stands apart after Stan moved up', drafted[0].tag === 'dl' && walk(drafted[1], n => n.tag === 'p').length === 2);
+  check('no label: details alone', run("detailsBlock('Sent.\\n\\nWhy: ')").className === 'details');
+  const grouped = run("detailsBlock('Why: a\\nb\\n\\nDue: c\\n\\nplain\\nnext\\n\\nRecord: d')").children;
+  check('sections: adjacent rows one list, plain text after it, labels in it plain: ' + grouped.map(c => c.tag + '.' + c.className),
+    grouped.map(c => c.tag + '.' + c.className).join() === 'dl.secs,div.details' && walk(grouped[0], n => n.tag === 'dt').length === 2);
+  check('sections: a section\'s lines one paragraph, the plain part\'s paragraphs as written', walk(walk(grouped[0], n => n.tag === 'dd')[0], n => n.tag === 'p').length === 1
+    && walk(grouped[1], n => n.tag === 'p').length === 2);
 
   // A redraw between a press on a card's option and its release replaced the button: the tap took no click
   lists = [{ boss: 'boss-a', items: [{ id: 3, text: 'Pick', status: 'decide', needs_you: true, column: 'todo', options: ['a', 'b'], added: 5, assignee: { kind: 'you' } }] }];
