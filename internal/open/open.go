@@ -273,14 +273,14 @@ func agentCommand(kind, session string, worker bool, start agent.Start) (string,
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
 		return marker + agent.Codex + " " + tmux.ShellJoin(args...), nil
 	case agent.Claude:
+		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
+		if err != nil {
+			return "", err
+		}
+		return marker + tmux.ShellJoin(argv...), nil
 	default:
 		return marker + kind, nil
 	}
-	argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
-	if err != nil {
-		return "", err
-	}
-	return marker + tmux.ShellJoin(argv...), nil
 }
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the

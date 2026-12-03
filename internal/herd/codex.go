@@ -76,12 +76,11 @@ func codexRoots(c *tmux.Client, dir string) ([]string, error) {
 	var roots []string
 	git := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	out, err := git.Output()
-	if e, ok := errors.AsType[*exec.ExitError](err); ok && strings.Contains(string(e.Stderr), "not a git repository") {
-		err = nil
-	} else if err == nil {
+	switch e, ok := errors.AsType[*exec.ExitError](err); {
+	case err == nil:
 		roots = append(roots, strings.TrimSpace(string(out)))
-	}
-	if err != nil {
+	case ok && strings.Contains(string(e.Stderr), "not a git repository"):
+	default:
 		return nil, fmt.Errorf("git directory of %s: %w", dir, err)
 	}
 	state, err := config.StateDir()

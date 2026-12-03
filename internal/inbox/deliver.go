@@ -178,13 +178,14 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	if resting(st.Trusted(), st.WaitingFor) {
 		rest = time.Unix(unix(st.Since), 0)
 	}
-	lost := fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout)
 	var expired bool
+	var lost error
 	if a.Label == "Codex" {
-		lost = fmt.Errorf("inbox: the batch queued to Codex %d times went unshown %s into its rests each time: pasting it", maxSends, flightTimeout)
 		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
+		lost = fmt.Errorf("inbox: the batch queued to Codex %d times went unshown %s into its rests each time: pasting it", maxSends, flightTimeout)
 	} else {
 		expired, err = b.Box.Expire(clk.Now(), rest)
+		lost = fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout)
 	}
 	if err != nil {
 		return err

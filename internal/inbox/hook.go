@@ -95,10 +95,11 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 			return "", false, err
 		}
 		// A Codex coordinator got this batch before (a resend after a lost acknowledgement): blocked, not run twice
-		if id, repeat, err := b.Box.Repeated(e.Prompt); err != nil || repeat {
-			if err != nil {
-				return "", false, err
-			}
+		id, repeat, err := b.Box.Repeated(e.Prompt)
+		if err != nil {
+			return "", false, err
+		}
+		if repeat {
 			data, err := json.Marshal(map[string]any{"decision": "block", "reason": "dev: inbox batch " + id + " arrived before and was handled: this copy is dropped"})
 			return string(data), false, err
 		}

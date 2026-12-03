@@ -876,12 +876,14 @@ func (b Box) Unsend() error {
 // a prompt dev didn't send (no batch, not ResumePrompt) is kept as the user's latest, from now.
 func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
-		if f := s.InFlight; f != nil && f.Text == "" && strings.Contains(prompt, f.batch().Message()) {
-			s.InFlight = nil
-		}
-		if f := s.InFlight; f != nil && f.Text != "" && strings.Contains(prompt, codexMark(f.ID)) {
-			s.seen(f.ID)
-			s.InFlight = nil
+		if f := s.InFlight; f != nil {
+			switch {
+			case f.Text == "" && strings.Contains(prompt, f.batch().Message()):
+				s.InFlight = nil
+			case f.Text != "" && strings.Contains(prompt, codexMark(f.ID)):
+				s.seen(f.ID)
+				s.InFlight = nil
+			}
 		}
 		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != "" {
 			s.Prompt = &Prompt{Text: clip(prompt), At: now.Unix()}

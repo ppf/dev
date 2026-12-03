@@ -140,11 +140,14 @@ func Save(c *tmux.Client, snapshot string) error {
 	}
 	for _, s := range sessions {
 		coordinator, previews := roles[sessionRole{s.Name, herd.RoleCoordinator}], roles[sessionRole{s.Name, herd.RolePreviews}]
-		if s.Herd != "" && coordinator != "" && previews != "" && s.Agent != "" {
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", bossPrefix, s.Name, coordinator, previews, s.Agent)
-		} else if s.Herd != "" && coordinator != "" && previews != "" {
-			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\n", bossPrefix, s.Name, coordinator, previews)
+		if s.Herd == "" || coordinator == "" || previews == "" {
+			continue
 		}
+		fields := []string{bossPrefix, s.Name, coordinator, previews}
+		if s.Agent != "" {
+			fields = append(fields, s.Agent)
+		}
+		fmt.Fprintln(&b, strings.Join(fields, "\t"))
 	}
 	// A coordinator's line goes under its boss, which restores it, wherever else its window is linked
 	coordinatorOf := map[string]string{} // pane id → boss
