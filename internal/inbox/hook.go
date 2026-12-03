@@ -15,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/screen"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -29,6 +30,7 @@ type bossEvent struct {
 	Source     string `json:"source"`
 	Tool       string `json:"tool_name"`
 	Session    string `json:"session_id"` // the conversation (todo.Store.Remind)
+	Error      string `json:"error"`      // a StopFailure's
 }
 
 // BossHook hands pending notes to a coordinator through its own Claude hooks: on Stop it blocks the stop
@@ -465,6 +467,9 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		var resume string
 		if resume, resumeErr = scheduleResume(c, clk.Now(), pane, input); resume != "" {
 			n.Text += "; " + resume
+		}
+		if e.Error == "rate_limit" {
+			resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{Event: "rate_limit", Session: w.Session}))
 		}
 	case e.Name == "Stop":
 		// A finished turn ends a run of rate limits

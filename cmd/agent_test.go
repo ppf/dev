@@ -301,3 +301,48 @@ func TestCodexHooked(t *testing.T) {
 		})
 	}
 }
+
+func TestAgentKind(t *testing.T) {
+	withConfig(t, `[[project]]
+name = "app"
+path = "/app"
+[[project]]
+name = "pilot"
+path = "/pilot"
+agents = ["codex", "agy"]
+[[project]]
+name = "vendor"
+path = "/vendor"
+agents = ["codex:drafts"]
+`)
+	for _, tt := range []struct {
+		project, want string
+	}{
+		{"app", "scoped-code: claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n  app allows claude\n"},
+		{"pilot", "scoped-code: codex gpt-6.2-sol medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  pilot allows claude, codex, agy\n"},
+	} {
+		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
+			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
+		}
+	}
+	for _, tt := range []struct {
+		args []string
+		err  string
+	}{
+		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" not set`},
+		{[]string{"agent", "pick", "nope", "--kind", "feature"}, `unknown project "nope": not in `},
+		{[]string{"agent", "pick", "vendor", "--kind", "feature"}, `vendor: agents entry "codex:drafts": drafts mode isn't in dev yet`},
+		{[]string{"agent", "start", "app", "--kind", "chores"}, `app: unknown --kind "chores"`},
+		{[]string{"agent", "start", "app", "--kind", "scoped-code", "--agent", "codex"}, "app: the project doesn't allow codex"},
+		{[]string{"agent", "start", "app", "--kind", "scoped-code", "--agent", "codex", "--override", "user asked"}, "app: the project doesn't allow codex"},
+		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--model", "gpt-6.2-astra"}, "pilot: codex gpt-6.2-astra is outside the scoped-code row"},
+		{[]string{"agent", "start", "app", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},
+		{[]string{"agent", "start", "app", "--kind", "feature", "--model", "fable", "--override", " "}, `--override "<why>" goes with --kind, and needs a reason`},
+		{[]string{"agent", "start", "--from", "app-fix", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},
+	} {
+		if _, _, err := execute(t, "", tt.args...); err == nil || !strings.HasPrefix(err.Error(), tt.err) {
+			t.Errorf("dev %q = %v, want %q…", tt.args, err, tt.err)
+		}
+	}
+}

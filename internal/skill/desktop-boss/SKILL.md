@@ -40,19 +40,24 @@ Never change a worker's Remote Control: it follows the app configuration (on by 
 ### Model and effort
 
 <!-- boss-core:model-effort -->
-Set every Claude worker's model and effort when you start it: one left on the user's default runs their most expensive setup for everything. What counts is cost and rate limit per finished task. Starting defaults, to tune to the project and the user:
+Every worker's agent, model and effort come from dev's one table, the same for every project: you name the kind of work, dev picks. `dev agent pick <project> --kind <kind>` shows the pick, the row's other options and the agents the project allows: its `agents` entry in `projects.toml` names the agents besides Claude its workers may run; none means Claude only, and dev refuses any other agent there, whatever the reason. Quality comes before cost; there is no ceiling by your own model. Managers and bosses stay on Claude.
 
-| Work | Model | Effort |
-| --- | --- | --- |
-| Everyday work: features, debugging, multi-PR work, a document, draft or diagram written from scratch or from many sources, anything you're unsure about | `opus` | `medium` |
-| Well-scoped: a bug fix or feature against a clear spec, review-finding fixes, tests, docs for existing code, release chores, a small or mechanical edit to a document or record, repeated investigation or review tasks | `sonnet` | `medium` |
-| Reading only, where a wrong answer is cheap to spot: find files, read logs, summarize, triage | `haiku` or `sonnet` | not set |
-| The hardest: major refactors and migrations, architecture, long unattended runs | `fable`, if you run on it; else your own model | `medium`; `high` on your own model |
+| Kind | Work, by what it produces | Pick | Other options, in order |
+| --- | --- | --- | --- |
+| `people-text` | Text for people: an analysis, review findings, a comparison, a report, a mail, a draft, a note for a client or a disputed one | Claude `opus` · `medium` | none: it waits for Claude rather than go to a weaker model |
+| `feature` | Features, debugging, multi-PR work, anything you're unsure about, flaky or integration tests | Claude `opus` · `medium` | Codex `gpt-6.2-astra` · `high`; agy `gemini-4-hydrogen-high` |
+| `hardest` | Migrations, architecture, long unattended runs | Claude `opus` · `high` | Claude `fable` · `medium`; Codex `gpt-6.2-astra` · `xhigh` |
+| `scoped-code` | A fix or tests against a clear spec, docs for existing code, release chores | Codex `gpt-6.2-sol` · `medium` where the project allows Codex (a pilot, judged after a week); else Claude `sonnet` · `medium` | Claude `sonnet` · `medium`; agy `gemini-4-hydrogen-medium` |
+| `notes` | A call note for the team, a record of what a mail or record says | Claude `sonnet` · `medium` | Codex `gpt-6.2-sol` · `medium`; agy `gemini-4-hydrogen-medium` |
+| `easy` | Find files, read logs, triage | Claude `haiku` | Codex `gpt-6-luna` · `medium` |
+| `skill-run` | A routine on the user's Claude skills (pr-care, triage) | Claude `sonnet` · `medium` | Claude `opus` · `medium` for a review skill |
 
-- **Ceiling:** never start a worker on a model above the one you run on yourself (`haiku` < `sonnet` < `opus` < `fable`; your system prompt names yours). The user chose your model for this project and account, and a worker's flag overrides the project's settings, so this keeps a cheaper project cheap. For a coordinator below `fable`, the hardest work goes to your own model one effort level up (`high`), not to `fable`. The user naming a higher model for a task themselves lifts the ceiling for that task only: the next task goes by the table again, and the effort stays the table's for that kind of work. The ceiling is for the model you start a worker on, not for a subagent on a model the project's rules name (next).
+- **Classify by what the work produces,** not its topic: docs for existing code are `scoped-code`; a report, a mail or review findings are `people-text`. Work `sonnet` fell short on before goes as `feature`: a CLI change with exit codes, a fix of many review findings, a cap or limit in code, the text of prompt rules. Every `notes` brief says: "Check every date and amount against the source."
+- **Inside the row:** take the pick, or the next option the project allows when the pick can't run (Claude's rate limit: the next option takes over the branch). Where you can start only Claude workers, take the row's first Claude option. Leaving the row (the user named another model, a result fell short) needs a reason, which dev logs.
+- **A PR from a Codex or agy worker** is reviewed by a Claude `opus` worker running the user's review steps (Codex and agy have no Claude skills); `/codex:review` stays on every PR.
 - **A model the project's rules name for a kind of work** (its CLAUDE.md, e.g. `fable` for reviewing outgoing text): that work runs inside the worker as an Agent-tool subagent on that model, not as a worker started on it. The brief passes the project's rule on. Never name `fable` in a brief when the project's rules don't.
 - **A clear spec isn't enough on its own:** a migration or performance work can be well specified and still need `opus`.
-- **When a result falls short,** in this order: make sure the worker can check its own work (a test, a build, a script); raise effort one level; then the next model up, starting one effort level lower. Past `high`, try the next model up before `xhigh`.
+- **When a result falls short,** in this order: make sure the worker can check its own work (a test, a build, a script); raise effort one level; then the next model up, starting one effort level lower. Past `high`, try the next model up before `xhigh`. Each step outside the kind's row is an override with its reason.
 - **A model switch means a fresh worker,** not `/model` in a running one: the prompt cache and the earlier reasoning don't carry over.
 - **"ultracode" in a brief** makes the worker run a workflow of many agents. It is worth it for work too big for one context that splits into many independent pieces: building something from scratch out of a large pile of files (diagrams from many source files), audits, migrations, broad research. Not for ordinary features or fixes.
   - **Ask before every use.** You may propose it when a task fits: ask with `dev todo ask`, saying why the task fits and that it starts many agents, An earlier yes doesn't cover the next task; a no, or no answer by the time the task should start, means a normal worker. The user naming ultracode for a task themselves is the yes for that task.

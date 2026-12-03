@@ -27,6 +27,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
@@ -69,7 +70,7 @@ pane id (%N), never a sidebar position. Exit status: 0 ok, 1 error, 2 timeout (a
 Run "dev agent skill [dev-agents|desktop-boss]" for a coordinator skill.`,
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
-		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
+		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
 		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentClearCmd())
 	return cmd
 }
@@ -412,7 +413,8 @@ func checkStart(cmd *cobra.Command, start agent.Start, efforts []string) error {
 
 func newAgentStartCmd() *cobra.Command {
 	var asJSON bool
-	var agentCmd, boss, from string
+	var agentCmd, boss, from, kind, override string
+	var item int
 	var start agent.Start
 	var timeout time.Duration
 	cmd := &cobra.Command{
@@ -437,6 +439,13 @@ needs --model).
 in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
 branch and uncommitted changes kept, and a new session of the same name starts there with --model and
 --effort; its to do items stay linked to it. It takes no <project> or [worktree].
+--kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
+kind's row the project allows (projects.toml's agents entry; none, Claude only). --agent, --model and --effort then
+choose another option of that row (with no --agent, of the pick's agent); one outside the row is refused unless
+--override "<why>". An agent the project doesn't allow is refused, --override or not. With --from, the row's Claude
+options. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
+($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, what started, the table's pick, the override, --item <n>, the
+to do item it works on); so does each dev agent close of a worker, and a worker's Claude rate limit.
 Prints the agent like get (with --from, --json adds took_over: session, worktree, branch, base, ahead, dirty, transcript).`,
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
@@ -446,6 +455,21 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			if from == "" && len(args) == 0 {
 				return errors.New("requires <project> [worktree], or --from <worker>")
+			}
+			if cmd.Flags().Changed("override") && (kind == "" || strings.TrimSpace(override) == "") {
+				return errors.New(`--override "<why>" goes with --kind, and needs a reason`)
+			}
+			var sel *selector.Result
+			if kind != "" && from == "" {
+				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
+				if cmd.Flags().Changed("agent") {
+					r.Agent = agentCmd
+				}
+				res, err := resolveKind(cmd, args[0], r)
+				if err != nil {
+					return err
+				}
+				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
 			}
 			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Grok, agent.Agy}, agentCmd) {
 				return fmt.Errorf("unknown --agent %q, want claude, codex, grok or agy", agentCmd)
@@ -464,7 +488,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if agentCmd != agent.Claude {
 					return fmt.Errorf("--from starts a fresh Claude, not --agent %s", agentCmd)
 				}
-				return startFrom(cmd, from, boss, start, timeout, asJSON)
+				return startFrom(cmd, from, boss, kind, override, item, start, timeout, asJSON)
 			}
 			wt, err := worktreeArg(args)
 			if err != nil {
@@ -517,7 +541,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if err != nil {
 				return err
 			}
-			if missing == nil && cmd.Flags().Changed("agent") && !strings.EqualFold(a.Label, agentCmd) {
+			if missing == nil && (cmd.Flags().Changed("agent") || sel != nil) && !strings.EqualFold(a.Label, agentCmd) {
 				return fmt.Errorf("session %s already runs %s, not %s", session, a.Label, agentCmd)
 			}
 			// Also a reused agy session that got no state yet: its start left a screen to the user
@@ -555,6 +579,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 			}
+			logStart(cmd, selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}, sel, agentCmd, start)
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
 		},
 	}
@@ -562,6 +587,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().StringVar(&agentCmd, "agent", agent.Claude, "agent a new session starts: claude, codex, grok or agy")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered within this")
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
+	addKindFlag(cmd, &kind)
+	cmd.Flags().StringVar(&override, "override", "", "with --kind, why the start leaves the kind's row (logged)")
+	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log")
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
 	return cmd
@@ -766,7 +794,7 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
 // keeping its worktree, and a fresh Claude started in it under the same name, with the worker's to do items.
-func startFrom(cmd *cobra.Command, from, boss string, start agent.Start, timeout time.Duration, asJSON bool) error {
+func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
 	c := tmux.New()
 	pane, err := callerPane(c, boss)
 	if err != nil {
@@ -781,6 +809,14 @@ func startFrom(cmd *cobra.Command, from, boss string, start agent.Start, timeout
 	}
 	if a.Outside && !outsideBoss(boss) {
 		return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
+	}
+	var sel *selector.Result
+	if kind != "" {
+		res, err := resolveKind(cmd, a.Project, selector.Request{Kind: kind, Agent: agent.Claude, Model: start.Model, Effort: start.Effort, Override: override})
+		if err != nil {
+			return err
+		}
+		sel, start = &res, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
 	}
 	took, err := control.TakeOver(c, pane, a, func(name string) (string, error) {
 		projects, path, err := loadProjects(cmd)
@@ -834,6 +870,7 @@ func startFrom(cmd *cobra.Command, from, boss string, start agent.Start, timeout
 	if err != nil {
 		return failed(err)
 	}
+	logStart(cmd, selector.Entry{Event: "takeover", Session: b.Session, Project: a.Project, Item: item}, sel, agent.Claude, start)
 	if asJSON {
 		return printJSON(cmd.OutOrStdout(), struct {
 			control.Agent
@@ -952,6 +989,9 @@ open message threads it leaves (--json: open_threads).`,
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {
 				return closeErr
+			}
+			if closeErr == nil {
+				logEntry(cmd, selector.Entry{Event: "close", Session: done.Session, Project: a.Project, Delivered: new(!local), Lost: done.Unpushed})
 			}
 			out := cmd.OutOrStdout()
 			if asJSON {

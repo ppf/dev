@@ -709,6 +709,8 @@ func TestBossInboxRateLimitResume(t *testing.T) {
 	}
 	check(t, "resume scheduled", s.T("show-option", "-pqv", "-t", worker["w"], "@dev_resume_at"), strconv.FormatInt(reset.Truncate(time.Minute).Add(time.Minute).Unix(), 10))
 	check(t, "prompts recorded", s.T("show-option", "-pqv", "-t", worker["w"], "@dev_resume_prompts"), "1")
+	logged, _ := os.ReadFile(filepath.Join(stateDir, "dev", "selector.jsonl"))
+	check(t, "rate limits in the selector log", strconv.Itoa(strings.Count(string(logged), `"event":"rate_limit","session":"w"`))+strconv.Itoa(strings.Count(string(logged), `"event":"rate_limit","session":"busy"`)), "11")
 	run(worker["busy"], "working", prompt) // prompted by hand since
 
 	b, ok, err := inbox.Here(s.tmux, boss)

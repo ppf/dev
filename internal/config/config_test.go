@@ -63,8 +63,9 @@ description = "Zeta"
 [[project]]
 name = "alpha"
 path = "/a"
+agents = ["codex", "agy"]
 `,
-			want: []Project{{Name: "zeta", Path: "~/z", Description: "Zeta"}, {Name: "alpha", Path: "/a"}},
+			want: []Project{{Name: "zeta", Path: "~/z", Description: "Zeta"}, {Name: "alpha", Path: "/a", Agents: []string{"codex", "agy"}}},
 		},
 		{name: "empty file", toml: "", want: nil},
 		{name: "missing name", toml: "[[project]]\npath = \"/a\"\n", wantErr: "project #1 has no name"},
