@@ -4,6 +4,7 @@ package skill
 import (
 	_ "embed"
 	"fmt"
+	"strings"
 )
 
 // DevAgents is dev-agents/SKILL.md: how a Claude session drives other agent sessions with dev agent.
@@ -19,13 +20,39 @@ var DesktopBoss string
 // Default is the skill `dev agent skill` prints without a name.
 const Default = "dev-agents"
 
+// managerHeading opens DevAgents' manager section: only the manager session reads it, so the installed skill every
+// boss loads leaves it out and dev-agents-manager prints it.
+const managerHeading = "\n## Manager\n"
+
+// managerPointer stands in the installed skill where its manager section was.
+const managerPointer = "\nThe manager session's own rules: `dev agent skill dev-agents-manager` prints them. A boss skips them.\n"
+
+// splitManager is text without its manager section, managerPointer in its place, and that section; text whole and ""
+// without one.
+func splitManager(text string) (rest, manager string) {
+	before, after, ok := strings.Cut(text, managerHeading)
+	if !ok {
+		return text, ""
+	}
+	section, tail, more := strings.Cut(after, "\n## ")
+	if more {
+		tail = "\n## " + tail
+	}
+	return before + managerHeading + managerPointer + tail, strings.TrimPrefix(managerHeading, "\n") + section + "\n"
+}
+
+var devAgentsBoss, devAgentsManager = splitManager(DevAgents)
+
+// byName is each skill file by its directory.
 var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopBoss}
 
-// Text returns the skill named name (its directory).
+var printed = map[string]string{"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss}
+
+// Text returns the skill named name (its directory; dev-agents-manager is dev-agents' manager section).
 func Text(name string) (string, error) {
-	text, ok := byName[name]
+	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents or desktop-boss", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager or desktop-boss", name)
 	}
 	return text, nil
 }

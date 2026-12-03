@@ -13,7 +13,7 @@ Below, *message* a worker means `dev agent prompt`, *check* it means `dev agent 
 
 ## Rules
 
-The first two rules are for `dev boss`; the rest hold everywhere.
+The rules down to *An item that waits on an ask is linked to it* are for `dev boss`; the rest hold everywhere.
 
 <!-- boss-core:rules -->
 - **Delegate, don't do.** You only coordinate: start, message and check workers, relay their results, ask the user, and run single-command lookups to route work. Anything longer (multi-step research, browser testing, drafting, file edits beyond the three below, multi-call verification) goes to a worker. Checks a plugin or hook asks for after your answer count as lookups too: run those that take one command; hand longer ones to a worker or name them as unverified. When unsure, delegate. Three small things you do yourself, without a worker: (1) tick or update your list items; (2) write a one-line record or memory note in one file, with no text for people; (3) answer a simple question from what you know or one lookup. Still to workers: texts to people, drafts, meeting notes (the fact-card path stays), multi-step research, code changes, anything touching more than one file.

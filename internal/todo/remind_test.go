@@ -10,7 +10,7 @@ import (
 )
 
 // After the full list, a boss's reminder lists only the items changed since, under a count line; items to re-check
-// always show, counted when newly to re-check; an item that left is named once; ForgetShown or another
+// show when new or changed, then only in the count; an item that left is named once; ForgetShown or another
 // conversation brings the full list back.
 func TestRemindChangesOnly(t *testing.T) {
 	s := store(t)
@@ -61,6 +61,10 @@ func TestRemindChangesOnly(t *testing.T) {
 		"Re-check these first: tick it, replace it with what's true now, or confirm it holds (dev todo add --replaces <n>, with --details when it is the user's and has none):\n1. a (on w, session gone)\nTick"
 	if got, _ := s.Remind(l, nil, "c1", now); !strings.HasPrefix(got, want) {
 		t.Errorf("flagged = %q, want prefix %q", got, want)
+	}
+	want = "[dev todo] Your open to do list: 3 open, none new or changed since the last one, 1 to re-check as before (dev todo lists them)."
+	if got, _ := s.Remind(l, nil, "c1", now); !strings.HasPrefix(got, want) || strings.Contains(got, "1. a") || strings.Contains(got, "Who does an item") {
+		t.Errorf("flagged again = %q, want prefix %q and no item", got, want)
 	}
 	if got := remindIn("c2"); !strings.HasPrefix(got, "[dev todo] Your open to do list:\n1. a\n2. b2\n4. d\n") {
 		t.Errorf("another conversation = %q, want the full list", got)
