@@ -22,7 +22,7 @@ type Project struct {
 	Description string `toml:"description"`
 	Group       string `toml:"group,omitempty"` // the panels show the project under this parent; "" for none
 	// Agents are the agents besides Claude its workers may run (codex, agy, grok); none: Claude only. dev agent start
-	// and pick check it (selector.Allowed).
+	// --kind and dev agent pick check it (selector.Allowed).
 	Agents []string `toml:"agents,omitempty"`
 }
 

@@ -444,8 +444,9 @@ kind's row the project allows (projects.toml's agents entry; none, Claude only).
 choose another option of that row (with no --agent, of the pick's agent); one outside the row is refused unless
 --override "<why>". An agent the project doesn't allow is refused, --override or not. With --from, the row's Claude
 options. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
-($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, what started, the table's pick, the override, --item <n>, the
-to do item it works on); so does each dev agent close of a worker, and a worker's Claude rate limit.
+($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort asked for (reused: true when the
+session ran already), the table's pick, the override, --item <n>, the to do item it works on); so does each dev agent
+close of a worker that killed its session, and a worker's Claude rate limit.
 Prints the agent like get (with --from, --json adds took_over: session, worktree, branch, base, ahead, dirty, transcript).`,
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
@@ -455,6 +456,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			if from == "" && len(args) == 0 {
 				return errors.New("requires <project> [worktree], or --from <worker>")
+			}
+			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Grok, agent.Agy}, agentCmd) {
+				return fmt.Errorf("unknown --agent %q, want claude, codex, grok or agy", agentCmd)
 			}
 			if cmd.Flags().Changed("override") && (kind == "" || strings.TrimSpace(override) == "") {
 				return errors.New(`--override "<why>" goes with --kind, and needs a reason`)
@@ -470,9 +474,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-			}
-			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Grok, agent.Agy}, agentCmd) {
-				return fmt.Errorf("unknown --agent %q, want claude, codex, grok or agy", agentCmd)
 			}
 			efforts := agent.Efforts
 			if agentCmd == agent.Codex {
@@ -503,6 +504,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if err := start.CheckExisting(c, session); err != nil {
+					if sel != nil {
+						return fmt.Errorf("--kind %s picks %s: %w", kind, sel.Start, err)
+					}
 					return err
 				}
 			} else if agentCmd == agent.Codex && start.Effort != "" && start.Model == "" {
@@ -536,6 +540,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
 					return err
 				}
+			}
+			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
+			if missing != nil {
+				// Before the wait: a start that times out still runs
+				logStart(cmd, entry, sel, agentCmd, start)
 			}
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
@@ -579,7 +588,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 			}
-			logStart(cmd, selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}, sel, agentCmd, start)
+			if missing == nil {
+				logStart(cmd, entry, sel, agentCmd, start)
+			}
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
 		},
 	}
@@ -837,7 +848,15 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	// failed is err after the worker's session closed, naming the plain start that brings it back
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
-		for _, f := range [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}} {
+		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", kind}, {"--override", override}}
+		if kind != "" {
+			// A plain start re-picks: the takeover's agent is Claude
+			flags = append(flags, [2]string{"--agent", agent.Claude})
+		}
+		if item != 0 {
+			flags = append(flags, [2]string{"--item", strconv.Itoa(item)})
+		}
+		for _, f := range flags {
 			if f[1] != "" {
 				retry = append(retry, f[0], f[1])
 			}
@@ -986,12 +1005,12 @@ open message threads it leaves (--json: open_threads).`,
 				return fmt.Errorf("--if-free is for a boss's close offer: %s is a worker", a.Session)
 			}
 			done, closeErr := control.Close(c, pane, a, local, force)
+			if done.Killed {
+				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Lost: done.Unpushed})
+			}
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {
 				return closeErr
-			}
-			if closeErr == nil {
-				logEntry(cmd, selector.Entry{Event: "close", Session: done.Session, Project: a.Project, Delivered: new(!local), Lost: done.Unpushed})
 			}
 			out := cmd.OutOrStdout()
 			if asJSON {

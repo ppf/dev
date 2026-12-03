@@ -48,7 +48,7 @@ var Table = []Row{
 		[]Option{{"claude", "opus", "medium"}, {"codex", "gpt-6.2-astra", "high"}, {"agy", "gemini-4-hydrogen-high", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
 		[]Option{{"claude", "opus", "high"}, {"claude", "fable", "medium"}, {"codex", "gpt-6.2-astra", "xhigh"}}},
-	// Codex first: the pilot runs on every project that allows codex
+	// Codex first: the pilot (from December 2026) runs on every project that allows codex
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
 		[]Option{{"codex", "gpt-6.2-sol", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}}},
 	{Notes, "a call note for the team, a record of what a mail or record says",
@@ -111,8 +111,8 @@ type Result struct {
 
 // Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows; else
 // the first allowed option matching each one given (no --agent: the pick's agent). One outside the row needs an
-// override's reason, and starts with the flags given, the rest from the row's first option of that agent. An agent
-// the project doesn't allow is refused, override or not.
+// override's reason, and starts with the flags given, the rest from the row's first option of that agent (none in
+// the row: --model is needed). An agent the project doesn't allow is refused, override or not.
 func Resolve(r Request) (Result, error) {
 	i := slices.IndexFunc(Table, func(row Row) bool { return row.Kind == r.Kind })
 	if i < 0 {
@@ -157,7 +157,11 @@ func Resolve(r Request) (Result, error) {
 			given, r.Kind, joinOptions(opts))
 	}
 	res.Start = given
-	if k := slices.IndexFunc(row.Options, func(o Option) bool { return o.Agent == given.Agent }); k >= 0 {
+	k := slices.IndexFunc(row.Options, func(o Option) bool { return o.Agent == given.Agent })
+	if k < 0 && r.Model == "" {
+		return Result{}, fmt.Errorf("the %s row has no %s option to take a model from: pass --model", r.Kind, given.Agent)
+	}
+	if k >= 0 {
 		res.Start.Model = cmp.Or(r.Model, row.Options[k].Model)
 		res.Start.Effort = cmp.Or(r.Effort, row.Options[k].Effort)
 	}

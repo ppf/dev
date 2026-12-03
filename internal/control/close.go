@@ -32,6 +32,8 @@ type Closed struct {
 	Unpushed int `json:"unpushed,omitempty"`
 	// OpenThreads are a closed boss's open message threads, "m9 with boss-b: <first line>".
 	OpenThreads []string `json:"open_threads,omitempty"`
+	// Killed is a worker close that killed the session, also when a later step failed.
+	Killed bool `json:"-"`
 }
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody
@@ -132,6 +134,7 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	if err != nil {
 		return done, fmt.Errorf("killing %s: %w", a.Session, err)
 	}
+	done.Killed = true
 	// Only now: panes inside the worktree would block its removal
 	if err := worktree.Remove(c, mainRoot, wt); err != nil {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)

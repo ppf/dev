@@ -17,7 +17,7 @@ type Entry struct {
 	Event   string    `json:"event"` // start, takeover, close, rate_limit
 	Session string    `json:"session"`
 	Project string    `json:"project,omitempty"`
-	// Kind is start's --kind, "none" without one
+	// Kind is a start's or takeover's --kind, "none" without one
 	Kind     string  `json:"kind,omitempty"`
 	Agent    string  `json:"agent,omitempty"`
 	Model    string  `json:"model,omitempty"`
