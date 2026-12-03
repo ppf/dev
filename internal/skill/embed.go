@@ -38,7 +38,7 @@ func splitManager(text string) (rest, manager string) {
 	if more {
 		tail = "\n## " + tail
 	}
-	return before + managerHeading + managerPointer + tail, strings.TrimPrefix(managerHeading, "\n") + section + "\n"
+	return before + managerHeading + managerPointer + tail, strings.TrimPrefix(managerHeading, "\n") + strings.TrimSuffix(section, "\n") + "\n"
 }
 
 var devAgentsBoss, devAgentsManager = splitManager(DevAgents)

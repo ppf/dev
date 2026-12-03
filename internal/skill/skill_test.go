@@ -406,6 +406,9 @@ func TestSplitManager(t *testing.T) {
 	if want := "## Manager\nm\n### Sub\ns\n"; manager != want {
 		t.Errorf("manager = %q, want %q", manager, want)
 	}
+	if _, manager := splitManager("a\n## Manager\nm\n"); manager != "## Manager\nm\n" {
+		t.Errorf("last section = %q, want it once newline-ended", manager)
+	}
 	if !strings.HasPrefix(printed["dev-agents"], "---\nname: dev-agents\n") || strings.Contains(printed["dev-agents"], "**You manage, the bosses work.**") {
 		t.Error("printed dev-agents: want its frontmatter and no manager section")
 	}
