@@ -110,7 +110,7 @@ type Result struct {
 }
 
 // Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows; else
-// the first allowed option matching each one given (no --agent: the pick's agent). One outside the row needs an
+// the first allowed option matching each one given (no --agent: the pick's agent; no --agent or --model: the pick's model). One outside the row needs an
 // override's reason, and starts with the flags given, the rest from the row's first option of that agent (none in
 // the row: --model is needed, but for grok, which takes none). A --model that is another agent's is refused, and so
 // is an agent the project doesn't allow, override or not.
@@ -148,7 +148,7 @@ func Resolve(r Request) (Result, error) {
 		return Result{}, fmt.Errorf("--model %s is %s's, not %s's: pass --agent %s", r.Model, other, given.Agent, other)
 	}
 	// --effort alone keeps the pick's model: never a model switch the flags don't name
-	if given.Model == "" && given.Agent == res.Pick.Agent {
+	if r.Agent == "" && r.Model == "" {
 		given.Model = res.Pick.Model
 	}
 	match := slices.IndexFunc(opts, func(o Option) bool {

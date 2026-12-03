@@ -78,6 +78,7 @@ func TestResolveChoice(t *testing.T) {
 		{name: "effort alone with override stays claude", req: Request{Kind: Feature, Agents: both, Effort: "high", Override: "fell short"},
 			want: Option{"claude", "opus", "high"}, override: true},
 		{name: "effort alone keeps the pick's model", req: Request{Kind: Hardest, Effort: "medium"}, wantErr: "claude opus medium is outside the hardest row"},
+		{name: "agent and effort reach another model of the row", req: Request{Kind: Hardest, Agent: "claude", Effort: "medium"}, want: Option{"claude", "fable", "medium"}},
 		{name: "model inside the row", req: Request{Kind: SkillRun, Model: "opus"}, want: opusMedium},
 		{name: "disallowed agent", req: Request{Kind: ScopedCode, Agent: "codex"}, wantErr: "doesn't allow codex"},
 		{name: "disallowed agent with override", req: Request{Kind: ScopedCode, Agent: "codex", Override: "user asked"}, wantErr: "doesn't allow codex"},

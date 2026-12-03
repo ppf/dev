@@ -339,6 +339,7 @@ agents = ["codex:drafts"]
 		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--model", "gpt-6.2-astra"}, "pilot: codex gpt-6.2-astra is outside the scoped-code row"},
 		{[]string{"agent", "start", "app", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},
 		{[]string{"agent", "start", "app", "--kind", ""}, "--kind needs a kind: people-text, feature"},
+		{[]string{"agent", "start", "app", "--item", "-1"}, "--item -1: want a to do item's number"},
 		{[]string{"agent", "start", "app", "--kind", "feature", "--model", "fable", "--override", " "}, `--override "<why>" goes with --kind, and needs a reason`},
 		{[]string{"agent", "start", "--from", "app-fix", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},
 	} {

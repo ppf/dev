@@ -54,7 +54,7 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "plain's pick", fmt.Sprint(w2["agent"], " ", w2["model"], " ", w2["effort"]), "Claude sonnet medium")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature")
 	check(t, "reused session against another pick", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
-	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--effort", "medium")
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--model", "opus")
 	check(t, "reused session against another pick's flags", status+" "+errOut,
 		"1 ❌ --kind feature picks claude opus medium: session pilot-w1 was started with --model gpt-6.2-sol, not opus: --model and --effort only apply to a new session\n")
 	start("pilot", "w1", "--kind", "scoped-code")
@@ -90,7 +90,7 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
 		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=7 reused=false",
 		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
-		"start pilot-w1 scoped-code codex   pick=codex item=0 reused=true",
+		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=0 reused=true",
 		"close plain-w2     pick= item=0 reused=false delivered=false",
 		"takeover plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",

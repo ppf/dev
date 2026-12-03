@@ -133,7 +133,7 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	dir, err := kill(c, a.Session, own, record)
 	// Also a kill whose sidebar update failed after it
 	_, gone := c.Run("has-session", "-t", tmux.SessionTarget(a.Session))
-	done.Killed = err == nil || gone != nil
+	done.Killed = err == nil || tmux.IsNoServer(gone) || gone != nil && strings.Contains(gone.Error(), "can't find session")
 	if err != nil {
 		return done, fmt.Errorf("killing %s: %w", a.Session, err)
 	}

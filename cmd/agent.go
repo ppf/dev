@@ -397,6 +397,14 @@ func addStartFlags(cmd *cobra.Command, start *agent.Start, who string) {
 	cmd.Flags().StringVar(&start.Effort, "effort", "", "effort a new "+who+" starts with: "+strings.Join(agent.Efforts, ", ")+"; default: the user's settings")
 }
 
+// effortsOf is the efforts agentCmd takes: Codex's levels, else Claude's.
+func effortsOf(agentCmd string) []string {
+	if agentCmd == agent.Codex {
+		return agent.CodexEfforts
+	}
+	return agent.Efforts
+}
+
 // checkStart refuses a --effort not in efforts and a --model that is empty, has whitespace or a control
 // character, starts with "-" (the agent would take it for a flag) or ends in ";" (tmux's command separator): it is
 // typed into a shell and kept in tmux options and the tab-separated resurrect state.
@@ -426,7 +434,7 @@ screen before the first prompt). A Codex or agy pane counts once its input box s
 a hook before its first turn; Codex only when ~/.codex/hooks.json runs dev state --codex on UserPromptSubmit and Stop,
 else no state: send with plain prompt and read); dev confirms agy's trust dialog only in a worktree this start made, and leaves any other
 screen (a login, a dialog) to the user, saying so on stderr. An existing session is reused; one running another
-agent than an explicit --agent or --kind's pick is an error. A new session started from a tmux pane, or with --boss, is that
+agent than an explicit --agent or the agent --kind starts is an error. A new session started from a tmux pane, or with --boss, is that
 session's worker.
 --model and --effort start a new session's Claude (or agy) with them (list --json and get --json show them, and
 a Claude keeps them when dev restarts it); agy's --model must be one agy models lists. With an existing session
@@ -441,7 +449,7 @@ branch and uncommitted changes kept, and a new session of the same name starts t
 --effort; its to do items stay linked to it. It takes no <project> or [worktree].
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
 kind's row the project allows (projects.toml's agents entry; none, Claude only). --agent, --model and --effort then
-choose another option of that row (with no --agent, of the pick's agent); one outside the row is refused unless
+choose another option of that row (with no --agent, of the pick's agent; --effort alone keeps its model); one outside the row is refused unless
 --override "<why>". An agent the project doesn't allow is refused, --override or not. With --from, the row's Claude
 options. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
@@ -467,8 +475,12 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if cmd.Flags().Changed("override") && (kind == "" || strings.TrimSpace(override) == "") {
 				return errors.New(`--override "<why>" goes with --kind, and needs a reason`)
 			}
-			efforts := agent.Efforts
-			if agentCmd == agent.Codex {
+			if item < 0 {
+				return fmt.Errorf("--item %d: want a to do item's number", item)
+			}
+			efforts := effortsOf(agentCmd)
+			if kind != "" && !cmd.Flags().Changed("agent") {
+				// --kind may pick Codex: its levels hold Claude's; checked again for the agent it picks
 				efforts = agent.CodexEfforts
 			}
 			// The flags as given, before --kind fills them from its row
@@ -486,6 +498,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
+				if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
+					return err
+				}
 			}
 			if start != (agent.Start{}) && agentCmd != agent.Claude && agentCmd != agent.Codex && agentCmd != agent.Agy {
 				return fmt.Errorf("--model and --effort only apply to Claude, Codex and agy, not --agent %s", agentCmd)
@@ -508,10 +523,16 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
-				if sel != nil && !cmd.Flags().Changed("model") && !cmd.Flags().Changed("effort") {
-					// --kind with no --model or --effort reuses the session as it runs; the agent is checked below
-					start = agent.Start{}
-				} else if err := start.CheckExisting(c, session); err != nil {
+				if sel != nil {
+					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below
+					if !cmd.Flags().Changed("model") {
+						start.Model = ""
+					}
+					if !cmd.Flags().Changed("effort") {
+						start.Effort = ""
+					}
+				}
+				if err := start.CheckExisting(c, session); err != nil {
 					if sel != nil {
 						return fmt.Errorf("--kind %s picks %s: %w", kind, sel.Start, err)
 					}
@@ -598,7 +619,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				}
 			}
 			if missing == nil {
-				logStart(cmd, entry, sel, agentCmd, start)
+				// What it runs, not what was asked
+				logStart(cmd, entry, sel, strings.ToLower(a.Label), agent.Start{Model: a.Model, Effort: a.Effort})
 			}
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
 		},
