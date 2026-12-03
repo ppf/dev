@@ -11,7 +11,7 @@ import (
 )
 
 // Entry is one line of the selector log ($XDG_STATE_HOME/dev/selector.jsonl), for the daily analysis to judge the
-// table by: a worker's start, takeover (--from), close, or Claude rate limit.
+// table by: a worker's start, takeover (--from), close, or rate limit.
 type Entry struct {
 	Time    time.Time `json:"time"`
 	Event   string    `json:"event"` // start, takeover, close, rate_limit
@@ -22,12 +22,13 @@ type Entry struct {
 	Agent    string  `json:"agent,omitempty"`
 	Model    string  `json:"model,omitempty"`
 	Effort   string  `json:"effort,omitempty"`
-	Pick     *Option `json:"pick,omitempty"` // the table's pick for the project, with --kind
+	Pick     *Option `json:"pick,omitempty"` // with --kind, the table's pick (a takeover's: the row's first Claude option)
 	Override string  `json:"override,omitempty"`
 	Item     int     `json:"item,omitempty"`
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`
-	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local
+	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a
+	// --from takeover's close, which don't check it
 	Delivered *bool `json:"delivered,omitempty"`
 	// Lost is how many commits on no remote a --local --force close lost
 	Lost int `json:"lost,omitempty"`

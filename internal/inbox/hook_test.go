@@ -717,3 +717,11 @@ func TestBossHookStartExpireError(t *testing.T) {
 		t.Errorf("❌ out %q, err %v: want the list and the error", out, err)
 	}
 }
+
+// A StopFailure whose error isn't a string still decodes: the event's notes go out, only the rate limit check misses.
+func TestBossEventErrorNotString(t *testing.T) {
+	var e bossEvent
+	if err := json.Unmarshal([]byte(`{"hook_event_name":"StopFailure","error":{"type":"rate_limit"}}`), &e); err != nil || e.Name != "StopFailure" {
+		t.Fatalf("decode = %+v, %v", e, err)
+	}
+}

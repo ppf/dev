@@ -24,13 +24,13 @@ import (
 
 // bossEvent is the part of the coordinator's own hook input BossHook reads.
 type bossEvent struct {
-	Name       string `json:"hook_event_name"`
-	StopActive bool   `json:"stop_hook_active"`
-	Prompt     string `json:"prompt"`
-	Source     string `json:"source"`
-	Tool       string `json:"tool_name"`
-	Session    string `json:"session_id"` // the conversation (todo.Store.Remind)
-	Error      string `json:"error"`      // a StopFailure's
+	Name       string          `json:"hook_event_name"`
+	StopActive bool            `json:"stop_hook_active"`
+	Prompt     string          `json:"prompt"`
+	Source     string          `json:"source"`
+	Tool       string          `json:"tool_name"`
+	Session    string          `json:"session_id"` // the conversation (todo.Store.Remind)
+	Error      json.RawMessage `json:"error"`      // a StopFailure's; raw, so one that isn't a string drops no event
 }
 
 // BossHook hands pending notes to a coordinator through its own Claude hooks: on Stop it blocks the stop
@@ -472,7 +472,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		// A finished turn ends a run of rate limits
 		resumeErr = unsetResume(c, pane, true)
 	}
-	if e.Name == "StopFailure" && e.Error == "rate_limit" {
+	if e.Name == "StopFailure" && string(e.Error) == `"rate_limit"` {
 		// Any started worker's, its boss gone or not
 		resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{Event: "rate_limit", Session: w.Session}))
 	}

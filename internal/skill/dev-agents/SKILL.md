@@ -59,7 +59,7 @@ Give each worker its own worktree (a short branch-like name: `fix-login`, `docs/
 ## Model and effort
 
 <!-- boss-core:model-effort -->
-Every worker's agent, model and effort come from dev's one table, the same for every project: you name the kind of work, dev picks. `dev agent pick <project> --kind <kind>` shows the pick, the row's other options and the agents the project allows: its `agents` entry in `projects.toml` names the agents besides Claude its workers may run; none means Claude only, and dev refuses any other agent there, whatever the reason. Quality comes before cost; there is no ceiling by your own model. Managers and bosses stay on Claude.
+Every worker's agent, model and effort come from dev's one table, the same for every project: you name the kind of work, dev picks. `dev agent pick <project> --kind <kind>` shows the pick, the row's other options the project allows and the agents it allows: its `agents` entry in `projects.toml` names the agents besides Claude its workers may run; none means Claude only, and dev refuses any other agent there, whatever the reason. Quality comes before cost; there is no ceiling by your own model. Managers and bosses stay on Claude.
 
 | Kind | Work, by what it produces | Pick | Other options, in order |
 | --- | --- | --- | --- |

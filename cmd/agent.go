@@ -426,7 +426,7 @@ screen before the first prompt). A Codex or agy pane counts once its input box s
 a hook before its first turn; Codex only when ~/.codex/hooks.json runs dev state --codex on UserPromptSubmit and Stop,
 else no state: send with plain prompt and read); dev confirms agy's trust dialog only in a worktree this start made, and leaves any other
 screen (a login, a dialog) to the user, saying so on stderr. An existing session is reused; one running another
-agent than an explicit --agent is an error. A new session started from a tmux pane, or with --boss, is that
+agent than an explicit --agent or --kind's pick is an error. A new session started from a tmux pane, or with --boss, is that
 session's worker.
 --model and --effort start a new session's Claude (or agy) with them (list --json and get --json show them, and
 a Claude keeps them when dev restarts it); agy's --model must be one agy models lists. With an existing session
@@ -444,9 +444,10 @@ kind's row the project allows (projects.toml's agents entry; none, Claude only).
 choose another option of that row (with no --agent, of the pick's agent); one outside the row is refused unless
 --override "<why>". An agent the project doesn't allow is refused, --override or not. With --from, the row's Claude
 options. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
-($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort asked for (reused: true when the
-session ran already), the table's pick, the override, --item <n>, the to do item it works on); so does each dev agent
-close of a worker that killed its session, and a worker's Claude rate limit.
+($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
+session ran already, which keeps its own), the table's pick, the override, --item <n>, the to do item it works on); so
+does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
+false), and a rate limit of a worker a coordinator started.
 Prints the agent like get (with --from, --json adds took_over: session, worktree, branch, base, ahead, dirty, transcript).`,
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
@@ -466,6 +467,14 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if cmd.Flags().Changed("override") && (kind == "" || strings.TrimSpace(override) == "") {
 				return errors.New(`--override "<why>" goes with --kind, and needs a reason`)
 			}
+			efforts := agent.Efforts
+			if agentCmd == agent.Codex {
+				efforts = agent.CodexEfforts
+			}
+			// The flags as given, before --kind fills them from its row
+			if err := checkStart(cmd, start, efforts); err != nil {
+				return err
+			}
 			var sel *selector.Result
 			if kind != "" && from == "" {
 				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
@@ -477,13 +486,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-			}
-			efforts := agent.Efforts
-			if agentCmd == agent.Codex {
-				efforts = agent.CodexEfforts
-			}
-			if err := checkStart(cmd, start, efforts); err != nil {
-				return err
 			}
 			if start != (agent.Start{}) && agentCmd != agent.Claude && agentCmd != agent.Codex && agentCmd != agent.Agy {
 				return fmt.Errorf("--model and --effort only apply to Claude, Codex and agy, not --agent %s", agentCmd)
@@ -506,7 +508,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
-				if err := start.CheckExisting(c, session); err != nil {
+				if sel != nil && !cmd.Flags().Changed("model") && !cmd.Flags().Changed("effort") {
+					// --kind with no --model or --effort reuses the session as it runs; the agent is checked below
+					start = agent.Start{}
+				} else if err := start.CheckExisting(c, session); err != nil {
 					if sel != nil {
 						return fmt.Errorf("--kind %s picks %s: %w", kind, sel.Start, err)
 					}
@@ -536,18 +541,19 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			// A herd's x only kills workers its coordinator started, never a reused session; workers start
 			// without Remote Control
 			worker := missing != nil && pane != ""
-			if err := openProject(cmd, args[0], wt, true, worker, agentCmd, boss, start); err != nil {
-				return err
+			openErr := openProject(cmd, args[0], wt, true, worker, agentCmd, boss, start)
+			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
+			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); missing != nil && gone == nil {
+				// Before the wait and any later failure: the session runs from here
+				logStart(cmd, entry, sel, agentCmd, start)
+			}
+			if openErr != nil {
+				return openErr
 			}
 			if worker {
 				if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
 					return err
 				}
-			}
-			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
-			if missing != nil {
-				// Before the wait: a start that times out still runs
-				logStart(cmd, entry, sel, agentCmd, start)
 			}
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
@@ -826,7 +832,10 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	}
 	var sel *selector.Result
 	if kind != "" {
-		// Claude only: the table's pick for a takeover is the row's first Claude option
+		// The project's agents entry checked, but the pick for a takeover is the row's first Claude option
+		if _, err := resolveKind(cmd, a.Project, selector.Request{Kind: kind}); err != nil {
+			return err
+		}
 		res, err := selector.Resolve(selector.Request{Kind: kind, Agent: agent.Claude, Model: start.Model, Effort: start.Effort, Override: override})
 		if err != nil {
 			return err
@@ -909,13 +918,16 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 }
 
 // startTaken starts the session took closed again in its worktree, as the worker of the coordinator in pane, calling
-// opened once it is open. Its to do items stay linked: a tmux worker's link is its session name.
+// opened once the session exists, also when a later step fails. Its to do items stay linked: a tmux worker's link is its session name.
 func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss string, start agent.Start, timeout time.Duration, opened func()) (control.Agent, error) {
 	target := tmux.SessionTarget(took.Session)
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
 	openErr := openProject(cmd, project, took.Name, true, true, agent.Claude, boss, start)
+	if _, gone := c.Run("has-session", "-t", target); gone == nil {
+		opened()
+	}
 	// Also one open.Run made before failing, which a retry reuses; never one another coordinator started meanwhile
 	if by, err := c.Run("show-option", "-qv", "-t", target, herd.OptStartedBy); err == nil && strings.TrimSpace(by) == "" {
 		if err := herd.MarkStartedBy(c, took.Session, pane, outsideBoss(boss)); err != nil {
@@ -925,7 +937,6 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if openErr != nil {
 		return control.Agent{}, openErr
 	}
-	opened()
 	return control.AwaitAgent(c, control.RealClock, took.Session, timeout)
 }
 

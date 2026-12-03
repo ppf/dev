@@ -101,7 +101,7 @@ type Request struct {
 // Result is what a start of r's kind starts with.
 type Result struct {
 	Kind         string   `json:"kind"`
-	Pick         Option   `json:"pick"`  // the table's pick for the project
+	Pick         Option   `json:"pick"`  // the table's pick for the project (a takeover's: the row's first Claude option)
 	Start        Option   `json:"start"` // what starts: the pick, the option of the row chosen, or the override's
 	Alternatives []Option `json:"alternatives,omitempty"`
 	Allowed      []string `json:"allowed"`
@@ -112,7 +112,8 @@ type Result struct {
 // Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows; else
 // the first allowed option matching each one given (no --agent: the pick's agent). One outside the row needs an
 // override's reason, and starts with the flags given, the rest from the row's first option of that agent (none in
-// the row: --model is needed). An agent the project doesn't allow is refused, override or not.
+// the row: --model is needed, but for grok, which takes none). A --model that is another agent's is refused, and so
+// is an agent the project doesn't allow, override or not.
 func Resolve(r Request) (Result, error) {
 	i := slices.IndexFunc(Table, func(row Row) bool { return row.Kind == r.Kind })
 	if i < 0 {
@@ -143,13 +144,15 @@ func Resolve(r Request) (Result, error) {
 		return res, nil
 	}
 	given := Option{Agent: cmp.Or(r.Agent, res.Pick.Agent), Model: r.Model, Effort: r.Effort}
-	if r.Agent == "" && r.Model != "" {
-		if other := modelAgent(r.Model); other != "" && other != given.Agent {
-			return Result{}, fmt.Errorf("--model %s is %s's: pass --agent %s", r.Model, other, other)
-		}
+	if other := modelAgent(r.Model); other != "" && other != given.Agent {
+		return Result{}, fmt.Errorf("--model %s is %s's, not %s's: pass --agent %s", r.Model, other, given.Agent, other)
+	}
+	// --effort alone keeps the pick's model: never a model switch the flags don't name
+	if given.Model == "" && given.Agent == res.Pick.Agent {
+		given.Model = res.Pick.Model
 	}
 	match := slices.IndexFunc(opts, func(o Option) bool {
-		return o.Agent == given.Agent && (r.Model == "" || o.Model == r.Model) && (r.Effort == "" || o.Effort == r.Effort)
+		return o.Agent == given.Agent && (given.Model == "" || o.Model == given.Model) && (r.Effort == "" || o.Effort == r.Effort)
 	})
 	switch {
 	case match >= 0 && r.Override != "":

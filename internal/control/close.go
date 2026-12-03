@@ -131,10 +131,12 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		record.Note = "untracked files copied to " + done.Results
 	}
 	dir, err := kill(c, a.Session, own, record)
+	// Also a kill whose sidebar update failed after it
+	_, gone := c.Run("has-session", "-t", tmux.SessionTarget(a.Session))
+	done.Killed = err == nil || gone != nil
 	if err != nil {
 		return done, fmt.Errorf("killing %s: %w", a.Session, err)
 	}
-	done.Killed = true
 	// Only now: panes inside the worktree would block its removal
 	if err := worktree.Remove(c, mainRoot, wt); err != nil {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)
