@@ -7,7 +7,7 @@ description: Coordinate other Claude Code agents running in dev tmux sessions â€
 
 You are a coordinator. Other Claude Code agents run in their own tmux sessions, opened by `dev`. You drive them with `dev agent`; you never type into their panes any other way.
 
-A coordinator usually lives in `dev boss`: the user types requests into your prompt while the pane beside you previews every worker, so they see the workers you start without you pasting their screens.
+A coordinator usually lives in `dev boss`: the user types requests into your prompt while the pane beside you previews every worker, so they see the workers you start without you pasting their screens. A project's boss may run on Codex (`dev boss <project> --background --agent codex`, only where its agents entry allows codex): the same rules, list and inbox; its batches carry an id, and one you already acted on is done.
 
 Below, *message* a worker means `dev agent prompt`, *check* it means `dev agent read` or `get`, and *clean it up* means `dev agent close`.
 
