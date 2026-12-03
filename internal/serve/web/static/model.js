@@ -207,7 +207,7 @@ function verdict(x, from, to, managerRuns) {
   return no((mine ? 'you are' : whoOf(x) + ' is') + ' working on it');
 }
 
-// todo.SectionLabels: a details paragraph starting "<Label>: " is a section
+// todo.SectionLabels: a details paragraph starting "<Label>:" then a space or line end, with text after it, is a section
 const SECTION_LABELS = ['Stan', 'Po co', 'Gotowe, gdy', 'Termin', 'Rekord', 'Status', 'Why', 'Done when', 'Due', 'Record'];
 
 // sections are details' parts as todo.Sections reads them: { label, text }, Stan (Status) first, the rest as written,

@@ -6,16 +6,16 @@ import "strings"
 // language); the page's model.js holds the same list.
 var SectionLabels = []string{"Stan", "Po co", "Gotowe, gdy", "Termin", "Rekord", "Status", "Why", "Done when", "Due", "Record"}
 
-// Section is a part of an item's details: a paragraph starting "<Label>: " as Label and the rest, or plain text
-// (Label "") as written.
+// Section is a part of an item's details: a paragraph starting "<Label>:" then a space or line end, with text after
+// it, as Label and that text; or plain text (Label "").
 type Section struct {
 	Label string `json:"label"`
 	Text  string `json:"text"`
 }
 
-// Sections splits details into paragraphs (blank-line separated) and reads a label at each one's start: the Stan
-// (Status) sections first, the rest as written, adjacent plain paragraphs joined back into one part. Details with no
-// label are one plain part.
+// Sections splits details into paragraphs (blank-line separated, line ends trimmed) and reads a label at each one's
+// start: the Stan (Status) sections first, the rest as written, adjacent plain paragraphs joined back into one part
+// with one blank line between. Details with no label are one plain part; empty ones none.
 func Sections(details string) []Section {
 	var stan, rest []Section
 	for _, p := range paragraphs(details) {

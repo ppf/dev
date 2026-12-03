@@ -816,9 +816,9 @@ function answerForm(list, it, from = false) {
 
 const closeSheet = () => { location.hash = '#/'; };
 
-// details is an item's longer text: its first line a paragraph of its own (a draft's state), a blank line between
-// paragraphs, "- " lines a list (indented: a sub-item).
-function details(text) {
+// details is an item's longer text: its first line a paragraph of its own (a draft's state) unless not apart, a blank
+// line between paragraphs, "- " lines a list (indented: a sub-item).
+function details(text, apart = true) {
   const out = [];
   let p = null, ul = null, item = null;
   for (const line of text.split('\n')) {
@@ -831,7 +831,7 @@ function details(text) {
       item.append('\n' + line.trim()); // an item's next line, indented under it
     } else if (!line.trim()) {
       p = ul = null;
-    } else if (p && out.length > 1) {
+    } else if (p && (out.length > 1 || !apart)) {
       p.append('\n' + line.trim());
     } else {
       ul = null;
@@ -847,14 +847,14 @@ function detailsBlock(text) {
   const parts = sections(text);
   if (!parts.some(p => p.label)) return details(text);
   const out = [];
-  for (const p of parts) {
+  for (const [i, p] of parts.entries()) {
     if (!p.label) {
-      out.push(details(p.text));
+      out.push(details(p.text, i === 0)); // only the details' own first line stands apart
       continue;
     }
     if (out[out.length - 1]?.tagName !== 'DL') out.push(el('dl', { class: 'secs' }));
     const stan = p.label === 'Stan' || p.label === 'Status';
-    out[out.length - 1].append(el('div', { class: stan ? 'stan' : null }, el('dt', null, p.label), el('dd', null, details(p.text))));
+    out[out.length - 1].append(el('div', { class: stan ? 'stan' : null }, el('dt', null, p.label), el('dd', null, details(p.text, false))));
   }
   return el('div', { class: 'sections' }, out);
 }

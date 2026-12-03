@@ -28,5 +28,10 @@
     {"label": "Stan", "text": "a"},
     {"label": "Stan", "text": "b"}]},
   {"name": "not a label: other case, no space, empty, indented, unknown", "in": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z", "want": [
-    {"label": "", "text": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z"}]}
+    {"label": "", "text": "po co: x\n\nWhy:x\n\nWhy:\n\n  Why: y\n\nPytanie: z"}]},
+  {"name": "CRLF line ends", "in": "Why: a\r\n\r\nB\r\n", "want": [
+    {"label": "Why", "text": "a"},
+    {"label": "", "text": "B"}]},
+  {"name": "tab after the colon: not a label", "in": "Why:\tx", "want": [
+    {"label": "", "text": "Why:\tx"}]}
 ]
