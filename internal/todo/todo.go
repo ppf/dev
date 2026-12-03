@@ -1524,16 +1524,17 @@ func (l List) lines(limit int, now time.Time) string {
 	return text
 }
 
-// linesSince is lines; with seen (an item's line by its id, as a boss last got them), only the rest whose line differs
-// from seen's. shown is each line written, by its item's id; stamped, each line ends with when dev added its item.
+// linesSince is lines; with seen (an item's line by its id, as a boss last got them), only those whose line differs
+// from seen's, to re-check or not. shown is each line written, by its item's id; stamped, each line ends with when dev
+// added its item.
 func (l List) linesSince(limit int, seen map[int]string, now time.Time, stamped bool) (text string, shown map[int]string) {
 	var flagged, rest []Shown
 	for _, it := range l.Items {
 		switch {
 		case it.Done:
+		case seen != nil && seen[it.ID] == it.seenAs(now):
 		case it.Flagged():
 			flagged = append(flagged, it)
-		case seen != nil && seen[it.ID] == it.seenAs(now):
 		default:
 			rest = append(rest, it)
 		}
@@ -1583,7 +1584,7 @@ func (l List) MarkBossClosed() {
 func (it Shown) seenAs(now time.Time) string {
 	line := it.line(now)
 	if it.Check != nil {
-		line = strings.Replace(line, " ⚠ "+it.Check.Long(now), " ⚠ "+it.Check.Kind, 1)
+		line = strings.Replace(line, " ⚠ "+it.Check.Long(now), " ⚠ "+it.Check.Kind+"@"+strconv.FormatInt(it.Check.Since, 10), 1)
 	}
 	return it.Text + "\x01" + line + "\x00" + strconv.FormatInt(it.Added, 10)
 }

@@ -18,7 +18,7 @@ import (
 const tickLine = "\nTick what these notes closed (dev todo done <n>); an item they changed: dev todo add --replaces <n> \"<new text>\"."
 
 // reminder is Reminder; with seen (the lines a boss last got, by item id), only the items changed since under a
-// count line, those to re-check always. shown is the lines it names.
+// count line, those to re-check unchanged only counted. shown is the lines it names.
 func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (string, map[int]string) {
 	items, shown := l.linesSince(0, seen, now, false)
 	if seen == nil {
@@ -28,7 +28,7 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 		return withTicked(ticked, "[dev todo] Your open to do list:"+items+tickLine+whoLine+detailsLine(items)), shown
 	}
 	// New or changed (seenAs); one kept as "" was open past the start list's "+N more": not shown yet
-	changed, unshown := 0, 0
+	changed, unshown, recheck := 0, 0, 0
 	open, listed := map[int]bool{}, map[int]bool{}
 	for _, it := range l.Items {
 		listed[it.ID] = true
@@ -41,6 +41,8 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 			unshown++
 		case prev != it.seenAs(now):
 			changed++
+		case it.Flagged():
+			recheck++
 		}
 	}
 	// Not one never shown (past the start list), nor one the ticked lines name
@@ -71,6 +73,9 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 	if unshown > 0 {
 		head += fmt.Sprintf(", %d not in your start list", unshown)
 	}
+	if recheck > 0 {
+		head += fmt.Sprintf(", %d to re-check as before", recheck)
+	}
 	if len(left) > 0 {
 		head += ", " + strings.Join(left, ", ") + " left it"
 	}
@@ -81,7 +86,8 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 	if len(shown) == len(open) {
 		rest = ":"
 	}
-	return withTicked(ticked, head+rest+items+tickLine+whoLine+detailsLine(items)), shown
+	// whoLine goes with the full list only (at most fullEvery apart)
+	return withTicked(ticked, head+rest+items+tickLine+detailsLine(items)), shown
 }
 
 // Remind is l's reminder for its boss reading worker notes at now in conversation (its Claude session id): the full

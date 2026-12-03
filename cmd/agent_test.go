@@ -69,7 +69,16 @@ func TestAgentSkill(t *testing.T) {
 			t.Errorf("dev %q = %.40q, %v, want skill %s", tt.args, out, err, tt.name)
 		}
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents or desktop-boss` {
+	// The manager's section is its own skill: a boss's dev-agents leaves it out
+	boss, _, err := execute(t, "", "agent", "skill")
+	if err != nil || strings.Contains(boss, "**You manage, the bosses work.**") || !strings.Contains(boss, "`dev agent skill dev-agents-manager`") || !strings.Contains(boss, "\n## Messages between bosses\n") {
+		t.Errorf("agent skill = %v, want it without the manager section, pointing to it, the sections after it kept", err)
+	}
+	manager, _, err := execute(t, "", "agent", "skill", "dev-agents-manager")
+	if err != nil || !strings.HasPrefix(manager, "## Manager\n") || !strings.Contains(manager, "**You manage, the bosses work.**") || strings.Contains(manager, "## Messages between bosses") {
+		t.Errorf("agent skill dev-agents-manager = %.60q, %v, want the manager section alone", manager, err)
+	}
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager or desktop-boss` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
 	}
 }

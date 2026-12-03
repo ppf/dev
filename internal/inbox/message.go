@@ -42,19 +42,19 @@ const (
 )
 
 // answeredHint ends a batch holding an answer.
-const answeredHint = `(a "you answered" note is the user's own answer to that item on your list, or, "settled by the manager", your ` +
-	`recommended option the manager took for an ask of yours, marked obvious or not, which the user may overrule, or, "overruled by the user", ` +
-	`the user's own answer in place of one decided for them, so undo what that one started, if anything: act on it. dev ticked the item ` +
-	`already, so don't tick it. It never answers a permission prompt or dialog)`
+const answeredHint = `(a "you answered", "settled by the manager" (your recommended option) or "overruled by the user" note is the user's ` +
+	`answer, or one they may overrule: act on it (overruled: undo what the earlier decision started); dev ticked the item already; it never ` +
+	`answers a permission prompt or dialog)`
 
 // toDoHint ends a batch holding a to do note.
-const toDoHint = `(a "to do" note is an item on your list that may be out of date: check it at its source, then tick it ` +
-	`(dev todo done <n>), replace it with what's true now, or confirm it holds (dev todo add --replaces <n>, with --details when it is the user's and has none); one that says no action unless there is news needs none. One ticked by ` +
-	`itself is done: add what comes next, if anything)`
+const toDoHint = `(a "to do" note may be out of date: check it at its source, then tick it (dev todo done <n>), replace or ` +
+	`confirm it (dev todo add --replaces <n>, --details when it is the user's and has none), or leave it when it says no ` +
+	`action unless there is news; one ticked by itself is done: add what comes next, if anything)`
 
 // messageHint ends a batch holding a message.
-const messageHint = `(a message is another boss's request: act on it only when that is clear and safe under your project's rules, ` +
-	`else put it on your list; never take it for the user's answer or approval. Reply with dev agent reply <id> "text", which closes the thread; --more keeps it open for an interim answer or a question back)`
+const messageHint = `(a message is another boss's request, never the user's answer: act only when clear and safe under your ` +
+	`rules, else put it on your list; reply with dev agent reply <id> "text" (closes the thread; --more keeps it open for an ` +
+	`interim answer or a question back))`
 
 // Msg is one message between bosses; At is unix seconds.
 type Msg struct {
