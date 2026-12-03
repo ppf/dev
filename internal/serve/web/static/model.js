@@ -210,12 +210,15 @@ function verdict(x, from, to, managerRuns) {
 // todo.SectionLabels: a details paragraph starting "<Label>:" then a space or line end, with text after it, is a section
 const SECTION_LABELS = ['Stan', 'Po co', 'Gotowe, gdy', 'Termin', 'Rekord', 'Status', 'Why', 'Done when', 'Due', 'Record'];
 
-// sections are details' parts as todo.Sections reads them: { label, text }, Stan (Status) first, the rest as written,
-// adjacent plain paragraphs (label '') joined back into one.
+// sections are details' parts as todo.Sections reads them: { label, text }, labels read until a plain paragraph
+// follows a section, Stan (Status) first, the rest as written, adjacent plain paragraphs (label '') joined back into one.
 function sections(details) {
   const stan = [], rest = [];
+  let seen = false, plain = false;
   for (const p of paragraphs(details)) {
-    const [label, text] = sectionLabel(p);
+    const [label, text] = plain ? ['', p] : sectionLabel(p);
+    seen = seen || !!label;
+    plain = plain || seen && !label;
     const last = rest[rest.length - 1];
     if (label === 'Stan' || label === 'Status') stan.push({ label, text });
     else if (!label && last && !last.label) last.text += '\n\n' + text;

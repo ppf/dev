@@ -423,11 +423,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const drafted = run("detailsBlock('Draft ready, not sent\\nDear Jan\\n\\nStan: waiting')").children;
   check('sections: the first line stands apart after Stan moved up', drafted[0].tag === 'dl' && walk(drafted[1], n => n.tag === 'p').length === 2);
   check('no label: details alone', run("detailsBlock('Sent.\\n\\nWhy: ')").className === 'details');
-  const grouped = run("detailsBlock('Why: a\\n\\nDue: b\\n\\nplain\\nnext\\n\\nRecord: c\\nd')").children;
-  check('sections: adjacent rows one list, plain text between lists: ' + grouped.map(c => c.tag + '.' + c.className),
-    grouped.map(c => c.tag + '.' + c.className).join() === 'dl.secs,div.details,dl.secs' && walk(grouped[0], n => n.tag === 'dt').length === 2);
-  check('sections: a section\'s and a later plain part\'s lines one paragraph', walk(grouped[2], n => n.tag === 'p').length === 1
-    && walk(grouped[1], n => n.tag === 'p').length === 1);
+  const grouped = run("detailsBlock('Why: a\\nb\\n\\nDue: c\\n\\nplain\\nnext\\n\\nRecord: d')").children;
+  check('sections: adjacent rows one list, plain text after it, labels in it plain: ' + grouped.map(c => c.tag + '.' + c.className),
+    grouped.map(c => c.tag + '.' + c.className).join() === 'dl.secs,div.details' && walk(grouped[0], n => n.tag === 'dt').length === 2);
+  check('sections: a section\'s lines one paragraph, the plain part\'s paragraphs as written', walk(walk(grouped[0], n => n.tag === 'dd')[0], n => n.tag === 'p').length === 1
+    && walk(grouped[1], n => n.tag === 'p').length === 2);
 
   // A redraw between a press on a card's option and its release replaced the button: the tap took no click
   lists = [{ boss: 'boss-a', items: [{ id: 3, text: 'Pick', status: 'decide', needs_you: true, column: 'todo', options: ['a', 'b'], added: 5, assignee: { kind: 'you' } }] }];

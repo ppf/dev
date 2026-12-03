@@ -14,12 +14,19 @@ type Section struct {
 }
 
 // Sections splits details into paragraphs (blank-line separated, line ends trimmed) and reads a label at each one's
-// start: the Stan (Status) sections first, the rest as written, adjacent plain paragraphs joined back into one part
+// start until a plain paragraph follows a section (from there on all is plain: a draft's own "Termin: …" stays in
+// it): the Stan (Status) sections first, the rest as written, adjacent plain paragraphs joined back into one part
 // with one blank line between. Details with no label are one plain part; empty ones none.
 func Sections(details string) []Section {
 	var stan, rest []Section
+	seen, plain := false, false
 	for _, p := range paragraphs(details) {
-		label, text := sectionLabel(p)
+		label, text := "", p
+		if !plain {
+			label, text = sectionLabel(p)
+		}
+		seen = seen || label != ""
+		plain = plain || seen && label == ""
 		switch {
 		case label == "Stan" || label == "Status":
 			stan = append(stan, Section{label, text})

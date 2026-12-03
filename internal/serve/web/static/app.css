@@ -261,7 +261,7 @@ html.dragging, html.dragging * { cursor: grabbing !important; user-select: none;
   #sheet::before { content: none; }
 }
 #sheet > * { margin: 0; flex: none; } /* a long text scrolls the sheet, nothing in it shrinks */
-.sh-head { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--meta); }
+.sh-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; color: var(--meta); }
 .sh-head .pn { font-weight: 600; color: var(--ink2); }
 .close { margin-left: auto; flex: none; width: 36px; height: 36px; border-radius: var(--r-ctl); border: 1px solid var(--edge); background: var(--card); display: grid; place-items: center; color: var(--ink2); font-size: 18px; line-height: 1; }
 #sheet .flag { margin-bottom: -6px; }
@@ -308,7 +308,7 @@ textarea { min-height: 3.6em; resize: vertical; }
 .secs dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .secs .details > :first-child { color: inherit; }
 .secs .stan .details { color: var(--ink); }
-.sections > .details:not(:first-child) > :first-child { color: inherit; }
+.sections > .details:not(.lead) > :first-child { color: inherit; }
 @media not all and (min-width: 900px) {
   .secs > div { flex-direction: column; gap: 2px; }
   .secs dt { flex: none; padding-top: 0; }

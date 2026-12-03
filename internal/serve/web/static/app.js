@@ -851,7 +851,9 @@ function detailsBlock(text) {
   const out = [];
   for (const p of parts) {
     if (!p.label) {
-      out.push(details(p.text, p === lead));
+      const d = details(p.text, p === lead);
+      if (p === lead) d.className += ' lead';
+      out.push(d);
       continue;
     }
     if (out[out.length - 1]?.tagName !== 'DL') out.push(el('dl', { class: 'secs' }));
