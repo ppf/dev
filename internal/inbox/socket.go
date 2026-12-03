@@ -75,6 +75,9 @@ func socketOf(c *tmux.Client, a control.Agent) (string, error) {
 // a draft alone. done=false leaves the notes to the paste: no socket, a lost batch (PasteNext), or a failed send
 // (err), whose batch goes back first.
 func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool) (done bool, err error) {
+	if a.Label == "Codex" {
+		return sendCodex(c, clk, b, a, hold)
+	}
 	sock, err := socketOf(c, a)
 	if sock == "" || err != nil {
 		return false, err

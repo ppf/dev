@@ -305,9 +305,9 @@ type answeredMsg struct {
 	client string
 }
 
-// runTodo runs this binary's dev todo with args as the user, within timeout: a sidebar pane may carry CLAUDECODE from a
-// server a Claude session started, which dev todo answer refuses; the sidebar is the user's own UI. It returns stdout
-// and stderr's words.
+// runTodo runs this binary's dev todo with args as the user, within timeout: a sidebar pane may carry CLAUDECODE (or
+// agent.MarkerEnv) from a server an agent started, which dev todo answer refuses; the sidebar is the user's own UI. It
+// returns stdout and stderr's words.
 func runTodo(timeout time.Duration, args ...string) (stdout, warning string, err error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -316,7 +316,9 @@ func runTodo(timeout time.Duration, args ...string) (stdout, warning string, err
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, append([]string{"todo"}, args...)...)
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CLAUDECODE=") })
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "CLAUDECODE=") || strings.HasPrefix(kv, agent.MarkerEnv+"=")
+	})
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

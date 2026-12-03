@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,12 +18,14 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
 func newHerdCmd() *cobra.Command {
 	var previews, background, adopt, noServe bool
+	var kind string
 	var timeout time.Duration
 	var start agent.Start
 	cmd := &cobra.Command{
@@ -35,7 +39,11 @@ the workers it started. Without a project it opens or attaches the manager (sess
 --effort say otherwise; with no terminal (stdin or stdout not one) it starts the manager detached when
 missing, waits until its Claude registered, and prints how to reach it. --model and --effort start a new
 boss's coordinator with them (with a boss that exists they are an error unless they equal what it was started
-with); it keeps them when dev restarts it.
+with); it keeps them when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
+entry in projects.toml allows codex (the manager runs on Claude only): its rules as developer_instructions, the
+workspace-write sandbox with the repository's git directory, dev's state and tmux's socket writable, its inbox through
+codex queue and dev state --codex hooks; with a boss that exists --agent is an error unless it runs that agent. dev
+doesn't restart a Codex boss after a tmux restart: the restore says so; open it again with --agent codex.
 --background creates the boss without attaching or switching a client, marks it started by the boss session
 dev runs in, prints its name and waits until its Claude registered (as dev agent start does); an existing
 boss is only printed. With --adopt, run in the manager's pane, an existing boss no live session started becomes
@@ -48,7 +56,12 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 		Args:              cobra.MaximumNArgs(1),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := checkStart(cmd, start, agent.Efforts); err != nil {
+			switch kind {
+			case "", agent.Claude, agent.Codex:
+			default:
+				return fmt.Errorf("unknown --agent %q for a boss, want claude or codex", kind)
+			}
+			if err := checkStart(cmd, start, effortsOf(kind)); err != nil {
 				return err
 			}
 			c := tmux.New()
@@ -69,10 +82,13 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if background && len(args) == 0 {
 				return errors.New("--background needs a project: dev boss <project> --background")
 			}
+			if kind == agent.Codex && len(args) == 0 {
+				return errors.New("the manager runs on Claude only: --agent codex needs a project")
+			}
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
 			if len(args) == 0 {
 				if hasTerminal() {
-					if err := herd.Check(c, herd.Manager, start); err != nil {
+					if err := herd.Check(c, herd.Manager, "", start); err != nil {
 						return err
 					}
 					autoServe(cmd.ErrOrStderr(), noServe)
@@ -96,9 +112,18 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if err != nil {
 				return err
 			}
+			if kind == agent.Codex {
+				allowed, err := selector.Allowed(p.Agents)
+				if err != nil {
+					return err
+				}
+				if !slices.Contains(allowed, agent.Codex) {
+					return fmt.Errorf("project %s doesn't allow codex (its agents entry in projects.toml allows %s)", p.Name, strings.Join(allowed, ", "))
+				}
+			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
-				if err := openBackground(cmd, c, p.Name, dir, start, timeout, adopt); err != nil {
+				if err := openBackground(cmd, c, p.Name, dir, kind, start, timeout, adopt); err != nil {
 					return err
 				}
 				if !adopt {
@@ -110,11 +135,11 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 				return err
 			}
-			if err := herd.Check(c, herd.SessionName(p.Name), start); err != nil {
+			if err := herd.Check(c, herd.SessionName(p.Name), kind, start); err != nil {
 				return err
 			}
 			autoServe(cmd.ErrOrStderr(), noServe)
-			return herd.Open(c, p.Name, dir, start)
+			return herd.Open(c, p.Name, dir, kind, start)
 		},
 	}
 	cmd.Flags().BoolVar(&previews, "previews", false, "run the previews pane (inside the boss session)")
@@ -123,13 +148,15 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "with --background in the manager's pane: make an existing boss no live session started the manager's")
 	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't start dev serve (also DEV_NO_SERVE=1)")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered within this")
+	cmd.Flags().StringVar(&kind, "agent", "", "agent a project's new boss's coordinator runs: claude (default) or codex")
 	addStartFlags(cmd, &start, "boss's coordinator")
 	return cmd
 }
 
 // openBackground is dev boss <project> --background: the boss exists detached, started by the boss session this
-// runs in, and is printed once its Claude registered; adopt only makes an open one the manager's (herd.TakeOver).
-func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir string, start agent.Start, timeout time.Duration, adopt bool) error {
+// runs in, and is printed once its Claude registered, or its Codex shows its input box (codexBossReady); adopt only
+// makes an open one the manager's (herd.TakeOver).
+func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind string, start agent.Start, timeout time.Duration, adopt bool) error {
 	pane := os.Getenv("TMUX_PANE")
 	if adopt {
 		if !herd.IsManagerPane(c, pane) {
@@ -142,7 +169,7 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir string, sta
 		fmt.Fprintln(cmd.OutOrStdout(), session)
 		return nil
 	}
-	session, created, err := herd.OpenBackground(c, project, dir, start)
+	session, created, err := herd.OpenBackground(c, project, dir, kind, start)
 	if err != nil {
 		return err
 	}
@@ -156,11 +183,41 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir string, sta
 			return err
 		}
 	}
+	// An existing one too: its first start may have stopped at a screen the user answered since
+	if err := codexBossReady(c, session, timeout); err != nil {
+		return err
+	}
 	// An existing one too: the user may have opened it before the manager got to the start
 	if err := askStarts(c, session, cmd.ErrOrStderr()); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev boss: %s not asked to start: %v; ask it in its session\n", session, err)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), session)
+	return nil
+}
+
+// codexBossReady waits for a Codex coordinator in boss session that has no state yet to show its input box, then
+// records it idle (control.CodexReady); any other screen (trust, login, hooks to review) within timeout is an error
+// with the screen, as are hooks.json without dev state --codex, which a Codex boss's inbox needs. A Claude
+// coordinator, or a Codex one with a state, passes.
+func codexBossReady(c *tmux.Client, session string, timeout time.Duration) error {
+	a, err := control.Resolve(c, session)
+	if err != nil || a.Label != "Codex" || a.State != "" {
+		return err
+	}
+	hooked, err := codexHooked()
+	if err != nil {
+		return err
+	}
+	if !hooked {
+		return fmt.Errorf("%s: codex runs no dev state --codex hooks (see the README's Codex state): a Codex boss gets no inbox without them", session)
+	}
+	left, err := control.CodexReady(c, control.RealClock, a.Pane, true, timeout)
+	if err != nil {
+		return err
+	}
+	if left != "" {
+		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", "run dev boss "+strings.TrimPrefix(session, "boss-")+" --background again", 1))
+	}
 	return nil
 }
 

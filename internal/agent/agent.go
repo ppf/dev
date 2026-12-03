@@ -436,6 +436,22 @@ func Nested(c *tmux.Client, pane, pid string) (bool, error) {
 	return descends(string(out), pid, registered)
 }
 
+// runsBelow reports this process running below pane's process; a pane gone is false.
+func runsBelow(c *tmux.Client, pane string) (bool, error) {
+	pid, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}")
+	if tmux.IsNoServer(err) || tmux.IsNoSession(err) || err == nil && strings.TrimSpace(pid) == "" {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	out, err := exec.Command("ps", "-A", "-o", "pid=", "-o", "ppid=").Output()
+	if err != nil {
+		return false, fmt.Errorf("agent: ps: %w", err)
+	}
+	return descends(string(out), strconv.Itoa(os.Getpid()), strings.TrimSpace(pid))
+}
+
 // descends reports process pid running below ancestor in ps's "pid ppid" lines; a pid ps doesn't list (the
 // hook's own claude runs) is an error.
 func descends(ps, pid, ancestor string) (bool, error) {
@@ -608,6 +624,15 @@ func Trusted(state, stateCmd, command string) string {
 // have it), marks a proof or test run: dev restores no saved sessions and starts claude without Remote Control.
 const ProofEnv = "DEV_PROOF"
 
+// MarkerEnv holds the kind of the agent dev started in a pane, in its environment and its shells': what only the
+// user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
+const MarkerEnv = "DEV_AGENT"
+
+// InAgent reports running under an agent: Claude Code ($CLAUDECODE) or one dev started (MarkerEnv).
+func InAgent() bool {
+	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != ""
+}
+
 // Claude is the agent kind whose sessions `dev state` records.
 const Claude = "claude"
 
@@ -775,13 +800,22 @@ type codexPane struct {
 	ID      string `tmux:"pane_id"`
 	Command string `tmux:"pane_current_command"`
 	Path    string `tmux:"pane_current_path"`
+	Boss    string `tmux:"@dev_boss_pane"`
 }
 
-// CodexPane finds the pane of the Codex session a hook reports on: the only pane running codex whose
-// directory is the hook's cwd. Codex runs hooks in its shared app-server daemon, whose TMUX_PANE is the
-// pane that started it, so the hook's environment can't say. ok=false: no tmux server or session, no such pane
-// (e.g. Codex's background memory agent) or several in that directory. A missing cwd is an error.
-func CodexPane(c *tmux.Client, input []byte) (pane string, ok bool, err error) {
+// CodexPane finds the pane of the Codex session a hook reports on. envPane, the hook's TMUX_PANE, when the hook runs
+// below that pane's process: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
+// only pane running codex whose directory is the hook's cwd, a boss's coordinator left out (always embedded): Codex
+// runs hooks in its shared app-server daemon, whose TMUX_PANE is the pane that started it, so the hook's environment
+// can't say. ok=false: no tmux server or session, no such pane (e.g. Codex's background memory agent) or several in
+// that directory. A missing cwd is an error.
+func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bool, err error) {
+	if envPane != "" {
+		below, err := runsBelow(c, envPane)
+		if below || err != nil {
+			return envPane, below, err
+		}
+	}
 	var hook struct {
 		Cwd string `json:"cwd"`
 	}
@@ -807,7 +841,7 @@ func CodexPane(c *tmux.Client, input []byte) (pane string, ok bool, err error) {
 		return "", false, err
 	}
 	for _, p := range panes {
-		if !isCodex(p.Command) || p.Path != cwd {
+		if !isCodex(p.Command) || p.Path != cwd || p.Boss != "" {
 			continue
 		}
 		// A window linked into several sessions lists its panes once per session

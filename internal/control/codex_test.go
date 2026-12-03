@@ -22,6 +22,7 @@ func TestCodexReady(t *testing.T) {
 		{"without its hooks", true, []string{idle}, "codex runs no dev state --codex hooks"},
 		{"without its hooks, a dialog", true, []string{"Do you trust this directory?\n› 1. Yes\n"}, "codex shows no input box after 5s"},
 		{"a trust dialog", false, []string{"Do you trust this directory?\n› 1. Yes\n"}, "codex shows no input box after 5s: left as it is; once it's answered"},
+		{"a dialog over the box", false, append(slices.Repeat([]string{idle}, 10), "Hooks need review\n› 1. Review hooks\n"), "codex shows no input box after 5s"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

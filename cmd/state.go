@@ -134,19 +134,24 @@ func newStateCmd() *cobra.Command {
 			if claude {
 				hook.Socket, hook.PID = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), pid
 			}
+			// A Codex boss's coordinator: its inbox goes through its hooks as a Claude's does
+			codexBoss := false
 			if codex {
-				if pane, ok, err = agent.CodexPane(c, input); err != nil {
+				if pane, ok, err = agent.CodexPane(c, input, os.Getenv("TMUX_PANE")); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 					return nil
 				}
 				if !ok {
 					return nil
 				}
+				if codexBoss, err = inbox.CodexHook(c, pane, state, input); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+				}
 			}
 			var out string
 			busy := false
 			// Grok reads a Stop hook's stdout as a reply, agy any hook's as a decision, and neither is a boss
-			if claude {
+			if claude || codexBoss {
 				// Before Record: a Stop blocked with inbox notes keeps the boss working
 				if out, busy, err = inbox.BossHook(c, pane, input, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) }); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
@@ -165,7 +170,7 @@ func newStateCmd() *cobra.Command {
 					state = agent.Working
 				}
 			}
-			if claude && hook.Event == "SessionStart" && hook.Source == "compact" {
+			if (claude || codexBoss) && hook.Event == "SessionStart" && hook.Source == "compact" {
 				// A compaction, often mid-turn, changes no state: only its context goes out
 				if out != "" {
 					fmt.Fprintln(cmd.OutOrStdout(), out)

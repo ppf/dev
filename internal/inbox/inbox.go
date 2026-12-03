@@ -471,6 +471,9 @@ type state struct {
 	GoSpent []string `json:"go_spent,omitempty"`
 	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Repeat dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
+	// Seq numbers the batches taken for a send (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got
+	Seq  int      `json:"seq,omitempty"`
+	Seen []string `json:"seen,omitempty"`
 }
 
 // Told is a note's gist (todo.Gist) as last told, at At (unix seconds).
@@ -542,11 +545,17 @@ func (p Prompt) Ask(i int) Prompt {
 		Question: q.Question, Answer: q.Answer, Typed: q.Typed, Spent: q.Spent}
 }
 
-// flight is a batch sent over Claude's messaging socket at At (unix seconds).
+// flight is a batch sent over Claude's messaging socket, or queued to Codex, at At (unix seconds).
 type flight struct {
 	Notes   []Note `json:"notes"`
 	Dropped int    `json:"dropped,omitempty"`
 	At      int64  `json:"at"`
+	// ID is the batch's id, Text what was queued to Codex with it (codexText), Sends how often, Resend set while due
+	// again (ExpireCodex)
+	ID     string `json:"id,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Sends  int    `json:"sends,omitempty"`
+	Resend bool   `json:"resend,omitempty"`
 }
 
 func (f *flight) batch() Batch {
@@ -867,7 +876,11 @@ func (b Box) Unsend() error {
 // a prompt dev didn't send (no batch, not ResumePrompt) is kept as the user's latest, from now.
 func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
-		if s.InFlight != nil && strings.Contains(prompt, s.InFlight.batch().Message()) {
+		if f := s.InFlight; f != nil && f.Text == "" && strings.Contains(prompt, f.batch().Message()) {
+			s.InFlight = nil
+		}
+		if f := s.InFlight; f != nil && f.Text != "" && strings.Contains(prompt, codexMark(f.ID)) {
+			s.seen(f.ID)
 			s.InFlight = nil
 		}
 		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != "" {

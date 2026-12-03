@@ -21,7 +21,7 @@ func TestTodoDoingRefused(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{"1", []string{"todo", "doing", "boss-dev", "1", "--question", "a"}, "refused in a Claude Code session"},
+		{"1", []string{"todo", "doing", "boss-dev", "1", "--question", "a"}, "refused in an agent's session"},
 		{"", []string{"todo", "doing", "boss-dev", "1"}, "--question <the item's text> is needed"},
 		{"", []string{"todo", "doing", "boss-dev", "1", "--question", "a", "--boss", "boss-x"}, "leave out --boss"},
 		{"", []string{"todo", "doing", "boss-dev", "--question", "a"}, "no item number"},

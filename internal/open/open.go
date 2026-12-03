@@ -259,25 +259,28 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind: claude, named session in Remote Control
-// unless a worker's, with start's model and effort, under dev pty-wrap so its images get through tmux, its clean
-// exit closing the session; agy or codex with start's model and effort; grok bare.
+// agentCommand is what session's Agent pane types to start kind, agent.MarkerEnv exported first: claude, named session
+// in Remote Control unless a worker's, with start's model and effort, under dev pty-wrap so its images get through
+// tmux, its clean exit closing the session; agy with start's model and effort; codex with them and the marker set in
+// its shells, which its shell_environment_policy may filter; grok bare.
 func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
-	if kind == agent.Agy {
-		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
-	}
-	if args := start.CodexArgs(); kind == agent.Codex && args != nil {
+	marker := "export " + agent.MarkerEnv + "=" + kind + " && "
+	switch kind {
+	case agent.Agy:
+		return marker + tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
+	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
-		return agent.Codex + " " + tmux.ShellJoin(args...), nil
-	}
-	if kind != agent.Claude {
-		return kind, nil
+		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
+		return marker + agent.Codex + " " + tmux.ShellJoin(args...), nil
+	case agent.Claude:
+	default:
+		return marker + kind, nil
 	}
 	argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
 	if err != nil {
 		return "", err
 	}
-	return tmux.ShellJoin(argv...), nil
+	return marker + tmux.ShellJoin(argv...), nil
 }
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the

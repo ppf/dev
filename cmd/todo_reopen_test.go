@@ -20,7 +20,7 @@ func TestTodoReopenRefused(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{"1", []string{"todo", "reopen", "boss-dev", "1", "--question", "a"}, "refused in a Claude Code session"},
+		{"1", []string{"todo", "reopen", "boss-dev", "1", "--question", "a"}, "refused in an agent's session"},
 		{"", []string{"todo", "reopen", "boss-dev", "1"}, "--question <the item's text> is needed"},
 		{"", []string{"todo", "reopen", "boss-dev", "1", "--question", "a", "--boss", "boss-x"}, "leave out --boss"},
 		{"", []string{"todo", "reopen", "boss-dev", "x", "--question", "a"}, `item number "x"`},
@@ -78,7 +78,7 @@ func TestTodoOverruleRefused(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{"1", []string{"todo", "overrule", "boss-dev", "1", "B", "--question", "a"}, "refused in a Claude Code session"},
+		{"1", []string{"todo", "overrule", "boss-dev", "1", "B", "--question", "a"}, "refused in an agent's session"},
 		{"", []string{"todo", "overrule", "boss-dev", "1", "B"}, "--question <the item's text> is needed"},
 		{"", []string{"todo", "overrule", "boss-dev", "1", "B", "--question", "a", "--boss", "boss-x"}, "leave out --boss"},
 		{"", []string{"todo", "overrule", "boss-dev", "x", "B", "--question", "a"}, `item number "x"`},

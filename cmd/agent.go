@@ -223,12 +223,12 @@ func resolveOther(c *tmux.Client, target string) (control.Agent, error) {
 	return a, err
 }
 
-// typeInto is resolveOther for a command that types into the pane, refusing a Claude Code session the manager: a key
+// typeInto is resolveOther for a command that types into the pane, refusing an agent's session the manager: a key
 // there could make the user's pick in its AskUserQuestion (dev todo answer --via manager).
 func typeInto(c *tmux.Client, target string) (control.Agent, error) {
 	a, err := resolveOther(c, target)
-	if err == nil && a.Session == herd.Manager && os.Getenv("CLAUDECODE") != "" {
-		return a, errors.New("refused in a Claude Code session: the manager's prompts are the user's; use dev agent message manager")
+	if err == nil && a.Session == herd.Manager && agent.InAgent() {
+		return a, errors.New("refused in an agent's session: the manager's prompts are the user's; use dev agent message manager")
 	}
 	return a, err
 }
@@ -698,15 +698,19 @@ func agyHooked(dir string) (hooked bool, err error) {
 	return found["PreInvocation"] && found["Stop"], err
 }
 
-// codexHooked reports ~/.codex/hooks.json running dev state --codex at a prompt's start (UserPromptSubmit) and a
-// turn's end (Stop): else no turn would count, and prompt --wait would stall. A missing file is no hooks; one dev
-// can't read or parse is err.
+// codexHooked reports hooks.json in $CODEX_HOME (default ~/.codex) running dev state --codex at a prompt's start
+// (UserPromptSubmit) and a turn's end (Stop): else no turn would count, and prompt --wait would stall. A missing file
+// is no hooks; one dev can't read or parse is err.
 func codexHooked() (bool, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false, err
+	dir := os.Getenv("CODEX_HOME")
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return false, err
+		}
+		dir = filepath.Join(home, ".codex")
 	}
-	file := filepath.Join(home, ".codex", "hooks.json")
+	file := filepath.Join(dir, "hooks.json")
 	raw, err := os.ReadFile(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil

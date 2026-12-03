@@ -67,6 +67,7 @@ func Save(c *tmux.Client, snapshot string) error {
 		Outside   string `tmux:"@dev_started_outside"`
 		Model     string `tmux:"@dev_model"`
 		Effort    string `tmux:"@dev_effort"`
+		Agent     string `tmux:"@dev_boss_agent"`
 	}](c, "list-sessions")
 	if err != nil {
 		return fail(c, "list-sessions failed, dev state not saved", err)
@@ -139,7 +140,9 @@ func Save(c *tmux.Client, snapshot string) error {
 	}
 	for _, s := range sessions {
 		coordinator, previews := roles[sessionRole{s.Name, herd.RoleCoordinator}], roles[sessionRole{s.Name, herd.RolePreviews}]
-		if s.Herd != "" && coordinator != "" && previews != "" {
+		if s.Herd != "" && coordinator != "" && previews != "" && s.Agent != "" {
+			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\t%s\n", bossPrefix, s.Name, coordinator, previews, s.Agent)
+		} else if s.Herd != "" && coordinator != "" && previews != "" {
 			fmt.Fprintf(&b, "%s\t%s\t%s\t%s\n", bossPrefix, s.Name, coordinator, previews)
 		}
 	}
@@ -591,6 +594,12 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {
 		return false, nil
 	}
+	if b.Agent != "" && b.Agent != agent.Claude {
+		// Its shells stay, the session no boss: resuming a Codex coordinator comes later
+		project := strings.TrimPrefix(b.Session, "boss-")
+		warn(c, b.Session+": a "+b.Agent+" boss, not restarted (dev restarts only Claude bosses): kill the session, then dev boss "+project+" --agent "+b.Agent)
+		return true, nil
+	}
 	var panes, paths [2]string
 	for i, pos := range []string{b.Coordinator, b.Previews} {
 		var ok bool
@@ -688,8 +697,8 @@ type waitEntry struct{ Session, Pos, Until, Reason string }
 // its coordinator's and previews' positions.
 const bossPrefix = ":boss"
 
-// bossEntry is one boss line of a .dev file.
-type bossEntry struct{ Session, Coordinator, Previews string }
+// bossEntry is one boss line of a .dev file; Agent is its coordinator's when not Claude's (herd.OptAgent).
+type bossEntry struct{ Session, Coordinator, Previews, Agent string }
 
 // startedByEntry is one started-by line of a .dev file.
 type startedByEntry struct {
@@ -719,8 +728,8 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 			continue
 		}
 		if session == bossPrefix {
-			if f := strings.Split(rest, "\t"); len(f) == 3 && f[0] != "" && f[1] != "" && f[2] != "" {
-				bosses = append(bosses, bossEntry{f[0], f[1], f[2]})
+			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4) && f[0] != "" && f[1] != "" && f[2] != "" {
+				bosses = append(bosses, bossEntry{f[0], f[1], f[2], strings.Join(f[3:], "")})
 			}
 			continue
 		}

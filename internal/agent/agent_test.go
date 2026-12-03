@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -676,14 +677,15 @@ func TestCodexPane(t *testing.T) {
 		}
 		return d
 	}
-	a, b, c, d, other := dir("a"), dir("b"), dir("c"), dir("d"), dir("other")
+	a, b, c, d, e, other := dir("a"), dir("b"), dir("c"), dir("d"), dir("e"), dir("other")
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(a, link); err != nil {
 		t.Fatal(err)
 	}
-	panes := tmux.FormatRow("%1", "zsh", a) + tmux.FormatRow("%2", "codex", a) +
-		tmux.FormatRow("%3", "codex-aarch64", b) + tmux.FormatRow("%4", "codex", c) + tmux.FormatRow("%5", "codex", c) +
-		tmux.FormatRow("%6", "codex", d) + tmux.FormatRow("%6", "codex", d)
+	panes := tmux.FormatRow("%1", "zsh", a, "") + tmux.FormatRow("%2", "codex", a, "") +
+		tmux.FormatRow("%3", "codex-aarch64", b, "") + tmux.FormatRow("%4", "codex", c, "") + tmux.FormatRow("%5", "codex", c, "") +
+		tmux.FormatRow("%6", "codex", d, "") + tmux.FormatRow("%6", "codex", d, "") +
+		tmux.FormatRow("%7", "codex", e, "coordinator") + tmux.FormatRow("%8", "codex", e, "")
 	tests := []struct {
 		name, cwd, want string
 	}{
@@ -692,6 +694,7 @@ func TestCodexPane(t *testing.T) {
 		{"codex-* binary", b, "%3"},
 		{"two codex panes in cwd", c, ""},
 		{"one pane listed twice (linked window)", d, "%6"},
+		{"a Codex boss's coordinator left out", e, "%8"},
 		{"no pane in cwd (memory agent)", other, ""},
 		{"deleted cwd", filepath.Join(root, "gone"), ""},
 	}
@@ -700,7 +703,7 @@ func TestCodexPane(t *testing.T) {
 			var got []string
 			c := tmux.NewFake(func(args []string) (string, error) { got = args; return panes, nil })
 			input, _ := json.Marshal(map[string]string{"cwd": tt.cwd})
-			pane, ok, err := CodexPane(c, input)
+			pane, ok, err := CodexPane(c, input, "")
 			if err != nil || pane != tt.want || ok != (tt.want != "") {
 				t.Errorf("CodexPane(%s) = %q, %v, %v; want %q", input, pane, ok, err, tt.want)
 			}
@@ -711,18 +714,45 @@ func TestCodexPane(t *testing.T) {
 	}
 }
 
+// A hook running below its TMUX_PANE's process (an embedded codex) is that pane's, whatever runs in its cwd; one
+// from elsewhere (the shared app server) is matched by cwd.
+func TestCodexPaneEmbedded(t *testing.T) {
+	sleep := exec.Command("sleep", "30")
+	if err := sleep.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sleep.Process.Kill(); _ = sleep.Wait() }()
+	cwd := t.TempDir()
+	for _, tt := range []struct{ name, pid, want string }{
+		{"below the pane", strconv.Itoa(os.Getppid()), "%9"},
+		{"not below it", strconv.Itoa(sleep.Process.Pid), "%2"},
+	} {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "display-message" {
+				return tt.pid + "\n", nil
+			}
+			real, _ := filepath.EvalSymlinks(cwd)
+			return tmux.FormatRow("%2", "codex", real, ""), nil
+		})
+		input, _ := json.Marshal(map[string]string{"cwd": cwd})
+		if pane, ok, err := CodexPane(c, input, "%9"); pane != tt.want || !ok || err != nil {
+			t.Errorf("%s: CodexPane = %q, %v, %v; want %q", tt.name, pane, ok, err, tt.want)
+		}
+	}
+}
+
 func TestCodexPaneErrors(t *testing.T) {
 	for _, stderr := range []string{"no server running on /tmp/tmux-501/default", "no current target"} {
 		none := tmux.NewFake(func([]string) (string, error) {
 			return "", &tmux.Error{Stderr: stderr, Err: errors.New("exit status 1")}
 		})
-		if pane, ok, err := CodexPane(none, []byte(`{"cwd":"/"}`)); pane != "" || ok || err != nil {
+		if pane, ok, err := CodexPane(none, []byte(`{"cwd":"/"}`), ""); pane != "" || ok || err != nil {
 			t.Errorf("%s: CodexPane = %q, %v, %v; want no pane, nil", stderr, pane, ok, err)
 		}
 	}
 	failing := tmux.NewFake(func([]string) (string, error) { return "", errors.New("boom") })
 	for _, input := range []string{`{"cwd":"/"}`, `{"cwd":5}`, `{}`} {
-		if _, _, err := CodexPane(failing, []byte(input)); err == nil {
+		if _, _, err := CodexPane(failing, []byte(input), ""); err == nil {
 			t.Errorf("CodexPane(%s) err = nil; want error", input)
 		}
 	}

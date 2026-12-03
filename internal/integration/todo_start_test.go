@@ -79,7 +79,7 @@ func TestTodoStart(t *testing.T) {
 		}
 	}
 
-	refused(boss, "refused in a Claude Code session", "todo", "start", "boss-a", "1", "--question", "Deploy the fix")
+	refused(boss, "refused in an agent's session", "todo", "start", "boss-a", "1", "--question", "Deploy the fix")
 	refused(user, "--question <the item's text> is needed", "todo", "start", "boss-a", "1")
 	refused(user, `is "Deploy the fix" now, not "Other"`, "todo", "start", "boss-a", "1", "--question", "Other")
 	out, err := dev(user, "todo", "start", "boss-a", "1", "--question", "Deploy the fix")

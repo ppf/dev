@@ -112,7 +112,7 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 	if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	return herd.Open(c, res.Project.Name, dir, start)
+	return herd.Open(c, res.Project.Name, dir, "", start)
 }
 
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach

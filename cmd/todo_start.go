@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -38,8 +38,8 @@ own list for any but the user's own item.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			switch {
-			case os.Getenv("CLAUDECODE") != "" && !fromBoard:
-				return errors.New("refused in a Claude Code session: only the user starts an item (in a shell, the sidebar or a board)")
+			case agent.InAgent() && !fromBoard:
+				return errors.New("refused in an agent's session: only the user starts an item (in a shell, the sidebar or a board)")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
 			case *boss != "":

@@ -25,6 +25,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/sys/unix"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/selfreload"
@@ -166,7 +167,7 @@ codes or a new dev serve pair void it): the running
 dev serve then sets the phone's session cookie. The URL is the address the running dev serve listens on (with several,
 each one a phone can reach); when that is loopback only, it needs no pairing and a phone can't reach it, so pair writes no code and says so and how to restart
 dev serve (one from an older dev, which still wants pairing there, it says to restart). Errors when dev serve is not
-running. Refused in a Claude Code session ($CLAUDECODE set) and outside a terminal: only the user pairs.
+running. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set) and outside a terminal: only the user pairs.
 
 --popup, from the manager's coordinator pane only, opens dev serve pair in a popup on the user's client showing the
 manager, for the user's latest prompt there, once a prompt: the code shows only in the popup, never in this
@@ -200,8 +201,8 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 // servePair is dev serve pair: the URL and a new code to out (coded), or why there is none.
 func servePair(out io.Writer) (bool, error) {
 	switch {
-	case os.Getenv("CLAUDECODE") != "":
-		return false, errors.New("refused in a Claude Code session: only the user pairs (in a shell)")
+	case agent.InAgent():
+		return false, errors.New("refused in an agent's session: only the user pairs (in a shell)")
 	case !hasTerminal():
 		return false, errors.New("refused outside a terminal: run dev serve pair in a shell")
 	}
