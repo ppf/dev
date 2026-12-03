@@ -27,8 +27,8 @@ const managerHeading = "\n## Manager\n"
 // managerPointer stands in the installed skill where its manager section was.
 const managerPointer = "\nThe manager session's own rules: `dev agent skill dev-agents-manager` prints them. A boss skips them.\n"
 
-// splitManager is text without its manager section, managerPointer in its place, and that section; text whole and ""
-// without one.
+// splitManager is text with its manager section's body replaced by managerPointer (the heading kept), and that
+// section; text whole and "" without one.
 func splitManager(text string) (rest, manager string) {
 	before, after, ok := strings.Cut(text, managerHeading)
 	if !ok {
@@ -48,7 +48,8 @@ var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopB
 
 var printed = map[string]string{"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss}
 
-// Text returns the skill named name (its directory; dev-agents-manager is dev-agents' manager section).
+// Text returns the skill named name (its directory): dev-agents without its manager section, which dev-agents-manager
+// prints alone.
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {

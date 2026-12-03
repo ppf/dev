@@ -365,9 +365,7 @@ func TestAdvisorRules(t *testing.T) {
 		for _, want := range []string{
 			"- **Advisor:** with an advisor tool in your session, call your advisor only before you write a contract or the options of an ask, before a release, when a worker's result contradicts its own evidence, and before a decision you settle yourself that is not plainly cheap and reversible; never on relays, state polls or list updates.",
 			"start that reply with `[advisor]`",
-			"While the trial runs (from the restart, one week)",
-			"~/.local/state/dev/design/trial/tally.log",
-			"`<your session> user-caught <what>`",
+			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
 			"A session with no advisor tool skips this rule.",
 		} {
 			if !strings.Contains(text, want) {
@@ -388,13 +386,27 @@ func TestAdvisorRules(t *testing.T) {
 		"when you are unsure whether something is yours to settle or the user's",
 		"never on plain relays, state polls or list updates",
 		"start that reply with `[advisor]`",
-		"While the trial runs (from the restart, one week)",
-		`echo "$(date +%F' '%H:%M) manager advisor <why, 3-6 words>" >> ~/.local/state/dev/design/trial/tally.log`,
-		"`manager user-caught <what>` or `manager bad-relay <what>`",
+		`append ` + "`" + `echo "$(date +%F' '%H:%M) manager user-caught <what>" >> ~/.local/state/dev/design/trial/tally.log` + "`" + `, or ` + "`manager bad-relay <what>`",
 		"A session with no advisor tool skips this rule.",
 	} {
 		if !strings.Contains(para, want) {
 			t.Errorf("dev-agents/SKILL.md manager advisor paragraph: missing %q", want)
 		}
+	}
+}
+
+func TestSplitManager(t *testing.T) {
+	if rest, manager := splitManager("a\n## B\nb\n"); rest != "a\n## B\nb\n" || manager != "" {
+		t.Errorf("no manager section = %q, %q, want the text whole and none", rest, manager)
+	}
+	rest, manager := splitManager("a\n## Manager\nm\n### Sub\ns\n## C\nc\n")
+	if want := "a\n## Manager\n" + managerPointer + "\n## C\nc\n"; rest != want {
+		t.Errorf("rest = %q, want %q", rest, want)
+	}
+	if want := "## Manager\nm\n### Sub\ns\n"; manager != want {
+		t.Errorf("manager = %q, want %q", manager, want)
+	}
+	if !strings.HasPrefix(printed["dev-agents"], "---\nname: dev-agents\n") || strings.Contains(printed["dev-agents"], "**You manage, the bosses work.**") {
+		t.Error("printed dev-agents: want its frontmatter and no manager section")
 	}
 }

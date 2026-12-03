@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/sidebar"
 )
 
 // After the full list, a boss's reminder lists only the items changed since, under a count line; items to re-check
@@ -30,8 +32,8 @@ func TestRemindChangesOnly(t *testing.T) {
 		return got
 	}
 	remind := func() string { t.Helper(); return remindIn("c1") }
-	if got := remind(); !strings.HasPrefix(got, "[dev todo] Your open to do list:\n1. a\n2. b\n3. c\n") {
-		t.Errorf("first = %q, want the full list", got)
+	if got := remind(); !strings.HasPrefix(got, "[dev todo] Your open to do list:\n1. a\n2. b\n3. c\n") || !strings.Contains(got, whoLine) {
+		t.Errorf("first = %q, want the full list with who does an item", got)
 	}
 	got := remind()
 	if !strings.HasPrefix(got, "[dev todo] Your open to do list: 3 open, none new or changed since the last one (dev todo lists them).") ||
@@ -49,8 +51,8 @@ func TestRemindChangesOnly(t *testing.T) {
 	}
 	got = remind()
 	want := "[dev todo] Your open to do list: 3 open, 2 new or changed since the last one, #3 left it; the others as before (dev todo lists them):\n2. b2\n4. d\n"
-	if !strings.HasPrefix(got, want) || strings.Contains(got, "1. a") {
-		t.Errorf("changed = %q, want prefix %q", got, want)
+	if !strings.HasPrefix(got, want) || strings.Contains(got, "1. a") || strings.Contains(got, whoLine) {
+		t.Errorf("changed = %q, want prefix %q and no who line", got, want)
 	}
 	if got := remind(); !strings.HasPrefix(got, "[dev todo] Your open to do list: 3 open, none new or changed since the last one (dev todo lists them).") {
 		t.Errorf("after the change = %q, want no item and #3 not named again", got)
@@ -65,6 +67,19 @@ func TestRemindChangesOnly(t *testing.T) {
 	want = "[dev todo] Your open to do list: 3 open, none new or changed since the last one, 1 to re-check as before (dev todo lists them)."
 	if got, _ := s.Remind(l, nil, "c1", now); !strings.HasPrefix(got, want) || strings.Contains(got, "1. a") || strings.Contains(got, "Who does an item") {
 		t.Errorf("flagged again = %q, want prefix %q and no item", got, want)
+	}
+	// A PR check flags b2: listed; its age growing is no change, a fresh one of the same kind is
+	l.Items[1].Check = &sidebar.Check{Kind: sidebar.CheckGreen, PR: 1, Since: now.Unix()}
+	if got, _ := s.Remind(l, nil, "c1", now); !strings.Contains(got, "1 new or changed") || !strings.Contains(got, "\n2. b2") {
+		t.Errorf("checked = %q, want b2 listed", got)
+	}
+	later := now.Add(10 * time.Minute)
+	if got, _ := s.Remind(l, nil, "c1", later); !strings.Contains(got, "none new or changed since the last one, 2 to re-check as before") {
+		t.Errorf("checked later = %q, want both counted", got)
+	}
+	l.Items[1].Check = &sidebar.Check{Kind: sidebar.CheckGreen, PR: 1, Since: later.Unix()}
+	if got, _ := s.Remind(l, nil, "c1", later); !strings.Contains(got, "1 new or changed since the last one, 1 to re-check as before") || !strings.Contains(got, "\n2. b2") {
+		t.Errorf("checked anew = %q, want b2 listed again, a counted", got)
 	}
 	if got := remindIn("c2"); !strings.HasPrefix(got, "[dev todo] Your open to do list:\n1. a\n2. b2\n4. d\n") {
 		t.Errorf("another conversation = %q, want the full list", got)

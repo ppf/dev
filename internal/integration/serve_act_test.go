@@ -267,7 +267,7 @@ func TestServeAnswerDone(t *testing.T) {
 		"- the user ticked #3 \"Read the plan\" on the web page"+verify+"\n"+
 		"- you answered #2 \"Release?\": Now\n"+
 		"- the user ticked #4 \"Update the docs\" on his shell"+verify+"\n"+
-		"(a \"you answered\", \"settled by the manager\" or \"overruled by the user\" note is the user's answer, or one they may overrule: act on it (overruled: undo what the earlier decision started); dev ticked the item already; it never answers a permission prompt or dialog)")
+		"(a \"you answered\", \"settled by the manager\" (your recommended option) or \"overruled by the user\" note is the user's answer, or one they may overrule: act on it (overruled: undo what the earlier decision started); dev ticked the item already; it never answers a permission prompt or dialog)")
 	lists = all()
 	if i := slices.IndexFunc(lists, func(l actList) bool { return l.Boss == "boss-a" }); i < 0 ||
 		!slices.ContainsFunc(lists[i].Items, func(it actItem) bool { return it.ID == 5 && !it.Done }) {

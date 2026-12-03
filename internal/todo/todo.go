@@ -1584,7 +1584,7 @@ func (l List) MarkBossClosed() {
 func (it Shown) seenAs(now time.Time) string {
 	line := it.line(now)
 	if it.Check != nil {
-		line = strings.Replace(line, " ⚠ "+it.Check.Long(now), " ⚠ "+it.Check.Kind, 1)
+		line = strings.Replace(line, " ⚠ "+it.Check.Long(now), " ⚠ "+it.Check.Kind+"@"+strconv.FormatInt(it.Check.Since, 10), 1)
 	}
 	return it.Text + "\x01" + line + "\x00" + strconv.FormatInt(it.Added, 10)
 }
