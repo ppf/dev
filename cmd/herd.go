@@ -120,6 +120,14 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				if !slices.Contains(allowed, agent.Codex) {
 					return fmt.Errorf("project %s doesn't allow codex (its agents entry in projects.toml allows %s)", p.Name, strings.Join(allowed, ", "))
 				}
+				// Before the boss starts: one without them would run with no inbox
+				hooked, err := codexHooked()
+				if err != nil {
+					return err
+				}
+				if !hooked {
+					return errors.New("codex runs no dev state --codex hooks (see the README's Codex state): a Codex boss gets no inbox without them")
+				}
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
@@ -197,19 +205,15 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 
 // codexBossReady waits for a Codex coordinator in boss session that has no state yet to show its input box, then
 // records it idle (control.CodexReady); any other screen (trust, login, hooks to review) within timeout is an error
-// with the screen, as are hooks.json without dev state --codex, which a Codex boss's inbox needs. A Claude
-// coordinator, or a Codex one with a state, passes.
+// with the screen. A boss not on Codex, or a Codex one with a state, passes.
 func codexBossReady(c *tmux.Client, session string, timeout time.Duration) error {
+	kind, err := herd.Kind(c, session)
+	if err != nil || kind != agent.Codex {
+		return err
+	}
 	a, err := control.Resolve(c, session)
-	if err != nil || a.Label != "Codex" || a.State != "" {
+	if err != nil || a.State != "" {
 		return err
-	}
-	hooked, err := codexHooked()
-	if err != nil {
-		return err
-	}
-	if !hooked {
-		return fmt.Errorf("%s: codex runs no dev state --codex hooks (see the README's Codex state): a Codex boss gets no inbox without them", session)
 	}
 	left, err := control.CodexReady(c, control.RealClock, a.Pane, true, timeout)
 	if err != nil {

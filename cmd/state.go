@@ -147,6 +147,16 @@ func newStateCmd() *cobra.Command {
 				if codexBoss, err = inbox.CodexHook(c, pane, state, input); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 				}
+				if codexBoss {
+					block, err := inbox.RepeatBlock(c, pane, input)
+					if err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+					}
+					if block != "" {
+						fmt.Fprintln(cmd.OutOrStdout(), block)
+						return nil
+					}
+				}
 			}
 			var out string
 			busy := false

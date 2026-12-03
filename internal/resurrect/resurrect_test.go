@@ -88,7 +88,7 @@ func TestSave(t *testing.T) {
 	// Started with a model or effort: the worker w-name with both, boss-p's coordinator and plain (no worker) with one
 	sessions := tmux.FormatRow("devt", "devt", "%1", "$1", "", "", "", "", "", "") + tmux.FormatRow("plain", "", "", "$2", "", "", "", "", "low", "") +
 		tmux.FormatRow("hidden", "proj", "", "$3", "", "", "", "", "", "") + tmux.FormatRow("stale", "p", "%99", "$4", "", "", "", "", "", "") +
-		tmux.FormatRow("boss-p", "", "", "$9", "", "1", "", "opus", "", "") + tmux.FormatRow("w-name", "p", "", "$10", "boss-p", "", "", "sonnet", "medium", "") +
+		tmux.FormatRow("boss-p", "", "", "$9", "", "1", "", "opus", "", "codex") + tmux.FormatRow("w-name", "p", "", "$10", "boss-p", "", "", "sonnet", "medium", "") +
 		tmux.FormatRow("w-old", "", "", "$11", "$9", "", "", "", "", "") + tmux.FormatRow("w-gone", "", "", "$12", "$50", "", "", "", "", "") +
 		tmux.FormatRow("boss-old", "", "", "$13", "", "1", "", "", "", "") + tmux.FormatRow("w-out", "", "", "$14", "boss-p", "", "1", "", "", "")
 	// devt's window 1 is also linked into linked as window 5, listed after devt. %2 runs Claude with a
@@ -122,7 +122,7 @@ func TestSave(t *testing.T) {
 			replies: map[string]any{"list-sessions": sessions, "list-panes -a": panes},
 			want: "devt\tdevt\t1.1\nhidden\tproj\t\nstale\tp\t\nboss-p\t\t\nw-name\tp\t\nboss-old\t\t\n" +
 				":started_by\tw-name\tboss-p\n:started_by\tw-old\tboss-p\n:started_by\tw-out\tboss-p\toutside\n" +
-				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\n" +
+				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\tcodex\n" +
 				":agent\tdevt\t1.2\tclaude\ts1\t/t/s1.jsonl\t/repo\n:agent\tboss-p\t1.2\tclaude\tb1\t/t/b1.jsonl\t/repo\n" +
 				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n",
 		},

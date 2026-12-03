@@ -14,8 +14,9 @@ import (
 
 // codexTUIStub builds a codex that, run bare, records its marker and argv, draws Codex's empty input box and takes
 // each line typed into it, or queued with codex queue, as a prompt: it runs dev state --codex's hooks for it as Codex
-// does (SessionStart before the first, then UserPromptSubmit and Stop), writes it to its rollout and logs the
-// UserPromptSubmit hook's output. codex queue appends the message to the queue file. Files go to $CODEX_STUB_DIR.
+// does (SessionStart before the first, then UserPromptSubmit and, unless that blocked it, Stop), writes it to its
+// rollout and logs the UserPromptSubmit hook's output. codex queue appends the message to the queue file. Files go to
+// $CODEX_STUB_DIR.
 func codexTUIStub(t *testing.T, dir string) {
 	t.Helper()
 	src := t.TempDir()
@@ -94,8 +95,12 @@ func main() {
 			hook("SessionStart", "idle", map[string]any{"source": "startup"})
 			first = false
 		}
+		out := hook("UserPromptSubmit", "working", map[string]any{"prompt": p})
+		appendLine(filepath.Join(dir, "hook-out"), out)
+		if strings.Contains(out, "\"block\"") {
+			continue
+		}
 		appendLine(rollout, map[string]any{"type": "user_message", "message": p})
-		appendLine(filepath.Join(dir, "hook-out"), hook("UserPromptSubmit", "working", map[string]any{"prompt": p}))
 		hook("Stop", "idle", map[string]any{"stop_hook_active": false})
 	}
 }
@@ -140,8 +145,8 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status = runDev(env, "", "boss", "--agent", "codex")
 	check(t, "the manager", status+" "+errOut, "1 ❌ the manager runs on Claude only: --agent codex needs a project\n")
 
-	out, errOut, status := runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
-	check(t, "codex boss", status+" "+out+errOut, "0 boss-p\n")
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
+	check(t, "codex boss", status+" "+errOut, "0 ")
 	check(t, "agent recorded", d.T("show-option", "-qv", "-t", "=boss-p:", "@dev_boss_agent"), "codex")
 	pane := ""
 	for _, l := range strings.Split(d.T("list-panes", "-t", "=boss-p:1", "-F", "#{pane_id} #{@dev_boss_pane} #{@agent_state}"), "\n") {
@@ -161,31 +166,48 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "claude", "--no-serve")
 	check(t, "another agent for it", status+" "+errOut, "1 ❌ boss boss-p runs codex, not claude: --agent only applies to a new boss\n")
 
-	// The first prompt makes its thread known
-	d.T("send-keys", "-t", pane, "-l", "hello")
-	d.T("send-keys", "-t", pane, "Enter")
-	waitFor(t, "thread recorded", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@dev_codex_thread") == "stub-thread" })
-
 	boss := append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=codex")
-	out, errOut, status = runDev(boss, "", "todo", "ask", "Merge?", "--option", "Yes", "--option", "No", "--details", "why")
-	check(t, "ask", status+" "+errOut, "0 ")
-	_, errOut, status = runDev(boss, "", "todo", "answer", "boss-p", "1", "Yes")
-	check(t, "its pane can't answer as the user", fmt.Sprint(status, " ", strings.Contains(errOut, "refused in an agent's session")), "1 true")
-	out, errOut, status = runDev(env, "", "todo", "answer", "boss-p", "1", "Yes")
-	check(t, "the user answers", status+" "+errOut, "0 ")
-	waitFor(t, "answer queued to the thread and shown", func() bool {
-		return strings.Contains(read("queue"), `[dev boss inbox] batch b1,`) && strings.Count(read("hook-out"), "\n") >= 2
-	})
-	queued := strings.SplitN(read("queue"), "\n", 2)[0]
-	if !strings.Contains(queued, "Merge?") || !strings.Contains(queued, "if you acted on b1 already") {
-		t.Errorf("❌ queued batch %s", queued)
+	n := 0
+	askAnswered := func(q string) {
+		t.Helper()
+		n++
+		_, errOut, status := runDev(boss, "", "todo", "ask", q, "--option", "Yes", "--option", "No", "--details", "why")
+		check(t, "ask "+q, status+" "+errOut, "0 ")
+		_, errOut, status = runDev(env, "", "todo", "answer", "boss-p", fmt.Sprint(n), "Yes")
+		check(t, "the user answers "+q, status+" "+errOut, "0 ")
 	}
 
-	// The same batch delivered again (a resend whose first copy arrived): dev's hook blocks it
+	// No prompt yet, so no thread: the first batch is pasted into its empty box, and its prompt makes the thread known
+	askAnswered("Merge?")
+	waitFor(t, "first batch pasted, thread recorded", func() bool {
+		return strings.Contains(read("rollout.jsonl"), `you answered #1`) && d.T("show-option", "-pqv", "-t", pane, "@dev_codex_thread") == "stub-thread"
+	})
+	check(t, "codex found by its hooks", d.T("show-option", "-pqv", "-t", pane, "@dev_codex_bin"), filepath.Join(stubs, "codex"))
+	check(t, "first batch not queued", read("queue"), "")
+
+	_, errOut, status = runDev(boss, "", "todo", "answer", "boss-p", "1", "Yes")
+	check(t, "its pane can't answer as the user", fmt.Sprint(status, " ", strings.Contains(errOut, "refused in an agent's session")), "1 true")
+
+	askAnswered("Tag?")
+	waitFor(t, "next batch queued to the thread and shown", func() bool {
+		return strings.Contains(read("queue"), `[dev boss inbox] batch b1,`) && strings.Contains(read("rollout.jsonl"), `batch b1,`)
+	})
+	queued := strings.SplitN(read("queue"), "\n", 2)[0]
+	if !strings.Contains(queued, "Tag?") || !strings.Contains(queued, "if you acted on b1 already") {
+		t.Errorf("❌ queued batch %s", queued)
+	}
+	waitFor(t, "idle after b1", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
+
+	// The same batch delivered again (a resend whose first copy arrived): dev's hook blocks it, and the pane stays idle
 	writeFile(t, filepath.Join(stubDir, "queue"), read("queue")+queued+"\n")
 	waitFor(t, "repeat blocked", func() bool { return strings.Contains(read("hook-out"), `\"decision\":\"block\"`) })
 	if lines := strings.Split(strings.TrimSpace(read("hook-out")), "\n"); !strings.Contains(lines[len(lines)-1], "batch b1 arrived before") {
 		t.Errorf("❌ last hook output %s, want b1's repeat blocked", lines[len(lines)-1])
 	}
-	_ = out
+	check(t, "idle after the blocked copy", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+	if strings.Count(read("rollout.jsonl"), "batch b1,") != 1 {
+		t.Error("❌ the blocked copy ran")
+	}
+	askAnswered("Release?")
+	waitFor(t, "the next batch still goes", func() bool { return strings.Contains(read("rollout.jsonl"), `batch b2,`) })
 }

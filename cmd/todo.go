@@ -852,7 +852,7 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 				return err
 			}
 			s = s.WithResult(result)
-			// Outside Claude Code: the user ran it
+			// Outside any agent dev knows: the user ran it
 			byUser := !agent.InAgent()
 			if byUser {
 				s = s.ByUser()

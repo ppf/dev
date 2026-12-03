@@ -343,7 +343,7 @@ func Restore(c *tmux.Client) error {
 	entries, agents, startedBy, bosses, starts, waits := parseState(string(data))
 	var errs []error
 	// First: rebuilding a sidebar renumbers its window's panes, and agents and bosses are saved by position.
-	// A coordinator restarts with its boss, or as a plain agent when its boss can't be restored.
+	// A coordinator restarts with its boss, or as a plain agent when its boss can't be restored; a Codex boss's stays a shell.
 	type slot struct{ session, pos string }
 	adopted := map[slot]bool{}
 	for _, b := range bosses {
@@ -591,7 +591,8 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 
 // restoreBoss makes b's session a boss again when its coordinator and previews panes came back as bare
 // shells: the coordinator resumes its saved conversation (agents, by position) when it can, else starts fresh,
-// either way with start's args (only --effort when resumed). tried reports whether it went on to replace the shells.
+// either way with start's args (only --effort when resumed). tried reports whether it went on to replace the shells,
+// or refused a boss not on Claude (its coordinator stays a shell, with a warning).
 func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string) (tried bool, err error) {
 	target := tmux.SessionTarget(b.Session)
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {

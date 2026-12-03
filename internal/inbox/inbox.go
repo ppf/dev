@@ -451,7 +451,7 @@ func (bt Batch) Message() string {
 }
 
 // state is an inbox file: the pending notes, each worker's last note key (dedupe) and health, the last paste,
-// and the batch sent over Claude's messaging socket that the coordinator hasn't shown yet.
+// and the batch sent (over Claude's messaging socket, or queued to Codex) that the coordinator hasn't shown yet.
 type state struct {
 	Notes     []Note             `json:"notes"`
 	Last      map[string]string  `json:"last"`
@@ -459,7 +459,8 @@ type state struct {
 	Dropped   int                `json:"dropped,omitempty"`
 	LastPaste int64              `json:"last_paste,omitempty"`
 	InFlight  *flight            `json:"in_flight,omitempty"`
-	// PasteNext: a sent batch went unseen; Claude drops a repeated message, so the next batch is pasted
+	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
+	// next batch is pasted
 	PasteNext bool `json:"paste_next,omitempty"`
 	// Prompt is the user's latest prompt to the coordinator, not one dev sent (a batch, ResumePrompt)
 	Prompt *Prompt `json:"prompt,omitempty"`
@@ -471,7 +472,8 @@ type state struct {
 	GoSpent []string `json:"go_spent,omitempty"`
 	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Repeat dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
-	// Seq numbers the batches taken for a send (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got
+	// Seq numbers the batches queued to Codex (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
+	// or may get late from a batch given up on
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
 }
@@ -865,6 +867,7 @@ func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err er
 func (b Box) Unsend() error {
 	return b.update(func(s *state) error {
 		if s.InFlight != nil {
+			s.abandon(s.InFlight)
 			s.restore(s.InFlight.batch())
 			s.InFlight = nil
 		}
@@ -872,7 +875,8 @@ func (b Box) Unsend() error {
 	})
 }
 
-// Arrived clears the batch in flight when prompt, from the coordinator's UserPromptSubmit, contains its message;
+// Arrived clears the batch in flight when prompt, from the coordinator's UserPromptSubmit, contains its message
+// (a Codex batch: its codexMark);
 // a prompt dev didn't send (no batch, not ResumePrompt) is kept as the user's latest, from now.
 func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {

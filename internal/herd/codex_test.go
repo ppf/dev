@@ -63,7 +63,7 @@ func TestCodexArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(argv) < 4 || argv[0] != "sh" || argv[2] != `exec codex "$@" -c "developer_instructions=$(cat "$0")"` {
+	if len(argv) < 4 || argv[0] != "sh" || argv[2] != `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"` {
 		t.Fatalf("argv %q", argv)
 	}
 	var v struct{ V string }

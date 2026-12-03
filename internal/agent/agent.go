@@ -436,20 +436,22 @@ func Nested(c *tmux.Client, pane, pid string) (bool, error) {
 	return descends(string(out), pid, registered)
 }
 
-// runsBelow reports this process running below pane's process; a pane gone is false.
-func runsBelow(c *tmux.Client, pane string) (bool, error) {
-	pid, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}")
-	if tmux.IsNoServer(err) || tmux.IsNoSession(err) || err == nil && strings.TrimSpace(pid) == "" {
+// codexBelow reports this process running below pane's process with codex in front in pane: a codex nested in
+// another agent (a Claude's codex review) is that agent's, not its pane's. A pane gone is false.
+func codexBelow(c *tmux.Client, pane string) (bool, error) {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}")
+	pid, command, _ := strings.Cut(strings.TrimRight(out, "\n"), "\t")
+	if tmux.IsNoServer(err) || tmux.IsNoSession(err) || err == nil && (pid == "" || !isCodex(command)) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	out, err := exec.Command("ps", "-A", "-o", "pid=", "-o", "ppid=").Output()
+	ps, err := exec.Command("ps", "-A", "-o", "pid=", "-o", "ppid=").Output()
 	if err != nil {
 		return false, fmt.Errorf("agent: ps: %w", err)
 	}
-	return descends(string(out), strconv.Itoa(os.Getpid()), strings.TrimSpace(pid))
+	return descends(string(ps), strconv.Itoa(os.Getpid()), pid)
 }
 
 // descends reports process pid running below ancestor in ps's "pid ppid" lines; a pid ps doesn't list (the
@@ -462,7 +464,7 @@ func descends(ps, pid, ancestor string) (bool, error) {
 		}
 	}
 	if _, ok := parent[pid]; !ok {
-		return false, fmt.Errorf("agent: ps doesn't list CLAUDE_PID %s", pid)
+		return false, fmt.Errorf("agent: ps doesn't list process %s", pid)
 	}
 	// Bounded: ps lists processes over time, so a pid reused meanwhile could close a loop
 	for i, p := 0, parent[pid]; i < len(parent) && p != ""; i, p = i+1, parent[p] {
@@ -803,15 +805,15 @@ type codexPane struct {
 	Boss    string `tmux:"@dev_boss_pane"`
 }
 
-// CodexPane finds the pane of the Codex session a hook reports on. envPane, the hook's TMUX_PANE, when the hook runs
+// CodexPane finds the pane of the Codex session a hook reports on. envPane, the hook's TMUX_PANE, when it runs codex and the hook runs
 // below that pane's process: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
-// only pane running codex whose directory is the hook's cwd, a boss's coordinator left out (always embedded): Codex
+// only pane running codex whose directory is the hook's cwd, a boss's panes left out (its coordinator is embedded): Codex
 // runs hooks in its shared app-server daemon, whose TMUX_PANE is the pane that started it, so the hook's environment
 // can't say. ok=false: no tmux server or session, no such pane (e.g. Codex's background memory agent) or several in
 // that directory. A missing cwd is an error.
 func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bool, err error) {
 	if envPane != "" {
-		below, err := runsBelow(c, envPane)
+		below, err := codexBelow(c, envPane)
 		if below || err != nil {
 			return envPane, below, err
 		}

@@ -723,13 +723,15 @@ func TestCodexPaneEmbedded(t *testing.T) {
 	}
 	defer func() { _ = sleep.Process.Kill(); _ = sleep.Wait() }()
 	cwd := t.TempDir()
-	for _, tt := range []struct{ name, pid, want string }{
-		{"below the pane", strconv.Itoa(os.Getppid()), "%9"},
-		{"not below it", strconv.Itoa(sleep.Process.Pid), "%2"},
+	for _, tt := range []struct{ name, pid, command, want string }{
+		{"below the pane", strconv.Itoa(os.Getppid()), "codex", "%9"},
+		{"not below it", strconv.Itoa(sleep.Process.Pid), "codex", "%2"},
+		// A codex a Claude runs (its codex review) is the Claude's
+		{"below a pane not running codex", strconv.Itoa(os.Getppid()), "claude", "%2"},
 	} {
 		c := tmux.NewFake(func(args []string) (string, error) {
 			if args[0] == "display-message" {
-				return tt.pid + "\n", nil
+				return tt.pid + "\t" + tt.command + "\n", nil
 			}
 			real, _ := filepath.EvalSymlinks(cwd)
 			return tmux.FormatRow("%2", "codex", real, ""), nil
@@ -843,5 +845,19 @@ func TestClaudeArgvProofEnv(t *testing.T) {
 	t.Setenv(ProofEnv, "1")
 	if got := ClaudeArgv("dev-x", false); !slices.Equal(got, want) {
 		t.Errorf("under %s: %q, want %q", ProofEnv, got, want)
+	}
+}
+
+// Any agent dev knows marks its pane: Claude Code's own variable, or the marker dev sets for the rest.
+func TestInAgent(t *testing.T) {
+	for _, tt := range []struct {
+		claude, marker string
+		want           bool
+	}{{"1", "", true}, {"", "codex", true}, {"", "", false}} {
+		t.Setenv("CLAUDECODE", tt.claude)
+		t.Setenv(MarkerEnv, tt.marker)
+		if got := InAgent(); got != tt.want {
+			t.Errorf("CLAUDECODE=%q %s=%q: %v, want %v", tt.claude, MarkerEnv, tt.marker, got, tt.want)
+		}
 	}
 }

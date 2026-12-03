@@ -22,7 +22,7 @@ const OptAgent = "@dev_boss_agent"
 // codexRules follow coordinatorPrompt for a coordinator on Codex.
 const codexRules = `You run on Codex, not Claude Code: where these rules name AskUserQuestion, put the question with dev todo ask; ` +
 	`/clear and Claude's hooks don't apply, dev's own hooks bring your list and notes. Each inbox batch carries an id ` +
-	`("` + "[dev boss inbox] batch b7, ..." + `"). dev may deliver a batch again when it can't tell you got it: a batch whose ` +
+	`("` + "[dev boss inbox] batch b<n>, ..." + `"). dev may deliver a batch again when it can't tell you got it: a batch whose ` +
 	`id you already acted on is done already, so don't act on it again; say so in one line.`
 
 // Kind is the agent boss session's coordinator runs: agent.Codex, or agent.Claude for one without OptAgent.
@@ -64,7 +64,7 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	argv := []string{"sh", "-c", `exec codex "$@" -c "developer_instructions=$(cat "$0")"`, file}
+	argv := []string{"sh", "-c", `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`, file}
 	argv = append(argv, args...)
 	return append(argv, "-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
 		"-c", "sandbox_workspace_write.writable_roots="+list, "-c", `shell_environment_policy.inherit="all"`), nil
@@ -75,12 +75,16 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 func codexRoots(c *tmux.Client, dir string) ([]string, error) {
 	var roots []string
 	git := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	git.Env = append(os.Environ(), "LC_ALL=C") // its message read below
 	out, err := git.Output()
 	switch e, ok := errors.AsType[*exec.ExitError](err); {
 	case err == nil:
 		roots = append(roots, strings.TrimSpace(string(out)))
 	case ok && strings.Contains(string(e.Stderr), "not a git repository"):
 	default:
+		if ok {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))
+		}
 		return nil, fmt.Errorf("git directory of %s: %w", dir, err)
 	}
 	state, err := config.StateDir()

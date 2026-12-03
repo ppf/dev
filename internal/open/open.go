@@ -259,27 +259,35 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind, agent.MarkerEnv exported first: claude, named session
-// in Remote Control unless a worker's, with start's model and effort, under dev pty-wrap so its images get through
-// tmux, its clean exit closing the session; agy with start's model and effort; codex with them and the marker set in
-// its shells, which its shell_environment_policy may filter; grok bare.
+// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
+// unset once it exits, so the pane's shell runs user-only commands again.
 func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
-	marker := "export " + agent.MarkerEnv + "=" + kind + " && "
+	cmd, err := bareCommand(kind, session, worker, start)
+	if err != nil {
+		return "", err
+	}
+	return "export " + agent.MarkerEnv + "=" + kind + " && " + cmd + "; unset " + agent.MarkerEnv, nil
+}
+
+// bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
+// under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
+// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter; grok bare.
+func bareCommand(kind, session string, worker bool, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
-		return marker + tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
+		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
 	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
-		return marker + agent.Codex + " " + tmux.ShellJoin(args...), nil
+		return agent.Codex + " " + tmux.ShellJoin(args...), nil
 	case agent.Claude:
 		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
 		if err != nil {
 			return "", err
 		}
-		return marker + tmux.ShellJoin(argv...), nil
+		return tmux.ShellJoin(argv...), nil
 	default:
-		return marker + kind, nil
+		return kind, nil
 	}
 }
 
