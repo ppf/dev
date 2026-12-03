@@ -206,3 +206,31 @@ function verdict(x, from, to, managerRuns) {
   if (it.started) return no(it.started.to + ' was asked to start it');
   return no((mine ? 'you are' : whoOf(x) + ' is') + ' working on it');
 }
+
+// todo.SectionLabels: a details paragraph starting "<Label>: " is a section
+const SECTION_LABELS = ['Stan', 'Po co', 'Gotowe, gdy', 'Termin', 'Rekord', 'Status', 'Why', 'Done when', 'Due', 'Record'];
+
+// sections are details' parts as todo.Sections reads them: { label, text }, Stan (Status) first, the rest as written,
+// adjacent plain paragraphs (label '') joined back into one.
+function sections(details) {
+  const stan = [], rest = [];
+  const paras = details.split('\n').map(l => l.replace(/[ \t\r]+$/, '')).join('\n').split(/\n{2,}/).map(p => p.replace(/^\n+|\n+$/g, '')).filter(Boolean);
+  for (const p of paras) {
+    const [label, text] = sectionLabel(p);
+    const last = rest[rest.length - 1];
+    if (label === 'Stan' || label === 'Status') stan.push({ label, text });
+    else if (!label && last && !last.label) last.text += '\n\n' + text;
+    else rest.push({ label, text });
+  }
+  return [...stan, ...rest];
+}
+
+// sectionLabel is paragraph p's label and the text after it; '' and p for one with none.
+function sectionLabel(p) {
+  for (const l of SECTION_LABELS) {
+    const rest = p.startsWith(l + ':') ? p.slice(l.length + 1) : null;
+    const text = rest !== null && (!rest || /^[ \n]/.test(rest)) && rest.replace(/^[ \n]+/, '');
+    if (text) return [l, text];
+  }
+  return ['', p];
+}

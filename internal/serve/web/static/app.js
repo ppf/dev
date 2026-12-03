@@ -762,17 +762,6 @@ function listErrors() {
     ...(state.board.lists || []).filter(l => l.error).map(l => el('p', { class: 'err' }, l.boss + ': its list could not be read: ' + l.error.replace(/^list not read: /, '')))].filter(Boolean);
 }
 
-// statusRow is the item's column, with its status after it when that adds to it ("start not picked up" overrides it):
-// "yours", a person's "waiting" and "boss closed" say what the column and the rows below say.
-function statusRow(x) {
-  const { it } = x, col = titleOf(columnOf(x)), st = it.start_late ? 'start not picked up' : it.status;
-  if (x.done || !st) return col;
-  const word = ['yours', 'boss closed'].includes(st) || st === 'waiting' && it.waiting_for ? '' : wordOf(st);
-  // The session it names when the card is not on it (a worker gone, a closed boss's: the card is on its boss); a person is in the rows below
-  const on = !it.waiting_for && it.status_on !== whoOf(x) ? it.status_on : '';
-  return [col, word, on].filter(Boolean).join(' · ');
-}
-
 // whoRows say who an item is on: for one waiting on a person, that person and who follows up (the boss it is on, no one
 // when that boss is closed); else the assignee.
 function whoRows(x) {
@@ -786,7 +775,7 @@ const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, 
 
 function facts(x, live = false, session = false) {
   const { list, it } = x;
-  const rows = [['Status', statusRow(x)], ...whoRows(x), ['List', list.boss + (list.closed ? ' (closed)' : '')]];
+  const rows = [...whoRows(x), ['List', list.boss + (list.closed ? ' (closed)' : '')]];
   if (it.link) rows.push(linkRow(it.link));
   if (it.check && it.check.kind !== 'boss closed' && !session) rows.push(['Check', it.check.kind + (it.check.pr ? ' · PR #' + it.check.pr : '')]);
   if (it.now && !live) rows.push(['Now', it.now]);
@@ -850,6 +839,23 @@ function details(text) {
     }
   }
   return el('div', { class: 'details' }, out);
+}
+
+// detailsBlock is an item's details: its sections (todo.Sections) as label rows, its plain text as details shows it;
+// details with no label exactly as details shows them.
+function detailsBlock(text) {
+  const parts = sections(text);
+  if (!parts.some(p => p.label)) return details(text);
+  const out = [];
+  for (const p of parts) {
+    if (!p.label) {
+      out.push(details(p.text));
+      continue;
+    }
+    if (out[out.length - 1]?.tagName !== 'DL') out.push(el('dl', { class: 'secs' }));
+    out[out.length - 1].append(el('div', { class: /^(Stan|Status)$/.test(p.label) ? 'stan' : null }, el('dt', null, p.label), el('dd', null, details(p.text))));
+  }
+  return el('div', { class: 'sections' }, out);
 }
 
 // A worker's state as its live block says it, with its class; the others say their status
@@ -922,7 +928,7 @@ function doneSheet(boss, id, at) {
       d.over?.length > 0 && el('div', { class: 'lv-row' }, el('b', null, 'Over'), el('span', null, d.over.map(o => option(o).label).join(' · '))),
       el('div', { class: 'lv-row' }, el('b', null, 'Why'), el('span', null, d.why))));
   } else if (it.answer) out.push(el('div', { class: 'answer' }, el('b', null, 'You answered'), el('span', null, it.answer)));
-  if (it.details) out.push(details(it.details));
+  if (it.details) out.push(detailsBlock(it.details));
   if (it.context?.length) out.push(el('ul', { class: 'context' }, it.context.map(c => el('li', null, c))));
   if (state.errors[k]) out.push(el('p', { class: 'err' }, state.errors[k]));
   const v = verdict(x, 'done', 'todo', managerRuns());
@@ -966,7 +972,7 @@ function item(boss, id, at) {
   if (rest) out.push(el('p', { class: 'sh-body', id: !title && 'sheet-text' }, rest));
   const lv = liveBlock(x);
   if (lv) out.push(lv);
-  if (it.details) out.push(details(it.details));
+  if (it.details) out.push(detailsBlock(it.details));
   if (it.context?.length) out.push(el('ul', { class: 'context' }, it.context.map(c => el('li', null, c))));
   const ask = waitsOn(list, it);
   if (ask && answerable(list, ask)) {

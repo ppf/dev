@@ -284,3 +284,16 @@ for (const [name, out, want] of got) {
 }
 `)
 }
+
+// sections reads details as todo.Sections does: both pass todo's case table.
+func TestSections(t *testing.T) {
+	cases, err := os.ReadFile(filepath.Join("..", "..", "todo", "testdata", "sections.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runModel(t, `
+for (const c of `+string(cases)+`) {
+  const got = JSON.stringify(sections(c.in)), want = JSON.stringify(c.want || []);
+  if (got !== want) console.log(c.name + ': ' + got + ', want ' + want);
+}`)
+}

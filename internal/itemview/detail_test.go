@@ -44,6 +44,20 @@ func TestDetailsShown(t *testing.T) {
 	}
 }
 
+// Details with labels: a row each, label column 8 wide (a longer label wraps), Stan first, a long section cut to 3
+// lines, plain text a paragraph of its own.
+func TestDetailSections(t *testing.T) {
+	details := "Po co: the doc and the diagram differ.\n\nGotowe, gdy: he answers.\n\nStan: Sent to Jan.\n\nPytanie: is it a VPN?\n\nRekord:\n- a\n- b\n- c\n- d\n- e"
+	it := Item{Boss: "boss-vitay", Shown: todo.Shown{ID: 318, Text: "Tunnel", Status: sidebar.StatusYours, Details: details,
+		Placement: todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
+	lines := in(ansi.Strip(New(it, Actions{}, false).View(Width, 60, now)))
+	want := []string{"Tunnel", "Stan    Sent to Jan.", "Po co   the doc and the diagram differ.", "Gotowe, he answers.", "gdy", "",
+		"Pytanie: is it a VPN?", "", "Rekord  - a", "- b", "- c", "… 2 more lines: open it on the page"}
+	if !hasLines(lines, want) {
+		t.Errorf("view:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
 // A 4000-character draft in a short box: its last lines go first, a line says how many, the title, context and keys stay.
 func TestLongDraft(t *testing.T) {
 	long := "Draft ready, not sent\n\n" + strings.Repeat("Sehr geehrte Damen und Herren, ", 130)[:3970]
