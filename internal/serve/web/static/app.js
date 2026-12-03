@@ -968,10 +968,10 @@ function item(boss, id, at) {
   const { list, it } = x, k = key(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  // The column the card is in, then its status when that says more (the facts have no Status row)
+  // The column the card is in when its status doesn't say it, then the status (the facts have no Status row)
   const col = titleOf(columnOf(x)), same = !it.start_late && wordOf(statusOf(it)) === col.toLowerCase();
   const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'),
-    el('span', null, same ? col : col + ' ·'), !same && statusWord(it), close)];
+    !same && el('span', null, col + ' ·'), statusWord(it), close)];
   if (needsYou(x)) out.push(flag(it));
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));

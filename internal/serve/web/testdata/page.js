@@ -392,7 +392,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     assignee: { kind: 'boss', name: 'boss-vitay' }, ...extra });
   const live = await rowsOf('boss-vitay', [person()], false);
   const waitHead = textOf(run("item('boss-vitay', 19)")[0]);
-  check('the sheet header says a status the column says once: ' + waitHead, waitHead.endsWith('#19 ·Waiting×'));
+  check('the sheet header says a status the column says once: ' + waitHead, waitHead.endsWith('#19 ·waiting×'));
   check('waiting on a person, live boss: ' + JSON.stringify(live), !('Status' in live) && live['Waiting for'] === 'Alicja Serafin' && live['Follows up'] === 'boss-vitay' && !('On' in live) && live.List === 'boss-vitay');
   const shut = await rowsOf('boss-vitay', [person({ status: 'boss closed', check: { kind: 'boss closed' } })], true);
   check('waiting on a person, closed boss: ' + JSON.stringify(shut), !('Status' in shut) && shut['Waiting for'] === 'Alicja Serafin' && shut['Follows up'] === 'no one (boss-vitay is closed)' && !('On' in shut) && !('Check' in shut) && shut.List === 'boss-vitay (closed)');
