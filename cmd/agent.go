@@ -479,8 +479,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return fmt.Errorf("--item %d: want a to do item's number", item)
 			}
 			efforts := effortsOf(agentCmd)
-			if kind != "" && !cmd.Flags().Changed("agent") {
-				// --kind may pick Codex: its levels hold Claude's; checked again for the agent it picks
+			if kind != "" && from == "" && !cmd.Flags().Changed("agent") {
+				// --kind may pick Codex: its levels hold Claude's; checked again for the agent it picks (--from: Claude)
 				efforts = agent.CodexEfforts
 			}
 			// The flags as given, before --kind fills them from its row
@@ -858,7 +858,8 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 		if _, err := resolveKind(cmd, a.Project, selector.Request{Kind: kind}); err != nil {
 			return err
 		}
-		res, err := selector.Resolve(selector.Request{Kind: kind, Agent: agent.Claude, Model: start.Model, Effort: start.Effort, Override: override})
+		// No agents entry: Claude's options only, read as a start without --agent
+		res, err := selector.Resolve(selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override})
 		if err != nil {
 			return err
 		}

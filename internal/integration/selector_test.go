@@ -58,6 +58,9 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "reused session against another pick's flags", status+" "+errOut,
 		"1 ❌ --kind feature picks claude opus medium: session pilot-w1 was started with --model gpt-6.2-sol, not opus: --model and --effort only apply to a new session\n")
 	start("pilot", "w1", "--kind", "scoped-code")
+	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
+	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
+		"1 ❌ claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
 	took := start("--from", "plain-w2", "--kind", "scoped-code", "--item", "8")
 	check(t, "takeover on the row's Claude option", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude sonnet medium")
 	start("plain", "w3", "--model", "haiku")
