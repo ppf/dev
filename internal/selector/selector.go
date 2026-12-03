@@ -143,6 +143,11 @@ func Resolve(r Request) (Result, error) {
 		return res, nil
 	}
 	given := Option{Agent: cmp.Or(r.Agent, res.Pick.Agent), Model: r.Model, Effort: r.Effort}
+	if r.Agent == "" && r.Model != "" {
+		if other := modelAgent(r.Model); other != "" && other != given.Agent {
+			return Result{}, fmt.Errorf("--model %s is %s's: pass --agent %s", r.Model, other, other)
+		}
+	}
 	match := slices.IndexFunc(opts, func(o Option) bool {
 		return o.Agent == given.Agent && (r.Model == "" || o.Model == r.Model) && (r.Effort == "" || o.Effort == r.Effort)
 	})
@@ -158,7 +163,8 @@ func Resolve(r Request) (Result, error) {
 	}
 	res.Start = given
 	k := slices.IndexFunc(row.Options, func(o Option) bool { return o.Agent == given.Agent })
-	if k < 0 && r.Model == "" {
+	// grok takes no --model: it starts on its own
+	if k < 0 && r.Model == "" && given.Agent != "grok" {
 		return Result{}, fmt.Errorf("the %s row has no %s option to take a model from: pass --model", r.Kind, given.Agent)
 	}
 	if k >= 0 {
@@ -167,6 +173,16 @@ func Resolve(r Request) (Result, error) {
 	}
 	res.Override = r.Override
 	return res, nil
+}
+
+// modelAgent is the agent whose table options name model, "" for none.
+func modelAgent(model string) string {
+	for _, row := range Table {
+		if i := slices.IndexFunc(row.Options, func(o Option) bool { return o.Model == model }); i >= 0 {
+			return row.Options[i].Agent
+		}
+	}
+	return ""
 }
 
 func joinOptions(opts []Option) string {

@@ -468,12 +468,13 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		if resume, resumeErr = scheduleResume(c, clk.Now(), pane, input); resume != "" {
 			n.Text += "; " + resume
 		}
-		if e.Error == "rate_limit" {
-			resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{Event: "rate_limit", Session: w.Session}))
-		}
 	case e.Name == "Stop":
 		// A finished turn ends a run of rate limits
 		resumeErr = unsetResume(c, pane, true)
+	}
+	if e.Name == "StopFailure" && e.Error == "rate_limit" {
+		// Any started worker's, its boss gone or not
+		resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{Event: "rate_limit", Session: w.Session}))
 	}
 	var spillErr error
 	var handErr error

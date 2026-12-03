@@ -89,6 +89,7 @@ func TestSelectorStart(t *testing.T) {
 		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=7 reused=false",
 		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
 		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=0 reused=true",
+		"close plain-w2     pick= item=0 reused=false delivered=false",
 		"takeover plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",
 		"close plain-w3     pick= item=0 reused=false delivered=true",

@@ -460,6 +460,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Grok, agent.Agy}, agentCmd) {
 				return fmt.Errorf("unknown --agent %q, want claude, codex, grok or agy", agentCmd)
 			}
+			if cmd.Flags().Changed("kind") && kind == "" {
+				return fmt.Errorf("--kind needs a kind: %s", kindList())
+			}
 			if cmd.Flags().Changed("override") && (kind == "" || strings.TrimSpace(override) == "") {
 				return errors.New(`--override "<why>" goes with --kind, and needs a reason`)
 			}
@@ -823,7 +826,8 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	}
 	var sel *selector.Result
 	if kind != "" {
-		res, err := resolveKind(cmd, a.Project, selector.Request{Kind: kind, Agent: agent.Claude, Model: start.Model, Effort: start.Effort, Override: override})
+		// Claude only: the table's pick for a takeover is the row's first Claude option
+		res, err := selector.Resolve(selector.Request{Kind: kind, Agent: agent.Claude, Model: start.Model, Effort: start.Effort, Override: override})
 		if err != nil {
 			return err
 		}
@@ -840,6 +844,9 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 		}
 		return p.Dir()
 	})
+	if err == nil || errors.Is(err, control.ErrKilled) {
+		logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(false)})
+	}
 	stderr := cmd.ErrOrStderr()
 	branch := "detached HEAD"
 	if took.Branch != "" {
@@ -885,11 +892,13 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	if took.Transcript != "" {
 		fmt.Fprintf(stderr, "Handover: its transcript %s\n", took.Transcript)
 	}
-	b, err := startTaken(cmd, c, pane, a.Project, took, boss, start, timeout)
+	opened := func() {
+		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item}, sel, agent.Claude, start)
+	}
+	b, err := startTaken(cmd, c, pane, a.Project, took, boss, start, timeout, opened)
 	if err != nil {
 		return failed(err)
 	}
-	logStart(cmd, selector.Entry{Event: "takeover", Session: b.Session, Project: a.Project, Item: item}, sel, agent.Claude, start)
 	if asJSON {
 		return printJSON(cmd.OutOrStdout(), struct {
 			control.Agent
@@ -899,9 +908,9 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	return printAgent(cmd.OutOrStdout(), false, b)
 }
 
-// startTaken starts the session took closed again in its worktree, as the worker of the coordinator in pane. Its
-// to do items stay linked: a tmux worker's link is its session name.
-func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss string, start agent.Start, timeout time.Duration) (control.Agent, error) {
+// startTaken starts the session took closed again in its worktree, as the worker of the coordinator in pane, calling
+// opened once it is open. Its to do items stay linked: a tmux worker's link is its session name.
+func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss string, start agent.Start, timeout time.Duration, opened func()) (control.Agent, error) {
 	target := tmux.SessionTarget(took.Session)
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
@@ -916,6 +925,7 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if openErr != nil {
 		return control.Agent{}, openErr
 	}
+	opened()
 	return control.AwaitAgent(c, control.RealClock, took.Session, timeout)
 }
 
