@@ -29,7 +29,7 @@ func TestCheck(t *testing.T) {
 			}
 			return "", nil
 		})
-		err := Check(c, "boss-app", agent.Start{})
+		err := Check(c, "boss-app", "", agent.Start{})
 		if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
 			t.Errorf("%s: %v, want %q", tt.name, err, tt.want)
 		}

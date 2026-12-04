@@ -676,14 +676,15 @@ func TestCodexPane(t *testing.T) {
 		}
 		return d
 	}
-	a, b, c, d, other := dir("a"), dir("b"), dir("c"), dir("d"), dir("other")
+	a, b, c, d, e, other := dir("a"), dir("b"), dir("c"), dir("d"), dir("e"), dir("other")
 	link := filepath.Join(root, "link")
 	if err := os.Symlink(a, link); err != nil {
 		t.Fatal(err)
 	}
-	panes := tmux.FormatRow("%1", "zsh", a) + tmux.FormatRow("%2", "codex", a) +
-		tmux.FormatRow("%3", "codex-aarch64", b) + tmux.FormatRow("%4", "codex", c) + tmux.FormatRow("%5", "codex", c) +
-		tmux.FormatRow("%6", "codex", d) + tmux.FormatRow("%6", "codex", d)
+	panes := tmux.FormatRow("%1", "zsh", a, "") + tmux.FormatRow("%2", "codex", a, "") +
+		tmux.FormatRow("%3", "codex-aarch64", b, "") + tmux.FormatRow("%4", "codex", c, "") + tmux.FormatRow("%5", "codex", c, "") +
+		tmux.FormatRow("%6", "codex", d, "") + tmux.FormatRow("%6", "codex", d, "") +
+		tmux.FormatRow("%7", "codex", e, "coordinator") + tmux.FormatRow("%8", "codex", e, "")
 	tests := []struct {
 		name, cwd, want string
 	}{
@@ -692,6 +693,7 @@ func TestCodexPane(t *testing.T) {
 		{"codex-* binary", b, "%3"},
 		{"two codex panes in cwd", c, ""},
 		{"one pane listed twice (linked window)", d, "%6"},
+		{"a Codex boss's coordinator left out", e, "%8"},
 		{"no pane in cwd (memory agent)", other, ""},
 		{"deleted cwd", filepath.Join(root, "gone"), ""},
 	}
@@ -700,7 +702,7 @@ func TestCodexPane(t *testing.T) {
 			var got []string
 			c := tmux.NewFake(func(args []string) (string, error) { got = args; return panes, nil })
 			input, _ := json.Marshal(map[string]string{"cwd": tt.cwd})
-			pane, ok, err := CodexPane(c, input)
+			pane, ok, err := CodexPane(c, input, "")
 			if err != nil || pane != tt.want || ok != (tt.want != "") {
 				t.Errorf("CodexPane(%s) = %q, %v, %v; want %q", input, pane, ok, err, tt.want)
 			}
@@ -711,18 +713,79 @@ func TestCodexPane(t *testing.T) {
 	}
 }
 
+// A hook running below its TMUX_PANE's process (an embedded codex) is that pane's, whatever runs in its cwd; one
+// from elsewhere (the shared app server) is matched by cwd.
+func TestCodexPaneEmbedded(t *testing.T) {
+	self := strconv.Itoa(os.Getpid())
+	orig := processes
+	t.Cleanup(func() { processes = orig })
+	processes = func() ([]byte, error) {
+		return []byte(self + " 50 dev\n50 100 /bin/sh\n100 1 /opt/homebrew/bin/codex\n"), nil
+	}
+	cwd := t.TempDir()
+	real, _ := filepath.EvalSymlinks(cwd)
+	for _, tt := range []struct{ name, pid, command, path, want string }{
+		{"run by the pane's codex", "100", "codex", real, "%9"},
+		// Its codex running another session's hook elsewhere (the memory agent)
+		{"in another directory", "100", "codex", "/elsewhere", ""},
+		{"not below it", "999", "codex", real, "%2"},
+		// The pane the shared daemon started from is gone
+		{"pane gone", "", "", real, "%2"},
+		// A codex a Claude runs (its codex review) is the Claude's
+		{"below a pane not running codex", "100", "claude", real, "%2"},
+	} {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch {
+			case args[0] == "display-message" && args[len(args)-1] == "#{pane_current_path}":
+				return tt.path + "\n", nil
+			case args[0] == "display-message" && tt.pid == "":
+				return "", &tmux.Error{Stderr: "can't find pane: %9", Err: errors.New("exit status 1")}
+			case args[0] == "display-message":
+				return tt.pid + "\t" + tt.command + "\n", nil
+			}
+			return tmux.FormatRow("%2", "codex", real, ""), nil
+		})
+		input, _ := json.Marshal(map[string]string{"cwd": cwd})
+		pane, ok, err := CodexPane(c, input, "%9")
+		if ok != (tt.want != "") || ok && pane != tt.want || err != nil {
+			t.Errorf("%s: CodexPane = %q, %v, %v; want %q", tt.name, pane, ok, err, tt.want)
+		}
+	}
+}
+
+// A hook is its pane's codex's when the nearest codex above it is that codex, at the pane's process or below it.
+func TestOwnCodex(t *testing.T) {
+	for _, tt := range []struct {
+		name, ps string
+		want     bool
+	}{
+		{"embedded: codex is the pane's process", "9 100 sh\n100 1 codex\n", true},
+		{"worker: shell, codex, hook", "9 101 /bin/sh\n101 100 /opt/homebrew/bin/codex\n100 1 -zsh\n", true},
+		{"codex exec under the pane's codex", "9 102 sh\n102 101 codex\n101 100 zsh\n100 1 codex\n", false},
+		{"app-server daemon a codex spawned", "9 103 sh\n103 100 /x/app-server-daemon/bin/codex\n100 1 codex\n", false},
+		{"no codex above", "9 100 sh\n100 1 zsh\n", false},
+	} {
+		if got, err := ownCodex(tt.ps, "9", "100"); got != tt.want || err != nil {
+			t.Errorf("%s: %v, %v; want %v", tt.name, got, err, tt.want)
+		}
+	}
+	if _, err := ownCodex("1 0 launchd\n", "9", "100"); err == nil {
+		t.Error("a pid ps doesn't list: no error")
+	}
+}
+
 func TestCodexPaneErrors(t *testing.T) {
 	for _, stderr := range []string{"no server running on /tmp/tmux-501/default", "no current target"} {
 		none := tmux.NewFake(func([]string) (string, error) {
 			return "", &tmux.Error{Stderr: stderr, Err: errors.New("exit status 1")}
 		})
-		if pane, ok, err := CodexPane(none, []byte(`{"cwd":"/"}`)); pane != "" || ok || err != nil {
+		if pane, ok, err := CodexPane(none, []byte(`{"cwd":"/"}`), ""); pane != "" || ok || err != nil {
 			t.Errorf("%s: CodexPane = %q, %v, %v; want no pane, nil", stderr, pane, ok, err)
 		}
 	}
 	failing := tmux.NewFake(func([]string) (string, error) { return "", errors.New("boom") })
 	for _, input := range []string{`{"cwd":"/"}`, `{"cwd":5}`, `{}`} {
-		if _, _, err := CodexPane(failing, []byte(input)); err == nil {
+		if _, _, err := CodexPane(failing, []byte(input), ""); err == nil {
 			t.Errorf("CodexPane(%s) err = nil; want error", input)
 		}
 	}
@@ -813,5 +876,19 @@ func TestClaudeArgvProofEnv(t *testing.T) {
 	t.Setenv(ProofEnv, "1")
 	if got := ClaudeArgv("dev-x", false); !slices.Equal(got, want) {
 		t.Errorf("under %s: %q, want %q", ProofEnv, got, want)
+	}
+}
+
+// Any agent dev knows marks its pane: Claude Code's own variable, or the marker dev sets for the rest.
+func TestInAgent(t *testing.T) {
+	for _, tt := range []struct {
+		claude, marker string
+		want           bool
+	}{{"1", "", true}, {"", "codex", true}, {"", "", false}} {
+		t.Setenv("CLAUDECODE", tt.claude)
+		t.Setenv(MarkerEnv, tt.marker)
+		if got := InAgent(); got != tt.want {
+			t.Errorf("CLAUDECODE=%q %s=%q: %v, want %v", tt.claude, MarkerEnv, tt.marker, got, tt.want)
+		}
 	}
 }

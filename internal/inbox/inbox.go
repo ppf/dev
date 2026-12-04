@@ -451,7 +451,7 @@ func (bt Batch) Message() string {
 }
 
 // state is an inbox file: the pending notes, each worker's last note key (dedupe) and health, the last paste,
-// and the batch sent over Claude's messaging socket that the coordinator hasn't shown yet.
+// and the batch sent (over Claude's messaging socket, or queued to Codex) that the coordinator hasn't shown yet.
 type state struct {
 	Notes     []Note             `json:"notes"`
 	Last      map[string]string  `json:"last"`
@@ -459,7 +459,8 @@ type state struct {
 	Dropped   int                `json:"dropped,omitempty"`
 	LastPaste int64              `json:"last_paste,omitempty"`
 	InFlight  *flight            `json:"in_flight,omitempty"`
-	// PasteNext: a sent batch went unseen; Claude drops a repeated message, so the next batch is pasted
+	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
+	// next batch is pasted
 	PasteNext bool `json:"paste_next,omitempty"`
 	// Prompt is the user's latest prompt to the coordinator, not one dev sent (a batch, ResumePrompt)
 	Prompt *Prompt `json:"prompt,omitempty"`
@@ -471,6 +472,10 @@ type state struct {
 	GoSpent []string `json:"go_spent,omitempty"`
 	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Repeat dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
+	// Seq numbers the batches queued to Codex (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
+	// or may get late from a batch given up on
+	Seq  int      `json:"seq,omitempty"`
+	Seen []string `json:"seen,omitempty"`
 }
 
 // Told is a note's gist (todo.Gist) as last told, at At (unix seconds).
@@ -542,11 +547,17 @@ func (p Prompt) Ask(i int) Prompt {
 		Question: q.Question, Answer: q.Answer, Typed: q.Typed, Spent: q.Spent}
 }
 
-// flight is a batch sent over Claude's messaging socket at At (unix seconds).
+// flight is a batch sent over Claude's messaging socket, or queued to Codex, at At (unix seconds).
 type flight struct {
 	Notes   []Note `json:"notes"`
 	Dropped int    `json:"dropped,omitempty"`
 	At      int64  `json:"at"`
+	// ID is the batch's id, Text what was queued to Codex with it (codexText), Sends how often, Resend set while due
+	// again (ExpireCodex)
+	ID     string `json:"id,omitempty"`
+	Text   string `json:"text,omitempty"`
+	Sends  int    `json:"sends,omitempty"`
+	Resend bool   `json:"resend,omitempty"`
 }
 
 func (f *flight) batch() Batch {
@@ -774,10 +785,10 @@ func ParseCollect() error {
 }
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least collectWindow ago, or a full inbox.
+// one queued at least collectWindow ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
-	return s.due(now, hold), err
+	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold), err
 }
 
 func (s *state) due(now time.Time, hold bool) bool {
@@ -856,6 +867,7 @@ func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err er
 func (b Box) Unsend() error {
 	return b.update(func(s *state) error {
 		if s.InFlight != nil {
+			s.abandon(s.InFlight)
 			s.restore(s.InFlight.batch())
 			s.InFlight = nil
 		}
@@ -863,12 +875,19 @@ func (b Box) Unsend() error {
 	})
 }
 
-// Arrived clears the batch in flight when prompt, from the coordinator's UserPromptSubmit, contains its message;
+// Arrived clears the batch in flight when prompt, from the coordinator's UserPromptSubmit, contains its message
+// (a Codex batch: starts with its codexMark, so a prompt quoting it doesn't count);
 // a prompt dev didn't send (no batch, not ResumePrompt) is kept as the user's latest, from now.
 func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
-		if s.InFlight != nil && strings.Contains(prompt, s.InFlight.batch().Message()) {
-			s.InFlight = nil
+		if f := s.InFlight; f != nil {
+			switch {
+			case f.Text == "" && strings.Contains(prompt, f.batch().Message()):
+				s.InFlight = nil
+			case f.Text != "" && strings.HasPrefix(strings.TrimSpace(prompt), codexMark(f.ID)):
+				s.seen(f.ID)
+				s.InFlight = nil
+			}
 		}
 		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != "" {
 			s.Prompt = &Prompt{Text: clip(prompt), At: now.Unix()}

@@ -259,25 +259,37 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind: claude, named session in Remote Control
-// unless a worker's, with start's model and effort, under dev pty-wrap so its images get through tmux, its clean
-// exit closing the session; agy or codex with start's model and effort; grok bare.
+// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
+// emptied once it exits, so the pane's shell runs user-only commands again: export, not unset, is fish's too, and an
+// assignment before the command would skip the user's alias for it.
 func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
-	if kind == agent.Agy {
-		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
-	}
-	if args := start.CodexArgs(); kind == agent.Codex && args != nil {
-		// codex stays a bare word, so the user's shell alias for it still applies
-		return agent.Codex + " " + tmux.ShellJoin(args...), nil
-	}
-	if kind != agent.Claude {
-		return kind, nil
-	}
-	argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
+	cmd, err := bareCommand(kind, session, worker, start)
 	if err != nil {
 		return "", err
 	}
-	return tmux.ShellJoin(argv...), nil
+	return "export " + agent.MarkerEnv + "=" + kind + " && " + cmd + "; export " + agent.MarkerEnv + "=", nil
+}
+
+// bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
+// under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
+// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter; grok bare.
+func bareCommand(kind, session string, worker bool, start agent.Start) (string, error) {
+	switch kind {
+	case agent.Agy:
+		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
+	case agent.Codex:
+		// codex stays a bare word, so the user's shell alias for it still applies
+		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
+		return agent.Codex + " " + tmux.ShellJoin(args...), nil
+	case agent.Claude:
+		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
+		if err != nil {
+			return "", err
+		}
+		return tmux.ShellJoin(argv...), nil
+	default:
+		return kind, nil
+	}
 }
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the

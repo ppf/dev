@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/desktop"
@@ -550,7 +551,7 @@ func newTodoAnswerCmd(boss *string) *cobra.Command {
 		Short: "Answer item n on a dev boss's list, as the user: ticks it and sends the boss what was answered",
 		Long: `Answer ask n (dev todo ask) on the list of dev boss session <boss>, as the user: an option's number or label, or your own
 words. It ticks the item and the boss's inbox gets "you answered #<n> \"<question>\": <answer>", which the boss
-takes as the user's answer. Refused in a Claude Code session ($CLAUDECODE set), so no Claude answers for the user,
+takes as the user's answer. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), so no Claude answers for the user,
 and for a desktop app boss, which has no dev inbox: answer it in its chat. --question refuses the answer unless item n
 still reads that text (item numbers restart once a list empties). --via manager is the manager relaying what the user
 told it, only from their pick in the manager's AskUserQuestion: only in the manager's coordinator pane, for an item
@@ -588,8 +589,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				return errors.New("--recommended needs --question with the item's text")
 			case recommended && name == inbox.Manager:
 				return errors.New("--recommended settles a boss's ask, never the manager's own: those are the user's")
-			case os.Getenv("CLAUDECODE") != "" && !fromBoard && via == "":
-				return errors.New("refused in a Claude Code session: only the user answers (in a shell, the sidebar or a board)")
+			case agent.InAgent() && !fromBoard && via == "":
+				return errors.New("refused in an agent's session: only the user answers (in a shell, the sidebar or a board)")
 			case fromBoard && question == "":
 				return errors.New("--from-board needs --question")
 			case *boss != "":
@@ -851,8 +852,8 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 				return err
 			}
 			s = s.WithResult(result)
-			// Outside Claude Code: the user ran it
-			byUser := os.Getenv("CLAUDECODE") == ""
+			// Outside any agent dev knows: the user ran it
+			byUser := !agent.InAgent()
 			if byUser {
 				s = s.ByUser()
 			}

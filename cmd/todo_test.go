@@ -596,7 +596,7 @@ func TestTodoAskContext(t *testing.T) {
 	}
 }
 
-// answer refuses a Claude Code session, a desktop app boss and --boss before reaching tmux, and --via but from the
+// answer refuses an agent's session (Claude Code's or one with dev's marker), a desktop app boss and --boss before reaching tmux, and --via but from the
 // manager's pane; --all refuses --boss.
 func TestTodoAnswerRefused(t *testing.T) {
 	todoEnv(t)
@@ -606,7 +606,7 @@ func TestTodoAnswerRefused(t *testing.T) {
 		args   []string
 		want   string
 	}{
-		{"1", []string{"todo", "answer", "boss-dev", "1", "Merge"}, "refused in a Claude Code session"},
+		{"1", []string{"todo", "answer", "boss-dev", "1", "Merge"}, "refused in an agent's session"},
 		{"", []string{"todo", "answer", "local_boss", "1", "Merge"}, "has no dev inbox"},
 		{"", []string{"todo", "answer", "boss-dev", "1", "Merge", "--boss", "boss-x"}, "leave out --boss"},
 		{"", []string{"todo", "answer", "boss-dev", "x", "Merge"}, `item number "x"`},
@@ -619,6 +619,14 @@ func TestTodoAnswerRefused(t *testing.T) {
 		t.Setenv("CLAUDECODE", tt.claude)
 		if _, _, err := execute(t, "", tt.args...); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("dev %s: %v, want %q", strings.Join(tt.args, " "), err, tt.want)
+		}
+	}
+	// A Codex or agy pane dev started sets no $CLAUDECODE: its own marker refuses it too
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("DEV_AGENT", "codex")
+	for _, args := range [][]string{{"todo", "answer", "boss-dev", "1", "Merge"}, {"todo", "start", "boss-dev", "1", "--question", "Merge?"}} {
+		if _, _, err := execute(t, "", args...); err == nil || !strings.Contains(err.Error(), "refused in an agent's session") {
+			t.Errorf("dev %s in a Codex pane: %v, want refused", strings.Join(args, " "), err)
 		}
 	}
 }

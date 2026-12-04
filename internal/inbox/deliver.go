@@ -130,10 +130,11 @@ func InputEmpty(capture string) bool {
 	return ok && (in.Text == "" || in.Suggestion)
 }
 
-// Deliver hands boss's pending notes to its coordinator as one prompt: sent over Claude's messaging socket when send
-// takes them, else pasted into its pane, only while the coordinator is idle with an empty input box, at most once
-// per pasteGap. A batch that can't be pasted goes back to the inbox. A sent batch the coordinator hasn't shown
-// flightTimeout into a rest goes back too (Expire), for the paste, and is reported. A coordinator a rate limit
+// Deliver hands boss's pending notes to its coordinator as one prompt: sent over Claude's messaging socket, or queued
+// to Codex (sendCodex), when send takes them, else pasted into its pane, only while the coordinator is idle with an
+// empty input box, at most once per pasteGap. A batch that can't be pasted goes back to the inbox. A sent batch the
+// coordinator hasn't shown flightTimeout into a rest goes back too (Expire), for the paste, and is reported; one
+// queued to Codex is queued again first (ExpireCodex). A coordinator a rate limit
 // stopped (a boss under a boss, OptResumeAt) gets none while its resume is ahead (resumeAhead): its resume prompt's
 // hook hands them over. Only due notes start a delivery (Box.Due), which takes all that wait.
 // First the notes that the user is on an item ticked since go (WithdrawTicked); a failed lookup is reported, its note
@@ -163,8 +164,11 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 		if !resting(st.Trusted(), st.WaitingFor) {
 			return false, nil
 		}
-		screen, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
-		return err == nil && InputEmpty(screen), err
+		capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
+		if a.Label == "Codex" {
+			return err == nil && screen.CodexIdle(capture), err
+		}
+		return err == nil && InputEmpty(capture), err
 	}
 	st, err := control.ReadChecked(c, a.Pane)
 	if err != nil {
@@ -174,15 +178,22 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	if resting(st.Trusted(), st.WaitingFor) {
 		rest = time.Unix(unix(st.Since), 0)
 	}
-	expired, err := b.Box.Expire(clk.Now(), rest)
+	var expired bool
+	var lost error
+	if a.Label == "Codex" {
+		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
+		lost = fmt.Errorf("inbox: the batch queued to Codex %d times went unshown %s into its rests each time: pasting it", maxSends, flightTimeout)
+	} else {
+		expired, err = b.Box.Expire(clk.Now(), rest)
+		lost = fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout)
+	}
 	if err != nil {
 		return err
 	}
 	var expiredErr error
 	if expired {
 		// Its notes are back in the inbox: what the user was on may have ticked since
-		expiredErr = errors.Join(fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout),
-			b.Box.WithdrawTicked(listItem(c, clk.Now())))
+		expiredErr = errors.Join(lost, b.Box.WithdrawTicked(listItem(c, clk.Now())))
 	}
 	hold := !rest.IsZero()
 	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {

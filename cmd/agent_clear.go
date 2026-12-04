@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
@@ -95,7 +96,7 @@ runs itself.`,
 // clearCaller refuses dev agent clear in a Claude Code session other than the one that started or adopted boss a (its
 // manager): another boss never clears a peer.
 func clearCaller(c *tmux.Client, a control.Agent) error {
-	if os.Getenv("CLAUDECODE") == "" {
+	if !agent.InAgent() {
 		return nil
 	}
 	pane := os.Getenv("TMUX_PANE")

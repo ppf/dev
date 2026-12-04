@@ -933,28 +933,31 @@ func TestWritePrompt(t *testing.T) {
 	t.Chdir(state)
 	t.Setenv("XDG_STATE_HOME", "rel")
 	dir := filepath.Join(state, "rel", "dev", "prompts")
-	for session, want := range map[string]string{Manager: managerPrompt, "boss-p": coordinatorPrompt} {
-		path, err := writePrompt(session)
+	for _, tt := range []struct{ session, kind, want string }{
+		{Manager, "", managerPrompt}, {"boss-p", agent.Claude, coordinatorPrompt}, {"boss-p", agent.Codex, coordinatorPrompt + "\n\n" + codexRules},
+	} {
+		session, want := tt.session, tt.want
+		path, err := writePrompt(session, tt.kind)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got, _ := os.ReadFile(path); filepath.Dir(path) != dir || string(got) != want {
 			t.Errorf("%s: %s holds %.40q…", session, path, got)
 		}
-		if again, err := writePrompt(session); again != path || err != nil {
+		if again, err := writePrompt(session, tt.kind); again != path || err != nil {
 			t.Errorf("%s again: %q, %v; want %q", session, again, err, path)
 		}
 	}
-	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(files) != 2 ||
-		!strings.HasPrefix(filepath.Base(files[0]), "boss-") || !strings.HasPrefix(filepath.Base(files[1]), "manager-") {
-		t.Errorf("prompts: %q, want one boss-<hash>.md and one manager-<hash>.md", files)
+	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(files) != 3 || !strings.HasPrefix(filepath.Base(files[0]), "boss-") ||
+		!strings.HasPrefix(filepath.Base(files[1]), "boss-codex-") || !strings.HasPrefix(filepath.Base(files[2]), "manager-") {
+		t.Errorf("prompts: %q, want one boss-<hash>.md, one boss-codex-<hash>.md and one manager-<hash>.md", files)
 	}
 }
 
 // The coordinator runs through an interactive login shell, so claude resolves on the user's PATH like a worker's.
 func TestViaLoginShell(t *testing.T) {
-	got := viaLoginShell("/bin/zsh", "/it's/wt", []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
-	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
+	got := viaLoginShell("/bin/zsh", "/it's/wt", agent.Claude, []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
+	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && export DEV_AGENT=claude && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -964,7 +967,7 @@ func TestViaLoginShell(t *testing.T) {
 func TestCoordinatorCmdRefusesNonPosixShell(t *testing.T) {
 	for shell, ok := range map[string]bool{"/bin/zsh": true, "/usr/bin/bash": true, "/opt/homebrew/bin/fish": false, "": false} {
 		c := tmux.NewFake(func([]string) (string, error) { return shell + "\n", nil })
-		cmd, err := coordinatorCmd(c, "boss-p", "/p")
+		cmd, err := coordinatorCmd(c, "boss-p", "/p", agent.Claude)
 		if ok && (err != nil || cmd[0] != shell) || !ok && (err == nil || !strings.Contains(err.Error(), "not a POSIX shell")) {
 			t.Errorf("shell %q: %q, %v", shell, cmd, err)
 		}
@@ -987,7 +990,7 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 		})
 		err := Adopt(c, "boss-p", "%1", "%2", nil)
 		respawned := slices.ContainsFunc(ran, func(r string) bool {
-			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && exec ")
+			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_AGENT=claude && exec ")
 		})
 		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 2 {
 			t.Errorf("shell %q: err %v, ran %q", shell, err, ran)
@@ -1005,7 +1008,7 @@ func TestOpenExistingBossRefusesStart(t *testing.T) {
 		}
 		return "1\n", nil
 	})
-	err := Open(c, "p", "/p", agent.Start{Model: "opus", Effort: "low"})
+	err := Open(c, "p", "/p", "", agent.Start{Model: "opus", Effort: "low"})
 	if want := "session boss-p was started with --effort medium, not low: --model and --effort only apply to a new session"; err == nil || err.Error() != want {
 		t.Errorf("Open = %v, want %q", err, want)
 	}
@@ -1021,7 +1024,7 @@ func TestManagerArgvFitsTmux(t *testing.T) {
 	path := "/" + strings.Repeat("p", 99)
 	for _, session := range []string{Manager, SessionName(strings.Repeat("p", 30))} {
 		argv := slices.Concat([]string{"new-session", "-d", "-x", "200", "-y", "50", "-s", session, "-c", path, "-n", "Boss", "-PF", "#{pane_id}"},
-			viaLoginShell(path+"/zsh", path, slices.Concat([]string{path, "pty-wrap", "--"}, coordinatorArgv(session, path, path+"/prompts/manager-0123456789ab.md", 300000))))
+			viaLoginShell(path+"/zsh", path, agent.Claude, slices.Concat([]string{path, "pty-wrap", "--"}, coordinatorArgv(session, path, path+"/prompts/manager-0123456789ab.md", 300000))))
 		size := 0
 		for _, a := range argv {
 			size += len(a) + 1

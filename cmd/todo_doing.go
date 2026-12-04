@@ -5,13 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -28,7 +28,7 @@ func newTodoDoingCmd(boss *string) *cobra.Command {
 The user: dev todo doing <boss> <n> ["text"] --question <the item's text>, only on their own item that is no ask:
 the boss's inbox gets "the user is on #<n> \"<item>\": <text>" (for a closed boss's list, the manager's), so no worker
 is started on it; a newer line replaces one still queued. No one running, or a desktop app boss: changed, no one told.
-Refused in a Claude Code session ($CLAUDECODE set), as dev todo start is.
+Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), as dev todo start is.
 A boss: dev todo doing <n> ["text"] in its own session, only on its own items (--on boss); no one is told.
 A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 		Args: cobra.RangeArgs(1, 3),
@@ -40,8 +40,8 @@ A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 				return bossDoing(cmd, *boss, args, stop)
 			}
 			switch {
-			case os.Getenv("CLAUDECODE") != "" && !fromBoard:
-				return errors.New("refused in a Claude Code session: only the user marks their item doing (in a shell or a board); a boss marks its own: dev todo doing <n>")
+			case agent.InAgent() && !fromBoard:
+				return errors.New("refused in an agent's session: only the user marks their item doing (in a shell or a board); a boss marks its own: dev todo doing <n>")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
 			case *boss != "":

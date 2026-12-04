@@ -351,26 +351,27 @@ func managerStart(start agent.Start) agent.Start {
 }
 
 // Open attaches to project's boss session, creating it in dir when missing: the sidebar (unless sidebars
-// are hidden), the coordinator Claude with start's model and effort, then the previews. A session of that name
-// that isn't a boss is refused, and so is a start other than the one a boss that exists was started with.
-func Open(c *tmux.Client, project, dir string, start agent.Start) error {
-	return openBoss(c, SessionName(project), project, dir, start, start)
+// are hidden), the coordinator (kind: agent.Codex, else Claude) with start's model and effort, then the previews. A
+// session of that name that isn't a boss is refused, and so is a start or kind other than the one a boss that exists
+// was started with.
+func Open(c *tmux.Client, project, dir, kind string, start agent.Start) error {
+	return openBoss(c, SessionName(project), project, dir, kind, start, start)
 }
 
 // OpenManager is Open for the Manager in dir, a new one on opus · medium unless start says otherwise.
 func OpenManager(c *tmux.Client, dir string, start agent.Start) error {
-	return openBoss(c, Manager, Manager, dir, start, managerStart(start))
+	return openBoss(c, Manager, Manager, dir, "", start, managerStart(start))
 }
 
-// openBoss is Open of session, checked against start when it exists, else created with fresh.
-func openBoss(c *tmux.Client, session, project, dir string, start, fresh agent.Start) error {
+// openBoss is Open of session, checked against kind and start when it exists, else created with fresh.
+func openBoss(c *tmux.Client, session, project, dir, kind string, start, fresh agent.Start) error {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err == nil {
-		if err := checkExisting(c, session, start); err != nil {
+		if err := checkExisting(c, session, kind, start); err != nil {
 			return err
 		}
 		return withSidebar(c, session, sidebar.Origin{})
 	}
-	claude, err := create(c, session, project, dir, fresh)
+	claude, err := create(c, session, project, dir, kind, fresh)
 	if err != nil {
 		return err
 	}
@@ -378,43 +379,53 @@ func openBoss(c *tmux.Client, session, project, dir string, start, fresh agent.S
 }
 
 // OpenBackground makes project's boss session without attaching or switching any client, and returns its name.
-// An existing boss is only checked against start; created reports a new one.
-func OpenBackground(c *tmux.Client, project, dir string, start agent.Start) (session string, created bool, err error) {
+// An existing boss is only checked against kind and start; created reports a new one.
+func OpenBackground(c *tmux.Client, project, dir, kind string, start agent.Start) (session string, created bool, err error) {
 	session = SessionName(project)
-	created, err = openDetached(c, session, project, dir, start, start)
+	created, err = openDetached(c, session, project, dir, kind, start, start)
 	return session, created, err
 }
 
 // OpenManagerBackground is OpenBackground for the Manager, as OpenManager makes it.
 func OpenManagerBackground(c *tmux.Client, dir string, start agent.Start) (created bool, err error) {
-	return openDetached(c, Manager, Manager, dir, start, managerStart(start))
+	return openDetached(c, Manager, Manager, dir, "", start, managerStart(start))
 }
 
-// openDetached is OpenBackground of session, checked against start when it exists, else created with fresh.
-func openDetached(c *tmux.Client, session, project, dir string, start, fresh agent.Start) (created bool, err error) {
+// openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.
+func openDetached(c *tmux.Client, session, project, dir, kind string, start, fresh agent.Start) (created bool, err error) {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
-		_, err = create(c, session, project, dir, fresh)
+		_, err = create(c, session, project, dir, kind, fresh)
 		return err == nil, err
 	}
-	return false, checkExisting(c, session, start)
+	return false, checkExisting(c, session, kind, start)
 }
 
-// Check is Open's refusal of an existing session, without opening it: one that isn't a boss, or another start.
-func Check(c *tmux.Client, session string, start agent.Start) error {
+// Check is Open's refusal of an existing session, without opening it: one that isn't a boss, or another kind or start.
+func Check(c *tmux.Client, session, kind string, start agent.Start) error {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
 		return nil
 	}
-	return checkExisting(c, session, start)
+	return checkExisting(c, session, kind, start)
 }
 
-// checkExisting refuses an existing session that isn't a boss, or one started with other --model/--effort than start.
-func checkExisting(c *tmux.Client, session string, start agent.Start) error {
+// checkExisting refuses an existing session that isn't a boss, one whose coordinator runs another agent than kind
+// ("": not compared), or one started with other --model/--effort than start.
+func checkExisting(c *tmux.Client, session, kind string, start agent.Start) error {
 	mark, err := c.Run("show-option", "-qv", "-t", tmux.SessionTarget(session), OptHerd)
 	if err != nil {
 		return err
 	}
 	if strings.TrimSpace(mark) == "" {
 		return fmt.Errorf("session %q exists and isn't a boss session (nor is a boss a restore brought back plain): kill or rename it", session)
+	}
+	if kind != "" {
+		runs, err := Kind(c, session)
+		if err != nil {
+			return err
+		}
+		if runs != kind {
+			return fmt.Errorf("boss %s runs %s, not %s: --agent only applies to a new boss", session, runs, kind)
+		}
 	}
 	return start.CheckExisting(c, session)
 }
@@ -435,8 +446,8 @@ func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
 	return ensureErr
 }
 
-// create builds the boss layout and returns the coordinator's pane, start recorded on the session.
-func create(c *tmux.Client, session, project, dir string, start agent.Start) (string, error) {
+// create builds the boss layout and returns the coordinator's pane, kind and start recorded on the session.
+func create(c *tmux.Client, session, project, dir, kind string, start agent.Start) (string, error) {
 	// A relative project path is the caller's, not the server's (started from home) or the pane's
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -446,7 +457,11 @@ func create(c *tmux.Client, session, project, dir string, start agent.Start) (st
 	if err != nil {
 		return "", err
 	}
-	coordinator, err := coordinatorCmd(c, session, dir, start.Args(false)...)
+	args := start.Args(false)
+	if kind == agent.Codex {
+		args = start.CodexArgs()
+	}
+	coordinator, err := coordinatorCmd(c, session, dir, kind, args...)
 	if err != nil {
 		return "", err
 	}
@@ -465,6 +480,9 @@ func create(c *tmux.Client, session, project, dir string, start agent.Start) (st
 		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}"}, coordinator...)...)
 	claude = strings.TrimSpace(claude)
 	run("set-option", "-t", target, OptHerd, "1")
+	if kind == agent.Codex {
+		run("set-option", "-t", target, OptAgent, kind)
+	}
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
 	}
@@ -495,7 +513,7 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 	if err != nil {
 		return err
 	}
-	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), args...)
+	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), agent.Claude, args...)
 	if err != nil {
 		return err
 	}
@@ -516,8 +534,9 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 
 // coordinatorCmd is the coordinator's pane command: run by tmux's default-shell as an interactive login
 // shell, as a worker's is typed into one, so claude resolves on the user's PATH, not the tmux server's. It
-// changes to dir itself: in a removed server directory tmux 3.8 starts panes there, ignoring -c.
-func coordinatorCmd(c *tmux.Client, session, dir string, args ...string) ([]string, error) {
+// changes to dir itself: in a removed server directory tmux 3.8 starts panes there, ignoring -c. kind agent.Codex
+// starts codex (codexArgv), else claude; either with MarkerEnv set.
+func coordinatorCmd(c *tmux.Client, session, dir, kind string, args ...string) ([]string, error) {
 	// start-server: with no server yet (first boss after a reboot) the query alone fails
 	shell, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell")
 	if err != nil {
@@ -541,15 +560,22 @@ func coordinatorCmd(c *tmux.Client, session, dir string, args ...string) ([]stri
 	if err != nil {
 		return nil, err
 	}
-	prompt, err := writePrompt(session)
+	prompt, err := writePrompt(session, kind)
 	if err != nil {
 		return nil, err
+	}
+	if kind == agent.Codex {
+		argv, err := codexArgv(c, dir, prompt, args...)
+		if err != nil {
+			return nil, err
+		}
+		return viaLoginShell(shell, dir, kind, argv), nil
 	}
 	argv, err := ptywrap.Argv(coordinatorArgv(session, exe, prompt, window, args...)...)
 	if err != nil {
 		return nil, err
 	}
-	return viaLoginShell(shell, dir, argv), nil
+	return viaLoginShell(shell, dir, agent.Claude, argv), nil
 }
 
 // posixShell reports whether shell takes `-l -i -c` with sh quoting.
@@ -557,8 +583,9 @@ func posixShell(shell string) bool {
 	return slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, filepath.Base(shell))
 }
 
-func viaLoginShell(shell, dir string, argv []string) []string {
-	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && exec " + tmux.ShellJoin(argv...)}
+// viaLoginShell is argv run by shell as an interactive login shell in dir, with agent.MarkerEnv set to kind.
+func viaLoginShell(shell, dir, kind string, argv []string) []string {
+	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && export " + agent.MarkerEnv + "=" + kind + " && exec " + tmux.ShellJoin(argv...)}
 }
 
 // coordinatorSettings is the coordinator's --settings: a SessionStart hook on a compaction running exe's dev state, which
@@ -580,16 +607,25 @@ func coordinatorSettings(exe string, manager bool) string {
 	return string(data)
 }
 
-// writePrompt writes session's system prompt, managerPrompt or coordinatorPrompt, to a file under the state
-// directory and returns its path: passed inline it would outgrow the command size tmux allows. Named by its
-// text, so another dev version starting a coordinator never swaps the prompt of one still starting.
-func writePrompt(session string) (string, error) {
+// writePrompt writes session's system prompt, managerPrompt or coordinatorPrompt (with codexRules for kind
+// agent.Codex), to a file under the state directory and returns its path: passed inline it would outgrow the command
+// size tmux allows.
+func writePrompt(session, kind string) (string, error) {
 	role, prompt := "boss", coordinatorPrompt
-	if session == Manager {
+	switch {
+	case session == Manager:
 		role, prompt = "manager", managerPrompt
+	case kind == agent.Codex:
+		role, prompt = "boss-codex", coordinatorPrompt+"\n\n"+codexRules
 	}
-	sum := sha256.Sum256([]byte(prompt))
-	name := fmt.Sprintf("%s-%x.md", role, sum[:6])
+	return writeStateFile(role, ".md", prompt)
+}
+
+// writeStateFile writes text to the prompts directory under the state directory and returns its path. Named by
+// role and its text, so another dev version starting a coordinator never swaps the file of one still starting.
+func writeStateFile(role, ext, text string) (string, error) {
+	sum := sha256.Sum256([]byte(text))
+	name := fmt.Sprintf("%s-%x%s", role, sum[:6], ext)
 	state, err := config.StateDir()
 	if err != nil {
 		return "", err
@@ -608,7 +644,7 @@ func writePrompt(session string) (string, error) {
 		return "", err
 	}
 	path := filepath.Join(dir, name)
-	_, err = tmp.WriteString(prompt)
+	_, err = tmp.WriteString(text)
 	if err = errors.Join(err, tmp.Close()); err == nil {
 		err = os.Rename(tmp.Name(), path)
 	}
@@ -706,13 +742,13 @@ func IsManagerPane(c *tmux.Client, pane string) bool {
 	return err == nil && strings.TrimSpace(out) == Manager
 }
 
-// TakeOver makes boss session, open and checked against start, the Manager's, pane being its coordinator, as if it
-// had started it: refused for a boss another session that is still there started.
-func TakeOver(c *tmux.Client, session, pane string, start agent.Start) error {
+// TakeOver makes boss session, open and checked against kind and start (checkExisting), the Manager's, pane being its
+// coordinator, as if it had started it: refused for a boss another session that is still there started.
+func TakeOver(c *tmux.Client, session, pane, kind string, start agent.Start) error {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
 		return fmt.Errorf("%s isn't open: nothing to adopt", session)
 	}
-	if err := checkExisting(c, session, start); err != nil {
+	if err := checkExisting(c, session, kind, start); err != nil {
 		return err
 	}
 	by, err := c.Run("show-option", "-qv", "-t", tmux.SessionTarget(session), OptStartedBy)

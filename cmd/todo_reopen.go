@@ -4,12 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -25,13 +25,13 @@ the user: only their own (no --on), the newest ticked one by that number that re
 number, unless an item has it now (numbers restart once a list empties): then it gets the next one, printed; its added
 time is now, so its checks and age start afresh. Its text,
 link, context and options come back; a passed --until, --done-on, an ask's answer, a doing line, a start and a
---part-of link do not. Works for a closed boss's list. Refused in a Claude Code session ($CLAUDECODE set), as dev
+--part-of link do not. Works for a closed boss's list. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), as dev
 todo start is.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch {
-			case os.Getenv("CLAUDECODE") != "" && !fromBoard:
-				return errors.New("refused in a Claude Code session: only the user reopens an item (in a shell or a board)")
+			case agent.InAgent() && !fromBoard:
+				return errors.New("refused in an agent's session: only the user reopens an item (in a shell or a board)")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
 			case *boss != "":

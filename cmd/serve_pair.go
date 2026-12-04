@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -81,11 +82,11 @@ func pairPopup(out io.Writer) error {
 	if err := self.Box.ClaimPair(*p); err != nil {
 		return fmt.Errorf("dev serve pair --popup: %w", err)
 	}
-	// Detached: display-popup returns only once the user closes it. CLAUDECODE emptied: the user pairs in it; this
+	// Detached: display-popup returns only once the user closes it. CLAUDECODE and agent.MarkerEnv emptied: the user pairs in it; this
 	// state folder, not the tmux server's, holds the running dev serve's records
 	err = c.Start("display-popup", "-c", client.TTY, "-E", "-b", "rounded", "-T", " pair a phone ",
 		"-s", "bg=terminal,fg=terminal", "-w", "80%", "-h", "12", "-e", pairGuard+"="+filepath.Join(dir, "ack"),
-		"-e", "CLAUDECODE=", "-e", "XDG_STATE_HOME="+state, "--", tmux.ShellJoin(bin, "serve", "pair"))
+		"-e", "CLAUDECODE=", "-e", agent.MarkerEnv+"=", "-e", "XDG_STATE_HOME="+state, "--", tmux.ShellJoin(bin, "serve", "pair"))
 	if err == nil {
 		err = awaitAck(dir)
 	}

@@ -152,10 +152,16 @@ func TestServePair(t *testing.T) {
 	t.Cleanup(func() { hasTerminal = orig })
 	t.Setenv("CLAUDECODE", "1")
 	hasTerminal = func() bool { return true }
-	if _, _, err := execute(t, "", "serve", "pair"); err == nil || !strings.Contains(err.Error(), "Claude Code session") {
+	if _, _, err := execute(t, "", "serve", "pair"); err == nil || !strings.Contains(err.Error(), "agent's session") {
 		t.Errorf("in Claude Code: %v, want refused", err)
 	}
 	t.Setenv("CLAUDECODE", "")
+	// Any agent dev started, Codex's included
+	t.Setenv("DEV_AGENT", "codex")
+	if _, _, err := execute(t, "", "serve", "pair"); err == nil || !strings.Contains(err.Error(), "agent's session") {
+		t.Errorf("in a Codex pane: %v, want refused", err)
+	}
+	t.Setenv("DEV_AGENT", "")
 	hasTerminal = func() bool { return false }
 	if _, _, err := execute(t, "", "serve", "pair"); err == nil || !strings.Contains(err.Error(), "outside a terminal") {
 		t.Errorf("no terminal: %v, want refused", err)

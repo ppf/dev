@@ -71,7 +71,7 @@ func TestTodoDoing(t *testing.T) {
 	must(boss, "todo", "add", "--no-details", "Write the notes")
 	must(boss, "todo", "add", "--no-details", "Book the room")
 
-	if _, stderr, err := dev(boss, "todo", "doing", "boss-a", "1", "--question", "Send the cert"); err == nil || !strings.Contains(stderr, "refused in a Claude Code session") {
+	if _, stderr, err := dev(boss, "todo", "doing", "boss-a", "1", "--question", "Send the cert"); err == nil || !strings.Contains(stderr, "refused in an agent's session") {
 		t.Errorf("❌ doing in a Claude session: %v %s", err, stderr)
 	}
 	out, _ := must(user, "todo", "doing", "boss-a", "1", "mailing ops", "--question", "Send the cert")

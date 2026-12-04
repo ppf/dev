@@ -51,7 +51,7 @@ func TestTodoAskAnswer(t *testing.T) {
 	}
 
 	user := []string{"TMUX_PANE=", "CLAUDECODE="}
-	if _, err := dev(boss, "todo", "answer", "boss-a", "1", "Merge"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "refused in a Claude Code session") {
+	if _, err := dev(boss, "todo", "answer", "boss-a", "1", "Merge"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "refused in an agent's session") {
 		t.Errorf("❌ answer from a Claude: %v, want refused", err)
 	}
 	out, err = dev(user, "todo", "--all", "--json")
