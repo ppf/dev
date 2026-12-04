@@ -33,6 +33,8 @@ type Ended struct {
 	StartedBy string    `json:"started_by,omitempty"`
 	StartedAt time.Time `json:"started_at,omitzero"`
 	At        time.Time `json:"ended_at"`
+	// ClosedBy is the coordinator that closed it as a boss (dev agent close), by name
+	ClosedBy string `json:"closed_by,omitempty"`
 }
 
 // BossEnding, when set, writes a boss's last-session file before the kill closing it, returning undo for a kill that

@@ -5,6 +5,7 @@ package integration
 import (
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -165,6 +167,11 @@ func TestCloseOffer(t *testing.T) {
 	refused("another stretch", strconv.FormatInt(sec-1, 10), "worked since the close offer")
 	if out, err := closeIfFree(stretch); err != nil || !strings.Contains(out, "Closed boss-app") {
 		t.Fatalf("❌ close --if-free of a boss free in its stretch: %v\n%s", err, out)
+	}
+	records, _, err := sidebar.Records()
+	if i := slices.IndexFunc(records, func(r sidebar.Ended) bool { return r.Session == "boss-app" }); err != nil || i < 0 ||
+		records[i].ClosedBy != "manager" {
+		t.Fatalf("❌ boss-app's record doesn't name the manager as its closer: %v %+v", err, records)
 	}
 	t.Log("✅ an idle, empty boss is offered a close, not one with an open ask or a worker; --if-free closes only such a boss")
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -447,6 +448,104 @@ func TestManagerLastLineThreads(t *testing.T) {
 	line, err := managerLastLine(c, time.Now())
 	if want := "Your open threads: m1 with boss-a, your turn: Need a pick. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
+		t.Errorf("line = %q, %v; want %q", line, err, want)
+	}
+}
+
+// The manager's start line names the bosses it closed in the last 24 h and not running again (no worker, no boss
+// closed by another), the fyi sent it in the last 12 h, newest first, at most fyiMax, and leaves out open threads
+// idle past 24 h, counting them.
+func TestManagerLastLineHandoff(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	inner := namedTmux(t, Manager, "1")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "list-sessions" {
+			row := make([]string, strings.Count(args[len(args)-1], tmux.Sep))
+			row[0] = "boss-again"
+			return tmux.FormatRow(row...), nil
+		}
+		return inner.Run(args...)
+	})
+	now := time.Now()
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []sidebar.Ended{
+		{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-11 * time.Hour)},
+		{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-2 * time.Hour)},
+		{Session: "boss-old", ClosedBy: Manager, At: now.Add(-25 * time.Hour)},
+		{Session: "boss-again", ClosedBy: Manager, At: now.Add(-time.Hour)},
+		{Session: "boss-other", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
+		{Session: "worker", StartedBy: Manager, At: now.Add(-time.Hour)},
+	} {
+		dir, err := config.NewDir(filepath.Join(state, "archive"), r.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(r)
+		if err := os.WriteFile(filepath.Join(dir, "session.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(from, to, text string, fyi bool, ago time.Duration) {
+		t.Helper()
+		if _, err := store.Post(from, to, text, fyi, now.Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("boss-dev", Manager, "Old news", true, 13*time.Hour)
+	send("boss-dev", Manager, "Stale ask", false, 25*time.Hour)
+	send("boss-dev", Manager, "v0.116.0 live\nmore", true, 11*time.Hour)
+	send("boss-a", "boss-b", "Not yours", true, time.Hour)
+	send("boss-a", Manager, "Fresh ask", false, 23*time.Hour)
+	line, err := managerLastLine(c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(ago time.Duration) string { return now.Add(-ago).Format("02.01 15:04") }
+	want := "Bosses you closed in the last 24 h, not running now: boss-dev (" + at(2*time.Hour) +
+		"): start one again before handing it work.\n" +
+		"Fyi sent you in the last 12 h, newest first (your last session got them, this one didn't): m3 from boss-dev (" +
+		at(11*time.Hour) + "): v0.116.0 live.\n" +
+		"Your open threads: m5 with boss-a, your turn: Fresh ask. " + answerOpenThreads +
+		" Yours carry --kind; one with a closed boss waits for its next start. 1 idle over 24 h left out: dev agent messages lists them."
+	if line != want {
+		t.Errorf("line =\n%s\nwant\n%s", line, want)
+	}
+
+	for i := range fyiMax + 1 {
+		send("boss-dev", Manager, "fyi "+strconv.Itoa(i), true, time.Minute)
+	}
+	line, err = managerLastLine(c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(line, "m16 from boss-dev") || strings.Contains(line, "m6 from") ||
+		!strings.Contains(line, "m7 from boss-dev ("+at(time.Minute)+"): fyi 1; older ones: dev agent messages.") {
+		t.Errorf("line = %s; want the newest %d fyi and a pointer to the rest", line, fyiMax)
+	}
+}
+
+// Open threads all idle past 24 h leave the manager's start line one counting them.
+func TestManagerLastLineStaleOnly(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	socket, _ := Socket(c)
+	store, _ := OpenMessages(socket)
+	if _, err := store.Post("boss-a", Manager, "Old", false, time.Now().Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := managerLastLine(c, time.Now())
+	if want := "No open thread active in the last 24 h; 1 idle over 24 h left out: dev agent messages lists them."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
 }

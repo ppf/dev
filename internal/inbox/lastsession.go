@@ -385,3 +385,63 @@ func short(s string) string {
 func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
+
+const (
+	// staleThread is how long an open thread idles before the manager's start leaves it out.
+	staleThread = 24 * time.Hour
+	// recentClosed is how far back the manager's start names the bosses it closed.
+	recentClosed = 24 * time.Hour
+	// recentFYIs is how far back the manager's start shows the fyi messages sent it, the newest fyiMax.
+	recentFYIs = 12 * time.Hour
+	fyiMax     = 10
+)
+
+// closedBosses are the bosses the manager closed (dev agent close) in the last recentClosed and not running again,
+// newest first: "boss-a (03.12 22:06)"; unread names the archive records it couldn't read, left out.
+func closedBosses(c *tmux.Client, now time.Time) (out []string, unread, err error) {
+	records, unread, err := sidebar.Records()
+	if err != nil {
+		return nil, nil, err
+	}
+	sessions, err := tmux.Query[struct {
+		Name string `tmux:"session_name"`
+	}](c, "list-sessions")
+	if err != nil && !tmux.IsNoServer(err) {
+		return nil, nil, err
+	}
+	running := map[string]bool{}
+	for _, s := range sessions {
+		running[s.Name] = true
+	}
+	slices.SortFunc(records, func(a, b sidebar.Ended) int { return b.At.Compare(a.At) })
+	for _, r := range records {
+		if r.ClosedBy == Manager && now.Sub(r.At) <= recentClosed && !running[r.Session] {
+			// Once each, at its latest close
+			running[r.Session] = true
+			out = append(out, r.Session+" ("+r.At.Format("02.01 15:04")+")")
+		}
+	}
+	return out, unread, nil
+}
+
+// recentFYI are the fyi messages sent the manager in the last recentFYIs, newest first, at most fyiMax and a line
+// counting the rest: "m9 from boss-a (03.12 22:03): <its first line>".
+func recentFYI(c *tmux.Client, now time.Time) ([]string, error) {
+	m, err := serverMessages(c)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, msg := range slices.Backward(m.Messages) {
+		if !msg.FYI || msg.To != Manager || now.Sub(time.Unix(msg.At, 0)) > recentFYIs {
+			continue
+		}
+		if len(out) == fyiMax {
+			out = append(out, "older ones: dev agent messages")
+			break
+		}
+		first, _, _ := strings.Cut(msg.Text, "\n")
+		out = append(out, fmt.Sprintf("%s from %s (%s): %s", msg.ID, msg.From, time.Unix(msg.At, 0).Format("02.01 15:04"), short(first)))
+	}
+	return out, nil
+}
