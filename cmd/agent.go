@@ -552,11 +552,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					}
 					return err
 				}
-			} else if agentCmd == agent.Codex && start.Effort != "" && start.Model == "" {
-				// The default model is codex's to pick, and the levels differ per model
-				return errors.New("--effort for --agent codex needs --model: each model takes its own efforts")
-			} else if agentCmd == agent.Codex && start.Model != "" {
-				if err := checkCodexStart(start, timeout); err != nil {
+			} else if agentCmd == agent.Codex {
+				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
 				}
 			}
@@ -817,6 +814,18 @@ func worktreeMissing(cmd *cobra.Command, project, wt string) (bool, error) {
 		return true, nil
 	}
 	return false, err
+}
+
+// checkCodexFlags refuses a new Codex session's --effort without --model (the default model is codex's to pick, and
+// the levels differ per model), and checks a --model with checkCodexStart.
+func checkCodexFlags(start agent.Start, timeout time.Duration) error {
+	switch {
+	case start.Effort != "" && start.Model == "":
+		return errors.New("--effort for --agent codex needs --model: each model takes its own efforts")
+	case start.Model != "":
+		return checkCodexStart(start, timeout)
+	}
+	return nil
 }
 
 // checkCodexStart refuses a --model codex's model catalog doesn't list, and a --effort that model doesn't take:

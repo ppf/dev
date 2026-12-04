@@ -85,6 +85,11 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if kind == agent.Codex && len(args) == 0 {
 				return errors.New("the manager runs on Claude only: --agent codex needs a project")
 			}
+			if kind == agent.Codex {
+				if err := checkCodexFlags(start, timeout); err != nil {
+					return err
+				}
+			}
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
 			if len(args) == 0 {
 				if hasTerminal() {

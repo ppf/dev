@@ -260,13 +260,14 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 }
 
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
-// unset once it exits, so the pane's shell runs user-only commands again.
+// emptied once it exits, so the pane's shell runs user-only commands again: export, not unset, is fish's too, and an
+// assignment before the command would skip the user's alias for it.
 func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
 	cmd, err := bareCommand(kind, session, worker, start)
 	if err != nil {
 		return "", err
 	}
-	return "export " + agent.MarkerEnv + "=" + kind + " && " + cmd + "; unset " + agent.MarkerEnv, nil
+	return "export " + agent.MarkerEnv + "=" + kind + " && " + cmd + "; export " + agent.MarkerEnv + "=", nil
 }
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,

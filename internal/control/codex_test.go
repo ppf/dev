@@ -45,6 +45,10 @@ func TestCodexReady(t *testing.T) {
 			if recorded != (tt.left == "") {
 				t.Errorf("state recorded %v, want %v", recorded, tt.left == "")
 			}
+			// Unhooked, it records nothing a dialog could hide: no settling
+			if tt.unhooked && len(tt.screens) == 1 && tt.screens[0] == idle && captures != 1 {
+				t.Errorf("unhooked idle box read %d times, want once", captures)
+			}
 		})
 	}
 }

@@ -102,7 +102,8 @@ func main() {
 		if strings.Contains(out, "\"block\"") {
 			continue
 		}
-		appendLine(rollout, map[string]any{"type": "user_message", "message": p})
+		appendLine(rollout, map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user",
+			"content": []map[string]string{{"type": "input_text", "text": p}}}})
 		hook("Stop", "idle", map[string]any{"stop_hook_active": false})
 	}
 }
@@ -146,6 +147,8 @@ func TestCodexBoss(t *testing.T) {
 	check(t, "a project that doesn't allow codex", status+" "+errOut, "1 ❌ project q doesn't allow codex (its agents entry in projects.toml allows claude)\n")
 	_, errOut, status = runDev(env, "", "boss", "--agent", "codex")
 	check(t, "the manager", status+" "+errOut, "1 ❌ the manager runs on Claude only: --agent codex needs a project\n")
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--effort", "high", "--no-serve")
+	check(t, "an effort without a model", status+" "+errOut, "1 ❌ --effort for --agent codex needs --model: each model takes its own efforts\n")
 
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
 	check(t, "codex boss", status+" "+errOut, "0 ")

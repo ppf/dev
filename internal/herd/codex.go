@@ -41,8 +41,9 @@ func Kind(c *tmux.Client, session string) (string, error) {
 // read by sh from a file (20 KB inline outgrows tmux's command size; a -p profile is rewritten by Codex, which lost
 // the key in the trial); the workspace-write sandbox with network and writable roots for the repository's git
 // directory (worktrees, branches), dev's state and config, and tmux's socket; and the whole environment in its
-// shells, so its dev commands see TMUX, TMUX_PANE and agent.MarkerEnv. Any -c makes codex run embedded, without the
-// shared app server, so its hooks get the pane's environment and codex queue reaches it.
+// shells, so its dev commands see TMUX and TMUX_PANE, and agent.MarkerEnv set there (which a policy's exclude can't
+// drop). Any -c makes codex run embedded, without the shared app server, so its hooks get the pane's environment and
+// codex queue reaches it.
 func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, error) {
 	rules, err := os.ReadFile(prompt)
 	if err != nil {
@@ -67,7 +68,8 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	argv := []string{"sh", "-c", `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`, file}
 	argv = append(argv, args...)
 	return append(argv, "-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
-		"-c", "sandbox_workspace_write.writable_roots="+list, "-c", `shell_environment_policy.inherit="all"`), nil
+		"-c", "sandbox_workspace_write.writable_roots="+list, "-c", `shell_environment_policy.inherit="all"`,
+		"-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex), nil
 }
 
 // codexRoots are the directories outside dir a Codex coordinator writes: the repository's git directory (none outside
@@ -95,7 +97,8 @@ func codexRoots(c *tmux.Client, dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	socket, err := c.Run("display-message", "-p", "#{socket_path}")
+	// In start-server's chain: a server with no session yet exits between two commands (exit-empty)
+	socket, err := c.RunFromHome("start-server", ";", "display-message", "-p", "#{socket_path}")
 	if err != nil {
 		return nil, err
 	}

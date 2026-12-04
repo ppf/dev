@@ -18,13 +18,14 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// OptCodexThread, OptCodexTranscript and OptCodexBin are a Codex coordinator's pane options: the thread its hooks last
-// reported, which codex queue takes, the thread's rollout file, and the codex its hooks found on its PATH (the
-// previews' may lack it).
+// OptCodexThread, OptCodexTranscript, OptCodexBin and OptCodexHome are a Codex coordinator's pane options: the thread
+// its hooks last reported, which codex queue takes, the thread's rollout file, and the codex its hooks found on its PATH
+// (the previews' may lack it) and its CODEX_HOME ("" for the default; its login shell may set another than dev's).
 const (
 	OptCodexThread     = "@dev_codex_thread"
 	OptCodexTranscript = "@dev_codex_transcript"
 	OptCodexBin        = "@dev_codex_bin"
+	OptCodexHome       = "@dev_codex_home"
 )
 
 // maxSends caps how often one batch is queued to Codex: one still unseen after that goes to the paste.
@@ -36,11 +37,16 @@ const maxSeen = 20
 // queueTimeout bounds a codex queue, which runs in the previews' Watch or a worker's hook.
 const queueTimeout = 20 * time.Second
 
-// codexQueue queues text into Codex thread with bin; tests replace it.
-var codexQueue = func(bin, thread, text string) error {
+// codexQueue queues text into Codex thread with bin under home (CODEX_HOME, "" for the default); tests replace it.
+var codexQueue = func(bin, home, thread, text string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), queueTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, bin, "queue", "--thread", thread, "--message", text).CombinedOutput()
+	cmd := exec.CommandContext(ctx, bin, "queue", "--thread", thread, "--message", text)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
+	if home != "" {
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
+	}
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("codex queue: %w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -68,7 +74,7 @@ func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bo
 		return true, err
 	}
 	_, err = c.Run("set-option", "-p", "-t", pane, OptCodexThread, s.ID, ";", "set-option", "-p", "-t", pane, OptCodexTranscript, s.Transcript,
-		";", "set-option", "-p", "-t", pane, OptCodexBin, bin)
+		";", "set-option", "-p", "-t", pane, OptCodexBin, bin, ";", "set-option", "-p", "-t", pane, OptCodexHome, os.Getenv("CODEX_HOME"))
 	return true, err
 }
 
@@ -98,13 +104,18 @@ func codexText(bt Batch, id string) string {
 }
 
 // sendCodex queues b's pending notes into the Codex thread of a's pane, one batch in flight at a time, and again a
-// batch ExpireCodex found unseen. done=false leaves the notes to the paste: no thread known yet (no prompt reached
-// that Codex), a batch lost maxSends times (PasteNext), or a failed queue (err), whose batch goes back first.
+// batch ExpireCodex found unseen. done=false leaves the notes to the paste: no thread known (no prompt reached that
+// Codex yet, or its session ended), a batch lost maxSends times (PasteNext), or a failed queue (err), whose batch goes
+// back first.
 func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool) (done bool, err error) {
-	out, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+OptCodexThread+"}\t#{"+OptCodexBin+"}")
-	thread, bin, _ := strings.Cut(strings.TrimRight(out, "\n"), "\t")
-	if err != nil || thread == "" || bin == "" {
+	out, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+OptCodexThread+"}\t#{"+OptCodexBin+"}\t#{"+OptCodexHome+"}")
+	thread, bin, home := splitTab3(strings.TrimRight(out, "\n"))
+	if err != nil {
 		return false, err
+	}
+	if thread == "" || bin == "" {
+		// Nowhere to queue it (its session ended): a batch due again goes back for the paste
+		return false, b.Box.unsendResend()
 	}
 	text, paste, err := b.Box.TakeForCodex(clk.Now(), hold)
 	if err != nil || paste {
@@ -113,10 +124,29 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 	if text == "" {
 		return true, nil
 	}
-	if err := codexQueue(bin, thread, text); err != nil {
+	if err := codexQueue(bin, home, thread, text); err != nil {
 		return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.Unsend())
 	}
 	return true, nil
+}
+
+// unsendResend is Unsend for a batch in flight ExpireCodex marked for a resend.
+func (b Box) unsendResend() error {
+	return b.update(func(s *state) error {
+		if f := s.InFlight; f != nil && f.Resend {
+			s.abandon(f)
+			s.restore(f.batch())
+			s.InFlight = nil
+		}
+		return nil
+	})
+}
+
+// splitTab3 is s's first three tab-separated fields.
+func splitTab3(s string) (a, b, c string) {
+	a, rest, _ := strings.Cut(s, "\t")
+	b, c, _ = strings.Cut(rest, "\t")
+	return a, b, c
 }
 
 // TakeForCodex is TakeForSend for a Codex coordinator: text is the batch to queue, a new one or the one in flight
@@ -181,8 +211,9 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 	return lost, errors.Join(serr, err)
 }
 
-// inRollout is ExpireCodex's shown for the Codex coordinator in pane: whether its rollout file holds mark; no rollout
-// recorded, or its file gone (archived), is false.
+// inRollout is ExpireCodex's shown for the Codex coordinator in pane: whether a user message in its rollout file starts
+// with mark (rolloutPrompt), not a quote of it in a reply or a tool's output; no rollout recorded, or its file gone
+// (archived), is false.
 func inRollout(c *tmux.Client, pane string) func(mark string) (bool, error) {
 	return func(mark string) (bool, error) {
 		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptCodexTranscript+"}")
@@ -197,8 +228,42 @@ func inRollout(c *tmux.Client, pane string) func(mark string) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("inbox: codex rollout: %w", err)
 		}
-		return bytes.Contains(data, []byte(mark)), nil
+		for line := range bytes.Lines(data) {
+			if bytes.Contains(line, []byte(mark)) && strings.HasPrefix(strings.TrimSpace(rolloutPrompt(line)), mark) {
+				return true, nil
+			}
+		}
+		return false, nil
 	}
+}
+
+// rolloutPrompt is the text of a Codex rollout line holding a user message, "" for any other line: a response_item of
+// role user, or a user_message event.
+func rolloutPrompt(line []byte) string {
+	var l struct {
+		Type    string
+		Payload struct {
+			Type, Role, Message string
+			Content             json.RawMessage
+		}
+	}
+	if json.Unmarshal(line, &l) != nil {
+		// A line it can't read credits nothing: the batch is queued again, and a repeat is blocked
+		return ""
+	}
+	switch {
+	case l.Type == "event_msg" && l.Payload.Type == "user_message":
+		return l.Payload.Message
+	case l.Type == "response_item" && l.Payload.Role == "user":
+		var parts []struct{ Text string }
+		_ = json.Unmarshal(l.Payload.Content, &parts)
+		var text strings.Builder
+		for _, p := range parts {
+			text.WriteString(p.Text)
+		}
+		return text.String()
+	}
+	return ""
 }
 
 // RepeatBlock is a Codex coordinator's UserPromptSubmit hook output blocking its prompt when that is a batch it got

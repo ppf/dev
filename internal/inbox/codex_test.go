@@ -32,6 +32,12 @@ func TestCodexFlight(t *testing.T) {
 	if _, repeat, _ := b.Repeated(text); repeat {
 		t.Error("b1 in flight counts as a repeat")
 	}
+	if err := b.Arrived("what was "+text, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, repeat, _ := b.Repeated(text); repeat {
+		t.Error("a prompt quoting b1 counts as its arrival")
+	}
 	if err := b.Arrived(text, now); err != nil {
 		t.Fatal(err)
 	}
@@ -113,9 +119,16 @@ func TestInRollout(t *testing.T) {
 	}
 	c := tmux.NewFake(func(args []string) (string, error) { return path + "\n", nil })
 	shown := inRollout(c, "%1")
-	writeRollout(`{"role":"developer","content":"Each inbox batch carries an id (\"[dev boss inbox] batch b<n>, ...\")"}` + "\n" +
-		`{"type":"user_message","message":"[dev boss inbox] batch b1, 1 worker update(s):"}` + "\n")
-	for mark, want := range map[string]bool{codexMark("b1"): true, codexMark("b7"): false, codexMark("b10"): false} {
+	// b1 queued (a user response_item), b2 a user_message event; b3 only quoted in a reply, a prompt and a tool's output
+	writeRollout(`{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Each inbox batch carries an id (\"[dev boss inbox] batch b<n>, ...\")"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[dev boss inbox] batch b1, 1 worker update(s):"}]}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"user_message","message":"[dev boss inbox] batch b2, 1 worker update(s):"}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"[dev boss inbox] batch b3, done"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"why did [dev boss inbox] batch b3, fail?"}]}}` + "\n" +
+		`{"type":"response_item","payload":{"type":"function_call_output","output":"[dev boss inbox] batch b3, 1"}}` + "\n" +
+		`{"type":"event_msg","payload":{"type":"user_message","message":"[dev boss inbox] batch b4,` + "\n")
+	for mark, want := range map[string]bool{codexMark("b1"): true, codexMark("b2"): true, codexMark("b3"): false, codexMark("b4"): false,
+		codexMark("b7"): false, codexMark("b10"): false} {
 		if got, err := shown(mark); got != want || err != nil {
 			t.Errorf("%q: %v, %v; want %v", mark, got, err, want)
 		}
@@ -137,18 +150,18 @@ func TestSendCodex(t *testing.T) {
 	fail := false
 	orig := codexQueue
 	t.Cleanup(func() { codexQueue = orig })
-	codexQueue = func(bin, thread, text string) error {
+	codexQueue = func(bin, home, thread, text string) error {
 		if fail {
 			return errors.New("no rollout found for thread")
 		}
-		if bin != "/opt/codex" {
-			t.Errorf("queued with %q, want the codex its hooks found", bin)
+		if bin != "/opt/codex" || home != "/h/codex" {
+			t.Errorf("queued with %q under %q, want the codex and CODEX_HOME its hooks found", bin, home)
 		}
 		queued = append(queued, [2]string{thread, text})
 		return nil
 	}
 	thread := "t-1"
-	c := tmux.NewFake(func(args []string) (string, error) { return thread + "\t/opt/codex\n", nil })
+	c := tmux.NewFake(func(args []string) (string, error) { return thread + "\t/opt/codex\t/h/codex\n", nil })
 	a := control.Agent{Pane: "%1", Label: "Codex"}
 	now := time.Unix(1000, 0)
 	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
@@ -185,12 +198,13 @@ func TestCodexHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", filepath.Dir(bin))
+	t.Setenv("CODEX_HOME", "/h/codex")
 	input := []byte(`{"session_id":"019a-1","transcript_path":"/r/rollout-019a-1.jsonl","hook_event_name":"UserPromptSubmit"}`)
 	for _, tt := range []struct {
 		role, state string
 		want        string
 	}{
-		{"coordinator", agent.Working, "set-option -p -t %1 @dev_codex_thread 019a-1 ; set-option -p -t %1 @dev_codex_transcript /r/rollout-019a-1.jsonl ; set-option -p -t %1 @dev_codex_bin " + bin},
+		{"coordinator", agent.Working, "set-option -p -t %1 @dev_codex_thread 019a-1 ; set-option -p -t %1 @dev_codex_transcript /r/rollout-019a-1.jsonl ; set-option -p -t %1 @dev_codex_bin " + bin + " ; set-option -p -t %1 @dev_codex_home /h/codex"},
 		{"coordinator", agent.Clear, "set-option -pu -t %1 @dev_codex_thread ; set-option -pu -t %1 @dev_codex_transcript"},
 		{"previews", agent.Working, ""},
 		{"", agent.Working, ""},
@@ -216,8 +230,9 @@ func TestSendCodexDue(t *testing.T) {
 	var queued []string
 	orig := codexQueue
 	t.Cleanup(func() { codexQueue = orig })
-	codexQueue = func(_, _, text string) error { queued = append(queued, text); return nil }
-	c := tmux.NewFake(func(args []string) (string, error) { return "t-1\t/opt/codex\n", nil })
+	codexQueue = func(_, _, _, text string) error { queued = append(queued, text); return nil }
+	thread := "t-1"
+	c := tmux.NewFake(func(args []string) (string, error) { return thread + "\t/opt/codex\t\n", nil })
 	a := control.Agent{Pane: "%1", Label: "Codex"}
 	now := time.Unix(1000, 0)
 	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
@@ -250,5 +265,17 @@ func TestSendCodexDue(t *testing.T) {
 	}
 	if done, err := send(c, clk, b, a, true); !done || err != nil || len(queued) != 2 || queued[1] != queued[0] {
 		t.Errorf("resend, nothing new due: done %v, %v, queued %d", done, err, len(queued))
+	}
+	// Its session ended: a batch due again has nowhere to go but the paste
+	now = now.Add(flightTimeout)
+	if _, err := box.ExpireCodex(now, rest, func(string) (bool, error) { return false, nil }); err != nil {
+		t.Fatal(err)
+	}
+	thread = ""
+	if done, err := send(c, clk, b, a, true); done || err != nil {
+		t.Errorf("no thread: done %v, %v", done, err)
+	}
+	if bt, _ := box.TakeForPaste(now, true); !slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Text == "build broke" }) {
+		t.Errorf("resend with no thread not back for the paste: %+v", bt.Notes)
 	}
 }

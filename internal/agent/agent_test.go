@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -717,29 +716,57 @@ func TestCodexPane(t *testing.T) {
 // A hook running below its TMUX_PANE's process (an embedded codex) is that pane's, whatever runs in its cwd; one
 // from elsewhere (the shared app server) is matched by cwd.
 func TestCodexPaneEmbedded(t *testing.T) {
-	sleep := exec.Command("sleep", "30")
-	if err := sleep.Start(); err != nil {
-		t.Fatal(err)
+	self := strconv.Itoa(os.Getpid())
+	orig := processes
+	t.Cleanup(func() { processes = orig })
+	processes = func() ([]byte, error) {
+		return []byte(self + " 50 dev\n50 100 /bin/sh\n100 1 /opt/homebrew/bin/codex\n"), nil
 	}
-	defer func() { _ = sleep.Process.Kill(); _ = sleep.Wait() }()
 	cwd := t.TempDir()
-	for _, tt := range []struct{ name, pid, command, want string }{
-		{"below the pane", strconv.Itoa(os.Getppid()), "codex", "%9"},
-		{"not below it", strconv.Itoa(sleep.Process.Pid), "codex", "%2"},
+	real, _ := filepath.EvalSymlinks(cwd)
+	for _, tt := range []struct{ name, pid, command, path, want string }{
+		{"run by the pane's codex", "100", "codex", real, "%9"},
+		// Its codex running another session's hook elsewhere (the memory agent)
+		{"in another directory", "100", "codex", "/elsewhere", ""},
+		{"not below it", "999", "codex", real, "%2"},
 		// A codex a Claude runs (its codex review) is the Claude's
-		{"below a pane not running codex", strconv.Itoa(os.Getppid()), "claude", "%2"},
+		{"below a pane not running codex", "100", "claude", real, "%2"},
 	} {
 		c := tmux.NewFake(func(args []string) (string, error) {
-			if args[0] == "display-message" {
+			switch {
+			case args[0] == "display-message" && args[len(args)-1] == "#{pane_current_path}":
+				return tt.path + "\n", nil
+			case args[0] == "display-message":
 				return tt.pid + "\t" + tt.command + "\n", nil
 			}
-			real, _ := filepath.EvalSymlinks(cwd)
 			return tmux.FormatRow("%2", "codex", real, ""), nil
 		})
 		input, _ := json.Marshal(map[string]string{"cwd": cwd})
-		if pane, ok, err := CodexPane(c, input, "%9"); pane != tt.want || !ok || err != nil {
+		pane, ok, err := CodexPane(c, input, "%9")
+		if ok != (tt.want != "") || ok && pane != tt.want || err != nil {
 			t.Errorf("%s: CodexPane = %q, %v, %v; want %q", tt.name, pane, ok, err, tt.want)
 		}
+	}
+}
+
+// A hook is its pane's codex's when the nearest codex above it is that codex, at the pane's process or below it.
+func TestOwnCodex(t *testing.T) {
+	for _, tt := range []struct {
+		name, ps string
+		want     bool
+	}{
+		{"embedded: codex is the pane's process", "9 100 sh\n100 1 codex\n", true},
+		{"worker: shell, codex, hook", "9 101 /bin/sh\n101 100 /opt/homebrew/bin/codex\n100 1 -zsh\n", true},
+		{"codex exec under the pane's codex", "9 102 sh\n102 101 codex\n101 100 zsh\n100 1 codex\n", false},
+		{"app-server daemon a codex spawned", "9 103 sh\n103 100 /x/app-server-daemon/bin/codex\n100 1 codex\n", false},
+		{"no codex above", "9 100 sh\n100 1 zsh\n", false},
+	} {
+		if got, err := ownCodex(tt.ps, "9", "100"); got != tt.want || err != nil {
+			t.Errorf("%s: %v, %v; want %v", tt.name, got, err, tt.want)
+		}
+	}
+	if _, err := ownCodex("1 0 launchd\n", "9", "100"); err == nil {
+		t.Error("a pid ps doesn't list: no error")
 	}
 }
 

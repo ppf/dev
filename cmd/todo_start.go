@@ -31,8 +31,8 @@ a worker on it and links it (dev todo add --replaces <n> --on <worker>), or does
 item goes to the manager, which reopens that boss; refused when no manager takes it (none runs, or its inbox is off), as
 for a live boss with its inbox off. The item reads starting (the user's own; the boss's own parked one idle, the others keep their word; In progress)
 until that --replaces (or a set), and dev todo --json marks it start_late after 10 minutes. A second start is refused
-until then, and sent again after. --question refuses it unless item n still reads that text. Refused in a Claude Code
-session ($CLAUDECODE set), as dev todo answer is, for a desktop app boss, which has no dev inbox, and on the manager's
+until then, and sent again after. --question refuses it unless item n still reads that text. Refused in an agent's
+session ($CLAUDECODE or $DEV_AGENT set), as dev todo answer is, for a desktop app boss, which has no dev inbox, and on the manager's
 own list for any but the user's own item.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {

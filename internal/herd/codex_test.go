@@ -1,6 +1,7 @@
 package herd
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,7 +59,13 @@ func TestCodexArgv(t *testing.T) {
 	if err := os.WriteFile(prompt, []byte(rules), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c := tmux.NewFake(func(args []string) (string, error) { return "/sock/dir/default\n", nil })
+	// A cold server answers only within start-server's chain
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] != "start-server" {
+			return "", errors.New("no server running")
+		}
+		return "/sock/dir/default\n", nil
+	})
 	argv, err := codexArgv(c, repo, prompt, "-m", "gpt-x")
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +95,7 @@ func TestCodexArgv(t *testing.T) {
 	if !slices.Equal(roots.V, want) {
 		t.Errorf("writable roots %q, want %q", roots.V, want)
 	}
-	for _, a := range [][]string{{"-m", "gpt-x"}, {"-s", "workspace-write"}, {"-c", "sandbox_workspace_write.network_access=true"}, {"-c", `shell_environment_policy.inherit="all"`}} {
+	for _, a := range [][]string{{"-m", "gpt-x"}, {"-s", "workspace-write"}, {"-c", "sandbox_workspace_write.network_access=true"}, {"-c", `shell_environment_policy.inherit="all"`}, {"-c", "shell_environment_policy.set.DEV_AGENT=codex"}} {
 		if !slices.ContainsFunc(argv, func(s string) bool { return s == a[1] }) || slices.Index(argv, a[1]) == 0 || argv[slices.Index(argv, a[1])-1] != a[0] {
 			t.Errorf("argv %q lacks %q", argv, a)
 		}

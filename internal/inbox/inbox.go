@@ -876,7 +876,7 @@ func (b Box) Unsend() error {
 }
 
 // Arrived clears the batch in flight when prompt, from the coordinator's UserPromptSubmit, contains its message
-// (a Codex batch: its codexMark);
+// (a Codex batch: starts with its codexMark, so a prompt quoting it doesn't count);
 // a prompt dev didn't send (no batch, not ResumePrompt) is kept as the user's latest, from now.
 func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
@@ -884,7 +884,7 @@ func (b Box) Arrived(prompt string, now time.Time) error {
 			switch {
 			case f.Text == "" && strings.Contains(prompt, f.batch().Message()):
 				s.InFlight = nil
-			case f.Text != "" && strings.Contains(prompt, codexMark(f.ID)):
+			case f.Text != "" && strings.HasPrefix(strings.TrimSpace(prompt), codexMark(f.ID)):
 				s.seen(f.ID)
 				s.InFlight = nil
 			}

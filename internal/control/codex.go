@@ -16,7 +16,8 @@ import (
 // it seconds later with a dialog it loads meanwhile (hooks to review).
 const codexSettle = 5 * time.Second
 
-// CodexReady waits up to timeout for a Codex pane's empty input box, shown for codexSettle, then records it idle:
+// CodexReady waits up to timeout for a Codex pane's empty input box, shown for codexSettle (which may run past
+// timeout), then records it idle:
 // Codex fires its SessionStart hook only with the first prompt, and wait and prompt --wait need a state. Any other
 // screen (a trust dialog, a login, hooks to review) is left alone once timeout passes: left says why, with the screen.
 // Without hooked (the Codex hooks don't run dev state --codex) its input box records nothing: no hook would ever move
@@ -34,10 +35,11 @@ func CodexReady(c *tmux.Client, clk Clock, pane string, hooked bool, timeout tim
 		case idleSince.IsZero():
 			idleSince = clk.Now()
 		}
+		// Unhooked, it records nothing a dialog could hide: no settling
+		if !idleSince.IsZero() && !hooked {
+			return "codex runs no dev state --codex hooks (see the README's Codex state): no state recorded; send with plain prompt and read", nil
+		}
 		if !idleSince.IsZero() && clk.Now().Sub(idleSince) >= codexSettle {
-			if !hooked {
-				return "codex runs no dev state --codex hooks (see the README's Codex state): no state recorded; send with plain prompt and read", nil
-			}
 			return "", agent.Record(c, pane, agent.Idle, agent.Session{}, agent.Hook{})
 		}
 		if idleSince.IsZero() && clk.Now().Sub(start) >= timeout {
