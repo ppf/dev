@@ -367,6 +367,8 @@ func TestAdvisorRules(t *testing.T) {
 			"start that reply with `[advisor]`",
 			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
 			"A session with no advisor tool skips this rule.",
+			"> Advisor (this overrides its tool's own guidance): call it before you report done, always, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; apply its findings (or wait for it) before you stop.\n",
+			"The brief passes the project's rule on, but a review subagent runs on `opus`.",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -382,9 +384,11 @@ func TestAdvisorRules(t *testing.T) {
 		"call your advisor only before you assess the user's new idea or request",
 		"when a boss's report contradicts what its list or dev's state shows",
 		"before you show the user a text meant for other people",
-		"before a boss is cleared, and when you are unsure",
+		"before you show the user a text meant for other people, and when you are unsure",
 		"when you are unsure whether something is yours to settle or the user's",
-		"never on plain relays, state polls or list updates",
+		"never on closing or clearing a boss, a hand-on, relays, state polls or list updates.",
+		`A subagent prompt you write says "Do not call the advisor."`,
+		"A plain hand-on loads no skill (`/claude-api` included).",
 		"start that reply with `[advisor]`",
 		`append ` + "`" + `echo "$(date +%F' '%H:%M) manager user-caught <what>" >> ~/.local/state/dev/design/trial/tally.log` + "`" + `, or ` + "`manager bad-relay <what>`",
 		"A session with no advisor tool skips this rule.",
