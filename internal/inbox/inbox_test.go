@@ -1043,8 +1043,11 @@ func TestDue(t *testing.T) {
 	if bt, _ := b.TakeForPaste(now.Add(collectWindow-time.Second), true); len(bt.Notes) != 0 {
 		t.Error("pasted inside the window")
 	}
+	var kept []Note
 	if err := b.update(func(s *state) error {
-		for range maxNotes - len(s.Notes) {
+		kept = s.Notes
+		s.Notes = nil
+		for range maxNotes {
 			s.Notes = append(s.Notes, Note{Worker: "e", Kind: Finished, At: now.Unix()})
 		}
 		return nil
@@ -1054,7 +1057,7 @@ func TestDue(t *testing.T) {
 	if !due(now, true) {
 		t.Error("a full inbox isn't due")
 	}
-	if err := b.update(func(s *state) error { s.Notes = s.Notes[:3]; return nil }); err != nil {
+	if err := b.update(func(s *state) error { s.Notes = kept; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = b.Add(Note{Worker: "c", Kind: Failed, Text: "boom", Key: "f"}, now)
@@ -1116,13 +1119,26 @@ func TestAddCapsQuietFirst(t *testing.T) {
 	}
 }
 
-// A bad DEV_INBOX_COLLECT is Due's error, naming the variable; no note goes.
+// A bad DEV_INBOX_COLLECT is Due's error, naming the variable; an urgent note still goes.
 func TestDueBadCollect(t *testing.T) {
 	b := testBox(t)
 	_, _ = b.Add(Note{Worker: "c", Kind: Failed, Text: "boom", Key: "f"}, time.Unix(1000, 0))
 	defer func(err error) { collectErr = err }(collectErr)
 	collectErr = errors.New("inbox: DEV_INBOX_COLLECT=\"60\" is not a duration")
-	if due, err := b.Due(time.Unix(1000, 0), false); due || err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT") {
+	if due, err := b.Due(time.Unix(1000, 0), true); !due || err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT") {
 		t.Errorf("Due = %v, %v", due, err)
+	}
+}
+
+// An inbox full only with quiet notes along isn't due: the cap drops those first.
+func TestDueFullOfQuiet(t *testing.T) {
+	b := testBox(t)
+	now := time.Unix(1000, 0)
+	for i := range maxNotes - 1 {
+		_, _ = b.Add(Note{Worker: "x", Kind: Message, Text: "fyi", Key: "m" + strconv.Itoa(i), Quiet: true}, now)
+	}
+	_, _ = b.Add(note("a", "done"), now)
+	if due, _ := b.Due(now, true); due {
+		t.Error("due inside the window with quiet notes to drop")
 	}
 }

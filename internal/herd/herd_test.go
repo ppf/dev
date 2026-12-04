@@ -797,7 +797,7 @@ func TestPromptSettleRule(t *testing.T) {
 			"note answers an ask the manager settled, marked obvious or not, as theirs",
 			"closed and a fresh worker sends from the described file",
 			"finish a routine it waits on",
-			"no --fyi: it acts on these, and a fyi waits for its next turn",
+			"a plain message: it acts on these, and a --fyi waits for its next turn, so only for what it needs nothing from",
 			"held at most about 30 minutes",
 			"in your final note; file each as a parked item",
 			"carries the dev-agents skill's CI wait loop word for word",

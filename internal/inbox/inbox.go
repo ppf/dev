@@ -756,8 +756,8 @@ func (s state) awake() bool {
 
 // collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
 // go as one batch; Watch's rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note
-// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests; a bad value is collectErr, and nothing goes
-// by Deliver (Due).
+// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests; a bad value is collectErr, reported by
+// every Due, with no window meanwhile.
 var collectWindow, collectErr = func() (time.Duration, error) {
 	v, ok := os.LookupEnv("DEV_INBOX_COLLECT")
 	if !ok {
@@ -771,18 +771,15 @@ var collectWindow, collectErr = func() (time.Duration, error) {
 }()
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least collectWindow ago, or a full inbox. A bad DEV_INBOX_COLLECT is its error.
+// one queued at least collectWindow ago, or a full inbox. A bad DEV_INBOX_COLLECT is its error, the notes due anyway.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
-	if collectErr != nil {
-		return false, collectErr
-	}
 	s, err := b.locked()
-	return s.due(now, hold), err
+	return s.due(now, hold), errors.Join(err, collectErr)
 }
 
 func (s *state) due(now time.Time, hold bool) bool {
-	if hold && len(s.Notes) >= maxNotes && s.awake() {
-		// A full inbox goes before the cap drops any
+	if hold && len(s.Notes) >= maxNotes && !slices.ContainsFunc(s.Notes, Note.quiet) {
+		// A full inbox goes before the cap drops any that wakes it (quiet ones go first)
 		return true
 	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
