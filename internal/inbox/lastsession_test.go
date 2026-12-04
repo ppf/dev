@@ -453,8 +453,8 @@ func TestManagerLastLineThreads(t *testing.T) {
 }
 
 // The manager's start line names the bosses it closed in the last 24 h and not running again (no worker, no boss
-// closed by another), the fyi sent it in the last 12 h, newest first, at most fyiMax, and leaves out open threads
-// idle past 24 h, counting them.
+// closed by another, nor since), the fyi sent it in the last 12 h, newest first, at most fyiMax, and leaves out open
+// threads idle past 24 h by their last message, counting them.
 func TestManagerLastLineHandoff(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	inner := namedTmux(t, Manager, "1")
@@ -477,6 +477,8 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		{Session: "boss-old", ClosedBy: Manager, At: now.Add(-25 * time.Hour)},
 		{Session: "boss-again", ClosedBy: Manager, At: now.Add(-time.Hour)},
 		{Session: "boss-other", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
+		{Session: "boss-handed", ClosedBy: Manager, At: now.Add(-10 * time.Hour)},
+		{Session: "boss-handed", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
 		{Session: "worker", StartedBy: Manager, At: now.Add(-time.Hour)},
 	} {
 		dir, err := config.NewDir(filepath.Join(state, "archive"), r.Session)
@@ -507,6 +509,10 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	send("boss-dev", Manager, "v0.116.0 live\nmore", true, 11*time.Hour)
 	send("boss-a", "boss-b", "Not yours", true, time.Hour)
 	send("boss-a", Manager, "Fresh ask", false, 23*time.Hour)
+	send(Manager, "boss-c", "Old start", false, 30*time.Hour)
+	if _, err := store.Reply("boss-c", "m6", "Fresh reply", false, now.Add(-time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
 	line, err := managerLastLine(c, now)
 	if err != nil {
 		t.Fatal(err)
@@ -514,9 +520,9 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	at := func(ago time.Duration) string { return now.Add(-ago).Format("02.01 15:04") }
 	want := "Bosses you closed in the last 24 h, not running now: boss-dev (" + at(2*time.Hour) +
 		"): start one again before handing it work.\n" +
-		"Fyi sent you in the last 12 h, newest first (your last session got them, this one didn't): m3 from boss-dev (" +
+		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): m3 from boss-dev (" +
 		at(11*time.Hour) + "): v0.116.0 live.\n" +
-		"Your open threads: m5 with boss-a, your turn: Fresh ask. " + answerOpenThreads +
+		"Your open threads: m6 with boss-c, your turn: Old start; m5 with boss-a, your turn: Fresh ask. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start. 1 idle over 24 h left out: dev agent messages lists them."
 	if line != want {
 		t.Errorf("line =\n%s\nwant\n%s", line, want)
@@ -529,8 +535,8 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(line, "m16 from boss-dev") || strings.Contains(line, "m6 from") ||
-		!strings.Contains(line, "m7 from boss-dev ("+at(time.Minute)+"): fyi 1; older ones: dev agent messages.") {
+	if !strings.Contains(line, "m18 from boss-dev") || strings.Contains(line, "m8 from") ||
+		!strings.Contains(line, "m9 from boss-dev ("+at(time.Minute)+"): fyi 1; older ones: dev agent messages.") {
 		t.Errorf("line = %s; want the newest %d fyi and a pointer to the rest", line, fyiMax)
 	}
 }
@@ -547,5 +553,26 @@ func TestManagerLastLineStaleOnly(t *testing.T) {
 	line, err := managerLastLine(c, time.Now())
 	if want := "No open thread active in the last 24 h; 1 idle over 24 h left out: dev agent messages lists them."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
+	}
+}
+
+// An unreadable archive record gives the manager's start a warning counting them and the hook an error.
+func TestManagerLastLineUnread(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := config.NewDir(filepath.Join(state, "archive"), "boss-bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line, err := managerLastLine(c, time.Now())
+	if err == nil || !strings.HasPrefix(line, "⚠ 1 archive records not read, so a boss you closed may be left out here (first: "+dir) {
+		t.Errorf("line = %q, %v; want the warning and an error", line, err)
 	}
 }

@@ -256,8 +256,8 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 	return line, err
 }
 
-// managerLastLine writes the last-session files of the bosses gone without one, then names the files there are and
-// the manager's own open threads.
+// managerLastLine writes the last-session files of the bosses gone without one, then names the files there are, the
+// bosses the manager closed lately, the fyi sent it lately and its own open threads still active.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	_, err := WriteGone(c, now)
 	var lines []string
@@ -280,20 +280,26 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	closed, unread, cerr := closedBosses(c, now)
 	switch {
 	case cerr != nil:
-		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+cerr.Error()+"): check dev agent list before handing work on.")
+		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+cerr.Error()+"): a boss's last-session file "+
+			"says when it closed; read it before handing it work.")
 	case len(closed) > 0:
 		lines = append(lines, "Bosses you closed in the last 24 h, not running now: "+strings.Join(closed, ", ")+
 			": start one again before handing it work.")
 	}
 	if unread != nil {
-		lines = append(lines, "⚠ archive records not read, bosses closed there may be missing above: "+oneLine(unread.Error()))
+		bad := []error{unread}
+		if j, ok := unread.(interface{ Unwrap() []error }); ok {
+			bad = j.Unwrap()
+		}
+		lines = append(lines, fmt.Sprintf("⚠ %d archive records not read, so a boss you closed may be left out here (first: %s).",
+			len(bad), oneLine(bad[0].Error())))
 	}
 	fyis, ferr := recentFYI(c, now)
 	switch {
 	case ferr != nil:
 		lines = append(lines, "dev couldn't read the fyi messages sent you lately ("+ferr.Error()+"): check dev agent messages.")
 	case len(fyis) > 0:
-		lines = append(lines, "Fyi sent you in the last 12 h, newest first (your last session got them, this one didn't): "+
+		lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): "+
 			strings.Join(fyis, "; ")+".")
 	}
 	open, oerr := OpenThreads(c, Manager, now)
@@ -312,7 +318,7 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	case stale != "":
 		lines = append(lines, "No open thread active in the last 24 h;"+stale)
 	}
-	return strings.Join(lines, "\n"), errors.Join(err, cerr, ferr, oerr)
+	return strings.Join(lines, "\n"), errors.Join(err, cerr, unread, ferr, oerr)
 }
 
 // listContext is startList's output from the boss's list and notes, owed's lines (when any) first and the handoff line

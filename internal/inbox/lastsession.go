@@ -414,18 +414,18 @@ func closedBosses(c *tmux.Client, now time.Time) (out []string, unread, err erro
 		running[s.Name] = true
 	}
 	slices.SortFunc(records, func(a, b sidebar.Ended) int { return b.At.Compare(a.At) })
+	// Each boss once, by its latest close: one someone else closed since isn't the manager's
 	for _, r := range records {
-		if r.ClosedBy == Manager && now.Sub(r.At) <= recentClosed && !running[r.Session] {
-			// Once each, at its latest close
-			running[r.Session] = true
+		if !running[r.Session] && r.ClosedBy == Manager && now.Sub(r.At) <= recentClosed {
 			out = append(out, r.Session+" ("+r.At.Format("02.01 15:04")+")")
 		}
+		running[r.Session] = true
 	}
 	return out, unread, nil
 }
 
-// recentFYI are the fyi messages sent the manager in the last recentFYIs, newest first, at most fyiMax and a line
-// counting the rest: "m9 from boss-a (03.12 22:03): <its first line>".
+// recentFYI are the fyi messages sent the manager in the last recentFYIs, newest first, at most fyiMax, then a pointer
+// to dev agent messages for the rest: "m9 from boss-a (03.12 22:03): <its first line>".
 func recentFYI(c *tmux.Client, now time.Time) ([]string, error) {
 	m, err := serverMessages(c)
 	if err != nil {
