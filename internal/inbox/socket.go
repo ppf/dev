@@ -70,21 +70,21 @@ func socketOf(c *tmux.Client, a control.Agent) (string, error) {
 	return rows[0].Socket, nil
 }
 
-// send sends b's pending notes over a's messaging socket (socketOf), one batch in flight at a time, without
+// send sends b's due notes (hold as Box.Due) over a's messaging socket (socketOf), one batch in flight at a time, without
 // waiting for an idle coordinator or an empty input box: Claude shows a message between tool calls, and leaves
 // a draft alone. done=false leaves the notes to the paste: no socket, a lost batch (PasteNext), or a failed send
 // (err), whose batch goes back first.
-func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent) (done bool, err error) {
+func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool) (done bool, err error) {
 	sock, err := socketOf(c, a)
 	if sock == "" || err != nil {
 		return false, err
 	}
-	bt, paste, err := b.Box.TakeForSend(clk.Now())
+	bt, paste, err := b.Box.TakeForSend(clk.Now(), hold)
 	if err != nil || paste {
 		return false, err
 	}
 	if len(bt.Notes) == 0 {
-		// A batch in flight, or nothing pending
+		// A batch in flight, or nothing due
 		return true, nil
 	}
 	if err := Send(sock, bt.Message()); err != nil {

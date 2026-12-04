@@ -184,10 +184,11 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 		expiredErr = errors.Join(fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout),
 			b.Box.WithdrawTicked(listItem(c, clk.Now())))
 	}
-	if due, err := b.Box.Due(clk.Now(), !rest.IsZero()); !due || err != nil {
+	hold := !rest.IsZero()
+	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {
 		return errors.Join(expiredErr, err)
 	}
-	done, sendErr := send(c, clk, b, a)
+	done, sendErr := send(c, clk, b, a, hold)
 	sendErr = errors.Join(expiredErr, sendErr)
 	if done {
 		return nil
@@ -195,7 +196,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	if ok, err := ready(); !ok || err != nil {
 		return errors.Join(sendErr, err)
 	}
-	bt, err := b.Box.TakeForPaste(clk.Now())
+	bt, err := b.Box.TakeForPaste(clk.Now(), hold)
 	if err != nil || len(bt.Notes) == 0 {
 		return errors.Join(sendErr, err)
 	}

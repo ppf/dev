@@ -194,14 +194,14 @@ func TestTakeForPasteRateLimits(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
 	_, _ = b.Add(note("a", "1"), now)
-	if bt, _ := b.TakeForPaste(now); len(bt.Notes) != 1 {
+	if bt, _ := b.TakeForPaste(now, false); len(bt.Notes) != 1 {
 		t.Fatalf("first paste took %d", len(bt.Notes))
 	}
 	_, _ = b.Add(note("a", "2"), now)
-	if bt, _ := b.TakeForPaste(now.Add(pasteGap - time.Second)); len(bt.Notes) != 0 {
+	if bt, _ := b.TakeForPaste(now.Add(pasteGap-time.Second), false); len(bt.Notes) != 0 {
 		t.Error("paste inside the gap")
 	}
-	bt, _ := b.TakeForPaste(now.Add(pasteGap))
+	bt, _ := b.TakeForPaste(now.Add(pasteGap), false)
 	if len(bt.Notes) != 1 {
 		t.Fatal("no paste after the gap")
 	}
@@ -210,7 +210,7 @@ func TestTakeForPasteRateLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A restored batch is due at once, ahead of newer notes
-	got, _ := b.TakeForPaste(now.Add(pasteGap))
+	got, _ := b.TakeForPaste(now.Add(pasteGap), false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- a finished: 2\n- b finished: 3" {
 		t.Errorf("after restore: %q", got)
 	}
@@ -994,8 +994,8 @@ func TestSpillFinishedEdges(t *testing.T) {
 
 // Every kind is urgent, waits the collect window, or is quiet.
 func TestUrgent(t *testing.T) {
-	for kind, want := range map[string]bool{Decision: true, Failed: true, Stuck: true, Answered: true, AskAnswered: true, Start: true,
-		UserOn: true, User: true, Finished: false, Asks: false, Resumed: false, Waits: false, Message: false, WaitsOnYou: false,
+	for kind, want := range map[string]bool{Decision: true, Asks: true, Failed: true, Stuck: true, Answered: true, AskAnswered: true, Start: true,
+		UserOn: true, User: true, Finished: false, Resumed: false, Waits: false, Message: false, WaitsOnYou: false,
 		ToDo: false, ClearIt: false, CloseIt: false} {
 		if urgent(kind) != want {
 			t.Errorf("urgent(%q) = %v", kind, !want)
@@ -1023,6 +1023,13 @@ func TestDue(t *testing.T) {
 	if pending, _ := b.Pending(); pending || due(now.Add(time.Hour), true) || due(now, false) {
 		t.Error("quiet notes are pending or due")
 	}
+	// The takes check it under their lock: a prompt may have taken the due notes since
+	if bt, _, _ := b.TakeForSend(now, false); len(bt.Notes) != 0 {
+		t.Error("sent quiet notes alone")
+	}
+	if bt, _ := b.TakeForPaste(now.Add(time.Hour), false); len(bt.Notes) != 0 {
+		t.Error("pasted quiet notes alone")
+	}
 	_, _ = b.Add(note("b", "done"), now)
 	if pending, _ := b.Pending(); !pending {
 		t.Error("finished note isn't pending")
@@ -1032,6 +1039,9 @@ func TestDue(t *testing.T) {
 	}
 	if !due(now.Add(collectWindow), true) || !due(now, false) {
 		t.Error("not due past the window, or while working")
+	}
+	if bt, _ := b.TakeForPaste(now.Add(collectWindow-time.Second), true); len(bt.Notes) != 0 {
+		t.Error("pasted inside the window")
 	}
 	_, _ = b.Add(Note{Worker: "c", Kind: Failed, Text: "boom", Key: "f"}, now)
 	if !due(now, true) {
@@ -1075,5 +1085,19 @@ func TestInterim(t *testing.T) {
 		if interim.MatchString(text) != want {
 			t.Errorf("interim(%q) = %v", text, !want)
 		}
+	}
+}
+
+// Past maxNotes quiet notes go first, before any that wakes the coordinator.
+func TestAddCapsQuietFirst(t *testing.T) {
+	b := testBox(t)
+	now := time.Unix(1000, 0)
+	_, _ = b.Add(note("a", "done"), now)
+	for i := range maxNotes {
+		_, _ = b.Add(Note{Worker: "x", Kind: Message, Text: "fyi", Key: "m" + strconv.Itoa(i), Quiet: true}, now)
+	}
+	bt, _ := b.Take()
+	if bt.Notes[0].Worker != "a" || bt.Dropped != 1 || bt.Notes[1].Key != "m1" {
+		t.Errorf("kept %+v, dropped %d", bt.Notes[:2], bt.Dropped)
 	}
 }

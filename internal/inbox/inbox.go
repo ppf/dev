@@ -79,10 +79,10 @@ func up(kind string) bool {
 }
 
 // urgent reports a kind of note that goes to a resting coordinator at once, taking what waits along: what went
-// wrong, a decision, and the user's own answers and moves. Other notes wait collectWindow for more (due).
+// wrong, a decision or question a worker waits on, and the user's own answers and moves. Other notes wait collectWindow for more (due).
 func urgent(kind string) bool {
 	switch kind {
-	case Decision, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User:
+	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User:
 		return true
 	}
 	return false
@@ -706,6 +706,10 @@ func (s *state) add(n Note) bool {
 		i := slices.IndexFunc(s.Notes, func(n Note) bool {
 			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == ""
 		})
+		if q := slices.IndexFunc(s.Notes, Note.quiet); q >= 0 {
+			// Quiet ones go first: they wait for a turn, and would push out what wakes it
+			i = q
+		}
 		if i < 0 {
 			i = slices.IndexFunc(s.Notes, func(n Note) bool { return n.Kind == UserOn })
 		}
@@ -751,7 +755,8 @@ func (s state) awake() bool {
 }
 
 // collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
-// go as one batch; only Watch's rounds (the previews pane) deliver them. DEV_INBOX_COLLECT (a duration) overrides it,
+// go as one batch; Watch's rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note
+// take them first. DEV_INBOX_COLLECT (a duration) overrides it,
 // for tests.
 var collectWindow = func() time.Duration {
 	v, ok := os.LookupEnv("DEV_INBOX_COLLECT")
@@ -769,21 +774,25 @@ var collectWindow = func() time.Duration {
 // one queued at least collectWindow ago.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
+	return s.due(now, hold), err
+}
+
+func (s *state) due(now time.Time, hold bool) bool {
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
 		return !n.quiet() && (!hold || urgent(n.Kind) || now.Sub(time.Unix(n.At, 0)) >= collectWindow)
-	}), err
+	})
 }
 
 // pasteGap rate-limits pasted batches: at most one per boss per pasteGap. The boss's own hooks pick up
 // the rest when it next stops (unless only quiet ones wait) or the user types.
 const pasteGap = 10 * time.Second
 
-// TakeForPaste is Take, but at most once per pasteGap; it records now as the last paste. Put the batch
-// back with Restore if the paste fails.
-func (b Box) TakeForPaste(now time.Time) (Batch, error) {
+// TakeForPaste is Take, but at most once per pasteGap and only when due (Due with hold); it records now as the last
+// paste. Put the batch back with Restore if the paste fails.
+func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if len(s.Notes) == 0 || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		bt = s.take()
@@ -818,10 +827,11 @@ func (s *state) restore(bt Batch) {
 const flightTimeout = 5 * time.Minute
 
 // TakeForSend takes the pending batch to send over Claude's messaging socket and records it in flight. It takes
-// nothing while a batch is in flight; paste reports pending notes left to the paste after a lost batch (PasteNext).
-func (b Box) TakeForSend(now time.Time) (bt Batch, paste bool, err error) {
+// nothing while a batch is in flight or none is due (Due with hold); paste reports pending notes left to the paste after
+// a lost batch (PasteNext).
+func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || len(s.Notes) == 0 {
+		if s.InFlight != nil || !s.due(now, hold) {
 			return nil
 		}
 		if s.PasteNext {
@@ -1107,6 +1117,7 @@ func (b Box) Unanswered(worker string) (bool, error) {
 }
 
 // Pending reports whether notes other than quiet ones wait, or a sent batch waits to be shown.
+// Quiet ones hold no clear or close (bossclear): a clear keeps them for the next turn, a close drops them.
 func (b Box) Pending() (bool, error) {
 	lock, err := b.lock()
 	if err != nil {
