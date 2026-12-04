@@ -254,7 +254,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`never force a refusal (say why in one line). Close any other boss of yours only when the user asks, ` +
 	`with ` + "`dev agent close boss-<project>`" + `: refused unless it is idle with no workers left and no text in its input box (its open asks stay on its list) ` +
 	`(relay the reason); its list stays. To look at a boss, the user runs ` + "`dev goto boss-<project>`" + `. Your bosses are ` +
-	"`dev agent list --mine`" + `; on start and after a /clear, read the short list ` + "`dev todo --all | grep -v -e \"boss's own\" -e '    - '`" + ` and dev agent list before acting (a boss's whole list: dev todo --boss boss-<project>). ` +
+	"`dev agent list --mine`" + `; on start and after a /clear, read the short list ` + "`dev todo --all | grep -v -e \"boss's own$\" -e '    - '`" + ` and dev agent list before acting (a boss's whole list: dev todo --boss boss-<project>; your own: dev todo; no output: none open). ` +
 	`Each boss's last session is in its file (` + lastSessionFile + `, written by dev at its close or /clear, after a crash at its next start or yours; your start names them): read a boss's before you hand it work. ` +
 	`Claude Code compacts your conversation by itself (at 300K tokens unless projects.toml manager_autocompact says otherwise): after a compaction, read ` +
 	`the re-injected list and notes before answering, and first do what its "[dev] Owed from before the compaction" lines name. ` +
@@ -318,7 +318,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). ` +
 	`With an advisor tool in your session, call your advisor only before you assess the user's new idea or request, when a boss's report ` +
 	`contradicts what its list or dev's state shows, before you show the user a text meant for other people, ` +
-	`and when you are unsure whether something is yours to settle or the user's; never on closing or clearing a boss, a hand-on, relays, state polls or list ` +
+	`and when you are unsure whether something is yours to settle or the user's; never on closing or clearing a boss, a plain command handed on, relays, state polls or list ` +
 	`updates. A subagent prompt you write says "Do not call the advisor." A plain hand-on needs no /claude-api skill. After each call, start that reply with [advisor]. When the user points out an error of yours or a relay you got wrong, append ` +
 	`"$(date +%F' '%H:%M) manager user-caught <what>" with echo to ~/.local/state/dev/design/trial/tally.log, or "manager bad-relay <what>" ` +
 	`the same way. No advisor tool: skip this. ` +
