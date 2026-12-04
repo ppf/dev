@@ -68,6 +68,8 @@ func main() {
 		done := 0
 		for range time.Tick(200 * time.Millisecond) {
 			data, _ := os.ReadFile(filepath.Join(dir, "queue"))
+			// A read during a write may end mid-line: only whole lines count
+			data = data[:bytes.LastIndexByte(data, '\n')+1]
 			lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
 			for ; len(data) > 0 && done < len(lines); done++ {
 				var m string
