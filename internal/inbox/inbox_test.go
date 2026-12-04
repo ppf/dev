@@ -1119,14 +1119,16 @@ func TestAddCapsQuietFirst(t *testing.T) {
 	}
 }
 
-// A bad DEV_INBOX_COLLECT is Due's error, naming the variable; an urgent note still goes.
-func TestDueBadCollect(t *testing.T) {
-	b := testBox(t)
-	_, _ = b.Add(Note{Worker: "c", Kind: Failed, Text: "boom", Key: "f"}, time.Unix(1000, 0))
-	defer func(err error) { collectErr = err }(collectErr)
-	collectErr = errors.New("inbox: DEV_INBOX_COLLECT=\"60\" is not a duration")
-	if due, err := b.Due(time.Unix(1000, 0), true); !due || err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT") {
-		t.Errorf("Due = %v, %v", due, err)
+// ParseCollect sets the window from DEV_INBOX_COLLECT, refusing a bad value with its name.
+func TestParseCollect(t *testing.T) {
+	defer func(d time.Duration) { collectWindow = d }(collectWindow)
+	t.Setenv("DEV_INBOX_COLLECT", "60")
+	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT=\"60\"") || collectWindow != time.Minute {
+		t.Errorf("bad value: %v, window %s", err, collectWindow)
+	}
+	t.Setenv("DEV_INBOX_COLLECT", "3s")
+	if err := ParseCollect(); err != nil || collectWindow != 3*time.Second {
+		t.Errorf("3s: %v, window %s", err, collectWindow)
 	}
 }
 

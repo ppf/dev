@@ -756,25 +756,28 @@ func (s state) awake() bool {
 
 // collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
 // go as one batch; Watch's rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note
-// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests; a bad value is collectErr, reported by
-// every Due, with no window meanwhile.
-var collectWindow, collectErr = func() (time.Duration, error) {
+// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests: ParseCollect.
+var collectWindow = time.Minute
+
+// ParseCollect sets collectWindow from DEV_INBOX_COLLECT when set; dev runs it at start, a bad value stopping it.
+func ParseCollect() error {
 	v, ok := os.LookupEnv("DEV_INBOX_COLLECT")
 	if !ok {
-		return time.Minute, nil
+		return nil
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d < 0 {
-		return 0, fmt.Errorf("inbox: DEV_INBOX_COLLECT=%q is not a duration of 0 or more (such as 30s): unset or fix it", v)
+		return fmt.Errorf("DEV_INBOX_COLLECT=%q is not a duration of 0 or more (such as 30s): unset or fix it", v)
 	}
-	return d, nil
-}()
+	collectWindow = d
+	return nil
+}
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least collectWindow ago, or a full inbox. A bad DEV_INBOX_COLLECT is its error, the notes due anyway.
+// one queued at least collectWindow ago, or a full inbox.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
-	return s.due(now, hold), errors.Join(err, collectErr)
+	return s.due(now, hold), err
 }
 
 func (s *state) due(now time.Time, hold bool) bool {

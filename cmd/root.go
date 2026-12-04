@@ -61,6 +61,10 @@ func worktreeArg(args []string) (string, error) {
 
 // Execute runs dev; errors are printed as "❌ <err>" (unless already shown) and exit with exitCode.
 func Execute() {
+	if err := inbox.ParseCollect(); err != nil {
+		fmt.Fprintln(os.Stderr, "❌ "+err.Error())
+		os.Exit(1)
+	}
 	// Every close of a boss, whichever path, writes its last-session file
 	sidebar.BossEnding = inbox.BossClosing
 	err := newRootCmd().Execute()

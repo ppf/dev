@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -1029,4 +1030,15 @@ func TestBossInboxBatch(t *testing.T) {
 	watch(2 * time.Minute) // past the window, short of StuckDecision for w3
 	want += "[dev boss inbox] 2 worker update(s):\n- w4 finished: Done.\n- w5 finished: Done.\n"
 	waitFor(t, "a round past the window delivers them", func() bool { return logOf() == want })
+}
+
+// A bad DEV_INBOX_COLLECT stops every dev command at start, naming it.
+func TestBadInboxCollect(t *testing.T) {
+	cmd := exec.Command(devBin, "--version")
+	cmd.Env = append(os.Environ(), "DEV_INBOX_COLLECT=60")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), `DEV_INBOX_COLLECT="60" is not a duration`) {
+		t.Errorf("dev --version = %v, %q", err, out)
+	}
 }

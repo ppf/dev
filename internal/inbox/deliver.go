@@ -185,10 +185,8 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 			b.Box.WithdrawTicked(listItem(c, clk.Now())))
 	}
 	hold := !rest.IsZero()
-	due, err := b.Box.Due(clk.Now(), hold)
-	expiredErr = errors.Join(expiredErr, err)
-	if !due {
-		return expiredErr
+	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {
+		return errors.Join(expiredErr, err)
 	}
 	done, sendErr := send(c, clk, b, a, hold)
 	sendErr = errors.Join(expiredErr, sendErr)
