@@ -1043,6 +1043,20 @@ func TestDue(t *testing.T) {
 	if bt, _ := b.TakeForPaste(now.Add(collectWindow-time.Second), true); len(bt.Notes) != 0 {
 		t.Error("pasted inside the window")
 	}
+	if err := b.update(func(s *state) error {
+		for range maxNotes - len(s.Notes) {
+			s.Notes = append(s.Notes, Note{Worker: "e", Kind: Finished, At: now.Unix()})
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !due(now, true) {
+		t.Error("a full inbox isn't due")
+	}
+	if err := b.update(func(s *state) error { s.Notes = s.Notes[:3]; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	_, _ = b.Add(Note{Worker: "c", Kind: Failed, Text: "boom", Key: "f"}, now)
 	if !due(now, true) {
 		t.Error("urgent note not due at once")

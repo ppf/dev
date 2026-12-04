@@ -253,6 +253,7 @@ func TestMsgNoteQuiet(t *testing.T) {
 		{Msg{ID: "m2", From: "boss-a", Text: "unknown, checking by 14:30", ReplyTo: "m1"}, true},
 		{Msg{ID: "m3", From: "boss-a", Text: "Can you release v2?"}, false},
 		{Msg{ID: "m4", From: "boss-a", Text: "Unknown failure in CI, checking by 14:00: hold the release?"}, false},
+		{Msg{ID: "m6", From: "boss-a", Text: "Unknown failure in CI, checking by 14:00: hold the release?", ReplyTo: "m1"}, false},
 		{Msg{ID: "m5", From: "boss-a", Text: "unknown, checking by 14:30", ReplyTo: "m1", Done: true}, false},
 	} {
 		if n := tt.msg.note(); n.Quiet != tt.want || n.Kind != Message || n.Key != tt.msg.ID {

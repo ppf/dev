@@ -196,7 +196,8 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	if ok, err := ready(); !ok || err != nil {
 		return errors.Join(sendErr, err)
 	}
-	bt, err := b.Box.TakeForPaste(clk.Now(), hold)
+	// ready: it rests now, even if it worked at the first read
+	bt, err := b.Box.TakeForPaste(clk.Now(), true)
 	if err != nil || len(bt.Notes) == 0 {
 		return errors.Join(sendErr, err)
 	}

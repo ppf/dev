@@ -384,10 +384,10 @@ func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (queued bool, 
 
 // note is msg as its recipient's inbox note.
 func (msg Msg) note() Note {
-	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: msg.FYI || msg.ReplyTo != "" && !msg.Done && interim.MatchString(msg.Text)}
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: msg.FYI || msg.ReplyTo != "" && !msg.Done && !strings.Contains(msg.Text, "?") && interim.MatchString(msg.Text)}
 }
 
-// interim matches an interim answer (a reply keeping its thread open) as the skill words it: "unknown, checking by HH:MM".
+// interim matches an interim answer (a reply keeping its thread open, asking nothing) as the skill words it: "unknown, checking by HH:MM".
 var interim = regexp.MustCompile(`(?i)^\W*unknown\b.{0,40}?\bchecking by \d{1,2}:\d{2}`)
 
 // Send queues n in b's inbox and delivers it; queued reports it waits there even when delivering failed, as b's

@@ -770,13 +770,17 @@ var collectWindow = func() time.Duration {
 }()
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least collectWindow ago.
+// one queued at least collectWindow ago, or a full inbox.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
 	return s.due(now, hold), err
 }
 
 func (s *state) due(now time.Time, hold bool) bool {
+	if hold && len(s.Notes) >= maxNotes && s.awake() {
+		// A full inbox goes before the cap drops any
+		return true
+	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
 		return !n.quiet() && (!hold || urgent(n.Kind) || now.Sub(time.Unix(n.At, 0)) >= collectWindow)
 	})
