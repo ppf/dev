@@ -244,6 +244,10 @@ func TestSendCodexDue(t *testing.T) {
 	if _, err := box.ExpireCodex(now, rest, func(string) (bool, error) { return false, nil }); err != nil {
 		t.Fatal(err)
 	}
+	// deliver gates on Due before it sends: a resend counts though no note waits
+	if due, err := box.Due(now, true); !due || err != nil {
+		t.Errorf("resend not due: %v, %v", due, err)
+	}
 	if done, err := send(c, clk, b, a, true); !done || err != nil || len(queued) != 2 || queued[1] != queued[0] {
 		t.Errorf("resend, nothing new due: done %v, %v, queued %d", done, err, len(queued))
 	}

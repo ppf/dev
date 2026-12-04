@@ -785,10 +785,10 @@ func ParseCollect() error {
 }
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least collectWindow ago, or a full inbox.
+// one queued at least collectWindow ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
-	return s.due(now, hold), err
+	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold), err
 }
 
 func (s *state) due(now time.Time, hold bool) bool {
