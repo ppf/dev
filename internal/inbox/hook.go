@@ -280,7 +280,7 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	closed, unread, cerr := closedBosses(c, now)
 	switch {
 	case cerr != nil:
-		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+cerr.Error()+"): a boss's last-session file "+
+		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+oneLine(cerr.Error())+"): a boss's last-session file "+
 			"says when it closed; read it before handing it work.")
 	case len(closed) > 0:
 		lines = append(lines, "Bosses you closed in the last 24 h, not running now: "+strings.Join(closed, ", ")+
@@ -291,13 +291,17 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 		if j, ok := unread.(interface{ Unwrap() []error }); ok {
 			bad = j.Unwrap()
 		}
-		lines = append(lines, fmt.Sprintf("⚠ %d archive records not read, so a boss you closed may be left out here (first: %s).",
-			len(bad), oneLine(bad[0].Error())))
+		records := "records"
+		if len(bad) == 1 {
+			records = "record"
+		}
+		lines = append(lines, fmt.Sprintf("⚠ %d archive %s not read, so a boss you closed may be left out here (first: %s).",
+			len(bad), records, oneLine(bad[0].Error())))
 	}
 	fyis, ferr := recentFYI(c, now)
 	switch {
 	case ferr != nil:
-		lines = append(lines, "dev couldn't read the fyi messages sent you lately ("+ferr.Error()+"): check dev agent messages.")
+		lines = append(lines, "dev couldn't read the fyi messages sent you lately ("+oneLine(ferr.Error())+"): check dev agent messages.")
 	case len(fyis) > 0:
 		lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): "+
 			strings.Join(fyis, "; ")+".")
@@ -311,7 +315,7 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	}
 	switch {
 	case oerr != nil:
-		lines = append(lines, "dev couldn't read your open threads ("+oerr.Error()+"): check dev agent messages.")
+		lines = append(lines, "dev couldn't read your open threads ("+oneLine(oerr.Error())+"): check dev agent messages.")
 	case len(fresh) > 0:
 		lines = append(lines, "Your open threads: "+strings.Join(Briefs(fresh, Manager), "; ")+". "+answerOpenThreads+
 			" Yours carry --kind; one with a closed boss waits for its next start."+stale)

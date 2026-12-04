@@ -396,11 +396,15 @@ const (
 	fyiMax     = 10
 )
 
-// closedBosses are the bosses the manager closed (dev agent close) in the last recentClosed and not running again,
-// newest first: "boss-a (03.12 22:06)"; unread names the archive records it couldn't read, left out.
+// closedBosses are the bosses the manager closed (dev agent close) on c's server in the last recentClosed and not
+// running again, newest first: "boss-a (03.12 22:06)"; unread names the archive records it couldn't read, left out.
 func closedBosses(c *tmux.Client, now time.Time) (out []string, unread, err error) {
 	records, unread, err := sidebar.Records()
 	if err != nil {
+		return nil, nil, err
+	}
+	socket, err := Socket(c)
+	if err != nil && !tmux.IsNoServer(err) {
 		return nil, nil, err
 	}
 	sessions, err := tmux.Query[struct {
@@ -416,6 +420,9 @@ func closedBosses(c *tmux.Client, now time.Time) (out []string, unread, err erro
 	slices.SortFunc(records, func(a, b sidebar.Ended) int { return b.At.Compare(a.At) })
 	// Each boss once, by its latest close: one someone else closed since isn't the manager's
 	for _, r := range records {
+		if r.Socket != socket {
+			continue
+		}
 		if !running[r.Session] && r.ClosedBy == Manager && now.Sub(r.At) <= recentClosed {
 			out = append(out, r.Session+" ("+r.At.Format("02.01 15:04")+")")
 		}
@@ -425,23 +432,24 @@ func closedBosses(c *tmux.Client, now time.Time) (out []string, unread, err erro
 }
 
 // recentFYI are the fyi messages sent the manager in the last recentFYIs, newest first, at most fyiMax, then a pointer
-// to dev agent messages for the rest: "m9 from boss-a (03.12 22:03): <its first line>".
+// to dev agent messages for the rest: "m9 from boss-a (03.12 22:03): <its text, shortened>".
 func recentFYI(c *tmux.Client, now time.Time) ([]string, error) {
 	m, err := serverMessages(c)
 	if err != nil {
 		return nil, err
 	}
+	fyis := slices.DeleteFunc(m.Messages, func(msg Msg) bool {
+		return !msg.FYI || msg.To != Manager || now.Sub(time.Unix(msg.At, 0)) > recentFYIs
+	})
+	// By time: a send stamps it before taking the store's lock, so the stored order may differ
+	slices.SortStableFunc(fyis, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
 	var out []string
-	for _, msg := range slices.Backward(m.Messages) {
-		if !msg.FYI || msg.To != Manager || now.Sub(time.Unix(msg.At, 0)) > recentFYIs {
-			continue
-		}
+	for _, msg := range slices.Backward(fyis) {
 		if len(out) == fyiMax {
 			out = append(out, "older ones: dev agent messages")
 			break
 		}
-		first, _, _ := strings.Cut(msg.Text, "\n")
-		out = append(out, fmt.Sprintf("%s from %s (%s): %s", msg.ID, msg.From, time.Unix(msg.At, 0).Format("02.01 15:04"), short(first)))
+		out = append(out, fmt.Sprintf("%s from %s (%s): %s", msg.ID, msg.From, time.Unix(msg.At, 0).Format("02.01 15:04"), short(msg.Text)))
 	}
 	return out, nil
 }

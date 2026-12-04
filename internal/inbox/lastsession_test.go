@@ -471,6 +471,10 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, r := range []sidebar.Ended{
 		{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-11 * time.Hour)},
 		{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-2 * time.Hour)},
@@ -479,20 +483,20 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		{Session: "boss-other", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
 		{Session: "boss-handed", ClosedBy: Manager, At: now.Add(-10 * time.Hour)},
 		{Session: "boss-handed", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
+		{Session: "boss-elsewhere", ClosedBy: Manager, At: now.Add(-time.Hour), Socket: "/tmp/tmux-1/private"},
 		{Session: "worker", StartedBy: Manager, At: now.Add(-time.Hour)},
 	} {
 		dir, err := config.NewDir(filepath.Join(state, "archive"), r.Session)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if r.Socket == "" {
+			r.Socket = socket
+		}
 		data, _ := json.Marshal(r)
 		if err := os.WriteFile(filepath.Join(dir, "session.json"), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	socket, err := Socket(c)
-	if err != nil {
-		t.Fatal(err)
 	}
 	store, err := OpenMessages(socket)
 	if err != nil {
@@ -521,7 +525,7 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	want := "Bosses you closed in the last 24 h, not running now: boss-dev (" + at(2*time.Hour) +
 		"): start one again before handing it work.\n" +
 		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): m3 from boss-dev (" +
-		at(11*time.Hour) + "): v0.116.0 live.\n" +
+		at(11*time.Hour) + "): v0.116.0 live more.\n" +
 		"Your open threads: m6 with boss-c, your turn: Old start; m5 with boss-a, your turn: Fresh ask. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start. 1 idle over 24 h left out: dev agent messages lists them."
 	if line != want {
@@ -531,11 +535,13 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	for i := range fyiMax + 1 {
 		send("boss-dev", Manager, "fyi "+strconv.Itoa(i), true, time.Minute)
 	}
+	// Stored last but sent before them: past the cap
+	send("boss-dev", Manager, "fyi late", true, 2*time.Minute)
 	line, err = managerLastLine(c, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(line, "m18 from boss-dev") || strings.Contains(line, "m8 from") ||
+	if !strings.Contains(line, "m18 from boss-dev") || strings.Contains(line, "m8 from") || strings.Contains(line, "fyi late") ||
 		!strings.Contains(line, "m9 from boss-dev ("+at(time.Minute)+"): fyi 1; older ones: dev agent messages.") {
 		t.Errorf("line = %s; want the newest %d fyi and a pointer to the rest", line, fyiMax)
 	}
@@ -572,7 +578,7 @@ func TestManagerLastLineUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	line, err := managerLastLine(c, time.Now())
-	if err == nil || !strings.HasPrefix(line, "⚠ 1 archive records not read, so a boss you closed may be left out here (first: "+dir) {
+	if err == nil || !strings.HasPrefix(line, "⚠ 1 archive record not read, so a boss you closed may be left out here (first: "+dir) {
 		t.Errorf("line = %q, %v; want the warning and an error", line, err)
 	}
 }
