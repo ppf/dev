@@ -504,7 +504,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		case wt.Due(clk.Now()):
 			resumeErr = errors.Join(resumeErr, wait.Unset(c, pane))
 		case n.Kind == Finished:
-			n.Kind, n.Text = Waits, wt.Phrase(clk.Now())+", dev wakes it then"
+			n.Kind, n.Text, n.Quiet = Waits, wt.Phrase(clk.Now())+", dev wakes it then", false
 			n.Key = n.Kind + "\x00" + n.Text
 		}
 	case e.Name == "StopFailure" && ok:
