@@ -242,3 +242,19 @@ func TestUndone(t *testing.T) {
 		t.Error("Undone(m9) = nil, want no message")
 	}
 }
+
+// A fyi message and an interim answer are quiet notes; any other message isn't.
+func TestMsgNoteQuiet(t *testing.T) {
+	for _, tt := range []struct {
+		msg  Msg
+		want bool
+	}{
+		{Msg{ID: "m1", From: "boss-a", Text: "v2 is out", FYI: true}, true},
+		{Msg{ID: "m2", From: "boss-a", Text: "unknown, checking by 14:30", ReplyTo: "m1"}, true},
+		{Msg{ID: "m3", From: "boss-a", Text: "Can you release v2?"}, false},
+	} {
+		if n := tt.msg.note(); n.Quiet != tt.want || n.Kind != Message || n.Key != tt.msg.ID {
+			t.Errorf("note(%q) = %+v, want quiet %v", tt.msg.Text, n, tt.want)
+		}
+	}
+}

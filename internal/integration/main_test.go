@@ -40,7 +40,7 @@ func TestMain(m *testing.M) {
 	// ${#x} counts bytes otherwise, so "·" and "●" lines would pad differently from dev's.
 	os.Setenv("LC_ALL", "en_US.UTF-8")
 	os.Setenv("DEV_NO_SERVE", "1")       // no dev boss here starts a dev serve
-	os.Setenv("DEV_INBOX_COLLECT", "0s") // notes go at once, as the tests wait for them
+	os.Setenv("DEV_INBOX_COLLECT", "0s") // the dev binary's notes go at once, as the tests wait for them
 	killServers(func(pid int) bool { return !alive(pid) })
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

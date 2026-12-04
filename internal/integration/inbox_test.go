@@ -970,6 +970,7 @@ func TestBossInboxSocketLost(t *testing.T) {
 // paste; an urgent one goes at once and takes those waiting along.
 func TestBossInboxBatch(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state")) // the Watch rounds below run in process
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
@@ -1011,9 +1012,21 @@ func TestBossInboxBatch(t *testing.T) {
 	run(boss, `{"hook_event_name":"Stop"}`, "idle")
 	time.Sleep(11 * time.Second) // pasteGap
 	stop("w4")
-	time.Sleep(3 * time.Second)
-	check(t, "a lone note waits", logOf(), want)
 	stop("w5")
+	time.Sleep(3 * time.Second)
+	check(t, "lone notes wait", logOf(), want)
+	// The previews' Watch rounds deliver them once out of the window (here in process, at its default)
+	watch := func(after time.Duration) {
+		t.Helper()
+		clk := control.Clock{Now: func() time.Time { return time.Now().Add(after) }, Sleep: time.Sleep}
+		if err := inbox.Watch(s.tmux, clk, boss); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch(0)
+	time.Sleep(time.Second)
+	check(t, "a round inside the window holds them", logOf(), want)
+	watch(2 * time.Minute) // past the window, short of StuckDecision for w3
 	want += "[dev boss inbox] 2 worker update(s):\n- w4 finished: Done.\n- w5 finished: Done.\n"
-	waitFor(t, "past the window the next note takes it along", func() bool { return logOf() == want })
+	waitFor(t, "a round past the window delivers them", func() bool { return logOf() == want })
 }

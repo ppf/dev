@@ -43,7 +43,7 @@ type Boss struct {
 	Conversation string // its hook's session id; "" when it records none
 	InputEmpty   bool
 	Context      *int // share of its context window in use, percent; nil when unknown
-	Queued       bool // inbox notes wait for it
+	Queued       bool // inbox notes other than quiet ones wait for it (inbox.Box.Pending)
 }
 
 // NotBoss is the refusal of session, no boss.
@@ -53,7 +53,7 @@ func NotBoss(session string) error {
 
 // Check refuses a clear, naming every failed check: b isn't a boss whose hook records its session, it works or
 // waits on a decision or its input box holds text, a worker of it works (or has no hook state) or waits on a
-// decision, notes wait in its inbox, a planned wait or rate-limit resume is ahead for it or a worker, or, without
+// decision, notes other than quiet ones wait in its inbox, a planned wait or rate-limit resume is ahead for it or a worker, or, without
 // force, its context share is unknown or under MinContext.
 func Check(b Boss, workers []Pane, force bool) error {
 	if !b.IsBoss {

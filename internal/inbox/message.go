@@ -379,7 +379,12 @@ func Recipient(c *tmux.Client, name string) (Boss, error) {
 // Deliver queues msg in b's inbox and delivers it, a fyi or interim answer quietly (Note.Quiet); queued reports it
 // waits there even when delivering failed, as b's hooks and Watch deliver it later.
 func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (queued bool, err error) {
-	return b.Send(c, clk, Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: msg.FYI || interim.MatchString(msg.Text)})
+	return b.Send(c, clk, msg.note())
+}
+
+// note is msg as its recipient's inbox note.
+func (msg Msg) note() Note {
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: msg.FYI || interim.MatchString(msg.Text)}
 }
 
 // interim matches an interim answer as the skill words it: "unknown, checking by HH:MM".

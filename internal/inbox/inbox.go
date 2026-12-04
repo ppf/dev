@@ -100,7 +100,7 @@ type Note struct {
 	Handed bool `json:"handed,omitempty"`
 	// Of is the boss of the worker whose decision it is, in the Manager's copy of a Handed note.
 	Of string `json:"of,omitempty"`
-	// At is when it was queued (unix seconds; 0: due at once).
+	// At is when it was queued (unix seconds; 0, as for a note queued before notes had one: due at once).
 	At int64 `json:"at,omitempty"`
 	// Quiet marks a note that wakes no coordinator (quiet): it goes with the next batch or prompt.
 	Quiet bool `json:"quiet,omitempty"`
@@ -751,16 +751,22 @@ func (s state) awake() bool {
 }
 
 // collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
-// go as one batch; Watch's rounds deliver them. DEV_INBOX_COLLECT (a duration) overrides it, for tests.
+// go as one batch; only Watch's rounds (the previews pane) deliver them. DEV_INBOX_COLLECT (a duration) overrides it,
+// for tests.
 var collectWindow = func() time.Duration {
-	if d, err := time.ParseDuration(os.Getenv("DEV_INBOX_COLLECT")); err == nil {
-		return d
+	v, ok := os.LookupEnv("DEV_INBOX_COLLECT")
+	if !ok {
+		return time.Minute
 	}
-	return time.Minute
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		panic(fmt.Sprintf("DEV_INBOX_COLLECT=%q: not a duration of 0 or more", v))
+	}
+	return d
 }()
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued collectWindow ago.
+// one queued at least collectWindow ago.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
@@ -769,7 +775,7 @@ func (b Box) Due(now time.Time, hold bool) (bool, error) {
 }
 
 // pasteGap rate-limits pasted batches: at most one per boss per pasteGap. The boss's own hooks pick up
-// the rest when it next stops or the user types.
+// the rest when it next stops (unless only quiet ones wait) or the user types.
 const pasteGap = 10 * time.Second
 
 // TakeForPaste is Take, but at most once per pasteGap; it records now as the last paste. Put the batch

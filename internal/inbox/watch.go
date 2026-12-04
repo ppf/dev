@@ -228,7 +228,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			if kind == Asks && text != "" && !recorded {
 				// Its question never reached this box (asked while the inbox was off, or before the boss reopened): now it
 				// does. Not held for the pane, which has the note: a prompt since clears it there
-				if n := (Note{Worker: w.Session, Kind: Asks, Text: text, Key: Asks + "\x00" + text, Outside: w.Outside != ""}); w.Herd == "" || up(n.Kind) {
+				if n := (Note{Worker: w.Session, Kind: Asks, Text: text, Key: Asks + "\x00" + text, Outside: w.Outside != "", At: now.Unix()}); w.Herd == "" || up(n.Kind) {
 					s.add(n)
 				}
 				h.Question, h.AskedAt, h.Reminded = text, now.Unix(), 0
@@ -288,8 +288,8 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 
 // Watch runs from the boss session pane is in (its previews): it resumes the boss's workers whose rate
 // limit reset (resume; a worker that is a boss without a resumed note), wakes those whose planned wait ended (wake), checks on its workers (see state.observe) and queues their notes, also recording them on the worker's pane (OptNote), then delivers
-// the inbox if the coordinator is ready. Notes that waited for the coordinator to go idle with an empty
-// input box get there this way too. Last, as gh may be slow, it checks the open PRs of workers idle
+// the inbox if the coordinator is ready and notes are due (Box.Due). Notes that waited for the coordinator to go idle
+// with an empty input box, or out the collect window, get there this way too. Last, as gh may be slow, it checks the open PRs of workers idle
 // StuckIdlePR (see checkPR), once per idle stretch, and delivers what they find, then looks up the PRs its to do
 // items link to (lookupList), and queues and delivers its to do notes (nudgeList); the manager's then those of the
 // closed bosses' lists (lookupClosed).
@@ -605,7 +605,7 @@ func nudgeList(c *tmux.Client, b Boss, pane string, live map[string]bool, now ti
 // tickKey marks a ToDo note of an item ticked by itself: off the list, so no reminder repeats it.
 const tickKey = "ticked"
 
-// deliverPending delivers b's inbox when notes wait.
+// deliverPending delivers b's inbox when notes other than quiet ones wait, once due.
 func deliverPending(c *tmux.Client, clk control.Clock, b Boss) error {
 	if pending, err := b.Box.Pending(); !pending || err != nil {
 		return err
