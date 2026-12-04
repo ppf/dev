@@ -797,6 +797,7 @@ func TestPromptSettleRule(t *testing.T) {
 			"note answers an ask the manager settled, marked obvious or not, as theirs",
 			"closed and a fresh worker sends from the described file",
 			"finish a routine it waits on",
+			"no --fyi: it acts on these, and a fyi waits for its next turn",
 			"held at most about 30 minutes",
 			"in your final note; file each as a parked item",
 			"carries the dev-agents skill's CI wait loop word for word",
@@ -1122,6 +1123,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"`dev todo note said \"<idea>: <questions>\" --until <date 2 days on>`",
 		"before you close, list the questions you left unanswered",
 		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new `dev agent message`)",
+		"a plain message, as it acts on these (a `--fyi` waits for its next turn, so only for what it needs nothing from)",
 		"is an item in that turn, never only words in a message: on the target boss's list (`dev todo --boss boss-<project> add \"<what>\" --on boss`)",
 	}
 	bossPart, managerPart, _ := strings.Cut(skill.DevAgents, "\n## Manager\n")

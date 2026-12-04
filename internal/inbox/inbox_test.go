@@ -1115,3 +1115,14 @@ func TestAddCapsQuietFirst(t *testing.T) {
 		t.Errorf("kept %+v, dropped %d", bt.Notes[:2], bt.Dropped)
 	}
 }
+
+// A bad DEV_INBOX_COLLECT is Due's error, naming the variable; no note goes.
+func TestDueBadCollect(t *testing.T) {
+	b := testBox(t)
+	_, _ = b.Add(Note{Worker: "c", Kind: Failed, Text: "boom", Key: "f"}, time.Unix(1000, 0))
+	defer func(err error) { collectErr = err }(collectErr)
+	collectErr = errors.New("inbox: DEV_INBOX_COLLECT=\"60\" is not a duration")
+	if due, err := b.Due(time.Unix(1000, 0), false); due || err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT") {
+		t.Errorf("Due = %v, %v", due, err)
+	}
+}
