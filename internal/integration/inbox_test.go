@@ -18,6 +18,7 @@ import (
 
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/picker"
 )
 
 // stubBoss draws Claude's input box (empty, or holding draft) and appends every line it reads to log.
@@ -1032,13 +1033,20 @@ func TestBossInboxBatch(t *testing.T) {
 	waitFor(t, "a round past the window delivers them", func() bool { return logOf() == want })
 }
 
-// A bad DEV_INBOX_COLLECT stops every dev command at start, naming it.
+// A bad DEV_INBOX_COLLECT stops every dev command at start, naming it; in a popup it waits for enter like any error.
 func TestBadInboxCollect(t *testing.T) {
 	cmd := exec.Command(devBin, "--version")
 	cmd.Env = append(os.Environ(), "DEV_INBOX_COLLECT=60")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), `DEV_INBOX_COLLECT="60" is not a duration`) {
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || string(out) != "❌ DEV_INBOX_COLLECT=\"60\" is not a duration of 0 or more (such as 30s): unset or fix it\n" {
 		t.Errorf("dev --version = %v, %q", err, out)
 	}
+	// Pause needs a terminal: a tmux pane stands in for the popup
+	s := newServer(t, "set -g base-index 1\n")
+	s.T("new-session", "-d", "-s", "popup", "env", "DEV_INBOX_COLLECT=60", picker.PopupGuard+"=1", devBin, "--version")
+	waitFor(t, "the popup waits for enter", func() bool {
+		shot := s.T("capture-pane", "-p", "-t", "=popup:")
+		return strings.Contains(shot, `DEV_INBOX_COLLECT="60"`) && strings.Contains(shot, "Press enter to close")
+	})
 }
