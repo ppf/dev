@@ -519,6 +519,18 @@ func TestTodoAskSimilar(t *testing.T) {
 	if got := ask("Ewidencja listopad: godziny modułu 96 h znowu?", "--quiet"); strings.Contains(got, "looks like") {
 		t.Errorf("quiet ask hinted: %q", got)
 	}
+	// Answered seconds ago: still among the list's items
+	ask("Cyber: diagram LT v0.9.2 PDF na spotkanie?")
+	desk, err := todo.Desktop("local_boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := desk.Answer(5, "", "Yes", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := ask("Cyber: diagram LT v0.9.2 PDF wysłać?"); !strings.Contains(got, `#6 looks like ask #5 "Cyber: diagram LT v0.9.2 PDF na spotkanie?", answered "Yes" 0m ago`) {
+		t.Errorf("ask ticked seconds ago: %q", got)
+	}
 	s, err := todo.Desktop("local_boss")
 	if err != nil {
 		t.Fatal(err)

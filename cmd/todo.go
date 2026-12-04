@@ -174,8 +174,14 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
 	if hinted {
 		return
 	}
-	// Newest first: the latest answer to that decision
-	for _, f := range l.Finished {
+	// Newest first: one ticked seconds ago (still among the items), then the finished
+	answered := l.Finished
+	for _, it := range slices.Backward(l.Items) {
+		if it.Done {
+			answered = append([]todo.Finished{{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: now.Unix()}}, answered...)
+		}
+	}
+	for _, f := range answered {
 		if f.Answer != "" && similar(f.Text, f.Options, f.Quiet) {
 			how := "answered"
 			if f.Decided != nil {

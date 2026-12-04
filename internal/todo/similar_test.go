@@ -17,6 +17,7 @@ func TestSimilar(t *testing.T) {
 		{"Merge PR #377 now?", "Merge PR #378 now?", false},
 		{"PR #150: merge OK?", "PR #150: rebase OK?", false},
 		{"Merge #148?", " merge  #148?", true},
+		{"Cyber 4.12 14:00: co pokazać?", "Cyber 4.12 14:00: kto prowadzi?", false},
 		{"Which model for the review workers?", "Which model for the release workers?", false},
 	} {
 		if got := Similar(tc.a, tc.b); got != tc.similar {

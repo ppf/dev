@@ -13,41 +13,49 @@ var stopWords = map[string]bool{
 	"have": true, "does": true, "into": true, "then": true, "them": true, "they": true, "your": true,
 }
 
-// topicWords are question's words that name its topic: an all-caps name (LT, UAT), a word with a digit (v0.9.2, 96),
+// topicWords are question's words that name its topic: an all-caps name (LT, UAT), a word with a digit (v0.9.2, 14:00),
 // else a word of 4+ letters cut to its first 5 (moduł, modułu); stop words left out.
 func topicWords(question string) map[string]bool {
 	words := map[string]bool{}
 	for _, w := range strings.FieldsFunc(question, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '-'
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '-' && r != ':'
 	}) {
-		w = strings.Trim(w, ".-")
-		letters := []rune(w)
+		w = strings.Trim(w, ".-:")
+		letters := 0
+		for _, r := range w {
+			if unicode.IsLetter(r) {
+				letters++
+			}
+		}
 		lower := strings.ToLower(w)
 		switch {
 		case strings.ContainsFunc(w, unicode.IsDigit):
 			words[lower] = true
 		case stopWords[lower]:
-		case len(letters) >= 2 && w == strings.ToUpper(w):
+		case letters >= 2 && w == strings.ToUpper(w):
 			words[lower] = true
-		case len(letters) >= 4:
-			words[string([]rune(lower)[:min(5, len(letters))])] = true
+		case letters >= 4:
+			words[string([]rune(lower)[:min(5, len([]rune(lower)))])] = true
 		}
 	}
 	return words
 }
 
 // Similar reports whether questions a and b likely ask the same decision: the same text, or 3 topic words or more in
-// common, a third of the shorter one's at least.
+// common, 2 of them without a digit (a shared date or time names no decision), a third of the shorter one's at least.
 func Similar(a, b string) bool {
 	if strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " ")) {
 		return true
 	}
 	wa, wb := topicWords(a), topicWords(b)
-	shared := 0
+	shared, named := 0, 0
 	for w := range wa {
 		if wb[w] {
 			shared++
+			if !strings.ContainsFunc(w, unicode.IsDigit) {
+				named++
+			}
 		}
 	}
-	return shared >= 3 && shared*3 >= min(len(wa), len(wb))
+	return shared >= 3 && named >= 2 && shared*3 >= min(len(wa), len(wb))
 }
