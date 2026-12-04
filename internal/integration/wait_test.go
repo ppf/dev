@@ -88,7 +88,10 @@ func TestPlannedWait(t *testing.T) {
 	}
 	check(t, "reason and prompts", opt(wait.OptReason)+"/"+opt(wait.OptPrompts), "Codex limit resets/1")
 	run(w, "idle", `{"hook_event_name":"Stop","last_assistant_message":"fyi: Codex is at its limit; waiting."}`)
-	pending, _ := b.Box.Pending()
+	pending, err := b.Box.Pending()
+	if err != nil {
+		t.Fatal(err)
+	}
 	check(t, "a routine turn's waiting note still wakes the boss", strconv.FormatBool(pending), "true")
 	check(t, "one waiting note", take(), "[dev boss inbox] 1 worker update(s):\n- w waiting: until "+at+" (Codex limit resets), dev wakes it then")
 	var got struct {

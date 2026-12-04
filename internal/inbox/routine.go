@@ -1,11 +1,16 @@
 package inbox
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+	"unicode"
+)
 
-// routineMark starts a worker's turn-end message that only repeats what it already told the user live: its finished note goes quiet.
-const routineMark = "fyi:"
+// routineMark starts a worker's turn-end message that only repeats what it already told the user live, in any case and
+// bold or italic ("**FYI**:"); not a list item ("* fyi:") or a quote: its finished note goes quiet.
+var routineMark = regexp.MustCompile(`(?i)^[*_]*fyi[*_]*:`)
 
-// routine reports a turn-end message that starts with routineMark, in any case, after any markdown emphasis or quote marks.
+// routine reports a turn-end message that starts with routineMark.
 func routine(last string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimLeft(last, " \t\r\n*_>")), routineMark)
+	return routineMark.MatchString(strings.TrimLeftFunc(last, unicode.IsSpace))
 }
