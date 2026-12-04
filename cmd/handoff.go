@@ -195,7 +195,7 @@ func (g *handOn) done(sent bool, now time.Time) error {
 	case g.reserved && sent:
 	case g.reserved:
 		if err := g.store.Drop(g.h); err != nil {
-			return fmt.Errorf("not sent, and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", inbox.Span(inbox.ResendWindow), err)
+			return fmt.Errorf("not sent (nothing reached %s), and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", g.h.Boss, inbox.Span(inbox.ResendWindow), err)
 		}
 	case sent:
 		g.h.At = now.Unix()
