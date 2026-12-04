@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -114,4 +115,41 @@ func TestListBlockOnlyForWork(t *testing.T) {
 			t.Errorf("listBlock(%v) = %q, %v: want none", g, block, err)
 		}
 	}
+}
+
+// A reserved send keeps its record once its text reached the pane, errors after it saying a resend is refused; one
+// that never went drops it.
+func TestReservedSend(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	store, err := inbox.OpenHandoffs("/tmp/tmux-501/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(10_000, 0)
+	send := func() *handOn {
+		t.Helper()
+		g := &handOn{store: store, h: inbox.Handoff{Kind: inbox.KindQuestion, Boss: "boss-a", Line: "Is #150 merged?", Sum: inbox.TextSum("Is #150 merged?")}}
+		if err := g.reserve("Is #150 merged?", now); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	g := send()
+	if err := g.done(true, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&handOn{store: store, h: g.h}).reserve("Is #150 merged?", now); err == nil || !strings.Contains(err.Error(), "the same text went to boss-a 0m ago") {
+		t.Errorf("resend after a send that reached the pane: %v", err)
+	}
+	if err := g.reached(errors.New("Enter not pressed")); !strings.Contains(err.Error(), "a resend within 10m is refused: read it with dev agent read boss-a") {
+		t.Errorf("reached = %v", err)
+	}
+	if err := store.Drop(g.h); err != nil {
+		t.Fatal(err)
+	}
+	g = send()
+	if err := g.done(false, now); err != nil {
+		t.Fatal(err)
+	}
+	send()
 }
