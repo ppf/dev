@@ -31,11 +31,12 @@ const commandHelp = "with --kind work: the user's plain command, quoted, from th
 
 // handOn is a send from the manager's pane to a boss, let through by gateHandOn; nil for any other pane.
 type handOn struct {
-	store inbox.Handoffs
-	h     inbox.Handoff
-	box   inbox.Box
-	pick  *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
-	typed *inbox.Go     // or the user's typed go or command claimed for it
+	store    inbox.Handoffs
+	h        inbox.Handoff
+	box      inbox.Box
+	pick     *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
+	typed    *inbox.Go     // or the user's typed go or command claimed for it
+	reserved bool          // h is recorded already, by reserve
 }
 
 // gateHandOn needs kind only in the manager's pane (nil handOn elsewhere); KindWork passes only on a matching HandItOn
@@ -85,7 +86,7 @@ func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handO
 	if err != nil {
 		return nil, err
 	}
-	g := &handOn{store: store, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text)}}
+	g := &handOn{store: store, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text), Sum: inbox.TextSum(text)}}
 	if kind != inbox.KindWork {
 		return g, nil
 	}
@@ -191,6 +192,11 @@ func (g *handOn) done(sent bool, now time.Time) error {
 	switch {
 	case g == nil:
 		return nil
+	case g.reserved && sent:
+	case g.reserved:
+		if err := g.store.Drop(g.h); err != nil {
+			return fmt.Errorf("not sent (nothing reached %s), and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", g.h.Boss, inbox.Span(inbox.ResendWindow), err)
+		}
 	case sent:
 		g.h.At = now.Unix()
 		if err := g.store.Add(g.h); err != nil {
@@ -206,6 +212,33 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// reserve records the manager's ungated send before it goes, refused when the same text went to the same boss within
+// inbox.ResendWindow; work skips it, needing the user's fresh pick, go or command each time.
+func (g *handOn) reserve(text string, now time.Time) error {
+	if g == nil || g.pick != nil || g.typed != nil {
+		return nil
+	}
+	g.h.At = now.Unix()
+	h, ok, err := g.store.Reserve(g.h)
+	switch {
+	case err != nil:
+		return fmt.Errorf("checking dev agent handoffs for a resend: %w", err)
+	case !ok:
+		return fmt.Errorf("the same text went to %s %s ago (--kind %s, %q): it is in its pane or inbox (dev agent read %s): don't send it again; something new: say what changed", g.h.Boss, inbox.Span(now.Sub(time.Unix(h.At, 0))), h.Kind, h.Line, g.h.Boss)
+	}
+	g.reserved = true
+	return nil
+}
+
+// receipt is what a send that reached boss prints: "received by <boss>" for the manager's, so it doesn't send it
+// again, else "sent to <boss>".
+func (g *handOn) receipt(boss string) string {
+	if g == nil {
+		return "sent to " + boss
+	}
+	return "received by " + boss
 }
 
 // listBlock is dev's block for a hand-on of work (a claimed pick, go or command): the target boss's list state, read
@@ -302,9 +335,15 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// reached is err from a send whose text reached the pane anyway, saying so for a gated one: its pick, go or command is used.
+// reached is err from a send whose text reached the pane anyway, saying so: a reserved send's resend is refused, a
+// gated one's pick, go or command is used.
 func (g *handOn) reached(err error) error {
-	if err == nil || g == nil || (g.pick == nil && g.typed == nil) || control.NotSent(err) {
+	switch {
+	case err == nil || g == nil || control.NotSent(err):
+		return err
+	case g.reserved:
+		return fmt.Errorf("%w (the text reached %s's pane: recorded, a resend within %s is refused: read the pane with dev agent read %s; text left in its input box gets Enter there, never a resend)", err, g.h.Boss, inbox.Span(inbox.ResendWindow), g.h.Boss)
+	case g.pick == nil && g.typed == nil:
 		return err
 	}
 	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's pick, go or command is used; read the pane)", err, g.h.Boss)

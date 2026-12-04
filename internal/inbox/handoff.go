@@ -2,6 +2,8 @@ package inbox
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,13 +51,23 @@ const (
 
 // Handoff is one thing the manager sent a boss (Kind one of Kinds), or a hand-on question that sent nothing (Kind
 // Dropped, Corrected or Refused, Line its question's or the brief's first line). At is unix seconds. Go is a TypedGo's
-// or Command's quoted words.
+// or Command's quoted words. Sum is a send's TextSum, for Handoffs.Reserve.
 type Handoff struct {
 	Kind string `json:"kind"`
 	At   int64  `json:"at"`
 	Boss string `json:"boss,omitempty"`
 	Line string `json:"line"`
 	Go   string `json:"go,omitempty"`
+	Sum  string `json:"sum,omitempty"`
+}
+
+// ResendWindow is how long Handoffs.Reserve refuses the same text to the same boss.
+const ResendWindow = 10 * time.Minute
+
+// TextSum is a send's text, whitespace collapsed, hashed: what Handoffs.Reserve compares.
+func TextSum(text string) string {
+	sum := sha256.Sum256([]byte(strings.Join(strings.Fields(text), " ")))
+	return hex.EncodeToString(sum[:8])
 }
 
 // Handoffs is the manager's hand-on record of one tmux server.
@@ -83,6 +95,45 @@ func (s Handoffs) Add(h Handoff) error {
 		return err
 	}
 	return writeJSON(s.path, append(all, h))
+}
+
+// Reserve records h, a send about to go, unless the manager sent boss h.Boss the same text (h.Sum) within
+// ResendWindow before h.At: then it gives that send, false. One lock for both, so two sends at once can't both pass.
+func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	since := h.At - int64(ResendWindow/time.Second)
+	for _, x := range slices.Backward(all) {
+		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused}, x.Kind) {
+			return x, false, nil
+		}
+	}
+	return h, true, writeJSON(s.path, append(all, h))
+}
+
+// Drop removes h, reserved for a send that never went.
+func (s Handoffs) Drop(h Handoff) error {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return err
+	}
+	i := slices.Index(all, h)
+	if i < 0 {
+		return nil
+	}
+	return writeJSON(s.path, slices.Delete(all, i, i+1))
 }
 
 // List is every hand-on: ungated kinds first, then KindWork, TypedGo and Command, then Dropped, Corrected and Refused, newest

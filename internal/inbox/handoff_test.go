@@ -65,6 +65,65 @@ func TestHandoffsList(t *testing.T) {
 	}
 }
 
+// Reserve refuses a send of the same text, whitespace aside, to the same boss within ResendWindow, else records it;
+// another boss's, an older one or a hand-on question that sent nothing doesn't count. Drop takes a record back.
+func TestHandoffsReserve(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := OpenHandoffs("/tmp/tmux-501/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(10_000, 0)
+	text := "#3 \"Merge #148?\": Merge"
+	for _, h := range []Handoff{
+		{Kind: KindPick, Boss: "boss-a", At: now.Add(-ResendWindow - time.Second).Unix(), Sum: TextSum("old")},
+		{Kind: Refused, Boss: "boss-a", At: now.Unix(), Sum: TextSum("refused")},
+		{Kind: KindPick, Boss: "boss-b", At: now.Unix(), Sum: TextSum("b's")},
+		{Kind: KindPick, Boss: "boss-a", At: now.Add(-time.Minute).Unix(), Line: text, Sum: TextSum(text)},
+	} {
+		if err := s.Add(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		boss, text string
+		sent       bool
+	}{
+		{"boss-a", text, true},
+		{"boss-a", "  #3  \"Merge #148?\":\nMerge ", true},
+		{"boss-a", "#3 \"Merge #148?\": Wait", false},
+		{"boss-b", text, false},
+		{"boss-a", "old", false},
+		{"boss-a", "refused", false},
+		{"boss-b", "b's", true},
+	} {
+		h := Handoff{Kind: KindQuestion, Boss: tc.boss, At: now.Unix(), Sum: TextSum(tc.text)}
+		got, ok, err := s.Reserve(h)
+		if err != nil || ok == tc.sent {
+			t.Errorf("Reserve(%s, %q) = %v %v, want sent %v", tc.boss, tc.text, ok, err, tc.sent)
+		}
+		if tc.sent && tc.text == text && got.Line != text {
+			t.Errorf("Reserve gave %+v", got)
+		}
+		if !ok {
+			continue
+		}
+		// Recorded: the same send again is refused until dropped
+		if _, again, err := s.Reserve(h); err != nil || again {
+			t.Errorf("Reserve(%s, %q) twice = %v %v", tc.boss, tc.text, again, err)
+		}
+		if err := s.Drop(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, again, err := s.Reserve(h); err != nil || !again {
+			t.Errorf("Reserve(%s, %q) after Drop = %v %v", tc.boss, tc.text, again, err)
+		}
+		if err := s.Drop(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A pick off the question's options is typed under Other; without options in the payload it never reads as one.
 func TestPickedTyped(t *testing.T) {
 	b := testBox(t)

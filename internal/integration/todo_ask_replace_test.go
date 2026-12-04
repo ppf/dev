@@ -79,7 +79,7 @@ func TestTodoAskReplaces(t *testing.T) {
 	}
 
 	out, stderr, err := dev([]string{"TMUX_PANE=" + pane["manager"], "CLAUDECODE=1"}, "", "todo", "answer", "boss-a", "1", "Merge", "--via", "manager", "--question", "Merge #148?")
-	if err != nil || out != "#1 answered, sent to boss-a\n" {
+	if err != nil || out != "#1 answered, received by boss-a\n" {
 		t.Errorf("❌ the pick from before the correction: %q %v %s", out, err, stderr)
 	}
 	if _, stderr, err := dev(boss, "", "todo", "ask", "--replaces", "1", "--context", "late"); err == nil || !strings.Contains(stderr, "item 1 is answered or ticked") {
@@ -115,7 +115,7 @@ func TestTodoAskReplaces(t *testing.T) {
 		t.Fatalf("❌ manager pick again: %v %s", err, stderr)
 	}
 	out, stderr, err = dev([]string{"TMUX_PANE=" + pane["manager"], "CLAUDECODE=1"}, "", "todo", "answer", "boss-a", "3", "This text", "--via", "manager", "--question", "Teams to Ernest: Polish text, or English?")
-	if err != nil || out != "#3 answered, sent to boss-a\n" {
+	if err != nil || out != "#3 answered, received by boss-a\n" {
 		t.Errorf("❌ the pick asked again: %q %v %s", out, err, stderr)
 	}
 }

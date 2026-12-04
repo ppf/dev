@@ -147,6 +147,52 @@ func warnNoDetails(s todo.Store, stderr io.Writer, id int, now time.Time) {
 	}
 }
 
+// hintSimilar points new ask id at an ask of the list that asks the same decision (todo.Similar): an open one to
+// correct in place, else the newest answered in the last day: one ask per decision.
+func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
+	l, err := s.Read(now)
+	if err != nil {
+		fmt.Fprintf(stderr, "⚠ similar asks not checked: %v\n", err)
+		return
+	}
+	i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id })
+	if i < 0 {
+		fmt.Fprintf(stderr, "⚠ similar asks not checked: #%d not on the list\n", id)
+		return
+	}
+	text := l.Items[i].Text
+	similar := func(other string, options []string, quiet bool) bool {
+		return len(options) > 0 && !quiet && todo.Similar(other, text)
+	}
+	hinted := false
+	for _, it := range l.Items {
+		if it.ID != id && !it.Done && similar(it.Text, it.Options, it.Quiet) {
+			hinted = true
+			fmt.Fprintf(stderr, "⚠ #%d looks like open ask #%d %q: one ask per decision: if it is the same one, put the new question in its place (dev todo ask --replaces %d) and tick #%d (dev todo done %d)\n", id, it.ID, it.Text, it.ID, id, id)
+		}
+	}
+	if hinted {
+		return
+	}
+	// Newest first: ones ticked seconds ago (still among the items, the later asked first), then the finished
+	ticked := slices.DeleteFunc(slices.Clone(l.Items), func(it todo.Shown) bool { return !it.Done })
+	slices.SortFunc(ticked, func(a, b todo.Shown) int { return cmp.Or(cmp.Compare(b.Added, a.Added), cmp.Compare(b.ID, a.ID)) })
+	var answered []todo.Finished
+	for _, it := range ticked {
+		answered = append(answered, todo.Finished{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: now.Unix()})
+	}
+	for _, f := range append(answered, l.Finished...) {
+		if f.Answer != "" && similar(f.Text, f.Options, f.Quiet) {
+			how := "answered"
+			if f.Decided != nil {
+				how = "decided by " + f.Decided.By
+			}
+			fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, ask again only if that answer no longer holds, else tick #%d (dev todo done %d) and act on it\n", id, f.ID, f.Text, how, f.Answer, inbox.Span(now.Sub(time.Unix(f.DoneAt, 0))), id, id)
+			return
+		}
+	}
+}
+
 // waitingFor is person as an item's on, refused when it names what --on means otherwise: me, boss, this list's own
 // boss (own), or a session the boss started.
 func waitingFor(person, own, boss string, stderr io.Writer) (string, error) {
@@ -322,7 +368,9 @@ keeping its number: a pick the user made before it still answers it while the qu
 --obvious '<why>' marks an ask with one recommended option whose others make little sense, and that is no matter of
 money, the usage limit, scope, outward-facing, hard-to-undo steps, secrets or taste: the manager may settle it with
 that option (dev todo answer --recommended). --decided '<why>' is an easy decision the boss settles itself: the ask goes
-on the list ticked at once with its recommended option, decided for the user by the boss, for them to overrule.`,
+on the list ticked at once with its recommended option, decided for the user by the boss, for them to overrule.
+One ask per decision: a new ask sharing its topic words with an open ask of the list warns to put it in that one's place
+(--replaces), else with one answered in the last day, to ask again only if that answer no longer holds.`,
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			replace := cmd.Flags().Changed("replaces")
@@ -442,6 +490,7 @@ on the list ticked at once with its recommended option, decided for the user by 
 			}
 			warnNoDetails(s, cmd.ErrOrStderr(), id, now)
 			if !it.Quiet {
+				hintSimilar(s, cmd.ErrOrStderr(), id, now)
 				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, it.Options, true)
 			}
 			baseline(s, cmd.ErrOrStderr())
@@ -508,7 +557,8 @@ told it, only from their pick in the manager's AskUserQuestion: only in the mana
 older than that pick; the dialog's question that starts "<project> #<n>: " and contains --question (one of up to 4,
 each relayed once; one left unanswered or "Leave it open" leaves its item open; none beside a hand-on question, which
 stays alone in its dialog), the answer must be the option picked there (or what they typed under Other), and the note
-quotes it: "you answered #<n> \"<question>\" via manager (\"<question> picked <pick>\"): <answer>". The pick is the
+quotes it: "you answered #<n> \"<question>\" via manager (\"<question> picked <pick>\"): <answer>"; the command prints the
+receipt "#<n> answered, received by <boss>" (in its inbox: don't relay it again). The pick is the
 user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
 instead. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
@@ -612,7 +662,12 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			if said == nil {
 				tellAbove(c, pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "#%d answered, sent to %s\n", id, name)
+			receipt := "sent to "
+			if said != nil {
+				// The manager's receipt: the boss has the pick, relay it no more
+				receipt = "received by "
+			}
+			fmt.Fprintf(cmd.OutOrStdout(), "#%d answered, %s%s\n", id, receipt, name)
 			return nil
 		},
 	}

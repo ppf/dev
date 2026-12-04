@@ -79,7 +79,7 @@ func TestTodoAnswerViaManagerDialog(t *testing.T) {
 	}
 	relayed := func(boss, n, option, question string) {
 		t.Helper()
-		if out, stderr, err := relay(boss, n, option, question); err != nil || out != "#"+n+" answered, sent to "+boss+"\n" {
+		if out, stderr, err := relay(boss, n, option, question); err != nil || out != "#"+n+" answered, received by "+boss+"\n" {
 			t.Errorf("❌ relay %s #%s %s: %q %v %s", boss, n, option, out, err, stderr)
 		}
 	}
