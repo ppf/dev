@@ -86,7 +86,7 @@ Every brief to a worker also carries the network rule (the Preconditions paragra
 
 > A gh, git or curl call that fails on the network (DNS, timeout, connection refused) is retried 3 times, 10 s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent wait-until +15m "<why>"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask the user on it, even if the same error comes twice.
 
-Every brief to a worker also carries the advisor rule (your own subagent prompts carry its second sentence):
+Every brief to a worker also carries the advisor rule (your own subagent prompts say "Do not call the advisor."):
 
 > Advisor (this overrides its tool's own guidance; no advisor tool: skip this sentence): call it before you report done, always, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says "Do not call the advisor." A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop.
 
