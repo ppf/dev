@@ -115,31 +115,39 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 	}
 	if thread == "" || bin == "" {
 		// Nowhere to queue it (its session ended): a batch due again goes back for the paste
-		return false, b.Box.unsendResend()
+		return false, b.Box.unsendIf(func(f *flight) bool { return f.Resend })
 	}
-	text, paste, err := b.Box.TakeForCodex(clk.Now(), hold)
+	q, paste, err := b.Box.TakeForCodex(clk.Now(), hold)
 	if err != nil || paste {
 		return false, err
 	}
-	if text == "" {
+	if q.Text == "" {
 		return true, nil
 	}
-	if err := codexQueue(bin, home, thread, text); err != nil {
-		return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.Unsend())
+	if err := codexQueue(bin, home, thread, q.Text); err != nil {
+		// Only this attempt: another delivery may have put the next batch in flight meanwhile
+		same := func(f *flight) bool { return f.ID == q.ID && f.Sends == q.Sends }
+		return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.unsendIf(same))
 	}
 	return true, nil
 }
 
-// unsendResend is Unsend for a batch in flight ExpireCodex marked for a resend.
-func (b Box) unsendResend() error {
+// unsendIf is Unsend for a batch in flight that match takes.
+func (b Box) unsendIf(match func(*flight) bool) error {
 	return b.update(func(s *state) error {
-		if f := s.InFlight; f != nil && f.Resend {
+		if f := s.InFlight; f != nil && match(f) {
 			s.abandon(f)
 			s.restore(f.batch())
 			s.InFlight = nil
 		}
 		return nil
 	})
+}
+
+// attempt is one queue of a Codex batch: its id, text and count of sends with it.
+type attempt struct {
+	ID, Text string
+	Sends    int
 }
 
 // splitTab3 is s's first three tab-separated fields.
@@ -149,14 +157,15 @@ func splitTab3(s string) (a, b, c string) {
 	return a, b, c
 }
 
-// TakeForCodex is TakeForSend for a Codex coordinator: text is the batch to queue, a new one or the one in flight
-// ExpireCodex marked for a resend, counted; "" while one is in flight or none is pending. paste reports pending notes
+// TakeForCodex is TakeForSend for a Codex coordinator: q is the batch to queue, a new one or the one in flight
+// ExpireCodex marked for a resend, counted; no Text while one is in flight or none is due. paste reports pending notes
 // left to the paste after a batch was lost (PasteNext).
-func (b Box) TakeForCodex(now time.Time, hold bool) (text string, paste bool, err error) {
+func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err error) {
 	err = b.update(func(s *state) error {
 		if f := s.InFlight; f != nil {
 			if f.Resend {
-				f.Resend, f.Sends, f.At, text = false, f.Sends+1, now.Unix(), f.Text
+				f.Resend, f.Sends, f.At = false, f.Sends+1, now.Unix()
+				q = attempt{ID: f.ID, Text: f.Text, Sends: f.Sends}
 			}
 			return nil
 		}
@@ -170,11 +179,11 @@ func (b Box) TakeForCodex(now time.Time, hold bool) (text string, paste bool, er
 		bt := s.take()
 		s.Seq++
 		id := fmt.Sprintf("b%d", s.Seq)
-		text = codexText(bt, id)
-		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, At: now.Unix(), ID: id, Text: text, Sends: 1}
+		q = attempt{ID: id, Text: codexText(bt, id), Sends: 1}
+		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, At: now.Unix(), ID: id, Text: q.Text, Sends: 1}
 		return nil
 	})
-	return text, paste, err
+	return q, paste, err
 }
 
 // ExpireCodex is Expire for a batch queued to Codex: one unseen flightTimeout into the coordinator's rest that its

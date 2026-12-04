@@ -44,6 +44,24 @@ func TestCheckKind(t *testing.T) {
 	}
 }
 
+// Adopting a boss with another --agent than it runs is refused before its owner changes.
+func TestTakeOverKind(t *testing.T) {
+	var set bool
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch {
+		case args[0] == "set-option":
+			set = true
+		case args[0] == "show-option" && args[len(args)-1] == OptAgent:
+			return agent.Codex + "\n", nil
+		}
+		return "1\n", nil
+	})
+	err := TakeOver(c, "boss-app", "%1", agent.Claude, agent.Start{})
+	if err == nil || err.Error() != "boss boss-app runs codex, not claude: --agent only applies to a new boss" || set {
+		t.Errorf("TakeOver with --agent claude of a Codex boss = %v, owner set %v; want refused, nothing set", err, set)
+	}
+}
+
 // A Codex coordinator gets its rules from a TOML file the shell reads, the workspace-write sandbox with the
 // repository's git directory, dev's state and config and tmux's socket directory writable, and the whole environment.
 func TestCodexArgv(t *testing.T) {

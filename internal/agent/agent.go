@@ -442,7 +442,9 @@ func Nested(c *tmux.Client, pane, pid string) (bool, error) {
 func codexBelow(c *tmux.Client, pane string) (bool, error) {
 	out, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}")
 	pid, command, _ := strings.Cut(strings.TrimRight(out, "\n"), "\t")
-	if tmux.IsNoServer(err) || tmux.IsNoSession(err) || err == nil && (pid == "" || !isCodex(command)) {
+	// A pane gone: the shared app-server daemon keeps the TMUX_PANE of the pane that started it
+	gone := err != nil && strings.Contains(err.Error(), "can't find pane")
+	if gone || tmux.IsNoServer(err) || tmux.IsNoSession(err) || err == nil && (pid == "" || !isCodex(command)) {
 		return false, nil
 	}
 	if err != nil {

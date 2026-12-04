@@ -742,13 +742,13 @@ func IsManagerPane(c *tmux.Client, pane string) bool {
 	return err == nil && strings.TrimSpace(out) == Manager
 }
 
-// TakeOver makes boss session, open and checked against start, the Manager's, pane being its coordinator, as if it
-// had started it: refused for a boss another session that is still there started.
-func TakeOver(c *tmux.Client, session, pane string, start agent.Start) error {
+// TakeOver makes boss session, open and checked against kind and start (checkExisting), the Manager's, pane being its
+// coordinator, as if it had started it: refused for a boss another session that is still there started.
+func TakeOver(c *tmux.Client, session, pane, kind string, start agent.Start) error {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
 		return fmt.Errorf("%s isn't open: nothing to adopt", session)
 	}
-	if err := checkExisting(c, session, "", start); err != nil {
+	if err := checkExisting(c, session, kind, start); err != nil {
 		return err
 	}
 	by, err := c.Run("show-option", "-qv", "-t", tmux.SessionTarget(session), OptStartedBy)

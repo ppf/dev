@@ -729,6 +729,8 @@ func TestCodexPaneEmbedded(t *testing.T) {
 		// Its codex running another session's hook elsewhere (the memory agent)
 		{"in another directory", "100", "codex", "/elsewhere", ""},
 		{"not below it", "999", "codex", real, "%2"},
+		// The pane the shared daemon started from is gone
+		{"pane gone", "", "", real, "%2"},
 		// A codex a Claude runs (its codex review) is the Claude's
 		{"below a pane not running codex", "100", "claude", real, "%2"},
 	} {
@@ -736,6 +738,8 @@ func TestCodexPaneEmbedded(t *testing.T) {
 			switch {
 			case args[0] == "display-message" && args[len(args)-1] == "#{pane_current_path}":
 				return tt.path + "\n", nil
+			case args[0] == "display-message" && tt.pid == "":
+				return "", &tmux.Error{Stderr: "can't find pane: %9", Err: errors.New("exit status 1")}
 			case args[0] == "display-message":
 				return tt.pid + "\t" + tt.command + "\n", nil
 			}

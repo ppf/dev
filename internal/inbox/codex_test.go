@@ -20,13 +20,13 @@ func TestCodexFlight(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
 	_, _ = b.Add(note("a", "1"), now)
-	text, paste, err := b.TakeForCodex(now, false)
+	text, paste, err := takeText(b, now)
 	if err != nil || paste || !strings.HasPrefix(text, "[dev boss inbox] batch b1, 1 worker update(s):\n- a finished: 1") ||
 		!strings.Contains(text, "if you acted on b1 already, it is done") {
 		t.Fatalf("TakeForCodex = %q, %v, %v", text, paste, err)
 	}
 	_, _ = b.Add(note("b", "2"), now)
-	if again, _, _ := b.TakeForCodex(now, false); again != "" {
+	if again, _, _ := takeText(b, now); again != "" {
 		t.Errorf("second take while b1 is in flight: %q, want none", again)
 	}
 	if _, repeat, _ := b.Repeated(text); repeat {
@@ -44,7 +44,7 @@ func TestCodexFlight(t *testing.T) {
 	if id, repeat, err := b.Repeated(text); id != "b1" || !repeat || err != nil {
 		t.Errorf("b1 again after it arrived: %q, %v, %v; want a repeat", id, repeat, err)
 	}
-	next, _, _ := b.TakeForCodex(now, false)
+	next, _, _ := takeText(b, now)
 	if !strings.HasPrefix(next, codexMark("b2")) {
 		t.Errorf("next batch %q, want b2", next)
 	}
@@ -65,7 +65,7 @@ func TestExpireCodex(t *testing.T) {
 
 	b := testBox(t)
 	_, _ = b.Add(note("a", "1"), rest)
-	text, _, _ := b.TakeForCodex(rest, false)
+	text, _, _ := takeText(b, rest)
 	var asked []string
 	shown := func(mark string) (bool, error) { asked = append(asked, mark); return true, nil }
 	if lost, err := b.ExpireCodex(due.Add(-time.Second), rest, shown); lost || err != nil || asked != nil {
@@ -74,7 +74,7 @@ func TestExpireCodex(t *testing.T) {
 	if lost, err := b.ExpireCodex(due, rest, shown); lost || err != nil || !slices.Equal(asked, []string{codexMark("b1")}) {
 		t.Errorf("in the rollout: %v, %v, rollout read %q", lost, err, asked)
 	}
-	if again, _, _ := b.TakeForCodex(due, false); again != "" {
+	if again, _, _ := takeText(b, due); again != "" {
 		t.Errorf("a batch the rollout shows queued again: %q", again)
 	}
 	if _, repeat, _ := b.Repeated(text); !repeat {
@@ -83,14 +83,14 @@ func TestExpireCodex(t *testing.T) {
 
 	b = testBox(t)
 	_, _ = b.Add(note("a", "1"), rest)
-	text, _, _ = b.TakeForCodex(rest, false)
+	text, _, _ = takeText(b, rest)
 	at := rest
 	for send := 2; send <= maxSends; send++ {
 		at = at.Add(flightTimeout)
 		if lost, err := b.ExpireCodex(at, rest, notShown); lost || err != nil {
 			t.Fatalf("send %d: lost %v, %v", send, lost, err)
 		}
-		if again, _, _ := b.TakeForCodex(at, false); again != text {
+		if again, _, _ := takeText(b, at); again != text {
 			t.Fatalf("send %d: %q, want the same batch again", send, again)
 		}
 	}
@@ -98,7 +98,7 @@ func TestExpireCodex(t *testing.T) {
 	if lost, err := b.ExpireCodex(at, rest, notShown); !lost || err != nil {
 		t.Fatalf("after %d sends: lost %v, %v; want lost", maxSends, lost, err)
 	}
-	if _, paste, _ := b.TakeForCodex(at, false); !paste {
+	if _, paste, _ := takeText(b, at); !paste {
 		t.Error("a lost batch isn't left to the paste")
 	}
 	if bt, _ := b.TakeForPaste(at, false); len(bt.Notes) != 1 {
@@ -277,5 +277,41 @@ func TestSendCodexDue(t *testing.T) {
 	}
 	if bt, _ := box.TakeForPaste(now, true); !slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Text == "build broke" }) {
 		t.Errorf("resend with no thread not back for the paste: %+v", bt.Notes)
+	}
+}
+
+// takeText is TakeForCodex's text, for a busy coordinator.
+func takeText(b Box, now time.Time) (string, bool, error) {
+	q, paste, err := b.TakeForCodex(now, false)
+	return q.Text, paste, err
+}
+
+// A failed queue rolls back only its own attempt: a batch put in flight meanwhile, once the first copy arrived, stays.
+func TestSendCodexFailKeepsNext(t *testing.T) {
+	now := time.Unix(1000, 0)
+	box := testBox(t)
+	b := Boss{Name: "boss-p", Box: box}
+	orig := codexQueue
+	t.Cleanup(func() { codexQueue = orig })
+	codexQueue = func(_, _, _, text string) error {
+		// Meanwhile an earlier copy arrived and another delivery queued the next batch
+		if err := box.Arrived(text, now); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = box.Add(note("b", "2"), now)
+		if next, _, _ := takeText(box, now); !strings.HasPrefix(next, codexMark("b2")) {
+			t.Fatalf("next batch %q, want b2", next)
+		}
+		return errors.New("queue timed out")
+	}
+	c := tmux.NewFake(func(args []string) (string, error) { return "t-1\t/opt/codex\t\n", nil })
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+	_, _ = box.Add(note("a", "1"), now)
+	if done, err := send(c, clk, b, control.Agent{Pane: "%1", Label: "Codex"}, false); done || err == nil {
+		t.Fatalf("failed queue: done %v, %v", done, err)
+	}
+	s, err := box.locked()
+	if err != nil || s.InFlight == nil || s.InFlight.ID != "b2" || len(s.Notes) != 0 {
+		t.Errorf("after b1's failed queue: in flight %+v, notes %+v, %v; want b2 still in flight", s.InFlight, s.Notes, err)
 	}
 }

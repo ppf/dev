@@ -176,12 +176,13 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 			return errors.New("--adopt runs only in the manager's pane")
 		}
 		session := herd.SessionName(project)
-		if err := herd.TakeOver(c, session, pane, start); err != nil {
+		if err := herd.TakeOver(c, session, pane, kind, start); err != nil {
 			return err
 		}
 		fmt.Fprintln(cmd.OutOrStdout(), session)
 		return nil
 	}
+	began := time.Now()
 	session, created, err := herd.OpenBackground(c, project, dir, kind, start)
 	if err != nil {
 		return err
@@ -196,8 +197,9 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 			return err
 		}
 	}
-	// An existing one too: its first start may have stopped at a screen the user answered since
-	if err := codexBossReady(c, session, timeout); err != nil {
+	// An existing one too: its first start may have stopped at a screen the user answered since.
+	// One timeout for both waits
+	if err := codexBossReady(c, session, max(timeout-time.Since(began), 0)); err != nil {
 		return err
 	}
 	// An existing one too: the user may have opened it before the manager got to the start
