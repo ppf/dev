@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/picker"
 )
 
 // stubBoss draws Claude's input box (empty, or holding draft) and appends every line it reads to log.
@@ -964,4 +966,87 @@ func TestBossInboxSocketLost(t *testing.T) {
 	if !sent() {
 		t.Error("the next batch isn't sent over the socket")
 	}
+}
+
+// A resting boss's notes that aren't urgent wait the collect window (DEV_INBOX_COLLECT) for more, then go as one
+// paste; an urgent one goes at once and takes those waiting along.
+func TestBossInboxBatch(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state")) // the Watch rounds below run in process
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
+	script := filepath.Join(tmp, "boss.sh")
+	writeFile(t, script, stubBoss)
+	log := filepath.Join(tmp, "boss.log")
+	s.T("new-session", "-d", "-s", "boss", "bash", script, "", log)
+	s.T("set-option", "-t", "=boss:", "@dev_herd", "1")
+	boss := s.T("display", "-t", "=boss:", "-p", "#{pane_id}")
+	id := s.T("display", "-t", "=boss:", "-p", "#{session_id}")
+	pane := map[string]string{}
+	for _, w := range []string{"w1", "w2", "w3", "w4", "w5"} {
+		s.T("new-session", "-d", "-s", w, "sleep 600")
+		s.T("set-option", "-t", "="+w+":", "@dev_started_by", id)
+		pane[w] = s.T("display", "-t", "="+w+":", "-p", "#{pane_id}")
+	}
+	run := func(pane, stdin string, state ...string) {
+		t.Helper()
+		cmd := exec.Command(devBin, append([]string{"state"}, state...)...)
+		cmd.Env = s.scriptEnv("TMUX_PANE="+pane, "DEV_INBOX_COLLECT=3s")
+		cmd.Stdin = strings.NewReader(stdin)
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
+			t.Fatalf("❌ dev state %s: %v %s", strings.Join(state, " "), err, out)
+		}
+	}
+	logOf := func() string { data, _ := os.ReadFile(log); return string(data) }
+	run(boss, `{"hook_event_name":"SessionStart"}`, "idle")
+	waitFor(t, "stub box drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", boss), "Try") })
+
+	stop := func(w string) { run(pane[w], `{"hook_event_name":"Stop","last_assistant_message":"Done."}`, "idle") }
+	stop("w1")
+	stop("w2")
+	time.Sleep(time.Second)
+	check(t, "finished notes wait", logOf(), "")
+	run(pane["w3"], `{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow Bash?"}`, "waiting")
+	want := "[dev boss inbox] 3 worker update(s):\n- w1 finished: Done.\n- w2 finished: Done.\n- w3 needs a decision: Allow Bash?\n"
+	waitFor(t, "a decision takes them along", func() bool { return logOf() == want })
+
+	// The pasted prompt ends the paste's gap; the coordinator rests again
+	run(boss, `{"hook_event_name":"UserPromptSubmit","prompt":"x"}`, "working")
+	run(boss, `{"hook_event_name":"Stop"}`, "idle")
+	time.Sleep(11 * time.Second) // pasteGap
+	stop("w4")
+	stop("w5")
+	time.Sleep(3 * time.Second)
+	check(t, "lone notes wait", logOf(), want)
+	// The previews' Watch rounds deliver them once out of the window (here in process, at its default)
+	watch := func(after time.Duration) {
+		t.Helper()
+		clk := control.Clock{Now: func() time.Time { return time.Now().Add(after) }, Sleep: time.Sleep}
+		if err := inbox.Watch(s.tmux, clk, boss); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch(0)
+	time.Sleep(time.Second)
+	check(t, "a round inside the window holds them", logOf(), want)
+	watch(2 * time.Minute) // past the window, short of StuckDecision for w3
+	want += "[dev boss inbox] 2 worker update(s):\n- w4 finished: Done.\n- w5 finished: Done.\n"
+	waitFor(t, "a round past the window delivers them", func() bool { return logOf() == want })
+}
+
+// A bad DEV_INBOX_COLLECT stops every dev command at start, naming it; in a popup it waits for enter like any error.
+func TestBadInboxCollect(t *testing.T) {
+	cmd := exec.Command(devBin, "--version")
+	cmd.Env = append(os.Environ(), "DEV_INBOX_COLLECT=60")
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || string(out) != "❌ DEV_INBOX_COLLECT=\"60\" is not a duration of 0 or more (such as 30s): unset or fix it\n" {
+		t.Errorf("dev --version = %v, %q", err, out)
+	}
+	// Pause needs a terminal: a tmux pane stands in for the popup
+	s := newServer(t, "set -g base-index 1\n")
+	s.T("new-session", "-d", "-s", "popup", "env", "DEV_INBOX_COLLECT=60", picker.PopupGuard+"=1", devBin, "--version")
+	waitFor(t, "the popup waits for enter", func() bool {
+		shot := s.T("capture-pane", "-p", "-t", "=popup:")
+		return strings.Contains(shot, `DEV_INBOX_COLLECT="60"`) && strings.Contains(shot, "Press enter to close")
+	})
 }

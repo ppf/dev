@@ -34,11 +34,11 @@ type bossEvent struct {
 	Error      json.RawMessage `json:"error"`      // a StopFailure's; raw, so one that isn't a string drops no event
 }
 
-// BossHook hands pending notes to a coordinator through its own Claude hooks: on Stop it blocks the stop
-// with the notes as the reason, so Claude carries on with them (busy=true: record it as working, skip the
-// done notification); on UserPromptSubmit it adds them as context to the user's prompt. out is the hook's
-// stdout JSON, "" for none. A Stop already continuing from a block (stop_hook_active) is let through, so
-// a boss never loops on its own hook. A UserPromptSubmit showing the batch sent over the socket clears it (Arrived).
+// BossHook hands pending notes to a coordinator through its own Claude hooks: on Stop, unless only quiet ones
+// wait (TakeAwake), it blocks the stop with the notes as the reason, so Claude carries on with them (busy=true:
+// record it as working, skip the done notification); on UserPromptSubmit it adds them as context to the user's
+// prompt. out is the hook's stdout JSON, "" for none. A Stop already continuing from a block (stop_hook_active)
+// is let through, so a boss never loops on its own hook. A UserPromptSubmit showing the batch sent over the socket clears it (Arrived).
 // Notes it hands over, or a prompt that is a batch Deliver pasted or sent, come with the boss's open to do
 // list (todo.Store.Remind), so it ticks what they closed in the same turn; a list it can't read is err, the
 // notes still out. On SessionStart it gives the coordinator its open list (startList), then hint's line. Any pane
@@ -104,10 +104,14 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 	}
 	werr := b.Box.WithdrawTicked(listItem(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
-		// Its notes wait for the clear's end (dev agent clear refuses while any wait)
+		// Its notes wait for the clear's end (dev agent clear refuses while any but quiet ones wait)
 		return "", false, errors.Join(werr, err)
 	}
-	bt, err := b.Box.Take()
+	take := b.Box.Take
+	if e.Name == "Stop" {
+		take = b.Box.TakeAwake
+	}
+	bt, err := take()
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}

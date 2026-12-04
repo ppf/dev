@@ -63,7 +63,11 @@ func worktreeArg(args []string) (string, error) {
 func Execute() {
 	// Every close of a boss, whichever path, writes its last-session file
 	sidebar.BossEnding = inbox.BossClosing
-	err := newRootCmd().Execute()
+	// A bad DEV_INBOX_COLLECT stops every command, its error shown as theirs
+	err := inbox.ParseCollect()
+	if err == nil {
+		err = newRootCmd().Execute()
+	}
 	if err == nil {
 		return
 	}

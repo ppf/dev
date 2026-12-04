@@ -77,12 +77,12 @@ func TestSendFlight(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
 	_, _ = b.Add(note("a", "1"), now)
-	bt, paste, _ := b.TakeForSend(now)
+	bt, paste, _ := b.TakeForSend(now, false)
 	if len(bt.Notes) != 1 || paste {
 		t.Fatalf("first send took %d, paste %v", len(bt.Notes), paste)
 	}
 	_, _ = b.Add(note("b", "2"), now)
-	if bt, paste, _ := b.TakeForSend(now); len(bt.Notes) != 0 || paste {
+	if bt, paste, _ := b.TakeForSend(now, false); len(bt.Notes) != 0 || paste {
 		t.Errorf("sent %d while a batch is in flight, paste %v", len(bt.Notes), paste)
 	}
 	if pending, _ := b.Pending(); !pending {
@@ -91,13 +91,13 @@ func TestSendFlight(t *testing.T) {
 	if err := b.Arrived("some other prompt", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := b.TakeForSend(now); len(got.Notes) != 0 {
+	if got, _, _ := b.TakeForSend(now, false); len(got.Notes) != 0 {
 		t.Error("another prompt cleared the batch in flight")
 	}
 	if err := b.Arrived(bt.Message(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	got, _, _ := b.TakeForSend(now)
+	got, _, _ := b.TakeForSend(now, false)
 	if got.String() != "[dev boss inbox] 1 worker update(s):\n- b finished: 2" {
 		t.Fatalf("after arrival: %q", got)
 	}
@@ -118,10 +118,10 @@ func TestSendFlight(t *testing.T) {
 		t.Fatal("not expired after the timeout")
 	}
 	// Claude drops a repeated message: the lost batch goes by paste
-	if got, paste, _ := b.TakeForSend(now); len(got.Notes) != 0 || !paste {
+	if got, paste, _ := b.TakeForSend(now, false); len(got.Notes) != 0 || !paste {
 		t.Errorf("after a lost batch: sent %d, paste %v", len(got.Notes), paste)
 	}
-	got, _ = b.TakeForPaste(now)
+	got, _ = b.TakeForPaste(now, false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- b finished: 2\n- c finished: 3" {
 		t.Errorf("pasted %q", got)
 	}
@@ -129,12 +129,12 @@ func TestSendFlight(t *testing.T) {
 	if err := b.Restore(got); err != nil {
 		t.Fatal(err)
 	}
-	if got, paste, _ := b.TakeForSend(now); len(got.Notes) != 0 || !paste {
+	if got, paste, _ := b.TakeForSend(now, false); len(got.Notes) != 0 || !paste {
 		t.Errorf("after a failed paste: sent %d, paste %v", len(got.Notes), paste)
 	}
-	_, _ = b.TakeForPaste(now.Add(pasteGap))
+	_, _ = b.TakeForPaste(now.Add(pasteGap), false)
 	_, _ = b.Add(note("d", "4"), now)
-	if got, paste, _ := b.TakeForSend(now); len(got.Notes) != 1 || paste {
+	if got, paste, _ := b.TakeForSend(now, false); len(got.Notes) != 1 || paste {
 		t.Errorf("after the paste: sent %d, paste %v", len(got.Notes), paste)
 	}
 }
@@ -143,12 +143,12 @@ func TestUnsend(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
 	_, _ = b.Add(note("a", "1"), now)
-	_, _, _ = b.TakeForSend(now)
+	_, _, _ = b.TakeForSend(now, false)
 	_, _ = b.Add(note("b", "2"), now)
 	if err := b.Unsend(); err != nil {
 		t.Fatal(err)
 	}
-	got, paste, _ := b.TakeForSend(now)
+	got, paste, _ := b.TakeForSend(now, false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- a finished: 1\n- b finished: 2" || paste {
 		t.Errorf("after unsend: %q, paste %v", got, paste)
 	}
