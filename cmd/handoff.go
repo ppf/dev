@@ -335,16 +335,14 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// reached is err from a send whose text reached the pane anyway, saying so for a gated one (its pick, go or command
-// is used) and for a reserved one (a resend is refused).
+// reached is err from a send whose text reached the pane anyway, saying so: a reserved send's resend is refused, a
+// gated one's pick, go or command is used.
 func (g *handOn) reached(err error) error {
 	switch {
 	case err == nil || g == nil || control.NotSent(err):
 		return err
 	case g.reserved:
-		return fmt.Errorf("%w (the text reached %s's pane: recorded, a resend within %s is refused: read it with dev agent read %s and submit it there, don't clear it)", err, g.h.Boss, inbox.Span(inbox.ResendWindow), g.h.Boss)
-	case g.pick == nil && g.typed == nil:
-		return err
+		return fmt.Errorf("%w (the text reached %s's pane: recorded, a resend within %s is refused: read the pane with dev agent read %s)", err, g.h.Boss, inbox.Span(inbox.ResendWindow), g.h.Boss)
 	}
 	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's pick, go or command is used; read the pane)", err, g.h.Boss)
 }

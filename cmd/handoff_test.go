@@ -141,7 +141,7 @@ func TestReservedSend(t *testing.T) {
 	if err := (&handOn{store: store, h: g.h}).reserve("Is #150 merged?", now); err == nil || !strings.Contains(err.Error(), "the same text went to boss-a 0m ago") {
 		t.Errorf("resend after a send that reached the pane: %v", err)
 	}
-	if err := g.reached(errors.New("Enter not pressed")); !strings.Contains(err.Error(), "a resend within 10m is refused: read it with dev agent read boss-a") {
+	if err := g.reached(errors.New("Enter not pressed")); !strings.Contains(err.Error(), "a resend within "+inbox.Span(inbox.ResendWindow)+" is refused: read the pane with dev agent read boss-a") {
 		t.Errorf("reached = %v", err)
 	}
 	if err := store.Drop(g.h); err != nil {

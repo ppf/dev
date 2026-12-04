@@ -174,14 +174,13 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
 	if hinted {
 		return
 	}
-	// Newest first: ones ticked seconds ago (still among the items, the later added first), then the finished
+	// Newest first: ones ticked seconds ago (still among the items, the later asked first), then the finished
+	ticked := slices.DeleteFunc(slices.Clone(l.Items), func(it todo.Shown) bool { return !it.Done })
+	slices.SortFunc(ticked, func(a, b todo.Shown) int { return cmp.Compare(b.Added, a.Added) })
 	var answered []todo.Finished
-	for _, it := range l.Items {
-		if it.Done {
-			answered = append(answered, todo.Finished{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: now.Unix()})
-		}
+	for _, it := range ticked {
+		answered = append(answered, todo.Finished{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: now.Unix()})
 	}
-	slices.SortFunc(answered, func(a, b todo.Finished) int { return cmp.Compare(b.ID, a.ID) })
 	for _, f := range append(answered, l.Finished...) {
 		if f.Answer != "" && similar(f.Text, f.Options, f.Quiet) {
 			how := "answered"
