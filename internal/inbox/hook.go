@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,7 +309,10 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	}
 	open, oerr := OpenThreads(c, Manager, now)
 	// Threads idle past a day stay out of the list: dev agent messages still shows them
-	fresh := slices.DeleteFunc(slices.Clone(open), func(t Thread) bool { return now.Sub(time.Unix(t.Last().At, 0)) > staleThread })
+	fresh := slices.DeleteFunc(slices.Clone(open), func(t Thread) bool {
+		newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
+		return now.Sub(time.Unix(newest.At, 0)) > staleThread
+	})
 	stale := ""
 	if n := len(open) - len(fresh); n > 0 {
 		stale = fmt.Sprintf(" %d idle over 24 h left out: dev agent messages lists them.", n)

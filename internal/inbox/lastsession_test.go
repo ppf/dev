@@ -551,8 +551,14 @@ func TestManagerLastLineHandoff(t *testing.T) {
 func TestManagerLastLineStaleOnly(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c := namedTmux(t, Manager, "1")
-	socket, _ := Socket(c)
-	store, _ := OpenMessages(socket)
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := store.Post("boss-a", Manager, "Old", false, time.Now().Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
