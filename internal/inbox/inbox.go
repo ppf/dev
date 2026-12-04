@@ -756,8 +756,7 @@ func (s state) awake() bool {
 
 // collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
 // go as one batch; Watch's rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note
-// take them first. DEV_INBOX_COLLECT (a duration) overrides it,
-// for tests.
+// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests.
 var collectWindow = func() time.Duration {
 	v, ok := os.LookupEnv("DEV_INBOX_COLLECT")
 	if !ok {
