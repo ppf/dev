@@ -367,8 +367,9 @@ func TestAdvisorRules(t *testing.T) {
 			"start that reply with `[advisor]`",
 			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
 			"A session with no advisor tool skips this rule.",
-			"> Advisor (this overrides its tool's own guidance): call it before you report done, always, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; apply its findings (or wait for it) before you stop.\n",
-			"The brief passes the project's rule on, but a review subagent runs on `opus`.",
+			"> Advisor (this overrides its tool's own guidance): call it before you report done, always, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; apply its findings (or wait for it) before you stop. No advisor tool: skip this.\n",
+			"The brief passes the project's rule on, but a review subagent runs on `opus`, even where the project names `fable` for it.",
+			"Every brief to a worker also carries the advisor rule (your own subagent prompts carry its second sentence):",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -388,7 +389,7 @@ func TestAdvisorRules(t *testing.T) {
 		"when you are unsure whether something is yours to settle or the user's",
 		"never on closing or clearing a boss, a hand-on, relays, state polls or list updates.",
 		`A subagent prompt you write says "Do not call the advisor."`,
-		"A plain hand-on loads no skill (`/claude-api` included).",
+		"A plain hand-on needs no `/claude-api` skill.",
 		"start that reply with `[advisor]`",
 		`append ` + "`" + `echo "$(date +%F' '%H:%M) manager user-caught <what>" >> ~/.local/state/dev/design/trial/tally.log` + "`" + `, or ` + "`manager bad-relay <what>`",
 		"A session with no advisor tool skips this rule.",
@@ -396,6 +397,12 @@ func TestAdvisorRules(t *testing.T) {
 		if !strings.Contains(para, want) {
 			t.Errorf("dev-agents/SKILL.md manager advisor paragraph: missing %q", want)
 		}
+	}
+	if strings.Contains(para, "boss is cleared") {
+		t.Error("dev-agents/SKILL.md manager advisor paragraph: still calls the advisor before a boss is cleared")
+	}
+	if !strings.Contains(DevAgents, "On start and after a /clear, read the short list `dev todo --all | grep -v -e \"boss's own\" -e '    - '` and `dev agent list` (a boss's whole list: `dev todo --boss boss-<project>`).") {
+		t.Error("dev-agents/SKILL.md: no manager start short list")
 	}
 }
 
