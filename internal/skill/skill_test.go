@@ -367,9 +367,9 @@ func TestAdvisorRules(t *testing.T) {
 			"start that reply with `[advisor]`",
 			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
 			"A session with no advisor tool skips this rule.",
-			"> Advisor (this overrides its tool's own guidance; no advisor tool: skip this sentence): call it before you report done, always, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop.\n",
+			"> Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before you report done, always, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop.\n",
 			"The brief passes the project's rule on, but a review subagent runs on `opus`, even where the project names `fable` for it.",
-			`Every brief to a worker also carries the advisor rule (your own subagent prompts say "Do not call the advisor."):`,
+			`Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say "Do not call the advisor."):`,
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -401,7 +401,7 @@ func TestAdvisorRules(t *testing.T) {
 	if strings.Contains(para, "boss is cleared") {
 		t.Error("dev-agents/SKILL.md manager advisor paragraph: still calls the advisor before a boss is cleared")
 	}
-	if !strings.Contains(DevAgents, "On start and after a /clear, read the short list `dev todo --all | grep -v -e \"boss's own$\" -e '    - '` and `dev agent list` (a boss's whole list: `dev todo --boss boss-<project>`; your own: `dev todo`; no output: none open but the bosses' own).") {
+	if !strings.Contains(DevAgents, "On start and after a /clear, read the short list `dev todo --all | grep -v -e \"boss's own$\" -e '    - '`, `dev todo` and `dev agent list` (a boss's whole list: `dev todo --boss boss-<project>`; no output and no error: none open but the bosses' own).") {
 		t.Error("dev-agents/SKILL.md: no manager start short list")
 	}
 }
