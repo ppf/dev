@@ -306,7 +306,8 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
-			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() { gerr = g.done(true, time.Now()) })
+			submitted := false
+			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() { submitted, gerr = true, g.done(true, time.Now()) })
 			if control.NotSent(err) {
 				gerr = g.done(false, time.Now())
 			}
@@ -318,7 +319,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				}
 				return nil
 			}
-			if err != nil && g != nil && g.reserved && !control.NotSent(err) {
+			if err != nil && !submitted && g != nil && g.reserved && !control.NotSent(err) {
 				gerr = errors.Join(gerr, g.done(false, time.Now()))
 			}
 			if err != nil || gerr != nil {

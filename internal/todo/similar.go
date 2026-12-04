@@ -17,7 +17,7 @@ var stopWords = map[string]bool{
 // else a word of 4+ letters cut to its first 5 (moduł, modułu); stop words left out.
 func topicWords(question string) map[string]bool {
 	words := map[string]bool{}
-	for _, w := range strings.FieldsFunc(question, func(r rune) bool {
+	for _, w := range strings.FieldsFunc(timeColons(question), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '-' && r != ':'
 	}) {
 		w = strings.Trim(w, ".-:")
@@ -41,8 +41,19 @@ func topicWords(question string) map[string]bool {
 	return words
 }
 
+// timeColons is s with a colon kept only between two digits (14:00), else a space.
+func timeColons(s string) string {
+	r := []rune(s)
+	for i, c := range r {
+		if c == ':' && (i == 0 || i == len(r)-1 || !unicode.IsDigit(r[i-1]) || !unicode.IsDigit(r[i+1])) {
+			r[i] = ' '
+		}
+	}
+	return string(r)
+}
+
 // Similar reports whether questions a and b likely ask the same decision: the same text, or 3 topic words or more in
-// common, 2 of them without a digit (a shared date or time names no decision), a third of the shorter one's at least.
+// common, 2 of them with a letter (a shared date, time or number names no decision), a third of the shorter one's at least.
 func Similar(a, b string) bool {
 	if strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " ")) {
 		return true
@@ -52,7 +63,7 @@ func Similar(a, b string) bool {
 	for w := range wa {
 		if wb[w] {
 			shared++
-			if !strings.ContainsFunc(w, unicode.IsDigit) {
+			if strings.ContainsFunc(w, unicode.IsLetter) {
 				named++
 			}
 		}

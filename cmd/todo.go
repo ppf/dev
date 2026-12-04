@@ -176,7 +176,7 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
 	}
 	// Newest first: one ticked seconds ago (still among the items), then the finished
 	answered := l.Finished
-	for _, it := range slices.Backward(l.Items) {
+	for _, it := range l.Items {
 		if it.Done {
 			answered = append([]todo.Finished{{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: now.Unix()}}, answered...)
 		}
