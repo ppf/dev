@@ -105,7 +105,7 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	case err != nil:
 		fmt.Fprintf(stderr, "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
 	}
-	_, err = fmt.Fprintf(out, "#%d settled with %q, sent to %s\n", id, it.Answer, name)
+	_, err = fmt.Fprintf(out, "#%d settled with %q, received by %s\n", id, it.Answer, name)
 	return err
 }
 

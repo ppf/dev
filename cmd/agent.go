@@ -264,7 +264,9 @@ turn when the newer ones are theirs, typed, only lack the words and take nothing
 pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
 outside a URL, listed as a command. dev appends the boss's list state (open asks, in progress)
-to a work send and prints it before sending; a target with no readable list is refused.`,
+to a work send and prints it before sending; a target with no readable list is refused. The manager's prompt prints
+"received by <boss>" once in its pane (queued or read, or not yet); one of --kind question, pick or own whose text
+went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
@@ -284,6 +286,9 @@ to a work send and prints it before sending; a target with no readable list is r
 			if err != nil {
 				return err
 			}
+			if err := g.reserve(text, time.Now()); err != nil {
+				return err
+			}
 			if text, err = withListState(cmd.OutOrStdout(), cmd.ErrOrStderr(), g, text, nil); err != nil {
 				return errors.Join(err, g.done(false, time.Now()))
 			}
@@ -291,6 +296,9 @@ to a work send and prints it before sending; a target with no readable list is r
 				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
+				}
+				if err == nil && g != nil {
+					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
 				}
 				return errors.Join(g.reached(err), g.done(!control.NotSent(err), time.Now()))
 			}
@@ -303,10 +311,16 @@ to a work send and prints it before sending; a target with no readable list is r
 			// A gated hand-on keeps its error (it says the brief reached the pane), and so does a timeout before the stall
 			// check could confirm the pickup
 			if gerr == nil && (g == nil || g.pick == nil) && timeout >= stall && timedOut(cmd, st, err, timeout) {
+				if g != nil {
+					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+				}
 				return nil
 			}
 			if err != nil || gerr != nil {
 				return errors.Join(g.reached(err), gerr)
+			}
+			if g != nil {
+				fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), st.Trusted())
 			return nil

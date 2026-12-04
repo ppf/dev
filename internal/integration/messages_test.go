@@ -83,7 +83,7 @@ func TestBossMessages(t *testing.T) {
 
 	refused(pane[inbox.Manager], "reply without --more", "agent", "reply", "m1", "Checking", "--more", "--kind", "question")
 	out, err = dev(pane[inbox.Manager], "agent", "reply", "m1", "Not yet", "--kind", "question")
-	check(t, "reply sent", out, "m2 sent to boss-a\n")
+	check(t, "reply sent", out, "m2 received by boss-a\n")
 	if err != nil {
 		t.Fatal(err)
 	}

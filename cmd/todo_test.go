@@ -497,6 +497,42 @@ func TestTodoAsk(t *testing.T) {
 	}
 }
 
+// A new ask on the decision of an open ask points at --replaces, one on an answered one quotes its answer; an
+// unrelated or quiet ask says nothing.
+func TestTodoAskSimilar(t *testing.T) {
+	todoEnv(t)
+	ask := func(question string, extra ...string) string {
+		t.Helper()
+		_, stderr, err := execute(t, "", append([]string{"todo", "ask", question, "--option", "Yes (Recommended)", "--option", "No", "--details", "x"}, extra...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stderr
+	}
+	ask("Ewidencja listopad: podział 96 h moduł / 64 h reszta — OK?")
+	if got := ask("Ewidencja listopad: jak ustalić godziny modułu (szkic 96 h)?"); !strings.Contains(got, `#2 looks like open ask #1 "Ewidencja listopad: podział 96 h moduł / 64 h reszta — OK?"`) || !strings.Contains(got, "dev todo ask --replaces 1") {
+		t.Errorf("similar open ask: %q", got)
+	}
+	if got := ask("Ewidencja listopad: wysłać mail do Miernika?"); strings.Contains(got, "looks like") {
+		t.Errorf("unrelated ask hinted: %q", got)
+	}
+	if got := ask("Ewidencja listopad: godziny modułu 96 h znowu?", "--quiet"); strings.Contains(got, "looks like") {
+		t.Errorf("quiet ask hinted: %q", got)
+	}
+	s, err := todo.Desktop("local_boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Answered an hour ago: off the list's items, among its finished ones
+	if _, err := s.Answer(1, "", "Yes", 0, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	run(t, "", "todo", "done", "2")
+	if got := ask("Ewidencja XI: moduł 96 h z rekordów, reszta 64 h?"); !strings.Contains(got, `#1 "Ewidencja listopad: podział 96 h moduł / 64 h reszta — OK?", answered "Yes" 1h ago: if it is the same decision, ask again only if that answer no longer holds`) {
+		t.Errorf("similar answered ask: %q", got)
+	}
+}
+
 // An ask's --context lines print indented under it and its options with their details; --replaces keeps the context
 // unless given; the caps refuse with the fix.
 func TestTodoAskContext(t *testing.T) {
