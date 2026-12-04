@@ -1,0 +1,26 @@
+package inbox
+
+import "testing"
+
+// A turn-end message marked fyi: makes a quiet finished note; a question still wakes the boss, an unmarked one too.
+func TestFromHookRoutine(t *testing.T) {
+	for _, tt := range []struct {
+		name, input, kind string
+		quiet             bool
+	}{
+		{"marked", `{"hook_event_name":"Stop","last_assistant_message":"fyi: sent the user the new times"}`, Finished, true},
+		{"marked in capitals after a blank line", `{"hook_event_name":"Stop","last_assistant_message":"\n  FYI: told the user"}`, Finished, true},
+		{"marked in bold", `{"hook_event_name":"Stop","last_assistant_message":"**FYI:** told the user"}`, Finished, true},
+		{"bold closed before the colon", `{"hook_event_name":"Stop","last_assistant_message":"**FYI**: told the user"}`, Finished, true},
+		{"after a no-break space", `{"hook_event_name":"Stop","last_assistant_message":"\u00a0fyi: told the user"}`, Finished, true},
+		{"list item", `{"hook_event_name":"Stop","last_assistant_message":"* FYI: CI is green.\n* Result: PR opened."}`, Finished, false},
+		{"quote", `{"hook_event_name":"Stop","last_assistant_message":"> fyi: the user said Friday\n\nPR opened, CI red on lint"}`, Finished, false},
+		{"unmarked", `{"hook_event_name":"Stop","last_assistant_message":"PR opened, fyi: CI runs"}`, Finished, false},
+		{"marked question", `{"hook_event_name":"Stop","last_assistant_message":"fyi: the user wants Friday.\n\nSend it now?"}`, Asks, false},
+	} {
+		n, ok := FromHook("w", []byte(tt.input))
+		if !ok || n.Kind != tt.kind || n.Quiet != tt.quiet {
+			t.Errorf("%s: FromHook = %+v, %v; want kind %s, quiet %v", tt.name, n, ok, tt.kind, tt.quiet)
+		}
+	}
+}
