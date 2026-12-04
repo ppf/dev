@@ -135,7 +135,7 @@ func (n Note) String() string {
 	return n.Worker + " " + n.Summary()
 }
 
-// quiet reports a note that wakes no coordinator: a high context note, or one marked Quiet (a fyi or interim message).
+// quiet reports a note that wakes no coordinator: a high context note, or one marked Quiet (a fyi or interim message, a routine finished turn).
 func (n Note) quiet() bool { return n.Quiet || n.Kind == Context }
 
 // Summary is the note without its worker: "<kind>: <text>".
@@ -194,7 +194,7 @@ func FromHook(worker string, input []byte) (Note, bool) {
 		// The question's end, then as many options as fit
 		n = Note{Kind: Asks, Text: clean(cleanTail(ask) + " " + options)}
 	case e.Name == "Stop":
-		n = Note{Kind: Finished, Text: strings.Join(strings.Fields(e.Last), " "), full: e.Last}
+		n = Note{Kind: Finished, Text: strings.Join(strings.Fields(e.Last), " "), full: e.Last, Quiet: routine(e.Last)}
 	case e.Name == "StopFailure":
 		// The error's type, then what Claude showed ("You've hit your session limit · resets 7:10pm (Europe/Warsaw)")
 		text := cmp.Or(e.Error, "stopped on an error")
