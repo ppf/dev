@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -448,5 +449,142 @@ func TestManagerLastLineThreads(t *testing.T) {
 	if want := "Your open threads: m1 with boss-a, your turn: Need a pick. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
+	}
+}
+
+// The manager's start line names the bosses it closed in the last 24 h and not running again (no worker, no boss
+// closed by another, nor since), the fyi sent it in the last 12 h, newest first, at most fyiMax, and leaves out open
+// threads idle past 24 h by their last message, counting them.
+func TestManagerLastLineHandoff(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	inner := namedTmux(t, Manager, "1")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "list-sessions" {
+			row := make([]string, strings.Count(args[len(args)-1], tmux.Sep))
+			row[0] = "boss-again"
+			return tmux.FormatRow(row...), nil
+		}
+		return inner.Run(args...)
+	})
+	now := time.Now()
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []sidebar.Ended{
+		{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-11 * time.Hour)},
+		{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-2 * time.Hour)},
+		{Session: "boss-old", ClosedBy: Manager, At: now.Add(-25 * time.Hour)},
+		{Session: "boss-again", ClosedBy: Manager, At: now.Add(-time.Hour)},
+		{Session: "boss-other", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
+		{Session: "boss-handed", ClosedBy: Manager, At: now.Add(-10 * time.Hour)},
+		{Session: "boss-handed", ClosedBy: "boss-x", At: now.Add(-time.Hour)},
+		{Session: "boss-elsewhere", ClosedBy: Manager, At: now.Add(-time.Hour), Socket: "/tmp/tmux-1/private"},
+		{Session: "worker", StartedBy: Manager, At: now.Add(-time.Hour)},
+	} {
+		dir, err := config.NewDir(filepath.Join(state, "archive"), r.Session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Socket == "" {
+			r.Socket = socket
+		}
+		data, _ := json.Marshal(r)
+		if err := os.WriteFile(filepath.Join(dir, "session.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(from, to, text string, fyi bool, ago time.Duration) {
+		t.Helper()
+		if _, err := store.Post(from, to, text, fyi, now.Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("boss-dev", Manager, "Old news", true, 13*time.Hour)
+	send("boss-dev", Manager, "Stale ask", false, 25*time.Hour)
+	send("boss-dev", Manager, "v0.116.0 live\nmore", true, 11*time.Hour)
+	send("boss-a", "boss-b", "Not yours", true, time.Hour)
+	send("boss-a", Manager, "Fresh ask", false, 23*time.Hour)
+	send(Manager, "boss-c", "Old start", false, 30*time.Hour)
+	if _, err := store.Reply("boss-c", "m6", "Fresh reply", false, now.Add(-time.Hour), nil); err != nil {
+		t.Fatal(err)
+	}
+	line, err := managerLastLine(c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(ago time.Duration) string { return now.Add(-ago).Format("02.01 15:04") }
+	want := "Bosses you closed in the last 24 h, not running now: boss-dev (" + at(2*time.Hour) +
+		"): start one again before handing it work.\n" +
+		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): m3 from boss-dev (" +
+		at(11*time.Hour) + "): v0.116.0 live more.\n" +
+		"Your open threads: m6 with boss-c, your turn: Old start; m5 with boss-a, your turn: Fresh ask. " + answerOpenThreads +
+		" Yours carry --kind; one with a closed boss waits for its next start. 1 idle over 24 h left out: dev agent messages lists them."
+	if line != want {
+		t.Errorf("line =\n%s\nwant\n%s", line, want)
+	}
+
+	for i := range fyiMax + 1 {
+		send("boss-dev", Manager, "fyi "+strconv.Itoa(i), true, time.Minute)
+	}
+	// Stored last but sent before them: past the cap
+	send("boss-dev", Manager, "fyi late", true, 2*time.Minute)
+	line, err = managerLastLine(c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(line, "m18 from boss-dev") || strings.Contains(line, "m8 from") || strings.Contains(line, "fyi late") ||
+		!strings.Contains(line, "m9 from boss-dev ("+at(time.Minute)+"): fyi 1; older ones: dev agent messages.") {
+		t.Errorf("line = %s; want the newest %d fyi and a pointer to the rest", line, fyiMax)
+	}
+}
+
+// Open threads all idle past 24 h leave the manager's start line one counting them.
+func TestManagerLastLineStaleOnly(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Post("boss-a", Manager, "Old", false, time.Now().Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	line, err := managerLastLine(c, time.Now())
+	if want := "No open thread active in the last 24 h; 1 idle over 24 h left out: dev agent messages lists them."; err != nil || line != want {
+		t.Errorf("line = %q, %v; want %q", line, err, want)
+	}
+}
+
+// An unreadable archive record gives the manager's start a warning counting them and the hook an error.
+func TestManagerLastLineUnread(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := config.NewDir(filepath.Join(state, "archive"), "boss-bad")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "session.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	line, err := managerLastLine(c, time.Now())
+	if err == nil || !strings.HasPrefix(line, "⚠ 1 archive record not read, so a boss you closed may be left out here (first: "+dir) {
+		t.Errorf("line = %q, %v; want the warning and an error", line, err)
 	}
 }

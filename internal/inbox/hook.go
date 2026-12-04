@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -256,8 +257,8 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 	return line, err
 }
 
-// managerLastLine writes the last-session files of the bosses gone without one, then names the files there are and
-// the manager's own open threads.
+// managerLastLine writes the last-session files of the bosses gone without one, then names the files there are, the
+// bosses the manager closed lately, the fyi sent it lately and its own open threads still active.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	_, err := WriteGone(c, now)
 	var lines []string
@@ -277,15 +278,55 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 		lines = append(lines, "Bosses' last-session files in "+dir+" ("+strings.Join(names, ", ")+"): read a boss's <boss>.md "+
 			"before handing it work.")
 	}
+	closed, unread, cerr := closedBosses(c, now)
+	switch {
+	case cerr != nil:
+		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+oneLine(cerr.Error())+"): a boss's last-session file "+
+			"says when it closed; read it before handing it work.")
+	case len(closed) > 0:
+		lines = append(lines, "Bosses you closed in the last 24 h, not running now: "+strings.Join(closed, ", ")+
+			": start one again before handing it work.")
+	}
+	if unread != nil {
+		bad := []error{unread}
+		if j, ok := unread.(interface{ Unwrap() []error }); ok {
+			bad = j.Unwrap()
+		}
+		records := "records"
+		if len(bad) == 1 {
+			records = "record"
+		}
+		lines = append(lines, fmt.Sprintf("⚠ %d archive %s not read, so a boss you closed may be left out here (first: %s).",
+			len(bad), records, oneLine(bad[0].Error())))
+	}
+	fyis, ferr := recentFYI(c, now)
+	switch {
+	case ferr != nil:
+		lines = append(lines, "dev couldn't read the fyi messages sent you lately ("+oneLine(ferr.Error())+"): check dev agent messages.")
+	case len(fyis) > 0:
+		lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): "+
+			strings.Join(fyis, "; ")+".")
+	}
 	open, oerr := OpenThreads(c, Manager, now)
+	// Threads idle past a day stay out of the list: dev agent messages still shows them
+	fresh := slices.DeleteFunc(slices.Clone(open), func(t Thread) bool {
+		newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
+		return now.Sub(time.Unix(newest.At, 0)) > staleThread
+	})
+	stale := ""
+	if n := len(open) - len(fresh); n > 0 {
+		stale = fmt.Sprintf(" %d idle over 24 h left out: dev agent messages lists them.", n)
+	}
 	switch {
 	case oerr != nil:
-		lines = append(lines, "dev couldn't read your open threads ("+oerr.Error()+"): check dev agent messages.")
-	case len(open) > 0:
-		lines = append(lines, "Your open threads: "+strings.Join(Briefs(open, Manager), "; ")+". "+answerOpenThreads+
-			" Yours carry --kind; one with a closed boss waits for its next start.")
+		lines = append(lines, "dev couldn't read your open threads ("+oneLine(oerr.Error())+"): check dev agent messages.")
+	case len(fresh) > 0:
+		lines = append(lines, "Your open threads: "+strings.Join(Briefs(fresh, Manager), "; ")+". "+answerOpenThreads+
+			" Yours carry --kind; one with a closed boss waits for its next start."+stale)
+	case stale != "":
+		lines = append(lines, "No open thread active in the last 24 h;"+stale)
 	}
-	return strings.Join(lines, "\n"), errors.Join(err, oerr)
+	return strings.Join(lines, "\n"), errors.Join(err, cerr, unread, ferr, oerr)
 }
 
 // listContext is startList's output from the boss's list and notes, owed's lines (when any) first and the handoff line

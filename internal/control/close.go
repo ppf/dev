@@ -283,7 +283,7 @@ func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 	if err := closable(); err != nil {
 		return err
 	}
-	_, err = kill(c, a.Session, own, sidebar.Ended{})
+	_, err = kill(c, a.Session, own, sidebar.Ended{ClosedBy: own})
 	return err
 }
 
