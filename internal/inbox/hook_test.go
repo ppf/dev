@@ -725,3 +725,22 @@ func TestBossEventErrorNotString(t *testing.T) {
 		t.Fatalf("decode = %+v, %v", e, err)
 	}
 }
+
+// A quiet note doesn't block the coordinator's Stop; its next prompt gets it as context.
+func TestBossHookQuiet(t *testing.T) {
+	c := bossTmux(t, "1")
+	b, ok, err := Self(c, "%1")
+	if !ok || err != nil {
+		t.Fatalf("Self = %v, %v", ok, err)
+	}
+	if _, err := b.Box.Add(Note{Worker: "boss-x", Kind: Message, Text: "m1 from boss-x (fyi, takes no reply): v2 is out", Key: "m1", Quiet: true}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if out, busy, err := BossHook(c, "%1", []byte(`{"hook_event_name":"Stop"}`), noHint); out != "" || busy || err != nil {
+		t.Fatalf("Stop = %q, busy %v, %v", out, busy, err)
+	}
+	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"hi"}`), noHint)
+	if err != nil || !strings.Contains(out, "v2 is out") {
+		t.Errorf("prompt = %q, %v", out, err)
+	}
+}

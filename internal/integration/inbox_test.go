@@ -965,3 +965,55 @@ func TestBossInboxSocketLost(t *testing.T) {
 		t.Error("the next batch isn't sent over the socket")
 	}
 }
+
+// A resting boss's notes that aren't urgent wait the collect window (DEV_INBOX_COLLECT) for more, then go as one
+// paste; an urgent one goes at once and takes those waiting along.
+func TestBossInboxBatch(t *testing.T) {
+	tmp := t.TempDir()
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
+	script := filepath.Join(tmp, "boss.sh")
+	writeFile(t, script, stubBoss)
+	log := filepath.Join(tmp, "boss.log")
+	s.T("new-session", "-d", "-s", "boss", "bash", script, "", log)
+	s.T("set-option", "-t", "=boss:", "@dev_herd", "1")
+	boss := s.T("display", "-t", "=boss:", "-p", "#{pane_id}")
+	id := s.T("display", "-t", "=boss:", "-p", "#{session_id}")
+	pane := map[string]string{}
+	for _, w := range []string{"w1", "w2", "w3", "w4", "w5"} {
+		s.T("new-session", "-d", "-s", w, "sleep 600")
+		s.T("set-option", "-t", "="+w+":", "@dev_started_by", id)
+		pane[w] = s.T("display", "-t", "="+w+":", "-p", "#{pane_id}")
+	}
+	run := func(pane, stdin string, state ...string) {
+		t.Helper()
+		cmd := exec.Command(devBin, append([]string{"state"}, state...)...)
+		cmd.Env = s.scriptEnv("TMUX_PANE="+pane, "DEV_INBOX_COLLECT=3s")
+		cmd.Stdin = strings.NewReader(stdin)
+		if out, err := cmd.CombinedOutput(); err != nil || len(out) > 0 {
+			t.Fatalf("❌ dev state %s: %v %s", strings.Join(state, " "), err, out)
+		}
+	}
+	logOf := func() string { data, _ := os.ReadFile(log); return string(data) }
+	run(boss, `{"hook_event_name":"SessionStart"}`, "idle")
+	waitFor(t, "stub box drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", boss), "Try") })
+
+	stop := func(w string) { run(pane[w], `{"hook_event_name":"Stop","last_assistant_message":"Done."}`, "idle") }
+	stop("w1")
+	stop("w2")
+	time.Sleep(time.Second)
+	check(t, "finished notes wait", logOf(), "")
+	run(pane["w3"], `{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow Bash?"}`, "waiting")
+	want := "[dev boss inbox] 3 worker update(s):\n- w1 finished: Done.\n- w2 finished: Done.\n- w3 needs a decision: Allow Bash?\n"
+	waitFor(t, "a decision takes them along", func() bool { return logOf() == want })
+
+	// The pasted prompt ends the paste's gap; the coordinator rests again
+	run(boss, `{"hook_event_name":"UserPromptSubmit","prompt":"x"}`, "working")
+	run(boss, `{"hook_event_name":"Stop"}`, "idle")
+	time.Sleep(11 * time.Second) // pasteGap
+	stop("w4")
+	time.Sleep(3 * time.Second)
+	check(t, "a lone note waits", logOf(), want)
+	stop("w5")
+	want += "[dev boss inbox] 2 worker update(s):\n- w4 finished: Done.\n- w5 finished: Done.\n"
+	waitFor(t, "past the window the next note takes it along", func() bool { return logOf() == want })
+}

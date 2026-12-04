@@ -27,8 +27,8 @@ func newAgentMessageCmd() *cobra.Command {
 		Use:   "message <boss> <text>",
 		Short: "Send another boss (or the manager, once it runs) a message, starting a thread; prints its id",
 		Long: `Send another boss session (boss-<project>, or manager once it runs) a message: its inbox gets
-"message m12 from boss-a: <text>". --fyi: it takes no reply. From the manager --kind is needed, as for dev
-agent prompt.
+"message m12 from boss-a: <text>". --fyi: it takes no reply, and waits for the boss's next turn instead of waking it.
+From the manager --kind is needed, as for dev agent prompt.
 ` + messageLong,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {

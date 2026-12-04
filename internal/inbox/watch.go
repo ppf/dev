@@ -176,7 +176,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 	var holding []Note
 	for _, w := range sights {
 		queue := func(n Note) {
-			n.Key = n.Kind + "\x00" + n.Key
+			n.Key, n.At = n.Kind+"\x00"+n.Key, now.Unix()
 			holding = append(holding, n)
 			if w.Herd == "" || up(n.Kind) {
 				s.add(n)

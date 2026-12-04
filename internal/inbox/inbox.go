@@ -78,6 +78,16 @@ func up(kind string) bool {
 	return false
 }
 
+// urgent reports a kind of note that goes to a resting coordinator at once, taking what waits along: what went
+// wrong, a decision, and the user's own answers and moves. Other notes wait collectWindow for more (due).
+func urgent(kind string) bool {
+	switch kind {
+	case Decision, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User:
+		return true
+	}
+	return false
+}
+
 // Note is one line about a worker; Key dedupes it against the worker's previous note.
 type Note struct {
 	Worker string `json:"worker"`
@@ -90,6 +100,10 @@ type Note struct {
 	Handed bool `json:"handed,omitempty"`
 	// Of is the boss of the worker whose decision it is, in the Manager's copy of a Handed note.
 	Of string `json:"of,omitempty"`
+	// At is when it was queued (unix seconds; 0: due at once).
+	At int64 `json:"at,omitempty"`
+	// Quiet marks a note that wakes no coordinator (quiet): it goes with the next batch or prompt.
+	Quiet bool `json:"quiet,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -120,6 +134,9 @@ func (n Note) String() string {
 	}
 	return n.Worker + " " + n.Summary()
 }
+
+// quiet reports a note that wakes no coordinator: a high context note, or one marked Quiet (a fyi or interim message).
+func (n Note) quiet() bool { return n.Quiet || n.Kind == Context }
 
 // Summary is the note without its worker: "<kind>: <text>".
 func (n Note) Summary() string {
@@ -646,6 +663,7 @@ func writeJSON(path string, v any) error {
 // Add queues n unless it repeats its worker's last note; past maxNotes the oldest go. added reports
 // whether it was queued. An Asks note asked at now is kept for Watch to repeat while unanswered.
 func (b Box) Add(n Note, now time.Time) (added bool, err error) {
+	n.At = now.Unix()
 	err = b.update(func(s *state) error {
 		if added = s.add(n); added && n.Kind == Asks {
 			h := s.health(n.Worker)
@@ -713,6 +731,41 @@ func (s *state) take() Batch {
 	bt := Batch{Notes: s.Notes, Dropped: s.Dropped, lost: s.PasteNext}
 	s.Notes, s.Dropped, s.PasteNext = nil, 0, false
 	return bt
+}
+
+// TakeAwake is Take on a coordinator's Stop: nothing when only quiet notes wait, so they don't keep it going.
+func (b Box) TakeAwake() (Batch, error) {
+	var bt Batch
+	err := b.update(func(s *state) error {
+		if s.awake() {
+			bt = s.take()
+		}
+		return nil
+	})
+	return bt, err
+}
+
+// awake reports a note waiting that isn't quiet.
+func (s state) awake() bool {
+	return slices.ContainsFunc(s.Notes, func(n Note) bool { return !n.quiet() })
+}
+
+// collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
+// go as one batch; Watch's rounds deliver them. DEV_INBOX_COLLECT (a duration) overrides it, for tests.
+var collectWindow = func() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("DEV_INBOX_COLLECT")); err == nil {
+		return d
+	}
+	return time.Minute
+}()
+
+// Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
+// one queued collectWindow ago.
+func (b Box) Due(now time.Time, hold bool) (bool, error) {
+	s, err := b.locked()
+	return slices.ContainsFunc(s.Notes, func(n Note) bool {
+		return !n.quiet() && (!hold || urgent(n.Kind) || now.Sub(time.Unix(n.At, 0)) >= collectWindow)
+	}), err
 }
 
 // pasteGap rate-limits pasted batches: at most one per boss per pasteGap. The boss's own hooks pick up
@@ -1047,7 +1100,7 @@ func (b Box) Unanswered(worker string) (bool, error) {
 	return ok && h.Question != "", nil
 }
 
-// Pending reports whether notes wait, or a sent batch waits to be shown.
+// Pending reports whether notes other than quiet ones wait, or a sent batch waits to be shown.
 func (b Box) Pending() (bool, error) {
 	lock, err := b.lock()
 	if err != nil {
@@ -1055,5 +1108,5 @@ func (b Box) Pending() (bool, error) {
 	}
 	defer func() { _ = lock.Close() }()
 	s, err := b.read()
-	return len(s.Notes) > 0 || s.InFlight != nil, err
+	return s.awake() || s.InFlight != nil, err
 }

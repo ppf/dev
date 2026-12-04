@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -375,11 +376,14 @@ func Recipient(c *tmux.Client, name string) (Boss, error) {
 	return b, err
 }
 
-// Deliver queues msg in b's inbox and delivers it; queued reports it waits there even when delivering failed, as
-// b's hooks and Watch deliver it later.
+// Deliver queues msg in b's inbox and delivers it, a fyi or interim answer quietly (Note.Quiet); queued reports it
+// waits there even when delivering failed, as b's hooks and Watch deliver it later.
 func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (queued bool, err error) {
-	return b.Send(c, clk, Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID})
+	return b.Send(c, clk, Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: msg.FYI || interim.MatchString(msg.Text)})
 }
+
+// interim matches an interim answer as the skill words it: "unknown, checking by HH:MM".
+var interim = regexp.MustCompile(`(?i)^\W*unknown\b.{0,40}?\bchecking by \d{1,2}:\d{2}`)
 
 // Send queues n in b's inbox and delivers it; queued reports it waits there even when delivering failed, as b's
 // hooks and Watch deliver it later.

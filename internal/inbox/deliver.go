@@ -135,7 +135,7 @@ func InputEmpty(capture string) bool {
 // per pasteGap. A batch that can't be pasted goes back to the inbox. A sent batch the coordinator hasn't shown
 // flightTimeout into a rest goes back too (Expire), for the paste, and is reported. A coordinator a rate limit
 // stopped (a boss under a boss, OptResumeAt) gets none while its resume is ahead (resumeAhead): its resume prompt's
-// hook hands them over.
+// hook hands them over. Only due notes start a delivery (Box.Due), which takes all that wait.
 // First the notes that the user is on an item ticked since go (WithdrawTicked); a failed lookup is reported, its note
 // still sent.
 func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
@@ -178,12 +178,17 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	if err != nil {
 		return err
 	}
-	done, sendErr := send(c, clk, b, a)
+	var expiredErr error
 	if expired {
 		// Its notes are back in the inbox: what the user was on may have ticked since
-		sendErr = errors.Join(fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout), sendErr,
+		expiredErr = errors.Join(fmt.Errorf("inbox: the batch sent over Claude's messaging socket went unshown %s into a rest: pasting it", flightTimeout),
 			b.Box.WithdrawTicked(listItem(c, clk.Now())))
 	}
+	if due, err := b.Box.Due(clk.Now(), !rest.IsZero()); !due || err != nil {
+		return errors.Join(expiredErr, err)
+	}
+	done, sendErr := send(c, clk, b, a)
+	sendErr = errors.Join(expiredErr, sendErr)
 	if done {
 		return nil
 	}
