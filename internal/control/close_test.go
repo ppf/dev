@@ -2,11 +2,16 @@ package control
 
 import (
 	"cmp"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 // prDelivered looks the PR/MR up by commit in origin's repository, through fake gh and glab on PATH that log
@@ -220,5 +225,93 @@ func TestDeliveredNoOrigin(t *testing.T) {
 	git(root, "checkout", "-q", "--detach")
 	if _, err := Delivered(wt); err == nil || !strings.Contains(err.Error(), "no branch checked out") {
 		t.Errorf("detached main checkout: Delivered err = %v; want no branch checked out", err)
+	}
+}
+
+// markStart records that dev starts boss now on the server at socket.
+func markStart(t *testing.T, socket, boss string) {
+	t.Helper()
+	if err := sidebar.MarkBossStart(tmux.NewFake(func([]string) (string, error) { return socket, nil }), boss); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A worker whose starter tag names no live boss closes only when that starter is surely closed.
+func TestStarterClosed(t *testing.T) {
+	const socket = "/tmp/tmux-1/default"
+	type live struct{ name, id, project, herd string }
+	other := live{"boss-b", "$3", "b", "1"}
+	after, before := time.Now().Add(time.Hour), time.Now().Add(-time.Hour)
+	closed := sidebar.Ended{Session: "boss-a", Boss: true, Socket: socket, At: after}
+	for _, tt := range []struct {
+		name, starter string
+		outside       bool
+		sessions      []live
+		record        *sidebar.Ended
+		unmarked      bool   // no start of the starter recorded, else now
+		want          string // "" for closable
+	}{
+		{name: "nobody started it"},
+		{name: "session id gone", starter: "$9", sessions: []live{other}},
+		{name: "session id runs, renamed", starter: "$3", sessions: []live{other}, want: "started by boss-b, which runs"},
+		{name: "boss closed", starter: "boss-a", sessions: []live{other, {"manager", "$4", "manager", "1"}}, record: &closed},
+		{name: "manager closed", starter: "manager", sessions: []live{other}, record: &sidebar.Ended{Session: "manager", Boss: true, Socket: socket, At: after}},
+		{name: "boss running again", starter: "boss-a", sessions: []live{{"boss-a", "$5", "a", "1"}}, record: &closed, want: "which runs"},
+		{name: "boss restored, not marked yet", starter: "boss-a", sessions: []live{{"boss-a", "$5", "", ""}}, record: &closed, want: "which runs"},
+		{name: "boss renamed", starter: "boss-a", sessions: []live{{"mine", "$5", "a", "1"}}, record: &closed, want: "may be the renamed boss mine"},
+		{name: "boss gone without a close", starter: "boss-a", want: "no record of its close"},
+		{name: "boss closed, reopened, then gone", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Boss: true, Socket: socket, At: before}, want: "no record of its close"},
+		{name: "boss's last start unknown", starter: "boss-a", record: &closed, unmarked: true, want: "no record of when it last started"},
+		{name: "a plain session of its name closed", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Socket: socket, At: after}, want: "no record of its close"},
+		{name: "closed on another server", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Boss: true, Socket: "/tmp/other", At: after}, want: "no record of its close"},
+		{name: "outside tmux, its boss runs unmarked", starter: "boss-a", outside: true, sessions: []live{{"boss-a", "$5", "", ""}}, want: "which runs"},
+		{name: "started outside tmux", starter: "boss-a", outside: true, record: &closed, want: "by a coordinator outside tmux"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := t.TempDir()
+			t.Setenv("XDG_STATE_HOME", state)
+			if tt.record != nil {
+				dir := filepath.Join(state, "dev", "archive", "boss-a")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				data, _ := json.Marshal(tt.record)
+				if err := os.WriteFile(filepath.Join(dir, "session.json"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !tt.unmarked {
+				markStart(t, socket, tt.starter)
+			}
+			c := tmux.NewFake(func([]string) (string, error) {
+				rows := tmux.FormatRow("w", "$1", "a", "", socket)
+				for _, s := range tt.sessions {
+					rows += tmux.FormatRow(s.name, s.id, s.project, s.herd, socket)
+				}
+				return rows, nil
+			})
+			err := starterClosed(c, Agent{Session: "w", starter: tt.starter, Outside: tt.outside})
+			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+// An archive record that can't be read is named in the refusal: it may be the close looked for.
+func TestStarterClosedUnread(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	record := filepath.Join(state, "dev", "archive", "boss-a", "session.json")
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	markStart(t, "/tmp/tmux-1/default", "boss-a")
+	c := tmux.NewFake(func([]string) (string, error) { return tmux.FormatRow("w", "$1", "a", "", "/tmp/tmux-1/default"), nil })
+	if err := starterClosed(c, Agent{Session: "w", starter: "boss-a"}); err == nil || !strings.Contains(err.Error(), record) {
+		t.Errorf("err = %v, want it to name %s", err, record)
 	}
 }

@@ -670,6 +670,9 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+// VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
+const VersionEnv = "DEV_BOSS_VERSION"
+
 // InAgent reports running under an agent: Claude Code ($CLAUDECODE) or one dev started (MarkerEnv).
 func InAgent() bool {
 	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != ""

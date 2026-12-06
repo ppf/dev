@@ -233,6 +233,20 @@ func Briefs(open []Thread, session string) []string {
 	return out
 }
 
+// FreshThreads are open's threads active within staleThread of now; left is a sentence counting the others, "" for none.
+func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
+	for _, t := range open {
+		newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
+		if now.Sub(time.Unix(newest.At, 0)) <= staleThread {
+			fresh = append(fresh, t)
+		}
+	}
+	if n := len(open) - len(fresh); n > 0 {
+		left = fmt.Sprintf("%d idle over 24 h left out: dev agent messages lists them.", n)
+	}
+	return fresh, left
+}
+
 // answerOpenThreads heads a list of open threads.
 const answerOpenThreads = `Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); ` +
 	`one waiting on the other boss: ask again or close it.`
@@ -240,7 +254,7 @@ const answerOpenThreads = `Answer or close each on your turn: dev agent reply <i
 var prRef = regexp.MustCompile(`\bPR #\d+|\b[a-z][\w.-]*#\d+`)
 
 // LastSessionText is boss's last-session file: what its session f did, how it ended, its workers (unread: the archive
-// records not read), messages and the threads it left open.
+// records not read), messages and the threads it left open (FreshThreads).
 func LastSessionText(boss, how string, f todo.SessionFacts, workers []Worker, unread error, msgs []Msg, open []Thread) string {
 	at := func(t int64) string { return time.Unix(t, 0).Format("02.01 15:04") }
 	var b strings.Builder
@@ -354,11 +368,15 @@ func LastSessionText(boss, how string, f todo.SessionFacts, workers []Worker, un
 	none(len(msgs))
 
 	section("Open threads")
-	if len(open) > 0 {
+	fresh, left := FreshThreads(open, time.Unix(f.End, 0))
+	if len(fresh) > 0 {
 		line(answerOpenThreads)
 	}
-	for _, brief := range Briefs(open, boss) {
+	for _, brief := range Briefs(fresh, boss) {
 		line("- %s", brief)
+	}
+	if left != "" {
+		line("%s", left)
 	}
 	none(len(open))
 
@@ -387,7 +405,7 @@ func oneLine(s string) string {
 }
 
 const (
-	// staleThread is how long an open thread idles before the manager's start leaves it out.
+	// staleThread is how long an open thread idles before FreshThreads leaves it out.
 	staleThread = 24 * time.Hour
 	// recentClosed is how far back the manager's start names the bosses it closed.
 	recentClosed = 24 * time.Hour
