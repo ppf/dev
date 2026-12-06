@@ -106,7 +106,10 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 	var quota *selector.QuotaSnapshot
 	if useQuota && minPct >= 0 {
 		stateDir, _ := config.StateDir()
-		quota = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed})
+		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed})
+		if err != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy quota not fully read: %v\n", err)
+		}
 	}
 	return selectorContext{
 		project:      p,

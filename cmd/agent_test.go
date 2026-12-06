@@ -311,6 +311,31 @@ func TestCodexHooked(t *testing.T) {
 	}
 }
 
+func TestAgentPickUnknownAgyQuota(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	stubs := t.TempDir()
+	t.Setenv("PATH", stubs)
+	withConfig(t, `[[project]]
+name = "pilot"
+path = "/pilot"
+agents = ["agy"]
+`)
+	for _, tt := range []struct{ script, why string }{
+		{"exit 7", "exit status 7"},
+		{"echo not logged in >&2; exit 1", "exit status 1: not logged in"},
+		{"echo unexpected-output", "could not parse agy usage output"},
+	} {
+		if err := os.WriteFile(filepath.Join(stubs, "agy"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
+		if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") ||
+			!strings.Contains(stderr, "agy quota not fully read") || !strings.Contains(stderr, tt.why) {
+			t.Errorf("pick with %q = %q, stderr %q, err %v", tt.script, out, stderr, err)
+		}
+	}
+}
+
 func TestAgentKind(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
