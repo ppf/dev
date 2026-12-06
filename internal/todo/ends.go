@@ -24,7 +24,7 @@ const (
 const DoneByDev = "dev"
 
 // OptVersion is the coordinator pane option holding "<unix> <dev version>" of its Claude's last fresh start
-// (SessionStart startup): the restart rule's state. A coordinator without it counts as not restarted.
+// (SessionStart startup), the version of the dev that started it (agent.VersionEnv): the restart rule's state. A coordinator without it counts as not restarted.
 const OptVersion = "@dev_version"
 
 // semver is a dev version: vMAJOR.MINOR.PATCH, a pre-release (a Go pseudo-version too) and build after.

@@ -16,7 +16,7 @@ import (
 // $STUB_DIR/start-<n>.json, transcript $STUB_DIR/s<n>.jsonl), an empty input box drawn before each SessionStart and
 // turn-end hook, and the files dev asks for copied from $STUB_DIR: save.md as the handoff, fix.md on a handoff fix,
 // proof.md as the proof, proof-fix.md on a proof fix (a missing source writes nothing); with $STUB_DIR/noclear there
-// it ignores /clear. On the save prompt it runs $STUB_DIR/on-save if there; with $STUB_DIR/decide there, a turn ends
+// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late. On the save prompt it runs $STUB_DIR/on-save if there; with $STUB_DIR/decide there, a turn ends
 // on a permission prompt.
 func clearStub(t *testing.T, dir string) string {
 	t.Helper()
@@ -37,6 +37,7 @@ while IFS= read -r line; do
 		hook clear SessionEnd
 		n=$((n + 1))
 		box
+		[ -f "$STUB_DIR/slow" ] && sleep 4
 		hook idle SessionStart clear
 		continue
 	fi
@@ -290,6 +291,7 @@ func TestAgentClear(t *testing.T) {
 		proof := strings.Replace(proof, "\n\n## Open asks", "\n3. Leaves at 18:00. confirmed: said\n\n## Open asks", 1)
 		write(appDir, "proof.md", strings.Replace(proof, "2. v2 ready. unconfirmed\n", "", 1))
 		write(appDir, "proof-fix.md", proof)
+		write(appDir, "slow", "")
 		facts := filepath.Join(tmp, "facts.md")
 		writeFile(t, facts, "1. The user leaves at 18:00. confirmed: said\n")
 		out, e, st := dev(manager, "agent", "clear", "boss-app", "--facts", facts)

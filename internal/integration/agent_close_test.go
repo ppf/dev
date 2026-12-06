@@ -254,15 +254,43 @@ func TestAgentClose(t *testing.T) {
 		}
 		check(t, tt.name+" worktree removed", boolStr(strings.Contains(git(t, root, "worktree", "list"), wt)), "0")
 	}
+	// So does one whose starter is closed: a session's id no session has, or a boss dev closed
+	d.T("new-session", "-d", "-s", "manager", "sleep 600")
+	d.T("set-option", "-t", "=manager:", "@dev_herd", "1")
+	worker("orphan-id", false, "idle", idle)
+	d.T("set-option", "-t", "=orphan-id:", "@dev_started_by", "$999")
+	worker("orphan-boss", false, "idle", idle)
+	d.T("new-session", "-d", "-s", "boss-gone", "sleep 600")
+	d.T("set-option", "-t", "=boss-gone:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-gone:", "@project", "gone",
+		";", "set-option", "-t", "=boss-gone:", "@dev_started_by", "manager", ";", "set-option", "-t", "=orphan-boss:", "@dev_started_by", "boss-gone")
+	if out, err := devCmd(d.T("display", "-t", "=boss-gone:", "-p", "#{pane_id}"), idle, "state", "idle"); err != nil {
+		t.Fatalf("❌ dev state idle: %v\n%s", err, out)
+	}
+	if out, err := devCmd(coord, "", "agent", "close", "orphan-boss"); err == nil || !strings.Contains(out, `was started by "boss-gone"`) {
+		t.Errorf("❌ close of a live boss's worker = %v, %q; want it refused", err, out)
+	}
+	// Untagged for the close: the manager closes no boss with workers left, the sidebar's × does
+	d.T("set-option", "-u", "-t", "=orphan-boss:", "@dev_started_by")
+	if out, err := devCmd(d.T("display", "-t", "=manager:", "-p", "#{pane_id}"), "", "agent", "close", "boss-gone"); err != nil {
+		t.Fatalf("❌ close boss-gone: %v\n%s", err, out)
+	}
+	d.T("set-option", "-t", "=orphan-boss:", "@dev_started_by", "boss-gone")
+	for _, tt := range []struct{ name, from string }{{"orphan-id", coord}, {"orphan-boss", ""}} {
+		if out, err := devCmd(tt.from, "", "agent", "close", tt.name); err != nil {
+			t.Errorf("❌ close %s: %v\n%s", tt.name, err, out)
+		}
+	}
+	worker("missing-boss", false, "idle", idle)
+	d.T("set-option", "-t", "=missing-boss:", "@dev_started_by", "boss-never-closed")
+	if out, err := devCmd(coord, "", "agent", "close", "missing-boss"); err == nil || !strings.Contains(out, "recorded no close of it since") {
+		t.Errorf("❌ close of a missing boss's worker = %v, %q; want it refused", err, out)
+	}
 	// Its delivered checks still apply, and a started worker or a boss isn't closable from a plain terminal
 	writeFile(t, filepath.Join(worker("unowned-dirty", false, "idle", idle), ".gitignore"), "changed")
 	worker("unowned-boss", false, "idle", idle)
 	d.T("set-option", "-t", "=unowned-boss:", "@dev_herd", "1")
 	worker("other-plain", true, "idle", idle)
-	worker("orphan", false, "idle", idle)
-	d.T("set-option", "-t", "=orphan:", "@dev_started_by", "$999")
 	for _, tt := range []struct{ name, from, want string }{
-		{"orphan", coord, "started by a session that is gone"},
 		{"unowned-dirty", "", "has uncommitted changes to tracked files"},
 		{"other-plain", "", "run it inside tmux"},
 		{"unowned-boss", "", "run it inside tmux"},

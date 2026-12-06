@@ -19,6 +19,7 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/ptywrap"
+	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -613,9 +614,11 @@ func posixShell(shell string) bool {
 	return slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, filepath.Base(shell))
 }
 
-// viaLoginShell is argv run by shell as an interactive login shell in dir, with agent.MarkerEnv set to kind.
+// viaLoginShell is argv run by shell as an interactive login shell in dir, with agent.VersionEnv set to this dev's
+// version and agent.MarkerEnv to kind.
 func viaLoginShell(shell, dir, kind string, argv []string) []string {
-	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && export " + agent.MarkerEnv + "=" + kind + " && exec " + tmux.ShellJoin(argv...)}
+	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && export " + agent.VersionEnv + "=" + tmux.ShellJoin(selfreload.Version()) +
+		" && export " + agent.MarkerEnv + "=" + kind + " && exec " + tmux.ShellJoin(argv...)}
 }
 
 // coordinatorSettings is the coordinator's --settings: a SessionStart hook on a compaction running exe's dev state, which

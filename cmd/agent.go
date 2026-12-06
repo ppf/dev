@@ -1059,10 +1059,12 @@ func newAgentCloseCmd() *cobra.Command {
 	var ifFree string
 	cmd := &cobra.Command{
 		Use:   "close <target>",
-		Short: "Close a finished worker this session (or --boss's) started, or nobody did: kill its session, remove its worktree and branch",
+		Short: "Close a finished worker this session (or --boss's) started, or nobody running did: kill its session, remove its worktree and branch",
 		Long: `Close a worker this session (or --boss's) started with dev agent start, once its work is delivered. A worker nobody
-started (from a plain terminal or the desktop app) is closed by any coordinator, or from a plain terminal; one another
-session started (or whose starter is gone) is refused. From a plain terminal, clients watching it are detached.
+started (from a plain terminal or the desktop app) is closed by any coordinator, or from a plain terminal, and so is one whose starter
+is closed: a session gone, or a boss dev recorded the close of since the worker's start. One another running session
+started is refused, and one whose boss is missing without a recorded close, or may be running renamed. From a plain
+terminal, clients watching it are detached.
 Refused, naming the failed check, unless the worker is idle (or waiting only because it sat idle), its worktree has
 no changes to tracked files and its HEAD is in origin's default branch (fetched first; without an origin remote, the
 branch checked out in the main checkout), or is the head commit of a PR (gh) or MR (glab) found through origin's
@@ -1081,7 +1083,7 @@ manager a boss of its that rested long enough with no workers and no open asks (
 --help), which the manager closes itself with the command the note names: --if-free <stretch> also refuses unless the
 boss still rests in that idle stretch (no turn since), with no workers, no open ask on its list and no question of
 its last turn unanswered. It prints the
-open message threads it leaves (--json: open_threads).`,
+open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if force && !local {
@@ -1100,7 +1102,7 @@ open message threads it leaves (--json: open_threads).`,
 				return err
 			}
 			if pane == "" && (a.StartedBy != "" || a.Boss) {
-				return errors.New("close only closes workers of the session it runs in (or ones nobody started): run it inside tmux, or pass --boss <session>")
+				return errors.New("close only closes workers of the session it runs in (or ones nobody running started): run it inside tmux, or pass --boss <session>")
 			}
 			if a.Outside && !outsideBoss(boss) {
 				return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
@@ -1181,9 +1183,13 @@ func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent,
 		fmt.Fprintf(out, "Its open threads aren't listed (%v): check dev agent messages\n", openErr)
 	}
 	if len(open) > 0 {
+		fresh, left := inbox.FreshThreads(open, time.Now())
 		fmt.Fprintln(out, "Open threads it left (in its last-session file; a reply to it is refused until it starts again):")
-		for _, line := range done.OpenThreads {
+		for _, line := range inbox.Briefs(fresh, a.Session) {
 			fmt.Fprintf(out, "- %s\n", line)
+		}
+		if left != "" {
+			fmt.Fprintln(out, left)
 		}
 	}
 	return nil

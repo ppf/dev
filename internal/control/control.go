@@ -56,8 +56,8 @@ type Agent struct {
 	CostError     string   `json:"cost_error,omitempty"`
 	// StartedBy is the session whose coordinator started this one with `dev agent start`; "" otherwise.
 	StartedBy string `json:"started_by,omitempty"`
-	// starterGone: it has a starter tag, but no live session answers to it.
-	starterGone bool
+	// starter is its starter tag (sidebar.Starter) when StartedBy found no live boss or session for it: see starterClosed.
+	starter string
 	// Boss marks a `dev boss` coordinator session.
 	Boss bool `json:"boss,omitempty"`
 	// Outside marks a worker a coordinator outside tmux started for StartedBy (dev agent start --boss).
@@ -243,8 +243,11 @@ func list(c *tmux.Client) ([]Agent, error) {
 		sessions = append(sessions, s)
 		ag := Agent{
 			Session: r.Session, Pane: a.Pane.ID, Label: a.Label, State: a.State,
-			Project: r.Project, Path: a.Pane.Path, StartedBy: names[r.StartedBy], starterGone: r.StartedBy != "" && names[r.StartedBy] == "", Boss: r.Herd != "",
+			Project: r.Project, Path: a.Pane.Path, StartedBy: names[r.StartedBy], Boss: r.Herd != "",
 			Outside: r.Outside != "", Model: r.Model, Effort: r.Effort, HideCost: sidebar.CostHidden(r.CostOpt),
+		}
+		if ag.StartedBy == "" {
+			ag.starter = r.StartedBy
 		}
 		ag.Deciding = agent.Deciding(a.State, byID[a.Pane.ID].WaitingFor)
 		if p := byID[a.Pane.ID]; p.Question != "" {
@@ -530,20 +533,20 @@ func Wait(c *tmux.Client, clk Clock, pane string, timeout time.Duration, done fu
 	if st.Trusted() == "" {
 		return st, errNoState
 	}
-	return poll(c, clk, pane, timeout, func(st Status, _ time.Duration) (bool, error) { return done(st), nil })
+	return poll(c, clk, pane, timeout, nil, func(st Status, _ time.Duration) (bool, error) { return done(st), nil })
 }
 
 // lostGrace is how long the state may go untrusted before a wait gives up (errGone): /clear unsets it
-// until the next SessionStart.
+// until the next SessionStart's hook is done, which PromptWait's own /clear waits longer for.
 const lostGrace = 3 * time.Second
 
 // screenEvery is how often poll checks the pane's screen (ReadChecked) instead of only its state.
 const screenEvery = time.Second
 
 // poll reads pane's status until check is done or fails, the state stays untrusted for lostGrace
-// (errGone), or timeout passes (ErrTimeout); check also gets the time since polling started. Every
+// (errGone; not while clearing, when given, reports true), or timeout passes (ErrTimeout); check also gets the time since polling started. Every
 // screenEvery it reads it with ReadChecked, so a turn ended by Esc doesn't stay working.
-func poll(c *tmux.Client, clk Clock, pane string, timeout time.Duration, check func(Status, time.Duration) (bool, error)) (Status, error) {
+func poll(c *tmux.Client, clk Clock, pane string, timeout time.Duration, clearing func(Status) bool, check func(Status, time.Duration) (bool, error)) (Status, error) {
 	start := clk.Now()
 	var lost time.Time
 	checked := start
@@ -566,7 +569,7 @@ func poll(c *tmux.Client, clk Clock, pane string, timeout time.Duration, check f
 			lost = time.Time{}
 		case lost.IsZero():
 			lost = now
-		case now.Sub(lost) >= lostGrace:
+		case now.Sub(lost) >= lostGrace && (clearing == nil || !clearing(st)):
 			return st, errGone
 		}
 		if elapsed >= timeout {
@@ -796,7 +799,9 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 		cmd = &command{text: text}
 	}
 	running := false
-	return poll(c, clk, pane, timeout, func(st Status, elapsed time.Duration) (bool, error) {
+	// Its start hook may take longer than lostGrace; stall bounds it while the agent still runs in the pane
+	clearing := func(st Status) bool { return reset && st.Command == before.Command }
+	return poll(c, clk, pane, timeout, clearing, func(st Status, elapsed time.Duration) (bool, error) {
 		picked := st.Prompts != before.Prompts
 		if reset {
 			picked = st.Session != "" && st.Session != before.Session

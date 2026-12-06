@@ -633,14 +633,19 @@ func TestBossHookHandoffListError(t *testing.T) {
 	}
 }
 
-// A coordinator's fresh start (startup, not clear or resume) records the dev version it started on; with
+// A coordinator's fresh start (startup, not clear or resume) records the version of the dev that started it; with
 // every coordinator restarted on it, a restart:<version> item ticks by dev at that start, its boss told in its list.
 func TestBossHookStartVersion(t *testing.T) {
-	old := devVersion
-	devVersion = func() string { return "v0.93.0" }
-	t.Cleanup(func() { devVersion = old })
-	for _, source := range []string{"startup", "clear", "resume"} {
-		t.Run(source, func(t *testing.T) {
+	for _, tt := range []struct{ name, source, started, want string }{
+		{"startup", "startup", "v0.93.0", "v0.93.0"},
+		{"started by an older dev than the hook's", "startup", "v0.92.0", "v0.92.0"},
+		{"started by a dev that passes no version", "startup", "", "unknown"},
+		{"clear", "clear", "v0.93.0", ""},
+		{"resume", "resume", "v0.93.0", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv(agent.VersionEnv, tt.started)
+			source := tt.source
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			version := ""
 			c := tmux.NewFake(func(args []string) (string, error) {
@@ -686,11 +691,11 @@ func TestBossHookStartVersion(t *testing.T) {
 				}
 				return
 			}
-			if sec, err := strconv.ParseInt(at, 10, 64); err != nil || time.Since(time.Unix(sec, 0)) > time.Minute || v != "v0.93.0" {
-				t.Errorf("❌ recorded %q, want <now> v0.93.0", version)
+			if sec, err := strconv.ParseInt(at, 10, 64); err != nil || time.Since(time.Unix(sec, 0)) > time.Minute || v != tt.want {
+				t.Errorf("❌ recorded %q, want <now> %s", version, tt.want)
 			}
-			if !ticked || strings.Contains(out, "\n1. Restart") {
-				t.Errorf("❌ start list %q: want the restart item ticked and told", out)
+			if want := tt.want == "v0.93.0"; ticked != want {
+				t.Errorf("❌ start list %q: restart item ticked %v, want %v", out, ticked, want)
 			}
 		})
 	}

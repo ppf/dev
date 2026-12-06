@@ -592,6 +592,36 @@ func TestWait(t *testing.T) {
 	}
 }
 
+// /clear's start hook may keep the state unset past lostGrace: PromptWait waits up to stall for the new session while
+// the agent still runs in the pane.
+func TestPromptWaitClearSlowHook(t *testing.T) {
+	with := func(state, session string) Status {
+		st := status(state, "1")
+		st.Session = session
+		return st
+	}
+	before, unset := with("idle", "s0"), Status{Command: "claude"}
+	slow := append([]Status{before}, slices.Repeat([]Status{unset}, int(2*lostGrace/pollInterval))...)
+	exited := Status{Command: "zsh"}
+	for _, tt := range []struct {
+		name     string
+		statuses []Status
+		err      error
+	}{
+		{"hook slower than lostGrace", append(slow, with("idle", "s1")), nil},
+		{"new session never recorded", []Status{before, unset}, ErrStalled},
+		{"agent exits", []Status{before, exited}, errGone},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &promptRig{statuses: tt.statuses}
+			st, err := PromptWait(r.client(), fakeClock(), "%1", "/clear", 10*time.Second, time.Minute)
+			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" {
+				t.Errorf("session %q, err %v; want %v", st.Session, err, tt.err)
+			}
+		})
+	}
+}
+
 func TestSendKeys(t *testing.T) {
 	r := &promptRig{}
 	if err := SendKeys(r.client(), "%1", []string{"Esc", "shift+tab", "1", ";", "é"}); err != nil {
