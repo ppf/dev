@@ -988,6 +988,9 @@ func ClaudeCommand(command string) bool {
 // AgyCommand reports a pane running agy, Antigravity's CLI.
 func AgyCommand(command string) bool { return command == Agy }
 
+// CodexCommand reports a pane running codex (or a versioned codex-* binary).
+func CodexCommand(command string) bool { return isCodex(command) }
+
 func isCodex(command string) bool {
 	return command == "codex" || strings.HasPrefix(command, "codex-")
 }

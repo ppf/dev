@@ -24,11 +24,14 @@ import (
 const DefaultMinRemainingPct = 10
 
 const (
-	quotaCacheFile    = "quota-cache.json"
-	quotaCacheTTL     = 5 * time.Minute
-	claudeRateWindow  = 15 * time.Minute
-	agyUsageTimeout   = 5 * time.Second
-	maxRolloutReadEnd = 256 * 1024
+	quotaCacheFile      = "quota-cache.json"
+	codexQuotaCacheFile = "codex-quota-cache.json"
+	quotaCacheTTL       = 5 * time.Minute
+	claudeRateWindow    = 15 * time.Minute
+	codexRateCooldown   = 15 * time.Minute
+	agyUsageTimeout     = 5 * time.Second
+	codexUsageTimeout   = 5 * time.Second
+	maxRolloutReadEnd   = 256 * 1024
 )
 
 // PoolQuota records the tightest remaining quota window known for one agent pool.
@@ -84,11 +87,12 @@ type QuotaReader struct {
 	Allowed   []string // non-empty restricts probing to pools allowed for the project
 	Now       time.Time
 	RunAgy    func(context.Context) ([]byte, error)
+	RunCodex  func(context.Context, string) ([]byte, error)
 }
 
 // ReadQuota gathers the 4-pool quota snapshot ("claude", "codex", "agy-gemini", "agy-claude").
 // When Allowed is non-empty, only pools for allowed agents are probed so Claude-only projects never invoke agy usage
-// or scan Codex session logs. On an agy read error, the available quotas are still returned.
+// or query Codex. On an agy read error, the available quotas are still returned.
 func ReadQuota(ctx context.Context, r QuotaReader) (*QuotaSnapshot, error) {
 	now := r.Now
 	if now.IsZero() {
@@ -103,7 +107,7 @@ func ReadQuota(ctx context.Context, r QuotaReader) (*QuotaSnapshot, error) {
 		return len(r.Allowed) == 0 || slices.Contains(r.Allowed, a)
 	}
 	if probe("codex") {
-		if codexQ := readCodexQuota(r.CodexHome, now); codexQ.Known {
+		if codexQ := readCodexPool(ctx, r, now); codexQ.Known {
 			snap.Pools["codex"] = codexQ
 		}
 	}
@@ -123,10 +127,13 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	if r.StateDir != "" {
 		cachePath = filepath.Join(r.StateDir, quotaCacheFile)
 		if cached, ok := loadQuotaCache(cachePath, now); ok {
-			for _, pool := range []string{"agy-gemini", "agy-claude"} {
-				snap.Pools[pool] = cached.Pools[pool]
+			// A newer agy rate_limit event invalidates the cached snapshot so agy usage is re-queried live.
+			if hitTime, _ := latestRateLimit(r.StateDir, "agy", now); hitTime.IsZero() || !hitTime.After(cached.FetchedAt) {
+				for _, pool := range []string{"agy-gemini", "agy-claude"} {
+					snap.Pools[pool] = cached.Pools[pool]
+				}
+				return nil
 			}
-			return nil
 		}
 	}
 
@@ -391,14 +398,239 @@ func ParseCodexRollout(data []byte, now time.Time) (PoolQuota, error) {
 	}, nil
 }
 
+// ParseCodexRateLimits parses the result JSON of codex app-server's account/rateLimits/read RPC.
+func ParseCodexRateLimits(data []byte, now time.Time) (PoolQuota, error) {
+	var resp struct {
+		OrdinaryUsageAllowed *bool `json:"ordinaryUsageAllowed"`
+		RateLimits           *struct {
+			LimitID   string           `json:"limitId"`
+			Primary   *codexLiveWindow `json:"primary"`
+			Secondary *codexLiveWindow `json:"secondary"`
+		} `json:"rateLimits"`
+		RateLimitsByLimitID map[string]*struct {
+			LimitID   string           `json:"limitId"`
+			Primary   *codexLiveWindow `json:"primary"`
+			Secondary *codexLiveWindow `json:"secondary"`
+		} `json:"rateLimitsByLimitId"`
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return PoolQuota{}, fmt.Errorf("selector: codex live rate limits: %w", err)
+	}
+	snap := resp.RateLimitsByLimitID["codex"]
+	if snap == nil {
+		snap = resp.RateLimits
+	}
+	if snap == nil || (snap.Primary == nil && snap.Secondary == nil) {
+		if resp.OrdinaryUsageAllowed != nil && !*resp.OrdinaryUsageAllowed {
+			return PoolQuota{RemainingPct: 0, Source: "codex-live", Known: true}, nil
+		}
+		return PoolQuota{}, errors.New("selector: codex live rate limits has no windows")
+	}
+	type win struct {
+		rem     float64
+		resetAt *time.Time
+	}
+	var windows []win
+	for _, w := range []*codexLiveWindow{snap.Primary, snap.Secondary} {
+		if w == nil {
+			continue
+		}
+		var resetAt *time.Time
+		if w.ResetsAt != nil && *w.ResetsAt > 0 {
+			rt := time.Unix(*w.ResetsAt, 0)
+			if now.After(rt) {
+				windows = append(windows, win{rem: 100})
+				continue
+			}
+			resetAt = &rt
+		}
+		rem := clampPct(100 - w.UsedPercent)
+		windows = append(windows, win{rem: rem, resetAt: resetAt})
+	}
+	if len(windows) == 0 {
+		return PoolQuota{}, errors.New("selector: codex live rate limits has no windows")
+	}
+	tight := windows[0]
+	for _, w := range windows[1:] {
+		if w.rem < tight.rem || (w.rem == tight.rem && tight.resetAt == nil && w.resetAt != nil) {
+			tight = w
+		}
+	}
+	if resp.OrdinaryUsageAllowed != nil && !*resp.OrdinaryUsageAllowed {
+		tight.rem = 0
+	}
+	return PoolQuota{
+		RemainingPct: tight.rem,
+		Source:       "codex-live",
+		ResetAt:      tight.resetAt,
+		Known:        true,
+	}, nil
+}
+
+type codexLiveWindow struct {
+	UsedPercent float64 `json:"usedPercent"`
+	ResetsAt    *int64  `json:"resetsAt"`
+}
+
+func clampPct(rem float64) float64 {
+	if rem < 0 {
+		return 0
+	}
+	if rem > 100 {
+		return 100
+	}
+	return rem
+}
+
+// readCodexPool fetches live Codex rate limits via codex app-server (so a user-triggered Codex reset overrides
+// stale rollout files and earlier rate_limit logs), caching healthy reads briefly and falling back to selector.jsonl
+// and rollout logs when the live query is unavailable.
+func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota {
+	var hitTime time.Time
+	var rateQ PoolQuota
+	if r.StateDir != "" {
+		hitTime, rateQ = latestRateLimit(r.StateDir, "codex", now)
+	}
+	var cachePath string
+	if r.StateDir != "" {
+		cachePath = filepath.Join(r.StateDir, codexQuotaCacheFile)
+		if cached, ok := loadCodexCache(cachePath, now); ok {
+			if hitTime.IsZero() || !hitTime.After(cached.FetchedAt) {
+				return cached.Pools["codex"]
+			}
+		}
+	}
+
+	run := r.RunCodex
+	if run == nil {
+		run = defaultRunCodexRateLimits
+	}
+	cctx, cancel := context.WithTimeout(ctx, codexUsageTimeout)
+	defer cancel()
+	if raw, err := run(cctx, r.CodexHome); err == nil {
+		if liveQ, err := ParseCodexRateLimits(raw, now); err == nil && liveQ.Known {
+			// Only cache healthy reads so a user-triggered reset after depletion is picked up immediately.
+			if cachePath != "" && liveQ.RemainingPct >= DefaultMinRemainingPct {
+				_ = writeQuotaCache(cachePath, &QuotaSnapshot{
+					FetchedAt: now,
+					Pools:     map[string]PoolQuota{"codex": liveQ},
+				})
+			}
+			return liveQ
+		}
+	}
+
+	rolloutQ, rolloutMod := readCodexQuotaWithTime(r.CodexHome, now)
+	if rateQ.Known && (!rolloutQ.Known || !rolloutMod.After(hitTime) || rateQ.RemainingPct < rolloutQ.RemainingPct) {
+		return rateQ
+	}
+	return rolloutQ
+}
+
+func loadCodexCache(path string, now time.Time) (*QuotaSnapshot, bool) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	var snap QuotaSnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return nil, false
+	}
+	if snap.FetchedAt.IsZero() || now.Sub(snap.FetchedAt) > quotaCacheTTL || now.Before(snap.FetchedAt.Add(-time.Minute)) {
+		return nil, false
+	}
+	q, ok := snap.Pools["codex"]
+	if !ok || !q.Known || q.RemainingPct < DefaultMinRemainingPct {
+		return nil, false
+	}
+	if q.ResetAt != nil && !now.Before(*q.ResetAt) {
+		return nil, false
+	}
+	return &snap, true
+}
+
+// defaultRunCodexRateLimits queries codex app-server over stdio for live account/rateLimits/read.
+func defaultRunCodexRateLimits(ctx context.Context, codexHome string) ([]byte, error) {
+	cctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, "codex", "app-server", "--listen", "stdio://")
+	if codexHome != "" {
+		env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
+		cmd.Env = append(env, "CODEX_HOME="+codexHome)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	defer func() {
+		_ = stdin.Close()
+		cancel()
+		_ = cmd.Wait()
+	}()
+	const reqs = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"dev","version":"1.0"}}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"initialized"}` + "\n" +
+		`{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read"}` + "\n"
+	if _, err := stdin.Write([]byte(reqs)); err != nil {
+		return nil, err
+	}
+	sc := bufio.NewScanner(stdout)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		var msg struct {
+			ID     json.RawMessage `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(sc.Bytes(), &msg) != nil {
+			continue
+		}
+		if string(bytes.TrimSpace(msg.ID)) != "2" {
+			continue
+		}
+		if msg.Error != nil {
+			return nil, errors.New(msg.Error.Message)
+		}
+		if len(msg.Result) == 0 {
+			return nil, errors.New("codex account/rateLimits/read returned empty result")
+		}
+		return bytes.Clone(msg.Result), nil
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if cctx.Err() != nil {
+		return nil, cctx.Err()
+	}
+	if msg := strings.TrimSpace(stderr.String()); msg != "" {
+		return nil, fmt.Errorf("codex app-server exited without response: %s", msg)
+	}
+	return nil, errors.New("codex app-server exited without response")
+}
+
 func readCodexQuota(codexHome string, now time.Time) PoolQuota {
+	q, _ := readCodexQuotaWithTime(codexHome, now)
+	return q
+}
+
+func readCodexQuotaWithTime(codexHome string, now time.Time) (PoolQuota, time.Time) {
 	if codexHome == "" {
 		codexHome = os.Getenv("CODEX_HOME")
 	}
 	if codexHome == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return PoolQuota{}
+			return PoolQuota{}, time.Time{}
 		}
 		codexHome = filepath.Join(home, ".codex")
 	}
@@ -425,7 +657,7 @@ func readCodexQuota(codexHome string, now time.Time) PoolQuota {
 		return nil
 	})
 	if len(rollouts) == 0 {
-		return PoolQuota{}
+		return PoolQuota{}, time.Time{}
 	}
 	slices.SortFunc(rollouts, func(a, b fileMod) int {
 		if b.modTime.After(a.modTime) {
@@ -447,10 +679,10 @@ func readCodexQuota(codexHome string, now time.Time) PoolQuota {
 			continue
 		}
 		if q, err := ParseCodexRollout(data, now); err == nil {
-			return q
+			return q, r.modTime
 		}
 	}
-	return PoolQuota{}
+	return PoolQuota{}, time.Time{}
 }
 
 func readFileTail(path string, maxBytes int64) ([]byte, error) {
@@ -482,34 +714,64 @@ func readFileTail(path string, maxBytes int64) ([]byte, error) {
 	return buf, nil
 }
 
-// ClaudeQuota reports Claude quota as 0% during a short cooldown after a recent rate_limit event in selector.jsonl;
-// otherwise Known is false (fail-open). Reads only the tail of selector.jsonl.
+// ClaudeQuota reports Claude quota as 0% during a short cooldown after a recent Claude rate_limit event in
+// selector.jsonl; otherwise Known is false (fail-open). Reads only the tail of selector.jsonl.
 func ClaudeQuota(stateDir string, now time.Time) PoolQuota {
+	_, q := latestRateLimit(stateDir, "claude", now)
+	return q
+}
+
+// latestRateLimit finds the newest rate_limit event for agentName in selector.jsonl.
+// Legacy entries without Agent count as Claude (only Claude logged rate_limit before item #599).
+func latestRateLimit(stateDir, agentName string, now time.Time) (time.Time, PoolQuota) {
 	data, err := readFileTail(filepath.Join(stateDir, "selector.jsonl"), maxRolloutReadEnd)
 	if err != nil {
-		return PoolQuota{}
+		return time.Time{}, PoolQuota{}
 	}
-	var latestRateLimit time.Time
+	var latest *Entry
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" || !strings.Contains(line, `"rate_limit"`) {
 			continue
 		}
 		var e Entry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
+		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Event != "rate_limit" {
 			continue
 		}
-		if e.Event == "rate_limit" && e.Time.After(latestRateLimit) {
-			latestRateLimit = e.Time
+		match := e.Agent == agentName || (agentName == "claude" && e.Agent == "")
+		if !match {
+			continue
+		}
+		if latest == nil || e.Time.After(latest.Time) {
+			copyE := e
+			latest = &copyE
 		}
 	}
-	if !latestRateLimit.IsZero() && now.Sub(latestRateLimit) >= 0 && now.Sub(latestRateLimit) < claudeRateWindow {
-		until := latestRateLimit.Add(claudeRateWindow)
-		return PoolQuota{
+	if latest == nil {
+		return time.Time{}, PoolQuota{}
+	}
+	if latest.ResetAt != nil && !latest.ResetAt.IsZero() {
+		if now.Before(*latest.ResetAt) {
+			return latest.Time, PoolQuota{
+				RemainingPct: 0,
+				Source:       "selector.jsonl:rate_limit",
+				ResetAt:      latest.ResetAt,
+				Known:        true,
+			}
+		}
+		return latest.Time, PoolQuota{}
+	}
+	window := claudeRateWindow
+	if agentName == "codex" {
+		window = codexRateCooldown
+	}
+	if now.Sub(latest.Time) >= 0 && now.Sub(latest.Time) < window {
+		until := latest.Time.Add(window)
+		return latest.Time, PoolQuota{
 			RemainingPct: 0,
 			Source:       "selector.jsonl:rate_limit",
 			ResetAt:      &until,
 			Known:        true,
 		}
 	}
-	return PoolQuota{}
+	return latest.Time, PoolQuota{}
 }

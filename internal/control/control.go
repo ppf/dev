@@ -439,6 +439,12 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 			return ""
 		})
 	}
+	if agent.CodexCommand(st.Command) && st.Trusted() == agent.Working {
+		return checkInterrupted(c, pane, st, func(capture string) bool {
+			_, _, ok := screen.CodexRateLimit(capture)
+			return ok
+		})
+	}
 	if !agent.ClaudeCommand(st.Command) {
 		return st, nil
 	}
@@ -594,6 +600,9 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	if err := checkAgyBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
+	if err := checkCodexDialog(c, pane, st); err != nil {
+		return false, notSent{err}
+	}
 	claude := agent.ClaudeCommand(st.Command)
 	queued = st.Trusted() == agent.Working && claude
 	if queued && claude {
@@ -641,6 +650,22 @@ func checkAgyBox(c *tmux.Client, pane string, st Status) error {
 	}
 	if !screen.AgyBox(capture) {
 		return errors.New("agy's screen shows no input box: a dialog may be open; read it and answer with send-keys")
+	}
+	return nil
+}
+
+// checkCodexDialog refuses a Codex pane showing its "Approaching rate limits / Switch to ..." dialog so a prompt
+// isn't typed into the menu.
+func checkCodexDialog(c *tmux.Client, pane string, st Status) error {
+	if !agent.CodexCommand(st.Command) {
+		return nil
+	}
+	capture, err := c.Run("capture-pane", "-p", "-t", pane)
+	if err != nil {
+		return err
+	}
+	if screen.CodexRateLimitDialog(capture) {
+		return errors.New("codex is showing its rate-limit switch dialog: read it and answer with send-keys, or take over with dev agent start --from")
 	}
 	return nil
 }
@@ -776,6 +801,9 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 		return before, notSent{err}
 	}
 	if err := checkAgyBox(c, pane, before); err != nil {
+		return before, notSent{err}
+	}
+	if err := checkCodexDialog(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
 	// Claude Code's aliases of /clear too

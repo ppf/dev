@@ -18,7 +18,8 @@ var (
 	sonnetMedium = Option{"claude", "sonnet", "medium"}
 	haiku        = Option{"claude", "haiku", ""}
 	codexSol     = Option{"codex", "gpt-6.2-sol", "medium"}
-	codexAstra   = Option{"codex", "gpt-6.2-astra", "high"}
+	codexSolHigh = Option{"codex", "gpt-6.2-sol", "high"}
+	codexSolLow  = Option{"codex", "gpt-6.2-sol", "low"}
 	agyNeonMed   = Option{"agy", "gemini-4-neon-medium", ""}
 	agyNeonLow   = Option{"agy", "gemini-4-neon-low", ""}
 	agyHydMed    = Option{"agy", "gemini-4-hydrogen-medium", ""}
@@ -77,7 +78,9 @@ func TestResolveChoice(t *testing.T) {
 		override bool
 		wantErr  string
 	}{
-		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexAstra},
+		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexSolHigh},
+		{name: "codex alternative in hardest is sol high", req: Request{Kind: Hardest, Agents: both, Agent: "codex"}, want: codexSolHigh},
+		{name: "codex alternative in easy is sol low", req: Request{Kind: Easy, Agents: both, Agent: "codex"}, want: codexSolLow},
 		{name: "agy alternative inside the row (hydrogen)", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy", Model: "gemini-4-hydrogen-medium"}, want: agyHydMed},
 		{name: "agy alternative inside the row defaults to row first agy", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy"}, want: agyNeonMed},
 		{name: "claude alternative to the agy pick", req: Request{Kind: ScopedCode, Agents: both, Agent: "claude"}, want: sonnetMedium},
@@ -89,8 +92,8 @@ func TestResolveChoice(t *testing.T) {
 		{name: "model inside the row", req: Request{Kind: SkillRun, Model: "opus"}, want: opusMedium},
 		{name: "disallowed agent", req: Request{Kind: ScopedCode, Agent: "codex"}, wantErr: "doesn't allow codex"},
 		{name: "disallowed agent with override", req: Request{Kind: ScopedCode, Agent: "codex", Override: "user asked"}, wantErr: "doesn't allow codex"},
-		{name: "override inside the allow-list", req: Request{Kind: Notes, Agents: both, Agent: "codex", Model: "gpt-6.2-astra", Effort: "xhigh", Override: "user asked"},
-			want: Option{"codex", "gpt-6.2-astra", "xhigh"}, override: true},
+		{name: "override inside the allow-list", req: Request{Kind: Notes, Agents: both, Agent: "codex", Model: "gpt-6.2-sol", Effort: "xhigh", Override: "user asked"},
+			want: Option{"codex", "gpt-6.2-sol", "xhigh"}, override: true},
 		{name: "override fills the agent's row model", req: Request{Kind: ScopedCode, Agent: "claude", Effort: "high", Override: "fell short"},
 			want: Option{"claude", "sonnet", "high"}, override: true},
 		{name: "override with an agent the row lacks needs a model", req: Request{Kind: SkillRun, Agents: both, Agent: "agy", Override: "user asked"}, wantErr: "the skill-run row has no agy option"},
@@ -98,7 +101,7 @@ func TestResolveChoice(t *testing.T) {
 			want: Option{"agy", "gemini-4-hydrogen-high", ""}, override: true},
 		{name: "grok override starts on grok's own model", req: Request{Kind: Feature, Agents: []string{"grok"}, Agent: "grok", Override: "user asked"},
 			want: Option{"grok", "", ""}, override: true},
-		{name: "another agent's model without --agent", req: Request{Kind: Feature, Model: "gpt-6.2-astra", Override: "try it"}, wantErr: "--model gpt-6.2-astra is codex's, not claude's: pass --agent codex"},
+		{name: "another agent's model without --agent", req: Request{Kind: Feature, Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's: pass --agent codex"},
 		{name: "another agent's model with --agent", req: Request{Kind: Feature, Agent: "claude", Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's"},
 		{name: "override for a choice inside the row", req: Request{Kind: Feature, Agent: "claude", Model: "opus", Override: "why"}, wantErr: "inside the feature row"},
 		{name: "blank override", req: Request{Kind: Feature, Model: "fable", Override: "  "}, wantErr: "--override needs a reason"},
@@ -149,6 +152,14 @@ func TestTable(t *testing.T) {
 			if o.Effort != "" && !slices.Contains(efforts, o.Effort) {
 				t.Errorf("%s: option %v: effort not in %v", row.Kind, o, efforts)
 			}
+			if o.Model == "gpt-6.2-astra" || o.Model == "gpt-6-luna" {
+				t.Errorf("%s: banned model %s in Table", row.Kind, o.Model)
+			}
+		}
+	}
+	for _, o := range ReviewOptions {
+		if o.Model == "gpt-6.2-astra" || o.Model == "gpt-6-luna" {
+			t.Errorf("ReviewOptions: banned model %s", o.Model)
 		}
 	}
 }
@@ -254,10 +265,16 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, codexSol)
 	}
 
-	// Explicit --model or --effort without --agent still resolves against unfiltered row default even when that pool is low.
+	// Explicit --model without --agent falls back when its pool is out, unless --override is passed;
+	// --effort alone still resolves against unfiltered row default for row validation.
 	res, err = Resolve(Request{Kind: Feature, Agents: both, Model: "opus", Quota: qClaudeLow, Now: now})
-	if err != nil || res.Start != opusMedium || res.QuotaNote == "" {
-		t.Fatalf("explicit --model opus with low claude = %+v, err=%v; want start=%v with QuotaNote", res, err, opusMedium)
+	wantAgyOpus := Option{"agy", "claude-opus-5-5-medium", ""}
+	if err != nil || res.Start != wantAgyOpus || res.QuotaNote == "" {
+		t.Fatalf("explicit --model opus with low claude = %+v, err=%v; want fallback start=%v with QuotaNote", res, err, wantAgyOpus)
+	}
+	res, err = Resolve(Request{Kind: Feature, Agents: both, Model: "opus", Override: "keep claude cli", Quota: qClaudeLow, Now: now})
+	if err != nil || res.Start != opusMedium || res.Override != "keep claude cli" {
+		t.Fatalf("explicit --model opus with --override = %+v, err=%v; want start=%v with override", res, err, opusMedium)
 	}
 	res, err = Resolve(Request{Kind: Hardest, Agents: both, Effort: "medium", Quota: qClaudeLow, Now: now})
 	if err == nil || !strings.Contains(err.Error(), "claude opus medium is outside the hardest row") {
@@ -265,13 +282,175 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 	}
 }
 
+func TestSelectorFallbackOrder(t *testing.T) {
+	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
+	codexReset := time.Date(2026, 12, 7, 2, 29, 0, 0, time.UTC)
+	geminiReset := time.Date(2026, 12, 7, 7, 5, 0, 0, time.UTC)
+	both := []string{"codex", "agy"}
+
+	// Overridden table with codex first and claude listed before agy-gemini:
+	// fallback from codex must still choose Google (agy-gemini) before Claude.
+	codexFirstTbl, err := ApplyOverrides(Table, map[string][]string{
+		ScopedCode: {"codex:gpt-6.2-sol:medium", "claude:sonnet:medium", "agy:gemini-4-neon-medium"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrides: %v", err)
+	}
+
+	qAllLeft := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"codex":      {RemainingPct: 80, Known: true},
+			"agy-gemini": {RemainingPct: 70, Known: true},
+			"claude":     {RemainingPct: 90, Known: true},
+			"agy-claude": {RemainingPct: 95, Known: true},
+		},
+	}
+	qCodexOut := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
+			"agy-gemini": {RemainingPct: 70, Known: true},
+			"claude":     {RemainingPct: 90, Known: true},
+			"agy-claude": {RemainingPct: 95, Known: true},
+		},
+	}
+	qCodexAndGeminiOut := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
+			"agy-gemini": {RemainingPct: 4, ResetAt: &geminiReset, Known: true},
+			"claude":     {RemainingPct: 90, Known: true},
+			"agy-claude": {RemainingPct: 95, Known: true},
+		},
+	}
+
+	tests := []struct {
+		name      string
+		req       Request
+		wantStart Option
+		wantNote  []string
+		wantSkip  string // substring expected in FallbackLine when non-empty
+	}{
+		{
+			name:      "all left keeps default table pick for scoped-code",
+			req:       Request{Kind: ScopedCode, Agents: both, Quota: qAllLeft, Now: now},
+			wantStart: agyNeonMed,
+		},
+		{
+			name:      "all left keeps overridden codex first pick",
+			req:       Request{Kind: ScopedCode, Agents: both, Table: codexFirstTbl, Quota: qAllLeft, Now: now},
+			wantStart: codexSol,
+		},
+		{
+			name:      "codex first table: codex out falls back to gemini before claude",
+			req:       Request{Kind: ScopedCode, Agents: both, Table: codexFirstTbl, Quota: qCodexOut, Now: now},
+			wantStart: agyNeonMed,
+			wantSkip:  "codex",
+		},
+		{
+			name:      "codex first table: codex and gemini out falls back to claude",
+			req:       Request{Kind: ScopedCode, Agents: both, Table: codexFirstTbl, Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: sonnetMedium,
+			wantSkip:  "agy-gemini",
+		},
+		{
+			name:      "default scoped-code: codex and gemini out falls back to claude",
+			req:       Request{Kind: ScopedCode, Agents: both, Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: sonnetMedium,
+			wantSkip:  "agy-gemini",
+		},
+		{
+			name:      "default notes: codex and gemini out falls back to claude",
+			req:       Request{Kind: Notes, Agents: both, Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: sonnetMedium,
+			wantSkip:  "agy-gemini",
+		},
+		{
+			name:      "default easy: codex and gemini out falls back to claude",
+			req:       Request{Kind: Easy, Agents: both, Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: haiku,
+			wantSkip:  "agy-gemini",
+		},
+		{
+			name:      "named codex on feature when codex out falls back to gemini (not claude)",
+			req:       Request{Kind: Feature, Agents: both, Agent: "codex", Quota: qCodexOut, Now: now},
+			wantStart: Option{"agy", "gemini-4-neon-high", ""},
+			wantNote:  []string{"codex", "0%", "Dec 7 02:29"},
+			wantSkip:  "codex",
+		},
+		{
+			name:      "named codex on feature when codex and gemini out falls back to claude",
+			req:       Request{Kind: Feature, Agents: both, Agent: "codex", Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: opusMedium,
+			wantNote:  []string{"codex", "agy-gemini"},
+			wantSkip:  "agy-gemini",
+		},
+		{
+			name:      "named codex on scoped-code when codex out falls back to gemini",
+			req:       Request{Kind: ScopedCode, Agents: both, Agent: "codex", Quota: qCodexOut, Now: now},
+			wantStart: agyNeonMed,
+			wantNote:  []string{"codex"},
+			wantSkip:  "codex",
+		},
+		{
+			name:      "named codex on scoped-code when codex and gemini out falls back to claude",
+			req:       Request{Kind: ScopedCode, Agents: both, Agent: "codex", Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: sonnetMedium,
+			wantNote:  []string{"codex", "agy-gemini"},
+			wantSkip:  "codex",
+		},
+		{
+			name:      "named codex on codex-only project (no agy allowed) falls back to claude",
+			req:       Request{Kind: ScopedCode, Agents: []string{"codex"}, Agent: "codex", Quota: qCodexOut, Now: now},
+			wantStart: sonnetMedium,
+			wantNote:  []string{"codex"},
+			wantSkip:  "codex",
+		},
+		{
+			name:      "named codex with --no-quota (Quota nil) stays codex",
+			req:       Request{Kind: ScopedCode, Agents: both, Agent: "codex"},
+			wantStart: codexSol,
+		},
+		{
+			name:      "named codex with --override stays codex even when out",
+			req:       Request{Kind: ScopedCode, Agents: both, Agent: "codex", Override: "user wants codex", Quota: qCodexOut, Now: now},
+			wantStart: codexSol,
+			wantNote:  []string{"override", "codex"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := Resolve(tt.req)
+			if err != nil {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if res.Start != tt.wantStart {
+				t.Fatalf("Start = %v, want %v (pick=%v, note=%q, skipped=%+v)", res.Start, tt.wantStart, res.Pick, res.QuotaNote, res.Skipped)
+			}
+			for _, sub := range tt.wantNote {
+				if !strings.Contains(res.QuotaNote, sub) {
+					t.Errorf("QuotaNote = %q, want substring %q", res.QuotaNote, sub)
+				}
+			}
+			if tt.wantSkip != "" {
+				line := res.FallbackLine()
+				if !strings.Contains(line, tt.wantSkip) || strings.Contains(line, "\n") {
+					t.Errorf("FallbackLine() = %q, want one-line containing %q", line, tt.wantSkip)
+				}
+			}
+		})
+	}
+}
+
 func TestResolveReviewer(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	both := []string{"codex", "agy"}
 
-	// Claude author never receives Claude CLI or agy:claude-opus-5-5-medium; defaults to codex with no quota snapshot
+	// Claude author never receives Claude CLI or agy:claude-opus-5-5-medium; defaults to codex gpt-6.2-sol high with no quota snapshot
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: both})
-	if err != nil || res.Pick != (Option{"codex", "gpt-6.2-astra", "high"}) {
+	if err != nil || res.Pick != codexSolHigh {
 		t.Fatalf("review-of claude = %+v, %v", res, err)
 	}
 	for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
@@ -342,21 +521,43 @@ func TestResolveReviewer(t *testing.T) {
 		t.Fatalf("unknown pool wins = %+v, %v; want agy claude-opus-5-5-medium", res, err)
 	}
 
-	// Every candidate pool below threshold picks highest remaining %, breaking ties by ReviewOptions order, and sets QuotaNote.
+	// Claude code with both codex and agy-gemini out gets no Claude reviewer: returns error saying so and when the first pool resets.
+	codexReset := now.Add(2*time.Hour + 29*time.Minute) // 14:29
+	gemReset := now.Add(5*time.Hour + 5*time.Minute)    // 17:05
 	qAllRevLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"codex":      {RemainingPct: 4, Known: true},
-			"agy-gemini": {RemainingPct: 8, Known: true},
-			"claude":     {RemainingPct: 2, Known: true},
-			"agy-claude": {RemainingPct: 1, Known: true},
+			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
+			"agy-gemini": {RemainingPct: 8, ResetAt: &gemReset, Known: true},
+			"claude":     {RemainingPct: 100, Known: true},
+			"agy-claude": {RemainingPct: 100, Known: true},
 		},
 	}
 	res, err = ResolveReviewer(ReviewRequest{Author: "claude", Agents: both, Quota: qAllRevLow, Now: now})
-	if err != nil || res.Pick != (Option{"agy", "gemini-4-neon-high", ""}) || res.QuotaNote == "" {
-		t.Fatalf("all reviewer pools low = %+v, %v; want agy gemini-4-neon-high with QuotaNote", res, err)
+	if err == nil {
+		t.Fatalf("claude code with codex+gemini out picked %+v, want error", res)
 	}
-	// Tie on remaining % keeps the earlier option in ReviewOptions.
+	for _, want := range []string{"no cross-model reviewer", "anthropic", "first reset: codex at 14:29"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %q, want substring %q", err.Error(), want)
+		}
+	}
+
+	// Earliest reset wins when agy-gemini resets before codex.
+	earlyGem := now.Add(75 * time.Minute) // 13:15
+	qEarlyGem := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
+			"agy-gemini": {RemainingPct: 4, ResetAt: &earlyGem, Known: true},
+			"claude":     {RemainingPct: 100, Known: true},
+		},
+	}
+	if _, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: both, Quota: qEarlyGem, Now: now}); err == nil || !strings.Contains(err.Error(), "first reset: agy-gemini at 13:15") {
+		t.Fatalf("early gemini reset err = %v, want first reset: agy-gemini at 13:15", err)
+	}
+
+	// All candidate pools low without known reset times reports reset time unknown.
 	qTieLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
@@ -365,9 +566,8 @@ func TestResolveReviewer(t *testing.T) {
 			"agy-gemini": {RemainingPct: 5, Known: true},
 		},
 	}
-	res, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qTieLow, Now: now})
-	if err != nil || res.Pick != (Option{"claude", "opus", "medium"}) {
-		t.Fatalf("tie on remaining pct = %+v, %v; want earliest option claude opus medium", res, err)
+	if _, err := ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qTieLow, Now: now}); err == nil || !strings.Contains(err.Error(), "reset time unknown") {
+		t.Fatalf("all low without reset times err = %v, want reset time unknown", err)
 	}
 
 	// Author specified as agy:claude-opus-5-5-medium (even mixed-case) is treated as anthropic, never picking Claude CLI or agy-claude
@@ -386,5 +586,154 @@ func TestResolveReviewer(t *testing.T) {
 	// Claude-only project cannot cross-review Claude code
 	if _, err := ResolveReviewer(ReviewRequest{Author: "claude"}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer") {
 		t.Fatalf("claude-only review-of claude err = %v", err)
+	}
+}
+
+func TestAllowedModelsAndCaps(t *testing.T) {
+	both := []string{"codex", "agy"}
+	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
+	models := map[string][]string{
+		"codex": {"gpt-6.2-sol"},
+		"agy":   {"gemini-4-neon", "gemini-4-hydrogen"},
+	}
+
+	// Effort-suffix matching: gemini-4-neon covers -low to -xhigh, nothing else.
+	for _, tt := range []struct {
+		agent, model string
+		want         bool
+	}{
+		{"codex", "gpt-6.2-sol", true},
+		{"codex", "gpt-6.2-astra", false},
+		{"codex", "gpt-6-luna", false},
+		{"codex", "", false},
+		{"agy", "gemini-4-neon", true},
+		{"agy", "gemini-4-neon-low", true},
+		{"agy", "gemini-4-neon-medium", true},
+		{"agy", "gemini-4-neon-high", true},
+		{"agy", "gemini-4-neon-xhigh", true},
+		{"agy", "gemini-4-neon-something", false},
+		{"agy", "gemini-4-neon-max", false},
+		{"agy", "gemini-4-hydrogen-medium", true},
+		{"agy", "claude-opus-5-5-medium", false},
+		{"claude", "opus", true},   // claude not in models map -> open
+		{"claude", "fable", true},  // open
+		{"claude", "", true},       // open
+	} {
+		if got := ModelAllowed(models, tt.agent, tt.model); got != tt.want {
+			t.Errorf("ModelAllowed(%s, %q) = %v, want %v", tt.agent, tt.model, got, tt.want)
+		}
+	}
+
+	// ValidateModels: empty list or unknown agent is an error; unknown model is a warning, not an error.
+	if warns, err := ValidateModels(models, Table); err != nil || len(warns) != 0 {
+		t.Fatalf("ValidateModels(valid) = warns %v, err %v; want none", warns, err)
+	}
+	if _, err := ValidateModels(map[string][]string{"codex": {}}, Table); err == nil {
+		t.Error("ValidateModels(empty list): expected error")
+	}
+	if _, err := ValidateModels(map[string][]string{"bogus": {"x"}}, Table); err == nil {
+		t.Error("ValidateModels(unknown agent): expected error")
+	}
+	warns, err := ValidateModels(map[string][]string{"codex": {"gpt-6.2-sol", "gpt-99-unknown"}}, Table)
+	if err != nil || len(warns) != 1 || !strings.Contains(warns[0], "gpt-99-unknown") {
+		t.Fatalf("ValidateModels(unknown model) = warns %v, err %v; want 1 warning, nil error", warns, err)
+	}
+
+	// Off-list model is refused with message naming list and file, even with --override.
+	_, err = Resolve(Request{
+		Kind: Feature, Agents: both, Agent: "codex", Model: "gpt-6.2-astra", Override: "force",
+		Models: models, ModelsSource: "/etc/projects.toml",
+	})
+	if err == nil || !strings.Contains(err.Error(), "gpt-6.2-sol") || !strings.Contains(err.Error(), "/etc/projects.toml") {
+		t.Fatalf("off-list override err = %v; want list and file path", err)
+	}
+	_, err = Resolve(Request{
+		Kind: Feature, Agents: both, Agent: "agy", Model: "claude-opus-5-5-medium", Override: "force",
+		Models: models, ModelsSource: "/etc/projects.toml",
+	})
+	if err == nil || !strings.Contains(err.Error(), "gemini-4-neon") || !strings.Contains(err.Error(), "/etc/projects.toml") {
+		t.Fatalf("off-list agy claude override err = %v; want list and file path", err)
+	}
+
+	// Options off the model list are skipped as if not in the row (pick, fallback, and review).
+	hydrogenOnly := map[string][]string{"agy": {"gemini-4-hydrogen"}, "codex": {"gpt-6.2-sol"}}
+	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Models: hydrogenOnly, ModelsSource: "/p.toml"})
+	if err != nil || res.Pick != codexSol {
+		t.Fatalf("ScopedCode without neon = %+v, %v; want codex gpt-6.2-sol medium", res, err)
+	}
+	// Kind with no option left after filtering returns an error that says so.
+	if _, err := Resolve(Request{
+		Kind: SkillRun, Agents: both,
+		Models: map[string][]string{"claude": {"haiku"}}, ModelsSource: "/p.toml",
+	}); err == nil || !strings.Contains(err.Error(), "no option") || !strings.Contains(err.Error(), "/p.toml") {
+		t.Fatalf("kind with no option left err = %v; want error naming no option and file", err)
+	}
+	// Fallback never picks an off-list model (agy claude-opus-5-5-medium filtered out by agy=[neon, hydrogen]).
+	qClaudeOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"claude": {RemainingPct: 0, Known: true}}}
+	res, err = Resolve(Request{Kind: Feature, Agents: both, Models: models, Quota: qClaudeOut, Now: now})
+	if err != nil || res.Pick != codexSolHigh {
+		t.Fatalf("Feature with claude out and agy-claude off list = %+v, %v; want codex gpt-6.2-sol high", res, err)
+	}
+	// Review filters out off-list agy claude-opus-5-5-medium and falls back to agy gemini-4-neon-high.
+	res, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Models: models, Quota: qClaudeOut, Now: now})
+	if err != nil || res.Pick != (Option{"agy", "gemini-4-neon-high", ""}) {
+		t.Fatalf("review-of codex with claude out and agy-claude off list = %+v, %v; want agy gemini-4-neon-high", res, err)
+	}
+	// Review with no allowed models left returns error.
+	if _, err := ResolveReviewer(ReviewRequest{
+		Author: "claude", Agents: both,
+		Models: map[string][]string{"codex": {"gpt-other"}, "agy": {"gemini-other"}}, ModelsSource: "/p.toml",
+	}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer") {
+		t.Fatalf("review with no allowed models left = %v", err)
+	}
+
+	// Codex cap: 3 workers at once, 1 on Sol high.
+	capFull := &CodexCap{MaxWorkers: 3, MaxHigh: 1, Workers: []string{"dev-w1", "dev-w2", "dev-w3"}}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Agent: "codex", Models: models, CodexCap: capFull})
+	if err != nil || res.Start != agyNeonMed || !strings.Contains(res.FallbackLine(), "dev-w1, dev-w2, dev-w3") {
+		t.Fatalf("codex total cap fallback = %+v, %v; want agy gemini-4-neon-medium naming running workers", res, err)
+	}
+	// Total cap + Gemini out -> falls back to Claude.
+	qGemOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}}}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Agent: "codex", Models: models, Quota: qGemOut, Now: now, CodexCap: capFull})
+	if err != nil || res.Start != sonnetMedium || !strings.Contains(res.FallbackLine(), "dev-w1, dev-w2, dev-w3") {
+		t.Fatalf("codex total cap + gemini out = %+v, %v; want claude sonnet medium naming running workers", res, err)
+	}
+	// High cap (1/1 Sol high running, 1/3 total): feature/hardest fall back, scoped-code/easy still pick Codex.
+	capHigh := &CodexCap{MaxWorkers: 3, MaxHigh: 1, Workers: []string{"dev-feat"}, HighWorkers: []string{"dev-feat"}}
+	res, err = Resolve(Request{Kind: Feature, Agents: both, Agent: "codex", Models: models, CodexCap: capHigh})
+	if err != nil || res.Start != (Option{"agy", "gemini-4-neon-high", ""}) || !strings.Contains(res.FallbackLine(), "dev-feat") {
+		t.Fatalf("codex high cap on feature = %+v, %v; want agy gemini-4-neon-high naming dev-feat", res, err)
+	}
+	res, err = Resolve(Request{Kind: Hardest, Agents: both, Agent: "codex", Models: models, CodexCap: capHigh})
+	if err != nil || res.Start != opusHigh || !strings.Contains(res.FallbackLine(), "dev-feat") {
+		t.Fatalf("codex high cap on hardest = %+v, %v; want claude opus high naming dev-feat", res, err)
+	}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Agent: "codex", Models: models, CodexCap: capHigh})
+	if err != nil || res.Start != codexSol {
+		t.Fatalf("codex medium under total cap with 1 high running = %+v, %v; want codex gpt-6.2-sol medium", res, err)
+	}
+	res, err = Resolve(Request{Kind: Easy, Agents: both, Agent: "codex", Models: models, CodexCap: capHigh})
+	if err != nil || res.Start != codexSolLow {
+		t.Fatalf("codex low under total cap with 1 high running = %+v, %v; want codex gpt-6.2-sol low", res, err)
+	}
+	// Explicit --override still wins over cap when model is on the allowed list.
+	res, err = Resolve(Request{Kind: Feature, Agents: both, Agent: "codex", Override: "urgent", Models: models, CodexCap: capHigh})
+	if err != nil || res.Start != codexSolHigh || res.Override != "urgent" {
+		t.Fatalf("override over cap = %+v, %v; want codex gpt-6.2-sol high with override", res, err)
+	}
+
+	// NextFallback respects [selector.models] (agy restricted to Gemini models skips agy-claude).
+	qBothOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{
+		"codex":      {RemainingPct: 0, Known: true},
+		"agy-gemini": {RemainingPct: 0, Known: true},
+		"claude":     {RemainingPct: 0, Known: true},
+		"agy-claude": {RemainingPct: 80, Known: true},
+	}}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, models, qBothOut, 10, now); got != "none (all allowed pools low)" {
+		t.Errorf("NextFallback with agy restricted to gemini = %q, want none (all allowed pools low)", got)
+	}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, nil, qBothOut, 10, now); got != "agy (claude)" {
+		t.Errorf("NextFallback with open agy models = %q, want agy (claude)", got)
 	}
 }

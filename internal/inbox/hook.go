@@ -529,8 +529,10 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	var resumeErr error
 	var wt wait.Wait
+	var ownRow paneRow
 	if own := slices.IndexFunc(rows, func(r paneRow) bool { return r.Pane == pane }); own >= 0 {
-		wt = wait.FromOptions(rows[own].WaitUntil, rows[own].WaitReason)
+		ownRow = rows[own]
+		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
 	if e.Name == "UserPromptSubmit" && wt.Held() && agent.TaskEnded(e.Prompt) {
 		// Its own background task's turn: the wait, its note and the boss's dedupe stay
@@ -550,8 +552,8 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 			n.Kind, n.Text, n.Quiet = Waits, wt.Phrase(clk.Now())+", dev wakes it then", false
 			n.Key = n.Kind + "\x00" + n.Text
 		}
-	case e.Name == "StopFailure" && ok:
-		// Only a boss's Watch resumes it
+	case e.Name == "StopFailure" && ok && agent.ClaudeCommand(ownRow.Command):
+		// Only a boss's Watch resumes a Claude worker
 		var resume string
 		if resume, resumeErr = scheduleResume(c, clk.Now(), pane, input); resume != "" {
 			n.Text += "; " + resume
@@ -560,9 +562,22 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		// A finished turn ends a run of rate limits
 		resumeErr = unsetResume(c, pane, true)
 	}
-	if e.Name == "StopFailure" && string(e.Error) == `"rate_limit"` {
-		// Any started worker's, its boss gone or not
-		resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{Event: "rate_limit", Session: w.Session}))
+	if e.Name == "StopFailure" {
+		switch {
+		case agent.AgyCommand(ownRow.Command) && isRateLimitError(e.Error):
+			pool := selector.Pool(agent.Agy, ownRow.Model)
+			resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{
+				Event: "rate_limit", Session: w.Session, Project: ownRow.Project, Agent: agent.Agy, Model: ownRow.Model,
+			}))
+			if ok {
+				n.Text += "; next: " + nextFallbackForProject(ownRow.Project, pool, clk.Now())
+			}
+		case string(e.Error) == `"rate_limit"`:
+			// Any started worker's, its boss gone or not
+			resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{
+				Event: "rate_limit", Session: w.Session, Project: ownRow.Project, Agent: agent.Claude,
+			}))
+		}
 	}
 	var spillErr error
 	var handErr error
@@ -589,6 +604,24 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
 	return errors.Join(askErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+}
+
+// isRateLimitError reports a StopFailure error payload indicating a quota or rate limit (used for agy Stop errors).
+func isRateLimitError(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		s = string(raw)
+	}
+	lower := strings.ToLower(strings.ReplaceAll(s, "\u2019", "'"))
+	for _, needle := range []string{"rate_limit", "rate limit", "quota", "resource_exhausted", "usage limit", "429"} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // handOver queues worker w's decision n in the Manager's inbox, once per wait, and delivers it, when w's boss b runs

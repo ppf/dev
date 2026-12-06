@@ -14,7 +14,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func TestExitCode(t *testing.T) {
@@ -355,7 +357,8 @@ agents = ["agy"]
 func TestAgentKind(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
-	t.Setenv("CODEX_HOME", t.TempDir())
+	codexHome := t.TempDir()
+	t.Setenv("CODEX_HOME", codexHome)
 	cacheDir := filepath.Join(stateDir, "dev")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -409,12 +412,64 @@ agents = ["codex:drafts"]
 		t.Errorf("pick --no-quota = %q, %v", outNoQ, err)
 	}
 	revOut, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--no-quota")
-	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.2-astra high") {
+	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.2-sol high") {
 		t.Errorf("pick --review-of claude = %q, %v", revOut, err)
 	}
 	revJSON, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "agy:gemini-4-neon-medium", "--no-quota", "--json")
 	if err != nil || !strings.Contains(revJSON, `"kind": "review-of:google"`) {
 		t.Errorf("pick --review-of agy:gemini-4-neon-medium --json = %q, %v", revJSON, err)
+	}
+
+	// Codex + Gemini both out: scoped-code falls back to Claude; review-of claude refuses and reports earliest reset.
+	codexReset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Minute)
+	gemReset := time.Now().Add(5 * time.Hour).UTC().Truncate(time.Minute)
+	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":3,"reset_at":%q,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		time.Now().UTC().Format(time.RFC3339), gemReset.Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rolloutDir := filepath.Join(codexHome, "sessions", "2026", "12", "06")
+	if err := os.MkdirAll(rolloutDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rolloutDir, "rollout-1.jsonl"), []byte(fmt.Sprintf(
+		`{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":100.0,"resets_at":%d}}}}`+"\n",
+		codexReset.Unix(),
+	)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outBothOut, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
+	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code: claude sonnet medium ") ||
+		!strings.Contains(outBothOut, "skipped: codex gpt-6.2-sol medium") || !strings.Contains(outBothOut, "skipped: agy gemini-4-neon-medium") {
+		t.Errorf("pick scoped-code both out = %q, %v; want claude sonnet medium with skipped codex and agy-gemini", outBothOut, err)
+	}
+	if _, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude"); err == nil ||
+		!strings.Contains(err.Error(), "no cross-model reviewer") || !strings.Contains(err.Error(), "first reset: codex at ") {
+		t.Errorf("pick --review-of claude both out = %v; want refusal with first reset: codex", err)
+	}
+
+	// Codex out alone with healthy Gemini: --review-of claude falls back from Codex to Google (agy gemini-4-neon-high).
+	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":80,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		time.Now().UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	revGem, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude")
+	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic: agy gemini-4-neon-high ") ||
+		!strings.Contains(revGem, "skipped: codex gpt-6.2-sol high") {
+		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-high skipping codex", revGem, err)
+	}
+
+	// dev agent start --kind ... --agent codex --effort medium when codex is out must fall back to agy (empty effort)
+	// without failing effort validation, and print one line on stderr saying what it skipped and why.
+	_, stderrFB, errFB := execute(t, "", "agent", "start", "pilot", "w1", "--kind", "scoped-code", "--agent", "codex", "--effort", "medium")
+	if errFB != nil && strings.Contains(errFB.Error(), "unknown --effort") {
+		t.Errorf("start fallback tripped effort check: %v", errFB)
+	}
+	if !strings.Contains(stderrFB, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrFB, "skipped codex") {
+		t.Errorf("start fallback stderr = %q (err=%v); want one-line fallback note naming agy gemini-4-neon-medium and skipped codex", stderrFB, errFB)
 	}
 
 	for _, tt := range []struct {
@@ -432,7 +487,7 @@ agents = ["codex:drafts"]
 		{[]string{"agent", "start", "app", "--kind", "chores"}, `app: unknown --kind "chores"`},
 		{[]string{"agent", "start", "app", "--kind", "scoped-code", "--agent", "codex"}, "app: the project doesn't allow codex"},
 		{[]string{"agent", "start", "app", "--kind", "scoped-code", "--agent", "codex", "--override", "user asked"}, "app: the project doesn't allow codex"},
-		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--model", "gpt-6.2-astra"}, "pilot: --model gpt-6.2-astra is codex's, not agy's: pass --agent codex"},
+		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--model", "gpt-6.2-sol"}, "pilot: --model gpt-6.2-sol is codex's, not agy's: pass --agent codex"},
 		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--agent", "codex", "--model", "gpt-6.2-astra"}, "pilot: codex gpt-6.2-astra is outside the scoped-code row"},
 		{[]string{"agent", "start", "app", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},
 		{[]string{"agent", "start", "app", "--kind", ""}, "--kind needs a kind: people-text, feature"},
@@ -444,5 +499,104 @@ agents = ["codex:drafts"]
 		if _, _, err := execute(t, "", tt.args...); err == nil || !strings.HasPrefix(err.Error(), tt.err) {
 			t.Errorf("dev %q = %v, want %q…", tt.args, err, tt.err)
 		}
+	}
+}
+
+func TestAgentAllowedModelsAndCap(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	cacheDir := filepath.Join(stateDir, "dev")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":90,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		time.Now().UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	withConfig(t, `[selector]
+max_codex_workers = 3
+max_codex_high = 1
+
+[selector.models]
+codex = ["gpt-6.2-sol", "gpt-99-experimental"]
+agy = ["gemini-4-neon", "gemini-4-hydrogen"]
+
+[[project]]
+name = "pilot"
+path = "/pilot"
+agents = ["codex", "agy"]
+
+[[project]]
+name = "hydrogen"
+path = "/hydrogen"
+agents = ["codex", "agy"]
+[project.models]
+agy = ["gemini-4-hydrogen"]
+`)
+
+	// Unknown model in [selector.models] warns on stderr without stopping.
+	out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
+	if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
+		t.Fatalf("pick with unknown model = %q, stderr=%q, err=%v", out, stderr, err)
+	}
+	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex sol.
+	outH, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code")
+	if err != nil || !strings.HasPrefix(outH, "scoped-code: codex gpt-6.2-sol medium ") || strings.Contains(outH, "gemini-4-neon") {
+		t.Fatalf("pick hydrogen = %q, %v; want codex gpt-6.2-sol medium without neon", outH, err)
+	}
+	// Start without --kind refuses off-list model and omitted model for restricted codex.
+	if _, _, err := execute(t, "", "agent", "start", "pilot", "w1", "--agent", "codex", "--model", "gpt-6.2-astra"); err == nil ||
+		!strings.Contains(err.Error(), "not on the allowed models list") || !strings.Contains(err.Error(), "projects.toml") {
+		t.Errorf("start off-list without --kind err = %v", err)
+	}
+	if _, _, err := execute(t, "", "agent", "start", "pilot", "w1", "--agent", "codex"); err == nil ||
+		!strings.Contains(err.Error(), "requires --model from the allowed models list") {
+		t.Errorf("start codex without --model err = %v", err)
+	}
+	// Start with --kind and --override still refuses off-list model.
+	if _, _, err := execute(t, "", "agent", "start", "pilot", "w1", "--kind", "feature", "--agent", "codex", "--model", "gpt-6.2-astra", "--override", "want astra"); err == nil ||
+		!strings.Contains(err.Error(), "not on the allowed models list") || !strings.Contains(err.Error(), "projects.toml") {
+		t.Errorf("start off-list with --override err = %v", err)
+	}
+
+	// Cap checks via listRunningAgents stub.
+	origList := listRunningAgents
+	t.Cleanup(func() { listRunningAgents = origList })
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+		return []control.Agent{
+			{Session: "pilot-a", Label: "Codex", Model: "gpt-6.2-sol", Effort: "medium"},
+			{Session: "pilot-b", Label: "Codex", Model: "gpt-6.2-sol", Effort: "medium"},
+			{Session: "pilot-c", Label: "Codex", Model: "gpt-6.2-sol", Effort: "low"},
+		}, nil
+	}
+	// Start --kind --agent codex over 3/3 cap falls back to Gemini and names running workers on stderr.
+	_, stderrCap, _ := execute(t, "", "agent", "start", "pilot", "w4", "--kind", "scoped-code", "--agent", "codex")
+	if !strings.Contains(stderrCap, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrCap, "pilot-a, pilot-b, pilot-c") {
+		t.Errorf("start over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrCap)
+	}
+	// Start without --kind over 3/3 cap refuses and names running workers.
+	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "medium"); err == nil ||
+		!strings.Contains(err.Error(), "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
+		t.Errorf("start without --kind over 3/3 cap err = %v", err)
+	}
+
+	// High-effort cap (1/1 Sol high running, 1/3 total): feature --agent codex falls back naming pilot-hi.
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+		return []control.Agent{
+			{Session: "boss-pilot", Label: "Codex", Boss: true, Model: "gpt-6.2-sol", Effort: "high"},
+			{Session: "pilot-hi", Label: "Codex", Model: "gpt-6.2-sol", Effort: "high"},
+		}, nil
+	}
+	_, stderrHi, _ := execute(t, "", "agent", "start", "pilot", "w5", "--kind", "feature", "--agent", "codex")
+	if !strings.Contains(stderrHi, "picked agy gemini-4-neon-high") || !strings.Contains(stderrHi, "codex high cap 1/1 reached (pilot-hi)") {
+		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-high naming pilot-hi (not boss-pilot)", stderrHi)
+	}
+	// Taking over pilot-hi (--from) excludes pilot-hi from the cap count, so its replacement is within cap.
+	capExcl := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
+	if len(capExcl.Workers) != 0 || len(capExcl.HighWorkers) != 0 {
+		t.Errorf("readCodexCap excluding pilot-hi and boss = %+v; want 0 workers", capExcl)
 	}
 }
