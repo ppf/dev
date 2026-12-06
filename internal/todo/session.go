@@ -105,16 +105,6 @@ func (s Store) SessionStart() (start int64, unwritten bool, err error) {
 	return f.Session.Start, f.unwritten(), nil
 }
 
-// BossStart is when boss's last session on the tmux server at socket started, as its list has it (SessionStart).
-func BossStart(socket, boss string) (int64, error) {
-	s, err := open(socket + "-" + sessionKey(boss))
-	if err != nil {
-		return 0, err
-	}
-	start, _, err := s.SessionStart()
-	return start, err
-}
-
 // unwritten reports whether f holds a session no last-session file covers yet.
 func (f file) unwritten() bool {
 	return f.MovedTo == "" && f.Session != nil && !f.Session.Written

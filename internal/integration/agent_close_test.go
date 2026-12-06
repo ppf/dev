@@ -269,6 +269,12 @@ func TestAgentClose(t *testing.T) {
 	if out, err := devCmd(coord, "", "agent", "close", "orphan-boss"); err == nil || !strings.Contains(out, `was started by "boss-gone"`) {
 		t.Errorf("❌ close of a live boss's worker = %v, %q; want it refused", err, out)
 	}
+	// As dev boss writes it
+	start := d.bossStart("boss-gone")
+	if err := os.MkdirAll(filepath.Dir(start), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, start, time.Now().Format(time.RFC3339Nano))
 	// Untagged for the close: the manager closes no boss with workers left, the sidebar's × does
 	d.T("set-option", "-u", "-t", "=orphan-boss:", "@dev_started_by")
 	if out, err := devCmd(d.T("display", "-t", "=manager:", "-p", "#{pane_id}"), "", "agent", "close", "boss-gone"); err != nil {
@@ -294,7 +300,7 @@ func TestAgentClose(t *testing.T) {
 	}
 	worker("missing-boss", false, "idle", idle)
 	d.T("set-option", "-t", "=missing-boss:", "@dev_started_by", "boss-never-closed")
-	if out, err := devCmd(coord, "", "agent", "close", "missing-boss"); err == nil || !strings.Contains(out, "no record of its close since") {
+	if out, err := devCmd(coord, "", "agent", "close", "missing-boss"); err == nil || !strings.Contains(out, "no record of when it last started") {
 		t.Errorf("❌ close of a missing boss's worker = %v, %q; want it refused", err, out)
 	}
 	// Its delivered checks still apply, and a started worker or a boss isn't closable from a plain terminal

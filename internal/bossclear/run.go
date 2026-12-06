@@ -250,7 +250,7 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Resul
 	manual := fmt.Sprintf("handoff %s, old transcript %s; the proof prompt to send by hand first (its held inbox notes reach it once this "+
 		"command ends): %s", r.Handoff, r.Transcript, proof)
 	if _, err := control.PromptWait(c, clk, a.Pane, "/clear", o.Stall, o.Timeout); err != nil {
-		return r, fmt.Errorf("/clear: %w; it may still clear: once dev agent read %s shows a fresh conversation, %s", err, a.Session, manual)
+		return r, fmt.Errorf("/clear: %w; once dev agent read %s shows a fresh conversation, %s", err, a.Session, manual)
 	}
 	fmt.Fprintf(o.Out, "Cleared: %s runs a new conversation; it writes its proof to %s\n", a.Session, r.Proof)
 

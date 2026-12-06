@@ -490,6 +490,9 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 	claude, err := c.RunFromHome(append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
 		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}"}, coordinator...)...)
 	claude = strings.TrimSpace(claude)
+	if err == nil {
+		err = sidebar.MarkBossStart(c, session)
+	}
 	run("set-option", "-t", target, OptHerd, "1")
 	if kind != "" && kind != agent.Claude {
 		run("set-option", "-t", target, OptAgent, kind)
@@ -529,6 +532,9 @@ func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string
 	}
 	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), kind, args...)
 	if err != nil {
+		return err
+	}
+	if err := sidebar.MarkBossStart(c, session); err != nil {
 		return err
 	}
 	target := tmux.SessionTarget(session)

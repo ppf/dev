@@ -18,7 +18,6 @@ import (
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
-	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/worktree"
 )
 
@@ -201,16 +200,20 @@ func starterClosed(c *tmux.Client, a Agent) error {
 		}
 		socket = s.Socket
 	}
-	start, err := todo.BossStart(socket, a.starter)
+	start, err := sidebar.BossStart(socket, a.starter)
 	if err != nil {
-		return err
+		return fmt.Errorf("can't tell whether %s, which started %s, is closed: %w", a.starter, a.Session, err)
+	}
+	if start.IsZero() {
+		return fmt.Errorf("%s was started by %s, which isn't running, but dev has no record of when it last started: it may come back, so start it again to close this worker from it",
+			a.Session, a.starter)
 	}
 	records, unread, err := sidebar.Records()
 	if err != nil {
 		return err
 	}
-	if start != 0 && slices.ContainsFunc(records, func(r sidebar.Ended) bool {
-		return r.Boss && r.Session == a.starter && r.Socket == socket && r.At.Unix() >= start
+	if slices.ContainsFunc(records, func(r sidebar.Ended) bool {
+		return r.Boss && r.Session == a.starter && r.Socket == socket && r.At.After(start)
 	}) {
 		return nil
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -202,6 +203,52 @@ func writeRecord(dir string, e Ended) error {
 		return err
 	}
 	return os.Rename(path+".tmp", path)
+}
+
+// bossStartPath is the file holding when dev last started boss on the tmux server at socket.
+func bossStartPath(socket, boss string) (string, error) {
+	dir, err := config.StateDir()
+	return filepath.Join(dir, "boss-starts", url.PathEscape(socket+" "+boss)), err
+}
+
+// MarkBossStart records that dev starts or restores boss, a session on c's server, now: its earlier closes no longer
+// say it is closed. Not its list's session start: the manager has none, a take-over drops it, a resume keeps the old one.
+func MarkBossStart(c *tmux.Client, boss string) error {
+	socket, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(boss), "#{socket_path}")
+	if err != nil {
+		return err
+	}
+	path, err := bossStartPath(strings.TrimSpace(socket), boss)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".tmp", []byte(time.Now().Format(time.RFC3339Nano)), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// BossStart is when dev last started or restored boss on the tmux server at socket (MarkBossStart), zero for unknown.
+func BossStart(socket, boss string) (time.Time, error) {
+	path, err := bossStartPath(socket, boss)
+	if err != nil {
+		return time.Time{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(data))
+	if err != nil {
+		return at, fmt.Errorf("%s: %w", path, err)
+	}
+	return at, nil
 }
 
 // Exited closes target's session (target: a pane or session id) for good once its agent exited cleanly, as

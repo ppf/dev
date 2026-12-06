@@ -819,6 +819,9 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 			running = running || ran != ""
 		}
 		if reset && st.Trusted() == "" && elapsed >= stall {
+			if !clearing(st) {
+				return false, errGone
+			}
 			return false, fmt.Errorf("%w within %s", errClearing, stall)
 		}
 		if !running && elapsed >= stall {

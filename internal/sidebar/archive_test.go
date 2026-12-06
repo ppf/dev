@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -112,7 +113,7 @@ func TestArchiveStarterAndBossEnding(t *testing.T) {
 			t.Fatalf("Records = %+v, %v", records, err)
 		}
 		e := records[0]
-		if e.StartedBy != "manager" || e.StartedAt.Unix() != 1700000000 {
+		if e.StartedBy != "manager" || e.StartedAt.Unix() != 1700000000 || e.Boss != (herd != "") {
 			t.Errorf("record = %+v", e)
 		}
 		if herd == "" {
@@ -144,6 +145,25 @@ func TestKillNowUndoesBossEnding(t *testing.T) {
 		}
 		if want := map[bool]int{true: 1, false: 0}[undying]; undone != want {
 			t.Errorf("undying %v: undone %d times, want %d", undying, undone, want)
+		}
+	}
+}
+
+// A boss's start is kept per server and name, also one unsafe in a file name; zero for a boss dev didn't start.
+func TestBossStart(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const socket = "/tmp/tmux-1/default"
+	c := tmux.NewFake(func([]string) (string, error) { return socket + "\n", nil })
+	before := time.Now()
+	if err := MarkBossStart(c, "boss-app+a/b"); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := BossStart(socket, "boss-app+a/b"); err != nil || at.Before(before.Round(0)) || at.After(time.Now()) {
+		t.Errorf("start = %v, %v; want now", at, err)
+	}
+	for _, other := range [][2]string{{socket, "boss-app_a_b"}, {"/tmp/other", "boss-app+a/b"}} {
+		if at, err := BossStart(other[0], other[1]); err != nil || !at.IsZero() {
+			t.Errorf("start of %v = %v, %v; want none", other, at, err)
 		}
 	}
 }

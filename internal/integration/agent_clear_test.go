@@ -272,7 +272,7 @@ func TestAgentClear(t *testing.T) {
 		_, dir := boss("boss-stuck")
 		write(dir, "save.md", handoff(dir))
 		write(dir, "noclear", "")
-		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-stuck", "s0", "/clear: ", "it may still clear", "the proof prompt to send by hand first")
+		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-stuck", "s0", "/clear: ", "shows a fresh conversation", "the proof prompt to send by hand first")
 	})
 	t.Run("proof misses twice: cleared, paths and the proof prompt printed", func(t *testing.T) {
 		_, dir := boss("boss-lax")

@@ -1063,13 +1063,13 @@ func newAgentCloseCmd() *cobra.Command {
 		Long: `Close a worker this session (or --boss's) started with dev agent start, once its work is delivered. A worker nobody
 started (from a plain terminal or the desktop app) is closed by any coordinator, or from a plain terminal, and so is one whose starter
 is closed: a plain session that is gone, or a boss dev recorded the close of since its last start. One another running
-session started is refused, and one whose boss is missing without a recorded close or may be running renamed, or was
-started from outside tmux (--boss). From a plain terminal, clients watching it are detached.
+session started is refused, and so is one whose boss is missing without a recorded close, or may be running renamed.
+From a plain terminal, clients watching it are detached.
 Refused, naming the failed check, unless the worker is idle (or waiting only because it sat idle), its worktree has
 no changes to tracked files and its HEAD is in origin's default branch (fetched first; without an origin remote, the
 branch checked out in the main checkout), or is the head commit of a PR (gh) or MR (glab) found through origin's
 repository (on GitHub also origin's PR to its upstream) that is open, or merged into that branch. A worker started
-with --boss outside tmux is refused unless closed that way.
+with --boss outside tmux is closed only that way, while its boss runs: a closed boss doesn't free it.
 Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/dev/results/<session>/ first. A
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its

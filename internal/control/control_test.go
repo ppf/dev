@@ -603,6 +603,8 @@ func TestPromptWaitClearSlowHook(t *testing.T) {
 	before, unset := with("idle", "s0"), Status{Command: "claude"}
 	slow := append([]Status{before}, slices.Repeat([]Status{unset}, int(2*lostGrace/pollInterval))...)
 	exited := Status{Command: "zsh"}
+	// Exits less than lostGrace before the 10 s stall
+	late := append([]Status{before}, slices.Repeat([]Status{unset}, int(9*time.Second/pollInterval))...)
 	for _, tt := range []struct {
 		name     string
 		statuses []Status
@@ -612,11 +614,12 @@ func TestPromptWaitClearSlowHook(t *testing.T) {
 		{"new session never recorded", []Status{before, unset}, errClearing},
 		{"/clear never ran", []Status{before}, ErrStalled},
 		{"agent exits", []Status{before, exited}, errGone},
+		{"agent exits just before stall", append(late, exited), errGone},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &promptRig{statuses: tt.statuses}
 			st, err := PromptWait(r.client(), fakeClock(), "%1", "/clear", 10*time.Second, time.Minute)
-			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" {
+			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" || tt.err == errClearing && errors.Is(err, ErrStalled) {
 				t.Errorf("session %q, err %v; want %v", st.Session, err, tt.err)
 			}
 		})
