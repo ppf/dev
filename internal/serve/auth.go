@@ -398,12 +398,15 @@ func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) 
 				return
 			}
 			if scope != "" && !sessionHasScope(sess, scope) {
-				hintScope := scope
+				flags := "--scope " + scope
 				if scope == ScopeDialogs {
 					// --scope dialogs alone drops board and manager; all keeps them
-					hintScope = "all"
+					flags = "--scope all"
 				}
-				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair --scope %s", scope, hintScope))
+				if a.BindKind == Loopback {
+					flags += " --local" // without it pair writes no code for a loopback-only dev serve
+				}
+				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair %s", scope, flags))
 				return
 			}
 			next.ServeHTTP(w, r)

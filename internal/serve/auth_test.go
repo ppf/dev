@@ -634,15 +634,23 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		t.Fatalf("manager scope on LAN = %d; want 403", rec.Code)
 	}
 
-	// Missing dialogs scope suggests --scope all so re-pairing keeps board and manager too
-	rec = httptest.NewRecorder()
-	rDlg := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:8417/v1/manager/dialogs", nil)
-	rDlg.Header.Set("Authorization", "Bearer "+out.Token)
-	auth.SessionWithScope(ScopeDialogs, false)(okHandler).ServeHTTP(rec, rDlg)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("manager token on dialogs = %d; want 403", rec.Code)
-	}
-	if body := rec.Body.String(); !strings.Contains(body, "dev serve pair --scope all") {
-		t.Errorf("dialogs refusal = %s, want hint with dev serve pair --scope all", body)
+	// For dialogs --scope all, which keeps board and manager too; on loopback a code needs --local
+	for _, c := range []struct {
+		kind  Kind
+		scope string
+		r     *http.Request
+		hint  string
+	}{
+		{Tailnet, ScopeDialogs, rMgr2, `dev serve pair --scope all"`},
+		{Loopback, ScopeDialogs, rMgr2, `dev serve pair --scope all --local"`},
+		{Tailnet, ScopeManager, rMgr, `dev serve pair --scope manager"`},
+		{Loopback, ScopeManager, rMgr, `dev serve pair --scope manager --local"`},
+	} {
+		rec = httptest.NewRecorder()
+		kindAuth := &Auth{Dir: dir, BindKind: c.kind, Now: func() time.Time { return now }}
+		kindAuth.SessionWithScope(c.scope, false)(okHandler).ServeHTTP(rec, c.r)
+		if body := rec.Body.String(); rec.Code != http.StatusForbidden || !strings.Contains(body, c.hint) {
+			t.Errorf("bind kind %v: %s refusal = %d %s, want 403 with %s", c.kind, c.scope, rec.Code, body, c.hint)
+		}
 	}
 }

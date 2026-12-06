@@ -1,5 +1,5 @@
 'use strict';
-// node manager.js <static dir>: runs manager.js on a stub DOM, fetch and EventSource; prints one line per failed check.
+// node manager.js <static dir> <page's host> <pair command>: runs manager.js on a stub DOM, fetch and EventSource; prints one line per failed check.
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
 function node() {
@@ -23,6 +23,7 @@ function textOf(n) {
 }
 
 const els = {};
+let code = 'wrong'; // what /v1/pair makes of it: 'wrong', 'down', 'default' or 'all' scopes
 let dialogsStatus = 403, dialogsBody = { error: 'session lacks "dialogs" scope: re-pair with dev serve pair --scope all' };
 const ctx = {
   console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, AbortController,
@@ -33,9 +34,16 @@ const ctx = {
     createElement: tag => Object.assign(node(), { tag }),
     addEventListener() {},
   },
+  location: { hostname: process.argv[3] },
   matchMedia: () => ({ matches: false }),
   fetch: async p => {
     if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0 });
+    if (p === '/v1/pair') {
+      if (code === 'down') throw new TypeError('Failed to fetch');
+      if (code === 'wrong') return res(401, { error: 'wrong code' });
+      if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
+      return res(200, { device: 'x' });
+    }
     if (p === '/v1/board') return res(200, { lists: [] });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
@@ -60,16 +68,36 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   const dlgText = textOf(els['dialogs-list']);
   check('403 dialogs shows permission prompts notice', /permission prompts/i.test(dlgText));
-  check('403 dialogs names pairing command', dlgText.includes('dev serve pair --scope all'));
+  check('403 dialogs names pairing command', dlgText.includes('again with ' + process.argv[4] + ' Enter code'));
   check('403 dialogs uses existing hint class', els['dialogs-list'].children.length === 1 && els['dialogs-list'].children[0].className === 'hint');
   check('403 dialogs hides contradictory inbox-empty', els['inbox-empty'].hidden === true);
-  check('manager SSE requests manager=1', ctx.streams.length === 1 && ctx.streams[0].url === '/v1/events?manager=1');
+  check('403 dialogs: sidebar not all clear', els['nav-empty'].hidden === true);
+  check('one stream, with the manager events', ctx.streams.length === 1 && ctx.streams[0].url === '/v1/events');
 
-  // With dialogs scope and no open dialog: no notice, page stays as before
-  dialogsStatus = 200;
-  dialogsBody = [];
+  // Pairing the paired device again: a wrong code's error stays over a refresh
+  check('pair card closed at first', els['pair-card'].hidden === true);
+  const enterCode = () => els['dialogs-list'].children[0].children.find(c => c.tag === 'button').on.click();
+  const submit = async c => {
+    code = c;
+    els['pair-code'].value = '1';
+    await run('submitPair({ preventDefault() {} })');
+    await settle();
+  };
+  enterCode();
+  enterCode();
+  check('a second click closes the pair card', els['pair-card'].hidden === true);
+  enterCode();
+  await submit('down');
+  check('no reply is said', els['pair-err'].hidden === false && /No reply/.test(els['pair-err'].textContent));
+  await submit('wrong');
   await run('refreshAll(false)');
-  await settle();
+  check('pair card stays open with its error', els['pair-card'].hidden === false && els['pair-err'].hidden === false);
+  await submit('default');
+  check('paired without dialogs again: card closed, notice kept', els['pair-card'].hidden === true && els['dialogs-list'].children.length === 1);
+  enterCode();
+  await submit('all');
+  check('paired with dialogs: card closed', els['pair-card'].hidden === true);
+
   check('200 empty dialogs shows no notice', els['dialogs-list'].children.length === 0);
   check('200 empty dialogs restores inbox-empty when no messages', els['inbox-empty'].hidden === false);
   process.exit(0);

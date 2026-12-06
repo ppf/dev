@@ -42,10 +42,12 @@ func TestPageLive(t *testing.T) {
 	}
 }
 
-// The manager page on a stub DOM: 403 dialogs notice, 200 empty dialogs stays quiet, and ?manager=1 SSE stream.
+// The manager page on a stub DOM: the line for a device without the dialogs scope, pairing it again, and none with the scope.
 func TestManagerPage(t *testing.T) {
-	if out, err := exec.Command(node(t), "testdata/manager.js", "static").CombinedOutput(); err != nil || len(out) > 0 {
-		t.Errorf("%v\n%s", err, out)
+	for host, pair := range map[string]string{"100.64.0.1": "dev serve pair --scope all", "127.0.0.1": "dev serve pair --scope all --local"} {
+		if out, err := exec.Command(node(t), "testdata/manager.js", "static", host, pair).CombinedOutput(); err != nil || len(out) > 0 {
+			t.Errorf("%s: %v\n%s", host, err, out)
+		}
 	}
 }
 
