@@ -28,7 +28,7 @@ func node(t *testing.T) string {
 // The page's scripts parse.
 func TestScriptsParse(t *testing.T) {
 	bin := node(t)
-	for _, f := range []string{"static/live.js", "static/model.js", "static/app.js"} {
+	for _, f := range []string{"static/live.js", "static/model.js", "static/app.js", "static/manager.js"} {
 		if out, err := exec.Command(bin, "--check", f).CombinedOutput(); err != nil {
 			t.Errorf("%s: %v\n%s", f, err, out)
 		}
@@ -39,6 +39,15 @@ func TestScriptsParse(t *testing.T) {
 func TestPageLive(t *testing.T) {
 	if out, err := exec.Command(node(t), "testdata/page.js", "static").CombinedOutput(); err != nil || len(out) > 0 {
 		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// The manager page on a stub DOM: the line for a device without the dialogs scope, pairing it again, and none with the scope.
+func TestManagerPage(t *testing.T) {
+	for host, pair := range map[string]string{"100.64.0.1": "dev serve pair --scope all", "127.0.0.1": "dev serve pair --scope all --local"} {
+		if out, err := exec.Command(node(t), "testdata/manager.js", "static", host, pair).CombinedOutput(); err != nil || len(out) > 0 {
+			t.Errorf("%s: %v\n%s", host, err, out)
+		}
 	}
 }
 
