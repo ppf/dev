@@ -258,11 +258,12 @@ async function submitAnswer(boss, item, option, text) {
 }
 
 // A loopback-only dev serve gives a code with --local only
-const onLoopback = /^(localhost|127\..*|\[::1\])$/.test(location.hostname);
+const pairCommand = 'dev serve pair --scope all' + (/^(localhost|127\..*|\[::1\])$/.test(location.hostname) ? ' --local' : '');
 
 function togglePairCard() {
   ui.pairOpen = !ui.pairOpen;
-  renderHeader();
+  byId('pair-err').hidden = true;
+  renderInbox();
   if (!ui.pairOpen) return;
   byId('pair-card').scrollIntoView({ block: 'center' });
   byId('pair-code').focus();
@@ -274,9 +275,9 @@ function renderDialogs() {
   if (ui.dialogsDenied && ui.paired) {
     box.append(el('p', { class: 'hint' },
       'This device can’t show permission prompts. Pair it again with ',
-      el('code', null, 'dev serve pair --scope all' + (onLoopback ? ' --local' : '')),
+      el('code', null, pairCommand),
       ' ',
-      el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, 'Enter code')));
+      el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Close' : 'Enter code')));
     return;
   }
   (ui.dialogs || []).forEach((d, idx) => {
@@ -672,7 +673,7 @@ async function submitPair(ev) {
     res = await api('POST', '/v1/pair', { code, device });
   } catch {
     err.hidden = false;
-    err.textContent = 'No reply from your Mac. If the code no longer works, run dev serve pair again.';
+    err.textContent = `No reply from your Mac. If the code no longer works, run ${pairCommand} again.`;
     return;
   }
   if (!res.ok) {
