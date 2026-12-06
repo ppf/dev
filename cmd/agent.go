@@ -570,7 +570,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			// Again: reading the limits took seconds
-			_, missing = c.Run("has-session", "-t", tmux.SessionTarget(session))
+			ran := missing == nil
+			if _, missing = c.Run("has-session", "-t", tmux.SessionTarget(session)); ran && missing != nil {
+				// A new one needs the checks this one skipped
+				return fmt.Errorf("session %s closed during the start: run it again", session)
+			}
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if sel != nil {
@@ -834,8 +838,7 @@ func worktreeMissing(cmd *cobra.Command, project, wt string) (bool, error) {
 	return false, err
 }
 
-// checkCodexEffort refuses a new Codex session's --effort without --model: the default model is codex's to pick, and
-// the levels differ per model.
+// checkCodexEffort refuses --effort without --model: codex picks the default model, and the levels differ per model.
 func checkCodexEffort(start agent.Start) error {
 	if start.Effort != "" && start.Model == "" {
 		return errors.New("--effort for --agent codex needs --model: each model takes its own efforts")
@@ -843,7 +846,6 @@ func checkCodexEffort(start agent.Start) error {
 	return nil
 }
 
-// checkCodexFlags is checkCodexEffort, and checks a --model with checkCodexStart.
 func checkCodexFlags(start agent.Start, timeout time.Duration) error {
 	if err := checkCodexEffort(start); err != nil || start.Model == "" {
 		return err

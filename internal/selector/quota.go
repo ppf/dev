@@ -627,7 +627,8 @@ func readCodexRollouts(codexHome string, now time.Time) PoolQuota {
 		}
 		return strings.Compare(b.path, a.path)
 	})
-	// Check the most recent rollout files until one has token_count rate_limits.
+	// The newest figure of the most recent files: another line may have been written to an older one's file since
+	var newest PoolQuota
 	limit := len(rollouts)
 	if limit > 5 {
 		limit = 5
@@ -637,11 +638,11 @@ func readCodexRollouts(codexHome string, now time.Time) PoolQuota {
 		if err != nil {
 			continue
 		}
-		if q, err := ParseCodexRollout(data, now); err == nil {
-			return q
+		if q, err := ParseCodexRollout(data, now); err == nil && (!newest.Known || q.at.After(newest.at)) {
+			newest = q
 		}
 	}
-	return PoolQuota{}
+	return newest
 }
 
 func readFileTail(path string, maxBytes int64) ([]byte, error) {

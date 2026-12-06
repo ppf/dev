@@ -581,6 +581,11 @@ agy = ["gemini-4-hydrogen"]
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
 	// Start without --kind over 3/3 cap refuses and names running workers.
+	stubs := t.TempDir()
+	if err := os.WriteFile(filepath.Join(stubs, "codex"), []byte("#!/bin/sh\necho '"+`{"models":[{"slug":"gpt-6.2-sol","supported_reasoning_levels":[{"effort":"medium"}]}]}`+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubs+":"+os.Getenv("PATH"))
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "medium"); err == nil ||
 		!strings.Contains(err.Error(), "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("start without --kind over 3/3 cap err = %v", err)

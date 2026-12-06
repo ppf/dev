@@ -320,6 +320,17 @@ func TestStaleCodexFigureAfterReset(t *testing.T) {
 			t.Errorf("offline, figure of %v: %v left, want %v", tt.written, got, tt.want)
 		}
 	}
+	// An older figure in a file written to since doesn't hide it
+	older := strings.Replace(staleRollout, "{", `{"timestamp":"`+now.Add(-10*time.Minute).Format(time.RFC3339)+`",`, 1)
+	if err := os.WriteFile(filepath.Join(rolloutDir, "rollout-3.jsonl"), []byte(older), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(rolloutDir, "rollout-3.jsonl"), now.Add(2*time.Minute), now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := offline(codexHome); got != 90 {
+		t.Errorf("offline, the newest file's figure older: %v left, want 90", got)
+	}
 	// Codex rate_limit must NOT poison Claude's quota.
 	if _, ok := snap.Remaining("claude", now); ok {
 		t.Fatalf("codex rate_limit poisoned claude pool: %+v", snap.Pools["claude"])
