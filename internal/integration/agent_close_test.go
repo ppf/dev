@@ -477,4 +477,8 @@ func TestAgentClose(t *testing.T) {
 	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/nolocal"); err == nil {
 		t.Error("❌ branch nolocal still there")
 	}
+	// The closes' snapshots take turns, a second or more each: a queue this long may outlive the server's kill
+	snapshot := devBin + " resurrect snapshot"
+	_ = exec.Command("pkill", "-f", snapshot).Run()
+	waitFor(t, "queued snapshots ended", func() bool { return exec.Command("pgrep", "-f", snapshot).Run() != nil })
 }
