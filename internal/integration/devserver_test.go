@@ -4,6 +4,7 @@ package integration
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,11 @@ type devServer struct {
 	path    string // PATH with the stubs first
 	stubLog string
 	outer   *server // its session "out" shows the attached client's terminal
+}
+
+// bossStart is the file holding when dev last started boss on d.
+func (d *devServer) bossStart(boss string) string {
+	return filepath.Join(d.tmp, "state", "dev", "boss-starts", url.PathEscape(d.T("display", "-p", "#{socket_path}")+" "+boss))
 }
 
 // promptFile is the path dev boss wrote a coordinator's prompt to, role "manager" or "boss", after checking it

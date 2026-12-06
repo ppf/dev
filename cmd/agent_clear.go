@@ -88,8 +88,8 @@ runs itself.`,
 	}
 	cmd.Flags().StringVar(&o.Facts, "facts", "", "your own numbered key facts for the boss to merge into its handoff")
 	cmd.Flags().BoolVar(&o.Force, "force", false, fmt.Sprintf("clear a boss under %d%% context (or with it unknown)", bossclear.MinContext))
-	cmd.Flags().DurationVar(&o.Stall, "stall", 30*time.Second, "give up when a prompt isn't picked up within this")
-	cmd.Flags().DurationVar(&o.Timeout, "timeout", 15*time.Minute, "give up when a prompt's turn (save, proof, a fix) or the /clear takes longer than this")
+	cmd.Flags().DurationVar(&o.Stall, "stall", 30*time.Second, "give up when a prompt isn't picked up, or the /clear's new conversation not started, within this")
+	cmd.Flags().DurationVar(&o.Timeout, "timeout", 15*time.Minute, "give up when a prompt's turn (save, proof, a fix) takes longer than this")
 	return cmd
 }
 
