@@ -195,15 +195,11 @@ func Ahead(wt, ref string) (int, error) {
 }
 
 // Unpushed counts the commits of rev (in wt) that no origin remote-tracking branch has, as of the last fetch.
-// Without an origin remote it counts the commits that base (the main checkout's branch) lacks.
-func Unpushed(wt, rev, base string) (int, error) {
+// Without an origin remote (origin=false, as LocalDefault returns it with base) it counts those that base, the main checkout's branch, lacks.
+func Unpushed(wt, rev, base string, origin bool) (int, error) {
 	exclude := "--remotes=origin"
-	_, err := OriginURL(wt)
-	switch {
-	case errors.Is(err, ErrNoOrigin):
+	if !origin {
 		exclude = "refs/heads/" + base
-	case err != nil:
-		return 0, err
 	}
 	out, err := gitOutput(wt, "rev-list", "--count", rev, "--not", exclude)
 	if err != nil {
@@ -222,47 +218,49 @@ func checkedOutBranch(root string) (string, error) {
 }
 
 // LocalDefault is origin's default branch as last fetched (origin/HEAD), without a fetch, for an origin that can't be reached.
-// Without an origin remote it returns the branch checked out at root, as FetchDefault does.
-func LocalDefault(root string) (string, error) {
-	_, err := OriginURL(root)
+// Without an origin remote it returns the branch checked out at root and origin=false, as FetchDefault does.
+func LocalDefault(root string) (base string, origin bool, err error) {
+	_, err = OriginURL(root)
 	switch {
 	case errors.Is(err, ErrNoOrigin):
-		return checkedOutBranch(root)
+		base, err = checkedOutBranch(root)
+		return base, false, err
 	case err != nil:
-		return "", err
+		return "", false, err
 	}
 	ref, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
-		return "", fmt.Errorf("no origin/HEAD (git remote set-head origin <default branch> sets it): %w", err)
+		return "", true, fmt.Errorf("no origin/HEAD (git remote set-head origin <default branch> sets it): %w", err)
 	}
-	return ref, nil
+	return ref, true, nil
 }
 
 // FetchDefault fetches origin into the repo at root and returns origin's default branch (origin/HEAD), e.g. origin/main.
-// Without an origin remote it returns the branch checked out at root, which Ensure branches from then.
-func FetchDefault(root string) (string, error) {
-	_, err := OriginURL(root)
+// Without an origin remote it returns the branch checked out at root, which Ensure branches from then, and origin=false.
+func FetchDefault(root string) (base string, origin bool, err error) {
+	_, err = OriginURL(root)
 	if errors.Is(err, ErrNoOrigin) {
-		return checkedOutBranch(root)
+		base, err = checkedOutBranch(root)
+		return base, false, err
 	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// A credential prompt would hang the coordinator's call
 	fetch := exec.Command("git", "-C", root, "fetch", "--quiet", "origin")
 	fetch.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := fetch.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("git fetch origin: %w: %s", err, strings.TrimSpace(string(out)))
+		return "", true, fmt.Errorf("git fetch origin: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	// fetch leaves origin/HEAD where it was when the remote's default branch changed
 	if _, err := gitOutput(root, "remote", "set-head", "--auto", "origin"); err != nil {
-		return "", err
+		return "", true, err
 	}
 	ref, err := gitOutput(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
 	if err != nil {
-		return "", fmt.Errorf("no origin/HEAD (git remote set-head origin --auto sets it): %w", err)
+		return "", true, fmt.Errorf("no origin/HEAD (git remote set-head origin --auto sets it): %w", err)
 	}
-	return ref, nil
+	return ref, true, nil
 }
 
 // Merged reports whether wt's HEAD is an ancestor of ref. merge-base, not branch -d: that one checks

@@ -3,9 +3,11 @@ package control
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,5 +315,92 @@ func TestStarterClosedUnread(t *testing.T) {
 	c := tmux.NewFake(func([]string) (string, error) { return tmux.FormatRow("w", "$1", "a", "", "/tmp/tmux-1/default"), nil })
 	if err := starterClosed(c, Agent{Session: "w", starter: "boss-a"}); err == nil || !strings.Contains(err.Error(), record) {
 		t.Errorf("err = %v, want it to name %s", err, record)
+	}
+}
+
+// The kill's error says whether the session is gone, told by has-session's exit status whatever tmux's words.
+func TestKillWorker(t *testing.T) {
+	exit1 := exec.Command("false").Run()
+	for _, tt := range []struct {
+		name   string
+		has    error // has-session's after the kill
+		killed bool
+		want   string
+	}{
+		{"gone, in other words", &tmux.Error{Stderr: "server went away", Err: exit1}, true, "killed w, but its worktree remains: "},
+		{"still there", nil, false, "killing w: "},
+		{"tmux didn't run", errors.New("no tmux"), false, "killing w: "},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			killed := false
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch {
+				case args[0] == "list-sessions":
+					// Two sessions, then none to select: the update after the kill
+					if killed {
+						return "", errors.New("update failed")
+					}
+					return tmuxRows(args, "w", "boss"), nil
+				case args[0] == "kill-session":
+					killed = true
+				case args[0] == "has-session" && args[2] == "=w:" && killed:
+					return "", tt.has
+				case args[0] == "has-session":
+					return "", exit1
+				}
+				return "", nil
+			})
+			_, got, err := killWorker(c, "w", "boss", sidebar.Ended{})
+			if got != tt.killed || err == nil || !strings.HasPrefix(err.Error(), tt.want) || !strings.Contains(err.Error(), "update failed") {
+				t.Errorf("killWorker = %v, %v; want %v, %q with the update's error", got, err, tt.killed, tt.want)
+			}
+		})
+	}
+}
+
+// tmuxRows answers a Query with one row per session name, its other fields empty.
+func tmuxRows(args []string, names ...string) string {
+	fields := strings.Split(strings.TrimSuffix(args[slices.Index(args, "-F")+1], tmux.Sep), tmux.Sep)
+	var rows string
+	for _, n := range names {
+		values := make([]string, len(fields))
+		values[slices.Index(fields, "#{session_name}")] = n
+		rows += tmux.FormatRow(values...)
+	}
+	return rows
+}
+
+// A boss closes only with its input box on its screen and empty, whatever agent it runs.
+func TestBoxEmpty(t *testing.T) {
+	shot := func(name string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join("..", "screen", "testdata", name+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The goldens write ESC as \x1b
+		return strings.ReplaceAll(string(data), `\x1b`, "\x1b")
+	}
+	rule := strings.Repeat("─", 40)
+	claude := func(text string) string { return rule + "\n❯ " + text + "\n" + rule + "\n" }
+	const draft, unread = "maybe the user's draft: leave it to them", "shows no empty input box"
+	for _, tt := range []struct{ name, label, capture, want string }{
+		{"claude empty", "Claude", claude(""), ""},
+		{"claude suggestion", "Claude", claude("\x1b[2mtry this\x1b[0m"), ""},
+		{"claude draft", "Claude", claude("half a sentence"), draft},
+		{"claude menu", "Claude", "Select model\n  1. Opus\n  2. Haiku\n", unread},
+		{"codex empty", "Codex", shot("codex-idle"), ""},
+		{"codex draft", "Codex", shot("codex-draft"), unread},
+		{"codex no box", "Codex", "Select model\n", unread},
+		{"agy empty", "Agy", shot("agy-idle"), ""},
+		{"agy draft", "Agy", shot("agy-draft"), draft},
+		{"agy no box", "Agy", shot("agy-trust"), unread},
+	} {
+		c := tmux.NewFake(func([]string) (string, error) { return tt.capture, nil })
+		err := boxEmpty(c, Agent{Session: "boss-a", Pane: "%1", Label: tt.label})
+		if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
+		}
 	}
 }

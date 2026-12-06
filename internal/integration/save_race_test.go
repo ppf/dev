@@ -75,3 +75,25 @@ func TestSaveSameSecond(t *testing.T) {
 	check(t, "two plain saves in one second: saved", d.saved(), "boot c")
 	sameFile("two plain saves in one second")
 }
+
+// A server stopped while the last session's close saves ends that save too: no save.sh writes on for a server gone.
+func TestLastCloseServerStopped(t *testing.T) {
+	requireFiles(t, filepath.Join(bashHome, ".tmux/plugins/tmux-resurrect/scripts/save.sh"))
+	d := actServer(t)
+	// The save's hook, which save.sh waits for, hangs under a name of its own
+	hang, began := filepath.Join(d.tmp, "hang.sh"), filepath.Join(d.tmp, "began")
+	writeFile(t, hang, "#!/bin/sh\ntouch "+shellQuote(began)+"\nsleep 60\necho done\n")
+	if err := os.Chmod(hang, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.T("set-option", "-g", "@resurrect-hook-post-save-layout", hang)
+	own := actEnsure(d, "boot")
+	actSelect(d, own, "boot")
+	d.T("send-keys", "-t", own, "x")
+	waitFor(t, "the last close's save runs", func() bool { _, err := os.Stat(began); return err == nil })
+	if exec.Command("pgrep", "-f", hang).Run() != nil {
+		t.Fatal("❌ the save's hook isn't running")
+	}
+	d.T("kill-server")
+	waitFor(t, "the save ended with the server", func() bool { return exec.Command("pgrep", "-f", hang).Run() != nil })
+}

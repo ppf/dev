@@ -195,10 +195,10 @@ This is the worker's screen: Claude Code usually draws full-screen, so there is 
 
 ```bash
 dev agent close <target> [--json]   # → {session, worktree, branch?, results?, files?}
-dev agent close <target> --local [--force]   # origin unreachable: no fetch, no PR lookup
+dev agent close <target> --local [--force]   # origin unreachable or none: no fetch, no PR lookup
 ```
 
-`--local` refuses a worker with commits on no remote branch (they'd be lost) unless `--force`; with `--force` the output warns how many were lost. Use it only when the user says origin is gone.
+`--local` refuses a worker with commits on no remote branch (without an origin remote: not in the branch of the main checkout; they'd be lost) unless `--force`; with `--force` the output warns how many were lost. Use it only when the user says origin is gone.
 
 Once a worker's work is delivered (its PR/MR opened, or its result reported with nothing left for it) and the user hasn't asked to keep it, close it without asking and mention it in one line ("closed fix-login: PR #12 open"). Never keep an idle worker for a possible follow-up: what a later step needs (facts, data, paths, decisions, how to resume) goes in a described file outside the worker's worktree, its path in a to-do item's `--details`, and a new worker starts when that step comes. A worker still doing its task (running, waiting on CI or a merge condition, a planned wait, a worker held for a pick you act on in this sitting; a worker held for a pick on its own draft gets no other work, sends right after the 60-second pause that follows the pick and is closed then, and is held at most about 30 minutes from the ask (you close it when you next see it past that), after which it is closed and a fresh worker sends from the described file) is not delivered; the user asking to keep one wins.
 

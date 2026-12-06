@@ -478,7 +478,8 @@ doesn't allow is refused, --override or not, with or without --kind. Without --k
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
-false), and a rate limit of a worker a coordinator started.
+false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
+delivered) and a rate limit.
 Prints the agent like get (with --from, --json adds took_over: session, worktree, branch, base, ahead, dirty, transcript).`,
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
@@ -1087,13 +1088,15 @@ Then clients watching it move to this (or --boss's) session, its session is kill
 branch force-deleted. A reload canary running in it (a pane first on a release just installed) is waited for up to 40 s
 first, so it can confirm the release rather than the others starting a new canary; a boss's close waits the same way.
 --local, for an origin that can't be reached, skips the fetch and the PR/MR lookup: instead it is refused when its
-HEAD has commits on no remote branch (as of the last fetch), as closing loses them, unless --force, which loses them and says how many.
+HEAD has commits on no remote branch (as of the last fetch; without an origin remote, commits not in the main checkout's
+branch), as closing loses them, unless --force, which loses them and says how many.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
-unless it is idle, its input box holds no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
+unless it is idle, its screen shows its input box with no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
 manager a boss of its that rested long enough with no workers and no open asks ("may be closed", dev agent clear
 --help), which the manager closes itself with the command the note names: --if-free <stretch> also refuses unless the
-boss still rests in that idle stretch (no turn since), with no workers, no open ask on its list and no question of
-its last turn unanswered. It prints the
+boss still rests in that idle stretch (no prompt since), with no workers, no open ask on its list, no question of
+its last turn unanswered, no open message thread it started that was active in the last 24 h, and no planned wait or
+rate-limit resume ahead. It prints the
 open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

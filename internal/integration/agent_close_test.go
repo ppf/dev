@@ -277,9 +277,34 @@ func TestAgentClose(t *testing.T) {
 	writeFile(t, start, time.Now().Format(time.RFC3339Nano))
 	// Untagged for the close: the manager closes no boss with workers left, the sidebar's × does
 	d.T("set-option", "-u", "-t", "=orphan-boss:", "@dev_started_by")
-	if out, err := devCmd(d.T("display", "-t", "=manager:", "-p", "#{pane_id}"), "", "agent", "close", "boss-gone"); err != nil {
-		t.Fatalf("❌ close boss-gone: %v\n%s", err, out)
+	manager := d.T("display", "-t", "=manager:", "-p", "#{pane_id}")
+	d.drawBox("boss-gone", "")
+	if out, err := devCmd(manager, "", "agent", "close", "boss-gone", "--json"); err != nil || strings.Contains(out, "open_threads") {
+		t.Fatalf("❌ close boss-gone = %v, %s; want it closed, no open_threads", err, out)
 	}
+	// --json names the threads a closed boss leaves open
+	d.T("new-session", "-d", "-s", "boss-talks", "sleep 600")
+	d.T("set-option", "-t", "=boss-talks:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-talks:", "@dev_started_by", "manager")
+	talks := d.T("display", "-t", "=boss-talks:", "-p", "#{pane_id}")
+	if out, err := devCmd(talks, idle, "state", "idle"); err != nil {
+		t.Fatalf("❌ dev state idle: %v\n%s", err, out)
+	}
+	if out, err := devCmd(manager, idle, "state", "idle"); err != nil {
+		t.Fatalf("❌ dev state idle: %v\n%s", err, out)
+	}
+	if out, err := devCmd(talks, "", "agent", "message", "manager", "Which release?"); err != nil {
+		t.Fatalf("❌ message: %v\n%s", err, out)
+	}
+	d.drawBox("boss-talks", "")
+	var left struct {
+		OpenThreads []string `json:"open_threads"`
+	}
+	if out, err := devCmd(manager, "", "agent", "close", "boss-talks", "--json"); err != nil {
+		t.Errorf("❌ close boss-talks: %v\n%s", err, out)
+	} else if err := json.Unmarshal([]byte(out), &left); err != nil {
+		t.Errorf("❌ %v: %s", err, out)
+	}
+	check(t, "open_threads", strings.Join(left.OpenThreads, "\n"), "m1 with manager, waits on manager: Which release?")
 	d.T("set-option", "-t", "=orphan-boss:", "@dev_started_by", "boss-gone")
 	// Its boss starts again while the close fetches: refused
 	pack := filepath.Join(t.TempDir(), "upload-pack")
@@ -414,6 +439,11 @@ func TestAgentClose(t *testing.T) {
 	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/unsent"); err == nil {
 		t.Error("❌ branch unsent still there")
 	}
+	counted := worker("counted", true, "idle", idle)
+	git(t, counted, "commit", "-q", "--allow-empty", "-m", "c")
+	if out, err := devCmd(coord, "", "agent", "close", "counted", "--local", "--force", "--json"); err != nil || !strings.Contains(out, `"unpushed": 1`) {
+		t.Errorf("❌ close --local --force --json = %v, %q; want unpushed 1", err, out)
+	}
 	// Its commits on a remote-tracking branch: closed without --force, origin still unreachable
 	saved := worker("saved", true, "idle", idle)
 	writeFile(t, filepath.Join(saved, "s.txt"), "s")
@@ -477,8 +507,47 @@ func TestAgentClose(t *testing.T) {
 	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/nolocal"); err == nil {
 		t.Error("❌ branch nolocal still there")
 	}
+	// noOrigin opens worker name in a worktree on branch name from base, one commit ahead
+	noOrigin := func(name, base string) {
+		t.Helper()
+		wt := filepath.Join(root, ".claude", "worktrees", name)
+		git(t, root, "worktree", "add", "-q", "-b", name, wt, base)
+		git(t, wt, "commit", "-q", "--allow-empty", "-m", name)
+		d.T("new-session", "-d", "-s", name, "-c", wt, "sleep 600")
+		d.T("set-option", "-t", "="+name+":", "@dev_started_by", coordID)
+		if out, err := devCmd(d.T("display", "-t", "="+name+":", "-p", "#{pane_id}"), idle, "state", "idle"); err != nil {
+			t.Fatalf("❌ dev state idle: %v\n%s", err, out)
+		}
+	}
+	noOrigin("forced", "main")
+	if out, err := devCmd(coord, "", "agent", "close", "forced", "--local", "--force"); err != nil || !strings.Contains(out, "lost 1 commit(s)") || !strings.Contains(out, "Closed forced") {
+		t.Errorf("❌ close --local --force, no origin = %v, %q; want it closed with a warning", err, out)
+	}
+	// The main checkout on a local branch named like origin's: not origin's, and not the worker's own
+	git(t, root, "checkout", "-q", "-b", "origin/topic")
+	noOrigin("topic", "main")
+	if out, err := devCmd(coord, "", "agent", "close", "topic", "--local"); err == nil || !strings.Contains(out, "1 commit(s) not in origin/topic (no origin remote)") {
+		t.Errorf("❌ close --local, main checkout on origin/topic = %v, %q; want it refused, naming no origin", err, out)
+	}
+	git(t, root, "merge", "-q", "--ff-only", "topic")
+	if out, err := devCmd(coord, "", "agent", "close", "topic"); err != nil || !strings.Contains(out, "and branch topic") {
+		t.Errorf("❌ close, main checkout on origin/topic = %v, %q; want branch topic deleted", err, out)
+	}
+	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/topic"); err == nil {
+		t.Error("❌ branch topic still there")
+	}
 	// The closes' snapshots take turns, a second or more each: a queue this long may outlive the server's kill
 	snapshot := devBin + " resurrect snapshot"
 	_ = exec.Command("pkill", "-f", snapshot).Run()
 	waitFor(t, "queued snapshots ended", func() bool { return exec.Command("pgrep", "-f", snapshot).Run() != nil })
+}
+
+func (s *server) drawBox(session, text string) {
+	s.t.Helper()
+	rule := strings.Repeat("─", 40)
+	writeFile(s.t, s.T("display", "-t", "="+session+":", "-p", "#{pane_tty}"), "\x1b[2J\x1b[H"+rule+"\n❯ "+text+"\n"+rule+"\n  ? for shortcuts\n")
+	waitFor(s.t, session+"'s input box drawn", func() bool {
+		shot := s.T("capture-pane", "-p", "-t", "="+session+":")
+		return strings.Contains(shot, "? for shortcuts") && strings.Contains(shot, strings.TrimSpace("❯ "+text))
+	})
 }

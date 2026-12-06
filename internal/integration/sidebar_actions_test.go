@@ -269,15 +269,31 @@ func TestActionKillWorktree(t *testing.T) {
 		d.outer.T("send-keys", "-t", "out", key)
 	}
 
+	// closes is the close lines in the selector log, without their time
+	closes := func() string {
+		data, _ := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
+		var lines []string
+		for _, l := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if _, after, ok := strings.Cut(l, `","event":"close",`); ok {
+				lines = append(lines, "{"+after)
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+
 	newWt()
+	d.T("set-option", "-t", "=wt:", "@dev_started_by", "boss-x", ";", "set-option", "-t", "=wt:", "@project", "app")
 	ask(sidebar, "Escape")
 	time.Sleep(time.Second)
 	check(t, "Esc: sessions", actSessions(d)(), "a\nboot\nwt")
+	check(t, "Esc: nothing logged", closes(), "")
 
 	ask(sidebar, "n")
 	actWait(d, "n: sessions", actSessions(d), "a\nboot")
 	check(t, "n: worktree", exists(wt), "present")
+	check(t, "n: a worker's close logged once", closes(), `{"session":"wt","project":"app"}`)
 
+	// No coordinator started the next ones: not workers, not logged
 	newWt()
 	ask(sidebar, "y")
 	actWait(d, "y: sessions", actSessions(d), "a\nboot")
@@ -295,6 +311,7 @@ func TestActionKillWorktree(t *testing.T) {
 	}) {
 		t.Errorf("❌ worktree still registered:\n%s", branches)
 	}
+	check(t, "only the worker's close logged", closes(), `{"session":"wt","project":"app"}`)
 }
 
 // A sidebar whose first refresh fails shows the error on its bottom row, then the list once it clears.

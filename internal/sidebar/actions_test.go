@@ -391,9 +391,9 @@ func TestActionKillSession(t *testing.T) {
 		{"another session left: snapshot once it's gone", []string{"a", "b"}, "on", []string{
 			"kill-session -t =b: ; run-shell -b " + snapshot}},
 		{"last session: the server waits for the snapshot", []string{"b"}, "on", []string{"show-option -gv exit-empty",
-			"set-option -g exit-empty off ; run-shell -b 'tmux' 'kill-session' '-t' '=b:'; " + snapshot + "; tmux set-option -g exit-empty on"}},
+			"set-option -g exit-empty off ; run-shell -b exec " + tmux.ShellJoin(exe, "resurrect", "close-last", "--", "b")}},
 		{"a # in the name stays literal in run-shell", []string{"b#1"}, "on", []string{"show-option -gv exit-empty",
-			"set-option -g exit-empty off ; run-shell -b 'tmux' 'kill-session' '-t' '=b##1:'; " + snapshot + "; tmux set-option -g exit-empty on"}},
+			"set-option -g exit-empty off ; run-shell -b exec " + tmux.ShellJoin(exe, "resurrect", "close-last", "--", "b##1")}},
 		{"last session, exit-empty off: the server stays anyway", []string{"b"}, "off", []string{"show-option -gv exit-empty",
 			"kill-session -t =b: ; run-shell -b " + snapshot}},
 	} {

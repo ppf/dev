@@ -38,6 +38,7 @@ type Ended struct {
 	// ClosedBy is the coordinator that closed it as a boss (dev agent close), by name, on the tmux server at Socket
 	ClosedBy string `json:"closed_by,omitempty"`
 	Socket   string `json:"socket,omitempty"`
+	log      bool   // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
 }
 
 // BossEnding, when set, writes a boss's last-session file before the kill closing it, returning undo for a kill that
@@ -180,16 +181,22 @@ func Records() (records []Ended, bad error, err error) {
 
 // MarkRemoved records in dir's record that the session's worktree was removed.
 func MarkRemoved(dir string) error {
-	data, err := os.ReadFile(filepath.Join(dir, recordFile))
+	e, err := readRecord(dir)
 	if err != nil {
-		return err
-	}
-	var e Ended
-	if err := json.Unmarshal(data, &e); err != nil {
 		return err
 	}
 	e.WorktreeRemoved = true
 	return writeRecord(dir, e)
+}
+
+func readRecord(dir string) (Ended, error) {
+	var e Ended
+	data, err := os.ReadFile(filepath.Join(dir, recordFile))
+	if err != nil {
+		return e, err
+	}
+	err = json.Unmarshal(data, &e)
+	return e, err
 }
 
 func writeRecord(dir string, e Ended) error {
@@ -267,7 +274,7 @@ func Exited(c *tmux.Client, target string) error {
 	if client, _, _ := strings.Cut(clients, "\n"); client != "" {
 		return Close(c, client, session, session)
 	}
-	var e Ended
+	e := Ended{log: true}
 	_, wt, ok, err := sessionWorktree(c, session)
 	if err != nil {
 		return err

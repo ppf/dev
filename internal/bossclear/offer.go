@@ -2,6 +2,7 @@ package bossclear
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
+	"github.com/ppf/dev/internal/wait"
 )
 
 const (
@@ -23,8 +25,11 @@ const (
 	BigContext = 40
 	// QuietFor is how long a boss rests, at BigContext or more, before dev offers its clear.
 	QuietFor = 2 * time.Minute
-	// OptOffered is the coordinator pane option holding the idle stretch (its @agent_since) a clear was last offered for.
+	// OptOffered is the coordinator pane option holding the idle stretch (its @agent_since) last offered a clear, or,
+	// with closeOffered after it, a close
 	OptOffered = "@dev_clear_offered"
+	// closeOffered marks a stretch offered a close: no second one, but a clear still, once its close would be refused
+	closeOffered = " close"
 	// OptChecked is the coordinator pane option holding "<idle stretch> <unix time>" of the last offer refused by Check:
 	// the full read waits CheckEvery after it
 	OptChecked = "@dev_clear_checked"
@@ -49,28 +54,31 @@ type offerRow struct {
 	Since      string `tmux:"@agent_since"`
 	Context    string `tmux:"@agent_context"`
 	Transcript string `tmux:"@agent_transcript"`
-	Offered    string `tmux:"@dev_clear_offered"`    // OptOffered
-	OfferedAt  string `tmux:"@dev_clear_offered_at"` // OptOfferedAt
-	Checked    string `tmux:"@dev_clear_checked"`    // OptChecked
-	Created    string `tmux:"session_created"`
+	// CodexTranscript is a Codex coordinator's, which records no @agent_transcript
+	CodexTranscript string `tmux:"@dev_codex_transcript"` // inbox.OptCodexTranscript
+	Prompts         string `tmux:"@agent_prompts"`
+	Offered         string `tmux:"@dev_clear_offered"`    // OptOffered
+	OfferedAt       string `tmux:"@dev_clear_offered_at"` // OptOfferedAt
+	Checked         string `tmux:"@dev_clear_checked"`    // OptChecked
+	Created         string `tmux:"session_created"`
 }
 
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
 // has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up) and Check passes without --force: a note to the
 // manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run dev agent clear from a shell). A boss with no workers (idle ones count), no open asks on its list
-// and no unanswered question whose Check passes with --force is noted to its manager for a close instead, once it has
-// rested IdleLimit, whatever its context share; its early clear waits for that.
+// shows (they run dev agent clear from a shell). A boss whose close loses nothing (closeFree, closeBlocks) is noted to
+// its manager for a close instead, once it has rested IdleLimit, whatever its context share or agent; its early clear
+// waits for that. One offered a close that then would be refused (a new ask) is still offered its clear.
 // None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
-// offered only once told.
+// offered only once told. An unreadable context share stops only the clear offer, and is the error returned.
 func Offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err := offer(c, clk, pane); err != nil {
-		return fmt.Errorf("clear offer: %w", err)
+		return fmt.Errorf("clear or close offer: %w", err)
 	}
 	return nil
 }
 
-func offer(c *tmux.Client, clk control.Clock, pane string) error {
+func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	rows, err := tmux.Query[offerRow](c, "list-panes", "-s", "-t", pane)
 	if err != nil {
 		return err
@@ -101,18 +109,18 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 		return nil
 	}
 	// A boss's close needs no context share; a clear does (unset: no dev statusline). Both need the hook's transcript
-	mayClose := !manager && idle >= IdleLimit && r.Transcript != ""
+	mayClose := !manager && idle >= IdleLimit && cmp.Or(r.Transcript, r.CodexTranscript) != "" && r.Offered != r.Since+closeOffered
 	mayClear, early := false, false
-	if r.Context != "" && r.Transcript != "" {
-		used, err := strconv.Atoi(r.Context)
-		if err != nil {
-			return fmt.Errorf("%s %s: %w", r.Session, agent.OptContext, err)
-		}
+	used, contextErr := readContext(r.Session, r.Context)
+	if contextErr != nil {
+		defer func() { err = errors.Join(contextErr, err) }()
+	}
+	if used != nil && r.Transcript != "" {
 		limit := IdleLimit
-		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) {
+		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); *used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) {
 			limit, early = QuietFor, true
 		}
-		mayClear = idle >= limit && used >= MinContext
+		mayClear = idle >= limit && *used >= MinContext
 	}
 	if !mayClose && !mayClear {
 		return nil
@@ -123,11 +131,18 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 			return nil
 		}
 	}
+	checked := func() error {
+		_, err := c.Run("set-option", "-p", "-t", r.Pane, OptChecked, r.Since+" "+strconv.FormatInt(now.Unix(), 10))
+		return err
+	}
 	var m inbox.Boss
 	if !manager {
 		var ok bool
-		if m, ok, err = inbox.ManagerOver(c, r.Session); !ok || err != nil {
+		if m, ok, err = inbox.ManagerOver(c, r.Session); err != nil {
 			return err
+		}
+		if !ok {
+			return checked()
 		}
 	}
 	if held, err := inbox.ClearHeld(c, r.Pane); held || err != nil {
@@ -144,10 +159,6 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
-	checked := func() error {
-		_, err := c.Run("set-option", "-p", "-t", r.Pane, OptChecked, r.Since+" "+strconv.FormatInt(now.Unix(), 10))
-		return err
-	}
 	closable := false
 	if !manager {
 		if closable, err = closeFree(c, a, m, now); err != nil {
@@ -162,7 +173,13 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
-	closable = closable && len(workers) == 0 && Check(b, nil, true) == nil
+	b.Context = used
+	closable = closable && len(workers) == 0
+	if closable {
+		if closable, err = restsEmpty(c, a, b); err != nil {
+			return err
+		}
+	}
 	// A closable boss's early clear waits: at IdleLimit it is offered a close instead, never a clear then a close
 	offerClose := closable && mayClose
 	offerClear := !closable && mayClear && Check(b, workers, false) == nil
@@ -172,7 +189,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	switch {
 	case offerClose:
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.CloseIt, Key: inbox.CloseIt + "\x00" + r.Since,
-			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + " --if-free " + r.Since + ")"}, now)
+			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + " --if-free " + stretch(r.Created, r.Prompts) + ")"}, now)
 	case manager:
 		err = offerUser(c, r.Pane, clearText(idle, *b.Context), now)
 	default:
@@ -186,7 +203,11 @@ func offer(c *tmux.Client, clk control.Clock, pane string) error {
 	if _, err := c.Run("set-option", "-p", "-t", r.Pane, OptOfferedAt, strconv.FormatInt(now.Unix(), 10)); err != nil {
 		return err
 	}
-	if _, err := c.Run("set-option", "-p", "-t", r.Pane, OptOffered, r.Since); err != nil || manager {
+	offered := r.Since
+	if offerClose {
+		offered += closeOffered
+	}
+	if _, err := c.Run("set-option", "-p", "-t", r.Pane, OptOffered, offered); err != nil || manager {
 		return err
 	}
 	return inbox.Deliver(c, clk, m)
@@ -197,8 +218,24 @@ func clearText(idle time.Duration, context int) string {
 	return fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), context)
 }
 
+// stretch is the token a close offer names a boss's idle stretch by: its session's creation time, as a boss started
+// again under its name counts its prompts anew, and its prompts so far, as a hook may move @agent_since without a turn.
+func stretch(created, prompts string) string { return created + "." + cmp.Or(prompts, "0") }
+
+// restsEmpty reports that boss a, read as b, rests with an empty input box, nothing waiting for it or ahead: Check for
+// a close, which needs no conversation to confirm and takes any agent's box.
+func restsEmpty(c *tmux.Client, a control.Agent, b Boss) (bool, error) {
+	capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
+	if err != nil {
+		return false, err
+	}
+	b.InputEmpty = control.InputEmpty(a.Label, capture)
+	return b.IsBoss && len(blocks(b, nil)) == 0, nil
+}
+
 // closeFree reports boss a, under manager m, free of what its close would lose: no session it started, no open ask on
-// its list, no question its last turn ended on left unanswered, no inbox note waiting for it.
+// its list, no question its last turn ended on left unanswered, no inbox note waiting for it, no fresh open thread it
+// started.
 func closeFree(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (bool, error) {
 	why, err := closeBlock(c, a, m, now)
 	return why == "", err
@@ -227,6 +264,17 @@ func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (s
 	if asking {
 		return "the question its last turn ended on is unanswered", nil
 	}
+	open, err := inbox.OpenThreads(c, a.Session, now)
+	if err != nil {
+		return "", err
+	}
+	// Old ones are often never closed: they would block every close for good
+	fresh, _ := inbox.FreshThreads(open, now)
+	for _, t := range fresh {
+		if t.Messages[0].From == a.Session {
+			return "a thread it started is open (" + t.Brief(a.Session) + ")", nil
+		}
+	}
 	// Its inbox switched off still keeps what was queued
 	box, ok, err := inbox.Coordinator(c, a.Pane)
 	if err != nil || !ok {
@@ -242,15 +290,36 @@ func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (s
 	return "", nil
 }
 
-// CheckFree refuses the close a close offer named (dev agent close --if-free stretch) unless boss a, under its live
-// manager, still rests in that idle stretch (its @agent_since) and its close loses nothing (closeFree).
-func CheckFree(c *tmux.Client, a control.Agent, stretch string, now time.Time) error {
-	since, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_since}")
+// CheckFree refuses the close a close offer named (dev agent close --if-free <stretch>, offered) unless boss a, under its
+// live manager, had no turn since, has no planned wait or rate-limit resume ahead and its close loses nothing (closeFree).
+// That it rests is the close's own check (control.CloseBoss).
+func CheckFree(c *tmux.Client, a control.Agent, offered string, now time.Time) error {
+	type view struct {
+		Created string `tmux:"session_created"`
+		Prompts string `tmux:"@agent_prompts"`
+		Until   string `tmux:"@dev_wait_until"`  // wait.OptUntil
+		Reason  string `tmux:"@dev_wait_reason"` // wait.OptReason
+	}
+	out, err := c.Run("display-message", "-p", "-t", a.Pane, tmux.Format[view]())
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(since) != stretch {
-		return fmt.Errorf("%s worked since the close offer (idle stretch %s, offered for %s): not closed", a.Session, cmp.Or(strings.TrimSpace(since), "unknown"), stretch)
+	rows, err := tmux.Parse[view](out)
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return fmt.Errorf("%d rows for %s", len(rows), a.Pane)
+	}
+	v := rows[0]
+	if current := stretch(v.Created, v.Prompts); current != offered {
+		return fmt.Errorf("%s worked since the close offer (idle stretch %s, offered for %s): not closed", a.Session, current, offered)
+	}
+	if w := wait.FromOptions(v.Until, v.Reason); w.Held() {
+		return fmt.Errorf("%s not closed: it has a planned wait (%s)", a.Session, w.Text(now))
+	}
+	if ahead, err := inbox.ResumeAhead(c, a.Pane, now); ahead || err != nil {
+		return cmp.Or(err, fmt.Errorf("%s not closed: it has a rate-limit resume ahead", a.Session))
 	}
 	m, ok, err := inbox.ManagerOver(c, a.Session)
 	if err != nil {

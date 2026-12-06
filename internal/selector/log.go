@@ -30,7 +30,7 @@ type Entry struct {
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`
 	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a
-	// --from takeover's close, which don't check it
+	// --from takeover's close, which don't check it; left out for a close by the sidebar, the board or the agent's exit
 	Delivered *bool `json:"delivered,omitempty"`
 	// Lost is how many commits on no remote a --local --force close lost
 	Lost int `json:"lost,omitempty"`
