@@ -49,7 +49,8 @@ func TestTodoAskObvious(t *testing.T) {
 		{[]string{"--obvious", "-", "--option", "A (Recommended)"}, "only with --replaces"},
 		{[]string{"--decided", "", "--option", "A (Recommended)"}, "--decided needs why the decision is easy"},
 		{[]string{"--obvious", "flake", "--decided", "flake", "--option", "A (Recommended)"}, "give one"},
-		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--for", "1"}, "no --replaces or --for"},
+		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--for", "1"}, "no item waits on its answer: run it again without --for"},
+		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--replaces", "4"}, "run this without --replaces, with the question and options, then tick that one (dev todo done 4)"},
 		{[]string{"--obvious", "flake", "--option", "A (Recommended)", "--boss", "boss-x"}, "leave out --boss"},
 	} {
 		args := append([]string{"todo", "ask", "Re-run CI?"}, tt.args...)

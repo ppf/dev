@@ -113,6 +113,7 @@ func TestManagerAdoptClose(t *testing.T) {
 	refused(hq, "boss-app is a boss: only the manager closes a boss", "agent", "close", "boss-app")
 	refused(manager, `boss-web wasn't started or adopted by this session (manager), but by "boss-hq"`, "agent", "close", "boss-web")
 	session("app-w", "boss-app", false)
+	d.drawBox("boss-app", "")
 	refused(manager, "boss-app still has workers (app-w)", "agent", "close", "boss-app")
 	d.T("kill-session", "-t", "=app-w:")
 	ok(app, "todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 type Ended struct {
 	Session string `json:"session"`
 	Project string `json:"project,omitempty"`
+	Boss    bool   `json:"boss,omitempty"` // a dev boss session
 	Path    string `json:"path,omitempty"`
 	// Conversation is its agent's last Claude conversation, to resume by hand (claude --resume)
 	Conversation    string `json:"conversation,omitempty"`
@@ -36,6 +38,7 @@ type Ended struct {
 	// ClosedBy is the coordinator that closed it as a boss (dev agent close), by name, on the tmux server at Socket
 	ClosedBy string `json:"closed_by,omitempty"`
 	Socket   string `json:"socket,omitempty"`
+	log      bool   // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
 }
 
 // BossEnding, when set, writes a boss's last-session file before the kill closing it, returning undo for a kill that
@@ -86,6 +89,7 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 	}
 	if len(panes) > 0 {
 		p := panes[0]
+		e.Boss = p.Herd != ""
 		// Its starter and creation time only describe it: their failure doesn't stop the close
 		var created int64
 		if p.Created != "" {
@@ -177,16 +181,22 @@ func Records() (records []Ended, bad error, err error) {
 
 // MarkRemoved records in dir's record that the session's worktree was removed.
 func MarkRemoved(dir string) error {
-	data, err := os.ReadFile(filepath.Join(dir, recordFile))
+	e, err := readRecord(dir)
 	if err != nil {
-		return err
-	}
-	var e Ended
-	if err := json.Unmarshal(data, &e); err != nil {
 		return err
 	}
 	e.WorktreeRemoved = true
 	return writeRecord(dir, e)
+}
+
+func readRecord(dir string) (Ended, error) {
+	var e Ended
+	data, err := os.ReadFile(filepath.Join(dir, recordFile))
+	if err != nil {
+		return e, err
+	}
+	err = json.Unmarshal(data, &e)
+	return e, err
 }
 
 func writeRecord(dir string, e Ended) error {
@@ -200,6 +210,52 @@ func writeRecord(dir string, e Ended) error {
 		return err
 	}
 	return os.Rename(path+".tmp", path)
+}
+
+// bossStartPath is the file holding when dev last started boss on the tmux server at socket.
+func bossStartPath(socket, boss string) (string, error) {
+	dir, err := config.StateDir()
+	return filepath.Join(dir, "boss-starts", url.PathEscape(socket+" "+boss)), err
+}
+
+// MarkBossStart records that dev starts or restores boss, a session on c's server, now: its earlier closes no longer
+// say it is closed. Not its list's session start: the manager has none, a take-over drops it, a resume keeps the old one.
+func MarkBossStart(c *tmux.Client, boss string) error {
+	socket, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(boss), "#{socket_path}")
+	if err != nil {
+		return err
+	}
+	path, err := bossStartPath(strings.TrimSpace(socket), boss)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".tmp", []byte(time.Now().Format(time.RFC3339Nano)), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(path+".tmp", path)
+}
+
+// BossStart is when dev last started or restored boss on the tmux server at socket (MarkBossStart), zero for unknown.
+func BossStart(socket, boss string) (time.Time, error) {
+	path, err := bossStartPath(socket, boss)
+	if err != nil {
+		return time.Time{}, err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	at, err := time.Parse(time.RFC3339Nano, string(data))
+	if err != nil {
+		return at, fmt.Errorf("%s: %w", path, err)
+	}
+	return at, nil
 }
 
 // Exited closes target's session (target: a pane or session id) for good once its agent exited cleanly, as
@@ -218,7 +274,7 @@ func Exited(c *tmux.Client, target string) error {
 	if client, _, _ := strings.Cut(clients, "\n"); client != "" {
 		return Close(c, client, session, session)
 	}
-	var e Ended
+	e := Ended{log: true}
 	_, wt, ok, err := sessionWorktree(c, session)
 	if err != nil {
 		return err

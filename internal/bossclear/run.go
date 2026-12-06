@@ -22,7 +22,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// Read reads what Check needs of boss a and of the workers it started.
+// Read reads what Check needs of boss a, but its context share (readContext), and of the workers it started.
 func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) {
 	b := Boss{IsBoss: a.Boss}
 	p, conversation, err := readPane(c, a, now)
@@ -30,18 +30,6 @@ func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) 
 		return b, nil, err
 	}
 	b.Pane, b.Conversation = p, conversation
-	// Written by dev statusline; unset when its status line doesn't run it
-	used, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+agent.OptContext+"}")
-	if err != nil {
-		return b, nil, err
-	}
-	if used = strings.TrimSpace(used); used != "" {
-		n, err := strconv.Atoi(used)
-		if err != nil {
-			return b, nil, fmt.Errorf("%s %s: %w", a.Session, agent.OptContext, err)
-		}
-		b.Context = &n
-	}
 	if b.InputEmpty, err = inputEmpty(c, a.Pane); err != nil {
 		return b, nil, err
 	}
@@ -78,6 +66,19 @@ func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) 
 		workers = append(workers, p)
 	}
 	return b, workers, nil
+}
+
+// readContext is session's context share as its pane option (agent.OptContext) holds it, written by dev statusline; nil
+// when unset (its status line doesn't run it).
+func readContext(session, value string) (*int, error) {
+	if value == "" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s: %w", session, agent.OptContext, err)
+	}
+	return &n, nil
 }
 
 // startedBy is the sessions boss a started (@dev_started_by names it, by name or session id).
@@ -250,7 +251,7 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Resul
 	manual := fmt.Sprintf("handoff %s, old transcript %s; the proof prompt to send by hand first (its held inbox notes reach it once this "+
 		"command ends): %s", r.Handoff, r.Transcript, proof)
 	if _, err := control.PromptWait(c, clk, a.Pane, "/clear", o.Stall, o.Timeout); err != nil {
-		return r, fmt.Errorf("/clear: %w; it may still clear: once dev agent read %s shows a fresh conversation, %s", err, a.Session, manual)
+		return r, fmt.Errorf("/clear: %w; once dev agent read %s shows a fresh conversation, %s", err, a.Session, manual)
 	}
 	fmt.Fprintf(o.Out, "Cleared: %s runs a new conversation; it writes its proof to %s\n", a.Session, r.Proof)
 
@@ -349,6 +350,13 @@ func check(c *tmux.Client, a control.Agent, force bool, now time.Time) error {
 	}
 	b, workers, err := Read(c, a, now)
 	if err != nil {
+		return err
+	}
+	used, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+agent.OptContext+"}")
+	if err != nil {
+		return err
+	}
+	if b.Context, err = readContext(a.Session, strings.TrimSpace(used)); err != nil {
 		return err
 	}
 	return Check(b, workers, force)

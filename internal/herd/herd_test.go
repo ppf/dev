@@ -948,16 +948,18 @@ func TestWritePrompt(t *testing.T) {
 			t.Errorf("%s again: %q, %v; want %q", session, again, err, path)
 		}
 	}
-	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(files) != 3 || !strings.HasPrefix(filepath.Base(files[0]), "boss-") ||
-		!strings.HasPrefix(filepath.Base(files[1]), "boss-codex-") || !strings.HasPrefix(filepath.Base(files[2]), "manager-") {
-		t.Errorf("prompts: %q, want one boss-<hash>.md, one boss-codex-<hash>.md and one manager-<hash>.md", files)
+	// Counted by name, not by place: a boss-<hash> sorts before or after boss-codex- by its hash
+	for pattern, want := range map[string]int{"*": 3, "boss-*.md": 2, "boss-codex-*.md": 1, "manager-*.md": 1} {
+		if files, _ := filepath.Glob(filepath.Join(dir, pattern)); len(files) != want {
+			t.Errorf("prompts %s: %q, want %d", pattern, files, want)
+		}
 	}
 }
 
 // The coordinator runs through an interactive login shell, so claude resolves on the user's PATH like a worker's.
 func TestViaLoginShell(t *testing.T) {
 	got := viaLoginShell("/bin/zsh", "/it's/wt", agent.Claude, []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
-	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && export DEV_AGENT=claude && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
+	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && export DEV_BOSS_VERSION=` + tmux.ShellJoin(selfreload.Version()) + ` && export DEV_AGENT=claude && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -990,7 +992,7 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 		})
 		err := Adopt(c, "boss-p", "%1", "%2", agent.Claude, nil)
 		respawned := slices.ContainsFunc(ran, func(r string) bool {
-			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_AGENT=claude && exec ")
+			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_BOSS_VERSION="+tmux.ShellJoin(selfreload.Version())+" && export DEV_AGENT=claude && exec ")
 		})
 		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 2 {
 			t.Errorf("shell %q: err %v, ran %q", shell, err, ran)

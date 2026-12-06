@@ -100,6 +100,7 @@ func TestCostTotalKeepsClosed(t *testing.T) {
 	dev(boss, "", "agent", "close", "w2")
 	check(t, "both workers closed", totals(), "boss-a 14.75 12.75, manager 15.75 12.75")
 
+	d.drawBox("boss-a", "")
 	dev(manager, "", "agent", "close", "boss-a")
 	check(t, "a closed boss's own cost and what it kept go to the manager", totals(), "manager 15.75 14.75")
 }

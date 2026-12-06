@@ -302,9 +302,15 @@ func TestSelectorConfig(t *testing.T) {
 	}
 	valid := `[selector]
 min_remaining_pct = 15
+max_codex_workers = 4
+max_codex_high = 2
 
 [selector.order]
 scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"]
+
+[selector.models]
+codex = ["gpt-6.2-sol"]
+agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 
 ` + project
 	got, err := Selector(write(t, "valid.toml", valid))
@@ -314,15 +320,45 @@ scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"]
 	if got.MinRemainingPct == nil || *got.MinRemainingPct != 15 {
 		t.Fatalf("MinRemainingPct = %v, want 15", got.MinRemainingPct)
 	}
+	if got.MaxCodexWorkers == nil || *got.MaxCodexWorkers != 4 {
+		t.Fatalf("MaxCodexWorkers = %v, want 4", got.MaxCodexWorkers)
+	}
+	if got.MaxCodexHigh == nil || *got.MaxCodexHigh != 2 {
+		t.Fatalf("MaxCodexHigh = %v, want 2", got.MaxCodexHigh)
+	}
 	wantOrder := map[string][]string{"scoped-code": {"agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"}}
 	if !reflect.DeepEqual(got.Order, wantOrder) {
 		t.Fatalf("Order = %+v, want %+v", got.Order, wantOrder)
 	}
+	wantModels := map[string][]string{"codex": {"gpt-6.2-sol"}, "agy": {"gemini-4-neon", "gemini-4-hydrogen"}}
+	if !reflect.DeepEqual(got.Models, wantModels) {
+		t.Fatalf("Models = %+v, want %+v", got.Models, wantModels)
+	}
+	// Per-project [project.models] override decodes and rejects empty lists.
+	projModelsToml := `[[project]]
+name = "a"
+path = "/a"
+agents = ["codex", "agy"]
+[project.models]
+codex = ["gpt-6.2-sol"]
+`
+	ps, err := Load(write(t, "proj-models.toml", projModelsToml), nil)
+	if err != nil || len(ps) != 1 || !reflect.DeepEqual(ps[0].Models, map[string][]string{"codex": {"gpt-6.2-sol"}}) {
+		t.Fatalf("Load project.models = %+v, %v", ps, err)
+	}
+	if _, err := Load(write(t, "proj-empty-models.toml", "[[project]]\nname = \"a\"\npath = \"/a\"\n[project.models]\ncodex = []\n"), nil); err == nil {
+		t.Errorf("empty project.models list: expected error")
+	}
+
 	for name, content := range map[string]string{
 		"unknown key":                     "[selector]\nfoo = 1\n" + project,
 		"negative min_remaining_pct":      "[selector]\nmin_remaining_pct = -1\n" + project,
 		"over 100 min_remaining_pct":      "[selector]\nmin_remaining_pct = 101\n" + project,
 		"manager_autocompact in selector": "[selector]\nmanager_autocompact = 200000\n" + project,
+		"empty selector.models list":      "[selector.models]\ncodex = []\n" + project,
+		"blank model in selector.models":  "[selector.models]\ncodex = [\"  \"]\n" + project,
+		"negative max_codex_workers":      "[selector]\nmax_codex_workers = -1\n" + project,
+		"negative max_codex_high":         "[selector]\nmax_codex_high = -1\n" + project,
 	} {
 		if _, err := Selector(write(t, "bad.toml", content)); err == nil {
 			t.Errorf("%s: expected error", name)

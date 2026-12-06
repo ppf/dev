@@ -167,7 +167,8 @@ func (s *server) kill() {
 func (s *server) descendants(roots []string) []int {
 	out, err := exec.Command("ps", "-A", "-o", "pid=,ppid=").Output()
 	if err != nil {
-		s.t.Fatalf("ps: %v", err)
+		// Still stop the server and wait for its known PIDs when ps cannot list descendants.
+		s.t.Errorf("ps: %v", err)
 	}
 	children := map[int][]int{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -242,6 +243,9 @@ func main() {
 	if strings.Join(os.Args[1:], " ") == "debug models" {
 		fmt.Println(`+"`"+catalog+"`"+`)
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		os.Exit(1)
 	}
 	time.Sleep(time.Hour)
 }

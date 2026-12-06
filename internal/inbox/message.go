@@ -475,10 +475,10 @@ func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, t
 	return true, deliver(c, clk, b)
 }
 
-// AnswerPage is Answer given on the phone page (dev serve).
+// AnswerPage is Answer given on the web page.
 func AnswerPage(id int, text, answer string) Note {
 	n := Answer(id, text, answer)
-	n.Text = fmt.Sprintf(`#%d "%s" on the phone page: %s`, id, text, answer)
+	n.Text = fmt.Sprintf(`#%d "%s" on the web page: %s`, id, text, answer)
 	return n
 }
 

@@ -85,7 +85,7 @@ func Handler(cfg Config) http.Handler {
 	}
 
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
-	mux.Handle("GET /v1/events", cfg.Guard(cfg.events(newWatch(cfg.read, cfg.managerVersion))))
+	mux.Handle("GET /v1/events", cfg.Guard(cfg.events()))
 	mux.Handle("GET /v1/manager/state", mgrGuard(http.HandlerFunc(cfg.managerState)))
 	mux.Handle("GET /v1/manager/messages", mgrGuard(http.HandlerFunc(cfg.managerMessages)))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))

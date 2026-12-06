@@ -107,14 +107,28 @@ func TestBossMessages(t *testing.T) {
 		t.Fatalf("reply --more: %s, %v", out, err)
 	}
 
+	// - reads the text from stdin, its last newline dropped
+	piped := func(pane, text string, argv ...string) {
+		t.Helper()
+		cmd := exec.Command(devBin, argv...)
+		cmd.Env = s.scriptEnv("TMUX_PANE=" + pane)
+		cmd.Stdin = strings.NewReader(text)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("❌ dev %s: %v %s", strings.Join(argv, " "), err, out)
+		}
+	}
+	piped(pane["boss-a"], "From stdin\n", "agent", "message", inbox.Manager, "-")
+	piped(pane[inbox.Manager], "Got it\n", "agent", "reply", "m7", "-", "--kind", "question")
+
 	out, err = dev("", "agent", "messages", "--json")
 	var threads []inbox.Thread
-	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 3 || threads[0].State != inbox.ThreadOpen ||
-		threads[1].State != inbox.ThreadDone || threads[2].State != inbox.ThreadDone || len(threads[2].Messages) != 2 {
+	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 4 || threads[0].State != inbox.ThreadDone || threads[1].State != inbox.ThreadOpen ||
+		threads[2].State != inbox.ThreadDone || threads[3].State != inbox.ThreadDone || len(threads[3].Messages) != 2 ||
+		len(threads[0].Messages) != 2 || threads[0].Messages[0].Text != "From stdin" || threads[0].Messages[1].Text != "Got it" {
 		t.Errorf("❌ messages --json = %s, %v", out, err)
 	}
 	out, _ = dev(pane["boss-a"], "agent", "messages")
-	if !strings.HasPrefix(out, "m5 open 2/6 manager → boss-a\n") || !strings.Contains(out, "m1 done 2/6 boss-a → manager\n") {
+	if !strings.Contains(out, "m5 open 2/6 manager → boss-a\n") || !strings.Contains(out, "m1 done 2/6 boss-a → manager\n") {
 		t.Errorf("❌ boss-a's messages = %q", out)
 	}
 }

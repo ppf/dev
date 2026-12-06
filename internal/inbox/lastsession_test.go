@@ -40,7 +40,9 @@ func TestLastSessionText(t *testing.T) {
 		{Name: "dev-other", Started: at("26.11.2026 18:00")},
 	}
 	msgs := []Msg{{ID: "m845", From: "boss-dev", To: "manager", Text: "Analysis done\nmore", At: at("26.11.2026 17:08").Unix()}}
-	open := []Thread{{ID: "m840", State: ThreadOpen, Messages: []Msg{{ID: "m840", From: "manager", To: "boss-dev", Text: "Release when?\nmore"}}}}
+	open := []Thread{{ID: "m840", State: ThreadOpen, Messages: []Msg{{ID: "m840", From: "manager", To: "boss-dev", Text: "Release when?\nmore",
+		At: at("26.11.2026 10:00").Unix()}}},
+		{ID: "m700", State: ThreadOpen, Messages: []Msg{{ID: "m700", From: "manager", To: "boss-dev", Text: "Long idle", At: at("25.11.2026 20:37").Unix()}}}}
 	want := `# boss-dev: last session
 
 Session 26.11 09:23 → 26.11 20:38, closed. Written by dev at 26.11 20:38, over the session before; your list: dev todo.
@@ -77,6 +79,7 @@ PR #335 · terminal#158
 ## Open threads
 Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); one waiting on the other boss: ask again or close it.
 - m840 with manager, your turn: Release when?
+1 idle over 24 h left out: dev agent messages lists them.
 
 ## Left from the session before, still open
 - #314 Finding: the board asks to pair
@@ -586,5 +589,14 @@ func TestManagerLastLineUnread(t *testing.T) {
 	line, err := managerLastLine(c, time.Now())
 	if err == nil || !strings.HasPrefix(line, "⚠ 1 archive record not read, so a boss you closed may be left out here (first: "+dir) {
 		t.Errorf("line = %q, %v; want the warning and an error", line, err)
+	}
+}
+
+// With every open thread idle past 24 h, the last-session file only counts them.
+func TestLastSessionTextStaleThreads(t *testing.T) {
+	open := []Thread{{ID: "m1", State: ThreadOpen, Messages: []Msg{{ID: "m1", From: Manager, To: "boss-x", Text: "Old", At: 1000}}}}
+	text := LastSessionText("boss-x", EndedClosed, todo.SessionFacts{Start: 1000, End: 1000 + 25*3600}, nil, nil, nil, open)
+	if want := "## Open threads\n1 idle over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
+		t.Errorf("text =\n%s\nwant %q", text, want)
 	}
 }
