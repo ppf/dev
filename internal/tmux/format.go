@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -13,14 +14,44 @@ const Sep = "\x1f"
 
 const rowEnd = Sep + "\n"
 
+// errCut is a row with fields missing at its end: tmux 3.8 stops expanding a format after 100 ms, which a busy
+// machine reaches in any row.
+var errCut = errors.New("row cut short")
+
+// cutReads is how often a command whose rows came cut is run in all.
+const cutReads = 3
+
 // Query runs a list command (list-panes, list-sessions, ...) with a -F format built from T's
-// `tmux:"<format variable>"` tags and parses one T per output line.
+// `tmux:"<format variable>"` tags and parses one T per output line. Cut rows (errCut) are read again.
 func Query[T any](c *Client, args ...string) ([]T, error) {
-	out, err := c.Run(append(args, "-F", Format[T]())...)
-	if err != nil {
-		return nil, err
+	return read[T](c, append(args, "-F", Format[T]())...)
+}
+
+// Display is Query for the one row of target (display-message -p).
+func Display[T any](c *Client, target string) (T, error) {
+	rows, err := read[T](c, "display-message", "-p", "-t", target, Format[T]())
+	if err == nil && len(rows) != 1 {
+		err = fmt.Errorf("tmux: %d rows for %s", len(rows), target)
 	}
-	return Parse[T](out)
+	if err != nil {
+		var none T
+		return none, err
+	}
+	return rows[0], nil
+}
+
+// read runs a command that only reads and parses its rows, up to cutReads times while they come cut.
+func read[T any](c *Client, args ...string) (rows []T, err error) {
+	for range cutReads {
+		var out string
+		if out, err = c.Run(args...); err != nil {
+			return nil, err
+		}
+		if rows, err = Parse[T](out); !errors.Is(err, errCut) {
+			break
+		}
+	}
+	return rows, err
 }
 
 // Format is T's -F row format, for commands Query can't run (display -p, chained lists).
@@ -48,12 +79,16 @@ func Parse[T any](out string) ([]T, error) {
 	}
 	body, ok := strings.CutSuffix(out, rowEnd)
 	if !ok {
-		return nil, fmt.Errorf("tmux: unterminated row: %q", out)
+		return nil, fmt.Errorf("tmux: unterminated row: %q: %w", out, errCut)
 	}
 	var rows []T
 	for _, line := range strings.Split(body, rowEnd) {
 		values := strings.Split(line, Sep)
-		if len(values) != len(idx) {
+		// A row cut before its first field is a bare newline, read as the next row's start
+		if len(values) < len(idx) || strings.HasPrefix(line, "\n") {
+			return nil, fmt.Errorf("tmux: %d fields, want %d: %q: %w", len(values), len(idx), line, errCut)
+		}
+		if len(values) > len(idx) {
 			return nil, fmt.Errorf("tmux: %d fields, want %d: %q", len(values), len(idx), line)
 		}
 		var row T

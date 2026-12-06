@@ -22,6 +22,25 @@ func Root(path string) (root string, ok bool) {
 	return root, err == nil
 }
 
+// GitDirs are the git directories a commit in dir writes: the repository's, and a linked worktree's own below it;
+// none outside a repository.
+func GitDirs(dir string) ([]string, error) {
+	// Codex's sandbox keeps a worktree's own one read-only unless it is named itself
+	cmd := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // its message read below
+	out, err := cmd.Output()
+	if e, ok := errors.AsType[*exec.ExitError](err); ok {
+		if strings.Contains(string(e.Stderr), "not a git repository") {
+			return nil, nil
+		}
+		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("git directory of %s: %w", dir, err)
+	}
+	return slices.Compact(strings.Split(strings.TrimSpace(string(out)), "\n")), nil
+}
+
 // List returns worktree names under root/.claude/worktrees/ from `git worktree list --porcelain`
 // (nested names like feature/one included), in git's order.
 func List(root string) ([]string, error) {

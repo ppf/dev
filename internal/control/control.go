@@ -399,18 +399,7 @@ func (s Status) Settled() bool {
 
 // ReadStatus reads pane's hook state.
 func ReadStatus(c *tmux.Client, pane string) (Status, error) {
-	out, err := c.Run("display-message", "-p", "-t", pane, tmux.Format[Status]())
-	if err != nil {
-		return Status{}, err
-	}
-	rows, err := tmux.Parse[Status](out)
-	if err != nil {
-		return Status{}, err
-	}
-	if len(rows) != 1 {
-		return Status{}, fmt.Errorf("control: %d status rows for %s", len(rows), pane)
-	}
-	return rows[0], nil
+	return tmux.Display[Status](c, pane)
 }
 
 // ReadChecked is ReadStatus, but a Claude or agy pane's decision (agent.Deciding) or working state is checked
@@ -591,8 +580,8 @@ func poll(c *tmux.Client, clk Clock, pane string, timeout time.Duration, clearin
 const enterDelay = 150 * time.Millisecond
 
 // Prompt pastes text into pane as one bracketed paste, then presses Enter, so multi-line text submits
-// as a single prompt. A busy agent queues it (queued=true); one waiting on a decision, or a busy Claude whose
-// screen shows no input box (a dialog not reported yet), is refused. A slash command sent to an idle Claude
+// as a single prompt. A busy agent queues it (queued=true); one waiting on a decision, or a busy Claude, an agy
+// or a Codex whose screen shows no input box (a dialog not reported yet, a menu), is refused. A slash command sent to an idle Claude
 // is watched for up to commandWait until it ran (see command); not seen running by then is an error.
 func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err error) {
 	st, err := ReadChecked(c, pane)
@@ -605,7 +594,7 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	if err := checkAgyBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
-	if err := checkCodexDialog(c, pane, st); err != nil {
+	if err := checkCodexBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
 	claude := agent.ClaudeCommand(st.Command)
@@ -659,17 +648,21 @@ func checkAgyBox(c *tmux.Client, pane string, st Status) error {
 	return nil
 }
 
-// checkCodexDialog refuses a Codex pane showing its rate-limit switch dialog: a prompt would be typed into the menu.
-func checkCodexDialog(c *tmux.Client, pane string, st Status) error {
+// checkCodexBox refuses a Codex pane whose screen shows no input box: in a menu (an update, trust or its rate-limit
+// switch), which no hook tells, a prompt's Enter would pick an answer.
+func checkCodexBox(c *tmux.Client, pane string, st Status) error {
 	if !agent.CodexCommand(st.Command) {
 		return nil
 	}
-	capture, err := c.Run("capture-pane", "-p", "-t", pane)
+	capture, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
 		return err
 	}
 	if screen.CodexRateLimitDialog(capture) {
 		return errors.New("codex is showing its rate-limit switch dialog: read it and answer with send-keys, or take over with dev agent start --from")
+	}
+	if !screen.CodexBox(capture) {
+		return errors.New("codex's screen shows no input box: a menu (an update, a trust question) may be open; read it and answer with send-keys")
 	}
 	return nil
 }
@@ -807,7 +800,7 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	if err := checkAgyBox(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
-	if err := checkCodexDialog(c, pane, before); err != nil {
+	if err := checkCodexBox(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
 	// Claude Code's aliases of /clear too

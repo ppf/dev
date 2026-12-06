@@ -91,7 +91,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, opts.Worker, opts.Start)
+	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, path, opts.Worker, opts.Start)
 	if err != nil {
 		return err
 	}
@@ -262,8 +262,8 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
 // emptied once it exits, so the pane's shell runs user-only commands again: export, not unset, is fish's too, and an
 // assignment before the command would skip the user's alias for it.
-func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
-	cmd, err := bareCommand(kind, session, worker, start)
+func agentCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
+	cmd, err := bareCommand(kind, session, dir, worker, start)
 	if err != nil {
 		return "", err
 	}
@@ -272,14 +272,26 @@ func agentCommand(kind, session string, worker bool, start agent.Start) (string,
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
 // under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
-// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter; grok bare.
-func bareCommand(kind, session string, worker bool, start agent.Start) (string, error) {
+// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter, a worker's
+// also with dir's git directories writable, so it commits without an approval; grok bare.
+func bareCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
 		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
 	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
+		if worker {
+			dirs, err := worktree.GitDirs(dir)
+			if err != nil {
+				return "", err
+			}
+			writable, err := agent.CodexWritable(dirs)
+			if err != nil {
+				return "", err
+			}
+			args = append(args, writable...)
+		}
 		return agent.Codex + " " + tmux.ShellJoin(args...), nil
 	case agent.Claude:
 		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)

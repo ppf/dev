@@ -1,7 +1,6 @@
 package control
 
 import (
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -49,8 +48,8 @@ func TestAgyReady(t *testing.T) {
 					return s, nil
 				case "send-keys":
 					enters++
-				case "set-option":
-					recorded = recorded || slices.Contains(args, "@agent_state")
+				case "if-shell":
+					recorded = recorded || strings.Contains(args[len(args)-1], "@agent_state idle")
 				}
 				return "", nil
 			})

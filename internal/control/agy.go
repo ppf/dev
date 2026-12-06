@@ -32,7 +32,7 @@ func AgyReady(c *tmux.Client, clk Clock, pane string, trust, hooked bool, timeou
 			return "agy runs no dev state --agy hook (see the README's agy state): no state recorded; send with plain prompt and read", nil
 		}
 		if screen.AgyIdle(capture) {
-			return "", agent.Record(c, pane, agent.Idle, agent.Session{}, agent.Hook{})
+			return "", agent.Ready(c, pane)
 		}
 		asked, yes, ok := screen.AgyTrust(capture)
 		why := ""

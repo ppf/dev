@@ -625,13 +625,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				// Before the wait and any later failure: the session runs from here
 				logStart(cmd, entry, sel, agentCmd, start)
 			}
+			if worker {
+				openErr = markStarted(c, session, pane, boss, openErr)
+			}
 			if openErr != nil {
 				return openErr
-			}
-			if worker {
-				if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
-					return err
-				}
 			}
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
@@ -1043,14 +1041,8 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if _, gone := c.Run("has-session", "-t", target); gone == nil {
 		opened()
 	}
-	// Also one open.Run made before failing, which a retry reuses; never one another coordinator started meanwhile
-	if by, err := c.Run("show-option", "-qv", "-t", target, herd.OptStartedBy); err == nil && strings.TrimSpace(by) == "" {
-		if err := herd.MarkStartedBy(c, took.Session, pane, outsideBoss(boss)); err != nil {
-			return control.Agent{}, errors.Join(openErr, err)
-		}
-	}
-	if openErr != nil {
-		return control.Agent{}, openErr
+	if err := markStarted(c, took.Session, pane, boss, openErr); err != nil {
+		return control.Agent{}, err
 	}
 	a, err := control.AwaitAgent(c, control.RealClock, took.Session, timeout)
 	if err != nil {
@@ -1060,6 +1052,24 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	// Repeating --from would be refused: the plain start reuses the new session.
 	again := shellLine([]string{"dev", "agent", "start", project, took.Name, "--agent", agentCmd})
 	return finishNonClaudeReady(cmd, c, a, false, again, timeout)
+}
+
+// markStarted marks session, which openProject opened with openErr, as the worker of pane's coordinator (or --boss's):
+// also one it made before failing, which a retry reuses; never one opened by someone else meanwhile. It returns openErr
+// and its own error.
+func markStarted(c *tmux.Client, session, pane, boss string, openErr error) error {
+	if openErr != nil && strings.Contains(openErr.Error(), "duplicate session") {
+		return openErr
+	}
+	by, err := c.Run("show-option", "-qv", "-t", tmux.SessionTarget(session), herd.OptStartedBy)
+	switch {
+	case err != nil && openErr != nil:
+		// It failed before making the session
+		return openErr
+	case err != nil || strings.TrimSpace(by) != "":
+		return errors.Join(openErr, err)
+	}
+	return errors.Join(openErr, herd.MarkStartedBy(c, session, pane, outsideBoss(boss)))
 }
 
 // finishNonClaudeReady records a new agy or Codex idle at its input box; again is the command to run after a screen left to the user.

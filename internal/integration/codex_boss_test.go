@@ -15,10 +15,11 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 // codexTUIStub builds a codex that, run bare, records its marker and argv, draws Codex's empty input box (again at each turn's end) and takes
-// each line typed into it, or queued with codex queue, as a prompt: it runs dev state --codex's hooks for it as Codex
+// each line typed into it, each bracketed paste, or message queued with codex queue, as a prompt: it runs dev state --codex's hooks for it as Codex
 // does (SessionStart before the first, then UserPromptSubmit and, unless that blocked it, Stop), writes it to its
 // rollout and logs the UserPromptSubmit hook's output. codex queue appends the message to the queue file. Files go to
 // $CODEX_STUB_DIR.
@@ -62,12 +63,20 @@ func main() {
 	}
 	_ = os.WriteFile(filepath.Join(dir, "env"), []byte(os.Getenv("DEV_AGENT")+"\n"+strings.Join(os.Args[1:], "\n")), 0o600)
 	const box = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n"
-	fmt.Print(box)
+	// Asks for bracketed pastes, before the box a paste waits for
+	fmt.Print("\x1b[?2004h" + box)
 	prompts := make(chan string)
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
-			prompts <- sc.Text()
+			p := sc.Text()
+			if strings.HasPrefix(p, "\x1b[200~") {
+				for !strings.HasSuffix(p, "\x1b[201~") && sc.Scan() {
+					p += "\n" + sc.Text()
+				}
+				p = strings.TrimSuffix(strings.TrimPrefix(p, "\x1b[200~"), "\x1b[201~")
+			}
+			prompts <- p
 		}
 	}()
 	go func() {
@@ -211,6 +220,8 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status = runDev(boss, "", "todo", "answer", "boss-p", "1", "Yes")
 	check(t, "its pane can't answer as the user", fmt.Sprint(status, " ", strings.Contains(errOut, "refused in an agent's session")), "1 true")
 
+	// Its first turn over: its Stop hook would hand it the next answer, with nothing left to queue
+	waitFor(t, "idle after the first batch", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	askAnswered("Tag?")
 	waitFor(t, "next batch queued to the thread and shown", func() bool {
 		return strings.Contains(read("queue"), `[dev boss inbox] batch b1,`) && strings.Contains(read("rollout.jsonl"), `batch b1,`)
@@ -267,4 +278,21 @@ func TestCodexBoss(t *testing.T) {
 	}
 	out, errOut, status := runDev(asManager, "", "agent", "close", "boss-p", "--if-free", strings.TrimSuffix(strings.TrimSpace(command), ")"))
 	check(t, "the manager closes it", status+" "+out+errOut, "0 Closed boss-p; its to do list stays\n")
+
+	// Opened by the user in the foreground, where no start waits for its input box: its previews record it idle, and a
+	// waiting note reaches it without a prompt
+	writeFile(t, projects, string(open))
+	// A new stub would run the old one's queue again
+	writeFile(t, filepath.Join(stubDir, "queue"), "")
+	d.T("switch-client", "-t", "=boot:")
+	d.T("send-keys", "-t", "=boot:", "env "+tmux.ShellJoin("XDG_CONFIG_HOME="+cfg, "CODEX_HOME="+codexHome, "CLAUDECODE=", "DEV_AGENT=", "DEV_NO_SERVE=1", devBin, "boss", "p", "--agent", "codex"), "Enter")
+	waitFor(t, "attached boss", func() bool {
+		panes, _ := d.Try("list-panes", "-t", "=boss-p:1", "-F", "#{@dev_boss_pane} #{pane_id}")
+		_, id, ok := strings.Cut("\n"+panes, "\ncoordinator ")
+		pane, _, _ = strings.Cut(id, "\n")
+		return ok && strings.Contains(d.T("capture-pane", "-p", "-t", pane), "› Ask Codex")
+	})
+	boss = append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=codex")
+	askAnswered("Deploy?")
+	waitFor(t, "its first note came with no prompt", func() bool { return strings.Contains(read("rollout.jsonl"), `\"Deploy?\": Yes`) })
 }

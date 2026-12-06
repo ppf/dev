@@ -1028,3 +1028,31 @@ func TestPromptRefusesCodexRateLimitDialog(t *testing.T) {
 		t.Fatalf("PromptWait into codex dialog = %v (NotSent=%v, pasted=%q); want refused before paste", err, NotSent(err), r2.pasted)
 	}
 }
+
+// Codex's menus (an update, a trust question) fire no hook: a prompt's Enter would pick their default.
+func TestPromptCodexBox(t *testing.T) {
+	const menu = "  Update available · 0.174.0 → 9.9.9\n\n› 1. Update now (runs `brew upgrade --cask codex`)\n  2. Skip\n  enter continue · esc skip\n"
+	const trust = "Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n"
+	const box = "› Ask Codex to do anything\n\n  GPT-6.2-Sol medium · ~/x\n"
+	idle := Status{Command: "codex", State: "idle", StateCmd: "codex", Prompts: "3"}
+	taken := idle
+	taken.Prompts = "4"
+	for _, tt := range []struct {
+		name, screen string
+		sent         bool
+	}{{"update", menu, false}, {"trust", trust, false}, {"input box", box, true}} {
+		for how, send := range map[string]func(*promptRig) error{
+			"Prompt": func(r *promptRig) error { _, err := Prompt(r.client(), fakeClock(), "%1", "keep going"); return err },
+			"PromptWait": func(r *promptRig) error {
+				_, err := PromptWait(r.client(), fakeClock(), "%1", "keep going", time.Second, time.Second)
+				return err
+			},
+		} {
+			r := &promptRig{statuses: []Status{idle, taken}, screens: []string{tt.screen}}
+			err := send(r)
+			if tt.sent && (err != nil || r.pasted != "keep going") || !tt.sent && (!NotSent(err) || r.pasted != "") {
+				t.Errorf("%s at its %s = %v, pasted %q; want sent %v", how, tt.name, err, r.pasted, tt.sent)
+			}
+		}
+	}
+}

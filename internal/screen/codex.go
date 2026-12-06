@@ -21,9 +21,18 @@ func CodexIdle(capture string) bool {
 		}
 		_, after, _ := strings.Cut(lines[i], "›")
 		// The prompt may be bold-wrapped before it; the placeholder text is what follows
-		return strings.Contains(after, "\x1b[2m") && strings.TrimSpace(ansi.Strip(after)) != ""
+		text := strings.TrimSpace(ansi.Strip(after))
+		// A menu's picked row may end in a dim description
+		return strings.Contains(after, "\x1b[2m") && text != "" && !startsNumbered(text)
 	}
 	return false
+}
+
+// CodexBox reports Codex's input box at the bottom of its captured screen (capture-pane -e), empty, with a draft or
+// while it works: no menu in its place, which marks its picked row with the box's own "›" ("› 1. Update now").
+func CodexBox(capture string) bool {
+	_, ok := codexInputBoxStart(codexLines(capture))
+	return ok || CodexIdle(capture)
 }
 
 // CodexRateLimitDialog reports Codex's "Approaching rate limits / Switch to <model>?" menu at the bottom of capture.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,29 +31,56 @@ func TestAgentCommand(t *testing.T) {
 			[]string{"claude", "--model", "sonnet", "--effort", "medium", "--settings", `{"remoteControlAtStartup":false}`}},
 		{"effort alone", false, agent.Start{Effort: "low"}, []string{"claude", "--effort", "low", "--remote-control=dev-x"}},
 	} {
-		got, err := agentCommand("claude", "dev-x", tt.worker, tt.start)
+		got, err := agentCommand("claude", "dev-x", "", tt.worker, tt.start)
 		if want := "export DEV_AGENT=claude && " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...) + "; export DEV_AGENT="; err != nil || got != want {
 			t.Errorf("%s: claude = %q, %v; want %q", tt.name, got, err, want)
 		}
 	}
+	plain := t.TempDir()
 	codex := "export DEV_AGENT=codex && codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
-	if got, _ := agentCommand("codex", "dev-x", false, agent.Start{}); got != codex+"; export DEV_AGENT=" {
+	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{}); got != codex+"; export DEV_AGENT=" {
 		t.Errorf("codex = %q, want it with the marker alone", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", true, agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "export DEV_AGENT=agy && "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high")+"; export DEV_AGENT=" {
+	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "export DEV_AGENT=agy && "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high")+"; export DEV_AGENT=" {
 		t.Errorf("agy = %q, want it with its model and effort", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", true, agent.Start{}); got != "export DEV_AGENT=agy && "+tmux.ShellJoin("agy")+"; export DEV_AGENT=" {
+	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{}); got != "export DEV_AGENT=agy && "+tmux.ShellJoin("agy")+"; export DEV_AGENT=" {
 		t.Errorf("agy without a model or effort = %q, want it bare", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", true, agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'; export DEV_AGENT=" {
+	if got, _ := agentCommand("codex", "dev-x", plain, true, agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'; export DEV_AGENT=" {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", false, agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'; export DEV_AGENT=" {
+	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'; export DEV_AGENT=" {
 		t.Errorf("codex with an effort = %q", got)
 	}
-	if got, _ := agentCommand("grok", "dev-x", false, agent.Start{Model: "m"}); got != "export DEV_AGENT=grok && grok; export DEV_AGENT=" {
+	if got, _ := agentCommand("grok", "dev-x", plain, false, agent.Start{Model: "m"}); got != "export DEV_AGENT=grok && grok; export DEV_AGENT=" {
 		t.Errorf("grok = %q, want it as is", got)
+	}
+
+	// A Codex worker commits in its worktree: the repository's git directory and the worktree's own are writable
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, "wt")
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"}, {"worktree", "add", "-q", wt}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git := filepath.Join(repo, ".git")
+	for _, tt := range []struct {
+		dir    string
+		worker bool
+		want   string
+	}{
+		{wt, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `", "` + git + `/worktrees/wt"]'`},
+		{repo, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
+		{wt, false, ""},
+	} {
+		if got, err := agentCommand("codex", "dev-x", tt.dir, tt.worker, agent.Start{}); err != nil || got != codex+tt.want+"; export DEV_AGENT=" {
+			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
+		}
 	}
 }
 

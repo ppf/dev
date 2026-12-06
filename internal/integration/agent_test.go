@@ -387,3 +387,20 @@ func TestAgentStart(t *testing.T) {
 	}
 	check(t, "grok agent", gk["session"]+" "+gk["agent"]+" "+gk["started_by"], "gk Grok boot")
 }
+
+// A start whose layout fails after its session opened still marks it as the caller's worker, and the start run again
+// keeps that.
+func TestAgentStartLayoutFails(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	boss := d.T("display", "-t", "=boot:", "-p", "#{pane_id}")
+	env := append(d.scriptEnv(writeProjects(t, [2]string{"app", tempDir(t)})), "TMUX_PANE="+boss)
+	// The layout types into window 1, which a new session then lacks
+	d.T("set-option", "-g", "base-index", "5")
+	_, errOut, status := devAgent(env, "", "start", "app", "--timeout", "1s")
+	check(t, "the layout fails", status+" "+strconv.FormatBool(strings.Contains(errOut, "can't find window")), "1 true")
+	by := d.T("show-option", "-qv", "-t", "=app:", "@dev_started_by")
+	check(t, "its session is the caller's worker", strconv.FormatBool(by != ""), "true")
+	_, _, status = devAgent(env, "", "start", "app", "--timeout", "1s")
+	check(t, "run again, with no agent in it", status, "2")
+	check(t, "still the caller's worker", d.T("show-option", "-qv", "-t", "=app:", "@dev_started_by"), by)
+}
