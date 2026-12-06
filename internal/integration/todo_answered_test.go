@@ -15,14 +15,15 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 )
 
-// An ask of a boss under the manager answered elsewhere (the phone page, a board) tells the manager, so it drops its
+// An ask of a boss under the manager answered elsewhere (the web page, a board) tells the manager, so it drops its
 // question; a late answer the manager relays from a question it had up says the item is answered already, who answered
 // it, what and where: not sent, and a failure only when the user picked otherwise there.
 func TestTodoAnsweredElsewhere(t *testing.T) {
 	tmp := t.TempDir()
 	state := filepath.Join(tmp, "state")
 	t.Setenv("XDG_STATE_HOME", state) // the manager's inbox, read here
-	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+state)
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\nset -g @dev_restored 1\nset -g @resurrect-dir "+
+		shellQuote(filepath.Join(tmp, "resurrect"))+"\n", "XDG_STATE_HOME="+state)
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
 	dev := func(env []string, stdin string, argv ...string) (string, string, error) {
@@ -89,7 +90,7 @@ func TestTodoAnsweredElsewhere(t *testing.T) {
 		t.Fatalf("❌ the manager's batch lacks the ask:\n%s", got)
 	}
 	time.Sleep(1100 * time.Millisecond)
-	// The manager's question is up while the user answers on the phone page
+	// The manager's question is up while the user answers on the web page
 	url := startServe(t, s, "TMUX_PANE=", "CLAUDECODE=")
 	req, _ := http.NewRequest(http.MethodPost, url+"v1/answer", strings.NewReader(`{"boss":"boss-a","id":2,"question":"Filter row?","option":"B: label + filter row"}`))
 	req.Header.Set("X-Dev-Page", "1")
@@ -98,7 +99,7 @@ func TestTodoAnsweredElsewhere(t *testing.T) {
 		t.Fatalf("❌ page answer: %v %v", resp, err)
 	}
 	_ = resp.Body.Close()
-	if got, want := take(), `- boss-a ask answered: #2 ☑ answered: "Filter row?" on the phone page: B: label + filter row; drop its question: don't ask or relay it`; !strings.Contains(got, want) {
+	if got, want := take(), `- boss-a ask answered: #2 ☑ answered: "Filter row?" on the web page: B: label + filter row; drop its question: don't ask or relay it`; !strings.Contains(got, want) {
 		t.Errorf("❌ the manager's batch after the page's answer:\n%s\nwant %q", got, want)
 	}
 	waitFor(t, "boss-a told once", func() bool { return answered() == 1 })
@@ -107,7 +108,7 @@ func TestTodoAnsweredElsewhere(t *testing.T) {
 	time.Sleep(5500 * time.Millisecond)
 	pick("boss-a #2: Filter row?", "B: label + filter row")
 	out, stderr, err := relay("2", "B: label + filter row", "Filter row?")
-	if want := `#2 not sent to boss-a: item 2 is answered already: the user answered "B: label + filter row" on the phone page` + "\n"; err != nil || out != want {
+	if want := `#2 not sent to boss-a: item 2 is answered already: the user answered "B: label + filter row" on the web page` + "\n"; err != nil || out != want {
 		t.Errorf("❌ late relay of the same answer: %q %v %s, want %q", out, err, stderr, want)
 	}
 	if pending, err := b.Box.Pending(); err != nil || pending {
