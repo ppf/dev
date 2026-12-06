@@ -192,7 +192,7 @@ func newStateCmd() *cobra.Command {
 					state = agent.Working
 				}
 			} else if agy {
-				out, busy, err = runAgyHooks(cmd, c, pane, rawInput)
+				out, busy, _ = runAgyHooks(cmd, c, pane, rawInput)
 				if busy {
 					state = agent.Working
 				}

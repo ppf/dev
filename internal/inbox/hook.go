@@ -205,17 +205,11 @@ func drainPendingForManagerPane(c *tmux.Client, pane string) error {
 	})
 }
 
-// startList is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
+// startListFor is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
 // a dev agent clear's /clear (or a compaction while one runs) its handoff's line (handoffLine), and after a compaction
 // first what it still owes (owedLines), also without a list; an error reading one still gives the others, with why; ""
 // otherwise. A fresh start (startup) first records the dev version it started on (todo.OptVersion).
 // Matched by pane role: its first SessionStart comes before dev registers it as an agent.
-func startList(c *tmux.Client, pane, source, session string, hint Hint) (string, error) {
-	kind := coordinatorKind(c, pane)
-	includeMem := source == "startup" || source == "clear" || source == "compact"
-	return startListFor(c, pane, source, session, kind, includeMem, hint)
-}
-
 func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem bool, hint Hint) (string, error) {
 	if kind == "" {
 		kind = coordinatorKind(c, pane)

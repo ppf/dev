@@ -103,7 +103,7 @@ func TestAgyBoss(t *testing.T) {
 
 	// Start a worker under boss-p and finish a turn so a note queues for boss-p while working.
 	wDir := tempDir(t)
-	d.T("new-session", "-d", "-s", "p-w", "-c", wDir, sleeper(t, "claude"))
+	d.T("new-session", "-d", "-s", "p-w", "-c", wDir, sleeper(t, "claude"), "600")
 	d.T("set-option", "-t", "=p-w:", "@dev_started_by", "boss-p")
 	wPane := d.T("display", "-t", "=p-w:", "-p", "#{pane_id}")
 	waitFor(t, "worker running", func() bool { return d.T("display", "-t", wPane, "-p", "#{pane_current_command}") == "claude" })

@@ -207,11 +207,6 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 	return cmd
 }
 
-// servePair is dev serve pair: the URL and a new code to out (coded), or why there is none.
-func servePair(out io.Writer) (bool, error) {
-	return servePairWithOpts(out, "manager", false)
-}
-
 func servePairWithOpts(out io.Writer, scopeFlag string, local bool) (bool, error) {
 	scopes, err := parseServeScopes(scopeFlag)
 	if err != nil {

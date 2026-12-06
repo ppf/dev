@@ -213,7 +213,7 @@ func TestAgentStartFrom(t *testing.T) {
 	git(t, crossRepo, "push", "-q", "origin", "main")
 	crossWt := filepath.Join(crossRepo, ".claude", "worktrees", "xover")
 	git(t, crossRepo, "worktree", "add", "-q", "-b", "xover", crossWt, "origin/main")
-	d.T("new-session", "-d", "-s", "crossRepo-xover", "-c", crossWt, sleeper(t, "claude"))
+	d.T("new-session", "-d", "-s", "crossRepo-xover", "-c", crossWt, sleeper(t, "claude"), "600")
 	xPane := d.T("display", "-t", "=crossRepo-xover:", "-p", "#{pane_id}")
 	waitFor(t, "xover claude running", func() bool { return d.T("display", "-t", xPane, "-p", "#{pane_current_command}") == "claude" })
 	d.T("set-option", "-t", "=crossRepo-xover:", "@project", "crossRepo")

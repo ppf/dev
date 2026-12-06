@@ -346,7 +346,8 @@ func DiscoverClaude(claudeDir, memRoot, managerDir string, projects []config.Pro
 		if !e.IsDir() || strings.HasPrefix(slug, ".") {
 			continue
 		}
-		if strings.HasPrefix(slug, "-private-tmp-") || strings.HasPrefix(slug, "-tmp-") {
+		scope, matched := slugToScope[slug]
+		if !matched && (strings.HasPrefix(slug, "-private-tmp-") || strings.HasPrefix(slug, "-tmp-")) {
 			continue
 		}
 		memDir := filepath.Join(projectsRoot, slug, "memory")
@@ -370,7 +371,6 @@ func DiscoverClaude(claudeDir, memRoot, managerDir string, projects []config.Pro
 			continue
 		}
 
-		scope, matched := slugToScope[slug]
 		reason := slugReason[slug]
 		if !matched {
 			// Preserve an explicit unmatched slug so user can decide (never guess _global from ~/.claude).

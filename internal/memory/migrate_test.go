@@ -137,7 +137,7 @@ func TestMigrateDiscoverDryRunApplyLinkAndGuards(t *testing.T) {
 	}
 
 	// Home claude dir must be reported unmatched (never auto-mapped to _global)
-	unmatchedSlug := ClaudeSlug(filepath.Join(base, ".claude"))
+	unmatchedSlug := ClaudeSlug("/home/testuser/.claude")
 	unmatchedMem := filepath.Join(claudeDir, "projects", unmatchedSlug, "memory")
 	if err := os.MkdirAll(unmatchedMem, 0o755); err != nil {
 		t.Fatal(err)

@@ -13,18 +13,9 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// answerTick ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick) and returns it
+// answerTickStoreChecked ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick) and returns it
 // with the boss to send the note to and its pane; resolving the boss first, so an answer it can't send stays open.
 // claim, when set, runs right before ticking and gives the user's pick; its undo runs when the tick is refused.
-func answerTick(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error)) (todo.Item, inbox.Boss, string, error) {
-	_, it, b, pane, err := answerTickStore(c, name, id, question, answer, via, before, claim)
-	return it, b, pane, err
-}
-
-func answerTickStore(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error)) (todo.Store, todo.Item, inbox.Boss, string, error) {
-	return answerTickStoreChecked(c, name, id, question, answer, via, before, claim, nil)
-}
-
 func answerTickStoreChecked(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect) (todo.Store, todo.Item, inbox.Boss, string, error) {
 	b, err := inbox.Recipient(c, name)
 	if err != nil {
