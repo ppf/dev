@@ -54,7 +54,7 @@ func TestTodoShow(t *testing.T) {
 		out := s.T("capture-pane", "-p", "-t", done)
 		return strings.Contains(out, "a #1 · Done") && strings.Contains(out, "r  Reopen")
 	})
-	if _, err := dev(user, "todo", "show", "nobody", "1"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "nobody has no to do list") {
+	if _, err := dev(user, "todo", "show", "nobody", "1"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "nobody has no to do list (dev todo --all prints") {
 		t.Errorf("❌ show of no list: %v, want refused", err)
 	}
 
@@ -99,6 +99,39 @@ func askingBoss(t *testing.T, s *server) func(env []string, argv ...string) (str
 		t.Fatal(err)
 	}
 	return dev
+}
+
+// A worker's refused dev todo hints at show --print, which reads its boss's item; with no boss there is no hint.
+func TestTodoShowFromWorker(t *testing.T) {
+	s := newServer(t, "set -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(t.TempDir(), "state"))
+	dev := askingBoss(t, s)
+	worker := func(name, starter string) []string {
+		s.T("new-session", "-d", "-s", name, "sleep 600")
+		s.T("set-option", "-t", "="+name+":", "@dev_started_by", starter)
+		return []string{"TMUX_PANE=" + s.T("display", "-t", "="+name+":", "-p", "#{pane_id}"), "CLAUDECODE=1"}
+	}
+	refused := func(env []string, argv ...string) string {
+		t.Helper()
+		_, err := dev(env, argv...)
+		e, ok := err.(*exec.ExitError)
+		if !ok {
+			t.Fatalf("❌ dev %s: %v, want refused", strings.Join(argv, " "), err)
+		}
+		return string(e.Stderr)
+	}
+	w, plain := worker("a-fix", "boss-a"), worker("b-fix", "$0")
+	const hint = "dev todo show --print boss-a <n>"
+	for _, argv := range [][]string{{"todo"}, {"todo", "done", "1"}, {"todo", "show", "1"}} {
+		if got := refused(w, argv...); !strings.Contains(got, hint) {
+			t.Errorf("❌ dev %s: %q, want %q", strings.Join(argv, " "), got, hint)
+		}
+		if got := refused(plain, argv...); strings.Contains(got, "--print") {
+			t.Errorf("❌ dev %s with no boss: %q, want no hint", strings.Join(argv, " "), got)
+		}
+	}
+	if out, err := dev(w, "todo", "show", "--print", "boss-a", "1"); err != nil || !strings.HasPrefix(out, "1\t☐\tMerge #148?") || !strings.Contains(out, "CI green") {
+		t.Errorf("❌ show --print from a worker = %q, %v", out, err)
+	}
 }
 
 // dev todo show's and board's popups have the terminal's colours the views are drawn for, not tmux's popup-style:

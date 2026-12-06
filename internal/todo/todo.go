@@ -830,13 +830,16 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 	return id, err
 }
 
-// checkAsk refuses an ask's question or labels over their limits, and details CheckDetails refuses.
+// checkAsk refuses an ask's question, labels or context over their limits, and details CheckDetails refuses.
 func checkAsk(it Item) error {
 	if len(it.Options) > 0 {
 		if err := checkQuestion(it.Text); err != nil {
 			return err
 		}
 		if err := checkLabels(it.Options); err != nil {
+			return err
+		}
+		if err := checkContext(it.Context); err != nil {
 			return err
 		}
 	}
@@ -906,7 +909,12 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			it.Options = old.Options
 		}
 		if it.Context == nil {
+			// Kept as stored, over MaxContext too: an older dev's ask
 			it.Context = old.Context
+		} else if len(it.Options) > 0 {
+			if err := checkContext(it.Context); err != nil {
+				return err
+			}
 		}
 		it.Details = cmp.Or(it.Details, old.Details)
 		it.NoDetails = it.NoDetails || old.NoDetails
@@ -1124,9 +1132,11 @@ const MaxOptions = 9
 const detailSep = " | "
 
 // The longest ask question and option label, in characters: one board row, and a few words a row of options fits.
+// MaxContext is the most context lines an ask is given: two findings and a file's path.
 const (
 	MaxQuestion = 100
 	MaxLabel    = 30
+	MaxContext  = 3
 )
 
 // Choice is an option in parts: its label, the detail after " | ", and whether the asker recommends it.
@@ -1168,6 +1178,14 @@ func Detail(o string) string { return Split(o).Detail }
 func checkQuestion(q string) error {
 	if n := utf8.RuneCountInString(q); n > MaxQuestion {
 		return fmt.Errorf("question is %d characters, at most %d: put the findings in --context lines or a file", n, MaxQuestion)
+	}
+	return nil
+}
+
+// checkContext refuses an ask's context of more than MaxContext lines.
+func checkContext(lines []string) error {
+	if n := len(lines); n > MaxContext {
+		return fmt.Errorf("%d --context lines, at most %d (two findings and a file's path): put the rest in --details or that file", n, MaxContext)
 	}
 	return nil
 }

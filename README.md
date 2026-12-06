@@ -156,7 +156,7 @@ dev agent read <target> [--lines 50]           # the pane's screen (plus scrollb
 dev agent send-keys <target> esc|enter|ctrl+c|1|…
 dev agent close <target> [--json]              # close a finished worker: session, worktree, branch
 dev agent clear <boss> [--facts <file>] [--force]  # clear an idle boss's context: handoff, verify, /clear, proof
-dev agent message <boss> "text" [--fyi] [--approval <id>] # message another boss (or manager); prints its id (m12)
+dev agent message <boss> "text" [--fyi] [--approval <id>] # message another boss (or manager); prints its id (m12); "-" reads the text from stdin (reply too)
 dev agent reply <id> "text" [--more] [--approval <id>]    # reply in its thread; closes it unless --more
 dev agent messages [--json]                    # threads: a boss's own; every thread elsewhere
 dev agent handoffs [--json]                    # what the manager sent its bosses by --kind, ungated first, with counts
@@ -269,6 +269,7 @@ dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick on
 dev todo clear                                        # empty: no block
 dev todo [--json] [--boss <session|local_id>]         # print it
 dev todo --all [--json]                               # every dev boss's list on this tmux server
+dev todo show --print boss-dev 5                      # print one item, its context and details; a worker reads its boss's item so
 dev todo check                                        # look up linked PRs now, print the list with what to re-check
 dev todo note decided "CSV only" --why "parser reads CSV" --item 4  # a note kept with the list: decided|said|risk; said needs --until or --item
 dev todo note drop 2                                  # remove note n2; bare `dev todo note` prints them

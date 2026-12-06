@@ -259,6 +259,21 @@ func TestMessageLimit(t *testing.T) {
 	}
 }
 
+// A message or reply of - is stdin's text, checked as an argument is; empty stdin is refused.
+func TestMessageStdin(t *testing.T) {
+	for _, args := range [][]string{{"agent", "message", "boss-a", "-"}, {"agent", "reply", "m1", "-"}} {
+		for _, tt := range []struct{ stdin, want string }{
+			{"", "stdin is empty"},
+			{" \n\n", "stdin is empty"},
+			{strings.Repeat("x", 1501) + "\n", "message too long (1501 characters"},
+		} {
+			if _, _, err := execute(t, tt.stdin, args...); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%v with %d bytes on stdin: %v, want %q", args, len(tt.stdin), err, tt.want)
+			}
+		}
+	}
+}
+
 // reply closes the thread unless --more; --done stays accepted, but not with --more.
 func TestReplyFlags(t *testing.T) {
 	if _, _, err := execute(t, "", "agent", "reply", "m1", "ok", "--more", "--done"); err == nil || !strings.Contains(err.Error(), "none of the others can be") {

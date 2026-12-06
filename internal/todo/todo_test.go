@@ -969,6 +969,33 @@ func TestAskCaps(t *testing.T) {
 	if err := s.Replace(id, Item{On: "Marek"}, now); err != nil {
 		t.Errorf("replace keeping the text: %v", err)
 	}
+	four := []string{"a", "b", "c", "/tmp/d.md"}
+	const over = "4 --context lines, at most 3 (two findings and a file's path): put the rest in --details or that file"
+	if _, err := s.Add(Item{Text: "Ok?", Options: []string{"Yes"}, Context: four}, now); err == nil || err.Error() != over {
+		t.Errorf("an ask with 4 context lines: %v", err)
+	}
+	if _, err := s.ReplaceAsk(id, Item{Context: four}, now); err == nil || err.Error() != over {
+		t.Errorf("replace an ask with 4 context lines: %v", err)
+	}
+	if err := s.Replace(id, Item{Context: four[:3]}, now); err != nil {
+		t.Errorf("3 context lines: %v", err)
+	}
+	if _, err := s.Add(Item{Text: "b", Context: four}, now); err != nil {
+		t.Errorf("a plain item's 4 context lines: %v", err)
+	}
+	// An older dev's ask with more lines is kept, replaced and answered
+	if err := s.update(now, func(f *file) error { f.Items[0].Context = four; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReplaceAsk(id, Item{Text: "Ship?", On: Me, Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Errorf("replace an ask stored with 4 context lines: %v", err)
+	}
+	if l, err := s.Read(now); err != nil || !slices.ContainsFunc(l.Items, func(it Shown) bool { return it.ID == id && slices.Equal(it.Context, four) }) {
+		t.Errorf("stored context not kept: %+v, %v", l.Items, err)
+	}
+	if it, err := s.Answer(id, "Ship?", "Yes", 0, now); err != nil || it.Answer != "Yes" {
+		t.Errorf("answer an ask stored with 4 context lines: %+v, %v", it, err)
+	}
 	plain, _ := s.Add(Item{Text: "a"}, now)
 	if err := s.Replace(plain, Item{Text: q + q}, now); err != nil {
 		t.Errorf("a plain item's long text: %v", err)

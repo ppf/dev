@@ -40,12 +40,17 @@ Item n is the open one, else the newest ticked in the last day, as Done shows it
 still reads that text (item numbers restart once a list empties). --print prints it instead, no popup, as it does when
 stdin or stdout isn't a terminal and --client is not given: its line as
 dev todo has it (number, mark, text, on whom when not you, answer), an open one's context, its details, as the manager
-checks one item.`,
+checks one item, or a worker reads one on its boss's list (it changes nothing there).`,
 		Args: func(cmd *cobra.Command, args []string) error {
-			if len(args) != 2 {
-				return fmt.Errorf("show takes a boss and an item number, got %d argument(s)\nusage: %s", len(args), cmd.UseLine())
+			if len(args) == 2 {
+				return nil
 			}
-			return nil
+			if len(args) == 1 {
+				if own := bossOfPane(tmux.New(), os.Getenv("TMUX_PANE")); own != "" {
+					return fmt.Errorf("show takes a boss and an item number, got 1 argument(s): dev todo show --print %s <n> reads an item on its list", own)
+				}
+			}
+			return fmt.Errorf("show takes a boss and an item number, got %d argument(s)\nusage: %s", len(args), cmd.UseLine())
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if *boss != "" {
@@ -130,7 +135,7 @@ func showItem(c *tmux.Client, stderr io.Writer, name string, id int, question st
 	}
 	l := slices.IndexFunc(lists, func(bl bossList) bool { return bl.Boss == name })
 	if l < 0 {
-		return itemview.Item{}, fmt.Errorf("%s has no to do list", name)
+		return itemview.Item{}, fmt.Errorf("%s has no to do list (dev todo --all prints the bosses' lists)", name)
 	}
 	bl := lists[l]
 	if bl.Error != "" {

@@ -235,6 +235,15 @@ func TestManagerHandOnGate(t *testing.T) {
 		t.Fatalf("❌ work on a plain command, with dev's block: %q %v %s", out, err, stderr)
 	}
 	refused("work twice on one command", "--command: the user's latest message was used for a send already", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief)
+	// With no brief the command's words are it
+	say("human", "typed", "Odśwież cache CI")
+	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "Odśwież cache CI"); err != nil || !strings.Contains(out, block) {
+		t.Fatalf("❌ a plain command with no brief: %q %v %s", out, err, stderr)
+	}
+	waitFor(t, "the command as the brief", func() bool {
+		log, _ := os.ReadFile(filepath.Join(tmp, "boss-a.log"))
+		return strings.Contains(string(log), "Odśwież cache CI")
+	})
 	say("human", "typed", "a może zrobimy cache CI?")
 	refused("an idea asked as a command", "holds a question, not a plain command: ask with the hand-on question", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrobimy cache CI", "Zrobimy cache CI.")
 	say("human", "typed", "czy to głupi pomysł? zrób PR z cache CI")
@@ -275,18 +284,19 @@ func TestManagerHandOnGate(t *testing.T) {
 
 	out, stderr, err = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "agent", "handoffs")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if err != nil || len(lines) != 16 || lines[0] != "gated 4 · typed go 2 · command 1 · ungated: question 2, pick 1, own 1 · dropped 1 · corrected 1 · refused 2" ||
+	if err != nil || len(lines) != 17 || lines[0] != "gated 4 · typed go 2 · command 2 · ungated: question 2, pick 1, own 1 · dropped 1 · corrected 1 · refused 2" ||
 		!strings.HasSuffix(lines[1], " own boss-b: Yes, rebase it") || !strings.HasSuffix(lines[2], " question plain: status?") ||
 		!strings.HasSuffix(lines[3], " pick boss-a: Is #150 merged?") || !strings.HasSuffix(lines[4], " question boss-b: Is #150 merged?") ||
 		!strings.HasSuffix(lines[5], " work boss-a: Cache the CI builds.") ||
-		!strings.HasSuffix(lines[6], ` command boss-a: Zrób PR z cache CI. (command: "zrób PR z cache CI")`) ||
-		!strings.HasSuffix(lines[7], ` typed go boss-a: Cache the CI builds. (go: "Tak ruszaj")`) ||
-		!strings.HasSuffix(lines[8], ` typed go boss-a: Cache the CI builds. (go: "Tak, ruszaj")`) ||
-		!strings.HasSuffix(lines[9], " work boss-a: Cache the CI builds.") ||
-		!strings.HasSuffix(lines[10], " work boss-a: Cache the CI builds.") || !strings.HasSuffix(lines[11], " work boss-a: Cache the CI builds.") ||
-		!strings.HasSuffix(lines[12], " refused boss-b: Cache the CI builds.") || !strings.HasSuffix(lines[13], " refused boss-a: Cache the CI builds.") ||
-		!strings.HasSuffix(lines[14], " corrected: Hand on to boss-a? Sound: faster CI. Cons: cache misses.") ||
-		!strings.HasSuffix(lines[15], " dropped: Hand on to boss-a? Sound: faster CI. Cons: cache misses.") {
+		!strings.HasSuffix(lines[6], ` command boss-a: Odśwież cache CI (command: "Odśwież cache CI")`) ||
+		!strings.HasSuffix(lines[7], ` command boss-a: Zrób PR z cache CI. (command: "zrób PR z cache CI")`) ||
+		!strings.HasSuffix(lines[8], ` typed go boss-a: Cache the CI builds. (go: "Tak ruszaj")`) ||
+		!strings.HasSuffix(lines[9], ` typed go boss-a: Cache the CI builds. (go: "Tak, ruszaj")`) ||
+		!strings.HasSuffix(lines[10], " work boss-a: Cache the CI builds.") ||
+		!strings.HasSuffix(lines[11], " work boss-a: Cache the CI builds.") || !strings.HasSuffix(lines[12], " work boss-a: Cache the CI builds.") ||
+		!strings.HasSuffix(lines[13], " refused boss-b: Cache the CI builds.") || !strings.HasSuffix(lines[14], " refused boss-a: Cache the CI builds.") ||
+		!strings.HasSuffix(lines[15], " corrected: Hand on to boss-a? Sound: faster CI. Cons: cache misses.") ||
+		!strings.HasSuffix(lines[16], " dropped: Hand on to boss-a? Sound: faster CI. Cons: cache misses.") {
 		t.Errorf("❌ dev agent handoffs = %q, %v %s", out, err, stderr)
 	}
 }

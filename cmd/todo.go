@@ -360,7 +360,7 @@ func newTodoAskCmd(boss *string) *cobra.Command {
 		Use:   "ask [<question>]",
 		Short: "Put a decision on the list for the user, with the options to pick from; prints its number",
 		Long: `Put a decision on the list for the user, with its options (the recommended one marked "(Recommended)"),
-and go on: the boss doesn't wait for it. The question is at most 100 characters, its findings go in --context lines;
+and go on: the boss doesn't wait for it. The question is at most 100 characters, its findings go in --context lines (at most 3: two findings and a file's path);
 an option is "<label> | <detail>", its label at most 30 characters. The user answers with dev todo answer (a pick or their own words), which
 ticks it and sends the boss "you answered #<n> \"<question>\": <answer>". --replaces <n> corrects open ask n in place,
 keeping its number: a pick the user made before it still answers it while the question and the option picked stay.
@@ -395,8 +395,10 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 				return errors.New("only the list's own boss marks or decides its asks: leave out --boss")
 			case markObvious && markDecided:
 				return errors.New("--obvious leaves the ask to the manager, --decided settles it now: give one")
-			case markDecided && (replace || cmd.Flags().Changed("for")):
-				return errors.New("--decided puts a new ask on the list ticked: no --replaces or --for")
+			case markDecided && replace:
+				return fmt.Errorf("--decided settles a new ask, not open ask %d: tick that one (dev todo done %d), then run this without --replaces, with the question and options", replaces, replaces)
+			case markDecided && cmd.Flags().Changed("for"):
+				return errors.New("--decided settles the ask now, so no item waits on its answer: run it again without --for")
 			}
 			it.Obvious, decided = todo.Clean(it.Obvious), todo.Clean(decided)
 			switch {
@@ -513,7 +515,7 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 	}
 	cmd.Flags().IntVar(&replaces, "replaces", 0, "correct open ask n in place, keeping its number and the question, options, --context, --details, --link not given (and --quiet once set)")
 	cmd.Flags().StringArrayVar(&it.Options, "option", nil, `an option, in order, up to 9: "<label> | <detail>", the label at most 30 characters (what an answer names), the detail its cost or effect; the recommended one ends with "(Recommended)"`)
-	cmd.Flags().StringArrayVar(&it.Context, "context", nil, "a line of context under the question, in order: findings, then paths")
+	cmd.Flags().StringArrayVar(&it.Context, "context", nil, "a line of context under the question, in order, up to 3: two findings, then a file's path")
 	cmd.Flags().StringVar(&it.Details, "details", "", detailsHelp)
 	cmd.Flags().StringVar(&it.Link, "link", "", "a link for it, e.g. its PR's URL")
 	cmd.Flags().BoolVar(&it.Quiet, "quiet", false, quietHelp)
@@ -1320,9 +1322,30 @@ func todoStore(boss string, adopt bool, stderr io.Writer) (todo.Store, error) {
 		return todo.Store{}, err
 	}
 	if pane != "" {
-		return todo.ForPane(tmux.New(), pane)
+		c := tmux.New()
+		s, err := todo.ForPane(c, pane)
+		if errors.Is(err, todo.ErrNotBoss) {
+			if own := bossOfPane(c, pane); own != "" {
+				err = fmt.Errorf("%w: read an item on it with dev todo show --print %s <n>", err, own)
+			}
+		}
+		return s, err
 	}
 	return desktopTodo(id, adopt && boss == "", stderr)
+}
+
+// bossOfPane is the boss session pane is in, else the one that started its session; "" also on a tmux error: only a hint needs it.
+func bossOfPane(c *tmux.Client, pane string) string {
+	if pane == "" {
+		return ""
+	}
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{?"+herd.OptHerd+",#{session_name},#{"+herd.OptStartedBy+"}}")
+	boss := strings.TrimSpace(out)
+	// A starter that is no boss is a session id
+	if err != nil || sidebar.IsSessionID(boss) {
+		return ""
+	}
+	return boss
 }
 
 // listStore is todoStore, else, for a --boss closed on this server with open items, its list by its file: closed
