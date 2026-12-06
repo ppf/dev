@@ -604,7 +604,7 @@ func TestPromptWaitClearSlowHook(t *testing.T) {
 	slow := append([]Status{before}, slices.Repeat([]Status{unset}, int(2*lostGrace/pollInterval))...)
 	exited := Status{Command: "zsh"}
 	// Exits less than lostGrace before the 10 s stall
-	late := append([]Status{before}, slices.Repeat([]Status{unset}, int(9*time.Second/pollInterval))...)
+	late := slices.Repeat([]Status{before}, int(9*time.Second/pollInterval)+1)
 	for _, tt := range []struct {
 		name     string
 		statuses []Status
