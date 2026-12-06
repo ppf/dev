@@ -48,7 +48,7 @@ func TestProjectPaletteANSI(t *testing.T) {
 		if got := c.ANSI(); got != want[c.Dark] {
 			t.Errorf("%s ANSI = %q, want %q", c.Dark, got, want[c.Dark])
 		}
-		if allocs := testing.AllocsPerRun(1, func() { _ = c.ANSI() }); allocs != 0 {
+		if allocs := testing.AllocsPerRun(100, func() { _ = c.ANSI() }); allocs != 0 {
 			t.Errorf("%s ANSI allocated %g times, want a precomputed code", c.Dark, allocs)
 		}
 		if c.Light == "" {

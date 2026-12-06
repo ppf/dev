@@ -128,7 +128,7 @@ type Rollup struct {
 	Questions int  // sessions that need the user: dialogs and asks notes no running boss answers (AsksBoss), its own too
 	Decide    int  // asks on its and its bosses' lists
 	Working   int  // sessions under it working
-	OnWorkers int  // working sessions while the boss's agent rests (idle or waiting, own Rank idle)
+	OnWorkers int  // Working while its agent rests (idle or waiting, own Rank idle), bosses only when no worker works: the WorkingLabel
 	Waiting   int  // sessions under it in a planned wait or rate-limit resume
 	ToDo      int  // plain items on its and its bosses' lists
 	OnOthers  int  // open items on a worker or a person on its and its bosses' lists
@@ -138,8 +138,8 @@ type Rollup struct {
 	CostUSD   float64
 	HasCost   bool
 
-	workingBosses int
-	stuckWorker   bool
+	workingBosses int  // the bosses in Working
+	stuckUnder    bool // a session under it has a stuck note: its ⚠ leads the roll line
 
 	// ClosedUSD is the part of CostUSD that ended under it: the SpentUSD of it and the sessions under it
 	ClosedUSD float64
@@ -178,7 +178,7 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 			}
 		}
 		if (s.State == agent.Idle || s.State == agent.Waiting) && s.Rank() == RankIdle {
-			r.OnWorkers = r.Working
+			r.OnWorkers = cmp.Or(r.Working-r.workingBosses, r.Working)
 		}
 		r.ClosedUSD += s.SpentUSD
 		if r.ClosedUSD > 0 {
@@ -225,7 +225,7 @@ func (r *Rollup) add(s Session, lists map[string]ListCount, own bool) {
 	}
 	note := NoteKind(s.Note)
 	r.Warn = r.Warn || HealthNote(note)
-	r.stuckWorker = r.stuckWorker || !s.Boss && note == NoteStuck
+	r.stuckUnder = r.stuckUnder || !own && note == NoteStuck
 	if s.HasCost {
 		r.CostUSD, r.HasCost = r.CostUSD+s.CostUSD, true
 	}
@@ -263,7 +263,7 @@ func (r Rollup) Parts() []string {
 	case RankWorking:
 		switch {
 		case r.OnWorkers > 0:
-			ps = append(ps, WorkingLabel(r.workingWorkers()))
+			ps = append(ps, WorkingLabel(r.OnWorkers))
 		case r.Working == 0:
 			ps = append(ps, "working")
 		}
@@ -278,7 +278,7 @@ func (r Rollup) Parts() []string {
 		}
 	}
 	if r.Rank < RankWorking || r.Rank == RankWorking && r.OnWorkers == 0 {
-		count(r.Working, "working")
+		count(cmp.Or(r.OnWorkers, r.Working), "working")
 	}
 	if r.Rank <= RankWaiting {
 		count(r.Waiting, "waiting")
@@ -298,8 +298,6 @@ const (
 
 // WorkingLabel is a resting boss's state while n of its workers work: "working · 1 worker", "working · 2 workers".
 func WorkingLabel(n int) string { return "working · " + plural(n, "worker", "workers") }
-
-func (r Rollup) workingWorkers() int { return r.OnWorkers - r.workingBosses }
 
 // Text is Parts as one line.
 func (r Rollup) Text() string { return strings.Join(r.Parts(), " · ") }

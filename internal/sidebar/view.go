@@ -152,7 +152,7 @@ func (m Model) render() frame {
 			case asksBoss:
 				body, colour = body+" · "+StatusWord(StatusAsks), gold
 			case onWorkers > 0:
-				workerLabel = WorkingLabel(roll.workingWorkers())
+				workerLabel = WorkingLabel(onWorkers)
 				if s.Agent == "Claude" {
 					body = ""
 				} else {
@@ -183,10 +183,7 @@ func (m Model) render() frame {
 		avail := maxMeta - (vis - 4)
 		if workerLabel != "" {
 			if s.PR.Number != 0 && ansi.StringWidth(body+workerLabel) > avail {
-				workerLabel = "working"
-				if n := roll.workingWorkers(); n > 0 {
-					workerLabel = fmt.Sprintf("%d working", n)
-				}
+				workerLabel = fmt.Sprintf("%d working", onWorkers)
 				if ansi.StringWidth(body+workerLabel) > avail {
 					body = " · "
 				}
@@ -292,8 +289,8 @@ func headsFor(sessions []Session, i int) []head {
 
 // rawHeadsFor are the dividers above sessions[i], if any: a manager's group has one header, then a divider each time its
 // boss's group changes; a group of projects (Parent) has its own header, then one per project, by its SubLabel (nested
-// one step inside a manager's group); other rows get one per group, and one right after a manager's group or a group of
-// projects.
+// one step inside a manager's group, where an ungrouped boss named like the group shares its header); other rows get
+// one per group, and one right after a manager's group or a group of projects.
 func rawHeadsFor(sessions []Session, i int) []head {
 	s := sessions[i]
 	parent := []head{{label: s.Parent, kind: headParent, gap: i > 0}, {label: SubLabel(s.Group, s.Parent), kind: headSub}}
@@ -487,14 +484,15 @@ func hasRollLine(r *Rollup) bool {
 }
 
 // rollLine is a boss's roll-up (Subtree) as its third line in width columns and its display width: the state
-// with its ⚠ (a bare idle or working, or a WorkingLabel, is left out: the row above says it), what waits on the user, "N need you" and
+// (a bare idle or working, or a WorkingLabel, is left out: the row above says it), what waits on the user, "N need you" and
 // "N decide" red, "N to do" muted, then its counts (a manager's bosses · workers first), what it and everything under
 // it cost, closed sessions included, and "N on others" last and only whole; the cost goes before the counts do,
-// "N on others" before the cost.
+// "N on others" before the cost. The ⚠ of a stuck session under it leads the line, any other warning's follows the
+// first part.
 func rollLine(r *Rollup, width int) (string, int) {
 	var plain, styled string
 	prefix, prefixWidth := "", 0
-	if r.stuckWorker {
+	if r.stuckUnder {
 		prefix, prefixWidth = gold+"⚠"+reset+" ", 2
 	}
 	add := func(colour, text string) {
@@ -526,17 +524,13 @@ func rollLine(r *Rollup, width int) (string, int) {
 	noWorkers := len(parts) < n
 	// A bare idle or working, or a WorkingLabel, is the row above's, left out; a held wait or resume ("waiting") it doesn't say
 	state := ""
-	workingLabel := ""
-	if r.OnWorkers > 0 {
-		workingLabel = WorkingLabel(r.workingWorkers())
-	}
-	if r.Rank != RankNeedsYou && len(parts) > 0 && (parts[0] == "idle" || parts[0] == "working" || parts[0] == workingLabel) {
+	if r.Rank != RankNeedsYou && len(parts) > 0 && (parts[0] == "idle" || parts[0] == "working" || parts[0] == WorkingLabel(r.OnWorkers)) {
 		state = parts[0]
 	}
 	stateDropped := state != "" && (len(user) > 0 || !r.Warn)
 	if stateDropped {
 		parts = parts[1:]
-	} else if state != "" && state == workingLabel {
+	} else if state != "" && state == WorkingLabel(r.OnWorkers) {
 		// Kept for its ⚠: the count, not the row above's words again
 		parts[0], state = fmt.Sprintf("%d working", r.OnWorkers), ""
 	}
@@ -568,7 +562,7 @@ func rollLine(r *Rollup, width int) (string, int) {
 			colour = red
 		}
 		add(colour, p)
-		if i == 0 && r.Warn && !r.stuckWorker {
+		if i == 0 && r.Warn && !r.stuckUnder {
 			// By the state, where the cut never takes it
 			plain, styled = plain+" ⚠", styled+" "+gold+"⚠"+reset
 		}
@@ -612,7 +606,7 @@ func rollLine(r *Rollup, width int) (string, int) {
 		switch {
 		case noWorkers:
 			state = "no workers"
-		case state == workingLabel:
+		case state == WorkingLabel(r.OnWorkers):
 			// The count, not the row above's words again
 			state = fmt.Sprintf("%d working", r.OnWorkers)
 		}

@@ -651,7 +651,9 @@ func TestViewWorkingBossStatus(t *testing.T) {
 		{30, "Claude", 42, "    #42 open · 2 working"},
 		{30, "Codex", 42, "    #42 open · 2 working"},
 		{40, "Claude", 42, "    #42 open · working · 2 workers"},
+		{40, "Codex", 42, "    #42 open · Codex · 2 working"},
 		{40, "Codex", 0, "    Codex · working · 2 workers"},
+		{30, "Codex", 0, "    Codex · working · 2 work…"},
 	} {
 		ss := rollupSessions()
 		ss[0].Agent, ss[0].Title, ss[0].Cost = tt.name, "", ""
@@ -675,7 +677,7 @@ func TestViewWorkingSubBossStatus(t *testing.T) {
 		want     string
 	}{
 		{ss, "working · 1 worker"},
-		{ss[:2], "working · 0 workers"},
+		{ss[:2], "working · 1 worker"},
 	} {
 		f, _ := managerFrame(40, 20, tt.sessions)
 		row := f.rows[0].line

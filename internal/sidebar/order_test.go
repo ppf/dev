@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,5 +257,16 @@ func TestProjectGroupsReloadReplacedFile(t *testing.T) {
 	}
 	if groups, err := ProjectGroups(); err != nil || groups["app"] != "new" {
 		t.Errorf("replacement groups = %v, %v, want app in new", groups, err)
+	}
+	// Written in place at the same size: its time tells
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(content), `"new"`, `"two"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if groups, err := ProjectGroups(); err != nil || groups["app"] != "two" {
+		t.Errorf("groups after an edit in place = %v, %v, want app in two", groups, err)
 	}
 }
