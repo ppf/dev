@@ -79,8 +79,8 @@ func TestMemoryEndToEnd(t *testing.T) {
 	check(t, "memory set", st+" "+errOut, "0 ")
 
 	// Codex worker pane (running compiled codex stub binary inside private tmux server)
-	codexBin := codexStub(t)
-	d.T("new-session", "-d", "-s", "app-codex", "-c", repo, codexBin)
+	codexBin := sleeper(t, "codex")
+	d.T("new-session", "-d", "-s", "app-codex", "-c", repo, codexBin, "600")
 	d.T("set-option", "-t", "=app-codex:", "@project", "app")
 	codexPane := d.T("display-message", "-t", "=app-codex:", "-p", "#{pane_id}")
 	waitFor(t, "codex stub command active", func() bool {
@@ -114,10 +114,8 @@ func TestMemoryEndToEnd(t *testing.T) {
 	check(t, "codex compact preserves working state", d.T("show-option", "-pqv", "-t", codexPane, "@agent_state"), "working")
 
 	// agy worker pane: PreInvocation #0 injects once, PreInvocation #1 skips duplicate
-	agyDir := t.TempDir()
-	agyStub(t, agyDir)
-	agyBin := filepath.Join(agyDir, "agy")
-	d.T("new-session", "-d", "-s", "app-agy", "-c", repo, agyBin)
+	agyBin := sleeper(t, "agy")
+	d.T("new-session", "-d", "-s", "app-agy", "-c", repo, agyBin, "600")
 	d.T("set-option", "-t", "=app-agy:", "@project", "app")
 	agyPane := d.T("display-message", "-t", "=app-agy:", "-p", "#{pane_id}")
 	waitFor(t, "agy stub command active", func() bool {
