@@ -149,6 +149,9 @@ func ValidateModels(models map[string][]string, table []Row) (warnings []string,
 		if !slices.Contains(known, a) {
 			return nil, fmt.Errorf("unknown agent %q in allowed models, want %s", a, strings.Join(known, ", "))
 		}
+		if a == "grok" {
+			return nil, errors.New("allowed models for grok: dev starts it without a model, leave it out")
+		}
 		list := models[a]
 		if len(list) == 0 {
 			return nil, fmt.Errorf("allowed models for %s cannot be empty", a)
@@ -513,9 +516,17 @@ func Resolve(r Request) (Result, error) {
 			return Result{}, err
 		}
 	}
-	match := slices.IndexFunc(opts, func(o Option) bool {
+	matches := func(o Option) bool {
 		return o.Agent == given.Agent && (given.Model == "" || o.Model == given.Model) && (r.Effort == "" || o.Effort == r.Effort)
-	})
+	}
+	match := slices.IndexFunc(opts, matches)
+	if _, out := skippedByIndex[match]; out && r.Override == "" {
+		// Another option as asked for comes before the fallback to another agent
+		if i := slices.IndexFunc(healthy, matches); i >= 0 {
+			res.Start, res.fellBack = healthy[i], true
+			return res, nil
+		}
+	}
 	switch {
 	case match >= 0:
 		sk, out := skippedByIndex[match]

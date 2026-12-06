@@ -293,6 +293,30 @@ func TestStaleCodexFigureAfterReset(t *testing.T) {
 	if pct, ok := snap.Remaining("codex", now); !ok || pct != 100 {
 		t.Fatalf("codex after reset = %v, %v; want 100, true (must ignore stale rollout and pre-reset rate_limit)", pct, ok)
 	}
+	// The live read failing: the logged limit counts, until a session file written since says otherwise
+	offline := func(home string) float64 {
+		q, _ := ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, CodexHome: home, Allowed: []string{"codex"}, Now: now.Add(10 * time.Minute),
+			RunCodex: func(context.Context, string) ([]byte, error) { return nil, errors.New("offline") }})
+		pct, _ := q.Remaining("codex", now)
+		return pct
+	}
+	fresh := filepath.Join(rolloutDir, "rollout-2.jsonl")
+	if err := os.WriteFile(fresh, []byte(strings.Replace(staleRollout, "95.0", "10.0", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		written time.Time
+		want    float64
+	}{{now.Add(-10 * time.Minute), 0}, {now, 90}} {
+		for _, f := range []string{fresh, filepath.Join(rolloutDir, "rollout-1.jsonl")} {
+			if err := os.Chtimes(f, tt.written, tt.written); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := offline(codexHome); got != tt.want {
+			t.Errorf("offline, session file of %v: %v left, want %v", tt.written, got, tt.want)
+		}
+	}
 	// Codex rate_limit must NOT poison Claude's quota.
 	if _, ok := snap.Remaining("claude", now); ok {
 		t.Fatalf("codex rate_limit poisoned claude pool: %+v", snap.Pools["claude"])
@@ -402,6 +426,15 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 	}
 	if p, ok := snap.Remaining("agy-gemini", now.Add(2*time.Minute)); !ok || p != 0 {
 		t.Fatalf("agy-gemini = %v, %v; want 0, true", p, ok)
+	}
+	// agy usage failing: the logged limit counts for its pool only
+	snap, err = ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, Allowed: []string{"agy"}, Now: now.Add(10 * time.Minute),
+		RunAgy: func(context.Context) ([]byte, error) { return nil, errors.New("offline") }})
+	if p, ok := snap.Remaining("agy-gemini", now.Add(10*time.Minute)); err == nil || !ok || p != 0 {
+		t.Errorf("offline agy-gemini = %v, %v, %v; want 0 and an error", p, ok, err)
+	}
+	if _, ok := snap.Remaining("agy-claude", now.Add(10*time.Minute)); ok {
+		t.Error("offline agy-claude known")
 	}
 }
 

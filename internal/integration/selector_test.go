@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dev agent start --kind starts the table's pick for the project: Codex where its agents entry allows codex, Claude
@@ -109,8 +110,29 @@ func TestSelectorStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, projects, "[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n"+string(entries))
+	writeFile(t, projects, "[selector]\nmax_codex_workers = 1\n\n[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n"+string(entries))
 	start("pilot", "w1", "--agent", "codex")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex")
 	check(t, "a new session without a model", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
+
+	// --from: a model off the list is refused with the worker still there, and the worker doesn't fill the cap against itself
+	for _, flags := range [][]string{nil, {"--kind", "scoped-code", "--override", "why"}} {
+		_, errOut, status = devAgent(env, "", append([]string{"start", "--from", "pilot-w1", "--agent", "codex", "--model", "gpt-6.2-astra"}, flags...)...)
+		check(t, "takeover off the list", status+" "+errOut,
+			"1 ❌ pilot: model \"gpt-6.2-astra\" for codex is not on the allowed models list (gpt-6.2-sol in "+projects+")\n")
+	}
+	// The stub runs no hooks: idle, as its start would record it
+	for k, v := range map[string]string{"@agent_state": "idle", "@agent_cmd": "codex"} {
+		d.T("set-option", "-p", "-t", fmt.Sprint(w1["pane"]), k, v)
+	}
+	check(t, "the worker still runs", d.T("display", "-t", "=pilot-w1:", "-p", "#{session_name}"), "pilot-w1")
+	took = start("--from", "pilot-w1", "--kind", "scoped-code", "--agent", "codex")
+	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.2-sol medium")
+	w5 := start("pilot", "w5", "--kind", "scoped-code", "--agent", "codex")
+	check(t, "over the cap starts the fallback", fmt.Sprint(w5["agent"], " ", w5["model"], " ", w5["effort"]), "Claude sonnet medium")
+
+	// Codex out of its limit since: the start run again still finds its worker
+	limit := fmt.Sprintf(`{"time":%q,"event":"rate_limit","session":"x","agent":"codex","reset_at":%q}`+"\n", time.Now().Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339))
+	writeFile(t, filepath.Join(d.tmp, "state", "dev", "selector.jsonl"), limit)
+	start("pilot", "w1", "--kind", "scoped-code", "--agent", "codex")
 }

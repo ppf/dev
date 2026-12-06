@@ -535,7 +535,12 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if cmd.Flags().Changed("agent") {
 					r.Agent = agentCmd
 				}
-				res, err := resolveKind(cmd, args[0], r, !noQuota, c, session)
+				useQuota, capped := !noQuota, c
+				if missing == nil && r.Agent != "" {
+					// A start run again uses no new limit: it finds the agent named
+					useQuota, capped = false, nil
+				}
+				res, err := resolveKind(cmd, args[0], r, useQuota, capped, session)
 				if err != nil {
 					return err
 				}
@@ -960,6 +965,9 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 			if f[1] != "" {
 				retry = append(retry, f[0], f[1])
 			}
+		}
+		if noQuota {
+			retry = append(retry, "--no-quota")
 		}
 		msg := fmt.Sprintf("closed %s and kept its worktree and %s, but the new session failed: retry with\n   %s", a.Session, branch, shellLine(retry))
 		if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(a.Session)); gone == nil {

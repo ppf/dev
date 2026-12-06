@@ -755,3 +755,22 @@ func TestCapWithNothingLeft(t *testing.T) {
 		t.Errorf("override outside the row = %v, %q, %v; want haiku without a fallback line", got.Start, got.FallbackLine(), err)
 	}
 }
+
+// An override that names no model takes the row's, which the list binds too.
+func TestOverrideRowModelOffTheList(t *testing.T) {
+	models := map[string][]string{"agy": {"gemini-4-neon"}}
+	got, err := Resolve(Request{Kind: PeopleText, Agents: []string{"agy"}, Agent: "agy", Override: "why", Models: models, ModelsSource: "/p.toml"})
+	if err == nil || !strings.Contains(err.Error(), "(gemini-4-neon in /p.toml)") {
+		t.Errorf("= %v, %v; want refused by the list", got.Start, err)
+	}
+}
+
+// A named agent whose first option is out keeps to its other option in the row.
+func TestNamedAgentsOtherOption(t *testing.T) {
+	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
+	out := &QuotaSnapshot{Pools: map[string]PoolQuota{"agy-claude": {Known: true}}}
+	got, err := Resolve(Request{Kind: Feature, Agents: []string{"codex", "agy"}, Agent: "agy", Quota: out, Now: now})
+	if err != nil || got.Start.Model != "gemini-4-neon-high" || !strings.Contains(got.FallbackLine(), "agy-claude 0%") {
+		t.Errorf("= %v, %q, %v; want agy gemini-4-neon-high", got.Start, got.FallbackLine(), err)
+	}
+}

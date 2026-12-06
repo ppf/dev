@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -70,6 +71,7 @@ type paneRow struct {
 	Note        string `tmux:"@dev_boss_note"` // OptNote
 	Project     string `tmux:"@project"`
 	Model       string `tmux:"@dev_model"`
+	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent
@@ -167,9 +169,6 @@ func hasWorkflows(dir string) bool {
 	}
 }
 
-// noProgress begins a working worker's stuck note.
-const noProgress = "no progress for "
-
 // observe updates the workers' health with one round's sights and queues their notes: stuck (no progress
 // while working, an unanswered decision), a repeat of an unanswered question, high context. live is the
 // sessions of the boss's workers; others' health goes. It returns the notes holding this round, for the
@@ -213,7 +212,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 			progress := time.Unix(max(unix(w.Active), unix(w.Since), h.ScreenAt, h.WaitEnd), 0)
 			if quiet := now.Sub(progress); quiet >= StuckWorking && !(w.waiting && w.parked) {
-				text := noProgress + Span(quiet)
+				text := "no progress for " + Span(quiet)
 				if w.parked {
 					text += ", waiting on its background tasks"
 				}
@@ -460,9 +459,8 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 				continue
 			}
 		case resting(w.trusted, r.WaitingFor):
-			if agent.CodexCommand(r.Command) && (r.Note == "" || strings.HasPrefix(r.Note, Stuck+": "+noProgress)) {
-				// ReadChecked (from wait or --from) may have already stopped a rate-limited Codex pane before Watch ticked;
-				// its note is then none, or the stuck one of when it still counted as working
+			if agent.CodexCommand(r.Command) {
+				// ReadChecked (from wait or --from) may have stopped it first
 				shot, err := c.Run("capture-pane", "-p", "-t", r.Pane)
 				if err != nil && strings.Contains(err.Error(), "can't find pane") {
 					continue
@@ -554,12 +552,15 @@ func handleCodexRateLimit(c *tmux.Client, b Boss, r paneRow, shot string, now ti
 			return false, nil
 		}
 	}
+	limit := r.Prompts + " " + msg
+	if r.CodexLimit == limit {
+		return r.State == agent.Working, nil
+	}
 	reset, hasReset := screen.CodexResetTime(msg, now)
 	entry := selector.Entry{Event: "rate_limit", Session: r.Session, Project: r.Project, Agent: agent.Codex}
 	if hasReset {
 		entry.ResetAt = &reset
 	}
-	logErr := selector.Log(entry)
 	resetPhrase := "reset time unknown"
 	if hasReset {
 		resetPhrase = "resets " + wait.Clock(reset, now)
@@ -572,39 +573,39 @@ func handleCodexRateLimit(c *tmux.Client, b Boss, r paneRow, shot string, now ti
 		Key:     Failed + "\x00codex_rate_limit\x00" + r.Prompts,
 		Outside: r.Outside != "",
 	}
-	var addErr error
 	if r.Herd == "" || up(n.Kind) {
-		_, addErr = b.Box.Add(n, now)
+		if _, err := b.Box.Add(n, now); err != nil {
+			return true, err // not marked: the next round tries again
+		}
 	}
-	noteErr := setNote(c, r.Pane, n.Summary())
-	if noteErr != nil && strings.Contains(noteErr.Error(), "can't find pane") {
-		noteErr = nil
-	}
-	return true, errors.Join(logErr, addErr, noteErr)
+	logErr := selector.Log(entry)
+	_, markErr := c.Run("set-option", "-p", "-t", r.Pane, optCodexLimit, limit)
+	return true, errors.Join(logErr, markErr, setNote(c, r.Pane, n.Summary()))
 }
+
+// optCodexLimit is the pane option with the turn (its prompt count) and the usage-limit notice its boss was told of.
+const optCodexLimit = "@dev_codex_limit"
+
+// fallbackTimeout bounds the limit reads for a note's next agent: agy's Stop hook, which waits on them, has 10 s in all.
+const fallbackTimeout = 4 * time.Second
 
 // nextFallbackForProject is selector.NextFallback with project's config and the quota left in its other pools.
 func nextFallbackForProject(project, exhaustedPool string, now time.Time) string {
-	allowed := []string{"claude"}
-	var models map[string][]string
-	var minPct float64
-	if path, err := config.DefaultPath(); err == nil {
-		var projModels map[string][]string
-		if projects, err := config.Load(path, nil); err == nil {
-			if p, ok := config.Find(projects, project); ok {
-				projModels = p.Models
-				if a, err := selector.Allowed(p.Agents); err == nil {
-					allowed = a
-				}
-			}
-		}
-		if cfg, err := config.Selector(path); err == nil {
-			models = config.MergeModels(cfg.Models, projModels)
-			minPct = cfg.QuotaThreshold()
-		} else {
-			models = projModels
-		}
+	path, err := config.DefaultPath()
+	if err != nil {
+		return "unknown (" + err.Error() + ")"
 	}
+	projects, err := config.Load(path, nil)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "unknown (" + err.Error() + ")"
+	}
+	p, _ := config.Find(projects, project)
+	allowed, aerr := selector.Allowed(p.Agents)
+	cfg, err := config.Selector(path)
+	if err := errors.Join(aerr, err); err != nil {
+		return "unknown (" + err.Error() + ")"
+	}
+	models, minPct := config.MergeModels(cfg.Models, p.Models), cfg.QuotaThreshold()
 	stateDir, _ := config.StateDir()
 	// Don't re-probe the pool that just hit its limit
 	var probeAllowed []string
@@ -616,10 +617,13 @@ func nextFallbackForProject(project, exhaustedPool string, now time.Time) string
 	}
 	snap := &selector.QuotaSnapshot{FetchedAt: now, Pools: map[string]selector.PoolQuota{}}
 	if len(probeAllowed) > 0 {
-		snap, _ = selector.ReadQuota(context.Background(), selector.QuotaReader{
-			StateDir: stateDir,
-			Allowed:  probeAllowed,
-			Now:      now,
+		ctx, cancel := context.WithTimeout(context.Background(), fallbackTimeout)
+		defer cancel()
+		snap, _ = selector.ReadQuota(ctx, selector.QuotaReader{
+			StateDir:        stateDir,
+			Allowed:         probeAllowed,
+			MinRemainingPct: minPct,
+			Now:             now,
 		})
 	}
 	snap.Pools[exhaustedPool] = selector.PoolQuota{RemainingPct: 0, Known: true}

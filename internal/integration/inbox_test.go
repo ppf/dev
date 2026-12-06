@@ -788,7 +788,7 @@ func TestBossInboxCodexLimit(t *testing.T) {
 	}
 	panes := []string{
 		worker("working", limit, "working", "stuck: no progress for 57m"),
-		worker("settled", limit, "idle", "stuck: no progress for 57m"),
+		worker("settled", limit, "idle", "needs a decision: allow Bash: echo hi"),
 		worker("again", strings.Replace(limit, "• Model changed to gpt-6.2-sol medium", "› continue", 1), "working", ""),
 	}
 	b, ok, err := inbox.Here(s.tmux, boss)

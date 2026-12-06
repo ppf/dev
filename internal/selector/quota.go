@@ -86,9 +86,11 @@ type QuotaReader struct {
 	StateDir  string
 	CodexHome string
 	Allowed   []string // non-empty restricts probing to pools allowed for the project
-	Now       time.Time
-	RunAgy    func(context.Context) ([]byte, error)
-	RunCodex  func(context.Context, string) ([]byte, error)
+	// MinRemainingPct is the threshold a Codex figure must meet to be cached; 0 uses DefaultMinRemainingPct
+	MinRemainingPct float64
+	Now             time.Time
+	RunAgy          func(context.Context) ([]byte, error)
+	RunCodex        func(context.Context, string) ([]byte, error)
 }
 
 // ReadQuota gathers the 4-pool quota snapshot ("claude", "codex", "agy-gemini", "agy-claude").
@@ -127,14 +129,17 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	var cachePath string
 	if r.StateDir != "" {
 		cachePath = filepath.Join(r.StateDir, quotaCacheFile)
-		if cached, ok := loadQuotaCache(cachePath, now); ok {
-			// A newer agy rate_limit event invalidates the cached snapshot so agy usage is re-queried live.
-			if hitTime, _ := latestRateLimit(r.StateDir, "agy", now); hitTime.IsZero() || !hitTime.After(cached.FetchedAt) {
-				for _, pool := range []string{"agy-gemini", "agy-claude"} {
-					snap.Pools[pool] = cached.Pools[pool]
-				}
-				return nil
+		hit, hitQ := latestRateLimit(r.StateDir, "agy", now)
+		// A newer agy rate_limit event invalidates the cached snapshot so agy usage is re-queried live.
+		if cached, ok := loadQuotaCache(cachePath, now); ok && !hit.Time.After(cached.FetchedAt) {
+			for _, pool := range []string{"agy-gemini", "agy-claude"} {
+				snap.Pools[pool] = cached.Pools[pool]
 			}
+			return nil
+		}
+		// What the live read doesn't replace
+		if hitQ.Known {
+			snap.Pools[Pool("agy", hit.Model)] = hitQ
 		}
 	}
 
@@ -430,14 +435,15 @@ type codexLiveWindow struct {
 // readCodexPool prefers the live limits, as a reset the user triggered makes rollout files and logged rate_limit events stale;
 // those are the fallback when the live query fails.
 func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota {
-	var hitTime time.Time
+	var hit Entry
 	var rateQ PoolQuota
 	var cachePath string
+	minPct := cmp.Or(r.MinRemainingPct, DefaultMinRemainingPct)
 	if r.StateDir != "" {
-		hitTime, rateQ = latestRateLimit(r.StateDir, "codex", now)
+		hit, rateQ = latestRateLimit(r.StateDir, "codex", now)
 		cachePath = filepath.Join(r.StateDir, codexQuotaCacheFile)
-		if cached, ok := loadPoolCache(cachePath, now, "codex"); ok && !hitTime.After(cached.FetchedAt) {
-			if q := cached.Pools["codex"]; q.RemainingPct >= DefaultMinRemainingPct {
+		if cached, ok := loadPoolCache(cachePath, now, "codex"); ok && !hit.Time.After(cached.FetchedAt) {
+			if q := cached.Pools["codex"]; q.RemainingPct >= minPct {
 				return q
 			}
 		}
@@ -452,7 +458,7 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 	if raw, err := run(cctx, r.CodexHome); err == nil {
 		if liveQ, err := ParseCodexRateLimits(raw, now); err == nil && liveQ.Known {
 			// Only cache healthy reads so a user-triggered reset after depletion is picked up immediately.
-			if cachePath != "" && liveQ.RemainingPct >= DefaultMinRemainingPct {
+			if cachePath != "" && liveQ.RemainingPct >= minPct {
 				_ = writeQuotaCache(cachePath, &QuotaSnapshot{
 					FetchedAt: now,
 					Pools:     map[string]PoolQuota{"codex": liveQ},
@@ -463,7 +469,7 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 	}
 
 	rolloutQ, rolloutMod := readCodexQuotaWithTime(r.CodexHome, now)
-	if rateQ.Known && (!rolloutQ.Known || !rolloutMod.After(hitTime) || rateQ.RemainingPct < rolloutQ.RemainingPct) {
+	if rateQ.Known && (!rolloutQ.Known || !rolloutMod.After(hit.Time)) {
 		return rateQ
 	}
 	return rolloutQ
@@ -652,12 +658,12 @@ func ClaudeQuota(stateDir string, now time.Time) PoolQuota {
 }
 
 // latestRateLimit is agentName's newest rate_limit event in selector.jsonl; older entries without Agent are Claude's.
-func latestRateLimit(stateDir, agentName string, now time.Time) (time.Time, PoolQuota) {
+func latestRateLimit(stateDir, agentName string, now time.Time) (Entry, PoolQuota) {
 	data, err := readFileTail(filepath.Join(stateDir, "selector.jsonl"), maxRolloutReadEnd)
 	if err != nil {
-		return time.Time{}, PoolQuota{}
+		return Entry{}, PoolQuota{}
 	}
-	var latest *Entry
+	var latest Entry
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" || !strings.Contains(line, `"rate_limit"`) {
 			continue
@@ -670,24 +676,20 @@ func latestRateLimit(stateDir, agentName string, now time.Time) (time.Time, Pool
 		if !match {
 			continue
 		}
-		if latest == nil || e.Time.After(latest.Time) {
-			copyE := e
-			latest = &copyE
+		if e.Time.After(latest.Time) {
+			latest = e
 		}
-	}
-	if latest == nil {
-		return time.Time{}, PoolQuota{}
 	}
 	if latest.ResetAt != nil && !latest.ResetAt.IsZero() {
 		if now.Before(*latest.ResetAt) {
-			return latest.Time, PoolQuota{
+			return latest, PoolQuota{
 				RemainingPct: 0,
 				Source:       "selector.jsonl:rate_limit",
 				ResetAt:      latest.ResetAt,
 				Known:        true,
 			}
 		}
-		return latest.Time, PoolQuota{}
+		return latest, PoolQuota{}
 	}
 	window := claudeRateWindow
 	if agentName == "codex" {
@@ -695,12 +697,12 @@ func latestRateLimit(stateDir, agentName string, now time.Time) (time.Time, Pool
 	}
 	if now.Sub(latest.Time) >= 0 && now.Sub(latest.Time) < window {
 		until := latest.Time.Add(window)
-		return latest.Time, PoolQuota{
+		return latest, PoolQuota{
 			RemainingPct: 0,
 			Source:       "selector.jsonl:rate_limit",
 			ResetAt:      &until,
 			Known:        true,
 		}
 	}
-	return latest.Time, PoolQuota{}
+	return latest, PoolQuota{}
 }

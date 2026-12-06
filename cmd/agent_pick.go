@@ -153,7 +153,7 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 	var quota *selector.QuotaSnapshot
 	if useQuota && minPct >= 0 {
 		stateDir, _ := config.StateDir()
-		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed})
+		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed, MinRemainingPct: minPct})
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy quota not fully read: %v\n", err)
 		}
@@ -187,7 +187,7 @@ func tableAndModels(cmd *cobra.Command, path string, cfg config.SelectorConfig, 
 	return table, models, nil
 }
 
-// resolveKind is selector.Resolve of r with project's config; session's own worker doesn't count against the Codex cap.
+// resolveKind is selector.Resolve of r with project's config; session's own worker doesn't count against the Codex cap, and nil c means no cap.
 func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuota bool, c *tmux.Client, session string) (selector.Result, error) {
 	ctx, err := loadSelectorContext(cmd, project, useQuota)
 	if err != nil {
@@ -196,8 +196,10 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 	r.Table = ctx.table
 	r.Models = ctx.models
 	r.ModelsSource = ctx.projectsPath
-	if r.CodexCap, err = readCodexCap(c, ctx.cfg, session); err != nil {
-		return selector.Result{}, err
+	if c != nil {
+		if r.CodexCap, err = readCodexCap(c, ctx.cfg, session); err != nil {
+			return selector.Result{}, err
+		}
 	}
 	r.MinRemainingPct = ctx.minPct
 	r.Quota = ctx.quota
