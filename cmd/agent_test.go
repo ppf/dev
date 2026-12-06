@@ -462,8 +462,7 @@ agents = ["codex:drafts"]
 		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-high skipping codex", revGem, err)
 	}
 
-	// dev agent start --kind ... --agent codex --effort medium when codex is out must fall back to agy (empty effort)
-	// without failing effort validation, and print one line on stderr saying what it skipped and why.
+	// The fallback from codex to agy (no effort) must not fail the validation of --effort.
 	_, stderrFB, errFB := execute(t, "", "agent", "start", "pilot", "w1", "--kind", "scoped-code", "--agent", "codex", "--effort", "medium")
 	if errFB != nil && strings.Contains(errFB.Error(), "unknown --effort") {
 		t.Errorf("start fallback tripped effort check: %v", errFB)
@@ -562,7 +561,6 @@ agy = ["gemini-4-hydrogen"]
 		t.Errorf("start off-list with --override err = %v", err)
 	}
 
-	// Cap checks via listRunningAgents stub.
 	origList := listRunningAgents
 	t.Cleanup(func() { listRunningAgents = origList })
 	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
@@ -576,6 +574,10 @@ agy = ["gemini-4-hydrogen"]
 	_, stderrCap, _ := execute(t, "", "agent", "start", "pilot", "w4", "--kind", "scoped-code", "--agent", "codex")
 	if !strings.Contains(stderrCap, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrCap, "pilot-a, pilot-b, pilot-c") {
 		t.Errorf("start over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrCap)
+	}
+	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-hydrogen-medium ") ||
+		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
+		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
 	// Start without --kind over 3/3 cap refuses and names running workers.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "medium"); err == nil ||
@@ -595,8 +597,8 @@ agy = ["gemini-4-hydrogen"]
 		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-high naming pilot-hi (not boss-pilot)", stderrHi)
 	}
 	// Taking over pilot-hi (--from) excludes pilot-hi from the cap count, so its replacement is within cap.
-	capExcl := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
-	if len(capExcl.Workers) != 0 || len(capExcl.HighWorkers) != 0 {
+	capExcl, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
+	if err != nil || len(capExcl.Workers) != 0 || len(capExcl.HighWorkers) != 0 {
 		t.Errorf("readCodexCap excluding pilot-hi and boss = %+v; want 0 workers", capExcl)
 	}
 }

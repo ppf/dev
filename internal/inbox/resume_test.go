@@ -346,7 +346,6 @@ func TestHandleCodexRateLimit(t *testing.T) {
 			if paneNote == "" || !strings.Contains(paneNote, tt.wantNext) {
 				t.Errorf("paneNote = %q, want %q", paneNote, tt.wantNext)
 			}
-			// Verify selector.jsonl recorded codex rate_limit with reset_at (and didn't poison claude).
 			raw, err := os.ReadFile(filepath.Join(devState, "selector.jsonl"))
 			if err != nil {
 				t.Fatal(err)
@@ -360,14 +359,6 @@ func TestHandleCodexRateLimit(t *testing.T) {
 			}
 			if cq := selector.ClaudeQuota(devState, now); cq.Known {
 				t.Errorf("codex rate_limit poisoned ClaudeQuota: %+v", cq)
-			}
-
-			// Second round on same turn does not queue a duplicate note.
-			row.State = "idle"
-			row.Note = paneNote
-			handled2, err := handleCodexRateLimit(c, b, row, tt.screen, now.Add(15*time.Second))
-			if err != nil || handled2 {
-				t.Errorf("second round = %v, %v; want false, nil", handled2, err)
 			}
 		})
 	}

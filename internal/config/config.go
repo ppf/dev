@@ -31,6 +31,17 @@ type SelectorConfig struct {
 	MaxCodexHigh    *int                `toml:"max_codex_high"`
 }
 
+// QuotaThreshold is min_remaining_pct as the selector package takes it: 0 when unset (its default), -1 for a set 0 (off).
+func (s SelectorConfig) QuotaThreshold() float64 {
+	switch {
+	case s.MinRemainingPct == nil:
+		return 0
+	case *s.MinRemainingPct == 0:
+		return -1
+	}
+	return *s.MinRemainingPct
+}
+
 // EffectiveCodexCaps returns the active total and high-effort Codex worker caps (0 disables a cap).
 func (s SelectorConfig) EffectiveCodexCaps() (maxWorkers, maxHigh int) {
 	maxWorkers, maxHigh = DefaultMaxCodexWorkers, DefaultMaxCodexHigh
@@ -59,7 +70,7 @@ type Project struct {
 	Models map[string][]string `toml:"models,omitempty"`
 }
 
-// MergeModels merges global [selector.models] with optional per-project overrides (project entries replace global ones per agent).
+// MergeModels is global with project's lists replacing its own per agent.
 func MergeModels(global, project map[string][]string) map[string][]string {
 	if len(global) == 0 && len(project) == 0 {
 		return nil

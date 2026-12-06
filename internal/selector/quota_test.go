@@ -3,10 +3,12 @@ package selector
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -400,5 +402,73 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 	}
 	if p, ok := snap.Remaining("agy-gemini", now.Add(2*time.Minute)); !ok || p != 0 {
 		t.Fatalf("agy-gemini = %v, %v; want 0, true", p, ok)
+	}
+}
+
+// The live read of Codex's limits against a stub codex: bounded by ctx even with a child holding stdout, its group
+// killed, its writes in a throwaway home that is removed, the user's home left as it was.
+func TestRunCodexRateLimits(t *testing.T) {
+	for name, tt := range map[string]struct {
+		script, want, err string
+	}{
+		"answers":       {`echo db > "$CODEX_HOME/state.sqlite"; cat "$CODEX_HOME/auth.json" > "$OUT/auth"; echo '{"id":1,"result":{}}'; echo '{"id":2,"result":{"a":1}}'; sleep 60`, `{"a":1}`, ""},
+		"logged out":    {`echo '{"id":2,"error":{"message":"not logged in"}}'; sleep 60`, "", "not logged in"},
+		"exits":         {`exit 1`, "", "exited without response"},
+		"hangs":         {`sleep 60`, "", "deadline exceeded"},
+		"a child hangs": {`sleep 60 & sleep 60`, "", "deadline exceeded"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin, home, out, tmp := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+			script := "#!/bin/sh\necho $$ > \"$OUT/pid\"\necho \"$CODEX_HOME\" > \"$OUT/home\"\n" + tt.script + "\n"
+			if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte("secret"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("OUT", out)
+			t.Setenv("TMPDIR", tmp)
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			began := time.Now()
+			got, err := defaultRunCodexRateLimits(ctx, home)
+			if string(got) != tt.want || (err == nil) != (tt.err == "") || err != nil && !strings.Contains(err.Error(), tt.err) && !(name == "exits" && strings.Contains(err.Error(), "pipe")) {
+				t.Errorf("got %q, %v; want %q, %q", got, err, tt.want, tt.err)
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("took %v", took)
+			}
+			raw, err := os.ReadFile(filepath.Join(out, "pid"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A killed child stays a zombie until launchd or init reaps it
+			for range 100 {
+				if err = syscall.Kill(-pid, 0); err != nil {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err == nil {
+				t.Error("its process group still runs")
+			}
+			if left, _ := os.ReadDir(tmp); len(left) != 0 {
+				t.Errorf("left %v in the temp dir", left)
+			}
+			if files, _ := os.ReadDir(home); len(files) != 1 {
+				t.Errorf("user's home now holds %v", files)
+			}
+			if auth, _ := os.ReadFile(filepath.Join(out, "auth")); name == "answers" && string(auth) != "secret" {
+				t.Errorf("codex read auth %q", auth)
+			}
+		})
+	}
+	if _, err := defaultRunCodexRateLimits(context.Background(), t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no auth.json: %v", err)
 	}
 }

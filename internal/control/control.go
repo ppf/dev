@@ -654,8 +654,7 @@ func checkAgyBox(c *tmux.Client, pane string, st Status) error {
 	return nil
 }
 
-// checkCodexDialog refuses a Codex pane showing its "Approaching rate limits / Switch to ..." dialog so a prompt
-// isn't typed into the menu.
+// checkCodexDialog refuses a Codex pane showing its rate-limit switch dialog: a prompt would be typed into the menu.
 func checkCodexDialog(c *tmux.Client, pane string, st Status) error {
 	if !agent.CodexCommand(st.Command) {
 		return nil

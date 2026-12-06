@@ -254,8 +254,7 @@ type Result struct {
 	fellBack     bool
 }
 
-// FallbackLine returns a single-line summary when quota filtering skipped the preferred or named option, or "" when
-// the first choice had quota left.
+// FallbackLine says on one line what was skipped for the pick, "" when the first choice was taken.
 func (r Result) FallbackLine() string {
 	if r.QuotaNote != "" {
 		return r.QuotaNote
@@ -490,6 +489,9 @@ func Resolve(r Request) (Result, error) {
 	defaultPick := opts[0]
 	res := Result{Kind: r.Kind, Allowed: allowed, What: row.What}
 	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
+	if reason := r.CodexCap.Exceeded(res.Pick); reason != "" && r.Override == "" {
+		return Result{}, fmt.Errorf("the %s row has nothing left to fall back to: %s; wait for one to finish", r.Kind, reason)
+	}
 
 	if r.Agent == "" && r.Model == "" && r.Effort == "" {
 		if r.Override != "" {
@@ -560,6 +562,8 @@ func Resolve(r Request) (Result, error) {
 		return Result{}, err
 	}
 	res.Override = r.Override
+	// The row's skips didn't choose it
+	res.fellBack, res.QuotaNote = false, ""
 	return res, nil
 }
 
@@ -582,17 +586,6 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 	skippedByIndex := make(map[int]SkippedOption)
 	for idx, o := range opts {
 		pool := Pool(o.Agent, o.Model)
-		if reason := cap.Exceeded(o); reason != "" {
-			sk := SkippedOption{
-				Option: o,
-				Pool:   pool,
-				Pct:    0,
-				Reason: reason,
-			}
-			res.Skipped = append(res.Skipped, sk)
-			skippedByIndex[idx] = sk
-			continue
-		}
 		if useQuota {
 			if pct, known := quota.Remaining(pool, now); known && pct < minPct {
 				reason := fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct)
@@ -613,6 +606,13 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 				continue
 			}
 		}
+		// After the quota, whose reason says when it ends
+		if reason := cap.Exceeded(o); reason != "" {
+			sk := SkippedOption{Option: o, Pool: pool, Reason: reason}
+			res.Skipped = append(res.Skipped, sk)
+			skippedByIndex[idx] = sk
+			continue
+		}
 		healthy = append(healthy, o)
 	}
 	if len(healthy) > 0 {
@@ -625,15 +625,14 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 		res.Alternatives = healthy[1:]
 		return skippedByIndex, healthy
 	}
-	// All allowed options are skipped (quota or cap): pick the highest remaining % (ties broken by row order).
-	bestIdx := 0
-	bestPct := skippedByIndex[0].Pct
-	for idx := 1; idx < len(opts); idx++ {
-		if pct := skippedByIndex[idx].Pct; pct > bestPct {
-			bestPct = pct
-			bestIdx = idx
+	// All allowed options are skipped: pick the highest remaining % (ties broken by row order), one over the Codex cap last.
+	bestIdx, bestPct := 0, -1.0
+	for idx, o := range opts {
+		if pct := skippedByIndex[idx].Pct; pct > bestPct && cap.Exceeded(o) == "" {
+			bestIdx, bestPct = idx, pct
 		}
 	}
+	bestPct = max(bestPct, 0)
 	res.Pick = opts[bestIdx]
 	res.Start = opts[bestIdx]
 	res.fellBack = true
@@ -680,22 +679,16 @@ func codexFallbackRank(pool string) int {
 func skippedForFallback(from Option, skipped []SkippedOption) []SkippedOption {
 	fromPool := Pool(from.Agent, from.Model)
 	out := slices.Clone(skipped)
-	slices.SortStableFunc(out, func(a, b SkippedOption) int {
-		ra, rb := 1, 1
-		if a.Pool == fromPool {
-			ra = 0
-		}
-		if b.Pool == fromPool {
-			rb = 0
-		}
-		if ra != rb {
-			return cmp.Compare(ra, rb)
-		}
-		if fromPool == "codex" {
-			return cmp.Compare(codexFallbackRank(a.Pool), codexFallbackRank(b.Pool))
+	rank := func(pool string) int {
+		switch fromPool {
+		case pool:
+			return -1
+		case "codex":
+			return codexFallbackRank(pool)
 		}
 		return 0
-	})
+	}
+	slices.SortStableFunc(out, func(a, b SkippedOption) int { return cmp.Compare(rank(a.Pool), rank(b.Pool)) })
 	return out
 }
 
@@ -713,7 +706,6 @@ func formatSkippedPools(skipped []SkippedOption) string {
 	return strings.Join(parts, "; ")
 }
 
-// earliestReset returns the earliest future reset time among skipped options.
 func earliestReset(skipped []SkippedOption, now time.Time) (pool string, at time.Time, ok bool) {
 	for _, sk := range skipped {
 		if sk.ResetAt == nil || sk.ResetAt.IsZero() || !sk.ResetAt.After(now) {
@@ -726,8 +718,7 @@ func earliestReset(skipped []SkippedOption, now time.Time) (pool string, at time
 	return pool, at, ok
 }
 
-// NextFallback names the next healthy agent in the automatic fallback order (Codex -> Google -> Claude) when
-// exhaustedPool hits its limit for a project allowing allowed agents and models.
+// NextFallback names the next allowed agent with quota left once exhaustedPool hits its limit.
 func NextFallback(exhaustedPool string, allowed []string, models map[string][]string, quota *QuotaSnapshot, minRemainingPct float64, now time.Time) string {
 	minPct := minRemainingPct
 	if minPct == 0 {
@@ -736,46 +727,29 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 	if now.IsZero() {
 		now = time.Now()
 	}
-	type cand struct {
-		agent, pool, label string
-	}
-	var order []cand
+	var order []string
 	switch exhaustedPool {
 	case "codex":
-		order = []cand{
-			{"agy", "agy-gemini", "agy (gemini)"},
-			{"claude", "claude", "claude"},
-			{"agy", "agy-claude", "agy (claude)"},
-		}
+		order = []string{"agy-gemini", "claude", "agy-claude"}
 	case "agy-gemini":
-		order = []cand{
-			{"codex", "codex", "codex"},
-			{"claude", "claude", "claude"},
-			{"agy", "agy-claude", "agy (claude)"},
-		}
+		order = []string{"codex", "claude", "agy-claude"}
 	case "agy-claude":
-		order = []cand{
-			{"claude", "claude", "claude"},
-			{"codex", "codex", "codex"},
-			{"agy", "agy-gemini", "agy (gemini)"},
-		}
+		order = []string{"claude", "codex", "agy-gemini"}
 	default:
-		order = []cand{
-			{"agy", "agy-claude", "agy (claude)"},
-			{"codex", "codex", "codex"},
-			{"agy", "agy-gemini", "agy (gemini)"},
-		}
+		order = []string{"agy-claude", "codex", "agy-gemini"}
 	}
-	for _, c := range order {
-		if !slices.Contains(allowed, c.agent) || !poolAllowedByModels(models, c.agent, c.pool) {
+	for _, pool := range order {
+		agentName, family, shared := strings.Cut(pool, "-")
+		if !slices.Contains(allowed, agentName) || !poolAllowedByModels(models, agentName, pool) {
 			continue
 		}
-		if quota != nil && minPct > 0 {
-			if pct, known := quota.Remaining(c.pool, now); known && pct < minPct {
-				continue
-			}
+		if pct, known := quota.Remaining(pool, now); known && minPct > 0 && pct < minPct {
+			continue
 		}
-		return c.label
+		if shared {
+			return fmt.Sprintf("%s (%s)", agentName, family)
+		}
+		return agentName
 	}
 	return "none (all allowed pools low)"
 }

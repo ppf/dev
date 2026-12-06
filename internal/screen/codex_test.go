@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -141,6 +142,10 @@ credits or try again at Dec
 		wantDialog bool
 		wantReset  bool
 	}{
+		{"live, 0.174.0", golden(t, "testdata/codex-limit.txt"), true, false, true},
+		{"live, model changed below it", golden(t, "testdata/codex-limit-model-changed.txt"), true, false, true},
+		{"live, prompted since", strings.Replace(golden(t, "testdata/codex-limit.txt"), "\n\n───", "\n\n› continue\n\n───", 1), false, false, false},
+		{"live, working since", strings.Replace(golden(t, "testdata/codex-limit.txt"), "\n\n───", "\n\n• Working (2s • esc to interrupt)\n\n───", 1), false, false, false},
 		{"without dialog", withoutDialog, true, false, true},
 		{"with dialog", withDialog, true, true, true},
 		{"30-col narrow without dialog", narrowWithoutDialog, true, false, true},

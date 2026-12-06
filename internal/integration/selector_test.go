@@ -102,4 +102,15 @@ func TestSelectorStart(t *testing.T) {
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",
 		"close plain-w3     pick= item=0 reused=false delivered=true",
 	}, "\n"))
+
+	// Codex's models listed since: a running session keeps its own, a new one needs one of them
+	projects := filepath.Join(config, "dev/projects.toml")
+	entries, err := os.ReadFile(projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, projects, "[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n"+string(entries))
+	start("pilot", "w1", "--agent", "codex")
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex")
+	check(t, "a new session without a model", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
 }

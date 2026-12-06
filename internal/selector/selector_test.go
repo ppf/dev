@@ -288,8 +288,7 @@ func TestSelectorFallbackOrder(t *testing.T) {
 	geminiReset := time.Date(2026, 12, 7, 7, 5, 0, 0, time.UTC)
 	both := []string{"codex", "agy"}
 
-	// Overridden table with codex first and claude listed before agy-gemini:
-	// fallback from codex must still choose Google (agy-gemini) before Claude.
+	// Claude listed before agy-gemini: the fallback from codex must still choose Google first.
 	codexFirstTbl, err := ApplyOverrides(Table, map[string][]string{
 		ScopedCode: {"codex:gpt-6.2-sol:medium", "claude:sonnet:medium", "agy:gemini-4-neon-medium"},
 	})
@@ -615,9 +614,9 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 		{"agy", "gemini-4-neon-max", false},
 		{"agy", "gemini-4-hydrogen-medium", true},
 		{"agy", "claude-opus-5-5-medium", false},
-		{"claude", "opus", true},   // claude not in models map -> open
-		{"claude", "fable", true},  // open
-		{"claude", "", true},       // open
+		{"claude", "opus", true}, // not in models: open
+		{"claude", "fable", true},
+		{"claude", "", true},
 	} {
 		if got := ModelAllowed(models, tt.agent, tt.model); got != tt.want {
 			t.Errorf("ModelAllowed(%s, %q) = %v, want %v", tt.agent, tt.model, got, tt.want)
@@ -735,5 +734,24 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	}
 	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, nil, qBothOut, 10, now); got != "agy (claude)" {
 		t.Errorf("NextFallback with open agy models = %q, want agy (claude)", got)
+	}
+}
+
+// Over the Codex cap with everything else out: never Codex past its cap, and an override's own line.
+func TestCapWithNothingLeft(t *testing.T) {
+	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
+	full := &CodexCap{MaxWorkers: 1, Workers: []string{"a"}}
+	out := &QuotaSnapshot{Pools: map[string]PoolQuota{"claude": {Known: true}}}
+	got, err := Resolve(Request{Kind: ScopedCode, Agents: []string{"codex"}, CodexCap: full, Quota: out, Now: now})
+	if err != nil || got.Start.Agent != "claude" {
+		t.Errorf("claude out, codex capped = %v, %v; want claude", got.Start, err)
+	}
+	only := []Row{{Kind: ScopedCode, Options: []Option{{"codex", "gpt-6.2-sol", "medium"}}}}
+	if got, err := Resolve(Request{Kind: ScopedCode, Table: only, Agents: []string{"codex"}, CodexCap: full, Now: now}); err == nil || !strings.Contains(err.Error(), "codex cap 1/1 reached (a)") {
+		t.Errorf("only codex, capped = %v, %v; want refused", got.Start, err)
+	}
+	got, err = Resolve(Request{Kind: Feature, Model: "haiku", Override: "why", Quota: out, Now: now})
+	if err != nil || got.Start.Model != "haiku" || got.FallbackLine() != "" {
+		t.Errorf("override outside the row = %v, %q, %v; want haiku without a fallback line", got.Start, got.FallbackLine(), err)
 	}
 }

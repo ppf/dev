@@ -26,8 +26,7 @@ func CodexIdle(capture string) bool {
 	return false
 }
 
-// CodexRateLimitDialog reports Codex's "Approaching rate limits / Switch to <model>?" menu at the bottom of its
-// captured screen (plain or ANSI, including 30-column wrapped panes).
+// CodexRateLimitDialog reports Codex's "Approaching rate limits / Switch to <model>?" menu at the bottom of capture.
 func CodexRateLimitDialog(capture string) bool {
 	_, ok := codexRateLimitDialogStart(codexLines(capture))
 	return ok
@@ -35,7 +34,7 @@ func CodexRateLimitDialog(capture string) bool {
 
 // CodexRateLimit reports Codex's own usage-limit notice ("■ You've hit your usage limit...") directly above its
 // input box or rate-limit switch dialog, so the same words in a worker's own output, test, or brief never match.
-// msg is the notice's joined plain text (typographic apostrophes normalized) and hasDialog reports the switch dialog below it.
+// msg is the notice's text on one line, hasDialog whether the switch dialog is below it.
 func CodexRateLimit(capture string) (msg string, hasDialog bool, ok bool) {
 	lines := codexLines(capture)
 	if len(lines) == 0 {
@@ -49,10 +48,17 @@ func CodexRateLimit(capture string) (msg string, hasDialog bool, ok bool) {
 	} else {
 		return "", false, false
 	}
-	// Skip blank lines directly above the input box or dialog.
-	last := end - 1
-	for last >= 0 && lines[last] == "" {
-		last--
+	last := codexBlockEnd(lines, end)
+	// Codex writes its model change below the notice: the dialog's pick, or /model
+	for last >= 0 {
+		start := last
+		for start > 0 && lines[start-1] != "" {
+			start--
+		}
+		if !strings.HasPrefix(lines[start], "• Model changed to ") {
+			break
+		}
+		last = codexBlockEnd(lines, start)
 	}
 	if last < 0 {
 		return "", false, false
@@ -85,8 +91,16 @@ func CodexRateLimit(capture string) (msg string, hasDialog bool, ok bool) {
 	return norm, hasDialog, true
 }
 
-// codexLines strips ANSI escapes and trailing spaces while preserving leading indentation (column-0 markers distinguish
-// Codex's own notices from indented tool output) and drops trailing blank lines.
+// codexBlockEnd is the last line above end with text: not blank, nor the rule Codex draws above its input box. -1: none.
+func codexBlockEnd(lines []string, end int) int {
+	last := end - 1
+	for last >= 0 && strings.Trim(lines[last], "─") == "" {
+		last--
+	}
+	return last
+}
+
+// codexLines is capture without ANSI escapes and trailing blanks; indentation stays, as only Codex's own notices start at column 0.
 func codexLines(capture string) []string {
 	raw := strings.Split(capture, "\n")
 	lines := make([]string, len(raw))
@@ -99,8 +113,7 @@ func codexLines(capture string) []string {
 	return lines
 }
 
-// codexRateLimitDialogStart returns the starting line index of Codex's "Approaching rate limits / Switch to ..."
-// dialog when it sits at the bottom of lines.
+// codexRateLimitDialogStart is the first line of the rate-limit switch dialog at the bottom of lines.
 func codexRateLimitDialogStart(lines []string) (int, bool) {
 	n := len(lines)
 	if n < 3 {

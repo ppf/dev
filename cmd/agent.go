@@ -527,6 +527,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			c, session := tmux.New(), sidebar.SessionName(args[0], wt)
+			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
 			var sel *selector.Result
 			var plainCfg config.SelectorConfig
 			if kind != "" {
@@ -534,9 +535,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if cmd.Flags().Changed("agent") {
 					r.Agent = agentCmd
 				}
-				res, err := resolveKind(cmd, args[0], r, !noQuota, func(cfg config.SelectorConfig) *selector.CodexCap {
-					return readCodexCap(c, cfg, session)
-				})
+				res, err := resolveKind(cmd, args[0], r, !noQuota, c, session)
 				if err != nil {
 					return err
 				}
@@ -550,14 +549,13 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if err := checkStartAgentFlags(agentCmd, start); err != nil {
 					return err
 				}
-			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model); err != nil {
+			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
 				return err
 			}
 			pane, err := callerPane(c, boss)
 			if err != nil {
 				return err
 			}
-			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if sel != nil {
@@ -577,8 +575,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				}
 			} else if agentCmd == agent.Codex {
 				if sel == nil {
-					if reason := readCodexCap(c, plainCfg, session).Exceeded(selector.Option{Agent: agentCmd, Model: start.Model, Effort: start.Effort}); reason != "" {
-						return fmt.Errorf("%s: %s (wait for one to finish or pass --kind to fall back automatically)", args[0], reason)
+					if err := checkCodexCap(c, plainCfg, args[0], session, start); err != nil {
+						return err
 					}
 				}
 				if err := checkCodexFlags(start, timeout); err != nil {
@@ -892,9 +890,7 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 		if agentChanged {
 			r.Agent = agentCmd
 		}
-		res, err := resolveKind(cmd, a.Project, r, !noQuota, func(cfg config.SelectorConfig) *selector.CodexCap {
-			return readCodexCap(c, cfg, a.Session)
-		})
+		res, err := resolveKind(cmd, a.Project, r, !noQuota, c, a.Session)
 		if err != nil {
 			return err
 		}
@@ -906,12 +902,12 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 			return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
 		}
 	} else {
-		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model); err != nil {
+		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
 			return err
 		}
 		if agentCmd == agent.Codex {
-			if reason := readCodexCap(c, plainCfg, a.Session).Exceeded(selector.Option{Agent: agentCmd, Model: start.Model, Effort: start.Effort}); reason != "" {
-				return fmt.Errorf("%s: %s (wait for one to finish or pass --kind to fall back automatically)", a.Project, reason)
+			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
+				return err
 			}
 		}
 	}

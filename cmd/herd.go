@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -149,6 +150,12 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 					if !hooked {
 						return errors.New("agy runs no dev state --agy hooks (PreInvocation and Stop): an agy boss gets no inbox without them")
 					}
+				}
+			}
+			if kind == agent.Codex || kind == agent.Agy || start.Model != "" {
+				_, missing := c.Run("has-session", "-t", tmux.SessionTarget(herd.SessionName(p.Name)))
+				if _, err := checkProjectAllowed(cmd, p.Name, cmp.Or(kind, agent.Claude), start.Model, missing == nil); err != nil {
+					return err
 				}
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)

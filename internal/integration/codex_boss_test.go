@@ -150,6 +150,17 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--effort", "high", "--no-serve")
 	check(t, "an effort without a model", status+" "+errOut, "1 ❌ --effort for --agent codex needs --model: each model takes its own efforts\n")
 
+	projects := filepath.Join(cfg, "dev", "projects.toml")
+	open, err := os.ReadFile(projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := "[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n" + string(open)
+	writeFile(t, projects, listed)
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve")
+	check(t, "a listed agent without a model", status+" "+errOut, "1 ❌ p: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
+	writeFile(t, projects, string(open))
+
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
 	check(t, "codex boss", status+" "+errOut, "0 ")
 	check(t, "agent recorded", d.T("show-option", "-qv", "-t", "=boss-p:", "@dev_boss_agent"), "codex")
@@ -215,4 +226,8 @@ func TestCodexBoss(t *testing.T) {
 	}
 	askAnswered("Release?")
 	waitFor(t, "the next batch still goes", func() bool { return strings.Contains(read("rollout.jsonl"), `batch b2,`) })
+
+	writeFile(t, projects, listed)
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
+	check(t, "a running boss keeps its model", status+" "+errOut, "0 ")
 }
