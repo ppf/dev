@@ -129,6 +129,14 @@ func TestTodoShowFromWorker(t *testing.T) {
 			t.Errorf("❌ dev %s with no boss: %q, want no hint", strings.Join(argv, " "), got)
 		}
 	}
+	// From the boss's own pane its name; with --boss, that boss
+	boss := []string{"TMUX_PANE=" + s.T("display", "-t", "=boss-a:", "-p", "#{pane_id}"), "CLAUDECODE=1"}
+	if got := refused(boss, "todo", "show", "1"); !strings.Contains(got, hint) {
+		t.Errorf("❌ show 1 from the boss: %q, want %q", got, hint)
+	}
+	if got := refused(boss, "todo", "show", "--boss", "boss-b", "1"); !strings.Contains(got, "dev todo show --print boss-b <n>") {
+		t.Errorf("❌ show --boss boss-b 1: %q, want boss-b named", got)
+	}
 	if out, err := dev(w, "todo", "show", "--print", "boss-a", "1"); err != nil || !strings.HasPrefix(out, "1\t☐\tMerge #148?") || !strings.Contains(out, "CI green") {
 		t.Errorf("❌ show --print from a worker = %q, %v", out, err)
 	}

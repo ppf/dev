@@ -266,6 +266,7 @@ func TestMessageStdin(t *testing.T) {
 			{"", "stdin is empty"},
 			{" \n\n", "stdin is empty"},
 			{strings.Repeat("x", 1501) + "\n", "message too long (1501 characters"},
+			{"short" + strings.Repeat("\n", 64<<10) + "the rest", "stdin is over 65536 bytes"},
 		} {
 			if _, _, err := execute(t, tt.stdin, args...); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("%v with %d bytes on stdin: %v, want %q", args, len(tt.stdin), err, tt.want)

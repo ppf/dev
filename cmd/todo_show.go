@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -39,14 +40,14 @@ its link, w goes to the worker it's on, g to its boss; esc closes. The boards' a
 Item n is the open one, else the newest ticked in the last day, as Done shows it. --question refuses it unless item n
 still reads that text (item numbers restart once a list empties). --print prints it instead, no popup, as it does when
 stdin or stdout isn't a terminal and --client is not given: its line as
-dev todo has it (number, mark, text, on whom when not you, answer), an open one's context, its details, as the manager
+dev todo has it (number, mark, text, on whom when not you, answer), an open one's context and details, as the manager
 checks one item, or a worker reads one on its boss's list (it changes nothing there).`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 2 {
 				return nil
 			}
 			if len(args) == 1 {
-				if own := bossOfPane(tmux.New(), os.Getenv("TMUX_PANE")); own != "" {
+				if own := cmp.Or(*boss, bossOfPane(tmux.New(), os.Getenv("TMUX_PANE"))); own != "" && !strings.HasPrefix(own, "local_") {
 					return fmt.Errorf("show takes a boss and an item number, got 1 argument(s): dev todo show --print %s <n> reads an item on its list", own)
 				}
 			}

@@ -839,7 +839,7 @@ func checkAsk(it Item) error {
 		if err := checkLabels(it.Options); err != nil {
 			return err
 		}
-		if err := checkContext(it.Context); err != nil {
+		if err := CheckContext(it.Context); err != nil {
 			return err
 		}
 	}
@@ -853,7 +853,7 @@ func sameSession(a, b *Session) bool {
 
 // Replace puts it in the place of open item id, keeping its number and the Text, On (with its Session), Link, Until,
 // DoneOn, Ends, Context, Details and PartOf it doesn't set, Waived, Quiet once set, NoDetails while ownBare holds, and Doing while On stays; On Me gives it back to the user, On Boss
-// without a Session to its boss. An id that isn't one is an error, as are an ask's new text over MaxQuestion and a new PartOf
+// without a Session to its boss. An id that isn't one is an error, as are an ask's new text over MaxQuestion, new Context over MaxContext and a new PartOf
 // checkPartOf refuses (one restated is kept as it is).
 func (s Store) Replace(id int, it Item, now time.Time) error {
 	return s.replace(id, it, false, new(bool), now)
@@ -912,7 +912,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			// Kept as stored, over MaxContext too: an older dev's ask
 			it.Context = old.Context
 		} else if len(it.Options) > 0 {
-			if err := checkContext(it.Context); err != nil {
+			if err := CheckContext(it.Context); err != nil {
 				return err
 			}
 		}
@@ -1182,8 +1182,8 @@ func checkQuestion(q string) error {
 	return nil
 }
 
-// checkContext refuses an ask's context of more than MaxContext lines.
-func checkContext(lines []string) error {
+// CheckContext refuses an ask's context of more than MaxContext lines.
+func CheckContext(lines []string) error {
 	if n := len(lines); n > MaxContext {
 		return fmt.Errorf("%d --context lines, at most %d (two findings and a file's path): put the rest in --details or that file", n, MaxContext)
 	}

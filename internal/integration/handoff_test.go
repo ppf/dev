@@ -235,9 +235,12 @@ func TestManagerHandOnGate(t *testing.T) {
 		t.Fatalf("❌ work on a plain command, with dev's block: %q %v %s", out, err, stderr)
 	}
 	refused("work twice on one command", "--command: the user's latest message was used for a send already", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief)
+	if _, stderr, err := dev(manager, brief, "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI"); err == nil || !strings.Contains(stderr, "the brief doesn't carry the user's words word for word") {
+		t.Errorf("❌ a piped brief without the command's words: %v %q", err, stderr)
+	}
 	// With no brief the command's words are it
 	say("human", "typed", "Odśwież cache CI")
-	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "Odśwież cache CI"); err != nil || !strings.Contains(out, block) {
+	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "Odśwież cache CI"); err != nil || !strings.Contains(out, block) || !strings.Contains(stderr, "the --command words are the brief") {
 		t.Fatalf("❌ a plain command with no brief: %q %v %s", out, err, stderr)
 	}
 	waitFor(t, "the command as the brief", func() bool {

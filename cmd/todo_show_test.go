@@ -61,3 +61,10 @@ func TestShowPrints(t *testing.T) {
 		}
 	}
 }
+
+// show with only a desktop app boss's id gets the usage: it reads tmux bosses' lists only.
+func TestShowDesktopBoss(t *testing.T) {
+	if _, _, err := execute(t, "", "todo", "show", "--boss", "local_x", "1"); err == nil || strings.Contains(err.Error(), "--print local_x") || !strings.Contains(err.Error(), "usage: dev todo show <boss> <n>") {
+		t.Errorf("show --boss local_x 1: %v, want the usage", err)
+	}
+}

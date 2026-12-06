@@ -110,9 +110,12 @@ func messageText(cmd *cobra.Command, arg string) (string, error) {
 		return arg, nil
 	}
 	// Bytes over any message inbox.CheckText takes: a log piped in by mistake is refused, not read whole
-	b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxDetailsBytes))
-	if err != nil {
+	b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxDetailsBytes+1))
+	switch {
+	case err != nil:
 		return "", fmt.Errorf("message -: %w", err)
+	case len(b) > maxDetailsBytes:
+		return "", fmt.Errorf("message -: stdin is over %d bytes, a message at most %d characters: write it to a file and send its path", maxDetailsBytes, inbox.MaxMessage)
 	}
 	text := strings.TrimRight(string(b), "\n")
 	if strings.TrimSpace(text) == "" {

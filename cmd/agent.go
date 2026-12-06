@@ -270,6 +270,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
+			noBrief := false
 			if len(args) == 1 {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
@@ -277,7 +278,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				}
 				text = strings.TrimRight(string(in), "\n")
 				// The user's plain command is its own brief
-				if command != "" && strings.TrimSpace(text) == "" {
+				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
 					text = command
 				}
 			}
@@ -289,6 +290,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text)
 			if err != nil {
 				return err
+			}
+			if noBrief {
+				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
 			}
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err

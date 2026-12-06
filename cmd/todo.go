@@ -396,7 +396,7 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 			case markObvious && markDecided:
 				return errors.New("--obvious leaves the ask to the manager, --decided settles it now: give one")
 			case markDecided && replace:
-				return fmt.Errorf("--decided settles a new ask, not open ask %d: tick that one (dev todo done %d), then run this without --replaces, with the question and options", replaces, replaces)
+				return fmt.Errorf("--decided settles a new ask, not open ask %d: run this without --replaces, with the question and options, then tick that one (dev todo done %d)", replaces, replaces)
 			case markDecided && cmd.Flags().Changed("for"):
 				return errors.New("--decided settles the ask now, so no item waits on its answer: run it again without --for")
 			}
@@ -453,6 +453,10 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 				return err
 			}
 			it.Context = context
+			// Before any store opens, as detailsFlag
+			if err := todo.CheckContext(it.Context); err != nil {
+				return err
+			}
 			if it.Details, err = detailsFlag(cmd, it.Details); err != nil {
 				return err
 			}
