@@ -68,7 +68,7 @@ func TestApprovalLifecycle(t *testing.T) {
 func TestPendingManagerNotes(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	sock := "/tmp/tmux-100/default"
-	n1 := AnswerPage(7, "Run migration?", "Yes")
+	n1 := Note{Kind: Answered, Key: "answer 7", Text: `#7 "Run migration?" on the phone page: Yes`}
 	n2 := AnswerPage(8, "Merge PR?", "Wait")
 
 	if err := AddPendingManagerNote(sock, n1); err != nil {
@@ -84,6 +84,9 @@ func TestPendingManagerNotes(t *testing.T) {
 	}
 	if len(notes) != 2 || notes[0].Text != n1.Text || notes[1].Text != n2.Text {
 		t.Fatalf("drained notes = %+v", notes)
+	}
+	if got, want := notes[0].String(), `you answered #7 "Run migration?" on the phone page: Yes`; got != want {
+		t.Errorf("stored answer note = %q, want %q", got, want)
 	}
 	again, err := DrainPendingManagerNotes(sock)
 	if err != nil || len(again) != 0 {

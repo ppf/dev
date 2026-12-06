@@ -33,13 +33,14 @@ type actList struct {
 	Items  []actItem `json:"items"`
 }
 
-// The phone page and the board stay in sync both ways: an answer or tick on dev serve shows on dev todo --all --json
+// The web page and the board stay in sync both ways: an answer or tick on dev serve shows on dev todo --all --json
 // (what the boards draw) at once, ticked, not open; one on the Mac gives the next /v1/board a new ETag without the
 // item open. A second answer or tick from the other side is refused, and the boss gets exactly one note per answer or tick.
 func TestServeAnswerDone(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state")) // boss-a's inbox, read here
-	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\nset -g @dev_restored 1\nset -g @resurrect-dir "+
+		shellQuote(filepath.Join(tmp, "resurrect"))+"\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
 	dev := func(env []string, argv ...string) (string, string, error) {
@@ -200,7 +201,7 @@ func TestServeAnswerDone(t *testing.T) {
 	ticked("--all --json after the page's answer", all(), "boss-a", 1, "Merge")
 	ticked("board after the page's answer", changed(etag), "boss-a", 1, "Merge")
 	if _, stderr, err := dev(user, "todo", "answer", "--question", "Merge #148?", "boss-a", "1", "Wait"); err == nil ||
-		!strings.Contains(stderr, `item 1 is answered already: the user answered "Merge" on the phone page, not "Wait"`) {
+		!strings.Contains(stderr, `item 1 is answered already: the user answered "Merge" on the web page, not "Wait"`) {
 		t.Errorf("❌ second answer on the Mac: %v %s, want refused", err, stderr)
 	}
 	ticked("--all --json after the refused second answer", all(), "boss-a", 1, "Merge")
@@ -263,7 +264,7 @@ func TestServeAnswerDone(t *testing.T) {
 	}
 	const verify = `: his word that it is done; verify where it matters; dev ticked it already, don't tick it again`
 	check(t, "boss-a's notes", bt.String(), "[dev boss inbox] 4 worker update(s):\n"+
-		"- you answered #1 \"Merge #148?\" on the phone page: Merge\n"+
+		"- you answered #1 \"Merge #148?\" on the web page: Merge\n"+
 		"- the user ticked #3 \"Read the plan\" on the web page"+verify+"\n"+
 		"- you answered #2 \"Release?\": Now\n"+
 		"- the user ticked #4 \"Update the docs\" on his shell"+verify+"\n"+
