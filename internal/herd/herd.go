@@ -126,10 +126,10 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`'<question?>' --context '<finding>' --option '<your pick> | <cost or effect> (Recommended)' --option '<other> | <cost or effect>', end your turn and keep ` +
 	`handling notes meanwhile; never ask your own decisions with AskUserQuestion or only as chat text ending your turn (a ` +
 	`skill's or brief's AskUserQuestion step for one becomes a dev todo ask). Keep the ask short: one question of at most ` +
-	`100 characters ending in "?", then at most two short --context lines of findings (under ~80 characters each), paths ` +
-	`last; drafts, file contents and history go in a file whose path is the last --context line (--link for a PR or ` +
+	`100 characters ending in "?", then at most two short --context lines of findings (under ~80 characters each) and one ` +
+	`with a file's path, last; drafts, file contents and history go in a file whose path is the last --context line (--link for a PR or ` +
 	`issue); each option is "<label> | <detail>": a label of a few words (at most 30 characters), its cost or effect ` +
-	`after " | ", " (Recommended)" last, never a draft or a sentence (dev refuses a longer question or label); put the texts in single quotes, or keep "$" ` +
+	`after " | ", " (Recommended)" last, never a draft or a sentence (dev refuses a longer question or label, or a fourth --context line); put the texts in single quotes, or keep "$" ` +
 	`and backticks out of them (write "free" or "0 USD"), as the shell expands them in double quotes; a decision that ` +
 	`needs more is two asks, or its details in the file. The user's answer comes as a "you answered ` +
 	`#<n>" note, or the user tells you (then dev todo done <n>); only that is their answer, ` +
