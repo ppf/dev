@@ -35,6 +35,9 @@ func TestAgyScreensGolden(t *testing.T) {
 			if got := AgyIdle(capture); got != tt.idle {
 				t.Errorf("AgyIdle = %v, want %v", got, tt.idle)
 			}
+			if got, want := AgyInputEmpty(capture), tt.idle && tt.file != "agy-draft"; got != want {
+				t.Errorf("AgyInputEmpty = %v, want %v", got, want)
+			}
 			if got, want := AgyBox(capture), tt.idle || tt.file == "agy-working"; got != want {
 				t.Errorf("AgyBox = %v, want %v", got, want)
 			}

@@ -31,21 +31,30 @@ const commandHelp = "with --kind work: the user's plain command, quoted, from th
 
 // handOn is a send from the manager's pane to a boss, let through by gateHandOn; nil for any other pane.
 type handOn struct {
-	store    inbox.Handoffs
-	h        inbox.Handoff
-	box      inbox.Box
-	pick     *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
-	typed    *inbox.Go     // or the user's typed go or command claimed for it
-	reserved bool          // h is recorded already, by reserve
+	store      inbox.Handoffs
+	h          inbox.Handoff
+	box        inbox.Box
+	pick       *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
+	typed      *inbox.Go     // or the user's typed go or command claimed for it
+	approvalID string        // or non-blocking HandOn approval id claimed for it
+	reserved   bool          // h is recorded already, by reserve
 }
 
 // gateHandOn needs kind only in the manager's pane (nil handOn elsewhere); KindWork passes only on a matching HandItOn
 // pick, or with words (--go) or command (--command) on the user's latest message typed by them holding them, which it
 // claims.
 func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handOn, error) {
+	return gateHandOnWithApproval(c, kind, words, command, "", boss, text)
+}
+
+func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, boss, text string) (*handOn, error) {
 	switch {
 	case words != "" && command != "":
 		return nil, errors.New("--go or --command, not both")
+	case approvalID != "" && (words != "" || command != ""):
+		return nil, errors.New("--approval cannot be combined with --go or --command")
+	case approvalID != "" && kind != inbox.KindWork:
+		return nil, errors.New("--approval goes with --kind work")
 	case words != "" && kind != inbox.KindWork:
 		return nil, errors.New("--go goes with --kind work")
 	case command != "" && kind != inbox.KindWork:
@@ -74,7 +83,7 @@ func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handO
 	case !manager:
 		return nil, errors.New("--kind is the manager's: only in its coordinator pane")
 	case kind == "":
-		return nil, fmt.Errorf("the manager's sends to a boss need --kind %s: work only on the user's %q pick, their typed go (--go) or their plain command (--command)", strings.Join(inbox.Kinds, "|"), inbox.HandItOn)
+		return nil, fmt.Errorf("the manager's sends to a boss need --kind %s: work only on the user's %q pick, --approval <id>, their typed go (--go) or their plain command (--command)", strings.Join(inbox.Kinds, "|"), inbox.HandItOn)
 	case !slices.Contains(inbox.Kinds, kind):
 		return nil, fmt.Errorf("--kind %s: one of %s", kind, strings.Join(inbox.Kinds, ", "))
 	}
@@ -90,11 +99,21 @@ func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handO
 	if kind != inbox.KindWork {
 		return g, nil
 	}
-	if words != "" || command != "" {
-		transcript, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}")
+	if approvalID != "" {
+		appr, err := store.ClaimApproval(approvalID, boss, text, time.Now())
 		if err != nil {
 			return nil, err
 		}
+		g.approvalID = appr.ID
+		g.h.Go = "approval:" + appr.ID
+		return g, nil
+	}
+	if words != "" || command != "" {
+		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}")
+		if err != nil {
+			return nil, err
+		}
+		transcript, convID, _ := strings.Cut(strings.TrimSuffix(rawPane, "\n"), "\x1f")
 		latest, recorded, flag := inbox.LatestGo, inbox.TypedGo, "--go"
 		if command != "" {
 			latest, recorded, flag, words = inbox.LatestCommand, inbox.Command, "--command", command
@@ -102,6 +121,11 @@ func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handO
 		typed, err := latest(strings.TrimSpace(transcript), words)
 		if err != nil {
 			return nil, err
+		}
+		if fromApp, ferr := inbox.IsAppUserSend(socket, strings.TrimSpace(convID), typed.Text); ferr != nil {
+			return nil, ferr
+		} else if fromApp {
+			return nil, fmt.Errorf("%s: this message came from the /manager web composer: ask with a --hand-on approval card and use --approval <id>", flag)
 		}
 		// A command may name several bosses ("continue all work"): spent once per boss, a go once
 		if command != "" {
@@ -202,6 +226,10 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		if err := g.store.Add(g.h); err != nil {
 			return fmt.Errorf("sent to %s, not recorded in dev agent handoffs (don't resend): %w", g.h.Boss, err)
 		}
+	case g.approvalID != "":
+		if err := g.store.ReleaseApproval(g.approvalID); err != nil {
+			return fmt.Errorf("not sent, and approval %s couldn't be released: %w", g.approvalID, err)
+		}
 	case g.pick != nil:
 		if err := g.box.Unclaim(*g.pick, -1); err != nil {
 			return fmt.Errorf("not sent, and the user's pick couldn't be given back: ask them again: %w", err)
@@ -217,7 +245,7 @@ func (g *handOn) done(sent bool, now time.Time) error {
 // reserve records the manager's ungated send before it goes, refused when the same text went to the same boss within
 // inbox.ResendWindow; work skips it, needing the user's fresh pick, go or command each time.
 func (g *handOn) reserve(text string, now time.Time) error {
-	if g == nil || g.pick != nil || g.typed != nil {
+	if g == nil || g.pick != nil || g.typed != nil || g.approvalID != "" {
 		return nil
 	}
 	g.h.At = now.Unix()
@@ -244,7 +272,7 @@ func (g *handOn) receipt(boss string) string {
 // listBlock is dev's block for a hand-on of work (a claimed pick, go or command): the target boss's list state, read
 // now, which the send appends to the brief and prints; "" for any other send.
 func (g *handOn) listBlock(stderr io.Writer, now time.Time) (string, error) {
-	if g == nil || g.pick == nil && g.typed == nil {
+	if g == nil || g.pick == nil && g.typed == nil && g.approvalID == "" {
 		return "", nil
 	}
 	boss := g.h.Boss

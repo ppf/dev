@@ -52,6 +52,8 @@ a { color: var(--act); }
   padding: calc(12px + env(safe-area-inset-top)) max(var(--sp-page), env(safe-area-inset-right)) 12px max(var(--sp-page), env(safe-area-inset-left));
 }
 #top h1 { margin: 0; font: 650 var(--fs-h1)/1.1 var(--f-head); letter-spacing: -.015em; }
+.mgr-link { display: inline-flex; align-items: center; padding: 5px 10px; border-radius: var(--r-ctl); background: var(--bar-chip); color: var(--bar-ink); font-size: 13px; font-weight: 600; text-decoration: none; }
+.mgr-link:hover { background: rgba(255, 255, 255, .16); }
 .tally { display: flex; gap: 6px; flex-wrap: wrap; }
 .tally span, .tally button { display: inline-flex; align-items: baseline; gap: 6px; border: 0; background: var(--bar-chip); color: var(--bar-meta); border-radius: var(--r-ctl); padding: 6px 11px; font-size: 13px; }
 .tally b { color: var(--bar-ink); font-weight: 650; }
@@ -353,3 +355,40 @@ p.own { font-size: 12.5px; font-weight: 600; color: var(--meta); margin-bottom: 
 .s-waiting, .s-check, .s-asks { color: var(--s-wait); }
 .s-idle, .s-parked, .s-boss-closed, .s-no-status { color: var(--meta); }
 .s-starting { color: var(--s-prog); }
+
+/* Embedded minimalist Kanban theme inside /manager */
+html.embedded {
+  --ground: #ffffff;
+  --well: #f7f8fa;
+  --card: #ffffff;
+  --card-mine: #f4f7fd;
+  --edge: #e5e8ee;
+  --edge-strong: #cfd5df;
+  --bar: #ffffff;
+  --bar-ink: #171b23;
+  --bar-meta: #6b7485;
+  --bar-chip: #f1f3f7;
+  --shadow: 0 1px 2px rgba(15, 23, 42, .04);
+}
+@media (prefers-color-scheme: dark) {
+  html.embedded {
+    --ground: #0f1217;
+    --well: #14181f;
+    --card: #171c24;
+    --card-mine: #1b2333;
+    --edge: #262e3b;
+    --edge-strong: #374254;
+    --bar: #0f1217;
+    --bar-ink: #e8ecf2;
+    --bar-meta: #8a95a8;
+    --bar-chip: #1b212c;
+  }
+}
+html.embedded #top {
+  border-bottom: 1px solid var(--edge);
+  padding: 10px 18px;
+}
+html.embedded #top h1, html.embedded .mgr-link { display: none; }
+html.embedded .tally .on { background: var(--hot); color: var(--hot-ink); }
+html.embedded #view { padding-left: 18px; padding-right: 18px; }
+html.embedded .col { border: 1px solid var(--edge); }

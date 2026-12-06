@@ -35,7 +35,7 @@ func TestBoardURLs(t *testing.T) {
 		err    bool
 	}{
 		{"both", running("10.0.0.5:8417", "100.96.1.2:8417", "127.0.0.1:8417"),
-			sidebar.BoardURLs{Mac: "http://127.0.0.1:8417/", Tailnet: "http://100.96.1.2:8417/"}, false},
+			sidebar.BoardURLs{Mac: "http://127.0.0.1:8417/manager", Tailnet: "http://100.96.1.2:8417/manager"}, false},
 		{"LAN only", running("192.168.1.9:8417"), sidebar.BoardURLs{}, false},
 		{"not running", failing(fmt.Errorf("%w: start it first", serve.ErrNotRunning)), sidebar.BoardURLs{}, false},
 		{"unreadable", failing(errors.New("read addr record")), sidebar.BoardURLs{}, true},

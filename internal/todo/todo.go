@@ -71,37 +71,47 @@ type Session struct {
 // set, ticks it by itself at that time, unix seconds. An ask (dev todo ask) has the Options the user picks from;
 // Answer is what the user answered (dev todo answer), set as it ticks.
 type Item struct {
-	ID        int      `json:"id"`
-	Text      string   `json:"text"`
-	On        string   `json:"on,omitempty"`      // who does it, when not the user: a worker's name or a person
-	Session   *Session `json:"session,omitempty"` // the worker On names, when it named one at add
-	Link      string   `json:"link,omitempty"`
-	Done      int64    `json:"done,omitempty"`
-	Until     int64    `json:"until,omitempty"`
-	Options   []string `json:"options,omitempty"`
-	Context   []string `json:"context,omitempty"` // an ask's lines under its question
-	Details   string   `json:"details,omitempty"` // its longer text (--details): paragraphs, "- " lines
-	Result    string   `json:"result,omitempty"`  // what was done, said as it was ticked (dev todo done --result)
-	DoneBy    string   `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
-	Answer    string   `json:"answer,omitempty"`
-	Via       string   `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, "" for a shell, sidebar or board
-	Added     int64    `json:"added,omitempty"`      // when it was added or last replaced, unix seconds
-	DoneOn    string   `json:"done_on,omitempty"`    // the state of its linked PR that ticks it by itself (DoneOns)
-	Started   *Started `json:"started,omitempty"`    // the user asked to start it (dev todo start), until a --replaces or set
-	Quiet     bool     `json:"quiet,omitempty"`      // a test item (--quiet): counted nowhere, the boss above not told
-	NoDetails bool     `json:"no_details,omitempty"` // the user's own bare item needing none (--no-details): set only through ownBare
-	Doing     *Doing   `json:"doing,omitempty"`      // someone works on it now: the user on their own, the boss on its own
-	PartOf    int      `json:"part_of,omitempty"`    // the id of its other half, a task split between two assignees
-	For       int      `json:"for,omitempty"`        // an ask's: the open item that waits on its answer (dev todo ask --for)
-	Asked     int64    `json:"asked,omitempty"`      // an ask replaced with its question kept: when that question was put
-	Dropped   []string `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
-	Was       []string `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
-	Earlier   *Earlier `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
-	Obvious   string   `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
-	Decided   *Decided `json:"decided,omitempty"`    // an ask settled for the user with its recommended option (Settle, Decide)
-	Ends      string   `json:"ends,omitempty"`       // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)
-	Waived    int64    `json:"waived,omitempty"`     // reopened after dev ticked it: the restarts until then don't tick it again
-	WaivedTo  string   `json:"waived_to,omitempty"`  // the newer test version dev last ticked it for: reopened, only a test newer still ticks it
+	ID        int         `json:"id"`
+	Text      string      `json:"text"`
+	On        string      `json:"on,omitempty"`      // who does it, when not the user: a worker's name or a person
+	Session   *Session    `json:"session,omitempty"` // the worker On names, when it named one at add
+	Link      string      `json:"link,omitempty"`
+	Done      int64       `json:"done,omitempty"`
+	Until     int64       `json:"until,omitempty"`
+	Options   []string    `json:"options,omitempty"`
+	Context   []string    `json:"context,omitempty"` // an ask's lines under its question
+	Details   string      `json:"details,omitempty"` // its longer text (--details): paragraphs, "- " lines
+	Result    string      `json:"result,omitempty"`  // what was done, said as it was ticked (dev todo done --result)
+	DoneBy    string      `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
+	Answer    string      `json:"answer,omitempty"`
+	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, "" for a shell, sidebar or board
+	Added     int64       `json:"added,omitempty"`      // when it was added or last replaced, unix seconds
+	DoneOn    string      `json:"done_on,omitempty"`    // the state of its linked PR that ticks it by itself (DoneOns)
+	Started   *Started    `json:"started,omitempty"`    // the user asked to start it (dev todo start), until a --replaces or set
+	Quiet     bool        `json:"quiet,omitempty"`      // a test item (--quiet): counted nowhere, the boss above not told
+	NoDetails bool        `json:"no_details,omitempty"` // the user's own bare item needing none (--no-details): set only through ownBare
+	Doing     *Doing      `json:"doing,omitempty"`      // someone works on it now: the user on their own, the boss on its own
+	PartOf    int         `json:"part_of,omitempty"`    // the id of its other half, a task split between two assignees
+	For       int         `json:"for,omitempty"`        // an ask's: the open item that waits on its answer (dev todo ask --for)
+	Asked     int64       `json:"asked,omitempty"`      // an ask replaced with its question kept: when that question was put
+	Dropped   []string    `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
+	Was       []string    `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
+	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
+	Obvious   string      `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
+	Decided   *Decided    `json:"decided,omitempty"`    // an ask settled for the user with its recommended option (Settle, Decide)
+	Ends      string      `json:"ends,omitempty"`       // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)
+	Waived    int64       `json:"waived,omitempty"`     // reopened after dev ticked it: the restarts until then don't tick it again
+	WaivedTo  string      `json:"waived_to,omitempty"`  // the newer test version dev last ticked it for: reopened, only a test newer still ticks it
+	HandOn    *HandOnSpec `json:"hand_on,omitempty"`    // non-blocking hand-on brief snapshot awaiting user approval
+}
+
+// HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
+type HandOnSpec struct {
+	TargetBoss  string `json:"target_boss"`
+	Brief       string `json:"brief"`
+	BriefSHA256 string `json:"brief_sha256"`
+	Revision    int    `json:"revision"`
+	ApprovalID  string `json:"approval_id,omitempty"`
 }
 
 // Doing is what an item's doer said it does now, and since when, unix seconds.
@@ -203,7 +213,8 @@ type Shown struct {
 	Decided *Decided `json:"decided,omitempty"`
 	Earlier *Earlier `json:"earlier,omitempty"` // an open ask's
 	// Asking: the manager has this ask's question up in its dialog now (dev todo asking), set by every --all read (boards, dev serve)
-	Asking bool `json:"asking,omitempty"`
+	Asking bool        `json:"asking,omitempty"`
+	HandOn *HandOnSpec `json:"hand_on,omitempty"`
 	Placement
 }
 
@@ -736,7 +747,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -958,6 +969,37 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			for _, o := range append(old.Dropped, old.Options...) {
 				if !slices.ContainsFunc(it.Options, sameChoice(o)) && !slices.ContainsFunc(it.Dropped, sameChoice(o)) {
 					it.Dropped = append(it.Dropped, o)
+				}
+			}
+		}
+		if old.HandOn != nil || it.HandOn != nil {
+			switch {
+			case it.HandOn == nil:
+				it.HandOn = old.HandOn
+			case old.HandOn == nil:
+				if strings.TrimSpace(it.HandOn.TargetBoss) == "" || it.HandOn.Brief == "" {
+					return errors.New("hand-on requires non-empty target boss and brief")
+				}
+				sum := sha256.Sum256([]byte(it.HandOn.Brief))
+				it.HandOn.BriefSHA256 = hex.EncodeToString(sum[:])
+				if it.HandOn.Revision <= 0 {
+					it.HandOn.Revision = 1
+				}
+				it.Asked = now.Unix()
+			default:
+				it.HandOn.TargetBoss = cmp.Or(strings.TrimSpace(it.HandOn.TargetBoss), old.HandOn.TargetBoss)
+				it.HandOn.Brief = cmp.Or(it.HandOn.Brief, old.HandOn.Brief)
+				if strings.TrimSpace(it.HandOn.TargetBoss) == "" || it.HandOn.Brief == "" {
+					return errors.New("hand-on requires non-empty target boss and brief")
+				}
+				sum := sha256.Sum256([]byte(it.HandOn.Brief))
+				it.HandOn.BriefSHA256 = hex.EncodeToString(sum[:])
+				if it.HandOn.TargetBoss == old.HandOn.TargetBoss && it.HandOn.BriefSHA256 == old.HandOn.BriefSHA256 {
+					it.HandOn.Revision = cmp.Or(old.HandOn.Revision, 1)
+				} else {
+					it.HandOn.Revision = cmp.Or(old.HandOn.Revision, 1) + 1
+					it.HandOn.ApprovalID = ""
+					it.Asked = now.Unix()
 				}
 			}
 		}
@@ -1218,8 +1260,25 @@ func (s Store) Answer(id int, question, arg string, before int64, now time.Time)
 	return s.AnswerPick(id, question, arg, "", "", before, now)
 }
 
+// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected.
+type HandOnExpect struct {
+	Revision    int
+	BriefSHA256 string
+}
+
+// Hand-on approval errors returned under AnswerPickChecked's lock.
+var (
+	ErrHandOnScope    = errors.New("hand-on items require manager scope and snapshot verification")
+	ErrHandOnSnapshot = errors.New("hand-on brief changed since shown; refresh and review before approving")
+)
+
 // AnswerPick is Answer refusing an answer other than picked, the user's pick for it, when given; via is where (Item.Via).
 func (s Store) AnswerPick(id int, question, arg, picked, via string, before int64, now time.Time) (Item, error) {
+	return s.AnswerPickChecked(id, question, arg, picked, via, before, nil, now)
+}
+
+// AnswerPickChecked is AnswerPick verifying optional HandOnExpect under the store lock.
+func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, before int64, expect *HandOnExpect, now time.Time) (Item, error) {
 	var it Item
 	var unread error
 	err := s.update(now, refusing(func(f *file) error {
@@ -1260,6 +1319,10 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
 		case before != 0 && cmp.Or(p.Asked, p.Added) >= before:
 			return fmt.Errorf("item %d is newer than the user's latest prompt: the user hasn't seen it", id)
+		case p.HandOn != nil && via != ViaManager && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
+			return ErrHandOnScope
+		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):
+			return ErrHandOnSnapshot
 		}
 		for _, a := range []string{arg, picked} {
 			if err := p.droppedPick(a); err != nil {
@@ -1293,6 +1356,23 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 		return it, errors.Join(err, s.keepEarlier(rw, now))
 	}
 	return it, err
+}
+
+// SetApprovalID records the issued hand-on approval id on answered item id (ignoring errors if already pruned).
+func (s Store) SetApprovalID(id int, approvalID string, now time.Time) error {
+	if approvalID == "" {
+		return nil
+	}
+	return s.update(now, func(f *file) error {
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id })
+		if i < 0 || f.Items[i].HandOn == nil {
+			return nil
+		}
+		h := *f.Items[i].HandOn
+		h.ApprovalID = approvalID
+		f.Items[i].HandOn = &h
+		return nil
+	})
 }
 
 // keepEarlier keeps rw's pick on its ask (Earlier) while it still reads rw.Now.

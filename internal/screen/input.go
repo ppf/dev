@@ -110,34 +110,52 @@ func plainLine(line string) string {
 var ansiAll = regexp.MustCompile(`\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\))`)
 
 // undimmed is line's text outside dim (SGR 2) runs, without escapes.
-func undimmed(line string) string {
+func undimmed(line string) string { return stripSGR(line, "2") }
+
+// stripSGR drops escape sequences from line while omitting spans styled with any of the listed SGR attribute codes
+// (for example "2" for dim or "90" for gray placeholder text).
+func stripSGR(line string, drop ...string) string {
 	line = ansiAll.ReplaceAllStringFunc(line, func(e string) string {
 		if sgr.MatchString(e) {
 			return e
 		}
 		return ""
 	})
+	dropDim := slices.Contains(drop, "2")
+	dropGray := slices.Contains(drop, "90")
 	var b strings.Builder
-	dim := false
+	var dim, gray bool
 	for len(line) > 0 {
 		loc := sgr.FindStringSubmatchIndex(line)
 		if loc == nil {
-			if !dim {
+			if !((dropDim && dim) || (dropGray && gray)) {
 				b.WriteString(line)
 			}
 			break
 		}
-		if !dim {
+		if !((dropDim && dim) || (dropGray && gray)) {
 			b.WriteString(line[:loc[0]])
 		}
 		params := strings.Split(line[loc[2]:loc[3]], ";")
 		for i := 0; i < len(params); i++ {
-			switch params[i] {
+			p := params[i]
+			switch p {
+			case "":
+				dim, gray = false, false
+			case "0":
+				dim, gray = false, false
 			case "2":
 				dim = true
-			case "", "0", "22":
+			case "22":
 				dim = false
+			case "90":
+				gray = true
+			case "39", "30", "31", "32", "33", "34", "35", "36", "37", "91", "92", "93", "94", "95", "96", "97":
+				gray = false
 			case "38", "48", "58":
+				if p == "38" {
+					gray = false
+				}
 				// Extended colours: their operands (5;n or 2;r;g;b) aren't attributes
 				if i+1 < len(params) && params[i+1] == "5" {
 					i += 2

@@ -18,6 +18,7 @@ type Refused struct {
 }
 
 func (r Refused) Error() string { return r.Err.Error() }
+func (r Refused) Unwrap() error { return r.Err }
 
 // maxAct caps an answer's, tick's or start's body.
 const maxAct = 64 << 10
@@ -28,6 +29,16 @@ type answerReq struct {
 	Question string `json:"question"`
 	Option   string `json:"option"`
 	Text     string `json:"text"`
+}
+
+type managerAnswerReq struct {
+	Boss           string `json:"boss"`
+	ID             int    `json:"id"`
+	Question       string `json:"question"`
+	Option         string `json:"option"`
+	Text           string `json:"text"`
+	HandOnRevision int    `json:"hand_on_revision"`
+	HandOnSHA256   string `json:"hand_on_sha256"`
 }
 
 type doneReq struct {
@@ -81,6 +92,27 @@ func (cfg Config) answer(w http.ResponseWriter, r *http.Request) {
 		answer = req.Text
 	}
 	act(w, cfg.Answer(req.Boss, req.ID, req.Question, answer))
+}
+
+func (cfg Config) managerAnswer(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerAnswer == nil {
+		writeError(w, http.StatusNotImplemented, "manager answer is not configured")
+		return
+	}
+	var req managerAnswerReq
+	base := answerReq{Boss: req.Boss, ID: req.ID, Question: req.Question, Option: req.Option, Text: req.Text}
+	_ = base
+	if !decode(w, r, &req, func() string {
+		r2 := answerReq{Boss: req.Boss, ID: req.ID, Question: req.Question, Option: req.Option, Text: req.Text}
+		return r2.check()
+	}) {
+		return
+	}
+	answer := req.Option
+	if strings.TrimSpace(answer) == "" {
+		answer = req.Text
+	}
+	act(w, cfg.ManagerAnswer(req.Boss, req.ID, req.Question, answer, req.HandOnRevision, req.HandOnSHA256))
 }
 
 func (cfg Config) done(w http.ResponseWriter, r *http.Request) {

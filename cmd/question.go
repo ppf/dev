@@ -48,6 +48,7 @@ option) drops the user's latest prompt and hand-on pick (an item's pick stays), 
 			if !ok {
 				return nil
 			}
+			q.EnsureNonce()
 			c := tmux.New()
 			nested, err := agent.Nested(c, pane, os.Getenv("CLAUDE_PID"))
 			if err == nil && !nested {

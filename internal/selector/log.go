@@ -18,13 +18,15 @@ type Entry struct {
 	Session string    `json:"session"`
 	Project string    `json:"project,omitempty"`
 	// Kind is a start's or takeover's --kind, "none" without one
-	Kind     string  `json:"kind,omitempty"`
-	Agent    string  `json:"agent,omitempty"`
-	Model    string  `json:"model,omitempty"`
-	Effort   string  `json:"effort,omitempty"`
-	Pick     *Option `json:"pick,omitempty"` // with --kind, the table's pick (a takeover's: the row's first Claude option)
-	Override string  `json:"override,omitempty"`
-	Item     int     `json:"item,omitempty"`
+	Kind      string          `json:"kind,omitempty"`
+	Agent     string          `json:"agent,omitempty"`
+	Model     string          `json:"model,omitempty"`
+	Effort    string          `json:"effort,omitempty"`
+	Pick      *Option         `json:"pick,omitempty"` // with --kind, the table's pick
+	Override  string          `json:"override,omitempty"`
+	Skipped   []SkippedOption `json:"skipped,omitempty"`
+	QuotaNote string          `json:"quota_note,omitempty"`
+	Item      int             `json:"item,omitempty"`
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`
 	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a

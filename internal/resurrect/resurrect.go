@@ -6,6 +6,7 @@ package resurrect
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/ptywrap"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -158,15 +160,22 @@ func Save(c *tmux.Client, snapshot string) error {
 	}
 	saved := map[string]bool{}
 	for _, p := range panes {
-		// Once per pane, under the first session listing a linked window; a crash's leftover isn't live, and only
-		// Claude is resumed (an agy pane records its conversation too)
+		// Once per pane, under the first session listing a linked window; a crash's leftover isn't live. Both Claude
+		// and agy panes record their conversations.
 		boss, ok := coordinatorOf[p.ID]
-		if p.AgentID == "" || p.Command != p.AgentCmd || !agent.ClaudeCommand(p.Command) || saved[p.ID] || ok && boss != p.Session {
+		var kind string
+		switch {
+		case agent.ClaudeCommand(p.Command):
+			kind = agent.Claude
+		case agent.AgyCommand(p.Command):
+			kind = agent.Agy
+		}
+		if p.AgentID == "" || p.Command != p.AgentCmd || kind == "" || saved[p.ID] || ok && boss != p.Session {
 			continue
 		}
 		saved[p.ID] = true
 		fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\t%s\t%s\n", agentPrefix, p.Session, p.Window, p.Index,
-			agent.Claude, p.AgentID, p.Transcript, p.Path)
+			kind, p.AgentID, p.Transcript, p.Path)
 		if p.WaitUntil != "" {
 			fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\n", waitPrefix, p.Session, p.Window, p.Index, p.WaitUntil, p.WaitReason)
 		}
@@ -579,8 +588,12 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 			time.Sleep(stagger)
 		}
 		started = true
-		// Under dev pty-wrap, as a new session's claude, so its images get through tmux
-		if _, err := c.Run("send-keys", "-t", pane, "-l", wrap+" "+cmd, ";", "send-keys", "-t", pane, "Enter"); err != nil {
+		line := wrap + " " + cmd
+		if a.Kind != agent.Claude {
+			// Non-Claude workers (agy) run directly inside MarkerEnv without Claude's pty-wrap, matching open.go.
+			line = "export " + agent.MarkerEnv + "=" + a.Kind + " && " + cmd + "; export " + agent.MarkerEnv + "="
+		}
+		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
 			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
 			warn(c, err.Error())
 			errs = append(errs, err)
@@ -591,17 +604,18 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 
 // restoreBoss makes b's session a boss again when its coordinator and previews panes came back as bare
 // shells: the coordinator resumes its saved conversation (agents, by position) when it can, else starts fresh,
-// either way with start's args (only --effort when resumed). tried reports whether it went on to replace the shells,
-// or refused a boss not on Claude (its coordinator stays a shell, with a warning).
+// either way with start's args. tried reports whether it went on to replace the shells,
+// or refused an unsupported boss such as Codex (its coordinator stays a shell, with a warning).
 func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string) (tried bool, err error) {
 	target := tmux.SessionTarget(b.Session)
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {
 		return false, nil
 	}
-	if b.Agent != "" && b.Agent != agent.Claude {
+	kind := cmp.Or(b.Agent, agent.Claude)
+	if kind != agent.Claude && kind != agent.Agy {
 		// Its shells stay, the session no boss: resuming a Codex coordinator comes later
 		project := strings.TrimPrefix(b.Session, "boss-")
-		warn(c, b.Session+": a "+b.Agent+" boss, not restarted (dev restarts only Claude bosses): kill the session, then dev boss "+project+" --agent "+b.Agent)
+		warn(c, b.Session+": a "+b.Agent+" boss, not restarted (dev restarts only Claude and agy bosses): kill the session, then dev boss "+project+" --agent "+b.Agent)
 		return true, nil
 	}
 	var panes, paths [2]string
@@ -613,19 +627,29 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 		}
 	}
 	var resume []string
+	var resumedID string
 	for _, a := range agents {
 		if a.Session != b.Session || a.Pos != b.Coordinator {
 			continue
 		}
-		if a.Kind == agent.Claude && a.Path == paths[0] {
+		if a.Kind == kind && a.Path == paths[0] {
 			resume = agent.ResumeArgs(a.ID, a.Transcript)
+			if resume != nil {
+				resumedID = a.ID
+			}
 		}
 		if resume == nil {
 			warn(c, b.Session+":"+a.Pos+": conversation "+a.ID+" not resumed (directory changed or transcript gone), fresh coordinator")
 		}
 	}
-	if err := adoptBoss(c, b.Session, panes[0], panes[1], append(resume, start.Args(resume != nil)...)); err != nil {
+	args := append(resume, start.Args(kind == agent.Claude && resume != nil)...)
+	if err := adoptBoss(c, b.Session, panes[0], panes[1], kind, args); err != nil {
 		return true, &stepError{"boss", err}
+	}
+	if kind == agent.Agy && resumedID != "" {
+		if _, err := c.Run("set-option", "-p", "-t", panes[0], inbox.OptAgyInit, "resumed:"+resumedID); err != nil {
+			warn(c, b.Session+": @dev_agy_init not marked resumed: "+err.Error())
+		}
 	}
 	return true, nil
 }

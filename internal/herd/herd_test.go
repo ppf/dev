@@ -988,13 +988,36 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 			}
 			return "", nil
 		})
-		err := Adopt(c, "boss-p", "%1", "%2", nil)
+		err := Adopt(c, "boss-p", "%1", "%2", agent.Claude, nil)
 		respawned := slices.ContainsFunc(ran, func(r string) bool {
 			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_AGENT=claude && exec ")
 		})
 		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 2 {
 			t.Errorf("shell %q: err %v, ran %q", shell, err, ran)
 		}
+	}
+
+	// Adopting an agy boss sets OptAgent, OptAgyPrompt, and respawns with DEV_AGENT=agy.
+	var agyRan []string
+	cAgy := tmux.NewFake(func(args []string) (string, error) {
+		agyRan = append(agyRan, strings.Join(args, " "))
+		if slices.Contains(args, "default-shell") {
+			return "/bin/zsh\n", nil
+		}
+		if slices.Contains(args, "#{pane_current_path}") {
+			return "/restored\n", nil
+		}
+		return "", nil
+	})
+	if err := Adopt(cAgy, "boss-p", "%1", "%2", agent.Agy, []string{"--resume", "conv-1", "--model", "gemini-4-neon-medium"}); err != nil {
+		t.Fatalf("Adopt(agy): %v", err)
+	}
+	joined := strings.Join(agyRan, "\n")
+	if !strings.Contains(joined, "export DEV_AGENT=agy && exec 'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium'") {
+		t.Errorf("Adopt(agy) respawn missing agy resume argv:\n%s", joined)
+	}
+	if !strings.Contains(joined, "set-option -t =boss-p: @dev_boss_agent agy") || !strings.Contains(joined, "set-option -p -t %1 @dev_agy_prompt ") {
+		t.Errorf("Adopt(agy) missing @dev_boss_agent or @dev_agy_prompt:\n%s", joined)
 	}
 }
 

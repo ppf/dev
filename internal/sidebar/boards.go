@@ -12,7 +12,7 @@ import (
 )
 
 // LocalBoard is the web board on dev serve's default loopback bind: the Mac link while the lookup fails.
-const LocalBoard = "http://127.0.0.1:8417/"
+const LocalBoard = "http://127.0.0.1:8417/manager"
 
 // boardsInterval is how often the web boards are looked up again: each lookup is a health call.
 const boardsInterval = 30 * time.Second

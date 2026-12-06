@@ -283,7 +283,7 @@ func TestAgentStartAgy(t *testing.T) {
 	git(t, repo, "commit", "-qm", "agy hooks")
 	git(t, repo, "push", "-q", "origin", "main")
 	boss := d.T("display", "-t", "=boot:", "-p", "#{pane_id}")
-	env := append(d.scriptEnv(append(gitEnv, writeProjects(t, [2]string{"repo", repo}))...), "TMUX_PANE="+boss)
+	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "repo", repo, "agy"))...), "TMUX_PANE="+boss)
 	log := func() string {
 		raw, _ := os.ReadFile(d.stubLog)
 		return string(raw)
@@ -380,7 +380,7 @@ func TestAgentStartAgy(t *testing.T) {
 	if err := os.Rename(sleeper(t, "codex"), filepath.Join(stubs, "codex")); err != nil {
 		t.Fatal(err)
 	}
-	cxEnv := append(d.scriptEnv(writeProjects(t, [2]string{"cx", tempDir(t)})), "TMUX_PANE="+boss)
+	cxEnv := append(d.scriptEnv(writeProjectWithAgents(t, "cx", tempDir(t), "codex", "agy")), "TMUX_PANE="+boss)
 	if _, errOut, status := devAgent(cxEnv, "", "start", "cx", "--agent", "codex", "--timeout", "30s"); status != "0" {
 		t.Fatalf("start codex: exit %s: %s", status, errOut)
 	}

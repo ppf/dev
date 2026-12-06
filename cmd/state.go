@@ -51,6 +51,7 @@ func newStateCmd() *cobra.Command {
 				return err
 			}
 			c := tmux.New()
+			rawInput := input
 			if agy {
 				// agy reads a hook's stdout as its decision ({} on PreToolUse denies the tool call): nothing goes there
 				command, err := c.Run("display-message", "-p", "-t", pane, "#{pane_current_command}")
@@ -64,6 +65,10 @@ func newStateCmd() *cobra.Command {
 				}
 				var rec bool
 				if input, state, rec = agyState(cmd, c, pane, input, state); !rec {
+					out, _, _ := runAgyHooks(cmd, c, pane, rawInput)
+					if out != "" {
+						fmt.Fprintln(cmd.OutOrStdout(), out)
+					}
 					return nil
 				}
 			}
@@ -126,7 +131,7 @@ func newStateCmd() *cobra.Command {
 					return nil
 				}
 			}
-			// Codex's and Grok's hooks carry no conversation dev records; agy's is recorded, never resumed
+			// Codex's and Grok's hooks carry no conversation dev records; Claude's and agy's are recorded and resumed.
 			var session agent.Session
 			if claude || agy {
 				session = agent.HookSession(input)
@@ -160,11 +165,18 @@ func newStateCmd() *cobra.Command {
 			}
 			var out string
 			busy := false
-			// Grok reads a Stop hook's stdout as a reply, agy any hook's as a decision, and neither is a boss
+			// Grok reads a Stop hook's stdout as a reply.
 			if claude || codexBoss {
+				bossKind := agent.Claude
+				if codexBoss {
+					bossKind = agent.Codex
+				}
 				// Before Record: a Stop blocked with inbox notes keeps the boss working
-				if out, busy, err = inbox.BossHook(c, pane, input, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) }); err != nil {
+				if out, busy, err = inbox.BossHookFor(c, pane, bossKind, input, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) }); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+				}
+				if claude && out == "" && hook.Event == "SessionStart" && (hook.Source == "startup" || hook.Source == "clear" || hook.Source == "compact") {
+					out = inbox.WorkerMemoryContext(c, pane, agent.Claude)
 				}
 				// So does a worker's Stop waiting on background tasks: Claude carries on by itself when they end,
 				// and @agent_since stays put, so a long wait still makes a stuck note. A coordinator stays idle,
@@ -179,8 +191,15 @@ func newStateCmd() *cobra.Command {
 				if busy {
 					state = agent.Working
 				}
+			} else if agy {
+				out, busy, err = runAgyHooks(cmd, c, pane, rawInput)
+				if busy {
+					state = agent.Working
+				}
+			} else if codex && !codexBoss && hook.Event == "SessionStart" && (hook.Source == "startup" || hook.Source == "clear" || hook.Source == "compact") {
+				out = inbox.WorkerMemoryContext(c, pane, agent.Codex)
 			}
-			if (claude || codexBoss) && hook.Event == "SessionStart" && hook.Source == "compact" {
+			if (claude || codex) && hook.Event == "SessionStart" && hook.Source == "compact" {
 				// A compaction, often mid-turn, changes no state: only its context goes out
 				if out != "" {
 					fmt.Fprintln(cmd.OutOrStdout(), out)
@@ -220,9 +239,26 @@ func newStateCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&codex, "codex", false, "Codex hook: find the pane by the hook's cwd instead of TMUX_PANE")
-	cmd.Flags().BoolVar(&agy, "agy", false, "agy (Antigravity) hook: a turn starts at PreInvocation (invocationNum 0) and ends at Stop; prints nothing")
+	cmd.Flags().BoolVar(&agy, "agy", false, "agy (Antigravity) hook: a turn starts at PreInvocation (invocationNum 0) and ends at Stop; injects coordinator/worker context on stdout")
 	cmd.MarkFlagsMutuallyExclusive("codex", "agy")
 	return cmd
+}
+
+func runAgyHooks(cmd *cobra.Command, c *tmux.Client, pane string, rawInput []byte) (out string, busy bool, err error) {
+	out, busy, err = inbox.AgyBossHook(c, pane, rawInput, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) })
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+		return out, busy, err
+	}
+	if out == "" && !busy {
+		var werr error
+		out, werr = inbox.AgyWorkerMemoryHook(c, pane, rawInput)
+		if werr != nil {
+			fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: memory: "+werr.Error())
+			err = werr
+		}
+	}
+	return out, busy, err
 }
 
 // desktopBossTodo is a desktop app boss's open to do list as hook output, on worker notes (so it ticks what they

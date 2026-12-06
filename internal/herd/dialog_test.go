@@ -114,3 +114,14 @@ func TestParseDialogTitleGutter(t *testing.T) {
 		t.Errorf("title %q ok %v", d.title, ok)
 	}
 }
+
+func TestParseDialogView(t *testing.T) {
+	capture := "────────────────────────────────────────\nBash command: rm -rf tmp\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for Bash\n  3. No\n"
+	v, ok := ParseDialogView(capture)
+	if !ok {
+		t.Fatal("ParseDialogView = false")
+	}
+	if !v.HasDontAskAgain || len(v.Options) != 3 || v.Key == "" {
+		t.Fatalf("ParseDialogView = %+v", v)
+	}
+}

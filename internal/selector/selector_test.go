@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/agent"
 )
@@ -18,7 +19,9 @@ var (
 	haiku        = Option{"claude", "haiku", ""}
 	codexSol     = Option{"codex", "gpt-6.2-sol", "medium"}
 	codexAstra   = Option{"codex", "gpt-6.2-astra", "high"}
-	agyMedium    = Option{"agy", "gemini-4-hydrogen-medium", ""}
+	agyNeonMed   = Option{"agy", "gemini-4-neon-medium", ""}
+	agyNeonLow   = Option{"agy", "gemini-4-neon-low", ""}
+	agyHydMed    = Option{"agy", "gemini-4-hydrogen-medium", ""}
 )
 
 // TestResolvePick is each kind's pick on a project with no agents entry (Claude only) and on one allowing codex and agy.
@@ -36,12 +39,15 @@ func TestResolvePick(t *testing.T) {
 		{Hardest, nil, opusHigh},
 		{Hardest, both, opusHigh},
 		{ScopedCode, nil, sonnetMedium},
-		{ScopedCode, both, codexSol},
-		{ScopedCode, []string{"agy"}, sonnetMedium},
+		{ScopedCode, both, agyNeonMed},
+		{ScopedCode, []string{"codex"}, codexSol},
+		{ScopedCode, []string{"agy"}, agyNeonMed},
 		{Notes, nil, sonnetMedium},
-		{Notes, both, sonnetMedium},
+		{Notes, both, agyNeonMed},
+		{Notes, []string{"codex"}, sonnetMedium},
 		{Easy, nil, haiku},
-		{Easy, both, haiku},
+		{Easy, both, agyNeonLow},
+		{Easy, []string{"codex"}, haiku},
 		{SkillRun, nil, sonnetMedium},
 		{SkillRun, both, sonnetMedium},
 	}
@@ -72,8 +78,9 @@ func TestResolveChoice(t *testing.T) {
 		wantErr  string
 	}{
 		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexAstra},
-		{name: "agy alternative inside the row", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy"}, want: agyMedium},
-		{name: "claude alternative to the codex pick", req: Request{Kind: ScopedCode, Agents: both, Agent: "claude"}, want: sonnetMedium},
+		{name: "agy alternative inside the row (hydrogen)", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy", Model: "gemini-4-hydrogen-medium"}, want: agyHydMed},
+		{name: "agy alternative inside the row defaults to row first agy", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy"}, want: agyNeonMed},
+		{name: "claude alternative to the agy pick", req: Request{Kind: ScopedCode, Agents: both, Agent: "claude"}, want: sonnetMedium},
 		{name: "effort alone keeps the pick's agent", req: Request{Kind: Feature, Agents: both, Effort: "high"}, wantErr: "outside the feature row"},
 		{name: "effort alone with override stays claude", req: Request{Kind: Feature, Agents: both, Effort: "high", Override: "fell short"},
 			want: Option{"claude", "opus", "high"}, override: true},
@@ -168,5 +175,216 @@ func TestLog(t *testing.T) {
 	var e Entry
 	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil || e.Event != "close" || e.Delivered == nil || !*e.Delivered || e.Time.IsZero() {
 		t.Fatalf("line 2 = %s (%v)", lines[1], err)
+	}
+}
+
+func TestResolveWithOverridesAndQuota(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	both := []string{"codex", "agy"}
+
+	// Overrides reorder a row and update modelAgent checks.
+	tbl, err := ApplyOverrides(Table, map[string][]string{
+		ScopedCode: {"codex:gpt-6.2-sol:medium", "agy:gemini-4-neon-medium", "claude:sonnet:medium"},
+		Feature:    {"agy:gemini-4-custom-pro", "claude:opus:medium"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrides: %v", err)
+	}
+	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Table: tbl})
+	if err != nil || res.Pick != codexSol {
+		t.Fatalf("override pick = %v, %v; want %v", res.Pick, err, codexSol)
+	}
+	if _, err := Resolve(Request{Kind: Feature, Agents: both, Agent: "claude", Model: "gemini-4-custom-pro", Override: "try", Table: tbl}); err == nil || !strings.Contains(err.Error(), "not claude's") {
+		t.Fatalf("modelAgent on overridden table = %v", err)
+	}
+
+	// Quota skips agy-gemini below threshold, leaving codex, while agy-claude remains separate.
+	q := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"agy-gemini": {RemainingPct: 5, Known: true},
+			"agy-claude": {RemainingPct: 95, Known: true},
+			"codex":      {RemainingPct: 50, Known: true},
+		},
+	}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Quota: q, Now: now})
+	if err != nil {
+		t.Fatalf("Resolve quota: %v", err)
+	}
+	if res.Pick != codexSol || res.Start != codexSol {
+		t.Fatalf("quota fallback pick = %v; want %v", res.Pick, codexSol)
+	}
+	if len(res.Skipped) != 2 || res.Skipped[0].Pool != "agy-gemini" || res.Skipped[1].Pool != "agy-gemini" {
+		t.Fatalf("Skipped = %+v, want both agy-gemini entries skipped", res.Skipped)
+	}
+
+	// PeopleText uses claude first and agy-claude second (not affected by low agy-gemini).
+	qClaudeLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude":     {RemainingPct: 0, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
+			"agy-claude": {RemainingPct: 90, Known: true},
+		},
+	}
+	res, err = Resolve(Request{Kind: PeopleText, Agents: []string{"agy"}, Quota: qClaudeLow, Now: now})
+	if err != nil {
+		t.Fatalf("PeopleText agy-claude backup: %v", err)
+	}
+	wantAgyClaude := Option{"agy", "claude-opus-5-5-medium", ""}
+	if res.Pick != wantAgyClaude {
+		t.Fatalf("PeopleText backup = %v, want %v", res.Pick, wantAgyClaude)
+	}
+
+	// All allowed options low -> pick highest remaining with QuotaNote.
+	qAllLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"agy-gemini": {RemainingPct: 2, Known: true},
+			"agy-claude": {RemainingPct: 1, Known: true},
+			"codex":      {RemainingPct: 7, Known: true},
+			"claude":     {RemainingPct: 0, Known: true},
+		},
+	}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Quota: qAllLow, Now: now})
+	if err != nil {
+		t.Fatalf("all low: %v", err)
+	}
+	if res.Pick != codexSol || res.QuotaNote == "" {
+		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, codexSol)
+	}
+
+	// Explicit --model or --effort without --agent still resolves against unfiltered row default even when that pool is low.
+	res, err = Resolve(Request{Kind: Feature, Agents: both, Model: "opus", Quota: qClaudeLow, Now: now})
+	if err != nil || res.Start != opusMedium || res.QuotaNote == "" {
+		t.Fatalf("explicit --model opus with low claude = %+v, err=%v; want start=%v with QuotaNote", res, err, opusMedium)
+	}
+	res, err = Resolve(Request{Kind: Hardest, Agents: both, Effort: "medium", Quota: qClaudeLow, Now: now})
+	if err == nil || !strings.Contains(err.Error(), "claude opus medium is outside the hardest row") {
+		t.Fatalf("explicit --effort medium alone should stay against unfiltered claude opus: got %v, %v", res, err)
+	}
+}
+
+func TestResolveReviewer(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	both := []string{"codex", "agy"}
+
+	// Claude author never receives Claude CLI or agy:claude-opus-5-5-medium; defaults to codex with no quota snapshot
+	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: both})
+	if err != nil || res.Pick != (Option{"codex", "gpt-6.2-astra", "high"}) {
+		t.Fatalf("review-of claude = %+v, %v", res, err)
+	}
+	for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
+		if ModelFamily(alt) == "anthropic" {
+			t.Errorf("review-of claude offered anthropic option %v", alt)
+		}
+	}
+
+	// Codex exhausted -> Claude author skips agy-claude too and falls back to agy Gemini
+	qCodexLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"codex":      {RemainingPct: 3, Known: true},
+			"agy-claude": {RemainingPct: 100, Known: true},
+			"agy-gemini": {RemainingPct: 80, Known: true},
+		},
+	}
+	res, err = ResolveReviewer(ReviewRequest{Author: "claude", Agents: both, Quota: qCodexLow, Now: now})
+	if err != nil || res.Pick != (Option{"agy", "gemini-4-neon-high", ""}) {
+		t.Fatalf("review-of claude low codex = %+v, %v", res, err)
+	}
+
+	// Codex author with Claude CLI low -> falls back from claude CLI to Antigravity's separate 100% agy-claude pool
+	qClaudeLowGeminiLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude":     {RemainingPct: 2, Known: true},
+			"agy-gemini": {RemainingPct: 9, Known: true},
+			"agy-claude": {RemainingPct: 100, Known: true},
+		},
+	}
+	res, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qClaudeLowGeminiLow, Now: now})
+	if err != nil || res.Pick != (Option{"agy", "claude-opus-5-5-medium", ""}) {
+		t.Fatalf("review-of codex fallback to agy-claude = %+v, %v", res, err)
+	}
+
+	// agy:gemini author with Claude CLI + Codex exhausted -> utilizes agy-claude separate 100% pool even while agy-gemini is 9%!
+	qClaudeCodexLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude":     {RemainingPct: 2, Known: true},
+			"codex":      {RemainingPct: 4, Known: true},
+			"agy-claude": {RemainingPct: 100, Known: true},
+			"agy-gemini": {RemainingPct: 9, Known: true},
+		},
+	}
+	res, err = ResolveReviewer(ReviewRequest{Author: "agy:gemini-4-neon-medium", Agents: both, Quota: qClaudeCodexLow, Now: now})
+	if err != nil || res.Pick != (Option{"agy", "claude-opus-5-5-medium", ""}) {
+		t.Fatalf("review-of agy:gemini fallback to agy-claude = %+v, %v", res, err)
+	}
+
+	// Bare "agy" is refused because agy spans Google, Anthropic and OpenAI families.
+	if _, err := ResolveReviewer(ReviewRequest{Author: "agy", Agents: both}); err == nil || !strings.Contains(err.Error(), "pass agy:<model>") {
+		t.Fatalf("bare agy err = %v; want error asking for agy:<model>", err)
+	}
+
+	// Unknown pool counts as healthy and wins over known-low higher-ranked pools.
+	qUnknownWins := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude":     {RemainingPct: 0, Known: true},
+			"codex":      {RemainingPct: 3, Known: true},
+			"agy-claude": {RemainingPct: 0, Known: false}, // unknown -> treated as healthy
+		},
+	}
+	res, err = ResolveReviewer(ReviewRequest{Author: "gemini", Agents: both, Quota: qUnknownWins, Now: now})
+	if err != nil || res.Pick != (Option{"agy", "claude-opus-5-5-medium", ""}) {
+		t.Fatalf("unknown pool wins = %+v, %v; want agy claude-opus-5-5-medium", res, err)
+	}
+
+	// Every candidate pool below threshold picks highest remaining %, breaking ties by ReviewOptions order, and sets QuotaNote.
+	qAllRevLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"codex":      {RemainingPct: 4, Known: true},
+			"agy-gemini": {RemainingPct: 8, Known: true},
+			"claude":     {RemainingPct: 2, Known: true},
+			"agy-claude": {RemainingPct: 1, Known: true},
+		},
+	}
+	res, err = ResolveReviewer(ReviewRequest{Author: "claude", Agents: both, Quota: qAllRevLow, Now: now})
+	if err != nil || res.Pick != (Option{"agy", "gemini-4-neon-high", ""}) || res.QuotaNote == "" {
+		t.Fatalf("all reviewer pools low = %+v, %v; want agy gemini-4-neon-high with QuotaNote", res, err)
+	}
+	// Tie on remaining % keeps the earlier option in ReviewOptions.
+	qTieLow := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude":     {RemainingPct: 5, Known: true},
+			"agy-claude": {RemainingPct: 5, Known: true},
+			"agy-gemini": {RemainingPct: 5, Known: true},
+		},
+	}
+	res, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qTieLow, Now: now})
+	if err != nil || res.Pick != (Option{"claude", "opus", "medium"}) {
+		t.Fatalf("tie on remaining pct = %+v, %v; want earliest option claude opus medium", res, err)
+	}
+
+	// Author specified as agy:claude-opus-5-5-medium (even mixed-case) is treated as anthropic, never picking Claude CLI or agy-claude
+	for _, author := range []string{"agy:claude-opus-5-5-medium", "AGY:Claude-Opus-5-5-Medium"} {
+		res, err = ResolveReviewer(ReviewRequest{Author: author, Agents: both})
+		if err != nil || res.Kind != "review-of:anthropic" || ModelFamily(res.Pick) != "openai" {
+			t.Fatalf("review-of %s = %+v, %v; want review-of:anthropic with openai", author, res, err)
+		}
+		for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
+			if ModelFamily(alt) == "anthropic" {
+				t.Errorf("review-of %s offered anthropic option %v", author, alt)
+			}
+		}
+	}
+
+	// Claude-only project cannot cross-review Claude code
+	if _, err := ResolveReviewer(ReviewRequest{Author: "claude"}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer") {
+		t.Fatalf("claude-only review-of claude err = %v", err)
 	}
 }

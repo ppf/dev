@@ -245,6 +245,55 @@ func tabsDone(l string) []bool {
 	return done
 }
 
+// DialogOption is one selectable option parsed from a terminal dialog.
+type DialogOption struct {
+	Num      int    `json:"num"`
+	Label    string `json:"label"`
+	Desc     string `json:"desc,omitempty"`
+	Checkbox bool   `json:"checkbox,omitempty"`
+	Checked  bool   `json:"checked,omitempty"`
+}
+
+// DialogView is a read-only view of an active terminal dialog parsed from pane capture.
+type DialogView struct {
+	Key             string         `json:"key"`
+	Title           string         `json:"title"`
+	What            string         `json:"what,omitempty"`
+	Options         []DialogOption `json:"options,omitempty"`
+	Multi           bool           `json:"multi,omitempty"`
+	Tabs            []string       `json:"tabs,omitempty"`
+	HasDontAskAgain bool           `json:"has_dont_ask_again,omitempty"`
+}
+
+// ParseDialogView detects and parses an active dialog from a raw tmux pane capture.
+func ParseDialogView(capture string) (DialogView, bool) {
+	d, ok := parseDialog(capture)
+	if !ok {
+		return DialogView{}, false
+	}
+	out := DialogView{
+		Key:   d.sig(),
+		Title: d.title,
+		What:  d.what,
+		Multi: d.multi,
+		Tabs:  append([]string(nil), d.tabs...),
+	}
+	for _, o := range d.opts {
+		out.Options = append(out.Options, DialogOption{
+			Num:      o.num,
+			Label:    o.label,
+			Desc:     o.desc,
+			Checkbox: o.checkbox,
+			Checked:  o.checked,
+		})
+		low := strings.ToLower(o.label)
+		if strings.Contains(low, "don't ask again") || strings.Contains(low, "dont ask again") || strings.Contains(low, "always allow") {
+			out.HasDontAskAgain = true
+		}
+	}
+	return out, true
+}
+
 // parseTabs is a tab row's names, the box marks dropped.
 func parseTabs(l string) []string {
 	t := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(l), "←"), "→"))

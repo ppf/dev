@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 // Kinds of work, by what the work produces.
@@ -40,21 +41,20 @@ type Row struct {
 	Options []Option
 }
 
-// Table is the one table every project's workers start by. Every row has a Claude option, so every project has a pick.
+// Table is the default selector table every project's workers start by unless overridden via [selector.order] in projects.toml.
 var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
-		[]Option{{"claude", "opus", "medium"}}},
+		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"codex", "gpt-6.2-astra", "high"}, {"agy", "gemini-4-hydrogen-high", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.2-astra", "high"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
-		[]Option{{"claude", "opus", "high"}, {"claude", "fable", "medium"}, {"codex", "gpt-6.2-astra", "xhigh"}}},
-	// Codex first: the pilot (from December 2026) runs on every project that allows codex
+		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.2-astra", "xhigh"}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
-		[]Option{{"codex", "gpt-6.2-sol", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.2-sol", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"agy", "claude-opus-5-5-medium", ""}}},
 	{Notes, "a call note for the team, a record of what a mail or record says",
-		[]Option{{"claude", "sonnet", "medium"}, {"codex", "gpt-6.2-sol", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.2-sol", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"claude", "haiku", ""}, {"codex", "gpt-6-luna", "medium"}}},
+		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6-luna", "medium"}, {"agy", "gemini-4-hydrogen-low", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -90,36 +90,214 @@ func Allowed(agents []string) ([]string, error) {
 }
 
 // Request is a start's kind, its project's agents entry and the --agent, --model, --effort and --override it was
-// given ("" for one not given).
+// given ("" for one not given), plus optional table overrides and quota filtering.
 type Request struct {
 	Kind                 string
 	Agents               []string
 	Agent, Model, Effort string
 	Override             string
+	Table                []Row          // nil uses default Table
+	Quota                *QuotaSnapshot // nil skips quota filtering
+	MinRemainingPct      float64        // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
+	Now                  time.Time      // zero uses time.Now()
+}
+
+// SkippedOption records a row option skipped because its quota pool is below the threshold.
+type SkippedOption struct {
+	Option Option  `json:"option"`
+	Pool   string  `json:"pool"`
+	Pct    float64 `json:"remaining_pct"`
+	Reason string  `json:"reason"`
 }
 
 // Result is what a start of r's kind starts with.
 type Result struct {
-	Kind         string   `json:"kind"`
-	Pick         Option   `json:"pick"`  // the table's pick for the project (a takeover's: the row's first Claude option)
-	Start        Option   `json:"start"` // what starts: the pick, the option of the row chosen, or the override's
-	Alternatives []Option `json:"alternatives,omitempty"`
-	Allowed      []string `json:"allowed"`
-	What         string   `json:"what"`
-	Override     string   `json:"override,omitempty"`
+	Kind         string          `json:"kind"`
+	Pick         Option          `json:"pick"`  // the table's pick for the project after quota filtering
+	Start        Option          `json:"start"` // what starts: the pick, the option of the row chosen, or the override's
+	Alternatives []Option        `json:"alternatives,omitempty"`
+	Skipped      []SkippedOption `json:"skipped,omitempty"`
+	QuotaNote    string          `json:"quota_note,omitempty"`
+	Allowed      []string        `json:"allowed"`
+	What         string          `json:"what"`
+	Override     string          `json:"override,omitempty"`
 }
 
-// Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows; else
-// the first allowed option matching each one given (no --agent: the pick's agent; no --agent or --model: the pick's model). One outside the row needs an
-// override's reason, and starts with the flags given, the rest from the row's first option of that agent (none in
-// the row: --model is needed, but for grok, which takes none). A --model that is another agent's is refused, and so
-// is an agent the project doesn't allow, override or not.
+// ParseOption parses "agent:model", "agent:model:effort", or "grok" into an Option.
+func ParseOption(spec string) (Option, error) {
+	parts := strings.Split(strings.TrimSpace(spec), ":")
+	if len(parts) < 1 || len(parts) > 3 || parts[0] == "" {
+		return Option{}, fmt.Errorf("invalid selector option %q: want agent:model[:effort]", spec)
+	}
+	a := parts[0]
+	if !slices.Contains(known, a) {
+		return Option{}, fmt.Errorf("unknown agent %q in selector option %q", a, spec)
+	}
+	var model, effort string
+	if len(parts) >= 2 {
+		model = parts[1]
+	}
+	if len(parts) == 3 {
+		effort = parts[2]
+		if effort == "" {
+			return Option{}, fmt.Errorf("invalid selector option %q: empty trailing effort", spec)
+		}
+	}
+	if model == "" && a != "grok" {
+		return Option{}, fmt.Errorf("invalid selector option %q: missing model", spec)
+	}
+	return Option{Agent: a, Model: model, Effort: effort}, nil
+}
+
+// ApplyOverrides clones base and replaces the option lists for any kinds present in order.
+func ApplyOverrides(base []Row, order map[string][]string) ([]Row, error) {
+	out := make([]Row, len(base))
+	for i, row := range base {
+		out[i] = Row{Kind: row.Kind, What: row.What, Options: slices.Clone(row.Options)}
+	}
+	for kind, specs := range order {
+		idx := slices.IndexFunc(out, func(row Row) bool { return row.Kind == kind })
+		if idx < 0 {
+			return nil, fmt.Errorf("selector.order: unknown --kind %q, want %s", kind, strings.Join(Kinds(), ", "))
+		}
+		if len(specs) == 0 {
+			return nil, fmt.Errorf("selector.order.%s: list cannot be empty", kind)
+		}
+		opts := make([]Option, len(specs))
+		for i, s := range specs {
+			o, err := ParseOption(s)
+			if err != nil {
+				return nil, fmt.Errorf("selector.order.%s: %w", kind, err)
+			}
+			opts[i] = o
+		}
+		out[idx].Options = opts
+	}
+	return out, nil
+}
+
+// ReviewOptions is the cross-model reviewer preference order across all 4 quota pools (claude, codex, agy-claude, agy-gemini).
+var ReviewOptions = []Option{
+	{"claude", "opus", "medium"},
+	{"codex", "gpt-6.2-astra", "high"},
+	{"agy", "claude-opus-5-5-medium", ""},
+	{"agy", "gemini-4-neon-high", ""},
+	{"codex", "gpt-6.2-sol", "medium"},
+	{"agy", "gemini-4-hydrogen-high", ""},
+}
+
+// ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents and quota pools.
+type ReviewRequest struct {
+	Author          string
+	Agents          []string
+	Options         []Option       // nil uses ReviewOptions
+	Quota           *QuotaSnapshot // nil skips quota filtering
+	MinRemainingPct float64        // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
+	Now             time.Time      // zero uses time.Now()
+}
+
+// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "xai", etc.)
+// so cross-model review never picks the same provider even when invoked via agy.
+func ModelFamily(o Option) string {
+	m := strings.ToLower(o.Model)
+	switch o.Agent {
+	case "claude":
+		return "anthropic"
+	case "codex":
+		return "openai"
+	case "grok":
+		return "xai"
+	case "agy":
+		switch {
+		case strings.Contains(m, "claude"):
+			return "anthropic"
+		case strings.Contains(m, "gpt"):
+			return "openai"
+		default:
+			return "google"
+		}
+	default:
+		return o.Agent
+	}
+}
+
+// AuthorFamily normalizes --review-of (agent, provider alias, or agent:model) into a ModelFamily string.
+// Bare "agy" is refused because Antigravity runs multiple provider families (Gemini, Claude, GPT); callers must pass agy:<model>.
+func AuthorFamily(author string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(author))
+	if strings.Contains(s, ":") {
+		opt, err := ParseOption(s)
+		if err != nil {
+			return "", fmt.Errorf("--review-of %q: %w", author, err)
+		}
+		return ModelFamily(opt), nil
+	}
+	switch s {
+	case "claude", "anthropic":
+		return "anthropic", nil
+	case "codex", "openai", "gpt":
+		return "openai", nil
+	case "google", "gemini":
+		return "google", nil
+	case "grok", "xai":
+		return "xai", nil
+	case "agy":
+		return "", fmt.Errorf("--review-of %q: agy runs several model families; pass agy:<model> (or google/gemini)", author)
+	default:
+		return "", fmt.Errorf("unknown --review-of %q, want claude, codex, gemini, or agent:model", author)
+	}
+}
+
+// ResolveReviewer picks the highest-ranked allowed reviewer whose ModelFamily differs from r.Author and whose quota pool
+// meets r.MinRemainingPct (or the least-depleted pool when all candidate pools are below threshold).
+func ResolveReviewer(r ReviewRequest) (Result, error) {
+	authorFam, err := AuthorFamily(r.Author)
+	if err != nil {
+		return Result{}, err
+	}
+	allowed, err := Allowed(r.Agents)
+	if err != nil {
+		return Result{}, err
+	}
+	base := r.Options
+	if base == nil {
+		base = ReviewOptions
+	}
+	var opts []Option
+	for _, o := range base {
+		if slices.Contains(allowed, o.Agent) && ModelFamily(o) != authorFam {
+			opts = append(opts, o)
+		}
+	}
+	if len(opts) == 0 {
+		return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s (project allows %s; add another agent to projects.toml)",
+			r.Author, strings.Join(allowed, ", "))
+	}
+	res := Result{
+		Kind:    "review-of:" + authorFam,
+		Allowed: allowed,
+		What:    "cross-model review for " + authorFam + " code",
+	}
+	applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.Now)
+	return res, nil
+}
+
+// Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows (and above
+// quota threshold when Quota is provided); else the first allowed option matching each one given (no --agent: the pick's
+// agent; no --agent or --model: the pick's model). One outside the row needs an override's reason, and starts with the
+// flags given, the rest from the row's first option of that agent (none in the row: --model is needed, but for grok,
+// which takes none). A --model that is another agent's is refused, and so is an agent the project doesn't allow,
+// override or not.
 func Resolve(r Request) (Result, error) {
-	i := slices.IndexFunc(Table, func(row Row) bool { return row.Kind == r.Kind })
+	table := r.Table
+	if table == nil {
+		table = Table
+	}
+	i := slices.IndexFunc(table, func(row Row) bool { return row.Kind == r.Kind })
 	if i < 0 {
 		return Result{}, fmt.Errorf("unknown --kind %q, want %s", r.Kind, strings.Join(Kinds(), ", "))
 	}
-	row := Table[i]
+	row := table[i]
 	allowed, err := Allowed(r.Agents)
 	if err != nil {
 		return Result{}, err
@@ -136,20 +314,28 @@ func Resolve(r Request) (Result, error) {
 			opts = append(opts, o)
 		}
 	}
-	res := Result{Kind: r.Kind, Pick: opts[0], Start: opts[0], Alternatives: opts[1:], Allowed: allowed, What: row.What}
+	if len(opts) == 0 {
+		return Result{}, fmt.Errorf("the %s row has no option allowed by this project (%s)", r.Kind, strings.Join(allowed, ", "))
+	}
+
+	defaultPick := opts[0]
+	res := Result{Kind: r.Kind, Allowed: allowed, What: row.What}
+	skippedByIndex := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.Now)
+
 	if r.Agent == "" && r.Model == "" && r.Effort == "" {
 		if r.Override != "" {
 			return Result{}, fmt.Errorf("--override goes with --agent, --model or --effort outside the %s row", r.Kind)
 		}
 		return res, nil
 	}
-	given := Option{Agent: cmp.Or(r.Agent, res.Pick.Agent), Model: r.Model, Effort: r.Effort}
-	if other := modelAgent(r.Model); other != "" && other != given.Agent {
+	// Resolve omitted --agent / --effort-only model against the unfiltered row default (defaultPick) so flag parsing
+	// never flips meaning with transient quota.
+	given := Option{Agent: cmp.Or(r.Agent, defaultPick.Agent), Model: r.Model, Effort: r.Effort}
+	if other := modelAgent(table, r.Model); other != "" && other != given.Agent {
 		return Result{}, fmt.Errorf("--model %s is %s's, not %s's: pass --agent %s", r.Model, other, given.Agent, other)
 	}
-	// --effort alone keeps the pick's model: never a model switch the flags don't name
 	if r.Agent == "" && r.Model == "" {
-		given.Model = res.Pick.Model
+		given.Model = defaultPick.Model
 	}
 	match := slices.IndexFunc(opts, func(o Option) bool {
 		return o.Agent == given.Agent && (given.Model == "" || o.Model == given.Model) && (r.Effort == "" || o.Effort == r.Effort)
@@ -159,6 +345,9 @@ func Resolve(r Request) (Result, error) {
 		return Result{}, fmt.Errorf("%s is inside the %s row: drop --override", opts[match], r.Kind)
 	case match >= 0:
 		res.Start = opts[match]
+		if sk, ok := skippedByIndex[match]; ok && res.QuotaNote == "" {
+			res.QuotaNote = fmt.Sprintf("chosen option %s is below quota threshold (%s)", res.Start, sk.Reason)
+		}
 		return res, nil
 	case r.Override == "":
 		return Result{}, fmt.Errorf("%s is outside the %s row for this project (%s): pick one of them, or pass --override \"<why>\"",
@@ -178,9 +367,66 @@ func Resolve(r Request) (Result, error) {
 	return res, nil
 }
 
+func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRemainingPct float64, now time.Time) map[int]SkippedOption {
+	if quota == nil || minRemainingPct < 0 {
+		res.Pick = opts[0]
+		res.Start = opts[0]
+		res.Alternatives = opts[1:]
+		return nil
+	}
+	minPct := minRemainingPct
+	if minPct == 0 {
+		minPct = DefaultMinRemainingPct
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	var healthy []Option
+	skippedByIndex := make(map[int]SkippedOption)
+	for idx, o := range opts {
+		pool := Pool(o.Agent, o.Model)
+		if pct, known := quota.Remaining(pool, now); known && pct < minPct {
+			sk := SkippedOption{
+				Option: o,
+				Pool:   pool,
+				Pct:    pct,
+				Reason: fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct),
+			}
+			res.Skipped = append(res.Skipped, sk)
+			skippedByIndex[idx] = sk
+			continue
+		}
+		healthy = append(healthy, o)
+	}
+	if len(healthy) > 0 {
+		res.Pick = healthy[0]
+		res.Start = healthy[0]
+		res.Alternatives = healthy[1:]
+		return skippedByIndex
+	}
+	// All allowed options are below threshold: pick the highest known remaining % (ties broken by row order).
+	bestIdx := 0
+	bestPct := skippedByIndex[0].Pct
+	for idx := 1; idx < len(opts); idx++ {
+		if pct := skippedByIndex[idx].Pct; pct > bestPct {
+			bestPct = pct
+			bestIdx = idx
+		}
+	}
+	res.Pick = opts[bestIdx]
+	res.Start = opts[bestIdx]
+	for idx, o := range opts {
+		if idx != bestIdx {
+			res.Alternatives = append(res.Alternatives, o)
+		}
+	}
+	res.QuotaNote = fmt.Sprintf("all allowed options below %.0f%% remaining quota; falling back to %s (%.0f%%)", minPct, res.Pick, bestPct)
+	return skippedByIndex
+}
+
 // modelAgent is the agent whose table options name model, "" for none.
-func modelAgent(model string) string {
-	for _, row := range Table {
+func modelAgent(table []Row, model string) string {
+	for _, row := range table {
 		if i := slices.IndexFunc(row.Options, func(o Option) bool { return o.Model == model }); i >= 0 {
 			return row.Options[i].Agent
 		}

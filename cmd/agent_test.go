@@ -95,7 +95,7 @@ func TestAgentArgs(t *testing.T) {
 		{[]string{"agent", "start", "app", "a", "b"}, "accepts between 0 and 2 arg(s), received 3"},
 		{[]string{"agent", "start", "app", "fix-2", "--from", "app-fix"}, "--from takes no <project> or [worktree]: the new session takes app-fix's"},
 		{[]string{"agent", "start", "app", "--from", "app-fix"}, "--from takes no <project> or [worktree]: the new session takes app-fix's"},
-		{[]string{"agent", "start", "--from", "app-fix", "--agent", "codex"}, "--from starts a fresh Claude, not --agent codex"},
+		{[]string{"agent", "start", "--from", "app-fix", "--agent", "codex", "--effort", "minimal"}, `unknown --effort "minimal", want low, medium, high, xhigh, max, ultra`},
 		{[]string{"agent", "start", "--from", "app-fix", "--effort", "ultra"}, `unknown --effort "ultra", want low, medium, high, xhigh, max`},
 		{[]string{"agent", "start", "--from", "app-fix", "--model", "a b"}, `invalid --model "a b", want a model alias or id`},
 		{[]string{"agent", "close"}, "accepts 1 arg(s), received 0"},
@@ -107,7 +107,7 @@ func TestAgentArgs(t *testing.T) {
 		{[]string{"agent", "start", "app", "--model", "son net"}, `invalid --model "son net", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--model", "a\tb"}, `invalid --model "a\tb", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--agent", "agy", "--effort", "ultra"}, `unknown --effort "ultra", want low, medium, high, xhigh, max`},
-		{[]string{"agent", "start", "--from", "app-fix", "--agent", "agy"}, "--from starts a fresh Claude, not --agent agy"},
+		{[]string{"agent", "start", "--from", "app-fix", "--agent", "grok", "--effort", "low"}, "--model and --effort only apply to Claude, Codex and agy, not --agent grok"},
 		{[]string{"agent", "start", "app", "--agent", "codex", "--effort", "minimal"}, `unknown --effort "minimal", want low, medium, high, xhigh, max, ultra`},
 		{[]string{"agent", "start", "app", "--agent", "codex", "--model", "-x"}, `invalid --model "-x", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--agent", "grok", "--effort", "low"}, "--model and --effort only apply to Claude, Codex and agy, not --agent grok"},
@@ -312,6 +312,20 @@ func TestCodexHooked(t *testing.T) {
 }
 
 func TestAgentKind(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	cacheDir := filepath.Join(stateDir, "dev")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Seed fresh quota cache so TestAgentPick stays independent of live agy usage / codex rollouts.
+	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":90,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		time.Now().UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	withConfig(t, `[[project]]
 name = "app"
 path = "/app"
@@ -328,27 +342,60 @@ agents = ["codex:drafts"]
 		project, want string
 	}{
 		{"app", "scoped-code: claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n  app allows claude\n"},
-		{"pilot", "scoped-code: codex gpt-6.2-sol medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-			"  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  pilot allows claude, codex, agy\n"},
+		{"pilot", "scoped-code: agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  alternative: codex gpt-6.2-sol medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  alternative: agy claude-opus-5-5-medium\n  pilot allows claude, codex, agy\n"},
 	} {
 		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
 			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
 		}
 	}
+
+	// Low agy-gemini quota falls back to codex unless --no-quota is passed.
+	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":3,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		time.Now().UTC().Format(time.RFC3339),
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outLow, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
+	wantLow := "scoped-code: codex gpt-6.2-sol medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+		"  alternative: claude sonnet medium\n  alternative: agy claude-opus-5-5-medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
+	if err != nil || outLow != wantLow {
+		t.Errorf("pick low quota = %q, %v; want %q", outLow, err, wantLow)
+	}
+	outNoQ, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code", "--no-quota")
+	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code: agy gemini-4-neon-medium ") {
+		t.Errorf("pick --no-quota = %q, %v", outNoQ, err)
+	}
+	revOut, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--no-quota")
+	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.2-astra high") {
+		t.Errorf("pick --review-of claude = %q, %v", revOut, err)
+	}
+	revJSON, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "agy:gemini-4-neon-medium", "--no-quota", "--json")
+	if err != nil || !strings.Contains(revJSON, `"kind": "review-of:google"`) {
+		t.Errorf("pick --review-of agy:gemini-4-neon-medium --json = %q, %v", revJSON, err)
+	}
+
 	for _, tt := range []struct {
 		args []string
 		err  string
 	}{
-		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" not set`},
+		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
+		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
+		{[]string{"agent", "pick", "pilot", "--review-of", "agy"}, `pilot: --review-of "agy": agy runs several model families; pass agy:<model>`},
+		{[]string{"agent", "pick", "app", "--review-of", "claude"}, `app: no allowed cross-model reviewer`},
 		{[]string{"agent", "pick", "nope", "--kind", "feature"}, `unknown project "nope": not in `},
 		{[]string{"agent", "pick", "vendor", "--kind", "feature"}, `vendor: agents entry "codex:drafts": drafts mode isn't in dev yet`},
+		{[]string{"agent", "start", "app", "--agent", "codex"}, "app: the project doesn't allow codex"},
+		{[]string{"agent", "start", "app", "--agent", "agy"}, "app: the project doesn't allow agy"},
 		{[]string{"agent", "start", "app", "--kind", "chores"}, `app: unknown --kind "chores"`},
 		{[]string{"agent", "start", "app", "--kind", "scoped-code", "--agent", "codex"}, "app: the project doesn't allow codex"},
 		{[]string{"agent", "start", "app", "--kind", "scoped-code", "--agent", "codex", "--override", "user asked"}, "app: the project doesn't allow codex"},
-		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--model", "gpt-6.2-astra"}, "pilot: codex gpt-6.2-astra is outside the scoped-code row"},
+		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--model", "gpt-6.2-astra"}, "pilot: --model gpt-6.2-astra is codex's, not agy's: pass --agent codex"},
+		{[]string{"agent", "start", "pilot", "--kind", "scoped-code", "--agent", "codex", "--model", "gpt-6.2-astra"}, "pilot: codex gpt-6.2-astra is outside the scoped-code row"},
 		{[]string{"agent", "start", "app", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},
 		{[]string{"agent", "start", "app", "--kind", ""}, "--kind needs a kind: people-text, feature"},
-		{[]string{"agent", "start", "--from", "app-fix", "--kind", "feature", "--effort", "ultra", "--override", "x"}, `unknown --effort "ultra", want low, medium, high, xhigh, max`},
+		{[]string{"agent", "start", "--from", "app-fix", "--kind", "feature", "--effort", "bogus", "--override", "x"}, `unknown --effort "bogus", want low, medium, high, xhigh, max, ultra`},
 		{[]string{"agent", "start", "app", "--item", "-1"}, "--item -1: want a to do item's number"},
 		{[]string{"agent", "start", "app", "--kind", "feature", "--model", "fable", "--override", " "}, `--override "<why>" goes with --kind, and needs a reason`},
 		{[]string{"agent", "start", "--from", "app-fix", "--override", "why"}, `--override "<why>" goes with --kind, and needs a reason`},

@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,7 +109,8 @@ func TestAgentStartFrom(t *testing.T) {
 		{"shared", nil, "❌ another session has a pane in " + filepath.Join(root, ".claude", "worktrees", "shared") + "\n"},
 		{"parent", nil, "❌ parent still has workers (child): it closes them first\n"},
 		{"repo-fix", []string{"repo", "fix-2"}, "❌ --from takes no <project> or [worktree]: the new session takes repo-fix's\n"},
-		{"repo-fix", []string{"--agent", "codex"}, "❌ --from starts a fresh Claude, not --agent codex\n"},
+		{"repo-fix", []string{"--agent", "codex"}, "❌ repo: the project doesn't allow codex (its agents entry in projects.toml allows claude)\n"},
+		{"repo-fix", []string{"--kind", "feature", "--effort", "ultra", "--override", "x"}, "❌ unknown --effort \"ultra\", want low, medium, high, xhigh, max\n"},
 	} {
 		out, errOut, status := devAgent(env, "", append([]string{"start", "--from", tc.name, "--timeout", "30s"}, tc.args...)...)
 		check(t, "start --from "+tc.name+" "+strings.Join(tc.args, " "), status+" "+out+errOut, "1 "+tc.want)
@@ -200,6 +202,36 @@ func TestAgentStartFrom(t *testing.T) {
 		t.Fatalf("❌ retry: exit %s, %v: %q %q", status, err, out, errOut)
 	}
 	check(t, "retry", late["path"]+" "+late["branch"]+" "+late["started_by"], filepath.Join(root, ".claude", "worktrees", "late")+" late coord")
+
+	// Cross-model --from takeover onto agy (on a project allowing agy): runs trust & AgyReady and cleans up old worker.
+	_ = os.Remove(filepath.Join(stubs, "agy"))
+	agyStub(t, stubs)
+	crossRepo := newRepo(t, "", "")
+	writeFile(t, filepath.Join(crossRepo, ".agents/hooks.json"), `{"dev": {"PreInvocation": [{"type": "command", "command": "dev state --agy working"}], "Stop": [{"type": "command", "command": "dev state --agy idle"}]}}`)
+	git(t, crossRepo, "add", ".agents")
+	git(t, crossRepo, "commit", "-qm", "agy hooks")
+	git(t, crossRepo, "push", "-q", "origin", "main")
+	crossWt := filepath.Join(crossRepo, ".claude", "worktrees", "xover")
+	git(t, crossRepo, "worktree", "add", "-q", "-b", "xover", crossWt, "origin/main")
+	d.T("new-session", "-d", "-s", "crossRepo-xover", "-c", crossWt, sleeper(t, "claude"))
+	xPane := d.T("display", "-t", "=crossRepo-xover:", "-p", "#{pane_id}")
+	waitFor(t, "xover claude running", func() bool { return d.T("display", "-t", xPane, "-p", "#{pane_current_command}") == "claude" })
+	d.T("set-option", "-t", "=crossRepo-xover:", "@project", "crossRepo")
+	d.T("set-option", "-t", "=crossRepo-xover:", "@dev_started_by", coordID)
+	d.T("set-option", "-p", "-t", xPane, "@agent_cmd", "claude")
+	d.T("set-option", "-p", "-t", xPane, "@agent_state", "idle")
+	d.T("set-option", "-p", "-t", xPane, "@agent_session", "old-xover-id")
+	crossEnv := d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "crossRepo", crossRepo, "agy"))...)
+	crossEnv = append(crossEnv, "TMUX_PANE="+d.T("display", "-t", "=coord:", "-p", "#{pane_id}"))
+	out, errOut, status = devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--json", "--timeout", "30s")
+	if status != "0" {
+		t.Fatalf("❌ cross-model --from agy: exit %s: %s %s", status, out, errOut)
+	}
+	var crossGot map[string]any
+	if err := json.Unmarshal([]byte(out), &crossGot); err != nil {
+		t.Fatalf("❌ cross-model --from json: %v: %s", err, out)
+	}
+	check(t, "cross-model takeover onto agy", fmt.Sprint(crossGot["agent"], " ", crossGot["state"], " ", crossGot["model"]), "Agy idle gemini-3.8-flash-high")
 }
 
 // runDev runs dev args with env and stdin and returns stdout, stderr and the exit status.

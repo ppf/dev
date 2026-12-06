@@ -24,7 +24,7 @@ question, pick or own whose text went to the same boss within 10 minutes is refu
 
 func newAgentMessageCmd() *cobra.Command {
 	var fyi bool
-	var kind, words, command string
+	var kind, words, command, approvalID string
 	cmd := &cobra.Command{
 		Use:   "message <boss> <text>",
 		Short: "Send another boss (or the manager, once it runs) a message, starting a thread; prints its id",
@@ -35,7 +35,7 @@ From the manager --kind is needed, as for dev agent prompt.
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, args[1], true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, args[1], true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				// Before storing: a refusal doesn't count against the caps
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
 					return msg, b, err
@@ -53,12 +53,13 @@ From the manager --kind is needed, as for dev agent prompt.
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	return cmd
 }
 
 func newAgentReplyCmd() *cobra.Command {
 	var more, done bool
-	var kind, words, command string
+	var kind, words, command, approvalID string
 	cmd := &cobra.Command{
 		Use:   "reply <id> <text>",
 		Short: "Reply to a message (m12) in its thread, to the thread's other boss; prints the reply's id",
@@ -73,7 +74,7 @@ as for dev agent prompt.
 				return errors.New("--done=false: use --more to keep the thread open")
 			}
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, args[1], false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, args[1], false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				msg, err = s.Reply(from, args[0], args[1], !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
 						return "", err
@@ -90,6 +91,7 @@ as for dev agent prompt.
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	return cmd
 }
 
@@ -128,7 +130,7 @@ func send(out io.Writer, c *tmux.Client, post func(s inbox.Messages, from string
 // reached the boss's inbox is recorded, else the pick the gate claimed goes back. gate gives the text to store: a
 // hand-on of work with the boss's list state appended. thread: a new thread, refused when it repeats the manager's
 // recent send (handOn.resent); a reply answers its own message, the manager's once in a thread it didn't start.
-func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, text string, thread bool, post func(s inbox.Messages, from string, now time.Time, gate func(boss string) (string, error)) (inbox.Msg, inbox.Boss, error)) error {
+func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, approvalID, text string, thread bool, post func(s inbox.Messages, from string, now time.Time, gate func(boss string) (string, error)) (inbox.Msg, inbox.Boss, error)) error {
 	// Before the gate claims a pick or anything is stored
 	if err := inbox.CheckText(text); err != nil {
 		return err
@@ -136,7 +138,7 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, text
 	var g *handOn
 	gate := func(boss string) (string, error) {
 		var err error
-		if g, err = gateHandOn(c, kind, words, command, boss, text); err != nil {
+		if g, err = gateHandOnWithApproval(c, kind, words, command, approvalID, boss, text); err != nil {
 			return "", err
 		}
 		if thread {

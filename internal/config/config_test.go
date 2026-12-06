@@ -44,6 +44,26 @@ func TestStateDir(t *testing.T) {
 	}
 }
 
+func TestMemoryDir(t *testing.T) {
+	for xdg, want := range map[string]string{"/xdg": "/xdg/dev/memory", "": "/home/u/.config/dev/memory"} {
+		t.Setenv("HOME", "/home/u")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		if got, err := MemoryDir(); err != nil || got != want {
+			t.Errorf("XDG_CONFIG_HOME=%q: MemoryDir = %q, %v; want %q", xdg, got, err, want)
+		}
+	}
+}
+
+func TestClaudeConfigDir(t *testing.T) {
+	for claudeDir, want := range map[string]string{"/custom/claude": "/custom/claude", "": "/home/u/.claude"} {
+		t.Setenv("HOME", "/home/u")
+		t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
+		if got, err := ClaudeConfigDir(); err != nil || got != want {
+			t.Errorf("CLAUDE_CONFIG_DIR=%q: ClaudeConfigDir = %q, %v; want %q", claudeDir, got, err, want)
+		}
+	}
+}
+
 func TestLoad(t *testing.T) {
 	reserved := []string{"list", "sidebar"}
 	tests := []struct {
@@ -64,8 +84,9 @@ description = "Zeta"
 name = "alpha"
 path = "/a"
 agents = ["codex", "agy"]
+share_memory = true
 `,
-			want: []Project{{Name: "zeta", Path: "~/z", Description: "Zeta"}, {Name: "alpha", Path: "/a", Agents: []string{"codex", "agy"}}},
+			want: []Project{{Name: "zeta", Path: "~/z", Description: "Zeta"}, {Name: "alpha", Path: "/a", Agents: []string{"codex", "agy"}, ShareMemory: true}},
 		},
 		{name: "empty file", toml: "", want: nil},
 		{name: "missing name", toml: "[[project]]\npath = \"/a\"\n", wantErr: "project #1 has no name"},
@@ -268,5 +289,43 @@ func TestManagerAutoCompact(t *testing.T) {
 	}
 	if got, err := ManagerAutoCompact(filepath.Join(t.TempDir(), "projects.toml")); got != DefaultManagerAutoCompact || err != nil {
 		t.Errorf("no file: %d, %v", got, err)
+	}
+}
+
+func TestSelectorConfig(t *testing.T) {
+	project := "[[project]]\nname = \"a\"\npath = \"/a\"\n"
+	if got, err := Selector(filepath.Join(t.TempDir(), "missing.toml")); err != nil || got.MinRemainingPct != nil || got.Order != nil {
+		t.Fatalf("missing file = %+v, %v", got, err)
+	}
+	if got, err := Selector(write(t, "unset.toml", project)); err != nil || got.MinRemainingPct != nil || got.Order != nil {
+		t.Fatalf("unset = %+v, %v", got, err)
+	}
+	valid := `[selector]
+min_remaining_pct = 15
+
+[selector.order]
+scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"]
+
+` + project
+	got, err := Selector(write(t, "valid.toml", valid))
+	if err != nil {
+		t.Fatalf("valid err = %v", err)
+	}
+	if got.MinRemainingPct == nil || *got.MinRemainingPct != 15 {
+		t.Fatalf("MinRemainingPct = %v, want 15", got.MinRemainingPct)
+	}
+	wantOrder := map[string][]string{"scoped-code": {"agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"}}
+	if !reflect.DeepEqual(got.Order, wantOrder) {
+		t.Fatalf("Order = %+v, want %+v", got.Order, wantOrder)
+	}
+	for name, content := range map[string]string{
+		"unknown key":                     "[selector]\nfoo = 1\n" + project,
+		"negative min_remaining_pct":      "[selector]\nmin_remaining_pct = -1\n" + project,
+		"over 100 min_remaining_pct":      "[selector]\nmin_remaining_pct = 101\n" + project,
+		"manager_autocompact in selector": "[selector]\nmanager_autocompact = 200000\n" + project,
+	} {
+		if _, err := Selector(write(t, "bad.toml", content)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
 	}
 }

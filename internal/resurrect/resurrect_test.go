@@ -95,7 +95,7 @@ func TestSave(t *testing.T) {
 	// recorded session, %3 holds a crashed one's leftover, %4 a Claude without a session yet. boss-p's
 	// panes carry their roles (its window 1 also linked into linked as window 6, listed first), plain's
 	// previews-marked pane doesn't make it a boss, and boss-old (made before the roles) has none. hidden's %5 runs
-	// agy with its conversation recorded: not a Claude one to resume.
+	// agy with its conversation recorded (%5) is saved alongside Claude panes (%2, %7).
 	// boss-p's coordinator holds a planned wait
 	pane := func(session, id, window, index, command, agentCmd, agentID, role string) string {
 		until, reason := "", ""
@@ -124,7 +124,7 @@ func TestSave(t *testing.T) {
 				":started_by\tw-name\tboss-p\n:started_by\tw-old\tboss-p\n:started_by\tw-out\tboss-p\toutside\n" +
 				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\tcodex\n" +
 				":agent\tdevt\t1.2\tclaude\ts1\t/t/s1.jsonl\t/repo\n:agent\tboss-p\t1.2\tclaude\tb1\t/t/b1.jsonl\t/repo\n" +
-				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n",
+				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n:agent\thidden\t1.2\tagy\ta1\t/t/a1.jsonl\t/repo\n",
 		},
 		{
 			name:     "list-sessions failure keeps the old file",
@@ -745,6 +745,16 @@ func TestRestoreAgents(t *testing.T) {
 			want:    slices.Concat([]string{procs}, warned("@resurrect-processes restarts claude, agents not resumed: remove its claude entry")),
 		},
 		{
+			name:  "agy worker resumes with export DEV_AGENT=agy and model",
+			state: line("devt", "agy", "a1", transcript, "/repo") + ":started_with\tdevt\tgemini-4-neon-medium\t\n",
+			replies: with(map[string]any{
+				"send-keys -t %2 -l export DEV_AGENT=agy && 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium'; export DEV_AGENT= ; send-keys -t %2 Enter": "",
+				"has-session -t =devt":                                 "",
+				"set-option -t =devt: @dev_model gemini-4-neon-medium": "",
+			}),
+			want: []string{procs, slotQuery("devt"), "send-keys -t %2 -l export DEV_AGENT=agy && 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium'; export DEV_AGENT= ; send-keys -t %2 Enter", "has-session -t =devt", "set-option -t =devt: @dev_model gemini-4-neon-medium"},
+		},
+		{
 			name:    "resurrect restarting every process",
 			state:   line("devt", "claude", "s1", transcript, "/repo"),
 			replies: with(map[string]any{procs: ":all:\n"}),
@@ -870,32 +880,38 @@ func TestRestoreBoss(t *testing.T) {
 				devtSlot:               "zsh" + tmux.Sep + "%2" + tmux.Sep + "/repo\n",
 				send("%2", devtResume): "",
 			}),
-			want: append(queried, "adopt boss-p %7 %8 [--resume b1]", procs, devtSlot, send("%2", devtResume)),
+			want: append(queried, "adopt boss-p %7 %8 claude [--resume b1]", procs, devtSlot, send("%2", devtResume)),
 		},
 		{
 			name:    "a Codex boss isn't restarted, visibly: its shells stay",
 			state:   ":boss\tboss-p\t1.2\t1.3\tcodex\n",
 			replies: slots,
-			want:    append([]string{"has-session -t =boss-p"}, warned("boss-p: a codex boss, not restarted (dev restarts only Claude bosses): kill the session, then dev boss p --agent codex")...),
+			want:    append([]string{"has-session -t =boss-p"}, warned("boss-p: a codex boss, not restarted (dev restarts only Claude and agy bosses): kill the session, then dev boss p --agent codex")...),
+		},
+		{
+			name:    "an agy boss resumes its conversation and model",
+			state:   ":boss\tboss-p\t1.2\t1.3\tagy\n:agent\tboss-p\t1.2\tagy\ta1\t" + transcript + "\t/repo\n:started_with\tboss-p\tgemini-4-hydrogen-medium\t\n",
+			replies: with(map[string]any{"set-option -p -t %7 @dev_agy_init resumed:a1": "", "set-option -t =boss-p: @dev_model gemini-4-hydrogen-medium": ""}),
+			want:    append(queried, "adopt boss-p %7 %8 agy [--resume a1 --model gemini-4-hydrogen-medium]", "set-option -p -t %7 @dev_agy_init resumed:a1", "has-session -t =boss-p", "set-option -t =boss-p: @dev_model gemini-4-hydrogen-medium"),
 		},
 		{
 			name:    "a coordinator without a recorded conversation starts fresh",
 			state:   boss,
 			replies: slots,
-			want:    append(queried, "adopt boss-p %7 %8 []"),
+			want:    append(queried, "adopt boss-p %7 %8 claude []"),
 		},
 		{
 			name:    "a coordinator started with a model and effort resumes with the effort, which a resume doesn't keep",
 			state:   boss + coordinator(transcript, "/repo") + ":started_with\tboss-p\topus\tmedium\n",
 			replies: with(map[string]any{"set-option -t =boss-p: @dev_model opus ; set-option -t =boss-p: @dev_effort medium": ""}),
-			want: append(queried, "adopt boss-p %7 %8 [--resume b1 --effort medium]", "has-session -t =boss-p",
+			want: append(queried, "adopt boss-p %7 %8 claude [--resume b1 --effort medium]", "has-session -t =boss-p",
 				"set-option -t =boss-p: @dev_model opus ; set-option -t =boss-p: @dev_effort medium"),
 		},
 		{
 			name:    "a fresh one starts with both again",
 			state:   boss + ":started_with\tboss-p\topus\tmedium\n",
 			replies: with(map[string]any{"set-option -t =boss-p: @dev_model opus ; set-option -t =boss-p: @dev_effort medium": ""}),
-			want: append(queried, "adopt boss-p %7 %8 [--model opus --effort medium]", "has-session -t =boss-p",
+			want: append(queried, "adopt boss-p %7 %8 claude [--model opus --effort medium]", "has-session -t =boss-p",
 				"set-option -t =boss-p: @dev_model opus ; set-option -t =boss-p: @dev_effort medium"),
 		},
 		{
@@ -912,13 +928,13 @@ func TestRestoreBoss(t *testing.T) {
 			name:    "its transcript gone",
 			state:   boss + coordinator(transcript+".gone", "/repo"),
 			replies: slots,
-			want:    slices.Concat(queried, fresh, []string{"adopt boss-p %7 %8 []"}),
+			want:    slices.Concat(queried, fresh, []string{"adopt boss-p %7 %8 claude []"}),
 		},
 		{
 			name:    "its pane back in another directory",
 			state:   boss + coordinator(transcript, "/elsewhere"),
 			replies: slots,
-			want:    slices.Concat(queried, fresh, []string{"adopt boss-p %7 %8 []"}),
+			want:    slices.Concat(queried, fresh, []string{"adopt boss-p %7 %8 claude []"}),
 		},
 		{
 			name:  "the previews slot not a bare shell: the coordinator resumes as a plain agent",
@@ -944,7 +960,7 @@ func TestRestoreBoss(t *testing.T) {
 			state:    "devt\tp\t\n" + boss,
 			replies:  with(map[string]any{"has-session -t =devt": "", "set-option -t =devt: @project p": "", "list-windows -t =devt:": ""}),
 			adoptErr: &tmux.Error{Stderr: "can't find pane: %7", Err: errors.New("exit status 1")},
-			want: slices.Concat(queried, []string{"adopt boss-p %7 %8 []"}, warned("boss-p: boss failed: can't find pane: %7"),
+			want: slices.Concat(queried, []string{"adopt boss-p %7 %8 claude []"}, warned("boss-p: boss failed: can't find pane: %7"),
 				[]string{"has-session -t =devt", "set-option -t =devt: @project p", "list-windows -t =devt:"}),
 			wantErr: true,
 		},
@@ -952,7 +968,7 @@ func TestRestoreBoss(t *testing.T) {
 			name:    "a boss with no project keeps none",
 			state:   "boss-p\t\t\n" + boss,
 			replies: with(map[string]any{"list-windows -t =boss-p:": ""}),
-			want:    append(queried, "adopt boss-p %7 %8 []", "has-session -t =boss-p", "list-windows -t =boss-p:"),
+			want:    append(queried, "adopt boss-p %7 %8 claude []", "has-session -t =boss-p", "list-windows -t =boss-p:"),
 		},
 	}
 	for _, tt := range tests {
@@ -962,8 +978,8 @@ func TestRestoreBoss(t *testing.T) {
 			maps.Copy(replies, tt.replies)
 			f := &fakeServer{replies: replies}
 			stubEnsure(t, f, nil)
-			adoptBoss = func(_ *tmux.Client, session, claude, previews string, resume []string) error {
-				f.calls = append(f.calls, fmt.Sprintf("adopt %s %s %s %v", session, claude, previews, resume))
+			adoptBoss = func(_ *tmux.Client, session, claude, previews, kind string, resume []string) error {
+				f.calls = append(f.calls, fmt.Sprintf("adopt %s %s %s %s %v", session, claude, previews, kind, resume))
 				return tt.adoptErr
 			}
 			t.Cleanup(func() { adoptBoss = herd.Adopt })

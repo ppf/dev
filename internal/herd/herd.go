@@ -3,6 +3,7 @@
 package herd
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -174,7 +175,8 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`A release's restart is one item per list, its text bumped per release (dev todo add --replaces <n>), never a second one. ` +
 	`A worker whose merge conditions include a Codex review (unless the project's rules or the user's pick require it before any merge) that hits a usage limit doesn't wait (its brief says so): it merges with every other condition met and owes the review, ` +
 	`an item "Codex review owed: PR #<n>" on your list until it ran; a release and its ask name those still open. ` +
-	`A contract for an open design choice may carry an optional Approaches section: 3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk, the pick and what would move it to a bolder one; ask about it only when the pick is costly.`
+	`A contract for an open design choice may carry an optional Approaches section: 3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk, the pick and what would move it to a bolder one; ask about it only when the pick is costly. ` +
+	`Shared project memory lives in $XDG_CONFIG_HOME/dev/memory/<project> (default ~/.config/dev/memory/<project>; CLI: dev memory list/show/search/set/context; bosses write durable notes with dev memory set; Codex and agy workers receive automatic hook injection when share_memory = true in projects.toml).`
 
 // settleLists is the line between settling an ask and asking it, by example, in the boss's and the manager's prompts.
 const settleLists = `Settle: rebuild a local dev server, which test key a demo container uses, a workspace or a single file ` +
@@ -323,7 +325,8 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`"$(date +%F' '%H:%M) manager user-caught <what>" with echo to ~/.local/state/dev/design/trial/tally.log, or "manager bad-relay <what>" ` +
 	`the same way. No advisor tool: skip this. ` +
 	`Claim nothing about a list, count or state before reading it in the same turn, write no "nothing clashes" or "no conflict" line without the list output (after a hand-on, cite dev's list block), and don't echo fyi/done acks to the user unless they carry news. Keep replies short: a roll-up names what finished, what waits on the user (boss, item, recommended option) and what ` +
-	`is running. Anything written for others follows the user's writing rules; where they set none: short, concise, clear.`
+	`is running. Anything written for others follows the user's writing rules; where they set none: short, concise, clear. ` +
+	`Your own memory scope in dev memory is manager (never read a project's memory scope).`
 
 // OwnLines heads the manager's own lines in a brief of work, below the user's quoted words.
 const OwnLines = "Manager's lines (not the user's words):"
@@ -465,6 +468,13 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 	if err != nil {
 		return "", err
 	}
+	var agyPrompt string
+	if kind == agent.Agy {
+		agyPrompt, err = writePrompt(session, kind)
+		if err != nil {
+			return "", err
+		}
+	}
 	width, height := open.ClientSize(c)
 	target := tmux.SessionTarget(session)
 	run := func(args ...string) string {
@@ -480,8 +490,11 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}"}, coordinator...)...)
 	claude = strings.TrimSpace(claude)
 	run("set-option", "-t", target, OptHerd, "1")
-	if kind == agent.Codex {
+	if kind != "" && kind != agent.Claude {
 		run("set-option", "-t", target, OptAgent, kind)
+	}
+	if agyPrompt != "" {
+		run("set-option", "-p", "-t", claude, inbox.OptAgyPrompt, agyPrompt)
 	}
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
@@ -501,9 +514,9 @@ func tmuxQuote(s string) string {
 }
 
 // Adopt makes session, restored with bare shells in its coordinator and previews panes, a boss again: the
-// coordinator Claude (args: claude's args resuming its conversation, and its agent.Start's) and the previews
-// replace the shells.
-func Adopt(c *tmux.Client, session, claude, previews string, args []string) error {
+// coordinator agent of kind (args: resume args and agent.Start flags) and the previews replace the shells.
+func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string) error {
+	kind = cmp.Or(kind, agent.Claude)
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -513,7 +526,7 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 	if err != nil {
 		return err
 	}
-	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), agent.Claude, args...)
+	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), kind, args...)
 	if err != nil {
 		return err
 	}
@@ -527,6 +540,20 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 	if err := bind(c, target, exe, claude, previews); err != nil {
 		return err
 	}
+	if kind != agent.Claude {
+		if _, err := c.Run("set-option", "-t", target, OptAgent, kind); err != nil {
+			return err
+		}
+	}
+	if kind == agent.Agy {
+		pPath, err := writePrompt(session, kind)
+		if err != nil {
+			return err
+		}
+		if _, err := c.Run("set-option", "-p", "-t", claude, inbox.OptAgyPrompt, pPath); err != nil {
+			return err
+		}
+	}
 	// Marked last: a half-restored boss stays a session dev boss refuses
 	_, err = c.Run("set-option", "-t", target, OptHerd, "1")
 	return err
@@ -535,7 +562,7 @@ func Adopt(c *tmux.Client, session, claude, previews string, args []string) erro
 // coordinatorCmd is the coordinator's pane command: run by tmux's default-shell as an interactive login
 // shell, as a worker's is typed into one, so claude resolves on the user's PATH, not the tmux server's. It
 // changes to dir itself: in a removed server directory tmux 3.8 starts panes there, ignoring -c. kind agent.Codex
-// starts codex (codexArgv), else claude; either with MarkerEnv set.
+// starts codex (codexArgv), agent.Agy starts agy, else claude; each with MarkerEnv set.
 func coordinatorCmd(c *tmux.Client, session, dir, kind string, args ...string) ([]string, error) {
 	// start-server: with no server yet (first boss after a reboot) the query alone fails
 	shell, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell")
@@ -564,12 +591,15 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, args ...string) (
 	if err != nil {
 		return nil, err
 	}
-	if kind == agent.Codex {
+	switch kind {
+	case agent.Codex:
 		argv, err := codexArgv(c, dir, prompt, args...)
 		if err != nil {
 			return nil, err
 		}
 		return viaLoginShell(shell, dir, kind, argv), nil
+	case agent.Agy:
+		return viaLoginShell(shell, dir, kind, append([]string{agent.Agy}, args...)), nil
 	}
 	argv, err := ptywrap.Argv(coordinatorArgv(session, exe, prompt, window, args...)...)
 	if err != nil {
@@ -617,6 +647,8 @@ func writePrompt(session, kind string) (string, error) {
 		role, prompt = "manager", managerPrompt
 	case kind == agent.Codex:
 		role, prompt = "boss-codex", coordinatorPrompt+"\n\n"+codexRules
+	case kind == agent.Agy:
+		role, prompt = "boss-agy", coordinatorPrompt+"\n\n"+agyRules
 	}
 	return writeStateFile(role, ".md", prompt)
 }

@@ -21,7 +21,7 @@ func TestHookQuestionGolden(t *testing.T) {
 		ok   bool
 	}{
 		{"claude-permission-request-ask.json", Question{Tool: AskUserQuestion, Questions: ask}, true},
-		{"claude-pretooluse-ask.json", Question{Tool: AskUserQuestion, Questions: ask}, true},
+		{"claude-pretooluse-ask.json", Question{Tool: AskUserQuestion, Nonce: "toolu_01SZeJb82Uy9BDWmPKGaHBZC", Questions: ask}, true},
 		{"claude-permission-request-bash.json", Question{Tool: "Bash", Command: "mkdir -p build/out && touch build/out/x.txt",
 			Description: "Create build/out directory and touch x.txt"}, true},
 		// The file's content is left out
@@ -51,9 +51,17 @@ func TestHookQuestionFilters(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("x", 400)
-	q, _ := HookQuestion([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"` + long + `"}}`))
-	if r := []rune(q.Command); len(r) != maxDetail || r[maxDetail-1] != '…' {
-		t.Errorf("long command kept %d runes", len(r))
+	q, _ := HookQuestion([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_use_id":"tu_123","tool_input":{"command":"` + long + `"}}`))
+	if r := []rune(q.Command); len(r) != maxDetail || r[maxDetail-1] != '…' || !q.Truncated || q.Nonce != "tu_123" {
+		t.Errorf("long command = %+v", q)
+	}
+	short, _ := HookQuestion([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}`))
+	if short.Truncated {
+		t.Errorf("short command marked truncated: %+v", short)
+	}
+	short.EnsureNonce()
+	if len(short.Nonce) != 16 {
+		t.Errorf("EnsureNonce = %q; want 16 hex chars", short.Nonce)
 	}
 }
 

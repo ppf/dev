@@ -2,6 +2,8 @@ package agent
 
 import (
 	"cmp"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -26,6 +28,8 @@ const maxDetail = 300
 // It says what the dialog asks, not whether it's still open: an auto-approved tool reports it too.
 type Question struct {
 	Tool        string `json:"tool"`
+	Nonce       string `json:"nonce,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
 	Command     string `json:"command,omitempty"`
 	File        string `json:"file,omitempty"`
 	URL         string `json:"url,omitempty"`
@@ -58,9 +62,10 @@ func (c Choice) Recommended() bool {
 // a Write's content can be huge.
 func HookQuestion(input []byte) (Question, bool) {
 	var e struct {
-		Event string `json:"hook_event_name"`
-		Tool  string `json:"tool_name"`
-		Input struct {
+		Event     string `json:"hook_event_name"`
+		Tool      string `json:"tool_name"`
+		ToolUseID string `json:"tool_use_id"`
+		Input     struct {
 			Command     string `json:"command"`
 			File        string `json:"file_path"`
 			URL         string `json:"url"`
@@ -74,15 +79,43 @@ func HookQuestion(input []byte) (Question, bool) {
 	if e.Event == "PreToolUse" && e.Tool != AskUserQuestion {
 		return Question{}, false
 	}
+	truncated := len([]rune(e.Input.Command)) > maxDetail ||
+		len([]rune(e.Input.File)) > maxDetail ||
+		len([]rune(e.Input.URL)) > maxDetail ||
+		len([]rune(e.Input.Description)) > maxDetail
 	for i := range e.Input.Questions {
 		a := &e.Input.Questions[i]
+		if len([]rune(a.Question)) > maxDetail {
+			truncated = true
+		}
 		a.Question = cut(a.Question)
 		for k := range a.Options {
+			if len([]rune(a.Options[k].Label)) > maxDetail || len([]rune(a.Options[k].Description)) > maxDetail {
+				truncated = true
+			}
 			a.Options[k].Label, a.Options[k].Description = cut(a.Options[k].Label), cut(a.Options[k].Description)
 		}
 	}
-	return Question{Tool: e.Tool, Command: cut(e.Input.Command), File: cut(e.Input.File), URL: cut(e.Input.URL),
-		Description: cut(e.Input.Description), Questions: e.Input.Questions}, true
+	return Question{
+		Tool:        e.Tool,
+		Nonce:       strings.TrimSpace(e.ToolUseID),
+		Truncated:   truncated,
+		Command:     cut(e.Input.Command),
+		File:        cut(e.Input.File),
+		URL:         cut(e.Input.URL),
+		Description: cut(e.Input.Description),
+		Questions:   e.Input.Questions,
+	}, true
+}
+
+// EnsureNonce sets a random per-dialog nonce on q when the hook payload carried no tool_use_id.
+func (q *Question) EnsureNonce() {
+	if q == nil || q.Nonce != "" {
+		return
+	}
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	q.Nonce = hex.EncodeToString(buf[:])
 }
 
 // Pick is the answer the user picked or typed for one AskUserQuestion question, with its options' labels.

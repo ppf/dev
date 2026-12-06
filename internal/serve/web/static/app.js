@@ -1,4 +1,7 @@
 'use strict';
+if (typeof location === 'object' && typeof URLSearchParams === 'function' && new URLSearchParams(location.search).get('embed') === '1') {
+  document.documentElement.classList.add('embedded');
+}
 // The phone page: reads /v1/board when /v1/events says it changed and at its pings, else every 5 s, while visible; answers, ticks and
 // starts through /v1. List content stays in memory only: no service worker; sessionStorage keeps only when this tab
 // last reloaded itself for a new version.
@@ -992,6 +995,7 @@ function item(boss, id, at) {
   }
   if (answerable(list, it)) out.push(...answerForm(list, it));
   else if (it.options?.length) out.push(el('ul', { class: 'context' }, it.options.map(option).map(c => el('li', null, c.detail ? c.label + ' — ' + c.detail : c.label))));
+  if (isHandOn(it)) out.push(el('p', { class: 'hint' }, 'Hand-on approval — answer in Manager Chat.'));
   if (desktop(list)) out.push(el('p', { class: 'hint' }, 'Answer it in its chat in the desktop app.'));
   if (state.errors[k]) out.push(el('p', { class: 'err' }, state.errors[k]));
   const acts = [], hints = [];

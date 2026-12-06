@@ -158,7 +158,8 @@ const TICKABLE = ['yours', 'starting', 'check', 'boss closed'];
 const desktop = l => l.boss.startsWith('local_');
 // own is whether the item is the user's, as todo.Own has it.
 const own = (l, it) => !it.on || (!it.session && it.on.toLowerCase() === l.boss.toLowerCase());
-const answerable = (l, it) => !desktop(l) && it.status === 'decide' && !!it.options?.length;
+const isHandOn = it => !!(it.hand_on || it.requires_manager);
+const answerable = (l, it) => !desktop(l) && !isHandOn(it) && it.status === 'decide' && !!it.options?.length;
 // startable is what todo.Start takes: a late start, else a To do card, no ask; on the manager's own list only the user's
 // (dev todo start); a closed boss's only while the manager runs, as on the tmux boards.
 const startable = (l, it, managerRuns) => !desktop(l) && (l.boss !== 'manager' || own(l, it)) && !it.options?.length && (!l.closed || !!managerRuns)

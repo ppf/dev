@@ -168,6 +168,9 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 		if a.Label == "Codex" {
 			return err == nil && screen.CodexIdle(capture), err
 		}
+		if a.Label == "Agy" {
+			return err == nil && screen.AgyInputEmpty(capture), err
+		}
 		return err == nil && InputEmpty(capture), err
 	}
 	st, err := control.ReadChecked(c, a.Pane)

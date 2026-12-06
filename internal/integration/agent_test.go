@@ -244,7 +244,7 @@ func TestAgentStart(t *testing.T) {
 	}
 	agentStub(t, stubs, "claude")
 	dir := tempDir(t)
-	env := d.scriptEnv(writeProjects(t, [2]string{"app", dir}))
+	env := d.scriptEnv(writeProjectWithAgents(t, "app", dir, "codex"))
 
 	start := func() map[string]string {
 		t.Helper()
@@ -321,7 +321,7 @@ func TestAgentStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	boss := d.T("display", "-t", "=boot:", "-p", "#{pane_id}")
-	env = append(d.scriptEnv(writeProjects(t, [2]string{"cx", tempDir(t)})), "TMUX_PANE="+boss)
+	env = append(d.scriptEnv(writeProjectWithAgents(t, "cx", tempDir(t), "codex")), "TMUX_PANE="+boss)
 	out, errOut, status = devAgent(env, "", "start", "cx", "--agent", "codex", "--json", "--timeout", "30s")
 	var cx map[string]string
 	if err := json.Unmarshal([]byte(out), &cx); err != nil || status != "0" {
@@ -337,7 +337,7 @@ func TestAgentStart(t *testing.T) {
 	if err := os.Rename(codexStub(t), filepath.Join(stubs, "codex")); err != nil {
 		t.Fatal(err)
 	}
-	env = append(d.scriptEnv(writeProjects(t, [2]string{"cm", tempDir(t)})), "TMUX_PANE="+boss)
+	env = append(d.scriptEnv(writeProjectWithAgents(t, "cm", tempDir(t), "codex")), "TMUX_PANE="+boss)
 	out, errOut, status = devAgent(env, "", "start", "cm", "--agent", "codex", "--model", "gpt-x", "--timeout", "30s")
 	check(t, "a model codex doesn't list", out+status+" "+errOut, "1 ❌ unknown --model \"gpt-x\" for codex, want one codex debug models lists: gpt-a, gpt-b\n")
 	out, errOut, status = devAgent(env, "", "start", "cm", "--agent", "codex", "--model", "gpt-b", "--effort", "ultra", "--timeout", "30s")
@@ -367,7 +367,7 @@ func TestAgentStart(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &got); err != nil || status != "0" || got["pane"] != cm["pane"] {
 		t.Errorf("a retried codex start with the same model: exit %s, %v: %q %q, want the session reused", status, err, out, errOut)
 	}
-	env = append(d.scriptEnv(writeProjects(t, [2]string{"ce", tempDir(t)})), "TMUX_PANE="+boss)
+	env = append(d.scriptEnv(writeProjectWithAgents(t, "ce", tempDir(t), "codex")), "TMUX_PANE="+boss)
 	out, errOut, status = devAgent(env, "", "start", "ce", "--agent", "codex", "--effort", "high", "--timeout", "30s")
 	check(t, "a new codex session's effort without a model", out+status+" "+errOut,
 		"1 ❌ --effort for --agent codex needs --model: each model takes its own efforts\n")
@@ -379,7 +379,7 @@ func TestAgentStart(t *testing.T) {
 	if err := os.Rename(sleeper(t, "grok"), filepath.Join(stubs, "grok")); err != nil {
 		t.Fatal(err)
 	}
-	env = append(d.scriptEnv(writeProjects(t, [2]string{"gk", tempDir(t)})), "TMUX_PANE="+boss)
+	env = append(d.scriptEnv(writeProjectWithAgents(t, "gk", tempDir(t), "grok")), "TMUX_PANE="+boss)
 	out, errOut, status = devAgent(env, "", "start", "gk", "--agent", "grok", "--json", "--timeout", "30s")
 	var gk map[string]string
 	if err := json.Unmarshal([]byte(out), &gk); err != nil || status != "0" {

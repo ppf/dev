@@ -50,6 +50,9 @@ func TestSelectorStart(t *testing.T) {
 	_, errOut, status := devAgent(env, "", "start", "plain", "w2", "--kind", "scoped-code", "--agent", "codex", "--override", "why")
 	check(t, "codex refused without an agents entry", status+" "+errOut,
 		"1 ❌ plain: the project doesn't allow codex (its agents entry in projects.toml allows claude): not even with --override\n")
+	_, errOut, status = devAgent(env, "", "start", "plain", "w-plain-codex", "--agent", "codex")
+	check(t, "codex refused even without --kind when not in agents", status+" "+errOut,
+		"1 ❌ plain: the project doesn't allow codex (its agents entry in projects.toml allows claude)\n")
 	w2 := start("plain", "w2", "--kind", "scoped-code", "--item", "8")
 	check(t, "plain's pick", fmt.Sprint(w2["agent"], " ", w2["model"], " ", w2["effort"]), "Claude sonnet medium")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature")
@@ -60,7 +63,7 @@ func TestSelectorStart(t *testing.T) {
 	start("pilot", "w1", "--kind", "scoped-code")
 	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
 	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
-		"1 ❌ claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
+		"1 ❌ plain: claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
 	took := start("--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8")
 	check(t, "takeover's --agent and --effort reach another model of the row", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude fable medium")
 	start("plain", "w3", "--model", "haiku")
