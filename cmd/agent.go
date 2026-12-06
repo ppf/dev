@@ -263,19 +263,24 @@ turn when the newer ones are theirs, typed, only lack the words and take nothing
 (by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a
 pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
-outside a URL, listed as a command. dev appends the boss's list state (open asks, in progress)
+outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it before sending; a target with no readable list is refused. The manager's prompt prints
 "received by <boss>" once in its pane (queued or read, or not yet); one of --kind question, pick or own whose text
 went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
+			noBrief := false
 			if len(args) == 1 {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
 				text = strings.TrimRight(string(in), "\n")
+				// The user's plain command is its own brief
+				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
+					text = command
+				}
 			}
 			c := tmux.New()
 			a, err := typeInto(c, args[0])
@@ -285,6 +290,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text)
 			if err != nil {
 				return err
+			}
+			if noBrief {
+				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
 			}
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err

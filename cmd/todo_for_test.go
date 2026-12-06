@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -51,7 +52,7 @@ func TestTodoAskFor(t *testing.T) {
 	}
 }
 
-// A refused --for on a desktop boss's first ask takes no earlier list over.
+// A refused --for or fourth --context line on a desktop boss's first ask takes no earlier list over.
 func TestTodoAskForAdoptsNothing(t *testing.T) {
 	todoEnv(t)
 	desktopSessions(t)
@@ -59,6 +60,9 @@ func TestTodoAskForAdoptsNothing(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "local_boss")
 	if _, _, err := execute(t, "", "todo", "ask", "Q?", "--option", "a", "--option", "b", "--details", "x", "--for", "9"); err == nil {
 		t.Error("--for 9: no error")
+	}
+	if _, _, err := execute(t, "", "todo", "ask", "Q?", "--option", "a", "--details", "x", "--context", "1", "--context", "2", "--context", "3", "--context", "4"); err == nil || !strings.Contains(err.Error(), "4 --context lines, at most 3") {
+		t.Errorf("4 context lines: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "todo", "desktop-local_boss.json")); err == nil {
 		t.Error("a refused ask made local_boss a list")

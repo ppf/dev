@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -29,13 +30,17 @@ func newAgentMessageCmd() *cobra.Command {
 		Use:   "message <boss> <text>",
 		Short: "Send another boss (or the manager, once it runs) a message, starting a thread; prints its id",
 		Long: `Send another boss session (boss-<project>, or manager once it runs) a message: its inbox gets
-"message m12 from boss-a: <text>". --fyi: it takes no reply, and waits for the boss's next turn instead of waking it.
+"message m12 from boss-a: <text>"; a <text> of - is read from stdin. --fyi: it takes no reply, and waits for the boss's next turn instead of waking it.
 From the manager --kind is needed, as for dev agent prompt.
 ` + messageLong,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			text, err := messageText(cmd, args[1])
+			if err != nil {
+				return err
+			}
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, args[1], true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, text, true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				// Before storing: a refusal doesn't count against the caps
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
 					return msg, b, err
@@ -63,7 +68,7 @@ func newAgentReplyCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "reply <id> <text>",
 		Short: "Reply to a message (m12) in its thread, to the thread's other boss; prints the reply's id",
-		Long: `Reply to message <id> in its thread: it goes to the thread's other boss. Only the two bosses of a
+		Long: `Reply to message <id> in its thread: it goes to the thread's other boss; a <text> of - is read from stdin. Only the two bosses of a
 thread reply in it. A reply closes the thread (no reply after it) unless --more keeps it open: use --more for an
 interim answer or a question back. --done, the old way to close, is still accepted. From the manager --kind is needed,
 as for dev agent prompt.
@@ -73,9 +78,13 @@ as for dev agent prompt.
 			if cmd.Flags().Changed("done") && !done {
 				return errors.New("--done=false: use --more to keep the thread open")
 			}
+			text, err := messageText(cmd, args[1])
+			if err != nil {
+				return err
+			}
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, args[1], false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
-				msg, err = s.Reply(from, args[0], args[1], !more, now, func(to string) (_ string, err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, text, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+				msg, err = s.Reply(from, args[0], text, !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
 						return "", err
 					}
@@ -93,6 +102,26 @@ as for dev agent prompt.
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
 	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	return cmd
+}
+
+// messageText is arg, a message's text, read from stdin for -; empty stdin is an error.
+func messageText(cmd *cobra.Command, arg string) (string, error) {
+	if arg != "-" {
+		return arg, nil
+	}
+	// Bytes over any message inbox.CheckText takes: a log piped in by mistake is refused, not read whole
+	b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxDetailsBytes+1))
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("message -: %w", err)
+	case len(b) > maxDetailsBytes:
+		return "", fmt.Errorf("message -: stdin is over %d bytes, a message at most %d characters: write it to a file and send its path", maxDetailsBytes, inbox.MaxMessage)
+	}
+	text := strings.TrimRight(string(b), "\n")
+	if strings.TrimSpace(text) == "" {
+		return "", errors.New("message -: stdin is empty")
+	}
+	return text, nil
 }
 
 // send stores the message post makes from the boss this pane coordinates, then delivers it to the boss post checked
