@@ -202,10 +202,16 @@ func TestAgentStartFrom(t *testing.T) {
 		t.Fatalf("❌ retry: exit %s, %v: %q %q", status, err, out, errOut)
 	}
 	check(t, "retry", late["path"]+" "+late["branch"]+" "+late["started_by"], filepath.Join(root, ".claude", "worktrees", "late")+" late coord")
+}
 
-	// Cross-model --from takeover onto agy (on a project allowing agy): runs trust & AgyReady and cleans up old worker.
-	_ = os.Remove(filepath.Join(stubs, "agy"))
+func TestAgentStartFromAgyTrust(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\nset -g @dev_restored 1\n")
+	stubs := filepath.SplitList(d.path)[0]
 	agyStub(t, stubs)
+	d.T("new-session", "-d", "-s", "coord", "sleep 600")
+	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
+	coord := d.T("display", "-t", "=coord:", "-p", "#{pane_id}")
+	coordID := d.T("display", "-t", "=coord:", "-p", "#{session_id}")
 	crossRepo := newRepo(t, "", "")
 	writeFile(t, filepath.Join(crossRepo, ".agents/hooks.json"), `{"dev": {"PreInvocation": [{"type": "command", "command": "dev state --agy working"}], "Stop": [{"type": "command", "command": "dev state --agy idle"}]}}`)
 	git(t, crossRepo, "add", ".agents")
@@ -222,16 +228,33 @@ func TestAgentStartFrom(t *testing.T) {
 	d.T("set-option", "-p", "-t", xPane, "@agent_state", "idle")
 	d.T("set-option", "-p", "-t", xPane, "@agent_session", "old-xover-id")
 	crossEnv := d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "crossRepo", crossRepo, "agy"))...)
-	crossEnv = append(crossEnv, "TMUX_PANE="+d.T("display", "-t", "=coord:", "-p", "#{pane_id}"))
-	out, errOut, status = devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--json", "--timeout", "30s")
-	if status != "0" {
+	crossEnv = append(crossEnv, "TMUX_PANE="+coord)
+	out, errOut, status := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--json", "--timeout", "30s")
+	if status != "0" || !strings.Contains(errOut, "asks whether to trust "+crossWt) {
 		t.Fatalf("❌ cross-model --from agy: exit %s: %s %s", status, out, errOut)
 	}
 	var crossGot map[string]any
 	if err := json.Unmarshal([]byte(out), &crossGot); err != nil {
 		t.Fatalf("❌ cross-model --from json: %v: %s", err, out)
 	}
-	check(t, "cross-model takeover onto agy", fmt.Sprint(crossGot["agent"], " ", crossGot["state"], " ", crossGot["model"]), "Agy idle gemini-3.8-flash-high")
+	check(t, "cross-model takeover onto agy", fmt.Sprint(crossGot["agent"], " ", crossGot["model"]), "Agy gemini-3.8-flash-high")
+	if state, _ := crossGot["state"].(string); state != "" {
+		t.Fatalf("agy registered state %q before the user answered the trust dialog", state)
+	}
+	capture := d.T("capture-pane", "-p", "-t", fmt.Sprint(crossGot["pane"]))
+	check(t, "agy trust dialog stays on screen", fmt.Sprint(strings.Contains(capture, "Do you trust the contents of this project?")), "true")
+
+	// --from again would be refused, so the note names the plain start.
+	if !strings.Contains(errOut, "run dev agent start crossRepo xover --agent agy again") {
+		t.Fatalf("❌ the trust note doesn't name the plain start: %s", errOut)
+	}
+	d.T("send-keys", "-t", fmt.Sprint(crossGot["pane"]), "Enter")
+	out, errOut, status = devAgent(crossEnv, "", "start", "crossRepo", "xover", "--agent", "agy", "--json", "--timeout", "30s")
+	var again map[string]any
+	if err := json.Unmarshal([]byte(out), &again); status != "0" || err != nil {
+		t.Fatalf("❌ plain start after the answer: exit %s, %v: %s %s", status, err, out, errOut)
+	}
+	check(t, "plain start after the answer", fmt.Sprint(again["pane"], " ", again["state"]), fmt.Sprint(crossGot["pane"], " idle"))
 }
 
 // runDev runs dev args with env and stdin and returns stdout, stderr and the exit status.

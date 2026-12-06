@@ -605,7 +605,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing == nil && (cmd.Flags().Changed("agent") || sel != nil) && !strings.EqualFold(a.Label, agentCmd) {
 				return fmt.Errorf("session %s already runs %s, not %s", session, a.Label, agentCmd)
 			}
-			a, err = finishNonClaudeReady(cmd, c, a, made, timeout)
+			a, err = finishNonClaudeReady(cmd, c, a, made, "this start", timeout)
 			if err != nil {
 				return err
 			}
@@ -999,11 +999,14 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if err != nil {
 		return control.Agent{}, err
 	}
-	// Takeover runs inside a .claude/worktrees/ git worktree, so confirm agy's trust dialog when needed.
-	return finishNonClaudeReady(cmd, c, a, true, timeout)
+	// Takeover reuses the worktree, so its trust dialog needs the user's answer.
+	// Repeating --from would be refused: the plain start reuses the new session.
+	again := shellLine([]string{"dev", "agent", "start", project, took.Name, "--agent", agentCmd})
+	return finishNonClaudeReady(cmd, c, a, false, again, timeout)
 }
 
-func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, timeout time.Duration) (control.Agent, error) {
+// finishNonClaudeReady records a new agy or Codex idle at its input box; again is the command to run after a screen left to the user.
+func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, again string, timeout time.Duration) (control.Agent, error) {
 	if a.Label == "Agy" && a.State == "" {
 		hooked, herr := agyHooked(a.Path)
 		if herr != nil {
@@ -1015,7 +1018,7 @@ func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, t
 			return control.Agent{}, err
 		}
 		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
 		}
 		return control.Resolve(c, a.Session)
 	}
@@ -1030,7 +1033,7 @@ func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, t
 			return control.Agent{}, err
 		}
 		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
 		}
 		return control.Resolve(c, a.Session)
 	}
