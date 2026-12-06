@@ -694,7 +694,7 @@ func TestBossHookStartVersion(t *testing.T) {
 			if sec, err := strconv.ParseInt(at, 10, 64); err != nil || time.Since(time.Unix(sec, 0)) > time.Minute || v != tt.want {
 				t.Errorf("❌ recorded %q, want <now> %s", version, tt.want)
 			}
-			if want := tt.want == "v0.93.0"; ticked != want {
+			if want := tt.want == "v0.93.0"; ticked != want || strings.Contains(out, `\n1. Restart`) == want {
 				t.Errorf("❌ start list %q: restart item ticked %v, want %v", out, ticked, want)
 			}
 		})

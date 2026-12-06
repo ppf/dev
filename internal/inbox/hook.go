@@ -359,8 +359,12 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	case oerr != nil:
 		lines = append(lines, "dev couldn't read your open threads ("+oneLine(oerr.Error())+"): check dev agent messages.")
 	case len(fresh) > 0:
-		lines = append(lines, "Your open threads: "+strings.Join(Briefs(fresh, Manager), "; ")+". "+answerOpenThreads+
-			strings.TrimSuffix(" Yours carry --kind; one with a closed boss waits for its next start. "+left, " "))
+		line := "Your open threads: " + strings.Join(Briefs(fresh, Manager), "; ") + ". " + answerOpenThreads +
+			" Yours carry --kind; one with a closed boss waits for its next start."
+		if left != "" {
+			line += " " + left
+		}
+		lines = append(lines, line)
 	case left != "":
 		lines = append(lines, "No open thread active in the last 24 h; "+left)
 	}
@@ -403,8 +407,8 @@ func expirePane(c *tmux.Client, pane string, now time.Time) error {
 	return expire(c, s, now)
 }
 
-// startVersion is the version of the dev that started this hook's coordinator, whose prompt it got: not this hook's
-// own, as an upgrade may land in between. "unknown", which counts as not restarted, when a dev that didn't pass it did.
+// startVersion is the version of the dev that started this coordinator and wrote its prompt, not this hook's own: an
+// upgrade may land in between. "unknown" (from a dev that didn't pass it) counts as not restarted.
 func startVersion() string {
 	return cmp.Or(os.Getenv(agent.VersionEnv), "unknown")
 }

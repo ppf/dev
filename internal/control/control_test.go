@@ -278,6 +278,7 @@ func TestPromptWait(t *testing.T) {
 		{name: "permission dialog refused", statuses: []Status{waitingFor("permission_prompt", "2")}, errText: "agent is waiting for a decision (permission_prompt): read it and answer with send-keys"},
 		{name: "waiting for an unknown reason refused", statuses: []Status{status("waiting", "2")}, errText: "agent is waiting for a decision (unknown): read it and answer with send-keys"},
 		{name: "agent exits mid-turn", statuses: []Status{status("idle", "2"), status("working", "3"), {Command: "zsh", State: "working", StateCmd: "claude", Prompts: "3"}}, err: errGone, sent: true},
+		{name: "state lost mid-turn", statuses: []Status{status("idle", "2"), status("working", "3"), {Command: "claude", Prompts: "3"}}, err: errGone, sent: true},
 		{name: "never picked up", statuses: []Status{status("idle", "2")}, err: ErrStalled, sent: true},
 		{name: "idle notification is not a pickup", statuses: []Status{status("idle", "2"), waitingFor("idle_prompt", "2")}, err: ErrStalled, sent: true},
 		{name: "never settles", statuses: []Status{status("idle", "2"), status("working", "3")}, err: ErrTimeout, sent: true},
@@ -592,8 +593,7 @@ func TestWait(t *testing.T) {
 	}
 }
 
-// /clear's start hook may keep the state unset past lostGrace: PromptWait waits up to stall for the new session while
-// the agent still runs in the pane.
+// /clear's start hook may outlast lostGrace: PromptWait waits up to stall while the agent still runs in the pane.
 func TestPromptWaitClearSlowHook(t *testing.T) {
 	with := func(state, session string) Status {
 		st := status(state, "1")
@@ -609,7 +609,8 @@ func TestPromptWaitClearSlowHook(t *testing.T) {
 		err      error
 	}{
 		{"hook slower than lostGrace", append(slow, with("idle", "s1")), nil},
-		{"new session never recorded", []Status{before, unset}, ErrStalled},
+		{"new session never recorded", []Status{before, unset}, errClearing},
+		{"/clear never ran", []Status{before}, ErrStalled},
 		{"agent exits", []Status{before, exited}, errGone},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -233,8 +233,7 @@ func Briefs(open []Thread, session string) []string {
 	return out
 }
 
-// FreshThreads are the threads of open active in the staleThread before now, and left a sentence counting the others
-// and naming where they are listed, "" for none.
+// FreshThreads are open's threads active within staleThread of now; left is a sentence counting the others, "" for none.
 func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	for _, t := range open {
 		newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })

@@ -275,6 +275,18 @@ func TestAgentClose(t *testing.T) {
 		t.Fatalf("❌ close boss-gone: %v\n%s", err, out)
 	}
 	d.T("set-option", "-t", "=orphan-boss:", "@dev_started_by", "boss-gone")
+	// Its boss starts again while the close fetches: refused
+	pack := filepath.Join(t.TempDir(), "upload-pack")
+	writeFile(t, pack, "#!/bin/sh\ntmux new-session -d -s boss-gone 'sleep 600' >&2\nexec git-upload-pack \"$@\"\n")
+	if err := os.Chmod(pack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, root, "config", "remote.origin.uploadpack", pack)
+	if out, err := devCmd(coord, "", "agent", "close", "orphan-boss"); err == nil || !strings.Contains(out, "started by boss-gone, which runs") {
+		t.Errorf("❌ close with its boss back = %v, %q; want it refused", err, out)
+	}
+	git(t, root, "config", "--unset", "remote.origin.uploadpack")
+	d.T("kill-session", "-t", "=boss-gone:")
 	for _, tt := range []struct{ name, from string }{{"orphan-id", coord}, {"orphan-boss", ""}} {
 		if out, err := devCmd(tt.from, "", "agent", "close", tt.name); err != nil {
 			t.Errorf("❌ close %s: %v\n%s", tt.name, err, out)
@@ -282,7 +294,7 @@ func TestAgentClose(t *testing.T) {
 	}
 	worker("missing-boss", false, "idle", idle)
 	d.T("set-option", "-t", "=missing-boss:", "@dev_started_by", "boss-never-closed")
-	if out, err := devCmd(coord, "", "agent", "close", "missing-boss"); err == nil || !strings.Contains(out, "recorded no close of it since") {
+	if out, err := devCmd(coord, "", "agent", "close", "missing-boss"); err == nil || !strings.Contains(out, "no record of its close since") {
 		t.Errorf("❌ close of a missing boss's worker = %v, %q; want it refused", err, out)
 	}
 	// Its delivered checks still apply, and a started worker or a boss isn't closable from a plain terminal

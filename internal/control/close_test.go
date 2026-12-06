@@ -3,6 +3,7 @@ package control
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,12 +234,13 @@ func TestStarterClosed(t *testing.T) {
 	const socket = "/tmp/tmux-1/default"
 	type live struct{ name, id, project, herd string }
 	other := live{"boss-b", "$3", "b", "1"}
-	closed := sidebar.Ended{Session: "boss-a", Socket: socket, At: time.Unix(2000, 0)}
+	closed := sidebar.Ended{Session: "boss-a", Boss: true, Socket: socket, At: time.Unix(2000, 0)}
 	for _, tt := range []struct {
 		name, starter string
 		outside       bool
 		sessions      []live
 		record        *sidebar.Ended
+		start         int64  // boss-a's last start on its list, 0 for 1000
 		want          string // "" for closable
 	}{
 		{name: "nobody started it"},
@@ -248,9 +250,12 @@ func TestStarterClosed(t *testing.T) {
 		{name: "boss running again", starter: "boss-a", sessions: []live{{"boss-a", "$5", "a", "1"}}, record: &closed, want: "which runs"},
 		{name: "boss restored, not marked yet", starter: "boss-a", sessions: []live{{"boss-a", "$5", "", ""}}, record: &closed, want: "which runs"},
 		{name: "boss renamed", starter: "boss-a", sessions: []live{{"mine", "$5", "a", "1"}}, record: &closed, want: "may be the renamed boss mine"},
-		{name: "boss gone without a close", starter: "boss-a", want: "recorded no close of it since"},
-		{name: "closed before the worker's start", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Socket: socket, At: time.Unix(999, 0)}, want: "recorded no close of it since"},
-		{name: "closed on another server", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Socket: "/tmp/other", At: time.Unix(2000, 0)}, want: "recorded no close of it since"},
+		{name: "boss gone without a close", starter: "boss-a", want: "no record of its close"},
+		{name: "boss closed, reopened, then gone", starter: "boss-a", record: &closed, start: 2001, want: "no record of its close"},
+		{name: "boss's last start unknown", starter: "boss-a", record: &closed, start: -1, want: "no record of its close"},
+		{name: "a plain session of its name closed", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Socket: socket, At: time.Unix(2000, 0)}, want: "no record of its close"},
+		{name: "closed on another server", starter: "boss-a", record: &sidebar.Ended{Session: "boss-a", Boss: true, Socket: "/tmp/other", At: time.Unix(2000, 0)}, want: "no record of its close"},
+		{name: "outside tmux, its boss runs unmarked", starter: "boss-a", outside: true, sessions: []live{{"boss-a", "$5", "", ""}}, want: "which runs"},
 		{name: "started outside tmux", starter: "boss-a", outside: true, record: &closed, want: "by a coordinator outside tmux"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -266,10 +271,17 @@ func TestStarterClosed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			list := filepath.Join(state, "dev", "todo", "tmp_tmux-1_default-boss-a.json")
+			if err := os.MkdirAll(filepath.Dir(list), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(list, fmt.Appendf(nil, `{"session":{"start":%d}}`, max(cmp.Or(tt.start, 1000), 0)), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			c := tmux.NewFake(func([]string) (string, error) {
-				rows := tmux.FormatRow("w", "$1", "1000", "a", "", socket)
+				rows := tmux.FormatRow("w", "$1", "a", "", socket)
 				for _, s := range tt.sessions {
-					rows += tmux.FormatRow(s.name, s.id, "1500", s.project, s.herd, socket)
+					rows += tmux.FormatRow(s.name, s.id, s.project, s.herd, socket)
 				}
 				return rows, nil
 			})
@@ -278,5 +290,22 @@ func TestStarterClosed(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// An archive record that can't be read is named in the refusal: it may be the close looked for.
+func TestStarterClosedUnread(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	record := filepath.Join(state, "dev", "archive", "boss-a", "session.json")
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func([]string) (string, error) { return tmux.FormatRow("w", "$1", "a", "", "/tmp/tmux-1/default"), nil })
+	if err := starterClosed(c, Agent{Session: "w", starter: "boss-a"}); err == nil || !strings.Contains(err.Error(), record) {
+		t.Errorf("err = %v, want it to name %s", err, record)
 	}
 }

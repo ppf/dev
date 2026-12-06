@@ -30,6 +30,8 @@ var (
 	errNoState = errors.New("agent has no hook state (Codex or Grok without its hooks): use read")
 	// errGone: the hook state stopped being trusted mid-wait, as the agent left its pane.
 	errGone = errors.New("agent's hook state is gone: did it exit? read the pane")
+	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time.
+	errClearing = errors.New("/clear ran, but the new conversation's start hook isn't done")
 	// errNoAgentPane: the session exists but no agent registered in it (yet).
 	errNoAgentPane = errors.New("has no agent pane")
 )
@@ -544,8 +546,8 @@ const lostGrace = 3 * time.Second
 const screenEvery = time.Second
 
 // poll reads pane's status until check is done or fails, the state stays untrusted for lostGrace
-// (errGone; not while clearing, when given, reports true), or timeout passes (ErrTimeout); check also gets the time since polling started. Every
-// screenEvery it reads it with ReadChecked, so a turn ended by Esc doesn't stay working.
+// (errGone; not while clearing, when given, reports true), or timeout passes (ErrTimeout); check also
+// gets the time since polling started. Every screenEvery it reads it with ReadChecked, so a turn ended by Esc doesn't stay working.
 func poll(c *tmux.Client, clk Clock, pane string, timeout time.Duration, clearing func(Status) bool, check func(Status, time.Duration) (bool, error)) (Status, error) {
 	start := clk.Now()
 	var lost time.Time
@@ -756,7 +758,7 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool) error {
 // PromptWait prompts a settled agent and waits until the hook counted the prompt (@agent_prompts) and
 // the agent settled again, so a turn shorter than a poll isn't missed and the settled state from before
 // isn't taken for done. /clear starts no turn: it waits for the new session's SessionStart (@agent_session)
-// instead. No count (or session) within stall is ErrStalled; no settled state within timeout is ErrTimeout.
+// instead. No count (or session) within stall is ErrStalled (errClearing once /clear ended the old one); no settled state within timeout is ErrTimeout.
 // Another slash command Claude runs itself counts no prompt: its screen (command.step) says when it ran.
 func PromptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration) (Status, error) {
 	return PromptWaitSent(c, clk, pane, text, stall, timeout, func() {})
@@ -815,6 +817,9 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 				return err == nil, err
 			}
 			running = running || ran != ""
+		}
+		if reset && st.Trusted() == "" && elapsed >= stall {
+			return false, fmt.Errorf("%w within %s", errClearing, stall)
 		}
 		if !running && elapsed >= stall {
 			return false, fmt.Errorf("%w within %s", ErrStalled, stall)

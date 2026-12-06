@@ -591,3 +591,12 @@ func TestManagerLastLineUnread(t *testing.T) {
 		t.Errorf("line = %q, %v; want the warning and an error", line, err)
 	}
 }
+
+// With every open thread idle past 24 h, the last-session file only counts them.
+func TestLastSessionTextStaleThreads(t *testing.T) {
+	open := []Thread{{ID: "m1", State: ThreadOpen, Messages: []Msg{{ID: "m1", From: Manager, To: "boss-x", Text: "Old", At: 1000}}}}
+	text := LastSessionText("boss-x", EndedClosed, todo.SessionFacts{Start: 1000, End: 1000 + 25*3600}, nil, nil, nil, open)
+	if want := "## Open threads\n1 idle over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
+		t.Errorf("text =\n%s\nwant %q", text, want)
+	}
+}

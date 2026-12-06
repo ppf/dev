@@ -21,6 +21,7 @@ import (
 type Ended struct {
 	Session string `json:"session"`
 	Project string `json:"project,omitempty"`
+	Boss    bool   `json:"boss,omitempty"` // a dev boss session
 	Path    string `json:"path,omitempty"`
 	// Conversation is its agent's last Claude conversation, to resume by hand (claude --resume)
 	Conversation    string `json:"conversation,omitempty"`
@@ -86,6 +87,7 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 	}
 	if len(panes) > 0 {
 		p := panes[0]
+		e.Boss = p.Herd != ""
 		// Its starter and creation time only describe it: their failure doesn't stop the close
 		var created int64
 		if p.Created != "" {

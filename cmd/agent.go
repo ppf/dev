@@ -250,7 +250,7 @@ dialog is an error.
 --wait needs an idle agent whose dev state hooks run (Claude, Codex, Grok; agy's count the prompt at its
 first model call) and returns once the hook saw the prompt and the agent settled again (idle or waiting),
 printing that state; another slash command Claude runs itself, once its screen shows it ran (Claude only).
-Exit 3 when the prompt isn't picked up within --stall (it may still sit in the input box: read the pane),
+Exit 3 when the prompt isn't picked up (or the new conversation of a /clear not started, exit 1 once the old one ended) within --stall (it may still sit in the input box: read the pane),
 exit 2 on --timeout of a worker not working (a still-working one prints a neutral line and exits 0). "/clear" (or /reset, /new) starts no turn: --wait returns once the agent's new
 conversation started (its hook recorded a new session). Refused for Codex and Grok, whose hooks record none, and for agy, whose
 hook records one only from its first turn.
@@ -1062,9 +1062,9 @@ func newAgentCloseCmd() *cobra.Command {
 		Short: "Close a finished worker this session (or --boss's) started, or nobody running did: kill its session, remove its worktree and branch",
 		Long: `Close a worker this session (or --boss's) started with dev agent start, once its work is delivered. A worker nobody
 started (from a plain terminal or the desktop app) is closed by any coordinator, or from a plain terminal, and so is one whose starter
-is closed: a session gone, or a boss dev recorded the close of since the worker's start. One another running session
-started is refused, and one whose boss is missing without a recorded close, or may be running renamed. From a plain
-terminal, clients watching it are detached.
+is closed: a plain session that is gone, or a boss dev recorded the close of since its last start. One another running
+session started is refused, and one whose boss is missing without a recorded close or may be running renamed, or was
+started from outside tmux (--boss). From a plain terminal, clients watching it are detached.
 Refused, naming the failed check, unless the worker is idle (or waiting only because it sat idle), its worktree has
 no changes to tracked files and its HEAD is in origin's default branch (fetched first; without an origin remote, the
 branch checked out in the main checkout), or is the head commit of a PR (gh) or MR (glab) found through origin's
@@ -1182,17 +1182,22 @@ func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent,
 	if openErr != nil {
 		fmt.Fprintf(out, "Its open threads aren't listed (%v): check dev agent messages\n", openErr)
 	}
-	if len(open) > 0 {
-		fresh, left := inbox.FreshThreads(open, time.Now())
+	printLeft(out, open, a.Session, time.Now())
+	return nil
+}
+
+// printLeft prints the open threads closed boss session left, those idle too long only counted (inbox.FreshThreads).
+func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time) {
+	fresh, left := inbox.FreshThreads(open, now)
+	if len(fresh) > 0 {
 		fmt.Fprintln(out, "Open threads it left (in its last-session file; a reply to it is refused until it starts again):")
-		for _, line := range inbox.Briefs(fresh, a.Session) {
+		for _, line := range inbox.Briefs(fresh, session) {
 			fmt.Fprintf(out, "- %s\n", line)
 		}
-		if left != "" {
-			fmt.Fprintln(out, left)
-		}
 	}
-	return nil
+	if left != "" {
+		fmt.Fprintln(out, "Open threads it left: "+left)
+	}
 }
 
 func newAgentSkillCmd() *cobra.Command {
