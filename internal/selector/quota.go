@@ -3,14 +3,16 @@ package selector
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -81,21 +83,16 @@ type QuotaReader struct {
 	CodexHome string
 	Allowed   []string // non-empty restricts probing to pools allowed for the project
 	Now       time.Time
-	Loc       *time.Location
 	RunAgy    func(context.Context) ([]byte, error)
 }
 
 // ReadQuota gathers the 4-pool quota snapshot ("claude", "codex", "agy-gemini", "agy-claude").
 // When Allowed is non-empty, only pools for allowed agents are probed so Claude-only projects never invoke agy usage
-// or scan Codex session logs. Missing or unreadable sources stay fail-open (Known: false).
-func ReadQuota(ctx context.Context, r QuotaReader) *QuotaSnapshot {
+// or scan Codex session logs. On an agy read error, the available quotas are still returned.
+func ReadQuota(ctx context.Context, r QuotaReader) (*QuotaSnapshot, error) {
 	now := r.Now
 	if now.IsZero() {
 		now = time.Now()
-	}
-	loc := r.Loc
-	if loc == nil {
-		loc = time.Local
 	}
 	snap := &QuotaSnapshot{
 		FetchedAt: now,
@@ -116,49 +113,46 @@ func ReadQuota(ctx context.Context, r QuotaReader) *QuotaSnapshot {
 		}
 	}
 	if probe("agy") {
-		readAgyPools(ctx, r, now, loc, snap)
+		return snap, readAgyPools(ctx, r, now, snap)
 	}
-	return snap
+	return snap, nil
 }
 
-func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, loc *time.Location, snap *QuotaSnapshot) {
+func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *QuotaSnapshot) error {
 	var cachePath string
 	if r.StateDir != "" {
 		cachePath = filepath.Join(r.StateDir, quotaCacheFile)
 		if cached, ok := loadQuotaCache(cachePath, now); ok {
 			for _, pool := range []string{"agy-gemini", "agy-claude"} {
-				if q, exists := cached.Pools[pool]; exists && q.Known {
-					snap.Pools[pool] = q
-				}
+				snap.Pools[pool] = cached.Pools[pool]
 			}
-			return
+			return nil
 		}
 	}
 
 	run := r.RunAgy
 	if run == nil {
-		if _, err := exec.LookPath("agy"); err != nil {
-			return
-		}
 		run = defaultRunAgyUsage
 	}
 	cctx, cancel := context.WithTimeout(ctx, agyUsageTimeout)
 	defer cancel()
 	out, err := run(cctx)
 	if err != nil {
-		return
+		if cctx.Err() != nil {
+			err = cctx.Err()
+		} else if e, ok := errors.AsType[*exec.ExitError](err); ok && len(e.Stderr) > 0 {
+			err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(e.Stderr))
+		}
+		return fmt.Errorf("agy usage: %w", err)
 	}
-	gem, cl, err := ParseAgyUsage(string(out), loc)
-	if err != nil {
-		return
-	}
+	gem, cl, err := ParseAgyUsage(string(out))
 	if gem.Known {
 		snap.Pools["agy-gemini"] = gem
 	}
 	if cl.Known {
 		snap.Pools["agy-claude"] = cl
 	}
-	if cachePath != "" {
+	if err == nil && cachePath != "" {
 		_ = writeQuotaCache(cachePath, &QuotaSnapshot{
 			FetchedAt: now,
 			Pools: map[string]PoolQuota{
@@ -167,6 +161,7 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, loc *time.L
 			},
 		})
 	}
+	return err
 }
 
 func defaultRunAgyUsage(ctx context.Context) ([]byte, error) {
@@ -186,13 +181,12 @@ func loadQuotaCache(path string, now time.Time) (*QuotaSnapshot, bool) {
 		return nil, false
 	}
 	for _, pool := range []string{"agy-gemini", "agy-claude"} {
-		if q, exists := snap.Pools[pool]; exists && q.Known && q.ResetAt != nil && !now.Before(*q.ResetAt) {
-			// Refresh cached agy usage once any pool's short reset window elapses so a tighter secondary window is never masked.
+		q := snap.Pools[pool]
+		if !q.Known {
 			return nil, false
 		}
-	}
-	if _, ok := snap.Pools["agy-gemini"]; !ok {
-		if _, ok2 := snap.Pools["agy-claude"]; !ok2 {
+		if q.ResetAt != nil && !now.Before(*q.ResetAt) {
+			// The tightest window has reset: read again, as the pool's other window may now be the limit.
 			return nil, false
 		}
 	}
@@ -237,98 +231,59 @@ func writeQuotaCache(path string, snap *QuotaSnapshot) error {
 	return nil
 }
 
-var (
-	agyPctRe   = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*%`)
-	agyResetRe = regexp.MustCompile(`(?i)\(resets\s+at\s+([^)]+)\)`)
-)
-
-// ParseAgyUsage parses `agy usage` stdout into the Gemini and Claude/GPT quota pools.
-// Reset timestamps before year 2020 (such as agy's 1970-01-01 placeholder at 100%) are omitted.
-func ParseAgyUsage(raw string, loc *time.Location) (gemini, claude PoolQuota, err error) {
-	if loc == nil {
-		loc = time.Local
-	}
-	type window struct {
-		pct     float64
-		resetAt *time.Time
-	}
-	collect := map[string][]window{}
-	section := ""
+// ParseAgyUsage reads the tightest of the weekly and five-hour windows for each pool.
+// A window it can't read is an error; the pool then has the other one's.
+func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
+	const weekly, fiveHour = "Weekly Limit Remaining", "Five Hour Limit Remaining"
+	geminiWindows, claudeWindows := map[string]PoolQuota{}, map[string]PoolQuota{}
 	for _, line := range strings.Split(raw, "\n") {
-		trim := strings.TrimSpace(line)
-		low := strings.ToLower(trim)
-		switch {
-		case strings.Contains(low, "gemini") && strings.Contains(low, "quota"):
-			section = "agy-gemini"
-			continue
-		case strings.Contains(low, "claude") && strings.Contains(low, "quota"):
-			section = "agy-claude"
+		fields := strings.Split(strings.TrimSpace(line), "\t")
+		if len(fields) != 4 || (fields[1] != weekly && fields[1] != fiveHour) {
 			continue
 		}
-		if section == "" || trim == "" {
+		var windows map[string]PoolQuota
+		switch fields[0] {
+		case "Gemini Models":
+			windows = geminiWindows
+		case "Claude and GPT models":
+			windows = claudeWindows
+		default:
 			continue
 		}
-		if !strings.Contains(low, "limit remaining") {
+		value, percent := strings.CutSuffix(fields[2], "%")
+		pct, pctErr := strconv.ParseFloat(value, 64)
+		reset, resetErr := time.Parse(time.RFC3339, fields[3])
+		if !percent || pctErr != nil || math.IsNaN(pct) || pct < 0 || pct > 100 || resetErr != nil {
 			continue
 		}
-		m := agyPctRe.FindStringSubmatch(trim)
-		if len(m) < 2 {
-			continue
+		q := PoolQuota{RemainingPct: pct, Source: "agy-usage", Known: true}
+		if reset.Unix() != 0 { // the epoch marks a window not running
+			q.ResetAt = &reset
 		}
-		pct, pErr := strconv.ParseFloat(m[1], 64)
-		if pErr != nil {
-			continue
-		}
-		var resetAt *time.Time
-		if rm := agyResetRe.FindStringSubmatch(trim); len(rm) >= 2 {
-			if t, ok := parseAgyResetTime(rm[1], loc); ok && t.Year() >= 2020 {
-				resetAt = &t
-			}
-		}
-		collect[section] = append(collect[section], window{pct: pct, resetAt: resetAt})
+		windows[fields[1]] = q
 	}
 
-	build := func(ws []window) PoolQuota {
-		if len(ws) == 0 {
-			return PoolQuota{}
+	tightest := func(windows map[string]PoolQuota) PoolQuota {
+		w, h := windows[weekly], windows[fiveHour]
+		if !w.Known || !h.Known {
+			return cmp.Or(w, h)
 		}
-		best := ws[0]
-		for _, w := range ws[1:] {
-			if w.pct < best.pct || (w.pct == best.pct && best.resetAt == nil && w.resetAt != nil) {
-				best = w
-			}
+		if h.RemainingPct < w.RemainingPct || (h.RemainingPct == w.RemainingPct && w.ResetAt == nil) {
+			return h
 		}
-		return PoolQuota{
-			RemainingPct: best.pct,
-			Source:       "agy-usage",
-			ResetAt:      best.resetAt,
-			Known:        true,
-		}
+		return w
 	}
 
-	gemini = build(collect["agy-gemini"])
-	claude = build(collect["agy-claude"])
-	if !gemini.Known && !claude.Known {
-		return PoolQuota{}, PoolQuota{}, errors.New("selector: could not parse agy usage output")
+	gemini, claude = tightest(geminiWindows), tightest(claudeWindows)
+	switch {
+	case len(geminiWindows) < 2 && len(claudeWindows) < 2:
+		err = errors.New("could not parse agy usage output: expected weekly and five-hour limits for both pools")
+	case len(geminiWindows) < 2:
+		err = errors.New("agy-gemini is missing a valid weekly or five-hour limit in agy usage output")
+	case len(claudeWindows) < 2:
+		err = errors.New("agy-claude is missing a valid weekly or five-hour limit in agy usage output")
 	}
-	return gemini, claude, nil
-}
-
-func parseAgyResetTime(s string, loc *time.Location) (time.Time, bool) {
-	s = strings.TrimSpace(s)
-	for _, layout := range []string{
-		"2006-01-02 15:04 MST",
-		"2006-01-02 15:04 -0700",
-		time.RFC3339,
-	} {
-		if t, err := time.ParseInLocation(layout, s, loc); err == nil {
-			return t, true
-		}
-	}
-	if t, err := time.ParseInLocation("2006-01-02 15:04", s, loc); err == nil {
-		return t, true
-	}
-	return time.Time{}, false
+	return gemini, claude, err
 }
 
 type codexRolloutLine struct {

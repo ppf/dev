@@ -260,6 +260,22 @@ func TestMessageLimit(t *testing.T) {
 	}
 }
 
+// A message or reply of - is stdin's text, checked as an argument is; empty stdin is refused.
+func TestMessageStdin(t *testing.T) {
+	for _, args := range [][]string{{"agent", "message", "boss-a", "-"}, {"agent", "reply", "m1", "-"}} {
+		for _, tt := range []struct{ stdin, want string }{
+			{"", "stdin is empty"},
+			{" \n\n", "stdin is empty"},
+			{strings.Repeat("x", 1501) + "\n", "message too long (1501 characters"},
+			{"short" + strings.Repeat("\n", 64<<10) + "the rest", "stdin is over 65536 bytes"},
+		} {
+			if _, _, err := execute(t, tt.stdin, args...); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("%v with %d bytes on stdin: %v, want %q", args, len(tt.stdin), err, tt.want)
+			}
+		}
+	}
+}
+
 // reply closes the thread unless --more; --done stays accepted, but not with --more.
 func TestReplyFlags(t *testing.T) {
 	if _, _, err := execute(t, "", "agent", "reply", "m1", "ok", "--more", "--done"); err == nil || !strings.Contains(err.Error(), "none of the others can be") {
@@ -309,6 +325,31 @@ func TestCodexHooked(t *testing.T) {
 				t.Errorf("codexHooked = %v, %v; want %v, error %v", hooked, err, tt.hooked, tt.bad)
 			}
 		})
+	}
+}
+
+func TestAgentPickUnknownAgyQuota(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	stubs := t.TempDir()
+	t.Setenv("PATH", stubs)
+	withConfig(t, `[[project]]
+name = "pilot"
+path = "/pilot"
+agents = ["agy"]
+`)
+	for _, tt := range []struct{ script, why string }{
+		{"exit 7", "exit status 7"},
+		{"echo not logged in >&2; exit 1", "exit status 1: not logged in"},
+		{"echo unexpected-output", "could not parse agy usage output"},
+	} {
+		if err := os.WriteFile(filepath.Join(stubs, "agy"), []byte("#!/bin/sh\n"+tt.script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
+		if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") ||
+			!strings.Contains(stderr, "agy quota not fully read") || !strings.Contains(stderr, tt.why) {
+			t.Errorf("pick with %q = %q, stderr %q, err %v", tt.script, out, stderr, err)
+		}
 	}
 }
 

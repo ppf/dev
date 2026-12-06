@@ -263,19 +263,24 @@ turn when the newer ones are theirs, typed, only lack the words and take nothing
 (by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a
 pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
-outside a URL, listed as a command. dev appends the boss's list state (open asks, in progress)
+outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it before sending; a target with no readable list is refused. The manager's prompt prints
 "received by <boss>" once in its pane (queued or read, or not yet); one of --kind question, pick or own whose text
 went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
+			noBrief := false
 			if len(args) == 1 {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
 				text = strings.TrimRight(string(in), "\n")
+				// The user's plain command is its own brief
+				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
+					text = command
+				}
 			}
 			c := tmux.New()
 			a, err := typeInto(c, args[0])
@@ -285,6 +290,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text)
 			if err != nil {
 				return err
+			}
+			if noBrief {
+				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
 			}
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err
@@ -597,7 +605,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing == nil && (cmd.Flags().Changed("agent") || sel != nil) && !strings.EqualFold(a.Label, agentCmd) {
 				return fmt.Errorf("session %s already runs %s, not %s", session, a.Label, agentCmd)
 			}
-			a, err = finishNonClaudeReady(cmd, c, a, made, timeout)
+			a, err = finishNonClaudeReady(cmd, c, a, made, "this start", timeout)
 			if err != nil {
 				return err
 			}
@@ -991,11 +999,14 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if err != nil {
 		return control.Agent{}, err
 	}
-	// Takeover runs inside a .claude/worktrees/ git worktree, so confirm agy's trust dialog when needed.
-	return finishNonClaudeReady(cmd, c, a, true, timeout)
+	// Takeover reuses the worktree, so its trust dialog needs the user's answer.
+	// Repeating --from would be refused: the plain start reuses the new session.
+	again := shellLine([]string{"dev", "agent", "start", project, took.Name, "--agent", agentCmd})
+	return finishNonClaudeReady(cmd, c, a, false, again, timeout)
 }
 
-func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, timeout time.Duration) (control.Agent, error) {
+// finishNonClaudeReady records a new agy or Codex idle at its input box; again is the command to run after a screen left to the user.
+func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, again string, timeout time.Duration) (control.Agent, error) {
 	if a.Label == "Agy" && a.State == "" {
 		hooked, herr := agyHooked(a.Path)
 		if herr != nil {
@@ -1007,7 +1018,7 @@ func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, t
 			return control.Agent{}, err
 		}
 		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
 		}
 		return control.Resolve(c, a.Session)
 	}
@@ -1022,7 +1033,7 @@ func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, t
 			return control.Agent{}, err
 		}
 		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
 		}
 		return control.Resolve(c, a.Session)
 	}
