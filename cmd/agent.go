@@ -476,7 +476,8 @@ and optional per-project [project.models]) whose quota pool meets the threshold 
 Codex worker cap (default max_codex_workers = 3, max_codex_high = 1). When Codex is out or over cap, dev falls back
 automatically to Google (Antigravity's Gemini) and then Claude, printing one line on stderr naming what it skipped (or
 which running Codex workers fill the cap) and why; this also applies when --agent names an option in the row whose pool
-is out or over cap, unless --no-quota (for quota) or --override "<why>" is passed. --agent, --model and --effort choose
+is out or over cap and the row has no other one of that agent left, unless --no-quota (for quota) or
+--override "<why>" is passed. --agent, --model and --effort choose
 another option of that row (with no --agent, of the pick's agent; --effort alone keeps its model); one outside the row
 is refused unless --override "<why>". An agent the project doesn't allow, or a model off [selector.models], is refused,
 --override or not, with or without --kind. Without --kind, the flags as given (subject to allowed agents, models and the
@@ -536,9 +537,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					r.Agent = agentCmd
 				}
 				useQuota, capped := !noQuota, c
-				if missing == nil && r.Agent != "" {
-					// A start run again uses no new limit: it finds the agent named
-					useQuota, capped = false, nil
+				if missing == nil && r.Agent != "" && override == "" {
+					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
+					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, r.Agent) {
+						useQuota, capped = false, nil
+					}
 				}
 				res, err := resolveKind(cmd, args[0], r, useQuota, capped, session)
 				if err != nil {
@@ -561,6 +564,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if err != nil {
 				return err
 			}
+			// Again: reading the limits took seconds
+			_, missing = c.Run("has-session", "-t", tmux.SessionTarget(session))
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if sel != nil {

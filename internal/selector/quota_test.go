@@ -301,20 +301,23 @@ func TestStaleCodexFigureAfterReset(t *testing.T) {
 		return pct
 	}
 	fresh := filepath.Join(rolloutDir, "rollout-2.jsonl")
-	if err := os.WriteFile(fresh, []byte(strings.Replace(staleRollout, "95.0", "10.0", 1)), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	for _, tt := range []struct {
 		written time.Time
 		want    float64
 	}{{now.Add(-10 * time.Minute), 0}, {now, 90}} {
-		for _, f := range []string{fresh, filepath.Join(rolloutDir, "rollout-1.jsonl")} {
-			if err := os.Chtimes(f, tt.written, tt.written); err != nil {
-				t.Fatal(err)
-			}
+		// Its last line is newer than the logged limit either way: the figure's own time counts
+		line := strings.Replace(strings.Replace(staleRollout, "95.0", "10.0", 1), "{", `{"timestamp":"`+tt.written.Format(time.RFC3339)+`",`, 1)
+		if err := os.WriteFile(fresh, []byte(line+`{"type":"other"}`+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(rolloutDir, "rollout-1.jsonl"), now, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(fresh, now.Add(time.Minute), now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
 		}
 		if got := offline(codexHome); got != tt.want {
-			t.Errorf("offline, session file of %v: %v left, want %v", tt.written, got, tt.want)
+			t.Errorf("offline, figure of %v: %v left, want %v", tt.written, got, tt.want)
 		}
 	}
 	// Codex rate_limit must NOT poison Claude's quota.
@@ -436,6 +439,17 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 	if _, ok := snap.Remaining("agy-claude", now.Add(10*time.Minute)); ok {
 		t.Error("offline agy-claude known")
 	}
+	// A later limit of the other pool doesn't hide it
+	if err := Log(Entry{Event: "rate_limit", Session: "dev-a2", Agent: "agy", Model: "claude-opus-5-5-medium", Time: now.Add(5 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ = ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, Allowed: []string{"agy"}, Now: now.Add(10 * time.Minute),
+		RunAgy: func(context.Context) ([]byte, error) { return nil, errors.New("offline") }})
+	for _, pool := range []string{"agy-gemini", "agy-claude"} {
+		if p, ok := snap.Remaining(pool, now.Add(10*time.Minute)); !ok || p != 0 {
+			t.Errorf("offline %s = %v, %v; want 0", pool, p, ok)
+		}
+	}
 }
 
 // The live read of Codex's limits against a stub codex: bounded by ctx even with a child holding stdout, its group
@@ -456,7 +470,7 @@ func TestRunCodexRateLimits(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte("secret"), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"k":"secret"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -496,12 +510,37 @@ func TestRunCodexRateLimits(t *testing.T) {
 			if files, _ := os.ReadDir(home); len(files) != 1 {
 				t.Errorf("user's home now holds %v", files)
 			}
-			if auth, _ := os.ReadFile(filepath.Join(out, "auth")); name == "answers" && string(auth) != "secret" {
+			if auth, _ := os.ReadFile(filepath.Join(out, "auth")); name == "answers" && string(auth) != `{"k":"secret"}` {
 				t.Errorf("codex read auth %q", auth)
 			}
 		})
 	}
 	if _, err := defaultRunCodexRateLimits(context.Background(), t.TempDir()); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("no auth.json: %v", err)
+	}
+	old := t.TempDir()
+	if err := os.WriteFile(filepath.Join(old, "auth.json"), []byte(`{"last_refresh":"`+time.Now().Add(-8*24*time.Hour).Format(time.RFC3339)+`"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := defaultRunCodexRateLimits(context.Background(), old); err == nil || !strings.Contains(err.Error(), "due for a refresh") {
+		t.Errorf("an old login: %v", err)
+	}
+}
+
+// A Codex figure below the configured threshold isn't cached, so a reset counts at once.
+func TestCodexCacheThreshold(t *testing.T) {
+	now, dir, used := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), t.TempDir(), 80
+	read := func() float64 {
+		q, _ := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"codex"}, MinRemainingPct: 30, Now: now,
+			RunCodex: func(context.Context, string) ([]byte, error) {
+				return []byte(`{"rateLimits":{"primary":{"usedPercent":` + strconv.Itoa(used) + `}}}`), nil
+			}})
+		pct, _ := q.Remaining("codex", now)
+		return pct
+	}
+	first := read()
+	used = 0
+	if second := read(); first != 20 || second != 100 {
+		t.Errorf("%v, then %v after the reset; want 20, 100", first, second)
 	}
 }

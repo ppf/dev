@@ -552,7 +552,8 @@ func handleCodexRateLimit(c *tmux.Client, b Boss, r paneRow, shot string, now ti
 			return false, nil
 		}
 	}
-	limit := r.Prompts + " " + msg
+	// Without spaces: a resized pane wraps the notice elsewhere
+	limit := r.Prompts + ":" + strings.Join(strings.Fields(msg), "")
 	if r.CodexLimit == limit {
 		return r.State == agent.Working, nil
 	}
@@ -570,7 +571,7 @@ func handleCodexRateLimit(c *tmux.Client, b Boss, r paneRow, shot string, now ti
 		Worker:  r.Session,
 		Kind:    Failed,
 		Text:    fmt.Sprintf("rate_limit (Codex usage limit, %s); next: %s (take over with dev agent start --from %s)", resetPhrase, next, r.Session),
-		Key:     Failed + "\x00codex_rate_limit\x00" + r.Prompts,
+		Key:     Failed + "\x00codex_rate_limit\x00" + limit,
 		Outside: r.Outside != "",
 	}
 	if r.Herd == "" || up(n.Kind) {
@@ -580,7 +581,11 @@ func handleCodexRateLimit(c *tmux.Client, b Boss, r paneRow, shot string, now ti
 	}
 	logErr := selector.Log(entry)
 	_, markErr := c.Run("set-option", "-p", "-t", r.Pane, optCodexLimit, limit)
-	return true, errors.Join(logErr, markErr, setNote(c, r.Pane, n.Summary()))
+	paneErr := errors.Join(markErr, setNote(c, r.Pane, n.Summary()))
+	if paneErr != nil && strings.Contains(paneErr.Error(), "can't find pane") {
+		paneErr = nil
+	}
+	return true, errors.Join(logErr, paneErr)
 }
 
 // optCodexLimit is the pane option with the turn (its prompt count) and the usage-limit notice its boss was told of.

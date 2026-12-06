@@ -130,6 +130,7 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.2-sol medium")
 	w5 := start("pilot", "w5", "--kind", "scoped-code", "--agent", "codex")
 	check(t, "over the cap starts the fallback", fmt.Sprint(w5["agent"], " ", w5["model"], " ", w5["effort"]), "Claude sonnet medium")
+	start("pilot", "w5", "--kind", "scoped-code", "--agent", "codex") // run again: finds the fallback it started
 
 	// Codex out of its limit since: the start run again still finds its worker
 	limit := fmt.Sprintf(`{"time":%q,"event":"rate_limit","session":"x","agent":"codex","reset_at":%q}`+"\n", time.Now().Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339))

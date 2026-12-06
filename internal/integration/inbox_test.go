@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -823,6 +824,15 @@ func TestBossInboxCodexLimit(t *testing.T) {
 	check(t, "states", strings.Join(states, " "), "idle idle working")
 	logged, _ := os.ReadFile(filepath.Join(stateDir, "dev", "selector.jsonl"))
 	check(t, "limits in the selector log", strconv.Itoa(strings.Count(string(logged), `"event":"rate_limit"`)), "2")
+
+	// Another limit with no prompt counted since
+	later := regexp.MustCompile(`\d+:\d\d [AP]M`).ReplaceAllString(limit, "4:44 AM")
+	if later == limit {
+		t.Fatal("❌ no reset time in the screen")
+	}
+	writeFile(t, s.T("display", "-t", panes[1], "-p", "#{pane_tty}"), "\x1b[2J\x1b[H"+later)
+	waitFor(t, "the later limit drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", panes[1]), "4:44 AM") })
+	check(t, "another limit", strings.Join(watch(), ", "), "settled failed")
 }
 
 // A coordinator whose hooks recorded Claude's messaging socket and a prompting permission mode gets its notes
