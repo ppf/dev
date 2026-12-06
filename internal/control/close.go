@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
@@ -37,8 +38,8 @@ type Closed struct {
 }
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody
-// started), archiving its untracked files. It refuses a worker another session started, and unless a is idle (or
-// waiting only because it sat idle) and a's worktree (under .claude/worktrees, used by no other session) has no
+// started, or whose starter is closed: starterClosed), archiving its untracked files. It refuses a worker another
+// session started, and unless a is idle (or waiting only because it sat idle) and a's worktree (under .claude/worktrees, used by no other session) has no
 // tracked changes and its HEAD is in origin's default branch (without origin, the main checkout's branch), or is the head of a PR/MR that is open (into any branch), or merged into that branch.
 //
 // With local (origin unreachable) it skips the fetch and the PR lookup: a worker with commits on no remote branch
@@ -56,11 +57,11 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	if own == a.Session {
 		return done, fmt.Errorf("%s is this session: close it from another", a.Session)
 	}
-	if a.starterGone {
-		return done, fmt.Errorf("%s was started by a session that is gone: not closable, since it may be another coordinator's", a.Session)
+	if err := starterClosed(c, a); err != nil {
+		return done, err
 	}
 	if a.StartedBy != "" && a.StartedBy != own {
-		return done, fmt.Errorf("%s was started by %q, not by this session (%s): close only your own workers or ones nobody started", a.Session, a.StartedBy, own)
+		return done, fmt.Errorf("%s was started by %q, not by this session (%s): close only your own workers or ones nobody running started", a.Session, a.StartedBy, own)
 	}
 	mainRoot, wt, ok := worktree.SessionWorktree(a.Path)
 	if !ok {
@@ -122,8 +123,11 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		}
 		done.Results, done.Files = dir, files
 	}
-	// Again: the worker may have taken a prompt since
+	// Again: the worker may have taken a prompt since, or its boss started again
 	if err := closable(c, a, wt, head); err != nil {
+		return done, err
+	}
+	if err := starterClosed(c, a); err != nil {
 		return done, err
 	}
 	record := sidebar.Ended{Worktree: wt}
@@ -156,6 +160,65 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		return done, fmt.Errorf("closed %s, but its archive record %s: %w", a.Session, dir, err)
 	}
 	return done, nil
+}
+
+// starterClosed refuses a worker with a.starter unless that starter is surely closed, not only missing: a session id no
+// session has (ids outlive a rename, and a restore writes none), or a boss's name no session has, dev having recorded
+// its close since its last start, and no renamed boss running (it may be that one). One from outside tmux is always refused.
+func starterClosed(c *tmux.Client, a Agent) error {
+	if a.starter == "" {
+		return nil
+	}
+	type session struct {
+		Name    string `tmux:"session_name"`
+		ID      string `tmux:"session_id"`
+		Project string `tmux:"@project"`
+		Herd    string `tmux:"@dev_herd"`
+		Socket  string `tmux:"socket_path"`
+	}
+	sessions, err := tmux.Query[session](c, "list-sessions")
+	if err != nil {
+		return err
+	}
+	for _, s := range sessions {
+		// By name also one that isn't a boss (yet): a restore marks it last
+		if s.ID == a.starter || s.Name == a.starter {
+			return fmt.Errorf("%s was started by %s, which runs: leave it to that session", a.Session, s.Name)
+		}
+	}
+	if a.Outside {
+		return fmt.Errorf("%s was started by a coordinator outside tmux as %s, which isn't running: that coordinator starts it again and closes the worker with --boss %s",
+			a.Session, a.starter, a.starter)
+	}
+	if sidebar.IsSessionID(a.starter) {
+		return nil
+	}
+	var socket string
+	for _, s := range sessions {
+		if s.Herd != "" && s.Name != sidebar.Manager && s.Name != "boss-"+s.Project {
+			return fmt.Errorf("%s was started by %s, which may be the renamed boss %s: not closable while that one runs", a.Session, a.starter, s.Name)
+		}
+		socket = s.Socket
+	}
+	start, err := sidebar.BossStart(socket, a.starter)
+	if err != nil {
+		return fmt.Errorf("can't tell whether %s, which started %s, is closed: %w", a.starter, a.Session, err)
+	}
+	if start.IsZero() {
+		return fmt.Errorf("%s was started by %s, which isn't running, but dev has no record of when it last started: it may come back, so start it again to close this worker from it",
+			a.Session, a.starter)
+	}
+	records, unread, err := sidebar.Records()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(records, func(r sidebar.Ended) bool {
+		return r.Boss && r.Session == a.starter && r.Socket == socket && r.At.After(start)
+	}) {
+		return nil
+	}
+	return errors.Join(fmt.Errorf("%s was started by %s, which isn't running, but dev has no record of its close since its last start: it may come back, so start it again to close this worker from it",
+		a.Session, a.starter), unread)
 }
 
 // localHead returns wt's HEAD for a --local close and how many of its commits are on no remote, refused unless force.

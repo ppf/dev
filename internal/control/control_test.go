@@ -278,6 +278,7 @@ func TestPromptWait(t *testing.T) {
 		{name: "permission dialog refused", statuses: []Status{waitingFor("permission_prompt", "2")}, errText: "agent is waiting for a decision (permission_prompt): read it and answer with send-keys"},
 		{name: "waiting for an unknown reason refused", statuses: []Status{status("waiting", "2")}, errText: "agent is waiting for a decision (unknown): read it and answer with send-keys"},
 		{name: "agent exits mid-turn", statuses: []Status{status("idle", "2"), status("working", "3"), {Command: "zsh", State: "working", StateCmd: "claude", Prompts: "3"}}, err: errGone, sent: true},
+		{name: "state lost mid-turn", statuses: []Status{status("idle", "2"), status("working", "3"), {Command: "claude", Prompts: "3"}}, err: errGone, sent: true},
 		{name: "never picked up", statuses: []Status{status("idle", "2")}, err: ErrStalled, sent: true},
 		{name: "idle notification is not a pickup", statuses: []Status{status("idle", "2"), waitingFor("idle_prompt", "2")}, err: ErrStalled, sent: true},
 		{name: "never settles", statuses: []Status{status("idle", "2"), status("working", "3")}, err: ErrTimeout, sent: true},
@@ -589,6 +590,39 @@ func TestWait(t *testing.T) {
 	start := clk.Now()
 	if _, err := Wait(r.client(), clk, "%1", time.Minute, idle); !errors.Is(err, errGone) || clk.Now().Sub(start) > 2*lostGrace {
 		t.Errorf("Wait on an exited agent = %v after %s, want errGone within %s", err, clk.Now().Sub(start), 2*lostGrace)
+	}
+}
+
+// /clear's start hook may outlast lostGrace: PromptWait waits up to stall while the agent still runs in the pane.
+func TestPromptWaitClearSlowHook(t *testing.T) {
+	with := func(state, session string) Status {
+		st := status(state, "1")
+		st.Session = session
+		return st
+	}
+	before, unset := with("idle", "s0"), Status{Command: "claude"}
+	slow := append([]Status{before}, slices.Repeat([]Status{unset}, int(2*lostGrace/pollInterval))...)
+	exited := Status{Command: "zsh"}
+	// Exits less than lostGrace before the 10 s stall
+	late := slices.Repeat([]Status{before}, int(9*time.Second/pollInterval)+1)
+	for _, tt := range []struct {
+		name     string
+		statuses []Status
+		err      error
+	}{
+		{"hook slower than lostGrace", append(slow, with("idle", "s1")), nil},
+		{"new session never recorded", []Status{before, unset}, errClearing},
+		{"/clear never ran", []Status{before}, ErrStalled},
+		{"agent exits", []Status{before, exited}, errGone},
+		{"agent exits just before stall", append(late, exited), errGone},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &promptRig{statuses: tt.statuses}
+			st, err := PromptWait(r.client(), fakeClock(), "%1", "/clear", 10*time.Second, time.Minute)
+			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" || tt.err == errClearing && errors.Is(err, ErrStalled) {
+				t.Errorf("session %q, err %v; want %v", st.Session, err, tt.err)
+			}
+		})
 	}
 }
 

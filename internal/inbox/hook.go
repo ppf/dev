@@ -17,7 +17,6 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
-	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
@@ -208,7 +207,7 @@ func drainPendingForManagerPane(c *tmux.Client, pane string) error {
 // startListFor is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
 // a dev agent clear's /clear (or a compaction while one runs) its handoff's line (handoffLine), and after a compaction
 // first what it still owes (owedLines), also without a list; an error reading one still gives the others, with why; ""
-// otherwise. A fresh start (startup) first records the dev version it started on (todo.OptVersion).
+// otherwise. A fresh start (startup) first records the dev version that started it (todo.OptVersion).
 // Matched by pane role: its first SessionStart comes before dev registers it as an agent.
 func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem bool, hint Hint) (string, error) {
 	if kind == "" {
@@ -222,7 +221,7 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 	var verr error
 	if source == "startup" {
 		// A fresh start only: a /clear or resume keeps the prompt and settings it started with; a failure still gives the list
-		_, verr = c.Run("set-option", "-p", "-t", pane, todo.OptVersion, strconv.FormatInt(time.Now().Unix(), 10)+" "+devVersion())
+		_, verr = c.Run("set-option", "-p", "-t", pane, todo.OptVersion, strconv.FormatInt(time.Now().Unix(), 10)+" "+startVersion())
 	}
 	// Its list as dev's rules leave it; a failure still gives the list
 	eerr := expirePane(c, pane, time.Now())
@@ -355,23 +354,19 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 			strings.Join(fyis, "; ")+".")
 	}
 	open, oerr := OpenThreads(c, Manager, now)
-	// Threads idle past a day stay out of the list: dev agent messages still shows them
-	fresh := slices.DeleteFunc(slices.Clone(open), func(t Thread) bool {
-		newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
-		return now.Sub(time.Unix(newest.At, 0)) > staleThread
-	})
-	stale := ""
-	if n := len(open) - len(fresh); n > 0 {
-		stale = fmt.Sprintf(" %d idle over 24 h left out: dev agent messages lists them.", n)
-	}
+	fresh, left := FreshThreads(open, now)
 	switch {
 	case oerr != nil:
 		lines = append(lines, "dev couldn't read your open threads ("+oneLine(oerr.Error())+"): check dev agent messages.")
 	case len(fresh) > 0:
-		lines = append(lines, "Your open threads: "+strings.Join(Briefs(fresh, Manager), "; ")+". "+answerOpenThreads+
-			" Yours carry --kind; one with a closed boss waits for its next start."+stale)
-	case stale != "":
-		lines = append(lines, "No open thread active in the last 24 h;"+stale)
+		line := "Your open threads: " + strings.Join(Briefs(fresh, Manager), "; ") + ". " + answerOpenThreads +
+			" Yours carry --kind; one with a closed boss waits for its next start."
+		if left != "" {
+			line += " " + left
+		}
+		lines = append(lines, line)
+	case left != "":
+		lines = append(lines, "No open thread active in the last 24 h; "+left)
 	}
 	return strings.Join(lines, "\n"), errors.Join(err, cerr, unread, ferr, oerr)
 }
@@ -412,9 +407,11 @@ func expirePane(c *tmux.Client, pane string, now time.Time) error {
 	return expire(c, s, now)
 }
 
-// devVersion is the version of the running dev, which a coordinator's fresh start records (todo.OptVersion); tests
-// replace it.
-var devVersion = selfreload.Version
+// startVersion is the version of the dev that started this coordinator and wrote its prompt, not this hook's own: an
+// upgrade may land in between. "unknown" (from a dev that didn't pass it) counts as not restarted.
+func startVersion() string {
+	return cmp.Or(os.Getenv(agent.VersionEnv), "unknown")
+}
 
 // handoffLine is the start line naming the handoff of the dev agent clear that, still running, cleared pane's
 // conversation (never a leftover's); "" for none.

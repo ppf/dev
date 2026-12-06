@@ -959,7 +959,7 @@ func TestWritePrompt(t *testing.T) {
 // The coordinator runs through an interactive login shell, so claude resolves on the user's PATH like a worker's.
 func TestViaLoginShell(t *testing.T) {
 	got := viaLoginShell("/bin/zsh", "/it's/wt", agent.Claude, []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
-	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && export DEV_AGENT=claude && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
+	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && export DEV_BOSS_VERSION=` + tmux.ShellJoin(selfreload.Version()) + ` && export DEV_AGENT=claude && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -992,7 +992,7 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 		})
 		err := Adopt(c, "boss-p", "%1", "%2", agent.Claude, nil)
 		respawned := slices.ContainsFunc(ran, func(r string) bool {
-			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_AGENT=claude && exec ")
+			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_BOSS_VERSION="+tmux.ShellJoin(selfreload.Version())+" && export DEV_AGENT=claude && exec ")
 		})
 		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 2 {
 			t.Errorf("shell %q: err %v, ran %q", shell, err, ran)

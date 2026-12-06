@@ -254,15 +254,61 @@ func TestAgentClose(t *testing.T) {
 		}
 		check(t, tt.name+" worktree removed", boolStr(strings.Contains(git(t, root, "worktree", "list"), wt)), "0")
 	}
+	// So does one whose starter is closed: a session's id no session has, or a boss dev closed
+	d.T("new-session", "-d", "-s", "manager", "sleep 600")
+	d.T("set-option", "-t", "=manager:", "@dev_herd", "1")
+	worker("orphan-id", false, "idle", idle)
+	d.T("set-option", "-t", "=orphan-id:", "@dev_started_by", "$999")
+	worker("orphan-boss", false, "idle", idle)
+	d.T("new-session", "-d", "-s", "boss-gone", "sleep 600")
+	d.T("set-option", "-t", "=boss-gone:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-gone:", "@project", "gone",
+		";", "set-option", "-t", "=boss-gone:", "@dev_started_by", "manager", ";", "set-option", "-t", "=orphan-boss:", "@dev_started_by", "boss-gone")
+	if out, err := devCmd(d.T("display", "-t", "=boss-gone:", "-p", "#{pane_id}"), idle, "state", "idle"); err != nil {
+		t.Fatalf("❌ dev state idle: %v\n%s", err, out)
+	}
+	if out, err := devCmd(coord, "", "agent", "close", "orphan-boss"); err == nil || !strings.Contains(out, `was started by "boss-gone"`) {
+		t.Errorf("❌ close of a live boss's worker = %v, %q; want it refused", err, out)
+	}
+	// As dev boss writes it
+	start := d.bossStart("boss-gone")
+	if err := os.MkdirAll(filepath.Dir(start), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, start, time.Now().Format(time.RFC3339Nano))
+	// Untagged for the close: the manager closes no boss with workers left, the sidebar's × does
+	d.T("set-option", "-u", "-t", "=orphan-boss:", "@dev_started_by")
+	if out, err := devCmd(d.T("display", "-t", "=manager:", "-p", "#{pane_id}"), "", "agent", "close", "boss-gone"); err != nil {
+		t.Fatalf("❌ close boss-gone: %v\n%s", err, out)
+	}
+	d.T("set-option", "-t", "=orphan-boss:", "@dev_started_by", "boss-gone")
+	// Its boss starts again while the close fetches: refused
+	pack := filepath.Join(t.TempDir(), "upload-pack")
+	writeFile(t, pack, "#!/bin/sh\ntmux new-session -d -s boss-gone 'sleep 600' >&2\nexec git-upload-pack \"$@\"\n")
+	if err := os.Chmod(pack, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, root, "config", "remote.origin.uploadpack", pack)
+	if out, err := devCmd(coord, "", "agent", "close", "orphan-boss"); err == nil || !strings.Contains(out, "started by boss-gone, which runs") {
+		t.Errorf("❌ close with its boss back = %v, %q; want it refused", err, out)
+	}
+	git(t, root, "config", "--unset", "remote.origin.uploadpack")
+	d.T("kill-session", "-t", "=boss-gone:")
+	for _, tt := range []struct{ name, from string }{{"orphan-id", coord}, {"orphan-boss", ""}} {
+		if out, err := devCmd(tt.from, "", "agent", "close", tt.name); err != nil {
+			t.Errorf("❌ close %s: %v\n%s", tt.name, err, out)
+		}
+	}
+	worker("missing-boss", false, "idle", idle)
+	d.T("set-option", "-t", "=missing-boss:", "@dev_started_by", "boss-never-closed")
+	if out, err := devCmd(coord, "", "agent", "close", "missing-boss"); err == nil || !strings.Contains(out, "no record of when it last started") {
+		t.Errorf("❌ close of a missing boss's worker = %v, %q; want it refused", err, out)
+	}
 	// Its delivered checks still apply, and a started worker or a boss isn't closable from a plain terminal
 	writeFile(t, filepath.Join(worker("unowned-dirty", false, "idle", idle), ".gitignore"), "changed")
 	worker("unowned-boss", false, "idle", idle)
 	d.T("set-option", "-t", "=unowned-boss:", "@dev_herd", "1")
 	worker("other-plain", true, "idle", idle)
-	worker("orphan", false, "idle", idle)
-	d.T("set-option", "-t", "=orphan:", "@dev_started_by", "$999")
 	for _, tt := range []struct{ name, from, want string }{
-		{"orphan", coord, "started by a session that is gone"},
 		{"unowned-dirty", "", "has uncommitted changes to tracked files"},
 		{"other-plain", "", "run it inside tmux"},
 		{"unowned-boss", "", "run it inside tmux"},
@@ -431,4 +477,8 @@ func TestAgentClose(t *testing.T) {
 	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/nolocal"); err == nil {
 		t.Error("❌ branch nolocal still there")
 	}
+	// The closes' snapshots take turns, a second or more each: a queue this long may outlive the server's kill
+	snapshot := devBin + " resurrect snapshot"
+	_ = exec.Command("pkill", "-f", snapshot).Run()
+	waitFor(t, "queued snapshots ended", func() bool { return exec.Command("pgrep", "-f", snapshot).Run() != nil })
 }

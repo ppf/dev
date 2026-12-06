@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -600,5 +601,33 @@ agy = ["gemini-4-hydrogen"]
 	capExcl, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
 	if err != nil || len(capExcl.Workers) != 0 || len(capExcl.HighWorkers) != 0 {
 		t.Errorf("readCodexCap excluding pilot-hi and boss = %+v; want 0 workers", capExcl)
+	}
+}
+
+// A closed boss's threads are listed while active in the last 24 h, the others counted.
+func TestPrintLeft(t *testing.T) {
+	now := time.Now()
+	thread := func(id string, ago time.Duration) inbox.Thread {
+		return inbox.Thread{ID: id, State: inbox.ThreadOpen, Messages: []inbox.Msg{{ID: id, From: "boss-a", To: "manager", Text: "Which?", At: now.Add(-ago).Unix()}}}
+	}
+	stale, fresh := thread("m1", 25*time.Hour), thread("m2", time.Hour)
+	const (
+		listed  = "Open threads it left (in its last-session file; a reply to it is refused until it starts again):\n- m2 with manager, waits on manager: Which?\n"
+		counted = "Open threads it left: 1 idle over 24 h left out: dev agent messages lists them.\n"
+	)
+	for _, tt := range []struct {
+		name string
+		open []inbox.Thread
+		want string
+	}{
+		{"none", nil, ""},
+		{"fresh", []inbox.Thread{fresh}, listed},
+		{"mixed", []inbox.Thread{stale, fresh}, listed + counted},
+		{"stale", []inbox.Thread{stale}, counted},
+	} {
+		var out strings.Builder
+		if printLeft(&out, tt.open, "boss-a", now); out.String() != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, out.String(), tt.want)
+		}
 	}
 }
