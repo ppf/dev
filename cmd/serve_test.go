@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
@@ -893,5 +895,368 @@ func TestCloseKept(t *testing.T) {
 	}
 	if out.Len() > 0 {
 		t.Errorf("out %q", out.String())
+	}
+}
+
+func TestParseServeScopes(t *testing.T) {
+	for _, tt := range []struct {
+		flag string
+		want []string
+	}{
+		{"", []string{serve.ScopeBoard, serve.ScopeManager}},
+		{"manager", []string{serve.ScopeBoard, serve.ScopeManager}},
+		{"board", []string{serve.ScopeBoard}},
+		{"all", serve.AllScopes},
+		{"board,dialogs,board", []string{serve.ScopeBoard, serve.ScopeDialogs}},
+	} {
+		got, err := parseServeScopes(tt.flag)
+		if err != nil {
+			t.Fatalf("parseServeScopes(%q): %v", tt.flag, err)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("parseServeScopes(%q) = %v, want %v", tt.flag, got, tt.want)
+		}
+	}
+	for _, bad := range []string{"unknown", "board,nope", ","} {
+		if _, err := parseServeScopes(bad); err == nil {
+			t.Errorf("parseServeScopes(%q): want error", bad)
+		}
+	}
+}
+
+func TestServeScopedAuthAndLoopback(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := t.TempDir()
+	now := time.Now()
+
+	newServer := func(kind serve.Kind, requireAuth bool) (*serve.Auth, *httptest.Server) {
+		cfg := serveConfigWithKind(io.Discard, dir, kind == serve.Loopback, kind, requireAuth)
+		cfg.Lists = func() (json.RawMessage, error) {
+			return json.RawMessage(`[{"boss":"manager","items":[{"id":1,"text":"Hand on?","status":"decide","done":false,"needs_you":true,"assignee":{"kind":"you"},"options":["Hand it on","Drop it"],"hand_on":{"target_boss":"boss-dev","brief":"hi","brief_sha256":"abc","revision":1}}]}]`), nil
+		}
+		cfg.ManagerRuns = func() bool { return true }
+		cfg.ManagerState = func() (serve.ManagerState, error) {
+			return serve.ManagerState{Running: true, State: "idle", StreamVersion: "v1"}, nil
+		}
+		cfg.ManagerFeed = func(string, int) (serve.ManagerFeed, error) {
+			return serve.ManagerFeed{Messages: []serve.ManagerMessage{}, SessionID: "s1"}, nil
+		}
+		cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
+			return []serve.LiveDialog{{Session: "boss-dev", Tool: "Bash", ReadOnly: true, GotoCmd: "dev goto boss-dev"}}, nil
+		}
+		cfg.ManagerSend = func(clientMsgID, text string) (serve.ManagerSendResult, error) {
+			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
+		}
+		auth := &serve.Auth{Dir: dir, BindKind: kind, Now: func() time.Time { return now }}
+		return auth, httptest.NewServer(serve.Handler(cfg))
+	}
+
+	pairWithScopes := func(t *testing.T, srv *httptest.Server, device string, scopes []string) (cookie *http.Cookie, token string) {
+		t.Helper()
+		code, err := serve.NewScopedCode(dir, scopes, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.Post(srv.URL+"/v1/pair", "application/json", strings.NewReader(`{"code":"`+code+`","device":"`+device+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("pair status = %d", resp.StatusCode)
+		}
+		for _, c := range resp.Cookies() {
+			if c.Value != "" {
+				return c, c.Value
+			}
+		}
+		t.Fatal("pair response missing non-empty session cookie")
+		return nil, ""
+	}
+
+	getWith := func(t *testing.T, srv *httptest.Server, path, token string, cookie *http.Cookie) int {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	// Loopback with default requireAuth=false keeps /v1/board open, while /v1/manager/* requires session+scope and
+	// strips hand_on when session lacks manager scope.
+	_, srvLoop := newServer(serve.Loopback, false)
+	defer srvLoop.Close()
+	if code := getWith(t, srvLoop, "/v1/board", "", nil); code != http.StatusOK {
+		t.Errorf("loopback /v1/board without auth = %d, want 200", code)
+	}
+	if code := getWith(t, srvLoop, "/v1/manager/state", "", nil); code != http.StatusUnauthorized {
+		t.Errorf("loopback /v1/manager/state without auth = %d, want 401", code)
+	}
+	_, boardTok := pairWithScopes(t, srvLoop, "dev-board", []string{serve.ScopeBoard})
+	mgrCookie, mgrTok := pairWithScopes(t, srvLoop, "dev-mgr", []string{serve.ScopeBoard, serve.ScopeManager})
+	if code := getWith(t, srvLoop, "/v1/manager/state", boardTok, nil); code != http.StatusForbidden {
+		t.Errorf("board-only /v1/manager/state = %d, want 403", code)
+	}
+	if code := getWith(t, srvLoop, "/v1/manager/state", mgrTok, nil); code != http.StatusOK {
+		t.Errorf("loopback /v1/manager/state with Bearer manager scope = %d, want 200", code)
+	}
+	if code := getWith(t, srvLoop, "/v1/manager/state", "", mgrCookie); code != http.StatusOK {
+		t.Errorf("loopback /v1/manager/state with Cookie manager scope = %d, want 200", code)
+	}
+	if code := getWith(t, srvLoop, "/v1/manager/dialogs", mgrTok, nil); code != http.StatusForbidden {
+		t.Errorf("loopback /v1/manager/dialogs without dialogs scope = %d, want 403", code)
+	}
+	_, allTok := pairWithScopes(t, srvLoop, "dev-all", serve.AllScopes)
+	if code := getWith(t, srvLoop, "/v1/manager/dialogs", allTok, nil); code != http.StatusOK {
+		t.Errorf("loopback /v1/manager/dialogs with all scopes = %d, want 200", code)
+	}
+
+	// Verify /v1/board strips hand_on for non-manager token and includes it for manager token.
+	readBoard := func(tok string) string {
+		req, _ := http.NewRequest(http.MethodGet, srvLoop.URL+"/v1/board", nil)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		resp, err := srvLoop.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	boardBody := readBoard(boardTok)
+	if strings.Contains(boardBody, `"hand_on"`) || !strings.Contains(boardBody, `"requires_manager": true`) {
+		t.Errorf("board-only /v1/board must strip hand_on and set requires_manager: %s", boardBody)
+	}
+	if !strings.Contains(readBoard(mgrTok), `"hand_on"`) {
+		t.Errorf("manager-scoped /v1/board missing hand_on field")
+	}
+
+	// Control characters are rejected with 400; uncertain send returns 202 Accepted.
+	postSend := func(body string) int {
+		req, _ := http.NewRequest(http.MethodPost, srvLoop.URL+"/v1/manager/send", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+mgrTok)
+		req.Header.Set("X-Dev-Page", "1")
+		resp, err := srvLoop.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := postSend(`{"client_msg_id":"c1","text":"bad\u0007bell"}`); code != http.StatusBadRequest {
+		t.Errorf("control char /v1/manager/send = %d, want 400", code)
+	}
+	if code := postSend(`{"client_msg_id":"c2","text":"ok"}`); code != http.StatusAccepted {
+		t.Errorf("uncertain /v1/manager/send = %d, want 202", code)
+	}
+
+	// requireAuth=true gates /v1/board too, and dialogs-only token cannot read /v1/board.
+	_, dlgTok := pairWithScopes(t, srvLoop, "dev-dlg", []string{serve.ScopeDialogs})
+	_, srvStrict := newServer(serve.Loopback, true)
+	defer srvStrict.Close()
+	if code := getWith(t, srvStrict, "/v1/board", "", nil); code != http.StatusUnauthorized {
+		t.Errorf("requireAuth /v1/board without auth = %d, want 401", code)
+	}
+	if code := getWith(t, srvStrict, "/v1/board", dlgTok, nil); code != http.StatusForbidden {
+		t.Errorf("requireAuth /v1/board with dialogs-only token = %d, want 403", code)
+	}
+	if code := getWith(t, srvStrict, "/v1/board", mgrTok, nil); code != http.StatusOK {
+		t.Errorf("requireAuth /v1/board with token = %d, want 200", code)
+	}
+
+	// LAN bind rejects Manager routes with 403 and caps LAN pairing to board scope only.
+	_, srvLAN := newServer(serve.LAN, false)
+	defer srvLAN.Close()
+	if code := getWith(t, srvLAN, "/v1/manager/state", allTok, nil); code != http.StatusForbidden {
+		t.Errorf("LAN /v1/manager/state = %d, want 403", code)
+	}
+	_, lanPairTok := pairWithScopes(t, srvLAN, "dev-lan", serve.AllScopes)
+	if code := getWith(t, srvLoop, "/v1/manager/state", lanPairTok, nil); code != http.StatusForbidden {
+		t.Errorf("LAN-paired token granted manager scope on tailnet/loopback = %d, want 403", code)
+	}
+}
+
+func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := filepath.Join(t.TempDir(), "tmux.sock")
+	live := true
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			if live {
+				return tmux.FormatRow(sidebar.Manager, "1") + tmux.FormatRow("boss-other", "1"), nil
+			}
+			return tmux.FormatRow("boss-other", "1"), nil
+		case "has-session":
+			if !live && strings.Contains(args[len(args)-1], sidebar.Manager) {
+				return "", errors.New("can't find session")
+			}
+			return "", nil
+		case "display-message":
+			fmtStr := args[len(args)-1]
+			if strings.Contains(fmtStr, "session_name") {
+				target := sidebar.Manager
+				for i, a := range args {
+					if a == "-t" && i+1 < len(args) {
+						target = strings.Trim(args[i+1], "=:")
+					}
+				}
+				sid := "$1"
+				if target == "boss-other" {
+					sid = "$2"
+				}
+				return tmux.FormatRow(sock, target, "1", sid, "1700000000"), nil
+			}
+			return sock, nil
+		}
+		return "", nil
+	})
+
+	now := time.Now()
+	s, err := todo.ForPane(c, tmux.SessionTarget(sidebar.Manager))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "Run deploy now?", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	brief := "Ship M2b release\nRun tests first"
+	if _, err := s.Add(todo.Item{
+		Text:    "Hand on to boss-dev? Sound.\n\nShip M2b release",
+		Options: []string{"Hand it on", "Drop it"},
+		HandOn: &todo.HandOnSpec{
+			TargetBoss:  "boss-dev",
+			Brief:       brief,
+			BriefSHA256: inbox.ExactSum(brief),
+			Revision:    1,
+		},
+	}, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Manager closes, making store accessible via ClosedStore.
+	live = false
+
+	if err := answerOfflineManager(c, sidebar.Manager, 1, "Run deploy now?", "Yes"); err != nil {
+		t.Fatalf("answerOfflineManager #1: %v", err)
+	}
+	// Hand-on item must refuse generic pageAnswer (expect=nil) and mismatched SHA, and succeed only with exact expect.
+	if err := answerOfflineManager(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on"); !errors.Is(err, todo.ErrHandOnScope) {
+		t.Fatalf("answerOfflineManager #2 without expect = %v, want ErrHandOnScope", err)
+	}
+	if err := answerOfflineManagerWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}); !errors.Is(err, todo.ErrHandOnSnapshot) {
+		t.Fatalf("answerOfflineManagerWith #2 wrong sha = %v, want ErrHandOnSnapshot", err)
+	}
+	if err := answerOfflineManagerWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}); err != nil {
+		t.Fatalf("answerOfflineManagerWith #2: %v", err)
+	}
+
+	notes, err := inbox.DrainPendingManagerNotes(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 2 {
+		t.Fatalf("drained %d notes, want 2: %+v", len(notes), notes)
+	}
+	m := regexp.MustCompile(`\[approval:([a-f0-9]+)`).FindStringSubmatch(notes[1].Text)
+	if len(m) != 2 {
+		t.Fatalf("hand_on offline note missing approval_id: %q", notes[1].Text)
+	}
+	notes2, err := inbox.DrainPendingManagerNotes(sock)
+	if err != nil || len(notes2) != 0 {
+		t.Fatalf("second drain = %v (%v), want empty", notes2, err)
+	}
+
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appr, err := store.ClaimApproval(m[1], "boss-dev", brief, now)
+	if err != nil {
+		t.Fatalf("ClaimApproval after offline answer: %v", err)
+	}
+	if appr.TargetBoss != "boss-dev" {
+		t.Errorf("claimed approval target = %q", appr.TargetBoss)
+	}
+}
+
+func TestPageManagerSendSafety(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := filepath.Join(t.TempDir(), "tmux.sock")
+	const rule = "────────────────────────────────────────\n"
+	capture := rule + "❯ typed draft\n" + rule
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			if len(args) > 4 && strings.Contains(args[4], "#{@agent_session}") {
+				return "sess-mgr", nil
+			}
+			return sock, nil
+		case "capture-pane":
+			return capture, nil
+		}
+		return "", nil
+	})
+
+	calls := 0
+	resolve := func(*tmux.Client, string) (control.Agent, error) {
+		return control.Agent{Pane: "%1", Label: "Claude"}, nil
+	}
+	prompt := func(_ *tmux.Client, _ control.Clock, pane, text string) (bool, error) {
+		calls++
+		return true, nil
+	}
+	clk := control.RealClock
+
+	// Unsent draft must return 409 without calling promptFn.
+	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello")
+	var ref serve.Refused
+	if !errors.As(err, &ref) || ref.Code != http.StatusConflict {
+		t.Fatalf("unsent draft err = %v, want 409 Refused", err)
+	}
+	if calls != 0 {
+		t.Fatalf("promptFn called %d times on unsent draft", calls)
+	}
+
+	// Blank input box dispatches and records idempotent result.
+	capture = rule + "❯\u00a0\n" + rule
+	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status")
+	if err != nil {
+		t.Fatalf("blank input send: %v", err)
+	}
+	if res.State != inbox.UserSendQueued || res.Via != todo.ViaPage || calls != 1 {
+		t.Fatalf("first send = %+v, calls=%d", res, calls)
+	}
+
+	// Reusing the same clientMsgID must return stored result without re-sending.
+	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status")
+	if err != nil {
+		t.Fatalf("duplicate clientMsgID: %v", err)
+	}
+	if res2 != res || calls != 1 {
+		t.Fatalf("idempotent send = %+v, calls=%d", res2, calls)
+	}
+
+	// Offline manager returns 404.
+	offline := func(*tmux.Client, string) (control.Agent, error) {
+		return control.Agent{}, errors.New("not running")
+	}
+	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello")
+	if !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
+		t.Fatalf("offline err = %v, want 404 Refused", err)
 	}
 }

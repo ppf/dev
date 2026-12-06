@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -62,7 +63,11 @@ func TestNestedClaude(t *testing.T) {
 	// Stamped by hand: a nested hook's stamp shows even within the same second
 	s.T("set-option", "-p", "-t", worker, "@agent_active", "1")
 	want := opts()
-	check(t, "worker registered", want, "working|"+s.T("display", "-t", worker, "-p", "#{pane_current_command}")+`|w1|{"tool":"Bash","command":"ls"}|`+agentPID+"|1|")
+	if !strings.Contains(want, `"nonce":"`) {
+		t.Fatalf("worker registered: expected nonce in @agent_question: %s", want)
+	}
+	normalized := regexp.MustCompile(`"nonce":"[0-9a-f]{16}",`).ReplaceAllString(want, "")
+	check(t, "worker registered", normalized, "working|"+s.T("display", "-t", worker, "-p", "#{pane_current_command}")+`|w1|{"tool":"Bash","command":"ls"}|`+agentPID+"|1|")
 
 	nested := func(argv, stdin string) { run(worker, nestedPID, argv, `{"session_id":"n1",`+stdin[1:]) }
 	nested("state idle", `{"hook_event_name":"SessionStart"}`)

@@ -560,3 +560,77 @@ func TestAlive(t *testing.T) {
 		t.Fatalf("released: %v %v", alive, err)
 	}
 }
+
+func TestScopedAuthAndBearer(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	dir := t.TempDir()
+	codeIter = 10
+
+	// Pair with board-only scope + Bearer:true
+	auth := &Auth{Dir: dir, BindKind: Tailnet, Now: func() time.Time { return now }}
+	code, err := NewScopedCode(dir, []string{ScopeBoard}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "http://100.64.0.1:8417/v1/pair", strings.NewReader(`{"code":"`+code+`","device":"mac","bearer":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	auth.Pair(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("pair = %d %s", w.Code, w.Body)
+	}
+	var out struct {
+		Device string   `json:"device"`
+		Token  string   `json:"token"`
+		Scopes []string `json:"scopes"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Token == "" || !slices.Equal(out.Scopes, []string{ScopeBoard}) {
+		t.Fatalf("unexpected pair body: %s (err=%v)", w.Body.String(), err)
+	}
+
+	okHandler := http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) { rw.WriteHeader(http.StatusNoContent) })
+
+	// Bearer token passes board scope
+	rec := httptest.NewRecorder()
+	rBoard := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:8417/v1/board", nil)
+	rBoard.Header.Set("Authorization", "Bearer "+out.Token)
+	auth.SessionWithScope(ScopeBoard, true)(okHandler).ServeHTTP(rec, rBoard)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("bearer board = %d", rec.Code)
+	}
+
+	// Bearer token lacking manager scope gets 403
+	rec = httptest.NewRecorder()
+	rMgr := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:8417/v1/manager/state", nil)
+	rMgr.Header.Set("Authorization", "Bearer "+out.Token)
+	auth.SessionWithScope(ScopeManager, false)(okHandler).ServeHTTP(rec, rMgr)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("board token on manager = %d; want 403", rec.Code)
+	}
+
+	// Scoped manager token works on Tailnet/Loopback, refused on plain LAN
+	code2, err := NewScopedCode(dir, []string{ScopeBoard, ScopeManager}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodPost, "http://100.64.0.1:8417/v1/pair", strings.NewReader(`{"code":"`+code2+`","device":"mgr","bearer":true}`))
+	req2.Header.Set("Content-Type", "application/json")
+	auth.Pair(w2, req2)
+	_ = json.Unmarshal(w2.Body.Bytes(), &out)
+
+	rec = httptest.NewRecorder()
+	rMgr2 := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:8417/v1/manager/state", nil)
+	rMgr2.Header.Set("Authorization", "Bearer "+out.Token)
+	auth.SessionWithScope(ScopeManager, false)(okHandler).ServeHTTP(rec, rMgr2)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("manager token on tailnet = %d", rec.Code)
+	}
+
+	lanAuth := &Auth{Dir: dir, BindKind: LAN, Now: func() time.Time { return now }}
+	rec = httptest.NewRecorder()
+	lanAuth.SessionWithScope(ScopeManager, false)(okHandler).ServeHTTP(rec, rMgr2)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("manager scope on LAN = %d; want 403", rec.Code)
+	}
+}

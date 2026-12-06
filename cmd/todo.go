@@ -355,7 +355,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 func newTodoAskCmd(boss *string) *cobra.Command {
 	var it todo.Item
 	var replaces int
-	var decided string
+	var decided, handOnBoss, briefArg, briefFile string
 	cmd := &cobra.Command{
 		Use:   "ask [<question>]",
 		Short: "Put a decision on the list for the user, with the options to pick from; prints its number",
@@ -382,8 +382,8 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 				}
 			case !replace:
 				return errors.New("no question: only --replaces keeps the ask's question")
-			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious"):
-				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --quiet or --obvious")
+			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file"):
+				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --quiet, --obvious, --hand-on or --brief")
 			}
 			if it.For < 0 {
 				return fmt.Errorf("--for %d: an item's number, or 0 to unlink", it.For)
@@ -409,6 +409,19 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 			}
 			if replace && cmd.Flags().Changed("for") && it.For == 0 {
 				it.For = todo.NoFor
+			}
+			if handOnBoss != "" || briefArg != "" || briefFile != "" {
+				spec, err := parseHandOnFlags(cmd, handOnBoss, briefArg, briefFile, replace)
+				if err != nil {
+					return err
+				}
+				it.HandOn = spec
+				if len(it.Options) == 0 && !replace {
+					it.Options = []string{
+						inbox.HandItOn + " | send brief to " + spec.TargetBoss + " (Recommended)",
+						inbox.DropIt + " | cancel hand-on",
+					}
+				}
 			}
 			if len(it.Options) == 0 && !replace {
 				return errors.New(`no --option: give the user the options to pick from, the recommended one marked "(Recommended)"`)
@@ -507,7 +520,61 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 	cmd.Flags().IntVar(&it.For, "for", 0, "open item n of this list that waits on this answer: its card and opened item show the ask's options (with --replaces, links it anew; 0 unlinks it)")
 	cmd.Flags().StringVar(&it.Obvious, "obvious", "", "why the ask is obvious, one line: the manager may settle it with its one recommended option (kept by a --replaces that keeps the question and options; - removes it)")
 	cmd.Flags().StringVar(&decided, "decided", "", "why the ask is an easy decision, one line: settled now by the boss with its one recommended option, ticked")
+	cmd.Flags().StringVar(&handOnBoss, "hand-on", "", "target boss session for a non-blocking hand-on approval card (requires --brief or --brief-file)")
+	cmd.Flags().StringVar(&briefArg, "brief", "", "exact immutable brief text for --hand-on (- reads stdin)")
+	cmd.Flags().StringVar(&briefFile, "brief-file", "", "path to file holding exact immutable brief text for --hand-on")
+	cmd.MarkFlagsMutuallyExclusive("brief", "brief-file")
 	return cmd
+}
+
+func parseHandOnFlags(cmd *cobra.Command, handOnBoss, briefArg, briefFile string, replace bool) (*todo.HandOnSpec, error) {
+	if briefArg != "" && briefFile != "" {
+		return nil, errors.New("--brief and --brief-file are mutually exclusive")
+	}
+	if handOnBoss == "" && !replace {
+		return nil, errors.New("--brief / --brief-file require --hand-on <boss>")
+	}
+	if handOnBoss != "" && !strings.HasPrefix(handOnBoss, "boss-") {
+		handOnBoss = "boss-" + handOnBoss
+	}
+	var briefText string
+	switch {
+	case briefFile != "":
+		b, err := os.ReadFile(briefFile)
+		if err != nil {
+			return nil, fmt.Errorf("--brief-file %s: %w", briefFile, err)
+		}
+		briefText = strings.TrimRight(string(b), "\n")
+	case briefArg == "-":
+		if cmd.Flags().Changed("details") && cmd.Flag("details").Value.String() == "-" {
+			return nil, errors.New("cannot read both --details - and --brief - from stdin")
+		}
+		b, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxDetailsBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("--brief -: %w", err)
+		}
+		if len(b) > maxDetailsBytes {
+			return nil, fmt.Errorf("--brief -: stdin exceeds %d bytes", maxDetailsBytes)
+		}
+		briefText = strings.TrimRight(string(b), "\n")
+	case briefArg != "":
+		briefText = strings.TrimRight(briefArg, "\n")
+	case !replace:
+		return nil, errors.New("--hand-on requires --brief or --brief-file")
+	}
+	if briefText == "" && !replace {
+		return nil, errors.New("--hand-on brief cannot be empty")
+	}
+	var sha string
+	if briefText != "" {
+		sha = inbox.ExactSum(briefText)
+	}
+	return &todo.HandOnSpec{
+		TargetBoss:  handOnBoss,
+		Brief:       briefText,
+		BriefSHA256: sha,
+		Revision:    1,
+	}, nil
 }
 
 const detailsHelp = "its longer text: what it is and why, where it stands, what done looks like (for a waiting item also who, what was asked, when, where; expected on every item but a worker's or --quiet: add refuses one the user does without, unless --no-details, else a warning); its steps, what's out of scope; for a message to send (mail, chat, comment), its state in a first \"Stan:\" (\"Status:\") paragraph (\"Status: Draft ready, not sent\" or \"Status: Sent <when> to <whom>, <where>\"), then the draft as plain paragraphs after the sections; at most 4000 characters, a blank line between paragraphs, \"- \" lines for a list; a paragraph starting \"Stan:\", \"Po co:\", \"Gotowe, gdy:\", \"Termin:\", \"Rekord:\" (or \"Status:\", \"Why:\", \"Done when:\", \"Due:\", \"Record:\") shows as a labelled row in the item popup and page, Stan first (a label with no text after it stays plain, and none is read after plain text that follows a section); - reads it from stdin (with --replaces, replaces its details)"
@@ -544,7 +611,8 @@ func detailsFlag(cmd *cobra.Command, raw string) (string, error) {
 const quietHelp = "a test item: a TEST tag on the boards, left out of their tallies and roll-ups (a column still lists it), the boss above not told; kept by --replaces"
 
 func newTodoAnswerCmd(boss *string) *cobra.Command {
-	var question, via, why string
+	var question, via, why, handOnSHA string
+	var handOnRev int
 	var fromBoard, recommended bool
 	cmd := &cobra.Command{
 		Use:   "answer <boss> <n> <option|text>",
@@ -634,11 +702,16 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 					return said.Answer, func() error { return manager.Box.Unclaim(*pick, i) }, nil
 				}
 			}
+			var expect *todo.HandOnExpect
 			where := ""
 			if said != nil {
 				where = todo.ViaManager
+			} else if fromBoard {
+				expect = &todo.HandOnExpect{}
+			} else {
+				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
 			}
-			it, b, pane, err := answerTick(c, name, id, question, args[2], where, before, claim)
+			s, it, b, pane, err := answerTickStoreChecked(c, name, id, question, args[2], where, before, claim, expect)
 			var already todo.Answered
 			if said != nil && errors.As(err, &already) && already.Same {
 				// The user answered it elsewhere while the manager's question was up, the same way
@@ -651,6 +724,10 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			note := inbox.Answer(it.ID, it.Text, it.Answer)
 			if said != nil {
 				note = inbox.AnswerVia(it.ID, it.Text, it.Answer, said.Text)
+			}
+			if err := issueHandOnIfNeeded(c, s, it, where, &note); err != nil {
+				_, _ = s.Reopen(it.ID, it.Text, time.Now())
+				return fmt.Errorf("#%d answered, failed to issue hand-on approval: %w", id, err)
 			}
 			queued, err := b.Send(c, control.RealClock, note)
 			switch {
@@ -678,6 +755,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	cmd.Flags().StringVar(&via, "via", "", "manager: the manager relaying the user's pick in its AskUserQuestion (only in its coordinator pane)")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
 	cmd.Flags().StringVar(&why, "why", "", "with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
+	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "expected revision when answering a hand-on card from CLI")
+	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "expected brief SHA-256 when answering a hand-on card from CLI")
 	return cmd
 }
 

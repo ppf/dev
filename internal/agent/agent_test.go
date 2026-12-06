@@ -224,6 +224,9 @@ func TestResumeCommand(t *testing.T) {
 		{"a resume started with a model alone", Claude, "s", transcript, false, Start{Model: "sonnet"}, `'claude' '--resume' 's' '--remote-control=dev-x'`, true, true},
 		{"a fresh agent gets the model too", Claude, "s", transcript + ".gone", true, both, `'claude' '--model' 'sonnet' '--effort' 'medium' ` + noRC, false, true},
 		{"a model is typed as one argument", Claude, "", transcript, false, Start{Model: "claude-opus-5-5[1m]"}, `'claude' '--model' 'claude-opus-5-5[1m]' '--remote-control=dev-x'`, false, true},
+		{"agy resumes with model and effort", Agy, "conv-1", transcript, true, Start{Model: "gemini-4-neon-medium", Effort: "medium"}, `'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium' '--effort' 'medium'`, true, true},
+		{"agy transcript gone starts fresh", Agy, "conv-1", transcript + ".gone", true, Start{Model: "gemini-4-neon-medium"}, `'agy' '--model' 'gemini-4-neon-medium'`, false, true},
+		{"agy unsafe id starts fresh", Agy, "bad;id", transcript, false, Start{Model: "gemini-4-neon-low"}, `'agy' '--model' 'gemini-4-neon-low'`, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

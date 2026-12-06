@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,12 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// SelectorConfig holds optional [selector] overrides and quota thresholds from projects.toml.
+type SelectorConfig struct {
+	MinRemainingPct *float64            `toml:"min_remaining_pct"`
+	Order           map[string][]string `toml:"order"`
+}
+
 // Project is one [[project]] entry of projects.toml, in file order.
 type Project struct {
 	Name        string `toml:"name"`
@@ -24,11 +31,15 @@ type Project struct {
 	// Agents are the agents besides Claude its workers may run (codex, agy, grok); none: Claude only. dev agent start
 	// --kind and dev agent pick check it (selector.Allowed).
 	Agents []string `toml:"agents,omitempty"`
+	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
+	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
+	ShareMemory bool `toml:"share_memory,omitempty"`
 }
 
 type file struct {
-	ManagerAutoCompact *int      `toml:"manager_autocompact"`
-	Project            []Project `toml:"project"`
+	ManagerAutoCompact *int            `toml:"manager_autocompact"`
+	Selector           *SelectorConfig `toml:"selector"`
+	Project            []Project       `toml:"project"`
 }
 
 // DefaultManagerAutoCompact is the manager's auto-compact window in tokens when projects.toml sets none.
@@ -51,9 +62,9 @@ func ManagerAutoCompact(path string) (int, error) {
 		return 0, fmt.Errorf("config: %s: %w", path, err)
 	}
 	for _, k := range md.Undecoded() {
-		// After a [[project]] header the key is that project's, never read
+		// After [selector] or [[project]] the key is not top-level and was never read.
 		if k[len(k)-1] == "manager_autocompact" {
-			return 0, fmt.Errorf("config: %s: manager_autocompact goes at the top, before the first [[project]]", path)
+			return 0, fmt.Errorf("config: %s: manager_autocompact goes at the top, before [selector] and [[project]]", path)
 		}
 	}
 	switch n := f.ManagerAutoCompact; {
@@ -64,6 +75,37 @@ func ManagerAutoCompact(path string) (int, error) {
 	default:
 		return *n, nil
 	}
+}
+
+// Selector reads optional [selector] settings from path; a missing file or omitted section returns the zero value.
+func Selector(path string) (SelectorConfig, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return SelectorConfig{}, nil
+	}
+	if err != nil {
+		return SelectorConfig{}, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return SelectorConfig{}, fmt.Errorf("config: %s: %w", path, err)
+	}
+	for _, k := range md.Undecoded() {
+		if len(k) > 0 && k[0] == "selector" {
+			if len(k) == 2 && k[1] == "manager_autocompact" {
+				return SelectorConfig{}, fmt.Errorf("config: %s: manager_autocompact goes at the top, before [selector] and [[project]]", path)
+			}
+			return SelectorConfig{}, fmt.Errorf("config: %s: unknown [selector] key %s", path, strings.Join(k, "."))
+		}
+	}
+	if f.Selector == nil {
+		return SelectorConfig{}, nil
+	}
+	if p := f.Selector.MinRemainingPct; p != nil && (*p < 0 || *p > 100 || math.IsNaN(*p)) {
+		return SelectorConfig{}, fmt.Errorf("config: %s: selector.min_remaining_pct %.2f must be between 0 and 100", path, *p)
+	}
+	return *f.Selector, nil
 }
 
 // DefaultPath is $XDG_CONFIG_HOME/dev/projects.toml, else ~/.config/dev/projects.toml.
@@ -87,6 +129,27 @@ func ManagerDir() (string, error) {
 		return "", err
 	}
 	return filepath.Join(filepath.Dir(path), "manager"), nil
+}
+
+// MemoryDir is the shared cross-model memory root next to projects.toml (~/.config/dev/memory).
+func MemoryDir() (string, error) {
+	path, err := DefaultPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(path), "memory"), nil
+}
+
+// ClaudeConfigDir returns $CLAUDE_CONFIG_DIR when set, else ~/.claude.
+func ClaudeConfigDir() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("config: %w", err)
+	}
+	return filepath.Join(home, ".claude"), nil
 }
 
 // StateDir is $XDG_STATE_HOME/dev, else ~/.local/state/dev.

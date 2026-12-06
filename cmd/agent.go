@@ -235,7 +235,7 @@ func typeInto(c *tmux.Client, target string) (control.Agent, error) {
 
 func newAgentPromptCmd() *cobra.Command {
 	var wait bool
-	var kind, words, command string
+	var kind, words, command, approvalID string
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "prompt <target> [text...]",
@@ -282,7 +282,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err != nil {
 				return err
 			}
-			g, err := gateHandOn(c, kind, words, command, a.Session, text)
+			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text)
 			if err != nil {
 				return err
 			}
@@ -330,6 +330,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	cmd.Flags().DurationVar(&stall, "stall", 10*time.Second, "with --wait: give up when the prompt isn't picked up within this")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "with --wait: give up after this")
 	return cmd
@@ -434,7 +435,7 @@ func checkStart(cmd *cobra.Command, start agent.Start, efforts []string) error {
 }
 
 func newAgentStartCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, noQuota bool
 	var agentCmd, boss, from, kind, override string
 	var item int
 	var start agent.Start
@@ -456,16 +457,16 @@ they are an error unless they equal what it was started with, and with --agent g
 they start codex with -m and -c model_reasoning_effort= (efforts: ` + strings.Join(agent.CodexEfforts, ", ") + `);
 --model must be one codex debug models lists, and --effort one that model takes (a new Codex session's --effort
 needs --model).
---from <worker> hands a worker's half-done branch to a fresh Claude: refused unless this session (or
---boss's) started the worker, it is idle (or waiting only because it sat idle) and no other session has a pane
+--from <worker> hands a worker's half-done branch to a fresh agent (--agent or --kind): refused unless this session
+(or --boss's) started the worker, it is idle (or waiting only because it sat idle) and no other session has a pane
 in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
-branch and uncommitted changes kept, and a new session of the same name starts there with --model and
---effort; its to do items stay linked to it. It takes no <project> or [worktree].
+branch and uncommitted changes kept, and a new session of the same name starts there with the chosen agent, --model
+and --effort; its to do items stay linked to it. It takes no <project> or [worktree].
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
-kind's row the project allows (projects.toml's agents entry; none, Claude only). --agent, --model and --effort then
-choose another option of that row (with no --agent, of the pick's agent; --effort alone keeps its model); one outside the row is refused unless
---override "<why>". An agent the project doesn't allow is refused, --override or not. With --from, the row's Claude
-options. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
+kind's row the project allows (projects.toml's agents entry; none, Claude only) whose quota pool meets the threshold
+(unless --no-quota). --agent, --model and --effort then choose another option of that row (with no --agent, of the pick's
+agent; --effort alone keeps its model); one outside the row is refused unless --override "<why>". An agent the project
+doesn't allow is refused, --override or not, with or without --kind. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
@@ -493,21 +494,27 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return fmt.Errorf("--item %d: want a to do item's number", item)
 			}
 			efforts := effortsOf(agentCmd)
-			if kind != "" && from == "" && !cmd.Flags().Changed("agent") {
-				// --kind may pick Codex: its levels hold Claude's; checked again for the agent it picks (--from: Claude)
+			if kind != "" && !cmd.Flags().Changed("agent") {
+				// --kind may pick Codex: its levels hold Claude's; checked again for the resolved agent
 				efforts = agent.CodexEfforts
 			}
 			// The flags as given, before --kind fills them from its row
 			if err := checkStart(cmd, start, efforts); err != nil {
 				return err
 			}
+			if err := checkStartAgentFlags(agentCmd, start); err != nil {
+				return err
+			}
+			if from != "" {
+				return startFrom(cmd, from, boss, agentCmd, kind, override, cmd.Flags().Changed("agent"), noQuota, item, start, timeout, asJSON)
+			}
 			var sel *selector.Result
-			if kind != "" && from == "" {
+			if kind != "" {
 				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
 				if cmd.Flags().Changed("agent") {
 					r.Agent = agentCmd
 				}
-				res, err := resolveKind(cmd, args[0], r)
+				res, err := resolveKind(cmd, args[0], r, !noQuota)
 				if err != nil {
 					return err
 				}
@@ -515,15 +522,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
 					return err
 				}
-			}
-			if start != (agent.Start{}) && agentCmd != agent.Claude && agentCmd != agent.Codex && agentCmd != agent.Agy {
-				return fmt.Errorf("--model and --effort only apply to Claude, Codex and agy, not --agent %s", agentCmd)
-			}
-			if from != "" {
-				if agentCmd != agent.Claude {
-					return fmt.Errorf("--from starts a fresh Claude, not --agent %s", agentCmd)
+				if err := checkStartAgentFlags(agentCmd, start); err != nil {
+					return err
 				}
-				return startFrom(cmd, from, boss, kind, override, item, start, timeout, asJSON)
+			} else if err := checkProjectAllowed(cmd, args[0], agentCmd); err != nil {
+				return err
 			}
 			wt, err := worktreeArg(args)
 			if err != nil {
@@ -594,40 +597,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing == nil && (cmd.Flags().Changed("agent") || sel != nil) && !strings.EqualFold(a.Label, agentCmd) {
 				return fmt.Errorf("session %s already runs %s, not %s", session, a.Label, agentCmd)
 			}
-			// Also a reused agy session that got no state yet: its start left a screen to the user
-			if a.Label == "Agy" && a.State == "" {
-				hooked, herr := agyHooked(a.Path)
-				if herr != nil {
-					// Read as no hooks: its start records nothing, and says so
-					fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
-				}
-				left, err := control.AgyReady(c, control.RealClock, a.Pane, made, hooked, timeout)
-				if err != nil {
-					return err
-				}
-				if left != "" {
-					fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
-				}
-				if a, err = control.Resolve(c, session); err != nil {
-					return err
-				}
-			}
-			if a.Label == "Codex" && a.State == "" {
-				hooked, herr := codexHooked()
-				if herr != nil {
-					// Read as no hooks: its start records nothing, and says so
-					fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
-				}
-				left, err := control.CodexReady(c, control.RealClock, a.Pane, hooked, timeout)
-				if err != nil {
-					return err
-				}
-				if left != "" {
-					fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
-				}
-				if a, err = control.Resolve(c, session); err != nil {
-					return err
-				}
+			a, err = finishNonClaudeReady(cmd, c, a, made, timeout)
+			if err != nil {
+				return err
 			}
 			if missing == nil {
 				// What it runs, not what was asked
@@ -641,11 +613,19 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered within this")
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
+	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind picks an agent")
 	cmd.Flags().StringVar(&override, "override", "", "with --kind, why the start leaves the kind's row (logged)")
 	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log")
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
 	return cmd
+}
+
+func checkStartAgentFlags(agentCmd string, start agent.Start) error {
+	if start != (agent.Start{}) && agentCmd != agent.Claude && agentCmd != agent.Codex && agentCmd != agent.Agy {
+		return fmt.Errorf("--model and --effort only apply to Claude, Codex and agy, not --agent %s", agentCmd)
+	}
+	return nil
 }
 
 // checkAgyModel refuses a --model that agy models doesn't list within timeout: agy would start on its stored
@@ -862,8 +842,9 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 }
 
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
-// keeping its worktree, and a fresh Claude started in it under the same name, with the worker's to do items.
-func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
+// keeping its worktree, and a fresh agent (Claude, Codex, agy, or Grok) started in it under the same name, with the
+// worker's to do items.
+func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, agentChanged, noQuota bool, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
 	c := tmux.New()
 	pane, err := callerPane(c, boss)
 	if err != nil {
@@ -881,20 +862,36 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	}
 	var sel *selector.Result
 	if kind != "" {
-		// The project's agents entry checked, but the pick for a takeover is the row's first Claude option
-		if _, err := resolveKind(cmd, a.Project, selector.Request{Kind: kind}); err != nil {
-			return err
-		}
-		// No agents entry: Claude's options only, the flags read as a plain start reads them
 		r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
-		if cmd.Flags().Changed("agent") {
-			r.Agent = agent.Claude
+		if agentChanged {
+			r.Agent = agentCmd
 		}
-		res, err := selector.Resolve(r)
+		res, err := resolveKind(cmd, a.Project, r, !noQuota)
 		if err != nil {
 			return err
 		}
-		sel, start = &res, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
+		sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
+		if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
+			return err
+		}
+	} else if err := checkProjectAllowed(cmd, a.Project, agentCmd); err != nil {
+		return err
+	}
+	if err := checkStartAgentFlags(agentCmd, start); err != nil {
+		return err
+	}
+	// Validate target agent flags before TakeOver kills the worker session.
+	switch agentCmd {
+	case agent.Codex:
+		if err := checkCodexFlags(start, timeout); err != nil {
+			return err
+		}
+	case agent.Agy:
+		if start.Model != "" {
+			if err := checkAgyModel(start.Model, timeout); err != nil {
+				return err
+			}
+		}
 	}
 	took, err := control.TakeOver(c, pane, a, func(name string) (string, error) {
 		projects, path, err := loadProjects(cmd)
@@ -919,9 +916,8 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
 		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", kind}, {"--override", override}}
-		if kind != "" {
-			// A plain start re-picks: the takeover's agent is Claude
-			flags = append(flags, [2]string{"--agent", agent.Claude})
+		if kind != "" || agentCmd != agent.Claude {
+			flags = append(flags, [2]string{"--agent", agentCmd})
 		}
 		if item != 0 {
 			flags = append(flags, [2]string{"--item", strconv.Itoa(item)})
@@ -956,9 +952,9 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 		fmt.Fprintf(stderr, "Handover: its transcript %s\n", took.Transcript)
 	}
 	opened := func() {
-		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item}, sel, agent.Claude, start)
+		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item}, sel, agentCmd, start)
 	}
-	b, err := startTaken(cmd, c, pane, a.Project, took, boss, start, timeout, opened)
+	b, err := startTaken(cmd, c, pane, a.Project, took, boss, agentCmd, start, timeout, opened)
 	if err != nil {
 		return failed(err)
 	}
@@ -973,12 +969,12 @@ func startFrom(cmd *cobra.Command, from, boss, kind, override string, item int, 
 
 // startTaken starts the session took closed again in its worktree, as the worker of the coordinator in pane, calling
 // opened once the session exists, also when a later step fails. Its to do items stay linked: a tmux worker's link is its session name.
-func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss string, start agent.Start, timeout time.Duration, opened func()) (control.Agent, error) {
+func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss, agentCmd string, start agent.Start, timeout time.Duration, opened func()) (control.Agent, error) {
 	target := tmux.SessionTarget(took.Session)
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
-	openErr := openProject(cmd, project, took.Name, true, true, agent.Claude, boss, start)
+	openErr := openProject(cmd, project, took.Name, true, true, agentCmd, boss, start)
 	if _, gone := c.Run("has-session", "-t", target); gone == nil {
 		opened()
 	}
@@ -991,7 +987,46 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if openErr != nil {
 		return control.Agent{}, openErr
 	}
-	return control.AwaitAgent(c, control.RealClock, took.Session, timeout)
+	a, err := control.AwaitAgent(c, control.RealClock, took.Session, timeout)
+	if err != nil {
+		return control.Agent{}, err
+	}
+	// Takeover runs inside a .claude/worktrees/ git worktree, so confirm agy's trust dialog when needed.
+	return finishNonClaudeReady(cmd, c, a, true, timeout)
+}
+
+func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, timeout time.Duration) (control.Agent, error) {
+	if a.Label == "Agy" && a.State == "" {
+		hooked, herr := agyHooked(a.Path)
+		if herr != nil {
+			// Read as no hooks: its start records nothing, and says so
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
+		}
+		left, err := control.AgyReady(c, control.RealClock, a.Pane, trustAgy, hooked, timeout)
+		if err != nil {
+			return control.Agent{}, err
+		}
+		if left != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+		}
+		return control.Resolve(c, a.Session)
+	}
+	if a.Label == "Codex" && a.State == "" {
+		hooked, herr := codexHooked()
+		if herr != nil {
+			// Read as no hooks: its start records nothing, and says so
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
+		}
+		left, err := control.CodexReady(c, control.RealClock, a.Pane, hooked, timeout)
+		if err != nil {
+			return control.Agent{}, err
+		}
+		if left != "" {
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+		}
+		return control.Resolve(c, a.Session)
+	}
+	return a, nil
 }
 
 // shellLine joins words into a command line to paste into a shell, quoting only the words that need it.

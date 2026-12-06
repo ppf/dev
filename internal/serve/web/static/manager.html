@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="dev manager">
+<meta name="referrer" content="no-referrer">
+<title>Manager — dev</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="manager.css">
+</head>
+<body>
+<div id="shell" class="app-shell">
+  <aside id="sidebar" class="sidebar" aria-label="Manager navigation">
+    <div class="sb-head">
+      <div class="sb-brand">
+        <span class="brand-mark" aria-hidden="true">◆</span>
+        <span class="brand-name">dev</span>
+      </div>
+      <div class="sb-head-actions">
+        <a class="sb-icon-link" href="/" title="Open Board">Board ↗</a>
+        <button id="sidebar-close" class="sb-toggle mobile-only" type="button" aria-label="Close sidebar">✕</button>
+      </div>
+    </div>
+
+    <div class="sb-section">
+      <div class="sb-label">Views</div>
+      <div class="sb-views">
+        <button id="nav-view-chat" class="sb-view-btn is-active" type="button">Manager Chat</button>
+        <button id="nav-view-board" class="sb-view-btn" type="button">Kanban Board</button>
+      </div>
+    </div>
+
+    <div class="sb-section">
+      <div class="sb-label">Running</div>
+      <div class="sb-manager-row is-active">
+        <div class="sb-row-top">
+          <span id="state-pill" class="state-badge state-offline">offline</span>
+          <span class="sb-manager-title">Manager</span>
+        </div>
+        <div class="sb-row-sub">
+          <span id="agent-meta" class="sb-meta" hidden></span>
+          <span id="bosses-pill" class="sb-bosses">0 active bosses</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="sb-section sb-decisions-wrap">
+      <div class="sb-label-row">
+        <span class="sb-label">Decisions</span>
+        <span id="decisions-pill" class="sb-count">0 decisions</span>
+      </div>
+      <nav id="nav-decisions" class="nav-decisions" aria-label="Open decisions"></nav>
+      <p id="nav-empty" class="sb-quiet">All clear</p>
+    </div>
+
+    <div class="sb-foot">
+      <button id="load-older" class="sb-foot-btn" type="button" hidden>Load fuller history</button>
+      <button id="pair-toggle" class="sb-foot-btn" type="button" hidden>Pair device</button>
+      <div class="sb-conn">
+        <span id="line" class="conn-line">Connecting…</span>
+      </div>
+    </div>
+  </aside>
+
+  <div id="scrim" class="scrim" hidden></div>
+
+  <div class="main-col">
+    <header class="crumb-bar">
+      <div class="crumb-left">
+        <button id="sidebar-open" class="sb-toggle" type="button" aria-label="Toggle sidebar">☰</button>
+        <span class="crumb-path"><span class="crumb-root">dev / </span><strong>Manager</strong></span>
+      </div>
+      <div class="crumb-right">
+        <button id="inbox-count-chip" class="crumb-chip" type="button" hidden>0 open</button>
+        <button id="board-toggle" class="crumb-toggle" type="button" aria-pressed="false">Board</button>
+        <a class="crumb-board" href="/" title="Open full Board page">↗</a>
+      </div>
+    </header>
+
+    <section id="board-pane" class="board-pane" hidden aria-label="Interactive Kanban Board">
+      <iframe id="board-frame" class="board-frame" title="Interactive Kanban Board"></iframe>
+    </section>
+
+    <main id="scroll-lane" class="scroll-lane">
+      <div class="center-lane">
+        <section id="pair-card" class="pair-card" hidden aria-label="Pair device">
+          <h2>Pair this browser for Manager access</h2>
+          <p class="hint">Run <code>dev serve pair --local --scope all</code> on your Mac (or <code>dev serve pair --scope all</code> over Tailscale) and enter the 8-digit code.</p>
+          <form id="pair-form" class="pair-form">
+            <label class="field">
+              <span>Pairing code</span>
+              <input id="pair-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="1234-5678" required>
+            </label>
+            <label class="field">
+              <span>Device name</span>
+              <input id="pair-device" type="text" placeholder="Browser / Mac / Phone" required>
+            </label>
+            <div class="pair-actions">
+              <button id="pair-submit" class="btn primary" type="submit">Pair</button>
+            </div>
+          </form>
+          <p id="pair-err" class="err" hidden></p>
+        </section>
+
+        <section class="stream-wrap" aria-label="Manager Conversation">
+          <div id="feed" class="feed" role="log" aria-live="polite"></div>
+        </section>
+
+        <section id="inbox-pane" class="inbox-wrap" aria-label="Universal Question Inbox">
+          <p id="inbox-banner" class="banner" hidden></p>
+          <div id="dialogs-list" class="stack"></div>
+          <div id="questions-list" class="stack"></div>
+          <p id="inbox-empty" class="quiet" hidden>No open questions, hand-on approvals, or terminal dialogs.</p>
+        </section>
+      </div>
+    </main>
+
+    <footer id="composer-dock" class="composer-dock">
+      <div class="center-lane">
+        <p id="send-banner" class="banner warn" hidden></p>
+        <form id="composer" class="composer-card">
+          <label class="sr-only" for="msg-input">Message to Manager</label>
+          <textarea id="msg-input" rows="2" placeholder="Ask Manager anything, give instructions, or reply…"></textarea>
+          <div class="composer-foot">
+            <div class="composer-meta-wrap">
+              <span id="composer-meta" class="composer-meta">offline</span>
+              <span id="send-status" class="send-status"></span>
+            </div>
+            <div class="composer-actions">
+              <span class="kbd-hint">⌘⏎</span>
+              <button id="send-btn" class="send-btn" type="submit" aria-label="Send message">→</button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<script src="manager.js"></script>
+</body>
+</html>

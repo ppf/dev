@@ -103,3 +103,52 @@ func TestNoDirectoryListing(t *testing.T) {
 		t.Errorf("/fonts/: %d, want 404", res.StatusCode)
 	}
 }
+
+func TestManagerRouteAndAssets(t *testing.T) {
+	srv := httptest.NewServer(Handler())
+	defer srv.Close()
+
+	res, err := http.Get(srv.URL + "/manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(res.Body)
+	if closeErr := res.Body.Close(); closeErr != nil && err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("GET /manager status = %d, want 200", res.StatusCode)
+	}
+	if res.Header.Get("Content-Security-Policy") != csp {
+		t.Fatalf("GET /manager CSP = %q, want %q", res.Header.Get("Content-Security-Policy"), csp)
+	}
+	if !strings.Contains(res.Header.Get("Content-Type"), "text/html") {
+		t.Fatalf("GET /manager Content-Type = %q", res.Header.Get("Content-Type"))
+	}
+	html := string(body)
+	for _, wantID := range []string{`id="state-pill"`, `id="dialogs-list"`, `id="questions-list"`, `id="feed"`, `id="composer"`, `id="pair-card"`, `id="board-toggle"`, `id="board-pane"`, `id="board-frame"`} {
+		if !strings.Contains(html, wantID) {
+			t.Errorf("GET /manager missing %s", wantID)
+		}
+	}
+	for _, asset := range []struct {
+		path string
+		typ  string
+	}{
+		{"/manager.css", "text/css; charset=utf-8"},
+		{"/manager.js", "text/javascript; charset=utf-8"},
+	} {
+		ar, err := http.Get(srv.URL + asset.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, ar.Body)
+		_ = ar.Body.Close()
+		if ar.StatusCode != http.StatusOK || ar.Header.Get("Content-Type") != asset.typ {
+			t.Errorf("%s: status=%d typ=%q", asset.path, ar.StatusCode, ar.Header.Get("Content-Type"))
+		}
+	}
+}

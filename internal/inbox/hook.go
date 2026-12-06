@@ -44,6 +44,12 @@ type bossEvent struct {
 // notes still out. On SessionStart it gives the coordinator its open list (startList), then hint's line. Any pane
 // but a coordinator's is left alone. A PostToolUse of the coordinator's AskUserQuestion keeps the user's pick (Box.Picked).
 func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string, busy bool, err error) {
+	return BossHookFor(c, pane, "", input, hint)
+}
+
+// BossHookFor behaves like BossHook while passing the caller's known agentKind (e.g. agent.Claude or agent.Codex)
+// so SessionStart memory injection never falls back to a less strict privacy policy if tmux options are absent.
+func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint) (out string, busy bool, err error) {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil {
 		return "", false, nil
@@ -56,13 +62,15 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 			if b, ok, err := Coordinator(c, pane); ok && err == nil {
 				ferr = b.Box.ForgetPrompt()
 			}
+			ferr = errors.Join(ferr, drainPendingForManagerPane(c, pane))
 		case "resume":
 			// A restarted coordinator has no dialog up
 			if b, ok, err := Coordinator(c, pane); ok && err == nil {
 				ferr = b.Box.ClearAsking()
 			}
+			ferr = errors.Join(ferr, drainPendingForManagerPane(c, pane))
 		}
-		out, err = startList(c, pane, e.Source, e.Session, hint)
+		out, err = startListFor(c, pane, e.Source, e.Session, agentKind, e.Source == "startup" || e.Source == "clear" || e.Source == "compact", hint)
 		return out, false, errors.Join(ferr, err)
 	}
 	if e.Name == "PostToolUse" && e.Tool == agent.AskUserQuestion {
@@ -102,7 +110,11 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 	if !ok || err != nil {
 		return "", false, err
 	}
-	werr := b.Box.WithdrawTicked(listItem(c, time.Now()))
+	var perr error
+	if b.Name == Manager {
+		perr = drainPendingForManagerPane(c, pane)
+	}
+	werr := errors.Join(perr, b.Box.WithdrawTicked(listItem(c, time.Now())))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
 		// Its notes wait for the clear's end (dev agent clear refuses while any but quiet ones wait)
 		return "", false, errors.Join(werr, err)
@@ -169,12 +181,39 @@ func openList(c *tmux.Client, pane, conversation string) (string, error) {
 	return s.Remind(l, ticked, conversation, now)
 }
 
-// startList is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
+func drainPendingForManagerPane(c *tmux.Client, pane string) error {
+	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
+	if err != nil || strings.TrimSpace(role) != "coordinator" {
+		return err
+	}
+	v, err := view(c, pane)
+	if err != nil || v.Herd == "" || v.Name != Manager || v.Socket == "" {
+		return err
+	}
+	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	if err != nil {
+		return err
+	}
+	return DrainPendingManagerNotesWith(v.Socket, func(notes []Note) error {
+		now := time.Now()
+		for _, n := range notes {
+			if _, err := box.Add(n, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// startListFor is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
 // a dev agent clear's /clear (or a compaction while one runs) its handoff's line (handoffLine), and after a compaction
 // first what it still owes (owedLines), also without a list; an error reading one still gives the others, with why; ""
 // otherwise. A fresh start (startup) first records the dev version it started on (todo.OptVersion).
 // Matched by pane role: its first SessionStart comes before dev registers it as an agent.
-func startList(c *tmux.Client, pane, source, session string, hint Hint) (string, error) {
+func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem bool, hint Hint) (string, error) {
+	if kind == "" {
+		kind = coordinatorKind(c, pane)
+	}
 	// herd.OptPane and herd.RoleCoordinator: herd imports this package
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
 	if err != nil || strings.TrimSpace(role) != "coordinator" {
@@ -206,7 +245,11 @@ func startList(c *tmux.Client, pane, source, session string, hint Hint) (string,
 		}
 	}
 	last, lerr := lastSession(c, pane, source, time.Now())
-	handoff = strings.TrimSpace(handoff + "\n" + last)
+	memCtx := ""
+	if includeMem {
+		memCtx = memoryContextForPane(c, pane, kind)
+	}
+	handoff = strings.TrimSpace(strings.Join(slices.DeleteFunc([]string{handoff, last, memCtx}, func(s string) bool { return s == "" }), "\n\n"))
 	out, err := listContext(c, pane, source, session, hint, owed, handoff)
 	if err != nil && (owed != "" || handoff != "") {
 		// The boss still gets what it owes and its handoff, and why its list is missing

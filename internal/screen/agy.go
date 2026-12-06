@@ -54,6 +54,39 @@ func AgyIdle(capture string) bool {
 	return ok
 }
 
+// AgyInputEmpty reports whether agy's input box in capture (capture-pane -p -e) is idle and empty (holding nothing
+// but optional gray/dim placeholder text, never a user draft or paste chip).
+func AgyInputEmpty(capture string) bool {
+	plain := plainScreen(capture)
+	top, bottom, ok := AgyInput(plain)
+	if !ok {
+		return false
+	}
+	lines := strings.Split(strings.TrimRight(capture, "\n"), "\n")
+	if bottom > len(lines) || top+1 >= bottom {
+		return false
+	}
+	typed := promptRow.FindStringSubmatch(stripSGR(lines[top+1], "2", "90"))
+	all := promptRow.FindStringSubmatch(plainLine(lines[top+1]))
+	if typed == nil || all == nil {
+		return false
+	}
+	wraps := strings.TrimSpace(typed[1]) == "" && strings.TrimSpace(all[1]) != ""
+	text, shown := []string{typed[1]}, []string{all[1]}
+	for _, l := range lines[top+2 : bottom] {
+		row := plainLine(l)
+		if wraps {
+			row = stripSGR(l, "2", "90")
+		}
+		text, shown = append(text, row), append(shown, plainLine(l))
+	}
+	if box(text) != "" {
+		return false
+	}
+	dim := box(shown)
+	return !strings.HasPrefix(dim, "[Pasted text") && !strings.HasPrefix(dim, "[Image")
+}
+
 // AgyInterrupted reports agy's screen after a turn ended without a Stop hook (a declined permission prompt, Esc):
 // its input box right under "⎿  Interrupted · What should Antigravity CLI do instead?". A prompt sent since
 // sits between them instead.

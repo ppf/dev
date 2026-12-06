@@ -95,6 +95,19 @@ func writeProjects(t *testing.T, projects ...[2]string) string {
 	return "XDG_CONFIG_HOME=" + dir
 }
 
+// writeProjectWithAgents writes a single-project projects.toml with explicit agents under a new XDG_CONFIG_HOME.
+func writeProjectWithAgents(t *testing.T, name, path string, agents ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	quoted := make([]string, len(agents))
+	for i, a := range agents {
+		quoted[i] = fmt.Sprintf("%q", a)
+	}
+	content := fmt.Sprintf("[[project]]\nname = %q\npath = %q\nagents = [%s]\n", name, path, strings.Join(quoted, ", "))
+	writeFile(t, filepath.Join(dir, "dev/projects.toml"), content)
+	return "XDG_CONFIG_HOME=" + dir
+}
+
 // waitForStubs waits until session's claude, lazygit and nvim panes run their stub (sleep), dev's claude
 // under dev pty-wrap.
 func (d *devServer) waitForStubs(session string) {

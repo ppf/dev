@@ -814,16 +814,22 @@ func (s Start) CheckExisting(c *tmux.Client, session string) error {
 }
 
 // ResumeCommand is the shell command that restarts an agent of kind in session, without Remote Control
-// for a worker (see ClaudeArgv), with start's args (Start.Args: only --effort when resumed): resumed, its
-// conversation id when the id is safe to type and the conversation's transcript still exists, else a fresh
-// agent. ok=false for an unknown kind.
+// for a Claude worker (see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
+// for agy, --model and --effort even when resumed): resumed, its conversation id when the id is safe to type
+// and the conversation's transcript still exists, else a fresh agent. ok=false for an unknown kind.
 func ResumeCommand(kind, id, transcript, session string, worker bool, start Start) (cmd string, resumed, ok bool) {
-	if kind != Claude {
+	switch kind {
+	case Claude:
+		args := ResumeArgs(id, transcript)
+		resumed = args != nil
+		return tmux.ShellJoin(ClaudeArgv(session, worker, append(args, start.Args(resumed)...)...)...), resumed, true
+	case Agy:
+		args := ResumeArgs(id, transcript)
+		resumed = args != nil
+		return tmux.ShellJoin(append([]string{Agy}, append(args, start.Args(false)...)...)...), resumed, true
+	default:
 		return "", false, false
 	}
-	args := ResumeArgs(id, transcript)
-	resumed = args != nil
-	return tmux.ShellJoin(ClaudeArgv(session, worker, append(args, start.Args(resumed)...)...)...), resumed, true
 }
 
 // ResumeArgs are claude's args resuming conversation id: nil unless the id is safe to type and its

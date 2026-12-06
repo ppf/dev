@@ -1,0 +1,126 @@
+//go:build integration
+
+package integration
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// TestAgyBoss verifies dev boss <project> --agent agy: allow-list & manager refusals, idle readiness,
+// PreInvocation injection of boss rules & start list, and Stop continuation on pending inbox notes.
+func TestAgyBoss(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	stubs := filepath.SplitList(d.path)[0]
+	agyStub(t, stubs)
+	repo, plain := tempDir(t), tempDir(t)
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	writeFile(t, filepath.Join(repo, ".agents/hooks.json"),
+		`{"dev":{"PreInvocation":[{"type":"command","command":"dev state --agy working"}],"Stop":[{"type":"command","command":"dev state --agy idle"}]}}`)
+	cfg := t.TempDir()
+	writeFile(t, filepath.Join(cfg, "dev", "projects.toml"),
+		"[[project]]\nname = \"p\"\npath = \""+repo+"\"\nagents = [\"agy\"]\n\n[[project]]\nname = \"q\"\npath = \""+plain+"\"\n")
+	env := slices.Clip(append(d.scriptEnv("XDG_CONFIG_HOME="+cfg), "TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT="))
+
+	_, errOut, status := runDev(env, "", "boss", "q", "--background", "--agent", "agy", "--no-serve")
+	check(t, "disallowed agy project", status+" "+errOut, "1 ❌ project q doesn't allow agy (its agents entry in projects.toml allows claude)\n")
+	_, errOut, status = runDev(env, "", "boss", "--agent", "agy")
+	check(t, "manager rejects --agent agy", status+" "+errOut, "1 ❌ the manager runs on Claude only: --agent agy needs a project\n")
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "agy", "--model", "bogus", "--no-serve", "--timeout", "30s")
+	check(t, "unknown agy model", status+" "+errOut,
+		"1 ❌ unknown --model \"bogus\" for agy, want one agy models lists: gemini-3.8-flash-low, gemini-3.8-flash-high\n")
+
+	// First start in an existing folder not yet trusted leaves the trust dialog for the user (trust=false).
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
+	check(t, "first agy boss leaves trust dialog", status+" "+strconv.FormatBool(strings.Contains(errOut, "asks whether to trust "+repo)), "1 true")
+	check(t, "agent option", d.T("show-option", "-qv", "-t", "=boss-p:", "@dev_boss_agent"), "agy")
+	check(t, "model option", d.T("show-option", "-qv", "-t", "=boss-p:", "@dev_model"), "gemini-3.8-flash-high")
+
+	pane := ""
+	for _, l := range strings.Split(d.T("list-panes", "-t", "=boss-p:1", "-F", "#{pane_id}\t#{@dev_boss_pane}\t#{@agent_state}"), "\n") {
+		if f := strings.Split(l, "\t"); len(f) == 3 && f[1] == "coordinator" {
+			pane = f[0]
+		}
+	}
+	if pane == "" {
+		t.Fatal("no coordinator pane")
+	}
+	// User confirms the trust dialog, then re-running records idle cleanly.
+	d.T("send-keys", "-t", pane, "Enter")
+	waitFor(t, "trust accepted in stub", func() bool {
+		raw, _ := os.ReadFile(d.stubLog)
+		return strings.Contains(string(raw), "trusted "+repo+"\n")
+	})
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
+	check(t, "agy boss start after trust", status+" "+errOut, "0 ")
+	check(t, "idle once box shows", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+	promptFile := d.T("show-option", "-pqv", "-t", pane, "@dev_agy_prompt")
+	if promptFile == "" {
+		t.Fatal("missing @dev_agy_prompt")
+	}
+	if data, err := os.ReadFile(promptFile); err != nil || !strings.Contains(string(data), "You run on agy (Antigravity CLI)") {
+		t.Fatalf("prompt file %s invalid: %v %q", promptFile, err, string(data))
+	}
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "claude", "--no-serve")
+	check(t, "another agent refused for running boss", status+" "+errOut, "1 ❌ boss boss-p runs agy, not claude: --agent only applies to a new boss\n")
+
+	// Simulate agy coordinator hooks firing via dev state --agy.
+	transcript := filepath.Join(t.TempDir(), "boss.jsonl")
+	writeFile(t, transcript, `{"source":"MODEL","type":"PLANNER_RESPONSE","content":"working on it"}`+"\n")
+	hook := func(state, body string) (string, string) {
+		t.Helper()
+		hEnv := append(slices.Clone(env), "TMUX_PANE="+pane)
+		out, eOut, st := runDev(hEnv, body, "state", "--agy", state)
+		if st != "0" {
+			t.Fatalf("state --agy %s exit %s: %s", state, st, eOut)
+		}
+		return out, eOut
+	}
+
+	pre0, _ := hook("working", `{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-agy-boss","lastUserInput":"hello","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	var preOut struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal([]byte(pre0), &preOut); err != nil || len(preOut.InjectSteps) != 1 || !strings.Contains(preOut.InjectSteps[0].SystemMessage.SystemMessage, "You run on agy") {
+		t.Fatalf("PreInvocation #0 unexpected: %q (%v)", pre0, err)
+	}
+	check(t, "init recorded", d.T("show-option", "-pqv", "-t", pane, "@dev_agy_init"), "conv-agy-boss")
+
+	pre1, _ := hook("working", `{"hookEventName":"PreInvocation","invocationNum":1,"conversationId":"conv-agy-boss","lastUserInput":"hello","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	check(t, "PreInvocation #1 empty when no inbox", pre1, "")
+
+	// Start a worker under boss-p and finish a turn so a note queues for boss-p while working.
+	wDir := tempDir(t)
+	d.T("new-session", "-d", "-s", "p-w", "-c", wDir, sleeper(t, "claude"), "600")
+	d.T("set-option", "-t", "=p-w:", "@dev_started_by", "boss-p")
+	wPane := d.T("display", "-t", "=p-w:", "-p", "#{pane_id}")
+	waitFor(t, "worker running", func() bool { return d.T("display", "-t", wPane, "-p", "#{pane_current_command}") == "claude" })
+	runDev(append(slices.Clone(env), "TMUX_PANE="+wPane), `{"hook_event_name":"UserPromptSubmit","session_id":"w1","prompt":"hi"}`, "state", "working")
+	runDev(append(slices.Clone(env), "TMUX_PANE="+wPane), `{"hook_event_name":"Stop","session_id":"w1","last_assistant_message":"ok"}`, "state", "idle")
+
+	stop1, _ := hook("idle", `{"hookEventName":"Stop","conversationId":"conv-agy-boss","continuationActive":false,"terminationReason":"NO_TOOL_CALL","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	var cont struct {
+		Decision string `json:"decision"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(stop1), &cont); err != nil || cont.Decision != "continue" || !strings.Contains(cont.Reason, "p-w finished: ok") {
+		t.Fatalf("Stop continue unexpected: %q (%v)", stop1, err)
+	}
+	check(t, "boss remains working when Stop continues", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "working")
+
+	stop2, _ := hook("idle", `{"hookEventName":"Stop","conversationId":"conv-agy-boss","continuationActive":false,"terminationReason":"NO_TOOL_CALL","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	check(t, "Stop empty after drain", stop2, "")
+	check(t, "boss settles idle once drained", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+}

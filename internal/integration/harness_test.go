@@ -51,7 +51,22 @@ func newServer(t *testing.T, conf string, env ...string) *server {
 		t.Fatal(err)
 	}
 	socket := fmt.Sprintf("dev-it-%d-%d", os.Getpid(), socketSeq.Add(1))
-	s := &server{t: t, tmux: tmux.NewIsolated(socket, confPath, append([]string{"HOME=" + bashHome}, env...)...), socket: socket}
+	baseEnv := []string{"HOME=" + bashHome}
+	hasEnv := func(prefix string) bool {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasEnv("XDG_CONFIG_HOME=") {
+		baseEnv = append(baseEnv, "XDG_CONFIG_HOME="+filepath.Join(t.TempDir(), "config"))
+	}
+	if !hasEnv("CLAUDE_CONFIG_DIR=") {
+		baseEnv = append(baseEnv, "CLAUDE_CONFIG_DIR="+filepath.Join(t.TempDir(), "claude"))
+	}
+	s := &server{t: t, tmux: tmux.NewIsolated(socket, confPath, append(baseEnv, env...)...), socket: socket}
 	t.Cleanup(s.kill)
 	return s
 }

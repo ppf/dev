@@ -115,7 +115,7 @@ func boardURLs() (sidebar.BoardURLs, error) {
 		return b, fmt.Errorf("web boards: %w", err)
 	}
 	for _, r := range live {
-		url := "http://" + r.Addr.String() + "/"
+		url := "http://" + r.Addr.String() + "/manager"
 		switch _, kind, _ := serve.Check(r.Addr.String()); {
 		case kind == serve.Loopback && b.Mac == "":
 			b.Mac = url

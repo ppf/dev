@@ -16,8 +16,8 @@ var static embed.FS
 var types = map[string]string{".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".woff2": "font/woff2", ".txt": "text/plain; charset=utf-8",
 	".ico": "image/x-icon", ".svg": "image/svg+xml"}
 
-// csp lets the page load and call only its own Mac, and no other page frame it.
-const csp = "default-src 'self'; frame-ancestors 'none'"
+// csp lets the page load and call only its own Mac, and allows framing only on the same origin (/manager).
+const csp = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 
 // Handler serves the page's files, index.html at /.
 func Handler() http.Handler {
@@ -27,8 +27,14 @@ func Handler() http.Handler {
 	}
 	files := http.FileServerFS(sub)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// No directory listing (fonts/)
-		if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
+		if r.URL.Path == "/manager" {
+			r2 := *r
+			u := *r.URL
+			u.Path = "/manager.html"
+			r2.URL = &u
+			r = &r2
+		} else if r.URL.Path != "/" && strings.HasSuffix(r.URL.Path, "/") {
+			// No directory listing (fonts/)
 			http.NotFound(w, r)
 			return
 		}

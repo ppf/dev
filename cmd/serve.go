@@ -1,7 +1,10 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,6 +30,8 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
@@ -38,7 +43,7 @@ import (
 
 func newServeCmd() *cobra.Command {
 	var addr string
-	var install, uninstall, awake bool
+	var install, uninstall, awake, requireAuth bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve the board to the phone page over HTTP",
@@ -51,7 +56,7 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if install || uninstall {
-				return launchAgent(cmd.OutOrStdout(), install, addr, awake)
+				return launchAgent(cmd.OutOrStdout(), install, addr, awake, requireAuth)
 			}
 			ap, kind, err := bind(addr)
 			if err != nil {
@@ -143,10 +148,11 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 				Warn: func(err error) { fmt.Fprintln(stderr, "⚠ dev serve: "+err.Error()) }}
 			bound := ln.Addr().(*net.TCPAddr).AddrPort()
 			args := func() ([]string, error) { return reexecArgs(os.Args, addr, bound, ownIP(bound.Addr())) }
-			return serveReloading(cmd.Context(), ln, serveConfig(stderr, dir, loopback), o, args, out, stderr)
+			return serveReloading(cmd.Context(), ln, serveConfigWithKind(stderr, dir, loopback, kind, requireAuth), o, args, out, stderr)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "", "the ip:port to listen on: loopback, tailnet or private LAN")
+	cmd.Flags().BoolVar(&requireAuth, "require-auth", false, "require paired session token even on loopback binds")
 	cmd.Flags().BoolVar(&install, "install", false, "write a launchd agent that runs dev serve (with --addr) at login, and print the launchctl line to start it")
 	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "remove dev serve's launchd agent")
 	cmd.Flags().BoolVar(&awake, "awake", runtime.GOOS == "darwin", "keep the Mac from sleeping while serving, on mains power (caffeinate -s)")
@@ -158,7 +164,8 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 }
 
 func newServePairCmd() *cobra.Command {
-	var popup bool
+	var popup, local bool
+	var scope string
 	cmd := &cobra.Command{
 		Use:   "pair",
 		Short: "Print a one-time code that pairs a phone with dev serve",
@@ -184,7 +191,7 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 					return err
 				}
 			}
-			coded, err := servePair(cmd.OutOrStdout())
+			coded, err := servePairWithOpts(cmd.OutOrStdout(), scope, local)
 			if ack != nil {
 				err = errors.Join(err, writeAck(ack, coded, err))
 				if err == nil {
@@ -195,11 +202,16 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 		},
 	}
 	cmd.Flags().BoolVar(&popup, "popup", false, "from the manager: show the code in a popup on the user's client, not here")
+	cmd.Flags().StringVar(&scope, "scope", "manager", "session scope(s): board, manager, or all")
+	cmd.Flags().BoolVar(&local, "local", false, "generate a pairing code for a loopback-only dev serve (needed for /manager)")
 	return cmd
 }
 
-// servePair is dev serve pair: the URL and a new code to out (coded), or why there is none.
-func servePair(out io.Writer) (bool, error) {
+func servePairWithOpts(out io.Writer, scopeFlag string, local bool) (bool, error) {
+	scopes, err := parseServeScopes(scopeFlag)
+	if err != nil {
+		return false, err
+	}
 	switch {
 	case agent.InAgent():
 		return false, errors.New("refused in an agent's session: only the user pairs (in a shell)")
@@ -218,6 +230,15 @@ func servePair(out io.Writer) (bool, error) {
 	if len(urls) == 0 {
 		var errs []error
 		for _, r := range live { // one an older dev runs may come first
+			if local {
+				code, err := serve.NewScopedCode(dir, scopes, time.Now())
+				if err != nil {
+					return false, err
+				}
+				_, err = fmt.Fprintf(out, "open http://%s/manager on this Mac and enter the code %s (valid %d minutes, once; scopes=%s)\n",
+					r.Addr, code, int(serve.CodeTTL.Minutes()), strings.Join(scopes, ","))
+				return err == nil, err
+			}
 			if err := unpairedBoard(r.Addr); err != nil {
 				errs = append(errs, err)
 				continue
@@ -227,12 +248,44 @@ func servePair(out io.Writer) (bool, error) {
 		}
 		return false, errors.Join(errs...)
 	}
-	code, err := serve.NewCode(dir, time.Now())
+	code, err := serve.NewScopedCode(dir, scopes, time.Now())
 	if err != nil {
 		return false, err
 	}
 	_, err = fmt.Fprintf(out, "open %s on the phone and enter the code %s (valid %d minutes, once)\n", strings.Join(urls, " or "), code, int(serve.CodeTTL.Minutes()))
 	return err == nil, err
+}
+
+func parseServeScopes(flag string) ([]string, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(flag))
+	switch trimmed {
+	case "", "manager":
+		return []string{serve.ScopeBoard, serve.ScopeManager}, nil
+	case "board":
+		return []string{serve.ScopeBoard}, nil
+	case "all":
+		return slices.Clone(serve.AllScopes), nil
+	}
+	parts := strings.Split(trimmed, ",")
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range parts {
+		s := strings.TrimSpace(p)
+		if s == "" {
+			continue
+		}
+		if !slices.Contains(serve.AllScopes, s) {
+			return nil, fmt.Errorf("unknown --scope %q, want board, manager, all, or comma-separated scopes (%s)", flag, strings.Join(serve.AllScopes, ","))
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("unknown --scope %q, want board, manager, or all", flag)
+	}
+	return out, nil
 }
 
 var pairServed = serve.Served // test seam: a phone-reachable dev serve would need a LAN bind
@@ -342,26 +395,267 @@ func bind(addr string) (netip.AddrPort, serve.Kind, error) {
 // serveConfig reads the board from dev todo --all --json's code on the default tmux server: for paired phones; when the
 // bound address is loopback, for any request a browser doesn't mark as another origin's.
 func serveConfig(stderr io.Writer, dir string, loopback bool) serve.Config {
-	auth := &serve.Auth{Dir: dir, Now: time.Now}
-	guard := auth.Session
+	kind := serve.Tailnet
 	if loopback {
+		kind = serve.Loopback
+	}
+	return serveConfigWithKind(stderr, dir, loopback, kind, false)
+}
+
+func serveConfigWithKind(stderr io.Writer, dir string, loopback bool, kind serve.Kind, requireAuth bool) serve.Config {
+	auth := &serve.Auth{Dir: dir, BindKind: kind, Now: time.Now}
+	guard := auth.SessionWithScope(serve.ScopeBoard, true)
+	if loopback && !requireAuth {
 		guard = serve.SameOrigin
 	}
+	mgrGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeManager, false)(next))
+	}
+	dialogsGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeDialogs, false)(next))
+	}
+	listsFn := boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now)
+	dialogsFn := managerDialogs(tmux.New())
 	return serve.Config{
-		Version:     selfreload.Version(),
-		Now:         time.Now,
-		Lists:       boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now),
-		ManagerRuns: func() bool { return running(tmux.New(), sidebar.Manager) },
-		Groups:      sidebar.ProjectGroups,
-		Answer:      pageAnswer,
-		Done:        pageDone(stderr),
-		Start:       pageStart(stderr),
-		Doing:       pageDoing(stderr),
-		Reopen:      pageReopen(stderr),
-		Overrule:    pageOverrule(stderr),
-		Guard:       guard,
-		Pair:        http.HandlerFunc(auth.Pair),
-		Page:        web.Handler(),
+		Version:          selfreload.Version(),
+		Now:              time.Now,
+		Lists:            listsFn,
+		ManagerRuns:      func() bool { return running(tmux.New(), sidebar.Manager) },
+		Groups:           sidebar.ProjectGroups,
+		Answer:           pageAnswer,
+		HasManagerScope:  func(r *http.Request) bool { return auth.HasScope(r, serve.ScopeManager, false) },
+		ManagerAnswer:    pageManagerAnswer,
+		Done:             pageDone(stderr),
+		Start:            pageStart(stderr),
+		Doing:            pageDoing(stderr),
+		Reopen:           pageReopen(stderr),
+		Overrule:         pageOverrule(stderr),
+		ManagerState:     managerStateFn(tmux.New(), listsFn, dialogsFn),
+		ManagerFeed:      managerFeedFn(tmux.New()),
+		ManagerDialogs:   dialogsFn,
+		ManagerSend:      pageManagerSend,
+		Guard:            guard,
+		ManagerGuard:     mgrGuard,
+		DialogsGuard:     dialogsGuard,
+		ManagerSendGuard: mgrGuard,
+		Pair:             http.HandlerFunc(auth.Pair),
+		Page:             web.Handler(),
+	}
+}
+
+func homeScrubber() func(string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return func(s string) string { return s }
+	}
+	re := regexp.MustCompile(regexp.QuoteMeta(filepath.Clean(home)) + `(/|$|[^\w.-])`)
+	return func(s string) string { return re.ReplaceAllString(s, "~$1") }
+}
+
+func managerSessions(c *tmux.Client) []serve.ManagerSession {
+	var sessions []serve.ManagerSession
+	if dir, err := config.StateDir(); err == nil {
+		paths, _ := filepath.Glob(filepath.Join(dir, "archive", "manager*", "session.json"))
+		var recs []sidebar.Ended
+		for _, p := range paths {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				continue
+			}
+			var r sidebar.Ended
+			if json.Unmarshal(data, &r) == nil && r.Session == sidebar.Manager && r.Transcript != "" {
+				recs = append(recs, r)
+			}
+		}
+		slices.SortFunc(recs, func(a, b sidebar.Ended) int { return a.At.Compare(b.At) })
+		for _, r := range recs {
+			id := r.Conversation
+			if id == "" {
+				id = strings.TrimSuffix(filepath.Base(r.Transcript), ".jsonl")
+			}
+			sessions = append(sessions, serve.ManagerSession{
+				SessionID:      id,
+				Agent:          agent.Claude,
+				TranscriptPath: r.Transcript,
+				ArchivedAt:     r.At.Unix(),
+			})
+		}
+	}
+	if a, err := control.Resolve(c, sidebar.Manager); err == nil {
+		raw, rerr := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}\x1f#{@agent_command}")
+		if rerr == nil {
+			parts := strings.Split(strings.TrimSpace(raw), "\x1f")
+			var sid, tr, cmdName string
+			if len(parts) > 0 {
+				sid = parts[0]
+			}
+			if len(parts) > 1 {
+				tr = parts[1]
+			}
+			if len(parts) > 2 {
+				cmdName = parts[2]
+			}
+			if sid != "" || tr != "" {
+				if sid == "" && tr != "" {
+					sid = strings.TrimSuffix(filepath.Base(tr), ".jsonl")
+				}
+				idx := slices.IndexFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == sid })
+				live := serve.ManagerSession{
+					SessionID:      sid,
+					Agent:          cmp.Or(cmdName, agent.Claude),
+					TranscriptPath: tr,
+				}
+				if idx >= 0 {
+					sessions[idx] = live
+				} else {
+					sessions = append(sessions, live)
+				}
+			}
+		}
+	}
+	return sessions
+}
+
+func managerDialogs(c *tmux.Client) func() ([]serve.LiveDialog, error) {
+	return func() ([]serve.LiveDialog, error) {
+		type paneRow struct {
+			Session  string `tmux:"session_name"`
+			Pane     string `tmux:"pane_id"`
+			Project  string `tmux:"@project"`
+			Question string `tmux:"@agent_question"`
+		}
+		rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
+		if err != nil {
+			if tmux.IsNoServer(err) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		scrub := homeScrubber()
+		var out []serve.LiveDialog
+		for _, r := range rows {
+			if r.Question == "" {
+				continue
+			}
+			q, ok := agent.ParseQuestion(r.Question)
+			if !ok {
+				continue
+			}
+			capture, err := c.Run("capture-pane", "-p", "-e", "-t", r.Pane)
+			if err != nil {
+				continue
+			}
+			dv, dok := herd.ParseDialogView(capture)
+			if !dok {
+				continue
+			}
+			var cmd, file, urlStr string
+			if q.Shows(capture) {
+				cmd, file, urlStr = scrub(q.Command), scrub(q.File), scrub(q.URL)
+			}
+			keySum := sha256.Sum256([]byte(dv.Key))
+			var opts []serve.LiveDialogOption
+			for _, o := range dv.Options {
+				opts = append(opts, serve.LiveDialogOption{
+					Num:      o.Num,
+					Label:    scrub(o.Label),
+					Desc:     scrub(o.Desc),
+					Checkbox: o.Checkbox,
+					Checked:  o.Checked,
+				})
+			}
+			out = append(out, serve.LiveDialog{
+				Session:         r.Session,
+				Project:         r.Project,
+				Tool:            q.Tool,
+				Nonce:           q.Nonce,
+				Key:             hex.EncodeToString(keySum[:8]),
+				Title:           scrub(dv.Title),
+				What:            scrub(dv.What),
+				Command:         cmd,
+				File:            file,
+				URL:             urlStr,
+				Truncated:       q.Truncated,
+				Options:         opts,
+				Multi:           dv.Multi,
+				Tabs:            dv.Tabs,
+				HasDontAskAgain: dv.HasDontAskAgain,
+				ReadOnly:        true,
+				GotoCmd:         "dev goto " + r.Session,
+			})
+		}
+		return out, nil
+	}
+}
+
+func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dialogsFn func() ([]serve.LiveDialog, error)) func() (serve.ManagerState, error) {
+	return func() (serve.ManagerState, error) {
+		st := serve.ManagerState{State: "offline"}
+		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
+			st.Running = true
+			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_command}\x1f#{@agent_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}")
+			parts := strings.Split(strings.TrimSpace(raw), "\x1f")
+			if len(parts) > 0 {
+				st.Agent = parts[0]
+			}
+			if len(parts) > 1 {
+				st.Model = parts[1]
+			}
+			if len(parts) > 2 && parts[2] != "" {
+				st.State = parts[2]
+			} else {
+				st.State = "idle"
+			}
+			if len(parts) > 3 {
+				st.ResetAt = parts[3]
+			}
+			if len(parts) > 4 {
+				st.SessionID = parts[4]
+			}
+		}
+		if raw, err := listsFn(); err == nil {
+			var lists []struct {
+				Items []struct {
+					Status string `json:"status"`
+					Done   bool   `json:"done"`
+				} `json:"items"`
+			}
+			if json.Unmarshal(raw, &lists) == nil {
+				for _, l := range lists {
+					for _, it := range l.Items {
+						if !it.Done && it.Status == todo.StatusDecide {
+							st.OpenQuestions++
+						}
+					}
+				}
+			}
+		}
+		dlgs, derr := dialogsFn()
+		if derr == nil {
+			st.UrgentDialogs = len(dlgs)
+		}
+		type sessRow struct {
+			Name string `tmux:"session_name"`
+			Herd string `tmux:"@dev_herd"`
+		}
+		if rows, err := tmux.Query[sessRow](c, "list-sessions"); err == nil {
+			for _, r := range rows {
+				if r.Herd != "" && r.Name != sidebar.Manager {
+					st.ActiveBosses++
+				}
+			}
+		}
+		sessions := managerSessions(c)
+		st.StreamVersion = serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State)
+		return st, nil
+	}
+}
+
+func managerFeedFn(c *tmux.Client) func(cursor string, limit int) (serve.ManagerFeed, error) {
+	return func(cursor string, limit int) (serve.ManagerFeed, error) {
+		home, _ := os.UserHomeDir()
+		sessions := managerSessions(c)
+		return serve.ReadManagerFeed(sessions, cursor, limit, home)
 	}
 }
 
@@ -396,6 +690,12 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 					it.Context = scrubAll(it.Context)
 				}
 				it.Decided = scrubWhy(it.Decided, scrub)
+				if it.HandOn != nil {
+					h := *it.HandOn
+					h.Brief = scrub(h.Brief)
+					h.ApprovalID = ""
+					it.HandOn = &h
+				}
 			}
 			for j := range lists[i].Finished {
 				f := &lists[i].Finished[j]

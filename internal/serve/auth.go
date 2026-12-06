@@ -39,13 +39,22 @@ const (
 	// legacyAddrFile is the one record dev serve kept before v0.74.0
 	legacyAddrFile = "addr.json"
 	sessionFile    = "sessions.json"
+
+	// Scopes granted to paired clients. Legacy sessions with empty Scopes default to ScopeBoard only.
+	ScopeBoard   = "board"
+	ScopeManager = "manager"
+	ScopeDialogs = "dialogs"
 )
+
+// AllScopes lists every pairing scope in order.
+var AllScopes = []string{ScopeBoard, ScopeManager, ScopeDialogs}
 
 // Auth is the phone page's pairing and sessions, kept in Dir, which dev serve pair and unpair write too. The Mac
 // keeps only the SHA-256 of a session token and a slow salted hash of a code.
 type Auth struct {
-	Dir string
-	Now func() time.Time
+	Dir      string
+	BindKind Kind
+	Now      func() time.Time
 }
 
 // defaultCodeIter is PBKDF2-SHA256's iteration count for a code: about 100 ms a guess on an Apple M-series core, so
@@ -55,21 +64,28 @@ const defaultCodeIter = 1_000_000
 var codeIter = defaultCodeIter // tests lower it
 
 type pending struct {
-	Hash    string `json:"code_pbkdf2_sha256"`
-	Salt    string `json:"salt"`
-	Iter    int    `json:"iterations"`
-	Expires int64  `json:"expires"`
-	Misses  int    `json:"misses,omitempty"`
+	Hash    string   `json:"code_pbkdf2_sha256"`
+	Salt    string   `json:"salt"`
+	Iter    int      `json:"iterations"`
+	Expires int64    `json:"expires"`
+	Misses  int      `json:"misses,omitempty"`
+	Scopes  []string `json:"scopes,omitempty"`
 }
 
 type session struct {
-	Device string `json:"device"`
-	Hash   string `json:"token_sha256"`
-	Paired int64  `json:"paired"`
+	Device string   `json:"device"`
+	Hash   string   `json:"token_sha256"`
+	Paired int64    `json:"paired"`
+	Scopes []string `json:"scopes,omitempty"`
 }
 
-// NewCode writes a new one-time pairing code to dir, replacing a pending one, and returns it as "1234 5678".
+// NewCode writes a new one-time pairing code to dir without explicit scopes (keeping pair.json schema compatible), and returns it as "1234 5678".
 func NewCode(dir string, now time.Time) (string, error) {
+	return NewScopedCode(dir, nil, now)
+}
+
+// NewScopedCode writes a new one-time pairing code granting explicit scopes (nil omits "scopes" in pair.json).
+func NewScopedCode(dir string, scopes []string, now time.Time) (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(100_000_000))
 	if err != nil {
 		return "", err
@@ -82,7 +98,7 @@ func NewCode(dir string, now time.Time) (string, error) {
 		return "", err
 	}
 	defer unlock()
-	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix()}
+	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes)}
 	if p.Hash, err = p.derive(code); err != nil {
 		return "", err
 	}
@@ -363,21 +379,88 @@ func isDigits(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
+// SessionWithScope enforces paired authentication (cookie or Bearer token), required scope, and optional LAN restriction.
+func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !allowLAN && a.BindKind == LAN {
+				writeError(w, http.StatusForbidden, scope+" routes are disabled over plain HTTP LAN: use loopback or tailnet")
+				return
+			}
+			sess, ok, err := a.pairedSession(r)
+			if err != nil {
+				log.Printf("dev serve: sessions not read: %v", err)
+				writeError(w, http.StatusInternalServerError, "the sessions couldn't be read: see dev serve's output")
+				return
+			}
+			if !ok {
+				writeError(w, http.StatusUnauthorized, "this client isn't paired: run dev serve pair on the Mac and enter its code")
+				return
+			}
+			if scope != "" && !sessionHasScope(sess, scope) {
+				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair --scope %s", scope, scope))
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// HasScope reports whether the incoming request is authenticated for scope under the bind kind.
+func (a *Auth) HasScope(r *http.Request, scope string, allowLAN bool) bool {
+	if !allowLAN && a.BindKind == LAN {
+		return false
+	}
+	sess, ok, err := a.pairedSession(r)
+	if err != nil || !ok {
+		return false
+	}
+	return scope == "" || sessionHasScope(sess, scope)
+}
+
+func sessionHasScope(s session, scope string) bool {
+	if len(s.Scopes) == 0 {
+		return scope == ScopeBoard
+	}
+	return slices.Contains(s.Scopes, scope)
+}
+
+func requestToken(r *http.Request) string {
+	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+		if tok := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer ")); tok != "" {
+			return tok
+		}
+	}
+	if c, err := r.Cookie(cookieName(r)); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
+}
+
 func (a *Auth) paired(r *http.Request) (bool, error) {
-	c, err := r.Cookie(cookieName(r))
-	if err != nil {
-		return false, nil
+	_, ok, err := a.pairedSession(r)
+	return ok, err
+}
+
+func (a *Auth) pairedSession(r *http.Request) (session, bool, error) {
+	tok := requestToken(r)
+	if tok == "" {
+		return session{}, false, nil
 	}
 	sessions, err := readSessions(a.Dir)
 	if err != nil {
-		return false, err
+		return session{}, false, err
 	}
-	sum := []byte(hash(c.Value))
+	sum := []byte(hash(tok))
+	var matched session
 	found := 0
 	for _, s := range sessions {
-		found |= subtle.ConstantTimeCompare(sum, []byte(s.Hash))
+		if subtle.ConstantTimeCompare(sum, []byte(s.Hash)) == 1 {
+			matched = s
+			found = 1
+		}
 	}
-	return found == 1, nil
+	return matched, found == 1, nil
 }
 
 // Pair is POST /v1/pair {"code","device"}: a pending, unexpired code sets a new session cookie and is used up.
@@ -388,7 +471,10 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "send the pairing as Content-Type: application/json")
 		return
 	}
-	var req struct{ Code, Device string }
+	var req struct {
+		Code, Device string
+		Bearer       bool
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, `send {"code":"…","device":"…"}`)
 		return
@@ -459,7 +545,13 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix()}}
+	scopes := slices.Clone(p.Scopes)
+	if a.BindKind == LAN {
+		scopes = []string{ScopeBoard}
+	} else if len(scopes) == 0 {
+		scopes = []string{ScopeBoard, ScopeManager}
+	}
+	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix(), Scopes: scopes}}
 	for _, s := range sessions {
 		if s.Device != device {
 			kept = append(kept, s)
@@ -469,9 +561,13 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	log.Printf("dev serve: a phone paired")
+	log.Printf("dev serve: paired device %q (scopes=%v)", device, scopes)
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: token, Path: "/", MaxAge: int(cookieAge.Seconds()),
 		HttpOnly: true, SameSite: http.SameSiteStrictMode})
+	if req.Bearer {
+		writeJSON(w, http.StatusOK, map[string]any{"device": device, "token": token, "scopes": scopes})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"device": device})
 }
 

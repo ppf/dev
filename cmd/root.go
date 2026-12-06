@@ -13,6 +13,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/picker"
 	"github.com/ppf/dev/internal/selfreload"
@@ -44,7 +45,7 @@ func newRootCmd() *cobra.Command {
 	}
 	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newMemoryCmd())
 	return root
 }
 
@@ -208,10 +209,9 @@ func loadProjects(cmd *cobra.Command) ([]config.Project, string, error) {
 	return projects, path, err
 }
 
-// reservedNames are the names `dev <name>` can't reach, every subcommand and alias and help, and the manager's
-// session name.
+// reservedNames are the names `dev <name>` can't reach, every subcommand and alias and help, and the manager/global scopes.
 func reservedNames(cmd *cobra.Command) []string {
-	reserved := []string{"help", herd.Manager}
+	reserved := []string{"help", herd.Manager, memory.GlobalScope}
 	for _, c := range cmd.Root().Commands() {
 		reserved = append(reserved, c.Name())
 		reserved = append(reserved, c.Aliases...)

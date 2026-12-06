@@ -19,35 +19,48 @@ var (
 // writeWait bounds each write on a stream, in place of the server's WriteTimeout, which would end it.
 const writeWait = 10 * time.Second
 
+type streamTags struct {
+	board   string
+	manager string
+}
+
 // watch shares one board read among the open streams, made only while one is open; each stream gets the board's
-// ETag when it changes ("" while it can't be read).
+// ETag when it changes ("" while it can't be read), plus optional manager stream invalidation ticks.
 type watch struct {
-	read    func() (board, string, error)
-	mu      sync.Mutex
-	subs    map[chan string]struct{}
-	running bool
-	tag     string
+	read       func() (board, string, error)
+	mgrVersion func() string
+	mu         sync.Mutex
+	subs       map[chan streamTags]struct{}
+	running    bool
+	cur        streamTags
 }
 
-func newWatch(read func() (board, string, error)) *watch {
-	return &watch{read: read, subs: map[chan string]struct{}{}}
+func newWatch(read func() (board, string, error), mgrVersion func() string) *watch {
+	return &watch{read: read, mgrVersion: mgrVersion, subs: map[chan streamTags]struct{}{}}
 }
 
-// subscribe gives a stream the board's ETag now, then each change; the func ends it.
-func (w *watch) subscribe() (<-chan string, func()) {
-	ch := make(chan string, 1)
+// subscribe gives a stream the current tags now, then each change; the func ends it.
+func (w *watch) subscribe() (<-chan streamTags, func()) {
+	ch := make(chan streamTags, 1)
 	w.mu.Lock()
 	if !w.running {
 		w.running = true
 		// Unlocked: a slow board read mustn't hold up the other streams
 		w.mu.Unlock()
-		tag := w.etag("")
+		cur := streamTags{board: w.etag(""), manager: w.mver()}
 		w.mu.Lock()
-		w.tag = tag
+		w.cur = cur
+		for sub := range w.subs {
+			select {
+			case <-sub:
+			default:
+			}
+			sub <- cur
+		}
 		go w.run()
 	}
 	w.subs[ch] = struct{}{}
-	ch <- w.tag
+	ch <- w.cur
 	w.mu.Unlock()
 	return ch, func() {
 		w.mu.Lock()
@@ -66,22 +79,29 @@ func (w *watch) run() {
 			w.mu.Unlock()
 			return
 		}
-		was := w.tag
+		was := w.cur
 		w.mu.Unlock()
-		tag := w.etag(was)
+		cur := streamTags{board: w.etag(was.board), manager: w.mver()}
 		w.mu.Lock()
-		if tag != w.tag {
-			w.tag = tag
+		if cur != w.cur {
+			w.cur = cur
 			for ch := range w.subs {
 				select { // only the latest counts
 				case <-ch:
 				default:
 				}
-				ch <- tag
+				ch <- cur
 			}
 		}
 		w.mu.Unlock()
 	}
+}
+
+func (w *watch) mver() string {
+	if w.mgrVersion == nil {
+		return ""
+	}
+	return w.mgrVersion()
 }
 
 // etag is the board's ETag, "" when it can't be read: logged once, when it was readable before (was).
@@ -94,7 +114,7 @@ func (w *watch) etag(was string) string {
 }
 
 // events is GET /v1/events, a server-sent event stream: "board" with the board's ETag at once and on each change,
-// "ping" every beatEvery. It ends when the Guard refuses it (a session gone) or the server shuts down (the request's
+// "manager" tick when manager stream version changes, and "ping" every beatEvery. It ends when the Guard refuses it (a session gone) or the server shuts down (the request's
 // context).
 func (cfg Config) events(wt *watch) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,14 +132,25 @@ func (cfg Config) events(wt *watch) http.Handler {
 		w.Header().Set("Cache-Control", "no-cache")
 		beat := time.NewTicker(beatEvery)
 		defer beat.Stop()
+		var last streamTags
+		first := true
 		for {
 			select {
 			case <-r.Context().Done():
 				return
-			case tag := <-ch:
-				if !send("board", tag) {
-					return
+			case cur := <-ch:
+				if first || cur.board != last.board {
+					if !send("board", cur.board) {
+						return
+					}
 				}
+				if cur.manager != "" && (first || cur.manager != last.manager) {
+					if !send("manager", cur.manager) {
+						return
+					}
+				}
+				last = cur
+				first = false
 			case <-beat.C:
 				if !cfg.paired(r) || !send("ping", "") {
 					return

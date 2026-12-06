@@ -3,12 +3,15 @@ package cmd
 import (
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -152,4 +155,102 @@ func TestReservedSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	send()
+}
+
+func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("TMUX_PANE", "%1")
+	sock := filepath.Join(tmp, "tmux.sock")
+	transcript := filepath.Join(tmp, "mgr.jsonl")
+	const appCmd = "run boss-dev on it"
+	line := `{"type":"user","uuid":"u1","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + appCmd + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			fmtStr := ""
+			if len(args) > 0 {
+				fmtStr = args[len(args)-1]
+			}
+			switch {
+			case strings.Contains(fmtStr, "@agent_transcript"):
+				return transcript + "\x1fs1", nil
+			case strings.Contains(fmtStr, "session_id"):
+				return tmux.FormatRow("$1", "1700000000", "manager", "1", "", sock), nil
+			default:
+				return sock, nil
+			}
+		case "list-panes":
+			set := map[string]string{
+				"#{pane_id}":              "%1",
+				"#{session_name}":         "manager",
+				"#{session_id}":           "$1",
+				"#{window_index}":         "1",
+				"#{pane_current_command}": "claude",
+				"#{@agent_cmd}":           "claude",
+				"#{@agent_state}":         "idle",
+				"#{@dev_herd}":            "1",
+			}
+			var row []string
+			for _, f := range strings.Split(args[len(args)-1], tmux.Sep) {
+				row = append(row, set[f])
+			}
+			return tmux.FormatRow(row[:len(row)-1]...), nil
+		}
+		return "", nil
+	})
+
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	brief := "Ship feature X\nThen verify"
+	appr, err := store.IssueApproval("boss-dev", brief, 7, 1, todo.ViaPage, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Flag combinations rejected cleanly.
+	if _, err := gateHandOnWithApproval(c, inbox.KindQuestion, "", "", appr.ID, "boss-dev", brief); err == nil || !strings.Contains(err.Error(), "--approval goes with --kind work") {
+		t.Fatalf("wrong kind err = %v", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "yes", "", appr.ID, "boss-dev", brief); err == nil || !strings.Contains(err.Error(), "--approval cannot be combined") {
+		t.Fatalf("combined flags err = %v", err)
+	}
+
+	// Mismatched brief or boss fails and does not spend approval.
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief+" edited"); err == nil {
+		t.Fatal("mismatched brief should fail")
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-api", brief); err == nil {
+		t.Fatal("mismatched boss should fail")
+	}
+
+	// Matching approval succeeds once and refuses replay.
+	g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief)
+	if err != nil {
+		t.Fatalf("gateHandOnWithApproval valid: %v", err)
+	}
+	if g == nil || g.approvalID != appr.ID {
+		t.Fatalf("unexpected handOn = %+v", g)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief); err == nil {
+		t.Fatal("approval replay should be refused")
+	}
+
+	// Prompt originating from /manager web composer cannot bypass hand-on approval via --go or --command.
+	if _, _, err := inbox.BeginUserSend(sock, "web-1", "s1", appCmd, todo.ViaPage, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, appCmd, "", "", "boss-dev", "Please "+appCmd); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("--go from app send err = %v, want web composer refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", appCmd, "", "boss-dev", "Please "+appCmd); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("--command from app send err = %v, want web composer refusal", err)
+	}
 }

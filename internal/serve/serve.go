@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,8 +44,21 @@ type Config struct {
 	// Overrule answers the user's ask id, decided for them in the last day, with option, one of those it was picked
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option string) error
-	// Guard wraps every /v1 call but health and pair: Auth.Session, or SameOrigin on a loopback bind. Required.
+	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
+	HasManagerScope func(*http.Request) bool
+	ManagerAnswer   func(boss string, id int, question, answer string, handOnRev int, handOnSHA string) error
+	ManagerState    func() (ManagerState, error)
+	ManagerFeed     func(cursor string, limit int) (ManagerFeed, error)
+	ManagerDialogs  func() ([]LiveDialog, error)
+	ManagerSend     func(clientMsgID, text string) (ManagerSendResult, error)
+	// Guard wraps every /v1 call but health, pair, and manager routes. Required.
 	Guard func(http.Handler) http.Handler
+	// ManagerGuard wraps read-only /v1/manager/* routes; defaults to Guard when nil.
+	ManagerGuard func(http.Handler) http.Handler
+	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
+	DialogsGuard func(http.Handler) http.Handler
+	// ManagerSendGuard wraps POST /v1/manager/send; defaults to ManagerGuard (or Guard) when nil.
+	ManagerSendGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
 	Pair http.Handler
 	// Page answers "/" and the paths below it the routes above don't take; nil answers a placeholder line at "/".
@@ -57,8 +71,26 @@ func Handler(cfg Config) http.Handler {
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cfg.Version})
 	})
+	mgrGuard := cfg.ManagerGuard
+	if mgrGuard == nil {
+		mgrGuard = cfg.Guard
+	}
+	dialogsGuard := cfg.DialogsGuard
+	if dialogsGuard == nil {
+		dialogsGuard = mgrGuard
+	}
+	sendGuard := cfg.ManagerSendGuard
+	if sendGuard == nil {
+		sendGuard = mgrGuard
+	}
+
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
-	mux.Handle("GET /v1/events", cfg.Guard(cfg.events(newWatch(cfg.read))))
+	mux.Handle("GET /v1/events", cfg.Guard(cfg.events(newWatch(cfg.read, cfg.managerVersion))))
+	mux.Handle("GET /v1/manager/state", mgrGuard(http.HandlerFunc(cfg.managerState)))
+	mux.Handle("GET /v1/manager/messages", mgrGuard(http.HandlerFunc(cfg.managerMessages)))
+	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
+	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
+	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
 	mux.Handle("POST /v1/done", cfg.Guard(fromPage(http.HandlerFunc(cfg.done))))
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
@@ -66,7 +98,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair", "/v1/manager/send"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -143,6 +175,16 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "the board couldn't be read: see dev serve's output")
 		return
 	}
+	allowHandOn := cfg.HasManagerScope != nil && cfg.HasManagerScope(r)
+	if !allowHandOn && bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
+		if stripped, ok := stripHandOnFromLists(b.Lists); ok {
+			b.Lists = stripped
+			if body, merr := json.Marshal(b); merr == nil {
+				sum := sha256.Sum256(body)
+				etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+			}
+		}
+	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
 	if matches(r.Header.Get("If-None-Match"), etag) {
@@ -153,6 +195,36 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		Generated int64 `json:"generated"`
 		board
 	}{cfg.Now().Unix(), b})
+}
+
+func stripHandOnFromLists(raw json.RawMessage) (json.RawMessage, bool) {
+	var lists []map[string]any
+	if err := json.Unmarshal(raw, &lists); err != nil {
+		return raw, false
+	}
+	changed := false
+	for _, l := range lists {
+		items, _ := l["items"].([]any)
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			if _, has := m["hand_on"]; has {
+				delete(m, "hand_on")
+				m["requires_manager"] = true
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	b, err := json.Marshal(lists)
+	if err != nil {
+		return raw, false
+	}
+	return json.RawMessage(b), true
 }
 
 // read is the board and its ETag.
@@ -225,6 +297,141 @@ func matches(header, etag string) bool {
 		if t == strings.TrimPrefix(etag, "W/") || t == "*" {
 			return true
 		}
+	}
+	return false
+}
+
+func (cfg Config) managerVersion() string {
+	if cfg.ManagerState == nil {
+		return ""
+	}
+	st, err := cfg.ManagerState()
+	if err != nil {
+		return ""
+	}
+	return st.StreamVersion
+}
+
+func (cfg Config) managerState(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ManagerState == nil {
+		writeError(w, http.StatusNotImplemented, "manager state is not configured")
+		return
+	}
+	st, err := cfg.ManagerState()
+	if err != nil {
+		log.Printf("dev serve: manager state: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read manager state")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (cfg Config) managerMessages(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerFeed == nil {
+		writeError(w, http.StatusNotImplemented, "manager messages are not configured")
+		return
+	}
+	cursor := r.URL.Query().Get("cursor")
+	limit := 60
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	feed, err := cfg.ManagerFeed(cursor, limit)
+	if err != nil {
+		log.Printf("dev serve: manager messages: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read manager messages")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, feed)
+}
+
+func (cfg Config) managerDialogs(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ManagerDialogs == nil {
+		writeJSON(w, http.StatusOK, []LiveDialog{})
+		return
+	}
+	dialogs, err := cfg.ManagerDialogs()
+	if err != nil {
+		log.Printf("dev serve: manager dialogs: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read live dialogs")
+		return
+	}
+	if dialogs == nil {
+		dialogs = []LiveDialog{}
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, dialogs)
+}
+
+func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerSend == nil {
+		writeError(w, http.StatusNotImplemented, "manager send is not configured")
+		return
+	}
+	var req struct {
+		ClientMsgID string `json:"client_msg_id"`
+		Text        string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, `send {"client_msg_id":"...","text":"..."}`)
+		return
+	}
+	if strings.TrimSpace(req.ClientMsgID) == "" || len(req.ClientMsgID) > 128 {
+		writeError(w, http.StatusBadRequest, "client_msg_id is required (1..128 chars)")
+		return
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		writeError(w, http.StatusBadRequest, "text cannot be empty")
+		return
+	}
+	if len(req.Text) > 16<<10 {
+		writeError(w, http.StatusBadRequest, "text exceeds 16 KB limit")
+		return
+	}
+	for i := 0; i < len(req.Text); i++ {
+		if c := req.Text[i]; c < 0x20 && c != '\n' && c != '\r' && c != '\t' {
+			writeError(w, http.StatusBadRequest, "text contains unsupported control characters")
+			return
+		}
+	}
+	res, err := cfg.ManagerSend(strings.TrimSpace(req.ClientMsgID), req.Text)
+	if err != nil {
+		var ref Refused
+		if ok := errorAsRefused(err, &ref); ok {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager send: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not send message to manager")
+		return
+	}
+	code := http.StatusOK
+	if res.State == "uncertain" {
+		code = http.StatusAccepted
+	}
+	writeJSON(w, code, res)
+}
+
+func errorAsRefused(err error, out *Refused) bool {
+	if r, ok := err.(Refused); ok {
+		*out = r
+		return true
+	}
+	type unwrapper interface{ Unwrap() error }
+	for err != nil {
+		if r, ok := err.(Refused); ok {
+			*out = r
+			return true
+		}
+		u, ok := err.(unwrapper)
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
 	}
 	return false
 }

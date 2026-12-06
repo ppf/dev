@@ -57,9 +57,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch kind {
-			case "", agent.Claude, agent.Codex:
+			case "", agent.Claude, agent.Codex, agent.Agy:
 			default:
-				return fmt.Errorf("unknown --agent %q for a boss, want claude or codex", kind)
+				return fmt.Errorf("unknown --agent %q for a boss, want claude, codex or agy", kind)
 			}
 			if err := checkStart(cmd, start, effortsOf(kind)); err != nil {
 				return err
@@ -82,12 +82,19 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if background && len(args) == 0 {
 				return errors.New("--background needs a project: dev boss <project> --background")
 			}
-			if kind == agent.Codex && len(args) == 0 {
-				return errors.New("the manager runs on Claude only: --agent codex needs a project")
+			if (kind == agent.Codex || kind == agent.Agy) && len(args) == 0 {
+				return fmt.Errorf("the manager runs on Claude only: --agent %s needs a project", kind)
 			}
-			if kind == agent.Codex {
+			switch kind {
+			case agent.Codex:
 				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
+				}
+			case agent.Agy:
+				if start.Model != "" {
+					if err := checkAgyModel(start.Model, timeout); err != nil {
+						return err
+					}
 				}
 			}
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
@@ -117,21 +124,31 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if err != nil {
 				return err
 			}
-			if kind == agent.Codex {
+			if kind == agent.Codex || kind == agent.Agy {
 				allowed, err := selector.Allowed(p.Agents)
 				if err != nil {
 					return err
 				}
-				if !slices.Contains(allowed, agent.Codex) {
-					return fmt.Errorf("project %s doesn't allow codex (its agents entry in projects.toml allows %s)", p.Name, strings.Join(allowed, ", "))
+				if !slices.Contains(allowed, kind) {
+					return fmt.Errorf("project %s doesn't allow %s (its agents entry in projects.toml allows %s)", p.Name, kind, strings.Join(allowed, ", "))
 				}
-				// Before the boss starts: one without them would run with no inbox
-				hooked, err := codexHooked()
-				if err != nil {
-					return err
-				}
-				if !hooked {
-					return errors.New("codex runs no dev state --codex hooks (see the README's Codex state): a Codex boss gets no inbox without them")
+				if kind == agent.Codex {
+					// Before the boss starts: one without them would run with no inbox
+					hooked, err := codexHooked()
+					if err != nil {
+						return err
+					}
+					if !hooked {
+						return errors.New("codex runs no dev state --codex hooks (see the README's Codex state): a Codex boss gets no inbox without them")
+					}
+				} else {
+					hooked, err := agyHooked(dir)
+					if err != nil {
+						return err
+					}
+					if !hooked {
+						return errors.New("agy runs no dev state --agy hooks (PreInvocation and Stop): an agy boss gets no inbox without them")
+					}
 				}
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
@@ -161,7 +178,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "with --background in the manager's pane: make an existing boss no live session started the manager's")
 	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't start dev serve (also DEV_NO_SERVE=1)")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered within this")
-	cmd.Flags().StringVar(&kind, "agent", "", "agent a project's new boss's coordinator runs: claude (default) or codex")
+	cmd.Flags().StringVar(&kind, "agent", "", "agent a project's new boss's coordinator runs: claude (default), codex or agy")
 	addStartFlags(cmd, &start, "boss's coordinator")
 	return cmd
 }
@@ -202,6 +219,9 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 	if err := codexBossReady(c, session, max(timeout-time.Since(began), 0)); err != nil {
 		return err
 	}
+	if err := agyBossReady(c, session, max(timeout-time.Since(began), 0)); err != nil {
+		return err
+	}
 	// An existing one too: the user may have opened it before the manager got to the start
 	if err := askStarts(c, session, cmd.ErrOrStderr()); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev boss: %s not asked to start: %v; ask it in its session\n", session, err)
@@ -223,6 +243,27 @@ func codexBossReady(c *tmux.Client, session string, timeout time.Duration) error
 		return err
 	}
 	left, err := control.CodexReady(c, control.RealClock, a.Pane, true, timeout)
+	if err != nil {
+		return err
+	}
+	if left != "" {
+		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", "run dev boss "+strings.TrimPrefix(session, "boss-")+" --background again", 1))
+	}
+	return nil
+}
+
+// agyBossReady waits for an agy coordinator in boss session with no state yet to show its input box, then records
+// it idle (control.AgyReady with trust=false: project checkouts are never auto-trusted); passes if not agy or stated.
+func agyBossReady(c *tmux.Client, session string, timeout time.Duration) error {
+	kind, err := herd.Kind(c, session)
+	if err != nil || kind != agent.Agy {
+		return err
+	}
+	a, err := control.Resolve(c, session)
+	if err != nil || a.State != "" {
+		return err
+	}
+	left, err := control.AgyReady(c, control.RealClock, a.Pane, false, true, timeout)
 	if err != nil {
 		return err
 	}
