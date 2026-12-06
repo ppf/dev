@@ -165,7 +165,10 @@ func TestCloseOffer(t *testing.T) {
 	s.T("kill-session", "-t", "=app-w")
 	round("12", past)
 	check(t, "worker gone, ask answered: a close note", take(), closeNote)
-	refused("another stretch", opt(app, "session_created")+".1", "worked since the close offer")
+	s.T("set-option", "-p", "-t", app, "@agent_prompts", "1")
+	refused("a prompt since", stretch, "took a prompt or was started again since the close offer")
+	s.T("set-option", "-pu", "-t", app, "@agent_prompts")
+	refused("a boss started again", "1.0", "took a prompt or was started again since the close offer")
 
 	// A context share dev can't read stops the clear offer only
 	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered, ";", "set-option", "-pu", "-t", app, bossclear.OptChecked,
@@ -241,6 +244,9 @@ func TestCloseOffer(t *testing.T) {
 		}
 	}
 	s.drawBox("boss-app", "half a sentence")
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	round("12", past)
+	check(t, "a draft: none", take(), "")
 	refused("a draft", stretch, "maybe the user's draft")
 	plainClose("a draft", "maybe the user's draft")
 	writeFile(t, opt(app, "pane_tty"), "\x1b[2J\x1b[HSelect model\n")

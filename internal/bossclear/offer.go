@@ -30,13 +30,13 @@ const (
 	OptOffered = "@dev_clear_offered"
 	// closeOffered marks a stretch offered a close: no second one, but a clear still, once its close would be refused
 	closeOffered = " close"
-	// OptChecked is the coordinator pane option holding "<idle stretch> <unix time>" of the last offer refused by Check:
+	// OptChecked is the coordinator pane option holding "<idle stretch> <unix time>" of the last round that could offer nothing:
 	// the full read waits CheckEvery after it
 	OptChecked = "@dev_clear_checked"
 	// OptOfferedAt is the coordinator pane option holding the unix time of the last offer: a boss's early offer
 	// (QuietFor) waits IdleLimit after it, so a "Not now" isn't asked again after the next turn.
 	OptOfferedAt = "@dev_clear_offered_at"
-	// CheckEvery is how often a stretch Check refused is read again
+	// CheckEvery is how often a stretch that could be offered nothing is read again
 	CheckEvery = time.Minute
 	// OfferQuestion is the ask Offer puts on the manager's own list, for the user.
 	OfferQuestion = "Clear the manager's context?"
@@ -66,7 +66,7 @@ type offerRow struct {
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
 // has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up) and Check passes without --force: a note to the
 // manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run dev agent clear from a shell). A boss whose close loses nothing (closeFree, closeBlocks) is noted to
+// shows (they run dev agent clear from a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
 // its manager for a close instead, once it has rested IdleLimit, whatever its context share or agent; its early clear
 // waits for that. One offered a close that then would be refused (a new ask) is still offered its clear.
 // None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
@@ -125,7 +125,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	if !mayClose && !mayClear {
 		return nil
 	}
-	// Read captures every worker's screen: a stretch Check refused waits a while
+	// Read captures every worker's screen: a stretch that could be offered nothing waits a while
 	if stretch, at, ok := strings.Cut(r.Checked, " "); ok && stretch == r.Since {
 		if t, err := strconv.ParseInt(at, 10, 64); err == nil && now.Sub(time.Unix(t, 0)) < CheckEvery {
 			return nil
@@ -313,7 +313,7 @@ func CheckFree(c *tmux.Client, a control.Agent, offered string, now time.Time) e
 	}
 	v := rows[0]
 	if current := stretch(v.Created, v.Prompts); current != offered {
-		return fmt.Errorf("%s worked since the close offer (idle stretch %s, offered for %s): not closed", a.Session, current, offered)
+		return fmt.Errorf("%s took a prompt or was started again since the close offer (idle stretch %s, offered for %s): not closed", a.Session, current, offered)
 	}
 	if w := wait.FromOptions(v.Until, v.Reason); w.Held() {
 		return fmt.Errorf("%s not closed: it has a planned wait (%s)", a.Session, w.Text(now))

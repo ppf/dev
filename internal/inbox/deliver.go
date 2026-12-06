@@ -247,7 +247,7 @@ type resumeView struct {
 // resumeGrace is how long past its resume time a boss's inbox waits on in resumeAhead for its boss's Watch round.
 const resumeGrace = time.Minute
 
-// ResumeAhead is resumeAhead, for dev agent clear.
+// ResumeAhead is resumeAhead, for dev agent clear and a close offer.
 func ResumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	return resumeAhead(c, pane, now)
 }

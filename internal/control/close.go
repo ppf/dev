@@ -322,7 +322,7 @@ func settled(c *tmux.Client, a Agent) error {
 }
 
 // CloseBoss closes boss a for the coordinator in pane as the sidebar's × does, asking nothing: refused unless
-// pane's session started (or adopted) a, a is idle and no session a started is left, nor when free (nil: none) refuses
+// pane's session started (or adopted) a, a is idle with an empty input box and no session a started is left, nor when free (nil: none) refuses
 // it, run right before each of those checks.
 // Its list stays, open asks too, for a boss reopened under its name.
 func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {

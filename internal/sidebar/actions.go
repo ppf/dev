@@ -148,13 +148,16 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 			err, record = errors.Join(err, os.RemoveAll(record)), ""
 		}
 	}()
-	// Before the kill, as the record
-	if e.log {
-		logClose(c, client, record)
+	// Logged before the kill, which may take this process with it; a kill that fails leaves the line
+	kill := func() error {
+		if e.log {
+			logClose(c, client, record)
+		}
+		return killSession(c, target, order)
 	}
 	if isLast(order, target) {
 		// No session left: nothing to switch to or select
-		err = killSession(c, target, order)
+		err = kill()
 		return err == nil, record, err
 	}
 	replacement := current
@@ -174,7 +177,7 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		}
 	}
 	// has-session below decides whether it is gone; killErr matters only if not
-	killErr := killSession(c, target, order)
+	killErr := kill()
 	_, err = c.Run("has-session", "-t", tmux.SessionTarget(target))
 	if killed = err != nil; !killed && killErr != nil {
 		return false, record, killErr

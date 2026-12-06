@@ -472,9 +472,9 @@ func TestMerged(t *testing.T) {
 	}
 	merged := func(name string, want bool) {
 		t.Helper()
-		base, _, err := FetchDefault(root)
-		if err != nil || base != "origin/main" {
-			t.Fatalf("FetchDefault = %q, %v; want origin/main", base, err)
+		base, origin, err := FetchDefault(root)
+		if err != nil || base != "origin/main" || !origin {
+			t.Fatalf("FetchDefault = %q, %v, %v; want origin/main", base, origin, err)
 		}
 		if got, err := Merged(wt, base); err != nil || got != want {
 			t.Errorf("%s: Merged = %t, %v; want %t", name, got, err, want)
