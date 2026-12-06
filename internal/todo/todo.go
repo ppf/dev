@@ -1237,7 +1237,7 @@ func (a Answered) Error() string {
 	where := "in the sidebar, a board or a shell"
 	switch a.Item.Via {
 	case ViaPage:
-		where = "on the phone page"
+		where = "on the web page"
 	case ViaManager:
 		where = "via manager"
 	}
