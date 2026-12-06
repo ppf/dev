@@ -948,9 +948,11 @@ func TestWritePrompt(t *testing.T) {
 			t.Errorf("%s again: %q, %v; want %q", session, again, err, path)
 		}
 	}
-	if files, _ := filepath.Glob(filepath.Join(dir, "*")); len(files) != 3 || !strings.HasPrefix(filepath.Base(files[0]), "boss-") ||
-		!strings.HasPrefix(filepath.Base(files[1]), "boss-codex-") || !strings.HasPrefix(filepath.Base(files[2]), "manager-") {
-		t.Errorf("prompts: %q, want one boss-<hash>.md, one boss-codex-<hash>.md and one manager-<hash>.md", files)
+	// Counted by name, not by place: a boss-<hash> sorts before or after boss-codex- by its hash
+	for pattern, want := range map[string]int{"*": 3, "boss-*.md": 2, "boss-codex-*.md": 1, "manager-*.md": 1} {
+		if files, _ := filepath.Glob(filepath.Join(dir, pattern)); len(files) != want {
+			t.Errorf("prompts %s: %q, want %d", pattern, files, want)
+		}
 	}
 }
 

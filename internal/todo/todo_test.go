@@ -626,7 +626,7 @@ func TestAnswerAnsweredElsewhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AnswerPick(id, "Filter row?", "B: label + filter row", "", ViaPage, 0, now); err != nil {
+	if _, err := s.AnswerPick(id, "Filter row?", "B: label + filter row", "", "page", 0, now); err != nil {
 		t.Fatal(err)
 	}
 	later := now.Add(time.Minute)
@@ -638,8 +638,8 @@ func TestAnswerAnsweredElsewhere(t *testing.T) {
 		same bool
 		want string
 	}{
-		{"2", true, `item 1 is answered already: the user answered "B: label + filter row" on the phone page`},
-		{"A: chips", false, `item 1 is answered already: the user answered "B: label + filter row" on the phone page, not "A: chips"`},
+		{"2", true, `item 1 is answered already: the user answered "B: label + filter row" on the web page`},
+		{"A: chips", false, `item 1 is answered already: the user answered "B: label + filter row" on the web page, not "A: chips"`},
 	} {
 		_, err := s.AnswerPick(id, "Filter row?", tt.arg, tt.arg, ViaManager, 0, later)
 		var a Answered

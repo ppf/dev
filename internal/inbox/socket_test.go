@@ -476,10 +476,10 @@ func TestAnswerVia(t *testing.T) {
 	}
 }
 
-// An answer from the phone page says so, and stays a "you answered" note for its item.
+// A web answer stays a "you answered" note for its item.
 func TestAnswerPage(t *testing.T) {
 	n := AnswerPage(4, "Merge #148?", "Merge")
-	if got := n.String(); got != `you answered #4 "Merge #148?" on the phone page: Merge` || n.Key != Answer(4, "", "").Key {
+	if got := n.String(); got != `you answered #4 "Merge #148?" on the web page: Merge` || n.Key != Answer(4, "", "").Key {
 		t.Errorf("AnswerPage = %q, key %q", got, n.Key)
 	}
 }
