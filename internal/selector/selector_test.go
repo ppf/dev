@@ -750,6 +750,18 @@ func TestCapWithNothingLeft(t *testing.T) {
 	if got, err := Resolve(Request{Kind: ScopedCode, Table: only, Agents: []string{"codex"}, CodexCap: full, Now: now}); err == nil || !strings.Contains(err.Error(), "codex cap 1/1 reached (a)") {
 		t.Errorf("only codex, capped = %v, %v; want refused", got.Start, err)
 	}
+	// Wrong flags are named before the cap
+	for want, r := range map[string]Request{
+		"outside the scoped-code row":          {Effort: "low"},
+		"--model opus is claude's":             {Model: "opus", Agent: "codex"},
+		"--override goes with":                 {Override: "why"},
+		"codex cap 1/1 reached (a); wait for ": {Effort: "medium"},
+	} {
+		r.Kind, r.Table, r.Agents, r.CodexCap, r.Now = ScopedCode, append(slices.Clone(only), Row{Kind: Feature, Options: []Option{{"claude", "opus", "medium"}}}), []string{"codex"}, full, now
+		if got, err := Resolve(r); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("capped, %q %q %q = %v, %v; want %q", r.Agent, r.Model, r.Effort, got.Start, err, want)
+		}
+	}
 	got, err = Resolve(Request{Kind: Feature, Model: "haiku", Override: "why", Quota: out, Now: now})
 	if err != nil || got.Start.Model != "haiku" || got.FallbackLine() != "" {
 		t.Errorf("override outside the row = %v, %q, %v; want haiku without a fallback line", got.Start, got.FallbackLine(), err)

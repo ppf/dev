@@ -115,6 +115,23 @@ func TestSelectorStart(t *testing.T) {
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex")
 	check(t, "a new session without a model", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
 
+	// A wrong command line is named before the list and the cap
+	for _, tt := range []struct {
+		want string
+		args []string
+	}{
+		{"--effort for --agent codex needs --model: each model takes its own efforts", []string{"pilot", "w4", "--agent", "codex", "--effort", "high"}},
+		{"--effort for --agent codex needs --model: each model takes its own efforts", []string{"--from", "pilot-w1", "--agent", "codex", "--effort", "high"}},
+		{"--model gpt-6.2-sol doesn't take --effort high, want medium", []string{"pilot", "w4", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "high"}},
+	} {
+		_, errOut, status = devAgent(env, "", append([]string{"start"}, tt.args...)...)
+		check(t, fmt.Sprint("usage error of ", tt.args), status+" "+errOut, "1 ❌ "+tt.want+"\n")
+	}
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex", "--boss", "nosuch")
+	if status != "1" || !strings.Contains(errOut, "nosuch") {
+		t.Errorf("❌ a wrong --boss: exit %s: %s", status, errOut)
+	}
+
 	// --from: a model off the list is refused with the worker still there, and the worker doesn't fill the cap against itself
 	for _, flags := range [][]string{nil, {"--kind", "scoped-code", "--override", "why"}} {
 		_, errOut, status = devAgent(env, "", append([]string{"start", "--from", "pilot-w1", "--agent", "codex", "--model", "gpt-6.2-astra"}, flags...)...)

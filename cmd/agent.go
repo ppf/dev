@@ -528,7 +528,16 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			c, session := tmux.New(), sidebar.SessionName(args[0], wt)
+			pane, err := callerPane(c, boss)
+			if err != nil {
+				return err
+			}
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
+			if missing != nil && kind == "" && agentCmd == agent.Codex {
+				if err := checkCodexEffort(start); err != nil {
+					return err
+				}
+			}
 			var sel *selector.Result
 			var plainCfg config.SelectorConfig
 			if kind != "" {
@@ -560,10 +569,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
 				return err
 			}
-			pane, err := callerPane(c, boss)
-			if err != nil {
-				return err
-			}
 			// Again: reading the limits took seconds
 			_, missing = c.Run("has-session", "-t", tmux.SessionTarget(session))
 			// Before openProject, which would fetch for the worktree first
@@ -584,13 +589,13 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 			} else if agentCmd == agent.Codex {
+				if err := checkCodexFlags(start, timeout); err != nil {
+					return err
+				}
 				if sel == nil {
 					if err := checkCodexCap(c, plainCfg, args[0], session, start); err != nil {
 						return err
 					}
-				}
-				if err := checkCodexFlags(start, timeout); err != nil {
-					return err
 				}
 			}
 			// A new agy session: its --model checked, and whether this start makes its worktree, where alone dev
@@ -829,16 +834,21 @@ func worktreeMissing(cmd *cobra.Command, project, wt string) (bool, error) {
 	return false, err
 }
 
-// checkCodexFlags refuses a new Codex session's --effort without --model (the default model is codex's to pick, and
-// the levels differ per model), and checks a --model with checkCodexStart.
-func checkCodexFlags(start agent.Start, timeout time.Duration) error {
-	switch {
-	case start.Effort != "" && start.Model == "":
+// checkCodexEffort refuses a new Codex session's --effort without --model: the default model is codex's to pick, and
+// the levels differ per model.
+func checkCodexEffort(start agent.Start) error {
+	if start.Effort != "" && start.Model == "" {
 		return errors.New("--effort for --agent codex needs --model: each model takes its own efforts")
-	case start.Model != "":
-		return checkCodexStart(start, timeout)
 	}
 	return nil
+}
+
+// checkCodexFlags is checkCodexEffort, and checks a --model with checkCodexStart.
+func checkCodexFlags(start agent.Start, timeout time.Duration) error {
+	if err := checkCodexEffort(start); err != nil || start.Model == "" {
+		return err
+	}
+	return checkCodexStart(start, timeout)
 }
 
 // checkCodexStart refuses a --model codex's model catalog doesn't list, and a --effort that model doesn't take:
@@ -912,13 +922,13 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 			return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
 		}
 	} else {
-		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
-			return err
-		}
 		if agentCmd == agent.Codex {
-			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
+			if err := checkCodexEffort(start); err != nil {
 				return err
 			}
+		}
+		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
+			return err
 		}
 	}
 	if err := checkStartAgentFlags(agentCmd, start); err != nil {
@@ -929,6 +939,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	case agent.Codex:
 		if err := checkCodexFlags(start, timeout); err != nil {
 			return err
+		}
+		if sel == nil {
+			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
+				return err
+			}
 		}
 	case agent.Agy:
 		if start.Model != "" {

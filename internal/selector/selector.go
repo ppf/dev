@@ -492,15 +492,17 @@ func Resolve(r Request) (Result, error) {
 	defaultPick := opts[0]
 	res := Result{Kind: r.Kind, Allowed: allowed, What: row.What}
 	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
-	if reason := r.CodexCap.Exceeded(res.Pick); reason != "" && r.Override == "" {
-		return Result{}, fmt.Errorf("the %s row has nothing left to fall back to: %s; wait for one to finish", r.Kind, reason)
+	// Returned only once the flags are known to be right
+	var full error
+	if reason := r.CodexCap.Exceeded(res.Pick); reason != "" {
+		full = fmt.Errorf("the %s row has nothing left to fall back to: %s; wait for one to finish", r.Kind, reason)
 	}
 
 	if r.Agent == "" && r.Model == "" && r.Effort == "" {
 		if r.Override != "" {
 			return Result{}, fmt.Errorf("--override goes with --agent, --model or --effort outside the %s row", r.Kind)
 		}
-		return res, nil
+		return res, full
 	}
 	// Resolve omitted --agent / --effort-only model against the unfiltered row default (defaultPick) so flag parsing
 	// never flips meaning with transient quota.
@@ -553,7 +555,7 @@ func Resolve(r Request) (Result, error) {
 			// All options in the row are skipped: keep applyQuotaSelection's fallback pick and note.
 			res.Start = res.Pick
 			res.fellBack = true
-			return res, nil
+			return res, full
 		}
 	case r.Override == "":
 		return Result{}, fmt.Errorf("%s is outside the %s row for this project (%s): pick one of them, or pass --override \"<why>\"",
