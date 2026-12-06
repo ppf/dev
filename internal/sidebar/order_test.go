@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -226,5 +227,34 @@ func TestLoadOrderProjectGroups(t *testing.T) {
 	// Ungrouped, as the sidebar shows it then: a kill or goto still works
 	if names, err := LoadOrder(c); err != nil || !slices.Equal(names, []string{"m", "z-two"}) {
 		t.Errorf("LoadOrder with a broken projects.toml = %q, %v; want ungrouped", names, err)
+	}
+}
+
+func TestProjectGroupsReloadReplacedFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	dir = filepath.Join(dir, "dev")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path, next := filepath.Join(dir, "projects.toml"), filepath.Join(dir, "replacement.toml")
+	stamp := time.Unix(1_700_000_000, 0)
+	for file, group := range map[string]string{path: "old", next: "new"} {
+		content := fmt.Sprintf("[[project]]\nname = \"app\"\npath = \"/app\"\ngroup = %q\n", group)
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(file, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if groups, err := ProjectGroups(); err != nil || groups["app"] != "old" {
+		t.Fatalf("initial groups = %v, %v", groups, err)
+	}
+	if err := os.Rename(next, path); err != nil {
+		t.Fatal(err)
+	}
+	if groups, err := ProjectGroups(); err != nil || groups["app"] != "new" {
+		t.Errorf("replacement groups = %v, %v, want app in new", groups, err)
 	}
 }

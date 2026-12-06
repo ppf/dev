@@ -97,6 +97,8 @@ func TestSubtreeOnWorkers(t *testing.T) {
 		{"boss's agent gone", func() []Session { ss := tree(Session{}, working); ss[0].Agent = ""; return ss }(), 0, "1 working"},
 		{"worker in a planned wait", tree(Session{State: agent.Idle}, Session{State: agent.Working, Wait: held}, working), 1, "working · 1 worker · 1 waiting"},
 		{"sub-boss's worker", tree(Session{State: agent.Idle}, Session{State: agent.Idle, Boss: true}, Session{State: agent.Working, Depth: 2}), 1, "working · 1 worker"},
+		{"working sub-boss and its worker", tree(Session{State: agent.Idle}, Session{State: agent.Working, Boss: true}, Session{State: agent.Working, Depth: 2}), 2, "working · 1 worker"},
+		{"only a sub-boss works", tree(Session{State: agent.Idle}, Session{State: agent.Working, Boss: true}), 1, "working · 0 workers"},
 	} {
 		r := Subtree(c.sessions, nil)["b"]
 		if r.OnWorkers != c.want || r.Text() != c.text {
@@ -109,8 +111,8 @@ func TestSubtreeOnWorkers(t *testing.T) {
 	}
 	// A stuck worker's ⚠ keeps the roll line's state: the count, not the label line 2 already says
 	r := Subtree(tree(Session{State: agent.Idle}, working, Session{State: agent.Working, Note: "stuck: 20m"}), nil)["b"]
-	if got, _ := rollLine(r, 40); ansi.Strip(got) != "2 working ⚠" {
-		t.Errorf("warned roll line = %q, want %q", ansi.Strip(got), "2 working ⚠")
+	if got, _ := rollLine(r, 40); ansi.Strip(got) != "⚠ 2 working" {
+		t.Errorf("warned roll line = %q, want %q", ansi.Strip(got), "⚠ 2 working")
 	}
 }
 
@@ -235,7 +237,7 @@ func TestSubtreeFromPanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Subtree(s.sessions, NeedCounts([]NeedList{{Boss: "boss", Items: []NeedItem{{ID: 1, Text: "DM", Status: StatusYours, Column: ColumnTodo, Assignee: you}}}}))["boss"]
-	if got, _ := rollLine(r, 60); ansi.Strip(got) != "1 to do ⚠ · 1 waiting" {
+	if got, _ := rollLine(r, 60); ansi.Strip(got) != "⚠ 1 to do · 1 waiting" {
 		t.Errorf("roll-up line = %q", ansi.Strip(got))
 	}
 }

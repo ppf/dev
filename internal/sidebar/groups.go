@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/ppf/dev/internal/config"
 )
@@ -15,8 +14,7 @@ import (
 var groupsCache struct {
 	sync.Mutex
 	path   string
-	mod    time.Time
-	size   int64
+	file   fs.FileInfo
 	groups map[string]string
 }
 
@@ -36,14 +34,14 @@ func ProjectGroups() (map[string]string, error) {
 	c := &groupsCache
 	c.Lock()
 	defer c.Unlock()
-	if c.path == path && c.mod.Equal(fi.ModTime()) && c.size == fi.Size() {
+	if c.path == path && os.SameFile(c.file, fi) && c.file.ModTime().Equal(fi.ModTime()) && c.file.Size() == fi.Size() {
 		return c.groups, nil
 	}
 	groups, err := config.Groups(path)
 	if err != nil {
 		return nil, err
 	}
-	c.path, c.mod, c.size, c.groups = path, fi.ModTime(), fi.Size(), groups
+	c.path, c.file, c.groups = path, fi, groups
 	return groups, nil
 }
 

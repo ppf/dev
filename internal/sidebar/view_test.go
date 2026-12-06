@@ -641,6 +641,53 @@ func TestViewBossRollup(t *testing.T) {
 	}
 }
 
+func TestViewWorkingBossStatus(t *testing.T) {
+	for _, tt := range []struct {
+		width int
+		name  string
+		pr    int
+		want  string
+	}{
+		{30, "Claude", 42, "    #42 open · 2 working"},
+		{30, "Codex", 42, "    #42 open · 2 working"},
+		{40, "Claude", 42, "    #42 open · working · 2 workers"},
+		{40, "Codex", 0, "    Codex · working · 2 workers"},
+	} {
+		ss := rollupSessions()
+		ss[0].Agent, ss[0].Title, ss[0].Cost = tt.name, "", ""
+		ss[0].PR.Number, ss[0].PR.State = tt.pr, "open"
+		m := Model{snap: snapshot{width: tt.width, height: 20, current: "x", sessions: ss}}
+		f := m.render()
+		if got := strings.TrimRight(ansi.Strip(f.lines[f.rows[0].line+1]), " "); got != tt.want {
+			t.Errorf("%s at width %d = %q, want %q", tt.name, tt.width, got, tt.want)
+		}
+	}
+}
+
+func TestViewWorkingSubBossStatus(t *testing.T) {
+	ss := []Session{
+		{Name: "manager", Group: "manager", ID: "$1", Boss: true, Agent: "Claude", State: "idle"},
+		{Name: "boss", Group: "dev", ID: "$2", Boss: true, Agent: "Claude", State: "working", StartedBy: "manager"},
+		{Name: "worker", Group: "dev", ID: "$3", Agent: "Claude", State: "working", StartedBy: "boss"},
+	}
+	for _, tt := range []struct {
+		sessions []Session
+		want     string
+	}{
+		{ss, "working · 1 worker"},
+		{ss[:2], "working · 0 workers"},
+	} {
+		f, _ := managerFrame(40, 20, tt.sessions)
+		row := f.rows[0].line
+		if got := strings.TrimSpace(strings.TrimPrefix(ansi.Strip(f.lines[row+1]), "│")); got != tt.want {
+			t.Errorf("manager status = %q, want %q", got, tt.want)
+		}
+		if !strings.Contains(f.lines[row], WorkersDot) {
+			t.Errorf("manager row has no working dot: %q", f.lines[row])
+		}
+	}
+}
+
 func TestViewBossRollupVariants(t *testing.T) {
 	line := func(width int, ss []Session) string {
 		m := Model{snap: snapshot{width: width, height: 20, current: "x", sessions: ss}}
@@ -1013,6 +1060,54 @@ func TestViewProjectGroupGroupedManager(t *testing.T) {
 	}
 	if n := listLines(Order(ss), nil); n != drawn {
 		t.Errorf("listLines = %d, render drew %d", n, drawn)
+	}
+}
+
+func TestViewManagerBossSharesProjectGroupHeader(t *testing.T) {
+	ss := []Session{
+		{Name: "manager", Group: "manager", ID: "$1", Boss: true},
+		{Name: "shop", Group: "shop", ID: "$2", Boss: true, StartedBy: "manager"},
+		{Name: "shop-worker", Group: "shop", ID: "$3", StartedBy: "shop"},
+		{Name: "shop-one", Group: "shop-one", Parent: "shop", ID: "$4", Boss: true, StartedBy: "manager"},
+		{Name: "shop-two", Group: "shop-two", Parent: "shop", ID: "$5", Boss: true, StartedBy: "manager"},
+	}
+	f, _ := managerFrame(40, 30, ss)
+	var layout []string
+	for _, l := range f.lines {
+		l = ansi.Strip(l)
+		switch {
+		case strings.HasPrefix(l, "├─ shop "):
+			layout = append(layout, "group header")
+		case strings.HasPrefix(l, "│ ├─ one "):
+			layout = append(layout, "one header")
+		case strings.HasPrefix(l, "│ ├─ two "):
+			layout = append(layout, "two header")
+		default:
+			if strings.HasPrefix(l, "│ ○ shop") {
+				layout = append(layout, strings.Fields(l)[2])
+			}
+		}
+	}
+	if want := []string{"group header", "shop", "one header", "shop-one", "two header", "shop-two"}; !slices.Equal(layout, want) {
+		t.Errorf("layout = %q, want %q", layout, want)
+	}
+}
+
+func TestHeadFitsNarrowPane(t *testing.T) {
+	for _, kind := range []headKind{headGroup, headManager, headSub, headParent, headNested} {
+		for width := 1; width <= 10; width++ {
+			line := (head{label: "manager", kind: kind, project: "dev"}).line(width)
+			if got := ansi.StringWidth(line); got > width {
+				t.Errorf("header kind %d at width %d: line %q is %d columns", kind, width, ansi.Strip(line), got)
+			}
+		}
+	}
+}
+
+func TestHeadWithoutProjectUsesMutedLabel(t *testing.T) {
+	h := head{label: "orphan"}
+	if got, want := h.line(40), " "+muted+"orphan"+reset+" "; !strings.Contains(got, want) {
+		t.Errorf("header = %q, want muted label %q", got, want)
 	}
 }
 

@@ -128,7 +128,7 @@ type Rollup struct {
 	Questions int  // sessions that need the user: dialogs and asks notes no running boss answers (AsksBoss), its own too
 	Decide    int  // asks on its and its bosses' lists
 	Working   int  // sessions under it working
-	OnWorkers int  // Working while the boss's agent rests (idle or waiting, own Rank idle): shown as WorkingLabel, its own state unchanged
+	OnWorkers int  // working sessions while the boss's agent rests (idle or waiting, own Rank idle)
 	Waiting   int  // sessions under it in a planned wait or rate-limit resume
 	ToDo      int  // plain items on its and its bosses' lists
 	OnOthers  int  // open items on a worker or a person on its and its bosses' lists
@@ -137,6 +137,9 @@ type Rollup struct {
 	Warn      bool // a failed, stuck or high-context note, its own too, or a list not read
 	CostUSD   float64
 	HasCost   bool
+
+	workingBosses int
+	stuckWorker   bool
 
 	// ClosedUSD is the part of CostUSD that ended under it: the SpentUSD of it and the sessions under it
 	ClosedUSD float64
@@ -214,10 +217,15 @@ func (r *Rollup) add(s Session, lists map[string]ListCount, own bool) {
 	case own:
 	case rank == RankWorking:
 		r.Working++
+		if s.Boss {
+			r.workingBosses++
+		}
 	case rank == RankWaiting:
 		r.Waiting++
 	}
-	r.Warn = r.Warn || HealthNote(NoteKind(s.Note))
+	note := NoteKind(s.Note)
+	r.Warn = r.Warn || HealthNote(note)
+	r.stuckWorker = r.stuckWorker || !s.Boss && note == NoteStuck
 	if s.HasCost {
 		r.CostUSD, r.HasCost = r.CostUSD+s.CostUSD, true
 	}
@@ -255,7 +263,7 @@ func (r Rollup) Parts() []string {
 	case RankWorking:
 		switch {
 		case r.OnWorkers > 0:
-			ps = append(ps, WorkingLabel(r.OnWorkers))
+			ps = append(ps, WorkingLabel(r.workingWorkers()))
 		case r.Working == 0:
 			ps = append(ps, "working")
 		}
@@ -290,6 +298,8 @@ const (
 
 // WorkingLabel is a resting boss's state while n of its workers work: "working · 1 worker", "working · 2 workers".
 func WorkingLabel(n int) string { return "working · " + plural(n, "worker", "workers") }
+
+func (r Rollup) workingWorkers() int { return r.OnWorkers - r.workingBosses }
 
 // Text is Parts as one line.
 func (r Rollup) Text() string { return strings.Join(r.Parts(), " · ") }
