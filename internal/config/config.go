@@ -16,10 +16,42 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// SelectorConfig holds optional [selector] overrides and quota thresholds from projects.toml.
+// Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
+const (
+	DefaultMaxCodexWorkers = 3
+	DefaultMaxCodexHigh    = 1
+)
+
+// SelectorConfig holds optional [selector] overrides, allowed model lists, caps and quota thresholds from projects.toml.
 type SelectorConfig struct {
 	MinRemainingPct *float64            `toml:"min_remaining_pct"`
 	Order           map[string][]string `toml:"order"`
+	Models          map[string][]string `toml:"models"`
+	MaxCodexWorkers *int                `toml:"max_codex_workers"`
+	MaxCodexHigh    *int                `toml:"max_codex_high"`
+}
+
+// QuotaThreshold is min_remaining_pct as the selector package takes it: 0 when unset (its default), -1 for a set 0 (off).
+func (s SelectorConfig) QuotaThreshold() float64 {
+	switch {
+	case s.MinRemainingPct == nil:
+		return 0
+	case *s.MinRemainingPct == 0:
+		return -1
+	}
+	return *s.MinRemainingPct
+}
+
+// EffectiveCodexCaps returns the active total and high-effort Codex worker caps (0 disables a cap).
+func (s SelectorConfig) EffectiveCodexCaps() (maxWorkers, maxHigh int) {
+	maxWorkers, maxHigh = DefaultMaxCodexWorkers, DefaultMaxCodexHigh
+	if s.MaxCodexWorkers != nil {
+		maxWorkers = *s.MaxCodexWorkers
+	}
+	if s.MaxCodexHigh != nil {
+		maxHigh = *s.MaxCodexHigh
+	}
+	return maxWorkers, maxHigh
 }
 
 // Project is one [[project]] entry of projects.toml, in file order.
@@ -34,6 +66,37 @@ type Project struct {
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
 	ShareMemory bool `toml:"share_memory,omitempty"`
+	// Models optionally overrides [selector.models] per agent for this project.
+	Models map[string][]string `toml:"models,omitempty"`
+}
+
+// MergeModels is global with project's lists replacing its own per agent.
+func MergeModels(global, project map[string][]string) map[string][]string {
+	if len(global) == 0 && len(project) == 0 {
+		return nil
+	}
+	out := make(map[string][]string, len(global)+len(project))
+	for k, v := range global {
+		out[k] = slices.Clone(v)
+	}
+	for k, v := range project {
+		out[k] = slices.Clone(v)
+	}
+	return out
+}
+
+func validateModelLists(where string, models map[string][]string) error {
+	for a, list := range models {
+		if len(list) == 0 {
+			return fmt.Errorf("%s.%s: model list cannot be empty", where, a)
+		}
+		for _, m := range list {
+			if strings.TrimSpace(m) == "" {
+				return fmt.Errorf("%s.%s: model entry cannot be empty", where, a)
+			}
+		}
+	}
+	return nil
 }
 
 type file struct {
@@ -104,6 +167,15 @@ func Selector(path string) (SelectorConfig, error) {
 	}
 	if p := f.Selector.MinRemainingPct; p != nil && (*p < 0 || *p > 100 || math.IsNaN(*p)) {
 		return SelectorConfig{}, fmt.Errorf("config: %s: selector.min_remaining_pct %.2f must be between 0 and 100", path, *p)
+	}
+	if n := f.Selector.MaxCodexWorkers; n != nil && *n < 0 {
+		return SelectorConfig{}, fmt.Errorf("config: %s: selector.max_codex_workers %d cannot be negative", path, *n)
+	}
+	if n := f.Selector.MaxCodexHigh; n != nil && *n < 0 {
+		return SelectorConfig{}, fmt.Errorf("config: %s: selector.max_codex_high %d cannot be negative", path, *n)
+	}
+	if err := validateModelLists("selector.models", f.Selector.Models); err != nil {
+		return SelectorConfig{}, fmt.Errorf("config: %s: %w", path, err)
 	}
 	return *f.Selector, nil
 }
@@ -186,6 +258,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		}
 		if p.Path == "" {
 			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
+		}
+		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
+			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
 	}
 	return f.Project, nil

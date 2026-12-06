@@ -27,7 +27,15 @@ type stream struct {
 
 func open(t *testing.T, url string) *stream {
 	t.Helper()
-	res, err := http.Get(url + "/v1/events")
+	return openPath(t, url+"/v1/events")
+}
+
+// client gives up on a stream that never answers, not on an open one.
+var client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 5 * time.Second}}
+
+func openPath(t *testing.T, fullURL string) *stream {
+	t.Helper()
+	res, err := client.Get(fullURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,5 +211,147 @@ func TestEventsSessionGone(t *testing.T) {
 	paired.Store(false)
 	if !s.ended(time.Second) {
 		t.Error("the stream outlived its session")
+	}
+}
+
+// The manager state is built only while a stream wants it; one opened later gets the current version at once.
+func TestEventsManagerOnDemand(t *testing.T) {
+	fast(t, 20*time.Millisecond, 100*time.Millisecond)
+	var version atomic.Value
+	version.Store("m1")
+	var reads atomic.Int32
+	srv := server(t, Handler(Config{Now: time.Now, Guard: noGuard, Pair: http.NotFoundHandler(),
+		Lists: func() (json.RawMessage, error) { return json.RawMessage(lists), nil },
+		ManagerState: func() (ManagerState, error) {
+			reads.Add(1)
+			return ManagerState{StreamVersion: version.Load().(string)}, nil
+		}}))
+
+	boardPage := openPath(t, srv.URL+"/v1/events?manager=0")
+	if _, ok := boardPage.next("board", time.Second); !ok {
+		t.Fatal("the board page got no board event")
+	}
+	if ev, ok := boardPage.next("manager", 120*time.Millisecond); ok || reads.Load() != 0 {
+		t.Fatalf("with a board page only: manager event %q %v, state built %d times; want none", ev, ok, reads.Load())
+	}
+
+	a, b := open(t, srv.URL), open(t, srv.URL)
+	for _, want := range []string{"m1", "m2"} {
+		version.Store(want)
+		for i, s := range []*stream{a, b} {
+			if got, ok := s.next("manager", time.Second); !ok || got != want {
+				t.Fatalf("manager page %d: event %q %v, want %q", i, got, ok, want)
+			}
+		}
+	}
+	_ = a.res.Body.Close()
+	version.Store("m3")
+	if got, ok := b.next("manager", time.Second); !ok || got != "m3" {
+		t.Fatalf("after the other manager page left: event %q %v, want m3", got, ok)
+	}
+	_ = b.res.Body.Close()
+	if !settles(&reads, 2*time.Second) {
+		t.Fatal("the manager state is still built with a board page only")
+	}
+
+	version.Store("m4")
+	if got, ok := open(t, srv.URL).next("manager", time.Second); !ok || got != "m4" {
+		t.Fatalf("a manager page back again: event %q %v, want m4", got, ok)
+	}
+}
+
+// A slow manager state build holds up no board page, and a manager page opened during it, the board page leaving
+// meanwhile, still gets each later change.
+func TestEventsSlowManager(t *testing.T) {
+	fast(t, 20*time.Millisecond, 100*time.Millisecond)
+	var list, version atomic.Value
+	list.Store(lists)
+	version.Store("m1")
+	building, built := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(built) })
+	srv := server(t, Handler(Config{Now: time.Now, Guard: noGuard, Pair: http.NotFoundHandler(),
+		Lists: func() (json.RawMessage, error) { return json.RawMessage(list.Load().(string)), nil },
+		ManagerState: func() (ManagerState, error) {
+			select {
+			case building <- struct{}{}:
+			default:
+			}
+			<-built
+			return ManagerState{StreamVersion: version.Load().(string)}, nil
+		}}))
+	t.Cleanup(release) // before the server's Close, which waits for the streams
+
+	boardPage := openPath(t, srv.URL+"/v1/events?manager=0")
+	first, ok := boardPage.next("board", time.Second)
+	if !ok {
+		t.Fatal("the board page got no board event")
+	}
+	managerPage := open(t, srv.URL)
+	if tag, ok := managerPage.next("board", time.Second); !ok || tag != first {
+		t.Fatalf("the manager page during the build: board event %q %v, want %q", tag, ok, first)
+	}
+	select {
+	case <-building:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no manager state build for the manager page")
+	}
+	list.Store(strings.Replace(lists, "Read", "Read it", 1))
+	if tag, ok := boardPage.next("board", time.Second); !ok || tag == first {
+		t.Fatalf("during the build: board event %q %v, want the new ETag", tag, ok)
+	}
+	_ = boardPage.res.Body.Close()
+	time.Sleep(5 * checkEvery) // the watch sees the board page gone
+	release()
+	for _, want := range []string{"m1", "m2"} {
+		version.Store(want)
+		if got, ok := managerPage.next("manager", time.Second); !ok || got != want {
+			t.Fatalf("the manager page: event %q %v, want %q", got, ok, want)
+		}
+	}
+	list.Store(lists)
+	for tag := ""; tag != first; {
+		if tag, ok = managerPage.next("board", time.Second); !ok {
+			t.Fatal("the manager page missed a board change")
+		}
+	}
+}
+
+// A stream that joins during the first read gets that read's tag.
+func TestWatchJoinDuringFirstRead(t *testing.T) {
+	fast(t, 10*time.Millisecond, time.Second)
+	reading, finish := make(chan struct{}, 1), make(chan struct{})
+	w := newWatch(func(was string) string {
+		if was == "" {
+			reading <- struct{}{}
+			<-finish
+		}
+		return "m1"
+	})
+	firstLeft := make(chan struct{})
+	go func() {
+		_, leave := w.subscribe()
+		leave()
+		close(firstLeft)
+	}()
+	<-reading
+	ch, leave := w.subscribe()
+	if got := <-ch; got != "" {
+		t.Errorf("before the read ended: %q, want none", got)
+	}
+	close(finish)
+	select {
+	case got := <-ch:
+		if got != "m1" {
+			t.Errorf("after the read: %q, want m1", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the joined stream never got the first read's tag")
+	}
+	<-firstLeft
+	leave()
+	for running := true; running; time.Sleep(checkEvery) { // run reads checkEvery, which the cleanup resets
+		w.mu.Lock()
+		running = w.running
+		w.mu.Unlock()
 	}
 }

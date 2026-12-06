@@ -230,7 +230,7 @@ function busy() {
 // connect opens the event stream while the page is shown and paired; each "board" event names the board's ETag.
 function connect() {
   if (live.es || live.retry || document.visibilityState !== 'visible' || state.unpaired) return;
-  const es = live.es = new EventSource('/v1/events');
+  const es = live.es = new EventSource('/v1/events?manager=0');
   es.onopen = () => {
     live.open = true;
     live.retries = 0;
