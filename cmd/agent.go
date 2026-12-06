@@ -471,10 +471,17 @@ in its worktree. Its session is closed without dev agent close's delivered and c
 branch and uncommitted changes kept, and a new session of the same name starts there with the chosen agent, --model
 and --effort; its to do items stay linked to it. It takes no <project> or [worktree].
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
-kind's row the project allows (projects.toml's agents entry; none, Claude only) whose quota pool meets the threshold
-(unless --no-quota). --agent, --model and --effort then choose another option of that row (with no --agent, of the pick's
-agent; --effort alone keeps its model); one outside the row is refused unless --override "<why>". An agent the project
-doesn't allow is refused, --override or not, with or without --kind. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
+kind's row the project allows (projects.toml's agents entry; none, Claude only) and its allowed models ([selector.models]
+and optional per-project [project.models]) whose quota pool meets the threshold (unless --no-quota) and is within the
+Codex worker cap (default max_codex_workers = 3, max_codex_high = 1). When Codex is out or over cap, dev falls back
+automatically to Google (Antigravity's Gemini) and then Claude, printing one line on stderr naming what it skipped (or
+which running Codex workers fill the cap) and why; this also applies when --agent names an option in the row whose pool
+is out or over cap and the row has no other one of that agent left, unless --no-quota (for quota) or
+--override "<why>" is passed. --agent, --model and --effort choose
+another option of that row (with no --agent, of the pick's agent; --effort alone keeps its model); one outside the row
+is refused unless --override "<why>". An agent the project doesn't allow, or a model off [selector.models], is refused,
+--override or not, with or without --kind. Without --kind, the flags as given (subject to allowed agents, models and the
+Codex worker cap). Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
@@ -516,26 +523,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if from != "" {
 				return startFrom(cmd, from, boss, agentCmd, kind, override, cmd.Flags().Changed("agent"), noQuota, item, start, timeout, asJSON)
 			}
-			var sel *selector.Result
-			if kind != "" {
-				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
-				if cmd.Flags().Changed("agent") {
-					r.Agent = agentCmd
-				}
-				res, err := resolveKind(cmd, args[0], r, !noQuota)
-				if err != nil {
-					return err
-				}
-				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-				if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
-					return err
-				}
-				if err := checkStartAgentFlags(agentCmd, start); err != nil {
-					return err
-				}
-			} else if err := checkProjectAllowed(cmd, args[0], agentCmd); err != nil {
-				return err
-			}
 			wt, err := worktreeArg(args)
 			if err != nil {
 				return err
@@ -546,6 +533,48 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
+			if missing != nil && kind == "" && agentCmd == agent.Codex {
+				if err := checkCodexEffort(start); err != nil {
+					return err
+				}
+			}
+			var sel *selector.Result
+			var plainCfg config.SelectorConfig
+			if kind != "" {
+				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
+				if cmd.Flags().Changed("agent") {
+					r.Agent = agentCmd
+				}
+				useQuota, capped := !noQuota, c
+				if missing == nil && r.Agent != "" && override == "" {
+					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
+					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, r.Agent) {
+						useQuota, capped = false, nil
+					}
+				}
+				res, err := resolveKind(cmd, args[0], r, useQuota, capped, session)
+				if err != nil {
+					return err
+				}
+				if line := res.FallbackLine(); line != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
+				}
+				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
+				if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
+					return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
+				}
+				if err := checkStartAgentFlags(agentCmd, start); err != nil {
+					return err
+				}
+			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
+				return err
+			}
+			// Again: reading the limits took seconds
+			ran := missing == nil
+			if _, missing = c.Run("has-session", "-t", tmux.SessionTarget(session)); ran && missing != nil {
+				// A new one needs the checks this one skipped
+				return fmt.Errorf("session %s closed during the start: run it again", session)
+			}
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if sel != nil {
@@ -566,6 +595,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			} else if agentCmd == agent.Codex {
 				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
+				}
+				if sel == nil {
+					if err := checkCodexCap(c, plainCfg, args[0], session, start); err != nil {
+						return err
+					}
 				}
 			}
 			// A new agy session: its --model checked, and whether this start makes its worktree, where alone dev
@@ -804,16 +838,19 @@ func worktreeMissing(cmd *cobra.Command, project, wt string) (bool, error) {
 	return false, err
 }
 
-// checkCodexFlags refuses a new Codex session's --effort without --model (the default model is codex's to pick, and
-// the levels differ per model), and checks a --model with checkCodexStart.
-func checkCodexFlags(start agent.Start, timeout time.Duration) error {
-	switch {
-	case start.Effort != "" && start.Model == "":
+// checkCodexEffort refuses --effort without --model: codex picks the default model, and the levels differ per model.
+func checkCodexEffort(start agent.Start) error {
+	if start.Effort != "" && start.Model == "" {
 		return errors.New("--effort for --agent codex needs --model: each model takes its own efforts")
-	case start.Model != "":
-		return checkCodexStart(start, timeout)
 	}
 	return nil
+}
+
+func checkCodexFlags(start agent.Start, timeout time.Duration) error {
+	if err := checkCodexEffort(start); err != nil || start.Model == "" {
+		return err
+	}
+	return checkCodexStart(start, timeout)
 }
 
 // checkCodexStart refuses a --model codex's model catalog doesn't list, and a --effort that model doesn't take:
@@ -869,21 +906,32 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 		return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
 	}
 	var sel *selector.Result
+	var plainCfg config.SelectorConfig
 	if kind != "" {
 		r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
 		if agentChanged {
 			r.Agent = agentCmd
 		}
-		res, err := resolveKind(cmd, a.Project, r, !noQuota)
+		res, err := resolveKind(cmd, a.Project, r, !noQuota, c, a.Session)
 		if err != nil {
 			return err
 		}
+		if line := res.FallbackLine(); line != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
+		}
 		sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-		if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
+		if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
+			return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
+		}
+	} else {
+		if agentCmd == agent.Codex {
+			if err := checkCodexEffort(start); err != nil {
+				return err
+			}
+		}
+		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
 			return err
 		}
-	} else if err := checkProjectAllowed(cmd, a.Project, agentCmd); err != nil {
-		return err
 	}
 	if err := checkStartAgentFlags(agentCmd, start); err != nil {
 		return err
@@ -893,6 +941,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	case agent.Codex:
 		if err := checkCodexFlags(start, timeout); err != nil {
 			return err
+		}
+		if sel == nil {
+			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
+				return err
+			}
 		}
 	case agent.Agy:
 		if start.Model != "" {
@@ -934,6 +987,9 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 			if f[1] != "" {
 				retry = append(retry, f[0], f[1])
 			}
+		}
+		if noQuota {
+			retry = append(retry, "--no-quota")
 		}
 		msg := fmt.Sprintf("closed %s and kept its worktree and %s, but the new session failed: retry with\n   %s", a.Session, branch, shellLine(retry))
 		if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(a.Session)); gone == nil {

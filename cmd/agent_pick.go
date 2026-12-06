@@ -10,7 +10,9 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/selector"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func newAgentPickCmd() *cobra.Command {
@@ -20,8 +22,11 @@ func newAgentPickCmd() *cobra.Command {
 		Use:   "pick <project> (--kind <kind> | --review-of <author>)",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
-allowed cross-model reviewer whose quota pool meets the threshold (unless --no-quota), skipping the author's own
-model family and respecting Antigravity's separate Gemini and Claude pools (for agy authors, pass agy:<model>). Kinds: ` + kindList() + `.`,
+allowed cross-model reviewer whose quota pool meets the threshold (unless --no-quota), honoring [selector.models]
+(and per-project [project.models]) and, for --kind, the Codex worker cap, falling back automatically Codex -> Google (Antigravity's Gemini) -> Claude
+while keeping the table's first picks when quota is left. For --review-of, the author's own model family is always
+excluded (for agy authors, pass agy:<model>); when every cross-model pool is below threshold, dev refuses and reports
+when the first pool resets. Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -33,7 +38,7 @@ model family and respecting Antigravity's separate Gemini and Claude pools (for 
 			if reviewOf != "" {
 				res, err = resolveReviewer(cmd, args[0], reviewOf, !noQuota)
 			} else {
-				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind}, !noQuota)
+				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind}, !noQuota, tmux.New(), "")
 			}
 			if err != nil {
 				return err
@@ -74,8 +79,53 @@ type selectorContext struct {
 	project      config.Project
 	projectsPath string
 	cfg          config.SelectorConfig
+	table        []selector.Row
+	models       map[string][]string
 	minPct       float64
 	quota        *selector.QuotaSnapshot
+}
+
+// listRunningAgents lists the live tmux agents; tests replace it.
+var listRunningAgents = func(c *tmux.Client) ([]control.Agent, error) {
+	return control.List(c)
+}
+
+// readCodexCap is cfg's caps with the Codex workers open on the live tmux server, but for excludeSession's.
+func readCodexCap(c *tmux.Client, cfg config.SelectorConfig, excludeSession string) (*selector.CodexCap, error) {
+	maxWorkers, maxHigh := cfg.EffectiveCodexCaps()
+	if maxWorkers == 0 && maxHigh == 0 {
+		return nil, nil
+	}
+	cap := &selector.CodexCap{MaxWorkers: maxWorkers, MaxHigh: maxHigh}
+	agents, err := listRunningAgents(c)
+	if tmux.IsNoServer(err) {
+		return cap, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("counting the Codex workers: %w", err)
+	}
+	for _, a := range agents {
+		if a.Boss || a.Label != "Codex" || a.Session == excludeSession {
+			continue
+		}
+		cap.Workers = append(cap.Workers, a.Session)
+		if selector.IsCodexHigh(selector.Option{Agent: agent.Codex, Model: a.Model, Effort: a.Effort}) {
+			cap.HighWorkers = append(cap.HighWorkers, a.Session)
+		}
+	}
+	return cap, nil
+}
+
+// checkCodexCap refuses a new Codex worker without --kind (so with no row to fall back in) over the cap.
+func checkCodexCap(c *tmux.Client, cfg config.SelectorConfig, project, session string, start agent.Start) error {
+	cap, err := readCodexCap(c, cfg, session)
+	if err != nil {
+		return err
+	}
+	if reason := cap.Exceeded(selector.Option{Agent: agent.Codex, Model: start.Model, Effort: start.Effort}); reason != "" {
+		return fmt.Errorf("%s: %s (wait for one to finish or pass --kind to fall back automatically)", project, reason)
+	}
+	return nil
 }
 
 func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (selectorContext, error) {
@@ -91,14 +141,11 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 	if err != nil {
 		return selectorContext{}, err
 	}
-	var minPct float64
-	if cfg.MinRemainingPct != nil {
-		if *cfg.MinRemainingPct == 0 {
-			minPct = -1
-		} else {
-			minPct = *cfg.MinRemainingPct
-		}
+	table, models, err := tableAndModels(cmd, path, cfg, p)
+	if err != nil {
+		return selectorContext{}, err
 	}
+	minPct := cfg.QuotaThreshold()
 	allowed, err := selector.Allowed(p.Agents)
 	if err != nil {
 		return selectorContext{}, fmt.Errorf("%s: %w", project, err)
@@ -106,7 +153,7 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 	var quota *selector.QuotaSnapshot
 	if useQuota && minPct >= 0 {
 		stateDir, _ := config.StateDir()
-		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed})
+		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed, MinRemainingPct: minPct})
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy quota not fully read: %v\n", err)
 		}
@@ -115,24 +162,44 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 		project:      p,
 		projectsPath: path,
 		cfg:          cfg,
+		table:        table,
+		models:       models,
 		minPct:       minPct,
 		quota:        quota,
 	}, nil
 }
 
-// resolveKind is selector.Resolve of r for project, with projects.toml's agents entry, [selector] overrides, and
-// (when useQuota is true) the local 4-pool quota snapshot.
-func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuota bool) (selector.Result, error) {
+// tableAndModels is the table with cfg's order (nil: the default one) and p's allowed models, warning of unknown ones.
+func tableAndModels(cmd *cobra.Command, path string, cfg config.SelectorConfig, p config.Project) (table []selector.Row, models map[string][]string, err error) {
+	if len(cfg.Order) > 0 {
+		if table, err = selector.ApplyOverrides(selector.Table, cfg.Order); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	models = config.MergeModels(cfg.Models, p.Models)
+	warns, err := selector.ValidateModels(models, table)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	for _, w := range warns {
+		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s: %s\n", path, w)
+	}
+	return table, models, nil
+}
+
+// resolveKind is selector.Resolve of r with project's config; session's own worker doesn't count against the Codex cap, and nil c means no cap.
+func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuota bool, c *tmux.Client, session string) (selector.Result, error) {
 	ctx, err := loadSelectorContext(cmd, project, useQuota)
 	if err != nil {
 		return selector.Result{}, err
 	}
-	if len(ctx.cfg.Order) > 0 {
-		tbl, err := selector.ApplyOverrides(selector.Table, ctx.cfg.Order)
-		if err != nil {
-			return selector.Result{}, fmt.Errorf("%s: %w", ctx.projectsPath, err)
+	r.Table = ctx.table
+	r.Models = ctx.models
+	r.ModelsSource = ctx.projectsPath
+	if c != nil {
+		if r.CodexCap, err = readCodexCap(c, ctx.cfg, session); err != nil {
+			return selector.Result{}, err
 		}
-		r.Table = tbl
 	}
 	r.MinRemainingPct = ctx.minPct
 	r.Quota = ctx.quota
@@ -152,6 +219,8 @@ func resolveReviewer(cmd *cobra.Command, project, author string, useQuota bool) 
 	req := selector.ReviewRequest{
 		Author:          author,
 		Agents:          ctx.project.Agents,
+		Models:          ctx.models,
+		ModelsSource:    ctx.projectsPath,
 		MinRemainingPct: ctx.minPct,
 		Quota:           ctx.quota,
 	}
@@ -162,27 +231,48 @@ func resolveReviewer(cmd *cobra.Command, project, author string, useQuota bool) 
 	return res, nil
 }
 
-// checkProjectAllowed enforces project's agents entry in projects.toml for starts/takeovers without --kind.
-func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string) error {
-	if agentCmd == "" || agentCmd == agent.Claude {
-		return nil
-	}
+// checkProjectAllowed checks project's allowed agents and models, and returns its SelectorConfig for the cap check. A running
+// session keeps its own model, so only a new one needs a model where the agent's are listed.
+func checkProjectAllowed(cmd *cobra.Command, project, agentCmd, model string, running bool) (config.SelectorConfig, error) {
 	projects, path, err := loadProjects(cmd)
 	if err != nil {
-		return err
+		// Plain Claude starts without a projects.toml still let openProject report missing config as before.
+		if agentCmd == "" || agentCmd == agent.Claude {
+			return config.SelectorConfig{}, nil
+		}
+		return config.SelectorConfig{}, err
 	}
 	p, ok := config.Find(projects, project)
 	if !ok {
-		return fmt.Errorf("unknown project %q: not in %s", project, path)
+		if agentCmd == "" || agentCmd == agent.Claude {
+			return config.SelectorConfig{}, nil
+		}
+		return config.SelectorConfig{}, fmt.Errorf("unknown project %q: not in %s", project, path)
 	}
-	allowed, err := selector.Allowed(p.Agents)
+	cfg, err := config.Selector(path)
 	if err != nil {
-		return fmt.Errorf("%s: %w", project, err)
+		return config.SelectorConfig{}, err
 	}
-	if !slices.Contains(allowed, agentCmd) {
-		return fmt.Errorf("%s: the project doesn't allow %s (its agents entry in projects.toml allows %s)", project, agentCmd, strings.Join(allowed, ", "))
+	if agentCmd != "" && agentCmd != agent.Claude {
+		allowed, err := selector.Allowed(p.Agents)
+		if err != nil {
+			return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
+		}
+		if !slices.Contains(allowed, agentCmd) {
+			return config.SelectorConfig{}, fmt.Errorf("%s: the project doesn't allow %s (its agents entry in projects.toml allows %s)", project, agentCmd, strings.Join(allowed, ", "))
+		}
 	}
-	return nil
+	_, models, err := tableAndModels(cmd, path, cfg, p)
+	if err != nil {
+		return config.SelectorConfig{}, err
+	}
+	if running && model == "" {
+		return cfg, nil
+	}
+	if err := selector.CheckModelAllowed(models, agentCmd, model, path); err != nil {
+		return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
+	}
+	return cfg, nil
 }
 
 // logStart writes a start's (or takeover's) line to the selector log; a failed write only warns, the start stands.

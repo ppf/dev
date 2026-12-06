@@ -1,8 +1,10 @@
 package inbox
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
 )
@@ -244,5 +247,136 @@ func TestWakeDueEdges(t *testing.T) {
 	woke, held, err = wake(since.client(), clk, paneRow{Pane: "%1", Prompts: "4", WaitUntil: "9000", WaitReason: "x", WaitPrompts: "4"})
 	if woke || held || err != nil || since.pasted != "" || !slices.ContainsFunc(since.cmds, func(c string) bool { return strings.HasPrefix(c, "set-option -pu -t %1 "+wait.OptUntil) }) {
 		t.Errorf("prompted since list-panes: wake = %v, %v, %v; cmds %q, pasted %q; want the wait dropped, no wake", woke, held, err, since.cmds, since.pasted)
+	}
+}
+
+func TestHandleCodexRateLimit(t *testing.T) {
+	loc := time.FixedZone("CET", 3600)
+	now := time.Date(2026, 12, 6, 21, 50, 0, 0, loc)
+	wantReset := time.Date(2026, 12, 7, 2, 29, 0, 0, loc)
+
+	withoutDialog := "■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage\nto purchase more credits or try again at Dec 7th, 2026 2:29 AM.\n\n› Ask Codex to do anything\n\n  5h 0% left · weekly 84% left\n"
+	withDialog := "■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage\nto purchase more credits or try again at Dec 7th, 2026 2:29 AM.\n\n  Approaching rate limits\n  Switch to gpt-6-luna for lower credit usage?\n› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.\n  2. Keep current model\n  3. Keep current model (never show again)  Hide future rate limit reminders about switching models\n  enter select · esc back\n"
+
+	tests := []struct {
+		name      string
+		screen    string
+		projects  string
+		agyCache  string
+		wantNext  string
+		wantReset bool
+	}{
+		{
+			name:      "without dialog falls back to agy (gemini)",
+			screen:    withoutDialog,
+			projects:  "[[project]]\nname = \"dev\"\npath = \"/dev\"\nagents = [\"codex\", \"agy\"]\n",
+			agyCache:  `{"fetched_at":"2026-12-06T20:49:00Z","pools":{"agy-gemini":{"remaining_pct":80,"known":true},"agy-claude":{"remaining_pct":90,"known":true}}}`,
+			wantNext:  "next: agy (gemini)",
+			wantReset: true,
+		},
+		{
+			name:      "with dialog and gemini out falls back to claude",
+			screen:    withDialog,
+			projects:  "[[project]]\nname = \"dev\"\npath = \"/dev\"\nagents = [\"codex\", \"agy\"]\n",
+			agyCache:  `{"fetched_at":"2026-12-06T20:49:00Z","pools":{"agy-gemini":{"remaining_pct":3,"known":true},"agy-claude":{"remaining_pct":90,"known":true}}}`,
+			wantNext:  "next: claude",
+			wantReset: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			box := testBox(t) // sets XDG_STATE_HOME to a fresh temp dir
+			stateDir := os.Getenv("XDG_STATE_HOME")
+			cfgDir := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", cfgDir)
+			t.Setenv("CODEX_HOME", t.TempDir())
+			devState := filepath.Join(stateDir, "dev")
+			devCfg := filepath.Join(cfgDir, "dev")
+			if err := os.MkdirAll(devState, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(devCfg, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(devCfg, "projects.toml"), []byte(tt.projects), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(devState, "quota-cache.json"), []byte(tt.agyCache), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			b := Boss{Name: "boss-dev", Box: box}
+			var paneNote string
+			state := "working"
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "display-message":
+					return tmux.FormatRow("codex", state, "codex", "3", "", "50", "", "50"), nil
+				case "capture-pane":
+					return tt.screen, nil
+				case "if-shell":
+					state = "idle"
+					return "", nil
+				case "set-option":
+					if len(args) >= 6 && args[4] == OptNote {
+						paneNote = args[5]
+					}
+					return "", nil
+				}
+				return "", nil
+			})
+			row := paneRow{Session: "dev-fix", Project: "dev", Pane: "%2", Command: "codex", State: "working", StateCmd: "codex", Prompts: "3", Since: "50", Active: "50"}
+
+			handled, err := handleCodexRateLimit(c, b, row, tt.screen, now)
+			if err != nil || !handled {
+				t.Fatalf("handleCodexRateLimit = %v, %v; want true, nil", handled, err)
+			}
+			if state != "idle" {
+				t.Errorf("pane state = %q, want idle", state)
+			}
+			bt, err := box.Take()
+			if err != nil || len(bt.Notes) != 1 {
+				t.Fatalf("boss notes = %+v, %v; want 1 note", bt.Notes, err)
+			}
+			n := bt.Notes[0]
+			if n.Kind != Failed || !strings.Contains(n.Text, "Dec 7 02:29") || !strings.Contains(n.Text, tt.wantNext) {
+				t.Errorf("note = %+v; want Failed containing Dec 7 02:29 and %q", n, tt.wantNext)
+			}
+			if paneNote == "" || !strings.Contains(paneNote, tt.wantNext) {
+				t.Errorf("paneNote = %q, want %q", paneNote, tt.wantNext)
+			}
+			raw, err := os.ReadFile(filepath.Join(devState, "selector.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var e selector.Entry
+			if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &e); err != nil {
+				t.Fatalf("selector.jsonl: %v", err)
+			}
+			if e.Event != "rate_limit" || e.Agent != "codex" || e.ResetAt == nil || !e.ResetAt.Equal(wantReset) {
+				t.Errorf("selector entry = %+v, want rate_limit codex reset %v", e, wantReset)
+			}
+			if cq := selector.ClaudeQuota(devState, now); cq.Known {
+				t.Errorf("codex rate_limit poisoned ClaudeQuota: %+v", cq)
+			}
+		})
+	}
+}
+
+func TestIsRateLimitError(t *testing.T) {
+	for raw, want := range map[string]bool{
+		`"rate_limit"`:                  true,
+		`"quota exceeded"`:              true,
+		`"{\"code\":429}"`:              true,
+		`"RESOURCE_EXHAUSTED"`:          true,
+		`"You've hit your usage limit"`: true,
+		`"server_error"`:                false,
+		`"ERROR"`:                       false,
+		`""`:                            false,
+	} {
+		if got := isRateLimitError(json.RawMessage(raw)); got != want {
+			t.Errorf("isRateLimitError(%s) = %v, want %v", raw, got, want)
+		}
 	}
 }

@@ -26,6 +26,7 @@ type Entry struct {
 	Override  string          `json:"override,omitempty"`
 	Skipped   []SkippedOption `json:"skipped,omitempty"`
 	QuotaNote string          `json:"quota_note,omitempty"`
+	ResetAt   *time.Time      `json:"reset_at,omitempty"`
 	Item      int             `json:"item,omitempty"`
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`

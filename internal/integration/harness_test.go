@@ -244,6 +244,9 @@ func main() {
 		fmt.Println(`+"`"+catalog+"`"+`)
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		os.Exit(1)
+	}
 	time.Sleep(time.Hour)
 }
 `)
