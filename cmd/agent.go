@@ -1094,7 +1094,7 @@ A boss (dev boss) is closed only by the manager that started or adopted it, as t
 unless it is idle, its screen shows its input box with no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
 manager a boss of its that rested long enough with no workers and no open asks ("may be closed", dev agent clear
 --help), which the manager closes itself with the command the note names: --if-free <stretch> also refuses unless the
-boss still rests in that idle stretch (no prompt since), with no workers, no open ask on its list, no question of
+boss still rests in that idle stretch (no prompt since), with no workers, no inbox note waiting, no open ask on its list, no question of
 its last turn unanswered, no open message thread it started that was active in the last 24 h, and no planned wait or
 rate-limit resume ahead. It prints the
 open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,

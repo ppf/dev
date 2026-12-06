@@ -80,6 +80,8 @@ func TestSaveSameSecond(t *testing.T) {
 func TestLastCloseServerStopped(t *testing.T) {
 	requireFiles(t, filepath.Join(bashHome, ".tmux/plugins/tmux-resurrect/scripts/save.sh"))
 	d := actServer(t)
+	// run-shell would expand the #S of an unescaped path: no save
+	copyDevBin(t, filepath.Join(d.tmp, "dev#S"))
 	// The save's hook, which save.sh waits for, hangs under a name of its own
 	hang, began := filepath.Join(d.tmp, "hang.sh"), filepath.Join(d.tmp, "began")
 	writeFile(t, hang, "#!/bin/sh\ntouch "+shellQuote(began)+"\nsleep 60\necho done\n")
@@ -96,4 +98,32 @@ func TestLastCloseServerStopped(t *testing.T) {
 	}
 	d.T("kill-server")
 	waitFor(t, "the save ended with the server", func() bool { return exec.Command("pgrep", "-f", hang).Run() != nil })
+}
+
+// With dev gone from its path (a removed or moved install), the last close saves nothing but the server still exits.
+func TestLastCloseDevGone(t *testing.T) {
+	d := actServer(t)
+	copyDevBin(t, filepath.Join(d.tmp, "dev-gone"))
+	own := actEnsure(d, "boot")
+	actSelect(d, own, "boot")
+	if err := os.Remove(devBin); err != nil {
+		t.Fatal(err)
+	}
+	d.T("send-keys", "-t", own, "x")
+	waitFor(t, "server gone", func() bool { _, err := d.Try("show-option", "-gv", "exit-empty"); return err != nil })
+}
+
+// copyDevBin runs the test's dev from a copy at path.
+func copyDevBin(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(devBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := devBin
+	t.Cleanup(func() { devBin = old })
+	devBin = path
 }

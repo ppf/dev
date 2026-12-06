@@ -291,7 +291,7 @@ func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (s
 }
 
 // CheckFree refuses the close a close offer named (dev agent close --if-free <stretch>, offered) unless boss a, under its
-// live manager, had no turn since, has no planned wait or rate-limit resume ahead and its close loses nothing (closeFree).
+// live manager, took no prompt and wasn't started again since, has no planned wait or rate-limit resume ahead and its close loses nothing (closeFree).
 // That it rests is the close's own check (control.CloseBoss).
 func CheckFree(c *tmux.Client, a control.Agent, offered string, now time.Time) error {
 	type view struct {
