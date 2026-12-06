@@ -105,8 +105,11 @@ exit 0`, "claude")
 		waitScreen(t, d.outer, "out", "Close session repo-"+name+"?")
 		d.outer.T("send-keys", "-t", "out", tt.key)
 		gone("repo-" + name)
+		// The popup records a successful worktree removal after the session is gone.
+		actWait(d, tt.key+": record", func() string {
+			return fields(record("repo-"+name), "worktree_removed")
+		}, "worktree_removed="+tt.removed)
 		check(t, tt.key+": worktree", exists(filepath.Join(repo, ".claude/worktrees", name)), tt.worktree)
-		check(t, tt.key+": record", fields(record("repo-"+name), "worktree_removed"), "worktree_removed="+tt.removed)
 		check(t, tt.key+": client moved", d.T("list-clients", "-F", "#{client_session}"), "boot")
 	}
 }

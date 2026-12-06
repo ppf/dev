@@ -5,6 +5,7 @@ package integration
 import (
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,13 +26,20 @@ func TestHarnessOwnsOnlyItsServer(t *testing.T) {
 		t.Errorf("script env TMUX = %q, want the isolated socket %s", tmuxEnv, path)
 	}
 
+	pid, err := strconv.Atoi(s.T("display", "-p", "#{pid}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// By PID: kill removes the socket, so a server left behind would no longer answer on it
+	t.Cleanup(func() {
+		if alive(pid) {
+			t.Error("server still running after kill")
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("socket %s left behind: %v", path, err)
+		}
+	})
 	s.kill()
-	if _, err := s.Try("has-session"); err == nil {
-		t.Error("server still running after kill")
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("socket %s left behind: %v", path, err)
-	}
 }
 
 func TestClientAgainstRealTmux(t *testing.T) {
