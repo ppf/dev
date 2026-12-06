@@ -25,46 +25,80 @@ type streamTags struct {
 }
 
 // watch shares one board read among the open streams, made only while one is open; each stream gets the board's
-// ETag when it changes ("" while it can't be read), plus optional manager stream invalidation ticks.
+// ETag when it changes ("" while it can't be read), plus manager stream invalidation ticks while a manager stream is open.
 type watch struct {
 	read       func() (board, string, error)
 	mgrVersion func() string
 	mu         sync.Mutex
-	subs       map[chan streamTags]struct{}
+	subs       map[chan streamTags]bool // true: wants manager ticks
+	mgrSubs    int
 	running    bool
 	cur        streamTags
 }
 
 func newWatch(read func() (board, string, error), mgrVersion func() string) *watch {
-	return &watch{read: read, mgrVersion: mgrVersion, subs: map[chan streamTags]struct{}{}}
+	return &watch{read: read, mgrVersion: mgrVersion, subs: map[chan streamTags]bool{}}
+}
+
+func (w *watch) notifyLocked() {
+	for ch := range w.subs {
+		select { // only the latest counts
+		case <-ch:
+		default:
+		}
+		ch <- w.cur
+	}
 }
 
 // subscribe gives a stream the current tags now, then each change; the func ends it.
-func (w *watch) subscribe() (<-chan streamTags, func()) {
+// Manager state is read only when wantManager is true.
+func (w *watch) subscribe(wantManager bool) (<-chan streamTags, func()) {
 	ch := make(chan streamTags, 1)
 	w.mu.Lock()
-	if !w.running {
+	startRun := !w.running
+	if startRun {
 		w.running = true
-		// Unlocked: a slow board read mustn't hold up the other streams
-		w.mu.Unlock()
-		cur := streamTags{board: w.etag(""), manager: w.mver()}
-		w.mu.Lock()
-		w.cur = cur
-		for sub := range w.subs {
-			select {
-			case <-sub:
-			default:
-			}
-			sub <- cur
-		}
-		go w.run()
 	}
-	w.subs[ch] = struct{}{}
+	needMgr := wantManager && w.mgrSubs == 0
+	if wantManager {
+		w.mgrSubs++
+	}
+	if startRun || needMgr {
+		// Unlocked: a slow board or manager read mustn't hold up the other streams
+		w.mu.Unlock()
+		var board, mgr string
+		if startRun {
+			board = w.etag("")
+		}
+		if needMgr {
+			mgr = w.mver()
+		}
+		w.mu.Lock()
+		if startRun {
+			w.cur.board = board
+		}
+		if needMgr {
+			w.cur.manager = mgr
+		}
+		w.notifyLocked()
+		if startRun {
+			go w.run()
+		}
+	}
+	w.subs[ch] = wantManager
 	ch <- w.cur
 	w.mu.Unlock()
 	return ch, func() {
 		w.mu.Lock()
-		delete(w.subs, ch)
+		if mgr, ok := w.subs[ch]; ok {
+			if mgr {
+				w.mgrSubs--
+				if w.mgrSubs == 0 {
+					w.cur.manager = ""
+				}
+			}
+			delete(w.subs, ch)
+		}
 		w.mu.Unlock()
 	}
 }
@@ -76,22 +110,31 @@ func (w *watch) run() {
 		w.mu.Lock()
 		if len(w.subs) == 0 {
 			w.running = false
+			w.cur = streamTags{}
 			w.mu.Unlock()
 			return
 		}
 		was := w.cur
+		needMgr := w.mgrSubs > 0
 		w.mu.Unlock()
-		cur := streamTags{board: w.etag(was.board), manager: w.mver()}
+		board := w.etag(was.board)
+		var mgr string
+		if needMgr {
+			mgr = w.mver()
+		}
 		w.mu.Lock()
-		if cur != w.cur {
-			w.cur = cur
-			for ch := range w.subs {
-				select { // only the latest counts
-				case <-ch:
-				default:
-				}
-				ch <- cur
+		next := w.cur
+		next.board = board
+		if needMgr {
+			if w.mgrSubs > 0 {
+				next.manager = mgr
+			} else {
+				next.manager = ""
 			}
+		}
+		if next != w.cur {
+			w.cur = next
+			w.notifyLocked()
 		}
 		w.mu.Unlock()
 	}
@@ -126,7 +169,8 @@ func (cfg Config) events(wt *watch) http.Handler {
 			}
 			return rc.Flush() == nil
 		}
-		ch, done := wt.subscribe()
+		wantManager := r.URL.Query().Get("manager") == "1"
+		ch, done := wt.subscribe(wantManager)
 		defer done()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -144,7 +188,7 @@ func (cfg Config) events(wt *watch) http.Handler {
 						return
 					}
 				}
-				if cur.manager != "" && (first || cur.manager != last.manager) {
+				if wantManager && cur.manager != "" && (first || cur.manager != last.manager) {
 					if !send("manager", cur.manager) {
 						return
 					}

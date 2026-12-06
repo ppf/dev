@@ -633,4 +633,16 @@ func TestScopedAuthAndBearer(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("manager scope on LAN = %d; want 403", rec.Code)
 	}
+
+	// Missing dialogs scope suggests --scope all so re-pairing keeps board and manager too
+	rec = httptest.NewRecorder()
+	rDlg := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:8417/v1/manager/dialogs", nil)
+	rDlg.Header.Set("Authorization", "Bearer "+out.Token)
+	auth.SessionWithScope(ScopeDialogs, false)(okHandler).ServeHTTP(rec, rDlg)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("manager token on dialogs = %d; want 403", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "dev serve pair --scope all") {
+		t.Errorf("dialogs refusal = %s, want hint with dev serve pair --scope all", body)
+	}
 }

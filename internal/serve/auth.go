@@ -398,7 +398,12 @@ func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) 
 				return
 			}
 			if scope != "" && !sessionHasScope(sess, scope) {
-				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair --scope %s", scope, scope))
+				hintScope := scope
+				if scope == ScopeDialogs {
+					// --scope dialogs alone drops board and manager; all keeps them
+					hintScope = "all"
+				}
+				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair --scope %s", scope, hintScope))
 				return
 			}
 			next.ServeHTTP(w, r)

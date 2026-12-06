@@ -27,7 +27,12 @@ type stream struct {
 
 func open(t *testing.T, url string) *stream {
 	t.Helper()
-	res, err := http.Get(url + "/v1/events")
+	return openPath(t, url+"/v1/events")
+}
+
+func openPath(t *testing.T, fullURL string) *stream {
+	t.Helper()
+	res, err := http.Get(fullURL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,4 +209,67 @@ func TestEventsSessionGone(t *testing.T) {
 	if !s.ended(time.Second) {
 		t.Error("the stream outlived its session")
 	}
+}
+
+// Manager state is built only while a ?manager=1 stream is connected; a later manager stream gets the current
+// state at once and receives updates until it closes.
+func TestEventsManagerOnDemand(t *testing.T) {
+	fast(t, 20*time.Millisecond, 100*time.Millisecond)
+	var mu sync.Mutex
+	mver := "m1"
+	var mgrReads atomic.Int32
+	h := Handler(Config{
+		Now:   time.Now,
+		Guard: noGuard,
+		Pair:  http.NotFoundHandler(),
+		Lists: func() (json.RawMessage, error) { return json.RawMessage(lists), nil },
+		ManagerState: func() (ManagerState, error) {
+			mgrReads.Add(1)
+			mu.Lock()
+			defer mu.Unlock()
+			return ManagerState{StreamVersion: mver}, nil
+		},
+	})
+	srv := server(t, h)
+
+	// Board-only stream never triggers ManagerState
+	boardStream := open(t, srv.URL)
+	if _, ok := boardStream.next("board", time.Second); !ok {
+		t.Fatal("board-only stream got no initial board event")
+	}
+	time.Sleep(120 * time.Millisecond)
+	if got := mgrReads.Load(); got != 0 {
+		t.Fatalf("ManagerState called %d times with only board stream open, want 0", got)
+	}
+
+	// A manager stream connecting later gets the current manager version at once
+	mgrStream := openPath(t, srv.URL+"/v1/events?manager=1")
+	if got, ok := mgrStream.next("manager", time.Second); !ok || got != "m1" {
+		t.Fatalf("first manager event = %q %v, want %q", got, ok, "m1")
+	}
+
+	// Updates reach the manager stream promptly
+	mu.Lock()
+	mver = "m2"
+	mu.Unlock()
+	if got, ok := mgrStream.next("manager", time.Second); !ok || got != "m2" {
+		t.Fatalf("updated manager event = %q %v, want %q", got, ok, "m2")
+	}
+
+	// Closing the manager stream stops ManagerState polling while board stream stays open
+	_ = mgrStream.res.Body.Close()
+	if !settles(&mgrReads, 2*time.Second) {
+		t.Fatal("ManagerState is still called after manager stream closed")
+	}
+
+	// A second manager stream connecting later gets the fresh version at once
+	mu.Lock()
+	mver = "m3"
+	mu.Unlock()
+	mgrStream2 := openPath(t, srv.URL+"/v1/events?manager=1")
+	if got, ok := mgrStream2.next("manager", time.Second); !ok || got != "m3" {
+		t.Fatalf("reopened manager event = %q %v, want %q", got, ok, "m3")
+	}
+	_ = mgrStream2.res.Body.Close()
+	_ = boardStream.res.Body.Close()
 }

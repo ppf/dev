@@ -28,7 +28,7 @@ func node(t *testing.T) string {
 // The page's scripts parse.
 func TestScriptsParse(t *testing.T) {
 	bin := node(t)
-	for _, f := range []string{"static/live.js", "static/model.js", "static/app.js"} {
+	for _, f := range []string{"static/live.js", "static/model.js", "static/app.js", "static/manager.js"} {
 		if out, err := exec.Command(bin, "--check", f).CombinedOutput(); err != nil {
 			t.Errorf("%s: %v\n%s", f, err, out)
 		}
@@ -38,6 +38,13 @@ func TestScriptsParse(t *testing.T) {
 // The page on a stub DOM: stream, reads per event and ping, a mid-read change, version reload, 401 to Pair and back, a long text's sheet.
 func TestPageLive(t *testing.T) {
 	if out, err := exec.Command(node(t), "testdata/page.js", "static").CombinedOutput(); err != nil || len(out) > 0 {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// The manager page on a stub DOM: 403 dialogs notice, 200 empty dialogs stays quiet, and ?manager=1 SSE stream.
+func TestManagerPage(t *testing.T) {
+	if out, err := exec.Command(node(t), "testdata/manager.js", "static").CombinedOutput(); err != nil || len(out) > 0 {
 		t.Errorf("%v\n%s", err, out)
 	}
 }

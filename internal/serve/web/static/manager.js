@@ -12,6 +12,7 @@ const ui = {
   managerState: null,
   board: null,
   dialogs: [],
+  dialogsDenied: false,
   messages: [],
   seenIDs: new Set(),
   cursor: '',
@@ -258,6 +259,13 @@ async function submitAnswer(boss, item, option, text) {
 function renderDialogs() {
   const box = byId('dialogs-list');
   box.replaceChildren();
+  if (ui.dialogsDenied && ui.paired) {
+    box.append(el('p', { class: 'hint' },
+      'This device can’t show permission prompts — re-pair with ',
+      el('code', null, 'dev serve pair --scope all'),
+      '.'));
+    return;
+  }
   (ui.dialogs || []).forEach((d, idx) => {
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent' },
       el('div', { class: 'qhead' },
@@ -366,7 +374,7 @@ function renderInbox() {
   renderDialogs();
   renderQuestions();
   const hasAny = (ui.dialogs?.length || 0) > 0 || collectQuestions().length > 0;
-  byId('inbox-empty').hidden = hasAny || ui.messages.length > 0;
+  byId('inbox-empty').hidden = hasAny || (ui.dialogsDenied && ui.paired) || ui.messages.length > 0;
   renderHeader();
 }
 
@@ -473,9 +481,13 @@ async function fetchBoardAndDialogs() {
   if (bRes.ok && bRes.data) ui.board = bRes.data;
   if (dRes.status === 403) {
     ui.dialogs = [];
+    ui.dialogsDenied = true;
     return;
   }
-  if (dRes.ok && Array.isArray(dRes.data)) ui.dialogs = dRes.data;
+  if (dRes.ok && Array.isArray(dRes.data)) {
+    ui.dialogs = dRes.data;
+    ui.dialogsDenied = false;
+  }
 }
 
 async function fetchMessages(reset = false) {
@@ -546,7 +558,7 @@ function scheduleReconnect() {
 function connectSSE() {
   disconnectSSE();
   if (document.visibilityState !== 'visible') return;
-  const es = new EventSource('/v1/events');
+  const es = new EventSource('/v1/events?manager=1');
   ui.es = es;
   resetQuiet();
 
