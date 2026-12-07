@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// start refuses a Claude Code session (not a board's button), no --question, --boss, a desktop app boss and a bad
+// start refuses an agent's session, no --question, --boss, a desktop app boss and a bad
 // number before reaching tmux.
 func TestTodoStartRefused(t *testing.T) {
 	todoEnv(t)

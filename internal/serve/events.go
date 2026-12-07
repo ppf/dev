@@ -13,7 +13,7 @@ var (
 	// board every 2 s.
 	checkEvery = time.Second
 	// beatEvery is how often a stream says it is alive (the page takes one quiet for 40 s as dropped) and checks the
-	// Guard again, so an unpaired phone's stream ends.
+	// Guard again, so an unpaired device's stream ends.
 	beatEvery = 15 * time.Second
 )
 

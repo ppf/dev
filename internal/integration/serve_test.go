@@ -132,7 +132,6 @@ func startServe(t *testing.T, s *server, env ...string) (string, *http.Client) {
 	return url, pairedClient(t, filepath.Join(envValue(srv.Env, "XDG_STATE_HOME"), "dev", "serve"), url)
 }
 
-// pairedClient pairs with the dev serve at url, its codes in dir, and keeps the session's cookie.
 func pairedClient(t *testing.T, dir, url string) *http.Client {
 	t.Helper()
 	code, err := serve.NewCode(dir, time.Now())

@@ -187,6 +187,10 @@ func TestServePair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An older dev's launchd agent and reload still pass it
+	if err := newServeCmd().ParseFlags([]string{"--require-auth"}); err != nil {
+		t.Error(err)
+	}
 	// This Mac's board alone: a code for it too, with or without the old --local
 	for _, args := range [][]string{{"serve", "pair"}, {"serve", "pair", "--local"}} {
 		if err := os.Remove(filepath.Join(dir, "pair.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -260,7 +264,7 @@ func TestServePairTwo(t *testing.T) {
 	}
 }
 
-// #146's case: dev boss's loopback dev serve and a hand-run one for the phone: pair names both, its code works on either.
+// dev boss's loopback dev serve and a hand-run one for the phone together: pair names both, its code works on either.
 func TestServePairPhone(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	origTerm, origServed := hasTerminal, pairServed
@@ -284,7 +288,6 @@ func TestServePairPhone(t *testing.T) {
 	}
 }
 
-// pairMessage names every address the code works on, IPv6 too, and how a phone gets one only when it has none.
 func TestPairMessage(t *testing.T) {
 	hint := func() string { return "HINT" }
 	for _, tc := range []struct {

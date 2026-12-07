@@ -410,7 +410,7 @@ func Unpair(dir, device string) ([]string, error) {
 	return dropped, writeFile(dir, sessionFile, kept)
 }
 
-// Session is the Guard on a tailnet or LAN bind: the request carries a paired device's session cookie, else 401 (500
+// Session is a Guard for any scope: the request carries a paired device's session cookie, else 401 (500
 // if sessions can't be read).
 // It reads sessions.json without the lock: writeFile replaces it by a rename.
 func (a *Auth) Session(next http.Handler) http.Handler {
@@ -461,8 +461,8 @@ func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) 
 			}
 			if scope != "" && !sessionHasScope(sess, scope) {
 				flags := "--scope " + scope
-				if scope == ScopeDialogs {
-					// --scope dialogs alone drops board and manager; all keeps them
+				if scope != ScopeManager {
+					// --scope board or dialogs alone drops the others; manager keeps board
 					flags = "--scope all"
 				}
 				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair %s", scope, flags))
@@ -550,6 +550,9 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 	if device == "" {
 		writeError(w, http.StatusBadRequest, "name the device")
 		return
+	}
+	if a.BindKind == Loopback {
+		device = nameAt(device, r.Host)
 	}
 	code := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -667,6 +670,13 @@ func deviceName(name string) string {
 		name = strings.TrimSpace(string(r[:maxDevice]))
 	}
 	return name
+}
+
+// nameAt is name ending in " (host)", as the page suggests it: a name given on loopback never replaces the phone's, not
+// even "iPhone", which a page an older dev left open there suggests.
+func nameAt(name, host string) string {
+	at := " (" + host + ")"
+	return strings.TrimSuffix(name, at) + at
 }
 
 // checkable is whether p is a code record this build wrote: its hash, a 16-byte salt and a sane iteration count, so

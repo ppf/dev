@@ -20,6 +20,25 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
+// Whether a phone can use the code: one of the running dev serves is not on loopback.
+func TestServePairPhoneReach(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	origTerm, origServed := hasTerminal, pairServed
+	t.Cleanup(func() { hasTerminal, pairServed = origTerm, origServed })
+	hasTerminal = func() bool { return true }
+	for addrs, want := range map[string]bool{"127.0.0.1:8417": false, "127.0.0.1:8417 100.64.0.1:8417": true} {
+		pairServed = func(string, func(netip.Addr) bool, time.Duration) (live []serve.Running, err error) {
+			for _, a := range strings.Fields(addrs) {
+				live = append(live, serve.Running{Addr: netip.MustParseAddrPort(a)})
+			}
+			return live, nil
+		}
+		if phone, err := servePairWithOpts(io.Discard, "manager", serve.NewScopedCode); err != nil || phone != want {
+			t.Errorf("%s: phone %v %v, want %v", addrs, phone, err, want)
+		}
+	}
+}
+
 func TestServePairPopupConfirmation(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("CLAUDECODE", "")
@@ -77,11 +96,14 @@ func TestServePairPopupConfirmation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":"test phone"}`, code)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	(&serve.Auth{Dir: dir, Now: time.Now}).Pair(rec, req)
+	(&serve.Auth{Dir: dir, BindKind: serve.LAN, Now: time.Now}).Pair(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("pair request status %d", rec.Code)
 	}
 	for line() != "paired: test phone" {
+	}
+	if ack, err := os.ReadFile(os.Getenv(pairGuard)); err != nil || string(ack) != ackCoded+"\n" {
+		t.Errorf("ack %q %v, want %q", ack, err, ackCoded)
 	}
 	select {
 	case err := <-done:
@@ -166,10 +188,10 @@ func TestServePairPopupAck(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if what == ackCoded {
-				return writeAck(f, nil)
+			if what == ackCoded || what == ackMac {
+				return writeAck(f, what == ackCoded, nil)
 			}
-			return writeAck(f, errors.New(what))
+			return writeAck(f, false, errors.New(what))
 		}
 	}
 	var late string
@@ -221,6 +243,14 @@ func TestServePairPopupAck(t *testing.T) {
 	}
 	if _, _, err := execute(t, "", "serve", "pair", "--popup"); err == nil || !strings.Contains(err.Error(), "paired a phone already") {
 		t.Errorf("second popup for one prompt: %v, want refused", err)
+	}
+
+	if err := box.Arrived("pair my other phone", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	popup = acks(ackMac)
+	if out, _, err := execute(t, "", "serve", "pair", "--popup"); err != nil || !strings.Contains(out, "a phone can't reach this dev serve") {
+		t.Errorf("popup with a code for this Mac only: %q %v", out, err)
 	}
 
 	// Up but silent, or caught half-way through its ack: the prompt stays taken

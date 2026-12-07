@@ -29,7 +29,7 @@ type authed struct {
 
 func newAuthed(t *testing.T) authed {
 	now, l := time.Unix(1700000000, 0), lists
-	a := &Auth{Dir: filepath.Join(t.TempDir(), "serve"), Now: func() time.Time { return now }}
+	a := &Auth{Dir: filepath.Join(t.TempDir(), "serve"), BindKind: LAN, Now: func() time.Time { return now }}
 	cfg := Config{Version: "v1", Now: a.Now, Lists: func() (json.RawMessage, error) { return json.RawMessage(l), nil },
 		Guard: a.Session, Pair: http.HandlerFunc(a.Pair),
 		Answer: func(string, int, string, string) error { return nil }, Done: func(string, int, string) error { return nil }}
@@ -128,6 +128,42 @@ func TestCodeFile(t *testing.T) {
 		}
 		refused(t, name, s.pair(code, "p"), 401, "run dev serve pair on the Mac again")
 		refused(t, name+", then", s.pair(code, "p"), 401, "no pairing code is pending")
+	}
+}
+
+// Pairing on loopback under the phone's name keeps the phone paired; pairing again there replaces only itself.
+func TestPairLoopbackKeepsPhone(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	pair := func(kind Kind, host, device string) {
+		t.Helper()
+		code, err := NewCode(dir, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":%q}`, code, device)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		(&Auth{Dir: dir, BindKind: kind, Now: func() time.Time { return now }}).Pair(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pair %q on %s: %d %s", device, host, rec.Code, rec.Body)
+		}
+	}
+	pair(Tailnet, "100.64.0.1:8417", "iPhone")
+	pair(Loopback, "127.0.0.1:8417", "iPhone")
+	pair(Loopback, "127.0.0.1:8417", "iPhone (127.0.0.1:8417)")
+	pair(Loopback, "127.0.0.1:8417", strings.Repeat("é", 60))
+	pair(Loopback, "127.0.0.1:9000", "iPhone")
+	sessions, err := readSessions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range sessions {
+		got = append(got, s.Device)
+	}
+	slices.Sort(got)
+	if want := []string{"iPhone", "iPhone (127.0.0.1:8417)", "iPhone (127.0.0.1:9000)", strings.Repeat("é", 40) + " (127.0.0.1:8417)"}; !slices.Equal(got, want) {
+		t.Errorf("paired %q, want %q", got, want)
 	}
 }
 
@@ -271,7 +307,7 @@ func TestTrackedCode(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":%q}`, code, device)))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		(&Auth{Dir: dir, Now: time.Now}).Pair(rec, req)
+		(&Auth{Dir: dir, BindKind: Tailnet, Now: time.Now}).Pair(rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("pair %s: %d %s", device, rec.Code, rec.Body)
 		}
@@ -672,7 +708,21 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		t.Fatalf("manager scope on LAN = %d; want 403", rec.Code)
 	}
 
-	// For dialogs --scope all, which keeps board and manager too; the same on loopback
+	code3, err := NewScopedCode(dir, []string{ScopeDialogs}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w3 := httptest.NewRecorder()
+	req3 := httptest.NewRequest(http.MethodPost, "http://100.64.0.1:8417/v1/pair", strings.NewReader(`{"code":"`+code3+`","device":"dlg","bearer":true}`))
+	req3.Header.Set("Content-Type", "application/json")
+	auth.Pair(w3, req3)
+	if err := json.Unmarshal(w3.Body.Bytes(), &out); err != nil || w3.Code != http.StatusOK {
+		t.Fatalf("pair dialogs only = %d %v", w3.Code, err)
+	}
+	rDlg := httptest.NewRequest(http.MethodGet, "http://100.64.0.1:8417/v1/board", nil)
+	rDlg.Header.Set("Authorization", "Bearer "+out.Token)
+
+	// For board and dialogs --scope all, which drops no scope; the same on loopback
 	for _, c := range []struct {
 		kind  Kind
 		scope string
@@ -683,6 +733,7 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		{Loopback, ScopeDialogs, rMgr2, `dev serve pair --scope all"`},
 		{Tailnet, ScopeManager, rMgr, `dev serve pair --scope manager"`},
 		{Loopback, ScopeManager, rMgr, `dev serve pair --scope manager"`},
+		{Loopback, ScopeBoard, rDlg, `dev serve pair --scope all"`},
 	} {
 		rec = httptest.NewRecorder()
 		kindAuth := &Auth{Dir: dir, BindKind: c.kind, Now: func() time.Time { return now }}

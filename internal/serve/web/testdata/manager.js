@@ -35,7 +35,7 @@ const ctx = {
     addEventListener() {},
   },
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0 },
-  location: { hostname: process.argv[3] },
+  location: { host: process.argv[3] },
   matchMedia: () => ({ matches: false }),
   fetch: async p => {
     if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0 });
@@ -45,7 +45,7 @@ const ctx = {
       if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
       return res(200, { device: 'x' });
     }
-    if (p === '/v1/board') return res(200, { lists: [] });
+    if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: [] });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
@@ -60,7 +60,7 @@ const ctx = {
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ['device.js', 'manager.js']) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
+for (const [, f] of fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8').matchAll(/<script src="([^"]+)"/g)) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
 const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 20));
 const check = (name, ok) => { if (!ok) console.log(name); };
@@ -106,5 +106,17 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   check('200 empty dialogs shows no notice', els['dialogs-list'].children.length === 0);
   check('200 empty dialogs restores inbox-empty when no messages', els['inbox-empty'].hidden === false);
+
+  ctx.boardDenied = true;
+  await run('refreshAll(false)');
+  check('a board refusal says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks board');
+  check('a board refusal is on the line', els['line'].textContent === 'Pairing required');
+  ctx.streams.at(-1).onerror();
+  check('unpaired, a refused stream leaves the line', els['line'].textContent === 'Pairing required');
+  ctx.boardDenied = false;
+  await run('refreshAll(false)');
+  run('connectSSE()');
+  ctx.streams.at(-1).onerror();
+  check('paired, a dropped stream says so', els['line'].textContent === 'Reconnecting…');
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

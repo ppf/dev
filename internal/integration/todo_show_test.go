@@ -67,6 +67,33 @@ func TestTodoShow(t *testing.T) {
 	})
 }
 
+// Start and Overrule in the item popup act as the user, though the popup's pane carries an agent's marks.
+func TestTodoShowStartOverrule(t *testing.T) {
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(t.TempDir(), "state"))
+	dev := askingBoss(t, s)
+	boss := []string{"TMUX_PANE=" + s.T("display", "-t", "=boss-a:", "-p", "#{pane_id}"), "CLAUDECODE=1"}
+	for _, argv := range [][]string{
+		{"todo", "add", "--no-details", "Deploy the fix"},
+		{"todo", "ask", "Re-run CI?", "--option", "Re-run (Recommended)", "--option", "Look first", "--decided", "known flake", "--details", "x"},
+	} {
+		if _, err := dev(boss, argv...); err != nil {
+			t.Fatalf("❌ %v: %s", argv, err.(*exec.ExitError).Stderr)
+		}
+	}
+	for _, c := range []struct{ id, shown, key, want string }{
+		{"2", "s  Start", "s", `"status": "starting"`},
+		{"3", "Look first", "2", `"answer": "Look first"`},
+	} {
+		view := s.T("new-window", "-P", "-F", "#{pane_id}", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "show", "boss-a", c.id)
+		waitFor(t, "#"+c.id+" drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", view), c.shown) })
+		s.T("send-keys", "-t", view, c.key)
+		waitFor(t, "#"+c.id+" "+c.want, func() bool {
+			out, _ := dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "todo", "--all", "--json")
+			return strings.Contains(out, c.want)
+		})
+	}
+}
+
 // The detached server has no client to open a popup on.
 func TestTodoShowWithoutTerminal(t *testing.T) {
 	s := newServer(t, "set -g @dev_restored 1\nset -g @resurrect-dir "+shellQuote(t.TempDir())+"\nset -g @dev_notify off\n",

@@ -67,7 +67,7 @@ func TestTodoReopen(t *testing.T) {
 	}
 }
 
-// Overrule refuses a Claude Code session (not a board's key), no --question, --boss and a bad number before reaching
+// Overrule refuses an agent's session, no --question, --boss and a bad number before reaching
 // tmux.
 func TestTodoOverruleRefused(t *testing.T) {
 	todoEnv(t)

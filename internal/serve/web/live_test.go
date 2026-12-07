@@ -44,7 +44,7 @@ func TestPageLive(t *testing.T) {
 
 // The manager page on a stub DOM: the line for a device without the dialogs scope, pairing it again, and none with the scope.
 func TestManagerPage(t *testing.T) {
-	for _, host := range []string{"100.64.0.1", "127.0.0.1"} {
+	for _, host := range []string{"100.64.0.1:8417", "127.0.0.1:8417"} {
 		if out, err := exec.Command(node(t), "testdata/manager.js", "static", host).CombinedOutput(); err != nil || len(out) > 0 {
 			t.Errorf("%s: %v\n%s", host, err, out)
 		}
@@ -58,7 +58,7 @@ const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ';
 const chrome = mac + 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
 const safari = mac + 'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
 const got = [
-  [chrome, 0, '127.0.0.1', 'Chrome on Mac (127.0.0.1)'],
+  [chrome, 0, '127.0.0.1:8417', 'Chrome on Mac (127.0.0.1:8417)'],
   [chrome, 0, '100.64.0.1', 'Chrome on Mac (100.64.0.1)'],
   [safari, 0, '127.0.0.1', 'Safari on Mac (127.0.0.1)'],
   [chrome + ' Edg/140.0', 0, 'localhost', 'Edge on Mac (localhost)'],

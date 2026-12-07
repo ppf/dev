@@ -1021,7 +1021,7 @@ function item(boss, id, at) {
 
 function pairScreen() {
   const code = el('input', { id: 'code', autocomplete: 'one-time-code', autocapitalize: 'off', spellcheck: 'false' });
-  const device = el('input', { id: 'device', value: deviceName(navigator.userAgent, navigator.maxTouchPoints, location.hostname) });
+  const device = el('input', { id: 'device', value: deviceName(navigator.userAgent, navigator.maxTouchPoints, location.host) });
   const out = el('p', { class: 'err' }, state.note);
   return [el('p', null, 'This browser isn\'t paired yet. On the Mac, in a terminal, run dev serve pair, then type the code it shows. It is good for 5 minutes and one use.'),
     el('label', { class: 'own', for: 'code' }, 'Code'), code, el('label', { class: 'own', for: 'device' }, 'This device\'s name'), device,

@@ -198,9 +198,9 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 					return code, err
 				}
 			}
-			err := servePairWithOpts(cmd.OutOrStdout(), scope, newCode)
+			phone, err := servePairWithOpts(cmd.OutOrStdout(), scope, newCode)
 			if ack != nil {
-				if err = errors.Join(err, writeAck(ack, err)); err == nil {
+				if err = errors.Join(err, writeAck(ack, phone, err)); err == nil {
 					return waitForPair(cmd.InOrStdin(), cmd.OutOrStdout(), device)
 				}
 			}
@@ -214,31 +214,32 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 	return cmd
 }
 
-func servePairWithOpts(out io.Writer, scopeFlag string, newCode func(string, []string, time.Time) (string, error)) error {
+// servePairWithOpts prints a new code and where to enter it; phone is whether a phone reaches one of those addresses.
+func servePairWithOpts(out io.Writer, scopeFlag string, newCode func(string, []string, time.Time) (string, error)) (phone bool, err error) {
 	scopes, err := parseServeScopes(scopeFlag)
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch {
 	case agent.InAgent():
-		return errors.New("refused in an agent's session: only the user pairs (in a shell)")
+		return false, errors.New("refused in an agent's session: only the user pairs (in a shell)")
 	case !hasTerminal():
-		return errors.New("refused outside a terminal: run dev serve pair in a shell")
+		return false, errors.New("refused outside a terminal: run dev serve pair in a shell")
 	}
 	dir, err := authDir()
 	if err != nil {
-		return err
+		return false, err
 	}
 	live, err := pairServed(dir, ownIP, time.Second)
 	if err != nil {
-		return err
+		return false, err
 	}
 	code, err := newCode(dir, scopes, time.Now())
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = fmt.Fprint(out, pairMessage(live, code, restartHint))
-	return err
+	return slices.ContainsFunc(live, func(r serve.Running) bool { return !r.Addr.Addr().IsLoopback() }), err
 }
 
 func parseServeScopes(flag string) ([]string, error) {
@@ -275,8 +276,7 @@ func parseServeScopes(flag string) ([]string, error) {
 
 var pairServed = serve.Served // test seam: a phone-reachable dev serve would need a LAN bind
 
-// pairMessage is where to enter code: every running dev serve takes it, the state folder's. hint says how a phone
-// reaches one when none but this Mac can.
+// pairMessage is where to enter code, which every running dev serve takes; hint is for a phone that can reach none.
 func pairMessage(live []serve.Running, code string, hint func() string) string {
 	var phone, mac []string
 	for _, r := range live {

@@ -11,7 +11,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// The user's doing refuses a Claude Code session (not a board's button), no --question, --boss, a bad number, a
+// The user's doing refuses an agent's session, no --question, --boss, a bad number, a
 // doing line with --stop and two lines before reaching tmux; the boss's refuses two lines too.
 func TestTodoDoingRefused(t *testing.T) {
 	todoEnv(t)
