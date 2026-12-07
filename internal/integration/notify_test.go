@@ -402,9 +402,14 @@ func TestNotifyHeldTimer(t *testing.T) {
 	r.state(t, w, "working", promptSubmit, "")
 	r.state(t, w, "idle", `{"hook_event_name":"StopFailure","error":"server_error"}`, "")
 	run(old)
+	// The model couldn't be reached: dev tries again, so it notifies only once the last try failed too
+	run(timer("--failed=retried", w, opt("@agent_since")))
+	r.state(t, w, "working", promptSubmit, "")
+	s.T("set-option", "-p", "-t", w, outageCount, "3")
+	r.state(t, w, "idle", `{"hook_event_name":"StopFailure","error":"server_error"}`, "")
 	run(timer("--failed=server_error", w, opt("@agent_since")))
 	notes := r.notes(t, 2)
-	check(t, "the standing failure's note", arg(notes[1], "-subtitle")+": "+arg(notes[1], "-message"), "Failed: server_error")
+	check(t, "the last failure's note", arg(notes[1], "-subtitle")+": "+arg(notes[1], "-message"), "Failed: server_error")
 }
 
 // The timer dev state sets is run by tmux itself, here 1 s instead of 180 after the prompt.

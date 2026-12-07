@@ -163,29 +163,39 @@ func TestScheduleResumeAcrossMidnight(t *testing.T) {
 	}
 }
 
-// A resume holds the boss's inbox only while it is still to come, resumeGrace past its time, for the conversation
-// and prompts it was scheduled for, and a boss is there to resume it.
+// A resume holds the boss's inbox and a failure's notification only while it is still to come, resumeGrace past its
+// time, for the conversation and prompts it was scheduled for, and someone is there to resume it: the boss above, after
+// a model outage a boss's own previews too.
 func TestResumeAhead(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	now := time.Unix(10_000, 0)
 	for _, tt := range []struct {
-		name, at, prompts, session, startedBy, off string
-		want                                       bool
+		name, at, outageAt, prompts, session, herd, startedBy, off string
+		want                                                       bool
 	}{
-		{"ahead", "10060", "4", "s1", "boss-hq", "", true},
-		{"in its grace", "9941", "4", "s1", "boss-hq", "", true},
-		{"due", "9940", "4", "s1", "boss-hq", "", false},
-		{"none", "", "4", "s1", "boss-hq", "", false},
-		{"prompted since", "10060", "5", "s1", "boss-hq", "", false},
-		{"another conversation", "10060", "4", "s2", "boss-hq", "", false},
-		{"no boss above", "10060", "4", "s1", "", "", false},
-		{"its boss's inbox off", "10060", "4", "s1", "boss-hq", "off", false},
+		{"ahead", "10060", "", "4", "s1", "1", "boss-hq", "", true},
+		{"in its grace", "9941", "", "4", "s1", "1", "boss-hq", "", true},
+		{"due", "9940", "", "4", "s1", "1", "boss-hq", "", false},
+		{"none", "", "", "4", "s1", "1", "boss-hq", "", false},
+		{"prompted since", "10060", "", "5", "s1", "1", "boss-hq", "", false},
+		{"another conversation", "10060", "", "4", "s2", "1", "boss-hq", "", false},
+		{"no boss above", "10060", "", "4", "s1", "1", "", "", false},
+		{"its boss's inbox off", "10060", "", "4", "s1", "1", "boss-hq", "off", false},
+		{"outage: worker", "", "10060", "4", "s1", "", "boss-hq", "", true},
+		{"outage: worker, in its grace", "", "9941", "4", "s1", "", "boss-hq", "", true},
+		{"outage: worker, its retry never came", "", "9940", "4", "s1", "", "boss-hq", "", false},
+		{"outage: worker, its boss's inbox off", "", "10060", "4", "s1", "", "boss-hq", "off", false},
+		{"outage: worker, prompted since", "", "10060", "5", "s1", "", "boss-hq", "", false},
+		{"outage: the manager", "", "10060", "4", "s1", "1", "", "", true},
+		{"outage: the manager, its retry never came", "", "9940", "4", "s1", "1", "", "", false},
+		{"outage: the manager, prompted since", "", "10060", "5", "s1", "1", "", "", false},
+		{"outage: the manager, cleared since", "", "10060", "4", "s2", "1", "", "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tmux.NewFake(func(args []string) (string, error) {
 				switch f := args[len(args)-1]; {
 				case strings.Contains(f, "@dev_resume_at"):
-					return tmux.FormatRow(tt.at, tt.prompts, "4", tt.session, "s1", "", "", ""), nil
+					return tmux.FormatRow(tt.at, tt.prompts, "4", tt.session, "s1", tt.outageAt, "4", "s1", tt.herd), nil
 				case strings.Contains(f, "@dev_started_by"):
 					return tmux.FormatRow(tt.startedBy, "boss-app", "", "", "", "", "1"), nil
 				}

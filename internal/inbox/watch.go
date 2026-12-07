@@ -65,10 +65,11 @@ type paneRow struct {
 	ResumeSession string `tmux:"@dev_resume_session"`
 	AgentSession  string `tmux:"@agent_session"`
 	Resumes       string `tmux:"@dev_resumes"`
+	// Its retry after a model outage (outageHook)
 	OutageAt      string `tmux:"@dev_outage_at"`
 	OutagePrompts string `tmux:"@dev_outage_prompts"`
 	OutageSession string `tmux:"@dev_outage_session"`
-	OutageRetries string `tmux:"@dev_outage_retries"`
+	OutageTries   string `tmux:"@dev_outage_tries"`
 	// Its planned wait (dev agent wait-until)
 	WaitUntil   string `tmux:"@dev_wait_until"`
 	WaitReason  string `tmux:"@dev_wait_reason"`
@@ -299,60 +300,50 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 	return n, true
 }
 
-// Watch runs from the boss session's previews: it retries outages for its coordinator and workers, resumes workers
-// whose rate limit reset, and wakes those whose planned wait ended. It checks on workers (see state.observe), queues
-// their notes, also recording them on the worker's pane (OptNote), then delivers
+// Watch runs from the boss session pane is in (its previews): it tries its own and its workers' turns a model outage
+// ended again (retryOutages), resumes the boss's workers whose rate
+// limit reset (resume; a worker that is a boss without a resumed note), wakes those whose planned wait ended (wake), checks on its workers (see state.observe) and queues their notes, also recording them on the worker's pane (OptNote), then delivers
 // the inbox if the coordinator is ready and notes are due (Box.Due). Notes that waited for the coordinator to go idle
 // with an empty input box, or out the collect window, get there this way too. Last, as gh may be slow, it checks the open PRs of workers idle
 // StuckIdlePR (see checkPR), once per idle stretch, and delivers what they find, then looks up the PRs its to do
 // items link to (lookupList), and queues and delivers its to do notes (nudgeList); the manager's then those of the
 // closed bosses' lists (lookupClosed).
 func Watch(c *tmux.Client, clk control.Clock, pane string) error {
-	v, err := view(c, pane)
+	b, ok, err := Here(c, pane)
 	if err != nil {
 		return err
 	}
-	b, ok, err := v.boss()
-	if err != nil {
-		return err
-	}
-	now := clk.Now()
-	var rows []paneRow
-	var mates map[string]bool
-	var outageErr error
-	if v.Herd != "" {
-		rows, err = tmux.Query[paneRow](c, "list-panes", "-a")
-		if err != nil {
-			return err
-		}
-		mates = teammates(rows)
-		for _, r := range rows {
-			if r.OutageAt == "" || mates[r.Pane] || !(r.Session == v.Name || sidebar.Names(r.StartedBy, v.ID, v.Name, true)) {
-				continue
-			}
-			if err := retryOutage(c, now, r); err != nil && !strings.Contains(err.Error(), "can't find pane") {
-				outageErr = errors.Join(outageErr, err)
-			}
-		}
-	}
+	// First: an inbox held back for a retry is delivered with it
+	retried, retryErr := retryOutages(c, clk, pane, ok)
 	if !ok {
 		// Its inbox off: its board still shows its list
-		manager, err := lookupList(c, pane, now)
-		err = errors.Join(outageErr, err, expirePane(c, pane, now))
+		manager, err := lookupList(c, pane, clk.Now())
+		err = errors.Join(retryErr, err, expirePane(c, pane, clk.Now()))
 		if manager {
-			err = errors.Join(err, lookupClosed(c, now))
+			err = errors.Join(err, lookupClosed(c, clk.Now()))
 		}
 		return err
+	}
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_id}")
+	if err != nil {
+		return errors.Join(retryErr, err)
+	}
+	id := strings.TrimSpace(out)
+	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
+	if err != nil {
+		return errors.Join(retryErr, err)
 	}
 	known, err := b.Box.workers()
 	if err != nil {
-		return errors.Join(outageErr, err)
+		return errors.Join(retryErr, err)
 	}
+	now := clk.Now()
+	mates := teammates(rows)
 	live := map[string]bool{}
 	var sights []sight
 	var due []paneRow // idle workers whose PR to check
 	m, managed, err := managerOver(c, b)
-	errs := []error{outageErr, err}
+	errs := []error{retryErr, err}
 	// Codex and agy run no hook before their first prompt
 	socket, err := Socket(c)
 	if err == nil {
@@ -360,12 +351,12 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, err)
 	for _, r := range rows {
-		if !sidebar.Names(r.StartedBy, v.ID, b.Name, true) {
+		if !sidebar.Names(r.StartedBy, id, b.Name, true) {
 			continue
 		}
 		live[r.Session] = true
 		w := sight{paneRow: r, trusted: agent.Trusted(r.State, r.StateCmd, r.Command), managed: managed}
-		if mates[r.Pane] || w.trusted == "" {
+		if mates[r.Pane] || w.trusted == "" || retried[r.Pane] {
 			continue
 		}
 		// A planned wait set since a rate limit holds its resume back until the wait's time
