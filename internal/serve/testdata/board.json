@@ -104,7 +104,6 @@
           "id": 9,
           "text": "Re-run CI?",
           "done": true,
-          "done_at": 1700000000,
           "options": [
             "Re-run (Recommended)",
             "Look first"
@@ -121,6 +120,7 @@
           "done_by": "boss-a",
           "answer": "Re-run",
           "added": 1700000000,
+          "created": 1700000000,
           "decided": {
             "by": "boss",
             "pick": "Re-run (Recommended)",

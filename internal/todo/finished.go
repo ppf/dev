@@ -249,13 +249,17 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 			it.Until = 0
 		}
 		if then == nil {
+			on := func(n Note, x Item) bool {
+				return n.Item == x.ID && n.Added >= cmp.Or(x.Created, x.Added) && n.Added <= x.Done
+			}
 			for i, n := range f.Notes {
-				if n.ItemDone && n.Item == orig.ID && n.Added >= it.Created && n.Added <= orig.Done {
+				// A taken-over list's finished item may have had the number at the same time: whose note it is isn't known
+				other := slices.ContainsFunc(done, func(x Item) bool { return !sameItem(x, orig) && on(n, x) })
+				if n.ItemDone && on(n, orig) && !other {
 					f.Notes[i].Item, f.Notes[i].ItemDone = it.ID, false
 				}
 			}
-		}
-		if then != nil {
+		} else {
 			of, err := then(&it, orig)
 			if err != nil {
 				return err

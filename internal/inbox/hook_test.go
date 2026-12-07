@@ -840,3 +840,57 @@ func TestBossHookClearsEarlierOnlyOnPick(t *testing.T) {
 		})
 	}
 }
+
+// Of two asks in a dialog up for an hour, only the one answered drops its earlier pick, and none when it changed meanwhile.
+func TestBossHookClearsEarlierOfAnswered(t *testing.T) {
+	base := namedTmux(t, Manager, "1")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			switch args[3] {
+			case tmux.SessionTarget("boss-app"):
+				return "%3\t1\n", nil
+			case "%3":
+				return tmux.FormatRow("/tmp/tmux-1/default", "boss-app", "1", "$3", "1700000000"), nil
+			}
+		}
+		return base.Run(args...)
+	})
+	s, err := todo.ForPane(c, "%3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-time.Hour)
+	var marks []Asking
+	for _, text := range []string{"One", "Two", "Three"} {
+		id, err := s.Add(todo.Item{Text: text + " before?", Options: []string{"Yes", "No"}}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ReplaceAsk(id, todo.Item{Text: text + "?"}, at.Add(5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.AnswerPick(id, text+" before?", "Yes", "Yes", todo.ViaManager, at.Unix()+1, at.Add(5*time.Second)); !errors.As(err, new(todo.Rewritten)) {
+			t.Fatalf("setup earlier pick: %v", err)
+		}
+		marks = append(marks, Asking{Boss: "boss-app", ID: id, Text: text + "?", At: at.Unix() + 6, Added: at.Unix() + 5})
+	}
+	if _, err := s.ReplaceAsk(3, todo.Item{Options: []string{"Yes", "Later"}}, at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := Coordinator(c, "%1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Box.SetAsking(marks); err != nil {
+		t.Fatal(err)
+	}
+	input := `{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"app #1: One?"},{"question":"app #2: Two?"},{"question":"app #3: Three?"}],` +
+		`"answers":{"app #1: One?":"Leave it open","app #3: Three?":"Leave it open"}}}`
+	if _, _, err := BossHook(c, "%1", []byte(input), noHint); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Read(time.Now())
+	if err != nil || len(l.Items) != 3 || l.Items[0].Earlier != nil || l.Items[1].Earlier == nil || l.Items[2].Earlier == nil {
+		t.Errorf("want only #1's earlier pick cleared: %+v, %v", l.Items, err)
+	}
+}

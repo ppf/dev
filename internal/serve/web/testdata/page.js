@@ -561,7 +561,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a worker asking its boss: no flag, its word, the boss answers', !cls(/^flag$/)(s).length && cls(/^live\b/)(s)[0]?.attrs['data-st'] === 's-asks'
     && /asks its boss/.test(textOf(cls(/^live\b/)(s)[0])) && /^boss-a answers\./.test(textOf(cls(/^hint$/)(s)[0] || {})));
   s = await sheetOf([{ boss: 'boss-a', items: [{ id: 8, text: 'Parked: the phone', status: 'parked', status_on: 'boss-a', on: 'boss', column: 'todo', parked: true,
-    assignee: { kind: 'boss', name: 'boss-a', running: true }, added: Math.floor(Date.now() / 1000) - 2 * 86400 }] }], "item('boss-a', 8)");
+    assignee: { kind: 'boss', name: 'boss-a', running: true }, added: Math.floor(Date.now() / 1000) - 60, created: Math.floor(Date.now() / 1000) - 2 * 86400 }] }], "item('boss-a', 8)");
   const parkedLv = textOf(cls(/^live\b/)(s)[0] || {});
   check("a parked item: its block says no one is on it: " + parkedLv, /boss-aparkedadded 2d agoNowno one on it: boss-a has not taken it up$/.test(parkedLv.replace(/^[A-Z]+/, ''))
     && /parked/.test(textOf(s[0])) && s.some(n => walk(n, c => c.tag === 'button' && c.children[0] === 'Start').length));

@@ -1,6 +1,7 @@
 package todo
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -472,5 +473,36 @@ func TestStoreStampsFromClock(t *testing.T) {
 	n, err := s.Notes(now)
 	if err != nil || len(n) != 1 || n[0].Added != now.Unix() || !strings.Contains(NotesText(n, now), " 2026-11-26 09:41 said: no merges") {
 		t.Errorf("notes = %+v, %v, text %q: want it stamped 2026-11-26 09:41", n, err, NotesText(n, now))
+	}
+}
+
+// A finished item taken over with another list keeps its number: reopened, it takes no note of this list's own item.
+func TestReopenTakenOverLeavesNotes(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	a := store(t)
+	b, err := Desktop("local_other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(a.Set([]string{"a one", "a two"}, now), b.Set([]string{"b one", "b two"}, now)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddNote(Note{Kind: NoteSaid, Text: "about a one", Item: 1}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []Store{a, b} {
+		if err := s.Done([]int{1}, now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(time.Minute)
+	if _, err := a.TakeOver(b, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Reopen(1, "b one", now); err != nil {
+		t.Fatal(err)
+	}
+	if notes, err := a.Notes(now); err != nil || len(notes) != 1 || !notes[0].ItemDone {
+		t.Errorf("notes %+v, %v, want a one's still done", notes, err)
 	}
 }

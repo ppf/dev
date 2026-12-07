@@ -104,7 +104,7 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 				}
 			}
 			if i < 0 {
-				return fmt.Errorf("%d notes, none can be dropped, so no new note fits: dev todo note drop <n> frees one", count)
+				return fmt.Errorf("%d notes, no said one whose item is done and without --until for dev to drop, so no new note fits: dev todo note drop <n> frees one", count)
 			}
 			d := notes[i]
 			dropped, notes = &d, slices.Delete(notes, i, i+1)
@@ -195,7 +195,11 @@ func NotesText(notes []Note, now time.Time) string {
 		return wait.Span(d)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[dev todo] Your notes (%d of %d, oldest %s):", countedNotes(notes), MaxNotes, age(notes[0]))
+	count, state := countedNotes(notes), ""
+	if count < len(notes) {
+		state = " and state"
+	}
+	fmt.Fprintf(&b, "[dev todo] Your notes (%d of %d%s, oldest %s):", count, MaxNotes, state, age(notes[0]))
 	for _, n := range notes {
 		fmt.Fprintf(&b, "\n n%d %s %s: %s", n.ID, time.Unix(n.Added, 0).Format(UntilLayout), n.Kind, n.Text)
 		if n.Why != "" {

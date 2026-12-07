@@ -110,7 +110,8 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 			return "", false, err
 		}
 		now := time.Now()
-		marks, markErr := b.Box.Asking(now)
+		// Also marks past AskingFor: their dialog was up until this pick
+		marks, markErr := b.Box.Asking(time.Time{})
 		if err := b.Box.Picked(picks, now); err != nil {
 			return "", false, err
 		}

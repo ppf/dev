@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -528,7 +529,7 @@ func TestTodoAskSimilar(t *testing.T) {
 	if _, err := desk.Answer(5, "", "Yes", 0, time.Now().Add(-2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask("Cyber: diagram LT v0.9.2 PDF wysłać?"); !strings.Contains(got, `#6 looks like ask #5 "Cyber: diagram LT v0.9.2 PDF na spotkanie?", answered "Yes" 2s ago`) && !strings.Contains(got, `answered "Yes" 3s ago`) {
+	if got := ask("Cyber: diagram LT v0.9.2 PDF wysłać?"); !regexp.MustCompile(`#6 looks like ask #5 "Cyber: diagram LT v0\.9\.2 PDF na spotkanie\?", answered "Yes" \d+s ago`).MatchString(got) {
 		t.Errorf("ask ticked seconds ago: %q", got)
 	}
 	s, err := todo.Desktop("local_boss")
@@ -1158,6 +1159,20 @@ func TestTodoSimilarNewestAnswer(t *testing.T) {
 	hintSimilar(s, &out, 3, "asked", now.Add(5*time.Second))
 	if got := out.String(); !strings.Contains(got, `looks like ask #1 "Merge PR #377 into main now?", answered "Yes" 3s ago`) {
 		t.Errorf("want the last answer and its age, got %q", got)
+	}
+	// The later answered one is later on the list too
+	now = now.Add(time.Minute)
+	id, err := s.Add(todo.Item{Text: "Merge PR #377 into main tonight?", Options: []string{"Yes"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Answer(id, "", "Yes", 0, now); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	hintSimilar(s, &out, 3, "asked", now.Add(2*time.Second))
+	if got := out.String(); !strings.Contains(got, `looks like ask #4 "Merge PR #377 into main tonight?", answered "Yes" 2s ago`) {
+		t.Errorf("want the answer given seconds ago, not the finished one, got %q", got)
 	}
 }
 

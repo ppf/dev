@@ -96,7 +96,7 @@ type Item struct {
 	For       int         `json:"for,omitempty"`        // an ask's: the open item that waits on its answer (dev todo ask --for)
 	Asked     int64       `json:"asked,omitempty"`      // when the current question was put, when different from Added
 	Dropped   []string    `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
-	WasAsked  []int64     `json:"was_asked,omitempty"`  // when each question in Was was put, if known
+	WasAsked  []int64     `json:"was_asked,omitempty"`  // when each question in Was was put, 0 (or none) from an older dev
 	Was       []string    `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
 	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
 	Obvious   string      `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
@@ -176,7 +176,7 @@ type Shown struct {
 	Session *Session       `json:"session,omitempty"`
 	Link    string         `json:"link,omitempty"`
 	Done    bool           `json:"done"`
-	DoneAt  int64          `json:"done_at,omitempty"`
+	DoneAt  int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
 	Until   int64          `json:"until,omitempty"`
 	Options []string       `json:"options,omitempty"`
 	Choices []Choice       `json:"choices,omitempty"` // Options split (Split)
@@ -1408,9 +1408,10 @@ func (s Store) SetApprovalID(id int, approvalID string, now time.Time) error {
 	})
 }
 
+// sawEarlier reports a pick made at before as one of an earlier question of it; one an older dev kept has no time and counts.
 func (it Item) sawEarlier(question string, before int64) bool {
-	for i, asked := range it.WasAsked {
-		if i < len(it.Was) && it.Was[i] == question && asked != 0 && asked < before {
+	for i, q := range it.Was {
+		if q == question && (i >= len(it.WasAsked) || it.WasAsked[i] < before) {
 			return true
 		}
 	}
@@ -1758,7 +1759,7 @@ func (it Shown) line(now time.Time) string {
 	case it.Session != nil:
 		b.WriteString(" (the user asked to start it: see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)")
 	default:
-		b.WriteString(" (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo doing <n>)")
+		b.WriteString(" (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces <n> --on boss, then dev todo doing <n>)")
 	}
 	if it.Check != nil {
 		b.WriteString(" ⚠ " + it.Check.Long(now))

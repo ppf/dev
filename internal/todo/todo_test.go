@@ -1453,3 +1453,48 @@ func TestRewrittenRefusalReportsOnlySavedPick(t *testing.T) {
 		t.Fatalf("unexpected saved pick: %+v", got)
 	}
 }
+
+// A list an older dev wrote, at its cap with the state note and with earlier questions without their times, loses nothing:
+// also one a still running older dev rewrote, dropping created and was_asked.
+func TestOlderDevList(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	var notes []string
+	for i := 1; i < MaxNotes; i++ {
+		notes = append(notes, fmt.Sprintf(`{"id":%d,"kind":"decided","text":"d%d","added":1699990000}`, i, i))
+	}
+	notes = append(notes, `{"id":12,"kind":"state","text":"hand-off","added":1699990000}`)
+	old := `{"items":[{"id":1,"text":"Now?","options":["Yes","No"],"added":1699999000,"was":["First?","Second?"],` +
+		`"earlier":{"question":"First?","pick":"No","at":1699999100}}],"next":2,"updated":1699999000,"notes":[` + strings.Join(notes, ",") + `],"next_note":13}`
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := read(t, s, now); len(l.Items) != 1 || l.Items[0].Earlier == nil || l.Items[0].Earlier.Pick != "No" {
+		t.Fatalf("read: %+v", l.Items)
+	}
+	if _, dropped, err := s.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now); err != nil || dropped != nil {
+		t.Fatalf("note at an older list's cap: dropped %+v, %v", dropped, err)
+	}
+	if got, err := s.Notes(now); err != nil || len(got) != MaxNotes+1 {
+		t.Fatalf("%d notes, %v, want all kept", len(got), err)
+	}
+	pick := func(question string) {
+		t.Helper()
+		_, err := s.AnswerPick(1, question, "Yes", "Yes", ViaManager, now.Unix(), now)
+		if e := read(t, s, now).Items[0].Earlier; !errors.As(err, new(Rewritten)) || e == nil || e.Question != question || e.Pick != "Yes" {
+			t.Errorf("pick of %q: %v, kept %+v", question, err, e)
+		}
+	}
+	pick("Second?")
+	if _, err := s.ReplaceAsk(1, Item{Text: "Later?"}, now); err != nil {
+		t.Fatal(err)
+	}
+	pick("First?")
+	pick("Now?")
+	if it := read(t, s, now).Items[0]; it.Created != 1699999000 {
+		t.Errorf("created %d, want the older list's added time", it.Created)
+	}
+}

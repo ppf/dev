@@ -337,7 +337,7 @@ type Taken struct {
 
 // TakeOver moves from's list into s: its items, notes, PR checks and finished items. Into a list with no open items
 // and no notes, numbers kept; else merged after s's own, renumbered, the links between them, PR checks, and notes
-// and ticks of the items moved following. Over MaxNotes together is refused; of two state notes the newer stays. from's file then
+// and ticks of the items moved following. Over MaxNotes together, besides state, is refused; of two state notes the newer stays. from's file then
 // holds a moved marker, which refuses its boss's writes (Moved). The move runs under both lists' locks and checks both
 // again there: a list moved or emptied is refused (Refused), nothing moved. Whether from's boss runs is its caller's
 // check.
@@ -514,7 +514,7 @@ func (s Store) finish(from Store, src file, now time.Time) error {
 
 // merge moves from's list src, pruned at now, into s's dst, pruned too, after dst's items and notes, renumbered:
 // t gets them with their numbers before and after, and the state note dropped. A note's item or a tick of an item src
-// no longer shows loses its number, which may be one of dst's. Over MaxNotes together is refused, before anything is
+// no longer shows loses its number, which may be one of dst's. Over MaxNotes together, besides state, is refused, before anything is
 // written. The PR checks and finished items are copied first, then s is written, stamped as taken from from, then finish.
 func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	notes := src.Notes
