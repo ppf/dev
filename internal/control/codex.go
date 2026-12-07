@@ -40,7 +40,7 @@ func CodexReady(c *tmux.Client, clk Clock, pane string, hooked bool, timeout tim
 			return "codex runs no dev state --codex hooks (see the README's Codex state): no state recorded; send with plain prompt and read", nil
 		}
 		if !idleSince.IsZero() && clk.Now().Sub(idleSince) >= codexSettle {
-			return "", agent.Record(c, pane, agent.Idle, agent.Session{}, agent.Hook{})
+			return "", agent.Ready(c, pane)
 		}
 		if idleSince.IsZero() && clk.Now().Sub(start) >= timeout {
 			return fmt.Sprintf("codex shows no input box after %s: left as it is; once it's answered, run this start again to record codex idle; its screen:\n%s", timeout, strings.TrimSpace(ansi.Strip(capture))), nil

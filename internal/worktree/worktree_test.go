@@ -668,3 +668,16 @@ func TestUnpushedWorktreeOrigin(t *testing.T) {
 		t.Errorf("❌ Unpushed = %d, %v; want 1 (not in main)", n, err)
 	}
 }
+
+func TestGitDirsOutsideRepository(t *testing.T) {
+	plain, broken := t.TempDir(), t.TempDir()
+	if dirs, err := GitDirs(plain); dirs != nil || err != nil {
+		t.Errorf("outside a repository: GitDirs = %q, %v; want none", dirs, err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(plain, "gone")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := GitDirs(broken); err == nil {
+		t.Errorf("a worktree whose git directory is gone: GitDirs = %q, want an error", dirs)
+	}
+}

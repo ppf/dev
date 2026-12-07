@@ -21,9 +21,42 @@ func TestCodexIdle(t *testing.T) {
 		"a draft":             {"\x1b[1m›\x1b[0m fix the bug\n\n  footer\n", false},
 		"trust dialog":        {"Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n", false},
 		"blank":               {"", false},
+		"a menu's dim text":   {"\x1b[1;7m› 1. Switch to gpt-6-luna\x1b[0m  \x1b[2mFast and affordable\x1b[0m\n  2. Keep current model\n", false},
 	} {
 		if got := CodexIdle(tt.capture); got != tt.want {
 			t.Errorf("%s: CodexIdle = %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
+// Codex 0.174.0's update screen (capture-pane -e, in a 100 and a 32-column pane), from a throwaway CODEX_HOME on
+// 2026-12-07; its login there marks its pick with ">".
+func TestCodexBox(t *testing.T) {
+	for name, tt := range map[string]struct {
+		capture string
+		want    bool
+	}{
+		"empty box":                          {golden(t, "testdata/codex-idle.txt"), true},
+		"a draft":                            {golden(t, "testdata/codex-draft.txt"), true},
+		"a usage limit":                      {golden(t, "testdata/codex-limit.txt"), true},
+		"working":                            {"• Working (5m 59s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  GPT-6.2-Sol medium · ~/x\n  ← for agents\n", true},
+		"a tall footer":                      {"\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n" + strings.Repeat("\n  footer", 14), true},
+		"a numbered draft":                   {"\x1b[1m›\x1b[0m 1. fix the bug\n  2. test it\n\n  GPT-6.2-Sol medium · ~/x\n", true},
+		"a draft with ›":                     {"\x1b[1m›\x1b[0m › quoted\n\n  GPT-6.2-Sol medium · ~/x\n", true},
+		"a numbered one with ›":              {"\x1b[1m›\x1b[0m 1. open Settings › Models\n  2. a › b\n  › 3. Skip\n\n  GPT-6.2-Sol medium · ~/x\n", true},
+		"a tall draft":                       {"\x1b[1m›\x1b[0m fix" + strings.Repeat("\n  line", 14) + "\n\n  GPT-6.2-Sol medium · ~/x\n", true},
+		"between rules":                      {"────\n\x1b[1m\x1b[39m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\x1b[38;2;128;128;128m────\n\x1b[39m  GPT-6.2-Sol medium · ~/x\n", true},
+		"a login below an earlier prompt":    {"\x1b[1m›\x1b[0m 1. fix the bug\n\n> 1. Sign in with ChatGPT\n  2. Sign in with Device Code\n", false},
+		"an update":                          {golden(t, "testdata/codex-update.txt"), false},
+		"narrow":                             {golden(t, "testdata/codex-update-narrow.txt"), false},
+		"its 2nd row":                        {"  Update available\n  1. Update now\n› 2. Skip\n  3. Skip until next version\n", false},
+		"trust":                              {"Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n", false},
+		"a login":                            {"  Welcome to Codex\n\n> 1. Sign in with ChatGPT\n  2. Sign in with Device Code\n\n  Press enter to continue\n", false},
+		"blank":                              {"", false},
+		"a question below an earlier prompt": {"\x1b[1m›\x1b[0m pick a db\n\n  Question 1/1\n\n  \x1b[36m› 1. Postgres\x1b[39m\n    2. MySQL\n", false},
+	} {
+		if got := CodexBox(tt.capture); got != tt.want {
+			t.Errorf("%s: CodexBox = %v, want %v", name, got, tt.want)
 		}
 	}
 }

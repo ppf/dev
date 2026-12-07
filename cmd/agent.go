@@ -242,10 +242,10 @@ func newAgentPromptCmd() *cobra.Command {
 		Short: "Paste a prompt into the agent and submit it (text from the arguments, else stdin)",
 		Long: `Paste a prompt into the agent as one bracketed paste and press Enter, so multi-line text submits
 as a single prompt. Without text arguments the prompt is read from stdin. An agent showing a permission
-prompt or question is refused: the text would answer it (use send-keys). To a working agent it is
-queued (printed): Claude reads it at its turn's next step. A one-line slash command to an idle Claude is
-watched up to 3s: the dialog /effort and /model open mid-conversation is confirmed with 1, any other
-dialog is an error.
+prompt or question, or a Codex or agy without its input box (a menu), is refused: the text would answer
+it (use send-keys). To a working agent it is queued (printed): Claude reads it at its turn's next step.
+A one-line slash command to an idle Claude is watched up to 3s: the dialog /effort and /model open
+mid-conversation is confirmed with 1, any other dialog is an error.
 
 --wait needs an idle agent whose dev state hooks run (Claude, Codex, Grok; agy's count the prompt at its
 first model call) and returns once the hook saw the prompt and the agent settled again (idle or waiting),
@@ -618,8 +618,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			// A herd's x only kills workers its coordinator started, never a reused session; workers start
 			// without Remote Control
-			worker := missing != nil && pane != ""
-			openErr := openProject(cmd, args[0], wt, true, worker, agentCmd, boss, start)
+			var mark func(string) error
+			if missing != nil && pane != "" {
+				mark = marker(c, pane, boss)
+			}
+			openErr := openProject(cmd, args[0], wt, true, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
 			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); missing != nil && gone == nil {
 				// Before the wait and any later failure: the session runs from here
@@ -627,11 +630,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			if openErr != nil {
 				return openErr
-			}
-			if worker {
-				if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
-					return err
-				}
 			}
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
@@ -1039,15 +1037,9 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
-	openErr := openProject(cmd, project, took.Name, true, true, agentCmd, boss, start)
+	openErr := openProject(cmd, project, took.Name, true, marker(c, pane, boss), agentCmd, boss, start)
 	if _, gone := c.Run("has-session", "-t", target); gone == nil {
 		opened()
-	}
-	// Also one open.Run made before failing, which a retry reuses; never one another coordinator started meanwhile
-	if by, err := c.Run("show-option", "-qv", "-t", target, herd.OptStartedBy); err == nil && strings.TrimSpace(by) == "" {
-		if err := herd.MarkStartedBy(c, took.Session, pane, outsideBoss(boss)); err != nil {
-			return control.Agent{}, errors.Join(openErr, err)
-		}
 	}
 	if openErr != nil {
 		return control.Agent{}, openErr
@@ -1060,6 +1052,11 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	// Repeating --from would be refused: the plain start reuses the new session.
 	again := shellLine([]string{"dev", "agent", "start", project, took.Name, "--agent", agentCmd})
 	return finishNonClaudeReady(cmd, c, a, false, again, timeout)
+}
+
+// marker marks a new session as the worker of pane's coordinator (or --boss's).
+func marker(c *tmux.Client, pane, boss string) func(string) error {
+	return func(session string) error { return herd.MarkStartedBy(c, session, pane, outsideBoss(boss)) }
 }
 
 // finishNonClaudeReady records a new agy or Codex idle at its input box; again is the command to run after a screen left to the user.

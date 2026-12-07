@@ -21,7 +21,34 @@ func CodexIdle(capture string) bool {
 		}
 		_, after, _ := strings.Cut(lines[i], "›")
 		// The prompt may be bold-wrapped before it; the placeholder text is what follows
-		return strings.Contains(after, "\x1b[2m") && strings.TrimSpace(ansi.Strip(after)) != ""
+		text := strings.TrimSpace(ansi.Strip(after))
+		// A menu's picked row may end in a dim description
+		return strings.Contains(after, "\x1b[2m") && text != "" && !startsNumbered(text)
+	}
+	return false
+}
+
+// CodexBox reports Codex's input box at the bottom of its captured screen (capture-pane -e), empty, with a draft of any
+// height or while it works: no menu in its place. A menu marks its picked row with the box's own "›" ("› 1. Update now"),
+// but in one style with the row's number, where the box ends its bold after the "›". Below the box only its draft and
+// footer follow, all indented: a "›" with other text below is a prompt sent earlier.
+func CodexBox(capture string) bool {
+	raw := strings.Split(capture, "\n")
+	for i := len(raw) - 1; i >= 0; i-- {
+		plain := ansi.Strip(raw[i])
+		text, box := strings.CutPrefix(plain, "›")
+		if box {
+			_, after, _ := strings.Cut(raw[i], "›")
+			return !startsNumbered(strings.TrimSpace(text)) || strings.HasPrefix(after, "\x1b[0")
+		}
+		if strings.Trim(plain, "─\r ") != "" && !strings.HasPrefix(plain, " ") {
+			return false
+		}
+		// A question's menu is indented, its picked row coloured; a draft's row like it is plain
+		before, after, _ := strings.Cut(raw[i], "›")
+		if ansi.Strip(before) != before && strings.TrimSpace(ansi.Strip(before)) == "" && startsNumbered(strings.TrimSpace(ansi.Strip(after))) {
+			return false
+		}
 	}
 	return false
 }
