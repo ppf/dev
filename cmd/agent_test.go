@@ -112,17 +112,16 @@ func TestAgentArgs(t *testing.T) {
 		{[]string{"agent", "start", "--from", "app-fix", "--model", "a b"}, `invalid --model "a b", want a model alias or id`},
 		{[]string{"agent", "close"}, "accepts 1 arg(s), received 0"},
 		{[]string{"agent", "start", "app", ""}, "empty worktree name"},
-		{[]string{"agent", "start", "app", "--agent", "gemini"}, `unknown --agent "gemini", want claude, codex, grok or agy`},
+		{[]string{"agent", "start", "app", "--agent", "gemini"}, `unknown --agent "gemini", want claude, codex or agy`},
+		{[]string{"agent", "start", "app", "--agent", "grok"}, `unknown --agent "grok", want claude, codex or agy`},
 		{[]string{"agent", "start", "app", "--effort", "ultra"}, `unknown --effort "ultra", want low, medium, high, xhigh, max`},
 		{[]string{"agent", "start", "app", "--effort", ""}, `unknown --effort "", want low, medium, high, xhigh, max`},
 		{[]string{"agent", "start", "app", "--model", ""}, `invalid --model "", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--model", "son net"}, `invalid --model "son net", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--model", "a\tb"}, `invalid --model "a\tb", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--agent", "agy", "--effort", "ultra"}, `unknown --effort "ultra", want low, medium, high, xhigh, max`},
-		{[]string{"agent", "start", "--from", "app-fix", "--agent", "grok", "--effort", "low"}, "--model and --effort only apply to Claude, Codex and agy, not --agent grok"},
 		{[]string{"agent", "start", "app", "--agent", "codex", "--effort", "minimal"}, `unknown --effort "minimal", want low, medium, high, xhigh, max, ultra`},
 		{[]string{"agent", "start", "app", "--agent", "codex", "--model", "-x"}, `invalid --model "-x", want a model alias or id`},
-		{[]string{"agent", "start", "app", "--agent", "grok", "--effort", "low"}, "--model and --effort only apply to Claude, Codex and agy, not --agent grok"},
 		{[]string{"agent", "start", "app", "--model", "a\x1bb"}, `invalid --model "a\x1bb", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--model", "opus;"}, `invalid --model "opus;", want a model alias or id`},
 		{[]string{"agent", "start", "app", "--model=--resume"}, `invalid --model "--resume", want a model alias or id`},
@@ -135,6 +134,26 @@ func TestAgentArgs(t *testing.T) {
 		if _, _, err := execute(t, "", tt.args...); err == nil || err.Error() != tt.err {
 			t.Errorf("dev %q = %v, want %q", tt.args, err, tt.err)
 		}
+	}
+}
+
+func TestRemovedAgentConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name, setting, want string
+	}{
+		{"agents", `agents = ["grok"]`, `unknown agent "grok" in the project's agents entry, want codex, agy`},
+		{"models", "[project.models]\ngrok = [\"grok-4.7\"]", `unknown agent "grok" in allowed models, want claude, codex, agy`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			withConfig(t, "[[project]]\nname = \"app\"\npath = \"/app\"\n"+tt.setting+
+				"\n[[project]]\nname = \"other\"\npath = \"/other\"\n")
+			if _, _, err := execute(t, "", "agent", "pick", "app", "--kind", "feature", "--no-quota"); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("pick app = %v, want %q", err, tt.want)
+			}
+			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature: claude ") {
+				t.Errorf("pick other = %q, %v, want a Claude pick", out, err)
+			}
+		})
 	}
 }
 
@@ -302,7 +321,7 @@ func TestReplyFlags(t *testing.T) {
 
 // prompt --help names the agents --wait works for.
 func TestPromptWaitHelp(t *testing.T) {
-	if help := run(t, "", "agent", "prompt", "--help"); strings.Contains(help, "--wait (Claude only)") || !strings.Contains(help, "Codex, Grok") {
+	if help := run(t, "", "agent", "prompt", "--help"); strings.Contains(help, "--wait (Claude only)") || !strings.Contains(help, "Claude, Codex; agy") {
 		t.Errorf("help = %q", help)
 	}
 }

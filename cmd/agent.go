@@ -250,12 +250,12 @@ it (use send-keys). To a working agent it is queued (printed): Claude reads it a
 A one-line slash command to an idle Claude is watched up to 3s: the dialog /effort and /model open
 mid-conversation is confirmed with 1, any other dialog is an error.
 
---wait needs an idle agent whose dev state hooks run (Claude, Codex, Grok; agy's count the prompt at its
+--wait needs an idle agent whose dev state hooks run (Claude, Codex; agy's count the prompt at its
 first model call) and returns once the hook saw the prompt and the agent settled again (idle or waiting),
 printing that state; another slash command Claude runs itself, once its screen shows it ran (Claude only).
 Exit 3 when the prompt isn't picked up (or the new conversation of a /clear not started, exit 1 once the old one ended) within --stall (it may still sit in the input box: read the pane),
 exit 2 on --timeout of a worker not working (a still-working one prints a neutral line and exits 0). "/clear" (or /reset, /new) starts no turn: --wait returns once the agent's new
-conversation started (its hook recorded a new session). Refused for Codex and Grok, whose hooks record none, and for agy, whose
+conversation started (its hook recorded a new session). Refused for Codex, whose hooks record none, and for agy, whose
 hook records one only from its first turn.
 
 From the manager's coordinator pane --kind is needed (see dev agent handoffs): work only passes on the user's
@@ -462,8 +462,7 @@ func newAgentStartCmd() *cobra.Command {
 		Use:   "start <project> [worktree] | --from <worker>",
 		Short: "Open a project (or its worktree) in the background and wait until its agent is registered",
 		Long: `Open a project's session, or its worktree's (created when missing), without attaching to it, and
-wait until its agent's first hook registers it (a Grok pane counts once its CLI runs, so read its
-screen before the first prompt). A Codex or agy pane counts once its input box shows, recorded idle (neither runs
+wait until its agent's first hook registers it. A Codex or agy pane counts once its input box shows, recorded idle (neither runs
 a hook before its first turn; Codex only when a hooks.json (in the CODEX_HOME of tmux's default shell, else ~/.codex, or in a trusted project's .codex)
 runs dev state --codex on UserPromptSubmit and Stop and Codex trusts those hooks,
 else no state: send with plain prompt and read); dev confirms agy's trust dialog only in a worktree this start made, and leaves any other
@@ -473,7 +472,7 @@ session's worker.
 
 --model and --effort start a new session's Claude (or agy) with them (list --json and get --json show them, and
 a Claude keeps them when dev restarts it); agy's --model must be one agy models lists. With an existing session
-they are an error unless they equal what it was started with, and with --agent grok always. With --agent codex
+they are an error unless they equal what it was started with. With --agent codex
 they start codex with -m and -c model_reasoning_effort= (efforts: ` + strings.Join(agent.CodexEfforts, ", ") + `);
 --model must be one codex debug models lists, and --effort one that model takes (a new Codex session's --effort
 needs --model).
@@ -514,8 +513,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if from == "" && len(args) == 0 {
 				return errors.New("requires <project> [worktree], or --from <worker>")
 			}
-			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Grok, agent.Agy}, agentCmd) {
-				return fmt.Errorf("unknown --agent %q, want claude, codex, grok or agy", agentCmd)
+			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Agy}, agentCmd) {
+				return fmt.Errorf("unknown --agent %q, want claude, codex or agy", agentCmd)
 			}
 			if cmd.Flags().Changed("kind") && kind == "" {
 				return fmt.Errorf("--kind needs a kind: %s", kindList())
@@ -533,9 +532,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			// The flags as given, before --kind fills them from its row
 			if err := checkStart(cmd, start, efforts); err != nil {
-				return err
-			}
-			if err := checkStartAgentFlags(agentCmd, start); err != nil {
 				return err
 			}
 			if from != "" {
@@ -580,9 +576,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
 				if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
 					return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
-				}
-				if err := checkStartAgentFlags(agentCmd, start); err != nil {
-					return err
 				}
 			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
 				return err
@@ -690,7 +683,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
-	cmd.Flags().StringVar(&agentCmd, "agent", agent.Claude, "agent a new session starts: claude, codex, grok or agy")
+	cmd.Flags().StringVar(&agentCmd, "agent", agent.Claude, "agent a new session starts: claude, codex or agy")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
@@ -700,13 +693,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
 	return cmd
-}
-
-func checkStartAgentFlags(agentCmd string, start agent.Start) error {
-	if start != (agent.Start{}) && agentCmd != agent.Claude && agentCmd != agent.Codex && agentCmd != agent.Agy {
-		return fmt.Errorf("--model and --effort only apply to Claude, Codex and agy, not --agent %s", agentCmd)
-	}
-	return nil
 }
 
 // checkAgyModel refuses a --model that agy models doesn't list within timeout: agy would start on its stored
@@ -883,7 +869,7 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 }
 
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
-// keeping its worktree, and a fresh agent (Claude, Codex, agy, or Grok) started in it under the same name, with the
+// keeping its worktree, and a fresh agent (Claude, Codex or agy) started in it under the same name, with the
 // worker's to do items.
 func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, agentChanged, noQuota bool, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
 	c := tmux.New()
@@ -928,9 +914,6 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
 			return err
 		}
-	}
-	if err := checkStartAgentFlags(agentCmd, start); err != nil {
-		return err
 	}
 	// Validate target agent flags before TakeOver kills the worker session.
 	switch agentCmd {

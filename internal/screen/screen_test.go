@@ -76,8 +76,8 @@ func TestClaudeDialogGolden(t *testing.T) {
 	}
 }
 
-// No dialog (Claude's questions, permissions and trust prompt, Codex's and Grok's menus) reads
-// as Claude's input box, as a prompt would answer it; nor do Codex's and Grok's other screens.
+// No dialog (Claude's questions, permissions and trust prompt, Codex's menus) reads
+// as Claude's input box, as a prompt would answer it; nor do Codex's and agy's other screens.
 func TestClaudeStateDialogs(t *testing.T) {
 	files, err := filepath.Glob("../herd/testdata/*.txt")
 	if err != nil || len(files) == 0 {
@@ -235,11 +235,11 @@ func TestSnapshot(t *testing.T) {
 	if Snapshot("⎿  Running… (59s)\n") != Snapshot("⎿  Running… (1m 0s)\n") {
 		t.Error("a timer gaining a unit counted")
 	}
-	grok := golden(t, "../herd/testdata/grok-working.txt")
-	if Snapshot(grok) != Snapshot(strings.NewReplacer("⠧", "⠦", "⇣25.6k", "⇣31.2k").Replace(grok)) {
-		t.Error("Grok's spinner frame counted")
+	agy := golden(t, "../herd/testdata/agy-working.txt")
+	if Snapshot(agy) != Snapshot(strings.ReplaceAll(agy, "⣷", "⠦")) {
+		t.Error("agy spinner frame counted")
 	}
-	// Without Claude's box (Codex, Grok) the timers still don't count
+	// Without Claude's box (Codex) the timers still don't count
 	if Snapshot("• Working (5m 03s • esc to interrupt)\n› ") != Snapshot("• Working (12m 40s • esc to interrupt)\n› ") {
 		t.Error("Codex timer counted")
 	}

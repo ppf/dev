@@ -97,7 +97,7 @@ func TestRecord(t *testing.T) {
 		{"a decision starts its own stretch", Waiting, Session{}, "set-option -pF -t %1 @agent_since 100 ; set-option -p -t %1 @agent_active 100 ; set-option -p -t %1 @agent_state waiting ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_waiting_for permission_prompt" + noSocket + noSession},
 		{"clear unsets everything but the ended conversation", Clear, Session{"s", "/t/s.jsonl"},
-			"set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_prompt_id ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid" +
+			"set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid" +
 				" ; set-option -p -t %1 @agent_ended_session s ; set-option -p -t %1 @agent_ended_transcript /t/s.jsonl" + noSession},
 	}
 	for _, tt := range tests {
@@ -261,22 +261,21 @@ func TestDetect(t *testing.T) {
 		{"crash leftover in lazygit", []Pane{{Window: 1, ID: "%2", Command: "lazygit", State: Working, StateCmd: "2.1.3"}}, "%0", "", "", ""},
 		{"nvim without hook", []Pane{{Window: 1, ID: "%2", Command: "nvim"}}, "%0", "", "", ""},
 		{"shell without hook", []Pane{{Window: 1, ID: "%2", Command: "zsh"}}, "%0", "", "", ""},
+		{"grok is a plain pane", []Pane{{Window: 1, ID: "%5", Command: "grok"}}, "%0", "", "", ""},
+		{"old grok hook state is ignored", []Pane{{Window: 1, ID: "%5", Command: "grok-1.0.62-mac", State: Waiting, StateCmd: "grok-1.0.62-mac"}}, "%0", "", "", ""},
 		{"codex", []Pane{{Window: 1, ID: "%3", Command: "codex", State: Working}}, "%0", "%3", "Codex", ""},
 		{"codex with matching state", []Pane{{Window: 1, ID: "%3", Command: "codex", State: Idle, StateCmd: "codex"}}, "%0", "%3", "Codex", Idle},
 		{"codex with stale state", []Pane{{Window: 1, ID: "%3", Command: "codex-aarch64", State: Idle, StateCmd: "2.1.3"}}, "%0", "%3", "Codex", ""},
 		{"codexx is not codex", []Pane{{Window: 1, ID: "%3", Command: "codexx"}}, "%0", "", "", ""},
 		{"claude beats earlier codex", []Pane{{Window: 1, ID: "%3", Command: "codex"}, claude}, "%0", "%2", "Claude", Waiting},
-		{"grok", []Pane{{Window: 1, ID: "%5", Command: "grok-1.0.62-mac", State: Waiting, StateCmd: "grok-1.0.62-mac"}}, "%0", "%5", "Grok", Waiting},
-		{"grok without hook", []Pane{{Window: 1, ID: "%5", Command: "grok"}}, "%0", "%5", "Grok", ""},
-		{"claude beats earlier grok", []Pane{{Window: 1, ID: "%5", Command: "grok"}, claude}, "%0", "%2", "Claude", Waiting},
-		{"grok beats earlier codex", []Pane{{Window: 1, ID: "%3", Command: "codex"}, {Window: 1, ID: "%5", Command: "grok"}}, "%0", "%5", "Grok", ""},
-		{"grokky is not grok", []Pane{{Window: 1, ID: "%5", Command: "grokky"}}, "%0", "", "", ""},
 		{"first codex wins", []Pane{{Window: 1, ID: "%3", Command: "codex"}, {Window: 1, ID: "%4", Command: "codex"}}, "%0", "%3", "Codex", ""},
 		{"agy", []Pane{{Window: 1, ID: "%6", Command: "agy", State: Working, StateCmd: "agy"}}, "%0", "%6", "Agy", Working},
 		{"agy without hook", []Pane{{Window: 1, ID: "%6", Command: "agy"}}, "%0", "%6", "Agy", ""},
 		{"claude beats earlier agy", []Pane{{Window: 1, ID: "%6", Command: "agy"}, claude}, "%0", "%2", "Claude", Waiting},
 		{"agy beats earlier codex", []Pane{{Window: 1, ID: "%3", Command: "codex"}, {Window: 1, ID: "%6", Command: "agy"}}, "%0", "%6", "Agy", ""},
-		{"grok beats earlier agy", []Pane{{Window: 1, ID: "%6", Command: "agy"}, {Window: 1, ID: "%5", Command: "grok"}}, "%0", "%5", "Grok", ""},
+		{"agy beats later codex", []Pane{{Window: 1, ID: "%6", Command: "agy"}, {Window: 1, ID: "%3", Command: "codex"}}, "%0", "%6", "Agy", ""},
+		{"first agy wins", []Pane{{Window: 1, ID: "%6", Command: "agy"}, {Window: 1, ID: "%7", Command: "agy"}}, "%0", "%6", "Agy", ""},
+		{"claude beats both earlier agents", []Pane{{Window: 1, ID: "%3", Command: "codex"}, {Window: 1, ID: "%6", Command: "agy"}, claude}, "%0", "%2", "Claude", Waiting},
 		{"agyx is not agy", []Pane{{Window: 1, ID: "%6", Command: "agyx"}}, "%0", "", "", ""},
 	}
 	for _, tt := range tests {
@@ -412,27 +411,6 @@ func TestAgyModels(t *testing.T) {
 	}
 }
 
-func TestGrokSkip(t *testing.T) {
-	for input, want := range map[string]bool{
-		`{"hook_event_name":"PostToolUse"}`:                                                              false,
-		`{"hook_event_name":"PostToolUse","subagentType":"explore"}`:                                     true,
-		`{"hook_event_name":"StopCancelled","subagentType":""}`:                                          true,
-		`{"hook_event_name":"Stop","reason":"end_turn","subagentType":"x"}`:                              true,
-		`{"hook_event_name":"Notification","notification_type":"permission_prompt","subagentType":"x"}`:  false,
-		`{"hook_event_name":"Notification","notification_type":"idle_prompt","subagentType":"x"}`:        true,
-		`{"hook_event_name":"Notification","notification_type":"elicitation_dialog","subagentType":"x"}`: false,
-		`{"hook_event_name":"Stop","reason":"end_turn"}`:                                                 false,
-		`{"hook_event_name":"Stop","reason":"session_end"}`:                                              true,
-		`{"hook_event_name":"Stop"}`:                                                                     true,
-		`{"hook_event_name":"StopCancelled","reason":"user_interrupt"}`:                                  false,
-		`{`: false,
-	} {
-		if got := GrokSkip([]byte(input)); got != want {
-			t.Errorf("GrokSkip(%s) = %v, want %v", input, got, want)
-		}
-	}
-}
-
 func TestBackgrounded(t *testing.T) {
 	// A real Claude 2.1.302 Stop, paths trimmed: a subagent and a shell started with run_in_background
 	captured := `{"session_id":"859a43b1","hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"launched",` +
@@ -478,57 +456,12 @@ func TestTaskEnded(t *testing.T) {
 	}
 }
 
-func TestGrokStale(t *testing.T) {
-	tests := []struct {
-		name    string
-		hook    Hook
-		current string
-		want    bool
-	}{
-		{"own turn", Hook{Event: "Stop", PromptID: "p2"}, "p2\n", false},
-		{"earlier turn cancelled", Hook{Event: "StopCancelled", PromptID: "p1"}, "p2\n", true},
-		{"earlier turn failed", Hook{Event: "StopFailure", PromptID: "p1"}, "p2\n", true},
-		{"earlier turn stopped", Hook{Event: "Stop", PromptID: "p1"}, "p2\n", true},
-		{"turn end without a prompt id", Hook{Event: "Stop"}, "", false},
-		{"pane has no prompt id", Hook{Event: "StopCancelled", PromptID: "p1"}, "\n", false},
-		{"not a turn end", Hook{Event: "Notification", PromptID: "p1"}, "", false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var calls []string
-			c := tmux.NewFake(func(args []string) (string, error) {
-				calls = append(calls, strings.Join(args, " "))
-				return tt.current, nil
-			})
-			got, err := GrokStale(c, "%1", tt.hook)
-			if err != nil || got != tt.want {
-				t.Errorf("GrokStale = %v, %v; want %v", got, err, tt.want)
-			}
-			// No current id given: the event alone decides, without a tmux call
-			want := []string{"display-message -t %1 -p #{@agent_prompt_id}"}
-			if tt.current == "" {
-				want = nil
-			}
-			if !slices.Equal(calls, want) {
-				t.Errorf("calls = %q, want %q", calls, want)
-			}
-		})
-	}
-	t.Run("tmux error", func(t *testing.T) {
-		c := tmux.NewFake(func([]string) (string, error) { return "", errors.New("no server") })
-		if got, err := GrokStale(c, "%1", Hook{Event: "Stop", PromptID: "p1"}); err == nil || got {
-			t.Errorf("GrokStale = %v, %v; want an error", got, err)
-		}
-	})
-}
-
 func TestParseHook(t *testing.T) {
 	for input, want := range map[string]Hook{
 		`{"hook_event_name":"UserPromptSubmit"}`:                                                                         {Event: "UserPromptSubmit"},
 		`{"hook_event_name":"Notification","notification_type":"idle_prompt"}`:                                           {Event: "Notification", NotificationType: IdlePrompt},
 		`{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"gh pr create","description":"d"}}`: prHook("PostToolUse", "gh pr create"),
 		`{"hook_event_name":"PermissionRequest","tool_name":"apply_patch","tool_input":"*** Begin Patch"}`:               {Event: "PermissionRequest"},
-		`{"hook_event_name":"StopCancelled","promptId":"p1"}`:                                                            {Event: "StopCancelled", PromptID: "p1"},
 		`{}`: {},
 		`{`:  {},
 	} {
@@ -557,9 +490,6 @@ func TestRecordHook(t *testing.T) {
 		{"state", Working, Hook{Event: "PostToolUse"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"prompt counted", Working, Hook{Event: "UserPromptSubmit"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command} ; " +
 			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1}"},
-		{"grok prompt records its id", Working, Hook{Event: "UserPromptSubmit", PromptID: "p1"}, "set-option -p -t %1 @agent_state working ; " +
-			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1} ; " +
-			"set-option -p -t %1 @agent_prompt_id p1"},
 		{"a turn's end clears the question", Idle, Hook{Event: "Stop"}, "set-option -p -t %1 @agent_state idle ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"waiting records why", Waiting, Hook{Event: "Notification", NotificationType: "permission_prompt"}, "set-option -p -t %1 @agent_state waiting ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_waiting_for permission_prompt"},
@@ -582,7 +512,7 @@ func TestRecordHook(t *testing.T) {
 		{"gh pr edit leaves it", Working, prHook("PostToolUse", "gh pr edit --title x"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"gh pr view leaves it", Working, prHook("PostToolUse", "gh pr view --json state"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"a failed gh pr create leaves it", Working, prHook("PostToolUseFailure", "gh pr create"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
-		{"clear keeps the count", Clear, Hook{}, "set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_prompt_id ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid"},
+		{"clear keeps the count", Clear, Hook{}, "set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid"},
 		{"socket, pid and mode recorded", Working, Hook{Event: "PostToolUse", PermissionMode: "auto", Socket: "/tmp/cc-socks/1.sock", PID: "42"}, "set-option -p -t %1 @agent_state working ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_socket /tmp/cc-socks/1.sock ; set-option -p -t %1 @agent_pid 42 ; set-option -p -t %1 @agent_mode auto"},
 		{"a notification keeps the mode", Waiting, Hook{Event: "Notification", NotificationType: "idle_prompt", Socket: "/s"}, "set-option -p -t %1 @agent_state waiting ; " +
