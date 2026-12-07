@@ -381,6 +381,7 @@ func health(ap netip.AddrPort, timeout time.Duration) (string, bool) {
 
 // Unpair drops the session of device, or every session when device is "", and returns the devices dropped.
 func Unpair(dir, device string) ([]string, error) {
+	stored := device // as listed: one paired on loopback may be longer than deviceName's cut
 	if device != "" {
 		if device = deviceName(device); device == "" {
 			return nil, errors.New("the device name is blank")
@@ -398,7 +399,7 @@ func Unpair(dir, device string) ([]string, error) {
 	var kept []session
 	var dropped []string
 	for _, s := range sessions {
-		if device == "" || s.Device == device {
+		if device == "" || s.Device == device || s.Device == stored {
 			dropped = append(dropped, s.Device)
 		} else {
 			kept = append(kept, s)

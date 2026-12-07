@@ -294,7 +294,7 @@ func pairMessage(live []serve.Running, code string, hint func() string) string {
 	if len(mac) > 0 {
 		where = append(where, strings.Join(mac, " or ")+" in a browser on this Mac")
 	}
-	msg := fmt.Sprintf("open %s\nand enter the code %s (valid %d minutes, once)\n", strings.Join(where, ", or "), code, int(serve.CodeTTL.Minutes()))
+	msg := fmt.Sprintf("open %s\nand enter the code %s (valid %d minutes, once; a browser paired already takes it on /manager)\n", strings.Join(where, ", or "), code, int(serve.CodeTTL.Minutes()))
 	if len(phone) == 0 {
 		msg += "A phone can't reach it: " + hint() + "\n"
 	}

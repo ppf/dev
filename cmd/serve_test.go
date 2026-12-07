@@ -197,7 +197,7 @@ func TestServePair(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, _, err := execute(t, "", args...)
-		loop := regexp.MustCompile(`^open ` + regexp.QuoteMeta(srv.URL) + `/ in a browser on this Mac\nand enter the code \d{4} \d{4} \(valid 5 minutes, once\)\nA phone can't reach it: .+\n$`)
+		loop := regexp.MustCompile(`^open ` + regexp.QuoteMeta(srv.URL) + `/ in a browser on this Mac\nand enter the code \d{4} \d{4} \(valid 5 minutes, once; a browser paired already takes it on /manager\)\nA phone can't reach it: .+\n$`)
 		if err != nil || !loop.MatchString(out) {
 			t.Errorf("%v on loopback: %q %v", args, out, err)
 		}
@@ -294,9 +294,9 @@ func TestPairMessage(t *testing.T) {
 		addrs []string
 		want  string
 	}{
-		{[]string{"100.64.0.2:8417", "192.168.1.9:8417"}, "open http://100.64.0.2:8417/ or http://192.168.1.9:8417/ on the phone\nand enter the code 1234 5678 (valid 5 minutes, once)\n"},
-		{[]string{"100.64.0.2:8417", "127.0.0.1:8417"}, "open http://100.64.0.2:8417/ on the phone, or http://127.0.0.1:8417/ in a browser on this Mac\nand enter the code 1234 5678 (valid 5 minutes, once)\n"},
-		{[]string{"[::1]:8417"}, "open http://[::1]:8417/ in a browser on this Mac\nand enter the code 1234 5678 (valid 5 minutes, once)\nA phone can't reach it: HINT\n"},
+		{[]string{"100.64.0.2:8417", "192.168.1.9:8417"}, "open http://100.64.0.2:8417/ or http://192.168.1.9:8417/ on the phone\nand enter the code 1234 5678 (valid 5 minutes, once; a browser paired already takes it on /manager)\n"},
+		{[]string{"100.64.0.2:8417", "127.0.0.1:8417"}, "open http://100.64.0.2:8417/ on the phone, or http://127.0.0.1:8417/ in a browser on this Mac\nand enter the code 1234 5678 (valid 5 minutes, once; a browser paired already takes it on /manager)\n"},
+		{[]string{"[::1]:8417"}, "open http://[::1]:8417/ in a browser on this Mac\nand enter the code 1234 5678 (valid 5 minutes, once; a browser paired already takes it on /manager)\nA phone can't reach it: HINT\n"},
 	} {
 		var live []serve.Running
 		for _, a := range tc.addrs {

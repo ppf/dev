@@ -165,6 +165,10 @@ func TestPairLoopbackKeepsPhone(t *testing.T) {
 	if want := []string{"iPhone", "iPhone (127.0.0.1:8417)", "iPhone (127.0.0.1:9000)", strings.Repeat("é", 40) + " (127.0.0.1:8417)"}; !slices.Equal(got, want) {
 		t.Errorf("paired %q, want %q", got, want)
 	}
+	long := strings.Repeat("é", 40) + " (127.0.0.1:8417)"
+	if dropped, err := Unpair(dir, long); err != nil || !slices.Equal(dropped, []string{long}) {
+		t.Errorf("unpair of a long name: %q %v", dropped, err)
+	}
 }
 
 // A code pairs once: the cookie reads the board, the files are 0600 and hold no secret.
