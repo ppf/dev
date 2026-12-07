@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/config"
 )
 
 // The manager relays the user's answer with --via manager: only from its coordinator pane, only from their pick in its
@@ -141,7 +143,7 @@ func TestTodoAnswerViaManager(t *testing.T) {
 			t.Errorf("❌ #%s %s from the pick: %v %q, want %q", tt.n, tt.option, err, stderr, tt.want)
 		}
 	}
-	if out, stderr, err := answer("2", "1", "Rebase #150?"); err != nil || out != "#2 answered, received by boss-a\n" {
+	if out, stderr, err := answer("2", "1", "Rebase #150?"); err != nil || out != "#2 answered, received by boss-a (in its inbox, not read yet)\n" {
 		t.Fatalf("❌ answer via manager from a pick: %q %v %s", out, err, stderr)
 	}
 	// boss-a, still busy with the first answer's paste, gets it through its Stop hook
@@ -189,5 +191,23 @@ func TestTodoAnswerViaManager(t *testing.T) {
 	out, _, err = dev(user, "", "todo", "--all")
 	if err != nil || !strings.Contains(out, "boss-a\t4\t☐\tRelease?") || !strings.Contains(out, "boss-b\t⚠ list not read: ") {
 		t.Errorf("❌ --all with boss-b broken = %q, %v", out, err)
+	}
+
+	// A closed boss's answer that can't be kept leaves the item open, to be asked again
+	time.Sleep(1100 * time.Millisecond)
+	ask("boss-a #4: Release?", `,"answers":{"boss-a #4: Release?":"Now"}`)
+	s.T("kill-session", "-t", "=boss-a")
+	pending := filepath.Join(state, "dev", "inbox", "pending-boss-a-"+config.ServerKey(s.T("display", "-p", "#{socket_path}"))+".json")
+	writeFile(t, pending, "{")
+	if _, stderr, err := answer("4", "Now", "Release?"); err == nil || !strings.Contains(stderr, "#4 not answered, it is open again, ask the user again: ") {
+		t.Errorf("❌ an answer that can't be kept: %v %q", err, stderr)
+	}
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1100 * time.Millisecond)
+	ask("boss-a #4: Release?", `,"answers":{"boss-a #4: Release?":"Now"}`)
+	if out, stderr, err := answer("4", "Now", "Release?"); err != nil || out != "#4 answered, received by boss-a (it is closed: it gets it at its next start)\n" {
+		t.Errorf("❌ the fresh pick relayed: %q %v %s", out, err, stderr)
 	}
 }

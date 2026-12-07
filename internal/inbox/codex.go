@@ -36,7 +36,7 @@ const OptCodexSaved = "@dev_codex_saved"
 const maxSends = 3
 
 // maxSeen is how many ids of batches a Codex coordinator got the inbox keeps (Repeated).
-const maxSeen = 20
+const maxSeen = 200
 
 // queueTimeout bounds a codex queue, which runs in the previews' Watch or a worker's hook.
 const queueTimeout = 20 * time.Second
@@ -149,6 +149,12 @@ func (b Box) unsendIf(match func(*flight) bool) error {
 	})
 }
 
+// resending reports a batch in flight that ExpireCodex marked to be queued again.
+func (b Box) resending() (bool, error) {
+	s, err := b.locked()
+	return s.InFlight != nil && s.InFlight.Resend, err
+}
+
 // attempt is one queue of a Codex batch: its id, text and count of sends with it.
 type attempt struct {
 	ID, Text string
@@ -185,7 +191,7 @@ func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err 
 		s.Seq++
 		id := fmt.Sprintf("b%d", s.Seq)
 		q = attempt{ID: id, Text: codexText(bt, id), Sends: 1}
-		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, At: now.Unix(), ID: id, Text: q.Text, Sends: 1}
+		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix(), ID: id, Text: q.Text, Sends: 1}
 		return nil
 	})
 	return q, paste, err

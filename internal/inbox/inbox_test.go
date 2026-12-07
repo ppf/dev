@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -185,7 +188,7 @@ func TestAddCaps(t *testing.T) {
 		_, _ = b.Add(note("w", strings.Repeat("x", i+1)), time.Time{})
 	}
 	bt, _ := b.Take()
-	if len(bt.Notes) != maxNotes || bt.Dropped != 3 || !strings.HasSuffix(bt.String(), "(3 older update(s) dropped: run dev agent list --mine and dev agent messages)") {
+	if len(bt.Notes) != maxNotes || bt.Dropped != 3 || !strings.Contains(bt.String(), "\n(3 older update(s) dropped, kept in ") {
 		t.Errorf("got %d notes, %d dropped", len(bt.Notes), bt.Dropped)
 	}
 }
@@ -1020,7 +1023,7 @@ func TestDue(t *testing.T) {
 	}
 	_, _ = b.Add(Note{Worker: "a", Kind: Context, Text: "85% used", Key: "1"}, now)
 	_, _ = b.Add(Note{Worker: "x", Kind: Message, Text: "fyi", Key: "m1", Quiet: true}, now)
-	if pending, _ := b.Pending(); pending || due(now.Add(time.Hour), true) || due(now, false) {
+	if pending, err := b.Pending(); err != nil || pending || due(now.Add(time.Hour), true) || due(now, false) {
 		t.Error("quiet notes are pending or due")
 	}
 	// The takes check it under their lock: a prompt may have taken the due notes since
@@ -1031,7 +1034,7 @@ func TestDue(t *testing.T) {
 		t.Error("pasted quiet notes alone")
 	}
 	_, _ = b.Add(note("b", "done"), now)
-	if pending, _ := b.Pending(); !pending {
+	if pending, err := b.Pending(); err != nil || !pending {
 		t.Error("finished note isn't pending")
 	}
 	if due(now.Add(collectWindow-time.Second), true) {
@@ -1092,6 +1095,15 @@ func TestTakeAwake(t *testing.T) {
 
 func TestInterim(t *testing.T) {
 	for text, want := range map[string]bool{
+		"unknown, checking by 14:30: https://ci.x/run?id=3": true,
+		"unknown, checking by 14:30: is it https://ci.x/r?": false,
+		"unknown, checking by 14:30. Is CI red?":            false,
+	} {
+		if got := (Msg{ReplyTo: "m1", Text: text}).note().Quiet; got != want {
+			t.Errorf("quiet(%q) = %v", text, got)
+		}
+	}
+	for text, want := range map[string]bool{
 		"unknown, checking by 14:30":                       true,
 		"Unknown — checking by 9:05, will reply in thread": true,
 		"**Unknown** yet, checking by 09:05":               true,
@@ -1132,15 +1144,225 @@ func TestParseCollect(t *testing.T) {
 	}
 }
 
-// An inbox full only with quiet notes along isn't due: the cap drops those first.
-func TestDueFullOfQuiet(t *testing.T) {
+// A full inbox is due at once when any note in it wakes the coordinator, quiet ones along or not; all quiet, never.
+func TestDueFull(t *testing.T) {
+	now := time.Unix(1000, 0)
+	for _, tt := range []struct {
+		quiet int
+		want  bool
+	}{{0, true}, {1, true}, {maxNotes - 1, true}, {maxNotes, false}} {
+		b := testBox(t)
+		for i := range maxNotes {
+			if _, err := b.Add(Note{Worker: "x", Kind: Message, Text: "m", Key: strconv.Itoa(i), Quiet: i < tt.quiet}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if due, err := b.Due(now, true); err != nil || due != tt.want {
+			t.Errorf("full with %d quiet: due %v, %v; want %v", tt.quiet, due, err, tt.want)
+		}
+	}
+}
+
+// The notes a full inbox drops are kept in a file their batch names, the next ones after them.
+func TestDroppedKept(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
-	for i := range maxNotes - 1 {
-		_, _ = b.Add(Note{Worker: "x", Kind: Message, Text: "fyi", Key: "m" + strconv.Itoa(i), Quiet: true}, now)
+	for i := range maxNotes + 2 {
+		if _, err := b.Add(note("w"+strconv.Itoa(i), "done "+strconv.Itoa(i)), now); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_, _ = b.Add(note("a", "done"), now)
-	if due, _ := b.Due(now, true); due {
-		t.Error("due inside the window with quiet notes to drop")
+	bt, err := b.Take()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\n(2 older update(s) dropped, kept in " + b.droppedPath() + " (the newest last): run dev agent list --mine"; !strings.Contains(bt.String(), want) {
+		t.Errorf("batch %q, want %q in it", bt, want)
+	}
+	data, err := os.ReadFile(b.droppedPath())
+	if at := now.Format("2006-01-02 15:04 "); err != nil || string(data) != at+"w0 finished: done 0\n"+at+"w1 finished: done 1\n" {
+		t.Errorf("dropped file %q, %v", data, err)
+	}
+	// A batch put back still names it, also over the socket, where its prompt must read as sent
+	if err := b.Restore(bt); err != nil {
+		t.Fatal(err)
+	}
+	sent, _, err := b.TakeForSend(now, false)
+	if err != nil || sent.DroppedIn != b.droppedPath() {
+		t.Fatalf("sent %+v, %v", sent, err)
+	}
+	if err := b.Arrived(sent.Message(), now); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := b.Pending(); err != nil || pending {
+		t.Errorf("still in flight after it arrived: %v, %v", pending, err)
+	}
+}
+
+// Files of whole notes older than keepNotes go unless an open item of a list names them; none go when a list isn't read.
+func TestPruneNotes(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	b, err := Open("/tmp/tmux-1/default", "$1-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(b.notesDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	for name, age := range map[string]time.Duration{"old.txt": keepNotes + time.Hour, "named.txt": keepNotes + time.Hour, "young.txt": keepNotes - time.Hour} {
+		path := filepath.Join(b.notesDir(), name)
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := func() string {
+		t.Helper()
+		entries, err := os.ReadDir(b.notesDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return strings.Join(names, " ")
+	}
+	lists := filepath.Join(filepath.Dir(filepath.Dir(b.path)), "todo")
+	unread := filepath.Join(lists, "unread.json")
+	if err := os.MkdirAll(unread, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.pruneNotes(now); err == nil || left() != "named.txt old.txt young.txt" {
+		t.Errorf("a list not read: %v, left %s", err, left())
+	}
+	if err := os.Remove(unread); err != nil {
+		t.Fatal(err)
+	}
+	l, err := todo.Desktop("local_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.Add(todo.Item{Text: "Read it", Details: "in " + filepath.Join(b.notesDir(), "named.txt")}, now); err != nil {
+		t.Fatal(err)
+	}
+	// One written while the prune waits for the notes' lock stays
+	lock, err := b.lockNotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned := make(chan error)
+	go func() { pruned <- b.pruneNotes(now) }()
+	time.Sleep(100 * time.Millisecond)
+	old := filepath.Join(b.notesDir(), "old.txt")
+	if err := errors.Join(os.Chtimes(old, now, now), lock.Close(), <-pruned); err != nil || left() != "named.txt old.txt young.txt" {
+		t.Errorf("written meanwhile: %v, left %s", err, left())
+	}
+	if err := os.Chtimes(old, now.Add(-2*keepNotes), now.Add(-2*keepNotes)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.pruneNotes(now); err != nil || left() != "named.txt young.txt" {
+		t.Errorf("%v, left %s", err, left())
+	}
+}
+
+// A file path in a note is quoted only when a shell needs it.
+func TestSpillPathQuoted(t *testing.T) {
+	for dir, quote := range map[string]string{"plain": "", "with space": "'"} {
+		b := Box{path: filepath.Join(t.TempDir(), dir, "box.json")}
+		got, err := b.spill(Note{Worker: "w", Kind: Finished, Text: strings.Repeat("x", maxFinished+1)})
+		if err != nil || !strings.Contains(got, "characters: "+quote+b.notesDir()) || !strings.HasSuffix(got, ".txt"+quote+")") {
+			t.Errorf("%s: %q, %v", dir, got[maxFinished:], err)
+		}
+	}
+}
+
+// A message dropped by an inbox full of answers stays a message sent, its receipt naming the file that has it.
+func TestPlaceDropped(t *testing.T) {
+	b := Boss{Name: "boss-a", Box: testBox(t)}
+	gone := errors.New("no session")
+	c := tmux.NewFake(func([]string) (string, error) { return "", gone })
+	for i := range maxNotes {
+		if _, err := b.Box.Add(Answer(i, "q", "a"), time.Unix(1000, 0)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := Msg{ID: "m1", From: "boss-b", To: "boss-a", Text: "hello"}.Deliver(c, control.RealClock, b)
+	if !errors.Is(err, gone) || !f.Queued || f.Waits != "" || f.Dropped != b.Box.droppedPath() {
+		t.Errorf("Deliver = %+v, %v", f, err)
+	}
+	if got := f.Receipt("sent to boss-a", "boss-a"); !strings.HasPrefix(got, "not in boss-a's inbox, which is full: kept in "+f.Dropped) {
+		t.Errorf("receipt %q", got)
+	}
+	data, err := os.ReadFile(f.Dropped)
+	if err != nil || !strings.HasSuffix(string(data), " message m1 from boss-b: hello\n") {
+		t.Errorf("dropped file %q, %v", data, err)
+	}
+	s, err := b.Box.locked()
+	if err != nil || len(s.Notes) != maxNotes {
+		t.Errorf("%d notes, %v", len(s.Notes), err)
+	}
+}
+
+// An order used stays used after 60 others.
+func TestGoSpentKept(t *testing.T) {
+	b := testBox(t)
+	for i := range 61 {
+		if err := b.ClaimGo(Go{UUID: "u" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.ClaimGo(Go{UUID: "u0"}); err == nil {
+		t.Error("the first order used again")
+	}
+}
+
+// Every note queued by a Watch round or an overrule carries its queue time.
+func TestAddStampsTime(t *testing.T) {
+	now := time.Unix(100000, 0)
+	s := state{Last: map[string]string{}, Workers: map[string]*health{}}
+	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.Workers["w"].ScreenAt = 1
+	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	if len(s.Notes) != 1 || s.Notes[0].Kind != Stuck || s.Notes[0].At != now.Unix() {
+		t.Errorf("stuck note: %+v", s.Notes)
+	}
+	b := Boss{Name: "boss-a", Box: testBox(t)}
+	c := tmux.NewFake(func([]string) (string, error) { return "", errors.New("no session") })
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+	if queued, _ := b.SendOverruled(c, clk, AnswerOverruled(1, "q", "b", "a", todo.DecidedManager), 1, "q"); !queued {
+		t.Fatal("not queued")
+	}
+	if got, err := b.Box.locked(); err != nil || len(got.Notes) != 1 || got.Notes[0].At != now.Unix() {
+		t.Errorf("overrule note: %+v, %v", got.Notes, err)
+	}
+}
+
+// Both writers of the notes directory wait for its lock, which a prune holds from its last look at a file to its removal.
+func TestNotesWritersLock(t *testing.T) {
+	b := testBox(t)
+	for name, write := range map[string]func() error{
+		"whole note": func() error { _, err := b.spill(note("w", strings.Repeat("x", maxFinished+1))); return err },
+		"dropped":    func() error { _, err := b.keepDropped([]Note{note("w", "1")}); return err },
+	} {
+		lock, err := b.lockNotes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrote := make(chan error, 1)
+		go func() { wrote <- write() }()
+		select {
+		case err := <-wrote:
+			t.Errorf("%s: written under another's lock, %v", name, err)
+			_ = lock.Close()
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := errors.Join(lock.Close(), <-wrote); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

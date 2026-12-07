@@ -118,7 +118,7 @@ func doingOf(text string, stop bool) *todo.Doing {
 	return &todo.Doing{Text: text}
 }
 
-// noList is a doing refused before the list was read: no such list.
+// noList is a doing or an answer refused before the list was read: no such list.
 type noList struct{ error }
 
 func (e noList) Unwrap() error { return e.error }

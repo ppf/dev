@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/inbox"
 )
@@ -19,6 +20,7 @@ import (
 // dev agent messages lists every thread.
 func TestBossMessages(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state")) // inbox.Here runs in this process
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
@@ -107,6 +109,16 @@ func TestBossMessages(t *testing.T) {
 		t.Fatalf("reply --more: %s, %v", out, err)
 	}
 
+	// Addressed by its session id, a message is stored under the boss's name
+	id := s.T("display", "-t", "=boss-a:", "-p", "#{session_id}")
+	if out, err := dev(pane[inbox.Manager], "agent", "message", id, "By id", "--kind", "question"); err != nil || !strings.HasPrefix(out, "m7 received by boss-a") {
+		t.Errorf("❌ message by session id: %q, %v", out, err)
+	}
+	// A --fyi waits for its next turn, and says so
+	if out, err := dev(pane["boss-a"], "agent", "message", inbox.Manager, "FYI only", "--fyi"); err != nil || out != "m8 sent to manager (waits for its next turn)\n" {
+		t.Errorf("❌ fyi message: %q, %v", out, err)
+	}
+
 	// - reads the text from stdin, its last newline dropped
 	piped := func(pane, text string, argv ...string) {
 		t.Helper()
@@ -118,12 +130,12 @@ func TestBossMessages(t *testing.T) {
 		}
 	}
 	piped(pane["boss-a"], "From stdin\n", "agent", "message", inbox.Manager, "-")
-	piped(pane[inbox.Manager], "Got it\n", "agent", "reply", "m7", "-", "--kind", "question")
+	piped(pane[inbox.Manager], "Got it\n", "agent", "reply", "m9", "-", "--kind", "question")
 
 	out, err = dev("", "agent", "messages", "--json")
 	var threads []inbox.Thread
-	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 4 || threads[0].State != inbox.ThreadDone || threads[1].State != inbox.ThreadOpen ||
-		threads[2].State != inbox.ThreadDone || threads[3].State != inbox.ThreadDone || len(threads[3].Messages) != 2 ||
+	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 6 || threads[0].State != inbox.ThreadDone || threads[2].Messages[0].To != "boss-a" || threads[3].State != inbox.ThreadOpen ||
+		threads[4].State != inbox.ThreadDone || threads[5].State != inbox.ThreadDone || len(threads[5].Messages) != 2 ||
 		len(threads[0].Messages) != 2 || threads[0].Messages[0].Text != "From stdin" || threads[0].Messages[1].Text != "Got it" {
 		t.Errorf("❌ messages --json = %s, %v", out, err)
 	}
@@ -131,4 +143,29 @@ func TestBossMessages(t *testing.T) {
 	if !strings.Contains(out, "m5 open 2/6 manager → boss-a\n") || !strings.Contains(out, "m1 done 2/6 boss-a → manager\n") {
 		t.Errorf("❌ boss-a's messages = %q", out)
 	}
+
+	// Held for more, a message says when it goes; with a batch on its way, only that it waits
+	s.T("new-session", "-d", "-s", "boss-c", "sleep 600")
+	s.T("set-option", "-t", "=boss-c:", "@dev_herd", "1")
+	resting := s.T("display", "-t", "=boss-c:", "-p", "#{pane_id}")
+	s.T("set-option", "-p", "-t", resting, "@agent_state", "idle", ";", "set-option", "-p", "-t", resting, "@agent_cmd", "sleep")
+	held := func(text string) string {
+		t.Helper()
+		cmd := exec.Command(devBin, "agent", "message", "boss-c", text)
+		cmd.Env = s.scriptEnv("TMUX_PANE="+pane["boss-a"], "DEV_INBOX_COLLECT=1m")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("❌ message to boss-c: %v %s", err, out)
+		}
+		return string(out)
+	}
+	check(t, "held message", held("First"), "m11 sent to boss-c (goes out within a minute)\n")
+	c, ok, err := inbox.Here(s.tmux, resting)
+	if err != nil || !ok {
+		t.Fatalf("❌ no boss-c inbox: %v", err)
+	}
+	if bt, _, err := c.Box.TakeForSend(time.Now(), false); err != nil || len(bt.Notes) != 1 {
+		t.Fatalf("❌ batch on its way: %+v, %v", bt, err)
+	}
+	check(t, "message behind a batch", held("Second"), "m12 sent to boss-c (in its inbox, not read yet)\n")
 }

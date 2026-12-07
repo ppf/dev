@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/bossclear"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -272,6 +273,37 @@ func TestCodexBoss(t *testing.T) {
 	// Idle past the limit with no workers: its manager is offered its close, and can close it
 	waitFor(t, "idle after b2", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	t.Setenv("XDG_STATE_HOME", filepath.Join(d.tmp, "state"))
+	t.Setenv("CODEX_STUB_DIR", stubDir) // Deliver runs the stub's codex queue from this process
+	// A batch gone unseen is queued again without the note on an item ticked since
+	pb, ok, err := inbox.Here(d.tmux, pane)
+	if !ok || err != nil {
+		t.Fatalf("❌ no boss-p inbox: %v", err)
+	}
+	// Off meanwhile, so no round of its previews takes them first. boss-x's list can't be read: its note stays, reported
+	d.T("set-option", "-t", "=boss-p:", "@dev_boss_inbox", "off")
+	unread := filepath.Join(d.tmp, "state", "dev", "todo", config.ServerKey(d.T("display", "-p", "#{socket_path}"))+"-boss-x.json")
+	writeFile(t, unread, "{")
+	for _, n := range []inbox.Note{inbox.UserDoing("boss-p", 99, "gone", "", false, false), inbox.UserDoing("boss-x", 1, "unread", "", false, true), {Worker: "w", Kind: inbox.Finished, Text: "still news", Key: "1"}} {
+		if _, err := pb.Box.Add(n, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q, _, err := pb.Box.TakeForCodex(time.Now(), false); err != nil || !strings.Contains(q.Text, "the user is on #99") {
+		t.Fatalf("❌ first send %q, %v", q.Text, err)
+	}
+	unseen := control.Clock{Now: func() time.Time { return time.Now().Add(6 * time.Minute) }, Sleep: time.Sleep}
+	if err := inbox.Deliver(d.tmux, unseen, pb); err == nil || !strings.Contains(err.Error(), "boss-x.json") {
+		t.Errorf("❌ resend: %v, want the list not read", err)
+	}
+	if err := os.Remove(unread); err != nil {
+		t.Fatal(err)
+	}
+	d.T("set-option", "-u", "-t", "=boss-p:", "@dev_boss_inbox")
+	waitFor(t, "b3 queued again and shown", func() bool { return strings.Contains(read("rollout.jsonl"), "batch b3,") })
+	if q := read("queue"); !strings.Contains(q, "still news") || !strings.Contains(q, "boss-x #1") || strings.Contains(q, "the user is on #99") {
+		t.Errorf("❌ queued again: %s", q)
+	}
+	waitFor(t, "idle after b3", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	d.T("new-session", "-d", "-s", "manager", "sleep 600")
 	d.T("set-option", "-t", "=manager:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-p:", "@dev_started_by", "manager")
 	manager := d.T("display", "-t", "=manager:", "-p", "#{pane_id}")

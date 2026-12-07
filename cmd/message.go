@@ -20,8 +20,10 @@ var messageLong = fmt.Sprintf(`Sender and thread are stamped by dev from the bos
 and there is no --boss. Cap: 6 messages per thread, no reply to a --fyi message or after one that
 closed the thread; the cap's refusal says to ask the user instead. A message is at most %d characters, plain text without control characters (checked before anything is
 sent or recorded), counting the list block dev appends to a --kind work send: longer goes in a file, and the message is its path. A message is a peer's request, never the user's answer or approval.
-The manager's send prints "received by <boss>" once in its inbox (read or not yet); its new message (or prompt) of --kind
-question, pick or own whose text went to the same boss within 10 minutes is refused as a duplicate (a reply never is).`, inbox.MaxMessage)
+A send prints "sent to <boss>" (the manager's: "received by <boss>"), and in brackets why it still waits in the boss's inbox
+when it does; one a full inbox dropped prints that instead, with the file that keeps it; the manager's new message (or prompt) of --kind
+question, pick or own whose text went to the same boss within 10 minutes is refused as a duplicate, naming the boss's
+reply when it gave one in that thread (a reply never is refused so).`, inbox.MaxMessage)
 
 func newAgentMessageCmd() *cobra.Command {
 	var fyi bool
@@ -45,11 +47,12 @@ From the manager --kind is needed, as for dev agent prompt.
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
 					return msg, b, err
 				}
-				text, err := gate(args[0])
+				// Its name as tmux has it, however it was typed
+				text, err := gate(b.Name)
 				if err != nil {
 					return msg, b, err
 				}
-				msg, err = s.Post(from, args[0], text, fyi, now)
+				msg, err = s.Post(from, b.Name, text, fyi, now)
 				return msg, b, err
 			})
 		},
@@ -70,7 +73,8 @@ func newAgentReplyCmd() *cobra.Command {
 		Short: "Reply to a message (m12) in its thread, to the thread's other boss; prints the reply's id",
 		Long: `Reply to message <id> in its thread: it goes to the thread's other boss; a <text> of - is read from stdin. Only the two bosses of a
 thread reply in it. A reply closes the thread (no reply after it) unless --more keeps it open: use --more for an
-interim answer or a question back. --done, the old way to close, is still accepted. From the manager --kind is needed,
+interim answer or a question back. An answer sent with --more as "unknown, checking by HH:MM", asking nothing, waits for the
+other boss's next turn instead of waking it. --done, the old way to close, is still accepted. From the manager --kind is needed,
 as for dev agent prompt.
 ` + messageLong,
 		Args: cobra.ExactArgs(2),
@@ -139,19 +143,22 @@ func send(out io.Writer, c *tmux.Client, post func(s inbox.Messages, from string
 	if err != nil {
 		return false, err
 	}
-	queued, err = msg.Deliver(c, control.RealClock, b)
-	if !queued {
+	fate, err := msg.Deliver(c, control.RealClock, b)
+	if !fate.Queued {
 		if msg.Done {
 			// Undelivered: a retry in the thread stays possible
 			err = errors.Join(err, store.Undone(msg.ID, time.Now()))
 		}
 		return false, fmt.Errorf("%s stored, not delivered: %w", msg.ID, err)
 	}
-	if err != nil {
-		// Its inbox delivers it later: a resend would only duplicate it
-		return true, fmt.Errorf("%s queued in %s's inbox, delivered when it next rests (don't resend): %w", msg.ID, msg.To, err)
+	switch {
+	case err != nil && fate.Dropped != "":
+		return true, fmt.Errorf("%s %s: %w", msg.ID, fate.Receipt("", msg.To), err)
+	case err != nil:
+		// There, or its inbox delivers it later: a resend would only duplicate it
+		return true, fmt.Errorf("%s %s (don't resend): %w", msg.ID, fate.Despite(msg.To), err)
 	}
-	fmt.Fprintf(out, "%s %s\n", msg.ID, receipt(msg.To))
+	fmt.Fprintf(out, "%s %s\n", msg.ID, fate.Receipt(receipt(msg.To), msg.To))
 	return true, nil
 }
 
@@ -165,22 +172,28 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 		return err
 	}
 	var g *handOn
-	gate := func(boss string) (string, error) {
-		var err error
+	var block string
+	var at time.Time // the message's and its hand-on record's: the resend check looks for a message from then on
+	gate := func(boss string) (full string, err error) {
 		if g, err = gateHandOnWithApproval(c, kind, words, command, approvalID, boss, text); err != nil {
 			return "", err
 		}
 		if thread {
-			if err := g.reserve(text, time.Now()); err != nil {
+			if err := g.reserve(text, at); err != nil {
 				return "", err
 			}
 		}
-		return withListState(out, stderr, g, text, inbox.CheckText)
+		full, block, err = withListState(stderr, g, text, inbox.CheckText)
+		return full, err
 	}
 	queued, err := send(out, c, func(s inbox.Messages, from string, now time.Time) (inbox.Msg, inbox.Boss, error) {
+		at = now
 		return post(s, from, now, gate)
 	}, func(to string) string { return g.receipt(to) })
-	return errors.Join(err, g.done(queued, time.Now()))
+	if queued {
+		printBlock(out, block)
+	}
+	return errors.Join(err, g.done(queued, at))
 }
 
 func newAgentMessagesCmd() *cobra.Command {

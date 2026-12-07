@@ -45,7 +45,7 @@ func serverSuffix(socket string) string {
 	if socket == "" || filepath.Base(socket) == "default" {
 		return ""
 	}
-	return "@" + strings.Trim(unsafe.ReplaceAllString(socket, "_"), "_")
+	return "@" + config.ServerKey(socket)
 }
 
 // lastSessionBosses are the bosses with a last-session file for the tmux server at socket in dir, by their files'

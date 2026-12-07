@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/selfreload"
@@ -1150,21 +1151,43 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	// Manager closes, making store accessible via ClosedStore.
 	live = false
 
-	if err := answerOfflineManager(c, sidebar.Manager, 1, "Run deploy now?", "Yes"); err != nil {
-		t.Fatalf("answerOfflineManager #1: %v", err)
+	if err := answerPageWith(c, sidebar.Manager, 1, "Run deploy now?", "Yes", nil); err != nil {
+		t.Fatalf("answerPageWith #1: %v", err)
 	}
 	// Hand-on item must refuse generic pageAnswer (expect=nil) and mismatched SHA, and succeed only with exact expect.
-	if err := answerOfflineManager(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on"); !errors.Is(err, todo.ErrHandOnScope) {
-		t.Fatalf("answerOfflineManager #2 without expect = %v, want ErrHandOnScope", err)
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", nil); !errors.Is(err, todo.ErrHandOnScope) {
+		t.Fatalf("answerPageWith #2 without expect = %v, want ErrHandOnScope", err)
 	}
-	if err := answerOfflineManagerWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}); !errors.Is(err, todo.ErrHandOnSnapshot) {
-		t.Fatalf("answerOfflineManagerWith #2 wrong sha = %v, want ErrHandOnSnapshot", err)
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}); !errors.Is(err, todo.ErrHandOnSnapshot) {
+		t.Fatalf("answerPageWith #2 wrong sha = %v, want ErrHandOnSnapshot", err)
 	}
-	if err := answerOfflineManagerWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}); err != nil {
-		t.Fatalf("answerOfflineManagerWith #2: %v", err)
+	// No approval to issue: the ask is open again
+	dir, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := filepath.Join(dir, "handoffs", config.ServerKey(sock)+".approvals.json")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(approvals), 0o700), os.WriteFile(approvals, []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}); err == nil || !strings.Contains(err.Error(), "#2 not answered, it is open again: issuing its hand-on approval: ") {
+		t.Fatalf("answerPageWith #2 with no approval to issue = %v", err)
+	}
+	if err := os.Remove(approvals); err != nil {
+		t.Fatal(err)
+	}
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}); err != nil {
+		t.Fatalf("answerPageWith #2: %v", err)
 	}
 
-	notes, err := inbox.DrainPendingManagerNotes(sock)
+	drain := func() (notes []inbox.Note, err error) {
+		err = inbox.DrainPending(sock, sidebar.Manager, func(ns []inbox.Note) error {
+			notes = ns
+			return nil
+		})
+		return notes, err
+	}
+	notes, err := drain()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1178,7 +1201,7 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	if len(m) != 2 {
 		t.Fatalf("hand_on offline note missing approval_id: %q", notes[1].Text)
 	}
-	notes2, err := inbox.DrainPendingManagerNotes(sock)
+	notes2, err := drain()
 	if err != nil || len(notes2) != 0 {
 		t.Fatalf("second drain = %v (%v), want empty", notes2, err)
 	}
