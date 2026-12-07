@@ -9,12 +9,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
+
+func TestScreenshotFlag(t *testing.T) {
+	for _, cmd := range []*cobra.Command{newAgentPromptCmd(), newAgentMessageCmd(), newAgentReplyCmd()} {
+		if cmd.Flags().Lookup("screenshot") == nil {
+			t.Errorf("%s is missing --screenshot", cmd.Name())
+		}
+	}
+	for _, tt := range []struct{ kind, goWords, command, approval, want string }{
+		{inbox.KindQuestion, "", "", "", "--screenshot goes with --kind work"},
+		{inbox.KindWork, "go", "", "", "--screenshot cannot be combined"},
+		{inbox.KindWork, "", "go", "", "--screenshot cannot be combined"},
+		{inbox.KindWork, "", "", "id", "--screenshot cannot be combined"},
+	} {
+		if _, err := gateHandOnWithApproval(nil, tt.kind, tt.goWords, tt.command, tt.approval, "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("screenshot flag combination %+v returned %v", tt, err)
+		}
+	}
+}
 
 // --kind work passes only on a pick of "Hand it on" for one question naming the boss and the brief's first line.
 func TestHandOnPick(t *testing.T) {
@@ -271,30 +291,30 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 	}
 
 	// Flag combinations rejected cleanly.
-	if _, err := gateHandOnWithApproval(c, inbox.KindQuestion, "", "", appr.ID, "boss-dev", brief); err == nil || !strings.Contains(err.Error(), "--approval goes with --kind work") {
+	if _, err := gateHandOnWithApproval(c, inbox.KindQuestion, "", "", appr.ID, "boss-dev", brief, false); err == nil || !strings.Contains(err.Error(), "--approval goes with --kind work") {
 		t.Fatalf("wrong kind err = %v", err)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "yes", "", appr.ID, "boss-dev", brief); err == nil || !strings.Contains(err.Error(), "--approval cannot be combined") {
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "yes", "", appr.ID, "boss-dev", brief, false); err == nil || !strings.Contains(err.Error(), "--approval cannot be combined") {
 		t.Fatalf("combined flags err = %v", err)
 	}
 
 	// Mismatched brief or boss fails and does not spend approval.
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief+" edited"); err == nil {
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief+" edited", false); err == nil {
 		t.Fatal("mismatched brief should fail")
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-api", brief); err == nil {
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-api", brief, false); err == nil {
 		t.Fatal("mismatched boss should fail")
 	}
 
 	// Matching approval succeeds once and refuses replay.
-	g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief)
+	g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief, false)
 	if err != nil {
 		t.Fatalf("gateHandOnWithApproval valid: %v", err)
 	}
 	if g == nil || g.approvalID != appr.ID {
 		t.Fatalf("unexpected handOn = %+v", g)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief); err == nil {
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief, false); err == nil {
 		t.Fatal("approval replay should be refused")
 	}
 
@@ -302,10 +322,10 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 	if _, _, err := inbox.BeginUserSend(sock, "web-1", "s1", appCmd, todo.ViaPage, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, appCmd, "", "", "boss-dev", "Please "+appCmd); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, appCmd, "", "", "boss-dev", "Please "+appCmd, false); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
 		t.Fatalf("--go from app send err = %v, want web composer refusal", err)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", appCmd, "", "boss-dev", "Please "+appCmd); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", appCmd, "", "boss-dev", "Please "+appCmd, false); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
 		t.Fatalf("--command from app send err = %v, want web composer refusal", err)
 	}
 }

@@ -124,7 +124,7 @@ func TestMessageReplyReachText(t *testing.T) {
 		t.Errorf("reply too long with reach's text = %v", err)
 	}
 	more := func(string) (string, error) { return "bye\n\n--- dev: block", nil }
-	if msg := sent(t)(s.Reply("boss-b", "m1", "bye", true, now, more)); msg.ID != "m2" || msg.Text != "bye\n\n--- dev: block" {
+	if msg := sent(t)(s.Reply("boss-b", "m1", "", true, now, more)); msg.ID != "m2" || msg.Text != "bye\n\n--- dev: block" {
 		t.Errorf("reply = %s %q, want m2 with reach's text (the refused one took no id, didn't close the thread)", msg.ID, msg.Text)
 	}
 }

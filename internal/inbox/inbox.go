@@ -724,6 +724,15 @@ func Open(socket, session string) (Box, error) {
 	return Box{path: filepath.Join(dir, "inbox", name+".json")}, nil
 }
 
+// OpenScreenshotClaims keeps image claims through manager and tmux restarts.
+func OpenScreenshotClaims() (Box, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return Box{}, err
+	}
+	return Box{path: filepath.Join(dir, "inbox", "screenshot-claims.json")}, nil
+}
+
 // lock takes the inbox's exclusive lock; close the file to release it.
 func (b Box) lock() (*os.File, error) { return lockPath(b.path) }
 
@@ -1163,6 +1172,15 @@ const maxGoSpent = 1000
 
 // ClaimGo spends g, the user's typed go or command: refused once spent.
 func (b Box) ClaimGo(g Go) error {
+	return b.claimGo(g, maxGoSpent)
+}
+
+// ClaimScreenshot spends g, a picture-only message, for good: its claims are never trimmed.
+func (b Box) ClaimScreenshot(g Go) error {
+	return b.claimGo(g, 0)
+}
+
+func (b Box) claimGo(g Go, limit int) error {
 	// A command is claimed per boss ("<uuid> <boss>"), a go once ("<uuid>"): neither after the other on one message
 	msg, _, perBoss := strings.Cut(g.UUID, " ")
 	return b.update(func(s *state) error {
@@ -1172,7 +1190,9 @@ func (b Box) ClaimGo(g Go) error {
 			return errors.New("the user's latest message was used for a send already" + askAgain)
 		}
 		s.GoSpent = append(s.GoSpent, g.UUID)
-		s.GoSpent = s.GoSpent[max(0, len(s.GoSpent)-maxGoSpent):]
+		if limit > 0 && len(s.GoSpent) > limit {
+			s.GoSpent = s.GoSpent[len(s.GoSpent)-limit:]
+		}
 		return nil
 	})
 }
