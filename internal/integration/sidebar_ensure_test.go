@@ -4,6 +4,7 @@ package integration
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -191,4 +192,27 @@ func TestEnsureSidebarInAnchorDir(t *testing.T) {
 	sidebar := s.sidebar("gamma")
 	waitFor(t, "sidebar in "+dir, func() bool { return s.d.T("display", "-t", sidebar, "-p", "#{pane_current_path}") == dir })
 	check(t, "sidebar alive", s.d.T("display", "-t", sidebar, "-p", "#{pane_dead}"), "0")
+}
+
+// A session whose directory was deleted (a removed worktree) still gets its sidebar.
+func TestEnsureSidebarInDeletedDir(t *testing.T) {
+	s := ensNewSide(t, false)
+	dir := filepath.Join(tempDir(t), "gone")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.d.T("new-session", "-d", "-s", "gamma", "-c", dir, "-x", "200", "-y", "50", "/bin/sh")
+	waitFor(t, "gamma's pane in "+dir, func() bool {
+		return s.d.T("display", "-t", "=gamma:", "-p", "#{pane_current_path}") == dir
+	})
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	s.run(t, s.boot, "ensure", "gamma")
+	sidebar := s.sidebar("gamma")
+	waitFor(t, "sidebar runs", func() bool {
+		got, _ := s.d.Try("display", "-t", sidebar, "-p", "#{pane_dead} #{pane_current_command}")
+		return got == "0 dev"
+	})
 }

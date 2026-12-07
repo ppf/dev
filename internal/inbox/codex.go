@@ -28,6 +28,10 @@ const (
 	OptCodexHome       = "@dev_codex_home"
 )
 
+// OptCodexSaved is a restored Codex coordinator's pane option: its thread, rollout, directory and home, for a save
+// before the first prompt runs its hooks.
+const OptCodexSaved = "@dev_codex_saved"
+
 // maxSends caps how often one batch is queued to Codex: one still unseen after that goes to the paste.
 const maxSends = 3
 
@@ -62,7 +66,8 @@ func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bo
 		return false, err
 	}
 	if state == agent.Clear {
-		_, err = c.Run("set-option", "-pu", "-t", pane, OptCodexThread, ";", "set-option", "-pu", "-t", pane, OptCodexTranscript)
+		_, err = c.Run("set-option", "-pu", "-t", pane, OptCodexThread, ";", "set-option", "-pu", "-t", pane, OptCodexTranscript,
+			";", "set-option", "-pu", "-t", pane, OptCodexSaved)
 		return true, err
 	}
 	s := agent.HookSession(input)

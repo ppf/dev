@@ -205,7 +205,7 @@ func TestCodexHook(t *testing.T) {
 		want        string
 	}{
 		{"coordinator", agent.Working, "set-option -p -t %1 @dev_codex_thread 019a-1 ; set-option -p -t %1 @dev_codex_transcript /r/rollout-019a-1.jsonl ; set-option -p -t %1 @dev_codex_bin " + bin + " ; set-option -p -t %1 @dev_codex_home /h/codex"},
-		{"coordinator", agent.Clear, "set-option -pu -t %1 @dev_codex_thread ; set-option -pu -t %1 @dev_codex_transcript"},
+		{"coordinator", agent.Clear, "set-option -pu -t %1 @dev_codex_thread ; set-option -pu -t %1 @dev_codex_transcript ; set-option -pu -t %1 @dev_codex_saved"},
 		{"previews", agent.Working, ""},
 		{"", agent.Working, ""},
 	} {
