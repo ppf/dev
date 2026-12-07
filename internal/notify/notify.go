@@ -44,7 +44,7 @@ type Held struct {
 	Prompts, Session string // @agent_prompts and @agent_session then
 }
 
-// event is the part of a Claude, Codex, Grok or agy hook's stdin that notifications use.
+// event is the part of a Claude, Codex or agy hook's stdin that notifications use.
 type event struct {
 	Name      string          `json:"hook_event_name"`
 	Type      string          `json:"notification_type"`
@@ -219,7 +219,7 @@ func Later(c *tmux.Client, h Held, d time.Duration, bundleID string) error {
 	return err
 }
 
-// Run notifies for the Claude, Codex, Grok or agy hook event in input; bundleID is the click's fallback for @dev_notify_activate.
+// Run notifies for the Claude, Codex or agy hook event in input; bundleID is the click's fallback for @dev_notify_activate.
 // An event in a session whose news goes to a running boss or manager is held back (hold).
 func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	// A field of the wrong type only matters to events that notify; Unmarshal still fills the rest.

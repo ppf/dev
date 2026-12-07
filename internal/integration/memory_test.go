@@ -66,7 +66,7 @@ func TestMemoryEndToEnd(t *testing.T) {
 	}
 
 	// Secret guard on dev memory set
-	_, errOut, st = runDev(env, "", "memory", "set", "app", "leak", "--desc", "leak", "--body", "sk-0123456789abcdefghij0123")
+	_, errOut, st = runDev(env, "", "memory", "set", "app", "leak", "--desc", "leak", "--body", "sk-0123456789"+"abcdefghij0123")
 	if st == "0" || !strings.Contains(errOut, "API secret key (sk-)") {
 		t.Fatalf("expected secret guard error, got status=%s err=%q", st, errOut)
 	}

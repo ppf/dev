@@ -63,7 +63,7 @@ var Table = []Row{
 }
 
 // known are the agents a project's agents entry may name; claude is always allowed.
-var known = []string{"claude", "codex", "agy", "grok"}
+var known = []string{"claude", "codex", "agy"}
 
 // Kinds are the table's kinds, in its order.
 func Kinds() []string {
@@ -83,7 +83,7 @@ func Allowed(agents []string) ([]string, error) {
 		case strings.HasSuffix(a, ":drafts"):
 			return nil, fmt.Errorf("agents entry %q: drafts mode isn't in dev yet (it needs read isolation); leave %s out", a, strings.TrimSuffix(a, ":drafts"))
 		case !slices.Contains(known, a):
-			return nil, fmt.Errorf("unknown agent %q in the project's agents entry, want %s", a, strings.Join(known[1:], ", "))
+			return nil, fmt.Errorf("unknown agent %q in the project's agents entry in projects.toml, want %s", a, strings.Join(known[1:], ", "))
 		case !slices.Contains(allowed, a):
 			allowed = append(allowed, a)
 		}
@@ -148,9 +148,6 @@ func ValidateModels(models map[string][]string, table []Row) (warnings []string,
 	for _, a := range keys {
 		if !slices.Contains(known, a) {
 			return nil, fmt.Errorf("unknown agent %q in allowed models, want %s", a, strings.Join(known, ", "))
-		}
-		if a == "grok" {
-			return nil, errors.New("allowed models for grok: dev starts it without a model, leave it out")
 		}
 		list := models[a]
 		if len(list) == 0 {
@@ -268,7 +265,7 @@ func (r Result) FallbackLine() string {
 	return fmt.Sprintf("picked %s (skipped %s)", r.Start, formatSkippedPools(r.Skipped))
 }
 
-// ParseOption parses "agent:model", "agent:model:effort", or "grok" into an Option.
+// ParseOption parses "agent:model" or "agent:model:effort" into an Option.
 func ParseOption(spec string) (Option, error) {
 	parts := strings.Split(strings.TrimSpace(spec), ":")
 	if len(parts) < 1 || len(parts) > 3 || parts[0] == "" {
@@ -288,7 +285,7 @@ func ParseOption(spec string) (Option, error) {
 			return Option{}, fmt.Errorf("invalid selector option %q: empty trailing effort", spec)
 		}
 	}
-	if model == "" && a != "grok" {
+	if model == "" {
 		return Option{}, fmt.Errorf("invalid selector option %q: missing model", spec)
 	}
 	return Option{Agent: a, Model: model, Effort: effort}, nil
@@ -343,7 +340,7 @@ type ReviewRequest struct {
 	Now             time.Time           // zero uses time.Now()
 }
 
-// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "xai", etc.)
+// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google")
 // so cross-model review never picks the same provider even when invoked via agy.
 func ModelFamily(o Option) string {
 	m := strings.ToLower(o.Model)
@@ -352,8 +349,6 @@ func ModelFamily(o Option) string {
 		return "anthropic"
 	case "codex":
 		return "openai"
-	case "grok":
-		return "xai"
 	case "agy":
 		switch {
 		case strings.Contains(m, "claude"):
@@ -386,8 +381,6 @@ func AuthorFamily(author string) (string, error) {
 		return "openai", nil
 	case "google", "gemini":
 		return "google", nil
-	case "grok", "xai":
-		return "xai", nil
 	case "agy":
 		return "", fmt.Errorf("--review-of %q: agy runs several model families; pass agy:<model> (or google/gemini)", author)
 	default:
@@ -449,9 +442,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 // Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows (and above
 // quota threshold when Quota is provided); else the first allowed option matching each one given (no --agent: the pick's
 // agent; no --agent or --model: the pick's model). One outside the row needs an override's reason, and starts with the
-// flags given, the rest from the row's first option of that agent (none in the row: --model is needed, but for grok,
-// which takes none). A --model that is another agent's is refused, and so is an agent the project doesn't allow,
-// override or not.
+// flags given, the rest from the row's first option of that agent (when none, --model is needed). A --model
+// that is another agent's is refused, and so is an agent the project doesn't allow, override or not.
 func Resolve(r Request) (Result, error) {
 	table := r.Table
 	if table == nil {
@@ -563,8 +555,7 @@ func Resolve(r Request) (Result, error) {
 	}
 	res.Start = given
 	k := slices.IndexFunc(row.Options, func(o Option) bool { return o.Agent == given.Agent })
-	// grok takes no --model: it starts on its own
-	if k < 0 && r.Model == "" && given.Agent != "grok" {
+	if k < 0 && r.Model == "" {
 		return Result{}, fmt.Errorf("the %s row has no %s option to take a model from: pass --model", r.Kind, given.Agent)
 	}
 	if k >= 0 {

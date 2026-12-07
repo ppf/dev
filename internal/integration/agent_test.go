@@ -242,7 +242,7 @@ func TestAgentControl(t *testing.T) {
 		_, errOut, status := devAgent(append(env, "TMUX_PANE="+w1), "", "wait", "w1")
 		check(t, "own pane", status+" "+errOut, "1 ❌ w1 is this agent's own pane\n")
 		_, errOut, status = devAgent(env, "", "wait", "cx")
-		check(t, "codex wait", status+" "+errOut, "1 ❌ agent has no hook state (Codex or Grok without its hooks): use read\n")
+		check(t, "codex wait", status+" "+errOut, "1 ❌ agent has no hook state (Codex without its hooks): use read\n")
 		_, errOut, status = devAgent(env, "", "get", "plain")
 		check(t, "no agent", status+" "+errOut, "1 ❌ session \"plain\" has no agent pane\n")
 		_, errOut, status = devAgent(env, "", "get", "w")
@@ -368,11 +368,6 @@ func TestAgentStart(t *testing.T) {
 	check(t, "an effort for a session started without one", out+status+" "+errOut,
 		"1 ❌ session app was started without --effort, not with low: --model and --effort only apply to a new session\n")
 	env = d.scriptEnv(writeProjects(t, [2]string{"app", dir}, [2]string{"fl", tempDir(t)}))
-	out, errOut, status = devAgent(env, "", "start", "fl", "--agent", "grok", "--model", "sonnet", "--timeout", "30s")
-	check(t, "a model for grok", out+status+" "+errOut, "1 ❌ --model and --effort only apply to Claude, Codex and agy, not --agent grok\n")
-	if _, err := d.Try("has-session", "-t", "=fl:"); err == nil {
-		t.Error("❌ refused start opened fl")
-	}
 	out, errOut, status = devAgent(env, "", "start", "fl", "--model", "sonnet", "--effort", "medium", "--json", "--timeout", "30s")
 	var fl map[string]string
 	if err := json.Unmarshal([]byte(out), &fl); err != nil || status != "0" {
@@ -465,18 +460,6 @@ func TestAgentStart(t *testing.T) {
 	if _, err := d.Try("has-session", "-t", "=ce:"); err == nil {
 		t.Error("❌ refused codex start opened ce")
 	}
-
-	// --agent grok: like codex, registered once grok runs
-	if err := os.Rename(sleeper(t, "grok"), filepath.Join(stubs, "grok")); err != nil {
-		t.Fatal(err)
-	}
-	env = append(d.scriptEnv(writeProjectWithAgents(t, "gk", tempDir(t), "grok")), "TMUX_PANE="+boss)
-	out, errOut, status = devAgent(env, "", "start", "gk", "--agent", "grok", "--json", "--timeout", "30s")
-	var gk map[string]string
-	if err := json.Unmarshal([]byte(out), &gk); err != nil || status != "0" {
-		t.Fatalf("start grok: exit %s, %v: %q %q", status, err, out, errOut)
-	}
-	check(t, "grok agent", gk["session"]+" "+gk["agent"]+" "+gk["started_by"], "gk Grok boot")
 }
 
 // A start whose layout fails after its session opened still marks it as the caller's worker, and the start run again

@@ -372,7 +372,7 @@ func TestAgentStartAgy(t *testing.T) {
 	check(t, "its trust dialog confirmed once", strconv.Itoa(strings.Count(log(), "trusted "+wt+"\n")), "1")
 	_, errOut, status = devAgent(env, "", "prompt", "repo-w1", "--wait", "/clear")
 	check(t, "/clear --wait refused", status+" "+errOut,
-		"1 ❌ --wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, Grok, agy): send it without --wait\n")
+		"1 ❌ --wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait\n")
 	out, errOut, status = devAgent(env, "", "close", "repo-w1")
 	check(t, "close", status+" "+out+errOut, "0 Closed repo-w1, removed worktree "+wt+" and branch w1\n")
 	var printed []string

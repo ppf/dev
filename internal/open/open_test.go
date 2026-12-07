@@ -59,8 +59,8 @@ func TestAgentCommand(t *testing.T) {
 	if got, _ := agentCommand("codex", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'" {
 		t.Errorf("codex with an effort = %q", got)
 	}
-	if got, _ := agentCommand("grok", "dev-x", plain, false, "", agent.Start{Model: "m"}); got != "export DEV_AGENT= && DEV_AGENT=grok grok" {
-		t.Errorf("grok = %q, want it as is", got)
+	if got, err := agentCommand("unknown", "dev-x", plain, false, "", agent.Start{}); err == nil || got != "" {
+		t.Errorf("unknown agent command = %q, %v, want an error and no command", got, err)
 	}
 
 	// A Codex worker commits in its worktree: the repository's git directory and the worktree's own are writable
