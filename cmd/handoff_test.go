@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -120,6 +121,52 @@ func TestListBlockOnlyForWork(t *testing.T) {
 	}
 }
 
+// reserved is a question to boss-a about to be sent.
+func reserved(t *testing.T, store inbox.Handoffs, messages inbox.Messages, text string, now time.Time) *handOn {
+	t.Helper()
+	g := &handOn{store: store, messages: messages, h: inbox.Handoff{Kind: inbox.KindQuestion, Boss: "boss-a", Line: text, Sum: inbox.TextSum(text)}}
+	if err := g.reserve(text, now); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+// The refusal of a resend says whether the first is on its way, was cut off or is there, then naming the boss's reply.
+func TestResentStates(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const socket, text = "/tmp/tmux-501/default", "Is #150 merged?"
+	store, err := inbox.OpenHandoffs(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages, err := inbox.OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(10_000, 0)
+	g := reserved(t, store, messages, text, now)
+	refused := func(what string, at time.Time, want string) {
+		t.Helper()
+		again := &handOn{store: store, messages: messages, h: inbox.Handoff{Kind: inbox.KindQuestion, Boss: "boss-a", Sum: inbox.TextSum(text)}}
+		if err := again.reserve(text, at); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", what, err, want)
+		}
+	}
+	refused("on its way", now.Add(30*time.Second), "is being sent to boss-a now")
+	refused("cut off", now.Add(2*time.Minute), "was cut off, so it may be there or not")
+	if err := g.done(true, now); err != nil {
+		t.Fatal(err)
+	}
+	refused("there", now.Add(2*time.Minute), "it is in its pane or inbox")
+	if _, err := messages.Post(inbox.Manager, "boss-a", text, false, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := messages.Reply("boss-a", "m1", "Yes, at 9:40", true, now.Add(time.Minute), nil); err != nil {
+		t.Fatal(err)
+	}
+	refused("replied", now.Add(2*time.Minute), `boss-a replied in m2 (dev agent messages): "Yes, at 9:40"`)
+}
+
 // A reserved send keeps its record once its text reached the pane, errors after it saying a resend is refused; one
 // that never went drops it.
 func TestReservedSend(t *testing.T) {
@@ -143,6 +190,14 @@ func TestReservedSend(t *testing.T) {
 	}
 	if err := (&handOn{store: store, h: g.h}).reserve("Is #150 merged?", now); err == nil || !strings.Contains(err.Error(), "the same text went to boss-a 0m ago") {
 		t.Errorf("resend after a send that reached the pane: %v", err)
+	}
+	// An error after the prompt was submitted is still a send
+	late, failed := reserved(t, store, inbox.Messages{}, "Did CI pass?", now), errors.New("state not read")
+	if err := errors.Join(late.reached(failed), late.done(!control.NotSent(failed), now)); !errors.Is(err, failed) {
+		t.Errorf("error after the submit: %v", err)
+	}
+	if err := (&handOn{store: store, h: late.h}).reserve("Did CI pass?", now); err == nil || !strings.Contains(err.Error(), "the same text went to boss-a 0m ago") {
+		t.Errorf("resend after an error past the submit: %v", err)
 	}
 	if err := g.reached(errors.New("Enter not pressed")); !strings.Contains(err.Error(), "a resend within "+inbox.Span(inbox.ResendWindow)+" is refused: read the pane with dev agent read boss-a") {
 		t.Errorf("reached = %v", err)

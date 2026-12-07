@@ -141,7 +141,7 @@ func TestTodoAnswerViaManager(t *testing.T) {
 			t.Errorf("❌ #%s %s from the pick: %v %q, want %q", tt.n, tt.option, err, stderr, tt.want)
 		}
 	}
-	if out, stderr, err := answer("2", "1", "Rebase #150?"); err != nil || out != "#2 answered, received by boss-a\n" {
+	if out, stderr, err := answer("2", "1", "Rebase #150?"); err != nil || out != "#2 answered, received by boss-a (in its inbox, not read yet)\n" {
 		t.Fatalf("❌ answer via manager from a pick: %q %v %s", out, err, stderr)
 	}
 	// boss-a, still busy with the first answer's paste, gets it through its Stop hook

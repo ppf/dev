@@ -79,7 +79,9 @@ func TestTodoAnswerViaManagerDialog(t *testing.T) {
 	}
 	relayed := func(boss, n, option, question string) {
 		t.Helper()
-		if out, stderr, err := relay(boss, n, option, question); err != nil || out != "#"+n+" answered, received by "+boss+"\n" {
+		// Its first is pasted, the others wait in its inbox
+		want := "#" + n + " answered, received by " + boss
+		if out, stderr, err := relay(boss, n, option, question); err != nil || out != want+"\n" && out != want+" (in its inbox, not read yet)\n" {
 			t.Errorf("❌ relay %s #%s %s: %q %v %s", boss, n, option, out, err, stderr)
 		}
 	}

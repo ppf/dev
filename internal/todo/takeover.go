@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/sidebar"
 )
 
@@ -141,7 +142,7 @@ func Candidates(own Store, ownProject string, looks Looks, anyProject bool, now 
 	}
 	prefix := ""
 	if looks.Socket != "" {
-		probe, err := open(looks.Socket + "-x")
+		probe, err := open(config.ServerKey(looks.Socket) + "-x")
 		if err != nil {
 			return nil, err
 		}

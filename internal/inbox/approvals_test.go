@@ -65,20 +65,28 @@ func TestApprovalLifecycle(t *testing.T) {
 	}
 }
 
-func TestPendingManagerNotes(t *testing.T) {
+func drained(sock, boss string) (notes []Note, err error) {
+	err = DrainPending(sock, boss, func(ns []Note) error {
+		notes = ns
+		return nil
+	})
+	return notes, err
+}
+
+func TestPendingNotes(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	sock := "/tmp/tmux-100/default"
 	n1 := Note{Kind: Answered, Key: "answer 7", Text: `#7 "Run migration?" on the phone page: Yes`}
 	n2 := AnswerPage(8, "Merge PR?", "Wait")
 
-	if err := AddPendingManagerNote(sock, n1); err != nil {
+	if err := AddPendingNote(sock, Manager, n1); err != nil {
 		t.Fatal(err)
 	}
-	if err := AddPendingManagerNote(sock, n2); err != nil {
+	if err := AddPendingNote(sock, Manager, n2); err != nil {
 		t.Fatal(err)
 	}
 
-	notes, err := DrainPendingManagerNotes(sock)
+	notes, err := drained(sock, Manager)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,19 +96,22 @@ func TestPendingManagerNotes(t *testing.T) {
 	if got, want := notes[0].String(), `you answered #7 "Run migration?" on the phone page: Yes`; got != want {
 		t.Errorf("stored answer note = %q, want %q", got, want)
 	}
-	again, err := DrainPendingManagerNotes(sock)
+	if other, err := drained(sock, "boss-a"); err != nil || len(other) != 0 {
+		t.Fatalf("another boss's = %+v, %v; want none", other, err)
+	}
+	again, err := drained(sock, Manager)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second drain = %+v, %v; want empty", again, err)
 	}
 
 	// Failure inside deliver retains the pending file until delivery succeeds.
-	if err := AddPendingManagerNote(sock, n1); err != nil {
+	if err := AddPendingNote(sock, Manager, n1); err != nil {
 		t.Fatal(err)
 	}
-	if err := DrainPendingManagerNotesWith(sock, func([]Note) error { return errors.New("boom") }); err == nil {
-		t.Fatal("expected error from DrainPendingManagerNotesWith")
+	if err := DrainPending(sock, Manager, func([]Note) error { return errors.New("boom") }); err == nil {
+		t.Fatal("expected error from DrainPending")
 	}
-	retained, err := DrainPendingManagerNotes(sock)
+	retained, err := drained(sock, Manager)
 	if err != nil || len(retained) != 1 || retained[0].Text != n1.Text {
 		t.Fatalf("retained = %+v, %v", retained, err)
 	}
@@ -109,6 +120,7 @@ func TestPendingManagerNotes(t *testing.T) {
 func TestHookDrainsPendingManagerNotesOnStartupAndResumeWithoutAgentCmd(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	sock := "/tmp/tmux-101/default"
+	off := "off"
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
 		case "display-message":
@@ -119,7 +131,7 @@ func TestHookDrainsPendingManagerNotesOnStartupAndResumeWithoutAgentCmd(t *testi
 				"#{session_created}":   "1700000000",
 				"#{session_name}":      Manager,
 				"#{@dev_herd}":         "1",
-				"#{@dev_boss_inbox}":   "",
+				"#{@dev_boss_inbox}":   off,
 				"#{socket_path}":       sock,
 				"#{window_index}":      "1",
 				"#{@dev_boss_handoff}": "",
@@ -146,11 +158,20 @@ func TestHookDrainsPendingManagerNotesOnStartupAndResumeWithoutAgentCmd(t *testi
 
 	// startup without @agent_cmd set still drains pending note into Box.
 	n1 := AnswerPage(1, "Ship?", "Yes")
-	if err := AddPendingManagerNote(sock, n1); err != nil {
+	if err := AddPendingNote(sock, Manager, n1); err != nil {
 		t.Fatal(err)
 	}
 	noHint := func(todo.Store) string { return "" }
-	if _, _, err := BossHookFor(c, "%1", "claude", []byte(`{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}`), noHint); err != nil {
+	start := []byte(`{"hook_event_name":"SessionStart","source":"startup","session_id":"s1"}`)
+	// With its inbox off nothing would deliver it: it stays for the next start.
+	if _, _, err := BossHookFor(c, "%1", "claude", start, noHint); err != nil {
+		t.Fatal(err)
+	}
+	if bt, err := box.Take(); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("with its inbox off: %+v, %v", bt.Notes, err)
+	}
+	off = ""
+	if _, _, err := BossHookFor(c, "%1", "claude", start, noHint); err != nil {
 		t.Fatalf("SessionStart startup err = %v", err)
 	}
 	bt1, err := box.Take()
@@ -160,7 +181,7 @@ func TestHookDrainsPendingManagerNotesOnStartupAndResumeWithoutAgentCmd(t *testi
 
 	// resume also drains pending notes into Box.
 	n2 := AnswerPage(2, "Deploy?", "No")
-	if err := AddPendingManagerNote(sock, n2); err != nil {
+	if err := AddPendingNote(sock, Manager, n2); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := BossHookFor(c, "%1", "claude", []byte(`{"hook_event_name":"SessionStart","source":"resume","session_id":"s2"}`), noHint); err != nil {

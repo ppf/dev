@@ -107,6 +107,16 @@ func TestBossMessages(t *testing.T) {
 		t.Fatalf("reply --more: %s, %v", out, err)
 	}
 
+	// Addressed by its session id, a message is stored under the boss's name
+	id := s.T("display", "-t", "=boss-a:", "-p", "#{session_id}")
+	if out, err := dev(pane[inbox.Manager], "agent", "message", id, "By id", "--kind", "question"); err != nil || !strings.HasPrefix(out, "m7 received by boss-a") {
+		t.Errorf("❌ message by session id: %q, %v", out, err)
+	}
+	// A --fyi waits for its next turn, and says so
+	if out, err := dev(pane["boss-a"], "agent", "message", inbox.Manager, "FYI only", "--fyi"); err != nil || out != "m8 sent to manager (waits for its next turn)\n" {
+		t.Errorf("❌ fyi message: %q, %v", out, err)
+	}
+
 	// - reads the text from stdin, its last newline dropped
 	piped := func(pane, text string, argv ...string) {
 		t.Helper()
@@ -118,12 +128,12 @@ func TestBossMessages(t *testing.T) {
 		}
 	}
 	piped(pane["boss-a"], "From stdin\n", "agent", "message", inbox.Manager, "-")
-	piped(pane[inbox.Manager], "Got it\n", "agent", "reply", "m7", "-", "--kind", "question")
+	piped(pane[inbox.Manager], "Got it\n", "agent", "reply", "m9", "-", "--kind", "question")
 
 	out, err = dev("", "agent", "messages", "--json")
 	var threads []inbox.Thread
-	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 4 || threads[0].State != inbox.ThreadDone || threads[1].State != inbox.ThreadOpen ||
-		threads[2].State != inbox.ThreadDone || threads[3].State != inbox.ThreadDone || len(threads[3].Messages) != 2 ||
+	if err != nil || json.Unmarshal([]byte(out), &threads) != nil || len(threads) != 6 || threads[0].State != inbox.ThreadDone || threads[2].Messages[0].To != "boss-a" || threads[3].State != inbox.ThreadOpen ||
+		threads[4].State != inbox.ThreadDone || threads[5].State != inbox.ThreadDone || len(threads[5].Messages) != 2 ||
 		len(threads[0].Messages) != 2 || threads[0].Messages[0].Text != "From stdin" || threads[0].Messages[1].Text != "Got it" {
 		t.Errorf("❌ messages --json = %s, %v", out, err)
 	}

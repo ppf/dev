@@ -87,6 +87,7 @@ func TestServeAnswerDone(t *testing.T) {
 	must(boss, "todo", "add", "--no-details", "Keep me") // never ticked: the list never empties, so item numbers don't restart
 	must([]string{"TMUX_PANE=" + paneB, "CLAUDECODE=1"}, "todo", "add", "--no-details", "Close the ticket")
 	must([]string{"TMUX_PANE=" + paneB, "CLAUDECODE=1"}, "todo", "ask", "Ship it?", "--option", "Yes")
+	must([]string{"TMUX_PANE=" + paneB, "CLAUDECODE=1"}, "todo", "add", "--no-details", "Write the notes")
 	user := []string{"TMUX_PANE=", "CLAUDECODE="}
 	url := startServe(t, s, user...)
 
@@ -230,24 +231,25 @@ func TestServeAnswerDone(t *testing.T) {
 	code, body = post("v1/done", `{"boss":"boss-a","id":4,"text":"Update the docs"}`, true)
 	refused("second tick on the page", code, body, "no open item 4")
 
-	// A closed boss's item ticks from the page; its ask can't be answered, so it stays open
+	// A closed boss's ask is answered from the page, the answer kept for its next start, and its item ticks
 	s.T("kill-session", "-t", "=boss-b:")
-	if code, body := post("v1/answer", `{"boss":"boss-b","id":2,"question":"Ship it?","option":"Yes"}`, true); code != http.StatusNotFound {
-		t.Errorf("❌ page answer to a closed boss: %d %s, want 404", code, body)
-	}
 	_, etag, lists := board("")
 	if i := slices.IndexFunc(lists, func(l actList) bool { return l.Boss == "boss-b" }); i < 0 || !lists[i].Closed || lists[i].Items[0].Status != "boss closed" {
 		t.Fatalf("❌ boss-b closed on the board: %+v", lists)
 	}
+	if code, body := post("v1/answer", `{"boss":"boss-b","id":2,"question":"Ship it?","option":"Yes"}`, true); code != http.StatusOK {
+		t.Errorf("❌ page answer to a closed boss: %d %s", code, body)
+	}
+	ticked("board after the closed boss's answer", changed(etag), "boss-b", 2, "Yes")
+	code, body = post("v1/answer", `{"boss":"boss-b","id":2,"question":"Ship it?","option":"No"}`, true)
+	refused("second answer to a closed boss", code, body, "is answered already")
+	if code, body := post("v1/answer", `{"boss":"boss-nope","id":1,"question":"x","option":"y"}`, true); code != http.StatusNotFound {
+		t.Errorf("❌ page answer under an unknown boss: %d %s, want 404", code, body)
+	}
 	if code, body := post("v1/done", `{"boss":"boss-b","id":1,"text":"Close the ticket"}`, true); code != http.StatusOK {
 		t.Fatalf("❌ page tick of a closed boss's item: %d %s", code, body)
 	}
-	lists = changed(etag)
-	ticked("board after the closed boss's tick", lists, "boss-b", 1, "")
-	if i := slices.IndexFunc(lists, func(l actList) bool { return l.Boss == "boss-b" }); i < 0 ||
-		!slices.ContainsFunc(lists[i].Items, func(it actItem) bool { return it.ID == 2 && !it.Done }) {
-		t.Errorf("❌ the closed boss's ask left: %+v", lists)
-	}
+	ticked("--all --json after the closed boss's tick", all(), "boss-b", 1, "")
 
 	if code, body := post("v1/done", `{"boss":"boss-nope","id":1,"text":"x"}`, true); code != http.StatusNotFound || !strings.Contains(body, "no list for boss-nope") {
 		t.Errorf("❌ page tick under an unknown boss: %d %s, want 404 no list for boss-nope", code, body)
@@ -290,7 +292,7 @@ func TestServeAnswerDone(t *testing.T) {
 	}
 	code, body = post("v1/start", `{"boss":"boss-a","id":5,"text":"Keep me"}`, true)
 	refused("second start on the page", code, body, "already sent to boss-a")
-	code, body = post("v1/start", `{"boss":"boss-b","id":2,"text":"Ship it?"}`, true)
+	code, body = post("v1/start", `{"boss":"boss-b","id":3,"text":"Write the notes"}`, true)
 	refused("start under a closed boss with no manager", code, body, "boss-b is closed and no manager takes it")
 	bt, err = b.Box.Take()
 	if err != nil {
@@ -336,7 +338,7 @@ func TestServeAnswerDone(t *testing.T) {
 		t.Fatalf("❌ boss-b's list file: %v %v", files, err)
 	}
 	writeFile(t, files[0], "{")
-	for _, call := range [][2]string{{"v1/done", `{"boss":"boss-b","id":2,"text":"Ship it?"}`}, {"v1/doing", `{"boss":"boss-b","id":2,"text":"Ship it?","seen":{}}`}} {
+	for _, call := range [][2]string{{"v1/done", `{"boss":"boss-b","id":3,"text":"Write the notes"}`}, {"v1/doing", `{"boss":"boss-b","id":2,"text":"Ship it?","seen":{}}`}} {
 		if code, body := post(call[0], call[1], true); code != http.StatusInternalServerError {
 			t.Errorf("❌ %s on an unreadable closed list: %d %s, want 500", call[0], code, body)
 		}

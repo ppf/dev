@@ -114,8 +114,7 @@ func OpenMessages(socket string) (Messages, error) {
 	if err != nil {
 		return Messages{}, err
 	}
-	name := strings.Trim(unsafe.ReplaceAllString(socket, "_"), "_")
-	return Messages{path: filepath.Join(dir, "messages", name+".json")}, nil
+	return Messages{path: filepath.Join(dir, "messages", config.ServerKey(socket)+".json")}, nil
 }
 
 // update runs f on the store under its lock and writes the result back, without threads idle past keepThreads.
@@ -261,58 +260,97 @@ func (s Messages) Post(from, to, text string, fyi bool, now time.Time) (Msg, err
 // Reply stores from's reply to message id, to the thread's other boss; done closes the thread. Refused unless from
 // is in the thread, to a --fyi message, after a reply that closed it, once the thread holds ThreadCap messages, and for the Manager
 // after its one message in a thread sent to it, which closes it. reach (nil: none) checks the recipient before anything is stored, so a
-// reply it refuses neither counts against the caps nor ends the thread, and gives the text stored (text, or more after it).
+// reply it refuses neither counts against the caps nor ends the thread, and gives the text stored (text, or more after it);
+// it runs outside the store's lock, and the thread is checked again after it.
 func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach func(to string) (string, error)) (Msg, error) {
 	if err := CheckText(text); err != nil {
 		return Msg{}, err
 	}
+	if reach != nil {
+		m, err := s.read()
+		if err != nil {
+			return Msg{}, err
+		}
+		m.prune(now)
+		reply, err := m.reply(from, id, done)
+		if err != nil {
+			return Msg{}, err
+		}
+		if text, err = reach(reply.To); err != nil {
+			return Msg{}, err
+		}
+		if err := CheckText(text); err != nil {
+			return Msg{}, err
+		}
+	}
 	var msg Msg
 	err := s.update(now, func(m *msgFile) error {
-		i := slices.IndexFunc(m.Messages, func(x Msg) bool { return x.ID == id })
-		if i < 0 {
-			return fmt.Errorf("no message %s (threads go %s after their last message): dev agent messages lists them", id, Span(keepThreads))
+		reply, err := m.reply(from, id, done)
+		if err != nil {
+			return err
 		}
-		to := m.Messages[i]
-		var thread []Msg
-		for _, x := range m.Messages {
-			if x.Thread == to.Thread {
-				thread = append(thread, x)
-			}
-		}
-		first := thread[0]
-		other := first.To
-		switch {
-		case from == first.To:
-			other = first.From
-		case from != first.From:
-			return fmt.Errorf("%s isn't in thread %s (%s and %s are): only they reply", from, to.Thread, first.From, first.To)
-		}
-		switch st := threadState(thread); {
-		case to.FYI:
-			return fmt.Errorf("%s was sent --fyi: it takes no reply", id)
-		case st == ThreadDone:
-			return fmt.Errorf("thread %s was closed by a reply: start a new thread only if it is needed, else ask the user", to.Thread)
-		case st == ThreadFull:
-			return fmt.Errorf("thread %s holds %d messages, the cap: ask the user instead", to.Thread, ThreadCap)
-		case from == Manager && first.From != Manager && slices.ContainsFunc(thread, func(x Msg) bool { return x.From == Manager }):
-			return fmt.Errorf("the manager already wrote in thread %s, which it didn't start: ask the user instead", to.Thread)
-		case from == Manager && first.From != Manager && !done:
-			// Its one message there: kept open, the thread could never be closed
-			return fmt.Errorf("the manager writes once in thread %s, which it didn't start: reply without --more, with the answer", to.Thread)
-		}
-		if reach != nil {
-			var err error
-			if text, err = reach(other); err != nil {
-				return err
-			}
-			if err = CheckText(text); err != nil {
-				return err
-			}
-		}
-		msg = m.add(Msg{Thread: to.Thread, ReplyTo: id, From: from, To: other, Text: text, Done: done}, now)
+		reply.Text = text
+		msg = m.add(reply, now)
 		return nil
 	})
 	return msg, err
+}
+
+// reply is from's reply to message id, without its text, refused as Reply says.
+func (m *msgFile) reply(from, id string, done bool) (Msg, error) {
+	i := slices.IndexFunc(m.Messages, func(x Msg) bool { return x.ID == id })
+	if i < 0 {
+		return Msg{}, fmt.Errorf("no message %s (threads go %s after their last message): dev agent messages lists them", id, Span(keepThreads))
+	}
+	to := m.Messages[i]
+	var thread []Msg
+	for _, x := range m.Messages {
+		if x.Thread == to.Thread {
+			thread = append(thread, x)
+		}
+	}
+	first := thread[0]
+	other := first.To
+	switch {
+	case from == first.To:
+		other = first.From
+	case from != first.From:
+		return Msg{}, fmt.Errorf("%s isn't in thread %s (%s and %s are): only they reply", from, to.Thread, first.From, first.To)
+	}
+	switch st := threadState(thread); {
+	case to.FYI:
+		return Msg{}, fmt.Errorf("%s was sent --fyi: it takes no reply", id)
+	case st == ThreadDone:
+		return Msg{}, fmt.Errorf("thread %s was closed by a reply: start a new thread only if it is needed, else ask the user", to.Thread)
+	case st == ThreadFull:
+		return Msg{}, fmt.Errorf("thread %s holds %d messages, the cap: ask the user instead", to.Thread, ThreadCap)
+	case from == Manager && first.From != Manager && slices.ContainsFunc(thread, func(x Msg) bool { return x.From == Manager }):
+		return Msg{}, fmt.Errorf("the manager already wrote in thread %s, which it didn't start: ask the user instead", to.Thread)
+	case from == Manager && first.From != Manager && !done:
+		// Its one message there: kept open, the thread could never be closed
+		return Msg{}, fmt.Errorf("the manager writes once in thread %s, which it didn't start: reply without --more, with the answer", to.Thread)
+	}
+	return Msg{Thread: to.Thread, ReplyTo: id, From: from, To: other, Done: done}, nil
+}
+
+// Answer is to's latest reply in a thread from started, or wrote in, with a text of sum (TextSum) at or after since (unix
+// seconds); false when it has none.
+func (s Messages) Answer(from, to, sum string, since int64) (Msg, bool, error) {
+	m, err := s.read()
+	if err != nil {
+		return Msg{}, false, err
+	}
+	var reply Msg
+	asked := map[string]bool{}
+	for _, x := range m.Messages {
+		switch {
+		case x.From == from && x.To == to && x.At >= since && TextSum(x.Text) == sum:
+			asked[x.Thread] = true
+		case x.From == to && asked[x.Thread]:
+			reply = x
+		}
+	}
+	return reply, reply.ID != "", nil
 }
 
 // Undone keeps open the thread reply message id closed, for a reply that never reached its inbox.
@@ -376,29 +414,83 @@ func Recipient(c *tmux.Client, name string) (Boss, error) {
 	return b, err
 }
 
-// Deliver queues msg in b's inbox and delivers it, a fyi or interim answer quietly (Note.Quiet); queued reports it
-// waits there even when delivering failed, as b's hooks and Watch deliver it later.
-func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (queued bool, err error) {
-	return b.Send(c, clk, msg.note())
+// Deliver is Boss.Place of msg, a fyi or interim answer quietly (Note.Quiet).
+func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) {
+	return b.Place(c, clk, msg.note())
 }
 
 // note is msg as its recipient's inbox note.
 func (msg Msg) note() Note {
-	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: msg.FYI || msg.ReplyTo != "" && !msg.Done && !strings.Contains(msg.Text, "?") && interim.MatchString(msg.Text)}
+	asks := strings.Contains(inURL.ReplaceAllString(msg.Text, ""), "?")
+	quiet := msg.FYI || msg.ReplyTo != "" && !msg.Done && !asks && interim.MatchString(msg.Text)
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet}
 }
 
 // interim matches an interim answer (a reply keeping its thread open, asking nothing) as the skill words it: "unknown, checking by HH:MM".
 var interim = regexp.MustCompile(`(?i)^\W*unknown\b.{0,40}?\bchecking by \d{1,2}:\d{2}`)
 
-// Send queues n in b's inbox and delivers it; queued reports it waits there even when delivering failed, as b's
-// hooks and Watch deliver it later.
-func (b Boss) Send(c *tmux.Client, clk control.Clock, n Note) (queued bool, err error) {
-	if _, err := b.Box.Add(n, clk.Now()); err != nil {
-		return false, err
+// inURL is a URL whose "?" starts its query; one at its end is the sentence's.
+var inURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+\b`)
+
+// Fate is what became of a note sent to a boss.
+type Fate struct {
+	Queued  bool   // it reached the boss's inbox, also when delivering it failed: b's hooks and Watch do it later
+	Waits   string // why it is still in the inbox, "" once given to the coordinator
+	Dropped string // the file that keeps it, when the inbox was full and dropped it at once
+}
+
+// Receipt is f in a receipt after said ("sent to boss-a"): where the note is unless the coordinator has it.
+func (f Fate) Receipt(said, boss string) string {
+	switch {
+	case f.Dropped != "":
+		return fmt.Sprintf("not in %s's inbox, which is full: kept in %s, which its next batch names (don't resend)", boss, shown(f.Dropped))
+	case f.Waits != "":
+		return said + " (" + f.Waits + ")"
 	}
+	return said
+}
+
+// Place queues n in b's inbox and delivers it.
+func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
+	now := clk.Now()
+	// As the inbox stores it, to find it there again
+	n.At, n.full = now.Unix(), ""
+	f := Fate{Queued: true}
+	if err := b.Box.update(func(s *state) error {
+		s.add(n, now)
+		if slices.Contains(s.dropped, n) {
+			f.Dropped = b.Box.droppedPath()
+		}
+		return nil
+	}); err != nil {
+		return Fate{}, err
+	}
+	collecting, err := b.flush(c, clk)
+	s, rerr := b.Box.locked()
+	if slices.Contains(s.Notes, n) {
+		switch {
+		case n.quiet():
+			f.Waits = "waits for its next turn"
+		case collecting:
+			f.Waits = "goes out within a minute"
+		default:
+			f.Waits = "in its inbox, not read yet"
+		}
+	}
+	return f, errors.Join(err, rerr)
+}
+
+// Send is Place for a caller that only needs to know whether n reached b's inbox.
+func (b Boss) Send(c *tmux.Client, clk control.Clock, n Note) (queued bool, err error) {
+	f, err := b.Place(c, clk, n)
+	return f.Queued, err
+}
+
+// flush delivers b's inbox after a note was queued in it; collecting is deliver's.
+func (b Boss) flush(c *tmux.Client, clk control.Clock) (collecting bool, err error) {
 	// A failed lookup keeps its note, and isn't this send's failure: Watch and the hooks report it
 	_ = b.Box.WithdrawTicked(listItem(c, clk.Now()))
-	return true, deliver(c, clk, b)
+	return deliver(c, clk, b)
 }
 
 // Answer is the note telling a boss the user answered its item id, question text, with answer.
@@ -465,14 +557,13 @@ func (s *state) withdrawSettled(id int, text string) {
 func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, text string) (queued bool, err error) {
 	if err := b.Box.update(func(s *state) error {
 		s.withdrawSettled(id, text)
-		s.add(n)
+		s.add(n, clk.Now())
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	// A failed lookup keeps its note, and isn't this send's failure: Watch and the hooks report it
-	_ = b.Box.WithdrawTicked(listItem(c, clk.Now()))
-	return true, deliver(c, clk, b)
+	_, err = b.flush(c, clk)
+	return true, err
 }
 
 // AnswerPage is Answer given on the web page.
@@ -550,12 +641,13 @@ func (b Boss) SendReopened(c *tmux.Client, clk control.Clock, boss string, id in
 		if dropped {
 			s.Notes = slices.Delete(s.Notes, i, i+1)
 		}
-		s.add(UserReopened(boss, id, text, newID, closed, dropped))
+		s.add(UserReopened(boss, id, text, newID, closed, dropped), clk.Now())
 		return nil
 	}); err != nil {
 		return false, err
 	}
-	return true, deliver(c, clk, b)
+	_, err = deliver(c, clk, b)
+	return true, err
 }
 
 // noLonger ends a UserDoing note of a stop.
@@ -582,7 +674,8 @@ func UserDoing(boss string, id int, text, doing string, stop, closed bool) Note 
 
 // WithdrawTicked drops the queued notes that the user is on an item (UserDoing) once that item is no longer open, or,
 // for one saying the user is on it, no longer the user's marked doing (another item took its number). item is open item
-// id of boss's list, and whether the user is on it. A lookup that fails keeps its note.
+// id of boss's list, and whether the user is on it. A lookup that fails keeps its note. Those of a Codex batch about to
+// be queued again go too, its text following.
 func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, err error)) error {
 	s, err := b.read()
 	if err != nil {
@@ -590,7 +683,11 @@ func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, er
 	}
 	var stale []Note
 	var errs []error
-	for _, n := range s.Notes {
+	notes := s.Notes
+	if f := s.InFlight; f != nil && f.Resend {
+		notes = slices.Concat(f.Notes, notes)
+	}
+	for _, n := range notes {
 		boss, id, ok := doingKey(n)
 		if !ok {
 			continue
@@ -605,7 +702,18 @@ func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, er
 	}
 	if len(stale) > 0 {
 		errs = append(errs, b.update(func(s *state) error {
-			s.Notes = slices.DeleteFunc(s.Notes, func(n Note) bool { return slices.Contains(stale, n) })
+			gone := func(n Note) bool { return slices.Contains(stale, n) }
+			s.Notes = slices.DeleteFunc(s.Notes, gone)
+			if f := s.InFlight; f != nil && f.Resend && slices.ContainsFunc(f.Notes, gone) {
+				f.Notes = slices.DeleteFunc(f.Notes, gone)
+				if len(f.Notes) == 0 {
+					s.abandon(f)
+					s.restore(f.batch())
+					s.InFlight = nil
+				} else {
+					f.Text = codexText(f.batch(), f.ID)
+				}
+			}
 			return nil
 		}))
 	}
@@ -657,7 +765,7 @@ func listItem(c *tmux.Client, now time.Time) func(string, int) (bool, bool, erro
 // Socket is the socket path of the tmux server c reaches.
 func Socket(c *tmux.Client) (string, error) {
 	out, err := c.Run("display-message", "-p", "#{socket_path}")
-	return strings.TrimSpace(out), err
+	return strings.TrimSuffix(out, "\n"), err
 }
 
 // Viewer is the session pane is in when it is a boss's ("" outside tmux, or in any other session, which see every

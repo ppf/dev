@@ -233,6 +233,9 @@ func typeInto(c *tmux.Client, target string) (control.Agent, error) {
 	return a, err
 }
 
+// typedOnly ends the receipt of a prompt sent without --wait.
+const typedOnly = " (typed in its pane, start not checked)"
+
 func newAgentPromptCmd() *cobra.Command {
 	var wait bool
 	var kind, words, command, approvalID string
@@ -264,9 +267,9 @@ turn when the newer ones are theirs, typed, only lack the words and take nothing
 pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
 outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief. dev appends the boss's list state (open asks, in progress)
-to a work send and prints it before sending; a target with no readable list is refused. The manager's prompt prints
-"received by <boss>" once in its pane (queued or read, or not yet); one of --kind question, pick or own whose text
-went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate.`,
+to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
+"received by <boss>" once typed in its pane, without --wait adding that its start isn't checked; one of --kind question, pick or own whose text
+went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate, naming the boss's reply to it.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
@@ -297,7 +300,8 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err
 			}
-			if text, err = withListState(cmd.OutOrStdout(), cmd.ErrOrStderr(), g, text, nil); err != nil {
+			text, block, err := withListState(cmd.ErrOrStderr(), g, text, nil)
+			if err != nil {
 				return errors.Join(err, g.done(false, time.Now()))
 			}
 			if !wait {
@@ -305,14 +309,20 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
 				}
+				if !control.NotSent(err) {
+					printBlock(cmd.OutOrStdout(), block)
+				}
 				if err == nil && g != nil {
-					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session)+typedOnly)
 				}
 				return errors.Join(g.reached(err), g.done(!control.NotSent(err), time.Now()))
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
-			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() { gerr = g.done(true, time.Now()) })
+			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() {
+				printBlock(cmd.OutOrStdout(), block)
+				gerr = g.done(true, time.Now())
+			})
 			if control.NotSent(err) {
 				gerr = g.done(false, time.Now())
 			}

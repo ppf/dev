@@ -14,20 +14,13 @@ import (
 )
 
 // answerTickStoreChecked ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick) and returns it
-// with the boss to send the note to and its pane; resolving the boss first, so an answer it can't send stays open.
+// with the boss to send the note to and its pane, both empty for a closed boss (placeAnswer); resolving the boss first, so
+// an answer it can't send stays open.
 // claim, when set, runs right before ticking and gives the user's pick; its undo runs when the tick is refused.
 func answerTickStoreChecked(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect) (todo.Store, todo.Item, inbox.Boss, string, error) {
-	b, err := inbox.Recipient(c, name)
+	s, b, pane, err := answerStore(c, name)
 	if err != nil {
-		return todo.Store{}, todo.Item{}, b, "", err
-	}
-	pane, err := control.BossPane(c, name)
-	if err != nil {
-		return todo.Store{}, todo.Item{}, b, pane, err
-	}
-	s, err := todo.ForPane(c, pane)
-	if err != nil {
-		return todo.Store{}, todo.Item{}, b, pane, err
+		return s, todo.Item{}, b, pane, err
 	}
 	var picked string
 	undo := func() error { return nil }
@@ -46,6 +39,47 @@ func answerTickStoreChecked(c *tmux.Client, name string, id int, question, answe
 		return s, it, b, pane, errors.Join(err, undo())
 	}
 	return s, it, b, pane, nil
+}
+
+// answerStore is boss name's list with the boss and its pane, both empty when it is closed; noList when it has none.
+func answerStore(c *tmux.Client, name string) (s todo.Store, b inbox.Boss, pane string, err error) {
+	if !running(c, name) {
+		s, ok, err := todo.ClosedStore(c, name, time.Now(), true)
+		if err == nil && !ok {
+			err = noList{fmt.Errorf("no session %s, and no list of a closed boss by that name", name)}
+		}
+		return s, b, "", err
+	}
+	if b, err = inbox.Recipient(c, name); err != nil {
+		return s, b, "", err
+	}
+	if pane, err = control.BossPane(c, name); err != nil {
+		return s, b, pane, err
+	}
+	s, err = todo.ForPane(c, pane)
+	return s, b, pane, err
+}
+
+// placeAnswer sends b, boss name, note on it, its item just answered on list s. A closed boss (b empty) gets it at its
+// next start, and the item is open again when the note can't be kept for that.
+func placeAnswer(c *tmux.Client, s todo.Store, b inbox.Boss, name string, it todo.Item, note inbox.Note) (inbox.Fate, error) {
+	if b.Name != "" {
+		fate, err := b.Place(c, control.RealClock, note)
+		if !fate.Queued {
+			err = fmt.Errorf("#%d answered %q and ticked, not sent to %s (tell it yourself): %w", it.ID, it.Answer, name, err)
+		}
+		return fate, err
+	}
+	socket, err := inbox.Socket(c)
+	if err == nil {
+		err = inbox.AddPendingNote(socket, name, note)
+	}
+	if err != nil {
+		_, reopen := s.Reopen(it.ID, it.Text, time.Now())
+		return inbox.Fate{}, fmt.Errorf("#%d not answered: not kept for %s's next start: %w", it.ID, name, errors.Join(err, reopen))
+	}
+	// One started meanwhile gets it from its own hooks or previews
+	return inbox.Fate{Queued: true, Waits: "it is closed: it gets it at its next start"}, nil
 }
 
 // issueHandOnIfNeeded issues a single-use approval when a HandOn ask is answered with HandItOn and attaches the token
@@ -129,14 +163,14 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if err != nil {
 		return err
 	}
-	queued, err := b.Send(c, control.RealClock, inbox.AnswerSettled(it.ID, it.Text, it.Answer))
+	fate, err := b.Place(c, control.RealClock, inbox.AnswerSettled(it.ID, it.Text, it.Answer))
 	switch {
-	case !queued:
+	case !fate.Queued:
 		return fmt.Errorf("#%d settled with %q and ticked, not sent to %s (tell it yourself): %w", id, it.Answer, name, err)
 	case err != nil:
 		fmt.Fprintf(stderr, "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
 	}
-	_, err = fmt.Fprintf(out, "#%d settled with %q, received by %s\n", id, it.Answer, name)
+	_, err = fmt.Fprintf(out, "#%d settled with %q, %s\n", id, it.Answer, fate.Receipt("received by "+name, name))
 	return err
 }
 

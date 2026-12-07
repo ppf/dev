@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -221,6 +222,20 @@ func openAck(ack string) (*os.File, error) {
 		return nil, fmt.Errorf("the manager stopped waiting for this popup: ask it again (%w)", err)
 	}
 	return f, nil
+}
+
+// parseCollect is inbox.ParseCollect; in the --popup popup its error goes to the ack file too, so --popup names it.
+func parseCollect() error {
+	err := inbox.ParseCollect()
+	path := os.Getenv(pairGuard)
+	if err == nil || path == "" {
+		return err
+	}
+	ack, ackErr := openAck(path)
+	if ackErr == nil {
+		ackErr = writeAck(ack, false, err)
+	}
+	return errors.Join(err, ackErr)
 }
 
 // writeAck tells --popup what the popup showed, never the code.

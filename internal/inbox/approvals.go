@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // ApprovalTTL is how long an issued hand-on brief approval remains valid before expiring.
@@ -189,18 +190,19 @@ func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 	return all[i], true, nil
 }
 
-func pendingManagerPath(socket string) (string, error) {
+// pendingPath is the file of the notes waiting for closed boss's next start on the tmux server at socket.
+func pendingPath(socket, boss string) (string, error) {
 	dir, err := config.StateDir()
 	if err != nil {
 		return "", err
 	}
-	name := strings.Trim(unsafe.ReplaceAllString(socket, "_"), "_")
-	return filepath.Join(dir, "inbox", "pending-manager-"+name+".json"), nil
+	// Both keyed as their own: two names or sockets that read alike in a file name stay two
+	return filepath.Join(dir, "inbox", "pending-"+todo.SessionKey(boss)+"-"+config.ServerKey(socket)+".json"), nil
 }
 
-// AddPendingManagerNote queues a note for the manager to receive at its next start while offline.
-func AddPendingManagerNote(socket string, n Note) error {
-	p, err := pendingManagerPath(socket)
+// AddPendingNote queues n for boss, closed, to get at its next start.
+func AddPendingNote(socket, boss string, n Note) error {
+	p, err := pendingPath(socket, boss)
 	if err != nil {
 		return err
 	}
@@ -216,28 +218,22 @@ func AddPendingManagerNote(socket string, n Note) error {
 	}
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &all); err != nil {
-			return fmt.Errorf("pending manager notes %s: %w", p, err)
+			return fmt.Errorf("pending notes %s: %w", p, err)
 		}
 	}
 	return writeJSON(p, append(all, n))
 }
 
-// DrainPendingManagerNotes takes and clears any queued notes waiting for the manager while it was offline.
-func DrainPendingManagerNotes(socket string) ([]Note, error) {
-	var out []Note
-	err := DrainPendingManagerNotesWith(socket, func(notes []Note) error {
-		out = notes
-		return nil
-	})
-	return out, err
-}
-
-// DrainPendingManagerNotesWith reads any queued offline manager notes under lock, passes them to deliver, and removes
-// the pending file only when deliver succeeds.
-func DrainPendingManagerNotesWith(socket string, deliver func([]Note) error) error {
-	p, err := pendingManagerPath(socket)
+// DrainPending passes the notes queued for boss while it was closed (AddPendingNote) to deliver, under their lock, and
+// removes them only when that succeeds.
+func DrainPending(socket, boss string, deliver func([]Note) error) error {
+	p, err := pendingPath(socket, boss)
 	if err != nil {
 		return err
+	}
+	// Before the lock: most calls find none, and leave no lock file
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
 	lock, err := lockPath(p)
 	if err != nil {
@@ -254,7 +250,7 @@ func DrainPendingManagerNotesWith(socket string, deliver func([]Note) error) err
 	var all []Note
 	if len(data) > 0 {
 		if err := json.Unmarshal(data, &all); err != nil {
-			return fmt.Errorf("pending manager notes %s: %w", p, err)
+			return fmt.Errorf("pending notes %s: %w", p, err)
 		}
 	}
 	if len(all) > 0 && deliver != nil {

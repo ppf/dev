@@ -684,7 +684,7 @@ older than that pick; the dialog's question that starts "<project> #<n>: " and c
 each relayed once; one left unanswered or "Leave it open" leaves its item open; none beside a hand-on question, which
 stays alone in its dialog), the answer must be the option picked there (or what they typed under Other), and the note
 quotes it: "you answered #<n> \"<question>\" via manager (\"<question> picked <pick>\"): <answer>"; the command prints the
-receipt "#<n> answered, received by <boss>" (in its inbox: don't relay it again). The pick is the
+receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)" while it waits there (don't relay it again). The pick is the
 user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
 instead. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
@@ -786,23 +786,26 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				_, _ = s.Reopen(it.ID, it.Text, time.Now())
 				return fmt.Errorf("#%d answered, failed to issue hand-on approval: %w", id, err)
 			}
-			queued, err := b.Send(c, control.RealClock, note)
+			fate, err := placeAnswer(c, s, b, name, it, note)
 			switch {
-			case !queued:
-				return fmt.Errorf("#%d answered %q and ticked, not sent to %s (tell it yourself): %w", id, it.Answer, name, err)
+			case !fate.Queued:
+				return err
 			case err != nil:
 				// Answered all the same: a board shows a failed exit as an answer to give again
 				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
 			}
-			if said == nil {
+			if said == nil && pane != "" {
 				tellAbove(c, pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })
 			}
-			receipt := "sent to "
-			if said != nil {
+			receipt := "sent to " + name
+			switch {
+			case said != nil:
 				// The manager's receipt: the boss has the pick, relay it no more
-				receipt = "received by "
+				receipt = fate.Receipt("received by "+name, name)
+			case pane == "":
+				receipt = fate.Receipt(receipt, name)
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "#%d answered, %s%s\n", id, receipt, name)
+			fmt.Fprintf(cmd.OutOrStdout(), "#%d answered, %s\n", id, receipt)
 			return nil
 		},
 	}

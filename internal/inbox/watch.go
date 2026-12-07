@@ -183,10 +183,10 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 	var holding []Note
 	for _, w := range sights {
 		queue := func(n Note) {
-			n.Key, n.At = n.Kind+"\x00"+n.Key, now.Unix()
+			n.Key = n.Kind + "\x00" + n.Key
 			holding = append(holding, n)
 			if w.Herd == "" || up(n.Kind) {
-				s.add(n)
+				s.add(n, now)
 			}
 		}
 		h := s.health(w.Session)
@@ -200,7 +200,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 				n.Key += "\x00handed"
 			}
 			holding = append(holding, n)
-			if h.Stuck != n.Key && s.add(n) {
+			if h.Stuck != n.Key && s.add(n, now) {
 				h.Stuck = n.Key
 			}
 		}
@@ -235,8 +235,8 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			if kind == Asks && text != "" && !recorded {
 				// Its question never reached this box (asked while the inbox was off, or before the boss reopened): now it
 				// does. Not held for the pane, which has the note: a prompt since clears it there
-				if n := (Note{Worker: w.Session, Kind: Asks, Text: text, Key: Asks + "\x00" + text, Outside: w.Outside != "", At: now.Unix()}); w.Herd == "" || up(n.Kind) {
-					s.add(n)
+				if n := (Note{Worker: w.Session, Kind: Asks, Text: text, Key: Asks + "\x00" + text, Outside: w.Outside != ""}); w.Herd == "" || up(n.Kind) {
+					s.add(n, now)
 				}
 				h.Question, h.AskedAt, h.Reminded = text, now.Unix(), 0
 			} else if asked := now.Sub(time.Unix(h.AskedAt, 0)); (kind == Asks && recorded || h.Question != "" && sidebar.HealthNote(kind)) && asked >= AskAgain<<h.Reminded {
@@ -287,7 +287,7 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 	idle := now.Sub(time.Unix(unix(since), 0))
 	n = Note{Worker: worker, Kind: Stuck, Text: fmt.Sprintf("idle for %s, PR #%d has %s", Span(idle), pr.number, strings.Join(issues, " and ")),
 		Key: Stuck + "\x00pr" + since, Outside: outside}
-	if h.Stuck != n.Key && s.add(n) {
+	if h.Stuck != n.Key && s.add(n, now) {
 		h.Stuck = n.Key
 	}
 	return n, true
@@ -334,6 +334,12 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	var due []paneRow // idle workers whose PR to check
 	m, managed, err := managerOver(c, b)
 	errs := []error{err}
+	// Codex and agy run no hook before their first prompt
+	socket, err := Socket(c)
+	if err == nil {
+		err = b.Box.drainPending(socket, b.Name, now)
+	}
+	errs = append(errs, err)
 	for _, r := range rows {
 		if !sidebar.Names(r.StartedBy, id, b.Name, true) {
 			continue
@@ -836,7 +842,7 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note)
 		var added bool
 		if err := m.Box.update(func(s *state) error {
 			if !slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Worker == n.Worker && q.Of != "" }) {
-				added = s.add(n)
+				added = s.add(n, clk.Now())
 			}
 			return nil
 		}); err != nil {

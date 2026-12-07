@@ -1040,7 +1040,7 @@ func TestBossInboxSocketLost(t *testing.T) {
 	}
 	time.Sleep(time.Second)
 	check(t, "in flight: no paste", boxLog(), "")
-	if err := watch(5*time.Minute + 30*time.Second); err == nil || !strings.Contains(err.Error(), "went unshown 5m0s into a rest") {
+	if err := watch(5*time.Minute + 30*time.Second); err == nil || !strings.Contains(err.Error(), "went unshown 5m0s into a rest") || !strings.HasSuffix(err.Error(), "pasting it") {
 		t.Errorf("lost batch not reported: %v", err)
 	}
 	waitFor(t, "lost batch pasted", func() bool { return boxLog() == "[dev boss inbox] 1 worker update(s):\n- w finished: x\n" })
@@ -1052,6 +1052,45 @@ func TestBossInboxSocketLost(t *testing.T) {
 	if !sent() {
 		t.Error("the next batch isn't sent over the socket")
 	}
+
+	b, ok, err := inbox.Here(s.tmux, boss)
+	if err != nil || !ok {
+		t.Fatalf("❌ no boss inbox: %v", err)
+	}
+	arrived := func(text string) {
+		t.Helper()
+		bt := inbox.Batch{Notes: []inbox.Note{{Worker: "w", Kind: inbox.Finished, Text: text}}}
+		if err := b.Box.Arrived(bt.Message(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	arrived("y")
+	// A plain note waits the collect window out, then goes over the socket
+	if _, err := b.Box.Add(inbox.Note{Worker: "w", Kind: inbox.Finished, Text: "z", Key: "z"}, start.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := watch(10*time.Minute + 50*time.Second); err != nil || sent() {
+		t.Errorf("sent inside the window, %v", err)
+	}
+	if err := watch(11*time.Minute + 5*time.Second); err != nil || !sent() {
+		t.Errorf("not sent past the window, %v", err)
+	}
+	arrived("z")
+	// A lost batch left with only a quiet note isn't pasted: its other note, on an item gone since, is withdrawn
+	at := start.Add(20 * time.Minute)
+	for _, n := range []inbox.Note{inbox.UserDoing("boss", 9, "gone", "", false, false), {Worker: "w", Kind: inbox.Message, Text: "fyi", Key: "fyi", Quiet: true}} {
+		if _, err := b.Box.Add(n, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if bt, _, err := b.Box.TakeForSend(at, false); err != nil || len(bt.Notes) != 2 {
+		t.Fatalf("❌ batch %+v, %v", bt, err)
+	}
+	before := boxLog()
+	if err := watch(26 * time.Minute); err == nil || !strings.HasSuffix(err.Error(), "into a rest: kept for its next turn") {
+		t.Errorf("lost quiet batch: %v", err)
+	}
+	check(t, "a lost quiet batch isn't pasted", boxLog(), before)
 }
 
 // A resting boss's notes that aren't urgent wait the collect window (DEV_INBOX_COLLECT) for more, then go as one
@@ -1125,11 +1164,11 @@ func TestBadInboxCollect(t *testing.T) {
 	cmd.Env = append(os.Environ(), "DEV_INBOX_COLLECT=60")
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || string(out) != "❌ DEV_INBOX_COLLECT=\"60\" is not a duration of 0 or more (such as 30s): unset or fix it\n" {
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "❌ DEV_INBOX_COLLECT=\"60\" is not a duration of 0 or more (such as 30s): unset or fix it\n") {
 		t.Errorf("dev --version = %v, %q", err, out)
 	}
 	// Pause needs a terminal: a tmux pane stands in for the popup
-	s := newServer(t, "set -g base-index 1\n")
+	s := newServer(t, "set -g base-index 1\nset -g remain-on-exit on\n") // a popup that doesn't wait leaves its screen
 	s.T("new-session", "-d", "-s", "popup", "env", "DEV_INBOX_COLLECT=60", picker.PopupGuard+"=1", devBin, "--version")
 	waitFor(t, "the popup waits for enter", func() bool {
 		shot := s.T("capture-pane", "-p", "-t", "=popup:")

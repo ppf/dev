@@ -112,13 +112,13 @@ func TestHandoffsReserve(t *testing.T) {
 		if _, again, err := s.Reserve(h); err != nil || again {
 			t.Errorf("Reserve(%s, %q) twice = %v %v", tc.boss, tc.text, again, err)
 		}
-		if err := s.Drop(h); err != nil {
+		if err := s.Drop(got); err != nil {
 			t.Fatal(err)
 		}
 		if _, again, err := s.Reserve(h); err != nil || !again {
 			t.Errorf("Reserve(%s, %q) after Drop = %v %v", tc.boss, tc.text, again, err)
 		}
-		if err := s.Drop(h); err != nil {
+		if err := s.Drop(got); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -167,5 +167,37 @@ func TestIsHandOn(t *testing.T) {
 		if got := IsHandOn(tt.q, tt.labels); got != tt.want {
 			t.Errorf("IsHandOn(%q, %q) = %v, want %v", tt.q, tt.labels, got, tt.want)
 		}
+	}
+}
+
+// A reserved send is pending until it went; one to a boss restarted under its name since is no resend.
+func TestHandoffsPendingAndSession(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := OpenHandoffs("/tmp/tmux-1/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handoff{Kind: KindQuestion, Boss: "boss-a", At: 10_000, Sum: TextSum("q"), Session: "$1-100"}
+	sent, ok, err := s.Reserve(h)
+	if err != nil || !ok {
+		t.Fatalf("Reserve = %v, %v", ok, err)
+	}
+	if was, ok, err := s.Reserve(h); err != nil || ok || !was.Pending {
+		t.Errorf("while it goes: %+v, %v, %v; want the pending one", was, ok, err)
+	}
+	if err := s.Sent(sent); err != nil {
+		t.Fatal(err)
+	}
+	if was, ok, err := s.Reserve(h); err != nil || ok || was.Pending {
+		t.Errorf("once gone: %+v, %v, %v; want it no longer pending", was, ok, err)
+	}
+	old := h
+	old.Session = ""
+	if _, ok, err := s.Reserve(old); err != nil || ok {
+		t.Errorf("a record without a session: %v, %v; want refused by name", ok, err)
+	}
+	h.Session = "$1-200"
+	if _, ok, err := s.Reserve(h); err != nil || !ok {
+		t.Errorf("restarted under its name: %v, %v; want it to pass", ok, err)
 	}
 }

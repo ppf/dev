@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 )
 
 // A boss asks a decision on its list and the user answers it from a shell: the item ticks with the answer and the
@@ -16,6 +19,7 @@ import (
 // lists every boss's list with its boss.
 func TestTodoAskAnswer(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state")) // Watch runs in this process
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
@@ -134,5 +138,40 @@ func TestTodoAskAnswer(t *testing.T) {
 	// The stub draws no input box after its first paste, so the note waits in the inbox: its row shows the answer
 	if out, _ = dev(boss, "todo"); !strings.Contains(out, "3\t☑\tRebase #150?\tanswered: Rebase\n") {
 		t.Errorf("❌ answered with the stored option: %q, want its label as the answer", out)
+	}
+
+	// A closed boss's ask: answered and ticked, the answer its first note once it starts again
+	if _, err := dev(boss, "todo", "ask", "Tag it?", "--option", "Tag"); err != nil {
+		t.Fatal(err)
+	}
+	s.T("new-session", "-d", "-s", "other", "sleep 600")
+	s.T("kill-session", "-t", "=boss-a")
+	out, err = dev(user, "todo", "answer", "boss-a", "4", "1")
+	check(t, "answer to a closed boss", out, "#4 answered, sent to boss-a (it is closed: it gets it at its next start)\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dev(user, "todo", "answer", "boss-a", "4", "1"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "item 4 is answered already") {
+		t.Errorf("❌ second answer to a closed boss: %v, want answered already", err)
+	}
+	if _, err := dev(user, "todo", "answer", "boss-nope", "1", "1"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "no list of a closed boss by that name") {
+		t.Errorf("❌ answer to an unknown boss: %v, want refused", err)
+	}
+	s.T("new-session", "-d", "-s", "boss-a", "sleep 600")
+	s.T("set-option", "-t", "=boss-a:", "@dev_herd", "1")
+	again := s.T("display", "-t", "=boss-a:", "-p", "#{pane_id}")
+	s.T("set-option", "-p", "-t", again, "@agent_state", "idle", ";", "set-option", "-p", "-t", again, "@agent_cmd", "sleep")
+	// Codex and agy run no hook before their first prompt: a round of the previews fetches it, once
+	for range 2 {
+		if err := inbox.Watch(s.tmux, control.RealClock, again); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, ok, err := inbox.Here(s.tmux, again)
+	if err != nil || !ok {
+		t.Fatalf("❌ no boss-a inbox: %v", err)
+	}
+	if bt, err := b.Box.Take(); err != nil || len(bt.Notes) != 1 || bt.Notes[0].String() != `you answered #4 "Tag it?": Tag` {
+		t.Errorf("❌ its notes after the start: %+v, %v", bt.Notes, err)
 	}
 }

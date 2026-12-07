@@ -2,28 +2,26 @@ package inbox
 
 import (
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/todo"
 )
 
+// tell is Tell of a note that item id of list waits on the user.
+func tell(t *testing.T, b Box, list string, id int, text string, news bool, at time.Time) (repeat bool) {
+	t.Helper()
+	repeat, err := b.Tell(Note{Worker: list, Kind: WaitsOnYou, Text: text, Key: text + at.String()}, id, todo.Gist(text, nil), news, at)
+	if err != nil {
+		t.Error(err)
+	}
+	return repeat
+}
+
 // A note on an item that only bumps a count isn't told again within RepeatGap; new words, another item, another list
 // or a note past RepeatGap is.
 func TestRepeat(t *testing.T) {
-	b := Box{path: t.TempDir() + "/inbox.json"}
 	at := time.Unix(1700000000, 0)
-	gist := func(text string) string { return todo.Gist(text, nil) }
-	tell := func(list string, id int, text string, news bool, when time.Time) (func() error, bool) {
-		t.Helper()
-		undo, repeat, err := b.Tell(WaitsOnYou, list, id, gist(text), news, when)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return undo, repeat
-	}
-	tell("boss-vitay", 459, "Opróżnij kosz Sii (6 maili)", false, at)
 	for _, c := range []struct {
 		name, list string
 		id         int
@@ -38,21 +36,23 @@ func TestRepeat(t *testing.T) {
 		{"another item", "boss-vitay", 460, "Opróżnij kosz Sii (7 maili)", time.Minute, false},
 		{"another list", "boss-dev", 459, "Opróżnij kosz Sii (7 maili)", time.Minute, false},
 	} {
-		undo, got := tell(c.list, c.id, c.text, false, at.Add(c.after))
-		if !got {
-			// Taken back, so each case meets the first record alone
-			if err := undo(); err != nil {
-				t.Fatal(err)
-			}
-			tell("boss-vitay", 459, "Opróżnij kosz Sii (6 maili)", true, at)
-		}
-		if got != c.repeat {
+		b := testBox(t)
+		tell(t, b, "boss-vitay", 459, "Opróżnij kosz Sii (6 maili)", false, at)
+		if got := tell(t, b, c.list, c.id, c.text, false, at.Add(c.after)); got != c.repeat {
 			t.Errorf("❌ %s: repeat %v, want %v", c.name, got, c.repeat)
+		}
+		want := 2
+		if c.repeat {
+			want = 1
+		}
+		if bt, err := b.Take(); err != nil || len(bt.Notes) != want {
+			t.Errorf("❌ %s: %d notes queued, %v; want %d", c.name, len(bt.Notes), err, want)
 		}
 	}
 	// A note told anew starts its gap again; those past the gap go
-	later := at.Add(RepeatGap)
-	tell("boss-vitay", 460, "Other", false, later)
+	b := testBox(t)
+	tell(t, b, "boss-vitay", 459, "Opróżnij", false, at)
+	tell(t, b, "boss-vitay", 460, "Other", false, at.Add(RepeatGap))
 	s, err := b.locked()
 	if err != nil {
 		t.Fatal(err)
@@ -62,63 +62,20 @@ func TestRepeat(t *testing.T) {
 	}
 }
 
-// Of two changes at once only one tells; a note that wasn't queued leaves the record as it was.
+// Of two changes at once only one tells, its note queued in the write that records it, so a dev killed after it lost none.
 func TestTellOnce(t *testing.T) {
-	b := Box{path: t.TempDir() + "/inbox.json"}
+	b := testBox(t)
 	at := time.Unix(1700000000, 0)
-	var told atomic.Int32
 	var wg sync.WaitGroup
 	for range 2 {
-		wg.Go(func() {
-			_, repeat, err := b.Tell(WaitsOnYou, "boss-x", 1, "same", false, at)
-			if err != nil {
-				t.Error(err)
-			}
-			if !repeat {
-				told.Add(1)
-			}
-		})
+		wg.Go(func() { tell(t, b, "boss-x", 1, "same", false, at) })
 	}
 	wg.Wait()
-	if n := told.Load(); n != 1 {
-		t.Errorf("%d of two parallel calls tell, want 1", n)
+	s, err := b.locked()
+	if err != nil || len(s.Notes) != 1 || len(s.Told) != 1 {
+		t.Errorf("%d notes, %d records, %v; want one of each", len(s.Notes), len(s.Told), err)
 	}
-	undo, _, err := b.Tell(WaitsOnYou, "boss-x", 1, "new words", false, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := undo(); err != nil {
-		t.Fatal(err)
-	}
-	// "same" first: a repeat records nothing
-	for _, c := range []struct {
-		gist   string
-		repeat bool
-	}{{"same", true}, {"new words", false}} {
-		if _, repeat, err := b.Tell(WaitsOnYou, "boss-x", 1, c.gist, false, at); err != nil || repeat != c.repeat {
-			t.Errorf("after the undo, %q repeats %v, %v; want %v", c.gist, repeat, err, c.repeat)
-		}
-	}
-}
-
-// An undo leaves a record told anew since.
-func TestTellUndoLeavesNewer(t *testing.T) {
-	b := Box{path: t.TempDir() + "/inbox.json"}
-	at := time.Unix(1700000000, 0)
-	tell := func(gist string, news bool) (func() error, bool) {
-		t.Helper()
-		undo, repeat, err := b.Tell(WaitsOnYou, "boss-x", 1, gist, news, at)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return undo, repeat
-	}
-	undo, _ := tell("first", false)
-	tell("second", true)
-	if err := undo(); err != nil {
-		t.Fatal(err)
-	}
-	if _, repeat := tell("second", false); !repeat {
-		t.Error("the undo took the newer record")
+	if tell(t, b, "boss-x", 1, "same", true, at.Add(time.Second)) {
+		t.Error("news taken for a repeat")
 	}
 }

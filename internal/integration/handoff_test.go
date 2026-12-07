@@ -66,8 +66,9 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 	refused := func(what, want string, argv ...string) {
 		t.Helper()
-		if _, stderr, err := dev(manager, "", argv...); err == nil || !strings.Contains(stderr, want) {
-			t.Errorf("❌ %s: %v %q, want %q", what, err, stderr, want)
+		// Nothing on stdout: a failed send prints no list block
+		if out, stderr, err := dev(manager, "", argv...); err == nil || !strings.Contains(stderr, want) || out != "" {
+			t.Errorf("❌ %s: %v %q %q, want %q", what, err, stderr, out, want)
 		}
 	}
 
@@ -112,7 +113,7 @@ func TestManagerHandOnGate(t *testing.T) {
 		t.Fatalf("❌ work on the pick: %q %v %s", out, err, stderr)
 	}
 	block := "\nOpen asks: #1 Merge #148?\nIn progress: none"
-	if !strings.Contains(out, "--- dev: boss-a's list at ") || !strings.Contains(out, block) {
+	if !strings.HasPrefix(out, "appended to the brief:\n--- dev: boss-a's list at ") || !strings.Contains(out, block) {
 		t.Errorf("❌ work send didn't print boss-a's list state: %q", out)
 	}
 	waitFor(t, "boss-a gets the brief with dev's block", func() bool {
@@ -141,13 +142,13 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 	if out, stderr, err := dev(manager, "", "agent", "message", "boss-b", "--kind", "question", "Is #150 merged?"); err != nil || strings.Contains(out, "--- dev:") {
 		t.Fatalf("❌ an ungated question, without dev's block: %q %v %s", out, err, stderr)
-	} else if !strings.HasSuffix(out, " received by boss-b\n") {
+	} else if !strings.HasSuffix(out, " received by boss-b\n") { // given to it at once
 		t.Errorf("❌ the manager's message prints no receipt: %q", out)
 	}
 	// The same text to the same boss within 10 minutes is a duplicate, by message or prompt; another boss's is not
 	refused("the same question resent", `the same text went to boss-b 0m ago (--kind question, "Is #150 merged?"): it is in its pane or inbox`, "agent", "prompt", "boss-b", "--kind", "pick", " Is #150  merged? ")
 	refused("the same question resent as a message", "the same text went to boss-b 0m ago", "agent", "message", "boss-b", "--kind", "question", "Is #150 merged?")
-	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "pick", "Is #150 merged?"); err != nil || out != "received by boss-a\n" {
+	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "pick", "Is #150 merged?"); err != nil || out != "received by boss-a (typed in its pane, start not checked)\n" {
 		t.Errorf("❌ the same text to another boss: %q %v %s", out, err, stderr)
 	}
 	// A typed go: the user's latest message in the manager's transcript, typed by them, holding the quoted words, once

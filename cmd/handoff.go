@@ -32,6 +32,7 @@ const commandHelp = "with --kind work: the user's plain command, quoted, from th
 // handOn is a send from the manager's pane to a boss, let through by gateHandOn; nil for any other pane.
 type handOn struct {
 	store      inbox.Handoffs
+	messages   inbox.Messages
 	h          inbox.Handoff
 	box        inbox.Box
 	pick       *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
@@ -95,7 +96,16 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 	if err != nil {
 		return nil, err
 	}
-	g := &handOn{store: store, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text), Sum: inbox.TextSum(text)}}
+	messages, err := inbox.OpenMessages(socket)
+	if err != nil {
+		return nil, err
+	}
+	session, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(boss), "#{session_id}-#{session_created}")
+	if err != nil {
+		return nil, err
+	}
+	g := &handOn{store: store, messages: messages, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text),
+		Sum: inbox.TextSum(text), Session: strings.TrimSpace(session)}}
 	if kind != inbox.KindWork {
 		return g, nil
 	}
@@ -217,6 +227,10 @@ func (g *handOn) done(sent bool, now time.Time) error {
 	case g == nil:
 		return nil
 	case g.reserved && sent:
+		if err := g.store.Sent(g.h); err != nil {
+			return fmt.Errorf("sent to %s, its record in dev agent handoffs still says it is being sent (don't resend): %w", g.h.Boss, err)
+		}
+		g.h.Pending = false
 	case g.reserved:
 		if err := g.store.Drop(g.h); err != nil {
 			return fmt.Errorf("not sent (nothing reached %s), and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", g.h.Boss, inbox.Span(inbox.ResendWindow), err)
@@ -254,10 +268,33 @@ func (g *handOn) reserve(text string, now time.Time) error {
 	case err != nil:
 		return fmt.Errorf("checking dev agent handoffs for a resend: %w", err)
 	case !ok:
-		return fmt.Errorf("the same text went to %s %s ago (--kind %s, %q): it is in its pane or inbox (dev agent read %s): don't send it again; something new: say what changed", g.h.Boss, inbox.Span(now.Sub(time.Unix(h.At, 0))), h.Kind, h.Line, g.h.Boss)
+		return g.resent(h, now)
 	}
-	g.reserved = true
+	g.h, g.reserved = h, true
 	return nil
+}
+
+// resent refuses g's send, whose text went to its boss as was: still on its way, cut off, or there, then naming the
+// boss's reply to it when it has one.
+func (g *handOn) resent(was inbox.Handoff, now time.Time) error {
+	boss, at := g.h.Boss, time.Unix(was.At, 0)
+	ago := inbox.Span(now.Sub(at))
+	switch {
+	case was.Pending && now.Sub(at) <= inbox.SendingFor:
+		return fmt.Errorf("the same text is being sent to %s now (--kind %s, %q): check again in a minute, don't send it meanwhile", boss, was.Kind, was.Line)
+	case was.Pending:
+		return fmt.Errorf("a send of the same text to %s %s ago (--kind %s, %q) was cut off, so it may be there or not: look first (dev agent read %s, dev agent messages); not there: it can go again from %s",
+			boss, ago, was.Kind, was.Line, boss, at.Add(inbox.ResendWindow+time.Minute).Format("15:04"))
+	}
+	where := "it is in its pane or inbox (dev agent read " + boss + ")"
+	reply, ok, err := g.messages.Answer(inbox.Manager, boss, was.Sum, was.At)
+	switch {
+	case err != nil:
+		where += " (its reply not looked up: " + err.Error() + ")"
+	case ok:
+		where = fmt.Sprintf("%s replied in %s (dev agent messages): %q", boss, reply.ID, ansi.Truncate(oneLine(reply.Text), 100, "…"))
+	}
+	return fmt.Errorf("the same text went to %s %s ago (--kind %s, %q): %s: don't send it again; something new: say what changed", boss, ago, was.Kind, was.Line, where)
 }
 
 // receipt is what a send that reached boss prints: "received by <boss>" for the manager's, so it doesn't send it
@@ -270,7 +307,7 @@ func (g *handOn) receipt(boss string) string {
 }
 
 // listBlock is dev's block for a hand-on of work (a claimed pick, go or command): the target boss's list state, read
-// now, which the send appends to the brief and prints; "" for any other send.
+// now, which the send appends to the brief and prints once it went; "" for any other send.
 func (g *handOn) listBlock(stderr io.Writer, now time.Time) (string, error) {
 	if g == nil || g.pick == nil && g.typed == nil && g.approvalID == "" {
 		return "", nil
@@ -294,20 +331,26 @@ func (g *handOn) listBlock(stderr io.Writer, now time.Time) (string, error) {
 	return listState(boss, l, now), nil
 }
 
-// withListState appends g's listBlock to text and prints the block to out; a non-nil check can refuse the result.
-func withListState(out, stderr io.Writer, g *handOn, text string, check func(string) error) (string, error) {
-	block, err := g.listBlock(stderr, time.Now())
+// withListState appends g's listBlock, returned for printBlock, to text; a non-nil check can refuse the result.
+func withListState(stderr io.Writer, g *handOn, text string, check func(string) error) (full, block string, err error) {
+	block, err = g.listBlock(stderr, time.Now())
 	if err != nil || block == "" {
-		return text, err
+		return text, "", err
 	}
-	full := text + "\n\n" + block
+	full = text + "\n\n" + block
 	if check != nil {
 		if err := check(full); err != nil {
-			return "", fmt.Errorf("--kind work: the brief with dev's list block (%d characters) appended: %w", len([]rune(block)), err)
+			return "", "", fmt.Errorf("--kind work: the brief with dev's list block (%d characters) appended: %w", len([]rune(block)), err)
 		}
 	}
-	fmt.Fprintln(out, "appending to the brief:\n"+block)
-	return full, nil
+	return full, block, nil
+}
+
+// printBlock prints block, a listBlock, once the brief it was appended to went; nothing for none.
+func printBlock(out io.Writer, block string) {
+	if block != "" {
+		fmt.Fprintln(out, "appended to the brief:\n"+block)
+	}
 }
 
 // listStateMax is how many open asks, and items in progress, listState names before "+N more".
@@ -387,7 +430,8 @@ first so a mislabel shows, then work (each on the user's "Hand it on" pick) and 
 --go, shown after the brief) and command (work on the user's plain command, --command, its words shown the same way), then hand-on questions that sent nothing
 (dropped: "Drop it" picked; corrected: typed under Other or another option picked), then the user's "Hand it on" clicks the gate
 refused (refused); newest first in each. The first line counts them. A
-dismissed question is not seen. --json prints [{kind, at, boss?, line, go?}], at in unix seconds.`,
+dismissed question is not seen. --json prints [{kind, at, boss?, line, go?, sum?, session?, pending?}], at in unix seconds,
+session the boss's tmux session then, pending a send on its way or cut off.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			socket, err := inbox.Socket(tmux.New())

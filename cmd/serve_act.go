@@ -31,14 +31,14 @@ func pageManagerAnswer(boss string, id int, question, answer string, handOnRev i
 }
 
 func answerPage(boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
-	c := tmux.New()
-	if !running(c, boss) {
-		if boss == sidebar.Manager {
-			return answerOfflineManagerWith(c, boss, id, question, answer, expect)
-		}
-		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running: its asks can't be answered", boss)}
-	}
+	return answerPageWith(tmux.New(), boss, id, question, answer, expect)
+}
+
+func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
 	s, it, b, pane, err := answerTickStoreChecked(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect)
+	if errors.As(err, new(noList)) {
+		return serve.Refused{Code: http.StatusNotFound, Err: err}
+	}
 	if err != nil {
 		return refused(err)
 	}
@@ -48,65 +48,16 @@ func answerPage(boss string, id int, question, answer string, expect *todo.HandO
 		log.Printf("dev serve: issue approval #%d: %v", id, err)
 		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
 	}
-	queued, err := b.Send(c, control.RealClock, note)
+	fate, err := placeAnswer(c, s, b, boss, it, note)
 	switch {
-	case !queued:
-		err = fmt.Errorf("#%d answered and ticked, not sent to %s (tell it yourself): %w", id, boss, err)
+	case !fate.Queued:
 		log.Printf("dev serve: %v", err)
 		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
 	case err != nil:
 		log.Printf("dev serve: #%d queued in %s's inbox, delivered when it next rests: %v", id, boss, err)
 	}
-	tellAbove(c, pane, it, note, func(s string) { log.Printf("dev serve: %s", s) })
-	return nil
-}
-
-// answerOfflineManager ticks manager_ask id on the offline manager's closed store and queues the answer note so the
-// manager receives it on next startup.
-func answerOfflineManager(c *tmux.Client, boss string, id int, question, answer string) error {
-	return answerOfflineManagerWith(c, boss, id, question, answer, nil)
-}
-
-func answerOfflineManagerWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
-	now := time.Now()
-	s, ok, err := todo.ClosedStore(c, boss, now, false)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running and has no saved list", boss)}
-	}
-	socket, err := inbox.Socket(c)
-	if err != nil {
-		return err
-	}
-	it, err := s.AnswerPickChecked(id, question, answer, "", todo.ViaPage, 0, expect, now)
-	if err != nil {
-		return refused(err)
-	}
-	note := inbox.AnswerPage(it.ID, it.Text, it.Answer)
-	if err := issueHandOnIfNeeded(c, s, it, todo.ViaPage, &note); err != nil {
-		_, _ = s.Reopen(it.ID, it.Text, time.Now())
-		log.Printf("dev serve: offline issue approval #%d: %v", id, err)
-		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
-	}
-	if err := inbox.AddPendingManagerNote(socket, note); err != nil {
-		_, _ = s.Reopen(it.ID, it.Text, time.Now())
-		log.Printf("dev serve: queue offline manager answer #%d: %v", id, err)
-		return serve.Refused{Code: http.StatusInternalServerError, Err: fmt.Errorf("#%d answered and ticked, not queued for %s's next start: %w", id, boss, err)}
-	}
-	// If the manager session came up between our initial running check and queueing, deliver immediately.
-	if running(c, boss) {
-		if b, err := inbox.Recipient(c, boss); err == nil {
-			_ = inbox.DrainPendingManagerNotesWith(socket, func(notes []inbox.Note) error {
-				for _, n := range notes {
-					if _, ferr := b.Send(c, control.RealClock, n); ferr != nil {
-						return ferr
-					}
-				}
-				return nil
-			})
-		}
+	if pane != "" {
+		tellAbove(c, pane, it, note, func(s string) { log.Printf("dev serve: %s", s) })
 	}
 	return nil
 }
