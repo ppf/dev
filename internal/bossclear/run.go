@@ -213,11 +213,7 @@ func (p *progress) end(c *tmux.Client, a control.Agent, r Result, err error) {
 	if err != nil {
 		p.s.State, p.s.Reason = Failed, cmp.Or(p.s.Reason, err.Error())
 	}
-	for _, path := range []*string{&p.s.Handoff, &p.s.Proof} {
-		if _, serr := os.Stat(*path); errors.Is(serr, fs.ErrNotExist) {
-			*path = "" // never written
-		}
-	}
+	p.s.dropUnwritten()
 	if a.Session == sidebar.Manager {
 		if serr := settleOffer(c, a.Pane, p.s, p.clk.Now()); serr != nil {
 			fmt.Fprintf(p.out, "⚠ %q left open on the manager's list: %v\n", OfferQuestion, serr)

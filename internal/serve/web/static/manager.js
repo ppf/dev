@@ -366,7 +366,7 @@ function clearView() {
     };
   }
   if (c.open) {
-    const why = c.startError || c.error;
+    const why = [c.startError, c.error].filter(Boolean).join(' ');
     const error = why && el('p', { class: 'err' }, why);
     if (!c.check) {
       return { title: c.error ? 'Can’t check the manager now' : 'Checking if the manager can be cleared…', body: [error], actions: [close] };
@@ -385,7 +385,7 @@ function clearView() {
         p('This takes a few minutes. Until it ends you can’t write to it or stop it from here.'),
         error,
       ],
-      actions: [button(c.starting ? 'Starting…' : 'Clear it', startClear, true, c.starting), button('Not now', closeClear)],
+      actions: [button(c.starting ? 'Starting…' : 'Clear it', startClear, true, c.starting), button('Not now', closeClear, false, c.starting)],
     };
   }
   const unread = ui.managerState?.clear_error;

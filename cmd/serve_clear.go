@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -105,13 +106,13 @@ func (m managerClear) pick(boss string, id int, question, answer string, may boo
 		return false, nil
 	}
 	if !may {
-		return false, serve.Refused{Code: http.StatusForbidden, Err: errors.New("Not cleared: this page isn't paired for the manager. Pick it on one that is, or run dev agent clear manager in a shell.")}
+		return false, serve.Refused{Code: http.StatusForbidden, Err: errors.New("Not cleared: this page can't clear the manager. Pick it on one paired for the manager (not over a plain LAN address), or run dev agent clear manager in a shell.")}
 	}
 	return true, m.start(id)
 }
 
 // clearRuns refuses with what while the manager is being cleared; until is the first step that takes it again, "" for
-// none. An unreadable status refuses nothing: at worst what it lets through stops a clear before the /clear.
+// none. An unreadable status refuses nothing: at worst what it lets through fails a running clear.
 func clearRuns(what string, until bossclear.Step) error {
 	s, err := bossclear.ReadStatus(sidebar.Manager)
 	if err != nil {
@@ -125,9 +126,9 @@ func clearRuns(what string, until bossclear.Step) error {
 }
 
 // clearTold refuses a change of boss's list whose note would stop a running clear of the manager: its own list's, and a
-// closed boss's, told to the manager.
+// closed boss's, told to the manager. A desktop boss (local_) is told nothing.
 func clearTold(c *tmux.Client, boss string) error {
-	if boss != sidebar.Manager && running(c, boss) {
+	if strings.HasPrefix(boss, "local_") || boss != sidebar.Manager && running(c, boss) {
 		return nil
 	}
 	return clearRuns("Not done: the manager is being cleared. Try again once its new conversation started.", bossclear.StepProof)
@@ -141,7 +142,7 @@ func clearStatus(now time.Time) (*bossclear.Status, error) {
 		return nil, err
 	}
 	scrub := homeScrubber()
-	for _, p := range []*string{&s.Reason, &s.Miss, &s.Handoff, &s.Proof, &s.Transcript, &s.Prompt, &s.Log} {
+	for _, p := range []*string{&s.Reason, &s.Miss, &s.Handoff, &s.Proof, &s.Transcript, &s.Prompt} {
 		*p = scrub(*p)
 	}
 	return s, nil
@@ -155,11 +156,11 @@ func spawnClear(lock *os.File) error {
 	if err != nil {
 		return err
 	}
-	path, err := bossclear.LogFile(sidebar.Manager)
+	dir, err := bossclear.Dir(sidebar.Manager)
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(filepath.Join(dir, "clear.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

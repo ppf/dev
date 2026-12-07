@@ -441,7 +441,8 @@ func withdrawOffer(c *tmux.Client, r offerRow, now time.Time) error {
 
 // failedOn reports last, the manager's latest clear, as one that failed with offer it open and cleared nothing dev saw.
 func failedOn(last *Status, it todo.Shown) bool {
-	return last != nil && last.Kept() && last.Started >= it.Added
+	// Created: the save may have the manager replace its details, with a new Added
+	return last != nil && last.Kept() && last.Started >= cmp.Or(it.Created, it.Added)
 }
 
 // pickOwed reports the user's latest pick in the manager (pane) unrelayed and answering OfferQuestion: its relay

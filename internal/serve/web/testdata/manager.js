@@ -40,7 +40,7 @@ const ctx = {
   clear: undefined, reasons: [], posts: 0, lists: [],
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   fetch: async (p, opts) => {
-    if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear });
+    if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
     if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
     if (p === '/v1/pair') {
@@ -198,6 +198,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check('the prompt goes after the draft', els['msg-input'].value === 'my draft\n\nPROVE ' + step);
   }
   ctx.clear = undefined;
+  ctx.clearError = 'status.json: unexpected end';
+  await run('refreshAll(false)');
+  check('an unreadable status says so and leaves the button', panelText().includes('unexpected end') && els['clear-btn'].hidden === false && !els['clear-btn'].disabled);
+  ctx.clearError = undefined;
   ctx.lists = [];
 
   ctx.boardDenied = true;

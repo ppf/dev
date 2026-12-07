@@ -56,8 +56,8 @@ type Status struct {
 	Facts      int    `json:"facts,omitempty"`
 	// Prompt is the proof prompt to send by hand when it failed from StepClear on
 	Prompt string `json:"prompt,omitempty"`
-	// Log is the file with the output of one the web page started
-	Log string `json:"log,omitempty"`
+	// FromPage: the web page started it, its output is in clear.log
+	FromPage bool `json:"from_page,omitempty"`
 	// Conversation is the boss's before the /clear
 	Conversation string `json:"conversation,omitempty"`
 }
@@ -193,10 +193,19 @@ func ReadStatus(session string) (*Status, error) {
 
 func (s Status) gone() Status {
 	s.State, s.Ended, s.Reason = Failed, s.StepAt, "the clear stopped before its end: its process is gone"
-	if s.Log != "" {
-		s.Reason += "; its output is in " + s.Log
+	if s.FromPage {
+		s.Reason += "; its output is in clear.log beside its handoffs"
 	}
+	s.dropUnwritten()
 	return s
+}
+
+func (s *Status) dropUnwritten() {
+	for _, path := range []*string{&s.Handoff, &s.Proof} {
+		if _, err := os.Stat(*path); errors.Is(err, fs.ErrNotExist) {
+			*path = ""
+		}
+	}
 }
 
 // write keeps s as boss session's latest clear; the caller holds its Lock.
@@ -216,20 +225,10 @@ func (s Status) write(session string) error {
 	return os.Rename(path+".tmp", path)
 }
 
-// LogFile is where the output of a clear of boss session goes that the web page started.
-func LogFile(session string) (string, error) {
-	dir, err := Dir(session)
-	return filepath.Join(dir, "clear.log"), err
-}
-
 // Begin keeps a clear of boss b the web page is about to start, by the pick of ask offer (0: none); the caller holds its
 // Lock and hands it to the clear (Options.Lock).
 func Begin(b Boss, offer int, now time.Time) error {
-	log, err := LogFile(b.Session)
-	if err != nil {
-		return err
-	}
-	return Status{State: Running, Step: StepCheck, Started: now.Unix(), StepAt: now.Unix(), Offer: offer, Log: log, Conversation: b.Conversation}.write(b.Session)
+	return Status{State: Running, Step: StepCheck, Started: now.Unix(), StepAt: now.Unix(), Offer: offer, FromPage: true, Conversation: b.Conversation}.write(b.Session)
 }
 
 // Fail keeps why the clear Begin kept for boss session never came to Run; the caller holds its Lock.

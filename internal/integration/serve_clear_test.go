@@ -335,7 +335,7 @@ func TestServeClearOffer(t *testing.T) {
 		}
 	}
 	p.T("set-option", "-p", "-t", p.manager, "@agent_context", "45")
-	if code, body := p.do(p.paired(serve.ScopeBoard), http.MethodPost, "v1/answer", answerBody(it, "Clear it")); code != http.StatusForbidden || !strings.Contains(body, "isn't paired for the manager") {
+	if code, body := p.do(p.paired(serve.ScopeBoard), http.MethodPost, "v1/answer", answerBody(it, "Clear it")); code != http.StatusForbidden || !strings.Contains(body, "can't clear the manager") {
 		t.Errorf("❌ picked on a device paired for the board only: %d %s", code, body)
 	}
 	if s := p.status(); s.State != "" || p.items()[0].Done {
@@ -396,12 +396,21 @@ func TestServeClearFailures(t *testing.T) {
 		t.Fatalf("❌ the press: %d %s", code, body)
 	}
 	waitFor(t, "the save", p.saving)
+	// The save prompt may have the manager rewrite the offer's details: it stays dev's, put before the clear
+	time.Sleep(1100 * time.Millisecond)
+	if _, err := p.list().ReplaceAsk(p.items()[0].ID, todo.Item{Options: p.items()[0].Options, Context: p.items()[0].Context, Details: "New"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if err := syscall.Kill(p.clearPid(), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	if s := p.ended(); !s.Kept() || !strings.Contains(s.Reason, "its process is gone") {
 		t.Fatalf("❌ killed: %+v", s)
 	}
+	if err := bossclear.Offer(p.tmux, control.RealClock, p.manager); err != nil {
+		t.Fatal(err)
+	}
+	p.T("set-option", "-p", "-t", p.manager, "@agent_since", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
 	if err := bossclear.Offer(p.tmux, control.RealClock, p.manager); err != nil {
 		t.Fatal(err)
 	}

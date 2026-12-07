@@ -1,12 +1,16 @@
 package cmd
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 // Answers pass again from the proof on, messages once the clear ended; an unreadable status refuses nothing.
@@ -39,6 +43,30 @@ func TestClearRuns(t *testing.T) {
 		}
 		if err := clearRuns("no", ""); (err != nil) != tt.message {
 			t.Errorf("%s: a message = %v", tt.status, err)
+		}
+	}
+}
+
+// Only a change whose note goes to the manager is refused: not a desktop boss's, nor a running boss's.
+func TestClearTold(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	lock, err := bossclear.Lock(sidebar.Manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := bossclear.Begin(bossclear.Boss{Pane: bossclear.Pane{Session: sidebar.Manager}}, 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), "boss-closed") {
+			return "", errors.New("no session")
+		}
+		return "", nil
+	})
+	for boss, want := range map[string]bool{"manager": true, "boss-closed": true, "boss-app": false, "local_abc": false} {
+		if err := clearTold(c, boss); (err != nil) != want {
+			t.Errorf("%s: %v, want refused %v", boss, err, want)
 		}
 	}
 }
