@@ -452,8 +452,8 @@ func (m Model) todoShown(h int) bool {
 
 // board goes to the tmux board (onBoard), or opens the board popup (dev todo board) with no boss on the server.
 func (m Model) board() (tea.Model, tea.Cmd) {
-	if b, _ := m.onBoard(); b != "" {
-		return m.gotoBoard(b)
+	if b, on := m.onBoard(); b != "" {
+		return m.gotoBoard(b, on)
 	}
 	return m.popupBoard()
 }
@@ -474,17 +474,16 @@ func (m Model) yourRows(root string) []NeedRow {
 	return rows
 }
 
-// gotoBoard leaves TO DO for board's TO DO.
-func (m Model) gotoBoard(board string) (tea.Model, tea.Cmd) {
+// gotoBoard leaves the sidebar's TO DO for the board pane.
+func (m Model) gotoBoard(board string, focusNeeds bool) (tea.Model, tea.Cmd) {
 	c, client := m.c, m.client()
 	from := Origin{Session: m.snap.current, Pane: m.pane}
 	m.needMode, m.needOpen = false, false
-	return m, m.runAction(client, func() error { return focusBoard(c, client, board, from) })
+	return m, m.runAction(client, func() error { return focusBoard(c, client, board, from, focusNeeds) })
 }
 
-// focusBoard switches client to board's session and focuses its previews pane, asking it to focus TO DO
-// (OptNeedsFocus).
-func focusBoard(c *tmux.Client, client, board string, from Origin) error {
+// focusBoard selects the previews pane and requests TO DO focus when there are rows to act on.
+func focusBoard(c *tmux.Client, client, board string, from Origin, focusNeeds bool) error {
 	out, err := c.Run("list-panes", "-s", "-t", tmux.SessionTarget(board), "-F", "#{pane_id}\t#{"+OptBossPane+"}")
 	if err != nil {
 		return err
@@ -503,7 +502,11 @@ func focusBoard(c *tmux.Client, client, board string, from Origin) error {
 			return err
 		}
 	}
-	_, err = c.Run("set-option", "-p", "-t", pane, OptNeedsFocus, "1", ";", "select-window", "-t", pane, ";", "select-pane", "-t", pane)
+	var args []string
+	if focusNeeds {
+		args = append(args, "set-option", "-p", "-t", pane, OptNeedsFocus, "1", ";")
+	}
+	_, err = c.Run(append(args, "select-window", "-t", pane, ";", "select-pane", "-t", pane)...)
 	resetKeyTable(c, client)
 	return err
 }

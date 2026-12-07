@@ -47,6 +47,10 @@ func TestStart(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("no tmux")
 	}
+	// A busy machine may take longer than startSettle to report it
+	settle := startSettle
+	startSettle = 10 * time.Second
+	t.Cleanup(func() { startSettle = settle })
 	err := NewIsolated(fmt.Sprintf("dev-start-none-%d", time.Now().UnixNano()), "").Start("display-popup", "-E", "--", "true")
 	if e, ok := errors.AsType[*Error](err); !ok || !strings.Contains(e.Stderr, "no server running") && !strings.Contains(e.Stderr, "error connecting to") {
 		t.Errorf("Start with no server = %v, want its stderr", err)

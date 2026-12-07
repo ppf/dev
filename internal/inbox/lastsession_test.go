@@ -1,9 +1,12 @@
 package inbox
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,7 +43,9 @@ func TestLastSessionText(t *testing.T) {
 		{Name: "dev-other", Started: at("26.11.2026 18:00")},
 	}
 	msgs := []Msg{{ID: "m845", From: "boss-dev", To: "manager", Text: "Analysis done\nmore", At: at("26.11.2026 17:08").Unix()}}
-	open := []Thread{{ID: "m840", State: ThreadOpen, Messages: []Msg{{ID: "m840", From: "manager", To: "boss-dev", Text: "Release when?\nmore"}}}}
+	open := []Thread{{ID: "m840", State: ThreadOpen, Messages: []Msg{{ID: "m840", From: "manager", To: "boss-dev", Text: "Release when?\nmore",
+		At: at("26.11.2026 10:00").Unix()}}},
+		{ID: "m700", State: ThreadOpen, Messages: []Msg{{ID: "m700", From: "manager", To: "boss-dev", Text: "Long idle", At: at("25.11.2026 20:37").Unix()}}}}
 	want := `# boss-dev: last session
 
 Session 26.11 09:23 → 26.11 20:38, closed. Written by dev at 26.11 20:38, over the session before; your list: dev todo.
@@ -77,6 +82,7 @@ PR #335 · terminal#158
 ## Open threads
 Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); one waiting on the other boss: ask again or close it.
 - m840 with manager, your turn: Release when?
+1 idle over 24 h left out: dev agent messages lists them.
 
 ## Left from the session before, still open
 - #314 Finding: the board asks to pair
@@ -111,7 +117,7 @@ func TestBossStartLastSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := LastSessionPath("boss-x")
+	path, err := LastSessionPath("", "boss-x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +226,7 @@ func TestManagerStartLastSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := LastSessionPath("boss-gone")
+	path, err := LastSessionPath("", "boss-gone")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +275,7 @@ func TestBossClosing(t *testing.T) {
 	if err != nil || undo == nil {
 		t.Fatalf("BossClosing: undo %t, %v", undo != nil, err)
 	}
-	path, _ := LastSessionPath("boss-x")
+	path, _ := LastSessionPath("", "boss-x")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -300,6 +306,8 @@ func TestSessionWorkersAndMessages(t *testing.T) {
 		"w-in":      {Session: "w-in", StartedBy: "boss-x", StartedAt: start.Add(time.Minute), At: start.Add(2 * time.Minute)},
 		"w-other":   {Session: "w-other", StartedBy: "boss-y", At: start.Add(2 * time.Minute)},
 		"w-earlier": {Session: "w-earlier", StartedBy: "boss-x", At: start.Add(-time.Minute)},
+		// A same-named boss's on another server
+		"w-elsewhere": {Session: "w-elsewhere", StartedBy: "boss-x", At: start.Add(2 * time.Minute), Socket: "/tmp/tmux-1/other"},
 	} {
 		dir := filepath.Join(state, "dev", "archive", name)
 		data, _ := json.Marshal(e)
@@ -401,6 +409,8 @@ func TestOpenThreads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Posted last: any later write would drop it from the store before OpenThreads does
+	post("boss-x", "boss-y", "Eight days old", false, now.Add(-8*24*time.Hour))
 	brief := func(session string) string {
 		t.Helper()
 		ts, err := OpenThreads(c, session, now)
@@ -446,7 +456,7 @@ func TestManagerLastLineThreads(t *testing.T) {
 	}
 	post(t, c, "boss-a", Manager, "Need a pick")
 	line, err := managerLastLine(c, time.Now())
-	if want := "Your open threads: m1 with boss-a, your turn: Need a pick. " + answerOpenThreads +
+	if want := "Your open threads: m1 with boss-a (closed), your turn: Need a pick. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
@@ -517,6 +527,7 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	if _, err := store.Reply("boss-c", "m6", "Fresh reply", false, now.Add(-time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
+	send("boss-again", Manager, "Still here", false, time.Minute)
 	line, err := managerLastLine(c, now)
 	if err != nil {
 		t.Fatal(err)
@@ -524,16 +535,17 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	at := func(ago time.Duration) string { return now.Add(-ago).Format("02.01 15:04") }
 	want := "Bosses you closed in the last 24 h, not running now: boss-dev (" + at(2*time.Hour) +
 		"): start one again before handing it work.\n" +
-		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): m3 from boss-dev (" +
-		at(11*time.Hour) + "): v0.116.0 live more.\n" +
-		"Your open threads: m6 with boss-c, your turn: Old start; m5 with boss-a, your turn: Fresh ask. " + answerOpenThreads +
-		" Yours carry --kind; one with a closed boss waits for its next start. 1 idle over 24 h left out: dev agent messages lists them."
+		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- m3 from boss-dev (" +
+		at(11*time.Hour) + "): v0.116.0 live more\n" +
+		"Your open threads: m8 with boss-again, your turn: Still here; m6 with boss-c (closed), your turn: Old start; " +
+		"m5 with boss-a (closed), your turn: Fresh ask. Idle over 24 h and on your turn: m2 with boss-dev (closed), your turn: Stale ask. " +
+		answerOpenThreads + " Yours carry --kind; one with a closed boss waits for its next start."
 	if line != want {
 		t.Errorf("line =\n%s\nwant\n%s", line, want)
 	}
 
 	for i := range fyiMax + 1 {
-		send("boss-dev", Manager, "fyi "+strconv.Itoa(i), true, time.Minute)
+		send("boss-dev", Manager, "fyi "+strconv.Itoa(i)+"; same entry", true, time.Minute)
 	}
 	// Stored last but sent before them: past the cap
 	send("boss-dev", Manager, "fyi late", true, 2*time.Minute)
@@ -541,13 +553,23 @@ func TestManagerLastLineHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(line, "m18 from boss-dev") || strings.Contains(line, "m8 from") || strings.Contains(line, "fyi late") ||
-		!strings.Contains(line, "m9 from boss-dev ("+at(time.Minute)+"): fyi 1; older ones: dev agent messages.") {
-		t.Errorf("line = %s; want the newest %d fyi and a pointer to the rest", line, fyiMax)
+	var fyis []string
+	for _, l := range strings.Split(line, "\n") {
+		if entry, ok := strings.CutPrefix(l, "- "); ok {
+			_, text, _ := strings.Cut(entry, "): ")
+			fyis = append(fyis, cmp.Or(text, entry))
+		}
+	}
+	var wantFYIs []string
+	for i := fyiMax; i > 0; i-- {
+		wantFYIs = append(wantFYIs, "fyi "+strconv.Itoa(i)+"; same entry")
+	}
+	if wantFYIs = append(wantFYIs, "older ones: dev agent messages"); !slices.Equal(fyis, wantFYIs) {
+		t.Errorf("fyi entries = %q, want the newest %d and a pointer to the rest", fyis, fyiMax)
 	}
 }
 
-// Open threads all idle past 24 h leave the manager's start line one counting them.
+// An idle thread waiting on the manager is still named on its start line.
 func TestManagerLastLineStaleOnly(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c := namedTmux(t, Manager, "1")
@@ -563,7 +585,8 @@ func TestManagerLastLineStaleOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	line, err := managerLastLine(c, time.Now())
-	if want := "No open thread active in the last 24 h; 1 idle over 24 h left out: dev agent messages lists them."; err != nil || line != want {
+	if want := "Idle over 24 h and on your turn: m1 with boss-a (closed), your turn: Old. " + answerOpenThreads +
+		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
 }
@@ -586,5 +609,210 @@ func TestManagerLastLineUnread(t *testing.T) {
 	line, err := managerLastLine(c, time.Now())
 	if err == nil || !strings.HasPrefix(line, "⚠ 1 archive record not read, so a boss you closed may be left out here (first: "+dir) {
 		t.Errorf("line = %q, %v; want the warning and an error", line, err)
+	}
+}
+
+// With every open thread idle past 24 h, the last-session file only counts them.
+func TestLastSessionTextStaleThreads(t *testing.T) {
+	open := []Thread{{ID: "m1", State: ThreadOpen, Messages: []Msg{{ID: "m1", From: Manager, To: "boss-x", Text: "Old", At: 1000}}}}
+	text := LastSessionText("boss-x", EndedClosed, todo.SessionFacts{Start: 1000, End: 1000 + 25*3600}, nil, nil, nil, open)
+	if want := "## Open threads\n1 idle over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
+		t.Errorf("text =\n%s\nwant %q", text, want)
+	}
+}
+
+// archiveFile writes an archive record's file for session, as data, returning its path.
+func archiveFile(t *testing.T, session string, data []byte) string {
+	t.Helper()
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, err := config.NewDir(filepath.Join(state, "archive"), session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "session.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Same-named bosses on two servers have a file each, the default server's keeping its path; each server lists its own,
+// by the files' headings.
+func TestLastSessionPerServer(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir, err := LastSessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	def, other := "/private/tmp/tmux-1/default", "/private/tmp/tmux-1/work"
+	for socket, bosses := range map[string][]string{def: {"boss-x", "a/b"}, other: {"boss-x", "boss-y"}} {
+		for _, boss := range bosses {
+			path, err := LastSessionPath(socket, boss)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(LastSessionText(boss, EndedClosed, todo.SessionFacts{}, nil, nil, nil, nil)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if path, _ := LastSessionPath(def, "boss-x"); path != filepath.Join(dir, "boss-x.md") {
+		t.Errorf("default server's file = %s", path)
+	}
+	for socket, want := range map[string]string{def: "a/b (file a_b.md) boss-x", other: "boss-x boss-y"} {
+		got, err := lastSessionBosses(dir, socket)
+		slices.Sort(got)
+		if err != nil || strings.Join(got, " ") != want {
+			t.Errorf("bosses on %s = %q, %v; want %q", socket, got, err, want)
+		}
+	}
+}
+
+// A close record from before the boss's latest start says nothing; a 24 h old one and a 12 h old fyi still count, a
+// thread 24 h idle is still active, a second later none is; of the idle ones on the manager's turn three are named.
+func TestManagerLastLineLimits(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Truncate(time.Second)
+	for name, ago := range map[string]time.Duration{"boss-edge": recentClosed, "boss-past": recentClosed + time.Second, "boss-crashed": time.Hour} {
+		data, _ := json.Marshal(sidebar.Ended{Session: name, ClosedBy: Manager, At: now.Add(-ago), Socket: socket})
+		archiveFile(t, name, data)
+	}
+	if err := sidebar.MarkBossStart(c, "boss-crashed"); err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenMessages(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(from, to, text string, fyi bool, ago time.Duration) {
+		t.Helper()
+		if _, err := store.Post(from, to, text, fyi, now.Add(-ago)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range idleNamed + 1 {
+		send("boss-a", Manager, "idle "+strconv.Itoa(i), false, staleThread+time.Duration(10-i)*time.Hour)
+	}
+	send(Manager, "boss-a", "idle on theirs", false, staleThread+time.Second)
+	send("boss-a", Manager, "just active", false, staleThread)
+	send("boss-a", Manager, "fyi past", true, recentFYIs+time.Second)
+	send("boss-a", Manager, "fyi edge", true, recentFYIs)
+	line, err := managerLastLine(c, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"not running now: boss-edge (", "): fyi edge\n", "Your open threads: m6 with boss-a (closed), your turn: just active. Idle",
+		"your turn: idle 3; ", "your turn: idle 1. ", "2 idle over 24 h left out",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("line lacks %q:\n%s", want, line)
+		}
+	}
+	for _, not := range []string{"boss-past", "boss-crashed", "fyi past", "idle 0", "idle on theirs"} {
+		if strings.Contains(line, not) {
+			t.Errorf("line has %q:\n%s", not, line)
+		}
+	}
+}
+
+// A session list that fails keeps the closed bosses read, marks no peer closed, and an unreadable message store gives
+// one line.
+func TestManagerLastLineFailures(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		inner := namedTmux(t, Manager, "1")
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "list-sessions" {
+				return "", errors.New("list boom")
+			}
+			return inner.Run(args...)
+		})
+		socket, err := Socket(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(sidebar.Ended{Session: "boss-dev", ClosedBy: Manager, At: time.Now().Add(-time.Hour), Socket: socket})
+		archiveFile(t, "boss-dev", data)
+		post(t, c, "boss-a", Manager, "Need a pick")
+		if broken {
+			store, err := OpenMessages(socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(store.path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		line, err := managerLastLine(c, time.Now())
+		if err == nil || !strings.Contains(line, "list boom): boss-dev (") {
+			t.Errorf("line = %q, %v; want the closed boss named", line, err)
+		}
+		if got, want := strings.Count(line, "dev couldn't read your messages"), map[bool]int{true: 1}[broken]; got != want {
+			t.Errorf("broken %v: %d message warnings, want %d:\n%s", broken, got, want, line)
+		}
+		if !broken && !strings.Contains(line, "m1 with boss-a, your turn") {
+			t.Errorf("line = %q, want the thread unmarked", line)
+		}
+	}
+}
+
+// An unreadable record too old to name a boss is passed over, a newer one still warned of.
+func TestManagerLastLineOldUnread(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	c := namedTmux(t, Manager, "1")
+	old := archiveFile(t, "boss-old", []byte("{"))
+	then := time.Now().Add(-recentClosed - time.Hour)
+	if err := os.Chtimes(old, then, then); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := managerLastLine(c, time.Now()); err != nil || line != "" {
+		t.Errorf("only an old one: %q, %v; want none", line, err)
+	}
+	fresh := archiveFile(t, "boss-new", []byte("{"))
+	line, err := managerLastLine(c, time.Now())
+	if err == nil || strings.Contains(err.Error(), old) || !strings.HasPrefix(line, "⚠ 1 archive record not read") || !strings.Contains(line, fresh) {
+		t.Errorf("line = %q, %v; want only the new one", line, err)
+	}
+}
+
+// A boss whose last start can't be read stays named, with the error.
+func TestClosedBossesStartUnread(t *testing.T) {
+	c := namedTmux(t, Manager, "1")
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	data, _ := json.Marshal(sidebar.Ended{Session: "boss-dev", ClosedBy: Manager, At: now.Add(-time.Hour), Socket: socket})
+	archiveFile(t, "boss-dev", data)
+	if err := sidebar.MarkBossStart(c, "boss-dev"); err != nil {
+		t.Fatal(err)
+	}
+	state, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks, err := filepath.Glob(filepath.Join(state, "boss-starts", "*"))
+	if err != nil || len(marks) != 1 {
+		t.Fatalf("start marks = %v, %v", marks, err)
+	}
+	if err := os.WriteFile(marks[0], []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closed, _, err := closedBosses(socket, map[string]bool{}, now)
+	if err == nil || len(closed) != 1 {
+		t.Errorf("closed = %q, %v; want boss-dev and the error", closed, err)
 	}
 }

@@ -540,7 +540,7 @@ func rollFit(r sidebar.Rollup, w int) string {
 	text := rollText(r)
 	for _, drop := range []func(){
 		func() { r.ClosedUSD = 0 }, func() { r.OnOthers = 0 }, func() { r.HasCost = false },
-		func() { r.ToDo = 0 }, func() { r.Waiting = 0 }, func() { r.OnWorkers = 0 }, func() { r.Working = 0 },
+		func() { r.ToDo = 0 }, func() { r.Waiting = 0 }, func() { r.Working, r.OnWorkers = cmp.Or(r.OnWorkers, r.Working), 0 }, func() { r.Working = 0 },
 	} {
 		if ansi.StringWidth(text) <= w {
 			break

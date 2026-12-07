@@ -69,6 +69,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   const es = () => ctx.streams.at(-1);
   check('one stream after the first board', ctx.streams.length === 1 && boards() === 1);
+  check('the stream leaves the manager state out', es().url === '/v1/events?manager=0');
   check('version from health', run('state.version') === 'v1');
   es().onopen();
   check('header live', run('state.reachable') && /^live · updated/.test(els.line.children[0] || ''));

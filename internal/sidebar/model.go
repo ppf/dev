@@ -111,6 +111,7 @@ type Model struct {
 	boards      func() (BoardURLs, error)                            // the web boards' lookup; nil: none
 	boardURLs   BoardURLs                                            // its last result
 	boardsErr   error
+	boardsRead  bool
 	// The cursor is local: @sidebar_selected_session only names sessions. needKey keeps it on its row across reads.
 	answering          bool   // an answer is running: a second key would send another
 	ticked             string // the key of the row d ticked: it takes no second d until a read shows it gone
@@ -176,7 +177,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case boardsTickMsg:
 		return m, m.readBoards()
 	case boardsMsg:
-		m.boardURLs, m.boardsErr = msg.urls, msg.err
+		m.boardURLs, m.boardsErr, m.boardsRead = msg.urls, msg.err, true
 		return m, boardsTick()
 	case needsMsg:
 		// A failed read keeps the last lists: the section and SESSIONS stay, the bottom row says why

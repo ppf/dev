@@ -128,7 +128,7 @@ type Rollup struct {
 	Questions int  // sessions that need the user: dialogs and asks notes no running boss answers (AsksBoss), its own too
 	Decide    int  // asks on its and its bosses' lists
 	Working   int  // sessions under it working
-	OnWorkers int  // Working while the boss's agent rests (idle or waiting, own Rank idle): shown as WorkingLabel, its own state unchanged
+	OnWorkers int  // Working while its agent rests (idle or waiting, own Rank idle), bosses only when no worker works: the WorkingLabel
 	Waiting   int  // sessions under it in a planned wait or rate-limit resume
 	ToDo      int  // plain items on its and its bosses' lists
 	OnOthers  int  // open items on a worker or a person on its and its bosses' lists
@@ -137,6 +137,9 @@ type Rollup struct {
 	Warn      bool // a failed, stuck or high-context note, its own too, or a list not read
 	CostUSD   float64
 	HasCost   bool
+
+	workingBosses int  // the bosses in Working
+	stuckUnder    bool // a session under it has a stuck note: its ⚠ leads the roll line
 
 	// ClosedUSD is the part of CostUSD that ended under it: the SpentUSD of it and the sessions under it
 	ClosedUSD float64
@@ -175,7 +178,7 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 			}
 		}
 		if (s.State == agent.Idle || s.State == agent.Waiting) && s.Rank() == RankIdle {
-			r.OnWorkers = r.Working
+			r.OnWorkers = cmp.Or(r.Working-r.workingBosses, r.Working)
 		}
 		r.ClosedUSD += s.SpentUSD
 		if r.ClosedUSD > 0 {
@@ -214,10 +217,15 @@ func (r *Rollup) add(s Session, lists map[string]ListCount, own bool) {
 	case own:
 	case rank == RankWorking:
 		r.Working++
+		if s.Boss {
+			r.workingBosses++
+		}
 	case rank == RankWaiting:
 		r.Waiting++
 	}
-	r.Warn = r.Warn || HealthNote(NoteKind(s.Note))
+	note := NoteKind(s.Note)
+	r.Warn = r.Warn || HealthNote(note)
+	r.stuckUnder = r.stuckUnder || !own && note == NoteStuck
 	if s.HasCost {
 		r.CostUSD, r.HasCost = r.CostUSD+s.CostUSD, true
 	}
@@ -270,7 +278,7 @@ func (r Rollup) Parts() []string {
 		}
 	}
 	if r.Rank < RankWorking || r.Rank == RankWorking && r.OnWorkers == 0 {
-		count(r.Working, "working")
+		count(cmp.Or(r.OnWorkers, r.Working), "working")
 	}
 	if r.Rank <= RankWaiting {
 		count(r.Waiting, "waiting")

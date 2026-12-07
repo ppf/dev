@@ -321,8 +321,8 @@ func TestRollTextCost(t *testing.T) {
 	r.ClosedUSD = 0
 	if got := ansi.Strip(rollText(r)); got != "1 working · 2 on others · $54.93" {
 		t.Errorf("nothing closed: %q", got)
-	} // A resting boss's label gives way to the shorter count before the count goes
-	r.OnWorkers = 1
+	} // A resting boss's label gives way to the shorter count before the count goes: its workers', no sub-boss's
+	r.Working, r.OnWorkers = 2, 1
 	for w, want := range map[int]string{20: "working · 1 worker", 12: "1 working", 8: "working"} {
 		if got := ansi.Strip(rollFit(r, w)); got != want {
 			t.Errorf("resting boss, %d columns: %q, want %q", w, got, want)

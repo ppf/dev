@@ -1,10 +1,12 @@
 package inbox
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,8 +15,10 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/screen"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -65,6 +69,9 @@ type paneRow struct {
 	WaitReason  string `tmux:"@dev_wait_reason"`
 	WaitPrompts string `tmux:"@dev_wait_prompts"`
 	Note        string `tmux:"@dev_boss_note"` // OptNote
+	Project     string `tmux:"@project"`
+	Model       string `tmux:"@dev_model"`
+	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent
@@ -414,6 +421,16 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 					continue
 				}
 			}
+			if agent.CodexCommand(r.Command) {
+				// Codex runs no Stop hook when a usage limit stops a turn mid-work
+				stopped, err := handleCodexRateLimit(c, b, r, shot, now)
+				if err != nil && !strings.Contains(err.Error(), "can't find pane") {
+					errs = append(errs, err)
+				}
+				if stopped || err != nil {
+					continue
+				}
+			}
 			if agent.AgyCommand(r.Command) {
 				// agy fires no hook for its permission prompt: the check its tool call's hook started may have missed it
 				asked, err := AgyPermission(c, clk, r.Pane, control.Status{Since: r.Since, Prompts: r.Prompts, Active: r.Active}, shot)
@@ -441,8 +458,26 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			if !agent.Deciding(st.Trusted(), st.WaitingFor) {
 				continue
 			}
-		case resting(w.trusted, r.WaitingFor) && !w.waiting && held >= StuckIdlePR && (known[r.Session] == nil || known[r.Session].PRChecked != r.Since):
-			if sidebar.StoredPR(r.PR, r.Path).State == "open" {
+		case resting(w.trusted, r.WaitingFor):
+			if agent.CodexCommand(r.Command) {
+				// ReadChecked (from wait or --from) may have stopped it first
+				shot, err := c.Run("capture-pane", "-p", "-t", r.Pane)
+				if err != nil && strings.Contains(err.Error(), "can't find pane") {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				stopped, err := handleCodexRateLimit(c, b, r, shot, now)
+				if err != nil && !strings.Contains(err.Error(), "can't find pane") {
+					errs = append(errs, err)
+				}
+				if stopped {
+					continue
+				}
+			}
+			if !w.waiting && held >= StuckIdlePR && (known[r.Session] == nil || known[r.Session].PRChecked != r.Since) &&
+				sidebar.StoredPR(r.PR, r.Path).State == "open" {
 				due = append(due, r)
 			}
 		}
@@ -497,6 +532,107 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		err = errors.Join(err, deliverPending(c, clk, b))
 	}
 	return errors.Join(append(errs, err)...)
+}
+
+// handleCodexRateLimit stops a Codex worker showing Codex's usage-limit notice, logs the limit and queues a failed note.
+func handleCodexRateLimit(c *tmux.Client, b Boss, r paneRow, shot string, now time.Time) (bool, error) {
+	msg, _, hit := screen.CodexRateLimit(shot)
+	if !hit {
+		return false, nil
+	}
+	if r.State == agent.Working {
+		st, err := control.ReadChecked(c, r.Pane)
+		if err != nil {
+			if strings.Contains(err.Error(), "can't find pane") {
+				return true, nil
+			}
+			return false, err
+		}
+		if st.Trusted() == agent.Working {
+			return false, nil
+		}
+	}
+	// Without spaces: a resized pane wraps the notice elsewhere
+	limit := r.Prompts + ":" + strings.Join(strings.Fields(msg), "")
+	if r.CodexLimit == limit {
+		return r.State == agent.Working, nil
+	}
+	reset, hasReset := screen.CodexResetTime(msg, now)
+	entry := selector.Entry{Event: "rate_limit", Session: r.Session, Project: r.Project, Agent: agent.Codex}
+	if hasReset {
+		entry.ResetAt = &reset
+	}
+	resetPhrase := "reset time unknown"
+	if hasReset {
+		resetPhrase = "resets " + wait.Clock(reset, now)
+	}
+	next := nextFallbackForProject(r.Project, "codex", now)
+	n := Note{
+		Worker:  r.Session,
+		Kind:    Failed,
+		Text:    fmt.Sprintf("rate_limit (Codex usage limit, %s); next: %s (take over with dev agent start --from %s)", resetPhrase, next, r.Session),
+		Key:     Failed + "\x00codex_rate_limit\x00" + limit,
+		Outside: r.Outside != "",
+	}
+	if r.Herd == "" || up(n.Kind) {
+		if _, err := b.Box.Add(n, now); err != nil {
+			return true, err // not marked: the next round tries again
+		}
+	}
+	logErr := selector.Log(entry)
+	_, markErr := c.Run("set-option", "-p", "-t", r.Pane, optCodexLimit, limit)
+	paneErr := errors.Join(markErr, setNote(c, r.Pane, n.Summary()))
+	if paneErr != nil && strings.Contains(paneErr.Error(), "can't find pane") {
+		paneErr = nil
+	}
+	return true, errors.Join(logErr, paneErr)
+}
+
+// optCodexLimit is the pane option with the turn (its prompt count) and the usage-limit notice its boss was told of.
+const optCodexLimit = "@dev_codex_limit"
+
+// fallbackTimeout bounds the limit reads for a note's next agent: agy's Stop hook, which waits on them, has 10 s in all.
+const fallbackTimeout = 4 * time.Second
+
+// nextFallbackForProject is selector.NextFallback with project's config and the quota left in its other pools.
+func nextFallbackForProject(project, exhaustedPool string, now time.Time) string {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return "unknown (" + err.Error() + ")"
+	}
+	projects, err := config.Load(path, nil)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "unknown (" + err.Error() + ")"
+	}
+	p, _ := config.Find(projects, project)
+	allowed, aerr := selector.Allowed(p.Agents)
+	cfg, err := config.Selector(path)
+	if err := errors.Join(aerr, err); err != nil {
+		return "unknown (" + err.Error() + ")"
+	}
+	models, minPct := config.MergeModels(cfg.Models, p.Models), cfg.QuotaThreshold()
+	stateDir, _ := config.StateDir()
+	// Don't re-probe the pool that just hit its limit
+	var probeAllowed []string
+	for _, a := range allowed {
+		if exhaustedPool == "codex" && a == "codex" {
+			continue
+		}
+		probeAllowed = append(probeAllowed, a)
+	}
+	snap := &selector.QuotaSnapshot{FetchedAt: now, Pools: map[string]selector.PoolQuota{}}
+	if len(probeAllowed) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), fallbackTimeout)
+		defer cancel()
+		snap, _ = selector.ReadQuota(ctx, selector.QuotaReader{
+			StateDir:        stateDir,
+			Allowed:         probeAllowed,
+			MinRemainingPct: minPct,
+			Now:             now,
+		})
+	}
+	snap.Pools[exhaustedPool] = selector.PoolQuota{RemainingPct: 0, Known: true}
+	return selector.NextFallback(exhaustedPool, allowed, models, snap, minPct, now)
 }
 
 // listLookups caps the PR lookups of to do items one watch makes: gh takes up to a second each.

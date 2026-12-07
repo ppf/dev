@@ -9,11 +9,14 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -37,12 +40,12 @@ type Closed struct {
 }
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody
-// started), archiving its untracked files. It refuses a worker another session started, and unless a is idle (or
-// waiting only because it sat idle) and a's worktree (under .claude/worktrees, used by no other session) has no
+// started, or whose starter is closed: starterClosed), archiving its untracked files. It refuses a worker another
+// session started, and unless a is idle (or waiting only because it sat idle) and a's worktree (under .claude/worktrees, used by no other session) has no
 // tracked changes and its HEAD is in origin's default branch (without origin, the main checkout's branch), or is the head of a PR/MR that is open (into any branch), or merged into that branch.
 //
 // With local (origin unreachable) it skips the fetch and the PR lookup: a worker with commits on no remote branch
-// is refused unless force, which loses them.
+// (without an origin remote, not in the main checkout's branch) is refused unless force, which loses them.
 func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, error) {
 	done := Closed{Session: a.Session}
 	own := ""
@@ -56,11 +59,11 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	if own == a.Session {
 		return done, fmt.Errorf("%s is this session: close it from another", a.Session)
 	}
-	if a.starterGone {
-		return done, fmt.Errorf("%s was started by a session that is gone: not closable, since it may be another coordinator's", a.Session)
+	if err := starterClosed(c, a); err != nil {
+		return done, err
 	}
 	if a.StartedBy != "" && a.StartedBy != own {
-		return done, fmt.Errorf("%s was started by %q, not by this session (%s): close only your own workers or ones nobody started", a.Session, a.StartedBy, own)
+		return done, fmt.Errorf("%s was started by %q, not by this session (%s): close only your own workers or ones nobody running started", a.Session, a.StartedBy, own)
 	}
 	mainRoot, wt, ok := worktree.SessionWorktree(a.Path)
 	if !ok {
@@ -68,18 +71,19 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	}
 	done.Worktree = wt
 	var base, head string
+	var origin bool  // false: no origin remote, base is the main checkout's branch
 	var unpushed int // commits a --local close loses, counted for head
 	var err error
 	if local {
-		if base, err = worktree.LocalDefault(mainRoot); err != nil {
+		if base, origin, err = worktree.LocalDefault(mainRoot); err != nil {
 			return done, err
 		}
-		if head, unpushed, err = localHead(wt, base, force); err != nil {
+		if head, unpushed, err = localHead(wt, base, origin, force); err != nil {
 			return done, err
 		}
 	} else {
 		// Slow step first, so the checks after it run as close to the kill as possible
-		if base, err = worktree.FetchDefault(mainRoot); err != nil {
+		if base, origin, err = worktree.FetchDefault(mainRoot); err != nil {
 			return done, fmt.Errorf("can't check %s's commits: %w", a.Session, err)
 		}
 		// Slow too (gh/glab): before the checks, which then only need its HEAD unchanged
@@ -122,27 +126,32 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		}
 		done.Results, done.Files = dir, files
 	}
-	// Again: the worker may have taken a prompt since
+	// Again: the worker may have taken a prompt since, or its boss started again
 	if err := closable(c, a, wt, head); err != nil {
+		return done, err
+	}
+	if err := starterClosed(c, a); err != nil {
 		return done, err
 	}
 	record := sidebar.Ended{Worktree: wt}
 	if done.Results != "" {
 		record.Note = "untracked files copied to " + done.Results
 	}
-	dir, err := kill(c, a.Session, own, record)
-	// Also a kill whose sidebar update failed after it
-	_, gone := c.Run("has-session", "-t", tmux.SessionTarget(a.Session))
-	done.Killed = err == nil || tmux.IsNoServer(gone) || gone != nil && strings.Contains(gone.Error(), "can't find session")
+	dir, killed, err := killWorker(c, a.Session, own, record)
+	done.Killed = killed
 	if err != nil {
-		return done, fmt.Errorf("killing %s: %w", a.Session, err)
+		return done, err
 	}
 	// Only now: panes inside the worktree would block its removal
 	if err := worktree.Remove(c, mainRoot, wt); err != nil {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)
 	}
 	// Never delete the default branch, even if the worker switched to it
-	keeps := branch != "" && "origin/"+branch == base
+	ref := branch
+	if origin {
+		ref = "origin/" + branch
+	}
+	keeps := branch != "" && ref == base
 	if branch != "" && !keeps {
 		if err := worktree.DeleteBranch(mainRoot, branch); err != nil {
 			return done, fmt.Errorf("removed %s, but deleting branch %s failed: %w", wt, branch, err)
@@ -158,18 +167,78 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	return done, nil
 }
 
-// localHead returns wt's HEAD for a --local close and how many of its commits are on no remote, refused unless force.
-func localHead(wt, base string, force bool) (string, int, error) {
+// starterClosed refuses a worker with a.starter unless that starter is surely closed, not only missing: a session id no
+// session has (ids outlive a rename, and a restore writes none), or a boss's name no session has, dev having recorded
+// its close since its last start, and no renamed boss running (it may be that one). One from outside tmux is always refused.
+func starterClosed(c *tmux.Client, a Agent) error {
+	if a.starter == "" {
+		return nil
+	}
+	type session struct {
+		Name    string `tmux:"session_name"`
+		ID      string `tmux:"session_id"`
+		Project string `tmux:"@project"`
+		Herd    string `tmux:"@dev_herd"`
+		Socket  string `tmux:"socket_path"`
+	}
+	sessions, err := tmux.Query[session](c, "list-sessions")
+	if err != nil {
+		return err
+	}
+	for _, s := range sessions {
+		// By name also one that isn't a boss (yet): a restore marks it last
+		if s.ID == a.starter || s.Name == a.starter {
+			return fmt.Errorf("%s was started by %s, which runs: leave it to that session", a.Session, s.Name)
+		}
+	}
+	if a.Outside {
+		return fmt.Errorf("%s was started by a coordinator outside tmux as %s, which isn't running: that coordinator starts it again and closes the worker with --boss %s",
+			a.Session, a.starter, a.starter)
+	}
+	if sidebar.IsSessionID(a.starter) {
+		return nil
+	}
+	var socket string
+	for _, s := range sessions {
+		if s.Herd != "" && s.Name != sidebar.Manager && s.Name != "boss-"+s.Project {
+			return fmt.Errorf("%s was started by %s, which may be the renamed boss %s: not closable while that one runs", a.Session, a.starter, s.Name)
+		}
+		socket = s.Socket
+	}
+	start, err := sidebar.BossStart(socket, a.starter)
+	if err != nil {
+		return fmt.Errorf("can't tell whether %s, which started %s, is closed: %w", a.starter, a.Session, err)
+	}
+	if start.IsZero() {
+		return fmt.Errorf("%s was started by %s, which isn't running, but dev has no record of when it last started: it may come back, so start it again to close this worker from it",
+			a.Session, a.starter)
+	}
+	records, unread, err := sidebar.Records()
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(records, func(r sidebar.Ended) bool {
+		return r.Boss && r.Session == a.starter && r.Socket == socket && r.At.After(start)
+	}) {
+		return nil
+	}
+	return errors.Join(fmt.Errorf("%s was started by %s, which isn't running, but dev has no record of its close since its last start: it may come back, so start it again to close this worker from it",
+		a.Session, a.starter), unread)
+}
+
+// localHead returns wt's HEAD for a --local close and how many of its commits are on no remote (without an origin remote,
+// not in base, the main checkout's branch), refused unless force.
+func localHead(wt, base string, origin, force bool) (string, int, error) {
 	// HEAD first: the count is for the commit closable then holds fixed
 	head, err := worktree.Head(wt)
 	if err != nil {
 		return "", 0, err
 	}
-	n, err := worktree.Unpushed(wt, head, base)
+	n, err := worktree.Unpushed(wt, head, base, origin)
 	if err != nil {
 		return "", 0, err
 	}
-	if n > 0 && !force && !strings.HasPrefix(base, "origin/") {
+	if n > 0 && !force && !origin {
 		return "", 0, fmt.Errorf("%s has %d commit(s) not in %s (no origin remote), which closing loses: merge them into it, or add --force to lose them", wt, n, base)
 	}
 	if n > 0 && !force {
@@ -253,8 +322,8 @@ func settled(c *tmux.Client, a Agent) error {
 }
 
 // CloseBoss closes boss a for the coordinator in pane as the sidebar's × does, asking nothing: refused unless
-// pane's session started (or adopted) a, a is idle and no session a started is left, nor when free (nil: none) refuses
-// it, run right before each of those checks.
+// pane's session started (or adopted) a, a is idle with an empty input box and no session a started is left, or
+// when free (nil: none) refuses it, all but the first checked again after the canary wait.
 // Its list stays, open asks too, for a boss reopened under its name.
 func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 	own, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
@@ -287,19 +356,42 @@ func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 	return err
 }
 
-// bossClosable refuses a working, deciding or hookless boss a, one whose input box holds typed text (maybe the user's
-// draft), or one with a session it started left.
+// bossClosable refuses a working, deciding or hookless boss a, one whose input box isn't surely empty (boxEmpty), or
+// one with a session it started left.
 func bossClosable(c *tmux.Client, a Agent) error {
 	if err := settled(c, a); err != nil {
 		return err
 	}
-	if err := a.ReadInput(c); err != nil {
+	if err := boxEmpty(c, a); err != nil {
 		return err
 	}
-	if a.Input != nil && !a.Input.Suggestion && strings.TrimSpace(a.Input.Text) != "" {
+	return noWorkers(c, a)
+}
+
+// boxEmpty refuses boss a unless its screen shows its input box with no typed text (maybe the user's draft).
+func boxEmpty(c *tmux.Client, a Agent) error {
+	capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
+	if err != nil || InputEmpty(a.Label, capture) {
+		return err
+	}
+	if in, ok := screen.InputBox(capture); a.Label == "Claude" && ok && in.Text != "" || a.Label == "Agy" && screen.AgyIdle(capture) {
 		return fmt.Errorf("%s's input box holds text, maybe the user's draft: leave it to them", a.Session)
 	}
-	return noWorkers(c, a)
+	return fmt.Errorf("%s shows no empty input box (a menu over it, or a draft dev can't read): look at it (dev agent read %s), "+
+		"have the user close the menu or send or clear the text, then close again", a.Session, a.Session)
+}
+
+// InputEmpty reports whether the input box of an agent labelled label is readable in capture (capture-pane -p -e) and
+// holds no typed text.
+func InputEmpty(label, capture string) bool {
+	switch label {
+	case "Codex":
+		return screen.CodexIdle(capture)
+	case "Agy":
+		return screen.AgyInputEmpty(capture)
+	}
+	in, ok := screen.InputBox(capture)
+	return ok && (in.Suggestion || strings.TrimSpace(in.Text) == "")
 }
 
 // noWorkers refuses a while a session it started is left.
@@ -344,7 +436,7 @@ func Delivered(path string) (Delivery, error) {
 	if !ok {
 		return d, d.refused(fmt.Errorf("%s isn't in a .claude/worktrees worktree", path))
 	}
-	base, err := worktree.FetchDefault(mainRoot)
+	base, _, err := worktree.FetchDefault(mainRoot)
 	if err != nil {
 		return d, d.refused(fmt.Errorf("can't check %s's commits: %w", wt, err))
 	}
@@ -536,6 +628,20 @@ func remoteRepo(remote string) (host, repo string, err error) {
 
 // sayErr prints a line on stderr, out of the way of --json.
 func sayErr(line string) { fmt.Fprintln(os.Stderr, line) }
+
+// killWorker is kill for a worker's close, whose worktree goes next; killed is also a kill whose sidebar update failed after it.
+func killWorker(c *tmux.Client, session, to string, record sidebar.Ended) (dir string, killed bool, err error) {
+	dir, err = kill(c, session, to, record)
+	if err == nil {
+		return dir, true, nil
+	}
+	// Any exit status is no such session or no server, whatever tmux's words
+	_, gone := c.Run("has-session", "-t", tmux.SessionTarget(session))
+	if _, ok := errors.AsType[*exec.ExitError](gone); ok {
+		return dir, true, fmt.Errorf("killed %s, but its worktree remains: %w", session, err)
+	}
+	return dir, false, fmt.Errorf("killing %s: %w", session, err)
+}
 
 // kill switches the clients attached to session over to to, so they aren't detached with it, then closes it
 // for good with record (sidebar.CloseUnasked), returning the record's directory.

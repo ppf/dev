@@ -28,11 +28,29 @@ func TestProjectColourOf(t *testing.T) {
 			t.Errorf("%q: %s, want %s", name, got, want)
 		}
 	}
-	if got := ProjectColourOf("vitay").ANSI(); got != "\033[38;2;198;120;221m" {
-		t.Errorf("vitay ANSI %q", got)
+}
+
+func TestProjectPaletteANSI(t *testing.T) {
+	want := map[string]string{
+		"#5b8be6": "\033[38;2;91;139;230m",
+		"#3aa477": "\033[38;2;58;164;119m",
+		"#c678dd": "\033[38;2;198;120;221m",
+		"#43b8a6": "\033[38;2;67;184;166m",
+		"#5cc8e0": "\033[38;2;92;200;224m",
+		"#9a9cf0": "\033[38;2;154;156;240m",
+		"#e070c0": "\033[38;2;224;112;192m",
+		"#c9b3f5": "\033[38;2;201;179;245m",
+		"#a8dcef": "\033[38;2;168;220;239m",
+		"#f2a6d8": "\033[38;2;242;166;216m",
+		"#8a6ee0": "\033[38;2;138;110;224m",
 	}
 	for _, c := range append(slices.Collect(maps.Values(projectPresets)), projectSpares...) {
-		_ = c.ANSI() // panics on a malformed hex
+		if got := c.ANSI(); got != want[c.Dark] {
+			t.Errorf("%s ANSI = %q, want %q", c.Dark, got, want[c.Dark])
+		}
+		if allocs := testing.AllocsPerRun(100, func() { _ = c.ANSI() }); allocs != 0 {
+			t.Errorf("%s ANSI allocated %g times, want a precomputed code", c.Dark, allocs)
+		}
 		if c.Light == "" {
 			t.Errorf("%v: no light colour", c)
 		}

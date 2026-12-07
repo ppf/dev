@@ -345,8 +345,10 @@ func newMemoryContextCmd() *cobra.Command {
 			}
 			lastSession := ""
 			if withState && scope != memory.GlobalScope && scope != memory.ManagerScope {
-				if p, err := inbox.LastSessionPath("boss-" + scope); err == nil {
-					lastSession = p
+				// The server this runs in, by $TMUX (<socket>,<pid>,<session>); outside tmux the default one
+				socket, _, _ := strings.Cut(os.Getenv("TMUX"), ",")
+				if lastSession, err = inbox.LastSessionPath(socket, "boss-"+scope); err != nil {
+					return err
 				}
 			}
 			text, err := memory.RenderContext(memRoot, scope, memory.ContextOptions{

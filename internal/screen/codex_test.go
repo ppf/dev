@@ -1,6 +1,10 @@
 package screen
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+)
 
 // Codex 0.172.0's empty input box and a typed draft that reads like its placeholder (capture-pane -e, ESC written as \x1b), from the
 // live runs of 2026-11-29.
@@ -20,6 +24,179 @@ func TestCodexIdle(t *testing.T) {
 	} {
 		if got := CodexIdle(tt.capture); got != tt.want {
 			t.Errorf("%s: CodexIdle = %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
+func TestCodexRateLimit(t *testing.T) {
+	loc := time.FixedZone("CET", 3600)
+	now := time.Date(2026, 12, 6, 21, 50, 0, 0, loc)
+	wantReset := time.Date(2026, 12, 7, 2, 29, 0, 0, loc)
+
+	withoutDialog := `• Ran go test ./...
+  └ ok github.com/ppf/dev/internal/selector
+
+■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage
+to purchase more credits or try again at Dec 7th, 2026 2:29 AM.
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol medium · ~/x · 5h 0% left · weekly 84% left
+`
+
+	withDialog := `• Worked for 1m 20s
+
+■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage
+to purchase more credits or try again at Dec 7th, 2026 2:29 AM.
+
+  Approaching rate limits
+  Switch to gpt-6-luna for lower credit usage?
+› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.
+  2. Keep current model
+  3. Keep current model (never show again)  Hide future rate limit reminders about switching models
+  enter select · esc back
+`
+
+	narrowWithoutDialog := `■ You’ve hit your usage limit.
+Upgrade to Pro
+(https://chatgpt.com/explore
+/pro), visit
+https://chatgpt.com/settings
+/usage to purchase more
+credits or try again at Dec
+7th, 2026 2:29 AM.
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol medium · ~/x
+  5h 0% left · weekly 84% left
+`
+
+	narrowWithDialog := `■ You’ve hit your usage limit.
+Upgrade to Pro
+(https://chatgpt.com/explore
+/pro), visit
+https://chatgpt.com/settings
+/usage to purchase more
+credits or try again at Dec
+7th, 2026 2:29 AM.
+
+  Approaching rate limits
+  Switch to gpt-6-luna for
+  lower credit usage?
+› 1. Switch to gpt-6-luna
+     Fast and affordable
+     model for easier tasks.
+  2. Keep current model
+  3. Keep current model
+     (never show again)
+     Hide future rate limit
+     reminders
+  enter select · esc back
+`
+
+	asciiNotice := `■ You've hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.
+
+› Ask Codex to do anything
+
+  5h 0% left · weekly 84% left
+`
+
+	// False positives: words inside worker's own output, brief, test, or while actively working.
+	quotedInReply := `• I added tests for:
+  ■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.
+• All tests pass now.
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol medium · ~/x · 5h 80% left · weekly 84% left
+`
+
+	quotedInToolOutput := `• Ran cat brief.md
+  │ ■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol medium · ~/x · 5h 80% left · weekly 84% left
+`
+
+	workingBelowQuoted := `■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.
+• Working (12s • esc to interrupt)
+
+› Ask Codex to do anything
+
+  GPT-6.2-Sol medium · ~/x · 5h 80% left · weekly 84% left
+`
+
+	trustDialog := `Do you trust the contents of this directory?
+
+› 1. Yes, continue
+  2. No, quit
+  enter select · esc back
+`
+
+	tests := []struct {
+		name       string
+		capture    string
+		wantOK     bool
+		wantDialog bool
+		wantReset  bool
+	}{
+		{"live, 0.174.0", golden(t, "testdata/codex-limit.txt"), true, false, true},
+		{"live, model changed below it", golden(t, "testdata/codex-limit-model-changed.txt"), true, false, true},
+		{"live, prompted since", strings.Replace(golden(t, "testdata/codex-limit.txt"), "\n\n───", "\n\n› continue\n\n───", 1), false, false, false},
+		{"live, working since", strings.Replace(golden(t, "testdata/codex-limit.txt"), "\n\n───", "\n\n• Working (2s • esc to interrupt)\n\n───", 1), false, false, false},
+		{"without dialog", withoutDialog, true, false, true},
+		{"with dialog", withDialog, true, true, true},
+		{"30-col narrow without dialog", narrowWithoutDialog, true, false, true},
+		{"30-col narrow with dialog", narrowWithDialog, true, true, true},
+		{"ascii apostrophe", asciiNotice, true, false, true},
+		{"quoted in reply before finish", quotedInReply, false, false, false},
+		{"indented in tool output", quotedInToolOutput, false, false, false},
+		{"actively working below notice", workingBelowQuoted, false, false, false},
+		{"trust dialog is not rate limit dialog", trustDialog, false, false, false},
+		{"empty screen", "", false, false, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			msg, hasDialog, ok := CodexRateLimit(tt.capture)
+			if ok != tt.wantOK || hasDialog != tt.wantDialog {
+				t.Fatalf("CodexRateLimit = (msg=%q, dialog=%v, ok=%v), want (dialog=%v, ok=%v)", msg, hasDialog, ok, tt.wantDialog, tt.wantOK)
+			}
+			if gotDialog := CodexRateLimitDialog(tt.capture); gotDialog != tt.wantDialog {
+				t.Errorf("CodexRateLimitDialog = %v, want %v", gotDialog, tt.wantDialog)
+			}
+			if tt.wantReset {
+				got, rok := CodexResetTime(msg, now)
+				if !rok || !got.Equal(wantReset) {
+					t.Errorf("CodexResetTime(%q) = %v, %v; want %v, true", msg, got, rok, wantReset)
+				}
+			}
+		})
+	}
+}
+
+func TestCodexResetTime(t *testing.T) {
+	loc := time.FixedZone("CET", 3600)
+	now := time.Date(2026, 12, 6, 21, 50, 0, 0, loc)
+	tests := []struct {
+		msg  string
+		want time.Time
+		ok   bool
+	}{
+		{"or try again at Dec 7th, 2026 2:29 AM.", time.Date(2026, 12, 7, 2, 29, 0, 0, loc), true},
+		{"try again at Dec 7, 2026 12:05 AM.", time.Date(2026, 12, 7, 0, 5, 0, 0, loc), true},
+		{"try again at Dec 7th, 2026 12:30 PM.", time.Date(2026, 12, 7, 12, 30, 0, 0, loc), true},
+		{"try again at Dec 7th 2:29 AM", time.Date(2026, 12, 7, 2, 29, 0, 0, loc), true},
+		{"try again at 2:29 AM", time.Date(2026, 12, 7, 2, 29, 0, 0, loc), true},
+		{"try again at 23:15", time.Date(2026, 12, 6, 23, 15, 0, 0, loc), true},
+		{"try again later", time.Time{}, false},
+	}
+	for _, tt := range tests {
+		got, ok := CodexResetTime(tt.msg, now)
+		if ok != tt.ok || (ok && !got.Equal(tt.want)) {
+			t.Errorf("CodexResetTime(%q) = %v, %v; want %v, %v", tt.msg, got, ok, tt.want, tt.ok)
 		}
 	}
 }

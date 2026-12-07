@@ -2,6 +2,7 @@ package sidebar
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,41 @@ const tailnetURL = "http://100.1.2.3:8417/"
 func withBoards(m Model, msg boardsMsg) Model {
 	next, _ := m.Update(msg)
 	return next.(Model)
+}
+
+func TestMacBoardBeforeAndAfterLookup(t *testing.T) {
+	var opened []string
+	defer func(f func(string) error) { openURL = f }(openURL)
+	openURL = func(url string) error { opened = append(opened, url); return nil }
+	var calls []answerCall
+	m := needsModel(&calls)
+	m.boards = func() (BoardURLs, error) { return BoardURLs{}, nil }
+	var messages []string
+	m.c, _ = recorder(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			messages = append(messages, args[len(args)-1])
+		}
+		return "", nil
+	})
+	_, links := m.boardLinks(" TO DO")
+	if len(links) != 1 || links[0].url != LocalBoard {
+		t.Errorf("before lookup, links = %v, want the default Mac link", links)
+	}
+	if _, cmd := key(m, "K"); cmd != nil {
+		cmd()
+	}
+	if !slices.Equal(opened, []string{LocalBoard}) || len(messages) != 0 {
+		t.Errorf("before lookup, opened %q and displayed %q", opened, messages)
+	}
+
+	m = withBoards(m, m.readBoards()().(boardsMsg))
+	opened, messages = nil, nil
+	if _, cmd := key(m, "K"); cmd != nil {
+		cmd()
+	}
+	if len(opened) != 0 || !slices.Equal(messages, []string{"Mac web board is off"}) {
+		t.Errorf("after empty lookup, opened %q and displayed %q", opened, messages)
+	}
 }
 
 // TO DO header board links: a click opens one, off is greyed, a failed lookup links the Mac's default and says why.
