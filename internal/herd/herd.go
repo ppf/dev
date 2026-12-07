@@ -21,6 +21,7 @@ import (
 	"github.com/ppf/dev/internal/ptywrap"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -155,6 +156,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`project, only ones really worth doing and grounded in what you saw coordinating (repeated worker friction, flaky ` +
 	`tests, recurring review findings, missing tooling, rough UX the user hit): one line each with why and a rough size. ` +
 	`Start one only on the user's yes, even when it looks clear and safe, and don't propose again one they declined. ` +
+	"\n\n" + skill.OpenBotMessageRule + "\n\n" +
 	`Put decisions, what the user told you and open risks in one-line dev todo notes (dev todo note decided|said|risk, see --help; state: your standing state off the board, one per list, a new one replaces it) in the same turn: ` +
 	`they come back after a /clear or a resume, as your list does. ` +
 	`Keep your state note current as you go, not at the end: ` + "`dev todo note state \"<what is half-way>; next: <step>\" --why \"<why>\"`" + `, replaced when either changes. ` +

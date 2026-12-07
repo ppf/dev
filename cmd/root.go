@@ -31,9 +31,14 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors:     true,
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
-		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if agent.InOpenBot() && !inBotCommand(cmd) {
-				return botExit{3, errors.New("OpenBot callers may only use dev bot")}
+				err := errors.New("OpenBot callers may only use dev bot")
+				if cmd.Parent() != nil && cmd.Parent().Name() == "agent" &&
+					(cmd.Name() == "message" || cmd.Name() == "reply") && agentBotForm(cmd, args) {
+					return botFailure(cmd, 3, err)
+				}
+				return botExit{3, err}
 			}
 			return nil
 		},

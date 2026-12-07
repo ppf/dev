@@ -1,0 +1,313 @@
+package inbox
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/todo"
+)
+
+const botTestSocket = "/tmp/dev-openbot-test"
+
+func botMessageFixture(t *testing.T) (Messages, todo.Store, Boss, time.Time) {
+	t.Helper()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := config.DefaultPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustBotTest(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	var projects strings.Builder
+	for _, project := range []string{"trial", "other", "off", "vitay"} {
+		fmt.Fprintf(&projects, "[[project]]\nname = %q\npath = %q\nbot = %t\n", project, t.TempDir(), project != "off")
+	}
+	mustBotTest(t, os.WriteFile(path, []byte(projects.String()), 0o600))
+	m, err := OpenMessages(botTestSocket)
+	mustBotTest(t, err)
+	s, err := todo.BotStore("trial", botTestSocket)
+	mustBotTest(t, err)
+	b, err := Open(botTestSocket, "$0-1")
+	mustBotTest(t, err)
+	return m, s, Boss{Name: s.Boss(), Box: b}, time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+}
+
+func mustBotTest(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenBotMessagesAndRetries(t *testing.T) {
+	m, list, boss, now := botMessageFixture(t)
+	reached := 0
+	recipient := func() (Boss, error) {
+		reached++
+		return boss, nil
+	}
+	send := func(fromBot bool, in BotMessageInput, id, thread string, seq uint64) BotMessageReceipt {
+		t.Helper()
+		r, committed, err := m.SendBot(list, fromBot, in, now, recipient)
+		mustBotTest(t, err)
+		delivery := "journaled"
+		if fromBot {
+			delivery = "queued"
+		}
+		if committed == nil || !*committed || r != (BotMessageReceipt{id, thread, seq, delivery}) {
+			t.Fatalf("receipt %+v, committed %v", r, committed)
+		}
+		return r
+	}
+	quote := "Please draft the note.\nKeep this line.\n"
+	botPost := BotMessageInput{RequestID: "shared", Quote: quote}
+	bossReply := BotMessageInput{RequestID: "shared", ReplyTo: "m1", Text: "Start ask is on the board"}
+	bossPost := BotMessageInput{RequestID: "shared", Text: "Which draft?"}
+	botReply := BotMessageInput{RequestID: "shared", ReplyTo: "m3", Text: "The weekly one"}
+	send(true, botPost, "m1", "m1", 1)
+	_, err := list.Add(todo.Item{Text: "Start?", Options: []string{"Start", "Decline"}}, now)
+	mustBotTest(t, err)
+	send(false, bossReply, "m2", "m1", 3)
+	send(false, bossPost, "m3", "m3", 4)
+	send(true, botReply, "m4", "m3", 5)
+	for _, tc := range []struct {
+		bot        bool
+		input      BotMessageInput
+		id, thread string
+		seq        uint64
+	}{
+		{true, botPost, "m1", "m1", 1},
+		{false, bossReply, "m2", "m1", 3},
+		{false, bossPost, "m3", "m3", 4},
+		{true, botReply, "m4", "m3", 5},
+	} {
+		send(tc.bot, tc.input, tc.id, tc.thread, tc.seq)
+		tc.input.Text, tc.input.Quote = "Changed input", ""
+		if _, _, err := m.SendBot(list, tc.bot, tc.input, now, recipient); !strings.Contains(fmt.Sprint(err), "already used with different input") {
+			t.Fatalf("changed input: %v", err)
+		}
+	}
+	closed := BotMessageInput{RequestID: "closed", ReplyTo: "m1", Text: "Another reply"}
+	if _, _, err := m.SendBot(list, true, closed, now, recipient); !strings.Contains(fmt.Sprint(err), "was closed by a reply") {
+		t.Fatalf("reply after close: %v", err)
+	}
+	if reached != 2 {
+		t.Fatalf("replay rechecked the live boss %d times", reached-2)
+	}
+	for _, in := range []BotMessageInput{
+		{RequestID: "shared", Text: bossPost.Text, FYI: true},
+		{RequestID: "shared", Text: bossReply.Text, ReplyTo: "m1", More: true},
+		{RequestID: "shared", Text: bossReply.Text, ReplyTo: "m2"},
+	} {
+		if _, _, err := m.SendBot(list, false, in, now, recipient); err == nil || !strings.Contains(err.Error(), "different input") {
+			t.Fatalf("changed flags or reply target: %+v, %v", in, err)
+		}
+	}
+	wrongSocket, err := todo.BotStore("trial", "/tmp/a-different-server")
+	mustBotTest(t, err)
+	if _, _, err := m.SendBot(wrongSocket, true, botPost, now, recipient); !errors.Is(err, openbot.ErrSource) {
+		t.Fatalf("wrong server replay: %v", err)
+	}
+	b, err := boss.Box.Take()
+	mustBotTest(t, err)
+	if len(b.Notes) != 2 || !strings.Contains(b.String(), `message m1 from bot:openbot-manager: proposed work for approval; user quote: "Please draft the note.\nKeep this line.\n"`) ||
+		!strings.Contains(b.String(), "even for easy work") || !strings.Contains(b.String(), "message m4 from bot:openbot-manager (thread m3, reply to m3, done:") {
+		t.Fatalf("unexpected inbox: %s", b.String())
+	}
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 5 || len(page.Events) != 5 || page.Events[1].Type != "ask" || page.Events[1].Item != 1 {
+		t.Fatalf("unexpected journal: %+v", page)
+	}
+	for i, want := range map[int]struct{ actor, via, to, quote string }{
+		0: {OpenBotPeer, "bot", boss.Name, quote},
+		2: {"boss:" + boss.Name, "cli", OpenBotPeer, ""},
+		3: {"boss:" + boss.Name, "cli", OpenBotPeer, ""},
+		4: {OpenBotPeer, "bot", boss.Name, ""},
+	} {
+		row := page.Events[i]
+		var data botMessageData
+		mustBotTest(t, json.Unmarshal(row.Data, &data))
+		wire, err := json.Marshal(row)
+		mustBotTest(t, err)
+		if row.Type != "message" || row.Actor != want.actor || row.Via != want.via || row.Project != "trial" ||
+			data.To != want.to || data.RequestID != "shared" || data.UserQuote != want.quote || strings.Contains(string(wire), `"item":`) {
+			t.Fatalf("row %d: %s", i, wire)
+		}
+	}
+}
+
+func TestOpenBotRecoveryAfterBossRestart(t *testing.T) {
+	m, list, old, now := botMessageFixture(t)
+	obstruction := old.Box.path + ".tmp"
+	mustBotTest(t, os.MkdirAll(obstruction, 0o700))
+	in := BotMessageInput{RequestID: "restart", Text: "Deliver once after restart"}
+	receipt, committed, err := m.SendBot(list, true, in, now, func() (Boss, error) { return old, nil })
+	if err == nil || receipt.ID != "m1" || committed == nil || !*committed {
+		t.Fatalf("first send: %+v, committed %v, %v", receipt, committed, err)
+	}
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 1 {
+		t.Fatalf("undelivered message missing from journal: %+v", page)
+	}
+	mustBotTest(t, os.Remove(obstruction))
+	box, err := Open(botTestSocket, "$0-2")
+	mustBotTest(t, err)
+	current := func() (Boss, error) { return Boss{Name: old.Name, Box: box}, nil }
+	mustBotTest(t, m.RecoverBotDelivery("trial", now, current))
+	r, _, err := m.SendBot(list, true, in, now, current)
+	mustBotTest(t, err)
+	if r != (BotMessageReceipt{"m1", "m1", 1, "queued"}) {
+		t.Fatalf("receipt after restart: %+v", r)
+	}
+	oldBatch, err := old.Box.Take()
+	mustBotTest(t, err)
+	newBatch, err := box.Take()
+	mustBotTest(t, err)
+	if len(oldBatch.Notes) != 0 || len(newBatch.Notes) != 1 {
+		t.Fatalf("after restart: old inbox %v, new inbox %v", oldBatch.Notes, newBatch.Notes)
+	}
+}
+
+func TestOpenBotThreadLimitsAndProject(t *testing.T) {
+	m, list, boss, now := botMessageFixture(t)
+	recipient := func() (Boss, error) { return boss, nil }
+	send := func(s todo.Store, fromBot bool, at time.Time, in BotMessageInput, reason string) BotMessageReceipt {
+		t.Helper()
+		r, _, err := m.SendBot(s, fromBot, in, at, recipient)
+		if reason == "" {
+			mustBotTest(t, err)
+		} else if err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("%+v: %v, want %q", in, err, reason)
+		}
+		return r
+	}
+	fyi := send(list, true, now, BotMessageInput{RequestID: "fyi", Text: "For info", FYI: true}, "")
+	testReply := BotMessageInput{RequestID: "reply", ReplyTo: fyi.ID, Text: "Reply"}
+	send(list, false, now, testReply, "takes no reply")
+	post := BotMessageInput{RequestID: "new", Text: "Question?"}
+	open := send(list, false, now, post, "")
+	other, err := todo.BotStore("other", botTestSocket)
+	mustBotTest(t, err)
+	send(other, false, now, post, "")
+	testReply.ReplyTo = open.ID
+	send(other, true, now, testReply, "outside this project's")
+	send(other, false, now, testReply, "isn't in thread")
+	for _, project := range []string{"off", "vitay"} {
+		s, err := todo.BotStore(project, botTestSocket)
+		mustBotTest(t, err)
+		send(s, false, now, post, "OpenBot is off")
+	}
+	testReply.More = true
+	for i := 1; i < ThreadCap; i++ {
+		testReply.RequestID = fmt.Sprint(i)
+		send(list, i%2 == 1, now, testReply, "")
+	}
+	testReply.RequestID = "full"
+	send(list, true, now, testReply, "the cap")
+	expired := now.Add(keepThreads + time.Second)
+	send(list, true, expired, testReply, "no message")
+	if r := send(list, false, expired, post, ""); r != open {
+		t.Fatalf("expired post replay: %+v, want %+v", r, open)
+	}
+	page, err := list.BotRead(0, 100, expired)
+	mustBotTest(t, err)
+	if page.Tail != ThreadCap+1 || !strings.Contains(string(page.Events[0].Data), `"fyi":true`) {
+		t.Fatalf("expiry changed replay: %+v", page)
+	}
+	batch, err := boss.Box.Take()
+	mustBotTest(t, err)
+	if len(batch.Notes) == 0 || !batch.Notes[0].Quiet {
+		t.Fatalf("FYI should be quiet: %+v", batch)
+	}
+}
+
+func TestOpenBotMessageFaults(t *testing.T) {
+	for _, fault := range []string{"store", "append", "ack", "inbox"} {
+		t.Run(fault, func(t *testing.T) {
+			m, list, boss, now := botMessageFixture(t)
+			_, err := list.BotRead(0, 0, now)
+			mustBotTest(t, err)
+			stateDir, err := config.StateDir()
+			mustBotTest(t, err)
+			journal := filepath.Join(stateDir, "openbot", "trial", "events.jsonl")
+			storeTemp, inboxTemp := m.path+".tmp", boss.Box.path+".tmp"
+			var obstruction string
+			var injected = errors.New("interrupted journal append")
+			switch fault {
+			case "store":
+				obstruction = storeTemp
+			case "inbox":
+				obstruction = inboxTemp
+			case "ack":
+				m.botAppend = func(_ *openbot.Journal, _ *openbot.Outbox) error {
+					mustBotTest(t, os.Mkdir(storeTemp, 0o700))
+					obstruction = storeTemp
+					return nil
+				}
+			case "append":
+				m.botAppend = func(_ *openbot.Journal, box *openbot.Outbox) error {
+					row, err := json.Marshal(box.Pending[0])
+					mustBotTest(t, err)
+					mustBotTest(t, os.WriteFile(journal, row[:len(row)/2], 0o600))
+					return injected
+				}
+			}
+			if obstruction != "" {
+				mustBotTest(t, os.MkdirAll(obstruction, 0o700))
+			}
+			in := BotMessageInput{RequestID: "retry", Text: "One note"}
+			recipient := func() (Boss, error) { return boss, nil }
+			failed, committed, err := m.SendBot(list, true, in, now, recipient)
+			if err == nil || committed == nil || *committed != (fault != "store") || (failed.ID != "") != *committed {
+				t.Fatalf("fault: receipt %+v, committed %v, error %v", failed, committed, err)
+			}
+			page, err := list.BotRead(0, 100, now)
+			mustBotTest(t, err)
+			if (page.Tail != 0) != *committed {
+				t.Fatalf("journal after %s failure: %+v", fault, page)
+			}
+			if obstruction != "" {
+				mustBotTest(t, os.Remove(obstruction))
+			}
+			if fault == "inbox" {
+				// Crash after enqueue, before acknowledging the delivery in the source.
+				mustBotTest(t, os.Mkdir(storeTemp, 0o700))
+				if err := m.RecoverBotDelivery("trial", now, recipient); err == nil {
+					t.Fatal("expected an interrupted queue acknowledgement")
+				}
+				mustBotTest(t, os.Remove(storeTemp))
+			}
+			first, err := boss.Box.Take()
+			mustBotTest(t, err)
+			m.botAppend = nil
+			r, committed, err := m.SendBot(list, true, in, now, recipient)
+			mustBotTest(t, err)
+			if r != (BotMessageReceipt{"m1", "m1", 1, "queued"}) || committed == nil || !*committed {
+				t.Fatalf("retry: %+v, committed %v", r, committed)
+			}
+			page, err = list.BotRead(0, 100, now)
+			mustBotTest(t, err)
+			file, err := m.read()
+			mustBotTest(t, err)
+			last, err := boss.Box.Take()
+			mustBotTest(t, err)
+			if page.Tail != 1 || len(file.Messages) != 1 || len(first.Notes)+len(last.Notes) != 1 {
+				t.Fatalf("retry: %d rows, %d messages, %d then %d notes", page.Tail, len(file.Messages), len(first.Notes), len(last.Notes))
+			}
+			mustBotTest(t, os.Truncate(journal, 0))
+			if _, err := list.BotRead(0, 100, now); err == nil || !strings.Contains(err.Error(), "truncated") {
+				t.Fatalf("acknowledged journal truncation: %v", err)
+			}
+		})
+	}
+}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 type askRef struct {
@@ -247,8 +248,16 @@ func (s Store) withJournal(project string, f file, fn func(*openbot.Journal) err
 }
 
 func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
+	var messages *openbot.Outbox
+	if server, ok := strings.CutSuffix(filepath.Base(s.path), "-"+sessionKey(s.boss)+".json"); ok {
+		var err error
+		messages, err = openbot.MessageOutbox(openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), server), s.botProject())
+		if err != nil {
+			return err
+		}
+	}
 	if f.OpenBot == nil {
-		return j.Recover(nil)
+		return j.Recover(messages)
 	}
 	if len(f.OpenBot.Pending) != 0 {
 		if err := s.journalFault("append"); err != nil {
@@ -258,10 +267,11 @@ func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
 			return err
 		}
 	}
-	if err := j.Recover(&f.OpenBot.Outbox); err != nil {
+	if err := j.Recover(&f.OpenBot.Outbox, messages); err != nil {
 		return err
 	}
-	if len(f.OpenBot.Pending) == 0 {
+	if len(f.OpenBot.Pending) == 0 && (messages == nil || len(messages.Pending) == 0 || f.OpenBot.Ack == j.Tail()) {
+		j.Acknowledge(&f.OpenBot.Outbox)
 		return nil
 	}
 	if err := s.journalFault("ack"); err != nil {
@@ -297,6 +307,19 @@ func BotStore(project, socket string) (Store, error) {
 	return s, err
 }
 
+// MigrateBotList lets a live boss move its earlier list before enrolment.
+// Already named lists can be read even when the boss is gone.
+func (s Store) MigrateBotList(c *tmux.Client) (Store, error) {
+	if _, err := os.Stat(s.path); !errors.Is(err, fs.ErrNotExist) {
+		return s, err
+	}
+	target := tmux.SessionTarget(s.Boss())
+	if _, err := c.Run("has-session", "-t", target); err != nil {
+		return s, nil
+	}
+	return ForPane(c, target)
+}
+
 type BotPage struct {
 	Enabled bool
 	Tail    uint64
@@ -306,21 +329,33 @@ type BotPage struct {
 // BotRead recovers committed rows and captures the baseline under the source lock.
 // A limit of zero reads status only.
 func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, err error) {
+	err = s.withBotJournal(now, limit == 0, func(j *openbot.Journal) error {
+		page = BotPage{Enabled: true, Tail: j.Tail(), Events: j.Events(after, limit)}
+		return nil
+	})
+	return page, err
+}
+
+// WithBotJournal recovers the source stores and runs a message mutation under
+// the same locks as a list mutation.
+func (s Store) WithBotJournal(now time.Time, run func(*openbot.Journal) error) error {
+	return s.withBotJournal(now, false, run)
+}
+
+func (s Store) withBotJournal(now time.Time, status bool, run func(*openbot.Journal) error) error {
 	p, err := BotProject(s.botProject())
 	if err != nil {
-		return page, err
+		return err
 	}
 	if !p.BotEnabled() {
 		if _, err := os.Stat(s.path); errors.Is(err, fs.ErrNotExist) {
-			if limit != 0 {
-				err = ErrBotDisabled
-			} else {
-				err = nil
+			if !status {
+				return ErrBotDisabled
 			}
-			return page, err
+			return nil
 		}
 	}
-	err = s.locked(func() error {
+	return s.locked(func() error {
 		project := s.botProject()
 		p, ok, err := projectSwitch(project)
 		if err != nil {
@@ -340,7 +375,7 @@ func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, er
 					return err
 				}
 			}
-			if limit != 0 {
+			if !status {
 				return ErrBotDisabled
 			}
 			return nil
@@ -363,11 +398,9 @@ func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, er
 					return err
 				}
 			}
-			page = BotPage{Enabled: true, Tail: j.Tail(), Events: j.Events(after, limit)}
-			return nil
+			return run(j)
 		})
 	})
-	return page, err
 }
 
 type journalCapture struct {
