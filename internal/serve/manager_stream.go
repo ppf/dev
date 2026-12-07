@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -171,11 +172,14 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 			lastCursor = makeCursor(sess.SessionID, 0)
 			continue
 		}
-		fromOff := int64(-1)
-		if idx == startIdx {
-			fromOff = cOff
+		var msgs []ManagerMessage
+		var nextOff int64
+		var err error
+		if idx == startIdx && cOff >= 0 {
+			msgs, nextOff, err = readClaudeSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub)
+		} else {
+			msgs, nextOff, err = readClaudeSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub)
 		}
-		msgs, nextOff, err := readClaudeSessionDelta(sess.SessionID, sess.TranscriptPath, fromOff, seenUUID, scrub)
 		if err != nil {
 			if os.IsNotExist(err) {
 				lastCursor = makeCursor(sess.SessionID, 0)
@@ -199,9 +203,7 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 			if len(out) > 1 {
 				out = out[:len(out)-1]
 				last = out[len(out)-1]
-				if last.endOffset > 0 {
-					lastCursor = makeCursor(last.SessionID, last.endOffset)
-				}
+				lastCursor = makeCursor(last.SessionID, last.endOffset) // 0 after a divider: that session had no message
 			} else {
 				lastCursor = makeCursor(last.SessionID, 0)
 			}
@@ -238,6 +240,27 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
+// readClaudeSessionTail reads the transcript from its end, back until it holds more than limit messages or starts: a
+// manager can run tools for megabytes without writing a word.
+func readClaudeSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
+	for tail := int64(maxFeedReadBytes); ; tail *= 2 {
+		tailSeen := maps.Clone(seen)
+		msgs, nextOff, err := readClaudeSessionDelta(sessionID, path, -tail, tailSeen, scrub)
+		if err != nil {
+			return nil, 0, err
+		}
+		info, err := os.Stat(path) // after the read: a file that grew meanwhile may not have been read from its start
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(msgs) > limit || tail >= info.Size() {
+			maps.Copy(seen, tailSeen)
+			return msgs, nextOff, nil
+		}
+	}
+}
+
+// readClaudeSessionDelta reads the messages from fromOff on; a negative one counts from the transcript's end.
 func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -251,8 +274,7 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 	size := info.Size()
 	tailRead := fromOff < 0
 	if tailRead {
-		// Initial load reads only tail up to maxFeedReadBytes
-		fromOff = max(0, size-maxFeedReadBytes)
+		fromOff = max(0, size+fromOff)
 	} else if fromOff > size {
 		fromOff = size
 	}
@@ -399,6 +421,9 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 
 		// Assistant row: server filters tool inputs/outputs and only exposes concise tool count.
 		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			continue
+		}
 		var toolSummary string
 		if toolCount > 0 {
 			if toolCount == 1 {
@@ -406,9 +431,6 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 			} else {
 				toolSummary = fmt.Sprintf("%d tool calls", toolCount)
 			}
-		}
-		if trimmed == "" && toolSummary == "" {
-			continue
 		}
 		out = append(out, ManagerMessage{
 			ID:          id,

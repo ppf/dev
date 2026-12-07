@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -113,6 +115,137 @@ func TestReadManagerFeedFiltersAndCursors(t *testing.T) {
 	}
 	if len(d2.Messages) != 2 || d2.Messages[0].ID != "divider:s2clean" || d2.Messages[1].ID != "u2b" {
 		t.Fatalf("after divider rewind d2 = %+v", d2.Messages)
+	}
+}
+
+// A manager's step without text is no message: it takes no place in a page, and a long run of them hides no earlier message.
+func TestReadManagerFeedLeavesOutStepsWithoutText(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.jsonl")
+	sessions := []ManagerSession{{SessionID: "s", Agent: "claude", TranscriptPath: path}}
+	write := func(rows ...string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(strings.Join(rows, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	say := func(id string) string {
+		return `{"type":"assistant","uuid":"` + id + `","message":{"content":[{"type":"text","text":"` + id + `"},{"type":"tool_use","id":"t","name":"Bash","input":{}}]}}`
+	}
+	step := func(id string, size int) string {
+		return `{"type":"assistant","uuid":"` + id + `","message":{"content":[{"type":"text","text":" \n"},{"type":"tool_use","id":"t","name":"Bash","input":{"command":"` + strings.Repeat("x", size) + `"}}]}}`
+	}
+	read := func(cursor string, limit int, more bool, want ...string) string {
+		t.Helper()
+		feed, err := ReadManagerFeed(sessions, cursor, limit, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, m := range feed.Messages {
+			got = append(got, m.Text)
+			if m.ToolSummary != "1 tool call" {
+				t.Errorf("%s has the tool summary %q", m.Text, m.ToolSummary)
+			}
+		}
+		if strings.Join(got, " ") != strings.Join(want, " ") || feed.HasMore != more {
+			t.Errorf("from %q: got %q, more %v, want %q, more %v", cursor, got, feed.HasMore, want, more)
+		}
+		return feed.NextCursor
+	}
+
+	rows := []string{say("one"), step("a", 1), step("b", 1), say("two"), step("c", 1), say("three"), step("d", 1)}
+	write(rows...)
+	read("", 2, true, "two", "three")
+	read("", 3, false, "one", "two", "three")
+	next := read("s:0", 2, true, "one", "two")
+	end := read(next, 2, false, "three")
+
+	// Only steps since the last look: nothing new, and the next message comes
+	rows = append(rows, step("e", 1), step("f", 1))
+	write(rows...)
+	end = read(end, 2, false)
+	write(append(rows, say("four"))...)
+	read(end, 2, false, "four")
+
+	// Steps longer than one read, as many small ones and as one line
+	small := []string{say("one")}
+	for i := range 50 {
+		small = append(small, step("s"+strconv.Itoa(i), maxFeedReadBytes/10))
+	}
+	write(small...)
+	end = read("", 80, false, "one")
+	write(append(small, say("two"))...)
+	read(end, 80, false, "two")
+	write(say("one"), step("big", 3*maxFeedReadBytes))
+	read("", 80, false, "one")
+	write(step("big", 3*maxFeedReadBytes))
+	read("", 80, false)
+
+	// A page fills up from further back, each message once
+	big := step("big", maxFeedReadBytes)
+	write(say("one"), say("two"), big, say("three"), big, say("four"))
+	read("", 80, false, "one", "two", "three", "four")
+	read("", 3, true, "two", "three", "four")
+	read("gone:999999999", 80, false, "one", "two", "three", "four")
+
+	// An unfinished last line comes once it is complete
+	line := say("later")
+	if err := os.WriteFile(path, []byte(say("one")+"\n"+line[:40]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	end = read("", 80, false, "one")
+	end = read(end, 80, false)
+	write(say("one"), line)
+	read(end, 80, false, "later")
+}
+
+func TestReadManagerFeedNewSessions(t *testing.T) {
+	dir := t.TempDir()
+	var sessions []ManagerSession
+	add := func(id, rows string) {
+		t.Helper()
+		path := filepath.Join(dir, id)
+		if rows != "" {
+			if err := os.WriteFile(path, []byte(rows), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sessions = append(sessions, ManagerSession{SessionID: id, TranscriptPath: path})
+	}
+	user := func(id string) string {
+		return `{"type":"user","uuid":"` + id + `","message":{"content":"` + id + `"}}` + "\n"
+	}
+	step := func(size int) string {
+		return `{"type":"assistant","message":{"content":[{"type":"tool_use","input":"` + strings.Repeat("x", size) + `"}]}}` + "\n"
+	}
+	read := func(cursor string, limit int) (ids []string, next string) {
+		t.Helper()
+		feed, err := ReadManagerFeed(sessions, cursor, limit, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range feed.Messages {
+			ids = append(ids, m.ID)
+		}
+		return ids, feed.NextCursor
+	}
+
+	add("a", "") // not written yet
+	if ids, next := read("", 80); len(ids) != 0 || next != "a:0" {
+		t.Errorf("no transcript yet: %q, next %q", ids, next)
+	}
+	add("b", step(1))
+	add("c", user("c1")+step(3*maxFeedReadBytes)+user("c2"))
+
+	want := []string{"divider:b", "divider:c", "c1", "c2"}
+	if ids, _ := read("a:0", 80); !slices.Equal(ids, want) {
+		t.Errorf("got %q, want %q", ids, want)
+	}
+	// A page that ends between the dividers loses nothing
+	first, next := read("a:0", 2)
+	rest, _ := read(next, 80)
+	if got := append(first, rest...); !slices.Equal(got, want) {
+		t.Errorf("in two pages %q, want %q", got, want)
 	}
 }
 
