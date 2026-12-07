@@ -5,6 +5,7 @@ package integration
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -157,14 +158,21 @@ func TestOpenFirstRunRestore(t *testing.T) {
 // Under DEV_PROOF the first dev of a server restores nothing and marks the server restored, and its claude
 // starts without Remote Control.
 func TestOpenProofRunRestoresNothing(t *testing.T) {
-	requireFiles(t, filepath.Join(tmuxHome(t), "plugins/tmux-resurrect/scripts/restore.sh"))
+	t.Setenv("DEV_PROOF", "1")
+	home := tempDir(t)
+	marker := filepath.Join(home, "restore-ran")
+	writeStubs(t, filepath.Join(home, ".tmux/plugins/tmux-resurrect/scripts"), "touch "+shellQuote(marker), "restore.sh")
 	dir := tempDir(t)
 	cfg := writeProjects(t, [2]string{"app", dir})
 	d := newDevServer(t, "")
 	writeFile(t, filepath.Join(d.tmp, "resurrect/last"),
 		"pane\tsaved\t1\t1\t:*\t1\trestored\t:"+dir+"\t1\tsh\t:\nstate\tboot\tboot\n")
-	_, err := runScript(d.scriptEnv(cfg, "DEV_PROOF=1"), devBin, "app")
+	out, err := runScript(d.scriptEnv(cfg, "HOME="+home), devBin, "app")
 	check(t, "first run status", errStatus(err), "0")
+	check(t, "no warning on a live server directory", strconv.FormatBool(strings.Contains(out, "tmux server directory")), "false")
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("restore.sh marker: %v, want file absent", err)
+	}
 	_, err = d.Try("has-session", "-t", "=saved:")
 	check(t, "saved session not restored", strconv.FormatBool(err == nil), "false")
 	check(t, "@dev_restored set", d.T("show-option", "-gqv", "@dev_restored"), "1")

@@ -61,16 +61,16 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	path := opts.Path
 	session := sidebar.SessionName(opts.Name, opts.Worktree)
 
-	if opts.Worktree != "" {
-		// Warnings must outlive the switch to the new session, hence display-message.
-		notify := func(msg string) {
-			fmt.Fprintln(out, msg)
-			if inTmux {
-				if _, err := c.Run("display-message", msg); err != nil {
-					fmt.Fprintln(out, err)
-				}
+	// Warnings must outlive the switch to the new session, hence display-message.
+	notify := func(msg string) {
+		fmt.Fprintln(out, msg)
+		if inTmux {
+			if _, err := c.Run("display-message", msg); err != nil {
+				fmt.Fprintln(out, err)
 			}
 		}
+	}
+	if opts.Worktree != "" {
 		wtPath, err := ensureWorktree(path, opts.Worktree, notify)
 		if err != nil {
 			fmt.Fprintln(out, "❌ "+err.Error())
@@ -111,11 +111,11 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		if found {
 			return nil
 		}
-		return createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height)
+		return createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height, notify)
 	}
 	if found {
 		ensureSidebar(c, session)
-	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height); err != nil {
+	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height, notify); err != nil {
 		return err
 	}
 	return attach(c, session, inTmux)
@@ -266,15 +266,14 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
-// emptied once it exits, so the pane's shell runs user-only commands again: export, not unset, is fish's too, and an
-// assignment before the command would skip the user's alias for it.
+// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
+// pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex or grok applies.
 func agentCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
 	cmd, err := bareCommand(kind, session, dir, worker, start)
 	if err != nil {
 		return "", err
 	}
-	return "export " + agent.MarkerEnv + "=" + kind + " && " + cmd + "; export " + agent.MarkerEnv + "=", nil
+	return agent.Marked(kind, cmd), nil
 }
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
@@ -313,14 +312,14 @@ func bareCommand(kind, session, dir string, worker bool, start agent.Start) (str
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the
 // left) and Files (nvim | two terminals), finishing on the agent pane; start is recorded on the session.
-func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark func(string) error, start agent.Start, width, height int) error {
+func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark func(string) error, start agent.Start, width, height int, notify func(string)) error {
 	target := tmux.SessionTarget(session)
 	// A relative project path is the caller's, not the server's (started from home) or a pane's
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	sidebarCmd, err := sidebar.PaneCommand()
+	sidebarCmd, err := sidebar.PaneCommand(path)
 	if err != nil {
 		return err
 	}
@@ -346,6 +345,13 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark 
 		}
 	}
 	run("set-option", "-t", target, "@project", project)
+	if dir, err := c.ServerDir(); err != nil {
+		notify("⚠  Cannot check the tmux server directory: " + err.Error())
+	} else if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		notify("⚠  The tmux server directory is gone: new panes start in a deleted folder; restart tmux.")
+	} else if err != nil {
+		notify("⚠  Cannot check the tmux server directory: " + err.Error())
+	}
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
 	}

@@ -14,7 +14,72 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/tmux"
 )
+
+func TestSuspendedAgentMarker(t *testing.T) {
+	t.Setenv("DEV_PROOF", "1")
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) { testSuspendedAgentMarker(t, shell) })
+	}
+}
+
+func testSuspendedAgentMarker(t *testing.T, shell string) {
+	t.Helper()
+	bin, err := exec.LookPath(shell)
+	if shell != "bash" && err != nil {
+		t.Skip(shell + " is unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := tempDir(t)
+	var argv []string
+	switch shell {
+	case "fish":
+		argv = []string{bin, "--no-config", "-i", "-C", "alias codex stub-codex"}
+	case "zsh":
+		writeFile(t, filepath.Join(dir, ".zshrc"), "alias codex=stub-codex\n")
+		argv = []string{"env", "ZDOTDIR=" + dir, bin, "-d", "-i"}
+	default:
+		rc := filepath.Join(dir, "bashrc")
+		writeFile(t, rc, "alias codex=stub-codex\n")
+		argv = []string{bin, "--noprofile", "--rcfile", rc, "-i"}
+	}
+	d := newDevServer(t, "set -g @dev_restored 1\n")
+	d.T("set-option", "-g", "default-command", tmux.ShellJoin(argv...))
+	// As a server an agent started has it
+	d.T("set-environment", "-g", "DEV_AGENT", "claude")
+	stubs := filepath.SplitList(d.path)[0]
+	if err := os.Rename(sleeper(t, "codex"), filepath.Join(stubs, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	writeStubs(t, stubs, `echo "$DEV_AGENT" > agent-marker
+printf '\033[1m›\033[0m \033[2mAsk Codex to do anything\033[0m\n'
+exec codex "$@"`, "stub-codex")
+	env := d.scriptEnv(writeProjectWithAgents(t, "app", dir, "codex"), "TMUX_PANE=", "DEV_AGENT=", "CLAUDECODE=")
+	if _, stderr, status := devAgent(env, "", "start", "app", "--agent", "codex", "--timeout", "30s"); status != "0" {
+		t.Fatalf("start: %s %s", status, stderr)
+	}
+	waitFor(t, "aliased agent has its marker", func() bool {
+		b, _ := os.ReadFile(filepath.Join(dir, "agent-marker"))
+		return string(b) == "codex\n"
+	})
+	pane := "=app:1.2"
+	d.T("send-keys", "-t", pane, "C-z")
+	waitFor(t, "shell regains the pane", func() bool {
+		return d.T("display-message", "-t", pane, "-p", "#{pane_current_command}") == shell
+	})
+	d.T("send-keys", "-t", pane, `sh -c 'echo "[$DEV_AGENT]" > shell-marker'`, "Enter")
+	var marker []byte
+	waitFor(t, "shell writes its marker", func() bool {
+		marker, _ = os.ReadFile(filepath.Join(dir, "shell-marker"))
+		return len(marker) > 0
+	})
+	if string(marker) != "[]\n" {
+		t.Errorf("suspended agent's shell marker = %q", marker)
+	}
+}
 
 // agentStub writes a fake Claude: it registers like the SessionStart hook, then echoes each input line as
 // "got: <line>" and runs the UserPromptSubmit and Stop hooks around it (a "slow" line takes 3s, an "ask"

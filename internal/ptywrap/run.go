@@ -3,6 +3,7 @@ package ptywrap
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -79,7 +80,7 @@ func Run(argv []string, exited func(status int)) error {
 			}
 		}
 	}()
-	go copyInput(ptmx, tty, proc)
+	go copyInput(os.Stdin, ptmx, tty, proc.Signal)
 	status := make(chan syscall.WaitStatus)
 	go func() {
 		for {
@@ -198,23 +199,25 @@ var keys = []struct {
 // copyInput copies stdin to the pty as it comes. The pty is no process's controlling terminal, so its
 // line discipline signals no one: while the command reads it with ISIG on (cooked, as Claude does before
 // it goes raw), copyInput sends the command the signal of its Ctrl-C, Ctrl-\ or Ctrl-Z itself.
-func copyInput(ptmx, tty *os.File, proc *os.Process) {
+func copyInput(input io.Reader, ptmx io.Writer, tty *os.File, signal func(os.Signal) error) {
 	buf := make([]byte, 32*1024)
 	for {
-		n, err := os.Stdin.Read(buf)
+		n, err := input.Read(buf)
 		if n > 0 {
-			if t, terr := unix.IoctlGetTermios(int(tty.Fd()), getTermios); terr == nil && t.Lflag&unix.ISIG != 0 {
+			t, terr := unix.IoctlGetTermios(int(tty.Fd()), getTermios)
+			// A cooked control byte flushes the pty, so write it before the handler can print.
+			if _, err := ptmx.Write(buf[:n]); err != nil {
+				return
+			}
+			if terr == nil && t.Lflag&unix.ISIG != 0 {
 				for _, b := range buf[:n] {
 					for _, k := range keys {
 						// A disabled key is _POSIX_VDISABLE: 0xff on macOS, 0 on Linux
 						if c := t.Cc[k.cc]; c == b && c != 0 && c != 0xff {
-							_ = proc.Signal(k.sig)
+							_ = signal(k.sig)
 						}
 					}
 				}
-			}
-			if _, err := ptmx.Write(buf[:n]); err != nil {
-				return
 			}
 		}
 		if err != nil {

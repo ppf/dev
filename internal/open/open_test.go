@@ -33,28 +33,28 @@ func TestAgentCommand(t *testing.T) {
 		{"effort alone", false, agent.Start{Effort: "low"}, []string{"claude", "--effort", "low", "--remote-control=dev-x"}},
 	} {
 		got, err := agentCommand("claude", "dev-x", "", tt.worker, tt.start)
-		if want := "export DEV_AGENT=claude && " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...) + "; export DEV_AGENT="; err != nil || got != want {
+		if want := "export DEV_AGENT= && DEV_AGENT=claude " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
 			t.Errorf("%s: claude = %q, %v; want %q", tt.name, got, err, want)
 		}
 	}
 	plain := t.TempDir()
-	codex := "export DEV_AGENT=codex && codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
-	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{}); got != codex+"; export DEV_AGENT=" {
+	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
+	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{}); got != codex {
 		t.Errorf("codex = %q, want it with the marker alone", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "export DEV_AGENT=agy && "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high")+"; export DEV_AGENT=" {
+	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high") {
 		t.Errorf("agy = %q, want it with its model and effort", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{}); got != "export DEV_AGENT=agy && "+tmux.ShellJoin("agy")+"; export DEV_AGENT=" {
+	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy") {
 		t.Errorf("agy without a model or effort = %q, want it bare", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", plain, true, agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'; export DEV_AGENT=" {
+	if got, _ := agentCommand("codex", "dev-x", plain, true, agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'" {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'; export DEV_AGENT=" {
+	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'" {
 		t.Errorf("codex with an effort = %q", got)
 	}
-	if got, _ := agentCommand("grok", "dev-x", plain, false, agent.Start{Model: "m"}); got != "export DEV_AGENT=grok && grok; export DEV_AGENT=" {
+	if got, _ := agentCommand("grok", "dev-x", plain, false, agent.Start{Model: "m"}); got != "export DEV_AGENT= && DEV_AGENT=grok grok" {
 		t.Errorf("grok = %q, want it as is", got)
 	}
 
@@ -79,7 +79,7 @@ func TestAgentCommand(t *testing.T) {
 		{repo, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
 		{wt, false, ""},
 	} {
-		if got, err := agentCommand("codex", "dev-x", tt.dir, tt.worker, agent.Start{}); err != nil || got != codex+tt.want+"; export DEV_AGENT=" {
+		if got, err := agentCommand("codex", "dev-x", tt.dir, tt.worker, agent.Start{}); err != nil || got != codex+tt.want {
 			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
 		}
 	}
