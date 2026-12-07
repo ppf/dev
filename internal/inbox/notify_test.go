@@ -12,6 +12,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/wait"
 )
 
 type watchPane map[string]string
@@ -357,6 +358,16 @@ func TestNotifyHeld(t *testing.T) {
 	resume := func(p watchPane) {
 		p[OptResumeAt], p[OptResumePrompts], p[OptResumeSession] = strconv.FormatInt(now.Unix()+600, 10), "7", "s-1"
 	}
+	outage := func(in time.Duration) func(watchPane) {
+		return func(p watchPane) {
+			p[optOutageAt], p[optOutagePrompts], p[optOutageSession] = strconv.FormatInt(now.Add(in).Unix(), 10), "7", "s-1"
+		}
+	}
+	planned := func(in time.Duration) func(watchPane) {
+		return func(p watchPane) {
+			p[wait.OptUntil], p[wait.OptReason] = strconv.FormatInt(now.Add(in).Unix(), 10), "a job ends"
+		}
+	}
 	alongside := func(p watchPane) { p["@agent_state"], p["@agent_since"] = agent.Working, "1700000100" }
 	codex := func(p watchPane) { p["pane_current_command"], p["@agent_cmd"] = "codex", "codex" }
 	for _, tt := range []struct {
@@ -390,6 +401,13 @@ func TestNotifyHeld(t *testing.T) {
 		{name: "failure, another conversation", failed: true, change: func(p watchPane) { p["@agent_session"] = "s-2" }},
 		{name: "failure, dev resumes it", failed: true, boss: true, change: resume, again: 10 * time.Minute},
 		{name: "failure, its boss gone before the resume", failed: true, change: resume, want: 1},
+		{name: "outage, dev tries again", failed: true, boss: true, change: outage(2 * time.Minute), again: 10 * time.Minute},
+		{name: "outage in a planned wait", failed: true, boss: true, change: planned(time.Hour), again: 10 * time.Minute},
+		{name: "outage, its wake due", failed: true, boss: true, change: planned(0), again: 10 * time.Minute},
+		{name: "outage in a planned wait, its boss gone", failed: true, change: planned(time.Hour), want: 1},
+		{name: "outage, its wait over", failed: true, boss: true, change: planned(-resumeGrace), want: 1},
+		{name: "outage, its retry never came", failed: true, boss: true, change: outage(-resumeGrace), want: 1},
+		{name: "outage, its last try failed", failed: true, boss: true, change: func(p watchPane) { p[optOutageSession], p[optOutageTries] = "s-1", "3" }, want: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			h := notify.Held{Pane: "%3", Since: since, Prompts: "7", Session: "s-1"}

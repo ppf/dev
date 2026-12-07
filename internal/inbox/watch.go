@@ -65,6 +65,11 @@ type paneRow struct {
 	ResumeSession string `tmux:"@dev_resume_session"`
 	AgentSession  string `tmux:"@agent_session"`
 	Resumes       string `tmux:"@dev_resumes"`
+	// Its retry after a model outage (outageHook)
+	OutageAt      string `tmux:"@dev_outage_at"`
+	OutagePrompts string `tmux:"@dev_outage_prompts"`
+	OutageSession string `tmux:"@dev_outage_session"`
+	OutageTries   string `tmux:"@dev_outage_tries"`
 	// Its planned wait (dev agent wait-until)
 	WaitUntil   string `tmux:"@dev_wait_until"`
 	WaitReason  string `tmux:"@dev_wait_reason"`
@@ -295,7 +300,8 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 	return n, true
 }
 
-// Watch runs from the boss session pane is in (its previews): it resumes the boss's workers whose rate
+// Watch runs from the boss session pane is in (its previews): it tries its own and its workers' turns a model outage
+// ended again (retryOutages), resumes the boss's workers whose rate
 // limit reset (resume; a worker that is a boss without a resumed note), wakes those whose planned wait ended (wake), checks on its workers (see state.observe) and queues their notes, also recording them on the worker's pane (OptNote), then delivers
 // the inbox if the coordinator is ready and notes are due (Box.Due). Notes that waited for the coordinator to go idle
 // with an empty input box, or out the collect window, get there this way too. Last, as gh may be slow, it checks the open PRs of workers idle
@@ -304,13 +310,18 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 // closed bosses' lists (lookupClosed).
 func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	b, ok, err := Here(c, pane)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case !ok:
+	}
+	retried, self, retryErr := retryOutages(c, clk, pane, ok)
+	if self {
+		// Its inbox goes with the retry's own hook, not as a second prompt behind it: the rest waits a round
+		return retryErr
+	}
+	if !ok {
 		// Its inbox off: its board still shows its list
 		manager, err := lookupList(c, pane, clk.Now())
-		err = errors.Join(err, expirePane(c, pane, clk.Now()))
+		err = errors.Join(retryErr, err, expirePane(c, pane, clk.Now()))
 		if manager {
 			err = errors.Join(err, lookupClosed(c, clk.Now()))
 		}
@@ -318,16 +329,16 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_id}")
 	if err != nil {
-		return err
+		return errors.Join(retryErr, err)
 	}
 	id := strings.TrimSpace(out)
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
 	if err != nil {
-		return err
+		return errors.Join(retryErr, err)
 	}
 	known, err := b.Box.workers()
 	if err != nil {
-		return err
+		return errors.Join(retryErr, err)
 	}
 	now := clk.Now()
 	mates := teammates(rows)
@@ -335,7 +346,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	var sights []sight
 	var due []paneRow // idle workers whose PR to check
 	m, managed, err := managerOver(c, b)
-	errs := []error{err}
+	errs := []error{retryErr, err}
 	// Codex and agy run no hook before their first prompt
 	socket, err := Socket(c)
 	if err == nil {
@@ -348,7 +359,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		}
 		live[r.Session] = true
 		w := sight{paneRow: r, trusted: agent.Trusted(r.State, r.StateCmd, r.Command), managed: managed}
-		if mates[r.Pane] || w.trusted == "" {
+		if mates[r.Pane] || w.trusted == "" || retried[r.Pane] {
 			continue
 		}
 		// A planned wait set since a rate limit holds its resume back until the wait's time
@@ -936,6 +947,9 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 			return 0, nil
 		}
 		ahead, err := resumeAhead(c, h.Pane, now)
+		if !ahead && err == nil && outageError(h.Failed) {
+			ahead, err = wakeAhead(c, h.Pane, now)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -953,6 +967,19 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 		return 0, err
 	}
 	return 0, notifyUnanswered(c, h.Pane, h.Since, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
+}
+
+// wakeAhead reports a planned wait's wake on pane still to come (resumeGrace past its time), with a boss there to wake it.
+func wakeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
+	r, err := tmux.Display[struct {
+		Until  string `tmux:"@dev_wait_until"`
+		Reason string `tmux:"@dev_wait_reason"`
+	}](c, pane)
+	if w := wait.FromOptions(r.Until, r.Reason); err != nil || !w.Held() || w.Due(now.Add(-resumeGrace)) {
+		return false, err
+	}
+	_, _, ok, err := BossOf(c, pane)
+	return ok, err
 }
 
 // stillOpen reports the decision that came to pane at since as open, by st and, where the hooks can't tell, its screen.

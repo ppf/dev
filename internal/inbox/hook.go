@@ -557,13 +557,13 @@ func PromptContext(text string) (string, error) {
 // WorkerHook queues a note for the boss that started pane's session when the hook event is one a boss
 // hears of (finished, failed, needs a decision, asks), then delivers the inbox if the coordinator is ready. Any
 // started worker's agent pane gets the note too (OptNote), also with the inbox off or the boss gone; with it off the
-// boss's box keeps that it asked (recordAsked). A pane in a session no one started only has its rate limit logged. A
+// boss's box keeps that it asked (recordAsked). A pane in a session no one started sends none (unstartedHook). A
 // teammate pane beside it (an agent team's) sends only its decisions, named "<worker> (%N)".
 // A worker's new prompt resets its dedupe, so two turns ending alike both reach the boss, and clears its note.
-// A rate limit schedules the worker's resume (scheduleResume), which its failed note tells. A turn ending in a
-// planned wait (dev agent wait-until) sends a waiting note in place of finished; a prompt ends the wait, a background
-// task's end (agent.TaskEnded) doesn't. A worker that is itself a boss sends only the notes up reports:
-// not its finished turns.
+// A rate limit schedules the worker's resume (scheduleResume), a model outage its retry (outageHook), which its failed
+// note tells. A turn ending in a planned wait (dev agent wait-until) sends a waiting note in place of finished; a prompt
+// ends the wait, a background task's end (agent.TaskEnded) doesn't. A worker that is itself a boss sends only the notes
+// up reports: not its finished turns.
 func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) error {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil {
@@ -578,7 +578,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		return err
 	}
 	if w.StartedBy == "" {
-		return logUnstartedLimit(c, pane, e)
+		return unstartedHook(c, clk.Now(), pane, w.Herd != "", e, input)
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
 	if err != nil {
@@ -610,9 +610,13 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		ownRow = rows[own]
 		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
+	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok, w.Herd != "")
+	if retry != "" {
+		n.Text += "; " + retry
+	}
 	if e.Name == "UserPromptSubmit" && wt.Held() && agent.TaskEnded(e.Prompt) {
 		// Its own background task's turn: the wait, its note and the boss's dedupe stay
-		return askErr
+		return errors.Join(askErr, outageErr)
 	}
 	switch {
 	case e.Name == "UserPromptSubmit" && wt.Held():
@@ -674,7 +678,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		summary = clean(summary)
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
-	return errors.Join(askErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
 }
 
 // recordAsked marks or clears, in the box of its boss whose inbox is off, that worker w ended on a question, queuing
@@ -709,9 +713,11 @@ func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool,
 	return true, selector.Log(entry)
 }
 
-// logUnstartedLimit is logRateLimit for a pane in a session no one started, where no boss note goes.
-func logUnstartedLimit(c *tmux.Client, pane string, e bossEvent) error {
-	if e.Name != "StopFailure" {
+// unstartedHook is WorkerHook for a pane in a session no one started, where no boss note goes: a rate limit is logged,
+// and a boss's (the manager's) turn a model outage ended is tried again by its own previews (outageHook), its failed
+// note on its pane (OptNote) until the next turn.
+func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, e bossEvent, input []byte) error {
+	if e.Name != "StopFailure" && (!boss || e.Name != "Stop" && e.Name != "UserPromptSubmit") {
 		return nil
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
@@ -722,8 +728,24 @@ func logUnstartedLimit(c *tmux.Client, pane string, e bossEvent) error {
 	if i < 0 {
 		return fmt.Errorf("inbox: pane %s isn't among its session's panes", pane)
 	}
-	_, err = logRateLimit(rows[i].Session, rows[i], e.Error)
-	return err
+	r := rows[i]
+	if e.Name == "StopFailure" {
+		_, err = logRateLimit(r.Session, r, e.Error)
+	}
+	if !boss || teammates(rows)[pane] {
+		return err
+	}
+	retry, outageErr := outageHook(c, now, r, e, false, true)
+	var note string
+	if retry != "" {
+		n, _ := FromHook(r.Session, input)
+		n.Text += "; " + retry
+		note = n.Summary()
+	}
+	if note != r.Note {
+		outageErr = errors.Join(outageErr, setNote(c, pane, note))
+	}
+	return errors.Join(err, outageErr)
 }
 
 // isRateLimitError reports a StopFailure error payload indicating a quota or rate limit (used for agy Stop errors).

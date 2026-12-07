@@ -262,7 +262,7 @@ func TestCloseOffer(t *testing.T) {
 	}
 	s.T("set-option", "-p", "-t", app, "@dev_resume_at", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10), ";",
 		"set-option", "-pF", "-t", app, "@dev_resume_prompts", "#{@agent_prompts}", ";", "set-option", "-pF", "-t", app, "@dev_resume_session", "#{@agent_session}")
-	refused("a rate-limit resume", stretch, "it has a rate-limit resume ahead")
+	refused("a rate-limit resume", stretch, "it has a resume ahead (rate limit or model outage)")
 	s.T("set-option", "-pu", "-t", app, "@dev_resume_at")
 
 	// The user's draft, or a screen without its box: no close, with or without --if-free
