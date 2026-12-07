@@ -633,4 +633,24 @@ func TestScopedAuthAndBearer(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("manager scope on LAN = %d; want 403", rec.Code)
 	}
+
+	// For dialogs --scope all, which keeps board and manager too; on loopback a code needs --local
+	for _, c := range []struct {
+		kind  Kind
+		scope string
+		r     *http.Request
+		hint  string
+	}{
+		{Tailnet, ScopeDialogs, rMgr2, `dev serve pair --scope all"`},
+		{Loopback, ScopeDialogs, rMgr2, `dev serve pair --scope all --local"`},
+		{Tailnet, ScopeManager, rMgr, `dev serve pair --scope manager"`},
+		{Loopback, ScopeManager, rMgr, `dev serve pair --scope manager --local"`},
+	} {
+		rec = httptest.NewRecorder()
+		kindAuth := &Auth{Dir: dir, BindKind: c.kind, Now: func() time.Time { return now }}
+		kindAuth.SessionWithScope(c.scope, false)(okHandler).ServeHTTP(rec, c.r)
+		if body := rec.Body.String(); rec.Code != http.StatusForbidden || !strings.Contains(body, c.hint) {
+			t.Errorf("bind kind %v: %s refusal = %d %s, want 403 with %s", c.kind, c.scope, rec.Code, body, c.hint)
+		}
+	}
 }

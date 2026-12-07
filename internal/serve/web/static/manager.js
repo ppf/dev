@@ -12,6 +12,8 @@ const ui = {
   managerState: null,
   board: null,
   dialogs: [],
+  dialogsDenied: false,
+  pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
   seenIDs: new Set(),
   cursor: '',
@@ -121,7 +123,7 @@ function renderSidebarNav(qs) {
   const nav = byId('nav-decisions');
   nav.replaceChildren();
   const dialogs = ui.dialogs || [];
-  byId('nav-empty').hidden = dialogs.length > 0 || qs.length > 0;
+  byId('nav-empty').hidden = dialogs.length > 0 || qs.length > 0 || (ui.dialogsDenied && ui.paired);
 
   dialogs.forEach((d, idx) => {
     const label = `${d.session}: ${d.title || d.tool || 'Terminal dialog'}`;
@@ -200,7 +202,7 @@ function renderHeader() {
   chip.textContent = `${openDecisions} open`;
 
   byId('pair-toggle').hidden = ui.paired;
-  byId('pair-card').hidden = ui.paired;
+  byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
   renderSidebarNav(qs);
 }
 
@@ -255,9 +257,29 @@ async function submitAnswer(boss, item, option, text) {
   }
 }
 
+// A loopback-only dev serve gives a code with --local only
+const pairCommand = 'dev serve pair --scope all' + (/^(localhost|127\..*|\[::1\])$/.test(location.hostname) ? ' --local' : '');
+
+function togglePairCard() {
+  ui.pairOpen = !ui.pairOpen;
+  byId('pair-err').hidden = true;
+  renderInbox();
+  if (!ui.pairOpen) return;
+  byId('pair-card').scrollIntoView({ block: 'center' });
+  byId('pair-code').focus();
+}
+
 function renderDialogs() {
   const box = byId('dialogs-list');
   box.replaceChildren();
+  if (ui.dialogsDenied && ui.paired) {
+    box.append(el('p', { class: 'hint' },
+      'This device can’t show permission prompts. Pair it again with ',
+      el('code', null, pairCommand),
+      ' ',
+      el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Close' : 'Enter code')));
+    return;
+  }
   (ui.dialogs || []).forEach((d, idx) => {
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent' },
       el('div', { class: 'qhead' },
@@ -366,7 +388,7 @@ function renderInbox() {
   renderDialogs();
   renderQuestions();
   const hasAny = (ui.dialogs?.length || 0) > 0 || collectQuestions().length > 0;
-  byId('inbox-empty').hidden = hasAny || ui.messages.length > 0;
+  byId('inbox-empty').hidden = hasAny || (ui.dialogsDenied && ui.paired) || ui.messages.length > 0;
   renderHeader();
 }
 
@@ -454,9 +476,9 @@ async function fetchState() {
     return false;
   }
   if (res.ok && res.data) {
+    if (!ui.paired) byId('pair-err').hidden = true; // a paired device's wrong code stays shown
     ui.paired = true;
     ui.managerState = res.data;
-    byId('pair-err').hidden = true;
   }
   return res.ok;
 }
@@ -473,9 +495,13 @@ async function fetchBoardAndDialogs() {
   if (bRes.ok && bRes.data) ui.board = bRes.data;
   if (dRes.status === 403) {
     ui.dialogs = [];
+    ui.dialogsDenied = true;
     return;
   }
-  if (dRes.ok && Array.isArray(dRes.data)) ui.dialogs = dRes.data;
+  if (dRes.ok && Array.isArray(dRes.data)) {
+    ui.dialogs = dRes.data;
+    ui.dialogsDenied = ui.pairOpen = false;
+  }
 }
 
 async function fetchMessages(reset = false) {
@@ -642,7 +668,14 @@ async function submitPair(ev) {
   const err = byId('pair-err');
   err.hidden = true;
   if (!code) return;
-  const res = await api('POST', '/v1/pair', { code, device });
+  let res;
+  try {
+    res = await api('POST', '/v1/pair', { code, device });
+  } catch {
+    err.hidden = false;
+    err.textContent = `No reply from your Mac. If the code no longer works, run ${pairCommand} again.`;
+    return;
+  }
   if (!res.ok) {
     err.hidden = false;
     err.textContent = res.data?.error || `Pairing failed (${res.status}).`;
@@ -650,6 +683,7 @@ async function submitPair(ev) {
   }
   byId('pair-code').value = '';
   ui.paired = true;
+  ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
   await refreshAll(true);
   connectSSE();
 }

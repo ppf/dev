@@ -278,6 +278,7 @@ func TestPromptWait(t *testing.T) {
 		{name: "permission dialog refused", statuses: []Status{waitingFor("permission_prompt", "2")}, errText: "agent is waiting for a decision (permission_prompt): read it and answer with send-keys"},
 		{name: "waiting for an unknown reason refused", statuses: []Status{status("waiting", "2")}, errText: "agent is waiting for a decision (unknown): read it and answer with send-keys"},
 		{name: "agent exits mid-turn", statuses: []Status{status("idle", "2"), status("working", "3"), {Command: "zsh", State: "working", StateCmd: "claude", Prompts: "3"}}, err: errGone, sent: true},
+		{name: "state lost mid-turn", statuses: []Status{status("idle", "2"), status("working", "3"), {Command: "claude", Prompts: "3"}}, err: errGone, sent: true},
 		{name: "never picked up", statuses: []Status{status("idle", "2")}, err: ErrStalled, sent: true},
 		{name: "idle notification is not a pickup", statuses: []Status{status("idle", "2"), waitingFor("idle_prompt", "2")}, err: ErrStalled, sent: true},
 		{name: "never settles", statuses: []Status{status("idle", "2"), status("working", "3")}, err: ErrTimeout, sent: true},
@@ -589,6 +590,39 @@ func TestWait(t *testing.T) {
 	start := clk.Now()
 	if _, err := Wait(r.client(), clk, "%1", time.Minute, idle); !errors.Is(err, errGone) || clk.Now().Sub(start) > 2*lostGrace {
 		t.Errorf("Wait on an exited agent = %v after %s, want errGone within %s", err, clk.Now().Sub(start), 2*lostGrace)
+	}
+}
+
+// /clear's start hook may outlast lostGrace: PromptWait waits up to stall while the agent still runs in the pane.
+func TestPromptWaitClearSlowHook(t *testing.T) {
+	with := func(state, session string) Status {
+		st := status(state, "1")
+		st.Session = session
+		return st
+	}
+	before, unset := with("idle", "s0"), Status{Command: "claude"}
+	slow := append([]Status{before}, slices.Repeat([]Status{unset}, int(2*lostGrace/pollInterval))...)
+	exited := Status{Command: "zsh"}
+	// Exits less than lostGrace before the 10 s stall
+	late := slices.Repeat([]Status{before}, int(9*time.Second/pollInterval)+1)
+	for _, tt := range []struct {
+		name     string
+		statuses []Status
+		err      error
+	}{
+		{"hook slower than lostGrace", append(slow, with("idle", "s1")), nil},
+		{"new session never recorded", []Status{before, unset}, errClearing},
+		{"/clear never ran", []Status{before}, ErrStalled},
+		{"agent exits", []Status{before, exited}, errGone},
+		{"agent exits just before stall", append(late, exited), errGone},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &promptRig{statuses: tt.statuses}
+			st, err := PromptWait(r.client(), fakeClock(), "%1", "/clear", 10*time.Second, time.Minute)
+			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" || tt.err == errClearing && errors.Is(err, ErrStalled) {
+				t.Errorf("session %q, err %v; want %v", st.Session, err, tt.err)
+			}
+		})
 	}
 }
 
@@ -933,5 +967,64 @@ func TestPromptAgyDialogBeforeEnter(t *testing.T) {
 				t.Errorf("Prompt = %v, Enter %v, pasted %q; cmds %q", err, entered, r.pasted, r.cmds)
 			}
 		})
+	}
+}
+
+func TestReadCheckedCodexRateLimit(t *testing.T) {
+	working := Status{Command: "codex", State: "working", StateCmd: "codex", Prompts: "3", Since: "50", Active: "50"}
+	withoutDialog := "■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.\n\n› Ask Codex to do anything\n\n  5h 0% left · weekly 84% left\n"
+	withDialog := "■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.\n\n  Approaching rate limits\n  Switch to gpt-6-luna for lower credit usage?\n› 1. Switch to gpt-6-luna\n  2. Keep current model\n  enter select · esc back\n"
+	normalWorking := "• Working (12s • esc to interrupt)\n\n› Ask Codex to do anything\n"
+
+	for _, tt := range []struct {
+		name       string
+		screen     string
+		wantSettle bool
+	}{
+		{"without dialog settles to idle and takeable", withoutDialog, true},
+		{"with dialog settles to idle and takeable", withDialog, true},
+		{"normal working stays working", normalWorking, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st := working
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "display-message":
+					return tmux.FormatRow(st.Command, st.State, st.StateCmd, st.Prompts, st.WaitingFor, st.Since, st.Session, st.Active), nil
+				case "capture-pane":
+					return tt.screen, nil
+				case "if-shell":
+					// Simulate tmux atomically setting @agent_state idle.
+					st.State = "idle"
+					st.Since = "100"
+					return "", nil
+				}
+				return "", nil
+			})
+			err := settled(c, Agent{Session: "dev-w1", Pane: "%1"})
+			if tt.wantSettle && (err != nil || st.State != "idle") {
+				t.Fatalf("settled = %v, state = %q; want nil and idle", err, st.State)
+			}
+			if !tt.wantSettle && (err == nil || st.State != "working") {
+				t.Fatalf("settled = %v, state = %q; want error and working", err, st.State)
+			}
+		})
+	}
+}
+
+func TestPromptRefusesCodexRateLimitDialog(t *testing.T) {
+	idle := Status{Command: "codex", State: "idle", StateCmd: "codex", Prompts: "3", Since: "50", Active: "50"}
+	withDialog := "■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.\n\n  Approaching rate limits\n  Switch to gpt-6-luna for lower credit usage?\n› 1. Switch to gpt-6-luna\n  2. Keep current model\n  enter select · esc back\n"
+
+	r := &promptRig{statuses: []Status{idle}, screens: []string{withDialog}}
+	_, err := Prompt(r.client(), fakeClock(), "%1", "keep going")
+	if err == nil || !NotSent(err) || !strings.Contains(err.Error(), "rate-limit") || r.pasted != "" {
+		t.Fatalf("Prompt into codex dialog = %v (NotSent=%v, pasted=%q); want refused before paste", err, NotSent(err), r.pasted)
+	}
+
+	r2 := &promptRig{statuses: []Status{idle}, screens: []string{withDialog}}
+	_, err = PromptWait(r2.client(), fakeClock(), "%1", "keep going", time.Second, time.Second)
+	if err == nil || !NotSent(err) || !strings.Contains(err.Error(), "rate-limit") || r2.pasted != "" {
+		t.Fatalf("PromptWait into codex dialog = %v (NotSent=%v, pasted=%q); want refused before paste", err, NotSent(err), r2.pasted)
 	}
 }

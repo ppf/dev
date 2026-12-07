@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
+	"github.com/ppf/dev/internal/wait"
 )
 
 // A boss of the manager's with no workers and no open asks, idle past the limit, gets a close note instead of a clear
@@ -75,7 +76,7 @@ func TestCloseOffer(t *testing.T) {
 		}
 	}
 	past := bossclear.IdleLimit + time.Minute
-	stretch := strconv.FormatInt(sec, 10)
+	stretch := opt(app, "session_created") + ".0"
 	closeNote := "[dev boss inbox] 1 worker update(s):\n- boss-app may be closed: idle 31m, no workers, no open asks: close it? (dev agent close boss-app --if-free " + stretch + ")"
 	// closeIfFree is the manager's close of boss-app as a close offer names it, for stretch
 	closeIfFree := func(stretch string) (string, error) {
@@ -164,13 +165,139 @@ func TestCloseOffer(t *testing.T) {
 	s.T("kill-session", "-t", "=app-w")
 	round("12", past)
 	check(t, "worker gone, ask answered: a close note", take(), closeNote)
-	refused("another stretch", strconv.FormatInt(sec-1, 10), "worked since the close offer")
+	s.T("set-option", "-p", "-t", app, "@agent_prompts", "1")
+	refused("a prompt since", stretch, "took a prompt or was started again since the close offer")
+	s.T("set-option", "-pu", "-t", app, "@agent_prompts")
+	refused("a boss started again", "1.0", "took a prompt or was started again since the close offer")
+
+	// A context share dev can't read stops the clear offer only
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered, ";", "set-option", "-pu", "-t", app, bossclear.OptChecked,
+		";", "set-option", "-p", "-t", app, "@agent_context", "x")
+	clk := control.Clock{Now: func() time.Time { return time.Unix(sec, 0).Add(past) }, Sleep: time.Sleep}
+	if err := bossclear.Offer(s.tmux, clk, app); err == nil || !strings.Contains(err.Error(), "boss-app @agent_context") {
+		t.Errorf("❌ Offer with an unreadable context share = %v, want its error", err)
+	}
+	check(t, "an unreadable context share: a close note all the same", take(), closeNote)
+
+	// A close offered, then refused for a new ask: the stretch still gets its clear offer, once, and no second close
+	if id, err = st.Add(todo.Item{Text: "Ship v3?", Options: []string{"Yes", "No"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	refused("an ask since the offer", stretch, "an open ask is on its list")
+	round("30", past)
+	check(t, "a refused close: a clear", take(),
+		"[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 31m, no worker running, context 30%: clear it? (dev agent clear boss-app, in the background)")
+	round("30", past+time.Minute)
+	check(t, "a refused close: one clear", take(), "")
+	if _, err := st.Answer(id, "Ship v3?", "No", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.T("set-option", "-p", "-t", app, bossclear.OptOffered, strconv.FormatInt(sec, 10)+" close")
+	round("30", past)
+	check(t, "closable again after its close offer: no second one, no clear", take(), "")
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+
+	// A thread it started and waits on blocks its close, unless idle over 24 h
+	msgs, err := inbox.OpenMessages(opt(app, "socket_path"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := msgs.Post("boss-app", "boss-other", "Old one?", false, time.Now().Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := msgs.Post("boss-other", "boss-app", "Theirs?", false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	asked, err := msgs.Post("boss-app", "boss-other", "Which port?", false, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	round("12", past)
+	check(t, "a thread it waits on: none", take(), "")
+	refused("a thread it waits on", stretch, "a thread it started is open ("+asked.ID+" with boss-other, waits on boss-other: Which port?)")
+	if _, err := msgs.Reply("boss-other", asked.ID, "8080", true, time.Now(), nil); err != nil {
+		t.Fatal(err)
+	}
+	round("12", past)
+	check(t, "answered, an old thread left: a close note", take(), closeNote)
+
+	// A question asked while the manager's inbox was off still holds the close once it is on again
+	hook := func(input string) {
+		t.Helper()
+		if err := inbox.WorkerHook(s.tmux, control.RealClock, app, []byte(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.T("set-option", "-t", "=manager:", inbox.OptOff, "off")
+	hook(`{"hook_event_name":"Stop","last_assistant_message":"Rebase or merge?"}`)
+	s.T("set-option", "-u", "-t", "=manager:", inbox.OptOff)
+	check(t, "asked while off: nothing queued", take(), "")
+	// Before any watch round, which would record the question itself
+	refused("asked while off, not watched yet", stretch, "the question its last turn ended on is unanswered")
+	// The inbox on again: the watch's next round sends the manager the question
+	s.T("set-option", "-p", "-t", app, "@agent_state", "idle")
+	if err := inbox.Watch(s.tmux, control.RealClock, manager); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(); !strings.Contains(got, "boss-app asks: Rebase or merge?") {
+		t.Fatalf("❌ the question asked while off isn't sent: %q", got)
+	}
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	round("12", past)
+	check(t, "asked while off: no close", take(), "")
+	refused("asked while off", stretch, "the question its last turn ended on is unanswered")
+	s.T("set-option", "-t", "=manager:", inbox.OptOff, "off")
+	hook(`{"hook_event_name":"UserPromptSubmit","prompt":"merge"}`)
+	s.T("set-option", "-u", "-t", "=manager:", inbox.OptOff)
+	round("12", past)
+	check(t, "answered while off: a close note", take(), closeNote)
+
+	// A planned wait or rate-limit resume set since the offer
+	if err := wait.Set(s.tmux, app, wait.Wait{Until: time.Now().Add(time.Hour), Reason: "CI"}); err != nil {
+		t.Fatal(err)
+	}
+	refused("a planned wait", stretch, "it has a planned wait (until ")
+	if err := wait.Unset(s.tmux, app); err != nil {
+		t.Fatal(err)
+	}
+	s.T("set-option", "-p", "-t", app, "@dev_resume_at", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10), ";",
+		"set-option", "-pF", "-t", app, "@dev_resume_prompts", "#{@agent_prompts}", ";", "set-option", "-pF", "-t", app, "@dev_resume_session", "#{@agent_session}")
+	refused("a rate-limit resume", stretch, "it has a rate-limit resume ahead")
+	s.T("set-option", "-pu", "-t", app, "@dev_resume_at")
+
+	// The user's draft, or a screen without its box: no close, with or without --if-free
+	plainClose := func(name, want string) {
+		t.Helper()
+		cmd := exec.Command(devBin, "agent", "close", "boss-app")
+		cmd.Env = s.scriptEnv("TMUX_PANE=" + manager)
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
+			t.Fatalf("❌ %s: close not refused with %q: %v\n%s", name, want, err, out)
+		}
+	}
+	s.drawBox("boss-app", "half a sentence")
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	round("12", past)
+	check(t, "a draft: none", take(), "")
+	refused("a draft", stretch, "maybe the user's draft")
+	plainClose("a draft", "maybe the user's draft")
+	writeFile(t, opt(app, "pane_tty"), "\x1b[2J\x1b[HSelect model\n")
+	waitFor(t, "menu drawn", func() bool { return !strings.Contains(s.T("capture-pane", "-p", "-t", app), "half a") })
+	refused("no input box", stretch, "shows no empty input box")
+	plainClose("no input box", "shows no empty input box")
+	if _, err := s.Try("has-session", "-t", "=boss-app:"); err != nil {
+		t.Fatal("❌ a refused close killed boss-app")
+	}
+	s.drawBox("boss-app", "")
+
+	// A late hook moves @agent_since without a turn: still the stretch offered
+	s.T("set-option", "-p", "-t", app, "@agent_since", strconv.FormatInt(sec+60, 10))
 	if out, err := closeIfFree(stretch); err != nil || !strings.Contains(out, "Closed boss-app") {
 		t.Fatalf("❌ close --if-free of a boss free in its stretch: %v\n%s", err, out)
 	}
 	records, _, err := sidebar.Records()
-	if i := slices.IndexFunc(records, func(r sidebar.Ended) bool { return r.Session == "boss-app" }); err != nil || i < 0 ||
-		records[i].ClosedBy != "manager" {
+	records = slices.DeleteFunc(records, func(r sidebar.Ended) bool { return r.Session != "boss-app" })
+	if err != nil || len(records) == 0 ||
+		slices.MaxFunc(records, func(a, b sidebar.Ended) int { return a.At.Compare(b.At) }).ClosedBy != "manager" {
 		t.Fatalf("❌ boss-app's record doesn't name the manager as its closer: %v %+v", err, records)
 	}
 	t.Log("✅ an idle, empty boss is offered a close, not one with an open ask or a worker; --if-free closes only such a boss")

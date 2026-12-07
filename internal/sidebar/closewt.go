@@ -61,7 +61,7 @@ func CloseWorktree(c *tmux.Client, a CloseArgs, out io.Writer, readKey func() (b
 		if last && !removeWorktree(c, a, name) {
 			return nil
 		}
-		killed, record, err := killNow(c, a.Client, a.Current, a.Target, Ended{Worktree: a.Worktree, WorktreeRemoved: last})
+		killed, record, err := killNow(c, a.Client, a.Current, a.Target, Ended{Worktree: a.Worktree, WorktreeRemoved: last, log: true})
 		if err != nil || !killed || last {
 			return err
 		}
@@ -73,7 +73,7 @@ func CloseWorktree(c *tmux.Client, a CloseArgs, out io.Writer, readKey func() (b
 			}
 		}
 	case 'n', 'N':
-		_, _, err := killNow(c, a.Client, a.Current, a.Target, Ended{Worktree: a.Worktree})
+		_, _, err := killNow(c, a.Client, a.Current, a.Target, Ended{Worktree: a.Worktree, log: true})
 		return err
 	}
 	return nil

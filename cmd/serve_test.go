@@ -1171,6 +1171,9 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	if len(notes) != 2 {
 		t.Fatalf("drained %d notes, want 2: %+v", len(notes), notes)
 	}
+	if got, want := notes[0].String(), `you answered #1 "Run deploy now?" on the web page: Yes`; got != want {
+		t.Errorf("offline manager answer note = %q, want %q", got, want)
+	}
 	m := regexp.MustCompile(`\[approval:([a-f0-9]+)`).FindStringSubmatch(notes[1].Text)
 	if len(m) != 2 {
 		t.Fatalf("hand_on offline note missing approval_id: %q", notes[1].Text)

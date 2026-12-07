@@ -97,11 +97,18 @@ func TestSubtreeOnWorkers(t *testing.T) {
 		{"boss's agent gone", func() []Session { ss := tree(Session{}, working); ss[0].Agent = ""; return ss }(), 0, "1 working"},
 		{"worker in a planned wait", tree(Session{State: agent.Idle}, Session{State: agent.Working, Wait: held}, working), 1, "working · 1 worker · 1 waiting"},
 		{"sub-boss's worker", tree(Session{State: agent.Idle}, Session{State: agent.Idle, Boss: true}, Session{State: agent.Working, Depth: 2}), 1, "working · 1 worker"},
+		{"working sub-boss and its worker", tree(Session{State: agent.Idle}, Session{State: agent.Working, Boss: true}, Session{State: agent.Working, Depth: 2}), 1, "working · 1 worker"},
+		{"only a sub-boss works", tree(Session{State: agent.Idle}, Session{State: agent.Working, Boss: true}), 1, "working · 1 worker"},
 	} {
 		r := Subtree(c.sessions, nil)["b"]
 		if r.OnWorkers != c.want || r.Text() != c.text {
 			t.Errorf("%s: OnWorkers %d %q, want %d %q", c.name, r.OnWorkers, r.Text(), c.want, c.text)
 		}
+	}
+	// An ask on its list: the roll line's count is the label's, without the sub-boss
+	asked := tree(Session{State: agent.Idle}, Session{State: agent.Working, Boss: true}, Session{State: agent.Working, Depth: 2})
+	if got := Subtree(asked, map[string]ListCount{"b": {Asks: 1}})["b"].Text(); got != "1 decide · 1 working" {
+		t.Errorf("asked roll-up = %q, want %q", got, "1 decide · 1 working")
 	}
 	// Nothing else to say: the count, not the label line 2 already says
 	if got, _ := rollLine(Subtree(tree(Session{State: agent.Idle}, working, working), nil)["b"], 40); ansi.Strip(got) != "2 working" {
@@ -109,8 +116,38 @@ func TestSubtreeOnWorkers(t *testing.T) {
 	}
 	// A stuck worker's ⚠ keeps the roll line's state: the count, not the label line 2 already says
 	r := Subtree(tree(Session{State: agent.Idle}, working, Session{State: agent.Working, Note: "stuck: 20m"}), nil)["b"]
-	if got, _ := rollLine(r, 40); ansi.Strip(got) != "2 working ⚠" {
-		t.Errorf("warned roll line = %q, want %q", ansi.Strip(got), "2 working ⚠")
+	if got, _ := rollLine(r, 40); ansi.Strip(got) != "⚠ 2 working" {
+		t.Errorf("warned roll line = %q, want %q", ansi.Strip(got), "⚠ 2 working")
+	}
+}
+
+// A stuck session's ⚠ leads the roll line, where no to do count takes it; any other warning's stays after the first part.
+func TestRollLineWarnPlace(t *testing.T) {
+	boss := Session{Name: "b", ID: "$b", Boss: true, Agent: "Claude", State: agent.Idle}
+	worker := Session{Name: "w", ID: "$w", StartedBy: "b", Depth: 1, Agent: "Claude", State: agent.Working}
+	with := func(s Session, note string) Session { s.Note = note; return s }
+	sub := with(worker, "stuck: 20m")
+	sub.Boss = true
+	for _, c := range []struct {
+		name  string
+		ss    []Session
+		list  ListCount
+		width int
+		want  string
+	}{
+		{"stuck worker", []Session{boss, with(worker, "stuck: 20m")}, ListCount{Plain: 1}, 40, "⚠ 1 to do"},
+		{"stuck sub-boss", []Session{boss, sub}, ListCount{Plain: 1}, 40, "⚠ 1 to do"},
+		{"stuck worker, items on others", []Session{boss, with(worker, "stuck: 20m")}, ListCount{Plain: 1, On: 2}, 22, "⚠ 1 to do"},
+		{"stuck worker, exact width", []Session{boss, with(worker, "stuck: 20m")}, ListCount{Asks: 1}, 22, "⚠ 1 decide · 1 working"},
+		{"failed worker", []Session{boss, with(worker, "failed: x")}, ListCount{Plain: 1}, 40, "1 to do ⚠"},
+		{"high context", []Session{boss, with(worker, "high context: 80%")}, ListCount{Plain: 1}, 40, "1 to do ⚠"},
+		{"list not read", []Session{boss, worker}, ListCount{Plain: 1, Unread: true}, 40, "1 to do ⚠"},
+		{"the boss's own stuck note", []Session{with(boss, "stuck: 20m"), worker}, ListCount{Plain: 1}, 40, "1 to do ⚠"},
+	} {
+		got, w := rollLine(Subtree(c.ss, map[string]ListCount{"b": c.list})["b"], c.width)
+		if got = ansi.Strip(got); got != c.want || w != ansi.StringWidth(c.want) {
+			t.Errorf("%s: %q (%d columns), want %q", c.name, got, w, c.want)
+		}
 	}
 }
 
@@ -235,7 +272,7 @@ func TestSubtreeFromPanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := Subtree(s.sessions, NeedCounts([]NeedList{{Boss: "boss", Items: []NeedItem{{ID: 1, Text: "DM", Status: StatusYours, Column: ColumnTodo, Assignee: you}}}}))["boss"]
-	if got, _ := rollLine(r, 60); ansi.Strip(got) != "1 to do ⚠ · 1 waiting" {
+	if got, _ := rollLine(r, 60); ansi.Strip(got) != "⚠ 1 to do · 1 waiting" {
 		t.Errorf("roll-up line = %q", ansi.Strip(got))
 	}
 }

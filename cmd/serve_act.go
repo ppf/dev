@@ -19,7 +19,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// pageAnswer is dev todo answer --question from the phone page: its note says so. $CLAUDECODE's refusal can't apply
+// pageAnswer is dev todo answer --question from the web page. $CLAUDECODE's refusal can't apply
 // to a server. On a tailnet or LAN bind the Guard's session cookie stands in; on loopback the Guard stops only another
 // origin's page, not a process on the Mac.
 func pageAnswer(boss string, id int, question, answer string) error {
@@ -111,7 +111,7 @@ func answerOfflineManagerWith(c *tmux.Client, boss string, id int, question, ans
 	return nil
 }
 
-// pageDone is dev todo done --text from the phone page.
+// pageDone is dev todo done --text from the web page.
 func pageDone(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
 		s, closed, err := listStore(boss, true, stderr)
@@ -146,7 +146,7 @@ func pageStart(stderr io.Writer) func(boss string, id int, text string) error {
 	}
 }
 
-// pageDoing is dev todo doing --question from the phone page, refused once the item's doing or start changed since the page read it.
+// pageDoing is dev todo doing --question from the web page, refused once the item's doing or start changed since the page read it.
 func pageDoing(stderr io.Writer) func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 	return func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 		c := tmux.New()
@@ -163,7 +163,7 @@ func pageDoing(stderr io.Writer) func(boss string, id int, text string, seen tod
 	}
 }
 
-// pageReopen is dev todo reopen --question from the phone page.
+// pageReopen is dev todo reopen --question from the web page.
 func pageReopen(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
 		_, err := reopenItem(boss, id, text, stderr)
@@ -175,7 +175,7 @@ func pageReopen(stderr io.Writer) func(boss string, id int, text string) error {
 	}
 }
 
-// pageOverrule is dev todo overrule --question from the phone page: its boss must run, to be told.
+// pageOverrule is dev todo overrule --question from the web page: its boss must run, to be told.
 func pageOverrule(stderr io.Writer) func(boss string, id int, text, option string) error {
 	return func(boss string, id int, text, option string) error {
 		c := tmux.New()
