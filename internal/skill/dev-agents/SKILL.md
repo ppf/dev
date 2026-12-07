@@ -169,7 +169,7 @@ You then put it on your list as an item, `Codex review owed: PR #<n>` (`--link` 
 <!-- boss-core:ci-wait -->
 ```bash
 # start only after the commit and push have returned, in the worktree you pushed from
-if sha=$(git rev-parse HEAD 2>&1); then for i in $(seq 40); do head=$(gh pr view <n> --json headRefOid -q .headRefOid 2>&1) || { out=$head; rc=1; break; }; if [ "$head" = "$sha" ]; then out=$(gh pr checks <n> 2>&1); rc=$?; else out="PR head is $head, not $sha (yours is not pushed, or a newer push came)"; rc=8; fi; [ $rc = 8 ] || { [ $rc = 1 ] && [[ $out == *"no checks reported"* ]]; } || break; sleep 30; done; else out=$sha; rc=1; fi; echo "$out"; echo "exit $rc"; (exit $rc)
+if sha=$(git rev-parse HEAD 2>&1); then for i in $(seq 40); do head=$(gh pr view <n> --json headRefOid -q .headRefOid 2>/dev/null) || { out=$(gh pr view <n> --json headRefOid 2>&1); rc=1; break; }; if [ "$head" = "$sha" ]; then out=$(gh pr checks <n> 2>&1); rc=$?; else out="PR head is $head, not $sha (yours is not pushed, or a newer push came)"; rc=8; fi; [ $rc = 8 ] || { [ $rc = 1 ] && [[ $out == *"no checks reported"* ]]; } || break; sleep 30; done; else out=$sha; rc=1; fi; echo "$out"; echo "exit $rc"; (exit $rc)
 ```
 <!-- /boss-core:ci-wait -->
 
