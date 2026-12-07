@@ -319,7 +319,7 @@ func CheckFree(c *tmux.Client, a control.Agent, offered string, now time.Time) e
 		return fmt.Errorf("%s not closed: it has a planned wait (%s)", a.Session, w.Text(now))
 	}
 	if ahead, err := inbox.ResumeAhead(c, a.Pane, now); ahead || err != nil {
-		return cmp.Or(err, fmt.Errorf("%s not closed: it has a rate-limit resume ahead", a.Session))
+		return cmp.Or(err, fmt.Errorf("%s not closed: it has a resume ahead (rate limit or model outage)", a.Session))
 	}
 	m, ok, err := inbox.ManagerOver(c, a.Session)
 	if err != nil {
