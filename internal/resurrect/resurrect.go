@@ -85,6 +85,7 @@ func Save(c *tmux.Client, snapshot string) error {
 		AgentCmd    string `tmux:"@agent_cmd"`
 		AgentID     string `tmux:"@agent_session"`
 		Transcript  string `tmux:"@agent_transcript"`
+		AgyStarted  string `tmux:"@dev_agy_mem_init"`
 		BossPane    string `tmux:"@dev_boss_pane"`
 		WaitUntil   string `tmux:"@dev_wait_until"`
 		WaitReason  string `tmux:"@dev_wait_reason"`
@@ -188,8 +189,12 @@ func Save(c *tmux.Client, snapshot string) error {
 			continue
 		}
 		saved[p.ID] = true
-		fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\t%s\t%s\n", agentPrefix, p.Session, p.Window, p.Index,
+		fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\t%s\t%s", agentPrefix, p.Session, p.Window, p.Index,
 			kind, p.AgentID, p.Transcript, p.Path)
+		if kind == agent.Agy && p.AgyStarted != "" {
+			fmt.Fprint(&b, "\t"+p.AgyStarted)
+		}
+		fmt.Fprintln(&b)
 		if p.WaitUntil != "" {
 			fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\n", waitPrefix, p.Session, p.Window, p.Index, p.WaitUntil, p.WaitReason)
 		}
@@ -323,9 +328,9 @@ func PreRestore(c *tmux.Client) error {
 	return nil
 }
 
-// Restore restarts the agents and bosses, then sets @project, undoes restored zooms and rebuilds the sidebar of each
-// session in the last snapshot's .dev file that the restore created, preserving its active window and focus, and
-// records again who started it and the model and effort its Claude started with.
+// Restore restarts the bosses, records again who started each session, and restarts the agents, then sets @project, undoes
+// restored zooms and rebuilds the sidebar of each session in the last snapshot's .dev file that the restore created,
+// preserving its active window and focus, and records again the model and effort its agent started with.
 func Restore(c *tmux.Client) error {
 	last, err := helper("last_resurrect_file")
 	if err != nil {
@@ -381,6 +386,23 @@ func Restore(c *tmux.Client) error {
 		adopted[slot{b.Session, b.Coordinator}] = tried
 	}
 	agents = slices.DeleteFunc(agents, func(a agentEntry) bool { return adopted[slot{a.Session, a.Pos}] })
+	// Before its agent starts: a fresh one's first hook reads it
+	for _, w := range startedBy {
+		if slices.Contains(liveSessions, w.Session) {
+			continue
+		}
+		if _, err := c.Run("has-session", "-t", "="+w.Session); err != nil {
+			continue
+		}
+		set := []string{"set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedBy, w.Boss}
+		if w.Outside {
+			set = append(set, ";", "set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedOutside, "1")
+		}
+		if _, err := c.Run(set...); err != nil {
+			warn(c, w.Session+": @dev_started_by not set")
+			errs = append(errs, err)
+		}
+	}
 	if err := resumeAgents(c, agents, startedBy, starts, liveSessions, shell); err != nil {
 		errs = append(errs, err)
 	}
@@ -403,22 +425,6 @@ func Restore(c *tmux.Client) error {
 		}
 		if err := restoreSession(c, e, shell); err != nil {
 			warn(c, e.Session+": "+err.Error())
-			errs = append(errs, err)
-		}
-	}
-	for _, w := range startedBy {
-		if slices.Contains(liveSessions, w.Session) {
-			continue
-		}
-		if _, err := c.Run("has-session", "-t", "="+w.Session); err != nil {
-			continue
-		}
-		set := []string{"set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedBy, w.Boss}
-		if w.Outside {
-			set = append(set, ";", "set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedOutside, "1")
-		}
-		if _, err := c.Run(set...); err != nil {
-			warn(c, w.Session+": @dev_started_by not set")
 			errs = append(errs, err)
 		}
 	}
@@ -574,6 +580,11 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		return &stepError{"dev pty-wrap", err}
 	}
 	wrap := tmux.ShellJoin(argv...)
+	exe, err := os.Executable()
+	if err != nil {
+		warn(c, "dev executable unknown, agents not restarted")
+		return &stepError{"dev executable", err}
+	}
 	var errs []error
 	started := false
 	for _, a := range agents {
@@ -589,14 +600,23 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if path != a.Path {
 			id = ""
 		}
-		worker := slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session })
-		cmd, resumed, ok := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, worker, starts[a.Session])
+		workerExe := ""
+		if slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session }) {
+			workerExe = exe
+		}
+		cmd, resumed, ok := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, workerExe, starts[a.Session])
 		if !ok {
 			warn(c, a.Session+":"+a.Pos+": unknown agent "+a.Kind+", not restarted")
 			continue
 		}
 		if !resumed {
 			warn(c, a.Session+":"+a.Pos+": conversation "+a.ID+" not resumed (directory changed or transcript gone), fresh agent")
+		}
+		if resumed && a.AgyStarted != "" {
+			// Its conversation has that start text already
+			if _, err := c.Run("set-option", "-p", "-t", pane, inbox.OptAgyMemInit, a.AgyStarted); err != nil {
+				warn(c, a.Session+":"+a.Pos+": "+inbox.OptAgyMemInit+" not set, its start text comes again: "+err.Error())
+			}
 		}
 		if started {
 			time.Sleep(stagger)
@@ -730,7 +750,7 @@ type entry struct {
 }
 
 // agentPrefix starts an agent line of a .dev file: "<prefix><TAB>session<TAB>window.pane<TAB>kind<TAB>id
-// <TAB>transcript<TAB>path". tmux session names can't contain ":", so older parsers take it for a session
+// <TAB>transcript<TAB>path", an agy's with <TAB> and its inbox.OptAgyMemInit once set. tmux session names can't contain ":", so older parsers take it for a session
 // that doesn't exist and skip it.
 const agentPrefix = ":agent"
 
@@ -777,6 +797,7 @@ type startedByEntry struct {
 // agentEntry is one agent line of a .dev file.
 type agentEntry struct {
 	Session, Pos, Kind, ID, Transcript, Path string
+	AgyStarted                               string // inbox.OptAgyMemInit of an agy pane
 }
 
 // parseState reads a .dev file's session, agent, started-by, boss, started-with (by session) and wait lines.
@@ -826,8 +847,12 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 		}
 		if session == agentPrefix {
 			f := strings.Split(rest, "\t")
-			if len(f) == 6 {
-				agents = append(agents, agentEntry{Session: f[0], Pos: f[1], Kind: f[2], ID: f[3], Transcript: f[4], Path: f[5]})
+			if len(f) == 6 || len(f) == 7 {
+				a := agentEntry{Session: f[0], Pos: f[1], Kind: f[2], ID: f[3], Transcript: f[4], Path: f[5]}
+				if len(f) == 7 {
+					a.AgyStarted = f[6]
+				}
+				agents = append(agents, a)
 			}
 			continue
 		}

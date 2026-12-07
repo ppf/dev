@@ -1,0 +1,46 @@
+package skill
+
+import "strings"
+
+// The worker rules: what every worker a coordinator started gets from dev. desktop-boss/SKILL.md carries the network,
+// advisor and review rules too, as its workers aren't started by dev.
+const (
+	workerHead = "[dev] Standing rules for a worker that a boss started. They replace older copies of themselves in your " +
+		"brief. Stronger than they are: the user's own rules, the project's rules, what the brief names as one of " +
+		"those, and what it marks \"instead of the standing rule\". \"The same error twice: stop\" in a brief does not " +
+		"apply to network errors."
+
+	networkRule = "A gh, git or curl call that fails on the network (DNS, timeout, connection refused) is retried 3 times, 10 " +
+		"s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent " +
+		"wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on " +
+		"wake; never stop or ask the user on it, even if the same error comes twice."
+
+	advisorRule = "Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before " +
+		"you report done, always, when stuck, and before you start only on a multi-step task, not a short " +
+		"read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs " +
+		"on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review " +
+		"rules before you stop."
+
+	reviewRule = "list the review findings you declined or only hinted at under \"not fixed\" in your final note. Review stop: " +
+		"a round is one pass of the review steps plus its fixes; round 1 reviews the whole change, round 2 runs the " +
+		"full steps on round 1's fix diff only, then at most 1 narrow pass on round 2's fix diff, only when that fix " +
+		"is over 20 lines (it counts as a round: 3 rounds at most); a wording-only fix gets no review; the final " +
+		"note states the round count. A round that leads to no fixes ends the reviews. At the cap, with every " +
+		"required review gate met, the worker stops and the boss recommends merge with the findings left parked, not " +
+		"another round; only a real logic, security or data-loss bug in shipped behaviour gets one more fix, with " +
+		"tests and one short review of that fix only (the final note names it). A failing round that reverses the " +
+		"previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as " +
+		"a question, not into a fix, and the PR is not ready to merge."
+
+	backgroundRule = "Before your last message, stop every background command or subagent you no longer need: while one runs, " +
+		"your boss is not told that you finished."
+)
+
+// WorkerRules is the start text of a worker, the advisor rule in it for a Claude.
+func WorkerRules(claude bool) string {
+	rules := []string{workerHead, networkRule}
+	if claude {
+		rules = append(rules, advisorRule)
+	}
+	return strings.Join(append(rules, "If your work has reviews: "+reviewRule, backgroundRule), "\n\n")
+}

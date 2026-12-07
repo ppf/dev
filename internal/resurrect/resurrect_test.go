@@ -111,7 +111,11 @@ func TestSave(t *testing.T) {
 		if id == "%20" {
 			saved = strconv.Quote(codexFields("thread-9", "/t/r9.jsonl", "/repo", ""))
 		}
-		return tmux.FormatRow(session, id, window, index, command, "/repo", agentCmd, agentID, "/t/"+agentID+".jsonl", role, until, reason, thread, rollout, home, bin, saved)
+		started := ""
+		if id == "%5" {
+			started = "a1 2"
+		}
+		return tmux.FormatRow(session, id, window, index, command, "/repo", agentCmd, agentID, "/t/"+agentID+".jsonl", started, role, until, reason, thread, rollout, home, bin, saved)
 	}
 	panes := pane("devt", "%1", "1", "1", "dev", "", "", "") + pane("devt", "%2", "1", "2", "2.1.3", "2.1.3", "s1", "") +
 		pane("devt", "%3", "1", "3", "zsh", "2.1.3", "s0", "") + pane("plain", "%4", "1", "1", "2.1.3", "2.1.3", "", "previews") +
@@ -136,7 +140,7 @@ func TestSave(t *testing.T) {
 				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\tcodex\tthread-7\t/t/r7.jsonl\t/repo\t\"/home/codex data\"\n" +
 				":boss\tboss-q\t1.1\t1.2\tcodex\tthread-9\t/t/r9.jsonl\t/repo\t\"\"\n:boss\tboss-r\t1.1\t1.2\tcodex\n" +
 				":agent\tdevt\t1.2\tclaude\ts1\t/t/s1.jsonl\t/repo\n:agent\tboss-p\t1.2\tclaude\tb1\t/t/b1.jsonl\t/repo\n" +
-				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n:agent\thidden\t1.2\tagy\ta1\t/t/a1.jsonl\t/repo\n",
+				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n:agent\thidden\t1.2\tagy\ta1\t/t/a1.jsonl\t/repo\ta1 2\n",
 		},
 		{
 			name:     "list-sessions failure keeps the old file",
@@ -537,13 +541,13 @@ func TestRestore(t *testing.T) {
 			state: "devt\tp\t\n:started_by\tdevt\tboss-p\n:started_by\tlive\tboss-p\n:started_by\tgone\tboss-p\n",
 			replies: with(map[string]any{"set-option -t =devt: @dev_started_by boss-p": "",
 				"has-session -t =gone": errors.New("no session")}),
-			want: concat(setup, []string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", "has-session -t =gone"}),
+			want: concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", "has-session -t =gone"}, setup),
 		},
 		{
 			name:    "marks a restored worker a coordinator outside tmux started",
 			state:   "devt\tp\t\n:started_by\tdevt\tboss-p\toutside\n",
 			replies: with(map[string]any{"set-option -t =devt: @dev_started_by boss-p ; set-option -t =devt: @dev_started_outside 1": ""}),
-			want:    concat(setup, []string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p ; set-option -t =devt: @dev_started_outside 1"}),
+			want:    concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p ; set-option -t =devt: @dev_started_outside 1"}, setup),
 		},
 		{
 			name:  "skips sessions live before the restore",
@@ -651,6 +655,7 @@ func TestRestoreAgents(t *testing.T) {
 		t.Fatal(err)
 	}
 	wrap := tmux.ShellJoin(argv...)
+	noRC := strings.TrimPrefix(tmux.ShellJoin(agent.ClaudeArgv("", argv[0])...), "'claude' ")
 	send := func(pane, cmd string) string {
 		return "send-keys -t " + pane + " -l export DEV_AGENT= && DEV_AGENT=claude " + wrap + " " + cmd + " ; send-keys -t " + pane + " Enter"
 	}
@@ -692,25 +697,24 @@ func TestRestoreAgents(t *testing.T) {
 			name: "a worker resumes without Remote Control, another session with it",
 			state: line("devt", "claude", "s1", transcript, "/repo") + line("devu", "claude", "s1", transcript, "/repo") +
 				":started_by\tdevt\tboss-p\n",
-			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' '--settings' '{"remoteControlAtStartup":false}'`): "",
+			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' `+noRC): "",
 				send("%5", resumeU): "", "has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": ""}),
-			want: []string{procs, slotQuery("devt"), send("%2", `'claude' '--resume' 's1' '--settings' '{"remoteControlAtStartup":false}'`),
-				slotQuery("devu"), send("%5", resumeU), "has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p"},
+			want: []string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
+				send("%2", `'claude' '--resume' 's1' `+noRC), slotQuery("devu"), send("%5", resumeU)},
 		},
 		{
 			name: "each keeps the model and effort it started with: a resume the effort (it keeps its model itself), a fresh one both",
 			state: line("devt", "claude", "s1", transcript, "/repo") + line("devu", "claude", "s9", transcript+".gone", "/repo") +
 				":started_by\tdevt\tboss-p\n:started_with\tdevt\tsonnet\tmedium\n:started_with\tdevu\topus\thigh\n:started_with\tlive\topus\thigh\n" +
 				":started_with\tgone\topus\t\n",
-			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' '--effort' 'medium' '--settings' '{"remoteControlAtStartup":false}'`): "",
+			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' '--effort' 'medium' `+noRC): "",
 				send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`): "",
 				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
 				"has-session -t =devu": "", "has-session -t =gone": errors.New("no session"),
 				"set-option -t =devt: @dev_model sonnet ; set-option -t =devt: @dev_effort medium": "",
 				"set-option -t =devu: @dev_model opus ; set-option -t =devu: @dev_effort high":     ""}),
-			want: slices.Concat([]string{procs, slotQuery("devt"), send("%2", `'claude' '--resume' 's1' '--effort' 'medium' '--settings' '{"remoteControlAtStartup":false}'`),
-				slotQuery("devu")}, fresh("devu", "s9"), []string{send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`),
-				"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p",
+			want: slices.Concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
+				send("%2", `'claude' '--resume' 's1' '--effort' 'medium' `+noRC), slotQuery("devu")}, fresh("devu", "s9"), []string{send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`),
 				"has-session -t =devt", "set-option -t =devt: @dev_model sonnet ; set-option -t =devt: @dev_effort medium",
 				"has-session -t =devu", "set-option -t =devu: @dev_model opus ; set-option -t =devu: @dev_effort high", "has-session -t =gone"}),
 		},
@@ -758,13 +762,14 @@ func TestRestoreAgents(t *testing.T) {
 		},
 		{
 			name:  "agy worker resumes with DEV_AGENT=agy and model",
-			state: line("devt", "agy", "a1", transcript, "/repo") + ":started_with\tdevt\tgemini-4-neon-medium\t\n",
+			state: strings.TrimSuffix(line("devt", "agy", "a1", transcript, "/repo"), "\n") + "\ta1 2\n:started_with\tdevt\tgemini-4-neon-medium\t\n",
 			replies: with(map[string]any{
+				"set-option -p -t %2 @dev_agy_mem_init a1 2": "",
 				"send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter": "",
 				"has-session -t =devt":                                 "",
 				"set-option -t =devt: @dev_model gemini-4-neon-medium": "",
 			}),
-			want: []string{procs, slotQuery("devt"), "send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter", "has-session -t =devt", "set-option -t =devt: @dev_model gemini-4-neon-medium"},
+			want: []string{procs, slotQuery("devt"), "set-option -p -t %2 @dev_agy_mem_init a1 2", "send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter", "has-session -t =devt", "set-option -t =devt: @dev_model gemini-4-neon-medium"},
 		},
 		{
 			name:    "resurrect restarting every process",

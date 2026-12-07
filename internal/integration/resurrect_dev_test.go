@@ -109,7 +109,7 @@ func TestResurrectDev(t *testing.T) {
 	sessions := strings.Split(d.T("ls", "-F", "#{session_name}"), "\n")
 	sort.Strings(sessions)
 	check(t, "sessions restored", strings.Join(sessions, " "), "boot devt devu plain")
-	noRC := ` --settings {"remoteControlAtStartup":false}`
+	noRC := " --settings " + workerSettings()
 	// A resume keeps its model itself and gets its effort again; a fresh claude gets the model it started with
 	agents := display("=devt:1.2", "#{pane_id}") + " claude --resume s1 --effort medium" + noRC + "\n" +
 		display("=devu:1.2", "#{pane_id}") + " claude --model opus" + noRC + "\n"

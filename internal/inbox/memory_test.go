@@ -134,7 +134,7 @@ func TestHookMemoryMatrix(t *testing.T) {
 		}
 
 		cCodexWorker := fakeMemoryTmux(sock, "app-w1", "app", "", agent.Codex, nil, nil, nil)
-		wOut := WorkerMemoryContext(cCodexWorker, "%2", agent.Codex)
+		wOut, _ := WorkerContext(cCodexWorker, "%2", agent.Codex)
 		if got := strings.Contains(wOut, "shared architecture note"); got != share {
 			t.Errorf("Codex worker (share=%v) inject=%v, want %v", share, got, share)
 		}
@@ -155,24 +155,24 @@ func TestHookMemoryMatrix(t *testing.T) {
 		// agy worker hook: injects once per conversationId, skips empty/PreToolUse/repeat/coordinator (B7)
 		memConv := ""
 		cAgyWorker := fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &memConv, nil)
-		if out, err := AgyWorkerMemoryHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreToolUse","conversationId":"c1"}`)); err != nil || out != "" {
+		if out, err := AgyWorkerHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreToolUse","conversationId":"c1"}`)); err != nil || out != "" {
 			t.Errorf("Agy worker PreToolUse = %q, %v", out, err)
 		}
-		if out, err := AgyWorkerMemoryHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreInvocation","conversationId":""}`)); err != nil || out != "" {
+		if out, err := AgyWorkerHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreInvocation","conversationId":""}`)); err != nil || out != "" {
 			t.Errorf("Agy worker empty conv = %q, %v", out, err)
 		}
-		awOut, err := AgyWorkerMemoryHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c1"}`))
+		awOut, err := AgyWorkerHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c1"}`))
 		if err != nil {
-			t.Fatalf("AgyWorkerMemoryHook err = %v", err)
+			t.Fatalf("AgyWorkerHook err = %v", err)
 		}
 		if got := strings.Contains(awOut, "shared architecture note"); got != share {
 			t.Errorf("Agy worker (share=%v) inject=%v, want %v", share, got, share)
 		}
-		if repeatOut, err := AgyWorkerMemoryHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":1,"conversationId":"c1"}`)); err != nil || repeatOut != "" {
+		if repeatOut, err := AgyWorkerHook(cAgyWorker, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":1,"conversationId":"c1"}`)); err != nil || repeatOut != "" {
 			t.Errorf("Agy worker second PreInvocation repeated: %q, %v", repeatOut, err)
 		}
-		// Coordinator pane is skipped by AgyWorkerMemoryHook
-		if coordOut, err := AgyWorkerMemoryHook(cAgyBoss, "%1", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c2"}`)); err != nil || coordOut != "" {
+		// Coordinator pane is skipped by AgyWorkerHook
+		if coordOut, err := AgyWorkerHook(cAgyBoss, "%1", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c2"}`)); err != nil || coordOut != "" {
 			t.Errorf("Agy worker hook ran on coordinator: %q, %v", coordOut, err)
 		}
 	}
@@ -190,12 +190,12 @@ func TestHookMemoryMatrix(t *testing.T) {
 			t.Errorf("Claude boss (linked=%v) inject=%v, want %v (out=%q)", linked, got, wantInject, out)
 		}
 		cClaudeWorker := fakeMemoryTmux(sock, "app-w1", "app", "", agent.Claude, nil, nil, nil)
-		if wOut := WorkerMemoryContext(cClaudeWorker, "%2", agent.Claude); strings.Contains(wOut, "shared architecture note") != wantInject {
+		if wOut, _ := WorkerContext(cClaudeWorker, "%2", agent.Claude); strings.Contains(wOut, "shared architecture note") != wantInject {
 			t.Errorf("Claude worker (linked=%v) inject=%v, want %v (out=%q)", linked, strings.Contains(wOut, "shared architecture note"), wantInject, wOut)
 		}
-		// Coordinator pane must never receive WorkerMemoryContext directly
-		if cwOut := WorkerMemoryContext(cClaudeBoss, "%1", agent.Claude); cwOut != "" {
-			t.Errorf("WorkerMemoryContext ran on coordinator pane: %q", cwOut)
+		// Coordinator pane must never receive WorkerContext directly
+		if cwOut, _ := WorkerContext(cClaudeBoss, "%1", agent.Claude); cwOut != "" {
+			t.Errorf("WorkerContext ran on coordinator pane: %q", cwOut)
 		}
 	}
 
@@ -226,7 +226,7 @@ func TestHookMemoryMatrix(t *testing.T) {
 		t.Errorf("privacy gate failed open on tmux agent lookup error: %q", out)
 	}
 
-	// 4. Agy boss soft error still stamps @dev_agy_init (no repeat loop) + unregistered coordinator pane skipped by AgyWorkerMemoryHook
+	// 4. Agy boss soft error still stamps @dev_agy_init (no repeat loop) + unregistered coordinator pane skipped by AgyWorkerHook
 	_, _, _, sock2 := setupMemoryHookEnv(t, true, false)
 	initID := ""
 	promptFile := filepath.Join(t.TempDir(), "boss-agy.md")
@@ -250,7 +250,7 @@ func TestHookMemoryMatrix(t *testing.T) {
 		t.Errorf("second PreInvocation repeated startup despite stamped initID: %q", secondOut)
 	}
 
-	// Unregistered coordinator (no @dev_boss_inbox yet, only @dev_boss_pane=coordinator) must still be skipped by AgyWorkerMemoryHook
+	// Unregistered coordinator (no @dev_boss_inbox yet, only @dev_boss_pane=coordinator) must still be skipped by AgyWorkerHook
 	cEarlyCoord := tmux.NewFake(func(args []string) (string, error) {
 		last := args[len(args)-1]
 		switch {
@@ -262,7 +262,109 @@ func TestHookMemoryMatrix(t *testing.T) {
 			return "", nil
 		}
 	})
-	if out, err := AgyWorkerMemoryHook(cEarlyCoord, "%1", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-early"}`)); err != nil || out != "" {
-		t.Errorf("AgyWorkerMemoryHook ran on early coordinator pane: %q, %v", out, err)
+	if out, err := AgyWorkerHook(cEarlyCoord, "%1", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-early"}`)); err != nil || out != "" {
+		t.Errorf("AgyWorkerHook ran on early coordinator pane: %q, %v", out, err)
+	}
+}
+
+func fakeStartedBy(base *tmux.Client, mark string, err error) *tmux.Client {
+	return tmux.NewFake(func(args []string) (string, error) {
+		if args[len(args)-1] == "#{@dev_started_by}\t#{@dev_herd}" {
+			return mark, err
+		}
+		return base.Run(args...)
+	})
+}
+
+// Only an agent dev started as a coordinator's worker gets the standing rules, once per start, clear and compaction,
+// whatever its project shares.
+func TestWorkerRules(t *testing.T) {
+	const rules, advisor, memo = "[dev] Standing rules for a worker that a boss started.", "Advisor (this overrides", "shared architecture note"
+	for _, share := range []bool{false, true} {
+		_, _, _, sock := setupMemoryHookEnv(t, share, true)
+		for _, tt := range []struct {
+			name, kind, marker, mark, role string
+			want                           bool
+		}{
+			{"Claude worker", agent.Claude, agent.Claude, "boss-app\t\n", "", true},
+			{"plain session's worker", agent.Claude, agent.Claude, "$3\t\n", "", true},
+			{"agy worker", agent.Agy, agent.Agy, "boss-app\t\n", "", true},
+			{"Codex worker: in its developer_instructions", agent.Codex, agent.Codex, "boss-app\t\n", "", false},
+			{"the user's session", agent.Claude, agent.Claude, "\t\n", "", false},
+			{"the user's claude in a worker's session", agent.Claude, "", "boss-app\t\n", "", false},
+			{"a claude a Codex worker runs", agent.Claude, agent.Codex, "boss-app\t\n", "", false},
+			{"boss of the manager", agent.Claude, agent.Claude, "manager\t1\n", "coordinator", false},
+			{"another pane of that boss", agent.Claude, agent.Claude, "manager\t1\n", "", false},
+		} {
+			t.Setenv(agent.MarkerEnv, tt.marker)
+			started := ""
+			c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", tt.role, tt.kind, nil, &started, nil), tt.mark, nil)
+			var out string
+			var err error
+			if tt.kind == agent.Agy {
+				out, err = AgyWorkerHook(c, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c1"}`))
+			} else {
+				out, err = WorkerContext(c, "%2", tt.kind)
+			}
+			want := 0
+			if tt.want {
+				want = 1
+			}
+			if err != nil || strings.Count(out, rules) != want {
+				t.Errorf("%s (share=%v): rules %d times, %v, want %d: %s", tt.name, share, strings.Count(out, rules), err, want, out)
+			}
+			if got := strings.Contains(out, advisor); got != (tt.want && tt.kind == agent.Claude) {
+				t.Errorf("%s (share=%v): advisor rule %v", tt.name, share, got)
+			}
+			if got := strings.Contains(out, memo); tt.kind == agent.Agy && got != share {
+				t.Errorf("%s (share=%v): memory %v", tt.name, share, got)
+			}
+		}
+	}
+}
+
+// agy drops what hooks injected when it compacts, in the same conversation: its start text comes again, once each time.
+func TestAgyWorkerCompaction(t *testing.T) {
+	_, _, _, sock := setupMemoryHookEnv(t, false, false)
+	t.Setenv(agent.MarkerEnv, agent.Agy)
+	started := "c1" // an older dev's value
+	c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil), "boss-app\t\n", nil)
+	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
+	step := `{"step_index":1,"source":"SYSTEM","type":"CHECKPOINT","content":"# Resuming"}` + "\n"
+	quoted := `{"step_index":2,"type":"GENERIC","content":"{\"type\":\"CHECKPOINT\"}"}` + "\n"
+	for i, tt := range []struct {
+		conversation, log string
+		want              bool
+		started           string
+	}{
+		{"c1", "", false, "c1"},
+		{"c1", quoted, false, "c1"},
+		{"c1", quoted + step, true, "c1 1"},
+		{"c1", quoted + step, false, "c1 1"},
+		{"c1", step + quoted + strings.TrimSuffix(step, "\n"), true, "c1 2"},
+		{"c2", "", true, "c2 0"},
+	} {
+		if err := os.WriteFile(transcript, []byte(tt.log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := AgyWorkerHook(c, "%2", fmt.Appendf(nil, `{"hookEventName":"PreInvocation","invocationNum":3,"conversationId":%q,"transcriptPath":%q}`, tt.conversation, transcript))
+		if got := strings.Contains(out, "Standing rules"); err != nil || got != tt.want || started != tt.started {
+			t.Errorf("step %d: rules %v, recorded %q, %v; want %v, %q", i, got, started, err, tt.want, tt.started)
+		}
+	}
+}
+
+// A worker whose mark can't be read is an error, not a silent start without rules; an agy one tries again.
+func TestWorkerRulesUnread(t *testing.T) {
+	_, _, _, sock := setupMemoryHookEnv(t, true, false)
+	t.Setenv(agent.MarkerEnv, agent.Claude)
+	started := ""
+	c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil), "", fmt.Errorf("tmux error"))
+	if out, err := WorkerContext(c, "%2", agent.Claude); err == nil || !strings.Contains(out, "shared architecture note") {
+		t.Errorf("WorkerContext = %q, %v; want the memory and an error", out, err)
+	}
+	t.Setenv(agent.MarkerEnv, agent.Agy)
+	if out, err := AgyWorkerHook(c, "%2", []byte(`{"hookEventName":"PreInvocation","conversationId":"c1"}`)); err == nil || out != "" || started != "" {
+		t.Errorf("AgyWorkerHook = %q, %v, recorded %q; want an error, nothing recorded", out, err, started)
 	}
 }
