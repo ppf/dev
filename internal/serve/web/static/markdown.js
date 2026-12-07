@@ -74,61 +74,92 @@ function mdPairs(text, open, close, codeEnds) {
   return pairs;
 }
 
-// mdOpensEmphasis leaves the marks in globs, paths, names and sums (cmd/*.go, dev-*, 5*3*2, snake_case) as text.
-// afterMark: the character before i follows formatted text, as the slash in *yes*/*no* does.
-function mdOpensEmphasis(text, i, runEnd, delim, afterMark) {
-  const prev = text[i - 1] || '';
-  const next = text[runEnd];
-  if (mdIsSpace(next)) return false;
-  if (delim === '~~') return true;
-  if (delim[0] === '*' && delim.length > 1) {
-    if (mdIsAlnum(prev) || /[)\]]/.test(prev)) return !/\p{N}/u.test(prev + next);
-    return prev !== '/' || /[\p{L}\p{N}`_["'(]/u.test(next);
-  }
-  if (mdIsAlnum(prev) || /[._*-]/.test(prev) || (prev === '/' && !afterMark)) return false;
-  return delim.length > 1 || !/[/.,;:!?)-]/.test(next);
-}
-
-function mdOpening(text, i, runEnd, delim) {
-  return {
-    from: i + delim.length, delim,
-    slashBefore: text[i - 1] === '/',
-    slashAfter: text[runEnd] === '/',
-    inWord: delim !== '~~' && mdIsAlnum(text[i - 1]), // closes in the same word: fo**ob**ar, not x**n + y**m
+// mdMarks reads the run of *, _ or ~ at i. Flanking is CommonMark's; on top of it the marks in globs, paths, names and sums
+// (cmd/*.go, dev-*, 5*3*2, __init__.py) stay text. nested: right after an opening mark; afterMark: after formatted text and a slash, as in *yes*/*no*.
+function mdMarks(text, i, nested, afterMark) {
+  const ch = text[i];
+  let end = i + 1;
+  while (text[end] === ch) end++;
+  const len = end - i;
+  // Whole code points, so an emoji counts as a symbol
+  const prev = /[\ud800-\udbff][\udc00-\udfff]$/.exec(text.slice(Math.max(0, i - 2), i))?.[0] || text[i - 1] || '';
+  const next = end < text.length ? String.fromCodePoint(text.codePointAt(end)) : '';
+  const punct = c => /[\p{P}\p{S}]/u.test(c);
+  const left = !mdIsSpace(next) && (!punct(next) || mdIsSpace(prev) || punct(prev));
+  const right = !mdIsSpace(prev) && (!punct(prev) || mdIsSpace(next) || punct(next));
+  const m = {
+    type: 'marks', ch, len, count: len, end, pos: i, depth: 0,
+    both: left && right,
+    slashBefore: prev === '/',
+    slashAfter: next === '/',
+    inWord: ch === '*' && mdIsAlnum(prev), // closes in the same word: fo**ob**ar, not x**n + y**m
   };
-}
-
-function mdClosesEmphasis(text, i, end, opening) {
-  const { delim, slashBefore, slashAfter } = opening;
-  const prev = text[i - 1];
-  const next = text[end];
-  if (mdIsSpace(prev)) return false;
-  if (prev === '/' && (slashBefore || slashAfter || next === '/')) return false;
-  if (slashAfter && next === '/') return false;
-  if (delim === '~~') return true;
-  if (mdIsAlnum(next) && !mdIsAlnum(prev) && !/[*_~`]/.test(prev)) return false; // as CommonMark: f(**a,**b) and (x)**2 stay text
-  if (delim[0] === '*' && delim.length > 1) return true;
-  return !mdIsAlnum(next) && !(next === '.' && mdIsAlnum(text[end + 1]));
-}
-
-function mdFindClosingDelim(text, opening, codeEnds) {
-  const { from, delim, inWord } = opening;
-  const len = delim.length;
-  for (let i = from; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === '\\') { i++; continue; }
-    if (ch === '`') { i = mdSkipCode(text, i, codeEnds); continue; }
-    if (inWord && mdIsSpace(ch)) return -1;
-    if (ch !== delim[0]) continue;
-    let end = i + 1;
-    while (text[end] === ch) end++;
-    const run = end - i;
-    // Three marks close an inner pair first, so the outer one takes the last of them; a single mark is never half of a pair
-    const fits = len === 1 ? run === 1 || run === 3 : run >= len;
-    if (i > from && fits && mdClosesEmphasis(text, i, end, opening)) return run === 3 && ch !== '~' ? end - len : i;
-    i = end - 1;
+  if (ch === '~') {
+    m.opens = len === 2 && !mdIsSpace(next);
+    m.closes = len > 1 && !mdIsSpace(prev);
+    return m;
   }
-  return -1;
+  m.opens = left && len < 4 && (ch === '*' || !right || punct(prev));
+  m.closes = right && (ch === '*' || !left || punct(next)) && !(prev === '/' && next === '/');
+  if (ch === '*' && len > 1) {
+    if (prev === '`') m.closes = true; // a word's ending after bold code
+    if (mdIsAlnum(prev) || /[)\]]/.test(prev)) m.opens &&= !/\p{N}/u.test(prev + next);
+    else if (prev === '/') m.opens &&= /[\p{L}\p{N}`_["'(]/u.test(next);
+    return m;
+  }
+  if (!nested && (mdIsAlnum(prev) || /[._*-]/.test(prev) || (prev === '/' && !afterMark))) m.opens = false;
+  if (len === 1 && /[/.,;:!?)-]/.test(next)) m.opens = false;
+  if (mdIsAlnum(next) || (next === '.' && mdIsAlnum(text[end + 1]))) m.closes = false;
+  return m;
+}
+
+function mdMarksFit(open, close) {
+  if (open.ch !== close.ch) return false;
+  if (open.len === 2 && close.len === 1) return false; // **delete build/* files** stays bold
+  if (close.slashBefore && (open.slashBefore || open.slashAfter)) return false;
+  if (open.slashAfter && close.slashAfter) return false;
+  // CommonMark's rule of three: *foo**bar* is one span
+  return open.ch === '~' || !(open.both || close.both) || (open.len + close.len) % 3 !== 0 || open.len % 3 === 0;
+}
+
+// mdSettle turns the marks left without a partner into text and joins neighbouring texts.
+function mdSettle(nodes) {
+  const out = [];
+  for (const n of nodes) {
+    const text = n.type === 'marks' ? n.ch.repeat(n.count) : n.type === 'text' ? n.text : null;
+    if (text === null) out.push(n);
+    else if (out.at(-1)?.type === 'text') out.at(-1).text += text;
+    else if (text) out.push({ type: 'text', text });
+  }
+  return out;
+}
+
+// mdCloseMarks pairs the marks of close with the nearest opening ones that fit, as CommonMark does: out holds the nodes so far,
+// stack the open marks in it, floor how far down the stack a search for such marks found none.
+function mdCloseMarks(close, out, stack, floor, lastSpace) {
+  const key = [close.ch, close.both, close.len === 1, close.len % 3, close.slashBefore, close.slashAfter].join();
+  while (close.count > (close.ch === '~' ? 1 : 0)) {
+    let at = stack.length - 1;
+    let depth = 0;
+    const low = floor.get(key) ?? -1;
+    for (; at >= 0 && stack[at].pos > low; at--) {
+      const open = stack[at];
+      depth = Math.max(depth, open.depth);
+      if (mdMarksFit(open, close) && !(open.inWord && lastSpace > open.pos)) break;
+    }
+    if (at < 0 || stack[at].pos <= low || depth >= MD_MAX_INLINE_DEPTH) {
+      floor.set(key, stack.at(-1)?.pos ?? -1);
+      return;
+    }
+    const open = stack[at];
+    const size = Math.min(open.count, close.count, 2);
+    const inlines = mdSettle(out.splice(open.index + 1));
+    out.push({ type: close.ch === '~' ? 'del' : size === 2 ? 'strong' : 'em', inlines });
+    open.count -= size;
+    close.count -= size;
+    stack.length = open.count ? at + 1 : at;
+    if (stack.length) stack.at(-1).depth = Math.max(stack.at(-1).depth, depth + 1);
+  }
 }
 
 function mdTrimBareUrl(raw) {
@@ -147,17 +178,17 @@ function mdTrimBareUrl(raw) {
   return raw.slice(0, end);
 }
 
-function parseInline(text, depth = 0, inLink = false) {
-  if (!text) return [];
-  if (depth >= MD_MAX_INLINE_DEPTH) return [{ type: 'text', text }];
+function parseInline(text, inLink = false) {
   const out = [];
   let buf = '';
   const flush = () => { if (buf) { out.push({ type: 'text', text: buf }); buf = ''; } };
   const codeEnds = mdCodeEnds(text);
   const brackets = mdPairs(text, '[', ']', codeEnds);
   const parens = mdPairs(text, '(', ')');
-  const noCloseDelim = new Set();
+  const stack = [];
+  const floor = new Map();
   let markEnd = -1; // where the last formatted text ended
+  let lastSpace = -1;
 
   for (let i = 0; i < text.length;) {
     const ch = text[i];
@@ -197,7 +228,7 @@ function parseInline(text, depth = 0, inLink = false) {
         const href = image ? '' : mdSafeHref(dest.replace(/^<([^<>]*)>$/, '$1'));
         if (href) {
           flush();
-          out.push({ type: 'link', href, inlines: parseInline(text.slice(open + 1, closeBracket), depth + 1, true) });
+          out.push({ type: 'link', href, inlines: parseInline(text.slice(open + 1, closeBracket), true) });
         } else if (image || !/\s/.test(dest)) {
           // Rejected URL stays verbatim plain text so markdown inside its address is never parsed.
           buf += text.slice(i, closeParen + 1);
@@ -215,10 +246,16 @@ function parseInline(text, depth = 0, inLink = false) {
     }
 
     const angled = ch === '<';
-    if (!inLink && (angled || ((ch === 'h' || ch === 'H') && (i === 0 || /[\s([]/.test(text[i - 1])))) && mdStartsWithScheme(text, angled ? i + 1 : i)) {
+    if (!inLink && (angled || ((ch === 'h' || ch === 'H') && (i === 0 || /[\s([*_~]/.test(text[i - 1])))) && mdStartsWithScheme(text, angled ? i + 1 : i)) {
       const start = angled ? i + 1 : i;
       let end = start;
-      while (end < text.length && !/[\s<>"']/.test(text[end])) end++;
+      while (end < text.length && !/[\s<>"']/.test(text[end])) {
+        if (angled || !/[*_~]/.test(text[end])) { end++; continue; }
+        // The address ends where the formatting around it does
+        const marks = mdMarks(text, end, false, false);
+        if (marks.closes && stack.length && mdMarksFit(stack.at(-1), marks)) break;
+        end = marks.end;
+      }
       const candidate = angled ? text.slice(start, end) : mdTrimBareUrl(text.slice(start, end));
       const href = angled && text[end] !== '>' ? '' : mdSafeHref(candidate);
       if (href) {
@@ -226,57 +263,32 @@ function parseInline(text, depth = 0, inLink = false) {
         out.push({ type: 'link', href, inlines: [{ type: 'text', text: href }] });
         i = angled ? end + 1 : start + candidate.length;
       } else {
-        buf += text.slice(i, end);
-        i = end;
+        buf += text.slice(i, start + candidate.length);
+        i = start + candidate.length;
       }
       continue;
     }
 
     if (ch === '*' || ch === '_' || ch === '~') {
-      let runEnd = i + 1;
-      while (text[runEnd] === ch) runEnd++;
-      const run = text.slice(i, runEnd);
-      let delims = [];
-      if (ch === '~') delims = run.length === 2 ? [run] : [];
-      else if (run.length === 3) delims = [run, ch, ch + ch];
-      else if (run.length < 3) delims = [run];
-      let end = -1;
-      let delim = '';
-      for (const d of delims) {
-        const opening = mdOpening(text, i, runEnd, d);
-        const failed = [d, opening.slashBefore, opening.slashAfter, opening.inWord].join();
-        if (noCloseDelim.has(failed) || !mdOpensEmphasis(text, i, runEnd, d, markEnd === i - 1)) continue;
-        const close = mdFindClosingDelim(text, opening, codeEnds);
-        if (close < 0) noCloseDelim.add(failed);
-        if (close > end) { end = close; delim = d; } // of * and ** opened together, the outer one closes last
-        if (d.length === 3 && end >= 0) break;
-      }
-      if (end >= 0) {
-        const inner = parseInline(text.slice(i + delim.length, end), depth + 1, inLink);
-        flush();
-        if (delim.length === 3) {
-          out.push({ type: 'strong', inlines: [{ type: 'em', inlines: inner }] });
-        } else if (delim === '~~') {
-          out.push({ type: 'del', inlines: inner });
-        } else if (delim.length === 2) {
-          out.push({ type: 'strong', inlines: inner });
-        } else {
-          out.push({ type: 'em', inlines: inner });
-        }
-        i = markEnd = end + delim.length;
-        continue;
-      }
-      buf += run;
-      i = runEnd;
+      flush();
+      const nested = stack.length > 0 && stack.at(-1).end === i;
+      const marks = mdMarks(text, i, nested, markEnd === i - 1);
+      if (marks.closes) mdCloseMarks(marks, out, stack, floor, lastSpace);
+      i = marks.end;
+      if (!marks.count) markEnd = i;
+      marks.index = out.length;
+      out.push(marks);
+      if (marks.count && marks.opens) stack.push(marks);
       continue;
     }
 
+    if (mdIsSpace(ch)) lastSpace = i;
     buf += ch;
     i++;
   }
 
   flush();
-  return out;
+  return mdSettle(out);
 }
 
 function mdSplitTableRow(line) {
