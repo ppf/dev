@@ -79,8 +79,11 @@ type Others = Partial<Record<'gh' | 'delivered' | 'answer' | 'start' | 'todo' | 
 // What a dev older than `dev todo` says to it
 const NO_TODO: Ran = { exitCode: 1, stdout: '', stderr: '❌ unknown flag: --json' }
 
-/** Every run of a command other than `dev desktop board`, with its stdin. */
-type OtherRun = { argv: readonly string[]; stdin?: string }
+/** Every run of a command other than `dev desktop board`, with its stdin and the variables set for it. */
+type OtherRun = { argv: readonly string[]; stdin?: string; env?: Record<string, string> }
+
+// What a button's child gets in place of the session's mark, which dev refuses
+const NO_MARK = { CLAUDECODE: '', DEV_AGENT: '' }
 
 /**
  * Starts the session with `dev desktop board` answering `answer()`'s run, or failing to start with that reason;
@@ -109,7 +112,7 @@ async function start($: Engine, on: On, ran: Ran | string | (() => Ran | string)
     } else if (isTodo) {
       todoRuns.push(e.argv)
     } else {
-      otherRuns.push({ argv: e.argv, stdin: e.init?.stdin })
+      otherRuns.push({ argv: e.argv, stdin: e.init?.stdin, env: e.init?.env })
     }
     if (typeof now === 'string') {
       return { deny: now }
@@ -1521,6 +1524,7 @@ test('pressing an option answers the worker with that pick', async ($, on) => {
 
   const answers = otherRuns.filter(r => r.argv[2] === 'answer')
   expect(answers.map(r => r.argv)).toEqual([['dev', 'desktop', 'answer', 'local_a', 'tu1']])
+  expect(answers.map(r => r.env)).toEqual([NO_MARK])
   expect(JSON.parse(answers[0]?.stdin ?? '')).toEqual({ 'Which DB?': 'Mongo' })
   expect(toasts).toEqual(['answered Worker A: Mongo'])
   // Sent: the options go until the worker's next poll drops the question
@@ -2612,7 +2616,8 @@ test('a click on an ask option runs dev todo answer from the board with the item
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'fleet:ask:boss-dev:3:o1' })
   const runs = otherRuns.filter(r => r.argv[1] === 'todo' && r.argv[2] === 'answer')
-  expect(runs.map(r => r.argv)).toEqual([['dev', 'todo', 'answer', '--from-board', '--question', 'Merge #148?', '--', 'boss-dev', '3', 'Wait']])
+  expect(runs.map(r => r.argv)).toEqual([['dev', 'todo', 'answer', '--question', 'Merge #148?', '--', 'boss-dev', '3', 'Wait']])
+  expect(runs.map(r => r.env)).toEqual([NO_MARK])
   await ui.unmount()
 })
 
@@ -2664,7 +2669,8 @@ test('Start on a yours item (and a late start) runs dev todo start from the boar
   expect(await ui.find({ key: 'fleet:ask:boss-shop:6:start' })).toBeUndefined()
   expect(await ui.find({ key: 'fleet:ask:boss-api:9:start' })).toBeDefined()
   await ui.press({ key: 'fleet:ask:boss-api:7:start' })
-  expect(otherRuns.filter(r => r.argv[2] === 'start').map(r => r.argv)).toEqual([['dev', 'todo', 'start', '--from-board', '--question', 'Rotate the API key', '--', 'boss-api', '7']])
+  expect(otherRuns.filter(r => r.argv[2] === 'start').map(r => r.argv)).toEqual([['dev', 'todo', 'start', '--question', 'Rotate the API key', '--', 'boss-api', '7']])
+  expect(otherRuns.filter(r => r.argv[2] === 'start').map(r => r.env)).toEqual([NO_MARK])
   started = { exitCode: 1, stdout: '', stderr: 'item 7: already sent to boss-api 0m ago' }
   await ui.press({ key: 'fleet:ask:boss-api:7:start' })
   started = { exitCode: 0, stdout: '#9 sent to manager\n', stderr: "⚠ dev todo: #9 queued in manager's inbox, delivered when it next rests: busy\n" }

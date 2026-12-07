@@ -3,7 +3,7 @@ import type { EngineInterface, Register, SessionMessage } from 'claude-code'
 
 import type { Ask, Board, BossLine, Checks, Delivered, Fleet, FleetAgent, FleetItem, FleetThread, Picks, PR, Status, Step, Todo, TodoItem, Worker } from '../types'
 import { registerAsk } from './ask'
-import { answerArgv, cost, projectOf, readFleet, startArgv, workingLabel } from './fleet'
+import { answerArgv, asPerson, cost, projectOf, readFleet, startArgv, workingLabel } from './fleet'
 import { listenForReplies, registerReply, writeReply } from './reply'
 
 // The dev binary with `dev desktop board`: an absolute path when the app's PATH lacks it
@@ -859,7 +859,7 @@ export const register: Register = on => {
       let why = ''
       answering.add(w.id)
       try {
-        const ran = await $.process.run([DEV_BIN, 'desktop', 'answer', w.id, a.toolUseId], { stdin: JSON.stringify(answers) })
+        const ran = await $.process.run([DEV_BIN, 'desktop', 'answer', w.id, a.toolUseId], { ...asPerson, stdin: JSON.stringify(answers) })
         why = ran.exitCode === 0 ? '' : ran.stderr.trim() || `${DEV_BIN} desktop answer exited ${ran.exitCode}`
       } catch (err) {
         why = errorText(err)
@@ -886,7 +886,7 @@ export const register: Register = on => {
       answeringAsk.add(key)
       let why = ''
       try {
-        const ran = await $.process.run(answerArgv(DEV_BIN, it, option), { timeoutMs: 15_000 })
+        const ran = await $.process.run(answerArgv(DEV_BIN, it, option), { ...asPerson, timeoutMs: 15_000 })
         why = ran.exitCode === 0 ? '' : ran.stderr.trim() || `${DEV_BIN} todo answer exited ${ran.exitCode}`
       } catch (err) {
         why = errorText(err)
@@ -904,7 +904,7 @@ export const register: Register = on => {
       let why = ''
       let said = ''
       try {
-        const ran = await $.process.run(startArgv(DEV_BIN, it), { timeoutMs: 15_000 })
+        const ran = await $.process.run(startArgv(DEV_BIN, it), { ...asPerson, timeoutMs: 15_000 })
         why = ran.exitCode === 0 ? '' : ran.stderr.trim() || `${DEV_BIN} todo start exited ${ran.exitCode}`
         // A boss mid-turn gets it queued: dev says so on stderr
         said = [ran.stdout.trim(), ran.exitCode === 0 ? ran.stderr.trim() : ''].filter(Boolean).join(' ')

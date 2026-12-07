@@ -91,10 +91,10 @@ func TestTodoAnsweredElsewhere(t *testing.T) {
 	}
 	time.Sleep(1100 * time.Millisecond)
 	// The manager's question is up while the user answers on the web page
-	url := startServe(t, s, "TMUX_PANE=", "CLAUDECODE=")
+	url, page := startServe(t, s, "TMUX_PANE=", "CLAUDECODE=")
 	req, _ := http.NewRequest(http.MethodPost, url+"v1/answer", strings.NewReader(`{"boss":"boss-a","id":2,"question":"Filter row?","option":"B: label + filter row"}`))
 	req.Header.Set("X-Dev-Page", "1")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := page.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("❌ page answer: %v %v", resp, err)
 	}
@@ -125,7 +125,7 @@ func TestTodoAnsweredElsewhere(t *testing.T) {
 	take()
 	time.Sleep(1100 * time.Millisecond)
 	pick("boss-a #3: Tag it?", "Skip")
-	must([]string{"TMUX_PANE=", "CLAUDECODE=1"}, "", "todo", "answer", "--from-board", "--question", "Tag it?", "boss-a", "3", "Tag")
+	must([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "todo", "answer", "--question", "Tag it?", "boss-a", "3", "Tag")
 	if got, want := take(), `- boss-a ask answered: #3 ☑ answered: "Tag it?": Tag; drop its question: don't ask or relay it`; !strings.Contains(got, want) {
 		t.Errorf("❌ the manager's batch after the board's answer:\n%s\nwant %q", got, want)
 	}

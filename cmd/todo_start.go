@@ -20,7 +20,6 @@ import (
 
 func newTodoStartCmd(boss *string) *cobra.Command {
 	var question string
-	var fromBoard bool
 	cmd := &cobra.Command{
 		Use:   "start <boss> <n> --question <text>",
 		Short: "Ask for To do item n on a dev boss's list to be started, as the user: its boss, or the manager for a closed boss",
@@ -32,13 +31,13 @@ item goes to the manager, which reopens that boss; refused when no manager takes
 for a live boss with its inbox off. The item reads starting (the user's own; the boss's own parked one idle, the others keep their word; In progress)
 until that --replaces (or a set), and dev todo --json marks it start_late after 10 minutes. A second start is refused
 until then, and sent again after. --question refuses it unless item n still reads that text. Refused in an agent's
-session ($CLAUDECODE or $DEV_AGENT set), as dev todo answer is, for a desktop app boss, which has no dev inbox, and on the manager's
+session, as dev todo answer is, for a desktop app boss, which has no dev inbox, and on the manager's
 own list for any but the user's own item.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
 			switch {
-			case agent.InAgent() && !fromBoard:
+			case agent.InAgent():
 				return errors.New("refused in an agent's session: only the user starts an item (in a shell, the sidebar or a board)")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
@@ -60,8 +59,7 @@ own list for any but the user's own item.`,
 		},
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise")
-	cmd.Flags().BoolVar(&fromBoard, "from-board", false, "a desktop board's button: allowed in a Claude Code session, as the board runs inside one")
-	_ = cmd.Flags().MarkHidden("from-board")
+	oldBoardFlag(cmd)
 	return cmd
 }
 

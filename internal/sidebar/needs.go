@@ -355,27 +355,27 @@ func AnswerNeed(boss string, id int, question, option string) (string, error) {
 
 // StartNeed asks for item id of boss's list to be started, as dev todo start does, only while it still reads text.
 func StartNeed(boss string, id int, text string) (string, error) {
-	out, warning, err := runTodo(answerTimeout, "start", "--from-board", "--question="+text, "--", boss, strconv.Itoa(id))
+	out, warning, err := runTodo(answerTimeout, "start", "--question="+text, "--", boss, strconv.Itoa(id))
 	return strings.TrimSpace(out + " " + warning), err
 }
 
 // ReopenNeed puts the user's ticked item id back on boss's list, as dev todo reopen does, only while it still reads text.
 func ReopenNeed(boss string, id int, text string) (string, error) {
-	out, warning, err := runTodo(answerTimeout, "reopen", "--from-board", "--question="+text, "--", boss, strconv.Itoa(id))
+	out, warning, err := runTodo(answerTimeout, "reopen", "--question="+text, "--", boss, strconv.Itoa(id))
 	return strings.TrimSpace(out + " " + warning), err
 }
 
 // OverruleNeed answers the user's ask id of boss's list, decided for them, with option in its place, as dev todo overrule
 // does, only while it still reads text.
 func OverruleNeed(boss string, id int, text, option string) (string, error) {
-	out, warning, err := runTodo(answerTimeout, "overrule", "--from-board", "--question="+text, "--", boss, strconv.Itoa(id), option)
+	out, warning, err := runTodo(answerTimeout, "overrule", "--question="+text, "--", boss, strconv.Itoa(id), option)
 	return strings.TrimSpace(out + " " + warning), err
 }
 
 // DoingNeed marks the user's own item id of boss's list in progress with doing, or ends it (stop), as dev todo doing
 // does, only while it still reads text and its doing line and start are as seen (JSON, todo.Seen).
 func DoingNeed(boss string, id int, text, seen, doing string, stop bool) (string, error) {
-	args := []string{"doing", "--from-board", "--question=" + text, "--seen=" + seen}
+	args := []string{"doing", "--question=" + text, "--seen=" + seen}
 	if stop {
 		args = append(args, "--stop")
 	}

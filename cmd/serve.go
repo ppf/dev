@@ -32,7 +32,6 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
-	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/serve/web"
@@ -43,20 +42,20 @@ import (
 
 func newServeCmd() *cobra.Command {
 	var addr string
-	var install, uninstall, awake, requireAuth bool
+	var install, uninstall, awake bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve the board to the phone page over HTTP",
 		Long: fmt.Sprintf(`Serve every dev boss's to do list, as dev todo --all --json has it, to a page on the phone: GET /v1/health,
 GET /v1/board, GET /v1/events (the board changed: an event stream), POST /v1/pair, and POST /v1/answer, /v1/done, /v1/start and /v1/doing, which answer, tick, start and mark in progress or end it as dev todo answer --question, done --text, start and doing do. It listens on the Mac's tailnet address (100.64.0.0/10) when it has one, else on its private LAN
 address, port %d; --addr takes a loopback, tailnet or private LAN ip:port, never 0.0.0.0, :: or a public
-address. Plain HTTP. On a tailnet or LAN address, /v1/board, /v1/events and the answer, done, start and doing POSTs
-need a paired phone: dev serve pair. On a loopback address they need no pairing: a request a browser marks as
-another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPort),
+address. Plain HTTP. /v1/board, /v1/events and the answer, done, start and doing POSTs need a paired device, on a
+loopback address too: dev serve pair. There a request a browser marks as another origin's (Sec-Fetch-Site, Origin) is
+refused as well.`, serve.DefaultPort),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if install || uninstall {
-				return launchAgent(cmd.OutOrStdout(), install, addr, awake, requireAuth)
+				return launchAgent(cmd.OutOrStdout(), install, addr, awake)
 			}
 			ap, kind, err := bind(addr)
 			if err != nil {
@@ -116,10 +115,9 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 				}
 			}()
 			out := cmd.OutOrStdout()
-			loopback := ap.Addr().IsLoopback()
-			where := "on the phone"
-			if loopback {
-				where = "in a browser on this Mac, no pairing needed (a phone can't reach it)"
+			where, device := "on the phone", "a phone"
+			if kind == serve.Loopback {
+				where, device = "in a browser on this Mac (a phone can't reach it)", "a browser"
 			}
 			fmt.Fprintln(out, "dev serve: open http://"+ln.Addr().String()+"/ "+where)
 			switch {
@@ -134,9 +132,7 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 			if kind == serve.LAN {
 				fmt.Fprintln(out, "⚠ "+serve.LANNotice)
 			}
-			if !loopback {
-				fmt.Fprintln(out, "pair a phone: dev serve pair")
-			}
+			fmt.Fprintln(out, "pair "+device+": dev serve pair")
 			// Off the serving path: a hung tmux server must not hold up the page
 			go func() {
 				if _, err := tmux.New().Run("list-sessions"); tmux.IsNoServer(err) {
@@ -152,11 +148,12 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 				Warn: func(err error) { fmt.Fprintln(stderr, "⚠ dev serve: "+err.Error()) }}
 			bound := ln.Addr().(*net.TCPAddr).AddrPort()
 			args := func() ([]string, error) { return reexecArgs(os.Args, addr, bound, ownIP(bound.Addr())) }
-			return serveReloading(cmd.Context(), ln, serveConfigWithKind(stderr, dir, loopback, kind, requireAuth), o, args, out, stderr)
+			return serveReloading(cmd.Context(), ln, serveConfig(stderr, dir, kind), o, args, out, stderr)
 		},
 	}
 	cmd.Flags().StringVar(&addr, "addr", "", "the ip:port to listen on: loopback, tailnet or private LAN")
-	cmd.Flags().BoolVar(&requireAuth, "require-auth", false, "require paired session token even on loopback binds")
+	cmd.Flags().Bool("require-auth", false, "does nothing: every address needs pairing") // a launchd agent of an older dev has it
+	_ = cmd.Flags().MarkHidden("require-auth")
 	cmd.Flags().BoolVar(&install, "install", false, "write a launchd agent that runs dev serve (with --addr) at login, and print the launchctl line to start it")
 	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "remove dev serve's launchd agent")
 	cmd.Flags().BoolVar(&awake, "awake", runtime.GOOS == "darwin", "keep the Mac from sleeping while serving, on mains power (caffeinate -s)")
@@ -168,17 +165,16 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 }
 
 func newServePairCmd() *cobra.Command {
-	var popup, local bool
+	var popup bool
 	var scope string
 	cmd := &cobra.Command{
 		Use:   "pair",
-		Short: "Print a one-time code that pairs a phone with dev serve",
-		Long: fmt.Sprintf(`Print the URL to open on the phone and a one-time code to enter there, valid %d minutes and once (5 wrong
-codes or a new dev serve pair void it): the running
-dev serve then sets the phone's session cookie. The URL is the address the running dev serve listens on (with several,
-each one a phone can reach); when that is loopback only, it needs no pairing and a phone can't reach it, so pair writes no code and says so and how to restart
-dev serve (one from an older dev, which still wants pairing there, it says to restart). Errors when dev serve is not
-running. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set) and outside a terminal: only the user pairs.
+		Short: "Print a one-time code that pairs a phone or a browser with dev serve",
+		Long: fmt.Sprintf(`Print the URL to open on the phone or in a browser on this Mac and a one-time code to enter there, valid %d
+minutes and once (5 wrong codes or a new dev serve pair void it): the running dev serve then sets that browser's session
+cookie. The URL is the address the running dev serve listens on (with several, each of them: the code works on any);
+when that is loopback only, pair also says how to restart dev serve for a phone. A cookie holds for one browser and
+address; a device paired under a name another has takes its place. Errors when dev serve is not running. Refused in an agent's session and outside a terminal: only the user pairs.
 
 --popup, from the manager's coordinator pane only, opens dev serve pair in a popup on the user's client showing the
 manager, for the user's latest prompt there, once a prompt: the code shows only in the popup, never in this
@@ -202,14 +198,10 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 					return code, err
 				}
 			}
-			coded, err := servePairWithOpts(cmd.OutOrStdout(), scope, local, newCode)
+			phone, err := servePairWithOpts(cmd.OutOrStdout(), scope, newCode)
 			if ack != nil {
-				err = errors.Join(err, writeAck(ack, coded, err))
-				if err == nil {
-					if coded {
-						return waitForPair(cmd.InOrStdin(), cmd.OutOrStdout(), device)
-					}
-					open.Pause(cmd.OutOrStdout(), "Press enter to close…")
+				if err = errors.Join(err, writeAck(ack, phone, err)); err == nil {
+					return waitForPair(cmd.InOrStdin(), cmd.OutOrStdout(), device)
 				}
 			}
 			return err
@@ -217,11 +209,13 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 	}
 	cmd.Flags().BoolVar(&popup, "popup", false, "from the manager: show the code in a popup on the user's client, not here")
 	cmd.Flags().StringVar(&scope, "scope", "manager", "session scope(s): board, manager, or all")
-	cmd.Flags().BoolVar(&local, "local", false, "generate a pairing code for a loopback-only dev serve (needed for /manager)")
+	cmd.Flags().Bool("local", false, "does nothing: the code covers this Mac's board") // older texts name it
+	_ = cmd.Flags().MarkHidden("local")
 	return cmd
 }
 
-func servePairWithOpts(out io.Writer, scopeFlag string, local bool, newCode func(string, []string, time.Time) (string, error)) (bool, error) {
+// servePairWithOpts prints a new code and where to enter it; phone is whether a phone reaches one of those addresses.
+func servePairWithOpts(out io.Writer, scopeFlag string, newCode func(string, []string, time.Time) (string, error)) (phone bool, err error) {
 	scopes, err := parseServeScopes(scopeFlag)
 	if err != nil {
 		return false, err
@@ -240,34 +234,12 @@ func servePairWithOpts(out io.Writer, scopeFlag string, local bool, newCode func
 	if err != nil {
 		return false, err
 	}
-	urls := phoneURLs(live)
-	if len(urls) == 0 {
-		var errs []error
-		for _, r := range live { // one an older dev runs may come first
-			if local {
-				code, err := newCode(dir, scopes, time.Now())
-				if err != nil {
-					return false, err
-				}
-				_, err = fmt.Fprintf(out, "open http://%s/manager on this Mac and enter the code %s (valid %d minutes, once; scopes=%s)\n",
-					r.Addr, code, int(serve.CodeTTL.Minutes()), strings.Join(scopes, ","))
-				return err == nil, err
-			}
-			if err := unpairedBoard(r.Addr); err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			_, err = fmt.Fprint(out, loopbackMessage(r.Addr, restartHint()))
-			return false, err
-		}
-		return false, errors.Join(errs...)
-	}
 	code, err := newCode(dir, scopes, time.Now())
 	if err != nil {
 		return false, err
 	}
-	_, err = fmt.Fprintf(out, "open %s on the phone and enter the code %s (valid %d minutes, once)\n", strings.Join(urls, " or "), code, int(serve.CodeTTL.Minutes()))
-	return err == nil, err
+	_, err = fmt.Fprint(out, pairMessage(live, code, restartHint))
+	return slices.ContainsFunc(live, func(r serve.Running) bool { return !r.Addr.Addr().IsLoopback() }), err
 }
 
 func parseServeScopes(flag string) ([]string, error) {
@@ -304,45 +276,29 @@ func parseServeScopes(flag string) ([]string, error) {
 
 var pairServed = serve.Served // test seam: a phone-reachable dev serve would need a LAN bind
 
-// phoneURLs is the page's URL on each dev serve a phone can reach (not loopback): any of them takes the code, the
-// state folder's.
-func phoneURLs(live []serve.Running) []string {
-	var urls []string
+// pairMessage is where to enter code, which every running dev serve takes; hint is for a phone that can reach none.
+func pairMessage(live []serve.Running, code string, hint func() string) string {
+	var phone, mac []string
 	for _, r := range live {
-		if !r.Addr.Addr().IsLoopback() {
-			urls = append(urls, "http://"+r.Addr.String()+"/")
+		url := "http://" + r.Addr.String() + "/"
+		if r.Addr.Addr().IsLoopback() {
+			mac = append(mac, url)
+		} else {
+			phone = append(phone, url)
 		}
 	}
-	return urls
-}
-
-// unpairedBoard errors when the dev serve on loopback ap still wants a session: one from before loopback needed no
-// pairing, which a reload hasn't replaced. An empty tick asks it without a board read: its Guard answers 401 before
-// the body's 400.
-func unpairedBoard(ap netip.AddrPort) error {
-	req, err := http.NewRequest(http.MethodPost, "http://"+ap.String()+"/v1/done", strings.NewReader(`{}`))
-	if err != nil {
-		return err
+	var where []string
+	if len(phone) > 0 {
+		where = append(where, strings.Join(phone, " or ")+" on the phone")
 	}
-	req.Header.Set("X-Dev-Page", "1")
-	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
-	if err != nil {
-		return fmt.Errorf("dev serve on %s: %w", ap, err)
+	if len(mac) > 0 {
+		where = append(where, strings.Join(mac, " or ")+" in a browser on this Mac")
 	}
-	_ = resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusBadRequest:
-		return nil
-	case http.StatusUnauthorized:
-		return fmt.Errorf("the dev serve on %s is from an older dev and still wants pairing on loopback: restart it", ap)
+	msg := fmt.Sprintf("open %s\nand enter the code %s (valid %d minutes, once; a browser paired already takes it on /manager)\n", strings.Join(where, ", or "), code, int(serve.CodeTTL.Minutes()))
+	if len(phone) == 0 {
+		msg += "A phone can't reach it: " + hint() + "\n"
 	}
-	return fmt.Errorf("dev serve on %s answered %s to an empty tick, not 400: restart it", ap, resp.Status)
-}
-
-// loopbackMessage is pair's answer for a dev serve on loopback only: no pairing there, and a phone can't reach it.
-func loopbackMessage(ap netip.AddrPort, restartHint string) string {
-	return fmt.Sprintf("dev serve listens on %s only: no pairing needed, open http://%s/ in a browser on this Mac.\nA phone can't reach it: %s\n", ap.Addr(), ap, restartHint)
+	return msg
 }
 
 // restartHint is how to restart dev serve so a phone can reach it: its default bind when this Mac has one, else --addr.
@@ -356,7 +312,7 @@ func restartHint() string {
 func newServeUnpairCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "unpair [device]",
-		Short: "Drop a paired phone's session, or every one",
+		Short: "Drop a paired device's session, or every one",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir, err := authDir()
@@ -406,21 +362,14 @@ func bind(addr string) (netip.AddrPort, serve.Kind, error) {
 	return serve.Default(addrs, serve.DefaultRoute)
 }
 
-// serveConfig reads the board from dev todo --all --json's code on the default tmux server: for paired phones; when the
-// bound address is loopback, for any request a browser doesn't mark as another origin's.
-func serveConfig(stderr io.Writer, dir string, loopback bool) serve.Config {
-	kind := serve.Tailnet
-	if loopback {
-		kind = serve.Loopback
-	}
-	return serveConfigWithKind(stderr, dir, loopback, kind, false)
-}
-
-func serveConfigWithKind(stderr io.Writer, dir string, loopback bool, kind serve.Kind, requireAuth bool) serve.Config {
+// serveConfig reads the board from dev todo --all --json's code on the default tmux server, for paired devices on every
+// bind. On loopback another origin's request is refused too: a cookie's SameSite doesn't tell this Mac's ports apart.
+func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	auth := &serve.Auth{Dir: dir, BindKind: kind, Now: time.Now}
 	guard := auth.SessionWithScope(serve.ScopeBoard, true)
-	if loopback && !requireAuth {
-		guard = serve.SameOrigin
+	if kind == serve.Loopback {
+		session := guard
+		guard = func(next http.Handler) http.Handler { return serve.SameOrigin(session(next)) }
 	}
 	mgrGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeManager, false)(next))

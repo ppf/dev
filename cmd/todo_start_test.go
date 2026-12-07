@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// start refuses a Claude Code session (not a board's button), no --question, --boss, a desktop app boss and a bad
+// start refuses an agent's session, no --question, --boss, a desktop app boss and a bad
 // number before reaching tmux.
 func TestTodoStartRefused(t *testing.T) {
 	todoEnv(t)
@@ -18,7 +18,7 @@ func TestTodoStartRefused(t *testing.T) {
 		{"1", []string{"todo", "start", "boss-dev", "1", "--question", "a"}, "refused in an agent's session"},
 		{"", []string{"todo", "start", "boss-dev", "1"}, "--question <the item's text> is needed"},
 		{"", []string{"todo", "start", "boss-dev", "1", "--question", "a", "--boss", "boss-x"}, "leave out --boss"},
-		{"1", []string{"todo", "start", "local_boss", "1", "--question", "a", "--from-board"}, "has no dev inbox"},
+		{"", []string{"todo", "start", "local_boss", "1", "--question", "a"}, "has no dev inbox"},
 		{"", []string{"todo", "start", "boss-dev", "x", "--question", "a"}, `item number "x"`},
 	} {
 		t.Setenv("CLAUDECODE", tt.claude)

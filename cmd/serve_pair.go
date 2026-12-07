@@ -22,8 +22,11 @@ import (
 // once --popup stopped waiting), writes there what it showed, and waits for Enter before the popup closes.
 const pairGuard = "DEV_SERVE_PAIR_IN_POPUP"
 
-// ackCoded is the ack of a popup that showed a code; any other is why it showed none.
-const ackCoded = "code"
+// The acks of a popup that showed a code, ackMac for one only a browser on this Mac can use; any other is why it showed none.
+const (
+	ackCoded = "code"
+	ackMac   = "code for this Mac"
+)
 
 // waitForPair keeps the popup open until Enter and names the device that paired with its code.
 func waitForPair(in io.Reader, out io.Writer, device func() (string, error)) error {
@@ -72,6 +75,9 @@ var pairAckWait, pairShowWait = 10 * time.Second, 20 * time.Second
 
 // errShowUnknown: the popup is up but hasn't said what it showed.
 var errShowUnknown = errors.New("not said")
+
+// errMacOnly: the popup showed a code, but no phone reaches a running dev serve.
+var errMacOnly = errors.New("this Mac only")
 
 // pairPopup opens dev serve pair in a popup on the user's manager client, once per user prompt; the code shows only there.
 func pairPopup(out io.Writer) error {
@@ -130,7 +136,7 @@ func pairPopup(out io.Writer) error {
 	}
 	// Detached: display-popup returns only once the user closes it. CLAUDECODE and agent.MarkerEnv emptied: the user pairs in it; this
 	// state folder, not the tmux server's, holds the running dev serve's records
-	err = c.Start("display-popup", "-c", client.TTY, "-E", "-b", "rounded", "-T", " pair a phone ",
+	err = c.Start("display-popup", "-c", client.TTY, "-E", "-b", "rounded", "-T", " pair a device ",
 		"-s", "bg=terminal,fg=terminal", "-w", "80%", "-h", "12", "-e", pairGuard+"="+filepath.Join(dir, "ack"),
 		"-e", "CLAUDECODE=", "-e", agent.MarkerEnv+"=", "-e", "XDG_STATE_HOME="+state, "--", tmux.ShellJoin(bin, "serve", "pair"))
 	if err == nil {
@@ -138,6 +144,10 @@ func pairPopup(out io.Writer) error {
 	}
 	if errors.Is(err, errShowUnknown) {
 		_, err = fmt.Fprintf(out, "pair popup opened on %s; it hasn't said yet whether it showed a code: ask the user\n", client.TTY)
+		return err
+	}
+	if errors.Is(err, errMacOnly) {
+		_, err = fmt.Fprintf(out, "pair popup opened on %s: the code shows only there, for a browser on this Mac; a phone can't reach this dev serve, the popup says how to restart it for one\n", client.TTY)
 		return err
 	}
 	if err != nil {
@@ -176,8 +186,8 @@ func cleanPairDirs(base string, before time.Time) error {
 	return nil
 }
 
-// awaitAck waits for the popup's ack file in dir, then for what it showed: nil for a code, errShowUnknown when it
-// doesn't say in time.
+// awaitAck waits for the popup's ack file in dir, then for what it showed: nil for a code, errMacOnly for
+// one no phone can use, errShowUnknown when it doesn't say in time.
 func awaitAck(dir string) error {
 	ack := filepath.Join(dir, "ack")
 	for end := time.Now().Add(pairAckWait); !exists(ack); time.Sleep(50 * time.Millisecond) {
@@ -202,6 +212,8 @@ func awaitAck(dir string) error {
 		case len(b) == 0 || b[len(b)-1] != '\n': // not all written yet
 		case string(b) == ackCoded+"\n":
 			return nil
+		case string(b) == ackMac+"\n":
+			return errMacOnly
 		default:
 			return fmt.Errorf("dev serve pair --popup: the popup showed no code: %s", strings.TrimSpace(string(b)))
 		}
@@ -239,13 +251,13 @@ func parseCollect() error {
 }
 
 // writeAck tells --popup what the popup showed, never the code.
-func writeAck(f *os.File, coded bool, failed error) error {
+func writeAck(f *os.File, phone bool, failed error) error {
 	what := ackCoded
 	switch {
 	case failed != nil:
 		what = strings.ReplaceAll(failed.Error(), "\n", "; ") // one line: the newline ends it
-	case !coded:
-		what = "dev serve listens on this Mac only: a phone can't reach it"
+	case !phone:
+		what = ackMac
 	}
 	_, err := f.WriteString(what + "\n")
 	return errors.Join(err, f.Close())

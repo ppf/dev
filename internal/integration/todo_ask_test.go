@@ -73,11 +73,11 @@ func TestTodoAskAnswer(t *testing.T) {
 	out, _ = dev(user, "todo", "--all")
 	check(t, "--all", out, "boss-a\t1\t☐\tMerge #148?\toptions: Merge (Recommended) · Wait\n")
 
-	// A board's button runs inside Claude Code: allowed with its question, refused when item 1 reads otherwise
-	if _, err := dev(boss, "todo", "answer", "boss-a", "1", "1", "--from-board", "--question", "Another?"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), `is "Merge #148?" now, not "Another?"`) {
+	// A board's button empties the session's mark: allowed with its question, refused when item 1 reads otherwise
+	if _, err := dev(user, "todo", "answer", "boss-a", "1", "1", "--question", "Another?"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), `is "Merge #148?" now, not "Another?"`) {
 		t.Errorf("❌ board answer with a changed question: %v, want refused", err)
 	}
-	out, err = dev(boss, "todo", "answer", "boss-a", "1", "1", "--from-board", "--question", "Merge #148?")
+	out, err = dev(user, "todo", "answer", "boss-a", "1", "1", "--question", "Merge #148?")
 	check(t, "answer", out, "#1 answered, sent to boss-a\n")
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestTodoAskAnswer(t *testing.T) {
 		len(last.Choices) != 2 || last.Choices[0].Detail != "~10 min" || !last.Choices[0].Recommended {
 		t.Errorf("❌ --all --json = %s, want context and choices", out)
 	}
-	if _, err := dev(boss, "todo", "answer", "boss-a", "3", "Rebase | ~10 min (Recommended)", "--from-board", "--question", "Rebase #150?"); err != nil {
+	if _, err := dev(user, "todo", "answer", "boss-a", "3", "Rebase | ~10 min (Recommended)", "--question", "Rebase #150?"); err != nil {
 		t.Fatal(err)
 	}
 	// The stub draws no input box after its first paste, so the note waits in the inbox: its row shows the answer
