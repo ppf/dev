@@ -20,7 +20,7 @@ import (
 
 func newTodoDoingCmd(boss *string) *cobra.Command {
 	var question, seenJSON string
-	var stop, fromBoard bool
+	var stop bool
 	cmd := &cobra.Command{
 		Use:   "doing [<boss>] <n> [text] [--stop]",
 		Short: "Mark item n in progress with what is done now: the user on their own item (tells its boss), a boss on its own",
@@ -28,19 +28,19 @@ func newTodoDoingCmd(boss *string) *cobra.Command {
 The user: dev todo doing <boss> <n> ["text"] --question <the item's text>, only on their own item that is no ask:
 the boss's inbox gets "the user is on #<n> \"<item>\": <text>" (for a closed boss's list, the manager's), so no worker
 is started on it; a newer line replaces one still queued. No one running, or a desktop app boss: changed, no one told.
-Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), as dev todo start is.
+Refused in an agent's session, as dev todo start is.
 A boss: dev todo doing <n> ["text"] in its own session, only on its own items (--on boss); no one is told.
 A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 		Args: cobra.RangeArgs(1, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := strconv.Atoi(args[0]); err == nil {
-				if question != "" || fromBoard || seenJSON != "" {
-					return errors.New("--question, --from-board and --seen are the user's form: dev todo doing <boss> <n> --question <the item's text>")
+				if question != "" || seenJSON != "" {
+					return errors.New("--question and --seen are the user's form: dev todo doing <boss> <n> --question <the item's text>")
 				}
 				return bossDoing(cmd, *boss, args, stop)
 			}
 			switch {
-			case agent.InAgent() && !fromBoard:
+			case agent.InAgent():
 				return errors.New("refused in an agent's session: only the user marks their item doing (in a shell or a board); a boss marks its own: dev todo doing <n>")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
@@ -74,8 +74,7 @@ A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise (the user's form)")
 	cmd.Flags().BoolVar(&stop, "stop", false, "end it")
-	cmd.Flags().BoolVar(&fromBoard, "from-board", false, "a desktop board's button: allowed in a Claude Code session, as the board runs inside one")
-	_ = cmd.Flags().MarkHidden("from-board")
+	oldBoardFlag(cmd)
 	cmd.Flags().StringVar(&seenJSON, "seen", "", `a board's view of the item, {"doing", "started"}: refuse once either changed`)
 	_ = cmd.Flags().MarkHidden("seen")
 	return cmd

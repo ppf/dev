@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -173,41 +175,31 @@ func TestServePair(t *testing.T) {
 	if _, _, err := execute(t, "", "serve", "pair"); err == nil || !strings.Contains(err.Error(), "dev serve is not running") {
 		t.Errorf("no server: %v, want not running", err)
 	}
-	var tick atomic.Int32 // what the serve answers an empty tick: 400 past a loopback Guard
-	tick.Store(http.StatusBadRequest)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/done" {
-			w.WriteHeader(int(tick.Load()))
-			return
-		}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true,"version":"v1"}`))
 	}))
 	defer srv.Close()
-	ln := srv.Listener
 	dir, err := authDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	forget, err := serve.RecordAddr(dir, ln.Addr().(*net.TCPAddr).AddrPort(), false, "")
+	forget, err := serve.RecordAddr(dir, srv.Listener.Addr().(*net.TCPAddr).AddrPort(), false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, _, err := execute(t, "", "serve", "pair")
-	loop := regexp.MustCompile(`^dev serve listens on 127\.0\.0\.1 only: no pairing needed, open http://127\.0\.0\.1:\d+/ in a browser on this Mac\.\nA phone can't reach it: .+\n$`)
-	if err != nil || !loop.MatchString(out) || strings.Contains(out, "code") {
-		t.Errorf("pair on loopback: %q %v", out, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "pair.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("pair on loopback wrote a code: %v", err)
-	}
-	for code, want := range map[int32]string{http.StatusUnauthorized: "older dev", http.StatusInternalServerError: "answered 500"} {
-		tick.Store(code)
-		if out, _, err := execute(t, "", "serve", "pair"); err == nil || !strings.Contains(err.Error(), want) || out != "" {
-			t.Errorf("pair on a loopback serve answering %d: %q %v, want %q", code, out, err, want)
+	// This Mac's board alone: a code for it too, with or without the old --local
+	for _, args := range [][]string{{"serve", "pair"}, {"serve", "pair", "--local"}} {
+		if err := os.Remove(filepath.Join(dir, "pair.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(dir, "pair.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("pair on a refusing loopback serve wrote a code: %v", err)
+		out, _, err := execute(t, "", args...)
+		loop := regexp.MustCompile(`^open ` + regexp.QuoteMeta(srv.URL) + `/ in a browser on this Mac\nand enter the code \d{4} \d{4} \(valid 5 minutes, once\)\nA phone can't reach it: .+\n$`)
+		if err != nil || !loop.MatchString(out) {
+			t.Errorf("%v on loopback: %q %v", args, out, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "pair.json")); err != nil {
+			t.Errorf("%v on loopback wrote no code: %v", args, err)
+		}
 	}
 	if err := forget(); err != nil {
 		t.Fatal(err)
@@ -230,11 +222,7 @@ func TestServePairTwo(t *testing.T) {
 	t.Cleanup(func() { hasTerminal = orig })
 	t.Setenv("CLAUDECODE", "")
 	hasTerminal = func() bool { return true }
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/done" {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+	h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true,"version":"v1"}`))
 	})
 	dir, err := authDir()
@@ -272,7 +260,7 @@ func TestServePairTwo(t *testing.T) {
 	}
 }
 
-// #146's case: dev boss's loopback dev serve and a hand-run one for the phone: pair writes a code and names the phone's.
+// #146's case: dev boss's loopback dev serve and a hand-run one for the phone: pair names both, its code works on either.
 func TestServePairPhone(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	origTerm, origServed := hasTerminal, pairServed
@@ -284,7 +272,7 @@ func TestServePairPhone(t *testing.T) {
 			{Addr: netip.MustParseAddrPort("127.0.0.1:8417"), Version: "v1"}}, nil
 	}
 	out, _, err := execute(t, "", "serve", "pair")
-	if want := "open http://192.168.1.9:8417/ on the phone and enter the code "; err != nil || !strings.HasPrefix(out, want) {
+	if want := "open http://192.168.1.9:8417/ on the phone, or http://127.0.0.1:8417/ in a browser on this Mac\nand enter the code "; err != nil || !strings.HasPrefix(out, want) || strings.Contains(out, "can't reach") {
 		t.Fatalf("got %q %v, want %q…", out, err, want)
 	}
 	dir, err := authDir()
@@ -296,63 +284,28 @@ func TestServePairPhone(t *testing.T) {
 	}
 }
 
-// Loopback only: a dev serve from an older dev that still wants pairing doesn't hide a current one
-func TestServePairOlderLoopback(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	origTerm, origServed := hasTerminal, pairServed
-	t.Cleanup(func() { hasTerminal, pairServed = origTerm, origServed })
-	t.Setenv("CLAUDECODE", "")
-	hasTerminal = func() bool { return true }
-	answer := func(code int) *httptest.Server {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(code) }))
-		t.Cleanup(srv.Close)
-		return srv
-	}
-	older, current := answer(http.StatusUnauthorized), answer(http.StatusBadRequest)
-	run := func(srvs ...*httptest.Server) (string, error) {
-		pairServed = func(string, func(netip.Addr) bool, time.Duration) ([]serve.Running, error) {
-			var live []serve.Running
-			for _, srv := range srvs {
-				live = append(live, serve.Running{Addr: netip.MustParseAddrPort(srv.Listener.Addr().String()), Version: "v1"})
-			}
-			return live, nil
-		}
-		out, _, err := execute(t, "", "serve", "pair")
-		return out, err
-	}
-	if out, err := run(older, current); err != nil || !strings.Contains(out, " "+current.URL+"/ in a browser") {
-		t.Errorf("older first: %q %v, want the current one", out, err)
-	}
-	if _, err := run(older); err == nil || !strings.Contains(err.Error(), "older dev") {
-		t.Errorf("older alone: %v, want restart it", err)
-	}
-}
-
-func TestPhoneURLs(t *testing.T) {
-	live := []serve.Running{{Addr: netip.MustParseAddrPort("100.64.0.2:8417")}, {Addr: netip.MustParseAddrPort("192.168.1.9:8417")},
-		{Addr: netip.MustParseAddrPort("127.0.0.1:8417")}}
-	if got := phoneURLs(live); !slices.Equal(got, []string{"http://100.64.0.2:8417/", "http://192.168.1.9:8417/"}) {
-		t.Errorf("got %q", got)
-	}
-	if got := phoneURLs(live[2:]); got != nil {
-		t.Errorf("loopback only: %q", got)
-	}
-}
-
-// loopbackMessage names the URL for this Mac's browser, IPv6 too.
-func TestLoopbackMessage(t *testing.T) {
-	for _, tc := range []struct{ addr, want string }{
-		{"127.0.0.1:8417", "dev serve listens on 127.0.0.1 only: no pairing needed, open http://127.0.0.1:8417/ in a browser on this Mac.\nA phone can't reach it: HINT\n"},
-		{"[::1]:8417", "dev serve listens on ::1 only: no pairing needed, open http://[::1]:8417/ in a browser on this Mac.\nA phone can't reach it: HINT\n"},
+// pairMessage names every address the code works on, IPv6 too, and how a phone gets one only when it has none.
+func TestPairMessage(t *testing.T) {
+	hint := func() string { return "HINT" }
+	for _, tc := range []struct {
+		addrs []string
+		want  string
+	}{
+		{[]string{"100.64.0.2:8417", "192.168.1.9:8417"}, "open http://100.64.0.2:8417/ or http://192.168.1.9:8417/ on the phone\nand enter the code 1234 5678 (valid 5 minutes, once)\n"},
+		{[]string{"100.64.0.2:8417", "127.0.0.1:8417"}, "open http://100.64.0.2:8417/ on the phone, or http://127.0.0.1:8417/ in a browser on this Mac\nand enter the code 1234 5678 (valid 5 minutes, once)\n"},
+		{[]string{"[::1]:8417"}, "open http://[::1]:8417/ in a browser on this Mac\nand enter the code 1234 5678 (valid 5 minutes, once)\nA phone can't reach it: HINT\n"},
 	} {
-		if got := loopbackMessage(netip.MustParseAddrPort(tc.addr), "HINT"); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.addr, got, tc.want)
+		var live []serve.Running
+		for _, a := range tc.addrs {
+			live = append(live, serve.Running{Addr: netip.MustParseAddrPort(a)})
+		}
+		if got := pairMessage(live, "1234 5678", hint); got != tc.want {
+			t.Errorf("%v: %q, want %q", tc.addrs, got, tc.want)
 		}
 	}
 }
 
-// Whether the bound address is loopback picks the Guard: a paired session on a tailnet or LAN bind, as before; none
-// on loopback, where another origin's request is refused instead.
+// Every bind wants a paired session; on loopback another origin's request is refused even with one.
 func TestServeConfigGuard(t *testing.T) {
 	do := func(h http.Handler, path, body, host string, cookie *http.Cookie, header ...string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, "http://"+host+path, strings.NewReader(body))
@@ -368,36 +321,58 @@ func TestServeConfigGuard(t *testing.T) {
 		return w
 	}
 	for _, tc := range []struct {
-		loopback bool
-		host     string
-		header   []string
-		want     int
-	}{
-		{false, "192.168.1.89:8417", nil, http.StatusUnauthorized},
-		{false, "100.101.102.103:8417", nil, http.StatusUnauthorized},
-		{true, "127.0.0.1:8417", nil, http.StatusBadRequest}, // past the Guard: the body names no item
-		{true, "127.0.0.1:8417", []string{"Origin", "https://evil.example"}, http.StatusForbidden},
-		{true, "127.0.0.1:8417", []string{"Sec-Fetch-Site", "cross-site"}, http.StatusForbidden},
-	} {
-		h := serve.Handler(serveConfig(io.Discard, t.TempDir(), tc.loopback))
-		if got := do(h, "/v1/done", `{}`, tc.host, nil, tc.header...).Code; got != tc.want {
-			t.Errorf("loopback %v %s %v: %d, want %d", tc.loopback, tc.host, tc.header, got, tc.want)
+		kind serve.Kind
+		host string
+	}{{serve.LAN, "192.168.1.89:8417"}, {serve.Tailnet, "100.101.102.103:8417"}, {serve.Loopback, "127.0.0.1:8417"}} {
+		dir := t.TempDir()
+		h := serve.Handler(serveConfig(io.Discard, dir, tc.kind))
+		for _, path := range []string{"/v1/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule"} {
+			if got := do(h, path, `{}`, tc.host, nil).Code; got != http.StatusUnauthorized {
+				t.Errorf("%s%s unpaired: %d, want 401", tc.host, path, got)
+			}
+		}
+		code, err := serve.NewCode(dir, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := do(h, "/v1/pair", `{"code":"`+code+`","device":"phone"}`, tc.host, nil)
+		cookies := w.Result().Cookies()
+		if w.Code != http.StatusOK || len(cookies) != 1 {
+			t.Fatalf("pair on %s: %d %s", tc.host, w.Code, w.Body)
+		}
+		if got := do(h, "/v1/done", `{}`, tc.host, cookies[0]).Code; got != http.StatusBadRequest {
+			t.Errorf("paired tick on %s: %d, want 400 (past the Guard: the body names no item)", tc.host, got)
+		}
+		if tc.kind != serve.Loopback {
+			continue
+		}
+		for _, header := range [][]string{{"Origin", "https://evil.example"}, {"Origin", "http://127.0.0.1:3000"}, {"Sec-Fetch-Site", "cross-site"}, {"Sec-Fetch-Site", "same-site"}} {
+			if got := do(h, "/v1/done", `{}`, tc.host, cookies[0], header...).Code; got != http.StatusForbidden {
+				t.Errorf("paired tick on loopback with %v: %d, want 403", header, got)
+			}
 		}
 	}
-	// On a LAN bind a code from dev serve pair pairs, and its cookie passes the Guard
+}
+
+// The sessions.json of v0.121.0, and one from before scopes, keep their devices paired, on this Mac's board too.
+func TestServeKeepsPaired(t *testing.T) {
 	dir := t.TempDir()
-	h := serve.Handler(serveConfig(io.Discard, dir, false))
-	code, err := serve.NewCode(dir, time.Now())
-	if err != nil {
+	sum := func(token string) string { s := sha256.Sum256([]byte(token)); return hex.EncodeToString(s[:]) }
+	if err := os.WriteFile(filepath.Join(dir, "sessions.json"), []byte(`[{"device":"iPhone","token_sha256":"`+sum("t-phone")+`","paired":1796000000,"scopes":["board","manager"]},`+
+		`{"device":"old","token_sha256":"`+sum("t-old")+`","paired":1790000000}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	w := do(h, "/v1/pair", `{"code":"`+code+`","device":"phone"}`, "192.168.1.89:8417", nil)
-	cookies := w.Result().Cookies()
-	if w.Code != http.StatusOK || len(cookies) != 1 {
-		t.Fatalf("pair on LAN: %d %s", w.Code, w.Body)
-	}
-	if got := do(h, "/v1/done", `{}`, "192.168.1.89:8417", cookies[0]).Code; got != http.StatusBadRequest {
-		t.Errorf("paired tick on LAN: %d, want 400 (past the Guard)", got)
+	for kind, host := range map[serve.Kind]string{serve.Tailnet: "100.64.0.2:8417", serve.Loopback: "127.0.0.1:8417"} {
+		h := serve.Handler(serveConfig(io.Discard, dir, kind))
+		for token, want := range map[string]int{"t-phone": http.StatusBadRequest, "t-old": http.StatusBadRequest, "other": http.StatusUnauthorized} {
+			r := httptest.NewRequest(http.MethodPost, "http://"+host+"/v1/done", strings.NewReader(`{}`))
+			r.Header.Set("X-Dev-Page", "1")
+			r.AddCookie(&http.Cookie{Name: "dev_session_8417", Value: token})
+			w := httptest.NewRecorder()
+			if h.ServeHTTP(w, r); w.Code != want {
+				t.Errorf("%s with %s: %d %s, want %d", host, token, w.Code, w.Body, want)
+			}
+		}
 	}
 }
 
@@ -930,8 +905,8 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
 
-	newServer := func(kind serve.Kind, requireAuth bool) (*serve.Auth, *httptest.Server) {
-		cfg := serveConfigWithKind(io.Discard, dir, kind == serve.Loopback, kind, requireAuth)
+	newServer := func(kind serve.Kind) (*serve.Auth, *httptest.Server) {
+		cfg := serveConfig(io.Discard, dir, kind)
 		cfg.Lists = func() (json.RawMessage, error) {
 			return json.RawMessage(`[{"boss":"manager","items":[{"id":1,"text":"Hand on?","status":"decide","done":false,"needs_you":true,"assignee":{"kind":"you"},"options":["Hand it on","Drop it"],"hand_on":{"target_boss":"boss-dev","brief":"hi","brief_sha256":"abc","revision":1}}]}]`), nil
 		}
@@ -995,12 +970,11 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// Loopback with default requireAuth=false keeps /v1/board open, while /v1/manager/* requires session+scope and
-	// strips hand_on when session lacks manager scope.
-	_, srvLoop := newServer(serve.Loopback, false)
+	// Loopback wants a session with the route's scope, and strips hand_on when it lacks the manager's.
+	_, srvLoop := newServer(serve.Loopback)
 	defer srvLoop.Close()
-	if code := getWith(t, srvLoop, "/v1/board", "", nil); code != http.StatusOK {
-		t.Errorf("loopback /v1/board without auth = %d, want 200", code)
+	if code := getWith(t, srvLoop, "/v1/board", "", nil); code != http.StatusUnauthorized {
+		t.Errorf("loopback /v1/board without auth = %d, want 401", code)
 	}
 	if code := getWith(t, srvLoop, "/v1/manager/state", "", nil); code != http.StatusUnauthorized {
 		t.Errorf("loopback /v1/manager/state without auth = %d, want 401", code)
@@ -1065,22 +1039,16 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 		t.Errorf("uncertain /v1/manager/send = %d, want 202", code)
 	}
 
-	// requireAuth=true gates /v1/board too, and dialogs-only token cannot read /v1/board.
 	_, dlgTok := pairWithScopes(t, srvLoop, "dev-dlg", []string{serve.ScopeDialogs})
-	_, srvStrict := newServer(serve.Loopback, true)
-	defer srvStrict.Close()
-	if code := getWith(t, srvStrict, "/v1/board", "", nil); code != http.StatusUnauthorized {
-		t.Errorf("requireAuth /v1/board without auth = %d, want 401", code)
+	if code := getWith(t, srvLoop, "/v1/board", dlgTok, nil); code != http.StatusForbidden {
+		t.Errorf("/v1/board with dialogs-only token = %d, want 403", code)
 	}
-	if code := getWith(t, srvStrict, "/v1/board", dlgTok, nil); code != http.StatusForbidden {
-		t.Errorf("requireAuth /v1/board with dialogs-only token = %d, want 403", code)
-	}
-	if code := getWith(t, srvStrict, "/v1/board", mgrTok, nil); code != http.StatusOK {
-		t.Errorf("requireAuth /v1/board with token = %d, want 200", code)
+	if code := getWith(t, srvLoop, "/v1/board", mgrTok, nil); code != http.StatusOK {
+		t.Errorf("/v1/board with token = %d, want 200", code)
 	}
 
 	// LAN bind rejects Manager routes with 403 and caps LAN pairing to board scope only.
-	_, srvLAN := newServer(serve.LAN, false)
+	_, srvLAN := newServer(serve.LAN)
 	defer srvLAN.Close()
 	if code := getWith(t, srvLAN, "/v1/manager/state", allTok, nil); code != http.StatusForbidden {
 		t.Errorf("LAN /v1/manager/state = %d, want 403", code)

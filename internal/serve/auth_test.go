@@ -672,7 +672,7 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		t.Fatalf("manager scope on LAN = %d; want 403", rec.Code)
 	}
 
-	// For dialogs --scope all, which keeps board and manager too; on loopback a code needs --local
+	// For dialogs --scope all, which keeps board and manager too; the same on loopback
 	for _, c := range []struct {
 		kind  Kind
 		scope string
@@ -680,9 +680,9 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		hint  string
 	}{
 		{Tailnet, ScopeDialogs, rMgr2, `dev serve pair --scope all"`},
-		{Loopback, ScopeDialogs, rMgr2, `dev serve pair --scope all --local"`},
+		{Loopback, ScopeDialogs, rMgr2, `dev serve pair --scope all"`},
 		{Tailnet, ScopeManager, rMgr, `dev serve pair --scope manager"`},
-		{Loopback, ScopeManager, rMgr, `dev serve pair --scope manager --local"`},
+		{Loopback, ScopeManager, rMgr, `dev serve pair --scope manager"`},
 	} {
 		rec = httptest.NewRecorder()
 		kindAuth := &Auth{Dir: dir, BindKind: c.kind, Now: func() time.Time { return now }}

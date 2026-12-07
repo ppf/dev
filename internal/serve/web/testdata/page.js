@@ -37,7 +37,8 @@ const ctx = {
   document: { visibilityState: 'visible', activeElement: null, documentElement: node(), getElementById: id => els[id] ||= node(),
     createElement: tag => Object.assign(node(), { tag, tagName: tag.toUpperCase() }), addEventListener(k, f) { (ctx.docOn[k] ||= []).push(f); }, querySelectorAll: sel => sel.startsWith('body > ') ? ctx.document.body.children.filter(c => ['refuse', 'toast'].includes(c.className)) : [], querySelector: () => null, body: node() },
   window: { addEventListener() {}, scrollTo() {} }, innerWidth: 1280, innerHeight: 800,
-  location: { hash: '#/', reloads: 0, reload() { this.reloads++; } },
+  navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0 },
+  location: { hostname: '127.0.0.1', hash: '#/', reloads: 0, reload() { this.reloads++; } },
   matchMedia: () => media,
   CSS: { escape: s => s },
   sessionStorage: { m: {}, getItem(k) { return this.m[k] ?? null; }, setItem(k, v) { this.m[k] = v; } },
@@ -66,7 +67,7 @@ const ctx = {
 const res = (code, data, etag = '') => ({ status: code, ok: code >= 200 && code < 300, headers: { get: () => etag }, text: async () => data ? JSON.stringify(data) : '' });
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-for (const f of ['live.js', 'model.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
+for (const f of ['device.js', 'live.js', 'model.js', 'app.js']) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
 const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 20));
 const boards = () => calls.filter(c => c === '/v1/board').length;

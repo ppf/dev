@@ -130,7 +130,7 @@ func pairPopup(out io.Writer) error {
 	}
 	// Detached: display-popup returns only once the user closes it. CLAUDECODE and agent.MarkerEnv emptied: the user pairs in it; this
 	// state folder, not the tmux server's, holds the running dev serve's records
-	err = c.Start("display-popup", "-c", client.TTY, "-E", "-b", "rounded", "-T", " pair a phone ",
+	err = c.Start("display-popup", "-c", client.TTY, "-E", "-b", "rounded", "-T", " pair a device ",
 		"-s", "bg=terminal,fg=terminal", "-w", "80%", "-h", "12", "-e", pairGuard+"="+filepath.Join(dir, "ack"),
 		"-e", "CLAUDECODE=", "-e", agent.MarkerEnv+"=", "-e", "XDG_STATE_HOME="+state, "--", tmux.ShellJoin(bin, "serve", "pair"))
 	if err == nil {
@@ -233,19 +233,16 @@ func parseCollect() error {
 	}
 	ack, ackErr := openAck(path)
 	if ackErr == nil {
-		ackErr = writeAck(ack, false, err)
+		ackErr = writeAck(ack, err)
 	}
 	return errors.Join(err, ackErr)
 }
 
 // writeAck tells --popup what the popup showed, never the code.
-func writeAck(f *os.File, coded bool, failed error) error {
+func writeAck(f *os.File, failed error) error {
 	what := ackCoded
-	switch {
-	case failed != nil:
+	if failed != nil {
 		what = strings.ReplaceAll(failed.Error(), "\n", "; ") // one line: the newline ends it
-	case !coded:
-		what = "dev serve listens on this Mac only: a phone can't reach it"
 	}
 	_, err := f.WriteString(what + "\n")
 	return errors.Join(err, f.Close())

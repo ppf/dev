@@ -10,7 +10,7 @@ import (
 	"github.com/ppf/dev/internal/serve"
 )
 
-// Reopen refuses a Claude Code session (not a board's button), no --question, --boss and a bad number before reaching
+// Reopen refuses a Claude Code session, no --question, --boss and a bad number before reaching
 // tmux.
 func TestTodoReopenRefused(t *testing.T) {
 	todoEnv(t)
@@ -44,11 +44,10 @@ func TestTodoReopen(t *testing.T) {
 	run(t, "", "todo", "add", "--no-details", "mine")
 	run(t, "", "todo", "add", "theirs", "--waiting-for", "Carl")
 	run(t, "", "todo", "done", "1", "2")
-	// A board's button runs it inside a Claude Code session
-	if out := run(t, "", "todo", "reopen", "local_boss", "1", "--question", "mine", "--from-board"); out != "#1 reopened\n" {
+	t.Setenv("CLAUDECODE", "")
+	if out := run(t, "", "todo", "reopen", "local_boss", "1", "--question", "mine"); out != "#1 reopened\n" {
 		t.Errorf("reopen = %q", out)
 	}
-	t.Setenv("CLAUDECODE", "")
 	if out := run(t, "", "todo", "--json"); !strings.Contains(out, `"text": "mine"`) || !strings.Contains(out, `"column": "todo"`) ||
 		!strings.Contains(out, `"no_details": true`) {
 		t.Errorf("--json after reopen:\n%s", out)

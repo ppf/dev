@@ -131,7 +131,7 @@ func ipHost(next http.Handler) http.Handler {
 	})
 }
 
-// SameOrigin is the Guard on a loopback bind, in place of a paired session: it refuses a request, reads too, that a
+// SameOrigin goes in front of a paired session on a loopback bind and on the manager routes: it refuses a request, reads too, that a
 // browser marks as another origin's (Sec-Fetch-Site) or whose Origin isn't http:// and the request's Host. A request
 // with neither header (not a browser's) passes.
 func SameOrigin(next http.Handler) http.Handler {

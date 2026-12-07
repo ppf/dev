@@ -7,15 +7,18 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/serve"
 )
 
-// dev serve's /v1/board on loopback needs no pairing but refuses another site's request; its lists are what dev todo
+// dev serve's /v1/board on loopback needs a paired browser and refuses another site's request; its lists are what dev todo
 // --all --json prints.
 func TestServeBoard(t *testing.T) {
 	tmp := t.TempDir()
@@ -40,10 +43,11 @@ func TestServeBoard(t *testing.T) {
 	dev(boss, "todo", "add", "--no-details", "Read the plan")
 	user := []string{"TMUX_PANE=", "CLAUDECODE="}
 
-	url := startServe(t, s, user...)
+	url, page := startServe(t, s, user...)
+	client := page
 	do := func(req *http.Request) (*http.Response, string) {
 		t.Helper()
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -66,14 +70,22 @@ func TestServeBoard(t *testing.T) {
 			t.Fatalf("❌ /v1/board with %v: %d %s, want 403", h, resp.StatusCode, body)
 		}
 	}
-	events, err := (&http.Client{Timeout: 10 * time.Second}).Get(url + "v1/events") // headers and the first event
+	client = &http.Client{}
+	for _, path := range []string{"v1/board", "v1/events"} {
+		req, _ := http.NewRequest(http.MethodGet, url+path, nil)
+		if resp, body := do(req); resp.StatusCode != http.StatusUnauthorized || !strings.Contains(body, "dev serve pair") {
+			t.Fatalf("❌ /%s unpaired: %d %s, want 401", path, resp.StatusCode, body)
+		}
+	}
+	client = page
+	events, err := page.Get(url + "v1/events") // headers and the first event
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, _ := bufio.NewReader(events.Body).ReadString('\n')
 	_ = events.Body.Close()
 	if events.StatusCode != http.StatusOK || first != "event: board\n" {
-		t.Fatalf("❌ /v1/events with no session: %d %q", events.StatusCode, first)
+		t.Fatalf("❌ /v1/events: %d %q", events.StatusCode, first)
 	}
 	resp, body := do(boardReq("Sec-Fetch-Site", "same-origin"))
 	var board struct {
@@ -94,8 +106,8 @@ func TestServeBoard(t *testing.T) {
 	}
 }
 
-// startServe runs dev serve on a loopback port of s, as the user, and is the URL it prints.
-func startServe(t *testing.T, s *server, env ...string) string {
+// startServe runs dev serve on a loopback port of s, as the user: the URL it prints and a paired browser's client.
+func startServe(t *testing.T, s *server, env ...string) (string, *http.Client) {
 	t.Helper()
 	srv := exec.Command(devBin, "serve", "--addr", "127.0.0.1:0", "--awake=false")
 	srv.Env = s.scriptEnv(env...)
@@ -117,5 +129,28 @@ func startServe(t *testing.T, s *server, env ...string) string {
 	if !strings.HasPrefix(url, "http://127.0.0.1:") {
 		t.Fatalf("❌ dev serve printed %q", line)
 	}
-	return url
+	return url, pairedClient(t, filepath.Join(envValue(srv.Env, "XDG_STATE_HOME"), "dev", "serve"), url)
+}
+
+// pairedClient pairs with the dev serve at url, its codes in dir, and keeps the session's cookie.
+func pairedClient(t *testing.T, dir, url string) *http.Client {
+	t.Helper()
+	code, err := serve.NewCode(dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{Jar: jar, Timeout: 10 * time.Second}
+	resp, err := c.Post(url+"v1/pair", "application/json", strings.NewReader(`{"code":"`+code+`","device":"test"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("❌ pair with %s: %d", url, resp.StatusCode)
+	}
+	return c
 }

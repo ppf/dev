@@ -31,7 +31,7 @@ func TestTodoShow(t *testing.T) {
 		t.Errorf("❌ show --print = %q, %v", out, err)
 	}
 
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "show", "boss-a", "1")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "show", "boss-a", "1")
 	view := s.T("display", "-t", "=boss-a:2", "-p", "#{pane_id}")
 	waitFor(t, "the view drawn", func() bool {
 		return strings.Contains(s.T("capture-pane", "-p", "-t", view), "1-2 answer")
@@ -48,7 +48,7 @@ func TestTodoShow(t *testing.T) {
 		return strings.Contains(out, `"answer": "Wait"`)
 	})
 	// Answered, it opens as Done, to reopen
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "show", "boss-a", "1")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "show", "boss-a", "1")
 	done := s.T("display", "-t", "=boss-a:3", "-p", "#{pane_id}")
 	waitFor(t, "the answered item drawn", func() bool {
 		out := s.T("capture-pane", "-p", "-t", done)
@@ -59,7 +59,7 @@ func TestTodoShow(t *testing.T) {
 	}
 
 	// In its popup, an error before the view starts stays on screen until a key
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "show", "boss-a", "9")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_SHOW_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "show", "boss-a", "9")
 	failed := s.T("display", "-t", "=boss-a:4", "-p", "#{pane_id}")
 	waitFor(t, "the error kept", func() bool {
 		out := s.T("capture-pane", "-p", "-t", failed)

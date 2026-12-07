@@ -12,6 +12,12 @@ import (
 // TestMain keeps the user's projects.toml (its project groups among them) and state (the selector log among it) out
 // of the tests: a test that wants one writes its own (withConfig).
 func TestMain(m *testing.M) {
+	// A run from an agent's session is none of a test's: each sets the marks it needs
+	for _, mark := range []string{"CLAUDECODE", "DEV_AGENT"} {
+		if err := os.Unsetenv(mark); err != nil {
+			panic(err)
+		}
+	}
 	dir, err := os.MkdirTemp("", "dev-cmd-config")
 	if err != nil {
 		panic(err)

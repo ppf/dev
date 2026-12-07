@@ -257,8 +257,8 @@ async function submitAnswer(boss, item, option, text) {
   }
 }
 
-// A loopback-only dev serve gives a code with --local only
-const pairCommand = 'dev serve pair --scope all' + (/^(localhost|127\..*|\[::1\])$/.test(location.hostname) ? ' --local' : '');
+const pairCommand = 'dev serve pair --scope all';
+byId('pair-device').value = deviceName(navigator.userAgent, navigator.maxTouchPoints, location.hostname);
 
 function togglePairCard() {
   ui.pairOpen = !ui.pairOpen;

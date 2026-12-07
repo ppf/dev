@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/desktop"
 )
 
@@ -29,9 +30,12 @@ func newDesktopAnswerCmd() *cobra.Command {
 		Long: `Write the person's answers to a desktop worker's open AskUserQuestion, for its dev-board mod to
 return as the answer: stdin is a JSON object of question text to the chosen label (a multi-select's
 labels comma-joined). Refused once the worker no longer waits on that tool use (answered in its own
-dialog, or another question asked since).`,
+dialog, or another question asked since), and in an agent's session: only the person answers.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if agent.InAgent() {
+				return errors.New("refused in an agent's session: only the person answers (on the board or in the worker's dialog)" + oldBoard)
+			}
 			var answers map[string]string
 			if err := json.NewDecoder(cmd.InOrStdin()).Decode(&answers); err != nil {
 				return fmt.Errorf("answers on stdin: %w", err)

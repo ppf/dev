@@ -70,7 +70,10 @@ func TestServePairPopupConfirmation(t *testing.T) {
 			return ""
 		}
 	}
-	code := regexp.MustCompile(`\d{4} \d{4}`).FindString(line())
+	code := ""
+	for code == "" {
+		code = regexp.MustCompile(`enter the code (\d{4} \d{4})`).FindString(line())
+	}
 	req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":"test phone"}`, code)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -164,9 +167,9 @@ func TestServePairPopupAck(t *testing.T) {
 				return err
 			}
 			if what == ackCoded {
-				return writeAck(f, true, nil)
+				return writeAck(f, nil)
 			}
-			return writeAck(f, false, errors.New(what))
+			return writeAck(f, errors.New(what))
 		}
 	}
 	var late string
