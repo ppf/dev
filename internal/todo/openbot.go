@@ -249,9 +249,11 @@ func (s Store) withJournal(project string, f file, fn func(*openbot.Journal) err
 
 func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
 	var messages *openbot.Outbox
+	var messagePath string
 	if server, ok := strings.CutSuffix(filepath.Base(s.path), "-"+sessionKey(s.boss)+".json"); ok {
 		var err error
-		messages, err = openbot.MessageOutbox(openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), server), s.botProject())
+		messagePath = openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), server)
+		messages, err = openbot.MessageOutbox(messagePath, s.botProject())
 		if err != nil {
 			return err
 		}
@@ -269,6 +271,16 @@ func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
 	}
 	if err := j.Recover(&f.OpenBot.Outbox, messages); err != nil {
 		return err
+	}
+	if messages != nil && len(messages.Unnumbered) != 0 {
+		var err error
+		messages, err = j.NumberMessages(messagePath)
+		if err != nil {
+			return err
+		}
+		if err := j.Recover(messages); err != nil {
+			return err
+		}
 	}
 	if len(f.OpenBot.Pending) == 0 && (messages == nil || len(messages.Pending) == 0 || f.OpenBot.Ack == j.Tail()) {
 		j.Acknowledge(&f.OpenBot.Outbox)
@@ -329,20 +341,20 @@ type BotPage struct {
 // BotRead recovers committed rows and captures the baseline under the source lock.
 // A limit of zero reads status only.
 func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, err error) {
-	err = s.withBotJournal(now, limit == 0, func(j *openbot.Journal) error {
+	err = s.withBotJournal(now, limit == 0, nil, func(j *openbot.Journal) error {
 		page = BotPage{Enabled: true, Tail: j.Tail(), Events: j.Events(after, limit)}
 		return nil
 	})
 	return page, err
 }
 
-// WithBotJournal recovers the source stores and runs a message mutation under
-// the same locks as a list mutation.
-func (s Store) WithBotJournal(now time.Time, run func(*openbot.Journal) error) error {
-	return s.withBotJournal(now, false, run)
+// WithBotMessageJournal runs under the list and journal locks. An onFault
+// callback may save a boss's message while the journal is unavailable.
+func (s Store) WithBotMessageJournal(now time.Time, onFault func(*openbot.Outbox, error) error, run func(*openbot.Journal) error) error {
+	return s.withBotJournal(now, false, onFault, run)
 }
 
-func (s Store) withBotJournal(now time.Time, status bool, run func(*openbot.Journal) error) error {
+func (s Store) withBotJournal(now time.Time, status bool, onFault func(*openbot.Outbox, error) error, run func(*openbot.Journal) error) error {
 	p, err := BotProject(s.botProject())
 	if err != nil {
 		return err
@@ -380,9 +392,21 @@ func (s Store) withBotJournal(now time.Time, status bool, run func(*openbot.Jour
 			}
 			return nil
 		}
-		return s.withJournal(project, f, func(j *openbot.Journal) error {
-			if err := s.recoverJournal(j, &f); err != nil {
+		fault := func(err error) error {
+			if onFault == nil || errors.Is(err, openbot.ErrSource) {
 				return err
+			}
+			var box *openbot.Outbox
+			if f.OpenBot != nil {
+				box = &f.OpenBot.Outbox
+			}
+			return onFault(box, err)
+		}
+		entered := false
+		err = s.withJournal(project, f, func(j *openbot.Journal) error {
+			entered = true
+			if err := s.recoverJournal(j, &f); err != nil {
+				return fault(err)
 			}
 			if f.OpenBot == nil || !f.OpenBot.Enabled {
 				capture := journalCapture{s: s, now: now, box: f.OpenBot, journal: j}
@@ -395,11 +419,15 @@ func (s Store) withBotJournal(now time.Time, status bool, run func(*openbot.Jour
 					return err
 				}
 				if err := s.recoverJournal(j, &f); err != nil {
-					return err
+					return fault(err)
 				}
 			}
 			return run(j)
 		})
+		if !entered && err != nil {
+			return fault(err)
+		}
+		return err
 	})
 }
 

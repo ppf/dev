@@ -37,10 +37,11 @@ type Device struct {
 // Outbox is committed with its source snapshot. Reserved sequences identify pending
 // operations until their exact bytes are durable in the journal.
 type Outbox struct {
-	Enabled bool    `json:"enabled"`
-	Ack     uint64  `json:"ack"`
-	Digest  string  `json:"digest,omitempty"`
-	Pending []Event `json:"pending,omitempty"`
+	Enabled    bool    `json:"enabled"`
+	Ack        uint64  `json:"ack"`
+	Digest     string  `json:"digest,omitempty"`
+	Pending    []Event `json:"pending,omitempty"`
+	Unnumbered []Event `json:"unnumbered,omitempty"`
 }
 
 type Journal struct {
@@ -137,11 +138,26 @@ func (j *Journal) Events(after uint64, limit int) []Event {
 
 func (j *Journal) Stage(box *Outbox, events []Event) {
 	j.Acknowledge(box)
-	for i := range events {
-		events[i].Seq = box.Ack + uint64(i) + 1
-		events[i].Project = j.project
+	StageAfter(j.project, box, j.Tail(), events)
+}
+
+func (box *Outbox) ReservedTail() uint64 {
+	if box == nil {
+		return 0
 	}
-	box.Pending = events
+	if len(box.Pending) == 0 {
+		return box.Ack
+	}
+	return box.Pending[len(box.Pending)-1].Seq
+}
+
+func StageAfter(project string, box *Outbox, after uint64, events []Event) {
+	after = max(after, box.ReservedTail())
+	for i := range events {
+		events[i].Seq = after + uint64(i) + 1
+		events[i].Project = project
+	}
+	box.Pending = append(box.Pending, events...)
 }
 
 // Recover syncs every committed pending row, including a complete append whose
@@ -168,11 +184,13 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		}
 		checkpoints[box.Ack] = box.Digest
 		ack = max(ack, box.Ack)
-		for i, e := range box.Pending {
-			seq := box.Ack + uint64(i) + 1
-			if e.Seq != seq || e.Project != j.project {
+		previous := box.Ack
+		for _, e := range box.Pending {
+			seq := e.Seq
+			if seq <= previous || e.Project != j.project {
 				return errors.New("OpenBot invalid pending sequence")
 			}
+			previous = seq
 			line, err := json.Marshal(e)
 			if err != nil {
 				return err

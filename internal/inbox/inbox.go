@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
@@ -744,18 +743,7 @@ func (b Box) lock() (*os.File, error) { return lockPath(b.path) }
 
 // lockPath takes the exclusive lock of the file at path; close the file to release it.
 func lockPath(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		_ = lock.Close()
-		return nil, err
-	}
-	return lock, nil
+	return openbot.LockSnapshot(path)
 }
 
 // read loads the inbox file; a missing one is empty. Call it under lock.

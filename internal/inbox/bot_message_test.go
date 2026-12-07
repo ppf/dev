@@ -178,6 +178,98 @@ func TestOpenBotRecoveryAfterBossRestart(t *testing.T) {
 	}
 }
 
+func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
+	m, list, boss, now := botMessageFixture(t)
+	recipient := func() (Boss, error) { return boss, nil }
+	start := BotMessageInput{RequestID: "start", Text: "Is the draft ready?"}
+	first, _, err := m.SendBot(list, false, start, now, nil)
+	mustBotTest(t, err)
+	if first.Delivery != "journaled" {
+		t.Fatalf("initial send: %+v", first)
+	}
+	stateDir, err := config.StateDir()
+	mustBotTest(t, err)
+	journal := filepath.Join(stateDir, "openbot", "trial", "events.jsonl")
+	original, err := os.ReadFile(journal)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(journal, []byte("corrupt\n"), 0o600))
+	queued := []BotMessageInput{
+		{RequestID: "updated", Text: "Status update", ReplyTo: first.ID, More: true},
+		{RequestID: "next", Text: "Second message"},
+	}
+	receipts := make([]BotMessageReceipt, len(queued))
+	for i, in := range queued {
+		r, committed, err := m.SendBot(list, false, in, now, nil)
+		mustBotTest(t, err)
+		if r.ID != fmt.Sprintf("m%d", i+2) || r.Seq != uint64(i+2) || r.Delivery != "pending" || committed == nil || !*committed {
+			t.Fatalf("outage send: %+v, committed %v", r, committed)
+		}
+		receipts[i] = r
+	}
+	if got, _, err := m.SendBot(list, false, start, now, nil); err != nil || got != first {
+		t.Fatalf("replay during outage: %+v, %v", got, err)
+	}
+	changed := queued[0]
+	changed.Text = "Another update"
+	if _, _, err := m.SendBot(list, false, changed, now, nil); !errors.As(err, new(BotMessageRefused)) {
+		t.Fatalf("request ID conflict during outage: %v", err)
+	}
+	if _, _, err := m.SendBot(list, true, start, now, recipient); err == nil {
+		t.Fatal("an OpenBot send accepted a corrupt journal")
+	}
+	if _, err := list.BotRead(0, 100, now); err == nil {
+		t.Fatal("the corrupt journal must be reported to OpenBot")
+	}
+	mustBotTest(t, os.WriteFile(journal, original, 0o600))
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 3 || len(page.Events) != 3 {
+		t.Fatalf("recovered journal: %+v", page)
+	}
+	for i, in := range queued {
+		var data botMessageData
+		mustBotTest(t, json.Unmarshal(page.Events[i+1].Data, &data))
+		if data.ID != receipts[i].ID || data.Text != in.Text || data.RequestID != in.RequestID {
+			t.Fatalf("recovered journal row: %+v", data)
+		}
+		got, _, err := m.SendBot(list, false, in, now, nil)
+		mustBotTest(t, err)
+		if got != receipts[i] {
+			t.Fatalf("replay after recovery: %+v, want %+v", got, receipts[i])
+		}
+	}
+	page, err = list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 3 {
+		t.Fatalf("replay duplicated rows: %+v", page)
+	}
+}
+
+func TestOpenBotBossMessageBeforeJournalCanOpen(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	stateDir, err := config.StateDir()
+	mustBotTest(t, err)
+	lock := filepath.Join(stateDir, "openbot", "trial", "events.lock")
+	mustBotTest(t, os.MkdirAll(lock, 0o700))
+	in := BotMessageInput{RequestID: "first", Text: "First message"}
+	sent, committed, err := m.SendBot(list, false, in, now, nil)
+	mustBotTest(t, err)
+	if sent != (BotMessageReceipt{ID: "m1", Thread: "m1", Delivery: "pending"}) || committed == nil || !*committed {
+		t.Fatalf("first send: %+v, committed %v", sent, committed)
+	}
+	mustBotTest(t, os.Remove(lock))
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 1 || page.Events[0].Seq != 1 || !strings.Contains(string(page.Events[0].Data), `"id":"m1"`) {
+		t.Fatalf("recovered journal: %+v", page)
+	}
+	replay, _, err := m.SendBot(list, false, in, now, nil)
+	mustBotTest(t, err)
+	if replay != sent {
+		t.Fatalf("replay after enrolment: %+v, want %+v", replay, sent)
+	}
+}
+
 func TestOpenBotThreadLimitsAndProject(t *testing.T) {
 	m, list, boss, now := botMessageFixture(t)
 	recipient := func() (Boss, error) { return boss, nil }

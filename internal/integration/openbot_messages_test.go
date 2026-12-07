@@ -120,4 +120,28 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 		t.Fatalf("reply/proposal events: %s (%v)", out, err)
 	}
 	t.Log("private tmux: messages and replies both ways, one receipt/row/inbox note on retry, verbatim quote rendered as a Start? proposal")
+
+	journal := filepath.Join(state, "dev", "openbot", "trial", "events.jsonl")
+	before, err := os.ReadFile(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journal, []byte("corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outage := []string{"agent", "message", inbox.OpenBotPeer, "Saved during journal outage", "--json", "--request-id", "outage"}
+	pending := call(boss, "", "", 0, outage...)
+	receipt(pending, inbox.BotMessageReceipt{ID: "m6", Thread: "m6", Seq: 6, Delivery: "pending"})
+	out = call("", "1", "", 1, "bot", "events", "trial", "--after", "5")
+	if !strings.Contains(out, "OpenBot corrupt row") {
+		t.Fatalf("journal outage: %s", out)
+	}
+	if err := os.WriteFile(journal, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out = call("", "1", "", 0, "bot", "events", "trial", "--after", "5")
+	if err := json.Unmarshal([]byte(out), &page); err != nil || len(page.Events) != 1 || page.Next != 6 || !strings.Contains(out, "Saved during journal outage") {
+		t.Fatalf("recovered journal: %s (%v)", out, err)
+	}
+	check(t, "same pending receipt after journal recovery", call(boss, "", "", 0, outage...), pending)
 }

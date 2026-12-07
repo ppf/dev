@@ -105,10 +105,11 @@ func (t Thread) Last() Msg { return t.Messages[len(t.Messages)-1] }
 
 // msgFile is a tmux server's messages as stored; Next is the last id issued.
 type msgFile struct {
-	Next          int                        `json:"next"`
-	Messages      []Msg                      `json:"messages"`
-	OpenBot       map[string]*openbot.Outbox `json:"openbot,omitempty"`
-	BotDeliveries map[string][]botDelivery   `json:"bot_deliveries,omitempty"`
+	Next          int                              `json:"next"`
+	Messages      []Msg                            `json:"messages"`
+	OpenBot       map[string]*openbot.Outbox       `json:"openbot,omitempty"`
+	BotDeliveries map[string][]botDelivery         `json:"bot_deliveries,omitempty"`
+	BotRequests   map[string]map[string]botRequest `json:"bot_requests,omitempty"`
 }
 
 // Messages is the message store of one tmux server.
