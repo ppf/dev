@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
@@ -34,20 +35,20 @@ type Config struct {
 	// Answer answers ask id of boss's list as the user while it still reads question; Done ticks the user's own item
 	// id while it still reads text; Start asks for that item to be started while it still reads text. Refused tells
 	// the page why not.
-	Answer func(boss string, id int, question, answer string) error
+	Answer func(boss string, id int, question, answer string, device *openbot.Device) error
 	Done   func(boss string, id int, text string) error
 	Start  func(boss string, id int, text string) error
 	// Doing marks the user's own item id in progress with doing, or ends it (stop), while it still reads text and its
 	// doing and start are as seen, and tells its boss (the manager for a closed one).
 	Doing func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error
 	// Reopen puts the user's item id, ticked in the last day, back on boss's list while it still reads text.
-	Reopen func(boss string, id int, text string) error
+	Reopen func(boss string, id int, text string, device *openbot.Device) error
 	// Overrule answers the user's ask id, decided for them in the last day, with option, one of those it was picked
 	// over, while it still reads text, and tells its boss.
-	Overrule func(boss string, id int, text, option string) error
+	Overrule func(boss string, id int, text, option string, device *openbot.Device) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
 	HasManagerScope func(*http.Request) bool
-	ManagerAnswer   func(boss string, id int, question, answer string, handOnRev int, handOnSHA string) error
+	ManagerAnswer   func(boss string, id int, question, answer string, handOnRev int, handOnSHA string, device *openbot.Device) error
 	ManagerState    func() (ManagerState, error)
 	ManagerFeed     func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs  func() ([]LiveDialog, error)

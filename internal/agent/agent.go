@@ -647,6 +647,10 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+const OpenBotMarkerEnv = "OPENBOT_AGENT_PROCESS"
+
+func InOpenBot() bool { return os.Getenv(OpenBotMarkerEnv) != "" }
+
 // Marked is the shell line running cmd with MarkerEnv set for it alone: the shell's own is emptied first, as a tmux
 // server an agent started hands every pane its marker (export, not unset, is fish's too).
 func Marked(kind, cmd string) string {
@@ -656,9 +660,9 @@ func Marked(kind, cmd string) string {
 // VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
 const VersionEnv = "DEV_BOSS_VERSION"
 
-// InAgent reports running under an agent: Claude Code ($CLAUDECODE) or one dev started (MarkerEnv).
+// InAgent reports running under Claude Code, an agent dev started, or OpenBot.
 func InAgent() bool {
-	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != ""
+	return InOpenBot() || os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != ""
 }
 
 // Claude is the agent kind whose sessions `dev state` records.

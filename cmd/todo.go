@@ -764,7 +764,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			} else {
 				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
 			}
-			a, err := answerTick(c, name, id, question, args[2], where, before, claim, expect)
+			a, err := answerTick(c, name, id, question, args[2], where, before, claim, expect, nil)
 			var already todo.Answered
 			if said != nil && errors.As(err, &already) && already.Same {
 				// The user answered it elsewhere while the manager's question was up, the same way
@@ -1001,7 +1001,17 @@ refused in an agent's session.`,
 			}
 			s = s.WithResult(result)
 			if byUser {
-				s = s.ByUser()
+				s = s.ByUser().WithJournalActor("user", "cli")
+			} else {
+				target := s.Boss()
+				s = s.WithBossTick(func() (bool, error) {
+					pane := os.Getenv("TMUX_PANE")
+					if pane == "" {
+						return false, nil
+					}
+					self, ok, err := inbox.Coordinator(tmux.New(), pane)
+					return ok && self.Name == target, err
+				})
 			}
 			now := time.Now()
 			// The user's tick tells the list's owner; the owner's own tells no one
@@ -1393,7 +1403,7 @@ func todoStore(boss string, adopt bool, stderr io.Writer) (todo.Store, error) {
 				err = fmt.Errorf("%w: read an item on it with dev todo show --print %s <n>", err, own)
 			}
 		}
-		return s, err
+		return todoJournalCaller(s), err
 	}
 	return desktopTodo(id, adopt && boss == "", stderr)
 }
@@ -1431,7 +1441,30 @@ func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.St
 	case !ok:
 		return s, false, err
 	}
-	return gone, true, nil
+	return todoJournalCaller(gone), true, nil
+}
+
+func todoJournalCaller(s todo.Store) todo.Store {
+	if !agent.InAgent() {
+		return s.WithJournalActor("user", "cli")
+	}
+	return s.WithJournalCaller(func() (string, error) {
+		pane := os.Getenv("TMUX_PANE")
+		if pane == "" {
+			return "", errors.New("the agent has no tmux pane")
+		}
+		self, ok, err := inbox.Coordinator(tmux.New(), pane)
+		switch {
+		case err != nil:
+			return "", err
+		case ok && self.Name == inbox.Manager:
+			return "manager", nil
+		case ok:
+			return "boss:" + self.Name, nil
+		default:
+			return "dev", nil
+		}
+	})
 }
 
 // closedTmux is the client closed bosses are looked for on; a test swaps it.

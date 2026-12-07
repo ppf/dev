@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/openbot"
 	"time"
 
 	"github.com/ppf/dev/internal/desktop"
@@ -32,7 +34,7 @@ func newAuthed(t *testing.T) authed {
 	a := &Auth{Dir: filepath.Join(t.TempDir(), "serve"), BindKind: LAN, Now: func() time.Time { return now }}
 	cfg := Config{Version: "v1", Now: a.Now, Lists: func() (json.RawMessage, error) { return json.RawMessage(l), nil },
 		Guard: a.Session, Pair: http.HandlerFunc(a.Pair),
-		Answer: func(string, int, string, string) error { return nil }, Done: func(string, int, string) error { return nil }}
+		Answer: func(string, int, string, string, *openbot.Device) error { return nil }, Done: func(string, int, string) error { return nil }}
 	return authed{Handler(cfg), a.Dir, &now}
 }
 

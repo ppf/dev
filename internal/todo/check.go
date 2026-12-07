@@ -250,6 +250,7 @@ func (s Store) Lookup(now time.Time, ttl time.Duration, limit int, view func(url
 		}
 		if ticked {
 			// Not the boss's change: Updated stays
+			f.journalTime = now
 			if err := s.write(f); err != nil {
 				return err
 			}

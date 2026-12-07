@@ -190,6 +190,7 @@ func (s Store) Expire(now time.Time, starts func() ([]Start, error)) (int, error
 		if n == 0 && !f.plain || s.trial {
 			return nil
 		}
+		f.journalTime = now
 		return s.write(f)
 	})
 	return n, errors.Join(err, errors.Join(skipped...))
@@ -241,6 +242,7 @@ func (s Store) Withdraw(id int, text, result string, now time.Time) error {
 		if s.trial {
 			return nil
 		}
+		f.journalTime = now
 		return s.write(f)
 	})
 }

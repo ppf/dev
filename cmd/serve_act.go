@@ -13,6 +13,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
@@ -22,24 +23,20 @@ import (
 
 // pageAnswer is dev todo answer --question from the web page. The refusal in an agent's session can't apply to a server:
 // the Guard's paired session stands in.
-func pageAnswer(boss string, id int, question, answer string) error {
-	return answerPage(boss, id, question, answer, nil)
+func pageAnswer(boss string, id int, question, answer string, device *openbot.Device) error {
+	return answerPageWith(tmux.New(), boss, id, question, answer, nil, device)
 }
 
-func pageManagerAnswer(boss string, id int, question, answer string, handOnRev int, handOnSHA string) error {
-	return answerPage(boss, id, question, answer, &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA})
+func pageManagerAnswer(boss string, id int, question, answer string, handOnRev int, handOnSHA string, device *openbot.Device) error {
+	return answerPageWith(tmux.New(), boss, id, question, answer, &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}, device)
 }
 
-func answerPage(boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
-	return answerPageWith(tmux.New(), boss, id, question, answer, expect)
-}
-
-func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
+func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect, device *openbot.Device) error {
 	// The handoff would miss it, also another boss's on its way up
 	if err := clearRuns("Not sent: the manager is being cleared. Answer once its new conversation started.", bossclear.StepProof); err != nil {
 		return err
 	}
-	a, err := answerTick(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect)
+	a, err := answerTick(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect, device)
 	if errors.As(err, new(noList)) {
 		return serve.Refused{Code: http.StatusNotFound, Err: err}
 	}
@@ -86,7 +83,7 @@ func pageDone(stderr io.Writer) func(boss string, id int, text string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.DoneText(id, text, now); err != nil {
+		if err := s.WithJournalActor("user", "page").DoneText(id, text, now); err != nil {
 			return refused(err)
 		}
 		tellTicked(tmux.New(), boss, closed, ticked, wherePage, stderr)
@@ -129,12 +126,12 @@ func pageDoing(stderr io.Writer) func(boss string, id int, text string, seen tod
 }
 
 // pageReopen is dev todo reopen --question from the web page.
-func pageReopen(stderr io.Writer) func(boss string, id int, text string) error {
-	return func(boss string, id int, text string) error {
+func pageReopen(stderr io.Writer) func(boss string, id int, text string, device *openbot.Device) error {
+	return func(boss string, id int, text string, device *openbot.Device) error {
 		if err := clearTold(tmux.New(), boss); err != nil {
 			return err
 		}
-		_, err := reopenItem(boss, id, text, stderr)
+		_, err := reopenItem(boss, id, text, todo.ViaPage, device, stderr)
 		if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(tmux.New(), boss) {
 			log.Printf("dev serve: %v", err)
 			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
@@ -144,8 +141,8 @@ func pageReopen(stderr io.Writer) func(boss string, id int, text string) error {
 }
 
 // pageOverrule is dev todo overrule --question from the web page: its boss must run, to be told.
-func pageOverrule(stderr io.Writer) func(boss string, id int, text, option string) error {
-	return func(boss string, id int, text, option string) error {
+func pageOverrule(stderr io.Writer) func(boss string, id int, text, option string, device *openbot.Device) error {
+	return func(boss string, id int, text, option string, device *openbot.Device) error {
 		c := tmux.New()
 		if !running(c, boss) {
 			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running: its decisions can't be overruled", boss)}
@@ -153,7 +150,7 @@ func pageOverrule(stderr io.Writer) func(boss string, id int, text, option strin
 		if err := clearTold(c, boss); err != nil {
 			return err
 		}
-		_, err := overruleItem(c, stderr, boss, id, text, option, todo.ViaPage)
+		_, err := overruleItem(c, stderr, boss, id, text, option, todo.ViaPage, device)
 		if errors.As(err, new(notTold)) {
 			log.Printf("dev serve: %v", err)
 			return serve.Refused{Code: http.StatusInternalServerError, Err: err}

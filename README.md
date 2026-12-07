@@ -44,6 +44,17 @@ dev completion zsh > "${fpath[1]}/_dev"   # zsh; see dev completion --help for b
 
 If `dev` is a zsh alias rather than the binary on `PATH`, also `setopt completealiases`.
 
+### OpenBot journal
+
+Set `bot = true` in a project's `[[project]]` entry to record asks, decisions and the boss coordinator's explicit work ticks. The default is off, and `vitay` is always off. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
+
+```bash
+dev bot status <project>
+dev bot events <project> --after 0        # optional --limit, 1–500 (default 100)
+```
+
+Both commands return one JSON object. Start at `--after 0` and save `next_after` once you've processed the page. An off project returns only `{"bot":false}` from status and refuses events. Read through the CLI so pending rows are recovered before you poll. If the journal is unavailable, list writes continue and their events wait for recovery. Calls with a nonempty `OPENBOT_AGENT_PROCESS` can only use `dev bot`. The `state` and `statusline` hooks exit quietly for those callers.
+
 ## Notifications
 
 `dev state` (the Claude hook) sends a macOS notification through [terminal-notifier](https://github.com/julienXX/terminal-notifier) (`brew install terminal-notifier`) when Claude needs input or a decision (permission prompt, question) or fails; a finished turn doesn't notify. It skips a pane you're looking at: its window is current, not zoomed onto another pane, and a focused tmux client shows it. That needs `set -g focus-events on`; without it every pane counts as not in view. A click switches to the pane and raises the terminal app that started tmux.

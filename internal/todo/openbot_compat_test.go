@@ -1,0 +1,73 @@
+package todo
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func runOffListChanges(t *testing.T, s Store, check func(string, string, string)) {
+	t.Helper()
+	now := time.Unix(1_800_000_000, 0)
+	q := Item{Text: "Choose?", Options: []string{"Yes (Recommended)", "No"}}
+	saved := func(step string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		list, err := os.ReadFile(s.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done, err := os.ReadFile(s.donePath())
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		check(step, string(list), string(done))
+	}
+	id, err := s.Add(q, now)
+	saved("add ask", err)
+	_, err = s.AnswerPick(id, q.Text, "Yes", "", ViaPage, 0, now.Add(time.Second))
+	saved("answer", err)
+	_, err = s.Reopen(id, q.Text, now.Add(2*time.Second))
+	saved("reopen", err)
+	q.Text = "Decide?"
+	decided, err := s.Decide(q, "Agreed", now.Add(10*time.Second))
+	saved("decide", err)
+	_, _, err = s.Overrule(decided, q.Text, "No", "", now.Add(11*time.Second))
+	saved("overrule", err)
+	work, err := s.Add(Item{Text: "Work"}, now.Add(20*time.Second))
+	saved("add work", err)
+	saved("done", s.WithResult("Finished").Done([]int{work}, now.Add(21*time.Second)))
+	saved("clear", s.Clear(now.Add(30*time.Second)))
+}
+
+func TestOpenBotOffMatchesOriginMainListAndDoneBytes(t *testing.T) {
+	// Captured from origin/main (3d8a35de) by runOffListChanges.
+	want := []struct{ step, list, done string }{
+		{"add ask", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000000,"created":1800000000}],"updated":1800000000,"next":2,"boss":"boss-trial"}`, ``},
+		{"answer", `{"items":[{"id":1,"text":"Choose?","done":1800000001,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"Yes","via":"page","added":1800000000,"created":1800000000}],"updated":1800000001,"next":2,"boss":"boss-trial"}`, ``},
+		{"reopen", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000}],"updated":1800000002,"next":2,"boss":"boss-trial"}`, ``},
+		{"decide", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":2,"text":"Decide?","done":1800000010,"options":["Yes (Recommended)","No"],"done_by":"boss-trial","answer":"Yes","added":1800000010,"created":1800000010,"decided":{"by":"boss","pick":"Yes (Recommended)","over":["No"],"why":"Agreed","at":1800000010}}],"updated":1800000010,"next":3,"boss":"boss-trial"}`, ``},
+		{"overrule", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}],"updated":1800000011,"next":3,"boss":"boss-trial"}`, ``},
+		{"add work", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","added":1800000020,"created":1800000020}],"updated":1800000020,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
+		{"done", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020}],"updated":1800000021,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
+		{"clear", `{"items":null,"updated":1800000030,"next":1,"boss":"boss-trial"}`, `[{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
+	}
+	s, enable := botProjectFixture(t, "trial")
+	enable(false)
+	i := 0
+	runOffListChanges(t, s, func(step, list, done string) {
+		entry := want[i]
+		i++
+		if step != entry.step || list != entry.list || done != entry.done {
+			t.Errorf("%s bytes differ from origin/main\nlist: %s\nwant: %s\ndone: %s\nwant: %s", step, list, entry.list, done, entry.done)
+		}
+	})
+	if i != len(want) {
+		t.Fatalf("checked %d snapshots, want %d", i, len(want))
+	}
+	if _, err := os.Stat(botLog(s)); !os.IsNotExist(err) {
+		t.Fatalf("off writes created an OpenBot journal: %v", err)
+	}
+}

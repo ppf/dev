@@ -31,6 +31,16 @@ func newRootCmd() *cobra.Command {
 		SilenceErrors:     true,
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if agent.InOpenBot() && !inBotCommand(cmd) {
+				if cmd.Parent() == cmd.Root() && (cmd.Name() == "state" || cmd.Name() == "statusline") {
+					cmd.RunE = func(*cobra.Command, []string) error { return nil }
+					return nil
+				}
+				return botExit{3, errors.New("OpenBot callers may only use dev bot")}
+			}
+			return nil
+		},
 	}
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.RunE = func(cmd *cobra.Command, args []string) error {
@@ -45,8 +55,15 @@ func newRootCmd() *cobra.Command {
 	}
 	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd())
 	return root
+}
+
+func inBotCommand(cmd *cobra.Command) bool {
+	for cmd.Parent() != nil && cmd.Parent() != cmd.Root() {
+		cmd = cmd.Parent()
+	}
+	return cmd.Parent() != nil && cmd.Name() == "bot"
 }
 
 // worktreeArg is the optional second argument of `dev <project> [worktree]`: "" when absent.
