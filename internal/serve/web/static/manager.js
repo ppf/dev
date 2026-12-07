@@ -14,7 +14,7 @@ const ui = {
   boardLoaded: false,
   managerState: null,
   board: null,
-  dialogs: [],
+  dialogs: null, // null: not read yet
   dialogsDenied: false,
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
@@ -131,7 +131,11 @@ function renderSidebarNav(qs) {
   const nav = byId('nav-decisions');
   nav.replaceChildren();
   const dialogs = ui.dialogs || [];
-  byId('nav-empty').hidden = dialogs.length > 0 || qs.length > 0 || (ui.dialogsDenied && ui.paired);
+  // "Nothing open" is said only of a board and dialogs this pairing has read
+  const none = ui.paired && !!ui.board && !!ui.dialogs && !ui.dialogsDenied && !dialogs.length && !qs.length;
+  byId('nav-empty').hidden = !none;
+  byId('decisions-pill').hidden = !none && !dialogs.length && !qs.length;
+  byId('inbox-empty').hidden = !none || ui.messages.length > 0;
 
   dialogs.forEach((d, idx) => {
     const label = `${d.session}: ${d.title || d.tool || 'Terminal dialog'}`;
@@ -705,8 +709,6 @@ function renderQuestions() {
 function renderInbox() {
   renderDialogs();
   renderQuestions();
-  const hasAny = (ui.dialogs?.length || 0) > 0 || collectQuestions().length > 0;
-  byId('inbox-empty').hidden = hasAny || (ui.dialogsDenied && ui.paired) || ui.messages.length > 0;
   renderHeader();
 }
 
