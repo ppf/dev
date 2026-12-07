@@ -83,7 +83,7 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		n.ID, n.Added = max(f.NextNote, 1), now.Unix()
 		// A file an earlier dev wrote has no NextNote: after its highest
 		for _, o := range f.Notes {
@@ -139,7 +139,7 @@ func (s Store) DropNote(id int, now time.Time) error {
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		i := slices.IndexFunc(f.Notes, func(n Note) bool { return n.ID == id })
 		if i < 0 {
 			return fmt.Errorf("no note n%d", id)
@@ -155,7 +155,7 @@ func (s Store) Notes(now time.Time) ([]Note, error) {
 	if err != nil {
 		return nil, err
 	}
-	f.prune(now)
+	f.prune(now, s.boss)
 	return f.Notes, nil
 }
 

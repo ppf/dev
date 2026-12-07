@@ -51,10 +51,11 @@ type NeedItem struct {
 	On      string   `json:"on"`
 	Done    bool     `json:"done"`
 	Options []string `json:"options"`
-	Context []string `json:"context"` // an ask's lines under its question
-	Added   int64    `json:"added"`   // when it was added or last replaced, unix seconds; 0 for an older dev's
-	Check   *Check   `json:"check"`   // why it may be out of date
-	Until   int64    `json:"until"`   // when it ticks by itself, unix seconds; 0 for never
+	Context []string `json:"context"`           // an ask's lines under its question
+	Added   int64    `json:"added"`             // when it was added or last replaced, unix seconds; 0 for an older dev's
+	Check   *Check   `json:"check"`             // why it may be out of date
+	Until   int64    `json:"until"`             // when it ticks by itself or becomes overdue, unix seconds; 0 for never
+	Overdue bool     `json:"overdue,omitempty"` // past Until on an item the user does, or an ask
 	// Status and StatusOn are its status (Statuses) and the worker or person it names; none when ticked, or on
 	// someone whose workers weren't read
 	Status         string `json:"status"`
@@ -136,7 +137,8 @@ type NeedRow struct {
 	Updated int64    // a stale list's item's last change (its list's, for an older dev's item), unix seconds; 0 for the others
 	Check   *Check   // why the list item may be out of date
 	Closed  bool     // the list's boss session is closed: its row can't be answered or gone to, only ticked
-	Until   int64    // when the list item ticks by itself, unix seconds; 0 for never
+	Until   int64    // when the list item ticks by itself or becomes overdue, unix seconds; 0 for never
+	Overdue bool     // past Until on an item the user does, or an ask
 	On      string   // whom the list item is on, as filed
 	// Status is the list item's (Statuses), none for a session's; StatusOn the worker or person it names
 	Status         string
@@ -246,9 +248,12 @@ func (r NeedRow) ClosedHint() string {
 // MinTextAfterAge is the text width a row keeps beside its age mark; with less the mark is left off.
 const MinTextAfterAge = 12
 
-// Age is the row's mark at its right edge: its item's check (Check.Short), else how long ago the item of a stale list
-// last changed ("18h 19m"); "" for any other row. Tone is its colour.
+// Age is the row's mark at its right edge: its item overdue (OverdueAge), else its check (Check.Short), else how long ago the
+// item of a stale list last changed ("18h 19m"); "" for any other row. Tone is its colour.
 func (r NeedRow) Age(now time.Time) string {
+	if r.Overdue {
+		return OverdueAge(r.Until, now)
+	}
 	if r.Check != nil {
 		return r.Check.Short(now)
 	}
@@ -258,8 +263,11 @@ func (r NeedRow) Age(now time.Time) string {
 	return ""
 }
 
-// Tone is how the row's Age stands out: its check's, else ToneFaint.
+// Tone is how the row's Age stands out: ToneFlag when overdue, else its check's, else ToneFaint.
 func (r NeedRow) Tone() Tone {
+	if r.Overdue {
+		return ToneFlag
+	}
 	if r.Check == nil {
 		return ToneFaint
 	}
@@ -570,7 +578,7 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 				continue
 			}
 			row.Kind, row.ID, row.Text, row.Options, row.Check, row.Updated = NeedPlain, it.ID, it.Text, it.Options, it.Check, 0
-			row.Until, row.On, row.Status, row.StatusOn, row.Context = it.Until, it.On, it.Status, it.StatusOn, it.Context
+			row.Until, row.Overdue, row.On, row.Status, row.StatusOn, row.Context = it.Until, it.Overdue, it.On, it.Status, it.StatusOn, it.Context
 			row.WorkersWorking = it.WorkersWorking
 			row.StartedAt, row.StartedTo, row.StartLate, row.Quiet, row.Added = 0, "", it.StartLate, it.Quiet, it.Added
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf

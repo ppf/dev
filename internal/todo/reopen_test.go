@@ -83,7 +83,7 @@ func TestReopenThroughWriters(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			s, _ := Desktop("local_boss")
 			// What makes TakeTicked and Lookup write: an item ticking by itself, one ticking once its PR merged
-			for _, it := range []Item{{Text: "first", Until: t0.Unix() + 1}, {Text: "pr", Link: prURL, DoneOn: OnMerged}} {
+			for _, it := range []Item{{Text: "first", On: Boss, Until: t0.Unix() + 1}, {Text: "pr", Link: prURL, DoneOn: OnMerged}} {
 				if _, err := s.Add(it, t0); err != nil {
 					t.Fatal(err)
 				}
@@ -172,7 +172,10 @@ func TestReopenNewNumberAndDroppedFields(t *testing.T) {
 	if _, err := s.AnswerPick(1, "ask?", "Yes", "Yes", "", 0, t0); err != nil {
 		t.Fatal(err)
 	}
-	// #2 ticks by itself at its --until; then the list empties and numbers restart
+	if err := s.Done([]int{2}, t0); err != nil {
+		t.Fatal(err)
+	}
+	// Both ticked; once doneShown passes, the list empties and numbers restart
 	if _, err := s.Add(Item{Text: "new one"}, later.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +251,10 @@ func TestReopenUnlinksAndUntells(t *testing.T) {
 	if _, err := s.Add(Item{Text: "install", On: Boss, PartOf: 1}, t0); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Add(Item{Text: "until", Until: t0.Unix() + 1}, t0); err != nil {
+	if _, err := s.Add(Item{Text: "on merge", Link: prURL, DoneOn: OnMerged}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Lookup(t0.Add(time.Second), LookupTTL, 0, func(string) (sidebar.PRView, error) { return sidebar.PRView{State: "MERGED"}, nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Done([]int{1}, t0); err != nil {
@@ -263,7 +269,7 @@ func TestReopenUnlinksAndUntells(t *testing.T) {
 			t.Errorf("#%d still part of #%d", it.ID, it.PartOf)
 		}
 	}
-	if _, err := s.Reopen(3, "until", at); err != nil {
+	if _, err := s.Reopen(3, "on merge", at); err != nil {
 		t.Fatal(err)
 	}
 	if told, err := s.TakeTicked(at, nil, nil); err != nil || len(told) != 0 {

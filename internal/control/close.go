@@ -312,7 +312,7 @@ func settled(c *tmux.Client, a Agent) error {
 	}
 	switch state := st.Trusted(); {
 	case state == "":
-		return fmt.Errorf("%s has no hook state (Codex or Grok without its hooks, or its agent exited), so it may still be working", a.Session)
+		return fmt.Errorf("%s has no hook state (Codex without its hooks, or its agent exited), so it may still be working", a.Session)
 	case state == agent.Working:
 		return fmt.Errorf("%s is working: wait for it first", a.Session)
 	case agent.Deciding(state, st.WaitingFor):

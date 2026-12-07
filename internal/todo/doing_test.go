@@ -91,18 +91,20 @@ func TestDoingPlaced(t *testing.T) {
 func TestDoingEnds(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1700000000, 0)
-	for _, it := range []Item{{Text: "a"}, {Text: "b"}, {Text: "c", Until: now.Unix() + 60}, {Text: "d"}, {Text: "e", On: Boss}} {
+	for _, it := range []Item{{Text: "a"}, {Text: "b"}, {Text: "c", On: Boss, Until: now.Unix() + 60}, {Text: "d"}, {Text: "e", On: Boss}} {
 		if _, err := s.Add(it, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for id, text := range map[int]string{1: "a", 2: "b", 3: "c", 4: "d"} {
+	for id, text := range map[int]string{1: "a", 2: "b", 4: "d"} {
 		if _, err := s.SetDoing(id, text, true, nil, &Doing{Text: "on it"}, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.SetDoing(5, "", false, nil, &Doing{Text: "on it"}, now); err != nil {
-		t.Fatal(err)
+	for _, id := range []int{3, 5} {
+		if _, err := s.SetDoing(id, "", false, nil, &Doing{Text: "on it"}, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := s.Done([]int{1}, now); err != nil {
 		t.Fatal(err)

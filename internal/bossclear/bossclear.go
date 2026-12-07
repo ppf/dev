@@ -60,7 +60,7 @@ func Check(b Boss, workers []Pane, force bool) error {
 		return NotBoss(b.Session)
 	}
 	if b.Conversation == "" {
-		return fmt.Errorf("%s's hook records no session (Codex, Grok, or its agent exited): its /clear can't be confirmed", b.Session)
+		return fmt.Errorf("%s's hook records no session (Codex or its agent exited): its /clear can't be confirmed", b.Session)
 	}
 	failed := blocks(b, workers)
 	switch {

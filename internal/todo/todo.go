@@ -69,7 +69,7 @@ type Session struct {
 }
 
 // Item is one thing waiting on the user. Done is when it was ticked, unix seconds; 0 while open. Until, when
-// set, ticks it by itself at that time, unix seconds. An ask (dev todo ask) has the Options the user picks from;
+// set, is when it ticks by itself, the user's own or an ask when it is overdue instead, unix seconds. An ask (dev todo ask) has the Options the user picks from;
 // Answer is what the user answered (dev todo answer), set as it ticks.
 type Item struct {
 	ID        int         `json:"id"`
@@ -148,6 +148,8 @@ type file struct {
 	Session *sessionMark `json:"session,omitempty"`
 	movedMarker
 	takenStamp
+	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
+	plain bool
 	// dropped are the ticked items prune or a Set or Clear took off at pruned: write keeps them (keepDone)
 	dropped []Item
 	pruned  time.Time
@@ -168,7 +170,7 @@ type List struct {
 	Moved string `json:"-"`
 }
 
-// Shown is an item on a board; Until is when it ticks by itself, unix seconds (0: never); Added when it was added or
+// Shown is an item on a board; Until is when it ticks by itself, the user's own or an ask when it is Overdue, unix seconds (0: never); Added when it was added or
 // last replaced (0: an older dev's); Check why it may be out of date. A Session the board doesn't list any more is gone.
 type Shown struct {
 	ID      int            `json:"id"`
@@ -179,6 +181,7 @@ type Shown struct {
 	Done    bool           `json:"done"`
 	DoneAt  int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
 	Until   int64          `json:"until,omitempty"`
+	Overdue bool           `json:"overdue,omitempty"`
 	Options []string       `json:"options,omitempty"`
 	Choices []Choice       `json:"choices,omitempty"` // Options split (Split)
 	Context []string       `json:"context,omitempty"`
@@ -763,7 +766,7 @@ func (s Store) Read(now time.Time) (List, error) {
 	if err != nil {
 		return List{Items: []Shown{}}, err
 	}
-	f.prune(now)
+	f.prune(now, s.boss)
 	facts, err := s.readChecks()
 	if err != nil {
 		return List{Items: []Shown{}}, err
@@ -796,6 +799,7 @@ func (s Store) Read(now time.Time) (List, error) {
 			}
 		}
 		if !sh.Done {
+			sh.Overdue = it.overdue(cmp.Or(s.boss, f.Boss), now)
 			sh.Check = check(it, facts[it.key()], s.boss, now)
 			sh.PRState = prState(it, facts[it.key()])
 			sh.StartLate = it.Started != nil && now.Sub(time.Unix(it.Started.At, 0)) >= StartLate
@@ -931,7 +935,11 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		case "":
 			it.On, it.Session = old.On, old.Session
 		}
-		it.Text, it.Link, it.Until = cmp.Or(it.Text, old.Text), cmp.Or(it.Link, old.Link), cmp.Or(it.Until, old.Until)
+		it.Text, it.Link = cmp.Or(it.Text, old.Text), cmp.Or(it.Link, old.Link)
+		// Handing an overdue item on drops its passed --until so it doesn't tick at once
+		if it.Until == 0 && (Own(it.On, it.Session, cmp.Or(s.boss, f.Boss)) || old.Until > now.Unix()) {
+			it.Until = old.Until
+		}
 		it.DoneOn, it.Quiet = cmp.Or(it.DoneOn, old.DoneOn), it.Quiet || old.Quiet
 		// An ask waits on the user, not on dev: it takes no --ends over
 		if len(it.Options) == 0 {
@@ -1058,10 +1066,8 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		}
 		f.Items[i] = it
 		*renamed = !sameBar(it.Text, old.Text)
-		if sameBar(it.Text, old.Text) && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session) {
-			return s.keepTold(old, it)
-		}
-		return nil
+		same := !*renamed && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session)
+		return s.keepTold(old, it, !same)
 	})
 }
 
@@ -1532,11 +1538,57 @@ func (s Store) Clear(now time.Time) error {
 	})
 }
 
-// prune ticks the open items whose Until has come, as at Until, keeping them in Ticked, drops the items ticked
-// over doneShown ago, into dropped, and the notes whose Until has come, and marks the notes whose item is gone.
-func (f *file) prune(now time.Time) {
+// overdueFrom is about when dev began to keep the user's dated items open: an older dev showed one due before it as
+// ticked, maybe without writing that, so it stays ticked.
+var overdueFrom = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC).Unix()
+
+// overdue reports an open item the user does, or an ask to the user, whose --until time has come.
+func (it Item) overdue(boss string, now time.Time) bool {
+	return it.keepsOpen(boss) && now.Unix() >= it.Until
+}
+
+// keptOpen is added to the Until of the user's open items in the list's file: an older dev ticks any item at its Until,
+// and drops fields it doesn't know. So it keeps them open, dated some 3000 years on.
+const keptOpen = 100_000_000_000
+
+// keepsOpen reports an open item that is overdue at its Until, not ticked.
+func (it Item) keepsOpen(boss string) bool {
+	return it.Done == 0 && it.Until >= overdueFrom && Own(it.On, it.Session, boss)
+}
+
+// storeUntil is items as the list's file holds them (keptOpen), boss's list.
+func storeUntil(items []Item, boss string) []Item {
+	items = slices.Clone(items)
+	for i, it := range items {
+		if it.keepsOpen(boss) {
+			items[i].Until += keptOpen
+		}
+	}
+	return items
+}
+
+// loadUntil undoes storeUntil in items, boss's list, and reports one storeUntil didn't store (plain). One an older dev
+// gave to someone else once its time had passed (Added is when) loses that time, as it would tick at once.
+func loadUntil(items []Item, boss string) (plain bool) {
+	for i, it := range items {
+		switch {
+		case it.Until < keptOpen:
+			plain = plain || it.keepsOpen(boss)
+		case it.Done == 0 && !Own(it.On, it.Session, boss) && it.Until-keptOpen <= it.Added:
+			items[i].Until = 0
+		default:
+			items[i].Until -= keptOpen
+		}
+	}
+	return plain
+}
+
+// prune ticks the open items whose Until has come, but the overdue ones, as at Until, keeping them in Ticked, drops the
+// items ticked over doneShown ago, into dropped, and the notes whose Until has come, and marks the notes whose item is gone.
+func (f *file) prune(now time.Time, boss string) {
+	boss = cmp.Or(boss, f.Boss)
 	for i, it := range f.Items {
-		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until {
+		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !it.overdue(boss, now) {
 			f.Items[i].tick(it.Until, DoneByUntil)
 			f.tell(Ticked{ID: it.ID, Text: it.Text})
 		}
@@ -1567,6 +1619,7 @@ func (s Store) read() (file, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return file{}, fmt.Errorf("todo %s: %w", s.path, err)
 	}
+	f.plain = loadUntil(f.Items, cmp.Or(s.boss, f.Boss))
 	// A tmux boss opened under the name after the move starts afresh: the marker is its earlier session's
 	if f.MovedTo != "" && s.created != 0 && s.created >= f.MovedAt {
 		return file{}, nil
@@ -1616,7 +1669,7 @@ func (s Store) update(now time.Time, fn func(*file) error) error {
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		if err := fn(&f); err != nil || s.trial {
 			return err
 		}
@@ -1637,6 +1690,7 @@ func (s Store) write(f file) error {
 		}
 		f.keepSessionTicked()
 	}
+	f.Items = storeUntil(f.Items, f.Boss)
 	data, err := json.Marshal(f)
 	if err != nil {
 		return err
@@ -1655,7 +1709,7 @@ func (s Store) write(f file) error {
 }
 
 // ParseUntil reads an --until time in now's location: "15:30" today, "2026-11-16" the end of that day,
-// "2026-11-16 10:00". A time not after now is an error: its item would tick at once.
+// "2026-11-16 10:00". A time not after now is an error: its item would tick, or be overdue, at once.
 func ParseUntil(s string, now time.Time) (time.Time, error) {
 	loc := now.Location()
 	t, err := time.ParseInLocation("15:04", s, loc)
@@ -1766,7 +1820,9 @@ func (it Shown) line(now time.Time) string {
 	case it.On != "":
 		b.WriteString(" (on " + it.On + ")")
 	}
-	if it.Until != 0 {
+	if it.Overdue {
+		b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + "; open until ticked, answered or given a new --until)")
+	} else if it.Until != 0 {
 		b.WriteString(" (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
 	}
 	if len(it.Options) > 0 {
@@ -1819,9 +1875,9 @@ func detailsLine(items string) string {
 	return ""
 }
 
-// Flagged reports an open item to re-check: its worker is gone, or it has a Check.
+// Flagged reports an open item to re-check: its worker is gone, it is overdue, or it has a Check.
 func (it Shown) Flagged() bool {
-	return !it.Done && (it.Gone || it.Check != nil && !it.Check.NoAction())
+	return !it.Done && (it.Gone || it.Overdue || it.Check != nil && !it.Check.NoAction())
 }
 
 // whoLine asks a boss to say who does each item, as the reminders end.

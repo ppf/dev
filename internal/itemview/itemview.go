@@ -873,8 +873,16 @@ func (m Model) facts(in int, now time.Time) []string {
 	if t := ticked(m.it, now); it.Done && t != "" {
 		facts = append(facts, [2]string{"ticked", t})
 	}
-	if it.Until != 0 {
-		facts = append(facts, [2]string{"until", "ticks itself " + wait.Clock(time.Unix(it.Until, 0), now)})
+	if it.Overdue {
+		facts = append(facts, [2]string{"until", sidebar.Gold + "overdue since " + wait.Clock(time.Unix(it.Until, 0), now) + reset})
+	} else if it.Until != 0 {
+		label := "ticks itself "
+		if it.Done {
+			label = ""
+		} else if todo.Own(it.On, it.Session, m.it.Boss) {
+			label = "overdue at "
+		}
+		facts = append(facts, [2]string{"until", label + wait.Clock(time.Unix(it.Until, 0), now)})
 	}
 	if it.Check != nil && it.Check.Kind != sidebar.CheckBossClosed && !session {
 		facts = append(facts, [2]string{"check", it.Check.Tone().Colour() + it.Check.Short(now) + reset})

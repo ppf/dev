@@ -99,8 +99,6 @@ func TestResolveChoice(t *testing.T) {
 		{name: "override with an agent the row lacks needs a model", req: Request{Kind: SkillRun, Agents: both, Agent: "agy", Override: "user asked"}, wantErr: "the skill-run row has no agy option"},
 		{name: "override with an agent the row lacks and a model", req: Request{Kind: SkillRun, Agents: both, Agent: "agy", Model: "gemini-4-hydrogen-high", Override: "user asked"},
 			want: Option{"agy", "gemini-4-hydrogen-high", ""}, override: true},
-		{name: "grok override starts on grok's own model", req: Request{Kind: Feature, Agents: []string{"grok"}, Agent: "grok", Override: "user asked"},
-			want: Option{"grok", "", ""}, override: true},
 		{name: "another agent's model without --agent", req: Request{Kind: Feature, Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's: pass --agent codex"},
 		{name: "another agent's model with --agent", req: Request{Kind: Feature, Agent: "claude", Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's"},
 		{name: "override for a choice inside the row", req: Request{Kind: Feature, Agent: "claude", Model: "opus", Override: "why"}, wantErr: "inside the feature row"},
@@ -161,6 +159,22 @@ func TestTable(t *testing.T) {
 		if o.Model == "gpt-6.2-astra" || o.Model == "gpt-6-luna" {
 			t.Errorf("ReviewOptions: banned model %s", o.Model)
 		}
+	}
+}
+
+func TestRemovedReviewAuthor(t *testing.T) {
+	for _, author := range []string{"grok", "xai", "grok:grok-4.7"} {
+		if family, err := AuthorFamily(author); err == nil {
+			t.Errorf("AuthorFamily(%q) = %q, want an error", author, family)
+		}
+	}
+}
+
+func TestLogReadsOldAgent(t *testing.T) {
+	const line = `{"time":"2026-12-06T12:00:00Z","event":"start","session":"dev-a","agent":"grok","pick":{"agent":"grok","model":""}}`
+	var entry Entry
+	if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Agent != "grok" || entry.Pick == nil || entry.Pick.Agent != "grok" {
+		t.Errorf("old selector entry = %+v, %v, want both agent fields preserved", entry, err)
 	}
 }
 

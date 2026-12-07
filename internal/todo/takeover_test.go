@@ -698,7 +698,7 @@ func TestTakeOverMergeGoneItem(t *testing.T) {
 	if _, err := to.Add(Item{Text: "mine"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := from.Add(Item{Text: "dated", Until: now.Add(time.Minute).Unix()}, now); err != nil {
+	if _, err := from.Add(Item{Text: "dated", On: Boss, Until: now.Add(time.Minute).Unix()}, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := from.AddNote(Note{Kind: NoteDecided, Text: "on dated", Item: 1}, now); err != nil {
@@ -807,7 +807,7 @@ func TestTakeOverMergeReusedNumber(t *testing.T) {
 	if _, err := to.Add(Item{Text: "mine"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := from.Add(Item{Text: "dated", Until: now.Add(time.Minute).Unix()}, now); err != nil {
+	if _, err := from.Add(Item{Text: "dated", On: Boss, Until: now.Add(time.Minute).Unix()}, now); err != nil {
 		t.Fatal(err)
 	}
 	later := now.Add(time.Hour)
@@ -880,5 +880,66 @@ func TestTakeOverDoneNoteEviction(t *testing.T) {
 	_, dropped, err := to.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now)
 	if err != nil || dropped == nil || dropped.Text != "old source note" {
 		t.Fatalf("dropped %+v, %v; want taken-over note", dropped, err)
+	}
+}
+
+// An overdue item stays overdue on the list that takes it, moved or merged, and is told once, before or after.
+func TestTakeOverOverdue(t *testing.T) {
+	for _, c := range []struct{ merged, told bool }{{false, true}, {true, true}, {false, false}, {true, false}} {
+		merged := c.merged
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		now := time.Unix(1_800_000_000, 0)
+		from, to := tmuxStore(t, "boss-a"), deskStore(t, "local_bbbbbbbb")
+		if merged {
+			if _, err := to.Add(Item{Text: "mine"}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		due := now.Add(time.Hour)
+		if _, err := from.Add(Item{Text: "mail", Until: due.Unix()}, now); err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if c.told {
+			want = 0
+			if got := nudges(t, from, due); len(got) != 1 {
+				t.Fatalf("merged %v: told %q before the take-over", merged, got)
+			}
+		}
+		later := due.Add(time.Hour)
+		if _, err := to.TakeOver(from, later); err != nil {
+			t.Fatal(err)
+		}
+		l := read(t, to, later)
+		it := l.Items[len(l.Items)-1]
+		if it.Text != "mail" || it.Done || !it.Overdue || it.Until != due.Unix() {
+			t.Errorf("merged %v: taken as %+v", merged, it)
+		}
+		if got := nudges(t, to, later); len(got) != want {
+			t.Errorf("%+v: told %q after the take-over, want %d", c, got, want)
+		}
+		if got := nudges(t, to, later); len(got) != 0 {
+			t.Errorf("%+v: told again %q", c, got)
+		}
+	}
+}
+
+// An older dev's item on its boss's own name is the user's: overdue, not ticked by a take-over.
+func TestTakeOverOverdueOwnName(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	now := time.Unix(1_800_000_000, 0)
+	from, to := tmuxStore(t, "boss-a"), deskStore(t, "local_bbbbbbbb")
+	if _, err := from.Add(Item{Text: "mail", On: "Boss-A", Until: now.Unix() + 60}, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Hour)
+	if l := read(t, Store{path: from.path}, later); len(l.Items) != 1 || !l.Items[0].Overdue {
+		t.Errorf("read without the boss's name: %+v", l.Items)
+	}
+	if _, err := to.TakeOver(from, later); err != nil {
+		t.Fatal(err)
+	}
+	if l := read(t, to, later); len(l.Items) != 1 || l.Items[0].On != "" || !l.Items[0].Overdue {
+		t.Errorf("taken over: %+v", l.Items)
 	}
 }
