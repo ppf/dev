@@ -188,6 +188,26 @@ func TestReadManagerFeedLeavesOutStepsWithoutText(t *testing.T) {
 	read("", 3, true, "two", "three", "four")
 	read("gone:999999999", 80, false, "one", "two", "three", "four")
 
+	// A message at a chunk's edge, and an unfinished last line longer than a chunk: the cursor is after the last whole line
+	two := say("two")
+	for _, d := range []int{0, 1, 20, len(two) - 1, len(two), len(two) + 1} {
+		write(say("one"), two, strings.Repeat("x", maxFeedReadBytes-d-1))
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if next, want := read("", 80, false, "one", "two"), "s:"+strconv.FormatInt(info.Size(), 10); next != want {
+			t.Errorf("%d before the edge: next %q, want %q", d, next, want)
+		}
+	}
+	whole := say("one") + "\n" + two + "\n"
+	if err := os.WriteFile(path, []byte(whole+strings.Repeat("x", 3*maxFeedReadBytes)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if next, want := read("", 80, false, "one", "two"), "s:"+strconv.Itoa(len(whole)); next != want {
+		t.Errorf("a long unfinished line: next %q, want %q", next, want)
+	}
+
 	// An unfinished last line comes once it is complete
 	line := say("later")
 	if err := os.WriteFile(path, []byte(say("one")+"\n"+line[:40]), 0o600); err != nil {

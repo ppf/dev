@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -240,27 +239,46 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// readClaudeSessionTail reads the transcript from its end, back until it holds more than limit messages or starts: a
-// manager can run tools for megabytes without writing a word.
+// readClaudeSessionTail reads the transcript back from its end until it has more than limit messages or reached its start:
+// a manager can run tools for megabytes without writing a word. It holds one chunk at a time, longer only for a longer line.
 func readClaudeSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
-	for tail := int64(maxFeedReadBytes); ; tail *= 2 {
-		tailSeen := maps.Clone(seen)
-		msgs, nextOff, err := readClaudeSessionDelta(sessionID, path, -tail, tailSeen, scrub)
-		if err != nil {
-			return nil, 0, err
-		}
-		info, err := os.Stat(path) // after the read: a file that grew meanwhile may not have been read from its start
-		if err != nil {
-			return nil, 0, err
-		}
-		if len(msgs) > limit || tail >= info.Size() {
-			maps.Copy(seen, tailSeen)
-			return msgs, nextOff, nil
-		}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
 	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []ManagerMessage
+	var nextOff int64 // after the last complete line
+	chunk := int64(maxFeedReadBytes)
+	for end := info.Size(); end > 0 && len(out) <= limit; {
+		start := max(0, end-chunk)
+		data := make([]byte, end-start)
+		if _, err := f.ReadAt(data, start); err != nil {
+			return nil, 0, err
+		}
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
+		if nextOff == 0 && len(data) > 0 {
+			nextOff = start + int64(len(data))
+		}
+		if start > 0 {
+			nl := bytes.IndexByte(data, '\n') + 1
+			if nl == len(data) { // no whole line in it
+				chunk *= 2
+				continue
+			}
+			start += int64(nl)
+			data = data[nl:]
+		}
+		out = append(parseClaudeRows(sessionID, data, start, seen, scrub), out...)
+		end, chunk = start, maxFeedReadBytes
+	}
+	return out, nextOff, nil
 }
 
-// readClaudeSessionDelta reads the messages from fromOff on; a negative one counts from the transcript's end.
 func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -271,13 +289,7 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 	if err != nil {
 		return nil, 0, err
 	}
-	size := info.Size()
-	tailRead := fromOff < 0
-	if tailRead {
-		fromOff = max(0, size+fromOff)
-	} else if fromOff > size {
-		fromOff = size
-	}
+	fromOff = min(fromOff, info.Size())
 	if _, err := f.Seek(fromOff, io.SeekStart); err != nil {
 		return nil, 0, err
 	}
@@ -285,20 +297,13 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 	if err != nil {
 		return nil, 0, err
 	}
-	if tailRead && fromOff > 0 {
-		if nl := bytes.IndexByte(data, '\n'); nl >= 0 {
-			fromOff += int64(nl) + 1
-			data = data[nl+1:]
-		}
-	}
 	// Only advance offset through the last complete newline-terminated JSON line.
-	lastNL := bytes.LastIndexByte(data, '\n')
-	if lastNL < 0 {
-		return nil, fromOff, nil
-	}
-	complete := data[:lastNL+1]
-	nextOff := fromOff + int64(len(complete))
+	complete := data[:bytes.LastIndexByte(data, '\n')+1]
+	return parseClaudeRows(sessionID, complete, fromOff, seen, scrub), fromOff + int64(len(complete)), nil
+}
 
+// parseClaudeRows reads the messages in complete, whole transcript lines that start at fromOff.
+func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage {
 	var out []ManagerMessage
 	for pos := 0; pos < len(complete); {
 		relNL := bytes.IndexByte(complete[pos:], '\n')
@@ -443,7 +448,7 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 			endOffset:   endOffset,
 		})
 	}
-	return out, nextOff, nil
+	return out
 }
 
 func extractSafeMessageText(raw json.RawMessage) (text string, toolCount int, hasToolResult bool) {

@@ -415,6 +415,8 @@ for (const [md, want] of [
   ['**https://e.test/a**(note), **https://e.test/12**ów', '<strong><a>https://e.test/a</a></strong>(note), <strong><a>https://e.test/12</a></strong>ów'],
   ['**https://e.test/a**,**https://e.test/b**', '<strong><a>https://e.test/a</a></strong>,<strong><a>https://e.test/b</a></strong>'],
   ['https://e.test/foo_ x **https://e.test/*/a_b** y', '<a>https://e.test/foo_</a> x <strong><a>https://e.test/*/a_b</a></strong> y'],
+  ['**See _private at https://e.test** x', '<strong>See _private at <a>https://e.test</a></strong> x'],
+  ['foo**bar is at https://e.test/?q=a**b', 'foo**bar is at <a>https://e.test/?q=a**b</a>'],
   // A failed search for one kind of mark doesn't hide openings from another kind
   ['*a_ b* c', '<em>a_ b</em> c'],
   ['**/a b**/ c** d', '<strong>/a b**/ c</strong> d'],

@@ -134,22 +134,26 @@ function mdSettle(nodes) {
   return out;
 }
 
-// mdCloseMarks pairs close with the nearest open marks that fit, as CommonMark does. floor: up to where a search for such marks found none.
-function mdCloseMarks(close, out, stack, floor, lastSpace) {
+// mdFindOpen finds the nearest open marks that fit close: { at, depth }, at -1 for none. floor: up to where a search for such marks found none.
+function mdFindOpen(close, stack, floor, lastSpace) {
   const key = [close.ch, close.both, close.len === 1, close.len % 3, close.slashBefore, close.slashAfter].join();
+  const low = floor.get(key) ?? -1;
+  let depth = 0;
+  for (let at = stack.length - 1; at >= 0 && stack[at].pos > low; at--) {
+    const open = stack[at];
+    depth = Math.max(depth, open.depth);
+    if (depth >= MD_MAX_INLINE_DEPTH) break;
+    if (mdMarksFit(open, close) && !(open.inWord && lastSpace > open.pos)) return { at, depth };
+  }
+  floor.set(key, stack.at(-1)?.pos ?? -1);
+  return { at: -1, depth };
+}
+
+// mdCloseMarks pairs close with the nearest open marks that fit, as CommonMark does.
+function mdCloseMarks(close, out, stack, floor, lastSpace) {
   while (close.count > (close.ch === '~' ? 1 : 0)) {
-    let at = stack.length - 1;
-    let depth = 0;
-    const low = floor.get(key) ?? -1;
-    for (; at >= 0 && stack[at].pos > low; at--) {
-      const open = stack[at];
-      depth = Math.max(depth, open.depth);
-      if (mdMarksFit(open, close) && !(open.inWord && lastSpace > open.pos)) break;
-    }
-    if (at < 0 || stack[at].pos <= low || depth >= MD_MAX_INLINE_DEPTH) {
-      floor.set(key, stack.at(-1)?.pos ?? -1);
-      return;
-    }
+    const { at, depth } = mdFindOpen(close, stack, floor, lastSpace);
+    if (at < 0) return;
     const open = stack[at];
     const size = Math.min(open.count, close.count, 2);
     const inlines = mdSettle(out.splice(open.index + 1));
@@ -252,7 +256,7 @@ function parseInline(text, inLink = false) {
         if (angled || !/[*_~]/.test(text[end])) { end++; continue; }
         // The address ends where the formatting around it does
         const marks = mdMarks(text, end, false, false);
-        if (marks.closes && stack.length && mdMarksFit(stack.at(-1), marks)) break;
+        if (marks.closes && mdFindOpen(marks, stack, floor, lastSpace).at >= 0) break;
         end = marks.end;
       }
       const candidate = angled ? text.slice(start, end) : mdTrimBareUrl(text.slice(start, end));
