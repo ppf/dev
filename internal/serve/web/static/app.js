@@ -345,10 +345,11 @@ async function send(list, it) {
   if (p.option) body.option = p.option; else body.text = p.text.trim();
   // The sheet it was sent from: an item's waiting on this ask, closed on success though a board read redrew it since
   const from = state.shown?.ask === k ? state.shown.k : '';
-  if (await post('/v1/answer', body, k)) {
+  const res = await post('/v1/answer', body, k);
+  if (res) {
     delete state.picks[k];
     if (from && state.shown?.k === from) state.shown.ask = k;
-    leave(k, 'Sent to ' + list.boss + ': ' + (p.option || p.text.trim()));
+    leave(k, res.data?.clearing ? 'Clearing the manager: this card goes away when it passed' : 'Sent to ' + list.boss + ': ' + (p.option || p.text.trim()));
   }
 }
 

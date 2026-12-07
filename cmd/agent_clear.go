@@ -52,10 +52,13 @@ only into an empty input box, and a turn ending on a permission prompt or dialog
 It prints the handoff, proof and old transcript paths; a failure after the /clear prints them with the proof prompt
 to send by hand. dev checks form, not meaning: compare the two files (an unconfirmed fact done in other words, the
 roles) and tell the user in one line. The files stay on disk.
+The page /manager of dev serve clears the manager too (Clear context), without --force, and shows each clear's step
+and end, also of one run in a shell (<boss>/status.json beside the handoffs).
 dev's watch loop offers it once per idle stretch: a boss resting %s with every check above passing (no --force) is
 noted to the manager that started or adopted it ("may be cleared: … clear it?"; none without a live one); the
-manager's own offer is an ask on its list for the user, who runs dev agent clear manager from a plain shell (a
-clear that passes answers it); the manager's also comes after %s of rest at %d%% context or more. A boss with
+manager's own offer is an ask on its list for the user, who picks "Clear it" on a web page paired for the manager
+(dev serve), which runs it, or runs dev agent clear manager from a plain shell (a clear that passes answers it; one
+that failed before the /clear leaves it open with the reason); the manager's also comes after %s of rest at %d%% context or more. A boss with
 no workers (idle ones count), no open asks on its list, no question of its last turn unanswered and no open message
 thread it started that was active in the last 24 h is offered a close instead, once it rested %s, whatever
 its context (its early clear waits for it): "may be closed: … close it? (dev agent close <boss> --if-free <stretch>)", which the manager
@@ -76,6 +79,11 @@ runs itself.`,
 			if err := clearCaller(c, a); err != nil {
 				return err
 			}
+			if os.Getenv(envClearLockFd) == "3" {
+				if o.Lock, err = bossclear.Inherited(a.Session, 3); err != nil {
+					return err
+				}
+			}
 			o.Out = cmd.ErrOrStderr()
 			r, err := bossclear.Run(c, control.RealClock, a, o)
 			if err != nil {
@@ -93,6 +101,9 @@ runs itself.`,
 	cmd.Flags().DurationVar(&o.Timeout, "timeout", 15*time.Minute, "give up when a prompt's turn (save, proof, a fix) takes longer than this")
 	return cmd
 }
+
+// envClearLockFd names the clear lock's descriptor in a dev agent clear the web page started.
+const envClearLockFd = "DEV_CLEAR_LOCK_FD"
 
 // clearCaller refuses dev agent clear in a Claude Code session other than the one that started or adopted boss a (its
 // manager): another boss never clears a peer.

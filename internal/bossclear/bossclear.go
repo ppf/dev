@@ -62,47 +62,67 @@ func Check(b Boss, workers []Pane, force bool) error {
 	if b.Conversation == "" {
 		return fmt.Errorf("%s's hook records no session (Codex, Grok, or its agent exited): its /clear can't be confirmed", b.Session)
 	}
-	failed := blocks(b, workers)
-	switch {
-	case force:
-	case b.Context == nil:
-		failed = append(failed, "its context share is unknown (its status line doesn't run dev statusline): --force clears it anyway")
-	case *b.Context < MinContext:
-		failed = append(failed, fmt.Sprintf("its context is %d%%, under %d%% (about 200k tokens of a 1M window): --force clears it anyway", *b.Context, MinContext))
+	found := blocks(b, workers)
+	if !force {
+		found = append(found, contextBlocks(b)...)
 	}
-	if len(failed) > 0 {
+	if len(found) > 0 {
+		failed := make([]string, len(found))
+		for i, f := range found {
+			failed[i] = f.text
+		}
 		return fmt.Errorf("%s not cleared: %s", b.Session, strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// block is one reason against a clear: text in a command's words, page in the web page's.
+type block struct{ text, page string }
+
+// contextBlocks is b's context share unknown or under MinContext.
+func contextBlocks(b Boss) []block {
+	switch {
+	case b.Context == nil:
+		return []block{{"its context share is unknown (its status line doesn't run dev statusline): --force clears it anyway",
+			"dev doesn't know how full its context is."}}
+	case *b.Context < MinContext:
+		return []block{{fmt.Sprintf("its context is %d%%, under %d%% (about 200k tokens of a 1M window): --force clears it anyway", *b.Context, MinContext),
+			fmt.Sprintf("Its context is only %d%% full. Clearing starts at %d%%.", *b.Context, MinContext)}}
 	}
 	return nil
 }
 
 // blocks is why b can't be cleared or closed now, whatever its context share: it or a worker busy, text in its input
 // box, notes waiting for it, or a planned wait or rate-limit resume ahead.
-func blocks(b Boss, workers []Pane) []string {
-	var failed []string
+func blocks(b Boss, workers []Pane) []block {
+	var failed []block
 	if why := busy(b.Pane); why != "" {
-		failed = append(failed, why)
+		page := busyPage("The "+b.Session, b.Pane)
+		if agent.Deciding(b.State, b.WaitingFor) {
+			page = "The " + b.Session + " waits for your answer in its terminal."
+		}
+		failed = append(failed, block{why, page})
 	} else if !b.InputEmpty {
-		failed = append(failed, "its input box holds text, maybe the user's draft")
+		failed = append(failed, block{"its input box holds text, maybe the user's draft", "Its terminal holds text that wasn't sent, maybe your draft."})
 	}
 	for _, w := range workers {
 		if why := busy(w); why != "" {
-			failed = append(failed, "worker "+w.Session+" "+why)
+			failed = append(failed, block{"worker " + w.Session + " " + why, busyPage(w.Session, w)})
 		}
 	}
 	if b.Queued {
-		failed = append(failed, "inbox notes wait for it: let it read them first")
+		failed = append(failed, block{"inbox notes wait for it: let it read them first", "Notes wait in its inbox. It has to read them first."})
 	}
 	for _, p := range append([]Pane{b.Pane}, workers...) {
-		who := "it"
+		who, page := "it", "The "+b.Session
 		if p.Session != b.Session {
-			who = "worker " + p.Session
+			who, page = "worker "+p.Session, p.Session
 		}
 		if p.Wait != "" {
-			failed = append(failed, who+" has a planned wait ("+p.Wait+")")
+			failed = append(failed, block{who + " has a planned wait (" + p.Wait + ")", page + " has a planned wait " + p.Wait + "."})
 		}
 		if p.Resume {
-			failed = append(failed, who+" has a rate-limit resume ahead")
+			failed = append(failed, block{who + " has a rate-limit resume ahead", page + " goes on by itself when its rate limit ends."})
 		}
 	}
 	return failed
@@ -119,6 +139,17 @@ func busy(p Pane) string {
 		return "waits on a decision (" + p.WaitingFor + ")"
 	}
 	return ""
+}
+
+// busyPage is busy p, named who, in the web page's words.
+func busyPage(who string, p Pane) string {
+	switch p.State {
+	case "":
+		return who + " may be working: dev can't tell."
+	case agent.Working:
+		return who + " is working."
+	}
+	return who + " waits on a decision."
 }
 
 // Fact is one numbered key fact: its number, its text (lines joined) and its mark, "confirmed" or "unconfirmed"

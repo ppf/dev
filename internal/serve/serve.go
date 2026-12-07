@@ -51,6 +51,12 @@ type Config struct {
 	ManagerFeed     func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs  func() ([]LiveDialog, error)
 	ManagerSend     func(clientMsgID, text string) (ManagerSendResult, error)
+	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
+	ManagerClear func() error
+	ClearCheck   func() (ClearCheck, error)
+	// ClearPick starts that clear when an answer picks it on dev's own offer, started false for any other answer. Asked
+	// only for a request ManagerSendGuard lets through, from the board page too. nil: no answer does.
+	ClearPick func(boss string, id int, question, answer string) (started bool, err error)
 	// Guard wraps every /v1 call but health, pair, and manager routes. Required.
 	Guard func(http.Handler) http.Handler
 	// ManagerGuard wraps read-only /v1/manager/* routes; defaults to Guard when nil.
@@ -91,6 +97,9 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
+	mux.Handle("GET /v1/manager/clear", sendGuard(http.HandlerFunc(cfg.clearCheck)))
+	mux.Handle("POST /v1/manager/clear", sendGuard(fromPage(http.HandlerFunc(cfg.managerClear))))
+	cfg.ManagerSendGuard = sendGuard
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
 	mux.Handle("POST /v1/done", cfg.Guard(fromPage(http.HandlerFunc(cfg.done))))
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
@@ -414,6 +423,45 @@ func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, res)
+}
+
+func (cfg Config) clearCheck(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ClearCheck == nil {
+		writeError(w, http.StatusNotImplemented, "manager clear is not configured")
+		return
+	}
+	check, err := cfg.ClearCheck()
+	if err != nil {
+		act(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, check)
+}
+
+// managerClear starts the one fixed clear: nothing of the request goes into it.
+func (cfg Config) managerClear(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ManagerClear == nil {
+		writeError(w, http.StatusNotImplemented, "manager clear is not configured")
+		return
+	}
+	act(w, cfg.ManagerClear())
+}
+
+// clearPicked answers r when its answer picks the manager's clear, reporting it done.
+func (cfg Config) clearPicked(w http.ResponseWriter, r *http.Request, boss string, id int, question, answer string) bool {
+	if cfg.ClearPick == nil || !passes(cfg.ManagerSendGuard, r) {
+		return false
+	}
+	started, err := cfg.ClearPick(boss, id, question, answer)
+	if err == nil && started {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "clearing": true})
+		return true
+	}
+	if err != nil {
+		act(w, err)
+	}
+	return err != nil
 }
 
 func errorAsRefused(err error, out *Refused) bool {

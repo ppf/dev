@@ -156,9 +156,12 @@ func (cfg Config) events() http.Handler {
 }
 
 // paired is whether r still passes the Guard.
-func (cfg Config) paired(r *http.Request) bool {
+func (cfg Config) paired(r *http.Request) bool { return passes(cfg.Guard, r) }
+
+// passes is whether guard lets r through.
+func passes(guard func(http.Handler) http.Handler, r *http.Request) bool {
 	ok := false
-	cfg.Guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { ok = true })).ServeHTTP(discard{}, r)
+	guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { ok = true })).ServeHTTP(discard{}, r)
 	return ok
 }
 

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/screen"
@@ -34,6 +35,10 @@ func answerPage(boss string, id int, question, answer string, expect *todo.HandO
 }
 
 func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
+	// Its note, also another boss's on its way up, would stop the clear at its second check
+	if err := clearRuns("Not sent: the manager is being cleared. Answer once its new conversation started.", bossclear.StepProof); err != nil {
+		return err
+	}
 	a, err := answerTick(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect)
 	if errors.As(err, new(noList)) {
 		return serve.Refused{Code: http.StatusNotFound, Err: err}
@@ -176,6 +181,9 @@ func pageManagerSendWith(
 	managerSendMu.Lock()
 	defer managerSendMu.Unlock()
 
+	if err := clearRuns("Not sent: the manager is being cleared. Write to it when that ended.", ""); err != nil {
+		return serve.ManagerSendResult{}, err
+	}
 	a, err := resolveFn(c, sidebar.Manager)
 	if err != nil {
 		return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusNotFound, Err: errors.New("manager session is not running")}

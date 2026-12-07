@@ -721,6 +721,24 @@ code, pre { font-family: var(--f-mono); }
 .banner.warn { background: var(--wait-wash); color: var(--wait); border-color: color-mix(in srgb, var(--wait) 30%, transparent); }
 .banner.err { background: var(--hot-wash); color: var(--hot); border-color: color-mix(in srgb, var(--hot) 35%, transparent); }
 
+.clear-panel {
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 13px;
+  margin: 0 0 8px;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  max-height: 50vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.clear-panel p { margin: 6px 0 0; }
+.clear-panel .clear-title { margin: 0; font-size: 14px; font-weight: 600; }
+.clear-panel ul, .clear-panel ol { margin: 6px 0 0; padding-left: 18px; }
+.clear-path { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.clear-panel .dialog-actions { justify-content: flex-start; margin-top: 10px; }
+#clear-btn { flex: none; margin-left: auto; white-space: nowrap; }
+
 .btn {
   border: 1px solid var(--edge-strong);
   background: var(--surface);

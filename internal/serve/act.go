@@ -91,6 +91,9 @@ func (cfg Config) answer(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(answer) == "" {
 		answer = req.Text
 	}
+	if cfg.clearPicked(w, r, req.Boss, req.ID, req.Question, answer) {
+		return
+	}
 	act(w, cfg.Answer(req.Boss, req.ID, req.Question, answer))
 }
 
@@ -111,6 +114,9 @@ func (cfg Config) managerAnswer(w http.ResponseWriter, r *http.Request) {
 	answer := req.Option
 	if strings.TrimSpace(answer) == "" {
 		answer = req.Text
+	}
+	if cfg.clearPicked(w, r, req.Boss, req.ID, req.Question, answer) {
+		return
 	}
 	act(w, cfg.ManagerAnswer(req.Boss, req.ID, req.Question, answer, req.HandOnRevision, req.HandOnSHA256))
 }
