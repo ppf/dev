@@ -1249,6 +1249,21 @@ func TestPruneNotes(t *testing.T) {
 	if _, err := l.Add(todo.Item{Text: "Read it", Details: "in " + filepath.Join(b.notesDir(), "named.txt")}, now); err != nil {
 		t.Fatal(err)
 	}
+	// One written while the prune waits for the notes' lock stays
+	lock, err := b.lockNotes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pruned := make(chan error)
+	go func() { pruned <- b.pruneNotes(now) }()
+	time.Sleep(100 * time.Millisecond)
+	old := filepath.Join(b.notesDir(), "old.txt")
+	if err := errors.Join(os.Chtimes(old, now, now), lock.Close(), <-pruned); err != nil || left() != "named.txt old.txt young.txt" {
+		t.Errorf("written meanwhile: %v, left %s", err, left())
+	}
+	if err := os.Chtimes(old, now.Add(-2*keepNotes), now.Add(-2*keepNotes)); err != nil {
+		t.Fatal(err)
+	}
 	if err := b.pruneNotes(now); err != nil || left() != "named.txt young.txt" {
 		t.Errorf("%v, left %s", err, left())
 	}

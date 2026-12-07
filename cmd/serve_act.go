@@ -35,20 +35,20 @@ func answerPage(boss string, id int, question, answer string, expect *todo.HandO
 }
 
 func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
-	s, it, b, pane, err := answerTickStoreChecked(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect)
+	a, err := answerTick(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect)
 	if errors.As(err, new(noList)) {
 		return serve.Refused{Code: http.StatusNotFound, Err: err}
 	}
 	if err != nil {
 		return refused(err)
 	}
-	note := inbox.AnswerPage(it.ID, it.Text, it.Answer)
-	if err := issueHandOnIfNeeded(c, s, it, todo.ViaPage, &note); err != nil {
-		_, _ = s.Reopen(it.ID, it.Text, time.Now())
-		log.Printf("dev serve: issue approval #%d: %v", id, err)
+	note := inbox.AnswerPage(a.item.ID, a.item.Text, a.item.Answer)
+	if err := issueHandOnIfNeeded(c, a.store, a.item, todo.ViaPage, &note); err != nil {
+		err = a.takeBack(fmt.Errorf("issuing its hand-on approval: %w", err))
+		log.Printf("dev serve: %v", err)
 		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
 	}
-	fate, err := placeAnswer(c, s, b, boss, it, note)
+	fate, err := a.send(c, note)
 	switch {
 	case !fate.Queued:
 		log.Printf("dev serve: %v", err)
@@ -56,8 +56,8 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer string
 	case err != nil:
 		log.Printf("dev serve: #%d queued in %s's inbox, delivered when it next rests: %v", id, boss, err)
 	}
-	if pane != "" {
-		tellAbove(c, pane, it, note, func(s string) { log.Printf("dev serve: %s", s) })
+	if a.pane != "" {
+		tellAbove(c, a.pane, a.item, note, func(s string) { log.Printf("dev serve: %s", s) })
 	}
 	return nil
 }

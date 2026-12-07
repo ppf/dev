@@ -342,6 +342,7 @@ func TestResendWithdrawsTicked(t *testing.T) {
 		want  string
 	}{
 		{"one left", []Note{UserDoing("boss-a", 1, "old", "", false, false), note("w", "1")}, "1 worker update(s):\n- w finished: 1\n"},
+		{"only a quiet one left", []Note{UserDoing("boss-a", 1, "old", "", false, false), {Worker: "x", Kind: Message, Text: "fyi", Key: "m1", Quiet: true}}, ""},
 		{"none left", []Note{UserDoing("boss-a", 1, "old", "", false, false)}, ""},
 	} {
 		b := testBox(t)
@@ -372,6 +373,9 @@ func TestResendWithdrawsTicked(t *testing.T) {
 		}
 		if _, repeat, err := b.Repeated(codexMark("b1")); err != nil || repeat != (tt.want == "") {
 			t.Errorf("%s: a late first copy blocked %v, %v", tt.name, repeat, err)
+		}
+		if bt, err := b.Take(); err != nil || tt.want == "" && len(bt.Notes) != len(tt.notes)-1 {
+			t.Errorf("%s: waiting for its next turn %+v, %v", tt.name, bt.Notes, err)
 		}
 	}
 }

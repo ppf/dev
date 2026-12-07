@@ -146,7 +146,7 @@ func TestManagerHandOnGate(t *testing.T) {
 		t.Errorf("❌ the manager's message prints no receipt: %q", out)
 	}
 	// The same text to the same boss within 10 minutes is a duplicate, by message or prompt; another boss's is not
-	refused("the same question resent", `the same text went to boss-b 0m ago (--kind question, "Is #150 merged?"): it is in its pane or inbox`, "agent", "prompt", "boss-b", "--kind", "pick", " Is #150  merged? ")
+	refused("the same question resent", `the same text went to boss-b 0m ago (--kind question, "Is #150 merged?"): it reached its pane or inbox`, "agent", "prompt", "boss-b", "--kind", "pick", " Is #150  merged? ")
 	refused("the same question resent as a message", "the same text went to boss-b 0m ago", "agent", "message", "boss-b", "--kind", "question", "Is #150 merged?")
 	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "pick", "Is #150 merged?"); err != nil || out != "received by boss-a (typed in its pane, start not checked)\n" {
 		t.Errorf("❌ the same text to another boss: %q %v %s", out, err, stderr)
@@ -302,5 +302,60 @@ func TestManagerHandOnGate(t *testing.T) {
 		!strings.HasSuffix(lines[15], " corrected: Hand on to boss-a? Sound: faster CI. Cons: cache misses.") ||
 		!strings.HasSuffix(lines[16], " dropped: Hand on to boss-a? Sound: faster CI. Cons: cache misses.") {
 		t.Errorf("❌ dev agent handoffs = %q, %v %s", out, err, stderr)
+	}
+
+	// Resent after boss-b's reply, the refusal names it; restarted under its name, it never got the text
+	asked, stderr, err := dev(manager, "", "agent", "message", "boss-b", "--kind", "question", "Which tag?")
+	if err != nil {
+		t.Fatalf("❌ question to boss-b: %v %s", err, stderr)
+	}
+	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-b"], "CLAUDECODE=1"}, "", "agent", "reply", strings.Fields(asked)[0], "v1.2.0"); err != nil {
+		t.Fatalf("❌ boss-b's reply: %v %s", err, stderr)
+	}
+	again := []string{"agent", "message", "boss-b", "--kind", "question", "Which tag?"}
+	refused("resent after the reply", `(dev agent messages): "v1.2.0"`, again...)
+	start := func(name string) {
+		t.Helper()
+		s.T("kill-session", "-t", "="+name)
+		s.T("new-session", "-d", "-s", name, "bash", script, "", filepath.Join(tmp, name+"-2.log"))
+		s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
+		pane[name] = s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
+		if _, stderr, err := dev([]string{"TMUX_PANE=" + pane[name]}, `{"hook_event_name":"SessionStart"}`, "state", "idle"); err != nil {
+			t.Fatalf("❌ register %s: %v %s", name, err, stderr)
+		}
+		waitFor(t, name+" box drawn again", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", pane[name]), "Try") })
+	}
+	start("boss-b")
+	if out, stderr, err := dev(manager, "", again...); err != nil || !strings.Contains(out, " received by boss-b") {
+		t.Errorf("❌ the same question to the restarted boss: %q %v %s", out, err, stderr)
+	}
+
+	// With --wait the turn was seen: the receipt adds nothing
+	start("boss-a")
+	type result struct {
+		out, stderr string
+		err         error
+	}
+	waited := make(chan result, 1)
+	go func() {
+		cmd := exec.Command(devBin, "agent", "prompt", "boss-a", "--wait", "--kind", "question", "Waiting on CI?")
+		cmd.Env = s.scriptEnv(manager...)
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		waited <- result{string(out), stderr.String(), err}
+	}()
+	waitFor(t, "boss-a gets the prompt", func() bool {
+		data, _ := os.ReadFile(filepath.Join(tmp, "boss-a-2.log"))
+		return strings.Contains(string(data), "Waiting on CI?")
+	})
+	for _, st := range [][2]string{{`{"hook_event_name":"UserPromptSubmit","prompt":"Waiting on CI?"}`, "working"}, {`{"hook_event_name":"Stop"}`, "idle"}} {
+		if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-a"]}, st[0], "state", st[1]); err != nil {
+			t.Fatalf("❌ boss-a %s: %v %s", st[1], err, stderr)
+		}
+		time.Sleep(1100 * time.Millisecond) // a state's time is in whole seconds
+	}
+	if r := <-waited; r.err != nil || r.out != "received by boss-a\nidle\n" {
+		t.Errorf("❌ prompt --wait: %q %v %s", r.out, r.err, r.stderr)
 	}
 }

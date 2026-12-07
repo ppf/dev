@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 )
@@ -146,6 +147,22 @@ func TestTodoAskAnswer(t *testing.T) {
 	}
 	s.T("new-session", "-d", "-s", "other", "sleep 600")
 	s.T("kill-session", "-t", "=boss-a")
+	// Not kept for its next start: the ask is open again
+	pending := filepath.Join(tmp, "state", "dev", "inbox", "pending-boss-a-"+config.ServerKey(s.T("display", "-p", "#{socket_path}"))+".json")
+	writeFile(t, pending, "{")
+	if _, err := dev(user, "todo", "answer", "boss-a", "4", "1"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "#4 not answered, it is open again: not kept for boss-a's next start") {
+		t.Errorf("❌ answer that can't be kept: %v", err)
+	}
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	// An answer taken back never reaches it
+	if _, err := dev(user, "todo", "answer", "boss-a", "4", "Not yet"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := dev(user, "todo", "reopen", "boss-a", "4", "--question", "Tag it?"); err != nil || out != "#4 reopened\n" {
+		t.Errorf("❌ reopen a closed boss's ask: %q, %v", out, err)
+	}
 	out, err = dev(user, "todo", "answer", "boss-a", "4", "1")
 	check(t, "answer to a closed boss", out, "#4 answered, sent to boss-a (it is closed: it gets it at its next start)\n")
 	if err != nil {

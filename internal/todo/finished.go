@@ -237,6 +237,12 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		}
 		// A new revision resets its checks.
 		it.Done, it.DoneOn, it.Answer, it.Via, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", nil, nil, 0, max(now.Unix(), it.Added+1)
+		if it.HandOn != nil && it.HandOn.ApprovalID != "" {
+			// The approval of the answer taken back
+			h := *it.HandOn
+			h.ApprovalID = ""
+			it.HandOn = &h
+		}
 		it.Asked, it.Dropped, it.For, it.Was, it.WasAsked, it.Earlier = 0, nil, 0, nil, nil, nil
 		it.Created = cmp.Or(orig.Created, orig.Added)
 		// Ticked by dev, the events it ticked on don't tick it again

@@ -286,7 +286,7 @@ func (g *handOn) resent(was inbox.Handoff, now time.Time) error {
 		return fmt.Errorf("a send of the same text to %s %s ago (--kind %s, %q) was cut off, so it may be there or not: look first (dev agent read %s, dev agent messages); not there: it can go again from %s",
 			boss, ago, was.Kind, was.Line, boss, at.Add(inbox.ResendWindow+time.Minute).Format("15:04"))
 	}
-	where := "it is in its pane or inbox (dev agent read " + boss + ")"
+	where := "it reached its pane or inbox, or the file of a full one (dev agent read " + boss + ", dev agent messages)"
 	reply, ok, err := g.messages.Answer(inbox.Manager, boss, was.Sum, was.At)
 	switch {
 	case err != nil:

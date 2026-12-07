@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -211,22 +212,58 @@ func AddPendingNote(socket, boss string, n Note) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	all := []Note{}
-	data, err := os.ReadFile(p)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	all, err := readPending(p)
+	if err != nil {
 		return err
 	}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &all); err != nil {
-			return fmt.Errorf("pending notes %s: %w", p, err)
-		}
-	}
+	// Its own, so a drain knows it again (Box.drainPending)
+	n.Key += pendingMark + strconv.FormatInt(time.Now().UnixNano(), 10)
 	return writeJSON(p, append(all, n))
+}
+
+// pendingMark comes before the time in a pending note's key; an older dev's has none.
+const pendingMark = "\x00pending "
+
+func readPending(path string) ([]Note, error) {
+	all := []Note{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || err == nil && len(data) == 0 {
+		return all, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, fmt.Errorf("pending notes %s: %w", path, err)
+	}
+	return all, nil
+}
+
+// WithdrawPending drops the newest answer to item id, text, still waiting for closed boss's next start, if any.
+func WithdrawPending(socket, boss string, id int, text string) error {
+	return changePending(socket, boss, func(all []Note) ([]Note, error) {
+		for i, n := range slices.Backward(all) {
+			if n.Kind == Answered && strings.HasPrefix(n.Text, answerPrefix(id, text)) {
+				return slices.Delete(all, i, i+1), nil
+			}
+		}
+		return all, nil
+	})
 }
 
 // DrainPending passes the notes queued for boss while it was closed (AddPendingNote) to deliver, under their lock, and
 // removes them only when that succeeds.
 func DrainPending(socket, boss string, deliver func([]Note) error) error {
+	return changePending(socket, boss, func(all []Note) ([]Note, error) {
+		if len(all) == 0 {
+			return nil, nil
+		}
+		return nil, deliver(all)
+	})
+}
+
+// changePending writes what f leaves of the notes pending for boss, under their lock; none left removes the file.
+func changePending(socket, boss string, f func([]Note) ([]Note, error)) error {
 	p, err := pendingPath(socket, boss)
 	if err != nil {
 		return err
@@ -240,23 +277,20 @@ func DrainPending(socket, boss string, deliver func([]Note) error) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	data, err := os.ReadFile(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	all, err := readPending(p)
 	if err != nil {
 		return err
 	}
-	var all []Note
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &all); err != nil {
-			return fmt.Errorf("pending notes %s: %w", p, err)
-		}
+	had := len(all)
+	left, err := f(all)
+	if err != nil {
+		return err
 	}
-	if len(all) > 0 && deliver != nil {
-		if err := deliver(all); err != nil {
-			return err
-		}
+	switch {
+	case len(left) > 0 && len(left) == had:
+		return nil
+	case len(left) > 0:
+		return writeJSON(p, left)
 	}
 	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err

@@ -389,12 +389,11 @@ func (b Box) spill(n Note) (string, error) {
 	}
 	full := cmp.Or(n.full, n.Text)
 	sum := sha256.Sum256([]byte(full))
-	dir := b.notesDir()
-	path := filepath.Join(dir, fmt.Sprintf("%s-%x.txt", unsafe.ReplaceAllString(n.Worker, "_"), sum[:6]))
+	path := filepath.Join(b.notesDir(), fmt.Sprintf("%s-%x.txt", unsafe.ReplaceAllString(n.Worker, "_"), sum[:6]))
 	head := string(r[:maxFinished]) + "…"
-	err := os.MkdirAll(dir, 0o700)
+	lock, err := b.lockNotes()
 	if err == nil {
-		err = os.WriteFile(path, []byte(full+"\n"), 0o600)
+		err = errors.Join(os.WriteFile(path, []byte(full+"\n"), 0o600), lock.Close())
 	}
 	if err != nil {
 		return fmt.Sprintf("%s (whole note not saved: %v)", head, err), fmt.Errorf("keeping %s's finished note: %w", n.Worker, err)
@@ -402,32 +401,45 @@ func (b Box) spill(n Note) (string, error) {
 	return fmt.Sprintf("%s (whole note, %d characters: %s)", head, len(r), shown(path)), nil
 }
 
-// keepNotes is how long a file of the notes directory stays after its last write, longer while a list names it.
+// keepNotes is how long a file of the notes directory stays at least after its last write, longer while a list names it;
+// it goes at the next finished note long enough for a file (spill).
 const keepNotes = 90 * 24 * time.Hour
 
-// pruneNotes removes the files of whole and dropped notes older than keepNotes that no open item of a boss's list names
-// (todo.Named); none when a list can't be read.
+// pruneNotes removes the files of whole and dropped notes older than keepNotes that no open item or note of a boss's list names
+// (todo.Named); none when a list can't be read. One written meanwhile stays: every writer holds lockNotes.
 func (b Box) pruneNotes(now time.Time) error {
 	entries, err := os.ReadDir(b.notesDir())
 	if err != nil {
 		return err
 	}
+	isOld := func(name string) (bool, error) {
+		info, err := os.Lstat(filepath.Join(b.notesDir(), name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil // another worker's hook removed it
+		}
+		return err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > keepNotes, err
+	}
 	var old []string
 	for _, e := range entries {
-		info, err := e.Info()
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // another worker's hook removed it
+		if !strings.HasSuffix(e.Name(), ".txt") {
+			continue
 		}
+		is, err := isOld(e.Name())
 		if err != nil {
 			return err
 		}
-		if info.Mode().IsRegular() && strings.HasSuffix(e.Name(), ".txt") && now.Sub(info.ModTime()) > keepNotes {
+		if is {
 			old = append(old, e.Name())
 		}
 	}
 	if len(old) == 0 {
 		return nil
 	}
+	lock, err := b.lockNotes()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
 	named, err := todo.Named(old)
 	if err != nil {
 		return fmt.Errorf("old notes stay: %w", err)
@@ -435,6 +447,10 @@ func (b Box) pruneNotes(now time.Time) error {
 	var errs []error
 	for _, name := range old {
 		if named[name] {
+			continue
+		}
+		if still, err := isOld(name); !still {
+			errs = append(errs, err)
 			continue
 		}
 		if err := os.Remove(filepath.Join(b.notesDir(), name)); !errors.Is(err, fs.ErrNotExist) {
@@ -463,9 +479,11 @@ func (b Box) keepDropped(notes []Note) (path string, err error) {
 	for _, n := range notes {
 		fmt.Fprintf(&text, "%s %s\n", time.Unix(n.At, 0).Format("2006-01-02 15:04"), n)
 	}
-	if err := os.MkdirAll(b.notesDir(), 0o700); err != nil {
+	lock, err := b.lockNotes()
+	if err != nil {
 		return "", err
 	}
+	defer func() { _ = lock.Close() }()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return "", err
@@ -480,6 +498,14 @@ func (b Box) droppedPath() string {
 
 // notesDir holds what the inboxes keep outside their files: whole finished notes (spill) and dropped ones (keepDropped).
 func (b Box) notesDir() string { return filepath.Join(filepath.Dir(b.path), "notes") }
+
+// lockNotes makes notesDir and takes the lock of all its files, after the inbox's own when that is held too.
+func (b Box) lockNotes() (*os.File, error) {
+	if err := os.MkdirAll(b.notesDir(), 0o700); err != nil {
+		return nil, err
+	}
+	return lockPath(b.notesDir())
+}
 
 // cleanTail is clean truncating from the start, as a question ends a message.
 func cleanTail(s string) string {
@@ -565,6 +591,8 @@ type state struct {
 	// or may get late from a batch given up on
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
+	// Drained is the keys of the pending notes the latest drain took (drainPending)
+	Drained []string `json:"drained,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -1108,10 +1136,11 @@ func (b Box) UnclaimPair(p Prompt) error {
 	})
 }
 
-// is reports p the same prompt as q, spent or paired or not, its questions too.
+// is reports p the same prompt as q, spent or paired or not, its questions too; their N only when both have one, as an
+// older dev writing the inbox leaves it out.
 func (p *Prompt) is(q Prompt) bool {
 	same := func(a, b Asked) bool { return a.Question == b.Question && a.Answer == b.Answer && a.Typed == b.Typed }
-	return p != nil && p.Text == q.Text && p.At == q.At && p.N == q.N && p.Pick == q.Pick && p.Question == q.Question &&
+	return p != nil && p.Text == q.Text && p.At == q.At && (p.N == q.N || p.N == 0 || q.N == 0) && p.Pick == q.Pick && p.Question == q.Question &&
 		p.Answer == q.Answer && p.Typed == q.Typed && p.HandOnMixed == q.HandOnMixed && slices.EqualFunc(p.Asks, q.Asks, same)
 }
 

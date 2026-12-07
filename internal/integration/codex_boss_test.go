@@ -272,6 +272,29 @@ func TestCodexBoss(t *testing.T) {
 	// Idle past the limit with no workers: its manager is offered its close, and can close it
 	waitFor(t, "idle after b2", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	t.Setenv("XDG_STATE_HOME", filepath.Join(d.tmp, "state"))
+	t.Setenv("CODEX_STUB_DIR", stubDir) // Deliver runs the stub's codex queue from this process
+	// A batch gone unseen is queued again without the note on an item ticked since
+	pb, ok, err := inbox.Here(d.tmux, pane)
+	if !ok || err != nil {
+		t.Fatalf("❌ no boss-p inbox: %v", err)
+	}
+	for _, n := range []inbox.Note{inbox.UserDoing("boss-p", 99, "gone", "", false, false), {Worker: "w", Kind: inbox.Finished, Text: "still news", Key: "1"}} {
+		if _, err := pb.Box.Add(n, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q, _, err := pb.Box.TakeForCodex(time.Now(), false); err != nil || !strings.Contains(q.Text, "the user is on #99") {
+		t.Fatalf("❌ first send %q, %v", q.Text, err)
+	}
+	unseen := control.Clock{Now: func() time.Time { return time.Now().Add(6 * time.Minute) }, Sleep: time.Sleep}
+	if err := inbox.Deliver(d.tmux, unseen, pb); err != nil {
+		t.Errorf("❌ resend: %v", err)
+	}
+	waitFor(t, "b3 queued again and shown", func() bool { return strings.Contains(read("rollout.jsonl"), "batch b3,") })
+	if q := read("queue"); !strings.Contains(q, "still news") || strings.Contains(q, "the user is on #99") {
+		t.Errorf("❌ queued again: %s", q)
+	}
+	waitFor(t, "idle after b3", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	d.T("new-session", "-d", "-s", "manager", "sleep 600")
 	d.T("set-option", "-t", "=manager:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-p:", "@dev_started_by", "manager")
 	manager := d.T("display", "-t", "=manager:", "-p", "#{pane_id}")

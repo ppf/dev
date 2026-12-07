@@ -1167,11 +1167,25 @@ func TestBadInboxCollect(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "❌ DEV_INBOX_COLLECT=\"60\" is not a duration of 0 or more (such as 30s): unset or fix it\n") {
 		t.Errorf("dev --version = %v, %q", err, out)
 	}
+	// The pairing popup's caller reads why from the ack file
+	ack := filepath.Join(t.TempDir(), "ack")
+	cmd = exec.Command(devBin, "--version")
+	cmd.Env = append(os.Environ(), "DEV_INBOX_COLLECT=60", "DEV_SERVE_PAIR_IN_POPUP="+ack)
+	_ = cmd.Run()
+	if data, err := os.ReadFile(ack); err != nil || !strings.Contains(string(data), `DEV_INBOX_COLLECT="60"`) {
+		t.Errorf("the pairing popup's ack = %q, %v", data, err)
+	}
 	// Pause needs a terminal: a tmux pane stands in for the popup
 	s := newServer(t, "set -g base-index 1\nset -g remain-on-exit on\n") // a popup that doesn't wait leaves its screen
 	s.T("new-session", "-d", "-s", "popup", "env", "DEV_INBOX_COLLECT=60", picker.PopupGuard+"=1", devBin, "--version")
+	var shot string
+	defer func() {
+		if t.Failed() {
+			t.Logf("the popup's last screen:\n%s", shot)
+		}
+	}()
 	waitFor(t, "the popup waits for enter", func() bool {
-		shot := s.T("capture-pane", "-p", "-t", "=popup:")
+		shot = s.T("capture-pane", "-p", "-t", "=popup:")
 		return strings.Contains(shot, `DEV_INBOX_COLLECT="60"`) && strings.Contains(shot, "Press enter to close")
 	})
 }

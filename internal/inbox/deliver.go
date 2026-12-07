@@ -125,10 +125,10 @@ func InputEmpty(capture string) bool {
 // Deliver hands boss's pending notes to its coordinator as one prompt: sent over Claude's messaging socket, or queued
 // to Codex (sendCodex), when send takes them, else pasted into its pane, only while the coordinator is idle with an
 // empty input box, at most once per pasteGap. A batch that can't be pasted goes back to the inbox. A sent batch the
-// coordinator hasn't shown flightTimeout into a rest goes back too (Expire), for the paste, and is reported; one
-// queued to Codex is queued again first (ExpireCodex). A coordinator a rate limit
-// stopped (a boss under a boss, OptResumeAt) gets none while its resume is ahead (resumeAhead): its resume prompt's
-// hook hands them over. Only due notes start a delivery (Box.Due), which takes all that wait.
+// coordinator hasn't shown flightTimeout into a rest goes back too (Expire), for the paste (left with only quiet notes:
+// for its next turn), and is reported; one queued to Codex is queued again first (ExpireCodex). A coordinator a rate
+// limit stopped (a boss under a boss, OptResumeAt) gets none while its resume is ahead (resumeAhead): its resume
+// prompt's hook hands them over. Only due notes start a delivery (Box.Due), which takes all that wait.
 // First the notes that the user is on an item ticked since go (WithdrawTicked); a failed lookup is reported, its note
 // still sent.
 func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
@@ -209,10 +209,10 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, err er
 		return hold && err == nil, errors.Join(expiredErr, err)
 	}
 	done, sendErr := send(c, clk, b, a, hold)
-	sendErr = errors.Join(expiredErr, sendErr)
 	if done {
-		return false, nil
+		return false, expiredErr
 	}
+	sendErr = errors.Join(expiredErr, sendErr)
 	if ok, err := ready(); !ok || err != nil {
 		return false, errors.Join(sendErr, err)
 	}

@@ -157,7 +157,7 @@ func TestResentStates(t *testing.T) {
 	if err := g.done(true, now); err != nil {
 		t.Fatal(err)
 	}
-	refused("there", now.Add(2*time.Minute), "it is in its pane or inbox")
+	refused("there", now.Add(2*time.Minute), "it reached its pane or inbox")
 	if _, err := messages.Post(inbox.Manager, "boss-a", text, false, now); err != nil {
 		t.Fatal(err)
 	}

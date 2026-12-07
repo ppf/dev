@@ -143,7 +143,8 @@ func (s Handoffs) Drop(h Handoff) error {
 	return s.change(h, func(all []Handoff, i int) []Handoff { return slices.Delete(all, i, i+1) })
 }
 
-// change writes the record f makes of it, i being h's place; nothing when h isn't there.
+// change writes the record f makes of it, i being h's place; nothing when h isn't there. An older dev that wrote the
+// record since left out Session and Pending.
 func (s Handoffs) change(h Handoff, f func(all []Handoff, i int) []Handoff) error {
 	lock, err := lockPath(s.path)
 	if err != nil {
@@ -154,7 +155,13 @@ func (s Handoffs) change(h Handoff, f func(all []Handoff, i int) []Handoff) erro
 	if err != nil {
 		return err
 	}
-	i := slices.Index(all, h)
+	i := slices.IndexFunc(all, func(x Handoff) bool {
+		if x.Session == "" {
+			x.Session = h.Session
+		}
+		x.Pending = h.Pending
+		return x == h
+	})
 	if i < 0 {
 		return nil
 	}

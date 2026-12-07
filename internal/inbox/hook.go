@@ -218,13 +218,22 @@ func drainPending(c *tmux.Client, pane string) error {
 	return box.drainPending(v.Socket, v.Name, time.Now())
 }
 
-// drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write.
+// drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
+// whose file couldn't be removed then, isn't taken again.
 func (b Box) drainPending(socket, boss string, now time.Time) error {
 	return DrainPending(socket, boss, func(notes []Note) error {
 		return b.update(func(s *state) error {
+			var drained []string
 			for _, n := range notes {
+				if strings.Contains(n.Key, pendingMark) {
+					drained = append(drained, n.Key)
+					if slices.Contains(s.Drained, n.Key) {
+						continue
+					}
+				}
 				s.add(n, now)
 			}
+			s.Drained = drained
 			return nil
 		})
 	})

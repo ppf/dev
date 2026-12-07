@@ -2,9 +2,9 @@ package inbox
 
 import (
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // routineMark starts a worker's turn-end message that only repeats what it already told the user live, in any case, as
@@ -19,11 +19,34 @@ func routine(last string) bool {
 		// Invisible format characters too: a BOM, a zero-width space
 		return unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
 	}))
-	if m == nil {
-		return false
+	return m != nil && (m[1] == "" || closes(len(m[1]), m[2]))
+}
+
+// marks is a run of bold and italic marks; closedAtOnce is one right after fyi or its colon.
+var (
+	marks        = regexp.MustCompile(`[*_]+`)
+	closedAtOnce = regexp.MustCompile(`^(?:[ \t]*[:—])?[*_]`)
+)
+
+// closes reports whether rest closes the open marks before it. As in Markdown, a run of them closes after a word or its
+// punctuation, opens before one, and does neither inside a word (foo_bar).
+func closes(open int, rest string) bool {
+	if closedAtOnce.MatchString(rest) {
+		return true
 	}
-	closing := []byte(m[1])
-	slices.Reverse(closing)
-	// Odd: each bold or italic word after it opens and closes one of its own
-	return len(closing) == 0 || strings.Count(m[2], string(closing))%2 == 1
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for _, at := range marks.FindAllStringIndex(rest, -1) {
+		// Never the first: rest starts with the colon or dash. At the line's end next is utf8.RuneError, no word or space
+		prev, _ := utf8.DecodeLastRuneInString(rest[:at[0]])
+		next, _ := utf8.DecodeRuneInString(rest[at[1]:])
+		switch {
+		case !unicode.IsSpace(prev) && !inWord(next):
+			if open -= at[1] - at[0]; open <= 0 {
+				return true
+			}
+		case !unicode.IsSpace(next) && !inWord(prev):
+			open += at[1] - at[0]
+		}
+	}
+	return false
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/inbox"
 )
@@ -19,6 +20,7 @@ import (
 // dev agent messages lists every thread.
 func TestBossMessages(t *testing.T) {
 	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state")) // inbox.Here runs in this process
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
@@ -141,4 +143,29 @@ func TestBossMessages(t *testing.T) {
 	if !strings.Contains(out, "m5 open 2/6 manager → boss-a\n") || !strings.Contains(out, "m1 done 2/6 boss-a → manager\n") {
 		t.Errorf("❌ boss-a's messages = %q", out)
 	}
+
+	// Held for more, a message says when it goes; with a batch on its way, only that it waits
+	s.T("new-session", "-d", "-s", "boss-c", "sleep 600")
+	s.T("set-option", "-t", "=boss-c:", "@dev_herd", "1")
+	resting := s.T("display", "-t", "=boss-c:", "-p", "#{pane_id}")
+	s.T("set-option", "-p", "-t", resting, "@agent_state", "idle", ";", "set-option", "-p", "-t", resting, "@agent_cmd", "sleep")
+	held := func(text string) string {
+		t.Helper()
+		cmd := exec.Command(devBin, "agent", "message", "boss-c", text)
+		cmd.Env = s.scriptEnv("TMUX_PANE="+pane["boss-a"], "DEV_INBOX_COLLECT=1m")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("❌ message to boss-c: %v %s", err, out)
+		}
+		return string(out)
+	}
+	check(t, "held message", held("First"), "m11 sent to boss-c (goes out within a minute)\n")
+	c, ok, err := inbox.Here(s.tmux, resting)
+	if err != nil || !ok {
+		t.Fatalf("❌ no boss-c inbox: %v", err)
+	}
+	if bt, _, err := c.Box.TakeForSend(time.Now(), false); err != nil || len(bt.Notes) != 1 {
+		t.Fatalf("❌ batch on its way: %+v, %v", bt, err)
+	}
+	check(t, "message behind a batch", held("Second"), "m12 sent to boss-c (in its inbox, not read yet)\n")
 }

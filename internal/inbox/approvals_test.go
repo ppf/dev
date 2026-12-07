@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -190,5 +191,96 @@ func TestHookDrainsPendingManagerNotesOnStartupAndResumeWithoutAgentCmd(t *testi
 	bt2, err := box.Take()
 	if err != nil || len(bt2.Notes) != 1 || bt2.Notes[0].Text != n2.Text {
 		t.Fatalf("resume drained box notes = %+v, %v", bt2.Notes, err)
+	}
+}
+
+// The answer to an ask the user reopened goes from the pending notes, in whichever words it was relayed, others stay.
+func TestWithdrawPending(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const sock, boss = "/tmp/tmux-102/default", "boss-a"
+	withdraw := func(id int, text string) {
+		t.Helper()
+		if err := WithdrawPending(sock, boss, id, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	withdraw(4, "Tag it?")
+	for _, n := range []Note{Answer(4, "Tag it?", "Tag"), AnswerPage(4, "Tag it?", "Tag"), AnswerVia(4, "Tag it?", "Tag", "picked Tag")} {
+		for _, p := range []Note{Answer(5, "Tag it?", "Tag"), n, Answer(4, "Tag", "No")} {
+			if err := AddPendingNote(sock, boss, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		withdraw(4, "Tag it?")
+		if left, err := drained(sock, boss); err != nil || len(left) != 2 || left[0].Text != `#5 "Tag it?": Tag` || left[1].Text != `#4 "Tag": No` {
+			t.Errorf("%q withdrawn: %+v, %v", n.Text, left, err)
+		}
+	}
+	// The last one takes the file along; answered again, only the new answer waits
+	for _, answer := range []string{"Tag", "Wait"} {
+		withdraw(4, "Tag it?")
+		if err := AddPendingNote(sock, boss, Answer(4, "Tag it?", answer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, err := drained(sock, boss); err != nil || len(left) != 1 || left[0].Text != `#4 "Tag it?": Wait` {
+		t.Errorf("answered again: %+v, %v", left, err)
+	}
+}
+
+// A pending file that outlived its drain (dev killed before the remove, or the remove failing) gives its notes once; one
+// added since still comes, as do an older dev's, which have no mark.
+func TestDrainPendingOnce(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const sock, boss = "/tmp/tmux-103/default", "boss-a"
+	box, err := Open(sock, "$1-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := pendingPath(sock, boss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1000, 0)
+	took := func(what, want string) {
+		t.Helper()
+		if err := box.drainPending(sock, boss, now); err != nil {
+			t.Fatal(err)
+		}
+		bt, err := box.Take()
+		var got []string
+		for _, n := range bt.Notes {
+			got = append(got, n.Text)
+		}
+		if strings.Join(got, "|") != want || err != nil {
+			t.Errorf("%s: took %q, %v; want %q", what, got, err, want)
+		}
+	}
+	if err := AddPendingNote(sock, boss, Answer(1, "Ship?", "Yes")); err != nil {
+		t.Fatal(err)
+	}
+	stays, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	took("first", `#1 "Ship?": Yes`)
+	for range 2 {
+		if err := os.WriteFile(path, stays, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		took("the file still there", "")
+	}
+	if err := os.WriteFile(path, stays, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddPendingNote(sock, boss, Answer(1, "Ship?", "Yes")); err != nil {
+		t.Fatal(err)
+	}
+	took("the same answer given again", `#1 "Ship?": Yes`)
+	for range 2 {
+		if err := writeJSON(path, []Note{Answer(1, "Ship?", "Yes")}); err != nil {
+			t.Fatal(err)
+		}
+		took("an older dev's", `#1 "Ship?": Yes`)
 	}
 }

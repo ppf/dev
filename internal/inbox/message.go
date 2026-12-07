@@ -434,7 +434,7 @@ var inURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+\b`)
 
 // Fate is what became of a note sent to a boss.
 type Fate struct {
-	Queued  bool   // it reached the boss's inbox, also when delivering it failed: b's hooks and Watch do it later
+	Queued  bool   // it reached the boss's inbox, also when delivering it failed (b's hooks and Watch do it later) or it was Dropped
 	Waits   string // why it is still in the inbox, "" once given to the coordinator
 	Dropped string // the file that keeps it, when the inbox was full and dropped it at once
 }
@@ -443,7 +443,7 @@ type Fate struct {
 func (f Fate) Receipt(said, boss string) string {
 	switch {
 	case f.Dropped != "":
-		return fmt.Sprintf("not in %s's inbox, which is full: kept in %s, which its next batch names (don't resend)", boss, shown(f.Dropped))
+		return fmt.Sprintf("not in %s's inbox, which is full: kept in %s, and its next batch says notes were dropped (don't resend)", boss, shown(f.Dropped))
 	case f.Waits != "":
 		return said + " (" + f.Waits + ")"
 	}
@@ -471,7 +471,7 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
-		case collecting:
+		case collecting && s.InFlight == nil:
 			f.Waits = "goes out within a minute"
 		default:
 			f.Waits = "in its inbox, not read yet"
@@ -495,8 +495,11 @@ func (b Boss) flush(c *tmux.Client, clk control.Clock) (collecting bool, err err
 
 // Answer is the note telling a boss the user answered its item id, question text, with answer.
 func Answer(id int, text, answer string) Note {
-	return Note{Kind: Answered, Text: fmt.Sprintf(`#%d "%s": %s`, id, text, answer), Key: "answer " + strconv.Itoa(id)}
+	return Note{Kind: Answered, Text: answerPrefix(id, text) + ": " + answer, Key: "answer " + strconv.Itoa(id)}
 }
+
+// answerPrefix starts the text of every Answered note of item id, text.
+func answerPrefix(id int, text string) string { return fmt.Sprintf(`#%d "%s"`, id, text) }
 
 // AnswerVia is Answer relayed by the Manager from the user's words, which it quotes.
 func AnswerVia(id int, text, answer, words string) Note {
@@ -675,7 +678,7 @@ func UserDoing(boss string, id int, text, doing string, stop, closed bool) Note 
 // WithdrawTicked drops the queued notes that the user is on an item (UserDoing) once that item is no longer open, or,
 // for one saying the user is on it, no longer the user's marked doing (another item took its number). item is open item
 // id of boss's list, and whether the user is on it. A lookup that fails keeps its note. Those of a Codex batch about to
-// be queued again go too, its text following.
+// be queued again go too, its text following; one left with none that wakes the coordinator waits in the inbox again.
 func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, err error)) error {
 	s, err := b.read()
 	if err != nil {
@@ -706,7 +709,7 @@ func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, er
 			s.Notes = slices.DeleteFunc(s.Notes, gone)
 			if f := s.InFlight; f != nil && f.Resend && slices.ContainsFunc(f.Notes, gone) {
 				f.Notes = slices.DeleteFunc(f.Notes, gone)
-				if len(f.Notes) == 0 {
+				if !slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
 					s.abandon(f)
 					s.restore(f.batch())
 					s.InFlight = nil

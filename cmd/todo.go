@@ -688,7 +688,7 @@ receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)"
 user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
 instead. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
-answer. Answered other than via manager, a boss under a boss tells the one above ("ask answered").
+answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered").
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
 its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
 reversible and inside what the user agreed), never a hand-on question. The answer names that option as the manager
@@ -768,7 +768,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			} else {
 				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
 			}
-			s, it, b, pane, err := answerTickStoreChecked(c, name, id, question, args[2], where, before, claim, expect)
+			a, err := answerTick(c, name, id, question, args[2], where, before, claim, expect)
 			var already todo.Answered
 			if said != nil && errors.As(err, &already) && already.Same {
 				// The user answered it elsewhere while the manager's question was up, the same way
@@ -778,15 +778,15 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			if err != nil {
 				return err
 			}
+			it := a.item
 			note := inbox.Answer(it.ID, it.Text, it.Answer)
 			if said != nil {
 				note = inbox.AnswerVia(it.ID, it.Text, it.Answer, said.Text)
 			}
-			if err := issueHandOnIfNeeded(c, s, it, where, &note); err != nil {
-				_, _ = s.Reopen(it.ID, it.Text, time.Now())
-				return fmt.Errorf("#%d answered, failed to issue hand-on approval: %w", id, err)
+			if err := issueHandOnIfNeeded(c, a.store, it, where, &note); err != nil {
+				return a.takeBack(fmt.Errorf("issuing its hand-on approval: %w", err))
 			}
-			fate, err := placeAnswer(c, s, b, name, it, note)
+			fate, err := a.send(c, note)
 			switch {
 			case !fate.Queued:
 				return err
@@ -794,15 +794,15 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				// Answered all the same: a board shows a failed exit as an answer to give again
 				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
 			}
-			if said == nil && pane != "" {
-				tellAbove(c, pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })
+			if said == nil && a.pane != "" {
+				tellAbove(c, a.pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })
 			}
 			receipt := "sent to " + name
 			switch {
 			case said != nil:
 				// The manager's receipt: the boss has the pick, relay it no more
 				receipt = fate.Receipt("received by "+name, name)
-			case pane == "":
+			case a.pane == "":
 				receipt = fate.Receipt(receipt, name)
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "#%d answered, %s\n", id, receipt)

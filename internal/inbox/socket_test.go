@@ -467,6 +467,19 @@ func TestClaimPair(t *testing.T) {
 	if err := b.ClaimPair(*next); err == nil {
 		t.Error("giving back the prompt before freed the one alike")
 	}
+	// An older dev rewrote the inbox between the read and the claim, leaving out the prompt's number
+	if err := b.UnclaimPair(*next); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.update(func(s *state) error {
+		s.Prompts, s.Prompt.N = 0, 0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ClaimPair(*next); err != nil {
+		t.Errorf("ClaimPair after an older dev's write: %v", err)
+	}
 }
 
 // A lost batch put back inside a longer collect window waits it out like any notes.

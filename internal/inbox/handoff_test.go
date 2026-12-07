@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -199,5 +200,29 @@ func TestHandoffsPendingAndSession(t *testing.T) {
 	h.Session = "$1-200"
 	if _, ok, err := s.Reserve(h); err != nil || !ok {
 		t.Errorf("restarted under its name: %v, %v; want it to pass", ok, err)
+	}
+
+	// An older dev rewrote the record since, leaving out what it doesn't know: the send's end still finds it
+	h.Sum = TextSum("another")
+	for _, end := range []func(Handoff) error{s.Sent, s.Drop} {
+		sent, ok, err := s.Reserve(h)
+		if err != nil || !ok {
+			t.Fatalf("Reserve = %v, %v", ok, err)
+		}
+		all, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range all {
+			all[i].Session, all[i].Pending = "", false
+		}
+		if err := errors.Join(writeJSON(s.path, all), end(sent)); err != nil {
+			t.Fatal(err)
+		}
+		h.Sum = TextSum("a third")
+	}
+	h.Session = ""
+	if _, ok, err := s.Reserve(h); err != nil || !ok {
+		t.Errorf("after a send dropped under an older dev: %v, %v; want it to pass", ok, err)
 	}
 }

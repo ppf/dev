@@ -269,7 +269,7 @@ their plain command, once per message and boss (one order may name several), als
 outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
 "received by <boss>" once typed in its pane, without --wait adding that its start isn't checked; one of --kind question, pick or own whose text
-went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate, naming the boss's reply to it.`,
+went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate, naming the boss's reply when it was a message with one.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")

@@ -23,7 +23,7 @@ sent or recorded), counting the list block dev appends to a --kind work send: lo
 A send prints "sent to <boss>" (the manager's: "received by <boss>"), and in brackets why it still waits in the boss's inbox
 when it does, or that a full inbox dropped it and the file that keeps it; the manager's new message (or prompt) of --kind
 question, pick or own whose text went to the same boss within 10 minutes is refused as a duplicate, naming the boss's
-reply to it (a reply never is refused so).`, inbox.MaxMessage)
+reply when it gave one in that thread (a reply never is refused so).`, inbox.MaxMessage)
 
 func newAgentMessageCmd() *cobra.Command {
 	var fyi bool
@@ -173,12 +173,13 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 	}
 	var g *handOn
 	var block string
+	var at time.Time // the message's and its reservation's: the resend check looks for a message from then on
 	gate := func(boss string) (full string, err error) {
 		if g, err = gateHandOnWithApproval(c, kind, words, command, approvalID, boss, text); err != nil {
 			return "", err
 		}
 		if thread {
-			if err := g.reserve(text, time.Now()); err != nil {
+			if err := g.reserve(text, at); err != nil {
 				return "", err
 			}
 		}
@@ -186,6 +187,7 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 		return full, err
 	}
 	queued, err := send(out, c, func(s inbox.Messages, from string, now time.Time) (inbox.Msg, inbox.Boss, error) {
+		at = now
 		return post(s, from, now, gate)
 	}, func(to string) string { return g.receipt(to) })
 	if queued {
