@@ -40,8 +40,12 @@ const ctx = {
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
   matchMedia: () => ({ matches: false }),
-  fetch: async p => {
-    if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0 });
+  clear: undefined, reasons: [], posts: 0, lists: [],
+  onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
+  fetch: async (p, opts) => {
+    if (p === '/v1/manager/state') return res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
+    if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
+    if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
     if (p === '/v1/pair') {
       if (code === 'down') throw new TypeError('Failed to fetch');
       if (code === 'wrong') return res(401, { error: 'wrong code' });
@@ -53,7 +57,7 @@ const ctx = {
       if (ctx.limits === 'down') throw new TypeError('Failed to fetch');
       return Array.isArray(ctx.limits) ? res(200, ctx.limits) : res(ctx.limits, { error: 'x' });
     }
-    if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: [] });
+    if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
@@ -226,6 +230,89 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   asked = ctx.limitsAsked;
   await run('refreshAll(false)');
   check('a manager event asks for none', ctx.limitsAsked === asked);
+
+  // The clear: what is in its way, its steps, its end, and the box and cards off meanwhile
+  const panel = els['clear-panel'], panelText = () => textOf(panel);
+  const press = async text => {
+    const find = n => n?.tag === 'button' && textOf(n) === text ? n : (n?.children || []).map(find).find(Boolean);
+    const b = find(panel);
+    check('the panel has ' + text, !!b && !b.attrs.disabled && b.attrs.disabled !== '');
+    b?.on.click({ currentTarget: b });
+    await settle();
+  };
+  const offer = { id: 7, text: 'Clear the manager?', options: ['Clear it', 'Not now'], clear_offer: true };
+  ctx.lists = [{ boss: 'manager', items: [offer] }, { boss: 'boss-a', items: [{ id: 1, text: 'Merge?', options: ['Yes'] }] }];
+  await run('refreshAll(false)');
+  const card = i => els['questions-list'].children[i];
+  const off = i => card(i).children.find(c => c.className === 'opt-list').children.every(b => 'disabled' in b.attrs);
+  check('the button names the share', els['clear-btn'].hidden === false && els['clear-btn'].textContent === 'Clear context · 46%');
+  check('nothing shows before a press', panel.hidden === true && !off(0));
+  ctx.reasons = ['boss-atlas is working.', 'Notes wait in its inbox. It has to read them first.'];
+  els['clear-btn'].on.click();
+  check('a press checks first', panelText().includes('Checking if'));
+  await settle();
+  check('every reason shows', ctx.reasons.every(r => panelText().includes(r)) && panelText().includes('Can’t clear'));
+  ctx.reasons = [];
+  await run('checkClear()');
+  check('it asks before it runs', panelText().includes('Its context is 46% full and nothing is in the way') && ctx.posts === 0);
+  const started = ctx.onStart;
+  ctx.onStart = () => [423, { error: 'Not cleared: boss-b is working.' }];
+  await press('Clear it');
+  await run('checkClear()');
+  check('a refused start says why, over the next check too', panelText().includes('Not cleared: boss-b is working.'));
+  ctx.onStart = started;
+  await press('Clear it');
+  check('running shows its steps', ctx.posts === 2 && panelText().includes('Save its list, notes and a handoff: for ') && panelText().includes('Start a new conversation: next'));
+  check('no writing and no answers while it saves', els['msg-input'].disabled && els['send-btn'].disabled && els['clear-btn'].disabled && off(0) && off(1));
+  ctx.clear = { ...ctx.clear, step: 'proof', offer: 7, miss: 'key fact 4 not restated' };
+  await run('refreshAll(false)');
+  check('after the /clear other asks are on, the picked one not', off(0) && !off(1) && textOf(card(0)).includes('You picked “Clear it”') && panelText().includes('key fact 4'));
+  ctx.clear = { ...ctx.clear, offer: 0 };
+  await run('refreshAll(false)');
+  check('dev’s offer is off too when the button started it', off(0) && !off(1));
+  ctx.clear = { state: 'passed', step: 'proof', started: 100, ended: 400, facts: 12, handoff: '~/h.md', proof: '~/p.md' };
+  await run('refreshAll(false)');
+  check('its end shows with the paths', panelText().includes('It restated all 12 key facts') && panelText().includes('Proof: ~/p.md') && !els['msg-input'].disabled);
+  await press('Close');
+  await run('refreshAll(false)');
+  check('closed, it stays closed', panel.hidden === true);
+  ctx.clear = { state: 'failed', step: 'save', started: 500, ended: 600, reason: 'handoff still misses open item 28' };
+  await run('refreshAll(false)');
+  check('failed before the /clear', panelText().includes('Not cleared, the manager keeps its context') && panelText().includes('open item 28'));
+  await press('Try again');
+  check('try again checks again', panelText().includes('Clear the manager’s context?') && ctx.posts === 2);
+  await press('Not now');
+  check('not now keeps the last end', panelText().includes('open item 28'));
+  for (const [step, title] of [['clear', 'Not sure if the manager was cleared'], ['proof', 'Cleared, but its proof failed']]) {
+    ctx.clear = { state: 'failed', step, started: ctx.clear.started + 1, ended: 600, reason: 'x', prompt: 'PROVE ' + step };
+    await run('refreshAll(false)');
+    check('failed at ' + step, panelText().includes(title));
+    els['msg-input'].value = 'my draft';
+    await press('Put the proof prompt in the box');
+    check('the prompt goes after the draft', els['msg-input'].value === 'my draft\n\nPROVE ' + step);
+  }
+  ctx.offline = true;
+  await run('refreshAll(false)');
+  check('its end shows with the manager gone', panel.hidden === false && panelText().includes('Cleared, but its proof failed') && panelText().includes('isn’t running any more') && els['clear-btn'].hidden === true);
+  ctx.clear = { ...ctx.clear, step: 'save' };
+  await run('refreshAll(false)');
+  check('failed at the save with the manager gone', panelText().includes('Not cleared, and the manager isn’t running'));
+  ctx.offline = false;
+  ctx.clear = undefined;
+  await run('refreshAll(false)');
+  els['clear-btn'].on.click();
+  await settle();
+  check('a press opens the question', panelText().includes('nothing is in the way'));
+  ctx.offline = true;
+  await run('refreshAll(false)');
+  check('an open question goes with the manager', panel.hidden === true);
+  ctx.offline = false;
+  ctx.clear = undefined;
+  ctx.clearError = 'status.json: unexpected end';
+  await run('refreshAll(false)');
+  check('an unreadable status says so and leaves the button', panelText().includes('unexpected end') && els['clear-btn'].hidden === false && !els['clear-btn'].disabled);
+  ctx.clearError = undefined;
+  ctx.lists = [];
 
   ctx.boardDenied = true;
   await run('refreshAll(false)');

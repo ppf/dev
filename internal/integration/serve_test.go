@@ -109,6 +109,13 @@ func TestServeBoard(t *testing.T) {
 // startServe runs dev serve on a loopback port of s, as the user: the URL it prints and a paired browser's client.
 func startServe(t *testing.T, s *server, env ...string) (string, *http.Client) {
 	t.Helper()
+	url, srv := runServe(t, s, env...)
+	return url, pairedClient(t, filepath.Join(envValue(srv.Env, "XDG_STATE_HOME"), "dev", "serve"), url)
+}
+
+// runServe is startServe with no browser paired: the URL and the process.
+func runServe(t *testing.T, s *server, env ...string) (string, *exec.Cmd) {
+	t.Helper()
 	srv := exec.Command(devBin, "serve", "--addr", "127.0.0.1:0", "--awake=false")
 	srv.Env = s.scriptEnv(env...)
 	var stderr strings.Builder
@@ -129,7 +136,7 @@ func startServe(t *testing.T, s *server, env ...string) (string, *http.Client) {
 	if !strings.HasPrefix(url, "http://127.0.0.1:") {
 		t.Fatalf("❌ dev serve printed %q", line)
 	}
-	return url, pairedClient(t, filepath.Join(envValue(srv.Env, "XDG_STATE_HOME"), "dev", "serve"), url)
+	return url, srv
 }
 
 func pairedClient(t *testing.T, dir, url string) *http.Client {

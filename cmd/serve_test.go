@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
@@ -1259,6 +1260,25 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 	if res2 != res || calls != 1 {
 		t.Fatalf("idempotent send = %+v, calls=%d", res2, calls)
+	}
+
+	// While the manager is cleared a delivered message's retry keeps its result; a new one is refused and can go later.
+	lock, err := bossclear.Lock(sidebar.Manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bossclear.Begin(bossclear.Boss{Pane: bossclear.Pane{Session: sidebar.Manager}}, 0, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status"); err != nil || res3 != res {
+		t.Errorf("retry while cleared = %+v, %v", res3, err)
+	}
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello"); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
+		t.Errorf("new message while cleared = %v, calls=%d, want 423", err, calls)
+	}
+	_ = lock.Close()
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello"); err != nil || calls != 2 {
+		t.Errorf("sent again after the clear = %v, calls=%d", err, calls)
 	}
 
 	// Offline manager returns 404.

@@ -54,13 +54,20 @@ type Config struct {
 	ManagerSend     func(clientMsgID, text string) (ManagerSendResult, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
+	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
+	ManagerClear func() error
+	ClearCheck   func() (ClearCheck, error)
+	// ClearPick starts that clear when an answer picks it on dev's own offer, from the board page too, started false for
+	// any other answer; refused unless may: ManagerSendGuard lets the request through. While a clear runs any answer to
+	// that offer is refused. nil: no answer does.
+	ClearPick func(boss string, id int, question, answer string, may bool) (started bool, err error)
 	// Guard wraps every /v1 call but health, pair, and manager routes. Required.
 	Guard func(http.Handler) http.Handler
 	// ManagerGuard wraps read-only /v1/manager/* routes; defaults to Guard when nil.
 	ManagerGuard func(http.Handler) http.Handler
 	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
 	DialogsGuard func(http.Handler) http.Handler
-	// ManagerSendGuard wraps POST /v1/manager/send; defaults to ManagerGuard (or Guard) when nil.
+	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
 	Pair http.Handler
@@ -86,6 +93,7 @@ func Handler(cfg Config) http.Handler {
 	if sendGuard == nil {
 		sendGuard = mgrGuard
 	}
+	cfg.ManagerSendGuard = sendGuard // before a route below copies cfg
 
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
 	mux.Handle("GET /v1/events", cfg.Guard(cfg.events()))
@@ -95,6 +103,8 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
+	mux.Handle("GET /v1/manager/clear", sendGuard(http.HandlerFunc(cfg.clearCheck)))
+	mux.Handle("POST /v1/manager/clear", sendGuard(fromPage(http.HandlerFunc(cfg.managerClear))))
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
 	mux.Handle("POST /v1/done", cfg.Guard(fromPage(http.HandlerFunc(cfg.done))))
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
@@ -433,6 +443,46 @@ func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, res)
+}
+
+func (cfg Config) clearCheck(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ClearCheck == nil {
+		writeError(w, http.StatusNotImplemented, "manager clear is not configured")
+		return
+	}
+	check, err := cfg.ClearCheck()
+	if err != nil {
+		act(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, check)
+}
+
+// managerClear starts the one fixed clear: nothing of the request goes into it.
+func (cfg Config) managerClear(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ManagerClear == nil {
+		writeError(w, http.StatusNotImplemented, "manager clear is not configured")
+		return
+	}
+	act(w, cfg.ManagerClear())
+}
+
+// clearPicked answers r when its answer picks the manager's clear or ClearPick refuses it, reporting it done.
+func (cfg Config) clearPicked(w http.ResponseWriter, r *http.Request, boss string, id int, question, answer string) bool {
+	if cfg.ClearPick == nil {
+		return false
+	}
+	started, err := cfg.ClearPick(boss, id, question, answer, passes(cfg.ManagerSendGuard, r))
+	switch {
+	case err != nil:
+		act(w, err)
+	case started:
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "clearing": true})
+	default:
+		return false
+	}
+	return true
 }
 
 func errorAsRefused(err error, out *Refused) bool {

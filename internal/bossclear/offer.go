@@ -61,12 +61,13 @@ type offerRow struct {
 	OfferedAt       string `tmux:"@dev_clear_offered_at"` // OptOfferedAt
 	Checked         string `tmux:"@dev_clear_checked"`    // OptChecked
 	Created         string `tmux:"session_created"`
+	Conversation    string `tmux:"@agent_session"`
 }
 
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
 // has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up) and Check passes without --force: a note to the
 // manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run dev agent clear from a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
+// shows (they run it from a paired web page or a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
 // its manager for a close instead, once it has rested IdleLimit, whatever its context share or agent; its early clear
 // waits for that. One offered a close that then would be refused (a new ask) is still offered its clear.
 // None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
@@ -191,10 +192,10 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.CloseIt, Key: inbox.CloseIt + "\x00" + r.Since,
 			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + " --if-free " + stretch(r.Created, r.Prompts) + ")"}, now)
 	case manager:
-		err = offerUser(c, r.Pane, clearText(idle, *b.Context), now)
+		err = offerUser(c, r.Pane, fmt.Sprintf("idle %s, context %d%%", inbox.Span(idle), *b.Context), now)
 	default:
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.ClearIt, Key: inbox.ClearIt + "\x00" + r.Since,
-			Text: clearText(idle, *b.Context) + ": clear it? (dev agent clear " + r.Session + ", in the background)"}, now)
+			Text: fmt.Sprintf("idle %s, no worker running, context %d%%: clear it? (dev agent clear %s, in the background)", inbox.Span(idle), *b.Context, r.Session)}, now)
 	}
 	if err != nil {
 		return err
@@ -211,11 +212,6 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		return err
 	}
 	return inbox.Deliver(c, clk, m)
-}
-
-// clearText is why a clear is offered.
-func clearText(idle time.Duration, context int) string {
-	return fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), context)
 }
 
 // stretch is the token a close offer names a boss's idle stretch by: its session's creation time, as a boss started
@@ -348,12 +344,26 @@ func hasOpenAsk(c *tmux.Client, a control.Agent, now time.Time) (bool, error) {
 	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 && !it.Quiet }), nil
 }
 
-// offerOptions are OfferQuestion's options: with its text, they tell dev's offer from an ask someone wrote alike.
-var offerOptions = []string{"Clear it | you run dev agent clear manager in a plain shell (Recommended)", "Not now | the manager keeps its context"}
+const clearIt = "Clear it"
 
-// isOffer reports it is dev's open offer on the manager's list.
+var offerOptions = []string{clearIt + " | it saves first, takes a few minutes (Recommended)", "Not now | the manager keeps its context"}
+
+// oldOfferOptions are those up to v0.122: an offer open over the update has them, and no Item.ClearOffer.
+var oldOfferOptions = []string{"Clear it | you run dev agent clear manager in a plain shell (Recommended)", "Not now | the manager keeps its context"}
+
+// isOffer reports it is dev's open offer on the manager's list, an older dev's told by its words.
 func isOffer(it todo.Shown) bool {
-	return !it.Done && it.Text == OfferQuestion && slices.Equal(it.Options, offerOptions)
+	return !it.Done && (it.ClearOffer || it.Text == OfferQuestion && slices.Equal(it.Options, oldOfferOptions))
+}
+
+// PicksClear reports answer to it, an item of the manager's list, as the pick that clears the manager: dev's own offer
+// only (Item.ClearOffer), whatever another ask says.
+func PicksClear(it todo.Shown, answer string) bool {
+	if it.Done || !it.ClearOffer {
+		return false
+	}
+	pick, err := todo.Pick(it.Options, answer)
+	return err == nil && pick == clearIt
 }
 
 // Withdrawn is the Result of an offer dev withdrew: its stretch ended, so its numbers no longer hold.
@@ -362,10 +372,14 @@ const Withdrawn = "withdrawn by dev: the manager worked on"
 // withdrawOffer withdraws dev's open offer on the manager's list (r its coordinator) once the idle stretch it was put
 // in ended: the manager's state changed since (@agent_since), or its session is newer than the offer; not while the
 // manager has it up in its dialog or the user's pick on it waits to be relayed, nor while a clear runs (its end answers
-// it: answerOffer). The next stretch may offer
+// it: settleOffer), nor after one that failed and left the manager its conversation. The next stretch may offer
 // anew, with its own numbers.
 func withdrawOffer(c *tmux.Client, r offerRow, now time.Time) error {
 	if held, err := inbox.ClearHeld(c, r.Pane); held || err != nil {
+		return err
+	}
+	last, err := ReadStatus(r.Session)
+	if err != nil || last != nil && last.State == Running {
 		return err
 	}
 	since, err := unixOr0(r.Since)
@@ -388,7 +402,17 @@ func withdrawOffer(c *tmux.Client, r offerRow, now time.Time) error {
 	var picked bool
 	read := false
 	for _, it := range l.Items {
-		if !isOffer(it) || since < it.Added && created <= it.Added {
+		if !isOffer(it) {
+			continue
+		}
+		if failedOn(last, it) && last.Conversation != "" && last.Conversation == r.Conversation {
+			// A clear whose process is gone couldn't say why itself
+			if err := keepOffer(s, it, *last, now); err != nil {
+				return err
+			}
+			continue
+		}
+		if since < it.Added && created <= it.Added {
 			continue
 		}
 		if !read {
@@ -408,6 +432,12 @@ func withdrawOffer(c *tmux.Client, r offerRow, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// failedOn reports last, the manager's latest clear, as one that failed with offer it open and cleared nothing dev saw.
+func failedOn(last *Status, it todo.Shown) bool {
+	// Created: the save may have the manager replace its details, with a new Added
+	return last != nil && last.Kept() && last.Started >= cmp.Or(it.Created, it.Added)
 }
 
 // pickOwed reports the user's latest pick in the manager (pane) unrelayed and answering OfferQuestion: its relay
@@ -433,7 +463,8 @@ func unixOr0(v string) (int64, error) {
 	return strconv.ParseInt(v, 10, 64)
 }
 
-// offerUser puts OfferQuestion on the list of the manager's pane for the user, with why (text), unless it is open still.
+// offerUser puts OfferQuestion on the list of the manager's pane for the user, with why (text), unless it is open still;
+// one a clear failed on gives way to it.
 func offerUser(c *tmux.Client, pane, text string, now time.Time) error {
 	s, err := todo.ForPane(c, pane)
 	if err != nil {
@@ -443,36 +474,82 @@ func offerUser(c *tmux.Client, pane, text string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(l.Items, isOffer) {
-		return nil
-	}
-	_, err = s.Add(todo.Item{
-		Text:    OfferQuestion,
-		Options: offerOptions,
-		Context: []string{text, "In a plain shell (not a Claude session): dev agent clear manager; it takes minutes"},
-		Details: "dev offers this once per idle stretch (" + text + "). The clear saves a handoff, clears " +
-			"its context and checks a proof (dev agent clear --help); the manager never clears itself, so you run it. " +
-			"Done when you cleared it or picked Not now.",
-	}, now)
-	return err
-}
-
-// answerOffer answers the open OfferQuestion on the manager's list (pane's) with "Clear it": the user just cleared it.
-func answerOffer(c *tmux.Client, pane string, now time.Time) error {
-	s, err := todo.ForPane(c, pane)
-	if err != nil {
-		return err
-	}
-	l, err := s.Read(now)
+	last, err := ReadStatus(sidebar.Manager)
 	if err != nil {
 		return err
 	}
 	for _, it := range l.Items {
-		if isOffer(it) {
-			if _, err := s.Answer(it.ID, OfferQuestion, "Clear it", 0, now); err != nil {
-				return err
-			}
+		if !isOffer(it) {
+			continue
+		}
+		if !failedOn(last, it) {
+			return nil
+		}
+		if err := s.Withdraw(it.ID, it.Text, "offered again by dev", now); err != nil {
+			return err
+		}
+	}
+	_, err = s.Add(todo.Item{
+		Text:    OfferQuestion,
+		Options: offerOptions,
+		Context: []string{text, "A web page paired for the manager runs it. Elsewhere: dev agent clear manager in a shell"},
+		Details: "dev offers this once per idle stretch (" + text + "). The clear saves a handoff, clears " +
+			"its context and checks a proof (dev agent clear --help); the manager never clears itself, so you run it: " +
+			"the pick or Clear context on a web page paired for the manager, or dev agent clear manager in a plain shell. Done when you cleared it or picked Not now.",
+		ClearOffer: true,
+	}, now)
+	return err
+}
+
+// settleOffer settles dev's open offer on the manager's list (pane's) once its clear ended as s: passed, it is answered
+// "Clear it"; cleared without its proof, ticked saying so, as a second clear would be refused; else it stays open with
+// the reason in its context.
+func settleOffer(c *tmux.Client, pane string, s Status, now time.Time) error {
+	list, err := todo.ForPane(c, pane)
+	if err != nil {
+		return err
+	}
+	l, err := list.Read(now)
+	if err != nil {
+		return err
+	}
+	for _, it := range l.Items {
+		if !isOffer(it) {
+			continue
+		}
+		switch {
+		case s.State == Passed:
+			_, err = list.Answer(it.ID, it.Text, clearIt, 0, now)
+		case !s.Kept():
+			err = list.Withdraw(it.ID, it.Text, "cleared, proof failed", now)
+		default:
+			err = keepOffer(list, it, s, now)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// keepOffer puts why clear s failed in the place of offer it's first context line, whose numbers are old.
+func keepOffer(list todo.Store, it todo.Shown, s Status, now time.Time) error {
+	why := "Not cleared: "
+	if s.Step == StepClear {
+		why = "Not sure if it was cleared: "
+	}
+	context := append([]string{short(why + s.Reason)}, it.Context[min(1, len(it.Context)):]...)
+	if slices.Equal(context, it.Context) {
+		return nil
+	}
+	return list.SetContext(it.ID, it.Text, context, now)
+}
+
+// short is s on one line of at most 200 characters.
+func short(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > 200 {
+		return string(r[:199]) + "…"
+	}
+	return string(r)
 }

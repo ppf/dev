@@ -19,19 +19,20 @@ import (
 // $STUB_DIR/start-<n>.json, transcript $STUB_DIR/s<n>.jsonl), an empty input box drawn before each SessionStart and
 // turn-end hook, and the files dev asks for copied from $STUB_DIR: save.md as the handoff, fix.md on a handoff fix,
 // proof.md as the proof, proof-fix.md on a proof fix (a missing source writes nothing); with $STUB_DIR/noclear there
-// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late. On the save prompt it runs $STUB_DIR/on-save if there; with $STUB_DIR/decide there, a turn ends
-// on a permission prompt.
+// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late. On the save prompt it runs $STUB_DIR/on-save if there, on the proof prompt on-proof; with $STUB_DIR/decide there, a turn ends
+// on a permission prompt. $STUB_DIR/given collects all it is given: prompts and its hooks' output.
 func clearStub(t *testing.T, dir string) string {
 	t.Helper()
 	dev := shellQuote(devBin)
 	return filepath.Join(writeStubs(t, dir, `n=0
 box() { printf '────────────────────\n❯ \n────────────────────\n'; }
-hook() { printf '{"hook_event_name":"%s","source":"%s","notification_type":"%s","session_id":"s%s","transcript_path":"%s/s%s.jsonl"}' "$2" "$3" "$4" "$n" "$STUB_DIR" "$n" | `+dev+` state "$1" > "$STUB_DIR/$2-$n.json"; }
+hook() { printf '{"hook_event_name":"%s","source":"%s","notification_type":"%s","session_id":"s%s","transcript_path":"%s/s%s.jsonl"}' "$2" "$3" "$4" "$n" "$STUB_DIR" "$n" | `+dev+` state "$1" > "$STUB_DIR/$2-$n.json"; cat "$STUB_DIR/$2-$n.json" >> "$STUB_DIR/given"; }
 put() { f=$(printf '%s' "$line" | sed "s/$1/\\1/"); [ -f "$STUB_DIR/$2" ] && cp "$STUB_DIR/$2" "$f"; }
 stty -icanon 2>/dev/null
 box
 hook idle SessionStart startup
 while IFS= read -r line; do
+	printf '%s\n' "$line" >> "$STUB_DIR/given"
 	if [ "$line" = /clear ] && [ -f "$STUB_DIR/noclear" ]; then
 		box
 		continue
@@ -51,7 +52,9 @@ while IFS= read -r line; do
 		[ -x "$STUB_DIR/on-save" ] && "$STUB_DIR/on-save" ;;
 	*"fails dev's check"*) put '.*Your handoff \([^ ]*\) fails.*' fix.md ;;
 	*"Your proof "*) put '.*Your proof \([^ ]*\) misses.*' proof-fix.md ;;
-	*"Before touching any worker"*) put '.*Before touching any worker, write \([^ ]*\) with.*' proof.md ;;
+	*"Before touching any worker"*)
+		put '.*Before touching any worker, write \([^ ]*\) with.*' proof.md
+		[ -x "$STUB_DIR/on-proof" ] && "$STUB_DIR/on-proof" ;;
 	esac
 	box
 	if [ -f "$STUB_DIR/decide" ]; then
@@ -284,6 +287,9 @@ func TestAgentClear(t *testing.T) {
 		write(dir, "save.md", handoff(dir))
 		write(dir, "noclear", "")
 		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-stuck", "s0", "/clear: ", "shows a fresh conversation", "the proof prompt to send by hand first")
+		if s, err := bossclear.ReadStatus("boss-stuck"); err != nil || s.State != bossclear.Failed || s.Step != bossclear.StepClear || s.Prompt == "" {
+			t.Errorf("❌ its status = %+v, %v", s, err)
+		}
 	})
 	t.Run("proof misses twice: cleared, paths and the proof prompt printed", func(t *testing.T) {
 		_, dir := boss("boss-lax")
