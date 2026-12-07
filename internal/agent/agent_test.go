@@ -243,6 +243,22 @@ func TestResumeCommand(t *testing.T) {
 	}
 }
 
+func TestTrusted(t *testing.T) {
+	for _, tt := range []struct{ stateCmd, command, want string }{
+		{"2.1.0", "2.1.0", Working},
+		{"codex", "codex", Working},
+		{"agy", "agy", Working},
+		{"2.1.0", "zsh", ""},
+		{"", "", ""},
+		{"grok", "grok", ""}, // left by an older dev state
+		{"grok-1.0.62-mac", "grok-1.0.62-mac", ""},
+	} {
+		if got := Trusted(Working, tt.stateCmd, tt.command); got != tt.want {
+			t.Errorf("Trusted(%q, %q) = %q, want %q", tt.stateCmd, tt.command, got, tt.want)
+		}
+	}
+}
+
 func TestDetect(t *testing.T) {
 	claude := Pane{Window: 1, ID: "%2", Command: "2.1.3", State: Waiting, StateCmd: "2.1.3"}
 	tests := []struct {

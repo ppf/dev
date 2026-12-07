@@ -633,7 +633,7 @@ var now = time.Now
 
 // Trusted is state when the process that recorded it (stateCmd) still runs in the pane, else "".
 func Trusted(state, stateCmd, command string) string {
-	if stateCmd == "" || stateCmd != command {
+	if stateCmd == "" || stateCmd != command || isGrok(command) {
 		return ""
 	}
 	return state
@@ -989,8 +989,12 @@ func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
 
 // ClaudeCommand excludes other agents from Claude screen reading and hook state.
 func ClaudeCommand(command string) bool {
-	// Older state hooks could mark a running Grok pane with @agent_cmd.
-	return !isCodex(command) && !AgyCommand(command) && command != "grok" && !strings.HasPrefix(command, "grok-")
+	return !isCodex(command) && !AgyCommand(command) && !isGrok(command)
+}
+
+// isGrok matches a pane dev treats as plain: an older dev state may have left hook state on it.
+func isGrok(command string) bool {
+	return command == "grok" || strings.HasPrefix(command, "grok-")
 }
 
 // AgyCommand reports a pane running agy, Antigravity's CLI.

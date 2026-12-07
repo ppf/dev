@@ -141,7 +141,7 @@ func TestRemovedAgentConfig(t *testing.T) {
 	for _, tt := range []struct {
 		name, setting, want string
 	}{
-		{"agents", `agents = ["grok"]`, `unknown agent "grok" in the project's agents entry, want codex, agy`},
+		{"agents", `agents = ["grok"]`, `unknown agent "grok" in the project's agents entry in projects.toml, want codex, agy`},
 		{"models", "[project.models]\ngrok = [\"grok-4.7\"]", `unknown agent "grok" in allowed models, want claude, codex, agy`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -83,7 +83,7 @@ func Allowed(agents []string) ([]string, error) {
 		case strings.HasSuffix(a, ":drafts"):
 			return nil, fmt.Errorf("agents entry %q: drafts mode isn't in dev yet (it needs read isolation); leave %s out", a, strings.TrimSuffix(a, ":drafts"))
 		case !slices.Contains(known, a):
-			return nil, fmt.Errorf("unknown agent %q in the project's agents entry, want %s", a, strings.Join(known[1:], ", "))
+			return nil, fmt.Errorf("unknown agent %q in the project's agents entry in projects.toml, want %s", a, strings.Join(known[1:], ", "))
 		case !slices.Contains(allowed, a):
 			allowed = append(allowed, a)
 		}

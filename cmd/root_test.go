@@ -296,17 +296,19 @@ func TestImportDefaultSource(t *testing.T) {
 	}
 }
 
-func TestStateIgnoresGrokHook(t *testing.T) {
+func TestHooksIgnoreGrok(t *testing.T) {
 	t.Setenv("GROK_HOOK_EVENT", "Stop")
 	t.Setenv("TMUX_PANE", "%1")
-	var out, errOut bytes.Buffer
-	cmd := newStateCmd()
-	cmd.SetArgs([]string{"idle"})
-	cmd.SetIn(iotest.ErrReader(errors.New("hook stdin was read")))
-	cmd.SetOut(&out)
-	cmd.SetErr(&errOut)
-	if err := cmd.Execute(); err != nil || out.Len() != 0 || errOut.Len() != 0 {
-		t.Errorf("legacy hook = %v, stdout %q, stderr %q, want silent success", err, out.String(), errOut.String())
+	for _, args := range [][]string{{"state", "idle"}, {"question"}} {
+		var out, errOut bytes.Buffer
+		cmd := newRootCmd()
+		cmd.SetArgs(args)
+		cmd.SetIn(iotest.ErrReader(errors.New("hook stdin was read")))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		if err := cmd.Execute(); err != nil || out.Len() != 0 || errOut.Len() != 0 {
+			t.Errorf("dev %q = %v, stdout %q, stderr %q, want silent success", args, err, out.String(), errOut.String())
+		}
 	}
 }
 

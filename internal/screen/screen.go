@@ -185,7 +185,7 @@ var (
 	spinner = regexp.MustCompile(`^[·✢✳✶✻✽*]\s+[^…]+…|^⎿\s+Tip:`)
 	// ticking is what changes on its own in other lines: elapsed times ("59s", then "1m 0s"), clocks (not a
 	// file.go:12:34 position), token counts, costs, and a braille spinner's frame.
-	ticking = regexp.MustCompile(`^[\x{2800}-\x{28FF}]|\b\d+(\.\d+)?(ms|[hms])(\s+\d+(\.\d+)?(ms|[hms]))*\b|(^|[\s(])\d{1,2}:\d\d(:\d\d)?(\s?[AP]M)?\b|[↑↓]\s*[\d.,]+k?\s+tokens|[⇡⇣][\d.,]+k?|\$\d+(\.\d+)?`)
+	ticking = regexp.MustCompile(`^[\x{2800}-\x{28FF}]|\b\d+(\.\d+)?(ms|[hms])(\s+\d+(\.\d+)?(ms|[hms]))*\b|(^|[\s(])\d{1,2}:\d\d(:\d\d)?(\s?[AP]M)?\b|[↑↓]\s*[\d.,]+k?\s+tokens|\$\d+(\.\d+)?`)
 )
 
 // Snapshot is a captured screen without what changes while nothing happens: Claude's input box with the
