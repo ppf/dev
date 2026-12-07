@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ppf/dev/internal/config"
 )
@@ -32,6 +33,7 @@ type UserSendRecord struct {
 	TextSHA256     string `json:"text_sha256"`
 	TextSum        string `json:"text_sum"`
 	NormSum        string `json:"norm_sum,omitempty"`
+	PictureSum     string `json:"picture_sum,omitempty"`
 	Via            string `json:"via"`
 	State          string `json:"state"`
 	At             int64  `json:"at"`
@@ -41,6 +43,16 @@ type UserSendRecord struct {
 func NormalizeUserText(s string) string {
 	cleaned := imageMarker.ReplaceAllString(pasted.ReplaceAllString(s, " "), " ")
 	return TextSum(cleaned)
+}
+
+// picturePasteSum ignores the quotes, escapes and separators Claude removes when pasting image paths.
+func picturePasteSum(text string) string {
+	return TextSum(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || strings.ContainsRune("\"'\\", r) {
+			return -1
+		}
+		return r
+	}, text))
 }
 
 func userSendsPath(socket string) (string, error) {
@@ -105,6 +117,7 @@ func BeginUserSend(socket, clientMsgID, conversationID, text, via string, now ti
 		TextSHA256:     exact,
 		TextSum:        TextSum(text),
 		NormSum:        NormalizeUserText(text),
+		PictureSum:     picturePasteSum(text),
 		Via:            via,
 		State:          UserSendQueued,
 		At:             now.Unix(),
@@ -146,6 +159,10 @@ func FinishUserSend(socket, clientMsgID, state string, remove bool) error {
 // IsAppUserSend reports whether text matches a non-terminal app/web composer send in the same conversation so typed
 // --go/--command gates require an explicit hand_on card rather than trusting pasted composer prompts.
 func IsAppUserSend(socket, conversationID, text string) (bool, error) {
+	return isAppUserSend(socket, conversationID, text, nil, true)
+}
+
+func isAppUserSend(socket, conversationID, text string, picturePaths []string, matchNormalized bool) (bool, error) {
 	p, err := userSendsPath(socket)
 	if err != nil {
 		return false, err
@@ -162,11 +179,18 @@ func IsAppUserSend(socket, conversationID, text string) (bool, error) {
 	exact := ExactSum(text)
 	collapsed := TextSum(text)
 	norm := NormalizeUserText(text)
+	joinedPaths := strings.Join(picturePaths, "\n")
+	pictures, oldPictures := picturePasteSum(joinedPaths), TextSum(joinedPaths)
 	for _, r := range slices.Backward(all) {
 		if conversationID != "" && r.ConversationID != "" && r.ConversationID != conversationID {
 			continue
 		}
-		if r.TextSHA256 == exact || r.TextSum == collapsed || (norm != "" && r.NormSum == norm) {
+		switch {
+		case r.TextSHA256 == exact || r.TextSum == collapsed:
+			return true, nil
+		case matchNormalized && r.NormSum == norm:
+			return true, nil
+		case len(picturePaths) != 0 && (r.PictureSum == pictures || r.TextSum == oldPictures):
 			return true, nil
 		}
 	}

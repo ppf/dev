@@ -221,6 +221,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	"`dev agent prompt boss-<project> --kind <kind> \"...\"`" + `, check it with dev agent read or get. A feature request goes to its boss as the user's own words plus "contract first"; don't scope it yourself. ` +
 	`A brief of work, in the hand-on question too, starts with the user's own words, quoted; every line of yours (an addition, "contract first", context, anything they didn't say) goes below them under its own heading "` + OwnLines + `". ` +
 	`On every --kind work send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no "no conflict" line of your own, cite dev's block. ` +
+	`For a picture-only chat or mail message from someone awaiting the user's reply, use dev agent prompt <boss> --kind work --screenshot and show the draft. Ask if the project or person is unclear. Handle sent messages and facts as usual. Sending requires the user's explicit "send". ` +
 	`A boss opens a mockup an ask needs in Chrome itself; an ask you relay that says "opened in Chrome" is not opened again. ` +
 	`Before handing on the user's own new idea or request for project work (not a pick, an answer, a dev command or a plain command), ` +
 	`assess it in a few lines: sound or not, pros, cons, what it conflicts with or makes stale on the bosses' lists, what ` +

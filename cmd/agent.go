@@ -19,6 +19,7 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/bossclear"
@@ -237,7 +238,7 @@ func typeInto(c *tmux.Client, target string) (control.Agent, error) {
 const typedOnly = " (typed in its pane, start not checked)"
 
 func newAgentPromptCmd() *cobra.Command {
-	var wait bool
+	var wait, screenshot bool
 	var kind, words, command, approvalID string
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
@@ -266,7 +267,9 @@ turn when the newer ones are theirs, typed, only lack the words and take nothing
 (by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a
 pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
-outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief. dev appends the boss's list state (open asks, in progress)
+outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief.
+With --screenshot, dev uses the user's latest picture-only message once for a draft, supplying the order and image paths.
+Text arguments or stdin supply manager context. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
 "received by <boss>" once typed in its pane, without --wait adding that its start isn't checked; one of --kind question, pick or own whose text
 went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate, naming the boss's reply when it was a message with one.`,
@@ -274,7 +277,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
 			noBrief := false
-			if len(args) == 1 {
+			if len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd()))) {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err
@@ -290,7 +293,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err != nil {
 				return err
 			}
-			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text)
+			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text, screenshot)
 			if err != nil {
 				return err
 			}
@@ -348,6 +351,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().BoolVar(&screenshot, "screenshot", false, screenshotHelp)
 	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	cmd.Flags().DurationVar(&stall, "stall", 10*time.Second, "with --wait: give up when the prompt isn't picked up within this")
 	cmd.Flags().DurationVar(&timeout, "timeout", 5*time.Minute, "with --wait: give up after this")

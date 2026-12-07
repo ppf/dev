@@ -23,33 +23,40 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only on the user's \"Hand it on\" pick of a question whose first line starts \"Hand on to <target>\" and that holds the brief's first line as a line of its own, or with --go or --command), question (state or a fact), pick (a follow-up to a relayed pick) or own (its easy decision)"
+const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only on the user's \"Hand it on\" pick of a question whose first line starts \"Hand on to <target>\" and that holds the brief's first line as a line of its own, or with --approval, --go, --command or --screenshot), question (state or a fact), pick (a follow-up to a relayed pick) or own (its easy decision)"
 
 const goHelp = "with --kind work: the user's words, quoted, from their latest message here (or an earlier one of that turn, see dev agent prompt --help), typed by them (not an inbox batch, another session's or a plugin's prompt, pasted text or a pick) and not used for a send before; recorded as a typed go"
 
 const commandHelp = "with --kind work: the user's plain command, quoted, from their latest message here, as --go checks it and holding no \"?\" outside a URL, once per boss; recorded as a command"
 
+const screenshotHelp = "with --kind work: draft a reply from the user's latest picture-only message, once; text arguments are manager context"
+
+const screenshotOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing."
+
 // handOn is a send from the manager's pane to a boss, let through by gateHandOn; nil for any other pane.
 type handOn struct {
-	store      inbox.Handoffs
-	messages   inbox.Messages
-	h          inbox.Handoff
-	box        inbox.Box
-	pick       *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
-	typed      *inbox.Go     // or the user's typed go or command claimed for it
-	approvalID string        // or non-blocking HandOn approval id claimed for it
-	reserved   bool          // h is recorded already, by reserve
+	store           inbox.Handoffs
+	messages        inbox.Messages
+	h               inbox.Handoff
+	box             inbox.Box
+	pick            *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
+	typed           *inbox.Go     // or the user's typed go or command claimed for it
+	approvalID      string        // or non-blocking HandOn approval id claimed for it
+	reserved        bool          // h is recorded already, by reserve
+	screenshotBrief string
 }
 
-// gateHandOn needs kind only in the manager's pane (nil handOn elsewhere); KindWork passes only on a matching HandItOn
-// pick, or with words (--go) or command (--command) on the user's latest message typed by them holding them, which it
-// claims.
+// gateHandOn applies the manager's hand-on gate without an approval ID or screenshot.
 func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handOn, error) {
-	return gateHandOnWithApproval(c, kind, words, command, "", boss, text)
+	return gateHandOnWithApproval(c, kind, words, command, "", boss, text, false)
 }
 
-func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, boss, text string) (*handOn, error) {
+func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, boss, text string, screenshot bool) (*handOn, error) {
 	switch {
+	case screenshot && kind != inbox.KindWork:
+		return nil, errors.New("--screenshot goes with --kind work")
+	case screenshot && (words != "" || command != "" || approvalID != ""):
+		return nil, errors.New("--screenshot cannot be combined with --go, --command or --approval")
 	case words != "" && command != "":
 		return nil, errors.New("--go or --command, not both")
 	case approvalID != "" && (words != "" || command != ""):
@@ -84,7 +91,7 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 	case !manager:
 		return nil, errors.New("--kind is the manager's: only in its coordinator pane")
 	case kind == "":
-		return nil, fmt.Errorf("the manager's sends to a boss need --kind %s: work only on the user's %q pick, --approval <id>, their typed go (--go) or their plain command (--command)", strings.Join(inbox.Kinds, "|"), inbox.HandItOn)
+		return nil, fmt.Errorf("the manager's sends to a boss need --kind %s: work only on the user's %q pick, --approval <id>, their typed go (--go), their plain command (--command) or a screenshot draft (--screenshot)", strings.Join(inbox.Kinds, "|"), inbox.HandItOn)
 	case !slices.Contains(inbox.Kinds, kind):
 		return nil, fmt.Errorf("--kind %s: one of %s", kind, strings.Join(inbox.Kinds, ", "))
 	}
@@ -118,12 +125,29 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		g.h.Go = "approval:" + appr.ID
 		return g, nil
 	}
-	if words != "" || command != "" {
+	if words != "" || command != "" || screenshot {
 		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}")
 		if err != nil {
 			return nil, err
 		}
 		transcript, convID, _ := strings.Cut(strings.TrimSuffix(rawPane, "\n"), "\x1f")
+		if screenshot {
+			shot, paths, err := inbox.LatestScreenshot(strings.TrimSpace(transcript), socket, strings.TrimSpace(convID))
+			if err != nil {
+				return nil, err
+			}
+			claims, err := inbox.OpenScreenshotClaims()
+			if err != nil {
+				return nil, err
+			}
+			if err := claims.ClaimScreenshot(shot); err != nil {
+				return nil, fmt.Errorf("--screenshot: %w", err)
+			}
+			g.box, g.typed, g.h.Kind = claims, &shot, inbox.Screenshot
+			g.screenshotBrief = screenshotBrief(paths, text)
+			g.h.Line, g.h.Sum = screenshotOrder, inbox.TextSum(g.screenshotBrief)
+			return g, nil
+		}
 		latest, recorded, flag := inbox.LatestGo, inbox.TypedGo, "--go"
 		if command != "" {
 			latest, recorded, flag, words = inbox.LatestCommand, inbox.Command, "--command", command
@@ -169,6 +193,18 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 	}
 	g.pick = p
 	return g, nil
+}
+
+func screenshotBrief(paths []string, context string) string {
+	var brief strings.Builder
+	brief.WriteString(screenshotOrder + "\n\nOpen these screenshot files. Use the manager's lines only as context for the draft, and return the draft to the manager.\n")
+	for _, path := range paths {
+		fmt.Fprintf(&brief, "%q\n", path)
+	}
+	if strings.TrimSpace(context) != "" {
+		brief.WriteString("\n" + herd.OwnLines + "\n" + context)
+	}
+	return strings.TrimRight(brief.String(), "\n")
 }
 
 // refused is err, a refusal of a send on pick p; the user's click on "Hand it on" refused is recorded as Refused.
@@ -250,14 +286,14 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		}
 	case g.typed != nil:
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
-			return fmt.Errorf("not sent, and the user's go or command couldn't be given back: ask them again: %w", err)
+			return fmt.Errorf("not sent, and the user's message couldn't be given back: ask them again: %w", err)
 		}
 	}
 	return nil
 }
 
 // reserve records the manager's ungated send before it goes, refused when the same text went to the same boss within
-// inbox.ResendWindow; work skips it, needing the user's fresh pick, go or command each time.
+// inbox.ResendWindow; work has already claimed its approval.
 func (g *handOn) reserve(text string, now time.Time) error {
 	if g == nil || g.pick != nil || g.typed != nil || g.approvalID != "" {
 		return nil
@@ -333,6 +369,9 @@ func (g *handOn) listBlock(stderr io.Writer, now time.Time) (string, error) {
 
 // withListState appends g's listBlock, returned for printBlock, to text; a non-nil check can refuse the result.
 func withListState(stderr io.Writer, g *handOn, text string, check func(string) error) (full, block string, err error) {
+	if g != nil && g.screenshotBrief != "" {
+		text = g.screenshotBrief
+	}
 	block, err = g.listBlock(stderr, time.Now())
 	if err != nil || block == "" {
 		return text, "", err
@@ -417,7 +456,7 @@ func (g *handOn) reached(err error) error {
 	case g.pick == nil && g.typed == nil:
 		return err
 	}
-	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's pick, go or command is used; read the pane)", err, g.h.Boss)
+	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's pick, go, command or screenshot is used; read the pane)", err, g.h.Boss)
 }
 
 func newAgentHandoffsCmd() *cobra.Command {
@@ -427,7 +466,8 @@ func newAgentHandoffsCmd() *cobra.Command {
 		Short: "List what the manager sent its bosses by --kind, ungated ones first, with the trial's counts",
 		Long: `List what the manager sent its bosses with dev agent prompt/message/reply --kind, ungated kinds (question, pick, own)
 first so a mislabel shows, then work (each on the user's "Hand it on" pick) and typed go (work on the user's typed words,
---go, shown after the brief) and command (work on the user's plain command, --command, its words shown the same way), then hand-on questions that sent nothing
+--go, shown after the brief), command (work on the user's plain command, --command, its words shown the same way) and
+screenshot (a draft on the user's picture-only message, --screenshot), then hand-on questions that sent nothing
 (dropped: "Drop it" picked; corrected: typed under Other or another option picked), then the user's "Hand it on" clicks the gate
 refused (refused); newest first in each. The first line counts them. A
 dismissed question is not seen. --json prints [{kind, at, boss?, line, go?, sum?, session?, pending?}], at in unix seconds,

@@ -5,6 +5,8 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -288,7 +290,7 @@ func TestManagerHandOnGate(t *testing.T) {
 
 	out, stderr, err = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "agent", "handoffs")
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	if err != nil || len(lines) != 17 || lines[0] != "gated 4 · typed go 2 · command 2 · ungated: question 2, pick 1, own 1 · dropped 1 · corrected 1 · refused 2" ||
+	if err != nil || len(lines) != 17 || lines[0] != "gated 4 · typed go 2 · command 2 · screenshot 0 · ungated: question 2, pick 1, own 1 · dropped 1 · corrected 1 · refused 2" ||
 		!strings.HasSuffix(lines[1], " own boss-b: Yes, rebase it") || !strings.HasSuffix(lines[2], " question plain: status?") ||
 		!strings.HasSuffix(lines[3], " pick boss-a: Is #150 merged?") || !strings.HasSuffix(lines[4], " question boss-b: Is #150 merged?") ||
 		!strings.HasSuffix(lines[5], " work boss-a: Cache the CI builds.") ||
@@ -357,5 +359,48 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 	if r := <-waited; r.err != nil || r.out != "received by boss-a\nidle\n" {
 		t.Errorf("❌ prompt --wait: %q %v %s", r.out, r.err, r.stderr)
+	}
+
+	fixture, err := os.ReadFile(filepath.Join(checkout, "internal", "inbox", "testdata", "picture-only.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	picture := filepath.Join(tmp, "invented chat.png")
+	f, err := os.Create(picture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodeErr := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 4, 4)))
+	if err := f.Close(); err != nil || encodeErr != nil {
+		t.Fatalf("writing invented picture: %v, %v", encodeErr, err)
+	}
+	if err := os.WriteFile(transcript, []byte(strings.ReplaceAll(string(fixture), "PICTURE_PATH", picture)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	registerScreenshot := func() {
+		hook(map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "[Image #1]", "session_id": "manager-chat", "transcript_path": transcript}, "working")
+	}
+	registerScreenshot()
+	refused("screenshot with another kind", "--screenshot goes with --kind work", "agent", "prompt", "boss-a", "--kind", "question", "--screenshot")
+	refused("screenshot with another approval", "--screenshot cannot be combined", "agent", "prompt", "boss-a", "--kind", "work", "--screenshot", "--command", "go")
+	const managerContext = "The fictional sender is Jo."
+	const fixedOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing."
+	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--screenshot", managerContext); err != nil || !strings.Contains(out, "received by boss-a") {
+		t.Fatalf("screenshot prompt: %q %v %s", out, err, stderr)
+	}
+	waitFor(t, "boss gets dev's draft order, the path and the manager context", func() bool {
+		log, _ := os.ReadFile(filepath.Join(tmp, "boss-a-2.log"))
+		text := string(log)
+		return strings.Contains(text, fixedOrder+"\n") && strings.Contains(text, fmt.Sprintf("%q", picture)) &&
+			strings.Contains(text, "Manager's lines (not the user's words):\n"+managerContext)
+	})
+	refused("a second hand-on through message", "used for a send already", "agent", "message", "boss-b", "--kind", "work", "--screenshot", "")
+	start("manager")
+	manager[0] = "TMUX_PANE=" + pane["manager"]
+	registerScreenshot()
+	refused("screenshot after the manager restarts", "used for a send already", "agent", "prompt", "boss-b", "--kind", "work", "--screenshot")
+	out, stderr, err = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "agent", "handoffs")
+	if err != nil || !strings.Contains(out, " · screenshot 1 · ") || !strings.Contains(out, " screenshot boss-a: "+fixedOrder) {
+		t.Fatalf("screenshot handoffs: %q %v %s", out, err, stderr)
 	}
 }
