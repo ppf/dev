@@ -223,11 +223,16 @@ func drainPending(c *tmux.Client, pane string) error {
 func (b Box) drainPending(socket, boss string, now time.Time) error {
 	return DrainPending(socket, boss, func(notes []Note) error {
 		return b.update(func(s *state) error {
+			had := func(key string) bool {
+				// Queued or in flight: an older dev writing the inbox since left out Drained
+				is := func(n Note) bool { return n.Key == key }
+				return slices.Contains(s.Drained, key) || slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+			}
 			var drained []string
 			for _, n := range notes {
 				if strings.Contains(n.Key, pendingMark) {
 					drained = append(drained, n.Key)
-					if slices.Contains(s.Drained, n.Key) {
+					if had(n.Key) {
 						continue
 					}
 				}

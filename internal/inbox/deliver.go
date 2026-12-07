@@ -133,22 +133,22 @@ func InputEmpty(capture string) bool {
 // still sent.
 func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	werr := b.Box.WithdrawTicked(listItem(c, clk.Now()))
-	_, err := deliver(c, clk, b)
-	return errors.Join(err, werr)
+	_, lookup, err := deliver(c, clk, b)
+	return errors.Join(err, lookup, werr)
 }
 
 // deliver is Deliver without WithdrawTicked; collecting reports a resting coordinator whose notes wait for more
-// (collectWindow), or are all quiet.
-func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, err error) {
+// (collectWindow), or are all quiet; lookup is a failed WithdrawTicked of a batch that goes again, no failed delivery.
+func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup, err error) {
 	a, err := control.Resolve(c, b.Name)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if held, err := resumeAhead(c, a.Pane, clk.Now()); held || err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if _, _, held, err := clearing(c, a.Pane); held || err != nil {
-		return false, err
+		return false, nil, err
 	}
 	ready := func() (bool, error) {
 		st, err := control.ReadChecked(c, a.Pane)
@@ -169,7 +169,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, err er
 	}
 	st, err := control.ReadChecked(c, a.Pane)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	var rest time.Time
 	if resting(st.Trusted(), st.WaitingFor) {
@@ -185,16 +185,16 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, err er
 		lost = fmt.Sprintf("the batch sent over Claude's messaging socket went unshown %s into a rest", flightTimeout)
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	resend, err := b.Box.resending()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	var expiredErr error
 	if expired || resend {
 		// Its notes go again: what the user was on may have ticked since
-		expiredErr = b.Box.WithdrawTicked(listItem(c, clk.Now()))
+		lookup = b.Box.WithdrawTicked(listItem(c, clk.Now()))
 	}
 	if expired {
 		s, err := b.Box.locked()
@@ -202,24 +202,24 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, err er
 		if err == nil && !s.awake() {
 			next = "kept for its next turn"
 		}
-		expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), expiredErr, err)
+		expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), err)
 	}
 	hold := !rest.IsZero()
 	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {
-		return hold && err == nil, errors.Join(expiredErr, err)
+		return hold && err == nil, lookup, errors.Join(expiredErr, err)
 	}
 	done, sendErr := send(c, clk, b, a, hold)
 	if done {
-		return false, expiredErr
+		return false, lookup, expiredErr
 	}
 	sendErr = errors.Join(expiredErr, sendErr)
 	if ok, err := ready(); !ok || err != nil {
-		return false, errors.Join(sendErr, err)
+		return false, lookup, errors.Join(sendErr, err)
 	}
 	// ready: it rests now, even if it worked at the first read
 	bt, err := b.Box.TakeForPaste(clk.Now(), true)
 	if err != nil || len(bt.Notes) == 0 {
-		return false, errors.Join(sendErr, err)
+		return false, lookup, errors.Join(sendErr, err)
 	}
 	// The user may have started typing while the inbox was locked
 	ok, err := ready()
@@ -229,7 +229,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, err er
 	if !ok || err != nil {
 		err = errors.Join(err, b.Box.Restore(bt))
 	}
-	return false, errors.Join(sendErr, err)
+	return false, lookup, errors.Join(sendErr, err)
 }
 
 // Here is the boss session pane is in, ok=false outside a boss or with its inbox off.

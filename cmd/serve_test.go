@@ -25,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/selfreload"
@@ -1159,6 +1160,21 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	}
 	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}); !errors.Is(err, todo.ErrHandOnSnapshot) {
 		t.Fatalf("answerPageWith #2 wrong sha = %v, want ErrHandOnSnapshot", err)
+	}
+	// No approval to issue: the ask is open again
+	dir, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := filepath.Join(dir, "handoffs", config.ServerKey(sock)+".approvals.json")
+	if err := errors.Join(os.MkdirAll(filepath.Dir(approvals), 0o700), os.WriteFile(approvals, []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}); err == nil || !strings.Contains(err.Error(), "#2 not answered, it is open again: issuing its hand-on approval: ") {
+		t.Fatalf("answerPageWith #2 with no approval to issue = %v", err)
+	}
+	if err := os.Remove(approvals); err != nil {
+		t.Fatal(err)
 	}
 	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}); err != nil {
 		t.Fatalf("answerPageWith #2: %v", err)

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -560,5 +561,32 @@ func TestPromptClipForget(t *testing.T) {
 	}
 	if p, err := b.UserPrompt(); p != nil || err != nil {
 		t.Errorf("after ForgetPrompt: %+v, %v", p, err)
+	}
+}
+
+// A batch naming the file of dropped notes counts as shown also when an older dev wrote the inbox since, leaving that out.
+func TestArrivedAfterOlderWrite(t *testing.T) {
+	b := testBox(t)
+	now := time.Unix(1000, 0)
+	for i := range maxNotes + 1 {
+		if _, err := b.Add(note("w", strconv.Itoa(i)), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bt, _, err := b.TakeForSend(now, false)
+	if err != nil || bt.DroppedIn == "" {
+		t.Fatalf("TakeForSend = %+v, %v", bt, err)
+	}
+	if err := b.update(func(s *state) error {
+		s.InFlight.DroppedIn = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Arrived(bt.Message(), now); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := b.locked(); err != nil || s.InFlight != nil {
+		t.Errorf("still in flight: %+v, %v", s.InFlight, err)
 	}
 }

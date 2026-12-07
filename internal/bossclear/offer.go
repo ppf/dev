@@ -338,8 +338,8 @@ func CheckFree(c *tmux.Client, a control.Agent, offered string, now time.Time) e
 	return nil
 }
 
-// hasOpenAsk reports whether boss a's list holds an open ask, not a test item's: of a closed boss's, only a
-// shell and the web Manager page take an answer.
+// hasOpenAsk reports whether boss a's list holds an open ask, not a test item's: a closed boss's has no
+// button on the boards, only dev todo answer and the web Manager page answer it.
 func hasOpenAsk(c *tmux.Client, a control.Agent, now time.Time) (bool, error) {
 	l, err := list(c, a, now)
 	if err != nil {

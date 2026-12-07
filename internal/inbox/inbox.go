@@ -533,10 +533,7 @@ func (bt Batch) String() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %d worker update(s):", Header, len(bt.Notes))
-	for _, n := range bt.Notes {
-		b.WriteString("\n- " + n.String())
-	}
+	b.WriteString(bt.lines())
 	if bt.Dropped > 0 {
 		kept := ""
 		if bt.DroppedIn != "" {
@@ -552,6 +549,16 @@ func (bt Batch) String() string {
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == ToDo }) {
 		b.WriteString("\n" + toDoHint)
+	}
+	return b.String()
+}
+
+// lines starts String: the header and the notes, a line each.
+func (bt Batch) lines() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %d worker update(s):", Header, len(bt.Notes))
+	for _, n := range bt.Notes {
+		b.WriteString("\n- " + n.String())
 	}
 	return b.String()
 }
@@ -1013,7 +1020,8 @@ func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
 		if f := s.InFlight; f != nil {
 			switch {
-			case f.Text == "" && strings.Contains(prompt, f.batch().Message()):
+			// Only its lines: an older dev writing the inbox since left out DroppedIn, which the sent text names
+			case f.Text == "" && strings.Contains(prompt, f.batch().lines()+"\n"):
 				s.InFlight = nil
 			case f.Text != "" && strings.HasPrefix(strings.TrimSpace(prompt), codexMark(f.ID)):
 				s.seen(f.ID)

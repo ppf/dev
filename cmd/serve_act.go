@@ -54,7 +54,7 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer string
 		log.Printf("dev serve: %v", err)
 		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
 	case err != nil:
-		log.Printf("dev serve: #%d queued in %s's inbox, delivered when it next rests: %v", id, boss, err)
+		log.Printf("dev serve: #%d %s: %v", id, fate.Despite(boss), err)
 	}
 	if a.pane != "" {
 		tellAbove(c, a.pane, a.item, note, func(s string) { log.Printf("dev serve: %s", s) })

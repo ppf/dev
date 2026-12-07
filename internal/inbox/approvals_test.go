@@ -263,6 +263,16 @@ func TestDrainPendingOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An older dev wrote the inbox since the first drain, leaving out Drained: still queued, it isn't taken again
+	if err := box.drainPending(sock, boss, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(os.WriteFile(path, stays, 0o600), box.update(func(s *state) error {
+		s.Drained = nil
+		return nil
+	})); err != nil {
+		t.Fatal(err)
+	}
 	took("first", `#1 "Ship?": Yes`)
 	for range 2 {
 		if err := os.WriteFile(path, stays, 0o600); err != nil {

@@ -792,7 +792,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				return err
 			case err != nil:
 				// Answered all the same: a board shows a failed exit as an answer to give again
-				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), err)
 			}
 			if said == nil && a.pane != "" {
 				tellAbove(c, a.pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })

@@ -450,6 +450,15 @@ func (f Fate) Receipt(said, boss string) string {
 	return said
 }
 
+// Despite says where f's note is although delivering gave an error: a batch lost before may be reported with a delivery
+// that worked.
+func (f Fate) Despite(boss string) string {
+	if f.Waits == "" {
+		return "given to " + boss
+	}
+	return "queued in " + boss + "'s inbox, delivered when it next rests"
+}
+
 // Place queues n in b's inbox and delivers it.
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	now := clk.Now()
@@ -467,7 +476,7 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	}
 	collecting, err := b.flush(c, clk)
 	s, rerr := b.Box.locked()
-	if slices.Contains(s.Notes, n) {
+	if rerr != nil || slices.Contains(s.Notes, n) {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
@@ -490,7 +499,8 @@ func (b Boss) Send(c *tmux.Client, clk control.Clock, n Note) (queued bool, err 
 func (b Boss) flush(c *tmux.Client, clk control.Clock) (collecting bool, err error) {
 	// A failed lookup keeps its note, and isn't this send's failure: Watch and the hooks report it
 	_ = b.Box.WithdrawTicked(listItem(c, clk.Now()))
-	return deliver(c, clk, b)
+	collecting, _, err = deliver(c, clk, b)
+	return collecting, err
 }
 
 // Answer is the note telling a boss the user answered its item id, question text, with answer.
@@ -649,7 +659,7 @@ func (b Boss) SendReopened(c *tmux.Client, clk control.Clock, boss string, id in
 	}); err != nil {
 		return false, err
 	}
-	_, err = deliver(c, clk, b)
+	_, _, err = deliver(c, clk, b)
 	return true, err
 }
 

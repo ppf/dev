@@ -1340,3 +1340,29 @@ func TestAddStampsTime(t *testing.T) {
 		t.Errorf("overrule note: %+v, %v", got.Notes, err)
 	}
 }
+
+// Both writers of the notes directory wait for its lock, which a prune holds from its last look at a file to its removal.
+func TestNotesWritersLock(t *testing.T) {
+	b := testBox(t)
+	for name, write := range map[string]func() error{
+		"whole note": func() error { _, err := b.spill(note("w", strings.Repeat("x", maxFinished+1))); return err },
+		"dropped":    func() error { _, err := b.keepDropped([]Note{note("w", "1")}); return err },
+	} {
+		lock, err := b.lockNotes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrote := make(chan error, 1)
+		go func() { wrote <- write() }()
+		select {
+		case err := <-wrote:
+			t.Errorf("%s: written under another's lock, %v", name, err)
+			_ = lock.Close()
+			continue
+		case <-time.After(100 * time.Millisecond):
+		}
+		if err := errors.Join(lock.Close(), <-wrote); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

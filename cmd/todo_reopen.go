@@ -78,6 +78,8 @@ func reopenItem(name string, id int, text string, warn io.Writer) (todo.Item, er
 		c := tmux.New()
 		withdrawSettled(c, warn, name, id, text)
 		withdrawPending(c, warn, name, id, text)
+		// Started meanwhile, it may have the answer already: it is told, not the manager
+		closed = closed && !running(c, name)
 		tellReopened(c, name, closed, id, it, warn)
 	}
 	return it, err
