@@ -161,10 +161,18 @@ func tmuxSocket(c *tmux.Client) (string, error) {
 	case !tmux.IsNoServer(err):
 		return "", err
 	}
+	return tmuxEnvSocket()
+}
+
+// tmuxEnvSocket resolves the target without contacting a possibly hung tmux server.
+func tmuxEnvSocket() (string, error) {
 	if env := os.Getenv("TMUX"); env != "" {
 		return strings.Split(env, ",")[0], nil
 	}
 	dir, err := filepath.EvalSymlinks(cmp.Or(os.Getenv("TMUX_TMPDIR"), "/tmp"))
+	if err != nil { // tmux takes /tmp then
+		dir, err = filepath.EvalSymlinks("/tmp")
+	}
 	if err != nil {
 		return "", err
 	}

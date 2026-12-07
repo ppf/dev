@@ -97,11 +97,15 @@ another origin's (Sec-Fetch-Site, Origin) is refused instead.`, serve.DefaultPor
 			if reloaded && kept > 2 {
 				closeKept(kept, alive, cmd.ErrOrStderr())
 			}
+			socket, err := tmuxEnvSocket()
+			if err != nil {
+				return err
+			}
 			ln, err := net.Listen("tcp", ap.String())
 			if err != nil {
 				return err
 			}
-			forget, err := serve.RecordAddr(dir, netip.AddrPortFrom(ap.Addr(), uint16(ln.Addr().(*net.TCPAddr).Port)), reloaded)
+			forget, err := serve.RecordAddr(dir, netip.AddrPortFrom(ap.Addr(), uint16(ln.Addr().(*net.TCPAddr).Port)), reloaded, socket)
 			if err != nil {
 				_ = ln.Close()
 				return err
@@ -185,16 +189,26 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 				return pairPopup(cmd.OutOrStdout())
 			}
 			var ack *os.File
+			var device func() (string, error)
+			newCode := serve.NewScopedCode
 			if path := os.Getenv(pairGuard); path != "" {
 				var err error
 				if ack, err = openAck(path); err != nil {
 					return err
 				}
+				newCode = func(dir string, scopes []string, now time.Time) (string, error) {
+					code, lookup, err := serve.NewTrackedCode(dir, scopes, now)
+					device = lookup
+					return code, err
+				}
 			}
-			coded, err := servePairWithOpts(cmd.OutOrStdout(), scope, local)
+			coded, err := servePairWithOpts(cmd.OutOrStdout(), scope, local, newCode)
 			if ack != nil {
 				err = errors.Join(err, writeAck(ack, coded, err))
 				if err == nil {
+					if coded {
+						return waitForPair(cmd.InOrStdin(), cmd.OutOrStdout(), device)
+					}
 					open.Pause(cmd.OutOrStdout(), "Press enter to close…")
 				}
 			}
@@ -207,7 +221,7 @@ command's output.`, int(serve.CodeTTL.Minutes())),
 	return cmd
 }
 
-func servePairWithOpts(out io.Writer, scopeFlag string, local bool) (bool, error) {
+func servePairWithOpts(out io.Writer, scopeFlag string, local bool, newCode func(string, []string, time.Time) (string, error)) (bool, error) {
 	scopes, err := parseServeScopes(scopeFlag)
 	if err != nil {
 		return false, err
@@ -231,7 +245,7 @@ func servePairWithOpts(out io.Writer, scopeFlag string, local bool) (bool, error
 		var errs []error
 		for _, r := range live { // one an older dev runs may come first
 			if local {
-				code, err := serve.NewScopedCode(dir, scopes, time.Now())
+				code, err := newCode(dir, scopes, time.Now())
 				if err != nil {
 					return false, err
 				}
@@ -248,7 +262,7 @@ func servePairWithOpts(out io.Writer, scopeFlag string, local bool) (bool, error
 		}
 		return false, errors.Join(errs...)
 	}
-	code, err := serve.NewScopedCode(dir, scopes, time.Now())
+	code, err := newCode(dir, scopes, time.Now())
 	if err != nil {
 		return false, err
 	}

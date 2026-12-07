@@ -187,7 +187,7 @@ func TestServePair(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	forget, err := serve.RecordAddr(dir, ln.Addr().(*net.TCPAddr).AddrPort(), false)
+	forget, err := serve.RecordAddr(dir, ln.Addr().(*net.TCPAddr).AddrPort(), false, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestServePairTwo(t *testing.T) {
 	start := func() (*httptest.Server, func() error) {
 		srv := httptest.NewServer(h)
 		t.Cleanup(srv.Close)
-		forget, err := serve.RecordAddr(dir, srv.Listener.Addr().(*net.TCPAddr).AddrPort(), false)
+		forget, err := serve.RecordAddr(dir, srv.Listener.Addr().(*net.TCPAddr).AddrPort(), false, "")
 		if err != nil {
 			t.Fatal(err)
 		}

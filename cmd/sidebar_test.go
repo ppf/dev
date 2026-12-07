@@ -3,7 +3,12 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -50,5 +55,56 @@ func TestBoardURLs(t *testing.T) {
 	boardsServed = orig
 	if got, err := boardURLs(); err != nil || got != (sidebar.BoardURLs{}) {
 		t.Errorf("no state: %+v %v", got, err)
+	}
+}
+
+func TestBoardURLsBySocket(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir, err := authDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(dir, "addr")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	urls := make(map[string]string)
+	for _, socket := range []string{"/tmp/tmux-a", "/tmp/tmux-b"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"ok":true,"version":"test"}`))
+		}))
+		t.Cleanup(srv.Close)
+		addr := srv.Listener.Addr().(*net.TCPAddr).AddrPort().String()
+		record := fmt.Sprintf(`{"addr":%q,"pid":%d,"socket":%q}`, addr, os.Getpid(), socket)
+		if err := os.WriteFile(filepath.Join(dir, addr+".json"), []byte(record), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		urls[socket] = srv.URL + "/manager"
+	}
+	for socket, url := range urls {
+		t.Setenv("TMUX", socket+",42,0")
+		if got, err := boardURLs(); err != nil || got.Mac != url {
+			t.Errorf("socket %s: got %v, %v; want %s", socket, got, err, url)
+		}
+	}
+}
+
+// As tmux resolves its socket, also with a TMUX_TMPDIR that is gone
+func TestTmuxEnvSocket(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byUser := filepath.Join(tmp, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+	for _, tt := range []struct{ tmux, dir, want string }{
+		{"/x/sock,1,0", "", "/x/sock"},
+		{"", "", byUser},
+		{"", filepath.Join(t.TempDir(), "gone"), byUser},
+	} {
+		t.Setenv("TMUX", tt.tmux)
+		t.Setenv("TMUX_TMPDIR", tt.dir)
+		if got, err := tmuxEnvSocket(); err != nil || got != tt.want {
+			t.Errorf("%+v: got %q %v", tt, got, err)
+		}
 	}
 }
