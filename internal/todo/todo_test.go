@@ -1718,18 +1718,23 @@ func TestExpireStoresPlainUntil(t *testing.T) {
 	}
 }
 
-// An item an older dev gave to a worker keeps the stored time: it reads without one, open.
+// An item an older dev gave to a worker keeps the stored time: passed by then, it reads without one, open; else it ticks
+// at it.
 func TestOlderDevHandsOn(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1_800_000_000, 0)
-	raw := fmt.Sprintf(`{"items":[{"id":1,"text":"mail","on":"w","session":{"id":"w","name":"w"},"until":%d,"added":5}],"next":2}`, now.Unix()-60+keptOpen)
+	raw := fmt.Sprintf(`{"items":[{"id":1,"text":"passed","on":"w","session":{"id":"w","name":"w"},"until":%d,"added":%d},{"id":2,"text":"to come","on":"w","session":{"id":"w","name":"w"},"until":%d,"added":%[2]d}],"next":3}`,
+		now.Unix()-60+keptOpen, now.Unix(), now.Unix()+60+keptOpen)
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(s.path, []byte(raw), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if l := read(t, s, now); len(l.Items) != 1 || l.Items[0].Done || l.Items[0].Until != 0 {
+	if l := read(t, s, now); len(l.Items) != 2 || l.Items[0].Done || l.Items[0].Until != 0 || l.Items[1].Done || l.Items[1].Until != now.Unix()+60 {
 		t.Errorf("read: %+v", l.Items)
+	}
+	if l := read(t, s, now.Add(time.Minute)); len(l.Items) != 2 || l.Items[0].Done || !l.Items[1].Done {
+		t.Errorf("at its time: %+v", l.Items)
 	}
 }

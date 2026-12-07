@@ -1568,13 +1568,13 @@ func storeUntil(items []Item, boss string) []Item {
 }
 
 // loadUntil undoes storeUntil in items, boss's list, and reports one storeUntil didn't store (plain). One an older dev
-// gave to someone else since loses its time: it would tick at once when passed.
+// gave to someone else once its time had passed (Added is when) loses that time, as it would tick at once.
 func loadUntil(items []Item, boss string) (plain bool) {
 	for i, it := range items {
 		switch {
 		case it.Until < keptOpen:
 			plain = plain || it.keepsOpen(boss)
-		case it.Done == 0 && !Own(it.On, it.Session, boss):
+		case it.Done == 0 && !Own(it.On, it.Session, boss) && it.Until-keptOpen <= it.Added:
 			items[i].Until = 0
 		default:
 			items[i].Until -= keptOpen
