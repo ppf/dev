@@ -125,7 +125,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
+		defer func() { _ = lock.Close() }()
 		file, err := s.read()
 		if err != nil {
 			return err
@@ -278,7 +278,7 @@ func (s Messages) recoverBotDelivery(project, through string, now time.Time, rec
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	file, err = s.read()
 	if err != nil || len(file.BotDeliveries[project]) == 0 {
 		return err
