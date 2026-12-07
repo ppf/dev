@@ -150,6 +150,22 @@ func TestSetStatusBossOnWorkers(t *testing.T) {
 	}
 }
 
+// An item's count leaves out a working sub-boss, as the sidebar's does.
+func TestSetStatusCountNoSubBoss(t *testing.T) {
+	live := []sidebar.Session{
+		{Name: "manager", ID: "$1", Boss: true, Agent: "Claude", State: agent.Idle},
+		{Name: "boss-dev", ID: "$2", Boss: true, StartedBy: "manager", Agent: "Claude", State: agent.Idle},
+		{Name: "boss-sub", ID: "$3", Boss: true, StartedBy: "boss-dev", Agent: "Claude", State: agent.Working},
+		{Name: "w1", ID: "$4", StartedBy: "boss-sub", Agent: "Claude", State: agent.Working},
+	}
+	l := List{Items: []Shown{{On: "boss-dev", Session: &Session{ID: "$2", Name: "boss-dev"}}}}
+	l.SetStatus(OwnerOf(live, "manager", false, WorkerCounts(live)))
+	if it := l.Items[0]; it.Status != StatusWorking || it.WorkersWorking != 1 {
+		t.Errorf("%s with %d workers, want working with 1", it.Status, it.WorkersWorking)
+	}
+}
+
+// Both lists use the counts given, read once.
 func TestSetStatusSharedWorkerCounts(t *testing.T) {
 	live := []sidebar.Session{
 		{Name: "manager", ID: "$1", Boss: true, Agent: "Claude", State: agent.Idle},

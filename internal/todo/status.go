@@ -50,15 +50,14 @@ func WorkerCounts(live []sidebar.Session) map[string]int {
 	}
 	counts := map[string]int{}
 	for name, r := range sidebar.Subtree(sidebar.Order(live), nil) {
-		if r.OnWorkers > 0 {
-			counts[name] = r.OnWorkers
-		}
+		counts[name] = r.OnWorkers
 	}
 	return counts
 }
 
-// OwnerOf is boss's Owner among the live sessions, using their precomputed worker counts. Its workers are those it started; Unread when an
-// open boss isn't among them (it closed since its list was read, or the server went), as its workers can't be told.
+// OwnerOf is boss's Owner among the live sessions, counts their WorkerCounts: its workers are those it started, bosses
+// among them; Unread when an open boss isn't among them (it closed since its list was read, or the server went), as its
+// workers can't be told.
 func OwnerOf(live []sidebar.Session, boss string, closed bool, counts map[string]int) Owner {
 	o := Owner{Name: boss, Closed: closed, OnWorkers: counts}
 	i := slices.IndexFunc(live, func(s sidebar.Session) bool { return s.Name == boss })

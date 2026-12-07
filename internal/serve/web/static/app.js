@@ -780,7 +780,8 @@ function facts(x, live = false, session = false) {
   const { list, it } = x;
   const rows = whoRows(x);
   const on = rows.find(([label]) => label === 'On')?.[1];
-  if (!live && on && it.status_on && it.status_on !== on) rows.push(['Worker', it.status_on]);
+  // A start names whom it went to, which the Started row says
+  if (!live && on && it.status !== 'starting' && it.status_on && it.status_on !== on) rows.push(['Worker', it.status_on]);
   rows.push(['List', list.boss + (list.closed ? ' (closed)' : '')]);
   if (it.link) rows.push(linkRow(it.link));
   if (it.check && it.check.kind !== 'boss closed' && !session) rows.push(['Check', it.check.kind + (it.check.pr ? ' · PR #' + it.check.pr : '')]);

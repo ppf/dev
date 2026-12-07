@@ -435,16 +435,11 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 		head = append(head, "", sidebar.Red+bold+"waits on your answer to #"+strconv.Itoa(id)+reset)
 		head = append(head, strings.Split(ansi.Wrap(q, in, ""), "\n")...)
 	}
-	details := detailLines(it.Details, in)
+	details := detailLines(it.Details, in, false)
 	shown := len(details) // the details lines kept: the first a cut drops, their last ones first
-	hidden := 0
 	cutDetails := func(n int) {
-		keep := max(0, shown-n)
-		keep -= details[keep].labelOffset
-		for _, line := range details[keep:shown] {
-			hidden += line.textLines
-		}
-		shown = keep
+		shown = max(0, shown-n)
+		shown -= details[shown].labelOffset
 	}
 	var context []string
 	for _, c := range it.Context {
@@ -466,6 +461,10 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 			head = append(head, line.text)
 		}
 		if shown < len(details) {
+			hidden := 0
+			for _, line := range details[shown:] {
+				hidden += line.textLines
+			}
 			head = append(head, ansi.Truncate(sidebar.Muted+fmt.Sprintf("… %d more lines of details: open it on the page", hidden)+reset, in, "…"))
 		}
 		head = append(head, context...)
@@ -483,8 +482,11 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 	}
 	room := max(1, h-2)
 	// The details' cut in one step, not a line a pass: a long draft has thousands
-	if all, _ := lines(); len(all) > room {
-		if shown > 0 {
+	if all, _ := lines(); len(all) > room && shown > 0 {
+		// Long sections are shortened first, so the ones after them keep their place
+		details = detailLines(it.Details, in, true)
+		shown = len(details)
+		if all, _ = lines(); len(all) > room {
 			cutDetails(len(all) - room)
 		}
 	}
@@ -636,13 +638,18 @@ func clock(at, now time.Time) string {
 // sectionLabelW is the label column of a details section; a longer label wraps in it.
 const sectionLabelW = 8
 
+// sectionMax is the most text lines a details section shows in a box too short for them all; the page shows it whole.
+const sectionMax = 3
+
 type detailLine struct {
 	text        string
-	textLines   int // 0 for spacing or a continuation of the label alone
+	textLines   int // the text lines it stands for: 0 for spacing or a label's next row, all those a "more lines" row hides
 	labelOffset int // rows back to the start of a wrapped label
 }
 
-func detailLines(details string, in int) []detailLine {
+// detailLines are details wrapped to in: their sections (todo.Sections) as label rows, cut to sectionMax lines each when
+// short, plain text as plainLines.
+func detailLines(details string, in int, short bool) []detailLine {
 	parts := todo.Sections(details)
 	var out []detailLine
 	addPlain := func(text string) {
@@ -661,16 +668,22 @@ func detailLines(details string, in int) []detailLine {
 		if p.Label == "" {
 			addPlain(p.Text)
 		} else {
-			out = append(out, sectionLines(p, in)...)
+			out = append(out, sectionLines(p, in, short)...)
 		}
 	}
 	return out
 }
 
-// sectionLines are section p as rows: its label muted in the label column, its text beside it.
-func sectionLines(p todo.Section, in int) []detailLine {
+// sectionLines are section p as rows: its label muted in the label column, its text beside it, cut to sectionMax lines
+// when short.
+func sectionLines(p todo.Section, in int, short bool) []detailLine {
 	labels := strings.Split(ansi.Wrap(p.Label, sectionLabelW-1, ""), "\n")
 	text := plainLines(p.Text, max(1, in-sectionLabelW))
+	cut := 0
+	if short && len(text) > sectionMax {
+		cut = len(text) - sectionMax
+		text = append(text[:sectionMax], sidebar.Muted+fmt.Sprintf("… %d more lines: open it on the page", cut)+reset)
+	}
 	out := make([]detailLine, max(len(labels), len(text)))
 	for i := range out {
 		label, line := "", ""
@@ -681,6 +694,9 @@ func sectionLines(p todo.Section, in int) []detailLine {
 		if i < len(text) {
 			line = text[i]
 			out[i].textLines = 1
+		}
+		if cut > 0 && i == sectionMax {
+			out[i].textLines = cut
 		}
 		out[i].text = ansi.Truncate(padTo(label, sectionLabelW)+line, in, "…")
 	}

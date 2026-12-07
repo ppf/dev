@@ -68,6 +68,8 @@ func TestDetailSectionNestedList(t *testing.T) {
 	t.Errorf("nested list alignment:\n%s", strings.Join(rows, "\n"))
 }
 
+// A box too short for all: each section cut to 3 lines first, then the last ones go, every hidden text line counted, a
+// wrapped label never split.
 func TestDetailSectionShortBox(t *testing.T) {
 	it := Item{Boss: "boss-dev", Shown: todo.Shown{Text: "Release", Details: "Why:\n- one\n- two\n- three\n- four\n- five\n- six\n\nDone when: shipped.\n\nDue: Fri"}}
 	m := New(it, Actions{}, false)
@@ -76,12 +78,18 @@ func TestDetailSectionShortBox(t *testing.T) {
 		t.Fatalf("details were cut with room to show them:\n%s", full)
 	}
 	height := len(strings.Split(full, "\n"))
+	for _, h := range []int{height - 1, height - 2} {
+		if v := ansi.Strip(m.View(Width, h, now)); !hasLines(in(v), []string{"Why     - one", "- two", "- three", "… 3 more lines: open it on the page", "Done    shipped.", "when", "Due     Fri"}) {
+			t.Errorf("box height %d, want the long section cut to 3 lines and the others whole:\n%s", h, v)
+		}
+	}
 	for _, tt := range []struct {
 		height int
 		hidden string
 	}{
-		{height - 1, "… 2 more lines of details"},
+		{height - 3, "… 2 more lines of details"},
 		{height - 5, "… 5 more lines of details"},
+		{height - 6, "… 6 more lines of details"},
 	} {
 		v := ansi.Strip(m.View(Width, tt.height, now))
 		if strings.Contains(v, "│ Done") || strings.Contains(v, "shipped.") || !strings.Contains(v, tt.hidden) {
