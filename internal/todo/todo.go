@@ -106,6 +106,9 @@ type Item struct {
 	Waived    int64       `json:"waived,omitempty"`     // reopened after dev ticked it: the restarts until then don't tick it again
 	WaivedTo  string      `json:"waived_to,omitempty"`  // the newer test version dev last ticked it for: reopened, only a test newer still ticks it
 	HandOn    *HandOnSpec `json:"hand_on,omitempty"`    // non-blocking hand-on brief snapshot awaiting user approval
+
+	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
+	ClearOffer bool `json:"clear_offer,omitempty"`
 }
 
 // HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
@@ -223,6 +226,8 @@ type Shown struct {
 	// Asking: the manager has this ask's question up in its dialog now (dev todo asking), set by every --all read (boards, dev serve)
 	Asking bool        `json:"asking,omitempty"`
 	HandOn *HandOnSpec `json:"hand_on,omitempty"`
+	// ClearOffer: dev's own offer to clear the manager, which a paired page's pick runs
+	ClearOffer bool `json:"clear_offer,omitempty"`
 	Placement
 }
 
@@ -785,7 +790,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -952,6 +957,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if it.Options == nil {
 			it.Options = old.Options
 		}
+		it.ClearOffer = old.ClearOffer && it.Text == old.Text && slices.Equal(it.Options, old.Options)
 		if it.Context == nil {
 			// Kept as stored, over MaxContext too: an older dev's ask
 			it.Context = old.Context
@@ -1068,6 +1074,21 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		*renamed = !sameBar(it.Text, old.Text)
 		same := !*renamed && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session)
 		return s.keepTold(old, it, !same)
+	})
+}
+
+// SetContext gives open item id, while it reads text, context, its times kept: it is the same question still.
+func (s Store) SetContext(id int, text string, context []string, now time.Time) error {
+	if err := CheckContext(context); err != nil {
+		return err
+	}
+	return s.update(now, func(f *file) error {
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 && it.Text == text })
+		if i < 0 {
+			return fmt.Errorf("no open item %d reading %q", id, text)
+		}
+		f.Items[i].Context = context
+		return nil
 	})
 }
 

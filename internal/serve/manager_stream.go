@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ppf/dev/internal/bossclear"
 )
 
 // LiveDialogOption mirrors a selectable choice of an active terminal dialog.
@@ -58,6 +60,18 @@ type ManagerState struct {
 	UrgentDialogs int    `json:"urgent_dialogs"`
 	ActiveBosses  int    `json:"active_bosses"`
 	StreamVersion string `json:"stream_version,omitempty"`
+	// Context is the share of its context window in use, percent; nil when unknown
+	Context *int `json:"context,omitempty"`
+	// Clear is its latest clear, running or ended within a day; nil for none
+	Clear *bossclear.Status `json:"clear,omitempty"`
+	// ClearError is why Clear can't be read
+	ClearError string `json:"clear_error,omitempty"`
+}
+
+// ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
+type ClearCheck struct {
+	Reasons []string `json:"reasons"`
+	Context *int     `json:"context,omitempty"`
 }
 
 // ManagerSession describes one manager conversation transcript epoch (current or archived).
@@ -222,9 +236,15 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 }
 
 // ComputeStreamVersion returns a lightweight version string for SSE manager invalidation ticks from file mtimes/sizes,
-// dialog identities, and question counts without decoding transcripts.
-func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs []LiveDialog, activeBosses int, state string) string {
+// dialog identities, question counts, the manager's context share and its clear without decoding transcripts.
+func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs []LiveDialog, activeBosses int, state string, context *int, clearing *bossclear.Status) string {
 	h := sha256.New()
+	if context != nil {
+		_, _ = fmt.Fprintf(h, "x:%d|", *context)
+	}
+	if clearing != nil {
+		_, _ = fmt.Fprintf(h, "c:%+v|", *clearing)
+	}
 	_, _ = fmt.Fprintf(h, "%d|%d|%d|%s|", openQuestions, len(dialogs), activeBosses, state)
 	for _, d := range dialogs {
 		_, _ = fmt.Fprintf(h, "d:%s:%s:%s|", d.Session, d.Nonce, d.Key)

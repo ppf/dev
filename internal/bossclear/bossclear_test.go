@@ -64,6 +64,40 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+// The manager is cleared while its bosses work, wait or have a resume ahead; its own state and a boss on a decision refuse it.
+func TestCheckManager(t *testing.T) {
+	asks := Pane{Session: "boss-b", State: agent.Waiting, WaitingFor: agent.PermissionPrompt, Wait: "until 16:30 · CI", Resume: true}
+	for _, tt := range []struct {
+		name   string
+		boss   func(*Boss)
+		bosses []Pane
+		want   string // after "not cleared: "; "" passes
+	}{
+		{"bosses at work", nil, []Pane{{Session: "a", State: agent.Working}, {Session: "b"}, {Session: "c", State: agent.Idle, Wait: "until 16:30 · CI"}, {Session: "d", State: agent.Idle, Resume: true}}, ""},
+		{"a boss on a decision", nil, []Pane{{Session: "a", State: agent.Working}, asks}, "worker boss-b waits on a decision (permission_prompt)"},
+		{"working", func(b *Boss) { b.State = agent.Working }, nil, "is working"},
+		{"on a decision", func(b *Boss) { b.State, b.WaitingFor = agent.Waiting, agent.PermissionPrompt }, nil, "waits on a decision (permission_prompt)"},
+		{"draft", func(b *Boss) { b.InputEmpty = false }, nil, "its input box holds text, maybe the user's draft"},
+		{"unread notes", func(b *Boss) { b.Queued = true }, nil, "inbox notes wait for it: let it read them first"},
+		{"planned wait", func(b *Boss) { b.Wait = "until 16:30 · CI" }, nil, "it has a planned wait (until 16:30 · CI)"},
+		{"resume ahead", func(b *Boss) { b.Resume = true }, nil, "it has a resume ahead (rate limit or model outage)"},
+		{"small context", func(b *Boss) { b.Context = pct(12) }, nil, "its context is 12%, under 20% (about 200k tokens of a 1M window): --force clears it anyway"},
+	} {
+		b := idleBoss()
+		b.Session = "manager"
+		if tt.boss != nil {
+			tt.boss(&b)
+		}
+		got := ""
+		if err := Check(b, tt.bosses, false); err != nil {
+			got = strings.TrimPrefix(err.Error(), "manager not cleared: ")
+		}
+		if got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}
+
 // Every failed check is named at once, not only the first.
 func TestCheckNamesAll(t *testing.T) {
 	b := idleBoss()

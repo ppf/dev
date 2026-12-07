@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/screen"
@@ -34,6 +35,10 @@ func answerPage(boss string, id int, question, answer string, expect *todo.HandO
 }
 
 func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
+	// The handoff would miss it, also another boss's on its way up
+	if err := clearRuns("Not sent: the manager is being cleared. Answer once its new conversation started.", bossclear.StepProof); err != nil {
+		return err
+	}
 	a, err := answerTick(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect)
 	if errors.As(err, new(noList)) {
 		return serve.Refused{Code: http.StatusNotFound, Err: err}
@@ -64,6 +69,9 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer string
 // pageDone is dev todo done --text from the web page.
 func pageDone(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
+		if err := clearTold(tmux.New(), boss); err != nil {
+			return err
+		}
 		s, closed, err := listStore(boss, true, stderr)
 		switch {
 		case err != nil && !errors.As(err, new(unreadList)) && !running(tmux.New(), boss):
@@ -88,7 +96,11 @@ func pageDone(stderr io.Writer) func(boss string, id int, text string) error {
 
 func pageStart(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
-		_, err := startItem(tmux.New(), boss, id, text, stderr)
+		c := tmux.New()
+		if err := clearTold(c, boss); err != nil {
+			return err
+		}
+		_, err := startItem(c, boss, id, text, stderr)
 		if errors.As(err, new(notStarted)) {
 			return serve.Refused{Code: http.StatusConflict, Err: err}
 		}
@@ -100,6 +112,9 @@ func pageStart(stderr io.Writer) func(boss string, id int, text string) error {
 func pageDoing(stderr io.Writer) func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 	return func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 		c := tmux.New()
+		if err := clearTold(c, boss); err != nil {
+			return err
+		}
 		_, err := userDoing(c, boss, id, text, &seen, doing, stop, stderr)
 		switch {
 		case errors.As(err, new(noList)) && !errors.As(err, new(unreadList)) && !running(c, boss):
@@ -116,6 +131,9 @@ func pageDoing(stderr io.Writer) func(boss string, id int, text string, seen tod
 // pageReopen is dev todo reopen --question from the web page.
 func pageReopen(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
+		if err := clearTold(tmux.New(), boss); err != nil {
+			return err
+		}
 		_, err := reopenItem(boss, id, text, stderr)
 		if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(tmux.New(), boss) {
 			log.Printf("dev serve: %v", err)
@@ -131,6 +149,9 @@ func pageOverrule(stderr io.Writer) func(boss string, id int, text, option strin
 		c := tmux.New()
 		if !running(c, boss) {
 			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running: its decisions can't be overruled", boss)}
+		}
+		if err := clearTold(c, boss); err != nil {
+			return err
 		}
 		_, err := overruleItem(c, stderr, boss, id, text, option, todo.ViaPage)
 		if errors.As(err, new(notTold)) {
@@ -196,6 +217,10 @@ func pageManagerSendWith(
 	}
 	if !created {
 		return serve.ManagerSendResult{ClientMsgID: rec.ClientMsgID, State: rec.State, Via: rec.Via}, nil
+	}
+	if err := clearRuns("Not sent: the manager is being cleared. Write to it when that ended.", ""); err != nil {
+		_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
+		return serve.ManagerSendResult{}, err
 	}
 
 	capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)

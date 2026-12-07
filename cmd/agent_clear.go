@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -28,7 +29,8 @@ empty input box (dim suggestion text counts as empty), no other dev agent clear 
 it started is working, without an agent or hook state, or waiting on a decision, no inbox note waits for it, no
 planned wait or rate-limit resume is ahead for it or a worker, and its context share is at least %d%% (about 200k
 tokens of a 1M window; --force skips only this check, also with the share unknown). Open asks to the user don't
-block it.
+block it. The manager is cleared while its bosses work, wait or have a resume ahead: of them only one that waits on a
+decision refuses it.
 From the save on, the boss's inbox notes are held back (@dev_handoff) until the command ends. Then, each prompt sent
 only into an empty input box, and a turn ending on a permission prompt or dialog stopping it:
  1. dev prompts the boss to update its list (statuses, --details on every item the user or a person owes) and notes,
@@ -43,7 +45,8 @@ only into an empty input box, and a turn ending on a permission prompt or dialog
     miss prompts the boss once to fix it; a second stops, nothing cleared. "Worded as done" is by words only: a done
     word (merged, released, fixed, …) and no hedge (reported, not, may, pending, "?", …); "PR #41 is in main" or a
     hedge elsewhere in the fact passes, and a confirmed fact's source isn't checked.
- 3. The checks again (a note that came in during the save refuses it), and right before the /clear: still the
+ 3. The checks again (a note that came in during the save refuses it; the manager's doesn't and reaches it once
+    the command ends), and right before the /clear: still the
     conversation that saved, no turn since, its box empty. /clear is confirmed by the new session, whose start hook
     gives it its list, notes and the handoff's path.
  4. Proof: dev prompts it to write <time>-proof.md (%s) before touching any worker, and checks
@@ -52,10 +55,13 @@ only into an empty input box, and a turn ending on a permission prompt or dialog
 It prints the handoff, proof and old transcript paths; a failure after the /clear prints them with the proof prompt
 to send by hand. dev checks form, not meaning: compare the two files (an unconfirmed fact done in other words, the
 roles) and tell the user in one line. The files stay on disk.
+The page /manager of dev serve clears the manager too (Clear context), without --force, and shows the step and end of
+the manager's latest clear, also of one run in a shell once its save began (status.json beside its handoffs).
 dev's watch loop offers it once per idle stretch: a boss resting %s with every check above passing (no --force) is
 noted to the manager that started or adopted it ("may be cleared: … clear it?"; none without a live one); the
-manager's own offer is an ask on its list for the user, who runs dev agent clear manager from a plain shell (a
-clear that passes answers it); the manager's also comes after %s of rest at %d%% context or more. A boss with
+manager's own offer is an ask on its list for the user, who picks "Clear it" on a web page paired for the manager
+(dev serve), which runs it, or runs dev agent clear manager from a plain shell (a clear that passes answers it; one
+that failed before the /clear leaves it open with the reason); the manager's also comes after %s of rest at %d%% context or more. A boss with
 no workers (idle ones count), no open asks on its list, no question of its last turn unanswered and no open message
 thread it started that was active in the last 24 h is offered a close instead, once it rested %s, whatever
 its context (its early clear waits for it): "may be closed: … close it? (dev agent close <boss> --if-free <stretch>)", which the manager
@@ -66,14 +72,17 @@ runs itself.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
-			a, err := typeInto(c, args[0])
+			if os.Getenv(envClearLockFd) == "3" {
+				var err error
+				if o.Lock, err = bossclear.Inherited(args[0], 3); err != nil {
+					return err
+				}
+			}
+			a, err := clearTarget(c, args[0])
 			if err != nil {
-				return err
-			}
-			if !a.Boss {
-				return bossclear.NotBoss(a.Session)
-			}
-			if err := clearCaller(c, a); err != nil {
+				if o.Lock != nil {
+					err = errors.Join(err, bossclear.Fail(args[0], err, time.Now()))
+				}
 				return err
 			}
 			o.Out = cmd.ErrOrStderr()
@@ -92,6 +101,21 @@ runs itself.`,
 	cmd.Flags().DurationVar(&o.Stall, "stall", 30*time.Second, "give up when a prompt isn't picked up, or the /clear's new conversation not started, within this")
 	cmd.Flags().DurationVar(&o.Timeout, "timeout", 15*time.Minute, "give up when a prompt's turn (save, proof, a fix) takes longer than this")
 	return cmd
+}
+
+// envClearLockFd names the clear lock's descriptor in a dev agent clear the web page started.
+const envClearLockFd = "DEV_CLEAR_LOCK_FD"
+
+// clearTarget is the boss arg names, once the caller may clear it.
+func clearTarget(c *tmux.Client, arg string) (control.Agent, error) {
+	a, err := typeInto(c, arg)
+	if err != nil {
+		return a, err
+	}
+	if !a.Boss {
+		return a, bossclear.NotBoss(a.Session)
+	}
+	return a, clearCaller(c, a)
 }
 
 // clearCaller refuses dev agent clear in a Claude Code session other than the one that started or adopted boss a (its

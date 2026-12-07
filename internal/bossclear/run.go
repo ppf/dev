@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
-	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
@@ -33,15 +32,8 @@ func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) 
 	if b.InputEmpty, err = inputEmpty(c, a.Pane); err != nil {
 		return b, nil, err
 	}
-	// Its inbox switched off still keeps what was queued
-	box, ok, err := inbox.Coordinator(c, a.Pane)
-	if err != nil {
+	if b.Queued, err = queued(c, a, false); err != nil {
 		return b, nil, err
-	}
-	if ok {
-		if b.Queued, err = box.Box.Pending(); err != nil {
-			return b, nil, err
-		}
 	}
 	owned, err := startedBy(c, a)
 	if err != nil {
@@ -60,12 +52,29 @@ func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) 
 			continue
 		}
 		p, _, err := readPane(c, agents[i], now)
+		if err != nil && strings.Contains(err.Error(), "can't find pane") {
+			continue // closed since the list was read
+		}
 		if err != nil {
 			return b, nil, err
 		}
 		workers = append(workers, p)
 	}
 	return b, workers, nil
+}
+
+// queued reports inbox notes that stop a clear of boss a: any but quiet ones; of the manager, once its notes are held
+// back (from the save on), only a batch sent right before that, which the /clear could lose.
+func queued(c *tmux.Client, a control.Agent, held bool) (bool, error) {
+	// Its inbox switched off still keeps what was queued
+	box, ok, err := inbox.Coordinator(c, a.Pane)
+	if err != nil || !ok {
+		return false, err
+	}
+	if held && a.Session == sidebar.Manager {
+		return box.Box.Sent()
+	}
+	return box.Box.Pending()
 }
 
 // readContext is session's context share as its pane option (agent.OptContext) holds it, written by dev statusline; nil
@@ -120,12 +129,13 @@ func readPane(c *tmux.Client, a control.Agent, now time.Time) (Pane, string, err
 
 // Options are dev agent clear's: Facts the caller's own facts file ("" for none), Force clears under MinContext or
 // with the share unknown, Stall and Timeout bound each prompt's turn and the /clear (control.PromptWait), Out gets
-// the progress lines.
+// the progress lines. Lock is the boss's clear lock when the caller took it and kept the start (Begin); nil: Run takes it.
 type Options struct {
 	Facts          string
 	Force          bool
 	Stall, Timeout time.Duration
 	Out            io.Writer
+	Lock           *os.File
 }
 
 // Result is a clear done: the handoff and proof files, the old conversation's transcript and the key facts restated.
@@ -139,11 +149,91 @@ type Result struct {
 // a person's without details), the checks again, /clear confirmed by the new session (its start hook names the
 // handoff), then a proof prompt and VerifyProof. A failed verify prompts the boss once with what it missed and
 // verifies again. From the save on, inbox.OptHandoff holds the boss's inbox notes back (a note that came in refuses
-// the clear at the second check). A --facts fact the boss couldn't fix (carriedMisses) is refused before anything is
+// the clear at the second check, but the manager's: it gets it once Run ends). A --facts fact the boss couldn't fix (carriedMisses) is refused before anything is
 // sent; nothing is cleared before the handoff passes; the handoff, facts copy and transcript stay. A cleared manager's
-// open offer (OfferQuestion) is answered "Clear it".
-func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Result, err error) {
-	if err := check(c, a, o.Force, clk.Now()); err != nil {
+// open offer (OfferQuestion) is answered "Clear it"; after a failure settleOffer says what becomes of it. Each step
+// and the end are kept as the boss's Status, unless it was refused before the save and nobody kept its start (Begin).
+func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (Result, error) {
+	p := &progress{session: a.Session, out: o.Out, clk: clk, begun: o.Lock != nil}
+	lock := o.Lock
+	if lock == nil {
+		var err error
+		lock, err = Lock(a.Session)
+		if errors.Is(err, ErrRunning) {
+			err = fmt.Errorf("another dev agent clear runs for %s", a.Session)
+		}
+		if err != nil {
+			return Result{}, err
+		}
+	}
+	defer func() { _ = lock.Close() }()
+	p.s = Status{State: Running, Step: StepCheck, Started: clk.Now().Unix(), StepAt: clk.Now().Unix()}
+	if p.begun {
+		s, err := ReadStatus(a.Session)
+		if err != nil {
+			return Result{}, err
+		}
+		if s != nil {
+			p.s = *s
+		}
+	}
+	r, err := run(c, clk, a, o, p)
+	if p.begun {
+		p.end(c, a, r, err)
+	}
+	return r, err
+}
+
+type progress struct {
+	s       Status
+	session string
+	out     io.Writer
+	clk     control.Clock
+	begun   bool
+}
+
+func (p *progress) step(s Step) error {
+	p.s.Step, p.s.StepAt, p.s.Miss = s, p.clk.Now().Unix(), ""
+	p.begun = true
+	return p.s.write(p.session)
+}
+
+// miss keeps what the boss is sent back to fix.
+func (p *progress) miss(miss []string) {
+	p.s.Miss = strings.Join(miss, "; ")
+	p.warn(p.s.write(p.session))
+}
+
+// warn prints a status not kept: the web page and the manager's offer read it, but it doesn't stop the clear.
+func (p *progress) warn(err error) {
+	if err != nil {
+		fmt.Fprintf(p.out, "⚠ progress not kept for the web page: %v\n", err)
+	}
+}
+
+// fail is err with tail for the command's output; the status's reason is err alone, unless it has one.
+func (p *progress) fail(err error, tail string) error {
+	p.s.Reason = cmp.Or(p.s.Reason, err.Error())
+	return fmt.Errorf("%w%s", err, tail)
+}
+
+// end keeps how the clear ended, the manager's offer settled first: until then withdrawOffer leaves it alone.
+func (p *progress) end(c *tmux.Client, a control.Agent, r Result, err error) {
+	p.s.State, p.s.Ended, p.s.Facts = Passed, p.clk.Now().Unix(), r.Facts
+	if err != nil {
+		p.s.State, p.s.Reason = Failed, cmp.Or(p.s.Reason, err.Error())
+	}
+	p.s.dropUnwritten()
+	if a.Session == sidebar.Manager {
+		if serr := settleOffer(c, a.Pane, p.s, p.clk.Now()); serr != nil {
+			fmt.Fprintf(p.out, "⚠ %q left open on the manager's list: %v\n", OfferQuestion, serr)
+		}
+	}
+	p.warn(p.s.write(p.session))
+}
+
+func run(c *tmux.Client, clk control.Clock, a control.Agent, o Options, p *progress) (r Result, err error) {
+	if err := check(c, a, o.Force, false, clk.Now()); err != nil {
 		return r, err
 	}
 	if held, err := inbox.ClearHeld(c, a.Pane); held || err != nil {
@@ -173,11 +263,10 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Resul
 		// The handoff names it, so the old conversation can be read again
 		return r, fmt.Errorf("%s's hook records no transcript path: nothing cleared", a.Session)
 	}
-	dir, err := config.StateDir()
+	dir, err := Dir(a.Session)
 	if err != nil {
 		return r, err
 	}
-	dir = filepath.Join(dir, "handoff", a.Session)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return r, err
 	}
@@ -211,27 +300,36 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Resul
 	defer func() {
 		// Only its own: once this process ends it holds nothing anyway (inbox.clearing)
 		if uerr := release(c, a.Pane, hold); uerr != nil {
-			err = errors.Join(err, fmt.Errorf("unsetting %s: %w", inbox.OptHandoff, uerr))
+			uerr = fmt.Errorf("unsetting %s: %w", inbox.OptHandoff, uerr)
+			if err == nil { // its proof passed
+				fmt.Fprintf(o.Out, "⚠ %v\n", uerr)
+				return
+			}
+			err = errors.Join(err, uerr)
 		}
 	}()
+	p.s.Conversation, p.s.Handoff, p.s.Transcript = conversation, r.Handoff, r.Transcript
+	p.warn(p.step(StepSave))
 	fmt.Fprintf(o.Out, "Saving: %s updates its list and notes and writes %s (old transcript %s)\n", a.Session, r.Handoff, r.Transcript)
 	if err := prompt(c, clk, a, SavePrompt(r.Handoff, r.Transcript, factsCopy), o); err != nil {
-		return r, fmt.Errorf("save: %w; nothing cleared", err)
+		return r, p.fail(fmt.Errorf("save: %w", err), "; nothing cleared")
 	}
 	h, miss, err := verifyHandoff(c, a, r, carried, clk.Now())
 	if err != nil {
 		return r, err
 	}
 	if len(miss) > 0 {
+		p.miss(miss)
 		fmt.Fprintf(o.Out, "Handoff misses: %s; %s fixes it\n", strings.Join(miss, "; "), a.Session)
 		if err := prompt(c, clk, a, FixPrompt(r.Handoff, miss), o); err != nil {
-			return r, fmt.Errorf("handoff fix: %w; nothing cleared", err)
+			return r, p.fail(fmt.Errorf("handoff fix: %w", err), "; nothing cleared")
 		}
 		if h, miss, err = verifyHandoff(c, a, r, carried, clk.Now()); err != nil {
 			return r, err
 		}
 		if len(miss) > 0 {
-			return r, fmt.Errorf("handoff %s still misses: %s; nothing cleared", r.Handoff, strings.Join(miss, "; "))
+			p.s.Reason = "its handoff still misses, after one fix: " + strings.Join(miss, "; ")
+			return r, p.fail(fmt.Errorf("handoff %s still misses: %s", r.Handoff, strings.Join(miss, "; ")), "; nothing cleared")
 		}
 	}
 	fmt.Fprintf(o.Out, "Handoff verified: %d key facts\n", len(h.Facts))
@@ -241,45 +339,55 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Resul
 	}
 
 	// A worker may have started or a note come in during the save
-	if err := check(c, a, o.Force, clk.Now()); err != nil {
-		return r, fmt.Errorf("%w; nothing cleared, handoff %s kept", err, r.Handoff)
+	if err := check(c, a, o.Force, true, clk.Now()); err != nil {
+		return r, p.fail(err, "; nothing cleared, handoff "+r.Handoff+" kept")
 	}
 	if err := unchanged(c, a, conversation, saved); err != nil {
-		return r, fmt.Errorf("%w; nothing cleared, handoff %s kept", err, r.Handoff)
+		return r, p.fail(err, "; nothing cleared, handoff "+r.Handoff+" kept")
 	}
 	proof := ProofPrompt(r.Handoff, r.Proof)
+	if a.Session == sidebar.Manager {
+		proof += managerProof
+	}
 	manual := fmt.Sprintf("handoff %s, old transcript %s; the proof prompt to send by hand first (its held inbox notes reach it once this "+
 		"command ends): %s", r.Handoff, r.Transcript, proof)
-	if _, err := control.PromptWait(c, clk, a.Pane, "/clear", o.Stall, o.Timeout); err != nil {
-		return r, fmt.Errorf("/clear: %w; once dev agent read %s shows a fresh conversation, %s", err, a.Session, manual)
+	p.s.Proof, p.s.Prompt = r.Proof, proof
+	if err := p.step(StepClear); err != nil {
+		// Cleared with "saving" kept, it would read as not cleared
+		p.s.Step = StepSave
+		return r, p.fail(err, "; nothing cleared, handoff "+r.Handoff+" kept")
 	}
+	if _, err := control.PromptWait(c, clk, a.Pane, "/clear", o.Stall, o.Timeout); err != nil {
+		if control.NotSent(err) {
+			p.warn(p.step(StepSave))
+		}
+		return r, p.fail(fmt.Errorf("/clear: %w", err), "; once dev agent read "+a.Session+" shows a fresh conversation, "+manual)
+	}
+	p.warn(p.step(StepProof))
 	fmt.Fprintf(o.Out, "Cleared: %s runs a new conversation; it writes its proof to %s\n", a.Session, r.Proof)
 
 	if err := prompt(c, clk, a, proof, o); err != nil {
-		return r, fmt.Errorf("proof: %w; %s", err, manual)
+		return r, p.fail(fmt.Errorf("proof: %w", err), "; "+manual)
 	}
 	miss, err = verifyProof(c, a, r, h, clk.Now())
 	if err != nil {
-		return r, fmt.Errorf("%w; %s", err, manual)
+		return r, p.fail(err, "; "+manual)
 	}
 	if len(miss) > 0 {
+		p.miss(miss)
 		fmt.Fprintf(o.Out, "Proof misses: %s; %s fixes it\n", strings.Join(miss, "; "), a.Session)
 		if err := prompt(c, clk, a, ProofFixPrompt(r.Handoff, r.Proof, miss), o); err != nil {
-			return r, fmt.Errorf("proof fix: %w; %s", err, manual)
+			return r, p.fail(fmt.Errorf("proof fix: %w", err), "; "+manual)
 		}
 		if miss, err = verifyProof(c, a, r, h, clk.Now()); err != nil {
-			return r, fmt.Errorf("%w; %s", err, manual)
+			return r, p.fail(err, "; "+manual)
 		}
 		if len(miss) > 0 {
-			return r, fmt.Errorf("proof %s still misses: %s; %s", r.Proof, strings.Join(miss, "; "), manual)
+			p.s.Reason = "its proof still misses, after one fix: " + strings.Join(miss, "; ")
+			return r, p.fail(fmt.Errorf("proof %s still misses: %s", r.Proof, strings.Join(miss, "; ")), "; "+manual)
 		}
 	}
 	r.Facts = len(h.Facts)
-	if a.Session == sidebar.Manager {
-		if err := answerOffer(c, a.Pane, clk.Now()); err != nil {
-			fmt.Fprintf(o.Out, "⚠ %q left open on the manager's list: %v\n", OfferQuestion, err)
-		}
-	}
 	return r, nil
 }
 
@@ -305,7 +413,7 @@ func carriedMisses(fs []Fact) []string {
 }
 
 // unchanged refuses the /clear unless boss a, right before it, still runs conversation and has had no turn since its
-// handoff passed (saved: its session and prompt count then), its input box is empty and no inbox note waits: a
+// handoff passed (saved: its session and prompt count then), its input box is empty and no inbox note stops it (queued): a
 // check() reads every worker first, which takes a while.
 func unchanged(c *tmux.Client, a control.Agent, conversation, saved string) error {
 	now, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session} #{@agent_prompts}")
@@ -322,11 +430,7 @@ func unchanged(c *tmux.Client, a control.Agent, conversation, saved string) erro
 	if err != nil || !empty {
 		return cmp.Or(err, fmt.Errorf("%s's input box holds text, maybe the user's draft", a.Session))
 	}
-	box, ok, err := inbox.Coordinator(c, a.Pane)
-	if err != nil || !ok {
-		return err
-	}
-	if queued, err := box.Box.Pending(); err != nil || queued {
+	if waits, err := queued(c, a, true); err != nil || waits {
 		return cmp.Or(err, fmt.Errorf("inbox notes wait for %s", a.Session))
 	}
 	return nil
@@ -342,24 +446,36 @@ func release(c *tmux.Client, pane, hold string) error {
 	return err
 }
 
-// check reads boss a (found again: its wait may have changed) and its workers, and runs Check.
-func check(c *tmux.Client, a control.Agent, force bool, now time.Time) error {
-	a, err := control.Resolve(c, a.Pane)
+// check reads boss a and its workers (readAll), and runs Check; held: its notes are held back by this clear (queued).
+func check(c *tmux.Client, a control.Agent, force, held bool, now time.Time) error {
+	b, workers, err := readAll(c, a, now)
 	if err != nil {
 		return err
+	}
+	if held {
+		if b.Queued, err = queued(c, a, true); err != nil {
+			return err
+		}
+	}
+	return Check(b, workers, force)
+}
+
+// readAll is Read of boss a (found again: its wait may have changed) with its context share.
+func readAll(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) {
+	a, err := control.Resolve(c, a.Pane)
+	if err != nil {
+		return Boss{}, nil, err
 	}
 	b, workers, err := Read(c, a, now)
 	if err != nil {
-		return err
+		return b, workers, err
 	}
 	used, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+agent.OptContext+"}")
 	if err != nil {
-		return err
+		return b, workers, err
 	}
-	if b.Context, err = readContext(a.Session, strings.TrimSpace(used)); err != nil {
-		return err
-	}
-	return Check(b, workers, force)
+	b.Context, err = readContext(a.Session, strings.TrimSpace(used))
+	return b, workers, err
 }
 
 // prompt sends text to boss a once it is idle with an empty input box, and waits for its turn to end; a turn ending
@@ -493,6 +609,9 @@ func ProofPrompt(path, proof string) string {
 		"#number), what you do on each pick. Under ## Roles: who answers your workers' permission prompts and dialogs, " +
 		"and who relays asks to the user. Then end your turn."
 }
+
+// managerProof ends the manager's proof prompt: its bosses worked on since the save.
+const managerProof = " Your bosses may have sent notes since the handoff was written: those are newer than it and may reach you only after this."
 
 // ProofFixPrompt asks the boss to fix its proof, naming what dev's check missed.
 func ProofFixPrompt(path, proof string, miss []string) string {

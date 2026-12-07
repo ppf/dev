@@ -3,6 +3,7 @@
 const POLL_MS = 5000;
 const QUIET_MS = 40000;
 const TIMEOUT_MS = 6000;
+const MSG_PLACEHOLDER = 'Ask Manager anything, give instructions, or reply…';
 
 const ui = {
   paired: true,
@@ -31,6 +32,7 @@ const ui = {
   quietTimer: 0,
   retryTimer: 0,
   retries: 0,
+  clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
 };
 
 function el(tag, attrs, ...kids) {
@@ -202,6 +204,7 @@ function renderHeader() {
   chip.hidden = openDecisions === 0;
   chip.textContent = `${openDecisions} open`;
 
+  renderClear();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
   renderSidebarNav(qs);
@@ -256,6 +259,209 @@ async function submitAnswer(boss, item, option, text) {
     ui.pendingAnswer.delete(k);
     renderInbox();
   }
+}
+
+// clearing is the manager's clear while one runs, else null.
+function clearing() {
+  const s = ui.managerState?.clear;
+  return s?.state === 'running' ? s : null;
+}
+
+// What the user closed stays closed, also after a reload: the start time of the clear whose end they saw
+const CLEAR_SEEN = 'dev-clear-seen';
+function clearSeen() {
+  try { return Number(localStorage.getItem(CLEAR_SEEN)) || 0; } catch { return ui.clear.seen || 0; }
+}
+function closeEnd() {
+  const s = ui.managerState.clear;
+  ui.clear.seen = s.started;
+  try { localStorage.setItem(CLEAR_SEEN, String(s.started)); } catch {}
+  renderClear();
+}
+
+function closeClear() {
+  clearTimeout(ui.clear.timer);
+  Object.assign(ui.clear, { open: false, check: null, error: '', startError: '' });
+  renderClear();
+}
+
+// openClear opens the panel and reads what is in the clear's way, again every 10 s while it is open.
+async function openClear() {
+  closeClear();
+  ui.clear.open = true;
+  renderClear();
+  await checkClear();
+}
+
+async function checkClear() {
+  const c = ui.clear;
+  clearTimeout(c.timer);
+  if (!c.open || clearing()) return;
+  if (document.visibilityState === 'visible' && !c.starting) {
+    try {
+      const res = await api('GET', '/v1/manager/clear');
+      if (res.ok && res.data) Object.assign(c, { check: res.data, error: '' });
+      else c.error = res.data?.error || `Could not check (${res.status}).`;
+    } catch {
+      c.error = 'No reply from your Mac.';
+    }
+  }
+  if (!c.open) return;
+  clearTimeout(c.timer);
+  c.timer = setTimeout(checkClear, 10000);
+  renderClear();
+}
+
+async function startClear() {
+  const c = ui.clear;
+  if (c.starting) return;
+  Object.assign(c, { starting: true, startError: '' });
+  renderClear();
+  let error = '';
+  try {
+    const res = await api('POST', '/v1/manager/clear');
+    if (!res.ok) error = res.data?.error || `Could not start (${res.status}).`;
+  } catch {
+    error = 'No reply from your Mac. Look here again before you retry.';
+  }
+  await refreshAll(false);
+  c.starting = false;
+  if (!error) c.open = false; // its state shows now, also one that ended at once
+  else if (!clearing()) {
+    c.startError = error; // stays over the next checks
+    await checkClear();
+  }
+  renderInbox();
+}
+
+const CLEAR_STEPS = [
+  ['check', 'Check that nothing is in the way'],
+  ['save', 'Save its list, notes and a handoff'],
+  ['clear', 'Start a new conversation'],
+  ['proof', 'Prove it knows the key facts'],
+];
+
+function since(unix) {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - unix));
+  return s < 60 ? 'now' : `for ${Math.floor(s / 60)} min`;
+}
+
+// clearView is what the panel shows: {title, body, actions}, null for nothing.
+function clearView() {
+  const s = ui.managerState?.clear, c = ui.clear;
+  const p = text => el('p', null, text);
+  const button = (text, onclick, primary, disabled) => el('button', { type: 'button', class: 'btn small' + (primary ? ' primary' : ''), onclick, disabled }, text);
+  const close = button('Close', closeClear);
+  if (clearing()) {
+    const at = CLEAR_STEPS.findIndex(([k]) => k === s.step);
+    return {
+      title: 'Clearing the manager’s context',
+      body: [
+        el('ol', null, CLEAR_STEPS.map(([, text], i) => el('li', null, `${text}: ${i < at ? 'done' : i > at ? 'next' : since(s.step_at)}`))),
+        s.miss && p('Sent back once to fix: ' + s.miss),
+        p(`Started at ${formatTime(s.started)}. You can close this page, it goes on. You can’t write to the manager until it ends` +
+          (s.step === 'proof' ? '. Answers to asks reach it then.' : ', or answer asks until the new conversation starts.')),
+      ],
+      actions: [],
+    };
+  }
+  if (c.open) {
+    const why = [c.startError, c.error].filter(Boolean).join(' ');
+    const error = why && el('p', { class: 'err' }, why);
+    if (!c.check) {
+      return { title: c.error ? 'Can’t check the manager now' : 'Checking if the manager can be cleared…', body: [error], actions: [close] };
+    }
+    if (c.check.reasons.length) {
+      return {
+        title: 'Can’t clear the manager now',
+        body: [el('ul', null, c.check.reasons.map(r => el('li', null, r))), p('This checks again by itself while it is open.'), error],
+        actions: [button('Clear it', startClear, true, true), close],
+      };
+    }
+    return {
+      title: 'Clear the manager’s context?',
+      body: [
+        p(`Its context is ${c.check.context}% full and nothing is in the way. It saves a handoff, starts a new conversation and proves it knows the key facts.`),
+        p('This takes a few minutes. Until it ends you can’t write to it or stop it from here.'),
+        error,
+      ],
+      actions: [button(c.starting ? 'Starting…' : 'Clear it', startClear, true, c.starting), button('Not now', closeClear, false, c.starting)],
+    };
+  }
+  const unread = ui.managerState?.clear_error;
+  if (unread) return { title: 'Can’t read how the last clear went', body: [el('p', { class: 'err' }, unread), p('The next clear writes it anew.')], actions: [] };
+  if (!s || s.started === clearSeen()) return null;
+  const seen = button('Close', closeEnd);
+  const path = (label, value) => value && el('div', { class: 'clear-path' }, el('span', null, `${label}: ${value}`), button('Copy', async ev => {
+    const btn = ev.currentTarget;
+    try {
+      await navigator.clipboard.writeText(value);
+      btn.textContent = 'Copied';
+    } catch {
+      btn.textContent = 'Not copied';
+    }
+  }));
+  if (s.state === 'passed') {
+    return {
+      title: 'The manager’s context is cleared',
+      body: [
+        p(`It restated ${s.facts === 1 ? 'its key fact' : `all ${s.facts} key facts`}. Done at ${formatTime(s.ended)}. dev checks the form, not the meaning: compare the two files if it matters.`),
+        path('Handoff', s.handoff), path('Proof', s.proof),
+      ],
+      actions: [seen],
+    };
+  }
+  const reason = el('p', { class: 'err' }, s.reason.charAt(0).toUpperCase() + s.reason.slice(1));
+  const gone = !ui.managerState.running;
+  const left = text => p(gone ? 'The manager isn’t running any more. These files stay on your Mac.' : 'Left to do: ' + text);
+  const again = button('Try again', openClear, false, gone);
+  const fill = button('Put the proof prompt in the box', () => {
+    const input = byId('msg-input');
+    input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + s.prompt : s.prompt;
+    input.focus();
+  }, false, gone);
+  if (s.step === 'proof') {
+    return {
+      title: 'Cleared, but its proof failed',
+      body: [reason, left('send it the proof prompt again, then compare the proof with the handoff. dev doesn’t check it this time.'),
+        path('Handoff', s.handoff), path('Proof', s.proof), path('Old transcript', s.transcript)],
+      actions: [fill, seen],
+    };
+  }
+  if (s.step === 'clear') {
+    return {
+      title: 'Not sure if the manager was cleared',
+      body: [reason, left('look at its terminal on your Mac. If it shows a new conversation, send it the proof prompt. If not, nothing was lost: try again.'),
+        path('Handoff', s.handoff), path('Old transcript', s.transcript)],
+      actions: [fill, again, seen],
+    };
+  }
+  return { title: gone ? 'Not cleared, and the manager isn’t running' : 'Not cleared, the manager keeps its context', body: [reason, path('Handoff', s.handoff)], actions: [again, seen] };
+}
+
+function renderClear() {
+  const st = ui.managerState, run = clearing();
+  const there = ui.paired && !!st?.running;
+  if (run || !there) Object.assign(ui.clear, { open: false, check: null, error: '', startError: '' }); // so its end shows
+  const btn = byId('clear-btn');
+  btn.hidden = !there;
+  btn.disabled = !!run;
+  btn.textContent = run ? 'Clearing…' : st?.context != null ? `Clear context · ${st.context}%` : 'Clear context';
+
+  const input = byId('msg-input');
+  input.disabled = !!run;
+  input.placeholder = run ? 'You can write again when the clear ends' : MSG_PLACEHOLDER;
+  byId('send-btn').disabled = !!run || ui.sending;
+
+  const v = ui.paired ? clearView() : null; // also how a clear ended that the manager didn't outlive
+  // Redrawn only on a change: a button keeps its focus, a reader isn't told twice
+  const sig = JSON.stringify([v?.title, there, run && since(run.step_at), st?.clear, st?.clear_error, ui.clear.check, ui.clear.error, ui.clear.startError, ui.clear.starting]);
+  if (sig === ui.clear.drawn) return;
+  ui.clear.drawn = sig;
+  const panel = byId('clear-panel');
+  panel.hidden = !v;
+  panel.replaceChildren();
+  if (v) panel.append(el('p', { class: 'clear-title' }, v.title), ...v.body.filter(Boolean), v.actions.length ? el('div', { class: 'dialog-actions' }, v.actions) : '');
 }
 
 const pairCommand = 'dev serve pair --scope all';
@@ -328,10 +534,13 @@ function renderQuestions() {
 
   box.replaceChildren();
   const qs = collectQuestions();
+  const run = clearing();
   let refocusInput = null;
   for (const { boss, item } of qs) {
     const k = `${boss}/${item.id}`;
-    const busy = ui.pendingAnswer.has(k);
+    const picked = run && item.clear_offer && run.offer === item.id;
+    // Until the /clear the handoff would miss an answer, and the clear's end settles dev's offer: the Mac refuses both
+    const busy = ui.pendingAnswer.has(k) || !!run && (item.clear_offer || run.step !== 'proof');
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
     const input = el('input', {
@@ -358,7 +567,8 @@ function renderQuestions() {
           ho ? `Hand-on → ${ho.target_boss}` : boss === 'manager' ? 'Manager ask' : boss),
         el('span', { class: 'tag' }, `#${item.id}`),
         ho && el('span', { class: 'tag' }, `rev ${ho.revision || 1}`),
-        ho?.approval_id && el('span', { class: 'tag ok' }, 'Approved')
+        ho?.approval_id && el('span', { class: 'tag ok' }, 'Approved'),
+        picked && el('span', { class: 'tag wait' }, 'Clearing')
       ),
       el('p', { class: 'qtitle' }, item.text),
       item.context?.length && el('p', { class: 'qctx' }, Array.isArray(item.context) ? item.context.join('\n') : item.context),
@@ -373,6 +583,7 @@ function renderQuestions() {
         el('span', { class: 'opt-top' }, o.label, o.rec && el('span', { class: 'tag ok' }, 'Recommended')),
         o.detail && el('span', { class: 'opt-desc' }, o.detail)))
       ),
+      picked && el('p', { class: 'hint' }, `You picked “Clear it” at ${formatTime(run.started)}. This card goes away once the manager is cleared. If it isn’t, the card stays with the reason.`),
       customForm
     );
     box.append(card);
@@ -620,7 +831,7 @@ function setSendBanner(msg) {
 
 async function sendMessage(ev) {
   ev?.preventDefault();
-  if (ui.sending) return;
+  if (ui.sending || clearing()) return;
   const input = byId('msg-input');
   const text = input.value.trim();
   if (!text) return;
@@ -666,7 +877,7 @@ async function sendMessage(ev) {
     byId('send-status').textContent = '';
   } finally {
     ui.sending = false;
-    byId('send-btn').disabled = false;
+    byId('send-btn').disabled = !!clearing();
   }
 }
 
@@ -724,6 +935,7 @@ byId('nav-view-chat').addEventListener('click', () => setView('chat'));
 byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
+byId('clear-btn').addEventListener('click', openClear);
 byId('msg-input').addEventListener('keydown', ev => {
   if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) sendMessage(ev);
 });
@@ -752,5 +964,7 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => {
   if (document.visibilityState === 'visible' && (!ui.sseOpen || !ui.reachable)) refreshAll(false);
 }, POLL_MS);
+
+setInterval(() => { if (clearing()) renderClear(); }, 15000); // its minutes
 
 refreshAll(true).finally(connectSSE);
