@@ -22,14 +22,17 @@ func routine(last string) bool {
 	return m != nil && (m[1] == "" || closes(m[1], m[2]))
 }
 
-// marks is a run of one bold or italic mark; closedAtOnce is one right after fyi or its colon.
+// marks is a run of one bold or italic mark; closedAtOnce is one right after fyi or its colon, lineEnd what may follow one
+// that closes the whole line.
 var (
 	marks        = regexp.MustCompile(`\*+|_+`)
 	closedAtOnce = regexp.MustCompile(`^(?:[ \t]*[:—])?[*_]`)
+	lineEnd      = regexp.MustCompile(`^[\s.!:;]*$`)
 )
 
-// closes reports whether rest closes the first of the marks open before it. As in Markdown, a run closes after a word or
-// its punctuation, opens before one, does neither inside a word (foo_bar), and closes only its own mark.
+// closes reports whether rest closes the first of the marks open before it, at once or at its end: a glob's star in
+// between may look like it. As in Markdown, a run closes after a word or its punctuation (not a path's /), opens before
+// one, does neither inside a word (foo_bar), and closes only its own mark.
 func closes(before, rest string) bool {
 	if closedAtOnce.MatchString(rest) {
 		return true
@@ -42,13 +45,13 @@ func closes(before, rest string) bool {
 		prev, _ := utf8.DecodeLastRuneInString(rest[:at[0]])
 		next, _ := utf8.DecodeRuneInString(rest[at[1]:])
 		switch {
-		case !unicode.IsSpace(prev) && !inWord(next):
+		case !unicode.IsSpace(prev) && prev != '/' && !inWord(next):
 			open = closed(open, run)
 		case !unicode.IsSpace(next) && !inWord(prev):
 			open = append(open, run)
 		}
 		if len(open) == 0 {
-			return true
+			return lineEnd.MatchString(rest[at[1]:])
 		}
 	}
 	return false

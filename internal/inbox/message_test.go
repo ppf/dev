@@ -354,3 +354,16 @@ func TestSocketKeepsSpace(t *testing.T) {
 		t.Errorf("Socket = %q, %v", got, err)
 	}
 }
+
+// After an error too, a note is said to be where it is: one dropped from a full inbox neither given nor queued.
+func TestFateDespite(t *testing.T) {
+	for want, f := range map[string]Fate{
+		"given to boss-a": {Queued: true},
+		"queued in boss-a's inbox, delivered when it next rests":                                                           {Queued: true, Waits: "in its inbox, not read yet"},
+		"not in boss-a's inbox, which is full: kept in /n/d.md, and its next batch says notes were dropped (don't resend)": {Queued: true, Waits: "in its inbox, not read yet", Dropped: "/n/d.md"},
+	} {
+		if got := f.Despite("boss-a"); got != want {
+			t.Errorf("%+v: %q, want %q", f, got, want)
+		}
+	}
+}

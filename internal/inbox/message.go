@@ -453,10 +453,13 @@ func (f Fate) Receipt(said, boss string) string {
 // Despite says where f's note is although delivering gave an error: a batch lost before may be reported with a delivery
 // that worked.
 func (f Fate) Despite(boss string) string {
-	if f.Waits == "" {
-		return "given to " + boss
+	switch {
+	case f.Dropped != "":
+		return f.Receipt("", boss)
+	case f.Waits != "":
+		return "queued in " + boss + "'s inbox, delivered when it next rests"
 	}
-	return "queued in " + boss + "'s inbox, delivered when it next rests"
+	return "given to " + boss
 }
 
 // Place queues n in b's inbox and delivers it.
