@@ -52,7 +52,7 @@ func marksOf(c card, now time.Time) marks {
 			// its boss's workers unread
 			m.state, m.stateColour = "?", sidebar.Muted
 		case it.Assignee.Kind == sidebar.AssigneeWorker && slices.Contains([]string{sidebar.StatusWorking, sidebar.StatusIdle, sidebar.StatusWaiting}, it.Status):
-			m.state, m.stateColour = it.Status, sidebar.StatusColours[it.Status]
+			m.state, m.stateColour = sidebar.ItemStatusWord(it.Status, it.WorkersWorking), sidebar.StatusColours[it.Status]
 		}
 	}
 	switch {

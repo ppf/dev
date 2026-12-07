@@ -14,6 +14,20 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
+func TestTodoDetailsHelpLabels(t *testing.T) {
+	for _, sub := range []string{"add", "ask"} {
+		out, _, err := execute(t, "", "todo", sub, "--help")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, label := range todo.SectionLabels {
+			if !strings.Contains(out, label+":") {
+				t.Errorf("todo %s --details help is missing %q", sub, label+":")
+			}
+		}
+	}
+}
+
 // add and ask take --details (- reads stdin), --replaces on either keeps them unless given; done --result ticks one item
 // with what was done, and the item says who ticked it: the boss in Claude Code, else the user, a board's --text tick too.
 func TestTodoDetailsResult(t *testing.T) {

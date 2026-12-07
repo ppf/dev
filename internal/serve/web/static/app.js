@@ -49,7 +49,7 @@ const live = { es: null, open: false, retries: 0, retry: 0, quiet: 0, tag: '' };
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (k === 'class') e.className = v;
+    if (k === 'class' && v != null) e.className = v;
     // Custom properties through the CSSOM: the page's CSP refuses a style attribute
     else if (k === 'vars') for (const [p, x] of Object.entries(v)) e.style.setProperty(p, x);
     else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
@@ -418,7 +418,7 @@ const statusOf = it => it.status || 'no status';
 
 function statusWord(it) {
   if (it.start_late) return el('span', { class: 'st s-decide' }, 'start not picked up');
-  return el('span', { class: 'st ' + statusClass(statusOf(it)) }, wordOf(statusOf(it)));
+  return el('span', { class: 'st ' + statusClass(statusOf(it)) }, itemStatusWord(it));
 }
 
 // pick takes option value of ask it and opens the sheet of item at (default: the ask's) with it ready to send.
@@ -550,7 +550,7 @@ function filters(projects, ws, kinds) {
     onclick: () => setProject(c.key) }, (!c.group || own(c)) && dot(c.project), c.label);
   // A rule before a group, and after one
   const chips = projects.flatMap((c, i) => own(c) || i > 0 && !c.group && projects[i - 1].group ? [el('span', { class: 'gsep' }), chip(c)] : [chip(c)]);
-  const option = c => el('option', { value: c.key, selected: f.project === c.key }, own(c) ? 'All of ' + c.label : c.label);
+  const option = c => el('option', { value: c.key, selected: f.project === c.key }, own(c) ? 'All of ' + c.group : c.label);
   // A group's choices under its name
   const options = projects.filter(c => !c.group || own(c)).map(c => own(c)
     ? el('optgroup', { label: c.group }, projects.filter(m => m.group === c.group).map(option)) : option(c));
@@ -850,7 +850,8 @@ function detailsBlock(text) {
   const parts = sections(text);
   if (!parts.some(p => p.label)) return details(text);
   // The plain part holding the details' first line, which stands apart (a draft's state), wherever Stan moved it
-  const lead = !sectionLabel(paragraphs(text)[0])[0] && parts.find(p => !p.label);
+  const [label, first] = sectionLabel(paragraphs(text)[0]);
+  const lead = !(label && first) && parts.find(p => !p.label);
   const out = [];
   for (const p of parts) {
     if (!p.label) {
@@ -885,7 +886,7 @@ function liveBlock(x) {
       el('div', { class: 'lv-row' }, el('b', null, 'Now'), el('span', null, 'no one on it: ' + parkedLine(x))));
   }
   const who = boss ? whoOf(x) : it.session?.name || it.status_on || it.on; // a gone worker's card is on its boss
-  const [word, cls] = boss ? ['doing', 's-working'] : LIVE_WORDS[it.status] || [statusOf(it), statusClass(statusOf(it))];
+  const [word, cls] = boss ? ['doing', 's-working'] : LIVE_WORDS[it.status] || [itemStatusWord(it), statusClass(statusOf(it))];
   const since = boss ? 'since ' + when(it.doing.at).replace(/^today /, '') : it.added ? 'on it ' + age(it.added) : '';
   const row = (k, ...v) => el('div', { class: 'lv-row' }, el('b', null, k), el('span', null, ...v));
   const note = it.note?.match(/^([^:]+): (.*)$/s);
@@ -973,10 +974,11 @@ function item(boss, id, at) {
   const { list, it } = x, k = key(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  // The column the card is in when its status doesn't say it, then the status (the facts have no Status row)
-  const col = titleOf(columnOf(x)), same = !it.start_late && wordOf(statusOf(it)) === col.toLowerCase();
+  const col = titleOf(columnOf(shownAt(x)));
+  const showStatus = it.start_late || !['yours', 'boss closed'].includes(it.status);
+  const same = showStatus && !it.start_late && itemStatusWord(it) === col.toLowerCase();
   const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'),
-    !same && el('span', null, col + ' ·'), statusWord(it), close)];
+    !same && el('span', null, col + (showStatus ? ' ·' : '')), showStatus && statusWord(it), close)];
   if (needsYou(x)) out.push(flag(it));
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));

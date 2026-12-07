@@ -118,7 +118,7 @@ func placed(c *tmux.Client, s todo.Store, name string, id int, closed bool, now 
 	if err != nil && !closed && l.Items[0].Session != nil {
 		return todo.Shown{}, notStarted{fmt.Errorf("item %d: sessions not read, so whether %s runs isn't known: %w", id, l.Items[0].Session.Name, err)}
 	}
-	o := todo.OwnerOf(live, name, closed)
+	o := todo.OwnerOf(live, name, closed, todo.WorkerCounts(live))
 	o.Unread = o.Unread || err != nil
 	l.SetStatus(o)
 	return l.Items[0], nil
