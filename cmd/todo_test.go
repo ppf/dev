@@ -1193,3 +1193,42 @@ func TestPickForChangedHint(t *testing.T) {
 		}
 	}
 }
+
+// Overdue user items and asks show "⚠ overdue" in dev todo, "overdue": true in dev todo --json and the desktop board's
+// data (dev todo --json --boss <local_id>), and dev todo add --help explains the overdue vs self-ticking rule.
+func TestTodoOverdue(t *testing.T) {
+	todoEnv(t)
+	s, err := todo.Desktop("local_boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	due := past.Add(time.Hour)
+	if _, err := s.Add(todo.Item{Text: "Send the mail", Until: due.Unix()}, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "Ship it?", Options: []string{"Yes", "No"}, Until: due.Unix()}, past); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "Sync", On: todo.Boss, Until: due.Unix()}, past); err != nil {
+		t.Fatal(err)
+	}
+	text := run(t, "", "todo")
+	if !strings.Contains(text, "Send the mail\t⚠ overdue") || !strings.Contains(text, "Ship it?\t⚠ overdue") || strings.Contains(text, "Sync") {
+		t.Errorf("dev todo =\n%s", text)
+	}
+	for _, args := range [][]string{{"todo", "--json"}, {"todo", "--json", "--boss", "local_boss"}} {
+		out := run(t, "", args...)
+		var l todo.List
+		if err := json.Unmarshal([]byte(out), &l); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out)
+		}
+		if len(l.Items) != 2 || !l.Items[0].Overdue || !l.Items[1].Overdue {
+			t.Errorf("%v items = %+v, want 2 overdue items", args, l.Items)
+		}
+	}
+	help := run(t, "", "todo", "add", "--help")
+	if !strings.Contains(help, "stays open as overdue and its boss gets one note, any other item ticks itself") {
+		t.Errorf("add --help missing updated --until text:\n%s", help)
+	}
+}

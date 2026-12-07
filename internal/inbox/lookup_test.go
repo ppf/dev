@@ -143,7 +143,8 @@ func TestNudgeList(t *testing.T) {
 	for _, it := range []todo.Item{
 		{Text: "Second review of #415", On: "Ana", Link: url, DoneOn: todo.OnApproved},
 		{Text: "Rework rounding", On: "fix", Session: &todo.Session{ID: "fix", Name: "fix"}},
-		{Text: "Sync", Until: now.Add(time.Minute).Unix()},
+		{Text: "Sync", On: todo.Boss, Until: now.Add(time.Minute).Unix()},
+		{Text: "Send the mail", Until: now.Add(time.Minute).Unix()},
 	} {
 		if _, err := s.Add(it, now); err != nil {
 			t.Fatal(err)
@@ -163,9 +164,10 @@ func TestNudgeList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "[dev boss inbox] 2 worker update(s):\n" +
+	want := "[dev boss inbox] 3 worker update(s):\n" +
 		`- to do #1 "Second review of #415" ticked by itself: PR #415 approved (--done-on approved)` + "\n" +
-		`- to do #2 "Rework rounding" (on fix): its session is gone` + "\n" + toDoHint
+		`- to do #2 "Rework rounding" (on fix): its session is gone` + "\n" +
+		`- to do #4 "Send the mail": overdue since ` + now.Add(time.Minute).Format(todo.UntilLayout) + "\n" + toDoHint
 	if got := bt.String(); got != want {
 		t.Errorf("batch =\n%s\nwant\n%s", got, want)
 	}

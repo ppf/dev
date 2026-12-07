@@ -61,6 +61,15 @@ func marksOf(c card, now time.Time) marks {
 	case m.red && !it.StartLate && !strings.Contains(m.state, "needs you"):
 		m.chips = append(m.chips, chip{"needs you", sidebar.Red})
 	}
+	if it.Overdue {
+		text := "overdue"
+		if it.Until != 0 {
+			if d := now.Sub(time.Unix(it.Until, 0)); d > 0 {
+				text += " " + sidebar.AgeSpan(d)
+			}
+		}
+		m.chips = append(m.chips, chip{text, sidebar.Gold})
+	}
 	if it.WaitingFor != "" {
 		text := "waiting for " + it.WaitingFor
 		if c.closed {

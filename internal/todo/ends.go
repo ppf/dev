@@ -139,7 +139,7 @@ func (s Store) Expire(now time.Time, starts func() ([]Start, error)) (int, error
 		if err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		if !slices.ContainsFunc(f.Items, func(it Item) bool { return it.Done == 0 && it.Ends != "" }) {
 			return nil
 		}
@@ -229,7 +229,7 @@ func (s Store) Withdraw(id int, text, result string, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 && it.Text == text })
 		if i < 0 {
 			return fmt.Errorf("no open item %d reading %q", id, text)

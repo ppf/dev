@@ -179,6 +179,7 @@ type Shown struct {
 	Done    bool           `json:"done"`
 	DoneAt  int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
 	Until   int64          `json:"until,omitempty"`
+	Overdue bool           `json:"overdue,omitempty"`
 	Options []string       `json:"options,omitempty"`
 	Choices []Choice       `json:"choices,omitempty"` // Options split (Split)
 	Context []string       `json:"context,omitempty"`
@@ -763,7 +764,7 @@ func (s Store) Read(now time.Time) (List, error) {
 	if err != nil {
 		return List{Items: []Shown{}}, err
 	}
-	f.prune(now)
+	f.prune(now, s.boss)
 	facts, err := s.readChecks()
 	if err != nil {
 		return List{Items: []Shown{}}, err
@@ -796,6 +797,7 @@ func (s Store) Read(now time.Time) (List, error) {
 			}
 		}
 		if !sh.Done {
+			sh.Overdue = it.overdue(cmp.Or(s.boss, f.Boss), now)
 			sh.Check = check(it, facts[it.key()], s.boss, now)
 			sh.PRState = prState(it, facts[it.key()])
 			sh.StartLate = it.Started != nil && now.Sub(time.Unix(it.Started.At, 0)) >= StartLate
@@ -931,7 +933,11 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		case "":
 			it.On, it.Session = old.On, old.Session
 		}
-		it.Text, it.Link, it.Until = cmp.Or(it.Text, old.Text), cmp.Or(it.Link, old.Link), cmp.Or(it.Until, old.Until)
+		it.Text, it.Link = cmp.Or(it.Text, old.Text), cmp.Or(it.Link, old.Link)
+		// Handing an overdue item on drops its passed --until so it doesn't tick at once
+		if it.Until == 0 && (Own(it.On, it.Session, cmp.Or(s.boss, f.Boss)) || old.Until > now.Unix()) {
+			it.Until = old.Until
+		}
 		it.DoneOn, it.Quiet = cmp.Or(it.DoneOn, old.DoneOn), it.Quiet || old.Quiet
 		// An ask waits on the user, not on dev: it takes no --ends over
 		if len(it.Options) == 0 {
@@ -1532,11 +1538,17 @@ func (s Store) Clear(now time.Time) error {
 	})
 }
 
-// prune ticks the open items whose Until has come, as at Until, keeping them in Ticked, drops the items ticked
+// overdue reports an open item the user does, or an ask to the user, whose --until time has come.
+func (it Item) overdue(boss string, now time.Time) bool {
+	return it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && Own(it.On, it.Session, boss)
+}
+
+// prune ticks the open items not the user's whose Until has come, as at Until, keeping them in Ticked, drops the items ticked
 // over doneShown ago, into dropped, and the notes whose Until has come, and marks the notes whose item is gone.
-func (f *file) prune(now time.Time) {
+func (f *file) prune(now time.Time, boss string) {
+	boss = cmp.Or(boss, f.Boss)
 	for i, it := range f.Items {
-		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until {
+		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !Own(it.On, it.Session, boss) {
 			f.Items[i].tick(it.Until, DoneByUntil)
 			f.tell(Ticked{ID: it.ID, Text: it.Text})
 		}
@@ -1616,7 +1628,7 @@ func (s Store) update(now time.Time, fn func(*file) error) error {
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		if err := fn(&f); err != nil || s.trial {
 			return err
 		}
@@ -1766,7 +1778,9 @@ func (it Shown) line(now time.Time) string {
 	case it.On != "":
 		b.WriteString(" (on " + it.On + ")")
 	}
-	if it.Until != 0 {
+	if it.Overdue {
+		b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
+	} else if it.Until != 0 {
 		b.WriteString(" (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
 	}
 	if len(it.Options) > 0 {
@@ -1819,9 +1833,9 @@ func detailsLine(items string) string {
 	return ""
 }
 
-// Flagged reports an open item to re-check: its worker is gone, or it has a Check.
+// Flagged reports an open item to re-check: its worker is gone, it is overdue, or it has a Check.
 func (it Shown) Flagged() bool {
-	return !it.Done && (it.Gone || it.Check != nil && !it.Check.NoAction())
+	return !it.Done && (it.Gone || it.Overdue || it.Check != nil && !it.Check.NoAction())
 }
 
 // whoLine asks a boss to say who does each item, as the reminders end.

@@ -362,6 +362,7 @@ func (r needRow) right(now time.Time, named bool) (text, colour string) {
 	}
 	// A check the first word doesn't say: a moved PR, a failing lookup, unchanged
 	check := r.Check != nil && r.Check.Kind != sidebar.CheckBossClosed
+	overdue := r.Overdue
 	switch {
 	case r.StartedAt != 0 && r.StartLate:
 		add("start not picked up")
@@ -389,6 +390,9 @@ func (r needRow) right(now time.Time, named bool) (text, colour string) {
 	case r.WaitingFor != "":
 		add("waiting for " + r.WaitingFor)
 		colour = sidebar.Green
+	case r.Overdue:
+		add(r.Age(now))
+		colour, overdue = sidebar.Gold, false
 	case r.Until != 0 && r.Age(now) == "":
 		add("till " + wait.Clock(time.Unix(r.Until, 0), now))
 		colour = sidebar.Muted
@@ -398,6 +402,9 @@ func (r needRow) right(now time.Time, named bool) (text, colour string) {
 	default:
 		add(r.Age(now))
 		colour, check = r.Tone().Colour(), false
+	}
+	if overdue {
+		add(r.Age(now))
 	}
 	if check {
 		add("⚠ " + r.Check.Short(now))

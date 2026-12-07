@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -368,7 +369,7 @@ func (s Store) TakeTicked(now time.Time, take func(Ticked) bool, tell func([]Tic
 		if err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		var kept []Ticked
 		for _, t := range f.Ticked {
 			if take == nil || take(t) {
@@ -409,7 +410,14 @@ func (s Store) keepTold(old, it Item) error {
 	if err != nil || facts[old.key()].Told == nil {
 		return err
 	}
-	facts[it.key()] = fact{Told: facts[old.key()].Told}
+	told := maps.Clone(facts[old.key()].Told)
+	if it.Until != old.Until {
+		delete(told, toldOverdue)
+	}
+	if len(told) == 0 {
+		return nil
+	}
+	facts[it.key()] = fact{Told: told}
 	return s.writeChecks(facts)
 }
 
@@ -446,6 +454,7 @@ func waitsOnUser(it Item, open []Item) bool {
 const (
 	toldGone      = "gone"
 	toldUnchanged = sidebar.CheckUnchanged
+	toldOverdue   = "overdue"
 )
 
 // Nudges are the open items to tell their boss about at now, each reason once, keeping that it was told: its PR
@@ -470,6 +479,7 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 			return err
 		}
 		told := false
+		boss := cmp.Or(s.boss, f.Boss)
 		isOpen := map[string]bool{}
 		for i, it := range openItems {
 			isOpen[it.key()] = true
@@ -488,6 +498,9 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 			}
 			if l.Items[i].Gone && fc.Told[toldGone] == 0 {
 				tell(toldGone, "its session is gone")
+			}
+			if it.overdue(boss, now) && fc.Told[toldOverdue] == 0 {
+				tell(toldOverdue, "overdue since "+time.Unix(it.Until, 0).Format(UntilLayout))
 			}
 			// One waiting for a person is told once: no news since is no reason to tell again
 			// Its PR's state is news, as check puts it first: only an unchanged check left needs no action
@@ -564,7 +577,7 @@ func (s Store) readBoth(now time.Time) (file, map[string]fact, error) {
 	if err != nil {
 		return f, nil, err
 	}
-	f.prune(now)
+	f.prune(now, s.boss)
 	facts, err := s.readChecks()
 	return f, facts, err
 }

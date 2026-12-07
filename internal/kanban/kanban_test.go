@@ -938,6 +938,21 @@ func TestCheckState(t *testing.T) {
 	}
 }
 
+// An overdue item or ask gets a Gold "overdue ..." chip on its kanban card.
+func TestMarksOverdue(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	due := now.Add(-2 * time.Hour).Unix()
+	for _, it := range []todo.Shown{
+		{ID: 1, Text: "Send mail", Status: sidebar.StatusYours, Until: due, Overdue: true},
+		{ID: 2, Text: "Ship it?", Options: []string{"Yes", "No"}, Status: sidebar.StatusDecide, Until: due, Overdue: true},
+	} {
+		m := marksOf(card{it: it}, now)
+		if !slices.Contains(m.chips, chip{"overdue 2h", sidebar.Gold}) {
+			t.Errorf("❌ item %d chips = %+v, want overdue 2h in Gold", it.ID, m.chips)
+		}
+	}
+}
+
 // A test item that asks for the user doesn't turn its column's head red, as the top line doesn't count it.
 func TestQuietHeadNotRed(t *testing.T) {
 	ask := todo.Shown{ID: 1, Text: "T?", Quiet: true, Placement: todo.Placement{Column: sidebar.ColumnTodo, NeedsYou: true}}

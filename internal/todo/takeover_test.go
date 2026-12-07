@@ -698,7 +698,7 @@ func TestTakeOverMergeGoneItem(t *testing.T) {
 	if _, err := to.Add(Item{Text: "mine"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := from.Add(Item{Text: "dated", Until: now.Add(time.Minute).Unix()}, now); err != nil {
+	if _, err := from.Add(Item{Text: "dated", On: Boss, Until: now.Add(time.Minute).Unix()}, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := from.AddNote(Note{Kind: NoteDecided, Text: "on dated", Item: 1}, now); err != nil {
@@ -807,7 +807,7 @@ func TestTakeOverMergeReusedNumber(t *testing.T) {
 	if _, err := to.Add(Item{Text: "mine"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := from.Add(Item{Text: "dated", Until: now.Add(time.Minute).Unix()}, now); err != nil {
+	if _, err := from.Add(Item{Text: "dated", On: Boss, Until: now.Add(time.Minute).Unix()}, now); err != nil {
 		t.Fatal(err)
 	}
 	later := now.Add(time.Hour)
