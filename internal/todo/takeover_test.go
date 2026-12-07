@@ -882,3 +882,36 @@ func TestTakeOverDoneNoteEviction(t *testing.T) {
 		t.Fatalf("dropped %+v, %v; want taken-over note", dropped, err)
 	}
 }
+
+// An overdue item stays open and overdue on the list that takes it, moved or merged, and its boss isn't told twice.
+func TestTakeOverOverdue(t *testing.T) {
+	for _, merged := range []bool{false, true} {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		now := time.Unix(1_800_000_000, 0)
+		from, to := tmuxStore(t, "boss-a"), deskStore(t, "local_bbbbbbbb")
+		if merged {
+			if _, err := to.Add(Item{Text: "mine"}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		due := now.Add(time.Hour)
+		if _, err := from.Add(Item{Text: "mail", Until: due.Unix()}, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := nudges(t, from, due); len(got) != 1 {
+			t.Fatalf("merged %v: told %q before the take-over", merged, got)
+		}
+		later := due.Add(time.Hour)
+		if _, err := to.TakeOver(from, later); err != nil {
+			t.Fatal(err)
+		}
+		l := read(t, to, later)
+		it := l.Items[len(l.Items)-1]
+		if it.Text != "mail" || it.Done || !it.Overdue || it.Until != due.Unix() {
+			t.Errorf("merged %v: taken as %+v", merged, it)
+		}
+		if got := nudges(t, to, later); len(got) != 0 {
+			t.Errorf("merged %v: told again %q", merged, got)
+		}
+	}
+}

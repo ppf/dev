@@ -178,7 +178,6 @@ func TestDueOverdue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Verify app.js parses and calls due(it.until, it.overdue) and renders overdue in facts
 	script := `
 const appSrc = ` + string(mustJSON(t, string(app))) + `;
 new Function(appSrc);

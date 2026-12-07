@@ -1192,8 +1192,7 @@ func TestPickForChangedHint(t *testing.T) {
 	}
 }
 
-// Overdue user items and asks show "⚠ overdue" in dev todo, "overdue": true in dev todo --json and the desktop board's
-// data (dev todo --json --boss <local_id>), and dev todo add --help explains the overdue vs self-ticking rule.
+// Overdue user items and asks are marked in dev todo and its --json, also with --boss <local_id> (the desktop board), and add --help explains it.
 func TestTodoOverdue(t *testing.T) {
 	todoEnv(t)
 	s, err := todo.Desktop("local_boss")

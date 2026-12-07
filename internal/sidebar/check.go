@@ -99,6 +99,14 @@ func AgeSpan(d time.Duration) string {
 	return wait.Span(max(d, 0))
 }
 
+// OverdueAge is how long an overdue item is past its until, unix seconds: "overdue 2h 5m".
+func OverdueAge(until int64, now time.Time) string {
+	if d := now.Sub(time.Unix(until, 0)); d > 0 {
+		return "overdue " + AgeSpan(d)
+	}
+	return "overdue"
+}
+
 // CI states a PR's checks roll up to.
 const (
 	CIPassed  = "passed"

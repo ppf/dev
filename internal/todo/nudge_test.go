@@ -486,8 +486,7 @@ func TestNudgesSkipUserOwned(t *testing.T) {
 	}
 }
 
-// Overdue user items and asks produce exactly one boss note, also across restarts and concurrent dev processes;
-// a replace keeping the same Until does not repeat it, while a new Until gets its own note when reached.
+// An overdue user item or ask is told to the boss once per Until, also across restarts and concurrent dev processes.
 func TestNudgesOverdue(t *testing.T) {
 	s := store(t)
 	s.boss = "boss-a"
@@ -499,7 +498,6 @@ func TestNudgesOverdue(t *testing.T) {
 	if _, err := s.Add(Item{Text: "Ship it?", Options: []string{"Yes", "No"}, Until: due.Unix()}, t0); err != nil {
 		t.Fatal(err)
 	}
-	// Before due: no note
 	if got := nudges(t, s, due.Add(-time.Second)); len(got) != 0 {
 		t.Fatalf("before due: %q, want none", got)
 	}
@@ -507,7 +505,7 @@ func TestNudgesOverdue(t *testing.T) {
 	if _, err := s.Read(due.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	// Concurrent callers (several dev processes): total notes == 2 (one per overdue item)
+	// Several dev processes at once: one note per overdue item
 	const procs = 8
 	ch := make(chan []Nudge, procs)
 	for range procs {
@@ -533,19 +531,23 @@ func TestNudgesOverdue(t *testing.T) {
 	if !slices.Equal(all, want) {
 		t.Fatalf("concurrent notes = %q, want %q", all, want)
 	}
-	// Across a restart (fresh Store handle): no second note
 	restarted := Store{path: s.path, boss: s.boss}
 	if got := nudges(t, restarted, due.Add(2*time.Hour)); len(got) != 0 {
 		t.Errorf("after restart: %q, want none", got)
 	}
-	// Replace keeping the same Until (e.g. adding details): still no duplicate note
 	if err := s.Replace(1, Item{Details: "draft ready"}, due.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	if got := nudges(t, s, due.Add(3*time.Hour)); len(got) != 0 {
 		t.Errorf("after details replace: %q, want none", got)
 	}
-	// Replace with a new Until: no longer overdue until the new time, then gets one fresh note
+	// A new text or link is no news of its time either
+	if err := s.Replace(2, Item{Text: "Ship it today?", Link: prURL}, due.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := nudges(t, s, due.Add(3*time.Hour)); len(got) != 0 {
+		t.Errorf("after a new text: %q, want none", got)
+	}
 	newDue := due.Add(5 * time.Hour)
 	if err := s.Replace(1, Item{Until: newDue.Unix()}, due.Add(3*time.Hour)); err != nil {
 		t.Fatal(err)

@@ -402,7 +402,8 @@ func sameBar(a, b string) bool {
 
 // keepTold carries what old's boss was told (Nudges) over to it, which replaced it keeping its text (but for its
 // "N of M" counter), link and who does it: a reason isn't told again; its PR's moves count from its next lookup, its age from now.
-func (s Store) keepTold(old, it Item) error {
+// With overdueOnly, one that changed those, only that it is overdue. A new Until is told anew.
+func (s Store) keepTold(old, it Item, overdueOnly bool) error {
 	if s.trial {
 		return nil
 	}
@@ -411,9 +412,12 @@ func (s Store) keepTold(old, it Item) error {
 		return err
 	}
 	told := maps.Clone(facts[old.key()].Told)
-	if it.Until != old.Until {
-		delete(told, toldOverdue)
-	}
+	maps.DeleteFunc(told, func(reason string, _ int64) bool {
+		if reason == toldOverdue {
+			return it.Until != old.Until
+		}
+		return overdueOnly
+	})
 	if len(told) == 0 {
 		return nil
 	}
@@ -461,7 +465,7 @@ const (
 // merged, closed, approved, changes requested, checks green or failing since its first lookup; the worker it is on
 // (Session) not among workers any more; unchanged for two days (as check, an ask and a dated item aside), told again
 // after two more days (seven for one an open ask waits on) without a --replaces (an item waiting for a person, nothing else to check: once only, no news is no
-// reason). Never the user's own items (Own). workers is read only when an open item is on one; with tell, they count as told only once tell took them.
+// reason), never the user's own (Own); the user's own or an ask overdue, once per Until. workers is read only when an open item is on one; with tell, they count as told only once tell took them.
 // The facts of items no longer open go.
 func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell func([]Nudge) error) ([]Nudge, error) {
 	var out []Nudge

@@ -69,7 +69,7 @@ type Session struct {
 }
 
 // Item is one thing waiting on the user. Done is when it was ticked, unix seconds; 0 while open. Until, when
-// set, ticks it by itself at that time, unix seconds. An ask (dev todo ask) has the Options the user picks from;
+// set, is when it ticks by itself, the user's own or an ask when it is overdue instead, unix seconds. An ask (dev todo ask) has the Options the user picks from;
 // Answer is what the user answered (dev todo answer), set as it ticks.
 type Item struct {
 	ID        int         `json:"id"`
@@ -168,7 +168,7 @@ type List struct {
 	Moved string `json:"-"`
 }
 
-// Shown is an item on a board; Until is when it ticks by itself, unix seconds (0: never); Added when it was added or
+// Shown is an item on a board; Until is when it ticks by itself, the user's own or an ask when it is Overdue, unix seconds (0: never); Added when it was added or
 // last replaced (0: an older dev's); Check why it may be out of date. A Session the board doesn't list any more is gone.
 type Shown struct {
 	ID      int            `json:"id"`
@@ -1064,10 +1064,8 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		}
 		f.Items[i] = it
 		*renamed = !sameBar(it.Text, old.Text)
-		if sameBar(it.Text, old.Text) && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session) {
-			return s.keepTold(old, it)
-		}
-		return nil
+		same := !*renamed && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session)
+		return s.keepTold(old, it, !same)
 	})
 }
 
@@ -1538,17 +1536,45 @@ func (s Store) Clear(now time.Time) error {
 	})
 }
 
+// overdueFrom is about when dev began to keep the user's dated items open: an older dev showed one due before it as
+// ticked, maybe without writing that, so it stays ticked.
+var overdueFrom = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC).Unix()
+
 // overdue reports an open item the user does, or an ask to the user, whose --until time has come.
 func (it Item) overdue(boss string, now time.Time) bool {
-	return it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && Own(it.On, it.Session, boss)
+	return it.Done == 0 && it.Until >= overdueFrom && now.Unix() >= it.Until && Own(it.On, it.Session, boss)
 }
 
-// prune ticks the open items not the user's whose Until has come, as at Until, keeping them in Ticked, drops the items ticked
-// over doneShown ago, into dropped, and the notes whose Until has come, and marks the notes whose item is gone.
+// keptOpen is added to the Until of the user's open items in the list's file: an older dev ticks any item at its Until,
+// and drops fields it doesn't know. So it keeps them open, dated some 3000 years on.
+const keptOpen = 100_000_000_000
+
+// storeUntil is items as the list's file holds them (keptOpen), boss's list.
+func storeUntil(items []Item, boss string) []Item {
+	items = slices.Clone(items)
+	for i, it := range items {
+		if it.Done == 0 && it.Until >= overdueFrom && Own(it.On, it.Session, boss) {
+			items[i].Until += keptOpen
+		}
+	}
+	return items
+}
+
+// loadUntil undoes storeUntil in items, also in one an older dev ticked or gave to someone since.
+func loadUntil(items []Item) {
+	for i, it := range items {
+		if it.Until >= keptOpen {
+			items[i].Until -= keptOpen
+		}
+	}
+}
+
+// prune ticks the open items whose Until has come, but the overdue ones, as at Until, keeping them in Ticked, drops the
+// items ticked over doneShown ago, into dropped, and the notes whose Until has come, and marks the notes whose item is gone.
 func (f *file) prune(now time.Time, boss string) {
 	boss = cmp.Or(boss, f.Boss)
 	for i, it := range f.Items {
-		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !Own(it.On, it.Session, boss) {
+		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !it.overdue(boss, now) {
 			f.Items[i].tick(it.Until, DoneByUntil)
 			f.tell(Ticked{ID: it.ID, Text: it.Text})
 		}
@@ -1579,6 +1605,7 @@ func (s Store) read() (file, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return file{}, fmt.Errorf("todo %s: %w", s.path, err)
 	}
+	loadUntil(f.Items)
 	// A tmux boss opened under the name after the move starts afresh: the marker is its earlier session's
 	if f.MovedTo != "" && s.created != 0 && s.created >= f.MovedAt {
 		return file{}, nil
@@ -1649,6 +1676,7 @@ func (s Store) write(f file) error {
 		}
 		f.keepSessionTicked()
 	}
+	f.Items = storeUntil(f.Items, f.Boss)
 	data, err := json.Marshal(f)
 	if err != nil {
 		return err

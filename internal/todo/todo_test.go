@@ -239,7 +239,7 @@ func TestClean(t *testing.T) {
 }
 
 // An item with Until on someone else ticks by itself at that time, shows ticked for doneShown, then leaves; it is no longer open
-// for done or Replace. An item the user does, or an ask, stays open with the same number and is marked Overdue.
+// for done or Replace.
 func TestUntil(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1700000000, 0)
@@ -266,13 +266,12 @@ func TestUntil(t *testing.T) {
 	}
 }
 
-// User items and asks past Until stay open with the same number and Overdue set; worker, boss and person items tick
-// themselves. Overdue items can be ticked, answered, started, replaced with a new Until, handed on and taken over;
-// older lists and already-ticked items are read without loss and new lists keep the old on-disk schema.
+// User items and asks past Until stay open as Overdue under their number, and can still be started, replaced, answered,
+// handed on and ticked; worker, boss and person items tick themselves.
 func TestUntilUserOverdue(t *testing.T) {
 	s := store(t)
 	s.boss = "boss-dev"
-	now := time.Unix(1700000000, 0)
+	now := time.Unix(1800000000, 0)
 	due := now.Unix() + 60
 	later := now.Add(time.Minute + doneShown)
 
@@ -284,23 +283,19 @@ func TestUntilUserOverdue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	workerID, err := s.Add(Item{Text: "Fix CI", On: "w1", Session: &Session{ID: "w1", Name: "w1"}, Until: due}, now)
+	_, err = s.Add(Item{Text: "Fix CI", On: "w1", Session: &Session{ID: "w1", Name: "w1"}, Until: due}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	bossID, err := s.Add(Item{Text: "Review logs", On: Boss, Until: due}, now)
+	_, err = s.Add(Item{Text: "Review logs", On: Boss, Until: due}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	personID, err := s.Add(Item{Text: "Wait for Marek", On: "Marek", Until: due}, now)
+	_, err = s.Add(Item{Text: "Wait for Marek", On: "Marek", Until: due}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = workerID
-	_ = bossID
-	_ = personID
 
-	// Before Until: all 5 open, none overdue
 	before := read(t, s, now.Add(59*time.Second))
 	if len(before.Items) != 5 {
 		t.Fatalf("before until: %d items, want 5", len(before.Items))
@@ -311,7 +306,7 @@ func TestUntilUserOverdue(t *testing.T) {
 		}
 	}
 
-	// Past Until + doneShown: user item and ask stay open with same numbers and Overdue; worker/boss/person ticked and left
+	// The worker, boss and person items ticked and left
 	l := read(t, s, later)
 	if len(l.Items) != 2 || l.Items[0].ID != userID || l.Items[0].Done || !l.Items[0].Overdue ||
 		l.Items[1].ID != askID || l.Items[1].Done || !l.Items[1].Overdue {
@@ -321,7 +316,7 @@ func TestUntilUserOverdue(t *testing.T) {
 		t.Errorf("overdue item not flagged/marked: flagged=%v line=%q", l.Items[0].Flagged(), l.Items[0].line(later))
 	}
 
-	// On-disk JSON keeps the old schema (no "overdue" field written), so an older dev reads it
+	// No new field on disk: an older dev would drop it
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		t.Fatal(err)
@@ -330,20 +325,17 @@ func TestUntilUserOverdue(t *testing.T) {
 		t.Errorf("on-disk list contains overdue field: %s", raw)
 	}
 
-	// Closed boss's list: MarkBossClosed keeps overdue open and marked
 	closedList := read(t, s, later)
 	closedList.MarkBossClosed()
 	if len(closedList.Items) != 2 || !closedList.Items[0].Overdue || closedList.Items[0].Done {
 		t.Errorf("closed boss list: %+v", closedList.Items)
 	}
 
-	// Overdue item can be started
 	l.SetStatus(Owner{Name: "boss-dev", Workers: []sidebar.Session{}})
 	if _, _, err := s.Start(l.Items[0], "Send the mail", "boss-dev", later); err != nil {
 		t.Errorf("start overdue: %v", err)
 	}
 
-	// Overdue item replaced with a new --until is no longer overdue
 	newDue := later.Add(time.Hour).Unix()
 	if err := s.Replace(userID, Item{Until: newDue}, later.Add(time.Second)); err != nil {
 		t.Fatalf("replace with new until: %v", err)
@@ -353,12 +345,11 @@ func TestUntilUserOverdue(t *testing.T) {
 		t.Errorf("after new until: %+v", afterReplace.Items[0])
 	}
 
-	// Overdue ask can be answered
 	if _, err := s.Answer(askID, "Ship it?", "Yes", 0, later.Add(2*time.Second)); err != nil {
 		t.Errorf("answer overdue ask: %v", err)
 	}
 
-	// Overdue item handed on (--on worker) without a new --until drops the passed Until so it stays open
+	// Handed on without a new --until, it drops the passed one, so it stays open
 	handID, err := s.Add(Item{Text: "Hand me on", Until: due}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -372,7 +363,6 @@ func TestUntilUserOverdue(t *testing.T) {
 		t.Errorf("after hand-on: %+v", afterHand.Items)
 	}
 
-	// Overdue item can be ticked
 	tickID, err := s.Add(Item{Text: "Tick me", Until: due}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +371,7 @@ func TestUntilUserOverdue(t *testing.T) {
 		t.Errorf("tick overdue: %v", err)
 	}
 
-	// Compatibility: list written by an older version (no boss/overdue fields, plus an item already ticked by until)
+	// A list an older dev wrote, with an item already ticked by its until
 	oldStore := store(t)
 	if err := os.MkdirAll(filepath.Dir(oldStore.path), 0o700); err != nil {
 		t.Fatal(err)
@@ -397,6 +387,71 @@ func TestUntilUserOverdue(t *testing.T) {
 	}
 	if len(oldRead.Finished) != 1 || oldRead.Finished[0].ID != 2 || oldRead.Finished[0].DoneBy != DoneByUntil {
 		t.Errorf("legacy already-ticked item: %+v", oldRead.Finished)
+	}
+}
+
+// An older dev ticks each open item at its stored Until: the user's is stored far ahead, so it stays open through its
+// writes; one it ticked reads with its real time.
+func TestUntilOlderDev(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1_800_000_000, 0)
+	due := now.Unix() + 60
+	for _, it := range []Item{{Text: "mail", Until: due}, {Text: "ask?", Options: []string{"Yes", "No"}, Until: due}, {Text: "theirs", On: "Marek", Until: due}} {
+		if _, err := s.Add(it, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stored := func() []Item {
+		var f file
+		data, err := os.ReadFile(s.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &f); err != nil {
+			t.Fatal(err)
+		}
+		return f.Items
+	}
+	// Twice: a second write doesn't move it on
+	if _, err := s.Add(Item{Text: "more"}, now); err != nil {
+		t.Fatal(err)
+	}
+	items := stored()
+	if items[0].Until != due+keptOpen || items[1].Until != due+keptOpen || items[2].Until != due {
+		t.Fatalf("stored untils %d %d %d", items[0].Until, items[1].Until, items[2].Until)
+	}
+	later := now.Add(48 * time.Hour)
+	if l := read(t, s, later); len(l.Items) != 3 || !l.Items[0].Overdue || !l.Items[1].Overdue || l.Items[0].Until != due {
+		t.Errorf("read back: %+v", l.Items)
+	}
+	// The older dev's done file holds an item the user ticked there with the stored time
+	items[0].Done = later.Unix()
+	if err := s.saveDone(items[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := s.readDone(false); err != nil || len(done) != 1 || done[0].Until != due {
+		t.Errorf("finished: %+v %v", done, err)
+	}
+}
+
+// The user's item due before overdueFrom, open on disk as an older dev only showed it ticked, stays ticked; one an older
+// dev ticked at its time reopens under its number, without the passed time.
+func TestUntilTickedByOlderDev(t *testing.T) {
+	s := store(t)
+	old := overdueFrom - 3600
+	now := time.Unix(overdueFrom+3600, 0)
+	raw := fmt.Sprintf(`{"items":[{"id":1,"text":"shown ticked","until":%d,"added":%d},{"id":2,"text":"ticked","done":%d,"until":%d,"done_by":"until","added":%d}],"next":3}`, old, old-60, old, old, old-60)
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := read(t, s, now); len(l.Items) != 0 || len(l.Finished) != 2 {
+		t.Errorf("read: %+v", l)
+	}
+	if it, err := s.Reopen(2, "ticked", now); err != nil || it.ID != 2 || it.Until != 0 || it.Done != 0 {
+		t.Errorf("reopen: %+v %v", it, err)
 	}
 }
 

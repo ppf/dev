@@ -248,16 +248,11 @@ func (r NeedRow) ClosedHint() string {
 // MinTextAfterAge is the text width a row keeps beside its age mark; with less the mark is left off.
 const MinTextAfterAge = 12
 
-// Age is the row's mark at its right edge: its item's check (Check.Short), else how long ago the item of a stale list
-// last changed ("18h 19m"); "" for any other row. Tone is its colour.
+// Age is the row's mark at its right edge: its item overdue (OverdueAge), else its check (Check.Short), else how long ago the
+// item of a stale list last changed ("18h 19m"); "" for any other row. Tone is its colour.
 func (r NeedRow) Age(now time.Time) string {
 	if r.Overdue {
-		if r.Until != 0 {
-			if d := now.Sub(time.Unix(r.Until, 0)); d > 0 {
-				return "overdue " + AgeSpan(d)
-			}
-		}
-		return "overdue"
+		return OverdueAge(r.Until, now)
 	}
 	if r.Check != nil {
 		return r.Check.Short(now)
@@ -268,7 +263,7 @@ func (r NeedRow) Age(now time.Time) string {
 	return ""
 }
 
-// Tone is how the row's Age stands out: its check's, else ToneFaint.
+// Tone is how the row's Age stands out: ToneFlag when overdue, else its check's, else ToneFaint.
 func (r NeedRow) Tone() Tone {
 	if r.Overdue {
 		return ToneFlag
