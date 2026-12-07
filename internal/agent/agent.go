@@ -715,16 +715,31 @@ const (
 // ClaudeArgv is claude's argv with args, its Remote Control session named session. Not --name: that pins
 // the pane title to the name, leaving the sidebar and previews no task title. Joined with =, as the name
 // is optional: a name starting with - would be taken for a flag. A worker (a new session dev agent start
-// opens from a pane) starts without Remote Control, session unused, even under remoteControlAtStartup:
-// --settings outranks the user's settings. Every claude under DEV_PROOF (a proof or test run) starts the same way.
-func ClaudeArgv(session string, worker bool, args ...string) []string {
+// opens from a pane; workerExe is its dev, "" for any other claude) starts without Remote Control, session unused, even
+// under remoteControlAtStartup: --settings outranks the user's settings. Every claude under DEV_PROOF (a proof or test
+// run) starts the same way. A worker also gets CompactHook, which brings back its standing rules.
+func ClaudeArgv(session, workerExe string, args ...string) []string {
 	argv := append([]string{Claude}, args...)
-	if proof := os.Getenv(ProofEnv) != ""; proof && slices.Contains(args, "--settings") {
+	proof := os.Getenv(ProofEnv) != ""
+	switch {
+	case workerExe != "":
+		data, err := json.Marshal(map[string]any{"hooks": CompactHook(workerExe), "remoteControlAtStartup": false})
+		if err != nil {
+			panic(err) // maps of strings, bools and ints always marshal
+		}
+		return append(argv, "--settings", string(data))
+	case proof && slices.Contains(args, "--settings"):
 		return argv // the caller's settings carry remoteControlAtStartup:false
-	} else if worker || proof {
+	case proof:
 		return append(argv, "--settings", `{"remoteControlAtStartup":false}`)
 	}
 	return append(argv, "--remote-control="+session)
+}
+
+// CompactHook is the hooks setting running exe's dev state after a compaction, which the user's own hooks don't match.
+func CompactHook(exe string) map[string]any {
+	hook := map[string]any{"type": "command", "command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}
+	return map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": []any{hook}}}}
 }
 
 // Efforts are the levels claude's --effort takes.
@@ -860,15 +875,15 @@ func (s Start) CheckExisting(c *tmux.Client, session string) error {
 }
 
 // ResumeCommand is the shell command that restarts an agent of kind in session, without Remote Control
-// for a Claude worker (see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
+// for a Claude worker (workerExe set, see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
 // for agy, --model and --effort even when resumed): resumed, its conversation id when the id is safe to type
 // and the conversation's transcript still exists, else a fresh agent. ok=false for an unknown kind.
-func ResumeCommand(kind, id, transcript, session string, worker bool, start Start) (cmd string, resumed, ok bool) {
+func ResumeCommand(kind, id, transcript, session, workerExe string, start Start) (cmd string, resumed, ok bool) {
 	switch kind {
 	case Claude:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
-		return tmux.ShellJoin(ClaudeArgv(session, worker, append(args, start.Args(resumed)...)...)...), resumed, true
+		return tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...), resumed, true
 	case Agy:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil

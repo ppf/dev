@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -65,7 +67,7 @@ type noReopenList struct{ error }
 func (e noReopenList) Unwrap() error { return e.error }
 
 // reopenItem reopens the user's ticked item id of boss name's list, a closed boss's too, while it reads text; a queued
-// settled note of it goes, and its owner is told.
+// settled note of it goes, as does an answer waiting for the boss's next start, and its owner is told.
 func reopenItem(name string, id int, text string, warn io.Writer) (todo.Item, error) {
 	s, closed, err := listStoreOf(name, false, true, warn)
 	if err != nil {
@@ -75,7 +77,24 @@ func reopenItem(name string, id int, text string, warn io.Writer) (todo.Item, er
 	if err == nil || errors.As(err, new(todo.StillDone)) {
 		c := tmux.New()
 		withdrawSettled(c, warn, name, id, text)
+		withdrawPending(c, warn, name, id, text)
+		// Started meanwhile, it may have the answer already: it is told, not the manager
+		closed = closed && !running(c, name)
 		tellReopened(c, name, closed, id, it, warn)
 	}
 	return it, err
+}
+
+// withdrawPending drops the answer to item id, text that waits for boss name's next start, as the user reopened it.
+func withdrawPending(c *tmux.Client, warn io.Writer, name string, id int, text string) {
+	if name == "" || strings.HasPrefix(name, "local_") {
+		return
+	}
+	socket, err := inbox.Socket(c)
+	if err == nil {
+		err = inbox.WithdrawPending(socket, name, id, text)
+	}
+	if err != nil {
+		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, err)
+	}
 }

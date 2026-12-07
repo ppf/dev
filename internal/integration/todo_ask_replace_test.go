@@ -115,7 +115,7 @@ func TestTodoAskReplaces(t *testing.T) {
 		t.Fatalf("❌ manager pick again: %v %s", err, stderr)
 	}
 	out, stderr, err = dev([]string{"TMUX_PANE=" + pane["manager"], "CLAUDECODE=1"}, "", "todo", "answer", "boss-a", "3", "This text", "--via", "manager", "--question", "Teams to Ernest: Polish text, or English?")
-	if err != nil || out != "#3 answered, received by boss-a\n" {
+	if err != nil || out != "#3 answered, received by boss-a (in its inbox, not read yet)\n" {
 		t.Errorf("❌ the pick asked again: %q %v %s", out, err, stderr)
 	}
 }

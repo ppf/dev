@@ -46,14 +46,17 @@ var devAgentsBoss, devAgentsManager = splitManager(DevAgents)
 // byName is each skill file by its directory.
 var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopBoss}
 
-var printed = map[string]string{"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss}
+var printed = map[string]string{
+	"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss,
+	"worker-rules": WorkerRules(false) + "\n", "worker-rules-claude": WorkerRules(true) + "\n",
+}
 
 // Text returns the skill named name (its directory): dev-agents without its manager section, which dev-agents-manager
-// prints alone.
+// prints alone; worker-rules and worker-rules-claude are WorkerRules, for a brief to a worker dev gives none.
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager or desktop-boss", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, desktop-boss, worker-rules or worker-rules-claude", name)
 	}
 	return text, nil
 }

@@ -4,6 +4,7 @@
 package todo
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -353,6 +354,33 @@ func open(key string) (Store, error) {
 	return Store{path: filepath.Join(dir, "todo", name+".json")}, nil
 }
 
+// Named are those of names, file names, that any boss's list holds in an open item or note; one just ticked counts too.
+func Named(names []string) (map[string]bool, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "todo", "*.json"))
+	if err != nil {
+		return nil, err
+	}
+	named := map[string]bool{}
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			// Moved to its boss's new key (take), or emptied
+			return nil, fmt.Errorf("%s moved while read: %w", path, err)
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			named[name] = named[name] || bytes.Contains(data, []byte(name))
+		}
+	}
+	return named, nil
+}
+
 const desktopPrefix = "desktop-"
 
 // Desktop is the list of the desktop app boss session id (local_…).
@@ -438,6 +466,9 @@ func (s Store) take(from Store) (taken bool, err error) {
 	return taken, err
 }
 
+// SessionKey is sessionKey, for the state a boss has beside its list.
+func SessionKey(name string) string { return sessionKey(name) }
+
 // sessionKey is name for a list's key, hashed when unsafe in a file name so boss-app+api and boss-app_api differ.
 func sessionKey(name string) string {
 	if !unsafe.MatchString(name) {
@@ -490,7 +521,7 @@ func ForPane(c *tmux.Client, pane string) (Store, error) {
 	if s.Herd == "" {
 		return Store{}, fmt.Errorf("%s is %w", s.Name, ErrNotBoss)
 	}
-	st, err := open(s.Socket + "-" + sessionKey(s.Name))
+	st, err := open(config.ServerKey(s.Socket) + "-" + sessionKey(s.Name))
 	if err != nil {
 		return st, err
 	}
@@ -498,7 +529,7 @@ func ForPane(c *tmux.Client, pane string) (Store, error) {
 	if st.created, err = strconv.ParseInt(s.Created, 10, 64); err != nil {
 		return st, fmt.Errorf("todo: %s's creation time %q: %w", s.Name, s.Created, err)
 	}
-	old, err := open(s.Socket + "-" + s.ID + "-" + s.Created)
+	old, err := open(config.ServerKey(s.Socket) + "-" + s.ID + "-" + s.Created)
 	if err != nil {
 		return st, err
 	}
@@ -640,7 +671,7 @@ func closedLists(socket string, live map[string]bool, now time.Time, finished bo
 // closedFiles calls fn with each list of a boss closed on the server at socket, its boss named (Boss), and its file as
 // read, or why it couldn't be read; live is as closedLists has it.
 func closedFiles(socket string, live map[string]bool, fn func(s Store, f file, err error)) error {
-	probe, err := open(socket + "-x")
+	probe, err := open(config.ServerKey(socket) + "-x")
 	if err != nil {
 		return err
 	}

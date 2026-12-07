@@ -51,7 +51,9 @@ const (
 
 // Handoff is one thing the manager sent a boss (Kind one of Kinds), or a hand-on question that sent nothing (Kind
 // Dropped, Corrected or Refused, Line its question's or the brief's first line). At is unix seconds. Go is a TypedGo's
-// or Command's quoted words. Sum is a send's TextSum, for Handoffs.Reserve.
+// or Command's quoted words. Sum is a send's TextSum, for Handoffs.Reserve. Session is the boss's tmux session then
+// (its id and creation time), as a boss restarted under its name never got the text. Pending marks a reserved send not
+// yet known to have gone (Sent).
 type Handoff struct {
 	Kind string `json:"kind"`
 	At   int64  `json:"at"`
@@ -59,10 +61,16 @@ type Handoff struct {
 	Line string `json:"line"`
 	Go   string `json:"go,omitempty"`
 	Sum  string `json:"sum,omitempty"`
+
+	Session string `json:"session,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
 }
 
 // ResendWindow is how long Handoffs.Reserve refuses the same text to the same boss.
 const ResendWindow = 10 * time.Minute
+
+// SendingFor is how long a Pending send may still be on its way: one older was cut off, its text there or not.
+const SendingFor = time.Minute
 
 // TextSum is a send's text, whitespace collapsed, hashed: what Handoffs.Reserve compares.
 func TextSum(text string) string {
@@ -79,8 +87,7 @@ func OpenHandoffs(socket string) (Handoffs, error) {
 	if err != nil {
 		return Handoffs{}, err
 	}
-	name := strings.Trim(unsafe.ReplaceAllString(socket, "_"), "_")
-	return Handoffs{path: filepath.Join(dir, "handoffs", name+".json")}, nil
+	return Handoffs{path: filepath.Join(dir, "handoffs", config.ServerKey(socket)+".json")}, nil
 }
 
 // Add records h.
@@ -97,8 +104,9 @@ func (s Handoffs) Add(h Handoff) error {
 	return writeJSON(s.path, append(all, h))
 }
 
-// Reserve records h, a send about to go, unless the manager sent boss h.Boss the same text (h.Sum) within
-// ResendWindow before h.At: then it gives that send, false. One lock for both, so two sends at once can't both pass.
+// Reserve records h as Pending, a send about to go, unless the manager sent boss h.Boss the same text (h.Sum) within
+// ResendWindow before h.At, in the same Session when both have one: then it gives that send, false. One lock for both,
+// so two sends at once can't both pass.
 func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 	lock, err := lockPath(s.path)
 	if err != nil {
@@ -110,7 +118,11 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 		return Handoff{}, false, err
 	}
 	since := h.At - int64(ResendWindow/time.Second)
+	h.Pending = true
 	for _, x := range slices.Backward(all) {
+		if x.Session != "" && h.Session != "" && x.Session != h.Session {
+			continue
+		}
 		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused}, x.Kind) {
 			return x, false, nil
 		}
@@ -118,8 +130,22 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 	return h, true, writeJSON(s.path, append(all, h))
 }
 
-// Drop removes h, reserved for a send that never went.
+// Sent marks h, as Reserve gave it, as gone: no longer Pending.
+func (s Handoffs) Sent(h Handoff) error {
+	return s.change(h, func(all []Handoff, i int) []Handoff {
+		all[i].Pending = false
+		return all
+	})
+}
+
+// Drop removes h, as Reserve gave it, reserved for a send that never went.
 func (s Handoffs) Drop(h Handoff) error {
+	return s.change(h, func(all []Handoff, i int) []Handoff { return slices.Delete(all, i, i+1) })
+}
+
+// change writes the record f makes of it, i being h's place; nothing when h isn't there. An older dev that wrote the
+// record since left out Session and Pending.
+func (s Handoffs) change(h Handoff, f func(all []Handoff, i int) []Handoff) error {
 	lock, err := lockPath(s.path)
 	if err != nil {
 		return err
@@ -129,11 +155,17 @@ func (s Handoffs) Drop(h Handoff) error {
 	if err != nil {
 		return err
 	}
-	i := slices.Index(all, h)
+	i := slices.IndexFunc(all, func(x Handoff) bool {
+		if x.Session == "" {
+			x.Session = h.Session
+		}
+		x.Pending = h.Pending
+		return x == h
+	})
 	if i < 0 {
 		return nil
 	}
-	return writeJSON(s.path, slices.Delete(all, i, i+1))
+	return writeJSON(s.path, f(all, i))
 }
 
 // List is every hand-on: ungated kinds first, then KindWork, TypedGo and Command, then Dropped, Corrected and Refused, newest

@@ -2,10 +2,13 @@ package inbox
 
 import (
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func messages(t *testing.T) Messages {
@@ -258,6 +261,109 @@ func TestMsgNoteQuiet(t *testing.T) {
 	} {
 		if n := tt.msg.note(); n.Quiet != tt.want || n.Kind != Message || n.Key != tt.msg.ID {
 			t.Errorf("note(%q) = %+v, want quiet %v", tt.msg.Text, n, tt.want)
+		}
+	}
+}
+
+// A reply's recipient and text are looked up outside the store's lock: another send passes meanwhile, and a thread closed
+// meanwhile still refuses the reply.
+func TestReplyOutsideLock(t *testing.T) {
+	s := Messages{path: filepath.Join(t.TempDir(), "m.json")}
+	now := time.Unix(1700000000, 0)
+	sent(t)(s.Post("boss-a", "boss-b", "Ready?", false, now))
+	posted := make(chan error, 1)
+	msg, err := s.Reply("boss-b", "m1", "Yes", true, now, func(string) (string, error) {
+		go func() {
+			_, err := s.Post("boss-c", "boss-a", "hi", false, now)
+			posted <- err
+		}()
+		select {
+		case err := <-posted:
+			return "Yes", err
+		case <-time.After(5 * time.Second):
+			return "", errors.New("the other send waits for the reply's lookup")
+		}
+	})
+	if err != nil || msg.ID != "m3" {
+		t.Fatalf("Reply = %+v, %v", msg, err)
+	}
+	sent(t)(s.Post("boss-a", "boss-b", "And now?", false, now))
+	_, err = s.Reply("boss-b", "m4", "No", true, now, func(string) (string, error) {
+		_, err := s.Reply("boss-a", "m4", "never mind", true, now, nil)
+		return "No", err
+	})
+	if err == nil || !strings.Contains(err.Error(), "closed by a reply") {
+		t.Errorf("reply to a thread closed meanwhile: %v, want refused", err)
+	}
+}
+
+// Answer is the recipient's latest reply in a thread holding that text, not a message of another thread.
+func TestMessagesAnswer(t *testing.T) {
+	s := Messages{path: filepath.Join(t.TempDir(), "m.json")}
+	now := time.Unix(1700000000, 0)
+	sent(t)(s.Post(Manager, "boss-a", "Is PR #150  merged?", false, now))
+	sent(t)(s.Post("boss-a", Manager, "Something else", false, now))
+	answer := func(since time.Time) string {
+		t.Helper()
+		m, ok, err := s.Answer(Manager, "boss-a", TextSum("Is PR #150 merged?"), since.Unix())
+		if err != nil || ok != (m.ID != "") {
+			t.Fatalf("Answer = %+v, %v, %v", m, ok, err)
+		}
+		return m.ID
+	}
+	if got := answer(now); got != "" {
+		t.Errorf("before a reply: %s", got)
+	}
+	sent(t)(s.Reply("boss-a", "m1", "Yes, at 9:40", true, now, nil))
+	if got := answer(now); got != "m3" {
+		t.Errorf("after the reply: %q, want m3", got)
+	}
+	if got := answer(now.Add(time.Minute)); got != "" {
+		t.Errorf("asked before since: %s", got)
+	}
+}
+
+// Servers whose paths differ only in a slash and an underscore have their own files; the default server's keep theirs.
+func TestServerFiles(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	path := func(socket string) string {
+		t.Helper()
+		m, err := OpenMessages(socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.path
+	}
+	if a, b := path("/tmp/a_b"), path("/tmp/a/b"); a == b {
+		t.Errorf("both %s", a)
+	}
+	if got, want := path("/private/tmp/tmux-503/default"), filepath.Join(dir, "dev", "messages", "private_tmp_tmux-503_default.json"); got != want {
+		t.Errorf("default server's %s, want %s", got, want)
+	}
+	box, err := Open("/private/tmp/tmux-503/default", "$12-1794398676")
+	if want := filepath.Join(dir, "dev", "inbox", "private_tmp_tmux-503_default-_12-1794398676.json"); err != nil || box.path != want {
+		t.Errorf("default server's inbox %s, %v; want %s", box.path, err, want)
+	}
+}
+
+// Only the newline tmux ends its answer with is cut from a server's path.
+func TestSocketKeepsSpace(t *testing.T) {
+	c := tmux.NewFake(func([]string) (string, error) { return "/tmp/odd \n", nil })
+	if got, err := Socket(c); err != nil || got != "/tmp/odd " {
+		t.Errorf("Socket = %q, %v", got, err)
+	}
+}
+
+// After an error too, a note is said to be where it is: one dropped from a full inbox neither given nor queued.
+func TestFateDespite(t *testing.T) {
+	for want, f := range map[string]Fate{
+		"given to boss-a": {Queued: true},
+		"queued in boss-a's inbox, delivered when it next rests":                                                           {Queued: true, Waits: "in its inbox, not read yet"},
+		"not in boss-a's inbox, which is full: kept in /n/d.md, and its next batch says notes were dropped (don't resend)": {Queued: true, Waits: "in its inbox, not read yet", Dropped: "/n/d.md"},
+	} {
+		if got := f.Despite("boss-a"); got != want {
+			t.Errorf("%+v: %q, want %q", f, got, want)
 		}
 	}
 }

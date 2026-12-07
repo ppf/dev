@@ -204,7 +204,8 @@ func TestResumeCommand(t *testing.T) {
 	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	noRC := `'--settings' '{"remoteControlAtStartup":false}'`
+	settings := `{"hooks":{"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
+	noRC := tmux.ShellJoin("--settings", settings)
 	both := Start{Model: "sonnet", Effort: "medium"}
 	tests := []struct {
 		name, kind, id, transcript string
@@ -230,7 +231,11 @@ func TestResumeCommand(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, resumed, ok := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", tt.worker, tt.start)
+			exe := ""
+			if tt.worker {
+				exe = "/bin/dev"
+			}
+			got, resumed, ok := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", exe, tt.start)
 			if got != tt.want || resumed != tt.resumed || ok != tt.ok {
 				t.Errorf("ResumeCommand = %q, %v, %v; want %q, %v, %v", got, resumed, ok, tt.want, tt.resumed, tt.ok)
 			}
@@ -873,11 +878,11 @@ func TestCodexModelsRefusesAnUnreadableCatalog(t *testing.T) {
 func TestClaudeArgvProofEnv(t *testing.T) {
 	want := []string{"claude", "--settings", `{"remoteControlAtStartup":false}`}
 	t.Setenv(ProofEnv, "")
-	if got := ClaudeArgv("dev-x", false); !slices.Equal(got, []string{"claude", "--remote-control=dev-x"}) {
+	if got := ClaudeArgv("dev-x", ""); !slices.Equal(got, []string{"claude", "--remote-control=dev-x"}) {
 		t.Errorf("without %s: %q", ProofEnv, got)
 	}
 	t.Setenv(ProofEnv, "1")
-	if got := ClaudeArgv("dev-x", false); !slices.Equal(got, want) {
+	if got := ClaudeArgv("dev-x", ""); !slices.Equal(got, want) {
 		t.Errorf("under %s: %q, want %q", ProofEnv, got, want)
 	}
 }

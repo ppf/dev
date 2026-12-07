@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/bossclear"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -131,6 +132,21 @@ func main() {
 	}
 }
 
+// The hooks.json a Codex boss needs, to be closed with "}}"; the stub runs its hooks itself, so it only passes dev's check.
+const (
+	codexHooks     = `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]`
+	codexStartHook = `,"SessionStart":[{"hooks":[{"command":"dev state --codex idle"}]}]`
+)
+
+// codexTrust is the config.toml trusting the hooks in hooksFile, its path resolved as Codex keys them.
+func codexTrust(hooksFile string) string {
+	trust := ""
+	for _, event := range []string{"user_prompt_submit", "stop", "session_start"} {
+		trust += "[hooks.state.\"" + hooksFile + ":" + event + ":0:0\"]\ntrusted_hash = \"sha256:stub\"\n"
+	}
+	return trust
+}
+
 // dev boss <project> --agent codex starts the project's boss on Codex once its agents entry allows it: its rules as
 // developer_instructions, the marker set, idle once its input box shows. Its hooks record its thread; a board answer
 // reaches it through codex queue with a batch id, and the same batch delivered again is blocked by dev's hook. A
@@ -152,13 +168,8 @@ func TestCodexBoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooksFile := filepath.Join(codexHome, "hooks.json")
-	hooks := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]`
-	trust := ""
-	for _, event := range []string{"user_prompt_submit", "stop", "session_start"} {
-		trust += "[hooks.state.\"" + hooksFile + ":" + event + ":0:0\"]\ntrusted_hash = \"sha256:stub\"\n"
-	}
-	writeFile(t, filepath.Join(codexHome, "config.toml"), trust)
-	writeFile(t, hooksFile, hooks+"}}")
+	writeFile(t, filepath.Join(codexHome, "config.toml"), codexTrust(hooksFile))
+	writeFile(t, hooksFile, codexHooks+"}}")
 	for k, v := range map[string]string{"CODEX_STUB_DIR": stubDir, "DEV_BIN": devBin, "CODEX_HOME": codexHome} {
 		d.T("set-environment", "-g", k, v)
 	}
@@ -183,8 +194,7 @@ func TestCodexBoss(t *testing.T) {
 
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve")
 	check(t, "no SessionStart hook", status+" "+errOut, "1 ❌ codex runs no dev state --codex hooks (see the README's Codex state) on SessionStart (checked "+hooksFile+"): a Codex boss gets no inbox or start list without them\n")
-	// The stub runs its hooks itself, hooks.json or not: this only passes dev's check
-	writeFile(t, hooksFile, hooks+`,"SessionStart":[{"hooks":[{"command":"dev state --codex idle"}]}]}}`)
+	writeFile(t, hooksFile, codexHooks+codexStartHook+"}}")
 
 	projects := filepath.Join(cfg, "dev", "projects.toml")
 	open, err := os.ReadFile(projects)
@@ -272,6 +282,37 @@ func TestCodexBoss(t *testing.T) {
 	// Idle past the limit with no workers: its manager is offered its close, and can close it
 	waitFor(t, "idle after b2", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	t.Setenv("XDG_STATE_HOME", filepath.Join(d.tmp, "state"))
+	t.Setenv("CODEX_STUB_DIR", stubDir) // Deliver runs the stub's codex queue from this process
+	// A batch gone unseen is queued again without the note on an item ticked since
+	pb, ok, err := inbox.Here(d.tmux, pane)
+	if !ok || err != nil {
+		t.Fatalf("❌ no boss-p inbox: %v", err)
+	}
+	// Off meanwhile, so no round of its previews takes them first. boss-x's list can't be read: its note stays, reported
+	d.T("set-option", "-t", "=boss-p:", "@dev_boss_inbox", "off")
+	unread := filepath.Join(d.tmp, "state", "dev", "todo", config.ServerKey(d.T("display", "-p", "#{socket_path}"))+"-boss-x.json")
+	writeFile(t, unread, "{")
+	for _, n := range []inbox.Note{inbox.UserDoing("boss-p", 99, "gone", "", false, false), inbox.UserDoing("boss-x", 1, "unread", "", false, true), {Worker: "w", Kind: inbox.Finished, Text: "still news", Key: "1"}} {
+		if _, err := pb.Box.Add(n, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if q, _, err := pb.Box.TakeForCodex(time.Now(), false); err != nil || !strings.Contains(q.Text, "the user is on #99") {
+		t.Fatalf("❌ first send %q, %v", q.Text, err)
+	}
+	unseen := control.Clock{Now: func() time.Time { return time.Now().Add(6 * time.Minute) }, Sleep: time.Sleep}
+	if err := inbox.Deliver(d.tmux, unseen, pb); err == nil || !strings.Contains(err.Error(), "boss-x.json") {
+		t.Errorf("❌ resend: %v, want the list not read", err)
+	}
+	if err := os.Remove(unread); err != nil {
+		t.Fatal(err)
+	}
+	d.T("set-option", "-u", "-t", "=boss-p:", "@dev_boss_inbox")
+	waitFor(t, "b3 queued again and shown", func() bool { return strings.Contains(read("rollout.jsonl"), "batch b3,") })
+	if q := read("queue"); !strings.Contains(q, "still news") || !strings.Contains(q, "boss-x #1") || strings.Contains(q, "the user is on #99") {
+		t.Errorf("❌ queued again: %s", q)
+	}
+	waitFor(t, "idle after b3", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	d.T("new-session", "-d", "-s", "manager", "sleep 600")
 	d.T("set-option", "-t", "=manager:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-p:", "@dev_started_by", "manager")
 	manager := d.T("display", "-t", "=manager:", "-p", "#{pane_id}")

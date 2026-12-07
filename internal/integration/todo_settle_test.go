@@ -179,7 +179,7 @@ func TestTodoAnswerRecommended(t *testing.T) {
 			t.Errorf("❌ settle #%s with --why: %v %q, want %q", tt.n, err, stderr, tt.want)
 		}
 	}
-	if out, stderr, err := settleWhy("2", "Rebuild", "Rebuild the dev server?", "local, rebuilt in a minute"); err != nil || out != "#2 settled with \"Rebuild\", received by boss-a\n" {
+	if out, stderr, err := settleWhy("2", "Rebuild", "Rebuild the dev server?", "local, rebuilt in a minute"); err != nil || out != "#2 settled with \"Rebuild\", received by boss-a (in its inbox, not read yet)\n" {
 		t.Fatalf("❌ settle of unmarked #2 with --why: %q %v %s", out, err, stderr)
 	}
 	if list, stderr, err = dev(user, "", "todo", "--json", "--boss", "boss-a"); err != nil || !strings.Contains(list, `"why": "local, rebuilt in a minute"`) || !strings.Contains(list, `"by": "manager"`) {

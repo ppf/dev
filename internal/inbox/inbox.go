@@ -22,6 +22,8 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
 )
 
@@ -387,17 +389,122 @@ func (b Box) spill(n Note) (string, error) {
 	}
 	full := cmp.Or(n.full, n.Text)
 	sum := sha256.Sum256([]byte(full))
-	dir := filepath.Join(filepath.Dir(b.path), "notes")
-	path := filepath.Join(dir, fmt.Sprintf("%s-%x.txt", unsafe.ReplaceAllString(n.Worker, "_"), sum[:6]))
+	path := filepath.Join(b.notesDir(), fmt.Sprintf("%s-%x.txt", unsafe.ReplaceAllString(n.Worker, "_"), sum[:6]))
 	head := string(r[:maxFinished]) + "…"
-	err := os.MkdirAll(dir, 0o700)
+	lock, err := b.lockNotes()
 	if err == nil {
-		err = os.WriteFile(path, []byte(full+"\n"), 0o600)
+		err = errors.Join(os.WriteFile(path, []byte(full+"\n"), 0o600), lock.Close())
 	}
 	if err != nil {
 		return fmt.Sprintf("%s (whole note not saved: %v)", head, err), fmt.Errorf("keeping %s's finished note: %w", n.Worker, err)
 	}
-	return fmt.Sprintf("%s (whole note, %d characters: %s)", head, len(r), path), nil
+	return fmt.Sprintf("%s (whole note, %d characters: %s)", head, len(r), shown(path)), nil
+}
+
+// keepNotes is how long a file of the notes directory stays at least after its last write, longer while a list names it;
+// it goes at the next finished note long enough for a file (spill).
+const keepNotes = 90 * 24 * time.Hour
+
+// pruneNotes removes the files of whole and dropped notes older than keepNotes that no open item or note of a boss's list names
+// (todo.Named); none when a list can't be read. One written meanwhile stays: every writer holds lockNotes.
+func (b Box) pruneNotes(now time.Time) error {
+	entries, err := os.ReadDir(b.notesDir())
+	if err != nil {
+		return err
+	}
+	isOld := func(name string) (bool, error) {
+		info, err := os.Lstat(filepath.Join(b.notesDir(), name))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil // another worker's hook removed it
+		}
+		return err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > keepNotes, err
+	}
+	var old []string
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".txt") {
+			continue
+		}
+		is, err := isOld(e.Name())
+		if err != nil {
+			return err
+		}
+		if is {
+			old = append(old, e.Name())
+		}
+	}
+	if len(old) == 0 {
+		return nil
+	}
+	lock, err := b.lockNotes()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	named, err := todo.Named(old)
+	if err != nil {
+		return fmt.Errorf("old notes stay: %w", err)
+	}
+	var errs []error
+	for _, name := range old {
+		if named[name] {
+			continue
+		}
+		if still, err := isOld(name); !still {
+			errs = append(errs, err)
+			continue
+		}
+		if err := os.Remove(filepath.Join(b.notesDir(), name)); !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// plainPath is a path the shell takes as it is.
+var plainPath = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// shown is path as a note prints it, quoted for the shell only when it needs it.
+func shown(path string) string {
+	if plainPath.MatchString(path) {
+		return path
+	}
+	return tmux.ShellJoin(path)
+}
+
+// keepDropped appends notes the cap dropped to the inbox's file of them in its notes directory, the newest last; call
+// it under lock.
+func (b Box) keepDropped(notes []Note) (path string, err error) {
+	path = b.droppedPath()
+	var text strings.Builder
+	for _, n := range notes {
+		fmt.Fprintf(&text, "%s %s\n", time.Unix(n.At, 0).Format("2006-01-02 15:04"), n)
+	}
+	lock, err := b.lockNotes()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = lock.Close() }()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(text.String())
+	return path, errors.Join(err, f.Close())
+}
+
+func (b Box) droppedPath() string {
+	return filepath.Join(b.notesDir(), "dropped-"+strings.TrimSuffix(filepath.Base(b.path), ".json")+".txt")
+}
+
+// notesDir holds what the inboxes keep outside their files: whole finished notes (spill) and dropped ones (keepDropped).
+func (b Box) notesDir() string { return filepath.Join(filepath.Dir(b.path), "notes") }
+
+// lockNotes makes notesDir and takes the lock of all its files, after the inbox's own when that is held too.
+func (b Box) lockNotes() (*os.File, error) {
+	if err := os.MkdirAll(b.notesDir(), 0o700); err != nil {
+		return nil, err
+	}
+	return lockPath(b.notesDir())
 }
 
 // cleanTail is clean truncating from the start, as a question ends a message.
@@ -412,11 +519,12 @@ func cleanTail(s string) string {
 // Header starts every batch as the coordinator gets it.
 const Header = "[dev boss inbox]"
 
-// Batch is the notes taken from an inbox at once, and how many older ones were dropped.
+// Batch is the notes taken from an inbox at once, and how many older ones were dropped, kept in the file DroppedIn.
 type Batch struct {
-	Notes   []Note
-	Dropped int
-	lost    bool // taken with PasteNext set: a Restore sets it again
+	Notes     []Note
+	Dropped   int
+	DroppedIn string // "" when an older dev dropped them, keeping none
+	lost      bool   // taken with PasteNext set: a Restore sets it again
 }
 
 // String is the batch as the coordinator gets it; "" for none.
@@ -425,12 +533,13 @@ func (bt Batch) String() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s %d worker update(s):", Header, len(bt.Notes))
-	for _, n := range bt.Notes {
-		b.WriteString("\n- " + n.String())
-	}
+	b.WriteString(bt.lines())
 	if bt.Dropped > 0 {
-		fmt.Fprintf(&b, "\n(%d older update(s) dropped: run dev agent list --mine and dev agent messages)", bt.Dropped)
+		kept := ""
+		if bt.DroppedIn != "" {
+			kept = ", kept in " + shown(bt.DroppedIn) + " (the newest last)"
+		}
+		fmt.Fprintf(&b, "\n(%d older update(s) dropped%s: run dev agent list --mine and dev agent messages)", bt.Dropped, kept)
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Message }) {
 		b.WriteString("\n" + messageHint)
@@ -440,6 +549,16 @@ func (bt Batch) String() string {
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == ToDo }) {
 		b.WriteString("\n" + toDoHint)
+	}
+	return b.String()
+}
+
+// lines starts String: the header and the notes, a line each.
+func (bt Batch) lines() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %d worker update(s):", Header, len(bt.Notes))
+	for _, n := range bt.Notes {
+		b.WriteString("\n- " + n.String())
 	}
 	return b.String()
 }
@@ -457,6 +576,7 @@ type state struct {
 	Last      map[string]string  `json:"last"`
 	Workers   map[string]*health `json:"workers,omitempty"`
 	Dropped   int                `json:"dropped,omitempty"`
+	DroppedIn string             `json:"dropped_in,omitempty"` // the file with them (keepDropped)
 	LastPaste int64              `json:"last_paste,omitempty"`
 	InFlight  *flight            `json:"in_flight,omitempty"`
 	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
@@ -464,6 +584,8 @@ type state struct {
 	PasteNext bool `json:"paste_next,omitempty"`
 	// Prompt is the user's latest prompt to the coordinator, not one dev sent (a batch, ResumePrompt)
 	Prompt *Prompt `json:"prompt,omitempty"`
+	// Prompts counts the user's prompts and picks (Prompt.N)
+	Prompts int `json:"prompts,omitempty"`
 	// Pick is the user's latest pick (Picked), kept through the typed prompts after it
 	Pick *Prompt `json:"pick,omitempty"`
 	// Asking is the items whose questions the coordinator has up in its dialog (SetAsking), until its pick
@@ -476,6 +598,10 @@ type state struct {
 	// or may get late from a batch given up on
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
+	// Drained is the keys of the pending notes the latest drain took (drainPending)
+	Drained []string `json:"drained,omitempty"`
+	// dropped is the notes add dropped in this update, which writes them to DroppedIn
+	dropped []Note
 }
 
 // Told is a note's gist (todo.Gist) as last told, at At (unix seconds).
@@ -491,45 +617,33 @@ func toldKey(kind, list string, id int) string {
 	return kind + "\x00" + list + "\x00" + strconv.Itoa(id)
 }
 
-// Tell records a note of kind about item id of list with gist as told at now, dropping those RepeatGap old; repeat
-// reports the same gist told within RepeatGap (never with news), and then nothing is recorded. undo, for a note that
-// wasn't queued, takes the record back.
-func (b Box) Tell(kind, list string, id int, gist string, news bool, now time.Time) (undo func() error, repeat bool, err error) {
-	key, told := toldKey(kind, list, id), Told{Gist: gist, At: now.Unix()}
-	var was Told
-	var had bool
+// Tell queues n, a note about item id of its worker's list with gist, and records it as told in the same write, dropping
+// the records RepeatGap old; repeat reports the same gist told within RepeatGap (never with news), and then nothing is
+// queued or recorded.
+func (b Box) Tell(n Note, id int, gist string, news bool, now time.Time) (repeat bool, err error) {
+	key := toldKey(n.Kind, n.Worker, id)
 	err = b.update(func(s *state) error {
 		maps.DeleteFunc(s.Told, func(_ string, t Told) bool { return now.Sub(time.Unix(t.At, 0)) >= RepeatGap })
-		was, had = s.Told[key]
+		was, had := s.Told[key]
 		if repeat = !news && had && was.Gist == gist; repeat {
 			return nil
 		}
 		if s.Told == nil {
 			s.Told = map[string]Told{}
 		}
-		s.Told[key] = told
+		s.Told[key] = Told{Gist: gist, At: now.Unix()}
+		s.add(n, now)
 		return nil
 	})
-	undo = func() error {
-		return b.update(func(s *state) error {
-			switch {
-			case s.Told[key] != told:
-				// Told anew or dropped since: left as it is
-			case had:
-				s.Told[key] = was
-			default:
-				delete(s.Told, key)
-			}
-			return nil
-		})
-	}
-	return undo, repeat, err
+	return repeat, err
 }
 
 // Prompt is a prompt the coordinator got at At (unix seconds).
 type Prompt struct {
 	Text string `json:"text"`
 	At   int64  `json:"at"`
+	// N numbers it, so two alike in one second are two; 0 from an older dev
+	N int `json:"n,omitempty"`
 	// Pick: the user's AskUserQuestion pick (Picked), good for one relayed answer; Spent once one was (Claim).
 	// Question and Answer are its one question and answer, empty for a pick of several (Asks, each spent on its own).
 	Pick     bool   `json:"pick,omitempty"`
@@ -562,9 +676,10 @@ func (p Prompt) Ask(i int) Prompt {
 
 // flight is a batch sent over Claude's messaging socket, or queued to Codex, at At (unix seconds).
 type flight struct {
-	Notes   []Note `json:"notes"`
-	Dropped int    `json:"dropped,omitempty"`
-	At      int64  `json:"at"`
+	Notes     []Note `json:"notes"`
+	Dropped   int    `json:"dropped,omitempty"`
+	DroppedIn string `json:"dropped_in,omitempty"`
+	At        int64  `json:"at"`
 	// ID is the batch's id, Text what was queued to Codex with it (codexText), Sends how often, Resend set while due
 	// again (ExpireCodex)
 	ID     string `json:"id,omitempty"`
@@ -574,7 +689,7 @@ type flight struct {
 }
 
 func (f *flight) batch() Batch {
-	return Batch{Notes: f.Notes, Dropped: f.Dropped}
+	return Batch{Notes: f.Notes, Dropped: f.Dropped, DroppedIn: f.DroppedIn}
 }
 
 // health is what the inbox keeps of a worker between Watch rounds; times are unix seconds.
@@ -605,7 +720,7 @@ func Open(socket, session string) (Box, error) {
 	if err != nil {
 		return Box{}, err
 	}
-	name := strings.Trim(unsafe.ReplaceAllString(socket+"-"+session, "_"), "_")
+	name := strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_")
 	return Box{path: filepath.Join(dir, "inbox", name+".json")}, nil
 }
 
@@ -670,6 +785,11 @@ func (b Box) update(f func(*state) error) error {
 	if err := f(&s); err != nil {
 		return err
 	}
+	if len(s.dropped) > 0 {
+		if s.DroppedIn, err = b.keepDropped(s.dropped); err != nil {
+			return fmt.Errorf("keeping the notes a full inbox drops: %w", err)
+		}
+	}
 	return writeJSON(b.path, s)
 }
 
@@ -689,9 +809,8 @@ func writeJSON(path string, v any) error {
 // Add queues n unless it repeats its worker's last note; past maxNotes the oldest go. added reports
 // whether it was queued. An Asks note asked at now is kept for Watch to repeat while unanswered.
 func (b Box) Add(n Note, now time.Time) (added bool, err error) {
-	n.At = now.Unix()
 	err = b.update(func(s *state) error {
-		if added = s.add(n); added && n.Kind == Asks {
+		if added = s.add(n, now); added && n.Kind == Asks {
 			h := s.health(n.Worker)
 			h.Question, h.AskedAt, h.Reminded = n.Text, now.Unix(), 0
 		}
@@ -710,7 +829,9 @@ func (s *state) health(worker string) *health {
 	return h
 }
 
-func (s *state) add(n Note) bool {
+// add is Add on s, n queued at now.
+func (s *state) add(n Note, now time.Time) bool {
+	n.At = now.Unix()
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear or close offer's (once per stretch by itself, bossclear.Offer)
 	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt {
@@ -742,6 +863,7 @@ func (s *state) add(n Note) bool {
 		if i < 0 {
 			break
 		}
+		s.dropped = append(s.dropped, s.Notes[i])
 		s.Notes, s.Dropped = slices.Delete(s.Notes, i, i+1), s.Dropped+1
 	}
 	return true
@@ -758,8 +880,8 @@ func (b Box) Take() (Batch, error) {
 }
 
 func (s *state) take() Batch {
-	bt := Batch{Notes: s.Notes, Dropped: s.Dropped, lost: s.PasteNext}
-	s.Notes, s.Dropped, s.PasteNext = nil, 0, false
+	bt := Batch{Notes: s.Notes, Dropped: s.Dropped, DroppedIn: s.DroppedIn, lost: s.PasteNext}
+	s.Notes, s.Dropped, s.DroppedIn, s.PasteNext = nil, 0, "", false
 	return bt
 }
 
@@ -807,8 +929,8 @@ func (b Box) Due(now time.Time, hold bool) (bool, error) {
 }
 
 func (s *state) due(now time.Time, hold bool) bool {
-	if hold && len(s.Notes) >= maxNotes && !slices.ContainsFunc(s.Notes, Note.quiet) {
-		// A full inbox goes before the cap drops any that wakes it (quiet ones go first)
+	if hold && len(s.Notes) >= maxNotes && s.awake() {
+		// A full inbox goes before the cap drops any
 		return true
 	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
@@ -851,6 +973,7 @@ func (s *state) restore(bt Batch) {
 	})
 	s.Notes = append(back, s.Notes...)
 	s.Dropped += bt.Dropped
+	s.DroppedIn = cmp.Or(s.DroppedIn, bt.DroppedIn)
 	s.PasteNext = s.PasteNext || bt.lost
 }
 
@@ -872,7 +995,7 @@ func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err er
 			return nil
 		}
 		bt = s.take()
-		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, At: now.Unix()}
+		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix()}
 		return nil
 	})
 	return bt, paste, err
@@ -897,7 +1020,8 @@ func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
 		if f := s.InFlight; f != nil {
 			switch {
-			case f.Text == "" && strings.Contains(prompt, f.batch().Message()):
+			// Only its lines: an older dev writing the inbox since left out DroppedIn, which the sent text names
+			case f.Text == "" && strings.Contains(prompt, f.batch().lines()+"\n"):
 				s.InFlight = nil
 			case f.Text != "" && strings.HasPrefix(strings.TrimSpace(prompt), codexMark(f.ID)):
 				s.seen(f.ID)
@@ -905,7 +1029,8 @@ func (b Box) Arrived(prompt string, now time.Time) error {
 			}
 		}
 		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != "" {
-			s.Prompt = &Prompt{Text: clip(prompt), At: now.Unix()}
+			s.Prompts++
+			s.Prompt = &Prompt{Text: clip(prompt), At: now.Unix(), N: s.Prompts}
 		}
 		return nil
 	})
@@ -931,6 +1056,8 @@ func (b Box) Picked(picks []agent.Pick, now time.Time) error {
 		}
 	}
 	return b.update(func(s *state) error {
+		s.Prompts++
+		p.N = s.Prompts
 		pick := *p
 		pick.Asks = slices.Clone(p.Asks)
 		// Its dialog answered: no question is up any more
@@ -1017,10 +1144,11 @@ func (b Box) UnclaimPair(p Prompt) error {
 	})
 }
 
-// is reports p the same prompt as q, spent or paired or not, its questions too.
+// is reports p the same prompt as q, spent or paired or not, its questions too; their N only when both have one, as an
+// older dev writing the inbox leaves it out.
 func (p *Prompt) is(q Prompt) bool {
 	same := func(a, b Asked) bool { return a.Question == b.Question && a.Answer == b.Answer && a.Typed == b.Typed }
-	return p != nil && p.Text == q.Text && p.At == q.At && p.Pick == q.Pick && p.Question == q.Question &&
+	return p != nil && p.Text == q.Text && p.At == q.At && (p.N == q.N || p.N == 0 || q.N == 0) && p.Pick == q.Pick && p.Question == q.Question &&
 		p.Answer == q.Answer && p.Typed == q.Typed && p.HandOnMixed == q.HandOnMixed && slices.EqualFunc(p.Asks, q.Asks, same)
 }
 
@@ -1031,7 +1159,7 @@ func (p *Prompt) has(i int) bool {
 
 // maxGoSpent is how many spent typed gos a box keeps: a send reading an older one while others claim newer still
 // finds it spent.
-const maxGoSpent = 50
+const maxGoSpent = 1000
 
 // ClaimGo spends g, the user's typed go or command: refused once spent.
 func (b Box) ClaimGo(g Go) error {

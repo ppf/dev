@@ -83,13 +83,13 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 			if b, ok, err := Coordinator(c, pane); ok && err == nil {
 				ferr = b.Box.ForgetPrompt()
 			}
-			ferr = errors.Join(ferr, drainPendingForManagerPane(c, pane))
+			ferr = errors.Join(ferr, drainPending(c, pane))
 		case "resume":
 			// A restarted coordinator has no dialog up
 			if b, ok, err := Coordinator(c, pane); ok && err == nil {
 				ferr = b.Box.ClearAsking()
 			}
-			ferr = errors.Join(ferr, drainPendingForManagerPane(c, pane))
+			ferr = errors.Join(ferr, drainPending(c, pane))
 		}
 		out, err = startListFor(c, pane, e.Source, e.Session, agentKind, e.Source == "startup" || e.Source == "clear" || e.Source == "compact", hint)
 		return out, false, errors.Join(ferr, err)
@@ -133,11 +133,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if !ok || err != nil {
 		return "", false, err
 	}
-	var perr error
-	if b.Name == Manager {
-		perr = drainPendingForManagerPane(c, pane)
-	}
-	werr := errors.Join(perr, b.Box.WithdrawTicked(listItem(c, time.Now())))
+	werr := errors.Join(drainPending(c, pane), b.Box.WithdrawTicked(listItem(c, time.Now())))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
 		// Its notes wait for the clear's end (dev agent clear refuses while any but quiet ones wait)
 		return "", false, errors.Join(werr, err)
@@ -204,27 +200,47 @@ func openList(c *tmux.Client, pane, conversation string) (string, error) {
 	return s.Remind(l, ticked, conversation, now)
 }
 
-func drainPendingForManagerPane(c *tmux.Client, pane string) error {
+// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed into its inbox; they
+// stay queued while that is off.
+func drainPending(c *tmux.Client, pane string) error {
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
 	if err != nil || strings.TrimSpace(role) != "coordinator" {
 		return err
 	}
 	v, err := view(c, pane)
-	if err != nil || v.Herd == "" || v.Name != Manager || v.Socket == "" {
+	if err != nil || v.Herd == "" || v.Socket == "" || v.Off == "off" {
 		return err
 	}
 	box, err := Open(v.Socket, v.ID+"-"+v.Created)
 	if err != nil {
 		return err
 	}
-	return DrainPendingManagerNotesWith(v.Socket, func(notes []Note) error {
-		now := time.Now()
-		for _, n := range notes {
-			if _, err := box.Add(n, now); err != nil {
-				return err
+	return box.drainPending(v.Socket, v.Name, time.Now())
+}
+
+// drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
+// whose file couldn't be removed then, isn't taken again.
+func (b Box) drainPending(socket, boss string, now time.Time) error {
+	return DrainPending(socket, boss, func(notes []Note) error {
+		return b.update(func(s *state) error {
+			had := func(key string) bool {
+				// Queued or in flight: an older dev writing the inbox since left out Drained
+				is := func(n Note) bool { return n.Key == key }
+				return slices.Contains(s.Drained, key) || slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
 			}
-		}
-		return nil
+			var drained []string
+			for _, n := range notes {
+				if strings.Contains(n.Key, pendingMark) {
+					drained = append(drained, n.Key)
+					if had(n.Key) {
+						continue
+					}
+				}
+				s.add(n, now)
+			}
+			s.Drained = drained
+			return nil
+		})
 	})
 }
 
@@ -644,7 +660,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 			if n.Kind == Finished {
 				if text, err := b.Box.spill(n); text != n.Text {
 					// The dedupe key follows the short line, not the whole message
-					n.Text, n.Key, spillErr = text, n.Kind+"\x00"+text, err
+					n.Text, n.Key, spillErr = text, n.Kind+"\x00"+text, errors.Join(err, b.Box.pruneNotes(clk.Now()))
 				}
 			}
 			err = deliverNote(c, clk, b, w, n, e.Name)
@@ -843,12 +859,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
-	now := clk.Now()
-	// Recorded before the send: of two changes at once only one tells
-	undo, repeat, err := b.Box.Tell(WaitsOnYou, w.Session, id, todo.Gist(text, options), news, now)
-	if repeat || err != nil {
-		return false, nil, err
-	}
+	now, gist := clk.Now(), todo.Gist(text, options)
 	// Still sent without its state: the item is on the list
 	state, noState := itemState(c, pane, id, text, now)
 	if len(options) > 0 {
@@ -861,11 +872,12 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	text = fmt.Sprintf("#%d %s", id, state) + clean(text)
 	// Each its own: an item given back with the same text is news again
 	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
-	queued, err = b.Send(c, clk, Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""})
-	if !queued {
-		err = errors.Join(err, undo())
+	repeat, err := b.Box.Tell(Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""}, id, gist, news, now)
+	if repeat || err != nil {
+		return false, nil, err
 	}
-	return queued, noState, err
+	_, err = b.flush(c, clk)
+	return true, noState, err
 }
 
 // itemState is the mark and who it waits on (todo.List.ItemState) of item id reading text on the list of the boss

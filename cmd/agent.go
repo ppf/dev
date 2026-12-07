@@ -67,7 +67,7 @@ func newAgentCmd() *cobra.Command {
 		Short: "Drive agent sessions from a coordinator agent (targets: session name or pane id)",
 		Long: `Drive agent sessions from a coordinator agent. A target is a session name (exact) or an agent
 pane id (%N), never a sidebar position. Exit status: 0 ok, 1 error, 2 timeout (an agent not working; one still working prints a neutral line on stdout and exits 0), 3 stalled (prompt not picked up).
-Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordinator skill.`,
+Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordinator skill, "dev agent skill worker-rules" for a worker's standing rules.`,
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
 		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
@@ -233,6 +233,9 @@ func typeInto(c *tmux.Client, target string) (control.Agent, error) {
 	return a, err
 }
 
+// typedOnly ends the receipt of a prompt sent without --wait.
+const typedOnly = " (typed in its pane, start not checked)"
+
 func newAgentPromptCmd() *cobra.Command {
 	var wait bool
 	var kind, words, command, approvalID string
@@ -264,9 +267,9 @@ turn when the newer ones are theirs, typed, only lack the words and take nothing
 pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
 outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief. dev appends the boss's list state (open asks, in progress)
-to a work send and prints it before sending; a target with no readable list is refused. The manager's prompt prints
-"received by <boss>" once in its pane (queued or read, or not yet); one of --kind question, pick or own whose text
-went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate.`,
+to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
+"received by <boss>" once typed in its pane, without --wait adding that its start isn't checked; one of --kind question, pick or own whose text
+went to the same boss within 10 minutes (by any recorded send) is refused as a duplicate, naming the boss's reply when it was a message with one.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
@@ -297,7 +300,8 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err
 			}
-			if text, err = withListState(cmd.OutOrStdout(), cmd.ErrOrStderr(), g, text, nil); err != nil {
+			text, block, err := withListState(cmd.ErrOrStderr(), g, text, nil)
+			if err != nil {
 				return errors.Join(err, g.done(false, time.Now()))
 			}
 			if !wait {
@@ -305,14 +309,20 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
 				}
+				if !control.NotSent(err) {
+					printBlock(cmd.OutOrStdout(), block)
+				}
 				if err == nil && g != nil {
-					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session)+typedOnly)
 				}
 				return errors.Join(g.reached(err), g.done(!control.NotSent(err), time.Now()))
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
-			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() { gerr = g.done(true, time.Now()) })
+			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() {
+				printBlock(cmd.OutOrStdout(), block)
+				gerr = g.done(true, time.Now())
+			})
 			if control.NotSent(err) {
 				gerr = g.done(false, time.Now())
 			}
@@ -663,6 +673,18 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing == nil {
 				// What it runs, not what was asked
 				logStart(cmd, entry, sel, strings.ToLower(a.Label), agent.Start{Model: a.Model, Effort: a.Effort})
+				// Not a.StartedBy, "" for a closed starter too
+				by, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_started_by}")
+				if err != nil {
+					return err
+				}
+				if pane != "" && strings.TrimSpace(by) == "" {
+					rules := "worker-rules"
+					if a.Label == "Claude" {
+						rules = "worker-rules-claude"
+					}
+					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s has no mark of a coordinator that started it, so dev gives it no standing rules: its brief carries what dev agent skill %s prints\n", a.Session, rules)
+				}
 			}
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
 		},
@@ -919,6 +941,12 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 		if sel == nil {
 			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
 				return err
+			}
+		}
+		// A config.toml dev can't read fails the start; its warnings come then. No worktree: TakeOver refuses
+		if _, wt, ok := worktree.SessionWorktree(a.Path); ok {
+			if _, err := codexWorkerRules(c, io.Discard, wt); err != nil {
+				return fmt.Errorf("codex worker rules: %w", err)
 			}
 		}
 	case agent.Agy:
@@ -1264,8 +1292,8 @@ func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time
 
 func newAgentSkillCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "skill [dev-agents|dev-agents-manager|desktop-boss]",
-		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, desktop-boss with the desktop app's tools",
+		Use:   "skill [dev-agents|dev-agents-manager|desktop-boss|worker-rules|worker-rules-claude]",
+		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, desktop-boss with the desktop app's tools; or the standing rules (worker-rules, a Claude's worker-rules-claude) for the brief of a worker dev gives none",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := skill.Default

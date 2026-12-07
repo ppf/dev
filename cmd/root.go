@@ -64,8 +64,8 @@ func worktreeArg(args []string) (string, error) {
 func Execute() {
 	// Every close of a boss, whichever path, writes its last-session file
 	sidebar.BossEnding = inbox.BossClosing
-	// A bad DEV_INBOX_COLLECT stops every command, its error shown as theirs
-	err := inbox.ParseCollect()
+	// A bad DEV_INBOX_COLLECT stops every command; its error is printed below, with the pause in a popup
+	err := parseCollect()
 	if err == nil {
 		err = newRootCmd().Execute()
 	}
@@ -147,7 +147,9 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 		os.Stdout = os.Stderr
 		defer func() { os.Stdout = stdout }()
 	}
-	return open.Run(tmux.New(), open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, Boss: boss, Start: start}, out)
+	c := tmux.New()
+	rules := func(dir string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), dir) }
+	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, CodexRules: rules, Boss: boss, Start: start}, out)
 }
 
 // printAvailable lists the project names.

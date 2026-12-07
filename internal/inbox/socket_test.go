@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestSendFlight(t *testing.T) {
 	if bt, paste, _ := b.TakeForSend(now, false); len(bt.Notes) != 0 || paste {
 		t.Errorf("sent %d while a batch is in flight, paste %v", len(bt.Notes), paste)
 	}
-	if pending, _ := b.Pending(); !pending {
+	if pending, err := b.Pending(); err != nil || !pending {
 		t.Error("in flight isn't pending")
 	}
 	if err := b.Arrived("some other prompt", time.Now()); err != nil {
@@ -163,7 +164,7 @@ func TestPickedClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	pick, err := b.UserPrompt()
-	want := Prompt{Text: "boss-a #1: Merge #148? picked Merge", At: at.Unix(), Pick: true, Question: "boss-a #1: Merge #148?", Answer: "Merge"}
+	want := Prompt{Text: "boss-a #1: Merge #148? picked Merge", At: at.Unix(), N: 1, Pick: true, Question: "boss-a #1: Merge #148?", Answer: "Merge"}
 	if err != nil || pick == nil || !reflect.DeepEqual(*pick, want) {
 		t.Fatalf("UserPrompt = %+v, %v; want %+v", pick, err, want)
 	}
@@ -243,6 +244,12 @@ func TestPickedSeveral(t *testing.T) {
 	}
 	if err := b.Picked(picks, at); err != nil {
 		t.Fatal(err)
+	}
+	if err := b.ClaimPick(*p, 0); err == nil || !strings.Contains(err.Error(), "picked something since") {
+		t.Errorf("ClaimPick of the dialog before one alike in the same second: %v, want refused", err)
+	}
+	if p, err = b.LatestPick(); err != nil || p == nil {
+		t.Fatalf("LatestPick = %+v, %v", p, err)
 	}
 	if err := b.ClaimPick(*p, 0); err != nil {
 		t.Fatal(err)
@@ -441,6 +448,61 @@ func TestClaimPair(t *testing.T) {
 	if err := b.ClaimPair(*p); err != nil {
 		t.Errorf("ClaimPair of the new prompt: %v", err)
 	}
+	// The same words in the same second are a prompt of their own
+	if err := b.Arrived("pair it again", at.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	next, err := b.UserPrompt()
+	if err != nil || next == nil {
+		t.Fatalf("UserPrompt = %+v, %v", next, err)
+	}
+	if err := b.ClaimPair(*p); err == nil || !strings.Contains(err.Error(), "said something since") {
+		t.Errorf("ClaimPair of the prompt before one alike: %v, want refused", err)
+	}
+	if err := b.ClaimPair(*next); err != nil {
+		t.Errorf("ClaimPair of a prompt alike in the same second: %v", err)
+	}
+	if err := b.UnclaimPair(*p); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ClaimPair(*next); err == nil {
+		t.Error("giving back the prompt before freed the one alike")
+	}
+	// An older dev rewrote the inbox between the read and the claim, leaving out the prompt's number
+	if err := b.UnclaimPair(*next); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.update(func(s *state) error {
+		s.Prompts, s.Prompt.N = 0, 0
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ClaimPair(*next); err != nil {
+		t.Errorf("ClaimPair after an older dev's write: %v", err)
+	}
+}
+
+// A lost batch put back inside a longer collect window waits it out like any notes.
+func TestLostBatchNotDue(t *testing.T) {
+	defer func(d time.Duration) { collectWindow = d }(collectWindow)
+	collectWindow = 2 * flightTimeout
+	b := testBox(t)
+	now := time.Unix(1000, 0)
+	_, _ = b.Add(note("a", "1"), now)
+	if bt, _, err := b.TakeForSend(now, false); err != nil || len(bt.Notes) != 1 {
+		t.Fatalf("sent %+v, %v", bt, err)
+	}
+	later := now.Add(flightTimeout)
+	if expired, err := b.Expire(later, now); err != nil || !expired {
+		t.Fatalf("Expire = %v, %v", expired, err)
+	}
+	if bt, err := b.TakeForPaste(later, true); err != nil || len(bt.Notes) != 0 {
+		t.Errorf("pasted %+v, %v inside the window", bt, err)
+	}
+	if bt, err := b.TakeForPaste(now.Add(collectWindow), true); err != nil || len(bt.Notes) != 1 {
+		t.Errorf("pasted %+v, %v past the window, want the lost note", bt, err)
+	}
 }
 
 // The user's latest prompt is kept for an answer the manager relays; a batch or ResumePrompt dev sent isn't one.
@@ -455,7 +517,7 @@ func TestArrivedUserPrompt(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if p, err := b.UserPrompt(); err != nil || p == nil || !reflect.DeepEqual(*p, Prompt{Text: "merge 148", At: at.Unix()}) {
+	if p, err := b.UserPrompt(); err != nil || p == nil || !reflect.DeepEqual(*p, Prompt{Text: "merge 148", At: at.Unix(), N: 1}) {
 		t.Errorf("UserPrompt = %+v, %v; want merge 148 at %d", p, err, at.Unix())
 	}
 	// The user quoting a batch is still their prompt
@@ -499,5 +561,32 @@ func TestPromptClipForget(t *testing.T) {
 	}
 	if p, err := b.UserPrompt(); p != nil || err != nil {
 		t.Errorf("after ForgetPrompt: %+v, %v", p, err)
+	}
+}
+
+// A batch naming the file of dropped notes counts as shown also when an older dev wrote the inbox since, leaving that out.
+func TestArrivedAfterOlderWrite(t *testing.T) {
+	b := testBox(t)
+	now := time.Unix(1000, 0)
+	for i := range maxNotes + 1 {
+		if _, err := b.Add(note("w", strconv.Itoa(i)), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bt, _, err := b.TakeForSend(now, false)
+	if err != nil || bt.DroppedIn == "" {
+		t.Fatalf("TakeForSend = %+v, %v", bt, err)
+	}
+	if err := b.update(func(s *state) error {
+		s.InFlight.DroppedIn = ""
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Arrived(bt.Message(), now); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := b.locked(); err != nil || s.InFlight != nil {
+		t.Errorf("still in flight: %+v, %v", s.InFlight, err)
 	}
 }

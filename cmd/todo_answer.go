@@ -13,39 +13,98 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// answerTickStoreChecked ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick) and returns it
-// with the boss to send the note to and its pane; resolving the boss first, so an answer it can't send stays open.
+// answered is an ask just ticked (answerTick); boss and pane are empty for a closed boss, socket for a running one.
+type answered struct {
+	name   string
+	store  todo.Store
+	item   todo.Item
+	boss   inbox.Boss
+	pane   string
+	socket string
+}
+
+// answerTick ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick); resolving the
+// boss first, so an answer it can't send stays open.
 // claim, when set, runs right before ticking and gives the user's pick; its undo runs when the tick is refused.
-func answerTickStoreChecked(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect) (todo.Store, todo.Item, inbox.Boss, string, error) {
-	b, err := inbox.Recipient(c, name)
+func answerTick(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect) (answered, error) {
+	a, err := answerStore(c, name)
 	if err != nil {
-		return todo.Store{}, todo.Item{}, b, "", err
-	}
-	pane, err := control.BossPane(c, name)
-	if err != nil {
-		return todo.Store{}, todo.Item{}, b, pane, err
-	}
-	s, err := todo.ForPane(c, pane)
-	if err != nil {
-		return todo.Store{}, todo.Item{}, b, pane, err
+		return a, err
 	}
 	var picked string
 	undo := func() error { return nil }
 	if claim != nil {
 		if picked, undo, err = claim(); err != nil {
-			return s, todo.Item{}, b, pane, err
+			return a, err
 		}
 	}
-	it, err := s.AnswerPickChecked(id, question, answer, picked, via, before, expect, time.Now())
+	a.item, err = a.store.AnswerPickChecked(id, question, answer, picked, via, before, expect, time.Now())
 	var already todo.Answered
 	if errors.As(err, &already) && already.Same {
 		// The pick is spent on the user's own answer, given elsewhere: nothing to undo
-		return s, it, b, pane, err
+		return a, err
 	}
 	if err != nil {
-		return s, it, b, pane, errors.Join(err, undo())
+		return a, errors.Join(err, undo())
 	}
-	return s, it, b, pane, nil
+	return a, nil
+}
+
+// answerStore is boss name's list and how to reach it, nothing ticked yet; noList when it has none.
+func answerStore(c *tmux.Client, name string) (answered, error) {
+	a := answered{name: name}
+	var err error
+	if !running(c, name) {
+		var ok bool
+		a.store, ok, err = todo.ClosedStore(c, name, time.Now(), true)
+		switch {
+		case err != nil:
+			return a, err
+		case !ok:
+			return a, noList{fmt.Errorf("no session %s, and no list of a closed boss by that name (one is found only while tmux has a session)", name)}
+		}
+		a.socket, err = inbox.Socket(c)
+		return a, err
+	}
+	if a.boss, err = inbox.Recipient(c, name); err != nil {
+		return a, err
+	}
+	if a.pane, err = control.BossPane(c, name); err != nil {
+		return a, err
+	}
+	a.store, err = todo.ForPane(c, a.pane)
+	return a, err
+}
+
+// send sends the boss note on its answered item. A closed one gets it at its next start, and the item is open again when
+// the note can't be kept for that.
+func (a answered) send(c *tmux.Client, note inbox.Note) (inbox.Fate, error) {
+	if a.pane != "" {
+		fate, err := a.boss.Place(c, control.RealClock, note)
+		if !fate.Queued {
+			err = fmt.Errorf("#%d answered %q and ticked, not sent to %s (tell it yourself): %w", a.item.ID, a.item.Answer, a.name, err)
+		}
+		return fate, err
+	}
+	if err := inbox.AddPendingNote(a.socket, a.name, note); err != nil {
+		return inbox.Fate{}, a.takeBack(fmt.Errorf("not kept for %s's next start: %w", a.name, err))
+	}
+	// One started meanwhile gets it from its own hooks or previews
+	return inbox.Fate{Queued: true, Waits: "it is closed: it gets it at its next start"}, nil
+}
+
+// takeBack opens the item again, as why kept its answer from the boss, and returns why with what became of the item. A
+// pick relayed for it stays spent: the reopened ask is newer than it.
+func (a answered) takeBack(why error) error {
+	_, err := a.store.Reopen(a.item.ID, a.item.Text, time.Now())
+	if err != nil && !errors.As(err, new(todo.StillDone)) {
+		return fmt.Errorf("#%d answered %q and ticked, but %s doesn't know (tell it yourself): %w", a.item.ID, a.item.Answer, a.name, errors.Join(why, fmt.Errorf("opening it again: %w", err)))
+	}
+	again := ""
+	if a.item.Via == todo.ViaManager {
+		again = ", ask the user again"
+	}
+	return fmt.Errorf("#%d not answered, it is open again%s: %w", a.item.ID, again, errors.Join(why, err))
 }
 
 // issueHandOnIfNeeded issues a single-use approval when a HandOn ask is answered with HandItOn and attaches the token
@@ -129,14 +188,14 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if err != nil {
 		return err
 	}
-	queued, err := b.Send(c, control.RealClock, inbox.AnswerSettled(it.ID, it.Text, it.Answer))
+	fate, err := b.Place(c, control.RealClock, inbox.AnswerSettled(it.ID, it.Text, it.Answer))
 	switch {
-	case !queued:
+	case !fate.Queued:
 		return fmt.Errorf("#%d settled with %q and ticked, not sent to %s (tell it yourself): %w", id, it.Answer, name, err)
 	case err != nil:
-		fmt.Fprintf(stderr, "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
+		fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), err)
 	}
-	_, err = fmt.Fprintf(out, "#%d settled with %q, received by %s\n", id, it.Answer, name)
+	_, err = fmt.Fprintf(out, "#%d settled with %q, %s\n", id, it.Answer, fate.Receipt("received by "+name, name))
 	return err
 }
 

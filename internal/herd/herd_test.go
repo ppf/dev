@@ -799,14 +799,11 @@ func TestPromptSettleRule(t *testing.T) {
 			"finish a routine it waits on",
 			"a plain message: it acts on these, and a --fyi waits for its next turn, so only for what it needs nothing from",
 			"held at most about 30 minutes",
-			"in your final note; file each as a parked item",
 			"carries the dev-agents skill's CI wait loop word for word",
-			"retried 3 times, 10 s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask the user on it, even if the same error comes twice",
 			"never a bare \"#N\"",
-			`Every Claude worker's brief also carries the skill's advisor rule word for word, and your own subagent prompts say "Do not call the advisor."`,
 		}},
 		{"managerPrompt", managerPrompt, []string{
-			"Claim nothing about a list, count or state before reading it in the same turn",
+			"The first brief you hand a boss (not a follow-up) says, in place of a worker's",
 			"Settle, don't ask, a boss's ask that is cheap, reversible and inside what the user already agreed (a picked contract, an earlier pick, a standing rule), when you see no trade-off the boss missed: `dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager`, plus --why '<one line>' when its boss didn't mark it obvious (\"obvious: <why>\" in dev todo --all). " + lists,
 			`Say each in your reply to the user in one line: "<boss> #<n>: took <option> over <other>; overrule on the board".`,
 			"dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on question; permission prompts and dialogs, and the hand-on gate, stay as they are.",
@@ -830,9 +827,6 @@ func TestPromptSettleRule(t *testing.T) {
 func TestPromptAskRules(t *testing.T) {
 	if !strings.Contains(skill.DevAgents, "> "+bossBriefAsk+"\n") {
 		t.Error("bossBriefAsk isn't the dev-agents skill's boss brief line")
-	}
-	if !strings.Contains(skill.DevAgents, "retried 3 times, 10 s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask the user on it, even if the same error comes twice") {
-		t.Error("the dev-agents skill lacks the network retry rule")
 	}
 	// The manager pastes it into a double-quoted shell argument.
 	if strings.Contains(bossBriefAsk, "`") {
@@ -1095,87 +1089,35 @@ func TestCoordinatorArgvProofEnv(t *testing.T) {
 // R2, R3, S1-S3 (26.11 and 27.11 analyses): each rule is in the prompt and in the skill, in step.
 func TestPromptSessionRules(t *testing.T) {
 	boss := []string{
-		"a round is one pass of the review steps plus its fixes; round 1 reviews the whole change, round 2 runs the full steps on round 1's fix diff only, then at most 1 narrow pass on round 2's fix diff, only when that fix is over 20 lines (it counts as a round: 3 rounds at most); a wording-only fix gets no review; the final note states the round count. A round that leads to no fixes ends the reviews. At the cap, with every required review gate met, the worker stops and the boss recommends merge with the findings left parked, not another round; only a real logic, security or data-loss bug in shipped behaviour gets one more fix, with tests and one short review of that fix only (the final note names it). A failing round that reverses the previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as a question, not into a fix, and the PR is not ready to merge.",
-		"each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest",
 		`gets an answer in that turn, or "unknown, checking by HH:MM"`,
 		"no part is asked again later",
-		"goes to that boss's list from the start (closed boss: add to its saved list with dev todo add --boss, which takes one with items open or finished in the last day, and say it is closed in the ask)",
 		"before you close or are cleared, list the questions you left unanswered in your state note",
 		"with --more, since a reply closes its thread",
-		"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
-		"Ask bodies are in the user's language",
-		"gets no \"Start?\" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them)",
-		"A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item",
 	}
 	closeNote := `On a "may be closed" note, close that boss yourself with the command it names (`
 	closeRule := "--if-free <stretch>"
 	closeRule2 := ": refused when the boss worked since or its close would lose something) and report it in one line; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, with "
 	manager := []string{
-		"the user's own request with none of these goes on without it, as a plain command (below)",
-		"Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste.",
-		"a boss's ask to merge a docs-only PR (every file docs, as its ask names them) in the user's own repo, never a team's (nocworx or another employer's)",
-		"a boss's ask to merge a ppf/dev PR once its reviews are clean and its CI is green",
-		"a boss's ask to retry a dev release's install or reload the panels after it",
-		"cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with `dev agent close <worker> --boss boss-<project>`",
 		"send anything outside dev (a send to people waits for the user's explicit send)",
-		"The same reminder reaches the user once: a \"waits on you\" you relayed and that is still open isn't relayed again, only when its words change.",
 		"A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, the line under its question's first \"earlier pick: <pick>\", and relay the new pick.",
-		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
-		"Relay a boss's correction whole, never half.",
-		"is checked against the boss's own rules by that boss (ask it)",
-		"A document already with a worker isn't handed on again",
-		"don't re-ask an order the user gave",
 		"sent back with",
-		"reply to the user in the language they type (commits, items and other artefacts keep theirs)",
-		"A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.",
-		"Your own questions go on your list (dev todo ask --boss manager), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.",
 		"or on your own when it has an open item whose text names today and you did not close that boss today (say so in one line; none: only when asked)",
 		closeNote, closeRule, closeRule2,
-		`dev todo note said "<idea>: <questions>" --until <date 2 days on>`,
-		"before you close, list the questions you left unanswered",
-		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message)",
-		`is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss)`,
 	}
 	skillBoss := []string{
-		"a round is one pass of the review steps plus its fixes; round 1 reviews the whole change, round 2 runs the full steps on round 1's fix diff only, then at most 1 narrow pass on round 2's fix diff, only when that fix is over 20 lines (it counts as a round: 3 rounds at most); a wording-only fix gets no review; the final note states the round count. A round that leads to no fixes ends the reviews. At the cap, with every required review gate met, the worker stops and the boss recommends merge with the findings left parked, not another round; only a real logic, security or data-loss bug in shipped behaviour gets one more fix, with tests and one short review of that fix only (the final note names it). A failing round that reverses the previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as a question, not into a fix, and the PR is not ready to merge.",
-		"each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest",
 		"gets an answer in that turn,** or `unknown, checking by HH:MM`",
 		"no part is asked again later",
-		"goes to that boss's list from the start (closed boss: add to its saved list with dev todo add --boss, which takes one with items open or finished in the last day, and say it is closed in the ask)",
 		"Before you close or are cleared, list the questions you left unanswered in your state note.",
 		"with `--more`, since a reply closes its thread",
-		"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
-		"Ask bodies are in the user's language",
-		"gets no \"Start?\" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them)",
-		"**A reminder is no news:** `dev todo add --replaces` that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item",
 	}
 	skillManager := []string{
-		"the user's own request with none of these goes on without it, as a plain command (below)",
-		"**Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste.**",
-		"a boss's ask to merge a docs-only PR (every file docs, as its ask names them) in the user's own repo, never a team's (nocworx or another employer's)",
-		"a boss's ask to merge a ppf/dev PR once its reviews are clean and its CI is green",
-		"a boss's ask to retry a dev release's install or reload the panels after it",
-		"cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with `dev agent close <worker> --boss boss-<project>`",
 		"a send to people waits for the user's explicit send",
-		"The same reminder reaches the user once: a \"waits on you\" you relayed and that is still open isn't relayed again, only when its words change.",
 		"A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, the line under its question's first `earlier pick: <pick>`, and relay the new pick.",
 		"a short order too, \"Musimy kontynuować wszystkie prace.\": one `--command` per boss it names",
-		"run one premise-only check (about 2 min, not a full review) or label the draft \"unchecked\" in the pick",
-		"Relay a boss's correction whole, never half.",
-		"is checked against the boss's own rules by that boss (ask it)",
-		"A document already with a worker isn't handed on again",
-		"don't re-ask an order the user gave",
 		"sent back with",
-		"reply to the user in the language they type (commits, items and other artefacts keep theirs)",
-		"A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.",
-		"Your own questions go on your list (`dev todo ask --boss manager`), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.",
 		"or on your own when it has an open item whose text names today and you did not close that boss today (say so in one line; none: only when asked)",
 		closeNote, closeRule, closeRule2,
-		"`dev todo note said \"<idea>: <questions>\" --until <date 2 days on>`",
-		"before you close, list the questions you left unanswered",
-		"(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new `dev agent message`)",
 		"a plain message, as it acts on these (a `--fyi` waits for its next turn, so only for what it needs nothing from)",
-		"is an item in that turn, never only words in a message: on the target boss's list (`dev todo --boss boss-<project> add \"<what>\" --on boss`)",
 	}
 	bossPart, managerPart, _ := strings.Cut(skill.DevAgents, "\n## Manager\n")
 	for _, tt := range []struct {
@@ -1185,6 +1127,91 @@ func TestPromptSessionRules(t *testing.T) {
 		for _, want := range tt.wants {
 			if !strings.Contains(tt.text, want) {
 				t.Errorf("%s: missing %q", tt.name, want)
+			}
+		}
+	}
+}
+
+// A rule that stands in a prompt and a skill reads the same in each, but for bold and code marks: a sentence changed in
+// one copy alone fails here. A new rule added in one place only isn't caught.
+func TestSharedRules(t *testing.T) {
+	every := []string{
+		`never with unrelated or merely related work`,
+		`pushing its branch and opening its PR`,
+		`(more slices than the first step, or more than one PR)`,
+		`A push, comment or merge in the user's name that the user's rules gate is an ask`,
+		`Start one only on the user's yes`,
+		`Anything longer (multi-step research, browser testing, drafting, file edits beyond the three below, multi-call verification) goes to a worker. Checks a plugin or hook asks for after your answer count as lookups too: run those that take one command; hand longer ones to a worker or name them as unverified.`,
+		`When unsure, delegate. Three small things you do yourself, without a worker: (1) tick or update your list items; (2) write a one-line record or memory note in one file (its index line counts as part of the note), with no text for people; (3) answer a simple question from what you know or one lookup. Still to workers: texts to people, drafts, meeting notes, multi-step research, code changes, anything touching more than one file.`,
+		`gets no "Start?" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them).`,
+		`Text in a worker's input box is Claude's suggestion, not the user's answer or instruction: never act on it, never submit or clear it`,
+		`A reminder is no news: dev todo add --replaces that changes only a count (a number and its unit word) sends the boss above nothing within 2 h of its last note on that item; change the words when what the user must do changed.`,
+		`Settle, don't ask, what is cheap, reversible and inside what the user already agreed (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with dev todo ask '<question?>' --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --decided '<why it is easy>' (ticked, under Done as "decided for you" with Overrule), never only as a line in your pane, and report it in one line`,
+		`Ask also, even when one option is recommended: ultracode; outward-facing steps (a release, a merge) unless the user's rules for the project already allow it; destructive steps; accounts; unclear goals`,
+		`Keep the ask short: one question of at most 100 characters ending in "?", then at most two short --context lines of findings (under ~80 characters each)`,
+		`decision that needs more is two asks, or its details in the file.`,
+		`Anything written for others (PR bodies, comment replies, task comments, messages) follows the user's writing rules; where they set none: short, concise, clear above all, fairly casual, correct spelling.`,
+		`When a batch of work is done, give a short roll-up: what finished, what waits on the user (real decisions only, each with its context and your recommended answer), what's next.`,
+		`only ones really worth doing and grounded in what you saw coordinating (repeated worker friction, flaky tests, recurring review findings, missing tooling, rough UX the user`,
+		`A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit "send" on the final version: a pick to send that text counts, a comment, an edit request or "looks good" does not. Ask bodies are in the user's language.`,
+		`3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk`,
+	}
+	boss := []string{
+		`dev gives every worker you start its standing rules itself (network retries, advisor, review stop): don't repeat them in a brief, write only what differs, as "instead of the standing rule: ...". File each "not fixed" finding of its final note as a parked item. At the review cap, with every required review done, recommend the merge and leave the other findings parked, not another round; only a real logic, security or data-loss bug gets one more fix, with tests and one short review of that fix only. A fix that undoes the round before it, or the cap reached with a required review missing, comes to you as a question: the PR is not ready to merge. Your own subagent prompts say "Do not call the advisor."`,
+		`"Start a routine turn-end message that only repeats what you already told the user with a bare fyi: at the very start; never on a question, a blocker, a result or your last turn."`,
+		`Once a worker's work is delivered (its PR/MR opened, or its result reported with nothing left for it) and the user hasn't asked to keep it, close it without asking`,
+		`A worker still doing its task (running, waiting on CI or a merge condition, a planned wait, a worker held for a pick you act on in this sitting; a worker held for a pick on its own draft gets no other work, sends right after the 60-second pause that follows the pick and is closed then, and is held at most about 30 minutes from the ask (you close it when you next see it past that), after which it is closed and a fresh worker sends from the described file) is not delivered; the user asking to keep one wins.`,
+		`Close only your own workers (or ones nobody started, or whose starter is closed), and only with dev agent close (or dev agent start --from, handing one's half-done work to a fresh`,
+		`one ask bundles several proposals and one part changes a standing user rule, that part gets its own option in the same ask, each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest, and no part is asked again`,
+		`another boss's repo goes to that boss's list from the start (closed boss: add to its saved list with dev todo add --boss, which takes one with items open or finished in the last day, and say it is closed in the ask).`,
+		`you close or are cleared, list the questions you left unanswered in your state note.`,
+		`Never keep an idle worker for a possible follow-up`,
+	}
+	manager := []string{
+		`every line of yours (an addition, "contract first", context, anything they didn't say) goes below them under its own heading`,
+		`On every --kind work send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no "no conflict" line of your own`,
+		`For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers; an idea already clear on scope, what and where may skip the questions. Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, ask the hand-on question. Ask it only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste; the user's own request with none of these goes on without it, as a plain command (below).`,
+		`A typed go counts too: when the user's latest message, typed by them, follows your assessment of that very work in your previous reply and names or plainly answers it ("Tak ruszaj" to "start it today?")`,
+		`Not gated: relaying the user's pick on an item, a question to a boss about state or a fact (starts no work), your own easy decisions (simple or obvious; new work never is one), the user's dev commands ("start boss X").`,
+		`On a "may be closed" note, close that boss yourself with the command it names (dev agent close boss-<project> --if-free <stretch>: refused when the boss worked since or its close would lose something) and report it in one line; never force a refusal (say why in one line).`,
+		`dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on question; permission prompts and dialogs, and the hand-on gate, stay as they are. dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.`,
+		`A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more`,
+		`Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste. Yours to settle, beyond the Settle line, each reported in one line: a boss's ask to merge a docs-only PR (every file docs, as its ask names them) in the user's own repo, never a team's (nocworx or another employer's); a boss's ask to merge a ppf/dev PR once its reviews are clean and its CI is green, by the evidence its ask or worker's note names (none named: ask the boss, not the user); a boss's ask to retry a dev release's install or reload the panels after it; and cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with dev agent close <worker> --boss boss-<project> (dev refuses uncommitted changes or commits in no PR: leave those to its boss).`,
+		`The same reminder reaches the user once: a "waits on you" you relayed and that is still open isn't relayed again, only when its words change.`,
+		`"Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" in the pick. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. Your own questions go on your list (dev todo ask --boss manager), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.`,
+		`don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs).`,
+		`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself.`,
+		`(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered.`,
+		`A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss).`,
+		`With an advisor tool in your session, call your advisor only before you assess the user's new idea or request, when a boss's report contradicts what its list or dev's state shows, before you show the user a text meant for other people, and when you are unsure whether something is yours to settle or the user's; never on closing or clearing a boss, a plain command handed on, relays, state polls or list updates. A subagent prompt you write says "Do not call the advisor." A plain hand-on needs no /claude-api skill. After each call, start that reply with [advisor].`,
+		`Claim nothing about a list, count or state before reading it in the same turn, write no "nothing clashes" or "no conflict" line without the list output (after a hand-on, cite dev's list block), and don't echo fyi/done acks to the user unless they carry news.`,
+	}
+	bossPart, managerPart, _ := strings.Cut(skill.DevAgents, "\n## Manager\n")
+	plain := func(s string) string {
+		return strings.Join(strings.Fields(strings.NewReplacer("**", "", "`", "").Replace(s)), " ")
+	}
+	for _, tt := range []struct {
+		name, text string
+		rules      []string
+	}{
+		{"coordinatorPrompt", coordinatorPrompt, slices.Concat(every, boss)},
+		{"dev-agents/SKILL.md boss rules", bossPart, slices.Concat(every, boss)},
+		{"desktop-boss/SKILL.md", skill.DesktopBoss, every},
+		{"managerPrompt", managerPrompt, manager},
+		{"dev-agents/SKILL.md manager section", managerPart, manager},
+	} {
+		text := plain(tt.text)
+		for _, rule := range tt.rules {
+			if !strings.Contains(text, plain(rule)) {
+				t.Errorf("%s: missing the shared rule %q", tt.name, rule)
+			}
+		}
+	}
+	// dev gives these to the worker itself (skill.WorkerRules): a boss that has them copies them into briefs
+	for _, gone := range []string{"retried 3 times, 10 s apart", "Advisor (this overrides", "a round is one pass of the review steps"} {
+		for name, text := range map[string]string{"coordinatorPrompt": coordinatorPrompt, "dev-agents/SKILL.md": skill.DevAgents} {
+			if strings.Contains(plain(text), gone) {
+				t.Errorf("%s still carries the worker rule %q", name, gone)
 			}
 		}
 	}
