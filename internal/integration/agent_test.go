@@ -198,6 +198,11 @@ func TestAgentControl(t *testing.T) {
 			"0 working: still at it after 1s; wait again or read it\n|")
 		out, _, status = devAgent(env, "", "wait", "w1", "--timeout", "30s")
 		check(t, "wait settled again", status+" "+out, "0 idle\n")
+		out, errOut, status = devAgent(env, "", "prompt", "w1", "--wait", "--stall", "30s", "--timeout", "1s", "slow")
+		check(t, "a taken prompt, --timeout under --stall: neutral line, exit 0", status+" "+out+"|"+errOut,
+			"0 working: still at it after 1s; wait again or read it\n|")
+		out, _, status = devAgent(env, "", "wait", "w1", "--timeout", "30s")
+		check(t, "wait settled once more", status+" "+out, "0 idle\n")
 	})
 
 	t.Run("permission prompt", func(t *testing.T) {
@@ -331,6 +336,15 @@ func TestAgentStart(t *testing.T) {
 	// Not from a pane: no @dev_started_by, so not a worker
 	if args := agentArgs(t, d, first["pane"]); !strings.Contains(args, "pty-wrap --close-on-exit -- claude --remote-control=app") {
 		t.Errorf("claude started from outside tmux not named app in Remote Control: %q", args)
+	}
+	// Made detached: wide enough for an agent pane beside the sidebar, whatever the sizes around
+	for _, f := range []struct {
+		format string
+		least  int
+	}{{"#{window_width}", 160}, {"#{window_height}", 40}, {"#{pane_width}", 30}} {
+		if n, err := strconv.Atoi(d.T("display", "-t", first["pane"], "-p", f.format)); err != nil || n < f.least {
+			t.Errorf("❌ detached %s = %d, %v; want at least %d", f.format, n, err, f.least)
+		}
 	}
 	check(t, "client not switched", d.T("list-clients", "-F", "#{client_session}"), "boot")
 	check(t, "no first-run restore", d.T("show-option", "-gqv", "@dev_restored"), "")

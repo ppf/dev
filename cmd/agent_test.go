@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -298,35 +300,165 @@ func TestPromptWaitHelp(t *testing.T) {
 	}
 }
 
-func TestCodexHooked(t *testing.T) {
-	cmdOn := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"$HOME/go/bin/dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"$HOME/go/bin/dev state --codex idle"}]}]}}`
+func TestCodexUnhooked(t *testing.T) {
+	hook := `{"hooks":[{"command":"$HOME/go/bin/dev state --codex working"}]}`
+	both := `{"hooks":{"UserPromptSubmit":[` + hook + `],"Stop":[` + hook + `]}}`
+	workers := []string{"UserPromptSubmit", "Stop"}
 	tests := []struct {
-		name, file  string
-		hooked, bad bool
+		name, file, config string // config: the events config.toml trusts; " off" turns the last one off
+		events             []string
+		want               string // the start of the reason, "" when hooked
+		bad                bool
 	}{
-		{"both events", cmdOn, true, false},
-		{"no Stop", `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}]}}`, false, false},
-		{"other command", `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"x"}]}],"Stop":[{"hooks":[{"command":"x"}]}]}}`, false, false},
-		{"not JSON", `{`, false, true},
-		{"missing", "", false, false},
+		{"trusted", both, "user_prompt_submit stop", workers, "", false},
+		{"no Stop", `{"hooks":{"UserPromptSubmit":[` + hook + `]}}`, "user_prompt_submit", workers, "codex runs no dev state --codex hooks (see the README's Codex state) on Stop", false},
+		{"a boss needs SessionStart", both, "user_prompt_submit stop", append(workers, "SessionStart"), "codex runs no dev state --codex hooks (see the README's Codex state) on SessionStart", false},
+		{"listed, not trusted", both, "user_prompt_submit", workers, "codex doesn't trust, or has turned off, the dev state --codex hooks on Stop", false},
+		{"turned off", both, "user_prompt_submit stop off", workers, "codex doesn't trust, or has turned off, the dev state --codex hooks on Stop", false},
+		{"other command", `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"x"}]}]}}`, "", workers, "codex runs no", false},
+		{"not JSON", `{`, "", workers, "", true},
+		{"missing", "", "", workers, "codex runs no", false},
+		{"trust is for the hook's place", `{"hooks":{"Stop":[{"hooks":[{"command":"x"}]},` + hook + `]}}`, "stop", []string{"Stop"}, "codex doesn't trust", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			home := t.TempDir()
-			t.Setenv("HOME", home)
-			if tt.file != "" {
-				if err := os.MkdirAll(filepath.Join(home, ".codex"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(filepath.Join(home, ".codex", "hooks.json"), []byte(tt.file), 0o644); err != nil {
-					t.Fatal(err)
-				}
+			home, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
 			}
-			hooked, err := codexHooked()
-			if hooked != tt.hooked || (err != nil) != tt.bad {
-				t.Errorf("codexHooked = %v, %v; want %v, error %v", hooked, err, tt.hooked, tt.bad)
+			t.Setenv("HOME", t.TempDir())
+			file := filepath.Join(home, "hooks.json")
+			if tt.file != "" {
+				writeTestFile(t, file, tt.file)
+			}
+			events, off := strings.CutSuffix(tt.config, " off")
+			config := codexTrust(file, strings.Fields(events)...)
+			if off {
+				config += "enabled = false\n"
+			}
+			writeTestFile(t, filepath.Join(home, "config.toml"), config)
+			why, err := codexUnhooked(shellFake("/bin/sh", home), io.Discard, t.TempDir(), tt.events...)
+			if (err != nil) != tt.bad || !strings.HasPrefix(why, tt.want) || (tt.want == "") != (why == "") {
+				t.Errorf("codexUnhooked = %q, %v; want %q, error %v", why, err, tt.want, tt.bad)
 			}
 		})
+	}
+}
+
+// The CODEX_HOME the agent's login shell sets wins over dev's, and a trusted project's hooks count, a linked
+// worktree reading the main checkout's.
+func TestCodexUnhookedHomeAndProject(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"hooks":{"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]}}`
+	home, repo, wt := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "wt")
+	shell := filepath.Join(tmp, "shell")
+	writeTestFile(t, shell, "#!/bin/sh\necho rc noise\nexport CODEX_HOME="+home+"\nexec /bin/sh -c \"$4\"\n")
+	if err := os.Chmod(shell, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", filepath.Join(tmp, "devs-own"))
+	for _, args := range [][]string{{"init", "-q", repo}, {"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"}, {"-C", repo, "worktree", "add", "-q", wt}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v %s", args, err, out)
+		}
+	}
+	file := filepath.Join(repo, ".codex", "hooks.json")
+	writeTestFile(t, file, hooks)
+	if err := os.MkdirAll(filepath.Join(wt, ".codex"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	state := codexTrust(file, "stop")
+	project := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", repo)
+	for _, tt := range []struct {
+		name, config string
+		hooked       bool
+	}{
+		{"untrusted project", state, false},
+		{"trusted project", state + project, true},
+		{"the worktree untrusted by name", state + project + fmt.Sprintf("[projects.%q]\ntrust_level = \"untrusted\"\n", wt), false},
+	} {
+		writeTestFile(t, filepath.Join(home, "config.toml"), tt.config)
+		dirs := []string{repo, wt}
+		if strings.Contains(tt.name, "by name") {
+			dirs = dirs[1:]
+		}
+		for _, dir := range dirs {
+			why, err := codexUnhooked(shellFake(shell, "/tmux-s"), io.Discard, dir, "Stop")
+			if err != nil || (why == "") != tt.hooked {
+				t.Errorf("%s in %s: %q, %v; want hooked %v", tt.name, dir, why, err, tt.hooked)
+			}
+		}
+	}
+}
+
+// codexTrust is config.toml trusting the first hook of each snake_case event in hooks file file.
+func codexTrust(file string, events ...string) string {
+	var b strings.Builder
+	for _, e := range events {
+		fmt.Fprintf(&b, "[hooks.state.\"%s:%s:0:0\"]\ntrusted_hash = \"sha256:1\"\n", file, e)
+	}
+	return b.String()
+}
+
+// shellFake is a tmux whose default-shell is shell and whose CODEX_HOME is home.
+func shellFake(shell, home string) *tmux.Client {
+	return tmux.NewFake(func([]string) (string, error) {
+		return shell + "\nTERM=screen\nCODEX_HOME=" + home + "\n", nil
+	})
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Registering and the input box share one --timeout.
+func TestTimeLeft(t *testing.T) {
+	if got := timeLeft(time.Minute, time.Now().Add(-20*time.Second)); got != 40*time.Second {
+		t.Errorf("timeLeft = %s, want 40s", got)
+	}
+	if got := timeLeft(time.Second, time.Now().Add(-time.Minute)); got != time.Second {
+		t.Errorf("timeLeft past it = %s, want 1s", got)
+	}
+}
+
+// A directory with no work tree has no project hooks, and a shell that gives no answer leaves tmux's CODEX_HOME.
+func TestCodexUnhookedBareAndSilentShell(t *testing.T) {
+	home, bare := t.TempDir(), filepath.Join(t.TempDir(), "bare")
+	if out, err := exec.Command("git", "init", "-q", "--bare", bare).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	var warn strings.Builder
+	why, err := codexUnhooked(shellFake("/usr/bin/true", home), &warn, bare, "Stop")
+	if err != nil || !strings.Contains(why, filepath.Base(home)) || !strings.Contains(warn.String(), "taking "+home) {
+		t.Errorf("codexUnhooked = %q, %v, warned %q", why, err, warn.String())
+	}
+}
+
+// A reused Codex without hooks is warned about at once, its screen never waited for.
+func TestFinishReusedUnhookedCodex(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "capture-pane" {
+			t.Fatal("waited for the input box")
+		}
+		return "/bin/sh\n", nil
+	})
+	var errOut strings.Builder
+	cmd := &cobra.Command{}
+	cmd.SetErr(&errOut)
+	// The re-read after the warning finds the fake's no sessions
+	_, _ = finishNonClaudeReady(cmd, c, control.Agent{Label: "Codex", Session: "s", Pane: "%1", Path: t.TempDir()}, false, true, "this start", time.Minute)
+	if !strings.Contains(errOut.String(), "codex runs no dev state --codex hooks") {
+		t.Errorf("stderr = %q", errOut.String())
 	}
 }
 
