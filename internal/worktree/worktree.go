@@ -30,7 +30,8 @@ func GitDirs(dir string) ([]string, error) {
 	cmd.Env = append(os.Environ(), "LC_ALL=C") // its message read below
 	out, err := cmd.Output()
 	if e, ok := errors.AsType[*exec.ExitError](err); ok {
-		if strings.Contains(string(e.Stderr), "not a git repository") {
+		// Not a worktree whose git directory is gone ("not a git repository: <path>")
+		if strings.Contains(string(e.Stderr), "not a git repository (or any") {
 			return nil, nil
 		}
 		err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))

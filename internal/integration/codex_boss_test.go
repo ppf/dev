@@ -199,13 +199,13 @@ func TestCodexBoss(t *testing.T) {
 	check(t, "another agent for it", status+" "+errOut, "1 ❌ boss boss-p runs codex, not claude: --agent only applies to a new boss\n")
 
 	boss := append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=codex")
-	n := 0
 	askAnswered := func(q string) {
 		t.Helper()
-		n++
-		_, errOut, status := runDev(boss, "", "todo", "ask", q, "--option", "Yes", "--option", "No", "--details", "why")
+		out, errOut, status := runDev(boss, "", "todo", "ask", q, "--option", "Yes", "--option", "No", "--details", "why")
 		check(t, "ask "+q, status+" "+errOut, "0 ")
-		_, errOut, status = runDev(env, "", "todo", "answer", "boss-p", fmt.Sprint(n), "Yes")
+		// "asked <n> · …"; the numbers start again once the whole list is finished
+		n, _, _ := strings.Cut(strings.TrimPrefix(out, "asked "), " ")
+		_, errOut, status = runDev(env, "", "todo", "answer", "boss-p", n, "Yes")
 		check(t, "the user answers "+q, status+" "+errOut, "0 ")
 	}
 
@@ -293,6 +293,7 @@ func TestCodexBoss(t *testing.T) {
 		return ok && strings.Contains(d.T("capture-pane", "-p", "-t", pane), "› Ask Codex")
 	})
 	boss = append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=codex")
+	waitFor(t, "idle by its previews", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	askAnswered("Deploy?")
 	waitFor(t, "its first note came with no prompt", func() bool { return strings.Contains(read("rollout.jsonl"), `\"Deploy?\": Yes`) })
 }

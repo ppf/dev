@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
@@ -64,7 +65,9 @@ func TestAgyBoss(t *testing.T) {
 	}
 	t.Setenv("XDG_STATE_HOME", filepath.Join(d.tmp, "state"))
 	watch()
-	check(t, "its previews leave the trust dialog to the user", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "")
+	time.Sleep(500 * time.Millisecond) // the stub would log an Enter by now
+	raw, _ := os.ReadFile(d.stubLog)
+	check(t, "its previews leave the trust dialog to the user", d.T("show-option", "-pqv", "-t", pane, "@agent_state")+strconv.FormatBool(strings.Contains(string(raw), "trusted ")), "false")
 	// User confirms the trust dialog: its previews record it idle (as for a boss opened attached), and re-running passes.
 	d.T("send-keys", "-t", pane, "Enter")
 	waitFor(t, "trust accepted in stub", func() bool {

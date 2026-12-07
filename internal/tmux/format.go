@@ -18,7 +18,6 @@ const rowEnd = Sep + "\n"
 // machine reaches in any row.
 var errCut = errors.New("row cut short")
 
-// cutReads is how often a command whose rows came cut is run in all.
 const cutReads = 3
 
 // Query runs a list command (list-panes, list-sessions, ...) with a -F format built from T's
@@ -54,7 +53,7 @@ func read[T any](c *Client, args ...string) (rows []T, err error) {
 	return rows, err
 }
 
-// Format is T's -F row format, for commands Query can't run (display -p, chained lists).
+// Format is T's -F row format, for commands Query and Display can't run (chained ones); rows parsed by hand aren't read again when cut.
 func Format[T any]() string {
 	var b strings.Builder
 	for _, name := range fieldNames(reflect.TypeFor[T]()) {

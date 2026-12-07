@@ -237,6 +237,9 @@ func (r *promptRig) client() *tmux.Client {
 			if len(r.screens) > 1 {
 				r.screens = r.screens[1:]
 			}
+			if !slices.Contains(args, "-e") {
+				screen = ansi.Strip(screen)
+			}
 			return screen, nil
 		case "load-buffer":
 			b, err := os.ReadFile(args[3])
@@ -1040,7 +1043,7 @@ func TestPromptCodexBox(t *testing.T) {
 	for _, tt := range []struct {
 		name, screen string
 		sent         bool
-	}{{"update", menu, false}, {"trust", trust, false}, {"input box", box, true}} {
+	}{{"update", menu, false}, {"trust", trust, false}, {"input box", box, true}, {"numbered draft", "\x1b[1m›\x1b[0m 1. fix the bug\n\n  GPT-6.2-Sol medium · ~/x\n", true}} {
 		for how, send := range map[string]func(*promptRig) error{
 			"Prompt": func(r *promptRig) error { _, err := Prompt(r.client(), fakeClock(), "%1", "keep going"); return err },
 			"PromptWait": func(r *promptRig) error {

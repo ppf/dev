@@ -35,7 +35,7 @@ func Kind(c *tmux.Client, session string) (string, error) {
 // codexArgv is a Codex coordinator's argv in dir with args: its rules from the prompt file as developer_instructions,
 // read by sh from a file (20 KB inline outgrows tmux's command size; a -p profile is rewritten by Codex, which lost
 // the key in the trial); the workspace-write sandbox with network and writable roots for the repository's git
-// directory (worktrees, branches), dev's state and config, and tmux's socket; and the whole environment in its
+// directories (worktrees, branches), dev's state and config, and tmux's socket; and the whole environment in its
 // shells, so its dev commands see TMUX and TMUX_PANE, and agent.MarkerEnv set there (which a policy's exclude can't
 // drop). Any -c makes codex run embedded, without the shared app server, so its hooks get the pane's environment and
 // codex queue reaches it.

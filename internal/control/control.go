@@ -581,8 +581,9 @@ const enterDelay = 150 * time.Millisecond
 
 // Prompt pastes text into pane as one bracketed paste, then presses Enter, so multi-line text submits
 // as a single prompt. A busy agent queues it (queued=true); one waiting on a decision, or a busy Claude, an agy
-// or a Codex whose screen shows no input box (a dialog not reported yet, a menu), is refused. A slash command sent to an idle Claude
-// is watched for up to commandWait until it ran (see command); not seen running by then is an error.
+// or a Codex whose screen shows no input box (a dialog not reported yet, a menu), is refused. A slash command
+// sent to an idle Claude is watched for up to commandWait until it ran (see command); not seen running by then
+// is an error.
 func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err error) {
 	st, err := ReadChecked(c, pane)
 	if err != nil {

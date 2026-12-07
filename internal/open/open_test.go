@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -240,7 +241,7 @@ func TestWorktreeFailureShownOnce(t *testing.T) {
 }
 
 // A session that exists by now (another start made it meanwhile) keeps its claude: another model or effort for
-// it is refused, not dropped.
+// it is refused, not dropped. A start that marks its session as a worker refuses it at once, unmarked.
 func TestRunExistingSessionRefusesStart(t *testing.T) {
 	t.Setenv("TMUX", "")
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -260,5 +261,27 @@ func TestRunExistingSessionRefusesStart(t *testing.T) {
 	opts.Start = agent.Start{Effort: "low"}
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was started with --effort medium, not low") {
 		t.Errorf("reused with another effort = %v, want it refused", err)
+	}
+	opts.Start = agent.Start{}
+	opts.Mark = func(string) error { t.Error("marked a session Run didn't make"); return nil }
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
+		t.Errorf("a worker's start that finds a session = %v, want it refused", err)
+	}
+}
+
+// A new session that can't be marked is closed before its agent starts: the start run again makes it anew.
+func TestRunClosesUnmarkedSession(t *testing.T) {
+	t.Setenv("TMUX", "")
+	var calls []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, args[0])
+		if args[0] == "has-session" {
+			return "", &exec.ExitError{}
+		}
+		return "", nil
+	})
+	err := Run(c, Options{Path: "/p", Name: "x", Detach: true, Mark: func(string) error { return errors.New("no mark") }}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "no mark") || calls[len(calls)-1] != "kill-session" || slices.Contains(calls, "send-keys") {
+		t.Errorf("Run = %v after %q, want the mark's error and the session closed with no agent started", err, calls)
 	}
 }
