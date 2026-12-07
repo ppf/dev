@@ -512,7 +512,8 @@ func TestArrivedUserPrompt(t *testing.T) {
 		t.Fatalf("before any prompt: %+v, %v", p, err)
 	}
 	at := time.Unix(1700000000, 0)
-	for i, prompt := range []string{"merge 148", Header + " 1 worker update(s):\n- boss-a waits on you: #1 Merge?", ResumePrompt, "  "} {
+	for i, prompt := range []string{"merge 148", Header + " 1 worker update(s):\n- boss-a waits on you: #1 Merge?", ResumePrompt,
+		"Continue where you left off: your last turn stopped because the model could not be reached.", "  "} {
 		if err := b.Arrived(prompt, at.Add(time.Duration(i)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
@@ -525,7 +526,7 @@ func TestArrivedUserPrompt(t *testing.T) {
 	if err := b.Arrived(quote, at.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := b.UserPrompt(); err != nil || p == nil || p.Text != quote {
+	if p, err := b.UserPrompt(); err != nil || p == nil || p.Text != quote || p.N != 2 {
 		t.Errorf("UserPrompt = %+v, %v; want %q", p, err, quote)
 	}
 }

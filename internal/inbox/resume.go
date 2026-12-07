@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/tmux"
@@ -32,7 +33,123 @@ const (
 	ResumeMargin = time.Minute
 	// ResumePrompt is what dev sends a worker once its rate limit reset.
 	ResumePrompt = "Continue where you left off: your last turn stopped on a rate limit, which has reset."
+	// OutageResumePrompt is what dev sends after a model outage.
+	OutageResumePrompt = "Continue where you left off: your last turn stopped because the model could not be reached."
 )
+
+// Older watchers only see rate-limit schedules, so outage retries have their own pane options.
+const (
+	optOutageAt      = "@dev_outage_at"
+	optOutagePrompts = "@dev_outage_prompts"
+	optOutageSession = "@dev_outage_session"
+	optOutageRetries = "@dev_outage_retries"
+)
+
+var outageDelays = [...]time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
+
+var connectionFailure = regexp.MustCompile(`(?i)\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN|unable to connect to (the )?API|connection error)\b`)
+var credentialFailure = regexp.MustCompile(`(?i)\bcredentials?\b`)
+
+func modelOutage(e hookEvent) bool {
+	if e.Name != "StopFailure" {
+		return false
+	}
+	details := e.ErrorDetails + " " + e.Last
+	switch e.Error {
+	case "server_error": // Claude also reports HTTP 529 overload under this type.
+		return !credentialFailure.MatchString(details) // Older Claude also used it for credential-load failures.
+	case "unknown":
+		return connectionFailure.MatchString(details) && !credentialFailure.MatchString(details)
+	}
+	return false
+}
+
+// outageHook updates the retry after Claude recorded the end of the turn or a new prompt.
+func outageHook(c *tmux.Client, now time.Time, r paneRow, input []byte) (string, error) {
+	var e hookEvent
+	if !agent.ClaudeCommand(r.Command) || json.Unmarshal(input, &e) != nil {
+		return "", nil
+	}
+	switch {
+	case modelOutage(e):
+		retries := 0
+		if r.AgentSession == r.OutageSession && r.OutageRetries != "" {
+			n, err := strconv.Atoi(r.OutageRetries)
+			if err != nil || n < 0 {
+				return "", fmt.Errorf("invalid outage retry count %q on %s", r.OutageRetries, r.Pane)
+			}
+			retries = n
+		}
+		if retries >= len(outageDelays) {
+			return "dev stopped trying", unsetOutage(c, r, false)
+		}
+		at := now.Add(outageDelays[retries])
+		_, err := c.Run("set-option", "-p", "-t", r.Pane, optOutageAt, strconv.FormatInt(at.Unix(), 10), ";",
+			"set-option", "-p", "-t", r.Pane, optOutagePrompts, r.Prompts, ";",
+			"set-option", "-p", "-t", r.Pane, optOutageSession, r.AgentSession, ";",
+			"set-option", "-p", "-t", r.Pane, optOutageRetries, strconv.Itoa(retries))
+		if err != nil {
+			return "", err
+		}
+		return "dev tries again at " + wait.Clock(at, now), nil
+	case e.Name == "Stop" && (r.OutageAt != "" || r.OutageRetries != ""):
+		return "", unsetOutage(c, r, true)
+	case (e.Name == "UserPromptSubmit" || e.Name == "StopFailure") && r.OutageAt != "":
+		return "", unsetOutage(c, r, false)
+	}
+	return "", nil
+}
+
+func unsetOutage(c *tmux.Client, r paneRow, reset bool) error {
+	args := []string{"set-option", "-pu", "-t", r.Pane, optOutageAt}
+	if reset {
+		args = append(args, ";", "set-option", "-pu", "-t", r.Pane, optOutageRetries,
+			";", "set-option", "-pu", "-t", r.Pane, optOutageSession,
+			";", "set-option", "-pu", "-t", r.Pane, optOutagePrompts)
+	}
+	_, err := c.Run(args...)
+	return err
+}
+
+func retryOutage(c *tmux.Client, now time.Time, r paneRow) error {
+	at, err := strconv.ParseInt(r.OutageAt, 10, 64)
+	if err != nil {
+		return fmt.Errorf("outage retry on %s: %w", r.Pane, err)
+	}
+	current := fmt.Sprintf("#{==:#{%s},%d}", optOutageAt, at)
+	drop := "set-option -pu -t " + r.Pane + " " + optOutageAt
+	if r.Prompts != r.OutagePrompts || r.AgentSession != r.OutageSession ||
+		!resting(agent.Trusted(r.State, r.StateCmd, r.Command), r.WaitingFor) {
+		_, err := c.Run("if-shell", "-F", "-t", r.Pane, current, drop)
+		return err
+	}
+	if now.Unix() < at {
+		return nil
+	}
+	shot, err := c.Run("capture-pane", "-p", "-e", "-t", r.Pane)
+	if err != nil {
+		return err
+	}
+	if screen.ClaudeInterrupted(shot) {
+		_, err := c.Run("if-shell", "-F", "-t", r.Pane, current, drop)
+		return err
+	}
+	if screen.ClaudeState(shot) != agent.Idle || screen.ClaudeQueued(shot) || !InputEmpty(shot) {
+		return nil
+	}
+	matchTurn := "#{&&:#{==:#{@agent_prompts},#{" + optOutagePrompts + "}},#{==:#{@agent_session},#{" + optOutageSession + "}}}"
+	ready := "#{&&:#{==:#{@agent_cmd},#{pane_current_command}},#{!:#{pane_in_mode}}}"
+	idle := "#{||:#{==:#{@agent_state},idle},#{&&:#{==:#{@agent_state},waiting},#{==:#{@agent_waiting_for},idle_prompt}}}"
+	// Tmux claims and sends in one queue so concurrent or restarted watchers can't send twice.
+	guard := fmt.Sprintf("#{&&:%s,#{&&:%s,#{&&:%s,%s}}}", current, matchTurn, ready, idle)
+	_, err = c.Run("if-shell", "-F", "-t", r.Pane, guard, strings.Join([]string{
+		drop,
+		"set-option -pF -t " + r.Pane + " " + optOutageRetries + " '#{e|+:#{" + optOutageRetries + "},1}'",
+		"send-keys -l -t " + r.Pane + " '" + OutageResumePrompt + "'",
+		"send-keys -t " + r.Pane + " Enter",
+	}, " ; "))
+	return err
+}
 
 // resetsAt is a rate limit message's reset: "resets 7:10pm (Europe/Warsaw)", "resets Oct 22 at 8pm (Europe/Warsaw)".
 var resetsAt = regexp.MustCompile(`resets (?:([A-Z][a-z]{2}) (\d{1,2}) at )?(\d{1,2})(?::(\d\d))?\s?([ap]m)(?: \(([^)]+)\))?`)

@@ -65,6 +65,10 @@ type paneRow struct {
 	ResumeSession string `tmux:"@dev_resume_session"`
 	AgentSession  string `tmux:"@agent_session"`
 	Resumes       string `tmux:"@dev_resumes"`
+	OutageAt      string `tmux:"@dev_outage_at"`
+	OutagePrompts string `tmux:"@dev_outage_prompts"`
+	OutageSession string `tmux:"@dev_outage_session"`
+	OutageRetries string `tmux:"@dev_outage_retries"`
 	// Its planned wait (dev agent wait-until)
 	WaitUntil   string `tmux:"@dev_wait_until"`
 	WaitReason  string `tmux:"@dev_wait_reason"`
@@ -295,47 +299,60 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 	return n, true
 }
 
-// Watch runs from the boss session pane is in (its previews): it resumes the boss's workers whose rate
-// limit reset (resume; a worker that is a boss without a resumed note), wakes those whose planned wait ended (wake), checks on its workers (see state.observe) and queues their notes, also recording them on the worker's pane (OptNote), then delivers
+// Watch runs from the boss session's previews: it retries outages for its coordinator and workers, resumes workers
+// whose rate limit reset, and wakes those whose planned wait ended. It checks on workers (see state.observe), queues
+// their notes, also recording them on the worker's pane (OptNote), then delivers
 // the inbox if the coordinator is ready and notes are due (Box.Due). Notes that waited for the coordinator to go idle
 // with an empty input box, or out the collect window, get there this way too. Last, as gh may be slow, it checks the open PRs of workers idle
 // StuckIdlePR (see checkPR), once per idle stretch, and delivers what they find, then looks up the PRs its to do
 // items link to (lookupList), and queues and delivers its to do notes (nudgeList); the manager's then those of the
 // closed bosses' lists (lookupClosed).
 func Watch(c *tmux.Client, clk control.Clock, pane string) error {
-	b, ok, err := Here(c, pane)
-	switch {
-	case err != nil:
-		return err
-	case !ok:
-		// Its inbox off: its board still shows its list
-		manager, err := lookupList(c, pane, clk.Now())
-		err = errors.Join(err, expirePane(c, pane, clk.Now()))
-		if manager {
-			err = errors.Join(err, lookupClosed(c, clk.Now()))
-		}
-		return err
-	}
-	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_id}")
+	v, err := view(c, pane)
 	if err != nil {
 		return err
 	}
-	id := strings.TrimSpace(out)
-	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
-	if err != nil {
-		return err
-	}
-	known, err := b.Box.workers()
+	b, ok, err := v.boss()
 	if err != nil {
 		return err
 	}
 	now := clk.Now()
-	mates := teammates(rows)
+	var rows []paneRow
+	var mates map[string]bool
+	var outageErr error
+	if v.Herd != "" {
+		rows, err = tmux.Query[paneRow](c, "list-panes", "-a")
+		if err != nil {
+			return err
+		}
+		mates = teammates(rows)
+		for _, r := range rows {
+			if r.OutageAt == "" || mates[r.Pane] || !(r.Session == v.Name || sidebar.Names(r.StartedBy, v.ID, v.Name, true)) {
+				continue
+			}
+			if err := retryOutage(c, now, r); err != nil && !strings.Contains(err.Error(), "can't find pane") {
+				outageErr = errors.Join(outageErr, err)
+			}
+		}
+	}
+	if !ok {
+		// Its inbox off: its board still shows its list
+		manager, err := lookupList(c, pane, now)
+		err = errors.Join(outageErr, err, expirePane(c, pane, now))
+		if manager {
+			err = errors.Join(err, lookupClosed(c, now))
+		}
+		return err
+	}
+	known, err := b.Box.workers()
+	if err != nil {
+		return errors.Join(outageErr, err)
+	}
 	live := map[string]bool{}
 	var sights []sight
 	var due []paneRow // idle workers whose PR to check
 	m, managed, err := managerOver(c, b)
-	errs := []error{err}
+	errs := []error{outageErr, err}
 	// Codex and agy run no hook before their first prompt
 	socket, err := Socket(c)
 	if err == nil {
@@ -343,7 +360,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, err)
 	for _, r := range rows {
-		if !sidebar.Names(r.StartedBy, id, b.Name, true) {
+		if !sidebar.Names(r.StartedBy, v.ID, b.Name, true) {
 			continue
 		}
 		live[r.Session] = true

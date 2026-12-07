@@ -557,7 +557,7 @@ func PromptContext(text string) (string, error) {
 // WorkerHook queues a note for the boss that started pane's session when the hook event is one a boss
 // hears of (finished, failed, needs a decision, asks), then delivers the inbox if the coordinator is ready. Any
 // started worker's agent pane gets the note too (OptNote), also with the inbox off or the boss gone; with it off the
-// boss's box keeps that it asked (recordAsked). A pane in a session no one started only has its rate limit logged. A
+// boss's box keeps that it asked (recordAsked). A coordinator without a parent keeps its own outage note. A
 // teammate pane beside it (an agent team's) sends only its decisions, named "<worker> (%N)".
 // A worker's new prompt resets its dedupe, so two turns ending alike both reach the boss, and clears its note.
 // A rate limit schedules the worker's resume (scheduleResume), which its failed note tells. A turn ending in a
@@ -577,7 +577,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	if err != nil {
 		return err
 	}
-	if w.StartedBy == "" {
+	if w.StartedBy == "" && w.Herd == "" {
 		return logUnstartedLimit(c, pane, e)
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
@@ -610,9 +610,26 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		ownRow = rows[own]
 		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
+	var outageNote string
+	var outageErr error
+	if ownRow.Pane != "" && (e.Session == "" || e.Session == ownRow.AgentSession) {
+		outageNote, outageErr = outageHook(c, clk.Now(), ownRow, input)
+	}
+	if outageNote != "" {
+		n.Text += "; " + outageNote
+	}
+	if w.StartedBy == "" {
+		if outageNote != "" {
+			outageErr = errors.Join(outageErr, setNote(c, pane, n.Summary()))
+		} else if (e.Name == "UserPromptSubmit" || e.Name == "Stop") && ownRow.OutageRetries != "" {
+			outageErr = errors.Join(outageErr, setNote(c, pane, ""))
+		}
+		_, logErr := logRateLimit(w.Session, ownRow, e.Error)
+		return errors.Join(outageErr, logErr)
+	}
 	if e.Name == "UserPromptSubmit" && wt.Held() && agent.TaskEnded(e.Prompt) {
 		// Its own background task's turn: the wait, its note and the boss's dedupe stay
-		return askErr
+		return errors.Join(askErr, outageErr)
 	}
 	switch {
 	case e.Name == "UserPromptSubmit" && wt.Held():
@@ -674,7 +691,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		summary = clean(summary)
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
-	return errors.Join(askErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
 }
 
 // recordAsked marks or clears, in the box of its boss whose inbox is off, that worker w ended on a question, queuing

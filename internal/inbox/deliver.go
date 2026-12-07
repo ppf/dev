@@ -61,7 +61,7 @@ func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err err
 func bossOf(c *tmux.Client, pane string, inboxOff bool) (b Boss, w workerView, ok bool, err error) {
 	w, err = tmux.Display[workerView](c, pane)
 	if err != nil || w.StartedBy == "" {
-		return Boss{}, workerView{}, false, err
+		return Boss{}, w, false, err
 	}
 	target := w.StartedBy
 	if !sidebar.IsSessionID(target) {
@@ -127,7 +127,7 @@ func InputEmpty(capture string) bool {
 // empty input box, at most once per pasteGap. A batch that can't be pasted goes back to the inbox. A sent batch the
 // coordinator hasn't shown flightTimeout into a rest goes back too (Expire), for the paste (left with only quiet notes:
 // for its next turn), and is reported; one queued to Codex is queued again first (ExpireCodex). A coordinator a rate
-// limit stopped (a boss under a boss, OptResumeAt) gets none while its resume is ahead (resumeAhead): its resume
+// limit or an outage stopped gets none while its resume is pending: its resume
 // prompt's hook hands them over. Only due notes start a delivery (Box.Due), which takes all that wait.
 // First the notes that the user is on an item ticked since go (WithdrawTicked); a failed lookup is reported, its note
 // still sent.
@@ -144,7 +144,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if err != nil {
 		return false, nil, err
 	}
-	if held, err := resumeAhead(c, a.Pane, clk.Now()); held || err != nil {
+	if held, err := resumePending(c, a.Pane, clk.Now(), true); held || err != nil {
 		return false, nil, err
 	}
 	if _, _, held, err := clearing(c, a.Pane); held || err != nil {
@@ -248,6 +248,9 @@ type resumeView struct {
 	ResumePrompts string `tmux:"@dev_resume_prompts"`
 	Session       string `tmux:"@agent_session"`
 	ResumeSession string `tmux:"@dev_resume_session"`
+	OutageAt      string `tmux:"@dev_outage_at"`
+	OutagePrompts string `tmux:"@dev_outage_prompts"`
+	OutageSession string `tmux:"@dev_outage_session"`
 }
 
 // resumeGrace is how long past its resume time a boss's inbox waits on in resumeAhead for its boss's Watch round.
@@ -261,18 +264,17 @@ func ResumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 // resumeAhead reports pane's resume still to come: due after now (resumeGrace past it), nobody prompted it since,
 // it runs the same conversation (else resume drops it once due) and a boss with its inbox on is there to resume it.
 func resumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
-	out, err := c.Run("display-message", "-p", "-t", pane, tmux.Format[resumeView]())
+	return resumePending(c, pane, now, false)
+}
+
+func resumePending(c *tmux.Client, pane string, now time.Time, includeOutage bool) (bool, error) {
+	r, err := tmux.Display[resumeView](c, pane)
 	if err != nil {
 		return false, err
 	}
-	rows, err := tmux.Parse[resumeView](out)
-	if err != nil {
-		return false, err
+	if includeOutage && r.OutageAt != "" && r.Prompts == r.OutagePrompts && r.Session == r.OutageSession {
+		return true, nil
 	}
-	if len(rows) != 1 {
-		return false, fmt.Errorf("inbox: %d rows for %s", len(rows), pane)
-	}
-	r := rows[0]
 	if unix(r.At)+int64(resumeGrace/time.Second) <= now.Unix() || r.Prompts != r.ResumePrompts || r.Session != r.ResumeSession {
 		return false, nil
 	}

@@ -185,7 +185,7 @@ func TestResumeAhead(t *testing.T) {
 			c := tmux.NewFake(func(args []string) (string, error) {
 				switch f := args[len(args)-1]; {
 				case strings.Contains(f, "@dev_resume_at"):
-					return tmux.FormatRow(tt.at, tt.prompts, "4", tt.session, "s1"), nil
+					return tmux.FormatRow(tt.at, tt.prompts, "4", tt.session, "s1", "", "", ""), nil
 				case strings.Contains(f, "@dev_started_by"):
 					return tmux.FormatRow(tt.startedBy, "boss-app", "", "", "", "", "1"), nil
 				}

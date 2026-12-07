@@ -1028,7 +1028,7 @@ func (b Box) Arrived(prompt string, now time.Time) error {
 				s.InFlight = nil
 			}
 		}
-		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != "" {
+		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != OutageResumePrompt && p != "" {
 			s.Prompts++
 			s.Prompt = &Prompt{Text: clip(prompt), At: now.Unix(), N: s.Prompts}
 		}
