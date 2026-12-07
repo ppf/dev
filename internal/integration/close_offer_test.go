@@ -221,6 +221,37 @@ func TestCloseOffer(t *testing.T) {
 	round("12", past)
 	check(t, "answered, an old thread left: a close note", take(), closeNote)
 
+	// A question asked while the manager's inbox was off still holds the close once it is on again
+	hook := func(input string) {
+		t.Helper()
+		if err := inbox.WorkerHook(s.tmux, control.RealClock, app, []byte(input)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.T("set-option", "-t", "=manager:", inbox.OptOff, "off")
+	hook(`{"hook_event_name":"Stop","last_assistant_message":"Rebase or merge?"}`)
+	s.T("set-option", "-u", "-t", "=manager:", inbox.OptOff)
+	check(t, "asked while off: nothing queued", take(), "")
+	// Before any watch round, which would record the question itself
+	refused("asked while off, not watched yet", stretch, "the question its last turn ended on is unanswered")
+	// The inbox on again: the watch's next round sends the manager the question
+	s.T("set-option", "-p", "-t", app, "@agent_state", "idle")
+	if err := inbox.Watch(s.tmux, control.RealClock, manager); err != nil {
+		t.Fatal(err)
+	}
+	if got := take(); !strings.Contains(got, "boss-app asks: Rebase or merge?") {
+		t.Fatalf("❌ the question asked while off isn't sent: %q", got)
+	}
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	round("12", past)
+	check(t, "asked while off: no close", take(), "")
+	refused("asked while off", stretch, "the question its last turn ended on is unanswered")
+	s.T("set-option", "-t", "=manager:", inbox.OptOff, "off")
+	hook(`{"hook_event_name":"UserPromptSubmit","prompt":"merge"}`)
+	s.T("set-option", "-u", "-t", "=manager:", inbox.OptOff)
+	round("12", past)
+	check(t, "answered while off: a close note", take(), closeNote)
+
 	// A planned wait or rate-limit resume set since the offer
 	if err := wait.Set(s.tmux, app, wait.Wait{Until: time.Now().Add(time.Hour), Reason: "CI"}); err != nil {
 		t.Fatal(err)
@@ -264,8 +295,9 @@ func TestCloseOffer(t *testing.T) {
 		t.Fatalf("❌ close --if-free of a boss free in its stretch: %v\n%s", err, out)
 	}
 	records, _, err := sidebar.Records()
-	if i := slices.IndexFunc(records, func(r sidebar.Ended) bool { return r.Session == "boss-app" }); err != nil || i < 0 ||
-		records[i].ClosedBy != "manager" {
+	records = slices.DeleteFunc(records, func(r sidebar.Ended) bool { return r.Session != "boss-app" })
+	if err != nil || len(records) == 0 ||
+		slices.MaxFunc(records, func(a, b sidebar.Ended) int { return a.At.Compare(b.At) }).ClosedBy != "manager" {
 		t.Fatalf("❌ boss-app's record doesn't name the manager as its closer: %v %+v", err, records)
 	}
 	t.Log("✅ an idle, empty boss is offered a close, not one with an open ask or a worker; --if-free closes only such a boss")

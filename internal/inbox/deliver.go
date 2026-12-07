@@ -37,7 +37,7 @@ func view(c *tmux.Client, target string) (sessionView, error) {
 	return rows[0], nil
 }
 
-// Boss is a boss session with its inbox on.
+// Boss is a boss session, its inbox on unless got by Coordinator or bossOf with inboxOff.
 type Boss struct {
 	Name string
 	Box  Box
@@ -65,6 +65,11 @@ type workerView struct {
 
 // BossOf is the boss that started pane's session (@dev_started_by), and the worker pane itself.
 func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err error) {
+	return bossOf(c, pane, false)
+}
+
+// bossOf is BossOf; with inboxOff it gives a boss whose inbox is off too.
+func bossOf(c *tmux.Client, pane string, inboxOff bool) (b Boss, w workerView, ok bool, err error) {
 	out, err := c.Run("display-message", "-p", "-t", pane, tmux.Format[workerView]())
 	if err != nil {
 		return Boss{}, w, false, err
@@ -85,6 +90,9 @@ func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err err
 			return Boss{}, w, false, nil
 		}
 		return Boss{}, w, false, err
+	}
+	if inboxOff {
+		v.Off = ""
 	}
 	b, ok, err = v.boss()
 	return b, w, ok, err

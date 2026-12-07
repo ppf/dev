@@ -33,10 +33,56 @@ func LastSessionDir() (string, error) {
 	return filepath.Join(dir, "bosses"), err
 }
 
-// LastSessionPath is boss's last-session file: <manager folder>/bosses/<boss>.md.
-func LastSessionPath(boss string) (string, error) {
+// LastSessionPath is the last-session file of boss on the tmux server at socket: <manager folder>/bosses/<boss>.md,
+// <boss>@<server>.md on any but the default server; a / or @ in the name is _ there.
+func LastSessionPath(socket, boss string) (string, error) {
 	dir, err := LastSessionDir()
-	return filepath.Join(dir, strings.ReplaceAll(boss, "/", "_")+".md"), err
+	return filepath.Join(dir, strings.NewReplacer("/", "_", "@", "_").Replace(boss)+serverSuffix(socket)+".md"), err
+}
+
+// serverSuffix tells the files of the tmux server at socket apart: "" for the default server, and for no server.
+func serverSuffix(socket string) string {
+	if socket == "" || filepath.Base(socket) == "default" {
+		return ""
+	}
+	return "@" + strings.Trim(unsafe.ReplaceAllString(socket, "_"), "_")
+}
+
+// lastSessionBosses are the bosses with a last-session file for the tmux server at socket in dir, by their files'
+// headings, the file named too where it differs; a file it can't read goes by its name, err saying why.
+func lastSessionBosses(dir, socket string) (bosses []string, err error) {
+	paths, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range paths {
+		name, server := strings.TrimSuffix(filepath.Base(p), ".md"), ""
+		if i := strings.Index(name, "@"); i >= 0 {
+			name, server = name[:i], name[i:]
+		}
+		if server != serverSuffix(socket) {
+			continue
+		}
+		data, rerr := os.ReadFile(p)
+		err = errors.Join(err, rerr)
+		first, _, _ := strings.Cut(string(data), "\n")
+		if rest, ok := strings.CutPrefix(first, "# "); ok {
+			if boss, ok := strings.CutSuffix(rest, ": last session"); ok && boss != name {
+				name = boss + " (file " + filepath.Base(p) + ")"
+			}
+		}
+		bosses = append(bosses, name)
+	}
+	return bosses, err
+}
+
+// serverSocket is Socket, "" without a server.
+func serverSocket(c *tmux.Client) (string, error) {
+	socket, err := Socket(c)
+	if tmux.IsNoServer(err) {
+		return "", nil
+	}
+	return socket, err
 }
 
 // EndBossSession writes boss's last-session file from list s's session (todo.EndSession: from, only and next as
@@ -58,7 +104,11 @@ func EndBossSession(c *tmux.Client, s todo.Store, boss, how string, from, only i
 		if err != nil {
 			return err
 		}
-		path, err := LastSessionPath(boss)
+		socket, err := serverSocket(c)
+		if err != nil {
+			return err
+		}
+		path, err := LastSessionPath(socket, boss)
 		if err != nil {
 			return err
 		}
@@ -118,8 +168,14 @@ func sessionWorkers(c *tmux.Client, boss string, f todo.SessionFacts) (ws []Work
 	if err != nil {
 		return nil, nil, err
 	}
+	socket, err := serverSocket(c)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, r := range records {
-		if r.StartedBy == boss && r.At.Unix() >= f.Start && r.At.Unix() <= f.End {
+		// A record from before dev kept its server counts on any
+		elsewhere := r.Socket != "" && socket != "" && r.Socket != socket
+		if r.StartedBy == boss && !elsewhere && r.At.Unix() >= f.Start && r.At.Unix() <= f.End {
 			ws = append(ws, Worker{Name: r.Session, Started: r.StartedAt, Closed: r.At, Note: r.Note})
 		}
 	}
@@ -182,6 +238,12 @@ func OpenThreads(c *tmux.Client, session string, now time.Time) ([]Thread, error
 	if err != nil {
 		return nil, err
 	}
+	return m.openThreads(session, now), nil
+}
+
+// openThreads is OpenThreads of the messages read; m stays as it is.
+func (m msgFile) openThreads(session string, now time.Time) []Thread {
+	m.Messages = slices.Clone(m.Messages)
 	m.prune(now)
 	var out []Thread
 	for _, t := range m.threads() {
@@ -189,7 +251,7 @@ func OpenThreads(c *tmux.Client, session string, now time.Time) ([]Thread, error
 			out = append(out, t)
 		}
 	}
-	return out, nil
+	return out
 }
 
 // serverMessages is the stored messages of the tmux server c reaches; none without a server.
@@ -210,18 +272,26 @@ func serverMessages(c *tmux.Client) (msgFile, error) {
 
 // Brief is t as session sees it: "m9 with boss-b, your turn: <its first message's first line>", "waits on boss-b"
 // when session wrote last.
-func (t Thread) Brief(session string) string {
+func (t Thread) Brief(session string) string { return t.brief(session, "") }
+
+// peer is the other side of t than session.
+func (t Thread) peer(session string) string {
 	first := t.Messages[0]
-	peer := first.To
-	if peer == session {
-		peer = first.From
+	if first.To == session {
+		return first.From
 	}
+	return first.To
+}
+
+// brief is Brief with mark after the other side's name.
+func (t Thread) brief(session, mark string) string {
+	peer := t.peer(session)
 	turn := "your turn"
 	if t.Last().From == session {
 		turn = "waits on " + peer
 	}
-	line, _, _ := strings.Cut(first.Text, "\n")
-	return t.ID + " with " + peer + ", " + turn + ": " + short(line)
+	line, _, _ := strings.Cut(t.Messages[0].Text, "\n")
+	return t.ID + " with " + peer + mark + ", " + turn + ": " + short(line)
 }
 
 // Briefs are open's Brief lines as session sees them.
@@ -236,15 +306,23 @@ func Briefs(open []Thread, session string) []string {
 // FreshThreads are open's threads active within staleThread of now; left is a sentence counting the others, "" for none.
 func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	for _, t := range open {
-		newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
-		if now.Sub(time.Unix(newest.At, 0)) <= staleThread {
+		if !t.idle(now) {
 			fresh = append(fresh, t)
 		}
 	}
 	if n := len(open) - len(fresh); n > 0 {
-		left = fmt.Sprintf("%d idle over 24 h left out: dev agent messages lists them.", n)
+		left = fmt.Sprintf(idleLeft, n)
 	}
 	return fresh, left
+}
+
+// idleLeft counts the open threads left out as idle.
+const idleLeft = "%d idle over 24 h left out: dev agent messages lists them."
+
+// idle reports t without a message for staleThread at now.
+func (t Thread) idle(now time.Time) bool {
+	newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
+	return now.Sub(time.Unix(newest.At, 0)) > staleThread
 }
 
 // answerOpenThreads heads a list of open threads.
@@ -405,8 +483,10 @@ func oneLine(s string) string {
 }
 
 const (
-	// staleThread is how long an open thread idles before FreshThreads leaves it out.
+	// staleThread is how long an open thread goes without a message before it counts as idle.
 	staleThread = 24 * time.Hour
+	// idleNamed is how many idle threads on the manager's turn its start still names.
+	idleNamed = 3
 	// recentClosed is how far back the manager's start names the bosses it closed.
 	recentClosed = 24 * time.Hour
 	// recentFYIs is how far back the manager's start shows the fyi messages sent it, the newest fyiMax.
@@ -414,49 +494,67 @@ const (
 	fyiMax     = 10
 )
 
-// closedBosses are the bosses the manager closed (dev agent close) on c's server in the last recentClosed and not
-// running again, newest first: "boss-a (03.12 22:06)"; unread names the archive records it couldn't read, left out.
-func closedBosses(c *tmux.Client, now time.Time) (out []string, unread, err error) {
-	records, unread, err := sidebar.Records()
-	if err != nil {
-		return nil, nil, err
-	}
-	socket, err := Socket(c)
-	if err != nil && !tmux.IsNoServer(err) {
-		return nil, nil, err
-	}
+// runningSessions are the names of the sessions open on c's server.
+func runningSessions(c *tmux.Client) (map[string]bool, error) {
 	sessions, err := tmux.Query[struct {
 		Name string `tmux:"session_name"`
 	}](c, "list-sessions")
 	if err != nil && !tmux.IsNoServer(err) {
-		return nil, nil, err
+		return nil, err
 	}
 	running := map[string]bool{}
 	for _, s := range sessions {
 		running[s.Name] = true
 	}
-	slices.SortFunc(records, func(a, b sidebar.Ended) int { return b.At.Compare(a.At) })
-	// Each boss once, by its latest close: one someone else closed since isn't the manager's
-	for _, r := range records {
-		if r.Socket != socket {
-			continue
-		}
-		if !running[r.Session] && r.ClosedBy == Manager && now.Sub(r.At) <= recentClosed {
-			out = append(out, r.Session+" ("+r.At.Format("02.01 15:04")+")")
-		}
-		running[r.Session] = true
-	}
-	return out, unread, nil
+	return running, nil
 }
 
-// recentFYI are the fyi messages sent the manager in the last recentFYIs, newest first, at most fyiMax, then a pointer
-// to dev agent messages for the rest: "m9 from boss-a (03.12 22:03): <its text, shortened>".
-func recentFYI(c *tmux.Client, now time.Time) ([]string, error) {
-	m, err := serverMessages(c)
+// closedBosses are the bosses the manager closed (dev agent close) on the tmux server at socket in the last
+// recentClosed, not in running (nil: unknown) nor started since, newest first: "boss-a (03.12 22:06)"; unread names the
+// archive records of that time it couldn't read, left out. A boss whose start it can't tell is kept, with err.
+func closedBosses(socket string, running map[string]bool, now time.Time) (out []string, unread, err error) {
+	records, bad, err := sidebar.Records()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	fyis := slices.DeleteFunc(m.Messages, func(msg Msg) bool {
+	slices.SortFunc(records, func(a, b sidebar.Ended) int { return b.At.Compare(a.At) })
+	// Each boss once, by its latest close: one someone else closed since isn't the manager's
+	seen := map[string]bool{}
+	for _, r := range records {
+		if r.Socket != socket || seen[r.Session] {
+			continue
+		}
+		seen[r.Session] = true
+		if running[r.Session] || r.ClosedBy != Manager || now.Sub(r.At) > recentClosed {
+			continue
+		}
+		// One started again since may be gone without a close, as a crash leaves it
+		started, serr := sidebar.BossStart(socket, r.Session)
+		err = errors.Join(err, serr)
+		if started.After(r.At) {
+			continue
+		}
+		out = append(out, r.Session+" ("+r.At.Format("02.01 15:04")+")")
+	}
+	return out, recentBad(bad, now), err
+}
+
+// recentBad is bad (sidebar.Records) without the records written over recentClosed before now: too old to name a boss.
+func recentBad(bad error, now time.Time) error {
+	all, ok := bad.(interface{ Unwrap() []error })
+	if !ok {
+		return bad
+	}
+	return errors.Join(slices.DeleteFunc(slices.Clone(all.Unwrap()), func(err error) bool {
+		var r *sidebar.BadRecord
+		return errors.As(err, &r) && !r.At.IsZero() && now.Sub(r.At) > recentClosed
+	})...)
+}
+
+// recentFYI are the fyi messages of m sent the manager in the last recentFYIs, newest first, at most fyiMax, then a
+// pointer to dev agent messages for the rest: "m9 from boss-a (03.12 22:03): <its text, shortened>".
+func recentFYI(m msgFile, now time.Time) []string {
+	fyis := slices.DeleteFunc(slices.Clone(m.Messages), func(msg Msg) bool {
 		return !msg.FYI || msg.To != Manager || now.Sub(time.Unix(msg.At, 0)) > recentFYIs
 	})
 	// By time: a send stamps it before taking the store's lock, so the stored order may differ
@@ -469,5 +567,5 @@ func recentFYI(c *tmux.Client, now time.Time) ([]string, error) {
 		}
 		out = append(out, fmt.Sprintf("%s from %s (%s): %s", msg.ID, msg.From, time.Unix(msg.At, 0).Format("02.01 15:04"), short(msg.Text)))
 	}
-	return out, nil
+	return out
 }

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -284,7 +283,13 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 		how = EndedCleared
 	}
 	_, err = EndBossSession(c, s, name, how, 0, 0, true, now)
-	path, perr := LastSessionPath(name)
+	socket, serr := serverSocket(c)
+	if serr != nil {
+		dir, derr := LastSessionDir()
+		return "dev couldn't tell which tmux server this is (" + oneLine(serr.Error()) + "): read your last session's file in " +
+			dir + " before new work.", errors.Join(err, serr, derr)
+	}
+	path, perr := LastSessionPath(socket, name)
 	if perr != nil {
 		return "", errors.Join(err, perr)
 	}
@@ -304,7 +309,8 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 }
 
 // managerLastLine writes the last-session files of the bosses gone without one, then names the files there are, the
-// bosses the manager closed lately, the fyi sent it lately and its own open threads still active.
+// bosses the manager closed lately, the fyi sent it lately and its own open threads, still active or waiting on it; all
+// of this tmux server.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	_, err := WriteGone(c, now)
 	var lines []string
@@ -312,26 +318,28 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 	if derr != nil {
 		return "", errors.Join(err, derr)
 	}
-	paths, gerr := filepath.Glob(filepath.Join(dir, "*.md"))
-	if gerr != nil {
-		return "", errors.Join(err, gerr)
+	socket, serr := serverSocket(c)
+	if serr != nil {
+		return "dev couldn't tell which tmux server this is (" + oneLine(serr.Error()) + "): check dev agent messages, and " +
+			"a boss's last-session file in " + dir + " before handing it work.", errors.Join(err, serr)
 	}
-	if len(paths) > 0 {
-		names := make([]string, len(paths))
-		for i, p := range paths {
-			names[i] = strings.TrimSuffix(filepath.Base(p), ".md")
-		}
-		lines = append(lines, "Bosses' last-session files in "+dir+" ("+strings.Join(names, ", ")+"): read a boss's <boss>.md "+
-			"before handing it work.")
+	names, gerr := lastSessionBosses(dir, socket)
+	if len(names) > 0 {
+		lines = append(lines, "Bosses' last-session files in "+dir+" ("+strings.Join(names, ", ")+"): read a boss's <boss>"+
+			serverSuffix(socket)+".md before handing it work.")
 	}
-	closed, unread, cerr := closedBosses(c, now)
+	running, rerr := runningSessions(c)
+	closed, unread, cerr := closedBosses(socket, running, now)
 	switch {
-	case cerr != nil:
-		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+oneLine(cerr.Error())+"): a boss's last-session file "+
-			"says when it closed; read it before handing it work.")
+	case rerr != nil && len(closed) > 0:
+		lines = append(lines, "Bosses closed lately, may be running again (dev couldn't list the sessions: "+oneLine(rerr.Error())+"): "+
+			strings.Join(closed, ", ")+".")
 	case len(closed) > 0:
 		lines = append(lines, "Bosses you closed in the last 24 h, not running now: "+strings.Join(closed, ", ")+
 			": start one again before handing it work.")
+	case rerr != nil || cerr != nil:
+		lines = append(lines, "dev couldn't tell which bosses you closed lately ("+oneLine(errors.Join(rerr, cerr).Error())+
+			"): a boss's last-session file says when it closed; read it before handing it work.")
 	}
 	if unread != nil {
 		bad := []error{unread}
@@ -345,30 +353,56 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 		lines = append(lines, fmt.Sprintf("⚠ %d archive %s not read, so a boss you closed may be left out here (first: %s).",
 			len(bad), records, oneLine(bad[0].Error())))
 	}
-	fyis, ferr := recentFYI(c, now)
-	switch {
-	case ferr != nil:
-		lines = append(lines, "dev couldn't read the fyi messages sent you lately ("+oneLine(ferr.Error())+"): check dev agent messages.")
-	case len(fyis) > 0:
-		lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one): "+
-			strings.Join(fyis, "; ")+".")
-	}
-	open, oerr := OpenThreads(c, Manager, now)
-	fresh, left := FreshThreads(open, now)
-	switch {
-	case oerr != nil:
-		lines = append(lines, "dev couldn't read your open threads ("+oneLine(oerr.Error())+"): check dev agent messages.")
-	case len(fresh) > 0:
-		line := "Your open threads: " + strings.Join(Briefs(fresh, Manager), "; ") + ". " + answerOpenThreads +
-			" Yours carry --kind; one with a closed boss waits for its next start."
-		if left != "" {
-			line += " " + left
+	m, merr := serverMessages(c)
+	if merr != nil {
+		lines = append(lines, "dev couldn't read your messages ("+oneLine(merr.Error())+"): check dev agent messages for fyi and open threads.")
+	} else {
+		if fyis := recentFYI(m, now); len(fyis) > 0 {
+			lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- "+
+				strings.Join(fyis, "\n- "))
 		}
-		lines = append(lines, line)
-	case left != "":
-		lines = append(lines, "No open thread active in the last 24 h; "+left)
+		if line := managerThreads(m.openThreads(Manager, now), running, now); line != "" {
+			lines = append(lines, line)
+		}
 	}
-	return strings.Join(lines, "\n"), errors.Join(err, cerr, unread, ferr, oerr)
+	return strings.Join(lines, "\n"), errors.Join(err, gerr, rerr, cerr, unread, merr)
+}
+
+// managerThreads is the manager's start line on its open threads: the active ones, the idleNamed latest idle ones on its
+// turn, and a count of the rest; a boss not in running (nil: unknown) is marked closed.
+func managerThreads(open []Thread, running map[string]bool, now time.Time) string {
+	var fresh, waiting []string
+	left := 0
+	for _, t := range open {
+		mark := ""
+		if running != nil && !running[t.peer(Manager)] {
+			mark = " (closed)"
+		}
+		switch {
+		case !t.idle(now):
+			fresh = append(fresh, t.brief(Manager, mark))
+		case t.Last().From != Manager && len(waiting) < idleNamed:
+			waiting = append(waiting, t.brief(Manager, mark))
+		default:
+			left++
+		}
+	}
+	var parts []string
+	if len(fresh) > 0 {
+		parts = append(parts, "Your open threads: "+strings.Join(fresh, "; ")+".")
+	}
+	if len(waiting) > 0 {
+		parts = append(parts, "Idle over 24 h and on your turn: "+strings.Join(waiting, "; ")+".")
+	}
+	if len(parts) > 0 {
+		parts = append(parts, answerOpenThreads+" Yours carry --kind; one with a closed boss waits for its next start.")
+		if left > 0 {
+			parts = append(parts, fmt.Sprintf(idleLeft, left))
+		}
+	} else if left > 0 {
+		parts = append(parts, "No open thread active in the last 24 h; "+fmt.Sprintf(idleLeft, left))
+	}
+	return strings.Join(parts, " ")
 }
 
 // listContext is startList's output from the boss's list and notes, owed's lines (when any) first and the handoff line
@@ -481,7 +515,8 @@ func PromptContext(text string) (string, error) {
 
 // WorkerHook queues a note for the boss that started pane's session when the hook event is one a boss
 // hears of (finished, failed, needs a decision, asks), then delivers the inbox if the coordinator is ready. Any
-// started worker's agent pane gets the note too (OptNote), also with the inbox off or the boss gone. A
+// started worker's agent pane gets the note too (OptNote), also with the inbox off or the boss gone; with it off the
+// boss's box keeps that it asked (recordAsked). A pane in a session no one started only has its rate limit logged. A
 // teammate pane beside it (an agent team's) sends only its decisions, named "<worker> (%N)".
 // A worker's new prompt resets its dedupe, so two turns ending alike both reach the boss, and clears its note.
 // A rate limit schedules the worker's resume (scheduleResume), which its failed note tells. A turn ending in a
@@ -498,8 +533,11 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		return nil
 	}
 	b, w, ok, err := BossOf(c, pane)
-	if err != nil || w.StartedBy == "" {
+	if err != nil {
 		return err
+	}
+	if w.StartedBy == "" {
+		return logUnstartedLimit(c, pane, e)
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
 	if err != nil {
@@ -560,20 +598,11 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		resumeErr = unsetResume(c, pane, true)
 	}
 	if e.Name == "StopFailure" {
-		switch {
-		case agent.AgyCommand(ownRow.Command) && isRateLimitError(e.Error):
-			pool := selector.Pool(agent.Agy, ownRow.Model)
-			resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{
-				Event: "rate_limit", Session: w.Session, Project: ownRow.Project, Agent: agent.Agy, Model: ownRow.Model,
-			}))
-			if ok {
-				n.Text += "; next: " + nextFallbackForProject(ownRow.Project, pool, clk.Now())
-			}
-		case string(e.Error) == `"rate_limit"`:
-			// Any started worker's, its boss gone or not
-			resumeErr = errors.Join(resumeErr, selector.Log(selector.Entry{
-				Event: "rate_limit", Session: w.Session, Project: ownRow.Project, Agent: agent.Claude,
-			}))
+		// Any started worker's, its boss gone or not
+		limited, logErr := logRateLimit(w.Session, ownRow, e.Error)
+		resumeErr = errors.Join(resumeErr, logErr)
+		if limited && ok && agent.AgyCommand(ownRow.Command) {
+			n.Text += "; next: " + nextFallbackForProject(ownRow.Project, selector.Pool(agent.Agy, ownRow.Model), clk.Now())
 		}
 	}
 	var spillErr error
@@ -585,14 +614,18 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		// The worker moved on: its hand-over mark goes, or a decision of the same second (@agent_since) would match it
 		handErr = b.Box.unhand(w.Session)
 	}
-	if ok && (w.Herd == "" || up(n.Kind) || e.Name == "UserPromptSubmit") {
-		if n.Kind == Finished {
-			if text, err := b.Box.spill(n); text != n.Text {
-				// The dedupe key follows the short line, not the whole message
-				n.Text, n.Key, spillErr = text, n.Kind+"\x00"+text, err
+	if w.Herd == "" || up(n.Kind) || e.Name == "UserPromptSubmit" {
+		if ok {
+			if n.Kind == Finished {
+				if text, err := b.Box.spill(n); text != n.Text {
+					// The dedupe key follows the short line, not the whole message
+					n.Text, n.Key, spillErr = text, n.Kind+"\x00"+text, err
+				}
 			}
+			err = deliverNote(c, clk, b, w, n, e.Name)
+		} else {
+			err = recordAsked(c, pane, w, n, e.Name)
 		}
-		err = deliverNote(c, clk, b, w, n, e.Name)
 	}
 	// A finished note can run to maxFinished: the pane's preview keeps its first line's worth
 	summary := n.Summary()
@@ -601,6 +634,55 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
 	return errors.Join(askErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+}
+
+// recordAsked marks or clears, in the box of its boss whose inbox is off, that worker w ended on a question, queuing
+// nothing: a close check (Box.Unanswered) still sees it. Nothing without a boss there.
+func recordAsked(c *tmux.Client, pane string, w workerView, n Note, event string) error {
+	if event != "UserPromptSubmit" && n.Kind != Asks {
+		return nil
+	}
+	b, _, there, err := bossOf(c, pane, true)
+	if !there || err != nil {
+		return err
+	}
+	if event == "UserPromptSubmit" {
+		return b.Box.Forget(w.Session)
+	}
+	return b.Box.update(func(s *state) error {
+		s.health(w.Session).AskedOff = true
+		return nil
+	})
+}
+
+// logRateLimit writes a StopFailure at a rate limit, error raw, of session's agent pane r to the selector log; limited
+// reports one.
+func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool, err error) {
+	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude}
+	switch {
+	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
+		entry.Agent, entry.Model = agent.Agy, r.Model
+	case string(raw) != `"rate_limit"`:
+		return false, nil
+	}
+	return true, selector.Log(entry)
+}
+
+// logUnstartedLimit is logRateLimit for a pane in a session no one started, where no boss note goes.
+func logUnstartedLimit(c *tmux.Client, pane string, e bossEvent) error {
+	if e.Name != "StopFailure" {
+		return nil
+	}
+	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(rows, func(r paneRow) bool { return r.Pane == pane })
+	if i < 0 {
+		return fmt.Errorf("inbox: pane %s isn't among its session's panes", pane)
+	}
+	_, err = logRateLimit(rows[i].Session, rows[i], e.Error)
+	return err
 }
 
 // isRateLimitError reports a StopFailure error payload indicating a quota or rate limit (used for agy Stop errors).
@@ -736,11 +818,11 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
-	now, gist := clk.Now(), todo.Gist(text, options)
-	if !news {
-		if repeat, err := b.Box.Repeat(WaitsOnYou, w.Session, id, gist, now); repeat || err != nil {
-			return false, nil, err
-		}
+	now := clk.Now()
+	// Recorded before the send: of two changes at once only one tells
+	undo, repeat, err := b.Box.Tell(WaitsOnYou, w.Session, id, todo.Gist(text, options), news, now)
+	if repeat || err != nil {
+		return false, nil, err
 	}
 	// Still sent without its state: the item is on the list
 	state, noState := itemState(c, pane, id, text, now)
@@ -755,10 +837,8 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	// Each its own: an item given back with the same text is news again
 	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
 	queued, err = b.Send(c, clk, Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""})
-	if queued {
-		if terr := b.Box.SetTold(WaitsOnYou, w.Session, id, gist, now); terr != nil {
-			err = errors.Join(err, fmt.Errorf("the note went, its repeat record wasn't saved: %w", terr))
-		}
+	if !queued {
+		err = errors.Join(err, undo())
 	}
 	return queued, noState, err
 }
