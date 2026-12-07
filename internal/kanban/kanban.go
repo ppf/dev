@@ -544,7 +544,7 @@ func colourOf(boss, group string) string {
 }
 
 // projectName is p on the filter line in its colour ("" is all, muted unless shown), bold when shown: a group by its
-// name, a project in one by its sidebar.SubLabel.
+// name ("All of <name>" beside a project of that name), a project in one by its sidebar.SubLabel.
 func (m Model) projectName(p string, shown bool) string {
 	colour, label := "", cmp.Or(p, "all")
 	if p == "" && !shown {

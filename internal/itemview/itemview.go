@@ -638,12 +638,13 @@ func clock(at, now time.Time) string {
 // sectionLabelW is the label column of a details section; a longer label wraps in it.
 const sectionLabelW = 8
 
-// sectionMax is the most text lines a details section shows in a box too short for them all; the page shows it whole.
+// sectionMax is how many text lines a longer details section is cut to in a box too short for them all (one line over
+// stays); the page shows it whole.
 const sectionMax = 3
 
 type detailLine struct {
 	text        string
-	textLines   int // the text lines it stands for: 0 for spacing or a label's next row, all those a "more lines" row hides
+	textLines   int // the text lines it stands for: 0 for the blank row between parts or a label's next row, all those a "more lines" row hides
 	labelOffset int // rows back to the start of a wrapped label
 }
 
@@ -680,7 +681,8 @@ func sectionLines(p todo.Section, in int, short bool) []detailLine {
 	labels := strings.Split(ansi.Wrap(p.Label, sectionLabelW-1, ""), "\n")
 	text := plainLines(p.Text, max(1, in-sectionLabelW))
 	cut := 0
-	if short && len(text) > sectionMax {
+	// One line over stays: its "more lines" row would take as much room
+	if short && len(text) > sectionMax+1 {
 		cut = len(text) - sectionMax
 		text = append(text[:sectionMax], sidebar.Muted+fmt.Sprintf("… %d more lines: open it on the page", cut)+reset)
 	}

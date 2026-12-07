@@ -35,6 +35,9 @@
     {"label": "Why", "text": "a"},
     {"label": "", "text": "Done when:"},
     {"label": "Due", "text": "Fri"}]},
+  {"name": "empty label before any section", "in": "Why:\n\nintro\n\nDue: Fri", "want": [
+    {"label": "", "text": "Why:\n\nintro"},
+    {"label": "Due", "text": "Fri"}]},
   {"name": "plain paragraphs separated by Stan stay separate", "in": "intro\n\nStan: sent\n\nafter", "want": [
     {"label": "Stan", "text": "sent"},
     {"label": "", "text": "intro"},

@@ -39,7 +39,7 @@ type Owner struct {
 	Doing func(sidebar.Session) string
 	// Stopped are the IDs of Workers with no live Claude: desktop app sessions not archived, their process ended
 	Stopped []string
-	// OnWorkers are its worker bosses' working workers by name while they rest (sidebar.Rollup.OnWorkers)
+	// OnWorkers are the live bosses' working workers by name while they rest (WorkerCounts)
 	OnWorkers map[string]int
 }
 

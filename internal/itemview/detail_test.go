@@ -98,6 +98,16 @@ func TestDetailSectionShortBox(t *testing.T) {
 	}
 }
 
+// A section one line over the cap stays whole: cutting it would free no row.
+func TestDetailSectionOneOver(t *testing.T) {
+	it := Item{Boss: "boss-dev", Shown: todo.Shown{Text: "Release", Details: "Why:\n- one\n- two\n- three\n- four\n\nDue: Fri\n\nRecord: x"}}
+	m := New(it, Actions{}, false)
+	h := m.Height(Width, now) - 1
+	if v := ansi.Strip(m.View(Width, h, now)); !strings.Contains(v, "- four") || !strings.Contains(v, "… 2 more lines of details") {
+		t.Errorf("box height %d:\n%s", h, v)
+	}
+}
+
 // A 4000-character draft in a short box: its last lines go first, a line says how many, the title, context and keys stay.
 func TestLongDraft(t *testing.T) {
 	long := "Draft ready, not sent\n\n" + strings.Repeat("Sehr geehrte Damen und Herren, ", 130)[:3970]
