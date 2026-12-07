@@ -80,15 +80,17 @@ func TestLatestScreenshot(t *testing.T) {
 		"quoted": `'/tmp/invented\ chat.png'`, "home": "~/Desktop/chat.JPG", "url": "file:///tmp/chat.jpeg", "two": "/tmp/a.webp /tmp/b.png",
 	} {
 		t.Run("web "+id, func(t *testing.T) {
-			if _, _, err := BeginUserSend(socket, id, id, text, "page", time.Now()); err != nil {
+			// However old: the message may still be the latest
+			if _, _, err := BeginUserSend(socket, id, id, text, "page", time.Now().Add(-2*userSendPruneAge)); err != nil {
 				t.Fatal(err)
 			}
 			if _, _, err := LatestScreenshot(transcript(t, strings.ReplaceAll(row, session, id)), socket, id); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
 				t.Fatalf("LatestScreenshot = %v, want web composer refusal", err)
 			}
-			app := strings.Replace(strings.ReplaceAll(row, session, id), `{"type":"text","text":"[Image #1]"},`, "", 1)
-			if _, _, err := LatestScreenshot(transcript(t, app), socket, id); err != nil {
-				t.Fatalf("a picture without a marker never came from the web composer: %v", err)
+			// Claude Code may write one sent mid-turn without its marker
+			bare := strings.Replace(strings.ReplaceAll(inSession(lineTyped)+"\n"+queued, session, id), `{"type":"text","text":"[Image #1]"},`, "", 1)
+			if _, _, err := LatestScreenshot(transcript(t, bare), socket, id); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+				t.Fatalf("mid-turn without a marker: %v, want web composer refusal", err)
 			}
 		})
 	}
