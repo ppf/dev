@@ -96,7 +96,7 @@ func TestNeedsRows(t *testing.T) {
 
 func TestNeedsRender(t *testing.T) {
 	var calls []answerCall
-	m := deciding(needsModel(&calls))
+	m := deciding(withBoards(needsModel(&calls), boardsMsg{}))
 	f := m.render()
 	plain := func(i int) string { return strings.TrimRight(ansi.Strip(f.lines[i]), " ") }
 	for i, want := range []string{" TO DO  Mac off · Tailscale off · n", "", " w1  ● w1", " dev  ? Merge #148?", " dev  ☐ Call Vince", "", " SESSIONS                           +"} {
@@ -405,7 +405,7 @@ func TestNeedsAnswerErrorStays(t *testing.T) {
 
 func TestNeedsStaleHeader(t *testing.T) {
 	var calls []answerCall
-	m := needsModel(&calls)
+	m := withBoards(needsModel(&calls), boardsMsg{})
 	m.needsErr = errors.New("boom")
 	if got := ansi.Strip(m.render().lines[0]); !strings.Contains(got, "TO DO  Mac off · Tailscale off (stale)") {
 		t.Errorf("header = %q", got)
@@ -651,7 +651,7 @@ func TestNeedsAllOnBoards(t *testing.T) {
 	var calls []answerCall
 	m := boardModel(&calls)
 	m.snap.sessions[5].Deciding = false
-	m.boardURLs.Mac = LocalBoard
+	m = withBoards(m, boardsMsg{urls: BoardURLs{Mac: LocalBoard}})
 	if r := m.needRows(); len(r) != 0 {
 		t.Fatalf("rows = %+v", r)
 	}
@@ -726,7 +726,8 @@ func TestNeedsAllOnBoards(t *testing.T) {
 		t.Fatal("b with nothing on the boards: no jump")
 	}
 	cmd()
-	if len(ran) < 1 || !strings.Contains(ran[0], "=manager:") {
+	if !slices.Contains(ran, "select-window -t %11 ; select-pane -t %11") ||
+		slices.ContainsFunc(ran, func(c string) bool { return strings.Contains(c, OptNeedsFocus) }) {
 		t.Errorf("b with nothing on the boards ran %q", ran)
 	}
 }
@@ -1005,15 +1006,19 @@ func TestNeedsOpenPopupBoard(t *testing.T) {
 	if !inTodo.needMode {
 		t.Fatal("n: not in TO DO")
 	}
-	for _, m := range []Model{m, inTodo} {
+	openedAsk, _ := key(inTodo, "enter")
+	if !openedAsk.needOpen {
+		t.Fatal("enter did not open the ask")
+	}
+	for _, m := range []Model{m, inTodo, openedAsk} {
 		_, cmd := key(m, "B")
 		if cmd == nil {
 			t.Fatal("B opened nothing")
 		}
 		cmd()
 	}
-	if len(opened) != 2 || opened[0] != nil || opened[1] != nil {
-		t.Errorf("opened %q, want every boss's board from the sidebar and from TO DO", opened)
+	if len(opened) != 3 || opened[0] != nil || opened[1] != nil || opened[2] != nil {
+		t.Errorf("opened %q, want every boss's board from the sidebar, TO DO and an opened ask", opened)
 	}
 }
 
@@ -1023,28 +1028,41 @@ func TestNeedsOpenWebBoard(t *testing.T) {
 	defer func(f func(string) error) { openURL = f }(openURL)
 	openURL = func(u string) error { opened = append(opened, u); return nil }
 	var calls []answerCall
-	m := needsModel(&calls)
-	m.boardURLs.Mac = "http://127.0.0.1:9999/"
+	m := withBoards(needsModel(&calls), boardsMsg{urls: BoardURLs{Mac: "http://127.0.0.1:9999/"}})
 	inTodo, _ := key(m, "n")
 	if !inTodo.needMode {
 		t.Fatal("n: not in TO DO")
 	}
-	for _, m := range []Model{m, inTodo} {
+	openedAsk, _ := key(inTodo, "enter")
+	if !openedAsk.needOpen {
+		t.Fatal("enter did not open the ask")
+	}
+	for _, m := range []Model{m, inTodo, openedAsk} {
 		_, cmd := key(m, "K")
 		if cmd == nil {
 			t.Fatal("K opened nothing")
 		}
 		cmd()
 	}
-	m.boardURLs.Mac, m.boardsErr = "", errors.New("lookup")
+	m = withBoards(m, boardsMsg{err: errors.New("lookup")})
 	_, cmd := key(m, "K")
 	cmd()
-	if want := []string{"http://127.0.0.1:9999/", "http://127.0.0.1:9999/", LocalBoard}; !slices.Equal(opened, want) {
+	if want := []string{"http://127.0.0.1:9999/", "http://127.0.0.1:9999/", "http://127.0.0.1:9999/", LocalBoard}; !slices.Equal(opened, want) {
 		t.Errorf("opened %q, want %q", opened, want)
 	}
-	m.boardsErr = nil
-	if _, cmd = key(m, "K"); cmd != nil || len(opened) != 3 {
-		t.Errorf("Mac off: cmd %v, opened %q", cmd != nil, opened)
+}
+
+func TestNeedsAskBoardHints(t *testing.T) {
+	var calls []answerCall
+	m := needsModel(&calls)
+	m.snap.width = 90
+	m, _ = key(m, "n")
+	if got, want := ansi.Strip(m.needsHint()), " j/k ⏎ options · b board · space open · B popup · K web · esc leave"; got != want {
+		t.Errorf("ask hint = %q, want %q", got, want)
+	}
+	m, _ = key(m, "enter")
+	if got, want := ansi.Strip(m.needsHint()), " 1-9 answer · esc back"; got != want {
+		t.Errorf("opened ask hint = %q, want %q", got, want)
 	}
 }
 
