@@ -135,7 +135,7 @@ func TestTodoBoardColumns(t *testing.T) {
 		t.Fatalf("❌ the fixture misses a column: %v need %d", want, need)
 	}
 
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "board", "--client", "none")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "board", "--client", "none")
 	view := s.T("display", "-t", "=boss-a:2", "-p", "#{pane_id}")
 	capture := func() string { return s.T("capture-pane", "-p", "-t", view) }
 	waitFor(t, "the board drawn", func() bool { return strings.Contains(capture(), "Done") && strings.Contains(capture(), "need you") })
@@ -217,7 +217,7 @@ func TestTodoBoardFollowsServe(t *testing.T) {
 			t.Fatalf("❌ add %q: %v %s", text, err, out)
 		}
 	}
-	url := startServe(t, s, "TMUX_PANE=", "CLAUDECODE=")
+	url, page := startServe(t, s, "TMUX_PANE=", "CLAUDECODE=")
 	post := func(path, body string) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, url+path, strings.NewReader(body))
@@ -225,7 +225,7 @@ func TestTodoBoardFollowsServe(t *testing.T) {
 			t.Fatal(err)
 		}
 		req.Header.Set("X-Dev-Page", "1")
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := page.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -234,7 +234,7 @@ func TestTodoBoardFollowsServe(t *testing.T) {
 			t.Fatalf("❌ POST %s %s: %d %s", path, body, resp.StatusCode, data)
 		}
 	}
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "board", "--client", "none")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "board", "--client", "none")
 	view := s.T("display", "-t", "=boss-a:2", "-p", "#{pane_id}")
 	capture := func() string { return s.T("capture-pane", "-p", "-t", view) }
 	waitFor(t, "the board drawn", func() bool { return len(popupColumns(capture())["todo"]) == 3 })
@@ -321,7 +321,7 @@ func TestTodoBoardReopen(t *testing.T) {
 		t.Fatalf("❌ before: items %+v finished %+v: want #1 finished only", items, finished)
 	}
 
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "board", "--client", "none")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "board", "--client", "none")
 	view := s.T("display", "-t", "=boss-a:2", "-p", "#{pane_id}")
 	capture := func() string { return s.T("capture-pane", "-p", "-t", view) }
 	waitFor(t, "the board drawn", func() bool { return slices.Contains(popupColumns(capture())["done"], "a#1") })
@@ -392,7 +392,7 @@ func TestTodoBoardDoing(t *testing.T) {
 		return lists[0].Items[0]
 	}
 
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "board", "--client", "none")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "board", "--client", "none")
 	view := s.T("display", "-t", "=boss-a:2", "-p", "#{pane_id}")
 	capture := func() string { return s.T("capture-pane", "-p", "-t", view) }
 	waitFor(t, "the board drawn", func() bool { return slices.Contains(popupColumns(capture())["todo"], "a#1") })

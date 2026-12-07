@@ -11,7 +11,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// The user's doing refuses a Claude Code session (not a board's button), no --question, --boss, a bad number, a
+// The user's doing refuses an agent's session, no --question, --boss, a bad number, a
 // doing line with --stop and two lines before reaching tmux; the boss's refuses two lines too.
 func TestTodoDoingRefused(t *testing.T) {
 	todoEnv(t)
@@ -29,7 +29,7 @@ func TestTodoDoingRefused(t *testing.T) {
 		{"", []string{"todo", "doing", "boss-dev", "1", "on it", "--stop", "--question", "a"}, "--stop takes no doing line"},
 		{"1", []string{"todo", "doing", "1", "on", "it"}, "one doing line: quote it"},
 		{"1", []string{"todo", "doing", "1", "on it", "--stop"}, "--stop takes no doing line"},
-		{"", []string{"todo", "doing", "1", "--question", "a"}, "--question, --from-board and --seen are the user's form"},
+		{"", []string{"todo", "doing", "1", "--question", "a"}, "--question and --seen are the user's form"},
 	} {
 		t.Setenv("CLAUDECODE", tt.claude)
 		if _, _, err := execute(t, "", tt.args...); err == nil || !strings.Contains(err.Error(), tt.want) {

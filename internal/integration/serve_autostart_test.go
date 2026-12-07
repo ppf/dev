@@ -81,12 +81,12 @@ func TestBossStartsServe(t *testing.T) {
 		"0 boss-hq\n⚠ dev serve: launchd agent installed but not answering: launchctl kickstart gui/"+strconv.Itoa(os.Getuid())+"/dev.serve (not loaded: launchctl bootstrap gui/"+strconv.Itoa(os.Getuid())+" \""+filepath.Join(home, "Library/LaunchAgents/dev.serve.plist")+"\")\n0")
 
 	out, errOut = run(env, "boss", "hq", "--background")
-	check(t, "started", out+errOut, "0 boss-hq\ndev serve started: http://"+addr+"/ (this Mac only, no pairing needed)\n")
+	check(t, "started", out+errOut, "0 boss-hq\ndev serve started: http://"+addr+"/ (this Mac only; pair a browser: dev serve pair)\n")
 	first := pids()
 	if len(first) != 1 || !health() {
 		t.Fatalf("serve %v, health %v", first, health())
 	}
-	for site, want := range map[string]int{"": http.StatusOK, "cross-site": http.StatusForbidden} { // what the started line promises
+	for site, want := range map[string]int{"": http.StatusUnauthorized, "cross-site": http.StatusForbidden} { // whoever started it
 		req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/v1/board", nil)
 		if site != "" {
 			req.Header.Set("Sec-Fetch-Site", site)

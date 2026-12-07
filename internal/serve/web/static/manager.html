@@ -90,7 +90,7 @@
       <div class="center-lane">
         <section id="pair-card" class="pair-card" hidden aria-label="Pair device">
           <h2>Pair this browser for Manager access</h2>
-          <p class="hint">Run <code>dev serve pair --local --scope all</code> on your Mac (or <code>dev serve pair --scope all</code> over Tailscale) and enter the 8-digit code.</p>
+          <p class="hint">Run <code>dev serve pair --scope all</code> in a terminal on your Mac and enter the 8-digit code.</p>
           <form id="pair-form" class="pair-form">
             <label class="field">
               <span>Pairing code</span>
@@ -142,6 +142,7 @@
   </div>
 </div>
 
+<script src="device.js"></script>
 <script src="markdown.js"></script>
 <script src="manager.js"></script>
 </body>

@@ -89,7 +89,7 @@ func TestServeAnswerDone(t *testing.T) {
 	must([]string{"TMUX_PANE=" + paneB, "CLAUDECODE=1"}, "todo", "ask", "Ship it?", "--option", "Yes")
 	must([]string{"TMUX_PANE=" + paneB, "CLAUDECODE=1"}, "todo", "add", "--no-details", "Write the notes")
 	user := []string{"TMUX_PANE=", "CLAUDECODE="}
-	url := startServe(t, s, user...)
+	url, browser := startServe(t, s, user...)
 
 	post := func(path, body string, page bool, origin ...string) (int, string) {
 		t.Helper()
@@ -103,7 +103,7 @@ func TestServeAnswerDone(t *testing.T) {
 		for _, o := range origin {
 			req.Header.Set("Origin", o)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := browser.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -123,7 +123,7 @@ func TestServeAnswerDone(t *testing.T) {
 		if etag != "" {
 			req.Header.Set("If-None-Match", etag)
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := browser.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -179,9 +179,22 @@ func TestServeAnswerDone(t *testing.T) {
 			t.Errorf("❌ %s: %d %s, want 409 with one of %q", name, code, body, want)
 		}
 	}
-	// On loopback no pairing: another site's answer or tick is refused instead, and nothing changes
+	// An unpaired program's answer or tick is refused, and another site's in a paired browser; nothing changes
 	_, etag, _ := board("")
 	for _, path := range []string{"v1/answer", "v1/done"} {
+		req, err := http.NewRequest(http.MethodPost, url+path, strings.NewReader(`{"boss":"boss-a","id":3,"question":"Read the plan","option":"x","text":"Read the plan"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Dev-Page", "1")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("❌ %s unpaired: %d, want 401", path, resp.StatusCode)
+		}
 		if code, body := post(path, `{"boss":"boss-a","id":3,"question":"Read the plan","option":"x","text":"Read the plan"}`, true, "https://evil.example"); code != http.StatusForbidden {
 			t.Errorf("❌ %s from another site: %d %s, want 403", path, code, body)
 		}

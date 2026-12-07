@@ -88,7 +88,7 @@ func TestAutoServeStarts(t *testing.T) {
 	if !slices.Equal(f.env, []string{"PATH=/bin", "TMUX=/private/tmp/tmux-501/default,0,-1"}) {
 		t.Fatalf("env %q: want PATH and the boss's socket only", f.env)
 	}
-	if got := out.String(); got != "dev serve started: http://127.0.0.1:18417/ (this Mac only, no pairing needed)\n" {
+	if got := out.String(); got != "dev serve started: http://127.0.0.1:18417/ (this Mac only; pair a browser: dev serve pair)\n" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -155,7 +155,7 @@ func TestAutoServePrivateUnreadable(t *testing.T) {
 func TestAutoServeMapped(t *testing.T) {
 	f := &fakeStart{runs: 1, at: "127.0.0.1:18417", envValue: map[string]string{"DEV_SERVE_ADDR": "[::ffff:127.0.0.1]:18417"}}
 	var out bytes.Buffer
-	if err := f.starter(t).ensure(&out); err != nil || out.String() != "dev serve started: http://127.0.0.1:18417/ (this Mac only, no pairing needed)\n" {
+	if err := f.starter(t).ensure(&out); err != nil || out.String() != "dev serve started: http://127.0.0.1:18417/ (this Mac only; pair a browser: dev serve pair)\n" {
 		t.Fatalf("got %v %q", err, out.String())
 	}
 }
@@ -186,7 +186,7 @@ func TestAutoServeTwo(t *testing.T) {
 	}
 	out.Reset()
 	if err := s.ensure(&out); err != nil || len(f.spawned) != 1 || calls < 3 ||
-		out.String() != "dev serve started: http://127.0.0.1:18417/ (this Mac only, no pairing needed)\n" {
+		out.String() != "dev serve started: http://127.0.0.1:18417/ (this Mac only; pair a browser: dev serve pair)\n" {
 		t.Fatalf("start beside a hand-run one: err %v, out %q, calls %d", err, out.String(), calls)
 	}
 }
@@ -527,7 +527,7 @@ func TestAutoServeBesideTailnet(t *testing.T) {
 			return append(slices.Clone(first), own), nil
 		}
 		var out bytes.Buffer
-		if err := s.ensure(&out); err != nil || len(f.spawned) != 1 || out.String() != "dev serve started: http://127.0.0.1:8417/ (this Mac only, no pairing needed)\n" {
+		if err := s.ensure(&out); err != nil || len(f.spawned) != 1 || out.String() != "dev serve started: http://127.0.0.1:8417/ (this Mac only; pair a browser: dev serve pair)\n" {
 			t.Errorf("%s: err %v, out %q, spawned %q", name, err, out.String(), f.spawned)
 		}
 	}

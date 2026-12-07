@@ -7,11 +7,14 @@ type Run = EngineInterface['process']['run']
 /** A tmux boss session's name without its `boss-` prefix, the project. */
 export const projectOf = (boss: string) => boss.replace(/^boss-/, '')
 
-/** The `dev todo answer` argv a board button runs: `--from-board` is the way past the Claude Code refusal (the board runs inside one), `--question` guards a reused item number, `--` keeps a label starting with `-` an argument. */
-export const answerArgv = (bin: string, it: FleetItem, option: string) => [bin, 'todo', 'answer', '--from-board', '--question', it.text, '--', it.boss, String(it.id), option]
+/** How a button runs `dev` for the person's click: the board runs inside a Claude session, whose mark dev refuses (`agent.InAgent`), so the child gets it empty. */
+export const asPerson = { env: { CLAUDECODE: '', DEV_AGENT: '' } }
+
+/** The `dev todo answer` argv a board button runs (`asPerson`): `--question` guards a reused item number, `--` keeps a label starting with `-` an argument. */
+export const answerArgv = (bin: string, it: FleetItem, option: string) => [bin, 'todo', 'answer', '--question', it.text, '--', it.boss, String(it.id), option]
 
 /** The `dev todo start` argv the Start button runs, guarded as `answerArgv` is. */
-export const startArgv = (bin: string, it: FleetItem) => [bin, 'todo', 'start', '--from-board', '--question', it.text, '--', it.boss, String(it.id)]
+export const startArgv = (bin: string, it: FleetItem) => [bin, 'todo', 'start', '--question', it.text, '--', it.boss, String(it.id)]
 
 const readJson = async (run: Run, argv: string[]): Promise<unknown> => {
   const ran = await run(argv, { timeoutMs: 10_000 })
