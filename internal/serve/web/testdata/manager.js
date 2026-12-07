@@ -124,5 +124,16 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const copyBtn = feedKids[2].children[1].children.find(c => c.tag === 'button');
   await copyBtn.on.click({ currentTarget: copyBtn });
   check('copy button copies original raw text', ctx.navigator.clipboard.copied === rawMgr);
+
+  const shown = [...feedKids];
+  const same = () => shown.every((n, i) => els['feed'].children[i] === n);
+  run(`renderFeed(false);`);
+  check('no news: the feed is not redrawn', els['feed'].children.length === 3 && same());
+  run(`mergeFeedMessages([{ id: 'm2', role: 'assistant', text: 'next' }]); renderFeed(false);`);
+  check('a new message is added, the others stay', els['feed'].children.length === 4 && same());
+  run(`mergeFeedMessages([{ id: 'm3', role: 'assistant', text: 'fresh' }], true); renderFeed(false);`);
+  check('a replaced feed is redrawn', els['feed'].children.length === 1 && textOf(els['feed'].children[0]).includes('fresh'));
+  run(`mergeFeedMessages([], true); renderFeed(false); renderFeed(false);`);
+  check('an emptied feed shows one quiet line', els['feed'].children.length === 1);
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

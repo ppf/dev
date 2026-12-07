@@ -129,6 +129,9 @@ func TestManagerRouteAndAssets(t *testing.T) {
 		t.Fatalf("GET /manager Content-Type = %q", res.Header.Get("Content-Type"))
 	}
 	html := string(body)
+	if md, page := strings.Index(html, `<script src="markdown.js">`), strings.Index(html, `<script src="manager.js">`); md < 0 || page < md {
+		t.Errorf("GET /manager loads markdown.js at %d, manager.js at %d, want markdown.js first", md, page)
+	}
 	for _, wantID := range []string{`id="state-pill"`, `id="dialogs-list"`, `id="questions-list"`, `id="feed"`, `id="composer"`, `id="pair-card"`, `id="board-toggle"`, `id="board-pane"`, `id="board-frame"`} {
 		if !strings.Contains(html, wantID) {
 			t.Errorf("GET /manager missing %s", wantID)

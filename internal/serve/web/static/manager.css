@@ -364,21 +364,19 @@ code, pre { font-family: var(--f-mono); }
 }
 .msg-prose > :first-child { margin-top: 0; }
 .msg-prose > :last-child { margin-bottom: 0; }
-.msg-prose p { margin: 0.6em 0; }
+.msg-prose p { margin: 0.6em 0; white-space: pre-wrap; }
 .msg-prose h1, .msg-prose h2, .msg-prose h3,
 .msg-prose h4, .msg-prose h5, .msg-prose h6 {
   font-family: var(--f-head);
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.3;
   margin: 1.1em 0 0.45em;
   color: var(--ink);
 }
-.msg-prose h1 { font-size: 1.3em; }
-.msg-prose h2 { font-size: 1.16em; }
-.msg-prose h3 { font-size: 1.06em; }
-.msg-prose h4, .msg-prose h5, .msg-prose h6 { font-size: 1em; }
-.msg-prose strong { font-weight: 650; color: var(--ink); }
-.msg-prose em { font-style: italic; }
+/* No larger than the page's title */
+.msg-prose h1, .msg-prose h2 { font-size: 16px; }
+.msg-prose h3, .msg-prose h4, .msg-prose h5, .msg-prose h6 { font-size: 1em; }
+.msg-prose strong { font-weight: 600; color: var(--ink); }
 .msg-prose del { color: var(--meta); }
 .msg-prose a {
   color: var(--act);
@@ -393,6 +391,8 @@ code, pre { font-family: var(--f-mono); }
   border-radius: 5px;
   background: var(--well);
   border: 1px solid var(--edge);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
   overflow-wrap: anywhere;
 }
 .msg-prose .md-code-wrap {
@@ -405,7 +405,6 @@ code, pre { font-family: var(--f-mono); }
 }
 .msg-prose .md-code-lang {
   padding: 5px 12px;
-  font-family: var(--f-mono);
   font-size: 11px;
   color: var(--meta);
   border-bottom: 1px solid var(--edge);
@@ -431,6 +430,7 @@ code, pre { font-family: var(--f-mono); }
   margin: 0.55em 0;
   padding-left: 1.45em;
 }
+.msg-prose .md-wide-numbers { padding-left: 2.8em; }
 .msg-prose li { margin: 0.22em 0; }
 .msg-prose li > p { margin: 0; }
 .msg-prose li > p + p { margin-top: 0.45em; }
@@ -459,25 +459,26 @@ code, pre { font-family: var(--f-mono); }
 }
 .msg-prose table {
   border-collapse: collapse;
-  width: max-content;
-  min-width: 100%;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   line-height: 1.45;
 }
 .msg-prose th, .msg-prose td {
+  min-width: 7em;
   padding: 7px 11px;
   text-align: left;
-  border-bottom: 1px solid var(--edge);
   vertical-align: top;
   overflow-wrap: normal;
 }
+.msg-prose tbody tr { border-top: 1px solid var(--edge); }
+.msg-prose td .md-inline-code { overflow-wrap: normal; }
 .msg-prose th {
   font-weight: 600;
   background: var(--sidebar);
   color: var(--ink);
   white-space: nowrap;
 }
-.msg-prose tr:last-child td { border-bottom: 0; }
 .msg-prose .md-align-center { text-align: center; }
 .msg-prose .md-align-right { text-align: right; }
 .msg-prose .md-align-left { text-align: left; }
