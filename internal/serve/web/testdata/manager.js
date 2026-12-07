@@ -26,8 +26,9 @@ const els = {};
 let code = 'wrong'; // what /v1/pair makes of it: 'wrong', 'down', 'default' or 'all' scopes
 let dialogsStatus = 403, dialogsBody = { error: 'session lacks "dialogs" scope: re-pair with dev serve pair --scope all' };
 const ctx = {
-  console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, AbortController,
+  console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, URL, AbortController,
   encodeURIComponent, setTimeout, clearTimeout, setInterval: () => 0,
+  navigator: { clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   document: {
     visibilityState: 'visible', activeElement: null,
     getElementById: id => els[id] ||= node(),
@@ -59,6 +60,7 @@ const ctx = {
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
 vm.createContext(ctx);
+vm.runInContext(fs.readFileSync(path.join(process.argv[2], 'markdown.js'), 'utf8'), ctx, { filename: 'markdown.js' });
 vm.runInContext(fs.readFileSync(path.join(process.argv[2], 'manager.js'), 'utf8'), ctx, { filename: 'manager.js' });
 const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 20));
@@ -104,5 +106,23 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   check('200 empty dialogs shows no notice', els['dialogs-list'].children.length === 0);
   check('200 empty dialogs restores inbox-empty when no messages', els['inbox-empty'].hidden === false);
+
+  // Manager messages render formatted markdown, Copy keeps raw text, user and inbox_pill stay plain text
+  const rawMgr = 'See **bold** and [docs](https://example.com/a)\n\n| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const rawUser = '**not bold** from user';
+  const rawInbox = '**not bold** inbox note';
+  run(`mergeFeedMessages(${JSON.stringify([
+    { id: 'u1', role: 'user', text: rawUser, timestamp: 1700000000 },
+    { id: 'i1', kind: 'inbox_pill', text: rawInbox, timestamp: 1700000001 },
+    { id: 'm1', role: 'assistant', text: rawMgr, timestamp: 1700000002 },
+  ])}, true); renderFeed(false);`);
+  const feedKids = els['feed'].children;
+  const hasTag = (n, tag) => !!n && typeof n === 'object' && (n.tag === tag || (n.children || []).some(c => hasTag(c, tag)));
+  check('user message stays plain text', !hasTag(feedKids[0], 'strong') && textOf(feedKids[0]).includes(rawUser));
+  check('inbox_pill stays plain text', !hasTag(feedKids[1], 'strong') && textOf(feedKids[1]).includes(rawInbox));
+  check('manager message formats strong, link, table', hasTag(feedKids[2], 'strong') && hasTag(feedKids[2], 'a') && hasTag(feedKids[2], 'table'));
+  const copyBtn = feedKids[2].children[1].children.find(c => c.tag === 'button');
+  await copyBtn.on.click({ currentTarget: copyBtn });
+  check('copy button copies original raw text', ctx.navigator.clipboard.copied === rawMgr);
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

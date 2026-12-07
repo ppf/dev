@@ -439,7 +439,7 @@ function renderFeed(scrollToBottom = false) {
     }
     const meta = [m.role === 'system' ? 'System' : 'Manager', formatTime(m.timestamp), m.tool_summary || ''].filter(Boolean).join(' · ');
     feed.append(el('article', { class: 'msg-row manager' },
-      el('div', { class: 'msg-prose' }, m.text),
+      el('div', { class: 'msg-prose' }, renderMarkdown(m.text, el)),
       el('div', { class: 'msg-foot' },
         el('span', null, meta),
         el('button', {

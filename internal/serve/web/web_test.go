@@ -139,6 +139,7 @@ func TestManagerRouteAndAssets(t *testing.T) {
 		typ  string
 	}{
 		{"/manager.css", "text/css; charset=utf-8"},
+		{"/markdown.js", "text/javascript; charset=utf-8"},
 		{"/manager.js", "text/javascript; charset=utf-8"},
 	} {
 		ar, err := http.Get(srv.URL + asset.path)
