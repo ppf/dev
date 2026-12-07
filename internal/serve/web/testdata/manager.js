@@ -134,7 +134,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run(`mergeFeedMessages([{ id: 'm3', role: 'assistant', text: 'fresh' }], true); renderFeed(false);`);
   check('a replaced feed is redrawn', els['feed'].children.length === 1 && textOf(els['feed'].children[0]).includes('fresh'));
   run(`mergeFeedMessages([], true); renderFeed(false); renderFeed(false);`);
-  check('an emptied feed shows one quiet line', els['feed'].children.length === 1);
+  check('an emptied feed shows one quiet line', els['feed'].children.length === 1 && textOf(els['feed']).includes('No Manager transcript messages'));
+  run(`ui.managerState.state = 'working'; renderFeed(false);`);
+  check('no message yet: says that the manager works', els['feed'].children.length === 1 && textOf(els['feed']).includes('The Manager is working'));
+  run(`mergeFeedMessages([{ id: 'm4', role: 'manager', text: 'first', tool_summary: '1 tool call' }]); renderFeed(false);`);
+  check('the first message takes its place', els['feed'].children.length === 1 && /first.*1 tool call/.test(textOf(els['feed'])));
 
   ctx.boardDenied = true;
   await run('refreshAll(false)');

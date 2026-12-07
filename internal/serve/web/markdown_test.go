@@ -1,7 +1,9 @@
 package web
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -46,6 +48,7 @@ function findAll(n, tag) {
   walk(n, x => { if (x.tag === tag) out.push(x); });
   return out;
 }
+const html = n => Array.isArray(n) ? n.map(html).join('') : typeof n === 'string' ? n : '<' + n.tag + '>' + html(n.children) + '</' + n.tag + '>';
 const ok = (name, cond) => { if (!cond) console.log('FAIL: ' + name); };
 const eq = (name, got, want) => {
   if (JSON.stringify(got) !== JSON.stringify(want)) console.log('FAIL: ' + name + ': got ' + JSON.stringify(got) + ', want ' + JSON.stringify(want));
@@ -296,7 +299,6 @@ for (const s of [
   eq('look-alike is one paragraph: ' + s, dom.map(n => n.tag + n.children.length), ['p1']);
 }
 // Marks beside a slash, in each other and after an escape
-const html = n => Array.isArray(n) ? n.map(html).join('') : typeof n === 'string' ? n : '<' + n.tag + '>' + html(n.children) + '</' + n.tag + '>';
 for (const [md, want] of [
   ['**web**/**api**, then **merge**', '<strong>web</strong>/<strong>api</strong>, then <strong>merge</strong>'],
   ['**web**/api 12/**15** *yes*/*no*', '<strong>web</strong>/api 12/<strong>15</strong> <em>yes</em>/<em>no</em>'],
@@ -365,7 +367,8 @@ eq('Polish ending after bold', textOf(findAll(renderMarkdown('**worker**ów i **
     images: r('!['), imageLinks: r('![a]('), brackets: r('['), nestedBrackets: r('[', half) + r(']', half), openLinks: r('[a]('),
     urlParens: 'https://e.com/' + r(')', N - 20), urlBrackets: 'https://e.com/' + r(']', N - 20), badUrls: r('(https://('),
     headingSpaces: '# a' + r(' ', N - 10) + 'b', headingHashes: '# a' + r(' #', N - 10) + 'b', blankLines: '- a\n' + r('\n', N - 10) + '  b',
-    stars: r('*'), openStars: r('**word '), mixedMarks: r('*a _b ~~c **d __e '), slashStars: r('**/ ', N - 10) + 'x/**',
+    stars: 'a ' + r('*', N - 10), starsAround: 'a' + r('*', half - 10) + 'b' + r('*', half - 10) + 'c', starRuns: r('***a** b* '), nestedStars: r('*a ', half) + r('a* ', half), nestedBold: r('**a ', half) + r('a** ', half),
+    crossed: r('*a _b ', half) + r('c* d_ ', half), lonelyCloses: r('**a ', half) + r('b* c_ ', half), inWords: r('a**b c '), openStars: r('**word '), mixedMarks: r('*a _b ~~c **d __e '), slashStars: r('**/ ', N - 10) + 'x/**',
     ticks: r(BT + 'a '), tickRuns, deepQuote: r('> '), deepList: Array.from({ length: 400 }, (_, i) => ' '.repeat(i) + '- x').join('\n'),
     cells: '|a|b|\n|-|-|\n' + r('|1|2|\n', N - 20), wideHead: r('|a', 33000) + '\n' + r('|-', 33000) + '\n' + r('|a\n', 32000),
   })) {
@@ -377,6 +380,93 @@ eq('Polish ending after bold', textOf(findAll(renderMarkdown('**worker**ów i **
   }
   const long = r('**a** ', MD_MAX_CHARS + 6);
   eq('a longer message is plain text', renderMarkdown(long, el).map(n => [n.tag, textOf(n) === long]), [['p', true]]);
+}
+`)
+}
+
+func TestMarkdownEmphasis(t *testing.T) {
+	spec, err := os.ReadFile(filepath.Join("testdata", "emphasis.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runMarkdown(t, "const spec = "+string(spec)+`;
+eq('spec examples', spec.same.length + spec.own.length, 129);
+for (const [n, md, want] of [...spec.same, ...spec.own]) eq('CommonMark example ' + n + ' ' + md, html(renderMarkdown(md, el)), want);
+
+// A lone mark never takes the mark of real bold or italic text in the same paragraph, item or cell
+for (const [md, want] of [
+  ['f(**kwargs) does **this** now', 'f(**kwargs) does <strong>this</strong> now'],
+  ['f(**a,**b) and **Codex:** ok', 'f(**a,**b) and <strong>Codex:</strong> ok'],
+  ['**key=**value and **bold** x', '**key=**value and <strong>bold</strong> x'],
+  ['*args and *this* now, **kwargs and **that**', '*args and <em>this</em> now, **kwargs and <strong>that</strong>'],
+  ['**bold** then f(**kwargs), *it* then *args', '<strong>bold</strong> then f(**kwargs), <em>it</em> then *args'],
+  ['cmd/*.go and *it*, dev-* and **b**, 5*3*2 is *30*', 'cmd/*.go and <em>it</em>, dev-* and <strong>b</strong>, 5*3*2 is <em>30</em>'],
+  ['x**2 + y**2 is **z**, src/**/*_test.go is **all**', 'x**2 + y**2 is <strong>z</strong>, src/**/*_test.go is <strong>all</strong>'],
+  ['_private and _it_, snake_case and __b__', '_private and <em>it</em>, snake_case and <strong>b</strong>'],
+  ['~~old and ~~gone~~ **b**', '~~old and <del>gone</del> <strong>b</strong>'],
+  ['**see https://e.test/a** and *https://e.test/b_c*.', '<strong>see <a>https://e.test/a</a></strong> and <em><a>https://e.test/b_c</a></em>.'],
+  ['**bad https://u@e.test/a** x', '<strong>bad https://u@e.test/a</strong> x'],
+  // A lone mark inside bold, and a word's ending after bold code
+  ['**delete build/* files** now, **char* p and int* q**', '<strong>delete build/* files</strong> now, <strong>char* p and int* q</strong>'],
+  ['use **kwargs or log* here, *pre-* and *post-*', 'use **kwargs or log* here, <em>pre-</em> and <em>post-</em>'],
+  ['**' + BT + 'worker' + BT + '**ów', '<strong><code>worker</code></strong>ów'],
+  // Addresses in marks
+  ['_https://e.test/a_ and ~~https://e.test/b~~ x', '<em><a>https://e.test/a</a></em> and <del><a>https://e.test/b</a></del> x'],
+  ['**https://e.test/a**(note), **https://e.test/12**ów', '<strong><a>https://e.test/a</a></strong>(note), <strong><a>https://e.test/12</a></strong>ów'],
+  ['**https://e.test/a**,**https://e.test/b**', '<strong><a>https://e.test/a</a></strong>,<strong><a>https://e.test/b</a></strong>'],
+  ['https://e.test/foo_ x **https://e.test/*/a_b** y', '<a>https://e.test/foo_</a> x <strong><a>https://e.test/*/a_b</a></strong> y'],
+  ['**See _private at https://e.test** x', '<strong>See _private at <a>https://e.test</a></strong> x'],
+  ['foo**bar is at https://e.test/?q=a**b', 'foo**bar is at <a>https://e.test/?q=a**b</a>'],
+  // A failed search for one kind of mark doesn't hide openings from another kind
+  ['*a_ b* c', '<em>a_ b</em> c'],
+  ['**/a b**/ c** d', '<strong>/a b**/ c</strong> d'],
+  ['**/a/** b** c', '<strong>/a/** b</strong> c'],
+  ['*"**:*,', '<em>"**:</em>,'],
+  ['__._*_', '__._*_'],
+  ['a )_b-__.__', 'a )<em>b-__.</em>_'],
+  ['a **.a*_****', 'a <strong>.a*_</strong>**'],
+  // An emoji is a symbol
+  ['✅_done_ and 🚨**"x"** now', '✅<em>done</em> and 🚨<strong>"x"</strong> now'],
+  ['**Uwaga!**🚨 x', '<strong>Uwaga!</strong>🚨 x'],
+  // Paths, sums and names that have a partner
+  ['cmd/*a* x, a.*b* c, 2**n** and 10**k**', 'cmd/*a* x, a.*b* c, 2**n** and 10**k**'],
+  ['(x)**2** y, a[0]**2** y', '(x)**2** y, a[0]**2** y'],
+  ['*a src/*/x b* c', '<em>a src/*/x b</em> c'],
+  ['*a*/*b* and x*/*c*', '<em>a</em>/<em>b</em> and x*/*c*'],
+  ['a/**"b"** a/**(c)** a/**_d_**', 'a/<strong>"b"</strong> a/<strong>(c)</strong> a/<strong><em>d</em></strong>'],
+  ['a/**' + BT + 'b' + BT + '** a/**[c]**', 'a/<strong><code>b</code></strong> a/<strong>[c]</strong>'],
+  ['__-v__ and __dev-__, *.go* and *-v*', '<strong>-v</strong> and <strong>dev-</strong>, *.go* and *-v*'],
+  // Strikethrough
+  ['~5 to 6~~ x, from ~~ a~~ b', '~5 to 6~~ x, from ~~ a~~ b'],
+  ['~~x ~~y~~~ z', '~~x <del>y</del>~ z'],
+  ['~~a b~~~~c', '<del>a b</del>~~c'],
+  ['*a***b* c', '<em>a</em>*<em>b</em> c'],
+  ['**a <script>x</script> *b* **c**', '**a <script>x</script> <em>b</em> <strong>c</strong>'],
+]) {
+  eq('in a paragraph: ' + md, html(renderMarkdown(md, el)), '<p>' + want + '</p>');
+  eq('in an item: ' + md, html(renderMarkdown('- ' + md, el)), '<ul><li><p>' + want + '</p></li></ul>');
+  eq('in a cell: ' + md, html(findAll(renderMarkdown('|a|b|\n|-|-|\n|' + md + '|**x**|', el), 'td')), '<td>' + want + '</td><td><strong>x</strong></td>');
+}
+
+// Each closing mark looks down the stack once, however many open marks it doesn't fit
+{
+  const fit = mdMarksFit;
+  let calls = 0;
+  mdMarksFit = (a, b) => { calls++; return fit(a, b); };
+  for (const [open, close] of [['_a ', 'b* '], ['x**a ', 'b** '], ['**/a ', 'b/** '], ['**a ', 'b* ']]) {
+    calls = 0;
+    renderMarkdown(open.repeat(2000) + close.repeat(2000), el);
+    ok(calls + ' looks for ' + open + close, calls > 0 && calls < 20000);
+  }
+  mdMarksFit = fit;
+}
+
+// Nesting has a limit; past it the marks stay as text
+{
+  const deep = '*a '.repeat(50) + 'b' + '* c'.repeat(50);
+  const dom = renderMarkdown(deep, el);
+  eq('deep emphasis keeps its words', textOf(dom).replace(/[*]/g, ''), deep.replace(/[*]/g, ''));
+  eq('deep emphasis stops at the limit', findAll(dom, 'em').length, MD_MAX_INLINE_DEPTH);
 }
 `)
 }
