@@ -1347,3 +1347,154 @@ func TestChangedAskKeepsEarlierPick(t *testing.T) {
 		t.Errorf("❌ reopened: %+v, %v, want no earlier pick", re, err)
 	}
 }
+
+func TestReplacedAddedStamp(t *testing.T) {
+	at := time.Date(2026, 11, 26, 12, 34, 59, 0, time.Local)
+	for _, delay := range []time.Duration{0, time.Hour} {
+		s := store(t)
+		id, err := s.Add(Item{Text: "first", Details: "details"}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := at.Add(delay)
+		for _, title := range []string{"second", "third"} {
+			if err := s.Replace(id, Item{Text: title}, now); err != nil {
+				t.Fatal(err)
+			}
+			l := read(t, s, now)
+			if got := l.startReminder(false, "just now", nil, now); !strings.Contains(got, title+" (added 2026-11-26 12:34)") {
+				t.Errorf("delay %v: got %q", delay, got)
+			}
+		}
+	}
+}
+
+func TestReplaceAskRenamed(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	id, err := s.Add(Item{Text: "Review (2 of 5)?", Options: []string{"Yes"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		text string
+		want bool
+	}{{"Review (3 of 5)?", false}, {"Send it?", true}} {
+		got, err := s.ReplaceAsk(id, Item{Text: tt.text}, now)
+		if err != nil || got != tt.want {
+			t.Errorf("replace %q: renamed %v, %v, want %v", tt.text, got, err, tt.want)
+		}
+	}
+}
+
+func TestRewrittenAskReusedNumber(t *testing.T) {
+	for _, prior := range []string{"clear", "answer"} {
+		t.Run(prior, func(t *testing.T) {
+			s := store(t)
+			now := time.Unix(1700000000, 0)
+			original := Item{Text: "Ship?", Options: []string{"Yes"}}
+			id, err := s.Add(original, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			picked := now.Add(time.Second)
+			now = now.Add(time.Minute)
+			if prior == "answer" {
+				if _, err := s.Answer(id, original.Text, "Yes", 0, now); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(time.Minute)
+			} else if err := s.Clear(now); err != nil {
+				t.Fatal(err)
+			}
+			reused, err := s.Add(original, now)
+			if err != nil || reused != id {
+				t.Fatalf("re-add got item %d, %v; want %d", reused, err, id)
+			}
+			if prior == "answer" {
+				picked = now.Add(time.Second)
+			}
+			now = now.Add(2 * time.Second)
+			if _, err := s.ReplaceAsk(id, Item{Text: "Ship tomorrow?"}, now); err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.AnswerPick(id, original.Text, "Yes", "Yes", ViaManager, picked.Unix(), now)
+			got := read(t, s, now).Items[0].Earlier
+			if prior == "answer" {
+				if !errors.As(err, new(Rewritten)) || got == nil || got.Pick != "Yes" {
+					t.Fatalf("new pick: %v, saved %+v", err, got)
+				}
+			} else if err == nil || errors.As(err, new(Rewritten)) || got != nil {
+				t.Fatalf("stale pick: %v, saved %+v", err, got)
+			}
+		})
+	}
+}
+
+func TestRewrittenRefusalReportsOnlySavedPick(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	id, err := s.Add(Item{Text: "Ship?", Options: []string{"Yes"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := now.Add(time.Minute)
+	if _, err := s.ReplaceAsk(id, Item{Text: "Ship tomorrow?"}, rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AnswerPick(id, "Ship?", "Yes", "Yes", ViaManager, now.Unix()+1, rewritten)
+	if !errors.As(err, new(*os.PathError)) || errors.As(err, new(Rewritten)) {
+		t.Fatalf("want write error without a claim that the pick was saved: %v", err)
+	}
+	if got := read(t, s, rewritten).Items[0].Earlier; got != nil {
+		t.Fatalf("unexpected saved pick: %+v", got)
+	}
+}
+
+// A list an older dev wrote, at its cap with the state note and with earlier questions without their times, loses nothing:
+// also one a still running older dev rewrote, dropping created and was_asked.
+func TestOlderDevList(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	var notes []string
+	for i := 1; i < MaxNotes; i++ {
+		notes = append(notes, fmt.Sprintf(`{"id":%d,"kind":"decided","text":"d%d","added":1699990000}`, i, i))
+	}
+	notes = append(notes, `{"id":12,"kind":"state","text":"hand-off","added":1699990000}`)
+	old := `{"items":[{"id":1,"text":"Now?","options":["Yes","No"],"added":1699999000,"was":["First?","Second?"],` +
+		`"earlier":{"question":"First?","pick":"No","at":1699999100}}],"next":2,"updated":1699999000,"notes":[` + strings.Join(notes, ",") + `],"next_note":13}`
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := read(t, s, now); len(l.Items) != 1 || l.Items[0].Earlier == nil || l.Items[0].Earlier.Pick != "No" {
+		t.Fatalf("read: %+v", l.Items)
+	}
+	if _, dropped, err := s.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now); err != nil || dropped != nil {
+		t.Fatalf("note at an older list's cap: dropped %+v, %v", dropped, err)
+	}
+	if got, err := s.Notes(now); err != nil || len(got) != MaxNotes+1 {
+		t.Fatalf("%d notes, %v, want all kept", len(got), err)
+	}
+	pick := func(question string) {
+		t.Helper()
+		_, err := s.AnswerPick(1, question, "Yes", "Yes", ViaManager, now.Unix(), now)
+		if e := read(t, s, now).Items[0].Earlier; !errors.As(err, new(Rewritten)) || e == nil || e.Question != question || e.Pick != "Yes" {
+			t.Errorf("pick of %q: %v, kept %+v", question, err, e)
+		}
+	}
+	pick("Second?")
+	if _, err := s.ReplaceAsk(1, Item{Text: "Later?"}, now); err != nil {
+		t.Fatal(err)
+	}
+	pick("First?")
+	pick("Now?")
+	if it := read(t, s, now).Items[0]; it.Created != 1699999000 {
+		t.Errorf("created %d, want the older list's added time", it.Created)
+	}
+}

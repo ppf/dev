@@ -59,7 +59,7 @@ func ensDir(anchor string) string {
 
 func ensSplit(t *testing.T, anchor string) string {
 	t.Helper()
-	cmd, err := PaneCommand()
+	cmd, err := PaneCommand("/app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +78,8 @@ func TestEnsurePaneCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := PaneCommand()
-	if want := "exec " + tmux.ShellJoin(exe, "sidebar"); err != nil || got != want {
+	got, err := PaneCommand("/a b")
+	if want := "cd '/a b' 2>/dev/null; exec " + tmux.ShellJoin(exe, "sidebar"); err != nil || got != want {
 		t.Errorf("PaneCommand = %q, %v; want %q", got, err, want)
 	}
 }

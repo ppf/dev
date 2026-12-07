@@ -39,7 +39,7 @@ Without <list>, print the lists this boss could take, newest change first, and w
 <list> is a dev boss's name (boss-dev) or a desktop app session's local_… id (8 or more
 characters of it do). Refused: this boss's own list, a dev boss or desktop app session still running (close it
 first), another project's list, the manager's or one of no known project (--any-project), a list moved or empty,
-over 12 notes together.`,
+over 12 notes together besides state.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if *boss != "" {

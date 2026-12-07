@@ -69,13 +69,13 @@ func displayRow[T any](c *tmux.Client, target string, vars ...string) (T, error)
 	return rows[0], nil
 }
 
-// PaneCommand is the shell command a sidebar pane runs: exec this binary's `sidebar`.
-func PaneCommand() (string, error) {
+// PaneCommand starts this binary's sidebar in dir even when tmux ignores -c, and where tmux put it when dir is gone.
+func PaneCommand(dir string) (string, error) {
 	cmd, err := selfCommand("sidebar")
 	if err != nil {
 		return "", err
 	}
-	return "exec " + cmd, nil
+	return "cd " + tmux.ShellJoin(dir) + " 2>/dev/null; exec " + cmd, nil
 }
 
 // Ensure shows target's sidebar unless sidebars are hidden (toggle-sidebar.sh <session>): it focuses
@@ -169,10 +169,6 @@ func ensureSidebar(c *tmux.Client, target string, from Origin, toggle bool) erro
 	if anchor == "" {
 		return fmt.Errorf("sidebar: session %s has no pane to put a sidebar next to", target)
 	}
-	cmd, err := PaneCommand()
-	if err != nil {
-		return err
-	}
 	width, err := StoredWidth(c)
 	if err != nil {
 		return err
@@ -182,6 +178,10 @@ func ensureSidebar(c *tmux.Client, target string, from Origin, toggle bool) erro
 	dir, err := displayRow[struct {
 		Path string `tmux:"pane_current_path"`
 	}](c, anchor, "#{pane_current_path}")
+	if err != nil {
+		return err
+	}
+	cmd, err := PaneCommand(dir.Path)
 	if err != nil {
 		return err
 	}

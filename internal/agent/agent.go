@@ -688,6 +688,12 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+// Marked is the shell line running cmd with MarkerEnv set for it alone: the shell's own is emptied first, as a tmux
+// server an agent started hands every pane its marker (export, not unset, is fish's too).
+func Marked(kind, cmd string) string {
+	return "export " + MarkerEnv + "= && " + MarkerEnv + "=" + kind + " " + cmd
+}
+
 // VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
 const VersionEnv = "DEV_BOSS_VERSION"
 

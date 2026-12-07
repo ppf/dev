@@ -67,7 +67,7 @@ esac`, "gh")
 		}
 	}
 
-	// A closed boss's list is checked and ticked by --boss; nothing else takes it, nor a live session that is no boss
+	// A closed boss's list is checked, ticked and added to by --boss; no ask goes on it, and a live session that is no boss is refused
 	writeFile(t, view, `{"state":"MERGED","mergedAt":"2026-01-01T00:00:00Z","closedAt":null,"reviewDecision":"APPROVED","statusCheckRollup":[]}`)
 	out = dev([]string{"TMUX_PANE="}, "todo", "check", "--boss", "boss-orbit")
 	if !strings.Contains(out, "1\t◌\tPR #412 open, CI pending\ton reviewers\t"+url+"\t⚠ PR #412 merged") {
@@ -83,7 +83,9 @@ esac`, "gh")
 			t.Errorf("❌ dev %s took it:\n%s", strings.Join(argv, " "), out)
 		}
 	}
-	fails("todo", "add", "--no-details", "--boss", "boss-orbit", "new")
+	out = dev([]string{"TMUX_PANE="}, "todo", "add", "--no-details", "--boss", "boss-orbit", "new")
+	check(t, "add to the closed list", out, "dev todo: boss-orbit is closed: its list was updated\nadded 3 · to do 2, 1 on others\n")
+	fails("todo", "ask", "--boss", "boss-orbit", "Ship it?", "--option", "Yes", "--details", "x")
 	fails("todo", "done", "--boss", "other", "1")
 	fails("todo", "done", "--boss", "boss-nope", "1")
 }

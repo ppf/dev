@@ -27,7 +27,7 @@ func newTodoStartCmd(boss *string) *cobra.Command {
 		Long: `Ask, as the user, for open item n on the list of dev boss session <boss> to be started, while it is a To do card
 (placed as dev todo --json places it) and no ask: the user's own, the boss's own parked one (--on boss), one whose
 worker is gone, or a closed boss's one on a session or its own. The boss's inbox gets "you were asked to start #<n> \"<text>\"", worded by whose it is, and it starts
-a worker on it and links it (dev todo add --replaces <n> --on <worker>), or does a parked one itself. A closed boss's
+a worker on it and links it (dev todo add --replaces <n> --on <worker>), or does a parked or small one itself. A closed boss's
 item goes to the manager, which reopens that boss; refused when no manager takes it (none runs, or its inbox is off), as
 for a live boss with its inbox off. The item reads starting (the user's own; the boss's own parked one idle, the others keep their word; In progress)
 until that --replaces (or a set), and dev todo --json marks it start_late after 10 minutes. A second start is refused

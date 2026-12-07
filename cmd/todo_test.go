@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -525,10 +526,10 @@ func TestTodoAskSimilar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := desk.Answer(5, "", "Yes", 0, time.Now()); err != nil {
+	if _, err := desk.Answer(5, "", "Yes", 0, time.Now().Add(-2*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if got := ask("Cyber: diagram LT v0.9.2 PDF wysłać?"); !strings.Contains(got, `#6 looks like ask #5 "Cyber: diagram LT v0.9.2 PDF na spotkanie?", answered "Yes" 0m ago`) {
+	if got := ask("Cyber: diagram LT v0.9.2 PDF wysłać?"); !regexp.MustCompile(`#6 looks like ask #5 "Cyber: diagram LT v0\.9\.2 PDF na spotkanie\?", answered "Yes" \d+s ago`).MatchString(got) {
 		t.Errorf("ask ticked seconds ago: %q", got)
 	}
 	s, err := todo.Desktop("local_boss")
@@ -1038,15 +1039,19 @@ func TestMarkAskedReopened(t *testing.T) {
 	}
 }
 
-func TestTodoNoteCapDrops(t *testing.T) {
+func TestTodoNoteCapKeepsState(t *testing.T) {
 	todoEnv(t)
 	run(t, "", "todo", "note", "state", "state 1")
 	for i := 2; i <= todo.MaxNotes; i++ {
 		run(t, "", "todo", "note", "said", "--until", "2099-01-01", fmt.Sprintf("said %d", i))
 	}
-	want := fmt.Sprintf("noted n%d\ndropped n1, at the cap: state state 1\n", todo.MaxNotes+1)
+	want := fmt.Sprintf("noted n%d\n", todo.MaxNotes+1)
 	if got := run(t, "", "todo", "note", "risk", "one more"); got != want {
 		t.Errorf("note at the cap = %q, want %q", got, want)
+	}
+	run(t, "", "todo", "note", "state", "updated")
+	if got := run(t, "", "todo", "note"); !strings.Contains(got, "state: updated") || strings.Contains(got, "state: state 1") {
+		t.Errorf("state was not rewritten: %s", got)
 	}
 }
 
@@ -1119,5 +1124,72 @@ func TestTodoCLIShape(t *testing.T) {
 	}
 	if help := run(t, "", "todo", "note", "decided", "--help"); !strings.Contains(help, "at most 200 characters") {
 		t.Errorf("note help lacks the limit: %q", help)
+	}
+}
+
+func TestTodoSimilarAfterRewrite(t *testing.T) {
+	todoEnv(t)
+	run(t, "", "todo", "ask", "Merge PR #377 into main now?", "--option", "Yes", "--details", "x")
+	run(t, "", "todo", "ask", "Send the draft?", "--option", "Yes", "--details", "x")
+	_, stderr, err := execute(t, "", "todo", "ask", "--replaces", "2", "Merge PR #377 into main today?")
+	if err != nil || !strings.Contains(stderr, "looks like open ask #1") || !strings.Contains(stderr, "tick the duplicate") {
+		t.Fatalf("rewrite warning: %q, %v", stderr, err)
+	}
+}
+
+func TestTodoSimilarNewestAnswer(t *testing.T) {
+	todoEnv(t)
+	s, err := todo.Desktop("local_boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1800000000, 0)
+	for _, text := range []string{"Merge PR #377 into main now?", "Merge PR #377 into main today?", "Merge PR #377 into main this evening?"} {
+		if _, err := s.Add(todo.Item{Text: text, Options: []string{"Yes"}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Answer(2, "", "Yes", 0, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Answer(1, "", "Yes", 0, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	hintSimilar(s, &out, 3, "asked", now.Add(5*time.Second))
+	if got := out.String(); !strings.Contains(got, `looks like ask #1 "Merge PR #377 into main now?", answered "Yes" 3s ago`) {
+		t.Errorf("want the last answer and its age, got %q", got)
+	}
+	// The later answered one is later on the list too
+	now = now.Add(time.Minute)
+	id, err := s.Add(todo.Item{Text: "Merge PR #377 into main tonight?", Options: []string{"Yes"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Answer(id, "", "Yes", 0, now); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	hintSimilar(s, &out, 3, "asked", now.Add(2*time.Second))
+	if got := out.String(); !strings.Contains(got, `looks like ask #4 "Merge PR #377 into main tonight?", answered "Yes" 2s ago`) {
+		t.Errorf("want the answer given seconds ago, not the finished one, got %q", got)
+	}
+}
+
+func TestPickForChangedHint(t *testing.T) {
+	for _, tt := range []struct {
+		line string
+		want bool
+	}{{"dev #6: Old?", false}, {"other #7: Old?", false}, {"dev #7: Old?", true}} {
+		for _, several := range []bool{false, true} {
+			p := &inbox.Prompt{Pick: true, Question: tt.line, Answer: "Yes"}
+			if several {
+				p.Asks = []inbox.Asked{{Question: tt.line, Answer: "Yes"}, {Question: "test #1: Other?", Answer: "No"}}
+			}
+			_, err := pickFor(p, "boss-dev", 7, "New?", false)
+			if err == nil || strings.Contains(err.Error(), asChanged) != tt.want {
+				t.Errorf("%s (several %v): got %v, want hint %v", tt.line, several, err, tt.want)
+			}
+		}
 	}
 }

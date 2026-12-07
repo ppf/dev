@@ -9,6 +9,9 @@ import (
 // TestMain points the state directory at a temp one: a coordinator's start writes its prompt there, never into
 // the live dev's.
 func TestMain(m *testing.M) {
+	if err := os.Unsetenv("DEV_PROOF"); err != nil {
+		panic(err)
+	}
 	dir, err := os.MkdirTemp("", "herd-state-")
 	if err == nil {
 		err = os.Setenv("XDG_STATE_HOME", dir)

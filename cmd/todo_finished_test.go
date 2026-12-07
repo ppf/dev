@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -129,6 +131,56 @@ func TestTodoClosedBossList(t *testing.T) {
 	if got := run(t, "", "todo", "--boss", "boss-shut", "--json"); !strings.Contains(got, `"text": "Left open"`) || !strings.Contains(got, `"status": "boss closed"`) {
 		t.Errorf("JSON: %q, want its item with status boss closed", got)
 	}
+	if err := s.Done([]int{1}, time.Now().Add(-30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("read finished list", func(t *testing.T) {
+		for _, flags := range [][]string{nil, {"--json"}} {
+			if got := run(t, "", append([]string{"todo", "--boss", "boss-shut"}, flags...)...); !strings.Contains(got, "Left open") {
+				t.Errorf("closed list with only finished items (%v): %q", flags, got)
+			}
+		}
+	})
+	t.Run("add to closed list", func(t *testing.T) {
+		_, stderr, err := execute(t, "", "todo", "add", "--boss", "boss-shut", "Added while closed", "--no-details")
+		if err != nil || !strings.Contains(stderr, "boss-shut is closed") {
+			t.Fatalf("add to closed boss: %q, %v", stderr, err)
+		}
+		if got := run(t, "", "todo", "--boss", "boss-shut"); !strings.Contains(got, "Added while closed") {
+			t.Errorf("closed list missing added item: %q", got)
+		}
+		// A linked worker stays linked by its name; another name is said to be unlinked; a person and the boss itself are taken
+		w := todo.Session{ID: "$9", Name: "fix-ci"}
+		id, err := s.Add(todo.Item{Text: "Fix CI", On: w.Name, Session: &w}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct {
+			args       []string
+			on, stderr string
+			linked     bool
+		}{
+			{[]string{"--replaces", strconv.Itoa(id), "--on", "Fix-CI", "Fix the CI"}, "fix-ci", "", true},
+			{[]string{"--replaces", strconv.Itoa(id), "--on", "$9", "Fix all of CI"}, "fix-ci", "", true},
+			{[]string{"--on", "fix-ci", "Other"}, "fix-ci", "on fix-ci: kept as a person's name", false},
+			{[]string{"--waiting-for", "Ana", "Review"}, "Ana", "", false},
+			{[]string{"--on", "boss-shut", "Own"}, todo.Boss, "", false},
+		} {
+			_, stderr, err := execute(t, "", append([]string{"todo", "add", "--boss", "boss-shut", "--details", "x"}, tt.args...)...)
+			if err != nil || !strings.Contains(stderr, tt.stderr) || strings.Contains(stderr, "kept as a person") != (tt.stderr != "") {
+				t.Fatalf("%v: %q, %v", tt.args, stderr, err)
+			}
+			l, err := s.Read(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := tt.args[len(tt.args)-1]
+			i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.Text == text })
+			if i < 0 || l.Items[i].On != tt.on || (l.Items[i].Session != nil) != tt.linked {
+				t.Errorf("%v: %+v, want on %s, linked %v", tt.args, l.Items, tt.on, tt.linked)
+			}
+		}
+	})
 	if _, _, err := execute(t, "", "todo", "--boss", "boss-nobody"); err == nil {
 		t.Error("a boss that never was: want the error")
 	}

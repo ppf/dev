@@ -91,3 +91,12 @@ func TestDecidedLine(t *testing.T) {
 		t.Errorf("line = %q, want %q", got, want)
 	}
 }
+
+func TestTodoSimilarAfterDeciding(t *testing.T) {
+	todoEnv(t)
+	run(t, "", "todo", "ask", "Merge PR #377 into main now?", "--option", "Yes", "--details", "x")
+	_, stderr, err := execute(t, "", "todo", "ask", "Merge PR #377 into main today?", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Checks passed")
+	if err != nil || !strings.Contains(stderr, "looks like open ask #1") || !strings.Contains(stderr, "dev todo done 1") {
+		t.Fatalf("decided warning: %q, %v", stderr, err)
+	}
+}
