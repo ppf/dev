@@ -1,0 +1,271 @@
+package selector
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+)
+
+const (
+	claudeLimitsFile = "claude-limits.json"
+	// claudeLimitsWait bounds the wait for another session's write: the status line waits on it, and runs again in seconds
+	claudeLimitsWait = 100 * time.Millisecond
+	fiveHours        = 5 * time.Hour
+	week             = 7 * 24 * time.Hour
+)
+
+// Window is one limit window's figure as its source gave it, for show only: picks go by its PoolQuota's own fields.
+type Window struct {
+	RemainingPct float64    `json:"remaining_pct"`
+	ResetAt      *time.Time `json:"reset_at,omitempty"` // nil: the window isn't running
+	At           time.Time  `json:"at"`                 // when it was read; Claude's: when it last changed
+	Source       string     `json:"source"`
+}
+
+// window sets q's window of the given length, when it is one shown.
+func (q *PoolQuota) window(length time.Duration, w Window) {
+	switch length.Round(time.Hour) { // a source may be a minute off
+	case fiveHours:
+		q.FiveHour = &w
+	case week:
+		q.Week = &w
+	}
+}
+
+func (q PoolQuota) stamped(at time.Time) PoolQuota {
+	for _, w := range []*Window{q.FiveHour, q.Week} {
+		if w != nil {
+			w.At = at
+		}
+	}
+	q.At = at
+	return q
+}
+
+// showing is q with the windows of from, the one a hit limit q names by its reset at 0.
+func (q PoolQuota) showing(from PoolQuota) PoolQuota {
+	out := func(w *Window) *Window {
+		if w == nil || !q.hit() || q.ResetUnknown || w.ResetAt == nil || !q.At.After(w.At) || q.ResetAt.Sub(*w.ResetAt).Abs() > time.Minute {
+			return w
+		}
+		return &Window{ResetAt: w.ResetAt, At: q.At, Source: q.Source}
+	}
+	q.FiveHour, q.Week = out(from.FiveHour), out(from.Week)
+	return q
+}
+
+// claudeAccount is the account's key in claudeLimitsFile, so two don't mix figures: its config directory, "" for the default.
+func claudeAccount() string {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		return ""
+	}
+	dir = filepath.Clean(dir)
+	if home, err := os.UserHomeDir(); err == nil && dir == filepath.Join(home, ".claude") {
+		return ""
+	}
+	return dir
+}
+
+// accountWindows is one account's windows: each the newest, by its reset, any of its sessions gave.
+type accountWindows struct {
+	FiveHour *Window `json:"five_hour,omitempty"`
+	Week     *Window `json:"week,omitempty"`
+}
+
+// RecordClaudeLimits keeps the account's limits of a status line's st in stateDir. Every session gives its own last
+// figures, idle ones old ones: of the same reset the highest use counts, and a later reset replaces it.
+func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
+	account, path := claudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
+	merge := func() (map[string]accountWindows, bool, error) {
+		all, err := readClaudeLimits(path)
+		// One that can't be parsed is started anew
+		if _, unread := errors.AsType[*fs.PathError](err); unread && !errors.Is(err, fs.ErrNotExist) {
+			return nil, false, err
+		}
+		w := all[account]
+		five, sevenDay := newerLimit(&w.FiveHour, st.FiveHour, fiveHours, now), newerLimit(&w.Week, st.SevenDay, week, now)
+		if all == nil {
+			all = map[string]accountWindows{}
+		}
+		all[account] = w
+		return all, five || sevenDay, nil
+	}
+	// Most runs change nothing: no lock, no write
+	if _, changed, err := merge(); !changed {
+		return err
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	for began := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) || time.Since(began) > claudeLimitsWait {
+			return fmt.Errorf("%s: %w", path+".lock", err)
+		}
+	}
+	all, changed, err := merge()
+	if !changed {
+		return err
+	}
+	return writeState(path, all)
+}
+
+// newerLimit puts l, of a window this long, in *w when it says more, and reports that it did.
+func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time) bool {
+	reset := time.Unix(l.ResetsAt, 0)
+	// One past, or too far ahead to be true (it would never be replaced), says nothing
+	if l.ResetsAt == 0 || !reset.After(now) || reset.After(now.Add(length+time.Hour)) {
+		return false
+	}
+	left := 100 - l.UsedPct
+	if old := *w; old != nil && old.ResetAt != nil && (reset.Before(*old.ResetAt) || reset.Equal(*old.ResetAt) && left >= old.RemainingPct) {
+		return false
+	}
+	*w = &Window{RemainingPct: left, ResetAt: &reset, At: now, Source: SourceStatusline}
+	return true
+}
+
+func readClaudeLimits(path string) (map[string]accountWindows, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var all map[string]accountWindows
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return all, nil
+}
+
+// readClaudePool is the Claude pool: known to picks only while a limit hit counts (ClaudeQuota), with the windows its
+// status lines gave.
+func readClaudePool(stateDir string, now time.Time) PoolQuota {
+	all, err := readClaudeLimits(filepath.Join(stateDir, claudeLimitsFile))
+	w := all[claudeAccount()]
+	q := ClaudeQuota(stateDir, now).showing(PoolQuota{FiveHour: w.FiveHour, Week: w.Week})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		q.Error = "dev's record of the status line can't be read"
+	}
+	return q
+}
+
+const (
+	LimitOK      = "ok"
+	LimitLow     = "low"     // below min_remaining_pct; picks skip such a pool, but for Claude
+	LimitOut     = "out"     // nothing left
+	LimitReset   = "reset"   // its reset passed and no source gave a figure since
+	LimitUnknown = "unknown" // no source gave one, or only one of a window not running, too long ago
+	// LimitNotReported: Claude gave the other window without this one: ever, or since this one's reset
+	LimitNotReported = "not_reported"
+)
+
+// Limit is one window of a pool as the command and the page show it.
+type Limit struct {
+	State        string     `json:"state"`
+	RemainingPct *float64   `json:"remaining_pct,omitempty"` // with ok, low and out
+	ResetAt      *time.Time `json:"reset_at,omitempty"`
+	At           *time.Time `json:"at,omitempty"`
+	Source       string     `json:"source,omitempty"`
+}
+
+// PoolLimits is one pool's limits as the command and the page show them.
+type PoolLimits struct {
+	Pool string `json:"pool"`
+	Name string `json:"name"`
+	// Out: a window is out or dev counts the pool as out, by OutSource's word of OutAt, until OutUntil when the reset is known
+	Out       bool       `json:"out"`
+	OutUntil  *time.Time `json:"out_until,omitempty"`
+	OutAt     time.Time  `json:"out_at,omitzero"`
+	OutSource string     `json:"out_source,omitempty"`
+	FiveHour  Limit      `json:"five_hour"`
+	Week      Limit      `json:"week"`
+	Error     string     `json:"error,omitempty"` // why its figures are old or missing
+}
+
+var poolNames = []struct{ pool, name string }{
+	{"claude", "Claude"}, {"codex", "Codex"}, {"agy-gemini", "Gemini (agy)"}, {"agy-claude", "Claude/GPT (agy)"},
+}
+
+// Limits is every pool's limits at now; low is below minPct (0: DefaultMinRemainingPct; negative: never).
+func (q *QuotaSnapshot) Limits(minPct float64, now time.Time) []PoolLimits {
+	if minPct == 0 {
+		minPct = DefaultMinRemainingPct
+	}
+	var all []PoolLimits
+	for _, p := range poolNames {
+		pq := q.Pools[p.pool]
+		l := PoolLimits{Pool: p.pool, Name: p.name, FiveHour: pq.FiveHour.limit(fiveHours, minPct, now), Week: pq.Week.limit(week, minPct, now), Error: pq.Error}
+		if p.pool == "claude" {
+			l.FiveHour, l.Week = l.FiveHour.besides(l.Week), l.Week.besides(l.FiveHour)
+		}
+		if left, known := q.Remaining(p.pool, now); known && left <= 0 {
+			l.Out, l.OutAt, l.OutSource = true, pq.At, pq.Source
+			if !pq.ResetUnknown {
+				l.OutUntil = pq.ResetAt
+			}
+		}
+		// It is back once every window that is out has reset
+		for _, w := range []Limit{l.FiveHour, l.Week} {
+			if w.State != LimitOut {
+				continue
+			}
+			if !l.Out {
+				l.Out, l.OutAt, l.OutSource = true, *w.At, w.Source
+			}
+			if w.ResetAt != nil && (l.OutUntil == nil || w.ResetAt.After(*l.OutUntil)) {
+				l.OutUntil = w.ResetAt
+			}
+		}
+		all = append(all, l)
+	}
+	return all
+}
+
+// besides is l, or LimitNotReported, judged by other, the pool's other window.
+func (l Limit) besides(other Limit) Limit {
+	if other.RemainingPct == nil || l.RemainingPct != nil {
+		return l
+	}
+	if l.State == LimitReset && !other.At.After(*l.ResetAt) {
+		return l
+	}
+	return Limit{State: LimitNotReported}
+}
+
+func (w *Window) limit(length time.Duration, minPct float64, now time.Time) Limit {
+	if w == nil {
+		return Limit{State: LimitUnknown}
+	}
+	l := Limit{ResetAt: w.ResetAt, At: &w.At, Source: w.Source, State: LimitOK}
+	if w.ResetAt != nil && !now.Before(*w.ResetAt) {
+		l.State = LimitReset
+		return l
+	}
+	if w.ResetAt == nil && now.Sub(w.At) >= length {
+		l.State = LimitUnknown // it says nothing of today's window
+		return l
+	}
+	l.RemainingPct = &w.RemainingPct
+	switch {
+	case w.RemainingPct <= 0:
+		l.State = LimitOut
+	case w.RemainingPct < minPct:
+		l.State = LimitLow
+	}
+	return l
+}

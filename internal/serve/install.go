@@ -13,8 +13,8 @@ import (
 const Label = "dev.serve"
 
 // LaunchEnv is the environment dev reads that launchd does not give an agent: tmux is found on PATH, and the
-// state folder (pairing, lists) must be the one dev serve pair uses.
-var LaunchEnv = []string{"PATH", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR", "CLAUDE_CONFIG_DIR"}
+// state folder (pairing, lists) must be the one dev serve pair uses, and Claude and Codex are asked as dev limits asks them.
+var LaunchEnv = []string{"PATH", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME"}
 
 // Agent is what the launchd agent runs: Bin serve [--addr Addr] [--awake=false], with Env, logging to Log.
 type Agent struct {

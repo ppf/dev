@@ -1023,12 +1023,20 @@ func AgyModels(out string) []string {
 const OptContext = "@agent_context"
 
 // Status is what a Claude status line's stdin says of its session: cost.total_cost_usd and
-// context_window.used_percentage, each ok=false when missing, malformed or negative.
+// context_window.used_percentage, each ok=false when missing, malformed or negative; and of its account: rate_limits.
 type Status struct {
 	Cost      float64
 	CostOK    bool
 	Context   int
 	ContextOK bool
+	// FiveHour and SevenDay are zero when missing or malformed
+	FiveHour, SevenDay RateLimit
+}
+
+// RateLimit is one window of a Claude status line's rate_limits.
+type RateLimit struct {
+	UsedPct  float64
+	ResetsAt int64 // Unix seconds
 }
 
 // ParseStatus reads a Claude status line's stdin, each field on its own: one of another type doesn't hide
@@ -1051,7 +1059,27 @@ func ParseStatus(input []byte) Status {
 	if json.Unmarshal(input, &context) == nil && context.Context.Used != nil && *context.Context.Used >= 0 {
 		st.Context, st.ContextOK = int(math.Round(*context.Context.Used)), true
 	}
+	var limits struct {
+		Windows struct {
+			FiveHour json.RawMessage `json:"five_hour"`
+			SevenDay json.RawMessage `json:"seven_day"`
+		} `json:"rate_limits"`
+	}
+	if json.Unmarshal(input, &limits) == nil {
+		st.FiveHour, st.SevenDay = parseRateLimit(limits.Windows.FiveHour), parseRateLimit(limits.Windows.SevenDay)
+	}
 	return st
+}
+
+func parseRateLimit(raw json.RawMessage) RateLimit {
+	var w struct {
+		Used     *float64 `json:"used_percentage"`
+		ResetsAt int64    `json:"resets_at"`
+	}
+	if json.Unmarshal(raw, &w) != nil || w.Used == nil || *w.Used < 0 || w.ResetsAt <= 0 {
+		return RateLimit{}
+	}
+	return RateLimit{UsedPct: min(*w.Used, 100), ResetsAt: w.ResetsAt}
 }
 
 // RecordStatus writes st to the pane's @agent_cost and OptContext in one tmux call, unsetting what it lacks:

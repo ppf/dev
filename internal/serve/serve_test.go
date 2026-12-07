@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 )
 
@@ -325,5 +327,36 @@ func TestSameOrigin(t *testing.T) {
 	// here would leave its watch running into other tests
 	if !(Config{Guard: SameOrigin}).paired(httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/events", nil)) {
 		t.Error("events with no session: refused by the Guard")
+	}
+}
+
+func TestManagerLimits(t *testing.T) {
+	pct, at := 54.5, time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	var failed error
+	h := Handler(Config{
+		Guard: noGuard, Pair: http.NotFoundHandler(),
+		ManagerLimits: func() ([]selector.PoolLimits, error) {
+			return []selector.PoolLimits{{Pool: "codex", Name: "Codex", Out: true, OutUntil: &at, OutAt: at, OutSource: "codex-live",
+				FiveHour: selector.Limit{State: selector.LimitNotReported},
+				Week:     selector.Limit{State: selector.LimitOK, RemainingPct: &pct, ResetAt: &at, At: &at, Source: "codex-live"}, Error: "why"}}, failed
+		},
+	})
+	get := func() (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/manager/limits", nil))
+		return w.Code, w.Body.String()
+	}
+	// The names manager.js and scripts on dev limits --json read
+	const want = `[{"pool":"codex","name":"Codex","out":true,"out_until":"2026-12-07T09:00:00Z","out_at":"2026-12-07T09:00:00Z","out_source":"codex-live",` +
+		`"five_hour":{"state":"not_reported"},` +
+		`"week":{"state":"ok","remaining_pct":54.5,"reset_at":"2026-12-07T09:00:00Z","at":"2026-12-07T09:00:00Z","source":"codex-live"},"error":"why"}]`
+	code, body := get()
+	var got bytes.Buffer
+	if err := json.Compact(&got, []byte(body)); err != nil || code != http.StatusOK || strings.TrimSpace(got.String()) != want {
+		t.Errorf("limits = %d %s, %v; want %s", code, got.String(), err, want)
+	}
+	failed = errors.New("/Users/me/projects.toml: bad")
+	if code, body := get(); code != http.StatusInternalServerError || strings.Contains(body, "/Users/me") {
+		t.Errorf("failed limits = %d %s; want 500 without the error itself", code, body)
 	}
 }

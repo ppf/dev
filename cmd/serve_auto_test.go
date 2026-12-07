@@ -562,11 +562,11 @@ func TestAutoServePrivateSocket(t *testing.T) {
 
 func TestAutoServeDefaultSocket(t *testing.T) {
 	for _, socket := range []string{"/tmp/tmux-501/default", "/private/tmp/tmux-501/default"} {
-		f := &fakeStart{runs: 1, envValue: map[string]string{"TMUX": socket + ",1,0", "TMUX_TMPDIR": "/tmp/custom", "XDG_STATE_HOME": "rel"}}
+		f := &fakeStart{runs: 1, envValue: map[string]string{"TMUX": socket + ",1,0", "TMUX_TMPDIR": "/tmp/custom", "CODEX_HOME": "/c", "XDG_STATE_HOME": "rel"}}
 		if err := f.starter(t).ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
 			t.Errorf("%s: err %v, spawned %q", socket, err, f.spawned)
 		}
-		if abs, _ := filepath.Abs("rel"); !slices.Contains(f.env, "XDG_STATE_HOME="+abs) || !slices.Contains(f.env, "TMUX_TMPDIR=/tmp/custom") {
+		if abs, _ := filepath.Abs("rel"); !slices.Contains(f.env, "XDG_STATE_HOME="+abs) || !slices.Contains(f.env, "TMUX_TMPDIR=/tmp/custom") || !slices.Contains(f.env, "CODEX_HOME=/c") {
 			t.Errorf("%s: env %q", socket, f.env)
 		}
 	}

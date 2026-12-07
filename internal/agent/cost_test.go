@@ -25,6 +25,13 @@ func TestParseStatus(t *testing.T) {
 		{`{"context_window":{"total_input_tokens":5}}`, Status{}},
 		{`{"cost":{"total_cost_usd":1.5},"context_window":{"used_percentage":"42%"}}`, Status{Cost: 1.5, CostOK: true}},
 		{`{"cost":"x","context_window":{"used_percentage":42}}`, Status{Context: 42, ContextOK: true}},
+		{`{"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1796643096},"seven_day":{"used_percentage":54,"resets_at":1796925600}}}`,
+			Status{FiveHour: RateLimit{23.5, 1796643096}, SevenDay: RateLimit{54, 1796925600}}},
+		{`{"rate_limits":{"seven_day":{"used_percentage":0,"resets_at":1796925600}}}`, Status{SevenDay: RateLimit{0, 1796925600}}},
+		{`{"rate_limits":{"five_hour":{"used_percentage":"9%","resets_at":1},"seven_day":{"used_percentage":101,"resets_at":1796925600}}}`, Status{SevenDay: RateLimit{100, 1796925600}}},
+		{`{"cost":{"total_cost_usd":1},"rate_limits":{"five_hour":{"used_percentage":5},"seven_day":{"resets_at":1796925600}}}`, Status{Cost: 1, CostOK: true}},
+		{`{"cost":{"total_cost_usd":1},"rate_limits":null}`, Status{Cost: 1, CostOK: true}},
+		{`{"cost":{"total_cost_usd":1},"rate_limits":[]}`, Status{Cost: 1, CostOK: true}},
 		{`{`, Status{}},
 		{``, Status{}},
 	}

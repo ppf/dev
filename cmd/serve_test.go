@@ -31,6 +31,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
@@ -924,6 +925,7 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 		cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
 			return []serve.LiveDialog{{Session: "boss-dev", Tool: "Bash", ReadOnly: true, GotoCmd: "dev goto boss-dev"}}, nil
 		}
+		cfg.ManagerLimits = func() ([]selector.PoolLimits, error) { return (&selector.QuotaSnapshot{}).Limits(0, now), nil }
 		cfg.ManagerSend = func(clientMsgID, text string) (serve.ManagerSendResult, error) {
 			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
 		}
@@ -985,6 +987,14 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	}
 	_, boardTok := pairWithScopes(t, srvLoop, "dev-board", []string{serve.ScopeBoard})
 	mgrCookie, mgrTok := pairWithScopes(t, srvLoop, "dev-mgr", []string{serve.ScopeBoard, serve.ScopeManager})
+	for _, tt := range []struct {
+		tok  string
+		want int
+	}{{"", http.StatusUnauthorized}, {boardTok, http.StatusForbidden}, {mgrTok, http.StatusOK}} {
+		if code := getWith(t, srvLoop, "/v1/manager/limits", tt.tok, nil); code != tt.want {
+			t.Errorf("loopback /v1/manager/limits with token %q = %d, want %d", tt.tok, code, tt.want)
+		}
+	}
 	if code := getWith(t, srvLoop, "/v1/manager/state", boardTok, nil); code != http.StatusForbidden {
 		t.Errorf("board-only /v1/manager/state = %d, want 403", code)
 	}
@@ -1056,6 +1066,9 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	defer srvLAN.Close()
 	if code := getWith(t, srvLAN, "/v1/manager/state", allTok, nil); code != http.StatusForbidden {
 		t.Errorf("LAN /v1/manager/state = %d, want 403", code)
+	}
+	if code := getWith(t, srvLAN, "/v1/manager/limits", allTok, nil); code != http.StatusForbidden {
+		t.Errorf("LAN /v1/manager/limits = %d, want 403", code)
 	}
 	_, lanPairTok := pairWithScopes(t, srvLAN, "dev-lan", serve.AllScopes)
 	if code := getWith(t, srvLoop, "/v1/manager/state", lanPairTok, nil); code != http.StatusForbidden {
