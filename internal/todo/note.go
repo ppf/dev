@@ -11,7 +11,7 @@ import (
 	"github.com/ppf/dev/internal/wait"
 )
 
-// A boss keeps at most MaxNotes notes of at most MaxNote characters each (text and why).
+// A boss keeps at most MaxNotes notes plus its state note, all of at most MaxNote characters each (text and why).
 const (
 	MaxNotes = 12
 	MaxNote  = 200
@@ -67,8 +67,8 @@ func (s Store) AddNote(n Note, now time.Time) (id int, err error) {
 }
 
 // AddNoteDropping stores n and returns its id (1, 2…, shown as n1), never one used before; a state note replaces the
-// list's earlier one. At MaxNotes the state note goes, else the oldest said note whose item is done: returned as dropped.
-// decided and risk notes and live said notes never go: with only those left it is an error naming the count.
+// list's earlier one and has its own slot. At MaxNotes the oldest undated said note whose item is done goes, or
+// the add is refused.
 // An over-long text or why, a said note without Until or Item, or an Item that isn't an open item is an error. The
 // list's Updated stays.
 func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, err error) {
@@ -96,16 +96,18 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 		if n.Item != 0 && !f.hasOpen(n.Item) {
 			return fmt.Errorf("no open item %d", n.Item)
 		}
-		if len(notes) >= MaxNotes {
-			i := slices.IndexFunc(notes, func(o Note) bool { return o.Kind == NoteState })
-			if i < 0 {
-				i = slices.IndexFunc(notes, func(o Note) bool { return o.Kind == NoteSaid && o.ItemDone })
+		if count := countedNotes(notes); n.Kind != NoteState && count >= MaxNotes {
+			i := -1
+			for j, o := range notes {
+				if o.Kind == NoteSaid && o.ItemDone && o.Until == 0 && (i < 0 || o.Added < notes[i].Added) {
+					i = j
+				}
 			}
 			if i < 0 {
-				return fmt.Errorf("%d notes, all %s, %s or live %s ones, which are never dropped, so no new note fits: dev todo note drop <n> frees one", len(notes), NoteDecided, NoteRisk, NoteSaid)
+				return fmt.Errorf("%d notes, no said one whose item is done and without --until for dev to drop, so no new note fits: dev todo note drop <n> frees one", count)
 			}
 			d := notes[i]
-			dropped, notes = &d, slices.Delete(slices.Clone(notes), i, i+1)
+			dropped, notes = &d, slices.Delete(notes, i, i+1)
 		}
 		f.Notes, f.NextNote = append(notes, n), n.ID+1
 		id = n.ID
@@ -115,6 +117,16 @@ func (s Store) AddNoteDropping(n Note, now time.Time) (id int, dropped *Note, er
 		dropped = nil
 	}
 	return id, dropped, err
+}
+
+func countedNotes(notes []Note) int {
+	count := 0
+	for _, n := range notes {
+		if n.Kind != NoteState {
+			count++
+		}
+	}
+	return count
 }
 
 // DropNote removes note id; one that isn't there is an error. The list's Updated stays.
@@ -183,7 +195,11 @@ func NotesText(notes []Note, now time.Time) string {
 		return wait.Span(d)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "[dev todo] Your notes (%d of %d, oldest %s):", len(notes), MaxNotes, age(notes[0]))
+	count, state := countedNotes(notes), ""
+	if count < len(notes) {
+		state = " and state"
+	}
+	fmt.Fprintf(&b, "[dev todo] Your notes (%d of %d%s, oldest %s):", count, MaxNotes, state, age(notes[0]))
 	for _, n := range notes {
 		fmt.Fprintf(&b, "\n n%d %s %s: %s", n.ID, time.Unix(n.Added, 0).Format(UntilLayout), n.Kind, n.Text)
 		if n.Why != "" {

@@ -86,6 +86,7 @@ type Item struct {
 	Answer    string      `json:"answer,omitempty"`
 	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, "" for a shell, sidebar or board
 	Added     int64       `json:"added,omitempty"`      // when it was added or last replaced, unix seconds
+	Created   int64       `json:"created,omitempty"`    // its original added time, unix seconds
 	DoneOn    string      `json:"done_on,omitempty"`    // the state of its linked PR that ticks it by itself (DoneOns)
 	Started   *Started    `json:"started,omitempty"`    // the user asked to start it (dev todo start), until a --replaces or set
 	Quiet     bool        `json:"quiet,omitempty"`      // a test item (--quiet): counted nowhere, the boss above not told
@@ -93,8 +94,9 @@ type Item struct {
 	Doing     *Doing      `json:"doing,omitempty"`      // someone works on it now: the user on their own, the boss on its own
 	PartOf    int         `json:"part_of,omitempty"`    // the id of its other half, a task split between two assignees
 	For       int         `json:"for,omitempty"`        // an ask's: the open item that waits on its answer (dev todo ask --for)
-	Asked     int64       `json:"asked,omitempty"`      // an ask replaced with its question kept: when that question was put
+	Asked     int64       `json:"asked,omitempty"`      // when the current question was put, when different from Added
 	Dropped   []string    `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
+	WasAsked  []int64     `json:"was_asked,omitempty"`  // when each question in Was was put, 0 (or none) from an older dev
 	Was       []string    `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
 	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
 	Obvious   string      `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
@@ -174,6 +176,7 @@ type Shown struct {
 	Session *Session       `json:"session,omitempty"`
 	Link    string         `json:"link,omitempty"`
 	Done    bool           `json:"done"`
+	DoneAt  int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
 	Until   int64          `json:"until,omitempty"`
 	Options []string       `json:"options,omitempty"`
 	Choices []Choice       `json:"choices,omitempty"` // Options split (Split)
@@ -183,6 +186,7 @@ type Shown struct {
 	DoneBy  string         `json:"done_by,omitempty"`
 	Answer  string         `json:"answer,omitempty"`
 	Added   int64          `json:"added,omitempty"`
+	Created int64          `json:"created,omitempty"`
 	DoneOn  string         `json:"done_on,omitempty"`
 	Ends    string         `json:"ends,omitempty"`
 	Check   *sidebar.Check `json:"check,omitempty"`
@@ -747,7 +751,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -780,7 +784,7 @@ func (s Store) Set(texts []string, now time.Time) error {
 		f.keepTicked(now)
 		f.Items = make([]Item, len(texts))
 		for i, t := range texts {
-			f.Items[i] = Item{ID: i + 1, Text: t, Added: now.Unix()}
+			f.Items[i] = Item{ID: i + 1, Text: t, Added: now.Unix(), Created: now.Unix()}
 		}
 		f.Ticked = nil
 		f.Next = len(texts) + 1
@@ -815,7 +819,7 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		if err := f.checkFor(0, it); err != nil {
 			return err
 		}
-		it.ID, it.Done, it.Added = max(f.Next, 1), 0, now.Unix()
+		it.ID, it.Done, it.Added, it.Created = max(f.Next, 1), 0, now.Unix(), now.Unix()
 		if it.On == Me {
 			it.On, it.Session = "", nil
 		}
@@ -889,6 +893,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		}
 		// A new Added even within its second: its checks start afresh
 		it.ID, it.Done, it.Added = id, 0, max(now.Unix(), old.Added+1)
+		it.Created = cmp.Or(old.Created, old.Added)
 		switch it.On {
 		case Me:
 			it.On, it.Session = "", nil
@@ -963,13 +968,18 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if err := it.checkEnds(); err != nil {
 			return err
 		}
-		it.Asked, it.Dropped, it.Was, it.Earlier = 0, nil, nil, nil
+		it.Asked, it.Dropped, it.Was, it.WasAsked, it.Earlier = 0, nil, nil, nil, nil
 		if len(it.Options) > 0 {
-			it.Was, it.Earlier = old.Was, old.Earlier
+			it.Was, it.WasAsked, it.Earlier = old.Was, old.WasAsked, old.Earlier
 		}
 		if len(old.Options) > 0 && len(it.Options) > 0 && it.Text != old.Text {
 			it.Was = append(slices.Clone(old.Was), old.Text)
-			it.Was = it.Was[max(0, len(it.Was)-maxWas):]
+			times := make([]int64, len(old.Was), len(old.Was)+1)
+			copy(times, old.WasAsked)
+			times = append(times, cmp.Or(old.Asked, old.Added))
+			first := max(0, len(it.Was)-maxWas)
+			it.Was, it.WasAsked = it.Was[first:], times[first:]
+			it.Asked = now.Unix()
 		}
 		if ask && it.Text == old.Text {
 			// The user may have seen the question already: a late pick of an option kept still answers it
@@ -1016,7 +1026,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			return err
 		}
 		f.Items[i] = it
-		*renamed = it.Text != old.Text
+		*renamed = !sameBar(it.Text, old.Text)
 		if sameBar(it.Text, old.Text) && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session) {
 			return s.keepTold(old, it)
 		}
@@ -1299,6 +1309,7 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, before int64, expect *HandOnExpect, now time.Time) (Item, error) {
 	var it Item
 	var unread error
+	var rewritten *Rewritten
 	err := s.update(now, refusing(func(f *file) error {
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && (it.Done == 0 || it.Answer != "") })
 		if i < 0 {
@@ -1321,10 +1332,14 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			case err != nil:
 				unread = err
 				return err
+			case was != nil && (before == 0 || before <= was.Done):
+				return answeredAlready(*was, cmp.Or(picked, arg), before)
+			case picked != "" && p.sawEarlier(question, before) && p.Done == 0 && len(p.Options) > 0 && Own(p.On, p.Session, s.boss):
+				rewritten = &Rewritten{ID: id, Asked: question, Now: p.Text, Pick: picked}
+				p.Earlier = &Earlier{Question: question, Pick: picked, At: now.Unix()}
+				return nil
 			case was != nil:
 				return answeredAlready(*was, cmp.Or(picked, arg), before)
-			case picked != "" && slices.Contains(p.Was, question) && p.Done == 0 && len(p.Options) > 0 && Own(p.On, p.Session, s.boss):
-				return Rewritten{ID: id, Asked: question, Now: p.Text, Pick: picked}
 			}
 			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, question)
 		case p.Done != 0:
@@ -1361,7 +1376,7 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			}
 		}
 		p.tick(now.Unix(), DoneByYou)
-		p.Answer, p.Via = answer, via
+		p.Answer, p.Via, p.Earlier = answer, via, nil
 		f.note(s, *p, TallyAnswered, "", now)
 		it = *p
 		return nil
@@ -1370,8 +1385,8 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 		// A failed read of the finished items is no refusal
 		return it, unread
 	}
-	if rw := (Rewritten{}); errors.As(err, &rw) {
-		return it, errors.Join(err, s.keepEarlier(rw, now))
+	if err == nil && rewritten != nil {
+		return it, Refused{*rewritten}
 	}
 	return it, err
 }
@@ -1393,14 +1408,29 @@ func (s Store) SetApprovalID(id int, approvalID string, now time.Time) error {
 	})
 }
 
-// keepEarlier keeps rw's pick on its ask (Earlier) while it still reads rw.Now.
-func (s Store) keepEarlier(rw Rewritten, now time.Time) error {
-	return s.update(now, func(f *file) error {
-		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == rw.ID && it.Done == 0 && it.Text == rw.Now })
-		if i < 0 {
-			return fmt.Errorf("item %d changed again: the pick %q isn't kept on it", rw.ID, rw.Pick)
+// sawEarlier reports a pick made at before as one of an earlier question of it; one an older dev kept has no time and counts.
+func (it Item) sawEarlier(question string, before int64) bool {
+	for i, q := range it.Was {
+		if q == question && (i >= len(it.WasAsked) || it.WasAsked[i] < before) {
+			return true
 		}
-		f.Items[i].Earlier = &Earlier{Question: rw.Asked, Pick: rw.Pick, At: now.Unix()}
+	}
+	return false
+}
+
+// ClearEarlier clears the carried pick when the manager's marked revision was answered in its dialog.
+func (s Store) ClearEarlier(sh Shown) error {
+	return s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		for i, it := range f.Items {
+			if it.ID == sh.ID && it.Text == sh.Text && it.Added == sh.Added && it.Done == 0 && it.Earlier != nil {
+				f.Items[i].Earlier = nil
+				return s.write(f)
+			}
+		}
 		return nil
 	})
 }
@@ -1646,8 +1676,8 @@ func (l List) linesSince(limit int, seen map[int]string, now time.Time, stamped 
 		}
 		shown[it.ID] = it.seenAs(now)
 		b.WriteString("\n" + it.line(now))
-		if stamped && it.Added != 0 {
-			b.WriteString(" (added " + time.Unix(it.Added, 0).Format(UntilLayout) + ")")
+		if added := cmp.Or(it.Created, it.Added); stamped && added != 0 {
+			b.WriteString(" (added " + time.Unix(added, 0).Format(UntilLayout) + ")")
 		}
 	}
 	if len(flagged) > 0 {
@@ -1729,7 +1759,7 @@ func (it Shown) line(now time.Time) string {
 	case it.Session != nil:
 		b.WriteString(" (the user asked to start it: see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)")
 	default:
-		b.WriteString(" (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>)")
+		b.WriteString(" (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces <n> --on boss, then dev todo doing <n>)")
 	}
 	if it.Check != nil {
 		b.WriteString(" ⚠ " + it.Check.Long(now))

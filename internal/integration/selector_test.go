@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -60,14 +61,35 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "reused session against another pick", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--model", "opus")
 	check(t, "reused session against another pick's flags", status+" "+errOut,
-		"1 ❌ --kind feature picks claude opus medium: session pilot-w1 was started with --model gpt-6.2-sol, not opus: --model and --effort only apply to a new session\n")
+		"1 ❌ session pilot-w1 was started with --model gpt-6.2-sol, not opus: --model and --effort only apply to a new session\n")
+	// Refused before openProject, which would make the missing worktree again
+	gone := filepath.Join(pilot, ".claude", "worktrees", "w1")
+	if err := os.Rename(gone, gone+".away"); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--agent", "claude")
+	check(t, "another agent for a running session", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
+	if _, err := os.Stat(gone); !os.IsNotExist(err) {
+		t.Errorf("❌ the refused start made the worktree: %v", err)
+	}
+	if err := os.Rename(gone+".away", gone); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, status = devAgent(env, "", "start", "plain", "w6", "--kind", "scoped-code", "--effort", "ultra")
+	check(t, "ultra without codex", status+" "+errOut, "1 ❌ unknown --effort \"ultra\", want low, medium, high, xhigh, max\n")
 	start("pilot", "w1", "--kind", "scoped-code")
 	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
 	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
 		"1 ❌ plain: claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
-	took := start("--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8")
+	out, errOut, status := devAgent(env, "", "start", "--json", "--timeout", "10s", "--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8")
+	var took map[string]any
+	if err := json.Unmarshal([]byte(out), &took); status != "0" || err != nil || !strings.Contains(errOut, "New session: claude fable medium\n") {
+		t.Fatalf("❌ takeover: exit %s, %v: %s", status, err, errOut)
+	}
 	check(t, "takeover's --agent and --effort reach another model of the row", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude fable medium")
 	start("plain", "w3", "--model", "haiku")
+	// Reused: the override was not used, so its line carries none
+	start("plain", "w3", "--kind", "scoped-code", "--model", "haiku", "--override", "why")
 	if _, errOut, status := devAgent(env, "", "close", "plain-w3"); status != "0" {
 		t.Fatalf("❌ close plain-w3: exit %s: %s", status, errOut)
 	}
@@ -84,11 +106,15 @@ func TestSelectorStart(t *testing.T) {
 			Item                                       int
 			Reused                                     bool
 			Delivered                                  *bool
+			Override                                   string
 		}
 		if err := json.Unmarshal([]byte(l), &e); err != nil {
 			t.Fatalf("❌ log line %q: %v", l, err)
 		}
 		line := fmt.Sprintf("%s %s %s %s %s %s pick=%s item=%d reused=%v", e.Event, e.Session, e.Kind, e.Agent, e.Model, e.Effort, e.Pick.Agent, e.Item, e.Reused)
+		if e.Override != "" {
+			line += " override=" + e.Override
+		}
 		if e.Delivered != nil {
 			line += fmt.Sprintf(" delivered=%v", *e.Delivered)
 		}
@@ -97,10 +123,11 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
 		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=7 reused=false",
 		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
-		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=0 reused=true",
+		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick= item=0 reused=true",
 		"close plain-w2     pick= item=0 reused=false delivered=false",
 		"takeover plain-w2 hardest claude fable medium pick=claude item=8 reused=false",
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",
+		"start plain-w3 scoped-code claude haiku  pick= item=0 reused=true",
 		"close plain-w3     pick= item=0 reused=false delivered=true",
 	}, "\n"))
 
@@ -144,7 +171,6 @@ func TestSelectorStart(t *testing.T) {
 	}
 	check(t, "the worker still runs", d.T("display", "-t", "=pilot-w1:", "-p", "#{session_name}"), "pilot-w1")
 	took = start("--from", "pilot-w1", "--kind", "scoped-code", "--agent", "codex")
-	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.2-sol medium")
 	w5 := start("pilot", "w5", "--kind", "scoped-code", "--agent", "codex")
 	check(t, "over the cap starts the fallback", fmt.Sprint(w5["agent"], " ", w5["model"], " ", w5["effort"]), "Claude sonnet medium")
 	start("pilot", "w5", "--kind", "scoped-code", "--agent", "codex") // run again: finds the fallback it started
@@ -153,4 +179,27 @@ func TestSelectorStart(t *testing.T) {
 	limit := fmt.Sprintf(`{"time":%q,"event":"rate_limit","session":"x","agent":"codex","reset_at":%q}`+"\n", time.Now().Format(time.RFC3339), time.Now().Add(time.Hour).Format(time.RFC3339))
 	writeFile(t, filepath.Join(d.tmp, "state", "dev", "selector.jsonl"), limit)
 	start("pilot", "w1", "--kind", "scoped-code", "--agent", "codex")
+
+	// A start and a takeover that time out are logged, and the takeover's retry keeps --kind
+	start("plain", "w8")
+	// A claude that never registers
+	writeFile(t, filepath.Join(stubs, "claude"), "#!/bin/sh\nsleep 600\n")
+	_, errOut, status = devAgent(env, "", "start", "plain", "w7", "--kind", "scoped-code", "--timeout", "2s")
+	check(t, "a timed-out start", status, "2")
+	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w8", "--kind", "scoped-code", "--timeout", "2s")
+	if status != "2" || !strings.Contains(errOut, "dev agent start plain w8 ") || !strings.Contains(errOut, "--kind scoped-code") {
+		t.Errorf("❌ a timed-out takeover: exit %s: %s", status, errOut)
+	}
+	log, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"event":"start","session":"plain-w7"`, `"event":"takeover","session":"plain-w8"`} {
+		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
+			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`)
+		}) {
+			t.Errorf("❌ no line %s with its kind: %s", want, log)
+		}
+	}
+	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.2-sol medium")
 }

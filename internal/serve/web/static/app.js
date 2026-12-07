@@ -496,7 +496,7 @@ const movingBand = x => x.moving && el('div', { class: 'flag pend' }, MOVING[x.m
 
 function openCard(x) {
   const { list, it } = x, m = marks(x), h = itemHash(list.boss, it.id), k = key(list.boss, it.id), mine = whoOf(x) === ME;
-  const old = it.added && Date.now() / 1000 - it.added > DAY && mine;
+  const added = it.created || it.added, old = added && Date.now() / 1000 - added > DAY && mine;
   const startBtn = startable(list, it, managerRuns()) && el('button', { class: 'btn-s', type: 'button', 'data-f': h + '/start', disabled: !state.reachable || state.pending[k] || !!x.moving,
     onclick: e => { e.currentTarget.disabled = true; start(list, it); } }, 'Start');
   const [title, rest] = lead(it.text), line = m.line || (it.doing && mine ? 'on it' : ''), ask = waitsOn(list, it);
@@ -506,7 +506,7 @@ function openCard(x) {
     movingBand(x), m.red && !x.moving && flag(it),
     el('div', { class: 'clab' }, where(list, x.group), el('span', { class: 'id' }, '#' + it.id),
       m.word && el('span', { class: 'st ' + statusClass(it.status || m.word) }, m.word),
-      it.added && el('span', { class: 'age' + (old ? ' old' : '') }, age(it.added))),
+      added && el('span', { class: 'age' + (old ? ' old' : '') }, age(added))),
     el('a', { class: 'title', href: h, 'data-f': h }, title || it.text),
     title && rest && el('div', { class: 'sub' }, rest),
     ask ? el('div', { class: 'now waits' }, el('b', null, 'Now'), el('span', null, 'waits on your answer to #' + ask.id))
@@ -785,7 +785,7 @@ function facts(x, live = false, session = false) {
   if (waitsOn(list, it)) rows.push(['Waits on', '#' + it.waits_on.id]);
   if (it.started) rows.push(['Started', 'sent to ' + it.started.to + ' ' + when(it.started.at)]);
   if (it.until) rows.push(['Till', when(it.until)]);
-  if (it.added) rows.push(['Added', when(it.added)]);
+  if (it.added) rows.push(['Added', when(it.created || it.added)]);
   return el('dl', { class: 'facts' }, rows.map(([k, v]) => el('div', null, el('dt', null, k), el('dd', null, v))));
 }
 
@@ -882,7 +882,7 @@ function liveBlock(x) {
   if (boss && !it.doing) {
     return el('section', { class: 'live', 'data-st': 's-parked', 'aria-label': 'Boss' },
       el('div', { class: 'lv-top' }, avatar(whoOf(x), kindOf(x), true, 'sm'), el('span', { class: 'lv-who' }, whoOf(x)), el('span', { class: 'st s-parked' }, 'parked'),
-        it.added && el('span', { class: 'lv-since' }, 'added ' + age(it.added) + ' ago')),
+        it.added && el('span', { class: 'lv-since' }, 'added ' + age(it.created || it.added) + ' ago')),
       el('div', { class: 'lv-row' }, el('b', null, 'Now'), el('span', null, 'no one on it: ' + parkedLine(x))));
   }
   const who = boss ? whoOf(x) : it.session?.name || it.status_on || it.on; // a gone worker's card is on its boss

@@ -119,7 +119,7 @@ func (s Store) sessionFacts(f file, m sessionMark, now time.Time) (SessionFacts,
 	}
 	in := func(t int64) bool { return t >= m.Start && t <= facts.End }
 	for _, it := range slices.Concat(m.Ticked, f.dropped, done, f.Items) {
-		dup := func(o Item) bool { return o.ID == it.ID && o.Done == it.Done }
+		dup := func(o Item) bool { return o.ID == it.ID && o.Done == it.Done && o.Text == it.Text }
 		if it.Done != 0 && in(it.Done) && !it.Quiet && !slices.ContainsFunc(facts.Ticked, dup) {
 			facts.Ticked = append(facts.Ticked, it)
 		}

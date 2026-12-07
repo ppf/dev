@@ -205,3 +205,29 @@ func TestTakeOverKeepsSession(t *testing.T) {
 		t.Errorf("taker's session = %d, %v, %v: want its own, unwritten", start, un, err)
 	}
 }
+
+func TestEndSessionTicksTwoItemsOfSameNumberAndSecond(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	write := func(f SessionFacts) error { return nil }
+	if _, err := s.EndSession(now, 0, 0, true, write); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	for _, title := range []string{"first", "second"} {
+		if err := s.Set([]string{title}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Done([]int{1}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.EndSession(now.Add(time.Second), 0, 0, false, func(f SessionFacts) error {
+		if len(f.Ticked) != 2 || f.Ticked[0].Text != "first" || f.Ticked[1].Text != "second" {
+			t.Errorf("want both ticks: %+v", f.Ticked)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
