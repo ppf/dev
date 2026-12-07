@@ -27,12 +27,15 @@ let code = 'wrong'; // what /v1/pair makes of it: 'wrong', 'down', 'default' or 
 let dialogsStatus = 403, dialogsBody = { error: 'session lacks "dialogs" scope: re-pair with dev serve pair --scope all' };
 const ctx = {
   console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, URL, AbortController,
-  encodeURIComponent, setTimeout, clearTimeout, setInterval: () => 0,
+  encodeURIComponent, clearTimeout,
+  // The limits' timers are only noted, and fired by hand
+  setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms), setInterval: () => 0,
   document: {
     visibilityState: 'visible', activeElement: null,
     getElementById: id => els[id] ||= node(),
     createElement: tag => Object.assign(node(), { tag }),
-    addEventListener() {},
+    on: {},
+    addEventListener(k, f) { this.on[k] = f; },
   },
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
@@ -45,6 +48,11 @@ const ctx = {
       if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
       return res(200, { device: 'x' });
     }
+    if (p === '/v1/manager/limits') {
+      ctx.limitsAsked++;
+      if (ctx.limits === 'down') throw new TypeError('Failed to fetch');
+      return Array.isArray(ctx.limits) ? res(200, ctx.limits) : res(ctx.limits, { error: 'x' });
+    }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: [] });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
@@ -56,6 +64,7 @@ const ctx = {
     close() { this.closed = true; }
   },
   streams: [],
+  limits: 403, limitsAsked: 0, // what /v1/manager/limits answers: the pools, a status, or 'down'
 };
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
@@ -67,6 +76,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
 (async () => {
   await settle();
+  check('the first load asks for the limits, and soon again', ctx.limitsAsked === 1 && ctx.limitsTimer?.ms === 8000);
   check('the pair card suggests a name of this browser and address', els['pair-device'].value === 'Chrome on Mac (' + process.argv[3] + ')');
   const dlgText = textOf(els['dialogs-list']);
   check('403 dialogs shows permission prompts notice', /permission prompts/i.test(dlgText));
@@ -101,7 +111,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await submit('default');
   check('paired without dialogs again: card closed, notice kept', els['pair-card'].hidden === true && els['dialogs-list'].children.length === 1);
   enterCode();
+  const before = ctx.limitsAsked;
   await submit('all');
+  check('pairing asks for the limits', ctx.limitsAsked === before + 1);
   check('paired with dialogs: card closed', els['pair-card'].hidden === true);
 
   check('200 empty dialogs shows no notice', els['dialogs-list'].children.length === 0);
@@ -136,9 +148,84 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run(`mergeFeedMessages([], true); renderFeed(false); renderFeed(false);`);
   check('an emptied feed shows one quiet line', els['feed'].children.length === 1);
 
+  // Usage limits: each state's words and tone, on the line and in the table
+  const at = min => new Date(Date.now() + min * 60000).toISOString();
+  const clock = iso => run(`limitClock(${JSON.stringify(iso)})`);
+  const win = (state, remaining_pct, reset_at, source = 'agy-usage', age = 3) => ({ state, remaining_pct, reset_at, source, at: at(-age - 0.5) });
+  const soon = at(1), far = at(4 * 24 * 60);
+  const none = { state: 'unknown' };
+  let asked;
+  check('limits hidden while they are refused', els.limits.hidden === true && ctx.limitsAsked > 0);
+  ctx.limits = [
+    { name: 'Claude', out: false, five_hour: { state: 'not_reported' }, week: win('ok', 45.9, far, 'claude-statusline') },
+    { name: 'Codex', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0, soon, 'codex-live'), week: win('ok', 54, far, 'codex-live', 130) },
+    { name: 'Gemini', out: false, five_hour: win('ok', 100), week: win('low', 0.4, far) },
+    { name: 'Hit', out: true, out_at: at(-0.5), out_source: 'selector.jsonl:rate_limit', five_hour: win('reset', undefined, soon), week: win('ok', 20, far), error: 'agy usage failed' },
+    { name: 'None', out: false, five_hour: none, week: none },
+    { name: 'Past', out: false, five_hour: win('reset', undefined, soon), week: none },
+    { name: 'Blocked', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0), week: win('ok', 54, far) },
+    { name: 'Other', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: none, week: win('ok', 54, far) },
+  ];
+  await run('fetchLimits()');
+  const line = els['limits-line'].children.map(textOf), rows = els['limits-rows'].children;
+  const cells = i => rows[i].children.map(c => c.children.map(textOf).join('|'));
+  const tones = i => rows[i].children.slice(1).map(c => c.children[0].className);
+  const checkEqual = (name, got, want) => check(`${name}: ${JSON.stringify(got)}`, JSON.stringify(got) === JSON.stringify(want));
+  check('limits shown', els.limits.hidden === false);
+  checkEqual('limits line', line, ['Claude 45%', 'Codex out until ' + clock(soon), 'Gemini <1% low', 'Hit out, reset unknown ⚠agy usage failed', 'None unknown', 'Past reset', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon)]);
+  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot']);
+  checkEqual('not reported', cells(0), ['Claude|status line, 3m', 'not reported|by Claude now', '45%|resets ' + clock(far)]);
+  checkEqual('out, two ages', cells(1), ['Codex|5 hours: codex, 3m|week: codex, 2h', 'out|until ' + clock(soon), '54%|resets ' + clock(far)]);
+  checkEqual('not running, low', cells(2), ['Gemini|agy usage, 3m', '100%|not running', '<1% low|resets ' + clock(far)]);
+  checkEqual('a hit no window shows, an error', cells(3), ['Hit|agy usage, 3m|out, reset unknown (limit hit, just now)|⚠ agy usage failed', `reset|at ${clock(soon)}, no figure since`, '20%|resets ' + clock(far)]);
+  checkEqual('unknown', cells(4), ['None', 'unknown', 'unknown']);
+  checkEqual('tones', [tones(0), tones(1), tones(2)], [['', ''], ['hot', ''], ['', 'wait']]);
+  checkEqual('an out window without a reset', cells(6)[1], 'out|reset unknown');
+  checkEqual('out by no window, until when', cells(7)[0], `Other|agy usage, 3m|out until ${clock(soon)} (codex, 3m)`);
+  const noon = new Date();
+  noon.setHours(12, 5, 0, 0);
+  checkEqual("today's clock", clock(noon.toISOString()), '12:05');
+  check('a clock names another day', /^[A-Z][a-z]{2} \d{1,2} \d\d:\d\d$/.test(clock(far)));
+
+  asked = ctx.limitsAsked;
+  ctx.limitsTimer.f();
+  await settle();
+  check('the timer asks again, then every minute', ctx.limitsAsked === asked + 1 && ctx.limitsTimer.ms === 60000);
+
+  const pools = ctx.limits;
+  ctx.limits = 'down';
+  await run('fetchLimits()');
+  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 8);
+  ctx.limits = 500;
+  await run('fetchLimits()');
+  check('a failed read is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])) && els['limits-rows'].children.length === 0);
+  ctx.limits = 'down';
+  await run('fetchLimits()');
+  check('offline with no figures is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])));
+  ctx.limits = pools;
+  await run('fetchLimits()');
+  check('figures come back after a failure', els['limits-rows'].children.length === 8 && !/can’t be read/.test(textOf(els['limits-line'])));
+  ctx.limits = 403;
+  await run('fetchLimits()');
+  check('refused, the figures go', els.limits.hidden === true);
+  ctx.document.visibilityState = 'hidden';
+  asked = ctx.limitsAsked;
+  ctx.document.on.visibilitychange();
+  await run('fetchLimits()');
+  check('out of view, no limits are asked for', ctx.limitsAsked === asked);
+  ctx.document.visibilityState = 'visible';
+  ctx.limits = [];
+  ctx.document.on.visibilitychange();
+  await settle();
+  check('back in view, they are', ctx.limitsAsked === asked + 1);
+  asked = ctx.limitsAsked;
+  await run('refreshAll(false)');
+  check('a manager event asks for none', ctx.limitsAsked === asked);
+
   ctx.boardDenied = true;
   await run('refreshAll(false)');
   check('a board refusal says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks board');
+  check('unpaired, the limits are hidden', els.limits.hidden === true);
   check('a board refusal is on the line', els['line'].textContent === 'Pairing required');
   ctx.streams.at(-1).onerror();
   check('unpaired, a refused stream leaves the line', els['line'].textContent === 'Pairing required');

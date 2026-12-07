@@ -61,8 +61,7 @@ func (q PoolQuota) showing(from PoolQuota) PoolQuota {
 	return q
 }
 
-// claudeAccount is the key of this process's Claude account in claudeLimitsFile: its config directory, "" for the
-// default one. Sessions of two accounts must not mix their figures.
+// claudeAccount is the account's key in claudeLimitsFile, so two don't mix figures: its config directory, "" for the default.
 func claudeAccount() string {
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if dir == "" {
@@ -169,7 +168,9 @@ const (
 	LimitLow     = "low"     // below min_remaining_pct; picks skip such a pool, but for Claude
 	LimitOut     = "out"     // nothing left
 	LimitReset   = "reset"   // its reset passed and no source gave a figure since
-	LimitUnknown = "unknown" // no source gave one
+	LimitUnknown = "unknown" // no source gave one, or only one of a window not running, too long ago
+	// LimitNotReported: Claude gave the other window without this one: ever, or since this one's reset
+	LimitNotReported = "not_reported"
 )
 
 // Limit is one window of a pool as the command and the page show it.
@@ -208,6 +209,9 @@ func (q *QuotaSnapshot) Limits(minPct float64, now time.Time) []PoolLimits {
 	for _, p := range poolNames {
 		pq := q.Pools[p.pool]
 		l := PoolLimits{Pool: p.pool, Name: p.name, FiveHour: pq.FiveHour.limit(fiveHours, minPct, now), Week: pq.Week.limit(week, minPct, now), Error: pq.Error}
+		if p.pool == "claude" {
+			l.FiveHour, l.Week = l.FiveHour.besides(l.Week), l.Week.besides(l.FiveHour)
+		}
 		if left, known := q.Remaining(p.pool, now); known && left <= 0 {
 			l.Out, l.OutAt, l.OutSource = true, pq.At, pq.Source
 			if !pq.ResetUnknown {
@@ -219,7 +223,17 @@ func (q *QuotaSnapshot) Limits(minPct float64, now time.Time) []PoolLimits {
 	return all
 }
 
-// limit is w, of this length, as it is shown at now.
+// besides is l, or not reported when Claude gave other, its other window, without it: ever, or since its reset.
+func (l Limit) besides(other Limit) Limit {
+	if other.RemainingPct == nil || l.RemainingPct != nil {
+		return l
+	}
+	if l.State == LimitReset && !other.At.After(*l.ResetAt) {
+		return l
+	}
+	return Limit{State: LimitNotReported}
+}
+
 func (w *Window) limit(length time.Duration, minPct float64, now time.Time) Limit {
 	if w == nil {
 		return Limit{State: LimitUnknown}

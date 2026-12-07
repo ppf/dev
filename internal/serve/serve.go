@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -51,6 +52,8 @@ type Config struct {
 	ManagerFeed     func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs  func() ([]LiveDialog, error)
 	ManagerSend     func(clientMsgID, text string) (ManagerSendResult, error)
+	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
+	ManagerLimits func() ([]selector.PoolLimits, error)
 	// Guard wraps every /v1 call but health, pair, and manager routes. Required.
 	Guard func(http.Handler) http.Handler
 	// ManagerGuard wraps read-only /v1/manager/* routes; defaults to Guard when nil.
@@ -88,6 +91,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/events", cfg.Guard(cfg.events()))
 	mux.Handle("GET /v1/manager/state", mgrGuard(http.HandlerFunc(cfg.managerState)))
 	mux.Handle("GET /v1/manager/messages", mgrGuard(http.HandlerFunc(cfg.managerMessages)))
+	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
@@ -325,6 +329,21 @@ func (cfg Config) managerState(w http.ResponseWriter, _ *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (cfg Config) managerLimits(w http.ResponseWriter, _ *http.Request) {
+	if cfg.ManagerLimits == nil {
+		writeError(w, http.StatusNotImplemented, "usage limits are not configured")
+		return
+	}
+	limits, err := cfg.ManagerLimits()
+	if err != nil {
+		log.Printf("dev serve: usage limits: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read the usage limits")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, limits)
 }
 
 func (cfg Config) managerMessages(w http.ResponseWriter, r *http.Request) {

@@ -20,7 +20,7 @@ func TestPrintLimits(t *testing.T) {
 	pct := func(p float64) *float64 { return &p }
 	var out bytes.Buffer
 	if err := printLimits(&out, []selector.PoolLimits{
-		{Name: "Claude", FiveHour: selector.Limit{State: selector.LimitUnknown},
+		{Name: "Claude", FiveHour: selector.Limit{State: selector.LimitNotReported},
 			Week: selector.Limit{State: selector.LimitOK, RemainingPct: pct(46), ResetAt: in(80 * time.Hour), At: ago(3 * time.Minute), Source: "claude-statusline"}},
 		{Name: "Codex", Out: true, OutUntil: in(3 * time.Hour), OutAt: *ago(time.Hour), OutSource: "selector.jsonl:rate_limit",
 			FiveHour: selector.Limit{State: selector.LimitOut, RemainingPct: pct(0), ResetAt: in(3 * time.Hour), At: ago(time.Hour), Source: "selector.jsonl:rate_limit"},
@@ -33,7 +33,7 @@ func TestPrintLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"Claude|5h unknown|week 46% left, resets Dec 10 17:17|status line 3m ago",
+		"Claude|5h not reported by Claude now|week 46% left, resets Dec 10 17:17|status line 3m ago",
 		"Codex|5h 0% left (out), resets 12:17|week 9% left (low)|5h: limit hit 1h ago; week: codex 3d ago; ⚠ no answer",
 		"Gemini|5h reset at 08:17, no figure since|week 0% left (out)|agy usage just now",
 		"Other|5h unknown|week <1% left (low)|agy usage just now; out, reset unknown (limit hit 2m ago)",
@@ -74,7 +74,7 @@ func TestLimitsCommand(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 4 {
 		t.Fatalf("limits --json = %q, %v", out, err)
 	}
-	if c := pools[0]; c.Pool != "claude" || c.FiveHour.State != selector.LimitUnknown || c.Week.State != selector.LimitOK || *c.Week.RemainingPct != 46 || c.Week.At == nil {
+	if c := pools[0]; c.Pool != "claude" || c.FiveHour.State != selector.LimitNotReported || c.Week.State != selector.LimitOK || *c.Week.RemainingPct != 46 || c.Week.At == nil {
 		t.Errorf("Claude = %+v", c)
 	}
 	if c := pools[1]; c.FiveHour.State != selector.LimitUnknown || c.Error == "" {

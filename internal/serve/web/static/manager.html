@@ -82,6 +82,14 @@
       </div>
     </header>
 
+    <details id="limits" class="limits" hidden>
+      <summary><span class="sr-only">Left of the usage limits: </span><span id="limits-line" class="limits-line"></span></summary>
+      <table class="limits-table">
+        <thead><tr><th scope="col"><span class="sr-only">Pool</span></th><th scope="col">5 hours</th><th scope="col">Week</th></tr></thead>
+        <tbody id="limits-rows"></tbody>
+      </table>
+    </details>
+
     <section id="board-pane" class="board-pane" hidden aria-label="Interactive Kanban Board">
       <iframe id="board-frame" class="board-frame" title="Interactive Kanban Board"></iframe>
     </section>

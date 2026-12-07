@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sync"
@@ -25,7 +26,6 @@ func claudeStatus(fiveUsed float64, fiveReset time.Time, weekUsed float64, weekR
 	return st
 }
 
-// cachedLimits is the pools' limits by pool, from the caches alone.
 func cachedLimits(t *testing.T, dir string, now time.Time) map[string]PoolLimits {
 	t.Helper()
 	snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, CacheOnly: true, Now: now,
@@ -84,7 +84,19 @@ func TestRecordClaudeLimits(t *testing.T) {
 	wantLimit(t, "5h, absent", claude(busy).FiveHour, LimitOK, 60, now)
 	wantLimit(t, "week, busy session", claude(busy).Week, LimitLow, 5, busy)
 
-	// Past its reset it is no figure, and an idle session doesn't bring the old window back
+	// Past its reset it is no figure, and not reported once Claude gives the week alone
+	record(fiveReset.Add(time.Second), claudeStatus(0, time.Time{}, 95.5, weekReset))
+	wantLimit(t, "5h, the week alone since its reset", claude(fiveReset.Add(time.Minute)).FiveHour, LimitNotReported, -1, time.Time{})
+	if err := os.Remove(filepath.Join(dir, claudeLimitsFile)); err != nil {
+		t.Fatal(err)
+	}
+	record(now, claudeStatus(0, time.Time{}, 54, weekReset))
+	wantLimit(t, "5h, the week alone ever", claude(now).FiveHour, LimitNotReported, -1, time.Time{})
+	record(now, claudeStatus(40, fiveReset, 54, weekReset))
+	wantLimit(t, "5h, given again", claude(now).FiveHour, LimitOK, 60, now)
+	record(busy, claudeStatus(0, time.Time{}, 95, weekReset))
+
+	// With nothing since, it says when it reset, and an idle session doesn't bring the old window back
 	after := fiveReset.Add(time.Minute)
 	wantLimit(t, "5h past its reset", claude(after).FiveHour, LimitReset, -1, time.Time{})
 	record(after, claudeStatus(3, fiveReset.Add(5*time.Hour), 95, weekReset))
@@ -96,7 +108,6 @@ func TestRecordClaudeLimits(t *testing.T) {
 	wantLimit(t, "5h, an impossible reset", claude(after).FiveHour, LimitOK, 97, after)
 	wantLimit(t, "week, an impossible reset", claude(after).Week, LimitLow, 5, busy)
 
-	// Another account's sessions keep their own
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "work"))
 	wantLimit(t, "another account", claude(after).Week, LimitUnknown, -1, time.Time{})
 	record(after, claudeStatus(0, time.Time{}, 100, weekReset.Add(time.Hour)))
@@ -264,6 +275,18 @@ func TestCodexLimitsFromSessionFile(t *testing.T) {
 		t.Errorf("Codex asked %d times, want 2: a session file's figure is no fresh one", calls)
 	}
 	wantLimit(t, "page: week", cachedLimits(t, dir, now)["codex"].Week, LimitOK, 63, wrote)
+
+	// Another dev is answered while this ask fails: its newer figure stays in the cache
+	other, later := t.TempDir(), now.Add(time.Minute)
+	_, _ = ReadQuota(context.Background(), QuotaReader{StateDir: other, CodexHome: home, Allowed: []string{"codex"}, Now: later,
+		RunCodex: func(context.Context, string) ([]byte, error) {
+			live := PoolQuota{Known: true, RemainingPct: 40, At: now, Week: &Window{RemainingPct: 40, At: now}}
+			if err := writeQuotaCache(filepath.Join(other, codexQuotaCacheFile), &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": live}}); err != nil {
+				t.Error(err)
+			}
+			return nil, errCodexLogin
+		}})
+	wantLimit(t, "week another dev read meanwhile", cachedLimits(t, other, later)["codex"].Week, LimitOK, 40, now)
 }
 
 func TestAgyLimitsShown(t *testing.T) {
@@ -508,5 +531,27 @@ func TestRecordClaudeLimitsUnreadable(t *testing.T) {
 	}
 	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 54, now.Add(time.Hour)), now); !errors.Is(err, syscall.EISDIR) {
 		t.Errorf("err = %v, want the read's", err)
+	}
+}
+
+// Why a source failed is told by fixed texts: the error itself may hold account data.
+func TestFailedText(t *testing.T) {
+	dir, now := t.TempDir(), time.Now()
+	for _, tt := range []struct {
+		err  error
+		want string
+	}{
+		{&exec.Error{Name: "x", Err: exec.ErrNotFound}, ": not found on PATH"},
+		{context.DeadlineExceeded, ": no answer in time"},
+		{errors.New("me@example.com: logged out"), ""},
+	} {
+		snap, _ := ReadQuota(context.Background(), QuotaReader{StateDir: dir, CodexHome: dir, Now: now,
+			RunAgy:   func(context.Context) ([]byte, error) { return nil, tt.err },
+			RunCodex: func(context.Context, string) ([]byte, error) { return nil, tt.err }})
+		for pool, want := range map[string]string{"agy-gemini": agyFailed, "agy-claude": agyFailed, "codex": codexFailed} {
+			if got := snap.Pools[pool].Error; got != want+tt.want {
+				t.Errorf("%v: %s's Error = %q, want %q", tt.err, pool, got, want+tt.want)
+			}
+		}
 	}
 }

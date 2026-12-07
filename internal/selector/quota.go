@@ -42,7 +42,6 @@ const (
 	codexFailed = "Codex didn't give its limits"
 )
 
-// Sources of a figure.
 const (
 	SourceStatusline = "claude-statusline"
 	SourceCodex      = "codex-live"
@@ -68,7 +67,6 @@ type PoolQuota struct {
 	ResetUnknown bool `json:"reset_unknown,omitempty"`
 }
 
-// hit is whether q is a limit a session hit.
 func (q PoolQuota) hit() bool { return q.Source == SourceLimitHit }
 
 // QuotaSnapshot holds per-pool remaining quota data at FetchedAt.
@@ -201,6 +199,12 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 		} else if e, ok := errors.AsType[*exec.ExitError](err); ok && len(e.Stderr) > 0 {
 			err = fmt.Errorf("%w: %s", err, bytes.TrimSpace(e.Stderr))
 		}
+		for _, pool := range pools {
+			if q, ok := snap.Pools[pool]; ok {
+				q.Error = failedText(agyFailed, err)
+				snap.Pools[pool] = q
+			}
+		}
 		return fmt.Errorf("agy usage: %w", err)
 	}
 	gem, cl, err := ParseAgyUsage(string(out))
@@ -225,6 +229,17 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 		})
 	}
 	return err
+}
+
+// failedText is text with why, as far as that holds no account data.
+func failedText(text string, err error) string {
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return text + ": not found on PATH"
+	case errors.Is(err, context.DeadlineExceeded):
+		return text + ": no answer in time"
+	}
+	return text
 }
 
 func defaultRunAgyUsage(ctx context.Context) ([]byte, error) {
@@ -566,7 +581,8 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 		shown, other = other, shown
 	}
 	shown.FiveHour, shown.Week = cmp.Or(shown.FiveHour, other.FiveHour), cmp.Or(shown.Week, other.Week)
-	if newer {
+	// Another dev may have been answered since last was read
+	if newer && q.At.After(readQuotaCache(cachePath).FetchedAt) {
 		// Not Known: for show only, as picks ask Codex again
 		cache(PoolQuota{Source: q.Source, At: q.At, FiveHour: shown.FiveHour, Week: shown.Week}, q.At)
 	}
@@ -574,7 +590,7 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 		q = rateQ
 	}
 	q = q.showing(shown)
-	q.Error = codexFailed
+	q.Error = failedText(codexFailed, err)
 	if errors.Is(err, errCodexLogin) {
 		q.Error = errCodexLogin.Error()
 	}

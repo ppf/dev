@@ -23,33 +23,27 @@ func newLimitsCmd() *cobra.Command {
 		Use:   "limits",
 		Short: "Show what is left of Claude, Codex and Gemini for the 5 hours and the week, and when each resets",
 		Long: `Show what is left of each usage limit, one line per pool, and when it resets: Claude, Codex, and Antigravity's two
-(Gemini; Claude and GPT). It asks no model and spends no tokens. It shows the figures dev agent pick picks
-by, each with its source and age. Claude's come from its status line (dev statusline), so they are as old as the last
-change a session of this account saw, and picks don't go by them, only by a Claude limit hit in the last 15 minutes.
+(Gemini; Claude and GPT). It asks no model and spends no tokens. Each figure has its source and age;
+"low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
+(dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only
+by a Claude limit hit in the last 15 minutes.
 Codex and agy are asked when their last figures are over 5 minutes old or a session hit a limit since (Codex also when
-they are low); a limit hit counts itself when they don't answer. A window no source gave is unknown; one whose reset
-passed says when.`,
+they are low); a limit hit counts itself when they don't answer. A window no source gave is unknown, one
+whose reset passed says when, and one Claude Code leaves out while it gives the other is "not reported by Claude now" (a
+figure it gave before stays until its reset).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			path, err := config.DefaultPath()
+			r, err := limitsReader()
 			if err != nil {
 				return err
 			}
-			cfg, err := config.Selector(path)
-			if err != nil {
-				return err
-			}
-			dir, err := config.StateDir()
-			if err != nil {
-				return err
-			}
-			minPct := cfg.QuotaThreshold()
-			snap, err := selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: dir, MinRemainingPct: minPct, Windows: true})
+			r.Windows = true
+			snap, err := selector.ReadQuota(cmd.Context(), r)
 			if err != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy's limits not fully read: %v\n", err)
 			}
 			now := time.Now()
-			limits := snap.Limits(minPct, now)
+			limits := snap.Limits(r.MinRemainingPct, now)
 			if asJSON {
 				return printJSON(cmd.OutOrStdout(), limits)
 			}
@@ -58,6 +52,22 @@ passed says when.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON array, one object per pool")
 	return cmd
+}
+
+func limitsReader() (selector.QuotaReader, error) {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return selector.QuotaReader{}, err
+	}
+	cfg, err := config.Selector(path)
+	if err != nil {
+		return selector.QuotaReader{}, err
+	}
+	dir, err := config.StateDir()
+	if err != nil {
+		return selector.QuotaReader{}, err
+	}
+	return selector.QuotaReader{StateDir: dir, MinRemainingPct: cfg.QuotaThreshold()}, nil
 }
 
 func printLimits(out io.Writer, limits []selector.PoolLimits, now time.Time) error {
@@ -72,6 +82,8 @@ func limitText(l selector.Limit, now time.Time) string {
 	switch l.State {
 	case selector.LimitUnknown:
 		return "unknown"
+	case selector.LimitNotReported:
+		return "not reported by Claude now"
 	case selector.LimitReset:
 		return "reset at " + wait.Clock(*l.ResetAt, now) + ", no figure since"
 	}

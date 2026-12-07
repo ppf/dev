@@ -32,6 +32,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/serve/web"
@@ -397,6 +398,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerFeed:      managerFeedFn(tmux.New()),
 		ManagerDialogs:   dialogsFn,
 		ManagerSend:      pageManagerSend,
+		ManagerLimits:    (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
 		Guard:            guard,
 		ManagerGuard:     mgrGuard,
 		DialogsGuard:     dialogsGuard,
