@@ -60,6 +60,7 @@ From the manager --kind is needed, as for dev agent prompt.
 			})
 		},
 	}
+	cmd.SetFlagErrorFunc(agentMessageFlagError)
 	cmd.Flags().BoolVar(&fyi, "fyi", false, "for information: it takes no reply")
 	cmd.Flags().Bool("json", false, "print the OpenBot receipt as JSON")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "stable OpenBot request ID")
@@ -114,6 +115,7 @@ as for dev agent prompt.
 			return err
 		},
 	}
+	cmd.SetFlagErrorFunc(agentMessageFlagError)
 	cmd.Flags().BoolVar(&more, "more", false, "keep the thread open for a reply: an interim answer or a question back")
 	cmd.Flags().Bool("json", false, "print the OpenBot receipt as JSON")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "stable OpenBot request ID")

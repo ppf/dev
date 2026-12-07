@@ -51,13 +51,19 @@ type Journal struct {
 }
 
 var ErrSource = errors.New("OpenBot project is enrolled on a different tmux server")
+var ErrNoSource = errors.New("no OpenBot list on this tmux server")
 
 // WithJournal serializes a project's journal. The caller holds its source lock.
-func WithJournal(dir, project, source string, initialized bool, run func(*Journal) error) error {
+func WithJournal(dir, project, source string, initialized, create bool, run func(*Journal) error) error {
 	if project == "." || project == ".." || !filepath.IsLocal(project) || filepath.Base(project) != project {
 		return fmt.Errorf("invalid OpenBot project name %q", project)
 	}
 	dir = filepath.Join(dir, "openbot", project)
+	if !create {
+		if _, err := os.Stat(filepath.Join(dir, "source")); errors.Is(err, fs.ErrNotExist) {
+			return ErrNoSource
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -78,6 +84,8 @@ func WithJournal(dir, project, source string, initialized bool, run func(*Journa
 		return ErrSource
 	case initialized && errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("OpenBot source binding is missing: %w", err)
+	case !create && errors.Is(err, fs.ErrNotExist):
+		return ErrNoSource
 	case errors.Is(err, fs.ErrNotExist):
 		if err := initialize(j.path); err != nil {
 			return err
@@ -116,16 +124,6 @@ func initialize(path string) error {
 
 func (j *Journal) Tail() uint64 { return uint64(len(j.events)) }
 
-func (j *Journal) Revision(key string) uint64 {
-	for i := len(j.events) - 1; i >= 0; i-- {
-		e := j.events[i]
-		if e.AskKey == key && (e.Type == "ask" || e.Type == "ask_changed") {
-			return e.Rev
-		}
-	}
-	return 0
-}
-
 func (j *Journal) Acknowledge(box *Outbox) {
 	box.Ack, box.Digest, box.Pending = j.Tail(), j.digest, nil
 }
@@ -163,6 +161,8 @@ func StageAfter(project string, box *Outbox, after uint64, events []Event) {
 // Recover syncs every committed pending row, including a complete append whose
 // original sync was interrupted. Only a prefix of the next pending row is torn.
 func (j *Journal) Recover(boxes ...*Outbox) error {
+	// An older dev may have rewritten the list without its outbox checkpoint.
+	unbased := len(boxes) > 0 && boxes[0] == nil
 	f, err := os.OpenFile(j.path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -228,7 +228,7 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		}
 		if want := pending[seq]; want != nil && !bytes.Equal(want, line) {
 			return fmt.Errorf("OpenBot row %d differs from its committed source operation", seq)
-		} else if want == nil && seq > ack {
+		} else if want == nil && seq > ack && !unbased {
 			return fmt.Errorf("OpenBot row %d has no committed source operation", seq)
 		}
 		j.events = append(j.events, event)

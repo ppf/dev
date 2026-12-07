@@ -96,7 +96,19 @@ func agentBotForm(cmd *cobra.Command, args []string) bool {
 
 func agentMessageArgs(cmd *cobra.Command, args []string) error {
 	err := cobra.ExactArgs(2)(cmd, args)
-	if err != nil && agentBotForm(cmd, args) {
+	if agentBotForm(cmd, args) {
+		if err != nil {
+			return botFailure(cmd, 2, err)
+		}
+		if cmd.Flags().Changed("done") {
+			return botFailure(cmd, 2, errors.New("--done is unavailable for OpenBot replies"))
+		}
+	}
+	return err
+}
+
+func agentMessageFlagError(cmd *cobra.Command, err error) error {
+	if agentBotForm(cmd, cmd.Flags().Args()) {
 		return botFailure(cmd, 2, err)
 	}
 	return err
@@ -106,7 +118,7 @@ func agentBotMessage(cmd *cobra.Command, target, text string, in inbox.BotMessag
 	if json, _ := cmd.Flags().GetBool("json"); !json || !cmd.Flags().Changed("request-id") {
 		return botFailure(cmd, 2, inbox.ErrBotMessageFlags)
 	}
-	for _, name := range []string{"kind", "go", "command", "screenshot", "approval", "done"} {
+	for _, name := range []string{"kind", "go", "command", "screenshot", "approval"} {
 		if cmd.Flags().Changed(name) {
 			return botFailure(cmd, 2, errors.New("--"+name+" is unavailable for OpenBot messages"))
 		}

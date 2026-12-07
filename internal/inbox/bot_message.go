@@ -112,6 +112,14 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 	fingerprint := ExactSum(string(encoded))
 	setCommitted := func(value bool) { committed = &value }
 	var target Boss
+	authorize := func() error {
+		if !fromBot || target.Name != "" {
+			return nil
+		}
+		var err error
+		target, err = recipient()
+		return err
+	}
 	commit := func(j *openbot.Journal, listBox *openbot.Outbox, journalErr error) error {
 		lock, err := lockPath(s.path)
 		if err != nil {
@@ -143,11 +151,8 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 				return BotMessageRefused{errors.New("message is outside this project's OpenBot thread")}
 			}
 		}
-		if fromBot {
-			target, err = recipient()
-			if err != nil {
-				return err
-			}
+		if err := authorize(); err != nil {
+			return err
 		}
 		msg.Text, msg.UserQuote = in.body(), in.Quote
 		msg = file.add(msg, now)
@@ -232,7 +237,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 	if !fromBot {
 		onFault = func(box *openbot.Outbox, err error) error { return commit(nil, box, err) }
 	}
-	err = list.WithBotMessageJournal(now, onFault, func(j *openbot.Journal) error { return commit(j, nil, nil) })
+	err = list.WithBotMessageJournal(now, authorize, onFault, func(j *openbot.Journal) error { return commit(j, nil, nil) })
 	if committed != nil && *committed {
 		if fromBot {
 			if queueErr := s.recoverBotDelivery(project, r.ID, now, func() (Boss, error) {

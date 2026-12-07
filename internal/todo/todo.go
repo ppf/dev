@@ -312,7 +312,7 @@ type Store struct {
 	name                     string
 	created                  int64
 	journalActor, journalVia string
-	journalCaller            *func() string
+	journalCaller            *func() (string, error)
 	journalDevice            *openbot.Device
 	journalHooks             *journalHooks
 	journalProject           string
@@ -1120,7 +1120,7 @@ func (s Store) Done(ids []int, now time.Time) error {
 			f.Items[i].tick(now.Unix(), cmp.Or(s.by, s.boss, Boss))
 			f.Items[i].Result = s.result
 		}
-		if s.journalHooks != nil && s.journalHooks.bossTick != nil {
+		if s.by != DoneByYou && s.journalHooks != nil && s.journalHooks.bossTick != nil {
 			f.workTicks = ids
 		}
 		return nil

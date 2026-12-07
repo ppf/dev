@@ -59,6 +59,13 @@ func TestOpenBotMarker(t *testing.T) {
 	if err != nil || strings.TrimSpace(out) != `{"bot":false}` {
 		t.Fatalf("marked status: stdout %q, error %v", out, err)
 	}
+	for _, args := range [][]string{{"state", "working"}, {"statusline"}} {
+		t.Setenv("TMUX_PANE", "%999999")
+		out, stderr, err := execute(t, "ignored", args...)
+		if err != nil || out != "" || stderr != "" {
+			t.Errorf("marked hook %v: stdout %q, stderr %q, error %v", args, out, stderr, err)
+		}
+	}
 }
 
 func TestOpenBotCLIWire(t *testing.T) {
@@ -75,6 +82,7 @@ bot = true
 		code     int
 		contains string
 	}{
+		{[]string{"--bad"}, 2, `"committed":false`},
 		{[]string{"status", "notes"}, 0, `"bot":false`},
 		{[]string{"status", "vitay"}, 0, `"bot":false`},
 		{[]string{"status", "missing"}, 3, `"committed":false`},

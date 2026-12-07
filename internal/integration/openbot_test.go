@@ -113,7 +113,8 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 			t.Fatalf("event %d: %+v", i+1, rows[i])
 		}
 	}
-	if rows[0].Via != "baseline" || rows[1].AskKey == "" || rows[1].AskKey != rows[2].AskKey ||
+	if rows[0].Via != "baseline" || rows[1].Actor != "boss:boss-trial" || rows[2].Actor != "boss:boss-trial" ||
+		rows[1].AskKey == "" || rows[1].AskKey != rows[2].AskKey ||
 		rows[2].Rev != 2 || rows[3].Rev != 2 || rows[3].Via != "page" || rows[3].Device == nil ||
 		!strings.HasPrefix(rows[3].Device.Label, "test (127.0.0.1:") || string(rows[4].Data) != `{"text":"Record completed task","result":"Checked"}` ||
 		rows[4].Actor != "boss:boss-trial" {
@@ -165,4 +166,69 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 		rows[5].Type != "answer" || rows[5].Via != "page" || rows[5].Device == nil {
 		t.Fatalf("manager writing paths: %+v, next %d", rows, next)
 	}
+	boss("todo", "add", "Page tick", "--no-details")
+	post("v1/done", `{"boss":"boss-trial","id":9,"text":"Page tick"}`)
+	boss("todo", "add", "Manager tick", "--no-details")
+	call(manager, "1", "", "todo", "--boss", "boss-trial", "done", "10")
+	s.T("new-session", "-d", "-s", "boss-other", claude, "600")
+	s.T("set-option", "-t", "=boss-other:", "@dev_herd", "1")
+	foreign := s.T("display", "-p", "-t", "=boss-other:", "#{pane_id}")
+	call(foreign, "1", `{"hook_event_name":"SessionStart","source":"startup"}`, "state", "idle")
+	boss("todo", "add", "Other boss tick", "--no-details")
+	call(foreign, "1", "", "todo", "--boss", "boss-trial", "done", "11")
+	if rows, next = read("--after", "15"); len(rows) != 0 || next != 15 {
+		t.Fatalf("a page, manager or other boss tick leaked into the journal: %+v", rows)
+	}
+
+	boss("todo", "ask", "CLI reopen?", "--option", "Yes", "--option", "No")
+	user("todo", "answer", "boss-trial", "12", "Yes", "--question", "CLI reopen?")
+	user("todo", "reopen", "boss-trial", "12", "--question", "CLI reopen?")
+	boss("todo", "ask", "CLI overrule?", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Agreed")
+	user("todo", "overrule", "boss-trial", "13", "No", "--question", "CLI overrule?")
+	rows, next = read("--after", "15")
+	if len(rows) != 5 || next != 20 || rows[2].Type != "ask_changed" || rows[2].Actor != "user" ||
+		rows[2].Via != "cli" || rows[4].Type != "overrule" || rows[4].Via != "cli" {
+		t.Fatalf("CLI reopen or overrule missing: %+v, next %d", rows, next)
+	}
+
+	if oldBin := os.Getenv("DEV_TEST_OPENBOT_LEGACY_BINARY"); oldBin != "" {
+		old := exec.Command(oldBin, "todo", "add", "Work written by v0.123.0", "--no-details")
+		old.Env = s.scriptEnv("TMUX_PANE="+pane, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=")
+		if out, err := old.CombinedOutput(); err != nil {
+			t.Fatalf("v0.123.0 list write: %v\n%s", err, out)
+		}
+		rows, next = read("--after", "20")
+		if len(rows) != 4 || next != 24 || rows[0].Type != "ask" || rows[1].Type != "ask" ||
+			rows[2].Type != "ask_changed" || rows[3].Type != "ask_changed" {
+			t.Fatalf("v0.123.0 write lost the journal: %+v, next %d", rows, next)
+		}
+		t.Log("real v0.123.0 wrote the enrolled list between reads; the journal continued")
+	}
+	if os.Geteuid() == 0 {
+		return // root can still write the chmod-protected journal
+	}
+	logPath := filepath.Join(state, "dev", "openbot", "trial", "events.jsonl")
+	if err := os.Chmod(logPath, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(logPath, 0o600) }()
+	out := boss("todo", "ask", "While unwritable?", "--option", "Yes", "--option", "No")
+	var id int
+	if _, err := fmt.Sscanf(out, "asked %d", &id); err != nil {
+		t.Fatalf("cannot read new ask's number from %q: %v", out, err)
+	}
+	user("todo", "answer", "boss-trial", fmt.Sprint(id), "Yes", "--question", "While unwritable?")
+	locked := exec.Command(devBin, "bot", "events", "trial", "--after", fmt.Sprint(next))
+	locked.Env = s.scriptEnv("TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=")
+	if _, err := locked.Output(); err == nil {
+		t.Fatal("bot events succeeded with the journal unwritable")
+	}
+	if err := os.Chmod(logPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = read("--after", fmt.Sprint(next))
+	if len(rows) != 2 || rows[0].Type != "ask" || rows[1].Type != "answer" || rows[0].AskKey != rows[1].AskKey {
+		t.Fatalf("rows queued while unwritable: %+v", rows)
+	}
+	t.Log("the unwritable journal refused bot reads; both list writes recovered in order once chmod was restored")
 }

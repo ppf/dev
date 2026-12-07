@@ -44,6 +44,9 @@ func newBotCmd() *cobra.Command {
 			return botFailure(cmd, 2, errors.New("use dev bot status, events, message or reply"))
 		},
 	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
 	cmd.AddCommand(newBotReadCmd(false), newBotReadCmd(true), newBotMessageCmd(false), newBotMessageCmd(true))
 	return cmd
 }
@@ -137,7 +140,8 @@ func botList(c *tmux.Client, project, socket string, enabled bool) (todo.Store, 
 }
 
 func botReadFailure(cmd *cobra.Command, err error) error {
-	if errors.Is(err, todo.ErrUnknownBotProject) || errors.Is(err, todo.ErrBotDisabled) || errors.Is(err, openbot.ErrSource) || errors.Is(err, todo.ErrNotBoss) {
+	if errors.Is(err, todo.ErrUnknownBotProject) || errors.Is(err, todo.ErrBotDisabled) || errors.Is(err, openbot.ErrSource) ||
+		errors.Is(err, openbot.ErrNoSource) || errors.Is(err, todo.ErrNotBoss) {
 		return botFailure(cmd, 3, err)
 	}
 	return botFailure(cmd, 1, err)

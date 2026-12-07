@@ -232,10 +232,14 @@ func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
 	for i, in := range queued {
 		r, committed, err := m.SendBot(list, false, in, now, nil)
 		mustBotTest(t, err)
-		if r.ID != fmt.Sprintf("m%d", i+2) || r.Seq != uint64(i+2) || r.Delivery != "pending" || committed == nil || !*committed {
+		if r.ID != fmt.Sprintf("m%d", i+2) || r.Seq != uint64(2*i+2) || r.Delivery != "pending" || committed == nil || !*committed {
 			t.Fatalf("outage send: %+v, committed %v", r, committed)
 		}
 		receipts[i] = r
+		if i == 0 {
+			_, err := list.Add(todo.Item{Text: "Start?", Options: []string{"Start", "Decline"}}, now)
+			mustBotTest(t, err)
+		}
 	}
 	if got, _, err := m.SendBot(list, false, start, now, nil); err != nil || got != first {
 		t.Fatalf("replay during outage: %+v, %v", got, err)
@@ -254,12 +258,12 @@ func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
 	mustBotTest(t, os.WriteFile(journal, original, 0o600))
 	page, err := list.BotRead(0, 100, now)
 	mustBotTest(t, err)
-	if page.Tail != 3 || len(page.Events) != 3 {
+	if page.Tail != 4 || len(page.Events) != 4 || page.Events[2].Type != "ask" {
 		t.Fatalf("recovered journal: %+v", page)
 	}
 	for i, in := range queued {
 		var data botMessageData
-		mustBotTest(t, json.Unmarshal(page.Events[i+1].Data, &data))
+		mustBotTest(t, json.Unmarshal(page.Events[2*i+1].Data, &data))
 		if data.ID != receipts[i].ID || data.Text != in.Text || data.RequestID != in.RequestID {
 			t.Fatalf("recovered journal row: %+v", data)
 		}
@@ -271,7 +275,7 @@ func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
 	}
 	page, err = list.BotRead(0, 100, now)
 	mustBotTest(t, err)
-	if page.Tail != 3 {
+	if page.Tail != 4 {
 		t.Fatalf("replay duplicated rows: %+v", page)
 	}
 }
@@ -364,7 +368,7 @@ func TestOpenBotMessageFaults(t *testing.T) {
 	for _, fault := range []string{"store", "append", "ack", "inbox"} {
 		t.Run(fault, func(t *testing.T) {
 			m, list, boss, now := botMessageFixture(t)
-			_, err := list.BotRead(0, 0, now)
+			_, err := list.Add(todo.Item{Text: "Existing list"}, now)
 			mustBotTest(t, err)
 			stateDir, err := config.StateDir()
 			mustBotTest(t, err)
