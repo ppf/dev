@@ -153,7 +153,7 @@ func captureFallback(t *testing.T, r *watchRig) *[]fallbackCall {
 	t.Helper()
 	var calls []fallbackCall
 	prev := notifyUnanswered
-	notifyUnanswered = func(c *tmux.Client, pane, since, msg, _ string) error {
+	notifyUnanswered = func(c *tmux.Client, pane, since, _, msg, _ string) error {
 		calls = append(calls, fallbackCall{pane: pane, since: since, msg: msg})
 		if p := r.byID[pane]; p != nil {
 			p[notify.OptNotifiedSince] = since
@@ -338,7 +338,7 @@ func TestWatchUnansweredFallback(t *testing.T) {
 		})
 		boom := errors.New("notifier failed")
 		prev := notifyUnanswered
-		notifyUnanswered = func(*tmux.Client, string, string, string, string) error { return boom }
+		notifyUnanswered = func(*tmux.Client, string, string, string, string, string) error { return boom }
 		t.Cleanup(func() { notifyUnanswered = prev })
 		if err := Watch(r.client, at(StuckDecision), "%2"); !errors.Is(err, boom) {
 			t.Errorf("Watch = %v, want %v", err, boom)
@@ -357,6 +357,7 @@ func TestNotifyHeld(t *testing.T) {
 	resume := func(p watchPane) {
 		p[OptResumeAt], p[OptResumePrompts], p[OptResumeSession] = strconv.FormatInt(now.Unix()+600, 10), "7", "s-1"
 	}
+	alongside := func(p watchPane) { p["@agent_state"], p["@agent_since"] = agent.Working, "1700000100" }
 	codex := func(p watchPane) { p["pane_current_command"], p["@agent_cmd"] = "codex", "codex" }
 	for _, tt := range []struct {
 		name   string
@@ -370,7 +371,10 @@ func TestNotifyHeld(t *testing.T) {
 	}{
 		{name: "still open, its boss gone", want: 1},
 		{name: "answered", change: func(p watchPane) { p["@agent_state"] = agent.Working }, screen: box},
-		{name: "open, a tool run alongside ended", change: func(p watchPane) { p["@agent_state"], p["@agent_since"] = agent.Working, "1700000100" }, screen: dialog, want: 1},
+		{name: "open, a tool run alongside ended", change: alongside, screen: dialog, want: 1},
+		{name: "open, its top scrolled off", change: alongside, screen: " rm foo\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n", want: 1},
+		{name: "a newer one open, a tool run alongside ended", change: func(p watchPane) { alongside(p); p[notify.OptHeld] = "1700000090" }, screen: dialog},
+		{name: "Codex's open, a tool run alongside ended", change: func(p watchPane) { codex(p); alongside(p) }, screen: "› 1. Yes, proceed\n", want: 1},
 		{name: "a newer prompt has its own timer", change: func(p watchPane) { p["@agent_since"] = "1700000100" }},
 		{name: "its agent exited", change: func(p watchPane) { p["pane_current_command"] = "zsh" }},
 		{name: "Codex's open", change: codex, screen: "› 1. Yes, proceed\n", want: 1},
@@ -382,7 +386,7 @@ func TestNotifyHeld(t *testing.T) {
 		{name: "failure in view", failed: true, err: notify.ErrInView, want: 1, again: time.Minute},
 		{name: "failure, prompted since", failed: true, change: func(p watchPane) { p["@agent_prompts"] = "8" }},
 		{name: "failure, another conversation", failed: true, change: func(p watchPane) { p["@agent_session"] = "s-2" }},
-		{name: "failure, dev resumes it", failed: true, boss: true, change: resume, again: 10*time.Minute + resumeGrace + time.Second},
+		{name: "failure, dev resumes it", failed: true, boss: true, change: resume, again: 10 * time.Minute},
 		{name: "failure, its boss gone before the resume", failed: true, change: resume, want: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -391,7 +395,7 @@ func TestNotifyHeld(t *testing.T) {
 			if tt.failed {
 				h.Failed, p["@agent_state"], p["@agent_waiting_for"] = "server_error", agent.Idle, ""
 			}
-			p["@agent_prompts"], p["@agent_session"] = "7", "s-1"
+			p["@agent_prompts"], p["@agent_session"], p[notify.OptHeld] = "7", "s-1", since
 			if tt.change != nil {
 				tt.change(p)
 			}
@@ -405,9 +409,9 @@ func TestNotifyHeld(t *testing.T) {
 			var again time.Duration
 			unanswered, failed, later := notifyUnanswered, notifyFailed, notifyLater
 			t.Cleanup(func() { notifyUnanswered, notifyFailed, notifyLater = unanswered, failed, later })
-			notifyUnanswered = func(_ *tmux.Client, _, at, msg, _ string) error {
-				if at != p["@agent_since"] {
-					t.Errorf("claims stretch %s, want the pane's %s", at, p["@agent_since"])
+			notifyUnanswered = func(_ *tmux.Client, _, at, seen, msg, _ string) error {
+				if at != since || seen != p["@agent_since"] {
+					t.Errorf("claims %s in stretch %s, want %s in the pane's %s", at, seen, since, p["@agent_since"])
 				}
 				sent = append(sent, msg)
 				return tt.err

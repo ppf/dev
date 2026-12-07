@@ -876,7 +876,7 @@ func notifyStuckDecisions(c *tmux.Client, sights []sight, now time.Time) error {
 		}
 		open, err := stillOpen(c, w.Pane, w.Since, control.Status{Command: w.Command, State: w.State, StateCmd: w.StateCmd, WaitingFor: w.WaitingFor, Since: w.Since})
 		if open {
-			err = notifyUnanswered(c, w.Pane, w.Since, unansweredText(w.Note, held), bundleID)
+			err = notifyUnanswered(c, w.Pane, w.Since, w.Since, unansweredText(w.Note, held), bundleID)
 		}
 		if err != nil && !errors.Is(err, notify.ErrInView) && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
@@ -899,8 +899,12 @@ var (
 	notifyLater  = notify.Later
 )
 
-// heldAgain is how soon a held back notification that couldn't go out is checked again.
-const heldAgain = time.Minute
+// heldAgain is how soon a held back notification that couldn't go out is checked again; heldResume a failure dev is to
+// resume, as the boss that would do it may close.
+const (
+	heldAgain  = time.Minute
+	heldResume = 10 * time.Minute
+)
 
 // NotifyHeld sends h's fallback notification when the user is still needed: its decision is open, or its failure had
 // no prompt since. With its pane in view, a resume ahead or an error it sets the timer again.
@@ -921,7 +925,7 @@ func NotifyHeld(c *tmux.Client, clk control.Clock, h notify.Held, bundleID strin
 	return errors.Join(err, notifyLater(c, h, again, bundleID))
 }
 
-// notifyHeld is NotifyHeld without the next timer; again is when a resume ahead should have happened.
+// notifyHeld is NotifyHeld without the next timer; again is set while a resume is ahead.
 func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (again time.Duration, err error) {
 	st, err := control.ReadChecked(c, h.Pane)
 	if err != nil {
@@ -936,8 +940,7 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 			return 0, err
 		}
 		if ahead {
-			at, err := c.Run("show-options", "-pqv", "-t", h.Pane, OptResumeAt)
-			return time.Unix(unix(strings.TrimSpace(at)), 0).Add(resumeGrace + time.Second).Sub(now), err
+			return heldResume, nil
 		}
 		return 0, notifyFailed(c, h.Pane, h.Failed, bundleID)
 	}
@@ -949,24 +952,33 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 	if err != nil {
 		return 0, err
 	}
-	// st's stretch: a tool call run alongside may have moved it
-	return 0, notifyUnanswered(c, h.Pane, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
+	return 0, notifyUnanswered(c, h.Pane, h.Since, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
 }
 
 // stillOpen reports the decision that came to pane at since as open, by st and, where the hooks can't tell, its screen.
 func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, error) {
 	deciding := agent.Deciding(st.Trusted(), st.WaitingFor)
-	switch {
-	case deciding && st.Since != since:
+	claude, codex := agent.ClaudeCommand(st.Command), agent.CodexCommand(st.Command)
+	if deciding && st.Since != since {
 		return false, nil // a newer one, with its own timer
-	case deciding && agent.CodexCommand(st.Command):
-		// Codex runs no hook on an approval, only once the command ends
-		shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
-		return err == nil && !screen.CodexBox(shot), err
-	case st.Trusted() == agent.Working && agent.ClaudeCommand(st.Command):
-		// A tool run alongside ended while the dialog was open
-		shot, err := c.Run("capture-pane", "-p", "-t", pane)
-		return err == nil && screen.ClaudeDialog(shot) != "", err
 	}
-	return deciding, nil
+	if st.Trusted() == agent.Working && (claude || codex) {
+		// A tool run alongside may have ended while the dialog was open
+		held, err := c.Run("show-options", "-pqv", "-t", pane, notify.OptHeld)
+		if err != nil || strings.TrimSpace(held) != since {
+			return false, err
+		}
+	} else if !deciding || !codex {
+		// Codex runs no hook on an approval, only once the command ends
+		return deciding, nil
+	}
+	shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
+	if err != nil {
+		return false, err
+	}
+	// A dialog takes the input box's place
+	if codex {
+		return !screen.CodexBox(shot), nil
+	}
+	return screen.ClaudeState(shot) == "", nil
 }

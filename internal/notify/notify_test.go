@@ -296,7 +296,7 @@ func fakeCluster(panes []fakePane, clients ...clientView) (*tmux.Client, map[str
 			// if-shell -F -t <pane> <claim condition> <claim>
 			p := byID[args[3]]
 			since := strings.Fields(args[5])[5]
-			if p["@agent_since"] != since || p[OptNotifiedSince] == since {
+			if !strings.Contains(args[4], "#{==:#{@agent_since},"+p["@agent_since"]+"}") || p[OptNotifiedSince] == since {
 				return "", nil
 			}
 			p[OptNotifiedSince] = since
@@ -550,7 +550,7 @@ func TestUnanswered(t *testing.T) {
 			t.Fatalf("initial Run notified %d times, want 0", len(*sent))
 		}
 
-		if err := Unanswered(c, "%2", "1000", "Unanswered (3m): Allow Bash?", "com.test.term"); err != nil {
+		if err := Unanswered(c, "%2", "1000", "1000", "Unanswered (3m): Allow Bash?", "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
 		if len(*sent) != 1 {
@@ -564,16 +564,22 @@ func TestUnanswered(t *testing.T) {
 		}
 
 		// Repeated calls (or after a dev restart) for the same prompt send nothing more.
-		if err := Unanswered(c, "%2", "1000", "Unanswered (4m): Allow Bash?", "com.test.term"); err != nil {
+		if err := Unanswered(c, "%2", "1000", "1000", "Unanswered (4m): Allow Bash?", "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
 		if len(*sent) != 1 {
 			t.Errorf("repeat sent %d total, want 1", len(*sent))
 		}
 
+		// Nor once a tool call run alongside moved the stretch.
+		byID["%2"]["@agent_since"] = "1100"
+		if err := Unanswered(c, "%2", "1000", "1100", "Unanswered (4m): Allow Bash?", "com.test.term"); err != nil || len(*sent) != 1 {
+			t.Errorf("moved stretch: %v, %d sent in all, want 1", err, len(*sent))
+		}
+
 		// A new prompt right after (@agent_since moved to 1200) notifies once for the new stretch.
 		byID["%2"]["@agent_since"] = "1200"
-		if err := Unanswered(c, "%2", "1200", "Unanswered (3m): Allow Edit?", "com.test.term"); err != nil {
+		if err := Unanswered(c, "%2", "1200", "1200", "Unanswered (3m): Allow Edit?", "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
 		if len(*sent) != 2 || argVal((*sent)[1], "-message") != "Unanswered (3m): Allow Edit?" {
@@ -585,7 +591,7 @@ func TestUnanswered(t *testing.T) {
 		sent := captureSend(t)
 		c, byID := fakeCluster([]fakePane{makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")})
 		byID["%3"]["@agent_since"] = "1200"
-		if err := Unanswered(c, "%3", "1000", "Unanswered (3m): old", "com.test.term"); err != nil {
+		if err := Unanswered(c, "%3", "1000", "1000", "Unanswered (3m): old", "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
 		if len(*sent) != 0 {
@@ -602,7 +608,7 @@ func TestUnanswered(t *testing.T) {
 		if len(*sent) != 1 {
 			t.Fatalf("Run sent %d, want 1", len(*sent))
 		}
-		if err := Unanswered(c, "%2", "1000", "Unanswered (3m): Allow Bash?", "com.test.term"); err != nil {
+		if err := Unanswered(c, "%2", "1000", "1000", "Unanswered (3m): Allow Bash?", "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
 		if len(*sent) != 1 {
@@ -615,7 +621,7 @@ func TestUnanswered(t *testing.T) {
 		p := makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")
 		p["@dev_notify"] = "off"
 		c, _ := fakeCluster([]fakePane{p})
-		if err := Unanswered(c, "%3", "1000", "Unanswered (3m): x", ""); err != nil {
+		if err := Unanswered(c, "%3", "1000", "1000", "Unanswered (3m): x", ""); err != nil {
 			t.Fatal(err)
 		}
 		if len(*sent) != 0 {
@@ -625,7 +631,7 @@ func TestUnanswered(t *testing.T) {
 		vis := makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")
 		vis["focus-events"], vis["window_active"], vis["pane_active"] = "1", "1", "1"
 		c, byID := fakeCluster([]fakePane{vis}, clientView{Session: "app-w", Flags: "attached,focused"})
-		if err := Unanswered(c, "%3", "1000", "Unanswered (3m): x", ""); !errors.Is(err, ErrInView) {
+		if err := Unanswered(c, "%3", "1000", "1000", "Unanswered (3m): x", ""); !errors.Is(err, ErrInView) {
 			t.Fatalf("in view: %v, want ErrInView", err)
 		}
 		if err := Failed(c, "%3", "x", ""); !errors.Is(err, ErrInView) {
@@ -642,7 +648,7 @@ func TestUnanswered(t *testing.T) {
 		send = func([]string) error { return boom }
 		t.Cleanup(func() { send = prev })
 		c, byID := fakeCluster([]fakePane{makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")})
-		if err := Unanswered(c, "%3", "1000", "Unanswered (3m): x", ""); !errors.Is(err, boom) {
+		if err := Unanswered(c, "%3", "1000", "1000", "Unanswered (3m): x", ""); !errors.Is(err, boom) {
 			t.Errorf("Unanswered = %v, want %v", err, boom)
 		}
 		if byID["%3"][OptNotifiedSince] != "" {
@@ -680,7 +686,7 @@ func TestRunHoldsWithTimer(t *testing.T) {
 		want  []string // in the timer's job; none: no timer
 	}{
 		{`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"hi"}`,
-			[]string{"180 env 'TMUX=#{socket_path},#{pid},0' 'PATH=", "'__CFBundleIdentifier=com.test.term' '" + exe + "' '" + UnansweredCmd + "'",
+			[]string{"180 env TMUX=#{q:socket_path},#{pid},0 'PATH=", "'__CFBundleIdentifier=com.test.term' '" + exe + "' '" + UnansweredCmd + "'",
 				"'--prompts=7' '--session=s-1' '--failed=' '%3' '1000'"}},
 		{`{"hook_event_name":"StopFailure","error":"it's #1"}`, []string{`'--failed=it'"'"'s ##1' '%3' '1000'`}},
 		{`{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"hi"}`, nil},
@@ -691,6 +697,9 @@ func TestRunHoldsWithTimer(t *testing.T) {
 			t.Fatal(err)
 		}
 		job := byID["%3"]["timer"]
+		if held := byID["%3"][OptHeld]; (held == "1000") != strings.Contains(tt.event, "permission_prompt") {
+			t.Errorf("%s: %s = %q", tt.event, OptHeld, held)
+		}
 		if len(*sent) != 0 || (job != "") != (tt.want != nil) {
 			t.Errorf("%s: sent %q, timer %q", tt.event, *sent, job)
 		}

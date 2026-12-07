@@ -24,6 +24,10 @@ import (
 // so the fallback (the timer's and the boss watch loop's) notifies at most once, also across dev restarts.
 const OptNotifiedSince = "@dev_notify_since"
 
+// OptHeld is the pane option holding the @agent_since of the last decision held back: a tool call run alongside moves
+// @agent_since with the dialog still open, and a newer decision has its own timer.
+const OptHeld = "@dev_notify_held"
+
 // AnswerLimit is how long a held back prompt or failure waits for the boss above before its own session notifies.
 const AnswerLimit = 3 * time.Minute
 
@@ -193,6 +197,8 @@ func hold(c *tmux.Client, pane string, p paneView, e event, n note, bundleID str
 	h := Held{Pane: pane, Since: p.Since, Prompts: p.Prompts, Session: p.Conversation}
 	if e.Name == "StopFailure" {
 		h.Failed = n.Message
+	} else if _, err := c.Run("set-option", "-p", "-t", pane, OptHeld, p.Since); err != nil {
+		return false, err
 	}
 	err = Later(c, h, AnswerLimit, bundleID)
 	return err == nil, err
@@ -209,7 +215,7 @@ func Later(c *tmux.Client, h Held, d time.Duration, bundleID string) error {
 		"--prompts="+h.Prompts, "--session="+h.Session, "--failed="+h.Failed, h.Pane, h.Since)
 	// run-shell expands formats, and would open the job's output over the pane
 	_, err = c.Run("run-shell", "-b", "-d", strconv.Itoa(int(d/time.Second)), "-t", h.Pane,
-		"env 'TMUX=#{socket_path},#{pid},0' "+strings.ReplaceAll(job, "#", "##")+" >/dev/null 2>&1 || :")
+		"env TMUX=#{q:socket_path},#{pid},0 "+strings.ReplaceAll(job, "#", "##")+" >/dev/null 2>&1 || :")
 	return err
 }
 
@@ -247,9 +253,10 @@ func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	return errors.Join(holdErr, markNotified(c, pane, since))
 }
 
-// Unanswered sends the fallback notification for the decision open on pane in the stretch since (@agent_since), at
-// most once (OptNotifiedSince); none when @dev_notify is off or the pane moved on, ErrInView with it in view.
-func Unanswered(c *tmux.Client, pane, since, message, bundleID string) error {
+// Unanswered sends the fallback notification for the decision that came to pane at since, at most once
+// (OptNotifiedSince); none when @dev_notify is off or the pane moved on from stretch seen (@agent_since), ErrInView
+// with it in view.
+func Unanswered(c *tmux.Client, pane, since, seen, message, bundleID string) error {
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
@@ -261,7 +268,7 @@ func Unanswered(c *tmux.Client, pane, since, message, bundleID string) error {
 	}
 	// Claimed in one tmux command: the timer and the watch loops may come at once
 	out, err := c.Run("if-shell", "-F", "-t", pane,
-		"#{&&:#{==:#{@agent_since},"+since+"},#{!=:#{"+OptNotifiedSince+"},"+since+"}}",
+		"#{&&:#{==:#{@agent_since},"+seen+"},#{!=:#{"+OptNotifiedSince+"},"+since+"}}",
 		"set-option -p -t "+pane+" "+OptNotifiedSince+" "+since+" ; display-message -p claimed")
 	if err != nil || strings.TrimSpace(out) != "claimed" {
 		return err
