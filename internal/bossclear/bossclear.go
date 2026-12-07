@@ -34,7 +34,7 @@ type Pane struct {
 	State      string // trusted hook state; "" when unknown
 	WaitingFor string
 	Wait       string // its planned wait (dev agent wait-until), as told; "" for none
-	Resume     bool   // a rate-limit resume is ahead
+	Resume     bool   // a resume after a rate limit or a model outage is ahead
 }
 
 // Boss is what the checks read of the boss.
@@ -134,7 +134,7 @@ func blocks(b Boss, workers []Pane) []block {
 			failed = append(failed, block{who + " has a planned wait (" + p.Wait + ")", page + " has a planned wait " + p.Wait + "."})
 		}
 		if p.Resume {
-			failed = append(failed, block{who + " has a rate-limit resume ahead", page + " goes on by itself when its rate limit ends."})
+			failed = append(failed, block{who + " has a resume ahead (rate limit or model outage)", page + " goes on by itself after a rate limit or a model outage."})
 		}
 	}
 	return failed

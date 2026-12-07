@@ -98,7 +98,7 @@ func TestPageReasons(t *testing.T) {
 		"boss-c waits on a decision.",
 		"Notes wait in its inbox. It has to read them first.",
 		"The manager has a planned wait until 15:30 · CI.",
-		"The manager goes on by itself when its rate limit ends.",
+		"The manager goes on by itself after a rate limit or a model outage.",
 		"Its context is only 12% full. Clearing starts at 20%.",
 	}
 	if got := pages(b, workers); !slices.Equal(got, want) {

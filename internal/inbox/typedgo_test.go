@@ -25,6 +25,7 @@ const (
 	linePasted    = `{"type":"user","uuid":"v1","timestamp":"2026-11-24T10:02:00.000Z","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"<pasted_content id=\"ab12\">\nTak ruszaj\n</pasted_content id=\"ab12\">"}}`
 	lineTypedOver = `{"type":"user","uuid":"v2","timestamp":"2026-11-24T10:02:00.000Z","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"Tak ruszaj, see: <pasted_content id=\"cd34\">\nlog\n</pasted_content id=\"cd34\">"}}`
 	lineDev       = `{"type":"user","uuid":"d1","timestamp":"2026-11-24T10:02:00.000Z","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"[dev agent clear] Tak ruszaj"}}`
+	lineOutage    = `{"type":"user","uuid":"d2","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"Continue where you left off: your last turn stopped because the model could not be reached."}}`
 	lineUnknown   = `{"type":"user","uuid":"n1","timestamp":"2026-11-24T10:02:00.000Z","message":{"content":"[Request interrupted by user]"}}`
 	lineBroken    = `{"type":"user","uuid":"b1","origin":"human","message":{"content":"Tak"}}`
 	lineAsk       = `{"type":"assistant","uuid":"a2","timestamp":"2026-11-24T10:02:00.000Z","message":{"content":[{"type":"tool_use","name":"AskUserQuestion","input":{}}]}}`
@@ -69,6 +70,7 @@ func TestLatestGo(t *testing.T) {
 		{name: "accepted suggestion", words: "Tak", lines: []string{linePick, lineSuggested}, want: `came as "suggestion_accepted", not typed`},
 		{name: "pasted", words: "Tak", lines: []string{lineTyped, linePasted}, want: "pasted text, not typed"},
 		{name: "dev typed", words: "Tak", lines: []string{lineTyped, lineDev}, want: "one dev typed"},
+		{name: "outage retry", words: "continue", lines: []string{lineTyped, lineOutage}, want: "one dev typed"},
 		{name: "a line of a kind dev doesn't know since", words: "Tak", lines: []string{lineTyped, lineUnknown}, want: "of a kind dev doesn't know"},
 		{name: "an unreadable line since", words: "Tak", lines: []string{lineTyped, lineBroken}, want: "can't be read"},
 		{name: "a question asked since", words: "Tak", lines: []string{lineTyped, lineAsk}, want: "a question was asked after the user's latest message"},

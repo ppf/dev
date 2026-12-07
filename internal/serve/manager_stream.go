@@ -185,11 +185,14 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 			lastCursor = makeCursor(sess.SessionID, 0)
 			continue
 		}
-		fromOff := int64(-1)
-		if idx == startIdx {
-			fromOff = cOff
+		var msgs []ManagerMessage
+		var nextOff int64
+		var err error
+		if idx == startIdx && cOff >= 0 {
+			msgs, nextOff, err = readClaudeSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub)
+		} else {
+			msgs, nextOff, err = readClaudeSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub)
 		}
-		msgs, nextOff, err := readClaudeSessionDelta(sess.SessionID, sess.TranscriptPath, fromOff, seenUUID, scrub)
 		if err != nil {
 			if os.IsNotExist(err) {
 				lastCursor = makeCursor(sess.SessionID, 0)
@@ -213,9 +216,7 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 			if len(out) > 1 {
 				out = out[:len(out)-1]
 				last = out[len(out)-1]
-				if last.endOffset > 0 {
-					lastCursor = makeCursor(last.SessionID, last.endOffset)
-				}
+				lastCursor = makeCursor(last.SessionID, last.endOffset) // 0 after a divider: that session had no message
 			} else {
 				lastCursor = makeCursor(last.SessionID, 0)
 			}
@@ -258,6 +259,46 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
+// readClaudeSessionTail reads the transcript back from its end until it has more than limit messages or reached its start:
+// a manager can run tools for megabytes without writing a word. It holds one chunk at a time, longer only for a longer line.
+func readClaudeSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []ManagerMessage
+	var nextOff int64 // after the last complete line
+	chunk := int64(maxFeedReadBytes)
+	for end := info.Size(); end > 0 && len(out) <= limit; {
+		start := max(0, end-chunk)
+		data := make([]byte, end-start)
+		if _, err := f.ReadAt(data, start); err != nil {
+			return nil, 0, err
+		}
+		data = data[:bytes.LastIndexByte(data, '\n')+1]
+		if nextOff == 0 && len(data) > 0 {
+			nextOff = start + int64(len(data))
+		}
+		if start > 0 {
+			nl := bytes.IndexByte(data, '\n') + 1
+			if nl == len(data) { // no whole line in it
+				chunk *= 2
+				continue
+			}
+			start += int64(nl)
+			data = data[nl:]
+		}
+		out = append(parseClaudeRows(sessionID, data, start, seen, scrub), out...)
+		end, chunk = start, maxFeedReadBytes
+	}
+	return out, nextOff, nil
+}
+
 func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -268,14 +309,7 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 	if err != nil {
 		return nil, 0, err
 	}
-	size := info.Size()
-	tailRead := fromOff < 0
-	if tailRead {
-		// Initial load reads only tail up to maxFeedReadBytes
-		fromOff = max(0, size-maxFeedReadBytes)
-	} else if fromOff > size {
-		fromOff = size
-	}
+	fromOff = min(fromOff, info.Size())
 	if _, err := f.Seek(fromOff, io.SeekStart); err != nil {
 		return nil, 0, err
 	}
@@ -283,20 +317,13 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 	if err != nil {
 		return nil, 0, err
 	}
-	if tailRead && fromOff > 0 {
-		if nl := bytes.IndexByte(data, '\n'); nl >= 0 {
-			fromOff += int64(nl) + 1
-			data = data[nl+1:]
-		}
-	}
 	// Only advance offset through the last complete newline-terminated JSON line.
-	lastNL := bytes.LastIndexByte(data, '\n')
-	if lastNL < 0 {
-		return nil, fromOff, nil
-	}
-	complete := data[:lastNL+1]
-	nextOff := fromOff + int64(len(complete))
+	complete := data[:bytes.LastIndexByte(data, '\n')+1]
+	return parseClaudeRows(sessionID, complete, fromOff, seen, scrub), fromOff + int64(len(complete)), nil
+}
 
+// parseClaudeRows reads the messages in complete, whole transcript lines that start at fromOff.
+func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage {
 	var out []ManagerMessage
 	for pos := 0; pos < len(complete); {
 		relNL := bytes.IndexByte(complete[pos:], '\n')
@@ -419,6 +446,9 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 
 		// Assistant row: server filters tool inputs/outputs and only exposes concise tool count.
 		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			continue
+		}
 		var toolSummary string
 		if toolCount > 0 {
 			if toolCount == 1 {
@@ -426,9 +456,6 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 			} else {
 				toolSummary = fmt.Sprintf("%d tool calls", toolCount)
 			}
-		}
-		if trimmed == "" && toolSummary == "" {
-			continue
 		}
 		out = append(out, ManagerMessage{
 			ID:          id,
@@ -441,7 +468,7 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 			endOffset:   endOffset,
 		})
 	}
-	return out, nextOff, nil
+	return out
 }
 
 func extractSafeMessageText(raw json.RawMessage) (text string, toolCount int, hasToolResult bool) {

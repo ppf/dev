@@ -216,6 +216,11 @@ func newStateCmd() *cobra.Command {
 			}
 			if busy {
 				// A blocked or backgrounded Stop isn't a finished turn, for notify or for a boss above this one
+				if claude {
+					if err := inbox.TurnWorked(c, pane); err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+					}
+				}
 				return nil
 			}
 			if err := notify.Run(c, pane, input, os.Getenv("__CFBundleIdentifier")); err != nil {

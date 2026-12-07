@@ -624,7 +624,9 @@ function renderFeed(scrollToBottom = false) {
 
   if (!ui.messages.length) {
     feed.append(el('p', { class: 'quiet' },
-      ui.paired ? 'No Manager transcript messages in this session yet.' : 'Pair this device to read the Manager stream.'));
+      !ui.paired ? 'Pair this device to read the Manager stream.'
+        : ui.managerState?.state === 'working' ? 'The Manager is working. Its messages show here.'
+          : 'No Manager transcript messages in this session yet.'));
     return;
   }
 

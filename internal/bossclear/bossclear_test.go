@@ -40,8 +40,8 @@ func TestCheck(t *testing.T) {
 		{"inbox notes queued", func(b *Boss) { b.Queued = true }, nil, false, "inbox notes wait for it"},
 		{"boss planned wait", func(b *Boss) { b.Wait = "until 16:30 · CI" }, nil, false, "it has a planned wait (until 16:30 · CI)"},
 		{"worker planned wait", nil, []Pane{{Session: "app-fix", State: agent.Idle, Wait: "until 16:30 · CI"}}, false, "worker app-fix has a planned wait"},
-		{"boss resume ahead", func(b *Boss) { b.Resume = true }, nil, false, "it has a rate-limit resume ahead"},
-		{"worker resume ahead", nil, []Pane{{Session: "app-fix", State: agent.Idle, Resume: true}}, false, "worker app-fix has a rate-limit resume ahead"},
+		{"boss resume ahead", func(b *Boss) { b.Resume = true }, nil, false, "it has a resume ahead (rate limit or model outage)"},
+		{"worker resume ahead", nil, []Pane{{Session: "app-fix", State: agent.Idle, Resume: true}}, false, "worker app-fix has a resume ahead (rate limit or model outage)"},
 		{"small context", func(b *Boss) { b.Context = pct(12) }, nil, false, "its context is 12%, under 20%"},
 		{"unknown context", func(b *Boss) { b.Context = nil }, nil, false, "its context share is unknown"},
 		{"small context forced", func(b *Boss) { b.Context = pct(12) }, nil, true, ""},
@@ -80,7 +80,7 @@ func TestCheckManager(t *testing.T) {
 		{"draft", func(b *Boss) { b.InputEmpty = false }, nil, "its input box holds text, maybe the user's draft"},
 		{"unread notes", func(b *Boss) { b.Queued = true }, nil, "inbox notes wait for it: let it read them first"},
 		{"planned wait", func(b *Boss) { b.Wait = "until 16:30 · CI" }, nil, "it has a planned wait (until 16:30 · CI)"},
-		{"resume ahead", func(b *Boss) { b.Resume = true }, nil, "it has a rate-limit resume ahead"},
+		{"resume ahead", func(b *Boss) { b.Resume = true }, nil, "it has a resume ahead (rate limit or model outage)"},
 		{"small context", func(b *Boss) { b.Context = pct(12) }, nil, "its context is 12%, under 20% (about 200k tokens of a 1M window): --force clears it anyway"},
 	} {
 		b := idleBoss()
