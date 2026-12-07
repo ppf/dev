@@ -144,6 +144,25 @@ func TestScheduleResume(t *testing.T) {
 	}
 }
 
+// A reset on the other side of midnight is scheduled on its own day, and the note says the date.
+func TestScheduleResumeAcrossMidnight(t *testing.T) {
+	warsaw := mustZone(t, "Europe/Warsaw")
+	for _, tt := range []struct {
+		now, at     time.Time
+		reset, note string
+	}{
+		{time.Date(2026, 10, 20, 0, 26, 0, 0, warsaw), time.Date(2026, 10, 19, 23, 58, 0, 0, warsaw), "11:57pm", "dev resumes it at Oct 19 23:58"},
+		{time.Date(2026, 10, 20, 23, 55, 0, 0, warsaw), time.Date(2026, 10, 21, 0, 6, 0, 0, warsaw), "12:05am", "dev resumes it at Oct 21 00:06"},
+	} {
+		r := &resumeRig{}
+		note, err := scheduleResume(r.client(), tt.now, "%1", []byte(`{"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"resets `+tt.reset+`"}`))
+		schedule := "set-option -p -t %1 " + OptResumeAt + " " + strconv.FormatInt(tt.at.Unix(), 10) + " "
+		if err != nil || note != tt.note || len(r.cmds) != 1 || !strings.HasPrefix(r.cmds[0], schedule) {
+			t.Errorf("resets %s: %q, %v, cmds %q; want %q, cmds starting %q", tt.reset, note, err, r.cmds, tt.note, schedule)
+		}
+	}
+}
+
 // A resume holds the boss's inbox only while it is still to come, resumeGrace past its time, for the conversation
 // and prompts it was scheduled for, and a boss is there to resume it.
 func TestResumeAhead(t *testing.T) {

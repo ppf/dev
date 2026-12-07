@@ -519,7 +519,9 @@ func TestDoneItemView(t *testing.T) {
 	m = keys(t, m, "l", "l", "l", "l", "enter")
 	v := plain(m)
 	clock := at.Format("15:04")
-	if at.YearDay() != time.Now().YearDay() {
+	if now := time.Now(); at.Year() != now.Year() {
+		clock = at.Format("Jan 2 2006 15:04") // just past New Year: the year too
+	} else if at.YearDay() != now.YearDay() {
 		clock = at.Format("Jan 2 15:04") // past midnight: a tick from yesterday says its date
 	}
 	for _, want := range []string{"vitay #117 · Done", "what was done", "Mail sent 12:40", "Draft ready, not sent", "template: Mahnung 2", "ticked  " + clock + " · by boss-vitay"} {
