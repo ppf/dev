@@ -672,6 +672,11 @@ func TestBossInboxAgentTeam(t *testing.T) {
 		`{"hookSpecificOutput":{"additionalContext":"[dev boss inbox] 1 worker update(s):\n- w (`+mates[1]+`) needs a decision: Allow Bash?","hookEventName":"UserPromptSubmit"}}`+"\n")
 }
 
+// undated drops at's date from a resume note, there when at is not on the hook's day (TestScheduleResumeAcrossMidnight).
+func undated(note string, at time.Time) string {
+	return strings.ReplaceAll(note, "resumes it at "+at.Format("Jan 2 "), "resumes it at ")
+}
+
 // A worker a rate limit stopped is resumed by its boss's Watch once the reset shown passed, unless it was
 // prompted since; its failed note says when, and its resume is a note too.
 func TestBossInboxRateLimitResume(t *testing.T) {
@@ -728,9 +733,9 @@ func TestBossInboxRateLimitResume(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := reset.Truncate(time.Minute).Add(time.Minute).Format("15:04")
-	limit := "failed: rate_limit: You've hit your session limit · resets " + reset.Format("3:04pm") + "; dev resumes it at " + at
-	check(t, "notes", bt.String(), "[dev boss inbox] 3 worker update(s):\n- w "+limit+"\n- busy "+limit+"\n- w resumed: its rate limit reset, dev sent it: continue")
+	at := reset.Truncate(time.Minute).Add(time.Minute)
+	limit := "failed: rate_limit: You've hit your session limit · resets " + reset.Format("3:04pm") + "; dev resumes it at " + at.Format("15:04")
+	check(t, "notes", undated(bt.String(), at), "[dev boss inbox] 3 worker update(s):\n- w "+limit+"\n- busy "+limit+"\n- w resumed: its rate limit reset, dev sent it: continue")
 	waitFor(t, "w sent the resume prompt", func() bool {
 		data, _ := os.ReadFile(filepath.Join(tmp, "w.log"))
 		return strings.Contains(string(data), inbox.ResumePrompt)

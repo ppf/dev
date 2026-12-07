@@ -88,9 +88,9 @@ func TestBossUnderBoss(t *testing.T) {
 	}
 	waitFor(t, "app resumed", func() bool { return strings.Contains(readLog(), inbox.ResumePrompt) })
 	check(t, "only the resume prompt", readLog(), inbox.ResumePrompt+"\n")
-	at := reset.Truncate(time.Minute).Add(time.Minute).Format("15:04")
-	check(t, "hq hears of the failure, not the resume", take(), "[dev boss inbox] 1 worker update(s):\n- boss-app failed: rate_limit: You've hit your session limit · resets "+
-		reset.Format("3:04pm")+"; dev resumes it at "+at)
+	at := reset.Truncate(time.Minute).Add(time.Minute)
+	check(t, "hq hears of the failure, not the resume", undated(take(), at), "[dev boss inbox] 1 worker update(s):\n- boss-app failed: rate_limit: You've hit your session limit · resets "+
+		reset.Format("3:04pm")+"; dev resumes it at "+at.Format("15:04"))
 	out := dev(app, `{"hook_event_name":"UserPromptSubmit","prompt":`+strconv.Quote(inbox.ResumePrompt)+`}`, "state", "working")
 	if !strings.Contains(out, "app-w finished: Tests pass.") {
 		t.Errorf("❌ the resume prompt's hook = %q, want app's held note", out)
