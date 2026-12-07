@@ -134,7 +134,7 @@ func TestTodoAsking(t *testing.T) {
 	if got := asking(); len(got) != 1 || got[0] != 1 {
 		t.Errorf("❌ asking with the inbox off: %v, want [1]", got)
 	}
-	must([]string{"TMUX_PANE=", "CLAUDECODE=1"}, "", "todo", "answer", "--from-board", "--question", "Filter row?", "boss-a", "1", "A: chips")
+	must([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "todo", "answer", "--question", "Filter row?", "boss-a", "1", "A: chips")
 	if got := asking(); len(got) != 0 {
 		t.Errorf("❌ asking after a board's answer: %v, want none", got)
 	}

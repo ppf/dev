@@ -1,5 +1,5 @@
 'use strict';
-// node manager.js <static dir> <page's host> <pair command>: runs manager.js on a stub DOM, fetch and EventSource; prints one line per failed check.
+// node manager.js <static dir> <page's host>: runs manager.js on a stub DOM, fetch and EventSource; prints one line per failed check.
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
 function node() {
@@ -34,7 +34,8 @@ const ctx = {
     createElement: tag => Object.assign(node(), { tag }),
     addEventListener() {},
   },
-  location: { hostname: process.argv[3] },
+  navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0 },
+  location: { host: process.argv[3] },
   matchMedia: () => ({ matches: false }),
   fetch: async p => {
     if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0 });
@@ -44,7 +45,7 @@ const ctx = {
       if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
       return res(200, { device: 'x' });
     }
-    if (p === '/v1/board') return res(200, { lists: [] });
+    if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: [] });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
@@ -59,16 +60,17 @@ const ctx = {
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
 vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(path.join(process.argv[2], 'manager.js'), 'utf8'), ctx, { filename: 'manager.js' });
+for (const [, f] of fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8').matchAll(/<script src="([^"]+)"/g)) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
 const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 20));
 const check = (name, ok) => { if (!ok) console.log(name); };
 
 (async () => {
   await settle();
+  check('the pair card suggests a name of this browser and address', els['pair-device'].value === 'Chrome on Mac (' + process.argv[3] + ')');
   const dlgText = textOf(els['dialogs-list']);
   check('403 dialogs shows permission prompts notice', /permission prompts/i.test(dlgText));
-  check('403 dialogs names pairing command', dlgText.includes('again with ' + process.argv[4] + ' Enter code'));
+  check('403 dialogs names pairing command', dlgText.includes('again with ' + 'dev serve pair --scope all' + ' Enter code'));
   check('403 dialogs uses existing hint class', els['dialogs-list'].children.length === 1 && els['dialogs-list'].children[0].className === 'hint');
   check('403 dialogs hides contradictory inbox-empty', els['inbox-empty'].hidden === true);
   check('403 dialogs: sidebar not all clear', els['nav-empty'].hidden === true);
@@ -88,7 +90,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a second click closes the pair card', els['pair-card'].hidden === true);
   enterCode();
   await submit('down');
-  check('no reply is said', els['pair-err'].hidden === false && els['pair-err'].textContent.includes('run ' + process.argv[4] + ' again'));
+  check('no reply is said', els['pair-err'].hidden === false && els['pair-err'].textContent.includes('run ' + 'dev serve pair --scope all' + ' again'));
   await submit('wrong');
   await run('refreshAll(false)');
   check('pair card stays open with its error', els['pair-card'].hidden === false && els['pair-err'].hidden === false);
@@ -104,5 +106,17 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   check('200 empty dialogs shows no notice', els['dialogs-list'].children.length === 0);
   check('200 empty dialogs restores inbox-empty when no messages', els['inbox-empty'].hidden === false);
+
+  ctx.boardDenied = true;
+  await run('refreshAll(false)');
+  check('a board refusal says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks board');
+  check('a board refusal is on the line', els['line'].textContent === 'Pairing required');
+  ctx.streams.at(-1).onerror();
+  check('unpaired, a refused stream leaves the line', els['line'].textContent === 'Pairing required');
+  ctx.boardDenied = false;
+  await run('refreshAll(false)');
+  run('connectSSE()');
+  ctx.streams.at(-1).onerror();
+  check('paired, a dropped stream says so', els['line'].textContent === 'Reconnecting…');
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

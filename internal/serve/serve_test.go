@@ -274,8 +274,8 @@ func TestBoardProjectGroups(t *testing.T) {
 	}
 }
 
-// On a loopback bind (Guard SameOrigin) the board, its stream and the POSTs need no session, but refuse what a browser
-// marks as another site's, reads too; the Host check still holds.
+// SameOrigin alone (dev serve puts it in front of the paired session on loopback) refuses what a browser marks as another
+// site's, reads too; the Host check still holds.
 func TestSameOrigin(t *testing.T) {
 	var done []string
 	h := Handler(Config{Version: "v1", Now: time.Now, Lists: func() (json.RawMessage, error) { return json.RawMessage(lists), nil },
@@ -321,7 +321,7 @@ func TestSameOrigin(t *testing.T) {
 	if h.ServeHTTP(w, r); w.Code != http.StatusMisdirectedRequest {
 		t.Errorf("Host evil.example: %d, want 421", w.Code)
 	}
-	// A stream's own check at each ping; its first event without a session is in the integration test, as opening one
+	// A stream's own check at each ping; its first event, to a paired browser, is in the integration test, as opening one
 	// here would leave its watch running into other tests
 	if !(Config{Guard: SameOrigin}).paired(httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/events", nil)) {
 		t.Error("events with no session: refused by the Guard")

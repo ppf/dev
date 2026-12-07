@@ -17,7 +17,7 @@ import (
 
 // launchAgent writes (install) or removes dev serve's launchd agent and prints the launchctl line that loads or
 // stops it; it never runs launchctl.
-func launchAgent(out io.Writer, install bool, addr string, awake, requireAuth bool) error {
+func launchAgent(out io.Writer, install bool, addr string, awake bool) error {
 	if runtime.GOOS != "darwin" {
 		return errors.New("dev serve --install and --uninstall write a launchd agent: macOS only")
 	}
@@ -42,7 +42,7 @@ func launchAgent(out io.Writer, install bool, addr string, awake, requireAuth bo
 	if err != nil {
 		return err
 	}
-	return installAgent(out, home, domain, serve.Agent{Bin: bin, Addr: addr, Awake: awake, RequireAuth: requireAuth, Log: filepath.Join(state, "serve", "serve.log"), Env: launchEnv(os.Getenv)})
+	return installAgent(out, home, domain, serve.Agent{Bin: bin, Addr: addr, Awake: awake, Log: filepath.Join(state, "serve", "serve.log"), Env: launchEnv(os.Getenv)})
 }
 
 // installAgent checks a's --addr, writes its plist under home and prints how to load it in domain.

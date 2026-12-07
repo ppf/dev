@@ -18,7 +18,6 @@ import (
 
 func newTodoOverruleCmd(boss *string) *cobra.Command {
 	var question string
-	var fromBoard bool
 	cmd := &cobra.Command{
 		Use:   "overrule <boss> <n> <option> --question <text>",
 		Short: "Answer ask n of a dev boss's list, decided for the user, with another of its options, as the user",
@@ -26,12 +25,12 @@ func newTodoOverruleCmd(boss *string) *cobra.Command {
 manager, or by the boss itself), with <option>: one of the options it was picked over, by its label or its number in
 the ask. In one step it reopens the ask and answers it, ticked by the user, no longer decided for them, and sends the
 boss the answer as the user's, the decision overruled; a note of the manager's settle still queued goes. Only while
-item n reads --question's text and its boss runs. It keeps its number unless an item has it now, as dev todo reopen. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), as dev todo
+item n reads --question's text and its boss runs. It keeps its number unless an item has it now, as dev todo reopen. Refused in an agent's session, as dev todo
 reopen is.`,
 		Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch {
-			case agent.InAgent() && !fromBoard:
+			case agent.InAgent():
 				return errors.New("refused in an agent's session: only the user overrules a decision (in a shell or a board)")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
@@ -55,8 +54,7 @@ reopen is.`,
 		},
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when ticked item n reads otherwise")
-	cmd.Flags().BoolVar(&fromBoard, "from-board", false, "a board's key: allowed in a Claude Code session, as a board may run inside one")
-	_ = cmd.Flags().MarkHidden("from-board")
+	oldBoardFlag(cmd)
 	return cmd
 }
 
