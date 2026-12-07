@@ -35,16 +35,41 @@ const (
 	// codexLoginAge leaves a login's refresh to the user's own Codex (its token lasts 10 days): one killed halfway loses the login
 	codexLoginAge     = 7 * 24 * time.Hour
 	maxRolloutReadEnd = 256 * 1024
+
+	// The errors themselves may hold account data, and the page shows these
+	agyFailed   = "agy usage failed"
+	agyPartly   = "agy usage not fully read"
+	codexFailed = "Codex didn't give its limits"
 )
 
-// PoolQuota records the tightest remaining quota window known for one agent pool.
+// Sources of a figure.
+const (
+	SourceStatusline = "claude-statusline"
+	SourceCodex      = "codex-live"
+	SourceCodexFile  = "codex-rollout"
+	SourceAgy        = "agy-usage"
+	SourceLimitHit   = "selector.jsonl:rate_limit"
+)
+
+var errCodexLogin = errors.New("codex's login is due for a refresh")
+
+// PoolQuota is one agent pool's quota. Picks go by RemainingPct and ResetAt, its tightest window's, and only when Known;
+// the rest is for show.
 type PoolQuota struct {
 	RemainingPct float64    `json:"remaining_pct"`
 	Source       string     `json:"source,omitempty"`
 	ResetAt      *time.Time `json:"reset_at,omitempty"`
 	Known        bool       `json:"known"`
-	at           time.Time  // when Codex wrote it to its session file
+	FiveHour     *Window    `json:"five_hour,omitempty"`
+	Week         *Window    `json:"week,omitempty"`
+	At           time.Time  `json:"at,omitzero"`     // when it was read, written to Codex's session file or hit
+	Error        string     `json:"error,omitempty"` // why its windows are old or missing, fit for the page
+	// ResetUnknown: ResetAt is how long picks skip the pool, not when it is back
+	ResetUnknown bool `json:"reset_unknown,omitempty"`
 }
+
+// hit is whether q is a limit a session hit.
+func (q PoolQuota) hit() bool { return q.Source == SourceLimitHit }
 
 // QuotaSnapshot holds per-pool remaining quota data at FetchedAt.
 type QuotaSnapshot struct {
@@ -89,11 +114,15 @@ type QuotaReader struct {
 	StateDir  string
 	CodexHome string
 	Allowed   []string // non-empty restricts probing to pools allowed for the project
-	// MinRemainingPct is the threshold a Codex figure must meet to be cached; 0 uses DefaultMinRemainingPct
+	// MinRemainingPct is the threshold a cached Codex figure must meet to be used without asking Codex; 0 uses DefaultMinRemainingPct
 	MinRemainingPct float64
-	Now             time.Time
-	RunAgy          func(context.Context) ([]byte, error)
-	RunCodex        func(context.Context, string) ([]byte, error)
+	// Windows reads again over a fresh cached figure without windows, which a dev before them wrote
+	Windows bool
+	// CacheOnly asks neither agy nor Codex: the last figures, however old, and the limits hit since
+	CacheOnly bool
+	Now       time.Time
+	RunAgy    func(context.Context) ([]byte, error)
+	RunCodex  func(context.Context, string) ([]byte, error)
 }
 
 // ReadQuota gathers the 4-pool quota snapshot ("claude", "codex", "agy-gemini", "agy-claude").
@@ -120,35 +149,43 @@ func ReadQuota(ctx context.Context, r QuotaReader) (*QuotaSnapshot, error) {
 		codexQ <- PoolQuota{}
 	}
 	if r.StateDir != "" && probe("claude") {
-		if claudeQ := ClaudeQuota(r.StateDir, now); claudeQ.Known {
-			snap.Pools["claude"] = claudeQ
-		}
+		snap.Pools["claude"] = readClaudePool(r.StateDir, now)
 	}
 	var err error
 	if probe("agy") {
 		err = readAgyPools(ctx, r, now, snap)
 	}
-	if q := <-codexQ; q.Known {
-		snap.Pools["codex"] = q
-	}
+	snap.Pools["codex"] = <-codexQ
 	return snap, err
 }
 
 func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *QuotaSnapshot) error {
+	pools := []string{"agy-gemini", "agy-claude"}
+	last := &QuotaSnapshot{}
 	var cachePath string
 	if r.StateDir != "" {
 		cachePath = filepath.Join(r.StateDir, quotaCacheFile)
+		last = readQuotaCache(cachePath)
 		gemHit, gemQ := latestRateLimit(r.StateDir, "agy-gemini", now)
 		clHit, clQ := latestRateLimit(r.StateDir, "agy-claude", now)
 		// A newer agy rate_limit event invalidates the cached snapshot so agy usage is re-queried live.
-		if cached, ok := loadQuotaCache(cachePath, now); ok && !gemHit.After(cached.FetchedAt) && !clHit.After(cached.FetchedAt) {
-			for _, pool := range []string{"agy-gemini", "agy-claude"} {
-				snap.Pools[pool] = cached.Pools[pool]
+		if last.fresh(now, r.Windows, pools...) && !gemHit.After(last.FetchedAt) && !clHit.After(last.FetchedAt) {
+			for _, pool := range pools {
+				snap.Pools[pool] = last.Pools[pool]
 			}
 			return nil
 		}
+		if r.CacheOnly {
+			snap.Pools["agy-gemini"] = last.sinceHit("agy-gemini", gemHit, gemQ)
+			snap.Pools["agy-claude"] = last.sinceHit("agy-claude", clHit, clQ)
+			return nil
+		}
 		// Unless the live read replaces them
-		snap.Pools["agy-gemini"], snap.Pools["agy-claude"] = gemQ, clQ
+		gemQ.Error, clQ.Error = agyFailed, agyFailed
+		snap.Pools["agy-gemini"], snap.Pools["agy-claude"] = gemQ.showing(last.Pools["agy-gemini"]), clQ.showing(last.Pools["agy-claude"])
+	}
+	if r.CacheOnly {
+		return nil
 	}
 
 	run := r.RunAgy
@@ -167,11 +204,16 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 		return fmt.Errorf("agy usage: %w", err)
 	}
 	gem, cl, err := ParseAgyUsage(string(out))
-	if gem.Known {
-		snap.Pools["agy-gemini"] = gem
-	}
-	if cl.Known {
-		snap.Pools["agy-claude"] = cl
+	gem, cl = gem.stamped(now), cl.stamped(now)
+	for pool, q := range map[string]PoolQuota{"agy-gemini": gem, "agy-claude": cl} {
+		if !q.Known {
+			continue
+		}
+		if q.FiveHour == nil || q.Week == nil {
+			old := last.Pools[pool]
+			q.FiveHour, q.Week, q.Error = cmp.Or(q.FiveHour, old.FiveHour), cmp.Or(q.Week, old.Week), agyPartly
+		}
+		snap.Pools[pool] = q
 	}
 	if err == nil && cachePath != "" {
 		_ = writeQuotaCache(cachePath, &QuotaSnapshot{
@@ -191,46 +233,54 @@ func defaultRunAgyUsage(ctx context.Context) ([]byte, error) {
 	return cmd.Output()
 }
 
-func loadQuotaCache(path string, now time.Time) (*QuotaSnapshot, bool) {
-	return loadPoolCache(path, now, "agy-gemini", "agy-claude")
+// readQuotaCache is the snapshot cached at path, however old; empty when there is none that can be read.
+func readQuotaCache(path string) *QuotaSnapshot {
+	var snap QuotaSnapshot
+	if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &snap) != nil {
+		return &QuotaSnapshot{}
+	}
+	return &snap
 }
 
-// loadPoolCache is the snapshot cached at path while it is fresh and knows each of pools.
-func loadPoolCache(path string, now time.Time, pools ...string) (*QuotaSnapshot, bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false
-	}
-	var snap QuotaSnapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return nil, false
-	}
-	if snap.FetchedAt.IsZero() || now.Sub(snap.FetchedAt) > quotaCacheTTL || now.Before(snap.FetchedAt.Add(-time.Minute)) {
-		return nil, false
+// fresh is whether a cached q is new enough for a pick and knows each of pools, with windows when those are wanted.
+func (q *QuotaSnapshot) fresh(now time.Time, windows bool, pools ...string) bool {
+	if q.FetchedAt.IsZero() || now.Sub(q.FetchedAt) > quotaCacheTTL || now.Before(q.FetchedAt.Add(-time.Minute)) {
+		return false
 	}
 	for _, pool := range pools {
-		q := snap.Pools[pool]
-		if !q.Known {
-			return nil, false
+		p := q.Pools[pool]
+		if !p.Known || windows && p.FiveHour == nil && p.Week == nil {
+			return false
 		}
-		if q.ResetAt != nil && !now.Before(*q.ResetAt) {
+		if p.ResetAt != nil && !now.Before(*p.ResetAt) {
 			// The tightest window has reset: read again, as the pool's other window may now be the limit.
-			return nil, false
+			return false
 		}
 	}
-	return &snap, true
+	return true
 }
 
-func writeQuotaCache(path string, snap *QuotaSnapshot) error {
+// sinceHit is a cached q's pool, or hit, the limit a session hit at, when that is newer and still counts.
+func (q *QuotaSnapshot) sinceHit(pool string, at time.Time, hit PoolQuota) PoolQuota {
+	if hit.Known && at.After(q.FetchedAt) {
+		return hit.showing(q.Pools[pool])
+	}
+	return q.Pools[pool]
+}
+
+func writeQuotaCache(path string, snap *QuotaSnapshot) error { return writeState(path, snap) }
+
+// writeState writes v to path as JSON, whole or not at all.
+func writeState(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	data, err := json.Marshal(snap)
+	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".quota-cache-*.json")
+	tmp, err := os.CreateTemp(dir, ".quota-*.json")
 	if err != nil {
 		return err
 	}
@@ -259,7 +309,7 @@ func writeQuotaCache(path string, snap *QuotaSnapshot) error {
 	return nil
 }
 
-// ParseAgyUsage reads the tightest of the weekly and five-hour windows for each pool.
+// ParseAgyUsage reads each pool's weekly and five-hour windows and the tightest of them; the caller stamps when.
 // A window it can't read is an error; the pool then has the other one's.
 func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	const weekly, fiveHour = "Weekly Limit Remaining", "Five Hour Limit Remaining"
@@ -284,11 +334,19 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 		if !percent || pctErr != nil || math.IsNaN(pct) || pct < 0 || pct > 100 || resetErr != nil {
 			continue
 		}
-		q := PoolQuota{RemainingPct: pct, Source: "agy-usage", Known: true}
+		q := PoolQuota{RemainingPct: pct, Source: SourceAgy, Known: true}
 		if reset.Unix() != 0 { // the epoch marks a window not running
 			q.ResetAt = &reset
 		}
 		windows[fields[1]] = q
+	}
+	shown := func(q PoolQuota, windows map[string]PoolQuota) PoolQuota {
+		for name, length := range map[string]time.Duration{weekly: week, fiveHour: fiveHours} {
+			if w := windows[name]; w.Known {
+				q.window(length, Window{RemainingPct: w.RemainingPct, ResetAt: w.ResetAt, Source: w.Source})
+			}
+		}
+		return q
 	}
 
 	tightest := func(windows map[string]PoolQuota) PoolQuota {
@@ -302,7 +360,7 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 		return w
 	}
 
-	gemini, claude = tightest(geminiWindows), tightest(claudeWindows)
+	gemini, claude = shown(tightest(geminiWindows), geminiWindows), shown(tightest(claudeWindows), claudeWindows)
 	switch {
 	case len(geminiWindows) < 2 && len(claudeWindows) < 2:
 		err = errors.New("could not parse agy usage output: expected weekly and five-hour limits for both pools")
@@ -328,8 +386,9 @@ type codexRolloutLine struct {
 }
 
 type codexRateWindow struct {
-	UsedPercent float64 `json:"used_percent"`
-	ResetsAt    int64   `json:"resets_at"`
+	UsedPercent   float64 `json:"used_percent"`
+	WindowMinutes int     `json:"window_minutes"`
+	ResetsAt      int64   `json:"resets_at"`
 }
 
 // ParseCodexRollout extracts the most recent token_count rate_limits snapshot from a Codex rollout JSONL buffer.
@@ -371,17 +430,18 @@ func ParseCodexRollout(data []byte, now time.Time) (PoolQuota, error) {
 	}
 
 	rl := chosen.Payload.RateLimits
-	var tight PoolQuota
+	var tight, shown PoolQuota
 	for _, w := range []*codexRateWindow{rl.Primary, rl.Secondary} {
 		if w == nil {
 			continue
 		}
-		if q := codexWindowQuota("codex-rollout", w.UsedPercent, w.ResetsAt, now); !tight.Known || q.RemainingPct < tight.RemainingPct {
+		shown.codexWindow(SourceCodexFile, w.UsedPercent, w.WindowMinutes, w.ResetsAt)
+		if q := codexWindowQuota(SourceCodexFile, w.UsedPercent, w.ResetsAt, now); !tight.Known || q.RemainingPct < tight.RemainingPct {
 			tight = q
 		}
 	}
-	tight.at = chosen.Timestamp
-	return tight, nil
+	tight.At = chosen.Timestamp
+	return tight.showing(shown.stamped(tight.At)), nil
 }
 
 // codexWindowQuota is one Codex rate window's quota: all of it once the window has reset.
@@ -396,6 +456,16 @@ func codexWindowQuota(source string, usedPct float64, resetsAt int64, now time.T
 		}
 	}
 	return q
+}
+
+// codexWindow sets q's window of this many minutes to Codex's own figure: after its reset too, unlike codexWindowQuota.
+func (q *PoolQuota) codexWindow(source string, usedPct float64, minutes int, resetsAt int64) {
+	w := Window{RemainingPct: min(max(100-usedPct, 0), 100), Source: source}
+	if resetsAt > 0 {
+		reset := time.Unix(resetsAt, 0)
+		w.ResetAt = &reset
+	}
+	q.window(time.Duration(minutes)*time.Minute, w)
 }
 
 // ParseCodexRateLimits parses the result JSON of codex app-server's account/rateLimits/read RPC.
@@ -414,24 +484,27 @@ func ParseCodexRateLimits(data []byte, now time.Time) (PoolQuota, error) {
 	}
 	if snap == nil || (snap.Primary == nil && snap.Secondary == nil) {
 		if resp.OrdinaryUsageAllowed != nil && !*resp.OrdinaryUsageAllowed {
-			return PoolQuota{RemainingPct: 0, Source: "codex-live", Known: true}, nil
+			return PoolQuota{RemainingPct: 0, Source: SourceCodex, Known: true, At: now}, nil
 		}
 		return PoolQuota{}, errors.New("selector: codex live rate limits has no windows")
 	}
-	var tight PoolQuota
+	var tight, shown PoolQuota
 	for _, w := range []*codexLiveWindow{snap.Primary, snap.Secondary} {
 		if w == nil {
 			continue
 		}
-		q := codexWindowQuota("codex-live", w.UsedPercent, w.ResetsAt, now)
+		shown.codexWindow(SourceCodex, w.UsedPercent, w.WindowMinutes, w.ResetsAt)
+		q := codexWindowQuota(SourceCodex, w.UsedPercent, w.ResetsAt, now)
 		if !tight.Known || q.RemainingPct < tight.RemainingPct || (q.RemainingPct == tight.RemainingPct && tight.ResetAt == nil) {
 			tight = q
 		}
 	}
 	if resp.OrdinaryUsageAllowed != nil && !*resp.OrdinaryUsageAllowed {
+		tight.ResetUnknown = tight.RemainingPct > 0 // what blocks it isn't that window
 		tight.RemainingPct = 0
 	}
-	return tight, nil
+	tight.At = now
+	return tight.showing(shown.stamped(now)), nil
 }
 
 type codexLiveLimits struct {
@@ -440,8 +513,9 @@ type codexLiveLimits struct {
 }
 
 type codexLiveWindow struct {
-	UsedPercent float64 `json:"usedPercent"`
-	ResetsAt    int64   `json:"resetsAt"`
+	UsedPercent   float64 `json:"usedPercent"`
+	WindowMinutes int     `json:"windowDurationMins"`
+	ResetsAt      int64   `json:"resetsAt"`
 }
 
 // readCodexPool prefers the live limits, as a reset the user triggered makes rollout files and logged rate_limit events stale;
@@ -450,14 +524,23 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 	var hitTime time.Time
 	var rateQ PoolQuota
 	var cachePath string
+	last := &QuotaSnapshot{}
 	minPct := cmp.Or(r.MinRemainingPct, DefaultMinRemainingPct)
 	if r.StateDir != "" {
 		hitTime, rateQ = latestRateLimit(r.StateDir, "codex", now)
 		cachePath = filepath.Join(r.StateDir, codexQuotaCacheFile)
-		if cached, ok := loadPoolCache(cachePath, now, "codex"); ok && !hitTime.After(cached.FetchedAt) {
-			if q := cached.Pools["codex"]; q.RemainingPct >= minPct {
-				return q
-			}
+		last = readQuotaCache(cachePath)
+		// A low figure is cached for show only, so a user-triggered reset after depletion is picked up immediately
+		if q := last.Pools["codex"]; last.fresh(now, r.Windows, "codex") && !hitTime.After(last.FetchedAt) && q.RemainingPct >= minPct {
+			return q
+		}
+	}
+	if r.CacheOnly {
+		return last.sinceHit("codex", hitTime, rateQ)
+	}
+	cache := func(q PoolQuota, at time.Time) {
+		if cachePath != "" {
+			_ = writeQuotaCache(cachePath, &QuotaSnapshot{FetchedAt: at, Pools: map[string]PoolQuota{"codex": q}})
 		}
 	}
 
@@ -467,24 +550,35 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 	}
 	cctx, cancel := context.WithTimeout(ctx, codexUsageTimeout)
 	defer cancel()
-	if raw, err := run(cctx, r.CodexHome); err == nil {
+	raw, err := run(cctx, r.CodexHome)
+	if err == nil {
 		if liveQ, err := ParseCodexRateLimits(raw, now); err == nil && liveQ.Known {
-			// Only cache healthy reads so a user-triggered reset after depletion is picked up immediately.
-			if cachePath != "" && liveQ.RemainingPct >= minPct {
-				_ = writeQuotaCache(cachePath, &QuotaSnapshot{
-					FetchedAt: now,
-					Pools:     map[string]PoolQuota{"codex": liveQ},
-				})
-			}
+			cache(liveQ, now)
 			return liveQ
 		}
 	}
 
-	rolloutQ := readCodexRollouts(r.CodexHome, now)
-	if rateQ.Known && !rolloutQ.at.After(hitTime) {
-		return rateQ
+	q := readCodexRollouts(r.CodexHome, now)
+	// The newer one's windows, and the other's for one it lacks
+	shown, other := last.Pools["codex"], q
+	newer := q.At.After(last.FetchedAt)
+	if newer {
+		shown, other = other, shown
 	}
-	return rolloutQ
+	shown.FiveHour, shown.Week = cmp.Or(shown.FiveHour, other.FiveHour), cmp.Or(shown.Week, other.Week)
+	if newer {
+		// Not Known: for show only, as picks ask Codex again
+		cache(PoolQuota{Source: q.Source, At: q.At, FiveHour: shown.FiveHour, Week: shown.Week}, q.At)
+	}
+	if rateQ.Known && !q.At.After(hitTime) {
+		q = rateQ
+	}
+	q = q.showing(shown)
+	q.Error = codexFailed
+	if errors.Is(err, errCodexLogin) {
+		q.Error = errCodexLogin.Error()
+	}
+	return q
 }
 
 // defaultRunCodexRateLimits queries codex app-server over stdio for live account/rateLimits/read. It runs in a
@@ -506,7 +600,7 @@ func defaultRunCodexRateLimits(ctx context.Context, codexHome string) ([]byte, e
 		return nil, errors.New("codex's auth.json can't be parsed")
 	}
 	if !login.LastRefresh.IsZero() && time.Since(login.LastRefresh) > codexLoginAge {
-		return nil, errors.New("codex's login is due for a refresh")
+		return nil, errCodexLogin
 	}
 	home, err := os.MkdirTemp("", "dev-codex-*")
 	if err != nil {
@@ -638,7 +732,7 @@ func readCodexRollouts(codexHome string, now time.Time) PoolQuota {
 		if err != nil {
 			continue
 		}
-		if q, err := ParseCodexRollout(data, now); err == nil && (!newest.Known || q.at.After(newest.at)) {
+		if q, err := ParseCodexRollout(data, now); err == nil && (!newest.Known || q.At.After(newest.At)) {
 			newest = q
 		}
 	}
@@ -704,9 +798,10 @@ func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota
 		if now.Before(*latest.ResetAt) {
 			return latest.Time, PoolQuota{
 				RemainingPct: 0,
-				Source:       "selector.jsonl:rate_limit",
+				Source:       SourceLimitHit,
 				ResetAt:      latest.ResetAt,
 				Known:        true,
+				At:           latest.Time,
 			}
 		}
 		return latest.Time, PoolQuota{}
@@ -719,9 +814,11 @@ func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota
 		until := latest.Time.Add(window)
 		return latest.Time, PoolQuota{
 			RemainingPct: 0,
-			Source:       "selector.jsonl:rate_limit",
+			Source:       SourceLimitHit,
 			ResetAt:      &until,
 			Known:        true,
+			At:           latest.Time,
+			ResetUnknown: true,
 		}
 	}
 	return latest.Time, PoolQuota{}

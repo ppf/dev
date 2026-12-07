@@ -7,11 +7,14 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/open"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -21,8 +24,9 @@ func newStatuslineCmd() *cobra.Command {
 		Use:   "statusline [-- <command> [args...]]",
 		Short: "Claude status line: record the session cost and context use on its tmux pane, then run <command> on the same input",
 		Long: `Claude status line: records cost.total_cost_usd from the status line input on the pane (@agent_cost)
-for the sidebar and dev agent, and context_window.used_percentage (@agent_context) for the boss inbox, then
-runs <command> with the same input and passes its output through. Without a command it prints the cost.`,
+for the sidebar and dev agent, and context_window.used_percentage (@agent_context) for the boss inbox, keeps the
+account's rate_limits for dev limits, then runs <command> with the same input and passes its output through. Without
+a command it prints the cost.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			// The status line must still render, so failures are reported and the wrapped command runs
 			input, err := io.ReadAll(cmd.InOrStdin())
@@ -34,6 +38,9 @@ runs <command> with the same input and passes its output through. Without a comm
 				if err := agent.RecordStatus(tmux.New(), pane, st); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev statusline: "+err.Error())
 				}
+			}
+			if err := recordLimits(st); err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev statusline: "+err.Error())
 			}
 			if len(args) == 0 {
 				if st.CostOK {
@@ -57,4 +64,12 @@ runs <command> with the same input and passes its output through. Without a comm
 	// The wrapped command's own flags are its arguments, with or without "--"
 	cmd.Flags().SetInterspersed(false)
 	return cmd
+}
+
+func recordLimits(st agent.Status) error {
+	dir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	return selector.RecordClaudeLimits(dir, st, time.Now())
 }

@@ -204,7 +204,7 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 		t.Fatal("Claude-only Allowed should not probe codex")
 	}
 
-	// Once ResetAt passes inside cache TTL, loadQuotaCache invalidates so secondary windows are rechecked.
+	// Once ResetAt passes inside cache TTL, fresh fails so secondary windows are rechecked.
 	expiredReset := now.Add(-time.Minute)
 	cachePath := filepath.Join(devStateDir, quotaCacheFile)
 	if err := writeQuotaCache(cachePath, &QuotaSnapshot{
@@ -216,8 +216,8 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := loadQuotaCache(cachePath, now); ok {
-		t.Error("loadQuotaCache kept stale snapshot past pool ResetAt")
+	if readQuotaCache(cachePath).fresh(now, false, "agy-gemini", "agy-claude") {
+		t.Error("fresh kept stale snapshot past pool ResetAt")
 	}
 }
 
@@ -337,7 +337,7 @@ func TestStaleCodexFigureAfterReset(t *testing.T) {
 	}
 }
 
-func TestCodexDepletedNotCachedAndRateLimitInvalidatesCache(t *testing.T) {
+func TestCodexDepletedReadAgainAndRateLimitInvalidatesCache(t *testing.T) {
 	stateDir := t.TempDir()
 	codexHome := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -345,7 +345,7 @@ func TestCodexDepletedNotCachedAndRateLimitInvalidatesCache(t *testing.T) {
 	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
 	future := now.Add(4 * time.Hour)
 
-	// 1. Depleted live codex quota is never cached, so a user reset is visible on the very next pick.
+	// 1. A cached depleted codex quota is never picked by, so a user reset is visible on the very next pick.
 	calls := 0
 	usedPct := 100
 	runCodex := func(context.Context, string) ([]byte, error) {
@@ -366,7 +366,7 @@ func TestCodexDepletedNotCachedAndRateLimitInvalidatesCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	if calls != 2 {
-		t.Fatalf("RunCodex calls after depleted = %d, want 2 (depleted codex must not be cached)", calls)
+		t.Fatalf("RunCodex calls after depleted = %d, want 2 (a depleted figure is read again)", calls)
 	}
 	if p, ok := snap2.Remaining("codex", now.Add(time.Minute)); !ok || p != 100 {
 		t.Fatalf("post-reset codex = %v, %v; want 100, true", p, ok)
@@ -538,7 +538,7 @@ func TestRunCodexRateLimits(t *testing.T) {
 	}
 }
 
-// A Codex figure below the configured threshold isn't cached, so a reset counts at once.
+// A cached Codex figure below the configured threshold is read again, so a reset counts at once.
 func TestCodexCacheThreshold(t *testing.T) {
 	now, dir, used := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), t.TempDir(), 80
 	read := func() float64 {
