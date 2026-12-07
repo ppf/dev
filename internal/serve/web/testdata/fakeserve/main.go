@@ -85,7 +85,7 @@ func (s *server) serveBoard(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.unpaired {
-		refuse(w, 401, "pair this phone first: run dev serve pair on the Mac")
+		refuse(w, 401, "pair this device first: run dev serve pair on the Mac")
 		return
 	}
 	b, etag, err := s.read()
@@ -121,7 +121,7 @@ func (s *server) events(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		switch {
 		case unpaired && first:
-			refuse(w, 401, "pair this phone first: run dev serve pair on the Mac")
+			refuse(w, 401, "pair this device first: run dev serve pair on the Mac")
 			return
 		case unpaired:
 			return

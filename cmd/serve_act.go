@@ -19,9 +19,8 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// pageAnswer is dev todo answer --question from the web page. $CLAUDECODE's refusal can't apply
-// to a server. On a tailnet or LAN bind the Guard's session cookie stands in; on loopback the Guard stops only another
-// origin's page, not a process on the Mac.
+// pageAnswer is dev todo answer --question from the web page. The refusal in an agent's session can't apply to a server:
+// the Guard's paired session stands in.
 func pageAnswer(boss string, id int, question, answer string) error {
 	return answerPage(boss, id, question, answer, nil)
 }

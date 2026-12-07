@@ -375,7 +375,15 @@ func TestAgentStartAgy(t *testing.T) {
 		"1 ❌ --wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, Grok, agy): send it without --wait\n")
 	out, errOut, status = devAgent(env, "", "close", "repo-w1")
 	check(t, "close", status+" "+out+errOut, "0 Closed repo-w1, removed worktree "+wt+" and branch w1\n")
-	check(t, "every hook ran clean and printed nothing", strconv.FormatBool(strings.Contains("\n"+log(), "\nhook ")), "false")
+	var printed []string
+	for line := range strings.Lines(log()) {
+		if strings.HasPrefix(line, "hook ") {
+			printed = append(printed, line)
+		}
+	}
+	if len(printed) != 1 || !strings.HasPrefix(printed[0], "hook PreInvocation: <nil> ") || !strings.Contains(printed[0], "[dev] Standing rules for a worker") || !strings.HasSuffix(printed[0], " \"\"\n") {
+		t.Errorf("❌ every hook ran clean and only the first printed, its standing rules: %q", printed)
+	}
 
 	// A session running another agent is refused
 	if err := os.Rename(sleeper(t, "codex"), filepath.Join(stubs, "codex")); err != nil {

@@ -126,7 +126,7 @@ func TestServePairPopup(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(`{"code":"`+forms[0]+`","device":"phone"}`))
 	req.Header.Set("Content-Type", "application/json")
-	(&serve.Auth{Dir: dir, Now: time.Now}).Pair(rec, req)
+	(&serve.Auth{Dir: dir, BindKind: serve.LAN, Now: time.Now}).Pair(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"device": "phone"`) {
 		t.Errorf("❌ pairing with the popup's code: %d %s", rec.Code, rec.Body)
 	}

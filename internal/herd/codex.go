@@ -44,11 +44,7 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	value, err := agent.TOMLValue(string(rules))
-	if err != nil {
-		return nil, err
-	}
-	file, err := writeStateFile("boss-codex", ".toml", value)
+	file, err := CodexInstructions("boss-codex", string(rules))
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +61,16 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	argv = append(argv, writable...)
 	return append(argv, "-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
 		"-c", `shell_environment_policy.inherit="all"`, "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex), nil
+}
+
+// CodexInstructions writes text as a TOML value to a file named by role under the state directory, for
+// codex -c "developer_instructions=$(cat <file>)".
+func CodexInstructions(role, text string) (string, error) {
+	value, err := agent.TOMLValue(text)
+	if err != nil {
+		return "", err
+	}
+	return writeStateFile(role, ".toml", value)
 }
 
 // codexRoots are the directories outside dir a Codex coordinator writes: the repository's git directories

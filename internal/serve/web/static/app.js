@@ -329,7 +329,7 @@ async function post(path, body, k) {
   }
   if (res.status === 401) {
     unpair();
-    return go('#/pair', 'Not sent: pair this phone again, then try again.');
+    return go('#/pair', 'Not sent: pair this device again, then try again.');
   }
   if (!res.ok) {
     state.errors[k] = (res.status === 409 && ['/v1/answer', '/v1/done', '/v1/doing'].includes(path) ? 'Already answered or changed on your Mac: ' : '') + errorOf(res);
@@ -1021,10 +1021,10 @@ function item(boss, id, at) {
 
 function pairScreen() {
   const code = el('input', { id: 'code', autocomplete: 'one-time-code', autocapitalize: 'off', spellcheck: 'false' });
-  const device = el('input', { id: 'device', value: 'iPhone' });
+  const device = el('input', { id: 'device', value: deviceName(navigator.userAgent, navigator.maxTouchPoints, location.host) });
   const out = el('p', { class: 'err' }, state.note);
-  return [el('p', null, 'On the Mac, in a terminal, run dev serve pair, then type the code it shows. It is good for 5 minutes and one use.'),
-    el('label', { class: 'own', for: 'code' }, 'Code'), code, el('label', { class: 'own', for: 'device' }, 'This phone\'s name'), device,
+  return [el('p', null, 'This browser isn\'t paired yet. On the Mac, in a terminal, run dev serve pair, then type the code it shows. It is good for 5 minutes and one use.'),
+    el('label', { class: 'own', for: 'code' }, 'Code'), code, el('label', { class: 'own', for: 'device' }, 'This device\'s name'), device,
     el('div', { class: 'acts' }, el('button', { class: 'btn primary', type: 'button', onclick: e => pair(code.value, device.value, out, e.currentTarget) }, 'Pair')), out];
 }
 

@@ -18,7 +18,6 @@ import (
 
 func newTodoReopenCmd(boss *string) *cobra.Command {
 	var question string
-	var fromBoard bool
 	cmd := &cobra.Command{
 		Use:   "reopen <boss> <n> --question <text>",
 		Short: "Put the user's ticked item n of a dev boss's list back on it, as the user: Done back to To do",
@@ -27,12 +26,12 @@ the user: only their own (no --on), the newest ticked one by that number that re
 number, unless an item has it now (numbers restart once a list empties): then it gets the next one, printed; its added
 time is now, so its checks and age start afresh. Its text,
 link, context and options come back; a passed --until, --done-on, an ask's answer, a doing line, a start and a
---part-of link do not. Works for a closed boss's list. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), as dev
+--part-of link do not. Works for a closed boss's list. Refused in an agent's session, as dev
 todo start is.`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			switch {
-			case agent.InAgent() && !fromBoard:
+			case agent.InAgent():
 				return errors.New("refused in an agent's session: only the user reopens an item (in a shell or a board)")
 			case question == "":
 				return errors.New("--question <the item's text> is needed")
@@ -56,8 +55,7 @@ todo start is.`,
 		},
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when ticked item n reads otherwise")
-	cmd.Flags().BoolVar(&fromBoard, "from-board", false, "a desktop board's button: allowed in a Claude Code session, as the board runs inside one")
-	_ = cmd.Flags().MarkHidden("from-board")
+	oldBoardFlag(cmd)
 	return cmd
 }
 

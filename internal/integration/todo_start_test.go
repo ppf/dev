@@ -148,7 +148,7 @@ func TestTodoStart(t *testing.T) {
 	s.T("kill-session", "-t", "=boss-a")
 	refused(user, "boss-a is closed and no manager takes it (no session manager): dev boss a reopens it", "todo", "start", "boss-a", "2", "--question", "Write the notes")
 	mpane, mlog := open("manager")
-	out, err = dev(boss[1:], "todo", "start", "boss-a", "2", "--question", "Write the notes", "--from-board")
+	out, err = dev(user, "todo", "start", "boss-a", "2", "--question", "Write the notes")
 	check(t, "start a closed boss's item", out, "#2 sent to manager\n")
 	if err != nil {
 		t.Fatal(err)

@@ -670,13 +670,13 @@ const quietHelp = "a test item: a TEST tag on the boards, left out of their tall
 func newTodoAnswerCmd(boss *string) *cobra.Command {
 	var question, via, why, handOnSHA string
 	var handOnRev int
-	var fromBoard, recommended bool
+	var recommended bool
 	cmd := &cobra.Command{
 		Use:   "answer <boss> <n> <option|text>",
 		Short: "Answer item n on a dev boss's list, as the user: ticks it and sends the boss what was answered",
 		Long: `Answer ask n (dev todo ask) on the list of dev boss session <boss>, as the user: an option's number or label, or your own
 words. It ticks the item and the boss's inbox gets "you answered #<n> \"<question>\": <answer>", which the boss
-takes as the user's answer. Refused in an agent's session ($CLAUDECODE or $DEV_AGENT set), so no Claude answers for the user,
+takes as the user's answer. Refused in an agent's session, so no Claude answers for the user,
 and for a desktop app boss, which has no dev inbox: answer it in its chat. --question refuses the answer unless item n
 still reads that text (item numbers restart once a list empties). --via manager is the manager relaying what the user
 told it, only from their pick in the manager's AskUserQuestion: only in the manager's coordinator pane, for an item
@@ -714,10 +714,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				return errors.New("--recommended needs --question with the item's text")
 			case recommended && name == inbox.Manager:
 				return errors.New("--recommended settles a boss's ask, never the manager's own: those are the user's")
-			case agent.InAgent() && !fromBoard && via == "":
+			case agent.InAgent() && via == "":
 				return errors.New("refused in an agent's session: only the user answers (in a shell, the sidebar or a board)")
-			case fromBoard && question == "":
-				return errors.New("--from-board needs --question")
 			case *boss != "":
 				return errors.New("the boss is answer's first argument: leave out --boss")
 			case strings.HasPrefix(name, "local_"):
@@ -763,8 +761,6 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			where := ""
 			if said != nil {
 				where = todo.ViaManager
-			} else if fromBoard {
-				expect = &todo.HandOnExpect{}
 			} else {
 				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
 			}
@@ -810,8 +806,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 		},
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise")
-	cmd.Flags().BoolVar(&fromBoard, "from-board", false, "a desktop board's button (needs --question): allowed in a Claude Code session, as the board runs inside one")
-	_ = cmd.Flags().MarkHidden("from-board")
+	oldBoardFlag(cmd)
 	cmd.Flags().StringVar(&via, "via", "", "manager: the manager relaying the user's pick in its AskUserQuestion (only in its coordinator pane)")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
 	cmd.Flags().StringVar(&why, "why", "", "with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
@@ -963,7 +958,10 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "done <n>...",
 		Short: "Tick items by number: they show ticked for a few seconds, then leave",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `Tick items by number: they show ticked for a few seconds, then leave. Run by a boss, the tick is its own (--result
+says what was done); run by the user, it is theirs and the list's boss is told. --text, the user's tick from a board, is
+refused in an agent's session.`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ids := make([]int, len(args))
 			for i, a := range args {
@@ -975,6 +973,11 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 			}
 			slices.Sort(ids)
 			ids = slices.Compact(ids)
+			// Outside any agent dev knows: the user ran it
+			byUser := !agent.InAgent()
+			if !byUser && (cmd.Flags().Changed("text") || cmd.Flags().Changed("where")) {
+				return errors.New("refused in an agent's session: --text and --where are the user's tick; a boss ticks its own: dev todo done <n> --result '<what was done>'")
+			}
 			if text != "" && len(ids) != 1 {
 				return errors.New("--text ticks one item")
 			}
@@ -997,15 +1000,13 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 				return err
 			}
 			s = s.WithResult(result)
-			// Outside any agent dev knows: the user ran it
-			byUser := !agent.InAgent()
 			if byUser {
 				s = s.ByUser()
 			}
 			now := time.Now()
-			// The user's tick (--where is a board's or the sidebar's) tells the list's owner; the owner's own tells no one
+			// The user's tick tells the list's owner; the owner's own tells no one
 			var ticked []todo.Shown
-			if byUser || where != "" {
+			if byUser {
 				if ticked, err = openItems(s, ids, now); err != nil {
 					return err
 				}
@@ -1022,7 +1023,7 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 			return printCount(cmd.OutOrStdout(), s, "done "+strings.Join(args, " ")+" · ", now)
 		},
 	}
-	cmd.Flags().StringVar(&text, "text", "", "the item's text: refuse when item n reads otherwise or is on someone else (a board's tick)")
+	cmd.Flags().StringVar(&text, "text", "", "the item's text: refuse when item n reads otherwise or is on someone else (a board's tick, the user's only)")
 	cmd.Flags().StringVar(&result, "result", "", "what was done, one line of at most 300 characters, kept on the ticked item: what, to whom, when, the id or link that proves it")
 	cmd.Flags().StringVar(&where, "where", "", "the board or the sidebar running it for the user (their tick's note says so)")
 	_ = cmd.Flags().MarkHidden("where")
