@@ -263,9 +263,6 @@ func (s Messages) Post(from, to, text string, fyi bool, now time.Time) (Msg, err
 // reply it refuses neither counts against the caps nor ends the thread, and gives the text stored (text, or more after it);
 // it runs outside the store's lock, and the thread is checked again after it.
 func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach func(to string) (string, error)) (Msg, error) {
-	if err := CheckText(text); err != nil {
-		return Msg{}, err
-	}
 	if reach != nil {
 		m, err := s.read()
 		if err != nil {
@@ -279,9 +276,9 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 		if text, err = reach(reply.To); err != nil {
 			return Msg{}, err
 		}
-		if err := CheckText(text); err != nil {
-			return Msg{}, err
-		}
+	}
+	if err := CheckText(text); err != nil {
+		return Msg{}, err
 	}
 	var msg Msg
 	err := s.update(now, func(m *msgFile) error {
