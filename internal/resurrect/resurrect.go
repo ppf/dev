@@ -104,8 +104,7 @@ func Save(c *tmux.Client, snapshot string) error {
 	type sessionRole struct{ session, role string }
 	roles := map[sessionRole]pane{}
 	for _, p := range panes {
-		at := p.Window + "." + p.Index
-		pos[sessionPane{p.Session, p.ID}] = at
+		pos[sessionPane{p.Session, p.ID}] = p.Window + "." + p.Index
 		if p.BossPane != "" {
 			roles[sessionRole{p.Session, p.BossPane}] = p
 		}
