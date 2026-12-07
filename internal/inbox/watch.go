@@ -313,7 +313,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
-	retried, self, retryErr := retryOutages(c, clk, pane, b, ok)
+	retried, self, retryErr := retryOutages(c, clk, pane, ok)
 	if self {
 		// Its inbox goes with the retry's own hook, not as a second prompt behind it: the rest waits a round
 		return retryErr
@@ -969,13 +969,13 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 	return 0, notifyUnanswered(c, h.Pane, h.Since, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
 }
 
-// wakeAhead reports a planned wait on pane still to come, with a boss there to wake it.
+// wakeAhead reports a planned wait's wake on pane still to come (resumeGrace past its time), with a boss there to wake it.
 func wakeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	r, err := tmux.Display[struct {
 		Until  string `tmux:"@dev_wait_until"`
 		Reason string `tmux:"@dev_wait_reason"`
 	}](c, pane)
-	if w := wait.FromOptions(r.Until, r.Reason); err != nil || !w.Held() || w.Due(now) {
+	if w := wait.FromOptions(r.Until, r.Reason); err != nil || !w.Held() || w.Due(now.Add(-resumeGrace)) {
 		return false, err
 	}
 	_, _, ok, err := BossOf(c, pane)

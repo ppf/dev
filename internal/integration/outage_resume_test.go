@@ -332,6 +332,19 @@ func TestOutageResumePlannedWait(t *testing.T) {
 	r.plan(pane, at.Add(time.Hour))
 	r.watch(t, r.boss, at)
 	check(t, "a wait planned since holds the retry back", r.log(t, "app-w"), "")
+
+	// The manager to wake it closes meanwhile
+	r.hook(t, r.boss, "working", turnStart)
+	r.hook(t, r.boss, "idle", serverError)
+	at = r.retryAt(t, r.boss)
+	r.plan(r.boss, at.Add(time.Minute))
+	r.s.T("kill-session", "-t", "="+inbox.Manager+":")
+	r.watch(t, r.boss, at)
+	if log := r.log(t, "boss-app"); strings.Contains(log, outagePrompt) {
+		t.Errorf("retried before the wait's end: %q", log)
+	}
+	r.watch(t, r.boss, at.Add(time.Minute))
+	waitFor(t, "retried, as nobody wakes it", func() bool { return strings.HasSuffix(r.log(t, "boss-app"), "\n"+outagePrompt+"\n") })
 }
 
 // A send that fails before anything was typed is given back, one after it isn't; the boss hears of either.
@@ -400,10 +413,11 @@ func TestOutageResumeAnotherTurn(t *testing.T) {
 
 	// The user's Esc on a turn started as the last one failed
 	r.s.T("set-option", "-p", "-t", pane, outageAt, strconv.FormatInt(start.Unix(), 10))
+	below := ""
 	c := tmux.NewFake(func(args []string) (string, error) {
 		out, err := r.s.tmux.Run(args...)
 		if args[0] == "capture-pane" && args[len(args)-1] == pane {
-			out = "⎿  Interrupted · What should Claude do instead?\n" + out
+			out = "⎿  Interrupted · What should Claude do instead?\n" + below + out
 		}
 		return out, err
 	})
@@ -411,6 +425,14 @@ func TestOutageResumeAnotherTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, "an interrupted turn isn't resumed", r.log(t, "app-w")+r.option(pane, outageAt), "")
+
+	// An earlier turn's, above a failure with no prompt line between (a background task's turn)
+	below = "∷ API Error: 529 Overloaded\n"
+	r.s.T("set-option", "-p", "-t", pane, outageAt, strconv.FormatInt(start.Unix(), 10))
+	if err := inbox.Watch(c, control.RealClock, r.boss); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the failed turn after it is", func() bool { return r.log(t, "app-w") == outagePrompt+"\n" })
 }
 
 // A turn that worked resets the count though its Stop waits on background tasks, which the boss doesn't hear of.

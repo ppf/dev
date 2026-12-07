@@ -403,8 +403,9 @@ func TestNotifyHeld(t *testing.T) {
 		{name: "failure, its boss gone before the resume", failed: true, change: resume, want: 1},
 		{name: "outage, dev tries again", failed: true, boss: true, change: outage(2 * time.Minute), again: 10 * time.Minute},
 		{name: "outage in a planned wait", failed: true, boss: true, change: planned(time.Hour), again: 10 * time.Minute},
+		{name: "outage, its wake due", failed: true, boss: true, change: planned(0), again: 10 * time.Minute},
 		{name: "outage in a planned wait, its boss gone", failed: true, change: planned(time.Hour), want: 1},
-		{name: "outage, its wait over", failed: true, boss: true, change: planned(0), want: 1},
+		{name: "outage, its wait over", failed: true, boss: true, change: planned(-resumeGrace), want: 1},
 		{name: "outage, its retry never came", failed: true, boss: true, change: outage(-resumeGrace), want: 1},
 		{name: "outage, its last try failed", failed: true, boss: true, change: func(p watchPane) { p[optOutageSession], p[optOutageTries] = "s-1", "3" }, want: 1},
 	} {

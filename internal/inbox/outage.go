@@ -91,8 +91,8 @@ func unsetOutage(c *tmux.Client, pane string, all bool) error {
 
 // retryOutages retries, from the boss session pane is in, what is due of its own coordinator and, with its inbox on, of
 // the workers it started (retryOutage); retried holds the panes sent the prompt, self reports its own among them. A
-// failed send to a worker is told its boss b, who was told dev tries again.
-func retryOutages(c *tmux.Client, clk control.Clock, pane string, b Boss, inboxOn bool) (retried map[string]bool, self bool, err error) {
+// failed send is told the boss above, who was told dev tries again.
+func retryOutages(c *tmux.Client, clk control.Clock, pane string, inboxOn bool) (retried map[string]bool, self bool, err error) {
 	v, err := view(c, pane)
 	if err != nil || v.Herd == "" {
 		return nil, false, err
@@ -110,7 +110,9 @@ func retryOutages(c *tmux.Client, clk control.Clock, pane string, b Boss, inboxO
 		sent, err := retryOutage(c, clk, r)
 		if err != nil && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
-			if r.Session != v.Name {
+			b, _, above, berr := BossOf(c, r.Pane)
+			errs = append(errs, berr)
+			if above {
 				_, err := b.Box.Add(Note{Worker: r.Session, Kind: Failed, Text: clean("trying it again after a model outage: " + err.Error()),
 					Key: Failed + "\x00outage" + r.OutageAt, Outside: r.Outside != ""}, clk.Now())
 				errs = append(errs, err)
@@ -131,8 +133,15 @@ func retryOutage(c *tmux.Client, clk control.Clock, r paneRow) (sent bool, err e
 	if err != nil {
 		return false, fmt.Errorf("inbox: %s on %s: %w", optOutageAt, r.Pane, err)
 	}
-	if clk.Now().Before(time.Unix(at, 0)) || wait.FromOptions(r.WaitUntil, r.WaitReason).Held() {
-		return false, nil // a wait planned since is woken by the boss above
+	now := clk.Now()
+	if now.Before(time.Unix(at, 0)) {
+		return false, nil
+	}
+	if w := wait.FromOptions(r.WaitUntil, r.WaitReason); w.Held() {
+		// Planned since: the boss above wakes it, unless it's gone by then
+		if _, _, above, err := BossOf(c, r.Pane); above || !w.Due(now) || err != nil {
+			return false, err
+		}
 	}
 	st, err := control.ReadChecked(c, r.Pane)
 	if err != nil {
@@ -150,8 +159,8 @@ func retryOutage(c *tmux.Client, clk control.Clock, r paneRow) (sent bool, err e
 	if err != nil {
 		return false, err
 	}
-	if screen.ClaudeInterrupted(shot) {
-		// The user's Esc fires no hook: a turn started as the last one failed, its hooks crossing
+	if _, below, _ := strings.Cut(failureLines(shot), "Interrupted"); screen.ClaudeInterrupted(shot) && !strings.Contains(below, "API Error") {
+		// The user's Esc, which fires no hook, on a turn started as the last one failed, its hooks crossing
 		return false, drop()
 	}
 	if screen.ClaudeState(shot) != agent.Idle || !InputEmpty(shot) {
@@ -171,6 +180,8 @@ func retryOutage(c *tmux.Client, clk control.Clock, r paneRow) (sent bool, err e
 			_, rerr := c.Run("set-option", "-p", "-t", r.Pane, optOutageAt, r.OutageAt, ";", "set-option", "-p", "-t", r.Pane, optOutageTries, strconv.Itoa(tries))
 			if rerr != nil {
 				err = fmt.Errorf("%w; its retry is lost: %w", err, rerr)
+			} else {
+				err = fmt.Errorf("not sent yet, dev goes on trying: %w", err)
 			}
 		}
 		return false, fmt.Errorf("inbox: %s after a model outage: %w", r.Session, err)
