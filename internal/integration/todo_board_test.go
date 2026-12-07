@@ -61,7 +61,7 @@ func TestTodoBoard(t *testing.T) {
 		t.Errorf("❌ board of no boss: %v %s, want refused", err, out)
 	}
 
-	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=", devBin, "todo", "board", "--client", "none", "--", "boss-a")
+	s.T("new-window", "-t", "=boss-a:", "-e", "DEV_TODO_BOARD_IN_POPUP=1", "-e", "CLAUDECODE=1", "-e", "DEV_AGENT=claude", devBin, "todo", "board", "--client", "none", "--", "boss-a")
 	view := s.T("display", "-t", "=boss-a:2", "-p", "#{pane_id}")
 	capture := func() string { return s.T("capture-pane", "-p", "-t", view) }
 	waitFor(t, "the board drawn", func() bool { return strings.Contains(capture(), "! a #1") })

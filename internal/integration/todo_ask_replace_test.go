@@ -88,10 +88,10 @@ func TestTodoAskReplaces(t *testing.T) {
 
 	must(boss, "todo", "ask", "Rebase #150?", "--option", "Rebase", "--option", "Leave it")
 	must(boss, "todo", "ask", "--replaces", "2", "--option", "Rebase")
-	if _, stderr, err := dev(boss, "", "todo", "answer", "boss-a", "2", "Leave it", "--from-board", "--question", "Rebase #150?"); err == nil || !strings.Contains(stderr, `option "Leave it" was changed or removed since`) {
+	if _, stderr, err := dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "todo", "answer", "boss-a", "2", "Leave it", "--question", "Rebase #150?"); err == nil || !strings.Contains(stderr, `option "Leave it" was changed or removed since`) {
 		t.Errorf("❌ a dropped option: %v %q, want refused", err, stderr)
 	}
-	if _, stderr, err := dev(boss, "", "todo", "answer", "boss-a", "2", "Rebase", "--from-board", "--question", "Rebase #150?"); err != nil {
+	if _, stderr, err := dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "todo", "answer", "boss-a", "2", "Rebase", "--question", "Rebase #150?"); err != nil {
 		t.Errorf("❌ a kept option: %v %s", err, stderr)
 	}
 	must(boss, "todo", "ask", "Teams to Ernest, this text?", "--option", "This text", "--option", "In English", "--details", "why")
