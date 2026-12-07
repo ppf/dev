@@ -60,7 +60,7 @@ type Project struct {
 	Path        string `toml:"path"` // as written; may start with ~
 	Description string `toml:"description"`
 	Group       string `toml:"group,omitempty"` // the panels show the project under this parent; "" for none
-	// Agents are the agents besides Claude its workers may run (codex, agy, grok); none: Claude only. dev agent start
+	// Agents are the agents besides Claude its workers may run (codex, agy); none: Claude only. dev agent start
 	// --kind and dev agent pick check it (selector.Allowed).
 	Agents []string `toml:"agents,omitempty"`
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).

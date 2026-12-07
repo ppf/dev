@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/selfreload"
@@ -295,10 +296,25 @@ func TestImportDefaultSource(t *testing.T) {
 	}
 }
 
+func TestHooksIgnoreGrok(t *testing.T) {
+	t.Setenv("GROK_HOOK_EVENT", "Stop")
+	t.Setenv("TMUX_PANE", "%1")
+	for _, args := range [][]string{{"state", "idle"}, {"question"}} {
+		var out, errOut bytes.Buffer
+		cmd := newRootCmd()
+		cmd.SetArgs(args)
+		cmd.SetIn(iotest.ErrReader(errors.New("hook stdin was read")))
+		cmd.SetOut(&out)
+		cmd.SetErr(&errOut)
+		if err := cmd.Execute(); err != nil || out.Len() != 0 || errOut.Len() != 0 {
+			t.Errorf("dev %q = %v, stdout %q, stderr %q, want silent success", args, err, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestState(t *testing.T) {
 	tests := []struct {
 		name, pane, stdin, pid string
-		grok                   bool
 		args                   []string
 		wantErr                error // nil = success
 		wantArgErr             bool
@@ -309,9 +325,6 @@ func TestState(t *testing.T) {
 			wantStderr: "❌ dev state: agent: hook input: unexpected end of JSON input\n"},
 		{name: "subagent only stamps its activity", pane: "%1", args: []string{"working"}, stdin: `{"agent_id":"a1"}`,
 			wantStderr: "❌ dev state: " + tmux.ErrNoSocket.Error() + "\n"},
-		{name: "grok subagent only stamps its activity", pane: "%1", grok: true, args: []string{"working"}, stdin: `{"hook_event_name":"PostToolUse","subagentType":"explore"}`,
-			wantStderr: "❌ dev state: " + tmux.ErrNoSocket.Error() + "\n"},
-		{name: "grok skips the nested check", pane: "%1", pid: "42", grok: true, args: []string{"idle"}, stdin: `{}`, wantErr: tmux.ErrNoSocket},
 		{name: "records on the pane", pane: "%1", args: []string{"idle"}, stdin: `{}`, wantErr: tmux.ErrNoSocket},
 		{name: "a claude's hook first checks it isn't nested, exit 0", pane: "%1", pid: "42", args: []string{"idle"}, stdin: `{}`,
 			wantStderr: "❌ dev state: " + tmux.ErrNoSocket.Error() + "\n"},
@@ -329,7 +342,6 @@ func TestState(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("TMUX_PANE", tt.pane)
 			t.Setenv("CLAUDE_CODE_ENTRYPOINT", "")
-			t.Setenv("GROK_HOOK_EVENT", map[bool]string{true: "PostToolUse"}[tt.grok])
 			t.Setenv("CLAUDE_PID", tt.pid)
 			_, errOut, err := execute(t, tt.stdin, append([]string{"state"}, tt.args...)...)
 			switch {
