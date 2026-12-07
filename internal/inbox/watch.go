@@ -969,9 +969,9 @@ func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, err
 			return false, err
 		}
 	} else if !deciding || !codex {
-		// Codex runs no hook on an approval, only once the command ends
 		return deciding, nil
 	}
+	// A deciding Codex too: it runs no hook on an approval, only once the command ends
 	shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
 		return false, err
