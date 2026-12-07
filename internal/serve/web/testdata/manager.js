@@ -165,6 +165,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     { name: 'Past', out: false, five_hour: win('reset', undefined, soon), week: none },
     { name: 'Blocked', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0), week: win('ok', 54, far) },
     { name: 'Other', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: none, week: win('ok', 54, far) },
+    { name: 'Own', out: false, five_hour: win('out', 0, soon), week: win('out', 0, far) },
   ];
   await run('fetchLimits()');
   const line = els['limits-line'].children.map(textOf), rows = els['limits-rows'].children;
@@ -172,8 +173,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const tones = i => rows[i].children.slice(1).map(c => c.children[0].className);
   const checkEqual = (name, got, want) => check(`${name}: ${JSON.stringify(got)}`, JSON.stringify(got) === JSON.stringify(want));
   check('limits shown', els.limits.hidden === false);
-  checkEqual('limits line', line, ['Claude 45%', 'Codex out until ' + clock(soon), 'Gemini <1% low', 'Hit out, reset unknown ⚠agy usage failed', 'None unknown', 'Past reset', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon)]);
-  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot']);
+  checkEqual('limits line', line, ['Claude 45%', 'Codex out until ' + clock(soon), 'Gemini <1% low', 'Hit out, reset unknown ⚠agy usage failed', 'None unknown', 'Past reset', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far)]);
+  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot', 'hot']);
   checkEqual('not reported', cells(0), ['Claude|status line, 3m', 'not reported|by Claude now', '45%|resets ' + clock(far)]);
   checkEqual('out, two ages', cells(1), ['Codex|5 hours: codex, 3m|week: codex, 2h', 'out|until ' + clock(soon), '54%|resets ' + clock(far)]);
   checkEqual('not running, low', cells(2), ['Gemini|agy usage, 3m', '100%|not running', '<1% low|resets ' + clock(far)]);
@@ -195,7 +196,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const pools = ctx.limits;
   ctx.limits = 'down';
   await run('fetchLimits()');
-  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 8);
+  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 9);
   ctx.limits = 500;
   await run('fetchLimits()');
   check('a failed read is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])) && els['limits-rows'].children.length === 0);
@@ -204,7 +205,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('offline with no figures is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])));
   ctx.limits = pools;
   await run('fetchLimits()');
-  check('figures come back after a failure', els['limits-rows'].children.length === 8 && !/can’t be read/.test(textOf(els['limits-line'])));
+  check('figures come back after a failure', els['limits-rows'].children.length === 9 && !/can’t be read/.test(textOf(els['limits-line'])));
   ctx.limits = 403;
   await run('fetchLimits()');
   check('refused, the figures go', els.limits.hidden === true);

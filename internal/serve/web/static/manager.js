@@ -254,7 +254,11 @@ const limitOut = p => 'out' + (p.out_until ? ' until ' + limitClock(p.out_until)
 
 // limitShort is a pool's [text, tone] on the closed line: out, else its tighter window.
 function limitShort(p) {
-  if (p.out) return [limitOut(p), 'hot'];
+  const outs = [p.five_hour, p.week].filter(l => l.state === 'out');
+  if (p.out || outs.length) {
+    const last = outs.map(l => l.reset_at).filter(Boolean).sort((a, b) => new Date(b) - new Date(a))[0];
+    return [limitOut({ out_until: p.out_until || last }), 'hot'];
+  }
   const known = [p.five_hour, p.week].filter(l => l.remaining_pct != null).sort((a, b) => a.remaining_pct - b.remaining_pct);
   if (!known.length) return [[p.five_hour, p.week].some(l => l.state === 'reset') ? 'reset' : 'unknown', ''];
   const [text, , tone] = limitCell(known[0]);

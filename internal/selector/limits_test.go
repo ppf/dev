@@ -139,16 +139,18 @@ func TestRecordClaudeLimitsTogether(t *testing.T) {
 func TestRecordClaudeLimitsBrokenFile(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	dir, now := t.TempDir(), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	if err := os.WriteFile(filepath.Join(dir, claudeLimitsFile), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, broken := range []string{"{", "[]", `{"":{"week":{"reset_at":"soon"}}}`} {
+		if err := os.WriteFile(filepath.Join(dir, claudeLimitsFile), []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if l := cachedLimits(t, dir, now)["claude"]; l.Week.State != LimitUnknown || l.Error == "" {
+			t.Errorf("broken file: %+v; want unknown and why", l)
+		}
+		if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 54, now.Add(time.Hour)), now); err != nil {
+			t.Fatal(err)
+		}
+		wantLimit(t, "written anew after "+broken, cachedLimits(t, dir, now)["claude"].Week, LimitOK, 46, now)
 	}
-	if l := cachedLimits(t, dir, now)["claude"]; l.Week.State != LimitUnknown || l.Error == "" {
-		t.Errorf("broken file: %+v; want unknown and why", l)
-	}
-	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 54, now.Add(time.Hour)), now); err != nil {
-		t.Fatal(err)
-	}
-	wantLimit(t, "written anew", cachedLimits(t, dir, now)["claude"].Week, LimitOK, 46, now)
 }
 
 // Picks go by a Claude limit hit, never by what its windows say.
@@ -220,8 +222,8 @@ func TestCodexLimitsShown(t *testing.T) {
 	for what, l := range map[string]PoolLimits{"command, Codex not answering": read(later), "page": cachedLimits(t, dir, later)["codex"]} {
 		wantLimit(t, what+": 5h", l.FiveHour, LimitOut, 0, hit)
 		wantLimit(t, what+": week", l.Week, LimitOK, 54, now)
-		if !l.Out || l.OutSource != SourceLimitHit || !l.OutAt.Equal(hit) || l.OutUntil == nil || !l.OutUntil.Equal(reset) {
-			t.Errorf("%s: %+v; want out until %v, hit at %v", what, l, reset, hit)
+		if !l.Out || l.OutSource != SourceLimitHit || !l.OutAt.Equal(hit) || l.OutUntil == nil || !l.OutUntil.Equal(fiveReset) {
+			t.Errorf("%s: %+v; want out until %v, hit at %v", what, l, fiveReset, hit)
 		}
 	}
 	if got := read(later).Error; got != codexFailed {
@@ -395,6 +397,14 @@ func TestLimitHitWithoutReset(t *testing.T) {
 	if !l.Out || l.OutUntil != nil || !l.OutAt.Equal(now) || l.OutSource != SourceLimitHit {
 		t.Errorf("Claude after a hit = %+v; want out since %v with no reset", l, now)
 	}
+	// Its own window at 0% says when it is back
+	five := now.Add(2 * time.Hour)
+	if err := RecordClaudeLimits(dir, claudeStatus(100, five, 54, now.Add(80*time.Hour)), now); err != nil {
+		t.Fatal(err)
+	}
+	if l := cachedLimits(t, dir, now.Add(time.Minute))["claude"]; l.OutUntil == nil || !l.OutUntil.Equal(five) {
+		t.Errorf("Claude after a hit, its 5 hours used up = %+v; want out until %v", l, five)
+	}
 }
 
 // A low figure cached for show is none for a pick once Codex stops answering; nor is a session file's, which an older
@@ -520,6 +530,18 @@ func TestCodexBlocked(t *testing.T) {
 	l := cachedLimits(t, dir, now)["codex"]
 	if !l.Out || l.OutUntil != nil || l.FiveHour.State != LimitOK {
 		t.Errorf("Codex = %+v; want out with no reset, its 5h window ok", l)
+	}
+
+	// With both windows used up it is back at the later reset
+	later := now.Add(10 * time.Minute)
+	if _, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"codex"}, Now: later, RunCodex: func(context.Context, string) ([]byte, error) {
+		return []byte(`{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":` + itoa(now.Add(time.Hour).Unix()) +
+			`},"secondary":{"usedPercent":100,"windowDurationMins":10080,"resetsAt":` + itoa(now.Add(50*time.Hour).Unix()) + `}}}`), nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if l := cachedLimits(t, dir, later)["codex"]; !l.Out || l.OutUntil == nil || !l.OutUntil.Equal(now.Add(50*time.Hour)) {
+		t.Errorf("Codex with both windows out = %+v; want out until the week's reset", l)
 	}
 }
 

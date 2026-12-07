@@ -86,7 +86,8 @@ func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 	account, path := claudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
 	merge := func() (map[string]accountWindows, bool, error) {
 		all, err := readClaudeLimits(path)
-		if _, broken := errors.AsType[*json.SyntaxError](err); err != nil && !broken && !errors.Is(err, fs.ErrNotExist) {
+		// One that can't be parsed is started anew
+		if _, unread := errors.AsType[*fs.PathError](err); unread && !errors.Is(err, fs.ErrNotExist) {
 			return nil, false, err
 		}
 		w := all[account]
@@ -217,13 +218,19 @@ func (q *QuotaSnapshot) Limits(minPct float64, now time.Time) []PoolLimits {
 			if !pq.ResetUnknown {
 				l.OutUntil = pq.ResetAt
 			}
+			// It is back once every window that is out has reset
+			for _, w := range []Limit{l.FiveHour, l.Week} {
+				if w.State == LimitOut && w.ResetAt != nil && (l.OutUntil == nil || w.ResetAt.After(*l.OutUntil)) {
+					l.OutUntil = w.ResetAt
+				}
+			}
 		}
 		all = append(all, l)
 	}
 	return all
 }
 
-// besides is l, or not reported when Claude gave other, its other window, without it: ever, or since its reset.
+// besides is l, or LimitNotReported, judged by other, the pool's other window.
 func (l Limit) besides(other Limit) Limit {
 	if other.RemainingPct == nil || l.RemainingPct != nil {
 		return l
