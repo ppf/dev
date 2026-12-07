@@ -176,7 +176,7 @@ func newStateCmd() *cobra.Command {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 				}
 				if claude && out == "" && hook.Event == "SessionStart" && (hook.Source == "startup" || hook.Source == "clear" || hook.Source == "compact") {
-					out = inbox.WorkerMemoryContext(c, pane, agent.Claude)
+					out = workerContext(cmd, c, pane, agent.Claude)
 				}
 				// So does a worker's Stop waiting on background tasks: Claude carries on by itself when they end,
 				// and @agent_since stays put, so a long wait still makes a stuck note. A coordinator stays idle,
@@ -197,7 +197,7 @@ func newStateCmd() *cobra.Command {
 					state = agent.Working
 				}
 			} else if codex && !codexBoss && hook.Event == "SessionStart" && (hook.Source == "startup" || hook.Source == "clear" || hook.Source == "compact") {
-				out = inbox.WorkerMemoryContext(c, pane, agent.Codex)
+				out = workerContext(cmd, c, pane, agent.Codex)
 			}
 			if (claude || codex) && hook.Event == "SessionStart" && hook.Source == "compact" {
 				// A compaction, often mid-turn, changes no state: only its context goes out
@@ -244,6 +244,15 @@ func newStateCmd() *cobra.Command {
 	return cmd
 }
 
+// workerContext is inbox.WorkerContext, its error on stderr.
+func workerContext(cmd *cobra.Command, c *tmux.Client, pane, kind string) string {
+	out, err := inbox.WorkerContext(c, pane, kind)
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: worker start: "+err.Error())
+	}
+	return out
+}
+
 func runAgyHooks(cmd *cobra.Command, c *tmux.Client, pane string, rawInput []byte) (out string, busy bool, err error) {
 	out, busy, err = inbox.AgyBossHook(c, pane, rawInput, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) })
 	if err != nil {
@@ -252,9 +261,9 @@ func runAgyHooks(cmd *cobra.Command, c *tmux.Client, pane string, rawInput []byt
 	}
 	if out == "" && !busy {
 		var werr error
-		out, werr = inbox.AgyWorkerMemoryHook(c, pane, rawInput)
+		out, werr = inbox.AgyWorkerHook(c, pane, rawInput)
 		if werr != nil {
-			fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: memory: "+werr.Error())
+			fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: worker start: "+werr.Error())
 			err = werr
 		}
 	}

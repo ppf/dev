@@ -381,6 +381,23 @@ func Restore(c *tmux.Client) error {
 		adopted[slot{b.Session, b.Coordinator}] = tried
 	}
 	agents = slices.DeleteFunc(agents, func(a agentEntry) bool { return adopted[slot{a.Session, a.Pos}] })
+	// Before its agent starts: a fresh one's first hook reads it
+	for _, w := range startedBy {
+		if slices.Contains(liveSessions, w.Session) {
+			continue
+		}
+		if _, err := c.Run("has-session", "-t", "="+w.Session); err != nil {
+			continue
+		}
+		set := []string{"set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedBy, w.Boss}
+		if w.Outside {
+			set = append(set, ";", "set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedOutside, "1")
+		}
+		if _, err := c.Run(set...); err != nil {
+			warn(c, w.Session+": @dev_started_by not set")
+			errs = append(errs, err)
+		}
+	}
 	if err := resumeAgents(c, agents, startedBy, starts, liveSessions, shell); err != nil {
 		errs = append(errs, err)
 	}
@@ -403,22 +420,6 @@ func Restore(c *tmux.Client) error {
 		}
 		if err := restoreSession(c, e, shell); err != nil {
 			warn(c, e.Session+": "+err.Error())
-			errs = append(errs, err)
-		}
-	}
-	for _, w := range startedBy {
-		if slices.Contains(liveSessions, w.Session) {
-			continue
-		}
-		if _, err := c.Run("has-session", "-t", "="+w.Session); err != nil {
-			continue
-		}
-		set := []string{"set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedBy, w.Boss}
-		if w.Outside {
-			set = append(set, ";", "set-option", "-t", tmux.SessionTarget(w.Session), herd.OptStartedOutside, "1")
-		}
-		if _, err := c.Run(set...); err != nil {
-			warn(c, w.Session+": @dev_started_by not set")
 			errs = append(errs, err)
 		}
 	}
@@ -574,6 +575,11 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		return &stepError{"dev pty-wrap", err}
 	}
 	wrap := tmux.ShellJoin(argv...)
+	exe, err := os.Executable()
+	if err != nil {
+		warn(c, "dev executable unknown, agents not restarted")
+		return &stepError{"dev executable", err}
+	}
 	var errs []error
 	started := false
 	for _, a := range agents {
@@ -589,14 +595,27 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if path != a.Path {
 			id = ""
 		}
-		worker := slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session })
-		cmd, resumed, ok := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, worker, starts[a.Session])
+		workerExe := ""
+		if slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session }) {
+			workerExe = exe
+		}
+		cmd, resumed, ok := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, workerExe, starts[a.Session])
 		if !ok {
 			warn(c, a.Session+":"+a.Pos+": unknown agent "+a.Kind+", not restarted")
 			continue
 		}
 		if !resumed {
 			warn(c, a.Session+":"+a.Pos+": conversation "+a.ID+" not resumed (directory changed or transcript gone), fresh agent")
+		}
+		if resumed && a.Kind == agent.Agy {
+			// Its conversation has its start text already
+			n, err := inbox.AgyCompactions(a.Transcript)
+			if err == nil {
+				_, err = c.Run("set-option", "-p", "-t", pane, inbox.OptAgyMemInit, inbox.AgyStarted(id, n))
+			}
+			if err != nil {
+				warn(c, a.Session+":"+a.Pos+": "+inbox.OptAgyMemInit+" not set, its start text comes again: "+err.Error())
+			}
 		}
 		if started {
 			time.Sleep(stagger)

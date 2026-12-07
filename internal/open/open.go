@@ -35,9 +35,11 @@ type Options struct {
 	// Mark marks a session Run made, before its layout, as a coordinator's worker (dev agent start from a tmux pane or
 	// with --boss), whose claude starts without Remote Control; a session that exists by then is refused. nil for the
 	// user's own and a reused one.
-	Mark  func(session string) error
-	Boss  string      // dev agent start --boss: the boss session whose window sizes a new session
-	Start agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
+	Mark func(session string) error
+	// CodexRules writes the file holding a Codex worker's developer_instructions, as a TOML value, for its directory.
+	CodexRules func(dir string) (file string, err error)
+	Boss       string      // dev agent start --boss: the boss session whose window sizes a new session
+	Start      agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
 }
 
 // ensureSidebar makes sure an existing session shows its sidebar before it is attached.
@@ -97,13 +99,19 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, path, opts.Mark != nil, opts.Start)
-	if err != nil {
-		return err
-	}
 	if found && opts.Mark != nil {
 		// The caller saw none: neither its worker nor checked for its agent
 		return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
+	}
+	rules := ""
+	if opts.Agent == agent.Codex && opts.Mark != nil {
+		if rules, err = opts.CodexRules(path); err != nil {
+			return fmt.Errorf("codex worker rules: %w", err)
+		}
+	}
+	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, path, opts.Mark != nil, rules, opts.Start)
+	if err != nil {
+		return err
 	}
 	if found {
 		if err := opts.Start.CheckExisting(c, session); err != nil {
@@ -275,8 +283,8 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
 // pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex or grok applies.
-func agentCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
-	cmd, err := bareCommand(kind, session, dir, worker, start)
+func agentCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
+	cmd, err := bareCommand(kind, session, dir, worker, rules, start)
 	if err != nil {
 		return "", err
 	}
@@ -286,8 +294,9 @@ func agentCommand(kind, session, dir string, worker bool, start agent.Start) (st
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
 // under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
 // effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter, a worker's
-// also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval; grok bare.
-func bareCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
+// also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
+// and the developer_instructions in the file rules (Options.CodexRules): its hooks add nothing after a compaction; grok bare.
+func bareCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
 		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
@@ -305,9 +314,21 @@ func bareCommand(kind, session, dir string, worker bool, start agent.Start) (str
 			}
 			args = append(args, writable...)
 		}
-		return agent.Codex + " " + tmux.ShellJoin(args...), nil
+		line := agent.Codex + " " + tmux.ShellJoin(args...)
+		if rules != "" {
+			// Read by the shell: inline they outgrow the line a terminal takes
+			line += ` -c "developer_instructions=$(command cat ` + tmux.ShellJoin(rules) + `)"`
+		}
+		return line, nil
 	case agent.Claude:
-		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
+		exe := ""
+		if worker {
+			var err error
+			if exe, err = os.Executable(); err != nil {
+				return "", err
+			}
+		}
+		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, exe, start.Args(false)...)...)
 		if err != nil {
 			return "", err
 		}

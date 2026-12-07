@@ -67,7 +67,7 @@ func newAgentCmd() *cobra.Command {
 		Short: "Drive agent sessions from a coordinator agent (targets: session name or pane id)",
 		Long: `Drive agent sessions from a coordinator agent. A target is a session name (exact) or an agent
 pane id (%N), never a sidebar position. Exit status: 0 ok, 1 error, 2 timeout (an agent not working; one still working prints a neutral line on stdout and exits 0), 3 stalled (prompt not picked up).
-Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordinator skill.`,
+Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordinator skill, "dev agent skill worker-rules" for a worker's standing rules.`,
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
 		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
@@ -1264,8 +1264,8 @@ func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time
 
 func newAgentSkillCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "skill [dev-agents|dev-agents-manager|desktop-boss]",
-		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, desktop-boss with the desktop app's tools",
+		Use:   "skill [dev-agents|dev-agents-manager|desktop-boss|worker-rules|worker-rules-claude]",
+		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, desktop-boss with the desktop app's tools; or the standing rules (worker-rules, a Claude's worker-rules-claude) for the brief of a worker dev gives none",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := skill.Default

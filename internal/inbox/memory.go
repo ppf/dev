@@ -1,16 +1,24 @@
 package inbox
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/memory"
+	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// OptAgyMemInit is the pane option recording the last conversationId that received shared memory on an agy worker.
+// OptAgyMemInit is the pane option recording what got its start text on an agy worker: AgyStarted's value.
 const OptAgyMemInit = "@dev_agy_mem_init"
 
 func coordinatorKind(c *tmux.Client, pane string) string {
@@ -120,27 +128,89 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 	return text
 }
 
-// WorkerMemoryContext returns a SessionStart additionalContext JSON payload of shared memory for a non-boss pane
-// running agentKind (or "" if empty, coordinator pane, disabled, or linked Claude).
-func WorkerMemoryContext(c *tmux.Client, pane, agentKind string) string {
-	if isCoord, err := isCoordinatorPane(c, pane); isCoord || err != nil {
-		return ""
+// workerRules is the standing rules for pane's agent when dev started it (agent.MarkerEnv) as a coordinator's worker
+// (@dev_started_by, set before the agent starts), else "": a boss the manager started has that mark too.
+func workerRules(c *tmux.Client, pane, agentKind string) (string, error) {
+	if os.Getenv(agent.MarkerEnv) == "" {
+		return "", nil
 	}
-	text := memoryContextForPane(c, pane, agentKind)
-	if text == "" {
-		return ""
-	}
-	data, err := json.Marshal(hookContext("SessionStart", text))
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_started_by}\t#{@dev_herd}")
 	if err != nil {
-		return ""
+		return "", err
 	}
-	return string(data)
+	if by, boss, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t"); by == "" || boss != "" {
+		return "", nil
+	}
+	return skill.WorkerRules(agentKind == agent.Claude), nil
 }
 
-// AgyWorkerMemoryHook injects shared project memory once per conversationId on a non-boss agy pane's PreInvocation.
-// Coordinators receive memory via AgyBossHook and startListFor instead.
-func AgyWorkerMemoryHook(c *tmux.Client, pane string, input []byte) (string, error) {
-	var e agyBossEvent
+// workerStart is the start text of a non-boss pane running agentKind: its standing rules (a Codex worker has them as
+// developer_instructions, see cmd's codexWorkerRules), then shared memory; "" for none. With err it holds the rest.
+func workerStart(c *tmux.Client, pane, agentKind string) (string, error) {
+	var rules string
+	var err error
+	if agentKind != agent.Codex {
+		rules, err = workerRules(c, pane, agentKind)
+	}
+	return strings.TrimSpace(rules + "\n\n" + memoryContextForPane(c, pane, agentKind)), err
+}
+
+// WorkerContext returns a SessionStart additionalContext JSON payload of workerStart for a non-boss pane running
+// agentKind ("" when empty or a coordinator pane); with err it holds what dev could still give.
+func WorkerContext(c *tmux.Client, pane, agentKind string) (string, error) {
+	if isCoord, err := isCoordinatorPane(c, pane); isCoord || err != nil {
+		return "", err
+	}
+	text, err := workerStart(c, pane, agentKind)
+	if text == "" {
+		return "", err
+	}
+	data, jerr := json.Marshal(hookContext("SessionStart", text))
+	return string(data), errors.Join(err, jerr)
+}
+
+// AgyStarted is OptAgyMemInit's value once conversation got its start text: its id and how often it was compacted.
+func AgyStarted(conversation string, compactions int) string {
+	return conversation + " " + strconv.Itoa(compactions)
+}
+
+// AgyCompactions counts the compactions in an agy transcript: agy keeps the conversationId and fires no hook for one,
+// but logs a CHECKPOINT step, whose summary drops what hooks injected before it. 0 for no transcript yet.
+func AgyCompactions(transcript string) (int, error) {
+	if transcript == "" {
+		return 0, nil
+	}
+	f, err := os.Open(transcript)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = f.Close() }()
+	n := 0
+	for r := bufio.NewReader(f); ; {
+		line, err := r.ReadBytes('\n')
+		// Quotes inside a step's text are escaped, so this is the step's own type
+		if bytes.Contains(line, []byte(`"type":"CHECKPOINT"`)) {
+			n++
+		}
+		if err == io.EOF {
+			return n, nil
+		}
+		if err != nil {
+			return n, err
+		}
+	}
+}
+
+// AgyWorkerHook injects workerStart on a non-boss agy pane's PreInvocation: once per conversationId, and again after
+// each compaction. Coordinators get theirs via AgyBossHook.
+func AgyWorkerHook(c *tmux.Client, pane string, input []byte) (string, error) {
+	var e struct {
+		agyBossEvent
+		Transcript string `json:"transcriptPath"`
+	}
 	if json.Unmarshal(input, &e) != nil {
 		return "", nil
 	}
@@ -150,16 +220,24 @@ func AgyWorkerMemoryHook(c *tmux.Client, pane string, input []byte) (string, err
 	if isCoord, err := isCoordinatorPane(c, pane); isCoord || err != nil {
 		return "", err
 	}
+	compactions, cerr := AgyCompactions(e.Transcript)
 	prev, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyMemInit+"}")
-	if err == nil && strings.TrimSpace(prev) == e.Conversation {
-		return "", nil
+	if err != nil {
+		return "", errors.Join(cerr, err)
 	}
-	text := memoryContextForPane(c, pane, agent.Agy)
-	if text == "" {
-		return "", nil
+	// An older dev's value has no count
+	if id, count, _ := strings.Cut(strings.TrimSpace(prev), " "); id == e.Conversation {
+		if seen, _ := strconv.Atoi(count); compactions <= seen {
+			return "", cerr
+		}
 	}
-	if _, err := c.Run("set-option", "-p", "-t", pane, OptAgyMemInit, e.Conversation); err != nil {
-		return "", err
+	text, terr := workerStart(c, pane, agent.Agy)
+	if text == "" || terr != nil {
+		// Not recorded: the next invocation tries again
+		return "", errors.Join(cerr, terr)
+	}
+	if _, err := c.Run("set-option", "-p", "-t", pane, OptAgyMemInit, AgyStarted(e.Conversation, compactions)); err != nil {
+		return "", errors.Join(cerr, err)
 	}
 	data, err := json.Marshal(map[string]any{
 		"injectSteps": []any{
@@ -170,8 +248,5 @@ func AgyWorkerMemoryHook(c *tmux.Client, pane string, input []byte) (string, err
 			},
 		},
 	})
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return string(data), errors.Join(cerr, err)
 }

@@ -19,6 +19,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -30,7 +32,8 @@ type codexConfig struct {
 			TrustedHash string `toml:"trusted_hash"`
 		} `toml:"state"`
 	} `toml:"hooks"`
-	Projects map[string]struct {
+	Instructions string `toml:"developer_instructions"`
+	Projects     map[string]struct {
 		TrustLevel string `toml:"trust_level"`
 	} `toml:"projects"`
 }
@@ -44,12 +47,11 @@ func codexUnhooked(c *tmux.Client, warn io.Writer, dir string, events ...string)
 	if err != nil {
 		return "", err
 	}
-	var cfg codexConfig
-	file := filepath.Join(home, "config.toml")
-	if _, err := toml.DecodeFile(file, &cfg); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("codex config %s: %w", file, err)
+	cfg, _, err := readCodexConfig(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return "", err
 	}
-	project, err := codexProjectHooks(dir, cfg)
+	_, project, err := codexProjectFiles(dir, cfg)
 	if err != nil {
 		return "", err
 	}
@@ -157,10 +159,53 @@ func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
 	return filepath.Join(home, ".codex"), err
 }
 
-// codexProjectHooks are the project hooks.json files Codex loads when started in dir: one for each directory from
-// dir up to its repository's top (dir alone outside one) that holds a .codex, in a trusted project; a linked worktree
-// reads the main checkout's file instead of its own.
-func codexProjectHooks(dir string, cfg codexConfig) ([]string, error) {
+// codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
+// (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules.
+func codexWorkerRules(c *tmux.Client, warn io.Writer, dir string) (string, error) {
+	home, err := codexHome(c, warn)
+	if err != nil {
+		return "", err
+	}
+	cfg, _, err := readCodexConfig(filepath.Join(home, "config.toml"))
+	if err != nil {
+		return "", err
+	}
+	project, _, err := codexProjectFiles(dir, cfg)
+	if err != nil {
+		return "", err
+	}
+	// The nearest directory's wins
+	for _, file := range project {
+		p, set, err := readCodexConfig(file)
+		if err != nil {
+			return "", err
+		}
+		if set {
+			cfg.Instructions = p.Instructions
+			break
+		}
+	}
+	text := skill.WorkerRules(false)
+	if strings.TrimSpace(cfg.Instructions) != "" {
+		text = cfg.Instructions + "\n\n" + text
+	}
+	return herd.CodexInstructions("worker-codex", text)
+}
+
+// readCodexConfig reads a Codex config.toml, instructions reporting that it sets developer_instructions; a missing file
+// sets nothing.
+func readCodexConfig(file string) (cfg codexConfig, instructions bool, err error) {
+	meta, err := toml.DecodeFile(file, &cfg)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return codexConfig{}, false, fmt.Errorf("codex config %s: %w", file, err)
+	}
+	return cfg, err == nil && meta.IsDefined("developer_instructions"), nil
+}
+
+// codexProjectFiles are the project config.toml and hooks.json files Codex loads when started in dir, nearest first: one
+// of each for every directory from dir up to its repository's top (dir alone outside one) that holds a .codex, in a
+// trusted project; a linked worktree reads the main checkout's hooks.json instead of its own.
+func codexProjectFiles(dir string, cfg codexConfig) (configs, hooks []string, err error) {
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}
@@ -173,34 +218,34 @@ func codexProjectHooks(dir string, cfg codexConfig) ([]string, error) {
 	case exited && (strings.Contains(string(e.Stderr), "not a git repository") || strings.Contains(string(e.Stderr), "must be run in a work tree")):
 		top, common = dir, ""
 	case exited:
-		return nil, fmt.Errorf("codex project hooks: git in %s: %s", dir, strings.TrimSpace(string(e.Stderr)))
+		return nil, nil, fmt.Errorf("codex project files: git in %s: %s", dir, strings.TrimSpace(string(e.Stderr)))
 	case err != nil || !ok:
-		return nil, fmt.Errorf("codex project hooks: git in %s: %w", dir, cmp.Or(err, errors.New("unexpected answer")))
+		return nil, nil, fmt.Errorf("codex project files: git in %s: %w", dir, cmp.Or(err, errors.New("unexpected answer")))
 	}
 	// A submodule's or bare repository's common directory names no checkout
 	main := top
 	if filepath.Base(common) == ".git" {
 		main = filepath.Dir(common)
 	}
-	var files []string
 	for d := dir; ; d = filepath.Dir(d) {
 		rel, err := filepath.Rel(top, d)
 		if err != nil || strings.HasPrefix(rel, "..") {
-			return files, nil
+			return configs, hooks, nil
 		}
 		if info, err := os.Stat(filepath.Join(d, ".codex")); err == nil && info.IsDir() {
 			// The first saved decision wins: the directory's, the checkout's, the main checkout's
 			for _, p := range []string{d, top, main} {
 				if level := cfg.Projects[p].TrustLevel; level != "" {
 					if level == "trusted" {
-						files = append(files, filepath.Join(main, rel, ".codex", "hooks.json"))
+						configs = append(configs, filepath.Join(d, ".codex", "config.toml"))
+						hooks = append(hooks, filepath.Join(main, rel, ".codex", "hooks.json"))
 					}
 					break
 				}
 			}
 		}
 		if rel == "." {
-			return files, nil
+			return configs, hooks, nil
 		}
 	}
 }

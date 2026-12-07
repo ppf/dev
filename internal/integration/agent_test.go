@@ -276,6 +276,12 @@ func TestAgentCodexHooks(t *testing.T) {
 		"1 ❌ agent is waiting for a decision (PermissionRequest): read it and answer with send-keys\n")
 }
 
+// workerSettings is the --settings of a Claude worker the test's dev starts.
+func workerSettings() string {
+	argv := agent.ClaudeArgv("", devBin)
+	return argv[len(argv)-1]
+}
+
 // agentArgs is the argv of the processes under target's pane (on Linux the shell runs it in another
 // sh), one per line.
 func agentArgs(t *testing.T, d *devServer, target string) string {
@@ -434,6 +440,8 @@ func TestAgentStart(t *testing.T) {
 	check(t, "codex start prints the model and effort", cm["agent"]+" "+cm["model"]+" "+cm["effort"], "Codex gpt-a ultra")
 	if args := agentArgs(t, d, cm["pane"]); !strings.Contains(args, "codex -m gpt-a -c model_reasoning_effort=ultra") {
 		t.Errorf("codex not started with the model and effort: %q", args)
+	} else if !strings.Contains(args, `-c developer_instructions="[dev] Standing rules for a worker that a boss started.`) {
+		t.Errorf("codex worker not started with its standing rules: %q", args)
 	}
 	out, _, _ = devAgent(env, "", "get", "cm", "--json")
 	var got map[string]string

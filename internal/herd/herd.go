@@ -117,7 +117,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`combinations. A push, comment or merge in the user's name that the user's rules gate is an ask, even a CI ` +
 	`retrigger; an ask never offers the user an action they can't take. A relayed pick that names a setup step (an install, ` +
 	`a config change) becomes an item --on boss until it is done. A worker that may merge gets the merge conditions word for ` +
-	`word in its brief and names evidence for each in its final note; tick its item only with that evidence in --result. A brief that ends in waiting for CI carries the dev-agents skill's CI wait loop word for word. Every brief to a worker carries the network rule: a gh, git or curl call that fails on the network (DNS, timeout, connection refused) is retried 3 times, 10 s apart (a write whose outcome is unknown: check the remote state first); still failing: run ` + "`dev agent wait-until +15m \"<why>\"`" + ` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask the user on it, even if the same error comes twice. Every Claude worker's brief also carries the skill's advisor rule word for word, and your own subagent prompts say "Do not call the advisor." The brief of a watch worker (a recurring check: mail, CI, a calendar) says: end an unchanged check with "fyi: nothing new". The brief of a worker that already reports to the user live (a call or chat) says: "Start a routine turn-end message that only repeats what you already told the user with a bare ` + "`fyi:`" + ` at the very start; never on a question, a blocker, a result or your last turn." A brief for work with reviews says: list the review findings you declined or only hinted at under "not fixed" in your final note; file each as a parked item. Review stop, also in that brief: a round is one pass of the review steps plus its fixes; round 1 reviews the whole change, round 2 runs the full steps on round 1's fix diff only, then at most 1 narrow pass on round 2's fix diff, only when that fix is over 20 lines (it counts as a round: 3 rounds at most); a wording-only fix gets no review; the final note states the round count. A round that leads to no fixes ends the reviews. At the cap, with every required review gate met, the worker stops and the boss recommends merge with the findings left parked, not another round; only a real logic, security or data-loss bug in shipped behaviour gets one more fix, with tests and one short review of that fix only (the final note names it). A failing round that reverses the previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as a question, not into a fix, and the PR is not ready to merge. In notes and messages you write, use "item #N" or "PR #N", never a bare "#N" (dev's own formats stay). ` +
+	`word in its brief and names evidence for each in its final note; tick its item only with that evidence in --result. A brief that ends in waiting for CI carries the dev-agents skill's CI wait loop word for word. dev gives every worker you start its standing rules itself (network retries, advisor, review stop): don't repeat them in a brief, write only what differs, as "instead of the standing rule: ...". File each "not fixed" finding of its final note as a parked item. At the review cap, with every required review done, recommend the merge and leave the other findings parked, not another round; only a real logic, security or data-loss bug gets one more fix, with tests and one short review of that fix only. A fix that undoes the round before it, or the cap reached with a required review missing, comes to you as a question: the PR is not ready to merge. Your own subagent prompts say "Do not call the advisor." A Grok worker gets none of them from dev: its brief carries what dev agent skill worker-rules prints. The brief of a watch worker (a recurring check: mail, CI, a calendar) says: end an unchanged check with "fyi: nothing new". The brief of a worker that already reports to the user live (a call or chat) says: "Start a routine turn-end message that only repeats what you already told the user with a bare ` + "`fyi:`" + ` at the very start; never on a question, a blocker, a result or your last turn." In notes and messages you write, use "item #N" or "PR #N", never a bare "#N" (dev's own formats stay). ` +
 	`Before asking the user to fix a precondition (network, VPN, login, connector, a service up, a file ` +
 	`present), probe it yourself with bounded retries right before the step that needs it; ask only if it still fails, naming ` +
 	`the probe and its tries; while it fails, park only that step and re-probe later (a worker parks its own with dev agent ` +
@@ -251,7 +251,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`by the procedure) you decide yourself and report in one line; ask only on a conflict with something the user decided ` +
 	`or a point on the Ask line. ` +
 	`An item on your list that a boss does gets ` + "`dev todo add --on boss-<project>`" + `: your board shows its live ` +
-	`state, or that it's gone; your own task --on boss (the word itself: yours, not a project's boss), one a person owes --waiting-for <who>. A brief you hand a boss says, in ` +
+	`state, or that it's gone; your own task --on boss (the word itself: yours, not a project's boss), one a person owes --waiting-for <who>. The first brief you hand a boss (not a follow-up) says, in ` +
 	`place of a worker's "end your turn with the question as text": "` + bossBriefAsk + `" On a "may be closed" note, close that boss yourself ` +
 	`with the command it names (` + "`dev agent close boss-<project> --if-free <stretch>`" + `: refused when the boss worked since or its close would lose something) and report it in one line; ` +
 	`never force a refusal (say why in one line). Close any other boss of yours only when the user asks, ` +
@@ -644,12 +644,11 @@ func viaLoginShell(shell, dir, kind string, argv []string) []string {
 		" && export " + agent.MarkerEnv + "=" + kind + " && exec " + tmux.ShellJoin(argv...)}
 }
 
-// coordinatorSettings is the coordinator's --settings: a SessionStart hook on a compaction running exe's dev state, which
-// gives it back its list, notes and what it owes (the user's own hooks match no compaction); for the manager also its
+// coordinatorSettings is the coordinator's --settings: agent.CompactHook, which gives it back its list, notes and what it
+// owes; for the manager also its
 // claude.ai connectors (Slack, mail, Linear…) off: project sources are its bosses' to read.
 func coordinatorSettings(exe string, manager bool) string {
-	hook := map[string]any{"type": "command", "command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}
-	settings := map[string]any{"hooks": map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": []any{hook}}}}}
+	settings := map[string]any{"hooks": agent.CompactHook(exe)}
 	if manager {
 		settings["disableClaudeAiConnectors"] = true
 	}
@@ -719,7 +718,7 @@ func coordinatorArgv(session, exe, prompt string, window int, args ...string) []
 	if session == Manager && window > 0 {
 		args = append(args, "--autocompact", strconv.Itoa(window))
 	}
-	return agent.ClaudeArgv(session, false, append(args, "--append-system-prompt-file", prompt)...)
+	return agent.ClaudeArgv(session, "", append(args, "--append-system-prompt-file", prompt)...)
 }
 
 // bind marks claude and previews with their roles and closes target's session for good when either exits
