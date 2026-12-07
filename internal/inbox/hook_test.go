@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -48,6 +49,8 @@ func handoffTmux(t *testing.T, name, todoHerd, handoff string) *tmux.Client {
 				return "s0\n", nil
 			case "#{session_name}":
 				return name + "\n", nil
+			case "#{socket_path}":
+				return "/tmp/tmux-1/default\n", nil
 			}
 			if strings.Contains(args[len(args)-1], "@dev_boss_inbox") {
 				return tmux.FormatRow("$1", "1700000000", name, "1", "", "/tmp/tmux-1/default"), nil
@@ -747,5 +750,40 @@ func TestBossHookQuiet(t *testing.T) {
 	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"hi"}`), noHint)
 	if err != nil || !strings.Contains(out, "v2 is out") {
 		t.Errorf("prompt = %q, %v", out, err)
+	}
+}
+
+// A rate limit in a session no one started is logged with its project; another failure there isn't.
+func TestWorkerHookUnstartedRateLimit(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "list-panes":
+			var row []string
+			for _, f := range strings.Split(strings.TrimSuffix(args[len(args)-1], tmux.Sep), tmux.Sep) {
+				row = append(row, map[string]string{"#{session_name}": "plain", "#{pane_id}": "%5", "#{@project}": "app",
+					"#{pane_current_command}": "claude", "#{window_index}": "1"}[f])
+			}
+			return tmux.FormatRow(row...), nil
+		case "display-message":
+			return tmux.FormatRow("", "plain", "", "", "", "", ""), nil
+		}
+		return "", nil
+	})
+	for _, e := range []string{"server_error", "rate_limit"} {
+		if err := WorkerHook(c, control.RealClock, "%5", []byte(`{"hook_event_name":"StopFailure","error":"`+e+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "selector.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(data); strings.Count(got, "\n") != 1 || !strings.Contains(got, `"event":"rate_limit","session":"plain","project":"app","agent":"claude"`) {
+		t.Errorf("selector log = %q", got)
 	}
 }

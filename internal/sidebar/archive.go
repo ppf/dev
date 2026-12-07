@@ -149,6 +149,17 @@ func starterName(c *tmux.Client, v string) (string, error) {
 	return strings.TrimSpace(name), nil
 }
 
+// BadRecord is an archive record Records couldn't read; At is when its file was written, zero when unknown.
+type BadRecord struct {
+	Path string
+	At   time.Time
+	Err  error
+}
+
+func (b *BadRecord) Error() string { return b.Path + ": " + b.Err.Error() }
+
+func (b *BadRecord) Unwrap() error { return b.Err }
+
 // Records are the archive records of the sessions closed for good, in no order; bad names those it couldn't read.
 func Records() (records []Ended, bad error, err error) {
 	dir, err := config.StateDir()
@@ -171,7 +182,11 @@ func Records() (records []Ended, bad error, err error) {
 			err = json.Unmarshal(data, &e)
 		}
 		if err != nil {
-			unread = append(unread, fmt.Errorf("%s: %w", p, err))
+			r := &BadRecord{Path: p, Err: err}
+			if info, serr := os.Stat(p); serr == nil {
+				r.At = info.ModTime()
+			}
+			unread = append(unread, r)
 			continue
 		}
 		records = append(records, e)
