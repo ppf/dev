@@ -140,10 +140,13 @@ func (p *clearPage) files(proof bool) {
 }
 
 // gate keeps the stub's save turn open until the returned func runs.
-func (p *clearPage) gate() func() {
-	open := filepath.Join(p.dir, "open")
-	path := filepath.Join(p.dir, "on-save")
-	writeFile(p.t, path, "#!/bin/sh\ntouch \"$STUB_DIR/saving\"\nwhile [ ! -f "+shellQuote(open)+" ]; do sleep 0.1; done\n")
+func (p *clearPage) gate() func() { return p.gateAt("on-save", "saving") }
+
+// gateAt is gate for the turn that runs hook, which makes file begun.
+func (p *clearPage) gateAt(hook, begun string) func() {
+	open := filepath.Join(p.dir, hook+"-open")
+	path := filepath.Join(p.dir, hook)
+	writeFile(p.t, path, "#!/bin/sh\ntouch \"$STUB_DIR/"+begun+"\"\nwhile [ ! -f "+shellQuote(open)+" ]; do sleep 0.1; done\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		p.t.Fatal(err)
 	}
@@ -256,6 +259,22 @@ func TestServeClearManager(t *testing.T) {
 		t.Fatalf("❌ a refused press started something: %+v", s)
 	}
 	work("working", "")
+	// A retry after a model outage ahead: the boss's is no reason, the manager's own is
+	retry := func(pane string) {
+		for option, from := range map[string]string{"@dev_outage_prompts": "@agent_prompts", "@dev_outage_session": "@agent_session"} {
+			p.T("set-option", "-p", "-t", pane, option, p.T("display", "-t", pane, "-p", "#{"+from+"}"))
+		}
+		p.T("set-option", "-p", "-t", pane, "@dev_outage_at", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+	}
+	retry(p.manager)
+	if _, body := p.do(p.browser, http.MethodGet, path, ""); !strings.Contains(body, "The manager goes on by itself after a rate limit or a model outage.") {
+		t.Errorf("❌ the manager's own retry is no reason: %s", body)
+	}
+	p.T("set-option", "-pu", "-t", p.manager, "@dev_outage_at")
+	retry(boss) // ahead through the whole clear
+	if ahead, err := inbox.ResumeAhead(p.tmux, boss, time.Now()); !ahead || err != nil {
+		t.Fatalf("❌ the boss's retry isn't ahead: %v, %v", ahead, err)
+	}
 	if _, body := p.do(p.browser, http.MethodGet, path, ""); strings.Contains(body, "boss-new") {
 		t.Errorf("❌ a boss at work is a reason: %s", body)
 	}
@@ -381,9 +400,23 @@ func TestServeClearOffer(t *testing.T) {
 	t.Log("✅ a failed clear leaves the offer open with the reason")
 
 	p.files(true)
+	prove := p.gateAt("on-proof", "proving")
 	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/answer", answerBody(it, "Clear it")); code != http.StatusOK || !strings.Contains(body, `"clearing": true`) {
 		t.Fatalf("❌ the second pick: %d %s", code, body)
 	}
+	waitFor(t, "the proof", func() bool { _, err := os.Stat(filepath.Join(p.dir, "proving")); return err == nil })
+	for _, route := range []string{"v1/answer", "v1/manager/answer"} {
+		if code, body := p.do(p.browser, http.MethodPost, route, answerBody(it, "Not now")); code != http.StatusLocked {
+			t.Errorf("❌ Not now on %s during the proof: %d %s", route, code, body)
+		}
+	}
+	tick, _ := json.Marshal(map[string]any{"boss": "manager", "id": it.ID, "text": it.Text})
+	for _, route := range []string{"v1/done", "v1/reopen"} {
+		if code, body := p.do(p.browser, http.MethodPost, route, string(tick)); code != http.StatusLocked {
+			t.Errorf("❌ %s on the manager's list during the proof: %d %s", route, code, body)
+		}
+	}
+	prove()
 	if s := p.ended(); s.State != bossclear.Passed || p.conversation() != "s1" {
 		t.Fatalf("❌ ended %+v", s)
 	}

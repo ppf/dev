@@ -87,7 +87,7 @@ func (m managerClear) start(offer int) error {
 
 // pick starts the clear when answer to ask id of boss's list picks it on dev's own offer (bossclear.PicksClear);
 // started false: an answer like any other. The offer stays open until the clear ends, and on a page that may not clear
-// the manager: ticked there, it would read as cleared.
+// the manager: ticked there, it would read as cleared. While a clear runs any other answer to it is refused too.
 func (m managerClear) pick(boss string, id int, question, answer string, may bool) (started bool, err error) {
 	if boss != sidebar.Manager || !running(m.c, boss) {
 		return false, nil
@@ -100,10 +100,12 @@ func (m managerClear) pick(boss string, id int, question, answer string, may boo
 	if err != nil {
 		return false, err
 	}
-	if !slices.ContainsFunc(l.Items, func(it todo.Shown) bool {
-		return it.ID == id && it.Text == question && bossclear.PicksClear(it, answer)
-	}) {
+	i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && it.Text == question && !it.Done && it.ClearOffer })
+	if i < 0 {
 		return false, nil
+	}
+	if !bossclear.PicksClear(l.Items[i], answer) {
+		return false, clearRuns("Not sent: the manager is being cleared, which settles this ask when it ends.", "")
 	}
 	if !may {
 		return false, serve.Refused{Code: http.StatusForbidden, Err: errors.New("Not cleared: this page can't clear the manager. Pick it on one paired for the manager (not over a plain LAN address), or run dev agent clear manager in a shell.")}
@@ -125,11 +127,15 @@ func clearRuns(what string, until bossclear.Step) error {
 	return serve.Refused{Code: http.StatusLocked, Err: errors.New(what)}
 }
 
-// clearTold refuses a change of boss's list whose note a running clear's handoff would miss: its own list's, and a
-// closed boss's, told to the manager. A desktop boss (local_) is told nothing.
+// clearTold refuses a change of boss's list while the manager is being cleared: of the manager's own until the end, as
+// the proof is checked against it, and of a closed boss's, told to the manager, while the handoff would miss it. A
+// desktop boss (local_) is told nothing.
 func clearTold(c *tmux.Client, boss string) error {
 	if strings.HasPrefix(boss, "local_") || boss != sidebar.Manager && running(c, boss) {
 		return nil
+	}
+	if boss == sidebar.Manager {
+		return clearRuns("Not done: the manager is being cleared. Try again when that ended.", "")
 	}
 	return clearRuns("Not done: the manager is being cleared. Try again once its new conversation started.", bossclear.StepProof)
 }

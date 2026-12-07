@@ -69,4 +69,14 @@ func TestClearTold(t *testing.T) {
 			t.Errorf("%s: %v, want refused %v", boss, err, want)
 		}
 	}
+	dir, err := bossclear.Dir(sidebar.Manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(`{"state":"running","step":"proof"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if clearTold(c, "manager") == nil || clearTold(c, "boss-closed") != nil {
+		t.Error("during the proof: want the manager's own list refused, a closed boss's not")
+	}
 }

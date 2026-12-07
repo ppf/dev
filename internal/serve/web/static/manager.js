@@ -412,16 +412,18 @@ function clearView() {
     };
   }
   const reason = el('p', { class: 'err' }, s.reason.charAt(0).toUpperCase() + s.reason.slice(1));
-  const again = button('Try again', openClear);
+  const gone = !ui.managerState.running;
+  const left = text => p(gone ? 'The manager isn’t running any more. These files stay on your Mac.' : 'Left to do: ' + text);
+  const again = button('Try again', openClear, false, gone);
   const fill = button('Put the proof prompt in the box', () => {
     const input = byId('msg-input');
     input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + s.prompt : s.prompt;
     input.focus();
-  });
+  }, false, gone);
   if (s.step === 'proof') {
     return {
       title: 'Cleared, but its proof failed',
-      body: [reason, p('Left to do: send it the proof prompt again, then compare the proof with the handoff. dev doesn’t check it this time.'),
+      body: [reason, left('send it the proof prompt again, then compare the proof with the handoff. dev doesn’t check it this time.'),
         path('Handoff', s.handoff), path('Proof', s.proof), path('Old transcript', s.transcript)],
       actions: [fill, seen],
     };
@@ -429,18 +431,18 @@ function clearView() {
   if (s.step === 'clear') {
     return {
       title: 'Not sure if the manager was cleared',
-      body: [reason, p('Left to do: look at its terminal on your Mac. If it shows a new conversation, send it the proof prompt. If not, nothing was lost: try again.'),
+      body: [reason, left('look at its terminal on your Mac. If it shows a new conversation, send it the proof prompt. If not, nothing was lost: try again.'),
         path('Handoff', s.handoff), path('Old transcript', s.transcript)],
       actions: [fill, again, seen],
     };
   }
-  return { title: 'Not cleared, the manager keeps its context', body: [reason, path('Handoff', s.handoff)], actions: [again, seen] };
+  return { title: gone ? 'Not cleared, and the manager isn’t running' : 'Not cleared, the manager keeps its context', body: [reason, path('Handoff', s.handoff)], actions: [again, seen] };
 }
 
 function renderClear() {
   const st = ui.managerState, run = clearing();
-  if (run) Object.assign(ui.clear, { open: false, check: null, error: '', startError: '' }); // so its end shows
   const there = ui.paired && !!st?.running;
+  if (run || !there) Object.assign(ui.clear, { open: false, check: null, error: '', startError: '' }); // so its end shows
   const btn = byId('clear-btn');
   btn.hidden = !there;
   btn.disabled = !!run;
@@ -451,9 +453,9 @@ function renderClear() {
   input.placeholder = run ? 'You can write again when the clear ends' : MSG_PLACEHOLDER;
   byId('send-btn').disabled = !!run || ui.sending;
 
-  const v = there ? clearView() : null;
+  const v = ui.paired ? clearView() : null; // also how a clear ended that the manager didn't outlive
   // Redrawn only on a change: a button keeps its focus, a reader isn't told twice
-  const sig = JSON.stringify([v?.title, run && since(run.step_at), st?.clear, st?.clear_error, ui.clear.check, ui.clear.error, ui.clear.startError, ui.clear.starting]);
+  const sig = JSON.stringify([v?.title, there, run && since(run.step_at), st?.clear, st?.clear_error, ui.clear.check, ui.clear.error, ui.clear.startError, ui.clear.starting]);
   if (sig === ui.clear.drawn) return;
   ui.clear.drawn = sig;
   const panel = byId('clear-panel');
@@ -537,8 +539,8 @@ function renderQuestions() {
   for (const { boss, item } of qs) {
     const k = `${boss}/${item.id}`;
     const picked = run && item.clear_offer && run.offer === item.id;
-    // Until the /clear the handoff would miss an answer, so the Mac refuses one
-    const busy = ui.pendingAnswer.has(k) || picked || !!run && run.step !== 'proof';
+    // Until the /clear the handoff would miss an answer, and the clear's end settles dev's offer: the Mac refuses both
+    const busy = ui.pendingAnswer.has(k) || !!run && (item.clear_offer || run.step !== 'proof');
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
     const input = el('input', {

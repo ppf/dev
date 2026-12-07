@@ -401,7 +401,7 @@ For a phone, run `dev serve` by hand (beside the autostarted one: each `dev serv
 
 - It runs on its own: closing the page, or a reload or restart of `dev serve`, doesn't stop it. A second start while one runs is refused.
 - The page shows its step, then how it ended, for a day or until you close it: cleared, with the handoff and proof paths; or the reason, with what is left to do. A clear you run in a shell shows too, once its save began (`$XDG_STATE_HOME/dev/handoff/manager/status.json`; the output of one the page started is in `clear.log` there).
-- While it runs you can't write to the manager from the page, nor, until the new conversation started, answer an ask or change an item of the manager's list or a closed boss's: it would stop the clear, or the handoff would miss it.
+- While it runs you can't write to the manager from the page, change its list or answer dev's offer (the clear's end settles it), nor, until the new conversation started, answer another ask or change a closed boss's item: it would stop the clear, or the handoff or proof would miss it.
 - `GET /v1/manager/clear` is the reasons and the context share, `POST /v1/manager/clear` starts it; its status is `clear` in `/v1/manager/state`.
 
 ### Not covered: a program that means it

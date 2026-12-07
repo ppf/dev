@@ -40,7 +40,7 @@ const ctx = {
   clear: undefined, reasons: [], posts: 0, lists: [],
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   fetch: async (p, opts) => {
-    if (p === '/v1/manager/state') return res(200, { running: true, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
+    if (p === '/v1/manager/state') return res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
     if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
     if (p === '/v1/pair') {
@@ -180,6 +180,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.clear = { ...ctx.clear, step: 'proof', offer: 7, miss: 'key fact 4 not restated' };
   await run('refreshAll(false)');
   check('after the /clear other asks are on, the picked one not', off(0) && !off(1) && textOf(card(0)).includes('You picked “Clear it”') && panelText().includes('key fact 4'));
+  ctx.clear = { ...ctx.clear, offer: 0 };
+  await run('refreshAll(false)');
+  check('dev’s offer is off too when the button started it', off(0) && !off(1));
   ctx.clear = { state: 'passed', step: 'proof', started: 100, ended: 400, facts: 12, handoff: '~/h.md', proof: '~/p.md' };
   await run('refreshAll(false)');
   check('its end shows with the paths', panelText().includes('It restated all 12 key facts') && panelText().includes('Proof: ~/p.md') && !els['msg-input'].disabled);
@@ -201,6 +204,22 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await press('Put the proof prompt in the box');
     check('the prompt goes after the draft', els['msg-input'].value === 'my draft\n\nPROVE ' + step);
   }
+  ctx.offline = true;
+  await run('refreshAll(false)');
+  check('its end shows with the manager gone', panel.hidden === false && panelText().includes('Cleared, but its proof failed') && panelText().includes('isn’t running any more') && els['clear-btn'].hidden === true);
+  ctx.clear = { ...ctx.clear, step: 'save' };
+  await run('refreshAll(false)');
+  check('failed at the save with the manager gone', panelText().includes('Not cleared, and the manager isn’t running'));
+  ctx.offline = false;
+  ctx.clear = undefined;
+  await run('refreshAll(false)');
+  els['clear-btn'].on.click();
+  await settle();
+  check('a press opens the question', panelText().includes('nothing is in the way'));
+  ctx.offline = true;
+  await run('refreshAll(false)');
+  check('an open question goes with the manager', panel.hidden === true);
+  ctx.offline = false;
   ctx.clear = undefined;
   ctx.clearError = 'status.json: unexpected end';
   await run('refreshAll(false)');

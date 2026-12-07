@@ -55,7 +55,8 @@ type Config struct {
 	ManagerClear func() error
 	ClearCheck   func() (ClearCheck, error)
 	// ClearPick starts that clear when an answer picks it on dev's own offer, from the board page too, started false for
-	// any other answer; refused unless may: ManagerSendGuard lets the request through. nil: no answer does.
+	// any other answer; refused unless may: ManagerSendGuard lets the request through. While a clear runs any answer to
+	// that offer is refused. nil: no answer does.
 	ClearPick func(boss string, id int, question, answer string, may bool) (started bool, err error)
 	// Guard wraps every /v1 call but health, pair, and manager routes. Required.
 	Guard func(http.Handler) http.Handler
@@ -448,7 +449,7 @@ func (cfg Config) managerClear(w http.ResponseWriter, _ *http.Request) {
 	act(w, cfg.ManagerClear())
 }
 
-// clearPicked answers r when its answer picks the manager's clear, reporting it done.
+// clearPicked answers r when its answer picks the manager's clear or ClearPick refuses it, reporting it done.
 func (cfg Config) clearPicked(w http.ResponseWriter, r *http.Request, boss string, id int, question, answer string) bool {
 	if cfg.ClearPick == nil {
 		return false
