@@ -31,6 +31,14 @@ func StatusWord(status string) string {
 	return status
 }
 
+// ItemStatusWord includes the working workers when an item is on a resting boss.
+func ItemStatusWord(status string, workers int) string {
+	if status == StatusWorking && workers > 0 {
+		return WorkingLabel(workers)
+	}
+	return StatusWord(status)
+}
+
 // ParkedLine is what a parked item says where its now line goes, its boss named.
 func ParkedLine(boss string) string { return boss + " has not taken it up" }
 

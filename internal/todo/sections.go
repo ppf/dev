@@ -14,27 +14,31 @@ type Section struct {
 }
 
 // Sections splits details into paragraphs (blank-line separated, line ends trimmed) and reads a label at each one's
-// start until a plain paragraph follows a section (from there on all is plain: a draft's own "Termin: …" stays in
-// it): the Stan (Status) sections first, the rest as written, adjacent plain paragraphs joined back into one part
-// with one blank line between. Details with no label are one plain part; empty ones none.
+// start until an unlabelled paragraph follows a section (so a draft's own "Termin: …" stays in it).
+// An empty label stays plain and allows more sections. Stan (Status) comes first, the rest as written, with adjacent
+// plain paragraphs joined by a blank line. Details with no label are one plain part; empty ones none.
 func Sections(details string) []Section {
 	var stan, rest []Section
-	seen, plain := false, false
+	seen, plain, prevPlain := false, false, false
 	for _, p := range paragraphs(details) {
 		label, text := "", p
 		if !plain {
 			label, text = sectionLabel(p)
 		}
-		seen = seen || label != ""
 		plain = plain || seen && label == ""
+		if text == "" {
+			label, text = "", p
+		}
+		seen = seen || label != ""
 		switch {
 		case label == "Stan" || label == "Status":
 			stan = append(stan, Section{label, text})
-		case label == "" && len(rest) > 0 && rest[len(rest)-1].Label == "":
+		case label == "" && prevPlain:
 			rest[len(rest)-1].Text += "\n\n" + text
 		default:
 			rest = append(rest, Section{label, text})
 		}
+		prevPlain = label == ""
 	}
 	return append(stan, rest...)
 }
@@ -67,9 +71,7 @@ func sectionLabel(p string) (string, string) {
 			continue
 		}
 		// A text on the label's next line keeps that line's indent
-		if text := strings.TrimPrefix(strings.TrimLeft(rest, " "), "\n"); text != "" {
-			return l, text
-		}
+		return l, strings.TrimPrefix(strings.TrimLeft(rest, " "), "\n")
 	}
 	return "", p
 }

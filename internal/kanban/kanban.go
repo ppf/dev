@@ -544,7 +544,7 @@ func colourOf(boss, group string) string {
 }
 
 // projectName is p on the filter line in its colour ("" is all, muted unless shown), bold when shown: a group by its
-// name, a project in one by its sidebar.SubLabel.
+// name ("All of <name>" beside a project of that name), a project in one by its sidebar.SubLabel.
 func (m Model) projectName(p string, shown bool) string {
 	colour, label := "", cmp.Or(p, "all")
 	if p == "" && !shown {
@@ -552,6 +552,9 @@ func (m Model) projectName(p string, shown bool) string {
 	}
 	if g, ok := strings.CutSuffix(p, ":"); ok {
 		colour, label = colourOf("", g), g
+		if slices.ContainsFunc(m.lists, func(l List) bool { return project(l.Boss) == g }) {
+			label = "All of " + g
+		}
 	} else if g := m.group(p); g != "" {
 		colour, label = colourOf("", g), sidebar.SubLabel(p, g)
 	} else {
