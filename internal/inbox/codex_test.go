@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -178,7 +179,7 @@ func TestSendCodex(t *testing.T) {
 	if done, err := send(c, clk, b, a, false); done || err == nil {
 		t.Errorf("failed queue: done %v, %v", done, err)
 	}
-	if pending, _ := box.Pending(); !pending {
+	if pending, err := box.Pending(); err != nil || !pending {
 		t.Error("failed queue lost its batch")
 	}
 	if _, repeat, _ := box.Repeated(codexMark("b1")); !repeat {
@@ -313,5 +314,68 @@ func TestSendCodexFailKeepsNext(t *testing.T) {
 	s, err := box.locked()
 	if err != nil || s.InFlight == nil || s.InFlight.ID != "b2" || len(s.Notes) != 0 {
 		t.Errorf("after b1's failed queue: in flight %+v, notes %+v, %v; want b2 still in flight", s.InFlight, s.Notes, err)
+	}
+}
+
+// A batch got long before, 100 others since, is still blocked as a repeat.
+func TestSeenKept(t *testing.T) {
+	b := testBox(t)
+	if err := b.update(func(s *state) error {
+		for i := range 101 {
+			s.seen("b" + strconv.Itoa(i))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, repeat, err := b.Repeated(codexMark("b0")); err != nil || !repeat {
+		t.Errorf("b0 after 100 others: repeat %v, %v", repeat, err)
+	}
+}
+
+// Before a batch is queued again its notes on an item ticked since go, its text rebuilt under its id; none left, so does it.
+func TestResendWithdrawsTicked(t *testing.T) {
+	now := time.Unix(1000, 0)
+	for _, tt := range []struct {
+		name  string
+		notes []Note
+		want  string
+	}{
+		{"one left", []Note{UserDoing("boss-a", 1, "old", "", false, false), note("w", "1")}, "1 worker update(s):\n- w finished: 1\n"},
+		{"only a quiet one left", []Note{UserDoing("boss-a", 1, "old", "", false, false), {Worker: "x", Kind: Message, Text: "fyi", Key: "m1", Quiet: true}}, ""},
+		{"none left", []Note{UserDoing("boss-a", 1, "old", "", false, false)}, ""},
+	} {
+		b := testBox(t)
+		for _, n := range tt.notes {
+			_, _ = b.Add(n, now)
+		}
+		first, _, err := takeText(b, now)
+		if err != nil || !strings.Contains(first, "the user is on #1") {
+			t.Fatalf("%s: first %q, %v", tt.name, first, err)
+		}
+		gone := func(string, int) (bool, bool, error) { return false, false, nil }
+		if err := b.WithdrawTicked(gone); err != nil {
+			t.Fatal(err)
+		}
+		due := now.Add(flightTimeout)
+		if _, err := b.ExpireCodex(due, now, func(string) (bool, error) { return false, nil }); err != nil {
+			t.Fatal(err)
+		}
+		if again, err := b.resending(); err != nil || !again {
+			t.Fatalf("%s: resending %v, %v: withdrawn while it may still arrive", tt.name, again, err)
+		}
+		if err := b.WithdrawTicked(gone); err != nil {
+			t.Fatal(err)
+		}
+		again, _, err := takeText(b, due)
+		if want := tt.want; err != nil || want == "" && again != "" || want != "" && !strings.HasPrefix(again, codexMark("b1")+" "+want) {
+			t.Errorf("%s: queued again %q, %v; want %q", tt.name, again, err, want)
+		}
+		if _, repeat, err := b.Repeated(codexMark("b1")); err != nil || repeat != (tt.want == "") {
+			t.Errorf("%s: a late first copy blocked %v, %v", tt.name, repeat, err)
+		}
+		if bt, err := b.Take(); err != nil || tt.want == "" && len(bt.Notes) != len(tt.notes)-1 {
+			t.Errorf("%s: waiting for its next turn %+v, %v", tt.name, bt.Notes, err)
+		}
 	}
 }

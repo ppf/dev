@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/bossclear"
+	"github.com/ppf/dev/internal/control"
 )
 
 // clearStub is a Claude stand-in for dev agent clear: hooks like agentStub's (SessionStart's output kept in
@@ -68,6 +71,7 @@ func TestAgentClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	stateDir := filepath.Join(tmp, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir) // bossclear.Read runs in this process
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+stateDir)
 	stub := clearStub(t, filepath.Join(tmp, "bin"))
 	pane := func(session string) string { return s.T("display", "-t", "="+session+":", "-p", "#{pane_id}") }
@@ -170,6 +174,13 @@ func TestAgentClear(t *testing.T) {
 	hw := pane("held-w")
 	s.T("set-option", "-p", "-t", hw, "@agent_state", "working", ";", "set-option", "-p", "-t", hw, "@agent_cmd", "sleep")
 	heldPrompts := opt(held, "@agent_prompts")
+	// Quiet notes alone hold no clear
+	if _, e, st := dev(app, "agent", "message", "boss-held", "for later", "--fyi"); st != "0" {
+		t.Fatalf("❌ fyi to the held boss: %s", e)
+	}
+	if b, _, err := bossclear.Read(s.tmux, control.Agent{Session: "boss-held", Pane: held, Boss: true}, time.Now()); err != nil || b.Queued {
+		t.Errorf("❌ with only a quiet note waiting: queued %v, %v", b.Queued, err)
+	}
 	if _, e, st := runDev(append(env, "TMUX_PANE="+hw), `{"hook_event_name":"Stop","last_assistant_message":"done"}`, "state", "idle"); st != "0" {
 		t.Fatalf("❌ worker state: %s", e)
 	}

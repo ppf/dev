@@ -66,7 +66,7 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 				case len(it.Options) == 0:
 					return fmt.Errorf("%s #%d is no ask", name, id)
 				case it.Closed:
-					return fmt.Errorf("%s is closed: its #%d can't be answered", name, id)
+					return fmt.Errorf("%s is closed: its #%d isn't asked here (the user can answer it in a shell: dev todo answer)", name, id)
 				case !todo.Own(it.On, it.Session, name):
 					return fmt.Errorf("%s #%d is on %s, not the user's", name, id, it.On)
 				case slices.ContainsFunc(marks, func(a inbox.Asking) bool { return a.Boss == name && a.ID == id }):

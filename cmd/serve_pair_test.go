@@ -179,6 +179,17 @@ func TestServePairPopupAck(t *testing.T) {
 			return &tmux.Error{Stderr: "can't find client: /dev/ttys001", Err: errors.New("exit status 1")}
 		}, "can't find client"},
 		{"no ack", func(ack string) error { late = ack; return nil }, "the popup didn't show"},
+		{"a bad DEV_INBOX_COLLECT", func(ack string) error {
+			t.Setenv(pairGuard, ack)
+			t.Setenv("DEV_INBOX_COLLECT", "60")
+			err := parseCollect()
+			_ = os.Unsetenv("DEV_INBOX_COLLECT")
+			_ = os.Unsetenv(pairGuard)
+			if err == nil {
+				return errors.New("a bad value passed")
+			}
+			return nil
+		}, `the popup showed no code: DEV_INBOX_COLLECT="60"`},
 		{"an ack of no code", acks("dev serve is not running: start it first"), "the popup showed no code: dev serve is not running"},
 	} {
 		popup = c.popup

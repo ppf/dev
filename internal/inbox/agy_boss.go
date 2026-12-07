@@ -106,10 +106,8 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 			errs = append(errs, aerr)
 		}
 	}
-	if b.Name == Manager {
-		if derr := drainPendingForManagerPane(c, pane); derr != nil {
-			errs = append(errs, derr)
-		}
+	if derr := drainPending(c, pane); derr != nil {
+		errs = append(errs, derr)
 	}
 
 	var bt Batch

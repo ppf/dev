@@ -48,8 +48,7 @@ func userSendsPath(socket string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	name := strings.Trim(unsafe.ReplaceAllString(socket, "_"), "_")
-	return filepath.Join(dir, "inbox", "user-sends-"+name+".json"), nil
+	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".json"), nil
 }
 
 func readUserSends(path string) ([]UserSendRecord, error) {
