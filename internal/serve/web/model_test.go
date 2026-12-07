@@ -165,7 +165,7 @@ const board = { project_groups: { 'shop-agent-platform': 'shop-agent', 'shop-age
 const all = cards(board);
 say('cards: their group', all.map(x => x.group), ['shop-agent', '', 'shop-agent', '', '']);
 say('choices', projectsOf(all).map(c => [c.key, c.label, c.project, c.group]), [['dev', 'dev', 'dev', ''], ['shop-agent', 'shop-agent', 'shop-agent', ''],
-  ['shop-agent:', 'shop-agent', 'shop-agent-platform', 'shop-agent'], ['shop-agent-business', 'business', 'shop-agent-business', 'shop-agent'],
+  ['shop-agent:', 'All of shop-agent', 'shop-agent-platform', 'shop-agent'], ['shop-agent-business', 'business', 'shop-agent-business', 'shop-agent'],
   ['shop-agent-platform', 'platform', 'shop-agent-platform', 'shop-agent'], ['zeta', 'zeta', 'zeta', '']]);
 const names = p => all.filter(x => matches(x, { project: p, who: [], needs: false })).map(x => x.it.text);
 say('the group', names('shop-agent:'), ['cart', 'prices']);

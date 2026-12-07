@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/desktop"
 )
 
 type authed struct {
@@ -261,6 +263,39 @@ func TestUnpair(t *testing.T) {
 	}
 }
 
+// A tracked code's lookup names only the device that used that code
+func TestTrackedCode(t *testing.T) {
+	dir := t.TempDir()
+	pair := func(code, device string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":%q}`, code, device)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		(&Auth{Dir: dir, Now: time.Now}).Pair(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pair %s: %d %s", device, rec.Code, rec.Body)
+		}
+	}
+	voided, first, err := NewTrackedCode(dir, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, second, err := NewTrackedCode(dir, nil, time.Now()) // voids the first
+	if err != nil || code == voided {
+		t.Fatal(code, err)
+	}
+	pair(code, "tablet")
+	if code, err = NewCode(dir, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pair(code, "phone")
+	for want, device := range map[string]func() (string, error){"": first, "tablet": second} {
+		if got, err := device(); err != nil || got != want {
+			t.Errorf("got %q %v, want %q", got, err, want)
+		}
+	}
+}
+
 func TestServed(t *testing.T) {
 	local := func(netip.Addr) bool { return true }
 	health := func(w http.ResponseWriter, body string, code int) { w.WriteHeader(code); _, _ = w.Write([]byte(body)) }
@@ -278,11 +313,11 @@ func TestServed(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { health(w, tt.body, tt.code) }))
 		dir := t.TempDir()
 		ap := netip.MustParseAddrPort(srv.Listener.Addr().String())
-		if _, err := RecordAddr(dir, ap, false); err != nil {
+		if _, err := RecordAddr(dir, ap, false, "/tmp/test-socket"); err != nil {
 			t.Fatal(err)
 		}
 		got, err := Served(dir, local, time.Second)
-		if tt.running && (err != nil || !slices.Equal(got, []Running{{ap, tt.version}})) || !tt.running && !errors.Is(err, ErrNotRunning) {
+		if tt.running && (err != nil || !slices.Equal(got, []Running{{Addr: ap, Version: tt.version, Socket: "/tmp/test-socket"}})) || !tt.running && !errors.Is(err, ErrNotRunning) {
 			t.Errorf("%s: %v %v", tt.name, got, err)
 		}
 		srv.Close()
@@ -325,7 +360,7 @@ func startFake(t *testing.T, dir string) *fakeServe {
 	t.Cleanup(srv.Close)
 	f := &fakeServe{srv: srv, ap: netip.MustParseAddrPort(srv.Listener.Addr().String())}
 	var err error
-	if f.forget, err = RecordAddr(dir, f.ap, false); err != nil {
+	if f.forget, err = RecordAddr(dir, f.ap, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -429,7 +464,7 @@ func TestServedMany(t *testing.T) {
 	t.Run("reload re-bound elsewhere", func(t *testing.T) {
 		dir := t.TempDir()
 		a, b := startFake(t, dir), startFake(t, dir) // b: the same pid before its reload's exec
-		if _, err := RecordAddr(dir, netip.AddrPortFrom(b.ap.Addr(), b.ap.Port()+1), true); err != nil {
+		if _, err := RecordAddr(dir, netip.AddrPortFrom(b.ap.Addr(), b.ap.Port()+1), true, ""); err != nil {
 			t.Fatal(err)
 		}
 		names, err := recordNames(filepath.Join(dir, addrDir))
@@ -460,8 +495,11 @@ func TestServedMany(t *testing.T) {
 		if _, err := Served(dir, local, time.Second); err == nil || errors.Is(err, ErrNotRunning) {
 			t.Errorf("alone: %v, want its read error", err)
 		}
+		if _, err := ServedAt(dir, local, netip.MustParseAddrPort("127.0.0.1:2"), time.Second); !errors.Is(err, ErrNotRunning) {
+			t.Errorf("asked for another address: %v, want not running", err)
+		}
 		startFake(t, t.TempDir()) // nor does it stop a start beside it
-		if _, err := RecordAddr(dir, netip.MustParseAddrPort("127.0.0.1:2"), false); err != nil {
+		if _, err := RecordAddr(dir, netip.MustParseAddrPort("127.0.0.1:2"), false, ""); err != nil {
 			t.Errorf("a start beside it: %v", err)
 		}
 		a := startFake(t, t.TempDir())
@@ -483,7 +521,7 @@ func TestServedMany(t *testing.T) {
 		defer srv.Close()
 		dir := t.TempDir()
 		ap := netip.MustParseAddrPort(ln.Addr().String())
-		forget, err := RecordAddr(dir, ap, false)
+		forget, err := RecordAddr(dir, ap, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -520,7 +558,7 @@ func TestServedMany(t *testing.T) {
 			t.Fatal(err)
 		}
 		old.srv.Close()
-		if _, err := RecordAddr(dir, old.ap, false); err != nil { // a dev serve on its address now
+		if _, err := RecordAddr(dir, old.ap, false, ""); err != nil { // a dev serve on its address now
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, legacyAddrFile)); !errors.Is(err, fs.ErrNotExist) {
@@ -652,5 +690,24 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		if body := rec.Body.String(); rec.Code != http.StatusForbidden || !strings.Contains(body, c.hint) {
 			t.Errorf("bind kind %v: %s refusal = %d %s, want 403 with %s", c.kind, c.scope, rec.Code, body, c.hint)
 		}
+	}
+}
+
+// The record keeps its process's start, by which a reused pid is told
+func TestRecordAddrStarted(t *testing.T) {
+	started, ok := desktop.ProcStart(os.Getpid())
+	if !ok {
+		t.Skip("a process's start is read on macOS only")
+	}
+	dir, ap := t.TempDir(), netip.MustParseAddrPort("127.0.0.1:2")
+	if _, err := RecordAddr(dir, ap, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	var r addrRecord
+	if err := readFile(filepath.Join(dir, addrDir), ap.String()+".json", &r); err != nil || r.Started != started.Unix() {
+		t.Errorf("started %d %v, want %d", r.Started, err, started.Unix())
+	}
+	if alive, err := RecordedAlive(dir, ap); !alive || err != nil {
+		t.Errorf("own record: alive %v %v", alive, err)
 	}
 }

@@ -681,9 +681,10 @@ func (s *snapshot) rollUp() {
 // setStatuses sets the statuses of the own list's items and its bosses' (todo.Owner.Status), from the sessions as
 // this refresh saw them, as dev todo --all --json does.
 func (s *snapshot) setStatuses() {
-	s.todo.SetStatus(todo.OwnerOf(s.all, s.name, false))
+	counts := todo.WorkerCounts(s.all)
+	s.todo.SetStatus(todo.OwnerOf(s.all, s.name, false, counts))
 	for _, l := range s.asks {
-		l.SetStatus(todo.OwnerOf(s.all, l.Boss, l.Closed))
+		l.SetStatus(todo.OwnerOf(s.all, l.Boss, l.Closed, counts))
 	}
 }
 

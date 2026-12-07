@@ -57,8 +57,9 @@ type NeedItem struct {
 	Until   int64    `json:"until"`   // when it ticks by itself, unix seconds; 0 for never
 	// Status and StatusOn are its status (Statuses) and the worker or person it names; none when ticked, or on
 	// someone whose workers weren't read
-	Status   string `json:"status"`
-	StatusOn string `json:"status_on"`
+	Status         string `json:"status"`
+	StatusOn       string `json:"status_on"`
+	WorkersWorking int    `json:"workers_working,omitempty"`
 	// Started is when the user asked to start it (dev todo start), unix seconds, and whom the start went to; StartLate
 	// once no one took it up in time
 	Started   *NeedStarted `json:"started"`
@@ -138,8 +139,9 @@ type NeedRow struct {
 	Until   int64    // when the list item ticks by itself, unix seconds; 0 for never
 	On      string   // whom the list item is on, as filed
 	// Status is the list item's (Statuses), none for a session's; StatusOn the worker or person it names
-	Status   string
-	StatusOn string
+	Status         string
+	StatusOn       string
+	WorkersWorking int
 	// StartedAt is when the user asked to start the list item, unix seconds (0: not asked), StartedTo whom it went to;
 	// StartLate once no one took it up
 	StartedAt int64
@@ -569,6 +571,7 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 			}
 			row.Kind, row.ID, row.Text, row.Options, row.Check, row.Updated = NeedPlain, it.ID, it.Text, it.Options, it.Check, 0
 			row.Until, row.On, row.Status, row.StatusOn, row.Context = it.Until, it.On, it.Status, it.StatusOn, it.Context
+			row.WorkersWorking = it.WorkersWorking
 			row.StartedAt, row.StartedTo, row.StartLate, row.Quiet, row.Added = 0, "", it.StartLate, it.Quiet, it.Added
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf
 			if it.Started != nil {

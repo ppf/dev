@@ -175,6 +175,39 @@ func TestQueryBuildsFormatAndParses(t *testing.T) {
 	}
 }
 
+// tmux cuts a format it expands for over 100 ms: such rows are read again, others aren't.
+func TestQueryReadsCutRowsAgain(t *testing.T) {
+	const whole = "%1\x1fclaude\x1f80\x1f1\x1f\n"
+	for _, tt := range []struct {
+		name  string
+		outs  []string // each read's output, the last repeated
+		reads int
+		ok    bool
+	}{
+		{"whole", []string{whole}, 1, true},
+		{"cut", []string{whole + "%2\x1fdev\x1f\n", whole}, 2, true},
+		{"cut before a row's first field", []string{"\n" + whole, whole}, 2, true},
+		{"its last row empty", []string{whole + "\n", whole}, 2, true},
+		{"cut every time", []string{"%1\x1f\n"}, 3, false},
+		{"a Sep in a value", []string{"%1\x1fa\x1fb\x1f80\x1f1\x1f\n"}, 1, false},
+	} {
+		reads := 0
+		c := NewFake(func([]string) (string, error) {
+			reads++
+			return tt.outs[min(reads, len(tt.outs))-1], nil
+		})
+		rows, err := Query[pane](c, "list-panes", "-a")
+		if (err == nil) != tt.ok || reads != tt.reads || tt.ok && (len(rows) != 1 || rows[0].Title != "claude") {
+			t.Errorf("%s: Query = %+v, %v after %d reads; want ok %v after %d", tt.name, rows, err, reads, tt.ok, tt.reads)
+		}
+		reads = 0
+		row, err := Display[pane](c, "%1")
+		if (err == nil) != tt.ok || reads != tt.reads || tt.ok && row.Title != "claude" {
+			t.Errorf("%s: Display = %+v, %v after %d reads; want ok %v after %d", tt.name, row, err, reads, tt.ok, tt.reads)
+		}
+	}
+}
+
 func TestFormat(t *testing.T) {
 	if got, want := Format[pane](), "#{pane_id}\x1f#{pane_title}\x1f#{pane_width}\x1f#{pane_active}\x1f"; got != want {
 		t.Errorf("Format = %q, want %q", got, want)

@@ -435,8 +435,12 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 		head = append(head, "", sidebar.Red+bold+"waits on your answer to #"+strconv.Itoa(id)+reset)
 		head = append(head, strings.Split(ansi.Wrap(q, in, ""), "\n")...)
 	}
-	details := detailLines(it.Details, in)
+	details := detailLines(it.Details, in, false)
 	shown := len(details) // the details lines kept: the first a cut drops, their last ones first
+	cutDetails := func(n int) {
+		shown = max(0, shown-n)
+		shown -= details[shown].labelOffset
+	}
 	var context []string
 	for _, c := range it.Context {
 		context = append(context, sidebar.Muted+ansi.Truncate(c, in, "…")+reset)
@@ -452,9 +456,16 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 	}
 	tail = append(tail, "", ansi.Truncate(m.keys(), in, "…"))
 	lines := func() ([]string, []int) {
-		head := slices.Concat(head, details[:shown])
+		head := slices.Clone(head)
+		for _, line := range details[:shown] {
+			head = append(head, line.text)
+		}
 		if shown < len(details) {
-			head = append(head, ansi.Truncate(sidebar.Muted+fmt.Sprintf("… %d more lines of details: open it on the page", len(details)-shown)+reset, in, "…"))
+			hidden := 0
+			for _, line := range details[shown:] {
+				hidden += line.textLines
+			}
+			head = append(head, ansi.Truncate(sidebar.Muted+fmt.Sprintf("… %d more lines of details: open it on the page", hidden)+reset, in, "…"))
 		}
 		head = append(head, context...)
 		out := append(append([]string{""}, head...), "")
@@ -471,14 +482,19 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 	}
 	room := max(1, h-2)
 	// The details' cut in one step, not a line a pass: a long draft has thousands
-	if all, _ := lines(); len(all) > room {
-		shown = max(0, shown-(len(all)-room))
+	if all, _ := lines(); len(all) > room && shown > 0 {
+		// Long sections are shortened first, so the ones after them keep their place
+		details = detailLines(it.Details, in, true)
+		shown = len(details)
+		if all, _ = lines(); len(all) > room {
+			cutDetails(len(all) - room)
+		}
 	}
 cut:
 	for all, _ := lines(); len(all) > room; all, _ = lines() {
 		switch {
 		case shown > 0:
-			shown--
+			cutDetails(1)
 		case len(context) > 0:
 			context = context[:len(context)-1]
 		case len(head) > 1:
@@ -560,7 +576,7 @@ func (m Model) block(in int, now time.Time) []string {
 	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "":
 		return nil
 	}
-	word := cmp.Or(liveWords[it.Status], sidebar.StatusWord(it.Status), "no status")
+	word := cmp.Or(liveWords[it.Status], sidebar.ItemStatusWord(it.Status, it.WorkersWorking), "no status")
 	right := sidebar.StatusColours[it.Status] + word + reset
 	if it.Added != 0 {
 		right += sidebar.Muted + " · on it " + sidebar.AgeSpan(now.Sub(time.Unix(it.Added, 0))) + reset
@@ -608,9 +624,12 @@ func ticked(it Item, now time.Time) string {
 	return strings.Join(parts, " · ")
 }
 
-// clock is at as a time of day, with its date when not today: "12:41", "Jan 13 09:00".
+// clock is at as a time of day, with its date when not today and its year when different.
 func clock(at, now time.Time) string {
-	if at.YearDay() != now.YearDay() || at.Year() != now.Year() {
+	if at.Year() != now.Year() {
+		return at.Format("Jan 2 2006 15:04")
+	}
+	if at.YearDay() != now.YearDay() {
 		return at.Format("Jan 2 15:04")
 	}
 	return at.Format("15:04")
@@ -619,47 +638,69 @@ func clock(at, now time.Time) string {
 // sectionLabelW is the label column of a details section; a longer label wraps in it.
 const sectionLabelW = 8
 
-// sectionMax is the most text lines a details section shows; the page shows it whole.
+// sectionMax is how many text lines a longer details section is cut to in a box too short for them all (one line over
+// stays); the page shows it whole.
 const sectionMax = 3
 
-// detailLines are details wrapped to in: their sections (todo.Sections) as label rows, plain text as plainLines; details
-// with no label as plainLines alone.
-func detailLines(details string, in int) []string {
+type detailLine struct {
+	text        string
+	textLines   int // the text lines it stands for: 0 for the blank row between parts or a label's next row, all those a "more lines" row hides
+	labelOffset int // rows back to the start of a wrapped label
+}
+
+// detailLines are details wrapped to in: their sections (todo.Sections) as label rows, cut to sectionMax lines each when
+// short, plain text as plainLines.
+func detailLines(details string, in int, short bool) []detailLine {
 	parts := todo.Sections(details)
-	if !slices.ContainsFunc(parts, func(p todo.Section) bool { return p.Label != "" }) {
-		return plainLines(details, in)
+	var out []detailLine
+	addPlain := func(text string) {
+		for _, line := range plainLines(text, in) {
+			out = append(out, detailLine{text: line, textLines: 1})
+		}
 	}
-	var out []string
+	if !slices.ContainsFunc(parts, func(p todo.Section) bool { return p.Label != "" }) {
+		addPlain(details)
+		return out
+	}
 	for i, p := range parts {
 		if i > 0 && (p.Label == "" || parts[i-1].Label == "") {
-			out = append(out, "")
+			out = append(out, detailLine{})
 		}
 		if p.Label == "" {
-			out = append(out, plainLines(p.Text, in)...)
+			addPlain(p.Text)
 		} else {
-			out = append(out, sectionLines(p, in)...)
+			out = append(out, sectionLines(p, in, short)...)
 		}
 	}
 	return out
 }
 
-// sectionLines are section p as rows: its label muted in the label column, its text beside it, cut to sectionMax lines.
-func sectionLines(p todo.Section, in int) []string {
+// sectionLines are section p as rows: its label muted in the label column, its text beside it, cut to sectionMax lines
+// when short.
+func sectionLines(p todo.Section, in int, short bool) []detailLine {
 	labels := strings.Split(ansi.Wrap(p.Label, sectionLabelW-1, ""), "\n")
 	text := plainLines(p.Text, max(1, in-sectionLabelW))
-	if len(text) > sectionMax {
-		text = append(text[:sectionMax], sidebar.Muted+fmt.Sprintf("… %d more lines: open it on the page", len(text)-sectionMax)+reset)
+	cut := 0
+	// One line over stays: its "more lines" row would take as much room
+	if short && len(text) > sectionMax+1 {
+		cut = len(text) - sectionMax
+		text = append(text[:sectionMax], sidebar.Muted+fmt.Sprintf("… %d more lines: open it on the page", cut)+reset)
 	}
-	out := make([]string, max(len(labels), len(text)))
+	out := make([]detailLine, max(len(labels), len(text)))
 	for i := range out {
 		label, line := "", ""
 		if i < len(labels) {
 			label = sidebar.Muted + labels[i] + reset
+			out[i].labelOffset = i
 		}
 		if i < len(text) {
 			line = text[i]
+			out[i].textLines = 1
 		}
-		out[i] = ansi.Truncate(padTo(label, sectionLabelW)+line, in, "…")
+		if cut > 0 && i == sectionMax {
+			out[i].textLines = cut
+		}
+		out[i].text = ansi.Truncate(padTo(label, sectionLabelW)+line, in, "…")
 	}
 	return out
 }
@@ -782,7 +823,7 @@ func (m Model) statusText(waiting bool, now time.Time) string {
 	switch {
 	case it.Status == sidebar.StatusBossClosed, waiting && it.Status == sidebar.StatusWaiting:
 	default:
-		parts = append(parts, cmp.Or(sidebar.StatusWord(it.Status), "—"))
+		parts = append(parts, cmp.Or(sidebar.ItemStatusWord(it.Status, it.WorkersWorking), "—"))
 	}
 	if it.StatusOn != "" && it.StatusOn != it.Boss && !waiting {
 		parts = append(parts, it.StatusOn)

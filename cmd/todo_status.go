@@ -24,8 +24,9 @@ import (
 // board only, as the sidebars poll this every 2 s.
 func setStatuses(c *tmux.Client, lists []bossList, now time.Time, withNow bool, stderr io.Writer) {
 	live, err := liveSessions(c, stderr)
+	counts := todo.WorkerCounts(live)
 	for _, bl := range lists {
-		o := todo.OwnerOf(live, bl.Boss, bl.Closed)
+		o := todo.OwnerOf(live, bl.Boss, bl.Closed, counts)
 		o.Unread = o.Unread || err != nil
 		if withNow {
 			o.Doing = func(s sidebar.Session) string { return doing(s, now, stderr) }

@@ -23,18 +23,7 @@ type sessionView struct {
 }
 
 func view(c *tmux.Client, target string) (sessionView, error) {
-	out, err := c.Run("display-message", "-p", "-t", target, tmux.Format[sessionView]())
-	if err != nil {
-		return sessionView{}, err
-	}
-	rows, err := tmux.Parse[sessionView](out)
-	if err != nil {
-		return sessionView{}, err
-	}
-	if len(rows) != 1 {
-		return sessionView{}, fmt.Errorf("inbox: %d rows for %s", len(rows), target)
-	}
-	return rows[0], nil
+	return tmux.Display[sessionView](c, target)
 }
 
 // Boss is a boss session, its inbox on unless got by Coordinator or bossOf with inboxOff.
@@ -70,15 +59,10 @@ func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err err
 
 // bossOf is BossOf; with inboxOff it gives a boss whose inbox is off too.
 func bossOf(c *tmux.Client, pane string, inboxOff bool) (b Boss, w workerView, ok bool, err error) {
-	out, err := c.Run("display-message", "-p", "-t", pane, tmux.Format[workerView]())
-	if err != nil {
-		return Boss{}, w, false, err
+	w, err = tmux.Display[workerView](c, pane)
+	if err != nil || w.StartedBy == "" {
+		return Boss{}, workerView{}, false, err
 	}
-	rows, err := tmux.Parse[workerView](out)
-	if err != nil || len(rows) != 1 || rows[0].StartedBy == "" {
-		return Boss{}, w, false, err
-	}
-	w = rows[0]
 	target := w.StartedBy
 	if !sidebar.IsSessionID(target) {
 		target = tmux.SessionTarget(target)

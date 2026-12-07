@@ -752,14 +752,16 @@ func collapse(c *tmux.Client, pane string, focused bool) error {
 // MarkStartedBy records on session that the coordinator in pane started it, or, when outside, a coordinator
 // outside tmux acting as pane's session (--boss).
 func MarkStartedBy(c *tmux.Client, session, pane string, outside bool) error {
-	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_id}\t#{session_name}\t#{"+OptHerd+"}")
+	by, err := tmux.Display[struct {
+		ID   string `tmux:"session_id"`
+		Name string `tmux:"session_name"`
+		Herd string `tmux:"@dev_herd"` // OptHerd
+	}](c, pane)
 	if err != nil {
 		return err
 	}
-	id, rest, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
-	name, herd, _ := strings.Cut(rest, "\t")
 	target := tmux.SessionTarget(session)
-	set := []string{"set-option", "-t", target, OptStartedBy, sidebar.Starter(id, name, herd != "")}
+	set := []string{"set-option", "-t", target, OptStartedBy, sidebar.Starter(by.ID, by.Name, by.Herd != "")}
 	if outside {
 		set = append(set, ";", "set-option", "-t", target, OptStartedOutside, "1")
 	}

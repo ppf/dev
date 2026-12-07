@@ -39,14 +39,27 @@ type Owner struct {
 	Doing func(sidebar.Session) string
 	// Stopped are the IDs of Workers with no live Claude: desktop app sessions not archived, their process ended
 	Stopped []string
-	// OnWorkers are its worker bosses' working workers by name while they rest (sidebar.Rollup.OnWorkers)
+	// OnWorkers are the live bosses' working workers by name while they rest (WorkerCounts)
 	OnWorkers map[string]int
 }
 
-// OwnerOf is boss's Owner among the live sessions: its workers are those it started, bosses among them; Unread when an
-// open boss isn't among them (it closed since its list was read, or the server went), as its workers can't be told.
-func OwnerOf(live []sidebar.Session, boss string, closed bool) Owner {
-	o := Owner{Name: boss, Closed: closed}
+// WorkerCounts reads the working workers of resting bosses once for a set of live sessions.
+func WorkerCounts(live []sidebar.Session) map[string]int {
+	if !slices.ContainsFunc(live, func(s sidebar.Session) bool { return s.Boss && s.StartedBy != "" }) {
+		return nil
+	}
+	counts := map[string]int{}
+	for name, r := range sidebar.Subtree(sidebar.Order(live), nil) {
+		counts[name] = r.OnWorkers
+	}
+	return counts
+}
+
+// OwnerOf is boss's Owner among the live sessions, counts their WorkerCounts: its workers are those it started, bosses
+// among them; Unread when an open boss isn't among them (it closed since its list was read, or the server went), as its
+// workers can't be told.
+func OwnerOf(live []sidebar.Session, boss string, closed bool, counts map[string]int) Owner {
+	o := Owner{Name: boss, Closed: closed, OnWorkers: counts}
 	i := slices.IndexFunc(live, func(s sidebar.Session) bool { return s.Name == boss })
 	if i < 0 {
 		o.Unread = !closed
@@ -56,12 +69,6 @@ func OwnerOf(live []sidebar.Session, boss string, closed bool) Owner {
 	for _, s := range live {
 		if s.Name != boss && sidebar.Names(s.StartedBy, id, boss, true) {
 			o.Workers = append(o.Workers, s)
-		}
-	}
-	if slices.ContainsFunc(o.Workers, func(s sidebar.Session) bool { return s.Boss }) {
-		o.OnWorkers = map[string]int{}
-		for name, r := range sidebar.Subtree(sidebar.Order(live), nil) {
-			o.OnWorkers[name] = r.OnWorkers
 		}
 	}
 	return o

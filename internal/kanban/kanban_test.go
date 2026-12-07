@@ -328,6 +328,10 @@ func TestCardMarks(t *testing.T) {
 		{"worker word", mk(base, func(s *todo.Shown) {
 			s.Status, s.Assignee = sidebar.StatusIdle, todo.Assignee{Kind: sidebar.AssigneeWorker, Name: "w"}
 		}), []string{"idle", "@w"}, nil},
+		{"working with workers", mk(base, func(s *todo.Shown) {
+			s.Status, s.WorkersWorking = sidebar.StatusWorking, 2
+			s.Assignee = todo.Assignee{Kind: sidebar.AssigneeWorker, Name: "boss-w"}
+		}), []string{"working · 2 workers", "@boss-w"}, nil},
 		{"waiting for", mk(base, func(s *todo.Shown) { s.WaitingFor, s.Status = "Carl", sidebar.StatusWaiting }), []string{"waiting for Carl"}, []string{"no one follows up"}},
 		{"part of", mk(base, func(s *todo.Shown) { s.PartOf = 9 }), []string{"⇄ #9"}, nil},
 		{"ticked", card2(mk(base, func(s *todo.Shown) { s.Done, s.NeedsYou = true, true })), nil, []string{"!", "decide"}},
@@ -1066,6 +1070,10 @@ func TestProjectGroupsOrderAndGone(t *testing.T) {
 	m = load(t, m, Loaded{Lists: lists, Groups: map[string]string{"shop-agent-platform": "shop-agent"}})
 	if got, want := m.projects(), []string{"", "shop-agent", "shop-agent:", "shop-agent-platform", "zeta"}; !slices.Equal(got, want) {
 		t.Errorf("❌ projects = %q, want %q", got, want)
+	}
+	filter, _ := m.filterLine(len(sidebar.Columns), len(sidebar.Columns), 200)
+	if got, want := ansi.Strip(filter), "project all  shop-agent  All of shop-agent  platform  zeta"; got != want {
+		t.Errorf("filter = %q, want %q", got, want)
 	}
 	m = keys(t, m, "p", "p")
 	if m.project != "shop-agent:" {
