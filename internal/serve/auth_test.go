@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/desktop"
 )
 
 type authed struct {
@@ -688,5 +690,24 @@ func TestScopedAuthAndBearer(t *testing.T) {
 		if body := rec.Body.String(); rec.Code != http.StatusForbidden || !strings.Contains(body, c.hint) {
 			t.Errorf("bind kind %v: %s refusal = %d %s, want 403 with %s", c.kind, c.scope, rec.Code, body, c.hint)
 		}
+	}
+}
+
+// The record keeps its process's start, by which a reused pid is told
+func TestRecordAddrStarted(t *testing.T) {
+	started, ok := desktop.ProcStart(os.Getpid())
+	if !ok {
+		t.Skip("a process's start is read on macOS only")
+	}
+	dir, ap := t.TempDir(), netip.MustParseAddrPort("127.0.0.1:2")
+	if _, err := RecordAddr(dir, ap, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	var r addrRecord
+	if err := readFile(filepath.Join(dir, addrDir), ap.String()+".json", &r); err != nil || r.Started != started.Unix() {
+		t.Errorf("started %d %v, want %d", r.Started, err, started.Unix())
+	}
+	if alive, err := RecordedAlive(dir, ap); !alive || err != nil {
+		t.Errorf("own record: alive %v %v", alive, err)
 	}
 }

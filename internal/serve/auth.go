@@ -216,7 +216,14 @@ func RecordedAlive(dir string, ap netip.AddrPort) (bool, error) {
 		return false, err
 	}
 	started, ok := desktop.ProcStart(r.Pid)
-	return !ok || r.Started == 0 || started.Unix() == r.Started, nil
+	if !ok || r.Started != 0 {
+		return !ok || started.Unix() == r.Started, nil
+	}
+	fi, err := os.Stat(filepath.Join(dir, addrDir, ap.String()+".json")) // an older dev's: written after its process started
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && !started.After(fi.ModTime()), err
 }
 
 // recordNames is the records in recs, not writeFile's temp files.

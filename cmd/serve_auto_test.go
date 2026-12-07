@@ -303,7 +303,12 @@ func TestAutoServeStuckReload(t *testing.T) {
 // A crashed server's record whose pid another process has now must not block the start: with no dev serve alive, nor
 // beside the launchd agent's
 func TestAutoServeReusedPid(t *testing.T) {
-	for _, alive := range []bool{false, true} {
+	old := time.Now().Add(-24 * time.Hour)
+	for _, tt := range []struct {
+		alive   bool
+		started string
+	}{{false, `,"started":1`}, {true, `,"started":1`}, {true, ""}} { // "": an older dev's record
+		alive := tt.alive
 		if alive && runtime.GOOS != "darwin" {
 			continue // a process's start is read on macOS only
 		}
@@ -313,12 +318,13 @@ func TestAutoServeReusedPid(t *testing.T) {
 		if _, err := serve.RecordAddr(s.dir, netip.MustParseAddrPort(autoServeDefault), false, ""); err != nil {
 			t.Fatal(err)
 		}
-		record := fmt.Sprintf(`{"addr":%q,"pid":%d,"started":1}`, autoServeDefault, os.Getpid())
-		if err := os.WriteFile(filepath.Join(s.dir, "addr", autoServeDefault+".json"), []byte(record), 0o600); err != nil {
+		path := filepath.Join(s.dir, "addr", autoServeDefault+".json")
+		record := fmt.Sprintf(`{"addr":%q,"pid":%d%s}`, autoServeDefault, os.Getpid(), tt.started)
+		if err := errors.Join(os.WriteFile(path, []byte(record), 0o600), os.Chtimes(path, old, old)); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
-			t.Fatalf("alive %v: err %v, spawned %q", alive, err, f.spawned)
+			t.Fatalf("%+v: err %v, spawned %q", tt, err, f.spawned)
 		}
 	}
 }
@@ -449,7 +455,11 @@ func TestAutoServeTwoAtOnce(t *testing.T) {
 	second := *first
 	errs := make(chan error, 2)
 	go func() { errs <- first.ensure(io.Discard) }()
-	<-spawning
+	select {
+	case <-spawning:
+	case err := <-errs:
+		t.Fatalf("the first ended before its spawn: %v", err)
+	}
 	go func() { errs <- second.ensure(io.Discard) }()
 	time.Sleep(200 * time.Millisecond) // the second is at the lock
 	close(finish)
