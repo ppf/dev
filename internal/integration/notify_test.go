@@ -7,10 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -202,4 +205,172 @@ func TestNotifyClickSwitches(t *testing.T) {
 	}
 	check(t, "client switched to the session", d.T("list-clients", "-F", "#{client_session}"), "agents")
 	check(t, "window and pane selected", d.T("display", "-t", "=agents:", "-p", "#{window_index}/#{pane_id}"), "1/"+target)
+}
+
+// Notifications go only from sessions without a running parent boss: manager and parentless boss notify;
+// a boss under a running manager and a worker two levels down send none (prompts and failures alike);
+// when the session above is closed, crashed or has its inbox off, the session below notifies; a worker
+// whose running boss is itself under a closed manager still sends none (its boss notifies).
+func TestNotifyParentHierarchy(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	s := newServer(t, "set -g base-index 1\n", "XDG_STATE_HOME="+stateDir)
+	r := newNotifyRig(t, s)
+
+	const (
+		sessionStart = `{"hook_event_name":"SessionStart"}`
+		promptSubmit = `{"hook_event_name":"UserPromptSubmit"}`
+		permPrompt   = `{"hook_event_name":"Notification","notification_type":"permission_prompt","title":"Permission needed","message":"Claude needs your permission to use Bash"}`
+	)
+	makeSession := func(name, by string, boss bool) string {
+		t.Helper()
+		s.T("new-session", "-d", "-s", name, "sleep 600")
+		if boss {
+			s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
+		}
+		if by != "" {
+			s.T("set-option", "-t", "="+name+":", "@dev_started_by", by)
+		}
+		p := s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
+		r.state(t, p, "idle", sessionStart, "")
+		r.state(t, p, "working", promptSubmit, "")
+		return p
+	}
+
+	mgr := makeSession("manager", "", true)
+	app := makeSession("boss-app", "manager", true)
+	solo := makeSession("boss-solo", "", true)
+	w := makeSession("app-w", "boss-app", false)
+
+	// Under a running parent: boss-app and two-level worker app-w send nothing (prompt or failure).
+	r.state(t, app, "waiting", permPrompt, "")
+	r.state(t, app, "idle", failed, "")
+	r.state(t, w, "waiting", permPrompt, "")
+	r.state(t, w, "idle", failed, "")
+
+	// Manager and parentless boss notify (also acting as sentinels for the suppressed events above).
+	r.state(t, mgr, "waiting", permPrompt, "")
+	notes := r.notes(t, 1)
+	check(t, "first note from manager", arg(notes[0], "-title"), "manager")
+	r.state(t, solo, "waiting", permPrompt, "")
+	notes = r.notes(t, 2)
+	check(t, "second note from parentless boss", arg(notes[1], "-title"), "boss-solo")
+
+	// Parent has its inbox off: boss-app notifies.
+	s.T("set-option", "-t", "=manager:", inbox.OptOff, "off")
+	r.state(t, app, "waiting", permPrompt, "")
+	notes = r.notes(t, 3)
+	check(t, "parent inbox off: boss-app notifies", arg(notes[2], "-title"), "boss-app")
+	s.T("set-option", "-u", "-t", "=manager:", inbox.OptOff)
+
+	// Parent crashed (remain-on-exit leaves pane_dead=1): child notifies.
+	deadBoss := makeSession("boss-dead", "", true)
+	deadChild := makeSession("dead-w", "boss-dead", false)
+	s.T("set-option", "-p", "-t", deadBoss, "remain-on-exit", "on")
+	s.T("respawn-pane", "-k", "-t", deadBoss, "true")
+	waitFor(t, "parent pane dead", func() bool { return s.T("display", "-t", deadBoss, "-p", "#{pane_dead}") == "1" })
+	r.state(t, deadChild, "waiting", permPrompt, "")
+	notes = r.notes(t, 4)
+	check(t, "parent crashed: child notifies", arg(notes[3], "-title"), "dead-w")
+
+	// Manager closed: boss-app notifies, while app-w (whose running boss is itself under a closed manager) sends none.
+	s.T("kill-session", "-t", "=manager:")
+	r.state(t, w, "waiting", permPrompt, "")
+	r.state(t, app, "waiting", permPrompt, "")
+	notes = r.notes(t, 5)
+	check(t, "manager closed: boss-app notifies, app-w stays silent", arg(notes[4], "-title"), "boss-app")
+}
+
+// A suppressed decision prompt that stays open for StuckDecision (3m) notifies once from its own session
+// via the parent's watch loop; answered before 3m sends none; a dev restart does not send a second one;
+// a new prompt right after gets its own 3m fallback.
+func TestNotifyUnansweredFallback(t *testing.T) {
+	stateDir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	s := newServer(t, "set -g base-index 1\n", "XDG_STATE_HOME="+stateDir)
+	r := newNotifyRig(t, s)
+	t.Setenv("PATH", r.bin+":/usr/bin:/bin")
+	t.Setenv("__CFBundleIdentifier", "com.test.term")
+
+	const (
+		sessionStart = `{"hook_event_name":"SessionStart"}`
+		promptSubmit = `{"hook_event_name":"UserPromptSubmit"}`
+		permPrompt   = `{"hook_event_name":"Notification","notification_type":"permission_prompt","title":"Permission needed","message":"Claude needs your permission to use Bash"}`
+	)
+	makeSession := func(name, by string, boss bool) string {
+		t.Helper()
+		s.T("new-session", "-d", "-s", name, "sleep 600")
+		if boss {
+			s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
+		}
+		if by != "" {
+			s.T("set-option", "-t", "="+name+":", "@dev_started_by", by)
+		}
+		p := s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
+		r.state(t, p, "idle", sessionStart, "")
+		r.state(t, p, "working", promptSubmit, "")
+		return p
+	}
+
+	mgr := makeSession("manager", "", true)
+	app := makeSession("boss-app", "manager", true)
+	w := makeSession("app-w", "boss-app", false)
+	w2 := makeSession("app-w2", "boss-app", false)
+
+	// All prompts suppressed initially under running parents.
+	r.state(t, app, "waiting", permPrompt, "")
+	r.state(t, w, "waiting", permPrompt, "")
+	r.state(t, w2, "waiting", permPrompt, "")
+
+	sinceSec := func(pane string) time.Time {
+		sec, err := strconv.ParseInt(s.T("show-option", "-pqv", "-t", pane, "@agent_since"), 10, 64)
+		if err != nil {
+			t.Fatalf("parse @agent_since: %v", err)
+		}
+		return time.Unix(sec, 0)
+	}
+	watchAt := func(bossPane string, when time.Time) {
+		t.Helper()
+		clk := control.Clock{Now: func() time.Time { return when }, Sleep: time.Sleep}
+		if err := inbox.Watch(s.tmux, clk, bossPane); err != nil {
+			t.Fatalf("❌ inbox.Watch: %v", err)
+		}
+	}
+
+	appStart := sinceSec(app)
+	wStart := sinceSec(w)
+	w2Start := sinceSec(w2)
+
+	// Before 3 minutes: nothing notifies.
+	watchAt(mgr, appStart.Add(inbox.StuckDecision-time.Second))
+	watchAt(app, wStart.Add(inbox.StuckDecision-time.Second))
+
+	// w answered before 3 minutes, w2 stays open: boss-app's watch notifies only for w2.
+	r.state(t, w, "working", promptSubmit, "")
+	watchAt(app, w2Start.Add(inbox.StuckDecision))
+	notes := r.notes(t, 1)
+	check(t, "two-level worker fallback title", arg(notes[0], "-title"), "app-w2")
+
+	// Boss prompt still open at 3 minutes: manager's watch sends one fallback notification from boss-app.
+	watchAt(mgr, appStart.Add(inbox.StuckDecision))
+	notes = r.notes(t, 2)
+	check(t, "fallback title is waiting session", arg(notes[1], "-title"), "boss-app")
+	check(t, "fallback subtitle", arg(notes[1], "-subtitle"), "Needs input")
+	check(t, "fallback sound", arg(notes[1], "-sound"), "default")
+
+	// Another round and a simulated dev restart (new state dir): still only 2 notifications.
+	watchAt(mgr, appStart.Add(inbox.StuckDecision+time.Minute))
+	watchAt(app, w2Start.Add(inbox.StuckDecision+time.Minute))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state-after-restart"))
+	watchAt(mgr, appStart.Add(inbox.StuckDecision+2*time.Minute))
+	watchAt(app, w2Start.Add(inbox.StuckDecision+2*time.Minute))
+
+	// A new prompt right after (distinct @agent_since): silent before 3m, then notifies once at 3m.
+	newStart := appStart.Add(inbox.StuckDecision + 3*time.Minute)
+	r.state(t, app, "working", promptSubmit, "")
+	r.state(t, app, "waiting", permPrompt, "")
+	s.T("set-option", "-p", "-t", app, "@agent_since", strconv.FormatInt(newStart.Unix(), 10))
+	watchAt(mgr, newStart.Add(time.Minute))
+	watchAt(mgr, newStart.Add(inbox.StuckDecision))
+	notes = r.notes(t, 3)
+	check(t, "second prompt fallback from boss-app", arg(notes[2], "-title"), "boss-app")
 }

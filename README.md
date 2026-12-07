@@ -48,6 +48,8 @@ If `dev` is a zsh alias rather than the binary on `PATH`, also `setopt completea
 
 `dev state` (the Claude hook) sends a macOS notification through [terminal-notifier](https://github.com/julienXX/terminal-notifier) (`brew install terminal-notifier`) when Claude needs input or a decision (permission prompt, question) or fails; a finished turn doesn't notify. It skips a pane you're looking at: its window is current, not zoomed onto another pane, and a focused tmux client shows it. That needs `set -g focus-events on`; without it every pane counts as not in view. A click switches to the pane and raises the terminal app that started tmux.
 
+A session whose news goes to a running parent boss or manager (`@dev_started_by`, excluding `--boss` outside-tmux workers) skips the immediate notification — prompts and failures alike — so only the manager and bosses with no running parent notify. If the session above is closed, crashed or has `@dev_boss_inbox off`, the session below notifies as usual. If a suppressed decision prompt stays open for 3 minutes unanswered, the parent boss's watch loop sends one fallback notification from the waiting session itself (tracked on the pane by `@dev_notify_since`, so a dev restart doesn't notify twice).
+
 ```bash
 tmux set -g @dev_notify off                                # turn off (or per session with -t)
 tmux set -g @dev_notify_activate com.mitchellh.ghostty     # app a click raises

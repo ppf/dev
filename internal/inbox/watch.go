@@ -17,6 +17,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
@@ -68,7 +69,8 @@ type paneRow struct {
 	WaitUntil   string `tmux:"@dev_wait_until"`
 	WaitReason  string `tmux:"@dev_wait_reason"`
 	WaitPrompts string `tmux:"@dev_wait_prompts"`
-	Note        string `tmux:"@dev_boss_note"` // OptNote
+	Note        string `tmux:"@dev_boss_note"`    // OptNote
+	NotifySince string `tmux:"@dev_notify_since"` // notify.OptNotifiedSince
 	Project     string `tmux:"@project"`
 	Model       string `tmux:"@dev_model"`
 	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
@@ -461,7 +463,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			if err != nil {
 				return err
 			}
-			if !agent.Deciding(st.Trusted(), st.WaitingFor) {
+			if !agent.Deciding(st.Trusted(), st.WaitingFor) || st.Since != r.Since {
 				continue
 			}
 		case resting(w.trusted, r.WaitingFor):
@@ -516,6 +518,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, notifyStuckDecisions(c, sights, now))
 	if managed {
 		errs = append(errs, remindManager(c, clk, b, m, holding))
 	}
@@ -854,4 +857,31 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note)
 		return nil
 	}
 	return Deliver(c, clk, m)
+}
+
+// notifyUnanswered sends the 3-minute fallback Mac notification for an unanswered decision; tests replace it.
+var notifyUnanswered = notify.Unanswered
+
+// notifyStuckDecisions notifies once per stretch for each worker whose decision stayed open StuckDecision
+// despite a running parent boss, skipping stretches already notified (@dev_notify_since).
+func notifyStuckDecisions(c *tmux.Client, sights []sight, now time.Time) error {
+	bundleID := os.Getenv("__CFBundleIdentifier")
+	var errs []error
+	for _, w := range sights {
+		if !agent.Deciding(w.trusted, w.WaitingFor) || unix(w.Since) == 0 || w.NotifySince == w.Since {
+			continue
+		}
+		held := now.Sub(time.Unix(unix(w.Since), 0))
+		if held < StuckDecision {
+			continue
+		}
+		msg := "Waiting on a decision for " + Span(held) + ", unanswered"
+		if detail, ok := strings.CutPrefix(w.Note, Decision+": "); ok && detail != "" {
+			msg = "Unanswered (" + Span(held) + "): " + detail
+		}
+		if err := notifyUnanswered(c, w.Pane, w.Since, msg, bundleID); err != nil && !strings.Contains(err.Error(), "can't find pane") {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
