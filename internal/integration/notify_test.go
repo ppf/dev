@@ -406,3 +406,29 @@ func TestNotifyHeldTimer(t *testing.T) {
 	notes := r.notes(t, 2)
 	check(t, "the standing failure's note", arg(notes[1], "-subtitle")+": "+arg(notes[1], "-message"), "Failed: server_error")
 }
+
+// The timer dev state sets is run by tmux itself, here 1 s instead of 180 after the prompt.
+func TestNotifyHeldTimerRuns(t *testing.T) {
+	s := newServer(t, "set -g base-index 1\n")
+	r := newNotifyRig(t, s)
+	link := filepath.Join(r.bin, "tmux")
+	tmuxPath, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	writeStubs(t, r.bin, `if [ "$2 $3 $4 $5" = "run-shell -b -d 180" ]; then shift 5; set -- -u run-shell -b -d 1 "$@"; fi; exec '`+tmuxPath+`' "$@"`, "tmux")
+	r.session(t, "boss-app", "", true)
+	w := r.session(t, "app-w", "boss-app", false)
+	r.state(t, w, "waiting", permPrompt, "")
+	s.T("kill-session", "-t", "=boss-app:")
+	note := r.notes(t, 1)[0]
+	check(t, "the timer's note", arg(note, "-title"), "app-w")
+	check(t, "its click's app", arg(note, "-activate"), "com.test.term")
+	r.state(t, r.session(t, "boss-app", "", true), "idle", `{"hook_event_name":"SessionStart"}`, "")
+	r.state(t, w, "working", promptSubmit, "")
+	r.state(t, w, "idle", `{"hook_event_name":"StopFailure","error":"it's #1 $HOME"}`, "")
+	check(t, "a failure's text survives the shell", arg(r.notes(t, 2)[1], "-message"), "it's #1 $HOME")
+}

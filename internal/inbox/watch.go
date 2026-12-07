@@ -874,7 +874,11 @@ func notifyStuckDecisions(c *tmux.Client, sights []sight, now time.Time) error {
 		if held < StuckDecision {
 			continue
 		}
-		if err := notifyUnanswered(c, w.Pane, w.Since, unansweredText(w.Note, held), bundleID); err != nil && !strings.Contains(err.Error(), "can't find pane") {
+		open, err := stillOpen(c, w.Pane, w.Since, control.Status{Command: w.Command, State: w.State, StateCmd: w.StateCmd, WaitingFor: w.WaitingFor, Since: w.Since})
+		if open {
+			err = notifyUnanswered(c, w.Pane, w.Since, unansweredText(w.Note, held), bundleID)
+		}
+		if err != nil && !errors.Is(err, notify.ErrInView) && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
 		}
 	}
@@ -889,39 +893,80 @@ func unansweredText(note string, held time.Duration) string {
 	return "Waiting on a decision for " + Span(held) + ", unanswered"
 }
 
-// Held is a notification notify.Run held back for the boss above, as its timer gives it back.
-type Held struct {
-	Pane, Since      string
-	Failed           string // a failure's text, "" for a decision
-	Prompts, Session string // @agent_prompts and @agent_session then
-}
+// notifyFailed and notifyLater are notify's; tests replace them.
+var (
+	notifyFailed = notify.Failed
+	notifyLater  = notify.Later
+)
+
+// heldAgain is how soon a held back notification that couldn't go out is checked again.
+const heldAgain = time.Minute
 
 // NotifyHeld sends h's fallback notification when the user is still needed: its decision is open, or its failure had
-// no prompt since and dev won't resume it.
-func NotifyHeld(c *tmux.Client, clk control.Clock, h Held, bundleID string) error {
-	st, err := control.ReadChecked(c, h.Pane)
+// no prompt since. With its pane in view, a resume ahead or an error it sets the timer again.
+func NotifyHeld(c *tmux.Client, clk control.Clock, h notify.Held, bundleID string) error {
+	again, err := notifyHeld(c, clk.Now(), h, bundleID)
 	if err != nil && strings.Contains(err.Error(), "can't find pane") {
 		return nil
 	}
-	if err != nil {
-		return err
+	switch {
+	case errors.Is(err, notify.ErrInView):
+		again, err = heldAgain, nil
+	case err != nil:
+		again = heldAgain
 	}
-	now := clk.Now()
+	if again == 0 {
+		return nil
+	}
+	return errors.Join(err, notifyLater(c, h, again, bundleID))
+}
+
+// notifyHeld is NotifyHeld without the next timer; again is when a resume ahead should have happened.
+func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (again time.Duration, err error) {
+	st, err := control.ReadChecked(c, h.Pane)
+	if err != nil {
+		return 0, err
+	}
 	if h.Failed != "" {
 		if !resting(st.Trusted(), st.WaitingFor) || st.Prompts != h.Prompts || st.Session != h.Session {
-			return nil
+			return 0, nil
 		}
-		if ahead, err := resumeAhead(c, h.Pane, now); ahead || err != nil {
-			return err
+		ahead, err := resumeAhead(c, h.Pane, now)
+		if err != nil {
+			return 0, err
 		}
-		return notify.Failed(c, h.Pane, h.Failed, bundleID)
+		if ahead {
+			at, err := c.Run("show-options", "-pqv", "-t", h.Pane, OptResumeAt)
+			return time.Unix(unix(strings.TrimSpace(at)), 0).Add(resumeGrace + time.Second).Sub(now), err
+		}
+		return 0, notifyFailed(c, h.Pane, h.Failed, bundleID)
 	}
-	if !agent.Deciding(st.Trusted(), st.WaitingFor) || st.Since != h.Since {
-		return nil
+	open, err := stillOpen(c, h.Pane, h.Since, st)
+	if !open || err != nil {
+		return 0, err
 	}
 	note, err := c.Run("show-options", "-pqv", "-t", h.Pane, OptNote)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return notifyUnanswered(c, h.Pane, h.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
+	// st's stretch: a tool call run alongside may have moved it
+	return 0, notifyUnanswered(c, h.Pane, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
+}
+
+// stillOpen reports the decision that came to pane at since as open, by st and, where the hooks can't tell, its screen.
+func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, error) {
+	deciding := agent.Deciding(st.Trusted(), st.WaitingFor)
+	switch {
+	case deciding && st.Since != since:
+		return false, nil // a newer one, with its own timer
+	case deciding && agent.CodexCommand(st.Command):
+		// Codex runs no hook on an approval, only once the command ends
+		shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
+		return err == nil && !screen.CodexBox(shot), err
+	case st.Trusted() == agent.Working && agent.ClaudeCommand(st.Command):
+		// A tool run alongside ended while the dialog was open
+		shot, err := c.Run("capture-pane", "-p", "-t", pane)
+		return err == nil && screen.ClaudeDialog(shot) != "", err
+	}
+	return deciding, nil
 }

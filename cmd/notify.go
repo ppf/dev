@@ -12,7 +12,7 @@ import (
 )
 
 func newNotifyUnansweredCmd() *cobra.Command {
-	var h inbox.Held
+	var h notify.Held
 	cmd := &cobra.Command{
 		Use:    notify.UnansweredCmd + " <pane> <since>",
 		Short:  "Timer of a notification held back for the boss above: send it if the prompt or failure still waits",

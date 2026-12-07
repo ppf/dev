@@ -349,27 +349,90 @@ func TestWatchUnansweredFallback(t *testing.T) {
 func TestNotifyHeld(t *testing.T) {
 	now := time.Unix(1700000180, 0)
 	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
-	const since = "1700000000"
-	decision := Held{Pane: "%3", Since: since}
+	const (
+		since  = "1700000000"
+		dialog = "────────────────────\n Bash command\n rm foo\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+		box    = "────────────────────\n❯ \n────────────────────\n"
+	)
+	resume := func(p watchPane) {
+		p[OptResumeAt], p[OptResumePrompts], p[OptResumeSession] = strconv.FormatInt(now.Unix()+600, 10), "7", "s-1"
+	}
+	codex := func(p watchPane) { p["pane_current_command"], p["@agent_cmd"] = "codex", "codex" }
 	for _, tt := range []struct {
 		name   string
+		failed bool
+		boss   bool
+		screen string
 		change func(p watchPane)
+		err    error // the notification's
 		want   int
+		again  time.Duration // the next timer's
 	}{
-		{"still open, its boss gone", func(watchPane) {}, 1},
-		{"answered", func(p watchPane) { p["@agent_state"] = agent.Working }, 0},
-		{"a newer prompt has its own timer", func(p watchPane) { p["@agent_since"] = "1700000100" }, 0},
-		{"its agent exited", func(p watchPane) { p["pane_current_command"] = "zsh" }, 0},
+		{name: "still open, its boss gone", want: 1},
+		{name: "answered", change: func(p watchPane) { p["@agent_state"] = agent.Working }, screen: box},
+		{name: "open, a tool run alongside ended", change: func(p watchPane) { p["@agent_state"], p["@agent_since"] = agent.Working, "1700000100" }, screen: dialog, want: 1},
+		{name: "a newer prompt has its own timer", change: func(p watchPane) { p["@agent_since"] = "1700000100" }},
+		{name: "its agent exited", change: func(p watchPane) { p["pane_current_command"] = "zsh" }},
+		{name: "Codex's open", change: codex, screen: "› 1. Yes, proceed\n", want: 1},
+		{name: "Codex's approved, its command runs", change: codex, screen: "\x1b[1m›\x1b[0m draft\n"},
+		{name: "in view", err: notify.ErrInView, want: 1, again: time.Minute},
+		{name: "not sent", err: errors.New("fork failed"), want: 1, again: time.Minute},
+		{name: "failure stands", failed: true, want: 1},
+		{name: "failure stands, idle a minute", failed: true, change: func(p watchPane) { p["@agent_state"], p["@agent_waiting_for"] = agent.Waiting, agent.IdlePrompt }, want: 1},
+		{name: "failure in view", failed: true, err: notify.ErrInView, want: 1, again: time.Minute},
+		{name: "failure, prompted since", failed: true, change: func(p watchPane) { p["@agent_prompts"] = "8" }},
+		{name: "failure, another conversation", failed: true, change: func(p watchPane) { p["@agent_session"] = "s-2" }},
+		{name: "failure, dev resumes it", failed: true, boss: true, change: resume, again: 10*time.Minute + resumeGrace + time.Second},
+		{name: "failure, its boss gone before the resume", failed: true, change: resume, want: 1},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newWatchRig(t, []watchPane{makeWatchPane("app-w", "$2", "%3", "", "boss-app", agent.Waiting, agent.PermissionPrompt, since, "needs a decision: Allow Bash")})
-			calls := captureFallback(t, r)
-			tt.change(r.byID["%3"])
-			if err := NotifyHeld(r.client, clk, decision, ""); err != nil || len(*calls) != tt.want {
-				t.Errorf("NotifyHeld = %v, calls %+v; want %d", err, *calls, tt.want)
+			h := notify.Held{Pane: "%3", Since: since, Prompts: "7", Session: "s-1"}
+			p := makeWatchPane("app-w", "$2", "%3", "", "boss-app", agent.Waiting, agent.PermissionPrompt, since, "needs a decision: Allow Bash")
+			if tt.failed {
+				h.Failed, p["@agent_state"], p["@agent_waiting_for"] = "server_error", agent.Idle, ""
 			}
-			if tt.want == 1 && (*calls)[0].msg != "Unanswered (3m): Allow Bash" {
-				t.Errorf("text = %q", (*calls)[0].msg)
+			p["@agent_prompts"], p["@agent_session"] = "7", "s-1"
+			if tt.change != nil {
+				tt.change(p)
+			}
+			panes := []watchPane{p}
+			if tt.boss {
+				panes = append(panes, makeWatchPane("boss-app", "$1", "%2", "1", "", agent.Idle, "", since, ""))
+			}
+			r := newWatchRig(t, panes)
+			r.captures["%3"] = tt.screen
+			var sent []string
+			var again time.Duration
+			unanswered, failed, later := notifyUnanswered, notifyFailed, notifyLater
+			t.Cleanup(func() { notifyUnanswered, notifyFailed, notifyLater = unanswered, failed, later })
+			notifyUnanswered = func(_ *tmux.Client, _, at, msg, _ string) error {
+				if at != p["@agent_since"] {
+					t.Errorf("claims stretch %s, want the pane's %s", at, p["@agent_since"])
+				}
+				sent = append(sent, msg)
+				return tt.err
+			}
+			notifyFailed = func(_ *tmux.Client, _, msg, _ string) error { sent = append(sent, msg); return tt.err }
+			notifyLater = func(_ *tmux.Client, got notify.Held, d time.Duration, _ string) error {
+				if got != h {
+					t.Errorf("next timer for %+v, want %+v", got, h)
+				}
+				again = d
+				return nil
+			}
+			err := NotifyHeld(r.client, clk, h, "")
+			if want := tt.err != nil && !errors.Is(tt.err, notify.ErrInView); (err != nil) != want {
+				t.Errorf("NotifyHeld = %v, want an error: %v", err, want)
+			}
+			if len(sent) != tt.want || again != tt.again {
+				t.Errorf("sent %q, again in %v; want %d, %v", sent, again, tt.want, tt.again)
+			}
+			text := "Unanswered (3m): Allow Bash"
+			if tt.failed {
+				text = "server_error"
+			}
+			if len(sent) == 1 && sent[0] != text {
+				t.Errorf("text = %q, want %q", sent[0], text)
 			}
 		})
 	}
@@ -377,7 +440,7 @@ func TestNotifyHeld(t *testing.T) {
 		c := tmux.NewFake(func(args []string) (string, error) {
 			return "", &tmux.Error{Args: args, Stderr: "can't find pane: %3", Err: errors.New("exit status 1")}
 		})
-		if err := NotifyHeld(c, clk, decision, ""); err != nil {
+		if err := NotifyHeld(c, clk, notify.Held{Pane: "%3", Since: since}, ""); err != nil {
 			t.Error(err)
 		}
 	})

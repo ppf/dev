@@ -107,7 +107,7 @@ func TestBuildArgsVisibility(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _ := fakeTmux(tt.pane, tt.clients...)
-			_, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", nil)
+			_, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", notHeld)
 			if err != nil || ok != tt.ok {
 				t.Errorf("buildArgs ok = %v, %v; want %v", ok, err, tt.ok)
 			}
@@ -117,7 +117,7 @@ func TestBuildArgsVisibility(t *testing.T) {
 
 func TestBuildArgsBadNotifyValue(t *testing.T) {
 	c, _ := fakeTmux(paneView{Notify: "0", Session: "web"})
-	if _, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", nil); ok || err == nil || !strings.Contains(err.Error(), `@dev_notify is "0", want on or off`) {
+	if _, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", notHeld); ok || err == nil || !strings.Contains(err.Error(), `@dev_notify is "0", want on or off`) {
 		t.Errorf("buildArgs = %v, %v; want the @dev_notify error", ok, err)
 	}
 }
@@ -125,7 +125,7 @@ func TestBuildArgsBadNotifyValue(t *testing.T) {
 func TestBuildArgsContent(t *testing.T) {
 	pane := paneView{Session: "web", Socket: "/tmp/tmux 1/it's", ServerPID: "42"}
 	c, query := fakeTmux(pane)
-	args, _, ok, err := buildArgs(c, "%3", note{Subtitle: "Needs input", Message: "Needs Bash", Sound: true}, "/opt/bin/tmux", "com.mitchellh.ghostty", nil)
+	args, _, ok, err := buildArgs(c, "%3", note{Subtitle: "Needs input", Message: "Needs Bash", Sound: true}, "/opt/bin/tmux", "com.mitchellh.ghostty", notHeld)
 	if err != nil || !ok {
 		t.Fatalf("buildArgs = %v, %v", ok, err)
 	}
@@ -175,9 +175,19 @@ func TestRunSkipsNonNotifyingEvents(t *testing.T) {
 	}
 }
 
+func notHeld(paneView) bool { return false }
+
 // captureSend replaces send for the test and returns the recorded terminal-notifier argv slices.
 func captureSend(t *testing.T) *[][]string {
 	t.Helper()
+	// Looked up, never run
+	bin := t.TempDir()
+	for _, name := range []string{"tmux", notifier} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
 	var got [][]string
 	prev := send
 	send = func(args []string) error {
@@ -286,7 +296,7 @@ func fakeCluster(panes []fakePane, clients ...clientView) (*tmux.Client, map[str
 			// if-shell -F -t <pane> <claim condition> <claim>
 			p := byID[args[3]]
 			since := strings.Fields(args[5])[5]
-			if p["@agent_state"] != "waiting" || p["@agent_since"] != since || p[OptNotifiedSince] == since {
+			if p["@agent_since"] != since || p[OptNotifiedSince] == since {
 				return "", nil
 			}
 			p[OptNotifiedSince] = since
@@ -615,8 +625,11 @@ func TestUnanswered(t *testing.T) {
 		vis := makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")
 		vis["focus-events"], vis["window_active"], vis["pane_active"] = "1", "1", "1"
 		c, byID := fakeCluster([]fakePane{vis}, clientView{Session: "app-w", Flags: "attached,focused"})
-		if err := Unanswered(c, "%3", "1000", "Unanswered (3m): x", ""); err != nil {
-			t.Fatal(err)
+		if err := Unanswered(c, "%3", "1000", "Unanswered (3m): x", ""); !errors.Is(err, ErrInView) {
+			t.Fatalf("in view: %v, want ErrInView", err)
+		}
+		if err := Failed(c, "%3", "x", ""); !errors.Is(err, ErrInView) {
+			t.Fatalf("failure in view: %v, want ErrInView", err)
 		}
 		if len(*sent) != 0 || byID["%3"][OptNotifiedSince] != "" {
 			t.Errorf("visible pane notified=%d mark=%q, want 0 and empty", len(*sent), byID["%3"][OptNotifiedSince])
@@ -658,18 +671,23 @@ func TestRunHoldsWithTimer(t *testing.T) {
 		w["focus-events"], w["window_active"], w["pane_active"] = "1", "1", "1"
 		return fakeCluster([]fakePane{makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""), w}, clientView{Session: "app-w", Flags: "focused"})
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		event string
 		want  []string // in the timer's job; none: no timer
 	}{
 		{`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"hi"}`,
-			[]string{"180 ", "'" + UnansweredCmd + "'", "'--prompts=7' '--session=s-1' '%3' '1000'", "'TMUX=/tmp/tmux-1/s,42,0'"}},
+			[]string{"180 env 'TMUX=#{socket_path},#{pid},0' 'PATH=", "'__CFBundleIdentifier=com.test.term' '" + exe + "' '" + UnansweredCmd + "'",
+				"'--prompts=7' '--session=s-1' '--failed=' '%3' '1000'"}},
 		{`{"hook_event_name":"StopFailure","error":"it's #1"}`, []string{`'--failed=it'"'"'s ##1' '%3' '1000'`}},
 		{`{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"hi"}`, nil},
 	} {
 		sent := captureSend(t)
 		c, byID := cluster()
-		if err := Run(c, "%3", []byte(tt.event), ""); err != nil {
+		if err := Run(c, "%3", []byte(tt.event), "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
 		job := byID["%3"]["timer"]
@@ -696,5 +714,20 @@ func TestRunTimerFailsNotifies(t *testing.T) {
 	})
 	if err := Run(c, "%3", []byte(`{"hook_event_name":"Notification","message":"hi"}`), ""); !errors.Is(err, boom) || len(*sent) != 1 {
 		t.Errorf("Run = %v, sent %q; want the error and one notification", err, *sent)
+	}
+}
+
+func TestRunWithoutNotifier(t *testing.T) {
+	sent := captureSend(t)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	send = startNotifier
+	c, byID := fakeCluster([]fakePane{makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""), makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")})
+	err := Run(c, "%3", []byte(`{"hook_event_name":"StopFailure","error":"x"}`), "")
+	if err == nil || !strings.Contains(err.Error(), "not in PATH") || byID["%3"]["timer"] != "" || len(*sent) != 0 {
+		t.Errorf("Run = %v, timer %q; want the hook to report the missing notifier", err, byID["%3"]["timer"])
 	}
 }

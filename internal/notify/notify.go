@@ -21,7 +21,7 @@ import (
 )
 
 // OptNotifiedSince is the pane option holding the @agent_since of the decision that already notified,
-// so the boss watch loop's unanswered fallback notifies at most once across rounds and dev restarts.
+// so the fallback (the timer's and the boss watch loop's) notifies at most once, also across dev restarts.
 const OptNotifiedSince = "@dev_notify_since"
 
 // AnswerLimit is how long a held back prompt or failure waits for the boss above before its own session notifies.
@@ -29,6 +29,16 @@ const AnswerLimit = 3 * time.Minute
 
 // UnansweredCmd is the hidden dev command a held back notification's timer runs.
 const UnansweredCmd = "notify-unanswered"
+
+// ErrInView is a fallback notification not sent as the user looks at its pane: it is due once they look away.
+var ErrInView = errors.New("notify: the pane is in view")
+
+// Held is a notification held back for the boss above, as its timer gives it back.
+type Held struct {
+	Pane, Since      string
+	Failed           string // a failure's text, "" for a decision
+	Prompts, Session string // @agent_prompts and @agent_session then
+}
 
 // event is the part of a Claude, Codex, Grok or agy hook's stdin that notifications use.
 type event struct {
@@ -128,7 +138,7 @@ func visible(p paneView, clients []clientView) bool {
 }
 
 // parentRuns reports whether p's session has a running boss above it (@dev_started_by) with its inbox on
-// and a live agent pane. Workers started outside tmux (@dev_started_outside) are left to that coordinator.
+// and a live agent pane; false for a worker started outside tmux (@dev_started_outside), which notifies itself.
 func parentRuns(c *tmux.Client, p paneView) (bool, error) {
 	if p.StartedBy == "" || p.Outside != "" {
 		return false, nil
@@ -176,19 +186,31 @@ func hold(c *tmux.Client, pane string, p paneView, e event, n note, bundleID str
 	if e.Type == agent.IdlePrompt {
 		return true, nil // a finished turn's reminder: nothing to answer
 	}
+	// Reported now, by the hook: the timer's errors show nowhere
+	if _, err := exec.LookPath(notifier); err != nil {
+		return false, nil
+	}
+	h := Held{Pane: pane, Since: p.Since, Prompts: p.Prompts, Session: p.Conversation}
+	if e.Name == "StopFailure" {
+		h.Failed = n.Message
+	}
+	err = Later(c, h, AnswerLimit, bundleID)
+	return err == nil, err
+}
+
+// Later sets a timer that checks on h after d (UnansweredCmd): one of the tmux server's, which outlives the boss
+// above, its watch loop and this dev.
+func Later(c *tmux.Client, h Held, d time.Duration, bundleID string) error {
 	exe, err := os.Executable()
 	if err != nil {
-		return false, fmt.Errorf("notify: %w", err)
+		return fmt.Errorf("notify: %w", err)
 	}
-	words := []string{"env", "PATH=" + os.Getenv("PATH"), "TMUX=" + p.Socket + "," + p.ServerPID + ",0", "__CFBundleIdentifier=" + bundleID,
-		exe, UnansweredCmd, "--prompts=" + p.Prompts, "--session=" + p.Conversation}
-	if e.Name == "StopFailure" {
-		words = append(words, "--failed="+n.Message)
-	}
-	// A timer of the tmux server: it outlives the boss above, its watch loop and this dev. Its output would open over the pane
-	job := tmux.ShellJoin(append(words, pane, p.Since)...) + " >/dev/null 2>&1 || :"
-	_, err = c.Run("run-shell", "-b", "-d", strconv.Itoa(int(AnswerLimit/time.Second)), "-t", pane, strings.ReplaceAll(job, "#", "##"))
-	return err == nil, err
+	job := tmux.ShellJoin("PATH="+os.Getenv("PATH"), "__CFBundleIdentifier="+bundleID, exe, UnansweredCmd,
+		"--prompts="+h.Prompts, "--session="+h.Session, "--failed="+h.Failed, h.Pane, h.Since)
+	// run-shell expands formats, and would open the job's output over the pane
+	_, err = c.Run("run-shell", "-b", "-d", strconv.Itoa(int(d/time.Second)), "-t", h.Pane,
+		"env 'TMUX=#{socket_path},#{pid},0' "+strings.ReplaceAll(job, "#", "##")+" >/dev/null 2>&1 || :")
+	return err
 }
 
 // Run notifies for the Claude, Codex, Grok or agy hook event in input; bundleID is the click's fallback for @dev_notify_activate.
@@ -225,8 +247,8 @@ func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	return errors.Join(holdErr, markNotified(c, pane, since))
 }
 
-// Unanswered sends the fallback notification for the decision open on pane since since (@agent_since), at most once
-// (OptNotifiedSince); none when @dev_notify is off, the pane is in view or it moved on.
+// Unanswered sends the fallback notification for the decision open on pane in the stretch since (@agent_since), at
+// most once (OptNotifiedSince); none when @dev_notify is off or the pane moved on, ErrInView with it in view.
 func Unanswered(c *tmux.Client, pane, since, message, bundleID string) error {
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
@@ -239,20 +261,20 @@ func Unanswered(c *tmux.Client, pane, since, message, bundleID string) error {
 	}
 	// Claimed in one tmux command: the timer and the watch loops may come at once
 	out, err := c.Run("if-shell", "-F", "-t", pane,
-		"#{&&:#{==:#{@agent_state},"+agent.Waiting+"},#{&&:#{==:#{@agent_since},"+since+"},#{!=:#{"+OptNotifiedSince+"},"+since+"}}}",
+		"#{&&:#{==:#{@agent_since},"+since+"},#{!=:#{"+OptNotifiedSince+"},"+since+"}}",
 		"set-option -p -t "+pane+" "+OptNotifiedSince+" "+since+" ; display-message -p claimed")
 	if err != nil || strings.TrimSpace(out) != "claimed" {
 		return err
 	}
 	if err := send(args); err != nil {
-		// Given back: the next watch round tries again
+		// Given back: the timer or the next watch round tries again
 		_, uerr := c.Run("set-option", "-pu", "-t", pane, OptNotifiedSince)
 		return errors.Join(err, uerr)
 	}
 	return nil
 }
 
-// Failed sends the fallback notification for a failure on pane that was held back.
+// Failed sends the fallback notification for a failure on pane that was held back; ErrInView with it in view.
 func Failed(c *tmux.Client, pane, message, bundleID string) error {
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
@@ -276,7 +298,7 @@ func markNotified(c *tmux.Client, pane, since string) error {
 }
 
 // buildArgs returns the terminal-notifier arguments for n on pane (and its @agent_since), or ok=false when
-// @dev_notify is off, held (nil: never) takes it, or the pane is in view. A click runs tmuxBin to switch to the pane and
+// @dev_notify is off, held takes it, or the pane is in view (ErrInView for a fallback: held nil). A click runs tmuxBin to switch to the pane and
 // raises the app @dev_notify_activate names, else bundleID, if any.
 func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, held func(paneView) bool) (args []string, since string, ok bool, err error) {
 	out, err := c.Run("display", "-p", "-t", pane, tmux.Format[paneView](), ";", "list-clients", "-F", tmux.Format[clientView]())
@@ -301,7 +323,13 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 		return nil, "", false, fmt.Errorf("notify: @dev_notify is %q, want on or off", p.Notify)
 	}
 	// Held before the view check: the user may look away from an open prompt
-	if held != nil && held(p) || visible(p, clients) {
+	if held != nil && held(p) {
+		return nil, "", false, nil
+	}
+	if visible(p, clients) {
+		if held == nil {
+			return nil, "", false, ErrInView
+		}
 		return nil, "", false, nil
 	}
 	args = []string{"-title", clean(p.Session), "-subtitle", n.Subtitle, "-message", n.Message, "-group", "dev-" + p.ServerPID + "-" + pane,
@@ -315,13 +343,15 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 	return args, p.Since, true, nil
 }
 
+const notifier = "terminal-notifier"
+
 // send starts terminal-notifier; tests may replace it.
 var send = startNotifier
 
 // startNotifier starts terminal-notifier without waiting for it: stdio is /dev/null (nothing holds the hook's
 // pipes) and its own process group keeps it out of signals sent to the hook's group.
 func startNotifier(args []string) error {
-	bin, err := exec.LookPath("terminal-notifier")
+	bin, err := exec.LookPath(notifier)
 	if err != nil {
 		return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
 	}
