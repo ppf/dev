@@ -609,6 +609,25 @@ agy = ["gemini-4-hydrogen"]
 	}
 }
 
+// No tmux server, and one up with no session, have no Codex workers; any other tmux error is returned.
+func TestReadCodexCapNoSessions(t *testing.T) {
+	origList := listRunningAgents
+	t.Cleanup(func() { listRunningAgents = origList })
+	for stderr, ok := range map[string]bool{
+		"no server running on /tmp/tmux-0/default": true,
+		"no current target":                        true,
+		"server exited unexpectedly":               false,
+	} {
+		listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+			return nil, &tmux.Error{Args: []string{"list-panes", "-a"}, Stderr: stderr, Err: errors.New("exit status 1")}
+		}
+		got, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "")
+		if (err == nil) != ok || ok && (got == nil || got.MaxWorkers != 3 || len(got.Workers) != 0) {
+			t.Errorf("readCodexCap on %q = %+v, %v; want the cap with no workers: %v", stderr, got, err, ok)
+		}
+	}
+}
+
 // A closed boss's threads are listed while active in the last 24 h, the others counted.
 func TestPrintLeft(t *testing.T) {
 	now := time.Now()
