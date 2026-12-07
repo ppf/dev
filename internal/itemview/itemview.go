@@ -553,8 +553,8 @@ func (m Model) block(in int, now time.Time) []string {
 		return append([]string{rule(m.assignee(), sidebar.Green+"doing"+reset+sidebar.Muted+" · "+since+reset)}, append(row("now", cmp.Or(it.Doing.Text, "on it")), end)...)
 	case it.Parked:
 		right := sidebar.Muted + sidebar.StatusParked + reset
-		if it.Added != 0 {
-			right += sidebar.Muted + " · added " + sidebar.AgeSpan(now.Sub(time.Unix(it.Added, 0))) + " ago" + reset
+		if added := cmp.Or(it.Created, it.Added); added != 0 {
+			right += sidebar.Muted + " · added " + sidebar.AgeSpan(now.Sub(time.Unix(added, 0))) + " ago" + reset
 		}
 		return append([]string{rule(m.assignee(), right)}, append(row("now", "no one on it: "+sidebar.ParkedLine(m.assignee())), end)...)
 	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "":
@@ -717,8 +717,8 @@ func (m Model) top(w int, now time.Time) string {
 	it := m.it
 	title := " " + project(it.Boss) + " #" + strconv.Itoa(it.ID) + " · " + columnTitle(it.Column) + " "
 	age := ""
-	if it.Added != 0 {
-		age = " " + sidebar.AgeSpan(now.Sub(time.Unix(it.Added, 0))) + " "
+	if added := cmp.Or(it.Created, it.Added); added != 0 {
+		age = " " + sidebar.AgeSpan(now.Sub(time.Unix(added, 0))) + " "
 	}
 	title = ansi.Truncate(title, max(0, w-6-ansi.StringWidth(age)), "…")
 	fill := max(0, w-4-ansi.StringWidth(title)-ansi.StringWidth(age))
@@ -815,8 +815,8 @@ func (m Model) facts(in int, now time.Time) []string {
 		facts = append(facts, [2]string{"status", sidebar.StatusColours[it.Status] + status + reset})
 	}
 	facts = append(facts, [2]string{"link", cmp.Or(it.Link, "—")}, [2]string{"list", list})
-	if it.Added != 0 {
-		added := time.Unix(it.Added, 0)
+	if stamp := cmp.Or(it.Created, it.Added); stamp != 0 {
+		added := time.Unix(stamp, 0)
 		facts = append(facts, [2]string{"added", clock(added, now) + " (" + sidebar.AgeSpan(now.Sub(added)) + " ago)"})
 	}
 	doing := it.Now

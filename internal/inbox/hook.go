@@ -21,6 +21,29 @@ import (
 	"github.com/ppf/dev/internal/wait"
 )
 
+func clearEarlierPicks(c *tmux.Client, marks []Asking, picks []agent.Pick) error {
+	var errs error
+	for _, m := range marks {
+		// asking prints the project prefix, which can also be another project's session name.
+		question := fmt.Sprintf("%s #%d: %s", strings.TrimPrefix(m.Boss, "boss-"), m.ID, m.Text)
+		if !slices.ContainsFunc(picks, func(p agent.Pick) bool {
+			return p.Answer != "" && FirstLine(p.Question) == question
+		}) {
+			continue
+		}
+		pane, err := control.BossPane(c, m.Boss)
+		if err == nil {
+			var s todo.Store
+			s, err = todo.ForPane(c, pane)
+			if err == nil {
+				err = s.ClearEarlier(todo.Shown{ID: m.ID, Text: m.Text, Added: m.Added})
+			}
+		}
+		errs = errors.Join(errs, err)
+	}
+	return errs
+}
+
 // bossEvent is the part of the coordinator's own hook input BossHook reads.
 type bossEvent struct {
 	Name       string          `json:"hook_event_name"`
@@ -87,10 +110,11 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 			return "", false, err
 		}
 		now := time.Now()
+		marks, markErr := b.Box.Asking(now)
 		if err := b.Box.Picked(picks, now); err != nil {
 			return "", false, err
 		}
-		return "", false, recordHandOn(c, picks, now)
+		return "", false, errors.Join(markErr, clearEarlierPicks(c, marks, picks), recordHandOn(c, picks, now))
 	}
 	if e.Name != "Stop" && e.Name != "UserPromptSubmit" || e.StopActive {
 		return "", false, nil

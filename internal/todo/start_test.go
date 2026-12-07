@@ -236,7 +236,7 @@ func TestStartLines(t *testing.T) {
 	}}
 	got := l.startReminder(false, "1m ago", nil, now)
 	for _, want := range []string{
-		"\n1. mine (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>)",
+		"\n1. mine (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo doing <n>)",
 		"\n2. parked (yours to do, --on boss) (the user asked to start it: do it yourself, dev todo doing <n> takes the start, or start a worker on it and link it with --replaces <n> --on <worker>)",
 		"\n3. lost (on gone, session gone) (the user asked to start it: start a fresh worker on it and link it with --replaces <n> --on <worker>)",
 		"\n4. runs (on busy) (the user asked to start it: see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)",

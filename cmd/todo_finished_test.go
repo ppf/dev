@@ -129,6 +129,25 @@ func TestTodoClosedBossList(t *testing.T) {
 	if got := run(t, "", "todo", "--boss", "boss-shut", "--json"); !strings.Contains(got, `"text": "Left open"`) || !strings.Contains(got, `"status": "boss closed"`) {
 		t.Errorf("JSON: %q, want its item with status boss closed", got)
 	}
+	if err := s.Done([]int{1}, time.Now().Add(-30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("read finished list", func(t *testing.T) {
+		for _, flags := range [][]string{nil, {"--json"}} {
+			if got := run(t, "", append([]string{"todo", "--boss", "boss-shut"}, flags...)...); !strings.Contains(got, "Left open") {
+				t.Errorf("closed list with only finished items (%v): %q", flags, got)
+			}
+		}
+	})
+	t.Run("add to closed list", func(t *testing.T) {
+		_, stderr, err := execute(t, "", "todo", "add", "--boss", "boss-shut", "Added while closed", "--no-details")
+		if err != nil || !strings.Contains(stderr, "boss-shut is closed") {
+			t.Fatalf("add to closed boss: %q, %v", stderr, err)
+		}
+		if got := run(t, "", "todo", "--boss", "boss-shut"); !strings.Contains(got, "Added while closed") {
+			t.Errorf("closed list missing added item: %q", got)
+		}
+	})
 	if _, _, err := execute(t, "", "todo", "--boss", "boss-nobody"); err == nil {
 		t.Error("a boss that never was: want the error")
 	}

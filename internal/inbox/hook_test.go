@@ -787,3 +787,56 @@ func TestWorkerHookUnstartedRateLimit(t *testing.T) {
 		t.Errorf("selector log = %q", got)
 	}
 }
+
+func TestBossHookClearsEarlierOnlyOnPick(t *testing.T) {
+	for _, answer := range []string{"", LeaveOpen, "Yes"} {
+		t.Run(answer, func(t *testing.T) {
+			base := namedTmux(t, Manager, "1")
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "display-message" {
+					switch args[3] {
+					case tmux.SessionTarget("boss-app"):
+						return "%3\t1\n", nil
+					case "%3":
+						return tmux.FormatRow("/tmp/tmux-1/default", "boss-app", "1", "$3", "1700000000"), nil
+					}
+				}
+				return base.Run(args...)
+			})
+			s, err := todo.ForPane(c, "%3")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().Add(-time.Minute)
+			id, err := s.Add(todo.Item{Text: "First?", Options: []string{"Yes"}}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := now.Add(5 * time.Second)
+			if _, err := s.ReplaceAsk(id, todo.Item{Text: "Current?"}, current); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AnswerPick(id, "First?", "Yes", "Yes", todo.ViaManager, now.Unix()+1, current); !errors.As(err, new(todo.Rewritten)) {
+				t.Fatalf("setup earlier pick: %v", err)
+			}
+			b, _, err := Coordinator(c, "%1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.Box.SetAsking([]Asking{{Boss: "boss-app", ID: id, Text: "Current?", At: current.Unix(), Added: current.Unix()}}); err != nil {
+				t.Fatal(err)
+			}
+			input := `{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"app #1: Current?"}]`
+			if answer != "" {
+				input += `,"answers":{"app #1: Current?":` + quote(answer) + `}`
+			}
+			if _, _, err := BossHook(c, "%1", []byte(input+`}}`), noHint); err != nil {
+				t.Fatal(err)
+			}
+			l, err := s.Read(time.Now())
+			if err != nil || l.Items[0].Done || (l.Items[0].Earlier == nil) != (answer != "") {
+				t.Fatalf("answer %q: want it open, clearing Earlier only on a pick: %+v, %v", answer, l.Items, err)
+			}
+		})
+	}
+}

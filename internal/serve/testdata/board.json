@@ -49,6 +49,7 @@
             "~/memo.md"
           ],
           "added": 1700000000,
+          "created": 1700000000,
           "status": "decide",
           "column": "todo",
           "assignee": {
@@ -64,6 +65,7 @@
           "until": 1700086400,
           "details": "Sections 2 and 3 only.\n\n- mark open questions in ~/plan.md",
           "added": 1700000000,
+          "created": 1700000000,
           "status": "yours",
           "column": "todo",
           "assignee": {
@@ -89,6 +91,7 @@
             }
           ],
           "added": 1700000000,
+          "created": 1700000000,
           "status": "decide",
           "for": 6,
           "column": "todo",
@@ -101,6 +104,7 @@
           "id": 9,
           "text": "Re-run CI?",
           "done": true,
+          "done_at": 1700000000,
           "options": [
             "Re-run (Recommended)",
             "Look first"
@@ -137,6 +141,7 @@
           "on": "alice",
           "done": false,
           "added": 1700000000,
+          "created": 1700000000,
           "status": "waiting",
           "status_on": "alice",
           "column": "waiting",
@@ -153,6 +158,7 @@
           "on": "a-fix",
           "done": false,
           "added": 1700000000,
+          "created": 1700000000,
           "status": "working",
           "status_on": "a-fix",
           "now": "Test ~/src/login.go in ~",
@@ -170,6 +176,7 @@
           "on": "a-ask",
           "done": false,
           "added": 1700000000,
+          "created": 1700000000,
           "status": "asks",
           "status_on": "a-ask",
           "now": "A or B?",
@@ -187,6 +194,7 @@
           "on": "boss",
           "done": false,
           "added": 1700000000,
+          "created": 1700000000,
           "status": "parked",
           "status_on": "boss-a",
           "waits_on": {

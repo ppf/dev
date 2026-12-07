@@ -1347,3 +1347,109 @@ func TestChangedAskKeepsEarlierPick(t *testing.T) {
 		t.Errorf("❌ reopened: %+v, %v, want no earlier pick", re, err)
 	}
 }
+
+func TestReplacedAddedStamp(t *testing.T) {
+	at := time.Date(2026, 11, 26, 12, 34, 59, 0, time.Local)
+	for _, delay := range []time.Duration{0, time.Hour} {
+		s := store(t)
+		id, err := s.Add(Item{Text: "first", Details: "details"}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := at.Add(delay)
+		for _, title := range []string{"second", "third"} {
+			if err := s.Replace(id, Item{Text: title}, now); err != nil {
+				t.Fatal(err)
+			}
+			l := read(t, s, now)
+			if got := l.startReminder(false, "just now", nil, now); !strings.Contains(got, title+" (added 2026-11-26 12:34)") {
+				t.Errorf("delay %v: got %q", delay, got)
+			}
+		}
+	}
+}
+
+func TestReplaceAskRenamed(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	id, err := s.Add(Item{Text: "Review (2 of 5)?", Options: []string{"Yes"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		text string
+		want bool
+	}{{"Review (3 of 5)?", false}, {"Send it?", true}} {
+		got, err := s.ReplaceAsk(id, Item{Text: tt.text}, now)
+		if err != nil || got != tt.want {
+			t.Errorf("replace %q: renamed %v, %v, want %v", tt.text, got, err, tt.want)
+		}
+	}
+}
+
+func TestRewrittenAskReusedNumber(t *testing.T) {
+	for _, prior := range []string{"clear", "answer"} {
+		t.Run(prior, func(t *testing.T) {
+			s := store(t)
+			now := time.Unix(1700000000, 0)
+			original := Item{Text: "Ship?", Options: []string{"Yes"}}
+			id, err := s.Add(original, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			picked := now.Add(time.Second)
+			now = now.Add(time.Minute)
+			if prior == "answer" {
+				if _, err := s.Answer(id, original.Text, "Yes", 0, now); err != nil {
+					t.Fatal(err)
+				}
+				now = now.Add(time.Minute)
+			} else if err := s.Clear(now); err != nil {
+				t.Fatal(err)
+			}
+			reused, err := s.Add(original, now)
+			if err != nil || reused != id {
+				t.Fatalf("re-add got item %d, %v; want %d", reused, err, id)
+			}
+			if prior == "answer" {
+				picked = now.Add(time.Second)
+			}
+			now = now.Add(2 * time.Second)
+			if _, err := s.ReplaceAsk(id, Item{Text: "Ship tomorrow?"}, now); err != nil {
+				t.Fatal(err)
+			}
+			_, err = s.AnswerPick(id, original.Text, "Yes", "Yes", ViaManager, picked.Unix(), now)
+			got := read(t, s, now).Items[0].Earlier
+			if prior == "answer" {
+				if !errors.As(err, new(Rewritten)) || got == nil || got.Pick != "Yes" {
+					t.Fatalf("new pick: %v, saved %+v", err, got)
+				}
+			} else if err == nil || errors.As(err, new(Rewritten)) || got != nil {
+				t.Fatalf("stale pick: %v, saved %+v", err, got)
+			}
+		})
+	}
+}
+
+func TestRewrittenRefusalReportsOnlySavedPick(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1700000000, 0)
+	id, err := s.Add(Item{Text: "Ship?", Options: []string{"Yes"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := now.Add(time.Minute)
+	if _, err := s.ReplaceAsk(id, Item{Text: "Ship tomorrow?"}, rewritten); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(s.path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.AnswerPick(id, "Ship?", "Yes", "Yes", ViaManager, now.Unix()+1, rewritten)
+	if !errors.As(err, new(*os.PathError)) || errors.As(err, new(Rewritten)) {
+		t.Fatalf("want write error without a claim that the pick was saved: %v", err)
+	}
+	if got := read(t, s, rewritten).Items[0].Earlier; got != nil {
+		t.Fatalf("unexpected saved pick: %+v", got)
+	}
+}

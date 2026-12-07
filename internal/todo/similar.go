@@ -1,6 +1,8 @@
 package todo
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -52,11 +54,17 @@ func timeColons(s string) string {
 	return string(r)
 }
 
+var referenceNumber = regexp.MustCompile(`#[0-9]+\b`)
+
 // Similar reports whether questions a and b likely ask the same decision: the same text, or 3 topic words or more in
 // common, 2 of them with a letter (a shared date, time or number names no decision), a third of the shorter one's at least.
 func Similar(a, b string) bool {
 	if strings.EqualFold(strings.Join(strings.Fields(a), " "), strings.Join(strings.Fields(b), " ")) {
 		return true
+	}
+	ra, rb := referenceNumber.FindAllString(a, -1), referenceNumber.FindAllString(b, -1)
+	if len(ra) > 0 && len(rb) > 0 && !slices.ContainsFunc(ra, func(n string) bool { return slices.Contains(rb, n) }) {
+		return false
 	}
 	wa, wb := topicWords(a), topicWords(b)
 	shared, named := 0, 0

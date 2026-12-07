@@ -530,7 +530,7 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 			notes = slices.Delete(slices.Clone(notes), theirs, theirs+1)
 		}
 	}
-	if n := len(dst.Notes) + len(notes); n > MaxNotes {
+	if n := countedNotes(dst.Notes) + countedNotes(notes); n > MaxNotes {
 		return Refused{fmt.Errorf("taking %s makes %d notes, at most %d: drop %d here first (dev todo note drop <n>); nothing moved",
 			from.Name(), n, MaxNotes, n-MaxNotes)}
 	}

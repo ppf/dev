@@ -561,8 +561,10 @@ func TestTakeOverMergeNoteCap(t *testing.T) {
 		}
 	}
 	for _, s := range []Store{from, to} {
-		if err := s.DropNote(1, now); err != nil {
-			t.Fatal(err)
+		if s == from {
+			if err := s.DropNote(1, now); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if _, err := s.AddNote(Note{Kind: NoteState, Text: s.Name()}, now); err != nil {
 			t.Fatal(err)
@@ -841,5 +843,42 @@ func TestCandidatesIgnoreLegacyT3(t *testing.T) {
 	}
 	if len(cands) != 1 || cands[0].List != "local_5f1c2d90" {
 		t.Errorf("candidates = %+v, want only the own list", cands)
+	}
+}
+
+func TestTakeOverDoneNoteEviction(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	now := time.Unix(1800000000, 0)
+	from, to := deskStore(t, "local_aaaaaaaa"), deskStore(t, "local_bbbbbbbb")
+	if err := from.Set([]string{"source"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := from.AddNote(Note{Kind: NoteSaid, Text: "old source note", Item: 1}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := from.Done([]int{1}, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if err := to.Set([]string{"destination"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := to.AddNote(Note{Kind: NoteSaid, Text: "newer destination note", Item: 1}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := to.Done([]int{1}, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := 2; i < MaxNotes; i++ {
+		if _, err := to.AddNote(Note{Kind: NoteRisk, Text: "keep"}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := to.TakeOver(from, now); err != nil {
+		t.Fatal(err)
+	}
+	_, dropped, err := to.AddNoteDropping(Note{Kind: NoteRisk, Text: "new"}, now)
+	if err != nil || dropped == nil || dropped.Text != "old source note" {
+		t.Fatalf("dropped %+v, %v; want taken-over note", dropped, err)
 	}
 }
