@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,29 +32,56 @@ func TestAgentCommand(t *testing.T) {
 			[]string{"claude", "--model", "sonnet", "--effort", "medium", "--settings", `{"remoteControlAtStartup":false}`}},
 		{"effort alone", false, agent.Start{Effort: "low"}, []string{"claude", "--effort", "low", "--remote-control=dev-x"}},
 	} {
-		got, err := agentCommand("claude", "dev-x", tt.worker, tt.start)
+		got, err := agentCommand("claude", "dev-x", "", tt.worker, tt.start)
 		if want := "DEV_AGENT=claude " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
 			t.Errorf("%s: claude = %q, %v; want %q", tt.name, got, err, want)
 		}
 	}
+	plain := t.TempDir()
 	codex := "DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
-	if got, _ := agentCommand("codex", "dev-x", false, agent.Start{}); got != codex {
+	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{}); got != codex {
 		t.Errorf("codex = %q, want it with the marker alone", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", true, agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "DEV_AGENT=agy "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high") {
+	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "DEV_AGENT=agy "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high") {
 		t.Errorf("agy = %q, want it with its model and effort", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", true, agent.Start{}); got != "DEV_AGENT=agy "+tmux.ShellJoin("agy") {
+	if got, _ := agentCommand("agy", "dev-x", plain, true, agent.Start{}); got != "DEV_AGENT=agy "+tmux.ShellJoin("agy") {
 		t.Errorf("agy without a model or effort = %q, want it bare", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", true, agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'" {
+	if got, _ := agentCommand("codex", "dev-x", plain, true, agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'" {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", false, agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'" {
+	if got, _ := agentCommand("codex", "dev-x", plain, false, agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'" {
 		t.Errorf("codex with an effort = %q", got)
 	}
-	if got, _ := agentCommand("grok", "dev-x", false, agent.Start{Model: "m"}); got != "DEV_AGENT=grok grok" {
+	if got, _ := agentCommand("grok", "dev-x", plain, false, agent.Start{Model: "m"}); got != "DEV_AGENT=grok grok" {
 		t.Errorf("grok = %q, want it as is", got)
+	}
+
+	// A Codex worker commits in its worktree: the repository's git directory and the worktree's own are writable
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, "wt")
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"}, {"worktree", "add", "-q", wt}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git := filepath.Join(repo, ".git")
+	for _, tt := range []struct {
+		dir    string
+		worker bool
+		want   string
+	}{
+		{wt, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `", "` + git + `/worktrees/wt"]'`},
+		{repo, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
+		{wt, false, ""},
+	} {
+		if got, err := agentCommand("codex", "dev-x", tt.dir, tt.worker, agent.Start{}); err != nil || got != codex+tt.want {
+			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
+		}
 	}
 }
 
@@ -211,7 +241,7 @@ func TestWorktreeFailureShownOnce(t *testing.T) {
 }
 
 // A session that exists by now (another start made it meanwhile) keeps its claude: another model or effort for
-// it is refused, not dropped.
+// it is refused, not dropped. A start that marks its session as a worker refuses it at once, unmarked.
 func TestRunExistingSessionRefusesStart(t *testing.T) {
 	t.Setenv("TMUX", "")
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -231,5 +261,27 @@ func TestRunExistingSessionRefusesStart(t *testing.T) {
 	opts.Start = agent.Start{Effort: "low"}
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was started with --effort medium, not low") {
 		t.Errorf("reused with another effort = %v, want it refused", err)
+	}
+	opts.Start = agent.Start{}
+	opts.Mark = func(string) error { t.Error("marked a session Run didn't make"); return nil }
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
+		t.Errorf("a worker's start that finds a session = %v, want it refused", err)
+	}
+}
+
+// A new session that can't be marked is closed before its agent starts: the start run again makes it anew.
+func TestRunClosesUnmarkedSession(t *testing.T) {
+	t.Setenv("TMUX", "")
+	var calls []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, args[0])
+		if args[0] == "has-session" {
+			return "", &exec.ExitError{}
+		}
+		return "", nil
+	})
+	err := Run(c, Options{Path: "/p", Name: "x", Detach: true, Mark: func(string) error { return errors.New("no mark") }}, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "no mark") || calls[len(calls)-1] != "kill-session" || slices.Contains(calls, "send-keys") {
+		t.Errorf("Run = %v after %q, want the mark's error and the session closed with no agent started", err, calls)
 	}
 }

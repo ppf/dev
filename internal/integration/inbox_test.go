@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -747,6 +749,90 @@ func TestBossInboxRateLimitResume(t *testing.T) {
 	check(t, "no resume after 3", s.T("show-option", "-pqv", "-t", worker["w"], "@dev_resume_at"), "")
 	check(t, "its note says so", s.T("show-option", "-pqv", "-t", worker["w"], "@dev_boss_note"),
 		"failed: rate_limit: You've hit your session limit · resets "+reset.Format("3:04pm")+"; resumed 3 times in a row, not resuming it again")
+}
+
+// A Codex worker its usage limit stopped runs no hook: Watch takes it off working, also with a stuck note on its pane or
+// once another command recorded it idle first, and tells its boss once. The same screen prompted again stays working.
+func TestBossInboxCodexLimit(t *testing.T) {
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir) // Watch runs in this process
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	t.Setenv("CODEX_HOME", filepath.Join(tmp, "codex"))
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+stateDir)
+	s.T("new-session", "-d", "-s", "boss", "sleep 600")
+	s.T("set-option", "-t", "=boss:", "@dev_herd", "1")
+	boss := s.T("display", "-t", "=boss:", "-p", "#{pane_id}")
+	// A busy coordinator: notes wait in the inbox
+	for k, v := range map[string]string{"@agent_state": "working", "@agent_cmd": "sleep", "@agent_since": "1", "@agent_prompts": "1"} {
+		s.T("set-option", "-p", "-t", boss, k, v)
+	}
+	raw, err := os.ReadFile(filepath.Join(checkout, "internal/screen/testdata/codex-limit-model-changed.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := string(raw)
+	codex := sleeper(t, "codex")
+	past := strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+	worker := func(name, screen, state, note string) string {
+		t.Helper()
+		s.T("new-session", "-d", "-x", "130", "-y", "40", "-s", name, codex)
+		s.T("set-option", "-t", "="+name+":", "@dev_started_by", "boss")
+		pane := s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
+		waitFor(t, name+" runs codex", func() bool { return s.T("display", "-t", pane, "-p", "#{pane_current_command}") == "codex" })
+		for k, v := range map[string]string{"@agent_state": state, "@agent_cmd": "codex", "@agent_since": past, "@agent_active": past, "@agent_prompts": "1", inbox.OptNote: note} {
+			s.T("set-option", "-p", "-t", pane, k, v)
+		}
+		writeFile(t, s.T("display", "-t", pane, "-p", "#{pane_tty}"), "\x1b[2J\x1b[H"+screen)
+		waitFor(t, name+" drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", pane), "Ask Codex") })
+		return pane
+	}
+	panes := []string{
+		worker("working", limit, "working", "stuck: no progress for 57m"),
+		worker("settled", limit, "idle", "needs a decision: allow Bash: echo hi"),
+		worker("again", strings.Replace(limit, "• Model changed to gpt-6.2-sol medium", "› continue", 1), "working", ""),
+	}
+	b, ok, err := inbox.Here(s.tmux, boss)
+	if !ok || err != nil {
+		t.Fatalf("❌ no boss inbox: %v", err)
+	}
+	watch := func() []string {
+		t.Helper()
+		if err := inbox.Watch(s.tmux, control.RealClock, boss); err != nil {
+			t.Fatal(err)
+		}
+		bt, err := b.Box.Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, n := range bt.Notes {
+			got = append(got, n.Worker+" "+n.Kind)
+			if !strings.Contains(n.Text, "Codex usage limit, resets ") || !strings.Contains(n.Text, "next: claude") {
+				t.Errorf("❌ %s's note: %q", n.Worker, n.Text)
+			}
+		}
+		slices.Sort(got)
+		return got
+	}
+	check(t, "notes", strings.Join(watch(), ", "), "settled failed, working failed")
+	check(t, "told once", strings.Join(watch(), ", "), "")
+	var states []string
+	for _, p := range panes {
+		states = append(states, s.T("show-option", "-pqv", "-t", p, "@agent_state"))
+	}
+	check(t, "states", strings.Join(states, " "), "idle idle working")
+	logged, _ := os.ReadFile(filepath.Join(stateDir, "dev", "selector.jsonl"))
+	check(t, "limits in the selector log", strconv.Itoa(strings.Count(string(logged), `"event":"rate_limit"`)), "2")
+
+	// Another limit with no prompt counted since
+	later := regexp.MustCompile(`\d+:\d\d [AP]M`).ReplaceAllString(limit, "4:44 AM")
+	if later == limit {
+		t.Fatal("❌ no reset time in the screen")
+	}
+	writeFile(t, s.T("display", "-t", panes[1], "-p", "#{pane_tty}"), "\x1b[2J\x1b[H"+later)
+	waitFor(t, "the later limit drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", panes[1]), "4:44 AM") })
+	check(t, "another limit", strings.Join(watch(), ", "), "settled failed")
 }
 
 // A coordinator whose hooks recorded Claude's messaging socket and a prompting permission mode gets its notes

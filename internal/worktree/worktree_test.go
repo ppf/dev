@@ -472,9 +472,9 @@ func TestMerged(t *testing.T) {
 	}
 	merged := func(name string, want bool) {
 		t.Helper()
-		base, err := FetchDefault(root)
-		if err != nil || base != "origin/main" {
-			t.Fatalf("FetchDefault = %q, %v; want origin/main", base, err)
+		base, origin, err := FetchDefault(root)
+		if err != nil || base != "origin/main" || !origin {
+			t.Fatalf("FetchDefault = %q, %v, %v; want origin/main", base, origin, err)
 		}
 		if got, err := Merged(wt, base); err != nil || got != want {
 			t.Errorf("%s: Merged = %t, %v; want %t", name, got, err, want)
@@ -581,57 +581,103 @@ func TestFetchDefaultNoOrigin(t *testing.T) {
 	root := newRepo(t, "", "")
 	git(t, root, "remote", "remove", "origin")
 	git(t, root, "checkout", "-q", "-b", "trunk")
-	if base, err := FetchDefault(root); err != nil || base != "trunk" {
+	if base, _, err := FetchDefault(root); err != nil || base != "trunk" {
 		t.Errorf("FetchDefault = %q, %v; want trunk", base, err)
 	}
 	git(t, root, "remote", "add", "origin", filepath.Join(filepath.Dir(root), "missing.git"))
-	if _, err := FetchDefault(root); err == nil || !strings.Contains(err.Error(), "git fetch origin") {
+	if _, _, err := FetchDefault(root); err == nil || !strings.Contains(err.Error(), "git fetch origin") {
 		t.Errorf("unreachable origin: FetchDefault err = %v; want the fetch's error", err)
 	}
 }
 
 func TestUnpushedAndLocalDefault(t *testing.T) {
 	root := newRepo(t, "", "")
-	if n, err := Unpushed(root, "HEAD", ""); err != nil || n != 0 {
+	if n, err := Unpushed(root, "HEAD", "", true); err != nil || n != 0 {
 		t.Fatalf("❌ Unpushed on pushed main = %d, %v; want 0", n, err)
 	}
 	commit(t, root, "a")
 	commit(t, root, "b")
-	if n, err := Unpushed(root, "HEAD", ""); err != nil || n != 2 {
+	if n, err := Unpushed(root, "HEAD", "", true); err != nil || n != 2 {
 		t.Errorf("❌ Unpushed with 2 new commits = %d, %v; want 2", n, err)
 	}
 	// Pushed to any remote branch counts as kept
 	git(t, root, "push", "-q", "origin", "main:other")
-	if n, err := Unpushed(root, "HEAD", ""); err != nil || n != 0 {
+	if n, err := Unpushed(root, "HEAD", "", true); err != nil || n != 0 {
 		t.Errorf("❌ Unpushed after a push to another branch = %d, %v; want 0", n, err)
 	}
-	if got, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "set-head") {
+	if got, _, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "set-head") {
 		t.Errorf("❌ LocalDefault without origin/HEAD = %q, %v; want an error naming set-head", got, err)
 	}
 	git(t, root, "remote", "set-head", "origin", "main")
-	if got, err := LocalDefault(root); err != nil || got != "origin/main" {
-		t.Errorf("❌ LocalDefault = %q, %v; want origin/main", got, err)
+	if got, origin, err := LocalDefault(root); err != nil || got != "origin/main" || !origin {
+		t.Errorf("❌ LocalDefault = %q, %v, %v; want origin/main", got, origin, err)
+	}
+	git(t, root, "checkout", "-q", "--detach")
+	commit(t, root, "c")
+	if n, err := Unpushed(root, "HEAD", "origin/main", true); err != nil || n != 1 {
+		t.Errorf("❌ Unpushed on a detached HEAD = %d, %v; want 1", n, err)
+	}
+	// Only origin counts
+	git(t, root, "remote", "add", "backup", git(t, root, "remote", "get-url", "origin"))
+	git(t, root, "update-ref", "refs/remotes/backup/c", "HEAD")
+	if n, err := Unpushed(root, "HEAD", "origin/main", true); err != nil || n != 1 {
+		t.Errorf("❌ Unpushed of a commit on another remote = %d, %v; want 1", n, err)
 	}
 }
 
 func TestLocalDefaultAndUnpushedWithoutOrigin(t *testing.T) {
 	root := newRepo(t, "", "")
 	git(t, root, "remote", "remove", "origin")
-	if got, err := LocalDefault(root); err != nil || got != "main" {
-		t.Fatalf("❌ LocalDefault without origin = %q, %v; want main", got, err)
+	if got, origin, err := LocalDefault(root); err != nil || got != "main" || origin {
+		t.Fatalf("❌ LocalDefault without origin = %q, %v, %v; want main", got, origin, err)
 	}
 	git(t, root, "checkout", "-q", "-b", "work")
 	commit(t, root, "a")
-	if n, err := Unpushed(root, "HEAD", "main"); err != nil || n != 1 {
+	if n, err := Unpushed(root, "HEAD", "main", false); err != nil || n != 1 {
 		t.Errorf("❌ Unpushed without origin = %d, %v; want 1 (not in main)", n, err)
 	}
 	git(t, root, "checkout", "-q", "main")
 	git(t, root, "merge", "-q", "--ff-only", "work")
-	if n, err := Unpushed(root, "work", "main"); err != nil || n != 0 {
+	if n, err := Unpushed(root, "work", "main", false); err != nil || n != 0 {
 		t.Errorf("❌ Unpushed without origin after merge = %d, %v; want 0", n, err)
 	}
 	git(t, root, "checkout", "-q", "--detach")
-	if _, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "no branch checked out") {
+	if _, _, err := LocalDefault(root); err == nil || !strings.Contains(err.Error(), "no branch checked out") {
 		t.Errorf("❌ LocalDefault detached without origin err = %v; want no branch checked out", err)
+	}
+}
+
+// An origin only the worktree's own config has doesn't change the count: LocalDefault, at the main checkout, decides.
+func TestUnpushedWorktreeOrigin(t *testing.T) {
+	root := newRepo(t, "", "")
+	url := git(t, root, "remote", "get-url", "origin")
+	git(t, root, "remote", "remove", "origin")
+	wt := filepath.Join(root, ".claude", "worktrees", "w")
+	git(t, root, "worktree", "add", "-q", "-b", "w", wt, "main")
+	git(t, root, "config", "extensions.worktreeConfig", "true")
+	git(t, wt, "config", "--worktree", "remote.origin.url", url)
+	if _, err := OriginURL(wt); err != nil {
+		t.Fatalf("❌ no origin in the worktree: %v", err)
+	}
+	base, origin, err := LocalDefault(root)
+	if err != nil || base != "main" || origin {
+		t.Fatalf("❌ LocalDefault = %q, %v, %v; want main without origin", base, origin, err)
+	}
+	commit(t, wt, "a")
+	if n, err := Unpushed(wt, "HEAD", base, origin); err != nil || n != 1 {
+		t.Errorf("❌ Unpushed = %d, %v; want 1 (not in main)", n, err)
+	}
+}
+
+func TestGitDirsOutsideRepository(t *testing.T) {
+	plain, broken := t.TempDir(), t.TempDir()
+	if dirs, err := GitDirs(plain); dirs != nil || err != nil {
+		t.Errorf("outside a repository: GitDirs = %q, %v; want none", dirs, err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(plain, "gone")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dirs, err := GitDirs(broken); err == nil {
+		t.Errorf("a worktree whose git directory is gone: GitDirs = %q, want an error", dirs)
 	}
 }

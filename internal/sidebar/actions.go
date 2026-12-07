@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ppf/dev/internal/picker"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/worktree"
 )
@@ -106,6 +107,7 @@ func Close(c *tmux.Client, client, current, target string) error {
 		}
 	}
 	if !ok {
+		e.log = true
 		_, _, err := killNow(c, client, current, target, e)
 		return err
 	}
@@ -120,9 +122,8 @@ func Close(c *tmux.Client, client, current, target string) error {
 
 // killNow archives e as target's record, then kills target, first switching client to the first other
 // session in Order when target is current, and moves the selection (kill_session_now). killed=false means
-// target is still there, so its worktree mustn't be removed, and has no record; for the last session,
-// killed=true while the kill may still be queued. record is the record's directory; a record it can't write
-// leaves target open.
+// target is still there, so its worktree mustn't be removed, and has no record. record is the record's
+// directory; a record it can't write leaves target open.
 func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bool, record string, err error) {
 	order, err := LoadOrder(c)
 	if err != nil {
@@ -146,9 +147,24 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 			err, record = errors.Join(err, os.RemoveAll(record)), ""
 		}
 	}()
+	// Logged before the kill, which may take this process with it; a kill that fails leaves the line
+	kill := func() error {
+		if e.log {
+			logClose(c, client, record)
+		}
+		return killSession(c, target, order)
+	}
 	if isLast(order, target) {
 		// No session left: nothing to switch to or select
-		err = killSession(c, target, order)
+		err = kill()
+		if err != nil {
+			// The kill may have hit the tmux command running it, in target's pane
+			_, gone := c.Run("has-session", "-t", tmux.SessionTarget(target))
+			// An exit status is tmux's answer; a tmux that didn't run says nothing
+			if _, ok := errors.AsType[*exec.ExitError](gone); ok {
+				err = nil
+			}
+		}
 		return err == nil, record, err
 	}
 	replacement := current
@@ -168,7 +184,7 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		}
 	}
 	// has-session below decides whether it is gone; killErr matters only if not
-	killErr := killSession(c, target, order)
+	killErr := kill()
 	_, err = c.Run("has-session", "-t", tmux.SessionTarget(target))
 	if killed = err != nil; !killed && killErr != nil {
 		return false, record, killErr
@@ -186,34 +202,53 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 	return killed, record, setSelected(c, order[0])
 }
 
+// logClose writes the close of the worker in record to the selector log, as dev agent close does itself; none for a boss
+// or a session no coordinator started. A failed write only warns on client.
+func logClose(c *tmux.Client, client, record string) {
+	e, err := readRecord(record)
+	if err == nil && (e.Boss || e.StartedBy == "") {
+		return
+	}
+	if err == nil {
+		err = selector.Log(selector.Entry{Event: "close", Session: e.Session, Project: e.Project})
+	}
+	if err != nil {
+		showMessage(c, client, "⚠ selector log: "+err.Error())
+	}
+}
+
 func isLast(order []string, target string) bool {
 	return len(order) == 1 && order[0] == target
 }
 
+// lastSave becomes the save in its arguments, so dev is the job's own process, the only one a server stopped meanwhile
+// SIGTERMs. The loop left behind turns exit-empty back on once that process is gone, also when dev is gone from its path.
+const lastSave = `p=$$; (while kill -0 $p; do sleep 0.2; done; tmux set-option -g exit-empty on) >/dev/null 2>&1 & exec "$@"`
+
 // killSession closes session for good: `dev resurrect snapshot` saves once it is gone, so the next restore
-// leaves it out. With exit-empty on (tmux's default), the last session dies in a server job that holds the
-// server up (exit-empty off) for that save, which records no sessions, then turns it back on: the server exits.
+// leaves it out. With exit-empty on (tmux's default), the last session's kill turns it off to hold the server up for
+// that save, which records no sessions; lastSave turns it back on and the server exits.
 func killSession(c *tmux.Client, session string, order []string) error {
-	target := tmux.SessionTarget(session)
-	snapshot, err := selfCommand("resurrect", "snapshot")
+	save, err := selfCommand("resurrect", "snapshot")
 	if err != nil {
 		return err
 	}
-	// run-shell expands formats: a # in a name or path stays literal as ##
-	escape := strings.NewReplacer("#", "##").Replace
+	var hold []string
 	if isLast(order, session) {
 		exitEmpty, err := c.Run("show-option", "-gv", "exit-empty")
 		if err != nil {
 			return err
 		}
 		if strings.TrimSpace(exitEmpty) == "on" {
-			_, err = c.Run("set-option", "-g", "exit-empty", "off", ";", "run-shell", "-b",
-				escape(tmux.ShellJoin("tmux", "kill-session", "-t", target)+"; "+snapshot+"; tmux set-option -g exit-empty on"))
-			return err
+			// After the kill, so a failed one changes nothing: the server looks for sessions only once the whole command ran
+			hold = []string{"set-option", "-g", "exit-empty", "off", ";"}
+			save = "exec " + tmux.ShellJoin("sh", "-c", lastSave) + " sh " + save
 		}
 	}
 	// One command: the save is queued even when the kill takes this process with it (the sidebar's session)
-	_, err = c.Run("kill-session", "-t", target, ";", "run-shell", "-b", escape(snapshot))
+	args := append([]string{"kill-session", "-t", tmux.SessionTarget(session), ";"}, hold...)
+	// run-shell expands formats: a # in a path stays literal as ##
+	_, err = c.Run(append(args, "run-shell", "-b", strings.ReplaceAll(save, "#", "##"))...)
 	return err
 }
 

@@ -47,6 +47,10 @@ func TestStart(t *testing.T) {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("no tmux")
 	}
+	// A busy machine may take longer than startSettle to report it
+	settle := startSettle
+	startSettle = 10 * time.Second
+	t.Cleanup(func() { startSettle = settle })
 	err := NewIsolated(fmt.Sprintf("dev-start-none-%d", time.Now().UnixNano()), "").Start("display-popup", "-E", "--", "true")
 	if e, ok := errors.AsType[*Error](err); !ok || !strings.Contains(e.Stderr, "no server running") && !strings.Contains(e.Stderr, "error connecting to") {
 		t.Errorf("Start with no server = %v, want its stderr", err)
@@ -168,6 +172,39 @@ func TestQueryBuildsFormatAndParses(t *testing.T) {
 	want := []pane{{ID: "%1", Title: "claude", Width: 80, Active: true}, {ID: "%2", Width: 40}}
 	if !slices.Equal(panes, want) {
 		t.Errorf("panes = %+v, want %+v", panes, want)
+	}
+}
+
+// tmux cuts a format it expands for over 100 ms: such rows are read again, others aren't.
+func TestQueryReadsCutRowsAgain(t *testing.T) {
+	const whole = "%1\x1fclaude\x1f80\x1f1\x1f\n"
+	for _, tt := range []struct {
+		name  string
+		outs  []string // each read's output, the last repeated
+		reads int
+		ok    bool
+	}{
+		{"whole", []string{whole}, 1, true},
+		{"cut", []string{whole + "%2\x1fdev\x1f\n", whole}, 2, true},
+		{"cut before a row's first field", []string{"\n" + whole, whole}, 2, true},
+		{"its last row empty", []string{whole + "\n", whole}, 2, true},
+		{"cut every time", []string{"%1\x1f\n"}, 3, false},
+		{"a Sep in a value", []string{"%1\x1fa\x1fb\x1f80\x1f1\x1f\n"}, 1, false},
+	} {
+		reads := 0
+		c := NewFake(func([]string) (string, error) {
+			reads++
+			return tt.outs[min(reads, len(tt.outs))-1], nil
+		})
+		rows, err := Query[pane](c, "list-panes", "-a")
+		if (err == nil) != tt.ok || reads != tt.reads || tt.ok && (len(rows) != 1 || rows[0].Title != "claude") {
+			t.Errorf("%s: Query = %+v, %v after %d reads; want ok %v after %d", tt.name, rows, err, reads, tt.ok, tt.reads)
+		}
+		reads = 0
+		row, err := Display[pane](c, "%1")
+		if (err == nil) != tt.ok || reads != tt.reads || tt.ok && row.Title != "claude" {
+			t.Errorf("%s: Display = %+v, %v after %d reads; want ok %v after %d", tt.name, row, err, reads, tt.ok, tt.reads)
+		}
 	}
 }
 

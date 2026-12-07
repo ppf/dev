@@ -1,12 +1,14 @@
 package cmd
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/memory"
 )
 
@@ -139,5 +141,29 @@ func TestMemoryCLIWorkflow(t *testing.T) {
 	}
 	if jsonOut, _, err := execute(t, "", "memory", "migrate", "--apply", "--json", "--project", "badapp"); err == nil || !strings.Contains(jsonOut, "blocked secret") {
 		t.Fatalf("expected non-zero error + JSON output on migrate --apply --json secret rejection, got %q, %v", jsonOut, err)
+	}
+}
+
+// The context's state note is the one of the boss on the tmux server it runs in.
+func TestMemoryContextStateByServer(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	last, err := inbox.LastSessionPath("/private/tmp/tmux-1/work", "boss-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(last), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(last, []byte("# boss-app: last session\n\n## From the boss (state note)\nn1: half-way\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Not execute, which unsets TMUX
+	t.Setenv("TMUX", "/private/tmp/tmux-1/work,1,0")
+	var out bytes.Buffer
+	root := newRootCmd()
+	root.SetArgs([]string{"memory", "context", "app"})
+	root.SetOut(&out)
+	if err := root.Execute(); err != nil || !strings.Contains(out.String(), "n1: half-way") {
+		t.Errorf("context = %q, %v", out.String(), err)
 	}
 }

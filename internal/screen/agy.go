@@ -104,8 +104,8 @@ func AgyInterrupted(capture string) bool {
 	return false
 }
 
-// AgyTrust reads agy's trust dialog: the folder it asks about (the path under "Accessing workspace:", maybe
-// wrapped over several lines) and whether its cursor is on "Yes, I trust this folder", which Enter confirms.
+// AgyTrust reads agy's trust dialog, its texts maybe wrapped in a narrow pane: the folder it asks about (the path
+// under "Accessing workspace:") and whether its cursor is on "Yes, I trust this folder", which Enter confirms.
 // ok=false without the dialog.
 func AgyTrust(capture string) (dir string, yes, ok bool) {
 	plain := plainScreen(capture)
@@ -113,12 +113,26 @@ func AgyTrust(capture string) (dir string, yes, ok bool) {
 	if at < 0 {
 		return "", false, false
 	}
-	ask := slices.Index(plain[at:], "Do you trust the contents of this project?")
-	if ask < 0 {
+	path, rest := block(plain[at+1:])
+	ask, rest := block(rest)
+	if strings.Join(ask, " ") != "Do you trust the contents of this project?" {
 		return "", false, false
 	}
-	ask += at
-	return strings.Join(plain[at+1:ask], ""), slices.Contains(plain[ask:], "> Yes, I trust this folder"), true
+	return strings.Join(path, ""), strings.Contains(strings.Join(rest, " "), "> Yes, I trust this folder"), true
+}
+
+// block is the first run of lines with text in plain, and the lines after it.
+func block(plain []string) (lines, rest []string) {
+	from := slices.IndexFunc(plain, func(l string) bool { return l != "" })
+	if from < 0 {
+		return nil, nil
+	}
+	plain = plain[from:]
+	n := slices.Index(plain, "")
+	if n < 0 {
+		n = len(plain)
+	}
+	return plain[:n], plain[n:]
 }
 
 // agyDialogLines bounds how far above its footer agy's permission prompt may start.

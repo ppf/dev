@@ -11,7 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// LocalBoard is the web board on dev serve's default loopback bind: the Mac link while the lookup fails.
+// LocalBoard is the web board on dev serve's default loopback bind.
 const LocalBoard = "http://127.0.0.1:8417/manager"
 
 // boardsInterval is how often the web boards are looked up again: each lookup is a health call.
@@ -54,9 +54,9 @@ var openURL = func(url string) error {
 	return nil
 }
 
-// macBoard is the Mac web board's URL ("" while none answers), LocalBoard while the lookup fails.
+// macBoard uses the default until a successful lookup gives the Mac board's URL or confirms it is off.
 func (m Model) macBoard() string {
-	if m.boardsErr != nil {
+	if !m.boardsRead || m.boardsErr != nil {
 		return LocalBoard
 	}
 	return m.boardURLs.Mac

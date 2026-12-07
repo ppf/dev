@@ -174,7 +174,7 @@ func (b Box) Forget(worker string) error {
 	return b.update(func(s *state) error {
 		delete(s.Last, worker)
 		if h, ok := s.Workers[worker]; ok {
-			h.Question, h.AskedAt, h.Reminded = "", 0, 0
+			h.Question, h.AskedAt, h.Reminded, h.AskedOff = "", 0, 0, false
 		}
 		return nil
 	})
@@ -470,7 +470,7 @@ type state struct {
 	Asking []Asking `json:"asking_items,omitempty"`
 	// GoSpent is the transcript entries of the user's typed gos sends used (ClaimGo), the latest maxGoSpent
 	GoSpent []string `json:"go_spent,omitempty"`
-	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Repeat dedupes on it
+	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Tell dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
 	// Seq numbers the batches queued to Codex (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
 	// or may get late from a batch given up on
@@ -491,26 +491,39 @@ func toldKey(kind, list string, id int) string {
 	return kind + "\x00" + list + "\x00" + strconv.Itoa(id)
 }
 
-// Repeat reports a note of kind about item id of list with gist told within RepeatGap of now.
-func (b Box) Repeat(kind, list string, id int, gist string, now time.Time) (bool, error) {
-	s, err := b.locked()
-	if err != nil {
-		return false, err
-	}
-	t, ok := s.Told[toldKey(kind, list, id)]
-	return ok && t.Gist == gist && now.Sub(time.Unix(t.At, 0)) < RepeatGap, nil
-}
-
-// SetTold records a note of kind about item id of list with gist told at now, dropping those RepeatGap old.
-func (b Box) SetTold(kind, list string, id int, gist string, now time.Time) error {
-	return b.update(func(s *state) error {
+// Tell records a note of kind about item id of list with gist as told at now, dropping those RepeatGap old; repeat
+// reports the same gist told within RepeatGap (never with news), and then nothing is recorded. undo, for a note that
+// wasn't queued, takes the record back.
+func (b Box) Tell(kind, list string, id int, gist string, news bool, now time.Time) (undo func() error, repeat bool, err error) {
+	key, told := toldKey(kind, list, id), Told{Gist: gist, At: now.Unix()}
+	var was Told
+	var had bool
+	err = b.update(func(s *state) error {
 		maps.DeleteFunc(s.Told, func(_ string, t Told) bool { return now.Sub(time.Unix(t.At, 0)) >= RepeatGap })
+		was, had = s.Told[key]
+		if repeat = !news && had && was.Gist == gist; repeat {
+			return nil
+		}
 		if s.Told == nil {
 			s.Told = map[string]Told{}
 		}
-		s.Told[toldKey(kind, list, id)] = Told{Gist: gist, At: now.Unix()}
+		s.Told[key] = told
 		return nil
 	})
+	undo = func() error {
+		return b.update(func(s *state) error {
+			switch {
+			case s.Told[key] != told:
+				// Told anew or dropped since: left as it is
+			case had:
+				s.Told[key] = was
+			default:
+				delete(s.Told, key)
+			}
+			return nil
+		})
+	}
+	return undo, repeat, err
 }
 
 // Prompt is a prompt the coordinator got at At (unix seconds).
@@ -566,12 +579,14 @@ func (f *flight) batch() Batch {
 
 // health is what the inbox keeps of a worker between Watch rounds; times are unix seconds.
 type health struct {
-	Screen    string `json:"screen,omitempty"`     // a hash of its screen.Snapshot while it works
-	ScreenAt  int64  `json:"screen_at,omitempty"`  // when Screen last changed
-	Stuck     string `json:"stuck,omitempty"`      // its last stuck note's key
-	Question  string `json:"question,omitempty"`   // what its last turn ended asking, until its next prompt
-	AskedAt   int64  `json:"asked_at,omitempty"`   // when it asked
-	Reminded  int    `json:"reminded,omitempty"`   // reminders of Question queued
+	Screen   string `json:"screen,omitempty"`    // a hash of its screen.Snapshot while it works
+	ScreenAt int64  `json:"screen_at,omitempty"` // when Screen last changed
+	Stuck    string `json:"stuck,omitempty"`     // its last stuck note's key
+	Question string `json:"question,omitempty"`  // what its last turn ended asking, until its next prompt
+	AskedAt  int64  `json:"asked_at,omitempty"`  // when it asked
+	Reminded int    `json:"reminded,omitempty"`  // reminders of Question queued
+	// AskedOff: it asked while the inbox was off. Apart from Question, so Watch still sends the boss that question
+	AskedOff  bool   `json:"asked_off,omitempty"`
 	PRChecked string `json:"pr_checked,omitempty"` // the idle stretch (@agent_since) its PR was checked in
 	Full      bool   `json:"full,omitempty"`       // a high context note went out, until its use drops back
 	WaitEnd   int64  `json:"wait_end,omitempty"`   // when a planned wait it still worked through ended: its stuck clock starts there
@@ -1139,7 +1154,7 @@ func (b Box) Unanswered(worker string) (bool, error) {
 		return false, err
 	}
 	h, ok := ws[worker]
-	return ok && h.Question != "", nil
+	return ok && (h.Question != "" || h.AskedOff), nil
 }
 
 // Pending reports whether notes other than quiet ones wait, or a sent batch waits to be shown.

@@ -62,6 +62,23 @@ func Check(b Boss, workers []Pane, force bool) error {
 	if b.Conversation == "" {
 		return fmt.Errorf("%s's hook records no session (Codex, Grok, or its agent exited): its /clear can't be confirmed", b.Session)
 	}
+	failed := blocks(b, workers)
+	switch {
+	case force:
+	case b.Context == nil:
+		failed = append(failed, "its context share is unknown (its status line doesn't run dev statusline): --force clears it anyway")
+	case *b.Context < MinContext:
+		failed = append(failed, fmt.Sprintf("its context is %d%%, under %d%% (about 200k tokens of a 1M window): --force clears it anyway", *b.Context, MinContext))
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("%s not cleared: %s", b.Session, strings.Join(failed, "; "))
+	}
+	return nil
+}
+
+// blocks is why b can't be cleared or closed now, whatever its context share: it or a worker busy, text in its input
+// box, notes waiting for it, or a planned wait or rate-limit resume ahead.
+func blocks(b Boss, workers []Pane) []string {
 	var failed []string
 	if why := busy(b.Pane); why != "" {
 		failed = append(failed, why)
@@ -88,17 +105,7 @@ func Check(b Boss, workers []Pane, force bool) error {
 			failed = append(failed, who+" has a rate-limit resume ahead")
 		}
 	}
-	switch {
-	case force:
-	case b.Context == nil:
-		failed = append(failed, "its context share is unknown (its status line doesn't run dev statusline): --force clears it anyway")
-	case *b.Context < MinContext:
-		failed = append(failed, fmt.Sprintf("its context is %d%%, under %d%% (about 200k tokens of a 1M window): --force clears it anyway", *b.Context, MinContext))
-	}
-	if len(failed) > 0 {
-		return fmt.Errorf("%s not cleared: %s", b.Session, strings.Join(failed, "; "))
-	}
-	return nil
+	return failed
 }
 
 // busy is why p can't be left as it is: working, no hook state (maybe working) or waiting on a decision; "" else.

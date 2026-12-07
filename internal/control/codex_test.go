@@ -33,8 +33,8 @@ func TestCodexReady(t *testing.T) {
 					s := tt.screens[min(captures, len(tt.screens)-1)]
 					captures++
 					return s, nil
-				case "set-option":
-					recorded = recorded || slices.Contains(args, "@agent_state")
+				case "if-shell":
+					recorded = recorded || strings.Contains(args[len(args)-1], "@agent_state idle")
 				}
 				return "", nil
 			})

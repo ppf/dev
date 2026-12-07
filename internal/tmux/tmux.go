@@ -187,7 +187,7 @@ func environWithoutTmux() []string {
 }
 
 // startSettle is how long Start waits for tmux to fail fast (a client gone, a popup refused).
-const startSettle = 300 * time.Millisecond
+var startSettle = 300 * time.Millisecond
 
 // Start runs a tmux command (a display-popup, blocking until closed) detached, holding no caller pipe open: its
 // stderr goes to a file, read when it fails within startSettle; past that it counts as started. A fake runs it at once.

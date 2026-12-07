@@ -10,10 +10,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/bossclear"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/tmux"
 )
 
-// codexTUIStub builds a codex that, run bare, records its marker and argv, draws Codex's empty input box and takes
-// each line typed into it, or queued with codex queue, as a prompt: it runs dev state --codex's hooks for it as Codex
+// codexTUIStub builds a codex that, run bare, records its marker and argv, draws Codex's empty input box (again at each turn's end) and takes
+// each line typed into it, each bracketed paste, or message queued with codex queue, as a prompt: it runs dev state --codex's hooks for it as Codex
 // does (SessionStart before the first, then UserPromptSubmit and, unless that blocked it, Stop), writes it to its
 // rollout and logs the UserPromptSubmit hook's output. codex queue appends the message to the queue file. Files go to
 // $CODEX_STUB_DIR.
@@ -56,12 +62,21 @@ func main() {
 		return
 	}
 	_ = os.WriteFile(filepath.Join(dir, "env"), []byte(os.Getenv("DEV_AGENT")+"\n"+strings.Join(os.Args[1:], "\n")), 0o600)
-	fmt.Print("\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n")
+	const box = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n"
+	// Asks for bracketed pastes, before the box a paste waits for
+	fmt.Print("\x1b[?2004h" + box)
 	prompts := make(chan string)
 	go func() {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
-			prompts <- sc.Text()
+			p := sc.Text()
+			if strings.HasPrefix(p, "\x1b[200~") {
+				for !strings.HasSuffix(p, "\x1b[201~") && sc.Scan() {
+					p += "\n" + sc.Text()
+				}
+				p = strings.TrimSuffix(strings.TrimPrefix(p, "\x1b[200~"), "\x1b[201~")
+			}
+			prompts <- p
 		}
 	}()
 	go func() {
@@ -104,6 +119,7 @@ func main() {
 		}
 		appendLine(rollout, map[string]any{"type": "response_item", "payload": map[string]any{"type": "message", "role": "user",
 			"content": []map[string]string{{"type": "input_text", "text": p}}}})
+		fmt.Print(box)
 		hook("Stop", "idle", map[string]any{"stop_hook_active": false})
 	}
 }
@@ -150,6 +166,17 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--effort", "high", "--no-serve")
 	check(t, "an effort without a model", status+" "+errOut, "1 ❌ --effort for --agent codex needs --model: each model takes its own efforts\n")
 
+	projects := filepath.Join(cfg, "dev", "projects.toml")
+	open, err := os.ReadFile(projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := "[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n" + string(open)
+	writeFile(t, projects, listed)
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve")
+	check(t, "a listed agent without a model", status+" "+errOut, "1 ❌ p: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
+	writeFile(t, projects, string(open))
+
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
 	check(t, "codex boss", status+" "+errOut, "0 ")
 	check(t, "agent recorded", d.T("show-option", "-qv", "-t", "=boss-p:", "@dev_boss_agent"), "codex")
@@ -172,13 +199,13 @@ func TestCodexBoss(t *testing.T) {
 	check(t, "another agent for it", status+" "+errOut, "1 ❌ boss boss-p runs codex, not claude: --agent only applies to a new boss\n")
 
 	boss := append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=codex")
-	n := 0
 	askAnswered := func(q string) {
 		t.Helper()
-		n++
-		_, errOut, status := runDev(boss, "", "todo", "ask", q, "--option", "Yes", "--option", "No", "--details", "why")
+		out, errOut, status := runDev(boss, "", "todo", "ask", q, "--option", "Yes", "--option", "No", "--details", "why")
 		check(t, "ask "+q, status+" "+errOut, "0 ")
-		_, errOut, status = runDev(env, "", "todo", "answer", "boss-p", fmt.Sprint(n), "Yes")
+		// "asked <n> · …"; the numbers start again once the whole list is finished
+		n, _, _ := strings.Cut(strings.TrimPrefix(out, "asked "), " ")
+		_, errOut, status = runDev(env, "", "todo", "answer", "boss-p", n, "Yes")
 		check(t, "the user answers "+q, status+" "+errOut, "0 ")
 	}
 
@@ -193,6 +220,8 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status = runDev(boss, "", "todo", "answer", "boss-p", "1", "Yes")
 	check(t, "its pane can't answer as the user", fmt.Sprint(status, " ", strings.Contains(errOut, "refused in an agent's session")), "1 true")
 
+	// Its first turn over: its Stop hook would hand it the next answer, with nothing left to queue
+	waitFor(t, "idle after the first batch", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	askAnswered("Tag?")
 	waitFor(t, "next batch queued to the thread and shown", func() bool {
 		return strings.Contains(read("queue"), `[dev boss inbox] batch b1,`) && strings.Contains(read("rollout.jsonl"), `batch b1,`)
@@ -215,4 +244,56 @@ func TestCodexBoss(t *testing.T) {
 	}
 	askAnswered("Release?")
 	waitFor(t, "the next batch still goes", func() bool { return strings.Contains(read("rollout.jsonl"), `batch b2,`) })
+
+	writeFile(t, projects, listed)
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
+	check(t, "a running boss keeps its model", status+" "+errOut, "0 ")
+
+	// Idle past the limit with no workers: its manager is offered its close, and can close it
+	waitFor(t, "idle after b2", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
+	t.Setenv("XDG_STATE_HOME", filepath.Join(d.tmp, "state"))
+	d.T("new-session", "-d", "-s", "manager", "sleep 600")
+	d.T("set-option", "-t", "=manager:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-p:", "@dev_started_by", "manager")
+	manager := d.T("display", "-t", "=manager:", "-p", "#{pane_id}")
+	asManager := append(slices.Clone(env), "TMUX_PANE="+manager)
+	for _, st := range [][2]string{{"idle", "SessionStart"}, {"working", "UserPromptSubmit"}} {
+		_, errOut, status = runDev(asManager, `{"hook_event_name":"`+st[1]+`"}`, "state", st[0])
+		check(t, "manager "+st[0], status+" "+errOut, "0 ")
+	}
+	late := control.Clock{Now: func() time.Time { return time.Now().Add(bossclear.IdleLimit + time.Minute) }, Sleep: time.Sleep}
+	if err := bossclear.Offer(d.tmux, late, pane); err != nil {
+		t.Fatal(err)
+	}
+	mb, ok, err := inbox.Here(d.tmux, manager)
+	if !ok || err != nil {
+		t.Fatalf("❌ no manager inbox: %v", err)
+	}
+	bt, err := mb.Box.Take()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, command, offered := strings.Cut(bt.String(), "close it? (dev agent close boss-p --if-free ")
+	if !offered || !strings.Contains(bt.String(), "boss-p may be closed: idle ") {
+		t.Fatalf("❌ no close note for a Codex boss: %s", bt.String())
+	}
+	out, errOut, status := runDev(asManager, "", "agent", "close", "boss-p", "--if-free", strings.TrimSuffix(strings.TrimSpace(command), ")"))
+	check(t, "the manager closes it", status+" "+out+errOut, "0 Closed boss-p; its to do list stays\n")
+
+	// Opened by the user in the foreground, where no start waits for its input box: its previews record it idle, and a
+	// waiting note reaches it without a prompt
+	writeFile(t, projects, string(open))
+	// A new stub would run the old one's queue again
+	writeFile(t, filepath.Join(stubDir, "queue"), "")
+	d.T("switch-client", "-t", "=boot:")
+	d.T("send-keys", "-t", "=boot:", "env "+tmux.ShellJoin("XDG_CONFIG_HOME="+cfg, "CODEX_HOME="+codexHome, "CLAUDECODE=", "DEV_AGENT=", "DEV_NO_SERVE=1", devBin, "boss", "p", "--agent", "codex"), "Enter")
+	waitFor(t, "attached boss", func() bool {
+		panes, _ := d.Try("list-panes", "-t", "=boss-p:1", "-F", "#{@dev_boss_pane} #{pane_id}")
+		_, id, ok := strings.Cut("\n"+panes, "\ncoordinator ")
+		pane, _, _ = strings.Cut(id, "\n")
+		return ok && strings.Contains(d.T("capture-pane", "-p", "-t", pane), "› Ask Codex")
+	})
+	boss = append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=codex")
+	waitFor(t, "idle by its previews", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
+	askAnswered("Deploy?")
+	waitFor(t, "its first note came with no prompt", func() bool { return strings.Contains(read("rollout.jsonl"), `\"Deploy?\": Yes`) })
 }

@@ -110,6 +110,10 @@ func TestResurrectBoss(t *testing.T) {
 	}
 
 	openBoss("new", "--model", "opus", "--effort", "medium")
+	started, err := os.ReadFile(d.bossStart("boss-app"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	coordinator := display("=boss-app:1.2", "#{pane_id}")
 	if start := display(coordinator, "#{pane_start_command}"); !strings.Contains(start, `'pty-wrap' '--' 'claude' '--model' 'opus' '--effort' 'medium' '--settings' '{\"hooks\":`) {
 		t.Errorf("coordinator not started with the model and effort: %q", start)
@@ -151,6 +155,10 @@ func TestResurrectBoss(t *testing.T) {
 	})
 	// With the model and effort it was started with, the restored boss is attached, not refused
 	openBoss("restored", "--model", "opus", "--effort", "medium")
+	// A restore counts as a start: a close before it no longer says the boss is closed
+	if again, err := os.ReadFile(d.bossStart("boss-app")); err != nil || string(again) == string(started) {
+		t.Errorf("start after the restore = %s, %v; want a new one", again, err)
+	}
 	sessions := strings.Split(d.T("ls", "-F", "#{session_name}"), "\n")
 	sort.Strings(sessions)
 	check(t, "sessions restored", strings.Join(sessions, " "), "boot boss-app boss-zzz worker")

@@ -23,21 +23,10 @@ type sessionView struct {
 }
 
 func view(c *tmux.Client, target string) (sessionView, error) {
-	out, err := c.Run("display-message", "-p", "-t", target, tmux.Format[sessionView]())
-	if err != nil {
-		return sessionView{}, err
-	}
-	rows, err := tmux.Parse[sessionView](out)
-	if err != nil {
-		return sessionView{}, err
-	}
-	if len(rows) != 1 {
-		return sessionView{}, fmt.Errorf("inbox: %d rows for %s", len(rows), target)
-	}
-	return rows[0], nil
+	return tmux.Display[sessionView](c, target)
 }
 
-// Boss is a boss session with its inbox on.
+// Boss is a boss session, its inbox on unless got by Coordinator or bossOf with inboxOff.
 type Boss struct {
 	Name string
 	Box  Box
@@ -65,15 +54,15 @@ type workerView struct {
 
 // BossOf is the boss that started pane's session (@dev_started_by), and the worker pane itself.
 func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err error) {
-	out, err := c.Run("display-message", "-p", "-t", pane, tmux.Format[workerView]())
-	if err != nil {
-		return Boss{}, w, false, err
+	return bossOf(c, pane, false)
+}
+
+// bossOf is BossOf; with inboxOff it gives a boss whose inbox is off too.
+func bossOf(c *tmux.Client, pane string, inboxOff bool) (b Boss, w workerView, ok bool, err error) {
+	w, err = tmux.Display[workerView](c, pane)
+	if err != nil || w.StartedBy == "" {
+		return Boss{}, workerView{}, false, err
 	}
-	rows, err := tmux.Parse[workerView](out)
-	if err != nil || len(rows) != 1 || rows[0].StartedBy == "" {
-		return Boss{}, w, false, err
-	}
-	w = rows[0]
 	target := w.StartedBy
 	if !sidebar.IsSessionID(target) {
 		target = tmux.SessionTarget(target)
@@ -85,6 +74,9 @@ func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err err
 			return Boss{}, w, false, nil
 		}
 		return Boss{}, w, false, err
+	}
+	if inboxOff {
+		v.Off = ""
 	}
 	b, ok, err = v.boss()
 	return b, w, ok, err
@@ -247,7 +239,7 @@ type resumeView struct {
 // resumeGrace is how long past its resume time a boss's inbox waits on in resumeAhead for its boss's Watch round.
 const resumeGrace = time.Minute
 
-// ResumeAhead is resumeAhead, for dev agent clear.
+// ResumeAhead is resumeAhead, for dev agent clear and a close offer.
 func ResumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	return resumeAhead(c, pane, now)
 }

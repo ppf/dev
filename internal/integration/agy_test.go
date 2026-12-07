@@ -89,7 +89,7 @@ func TestStateAgy(t *testing.T) {
 	}
 	check(t, "its end", agy("idle", `{"hookEventName":"Stop","error":"quota exceeded","terminationReason":"ERROR",`+ids+`}`), "")
 	check(t, "a failed turn ends idle", opts(), "idle agy 2 110c93f6-c88f "+transcript)
-	check(t, "its boss note says failed", s.T("show-option", "-pqv", "-t", pane, "@dev_boss_note"), "failed: quota exceeded")
+	check(t, "its boss note says failed", s.T("show-option", "-pqv", "-t", pane, "@dev_boss_note"), "failed: quota exceeded; next: claude")
 	check(t, "malformed input", agy("working", `{`), "❌ dev state: agent: hook input: unexpected end of JSON input\n")
 	check(t, "malformed input leaves the pane alone", opts(), "idle agy 2 110c93f6-c88f "+transcript)
 
@@ -105,7 +105,7 @@ func TestStateAgy(t *testing.T) {
 
 	// The worker's turn end queued a note for its boss, which the nested agy's hook on the boss's pane left there
 	out, _ = run(s.scriptEnv("TMUX_PANE="+boss), `{"hook_event_name":"Stop"}`, "idle")
-	check(t, "the worker's turn end reached its boss", out, `{"decision":"block","reason":"[dev boss inbox] 3 worker update(s):\n- ag needs a decision: Red or blue? (Red / Blue)\n- ag finished: ok\n- ag failed: quota exceeded"}`+"\n")
+	check(t, "the worker's turn end reached its boss", out, `{"decision":"block","reason":"[dev boss inbox] 3 worker update(s):\n- ag needs a decision: Red or blue? (Red / Blue)\n- ag finished: ok\n- ag failed: quota exceeded; next: claude"}`+"\n")
 }
 
 // agyStub builds a stand-in for agy into dir: agy models lists two slugs; otherwise it logs its argv to
@@ -326,7 +326,8 @@ func TestAgentStartAgy(t *testing.T) {
 	d.T("send-keys", "-t", "=repo-w1:1.2", "1", "Enter")
 	out, errOut, status = devAgent(env, "", "wait", "repo-w1", "--until", "idle", "--timeout", "30s")
 	check(t, "approved, its turn goes on to its end", status+" "+out+errOut, "0 idle\n")
-	check(t, "its turn's end replaced the note, with its reply", note(), "finished: ok")
+	// Its Stop hook records the state first, then the note
+	waitFor(t, "its turn's end replaced the note, with its reply", func() bool { return note() == "finished: ok" })
 
 	// Declined: no hook, its screen settles it idle
 	out, errOut, status = devAgent(env, "", "prompt", "repo-w1", "--wait", "ask", "--timeout", "30s")

@@ -242,15 +242,15 @@ func newAgentPromptCmd() *cobra.Command {
 		Short: "Paste a prompt into the agent and submit it (text from the arguments, else stdin)",
 		Long: `Paste a prompt into the agent as one bracketed paste and press Enter, so multi-line text submits
 as a single prompt. Without text arguments the prompt is read from stdin. An agent showing a permission
-prompt or question is refused: the text would answer it (use send-keys). To a working agent it is
-queued (printed): Claude reads it at its turn's next step. A one-line slash command to an idle Claude is
-watched up to 3s: the dialog /effort and /model open mid-conversation is confirmed with 1, any other
-dialog is an error.
+prompt or question, or a Codex or agy without its input box (a menu), is refused: the text would answer
+it (use send-keys). To a working agent it is queued (printed): Claude reads it at its turn's next step.
+A one-line slash command to an idle Claude is watched up to 3s: the dialog /effort and /model open
+mid-conversation is confirmed with 1, any other dialog is an error.
 
 --wait needs an idle agent whose dev state hooks run (Claude, Codex, Grok; agy's count the prompt at its
 first model call) and returns once the hook saw the prompt and the agent settled again (idle or waiting),
 printing that state; another slash command Claude runs itself, once its screen shows it ran (Claude only).
-Exit 3 when the prompt isn't picked up within --stall (it may still sit in the input box: read the pane),
+Exit 3 when the prompt isn't picked up (or the new conversation of a /clear not started, exit 1 once the old one ended) within --stall (it may still sit in the input box: read the pane),
 exit 2 on --timeout of a worker not working (a still-working one prints a neutral line and exits 0). "/clear" (or /reset, /new) starts no turn: --wait returns once the agent's new
 conversation started (its hook recorded a new session). Refused for Codex and Grok, whose hooks record none, and for agy, whose
 hook records one only from its first turn.
@@ -471,14 +471,22 @@ in its worktree. Its session is closed without dev agent close's delivered and c
 branch and uncommitted changes kept, and a new session of the same name starts there with the chosen agent, --model
 and --effort; its to do items stay linked to it. It takes no <project> or [worktree].
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
-kind's row the project allows (projects.toml's agents entry; none, Claude only) whose quota pool meets the threshold
-(unless --no-quota). --agent, --model and --effort then choose another option of that row (with no --agent, of the pick's
-agent; --effort alone keeps its model); one outside the row is refused unless --override "<why>". An agent the project
-doesn't allow is refused, --override or not, with or without --kind. Without --kind, the flags as given. Each start and takeover writes a line to the selector log
+kind's row the project allows (projects.toml's agents entry; none, Claude only) and its allowed models ([selector.models]
+and optional per-project [project.models]) whose quota pool meets the threshold (unless --no-quota) and is within the
+Codex worker cap (default max_codex_workers = 3, max_codex_high = 1). When Codex is out or over cap, dev falls back
+automatically to Google (Antigravity's Gemini) and then Claude, printing one line on stderr naming what it skipped (or
+which running Codex workers fill the cap) and why; this also applies when --agent names an option in the row whose pool
+is out or over cap and the row has no other one of that agent left, unless --no-quota (for quota) or
+--override "<why>" is passed. --agent, --model and --effort choose
+another option of that row (with no --agent, of the pick's agent; --effort alone keeps its model); one outside the row
+is refused unless --override "<why>". An agent the project doesn't allow, or a model off [selector.models], is refused,
+--override or not, with or without --kind. Without --kind, the flags as given (subject to allowed agents, models and the
+Codex worker cap). Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
-false), and a rate limit of a worker a coordinator started.
+false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
+delivered) and a rate limit.
 Prints the agent like get (with --from, --json adds took_over: session, worktree, branch, base, ahead, dirty, transcript).`,
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
@@ -516,26 +524,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if from != "" {
 				return startFrom(cmd, from, boss, agentCmd, kind, override, cmd.Flags().Changed("agent"), noQuota, item, start, timeout, asJSON)
 			}
-			var sel *selector.Result
-			if kind != "" {
-				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
-				if cmd.Flags().Changed("agent") {
-					r.Agent = agentCmd
-				}
-				res, err := resolveKind(cmd, args[0], r, !noQuota)
-				if err != nil {
-					return err
-				}
-				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-				if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
-					return err
-				}
-				if err := checkStartAgentFlags(agentCmd, start); err != nil {
-					return err
-				}
-			} else if err := checkProjectAllowed(cmd, args[0], agentCmd); err != nil {
-				return err
-			}
 			wt, err := worktreeArg(args)
 			if err != nil {
 				return err
@@ -546,6 +534,48 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
+			if missing != nil && kind == "" && agentCmd == agent.Codex {
+				if err := checkCodexEffort(start); err != nil {
+					return err
+				}
+			}
+			var sel *selector.Result
+			var plainCfg config.SelectorConfig
+			if kind != "" {
+				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
+				if cmd.Flags().Changed("agent") {
+					r.Agent = agentCmd
+				}
+				useQuota, capped := !noQuota, c
+				if missing == nil && r.Agent != "" && override == "" {
+					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
+					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, r.Agent) {
+						useQuota, capped = false, nil
+					}
+				}
+				res, err := resolveKind(cmd, args[0], r, useQuota, capped, session)
+				if err != nil {
+					return err
+				}
+				if line := res.FallbackLine(); line != "" {
+					fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
+				}
+				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
+				if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
+					return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
+				}
+				if err := checkStartAgentFlags(agentCmd, start); err != nil {
+					return err
+				}
+			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
+				return err
+			}
+			// Again: reading the limits took seconds
+			ran := missing == nil
+			if _, missing = c.Run("has-session", "-t", tmux.SessionTarget(session)); ran && missing != nil {
+				// A new one needs the checks this one skipped
+				return fmt.Errorf("session %s closed during the start: run it again", session)
+			}
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if sel != nil {
@@ -567,6 +597,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
 				}
+				if sel == nil {
+					if err := checkCodexCap(c, plainCfg, args[0], session, start); err != nil {
+						return err
+					}
+				}
 			}
 			// A new agy session: its --model checked, and whether this start makes its worktree, where alone dev
 			// confirms agy's trust dialog
@@ -583,8 +618,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			// A herd's x only kills workers its coordinator started, never a reused session; workers start
 			// without Remote Control
-			worker := missing != nil && pane != ""
-			openErr := openProject(cmd, args[0], wt, true, worker, agentCmd, boss, start)
+			var mark func(string) error
+			if missing != nil && pane != "" {
+				mark = marker(c, pane, boss)
+			}
+			openErr := openProject(cmd, args[0], wt, true, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
 			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); missing != nil && gone == nil {
 				// Before the wait and any later failure: the session runs from here
@@ -593,11 +631,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if openErr != nil {
 				return openErr
 			}
-			if worker {
-				if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
-					return err
-				}
-			}
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
 				return err
@@ -605,7 +638,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing == nil && (cmd.Flags().Changed("agent") || sel != nil) && !strings.EqualFold(a.Label, agentCmd) {
 				return fmt.Errorf("session %s already runs %s, not %s", session, a.Label, agentCmd)
 			}
-			a, err = finishNonClaudeReady(cmd, c, a, made, timeout)
+			a, err = finishNonClaudeReady(cmd, c, a, made, "this start", timeout)
 			if err != nil {
 				return err
 			}
@@ -804,16 +837,19 @@ func worktreeMissing(cmd *cobra.Command, project, wt string) (bool, error) {
 	return false, err
 }
 
-// checkCodexFlags refuses a new Codex session's --effort without --model (the default model is codex's to pick, and
-// the levels differ per model), and checks a --model with checkCodexStart.
-func checkCodexFlags(start agent.Start, timeout time.Duration) error {
-	switch {
-	case start.Effort != "" && start.Model == "":
+// checkCodexEffort refuses --effort without --model: codex picks the default model, and the levels differ per model.
+func checkCodexEffort(start agent.Start) error {
+	if start.Effort != "" && start.Model == "" {
 		return errors.New("--effort for --agent codex needs --model: each model takes its own efforts")
-	case start.Model != "":
-		return checkCodexStart(start, timeout)
 	}
 	return nil
+}
+
+func checkCodexFlags(start agent.Start, timeout time.Duration) error {
+	if err := checkCodexEffort(start); err != nil || start.Model == "" {
+		return err
+	}
+	return checkCodexStart(start, timeout)
 }
 
 // checkCodexStart refuses a --model codex's model catalog doesn't list, and a --effort that model doesn't take:
@@ -869,21 +905,32 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 		return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
 	}
 	var sel *selector.Result
+	var plainCfg config.SelectorConfig
 	if kind != "" {
 		r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
 		if agentChanged {
 			r.Agent = agentCmd
 		}
-		res, err := resolveKind(cmd, a.Project, r, !noQuota)
+		res, err := resolveKind(cmd, a.Project, r, !noQuota, c, a.Session)
 		if err != nil {
 			return err
 		}
+		if line := res.FallbackLine(); line != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
+		}
 		sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-		if err := checkStart(cmd, start, effortsOf(agentCmd)); err != nil {
+		if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
+			return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
+		}
+	} else {
+		if agentCmd == agent.Codex {
+			if err := checkCodexEffort(start); err != nil {
+				return err
+			}
+		}
+		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
 			return err
 		}
-	} else if err := checkProjectAllowed(cmd, a.Project, agentCmd); err != nil {
-		return err
 	}
 	if err := checkStartAgentFlags(agentCmd, start); err != nil {
 		return err
@@ -893,6 +940,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	case agent.Codex:
 		if err := checkCodexFlags(start, timeout); err != nil {
 			return err
+		}
+		if sel == nil {
+			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
+				return err
+			}
 		}
 	case agent.Agy:
 		if start.Model != "" {
@@ -934,6 +986,9 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 			if f[1] != "" {
 				retry = append(retry, f[0], f[1])
 			}
+		}
+		if noQuota {
+			retry = append(retry, "--no-quota")
 		}
 		msg := fmt.Sprintf("closed %s and kept its worktree and %s, but the new session failed: retry with\n   %s", a.Session, branch, shellLine(retry))
 		if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(a.Session)); gone == nil {
@@ -982,15 +1037,9 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
-	openErr := openProject(cmd, project, took.Name, true, true, agentCmd, boss, start)
+	openErr := openProject(cmd, project, took.Name, true, marker(c, pane, boss), agentCmd, boss, start)
 	if _, gone := c.Run("has-session", "-t", target); gone == nil {
 		opened()
-	}
-	// Also one open.Run made before failing, which a retry reuses; never one another coordinator started meanwhile
-	if by, err := c.Run("show-option", "-qv", "-t", target, herd.OptStartedBy); err == nil && strings.TrimSpace(by) == "" {
-		if err := herd.MarkStartedBy(c, took.Session, pane, outsideBoss(boss)); err != nil {
-			return control.Agent{}, errors.Join(openErr, err)
-		}
 	}
 	if openErr != nil {
 		return control.Agent{}, openErr
@@ -999,11 +1048,19 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if err != nil {
 		return control.Agent{}, err
 	}
-	// Takeover runs inside a .claude/worktrees/ git worktree, so confirm agy's trust dialog when needed.
-	return finishNonClaudeReady(cmd, c, a, true, timeout)
+	// Takeover reuses the worktree, so its trust dialog needs the user's answer.
+	// Repeating --from would be refused: the plain start reuses the new session.
+	again := shellLine([]string{"dev", "agent", "start", project, took.Name, "--agent", agentCmd})
+	return finishNonClaudeReady(cmd, c, a, false, again, timeout)
 }
 
-func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, timeout time.Duration) (control.Agent, error) {
+// marker marks a new session as the worker of pane's coordinator (or --boss's).
+func marker(c *tmux.Client, pane, boss string) func(string) error {
+	return func(session string) error { return herd.MarkStartedBy(c, session, pane, outsideBoss(boss)) }
+}
+
+// finishNonClaudeReady records a new agy or Codex idle at its input box; again is the command to run after a screen left to the user.
+func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, again string, timeout time.Duration) (control.Agent, error) {
 	if a.Label == "Agy" && a.State == "" {
 		hooked, herr := agyHooked(a.Path)
 		if herr != nil {
@@ -1015,7 +1072,7 @@ func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, t
 			return control.Agent{}, err
 		}
 		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
 		}
 		return control.Resolve(c, a.Session)
 	}
@@ -1030,7 +1087,7 @@ func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, t
 			return control.Agent{}, err
 		}
 		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+left)
+			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
 		}
 		return control.Resolve(c, a.Session)
 	}
@@ -1067,29 +1124,33 @@ func newAgentCloseCmd() *cobra.Command {
 	var ifFree string
 	cmd := &cobra.Command{
 		Use:   "close <target>",
-		Short: "Close a finished worker this session (or --boss's) started, or nobody did: kill its session, remove its worktree and branch",
+		Short: "Close a finished worker this session (or --boss's) started, or nobody running did: kill its session, remove its worktree and branch",
 		Long: `Close a worker this session (or --boss's) started with dev agent start, once its work is delivered. A worker nobody
-started (from a plain terminal or the desktop app) is closed by any coordinator, or from a plain terminal; one another
-session started (or whose starter is gone) is refused. From a plain terminal, clients watching it are detached.
+started (from a plain terminal or the desktop app) is closed by any coordinator, or from a plain terminal, and so is one whose starter
+is closed: a plain session that is gone, or a boss dev recorded the close of since its last start. One another running
+session started is refused, and so is one whose boss is missing without a recorded close, or may be running renamed.
+From a plain terminal, clients watching it are detached.
 Refused, naming the failed check, unless the worker is idle (or waiting only because it sat idle), its worktree has
 no changes to tracked files and its HEAD is in origin's default branch (fetched first; without an origin remote, the
 branch checked out in the main checkout), or is the head commit of a PR (gh) or MR (glab) found through origin's
 repository (on GitHub also origin's PR to its upstream) that is open, or merged into that branch. A worker started
-with --boss outside tmux is refused unless closed that way.
+with --boss outside tmux is closed only that way, while its boss runs: a closed boss doesn't free it.
 Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/dev/results/<session>/ first. A
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
 branch force-deleted. A reload canary running in it (a pane first on a release just installed) is waited for up to 40 s
 first, so it can confirm the release rather than the others starting a new canary; a boss's close waits the same way.
 --local, for an origin that can't be reached, skips the fetch and the PR/MR lookup: instead it is refused when its
-HEAD has commits on no remote branch (as of the last fetch), as closing loses them, unless --force, which loses them and says how many.
+HEAD has commits on no remote branch (as of the last fetch; without an origin remote, commits not in the main checkout's
+branch), as closing loses them, unless --force, which loses them and says how many.
 A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
-unless it is idle, its input box holds no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
+unless it is idle, its screen shows its input box with no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
 manager a boss of its that rested long enough with no workers and no open asks ("may be closed", dev agent clear
 --help), which the manager closes itself with the command the note names: --if-free <stretch> also refuses unless the
-boss still rests in that idle stretch (no turn since), with no workers, no open ask on its list and no question of
-its last turn unanswered. It prints the
-open message threads it leaves (--json: open_threads).`,
+boss still rests in that idle stretch (no prompt since), with no workers, no inbox note waiting, no open ask on its list, no question of
+its last turn unanswered, no open message thread it started that was active in the last 24 h, and no planned wait or
+rate-limit resume ahead. It prints the
+open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if force && !local {
@@ -1108,7 +1169,7 @@ open message threads it leaves (--json: open_threads).`,
 				return err
 			}
 			if pane == "" && (a.StartedBy != "" || a.Boss) {
-				return errors.New("close only closes workers of the session it runs in (or ones nobody started): run it inside tmux, or pass --boss <session>")
+				return errors.New("close only closes workers of the session it runs in (or ones nobody running started): run it inside tmux, or pass --boss <session>")
 			}
 			if a.Outside && !outsideBoss(boss) {
 				return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
@@ -1188,13 +1249,22 @@ func closeBoss(cmd *cobra.Command, c *tmux.Client, pane string, a control.Agent,
 	if openErr != nil {
 		fmt.Fprintf(out, "Its open threads aren't listed (%v): check dev agent messages\n", openErr)
 	}
-	if len(open) > 0 {
+	printLeft(out, open, a.Session, time.Now())
+	return nil
+}
+
+// printLeft prints the open threads closed boss session left, those idle too long only counted (inbox.FreshThreads).
+func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time) {
+	fresh, left := inbox.FreshThreads(open, now)
+	if len(fresh) > 0 {
 		fmt.Fprintln(out, "Open threads it left (in its last-session file; a reply to it is refused until it starts again):")
-		for _, line := range done.OpenThreads {
+		for _, line := range inbox.Briefs(fresh, session) {
 			fmt.Fprintf(out, "- %s\n", line)
 		}
 	}
-	return nil
+	if left != "" {
+		fmt.Fprintln(out, "Open threads it left: "+left)
+	}
 }
 
 func newAgentSkillCmd() *cobra.Command {

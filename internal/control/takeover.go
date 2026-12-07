@@ -77,7 +77,7 @@ func TakeOver(c *tmux.Client, pane string, a Agent, projectDir func(project stri
 		return done, fmt.Errorf("%s can't start again as itself: dev agent start %s %s would open %s in %s", a.Session, a.Project, done.Name,
 			session, filepath.Join(root, ".claude/worktrees", done.Name))
 	}
-	if done.Base, err = worktree.FetchDefault(mainRoot); err != nil {
+	if done.Base, _, err = worktree.FetchDefault(mainRoot); err != nil {
 		return done, fmt.Errorf("can't check %s's commits: %w", a.Session, err)
 	}
 	if done.Branch, err = worktree.Branch(wt); err != nil {

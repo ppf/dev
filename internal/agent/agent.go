@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -411,6 +414,21 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	return err
 }
 
+// Ready records Idle on a pane whose agent shows its input box but ran no hook yet (agy, Codex), as Record with no
+// session would; a pane whose agent's hook recorded a state meanwhile (a first prompt) is left alone: the check and
+// the writes run as one tmux command.
+func Ready(c *tmux.Client, pane string) error {
+	stamp := strconv.FormatInt(now().Unix(), 10)
+	set, unset := "set-option -p -t "+pane+" ", "set-option -pu -t "+pane+" "
+	cmds := []string{set + "@agent_since " + stamp, set + OptActive + " " + stamp, set + "@agent_state " + Idle,
+		"set-option -pF -t " + pane + " @agent_cmd '#{pane_current_command}'"}
+	for _, o := range []string{OptSocket, OptPID, "@agent_session", "@agent_transcript"} {
+		cmds = append(cmds, unset+o)
+	}
+	_, err := c.Run("if-shell", "-F", "-t", pane, "#{?#{&&:#{@agent_state},#{==:#{@agent_cmd},#{pane_current_command}}},0,1}", strings.Join(cmds, " ; "))
+	return err
+}
+
 // Nested reports a Claude hook (pid: its CLAUDE_PID) from a claude running below the pane's registered one
 // (OptPID), such as a `claude -p` from its Bash tool: it inherits the pane's TMUX_PANE but isn't its agent.
 // A registered claude that is gone, or isn't an ancestor, doesn't hold the pane; a hook without a pid is never nested.
@@ -670,6 +688,9 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+// VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
+const VersionEnv = "DEV_BOSS_VERSION"
+
 // InAgent reports running under an agent: Claude Code ($CLAUDECODE) or one dev started (MarkerEnv).
 func InAgent() bool {
 	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != ""
@@ -760,6 +781,25 @@ func (s Start) Args(resumed bool) []string {
 		args = append(args, "--effort", s.Effort)
 	}
 	return args
+}
+
+// CodexWritable are codex's args making dirs writable in its workspace-write sandbox (in place of the user's own
+// writable_roots), nil for none.
+func CodexWritable(dirs []string) ([]string, error) {
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	list, err := TOMLValue(dirs)
+	return []string{"-c", "sandbox_workspace_write.writable_roots=" + list}, err
+}
+
+// TOMLValue is v as a TOML value, for codex -c key=value (which reads a value that isn't TOML as a string).
+func TOMLValue(v any) (string, error) {
+	var buf bytes.Buffer
+	if err := toml.NewEncoder(&buf).Encode(map[string]any{"v": v}); err != nil {
+		return "", err
+	}
+	return strings.TrimPrefix(strings.TrimSpace(buf.String()), "v = "), nil
 }
 
 // CodexArgs are codex's args for s: -m, and model_reasoning_effort as a config override (codex has no flag
@@ -987,6 +1027,9 @@ func ClaudeCommand(command string) bool {
 
 // AgyCommand reports a pane running agy, Antigravity's CLI.
 func AgyCommand(command string) bool { return command == Agy }
+
+// CodexCommand reports a pane running codex (or a versioned codex-* binary).
+func CodexCommand(command string) bool { return isCodex(command) }
 
 func isCodex(command string) bool {
 	return command == "codex" || strings.HasPrefix(command, "codex-")

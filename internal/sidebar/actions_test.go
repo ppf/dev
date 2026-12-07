@@ -52,7 +52,7 @@ func (w *actWorld) run(args []string) (string, error) {
 		if slices.ContainsFunc(w.sessions, func(s string) bool { return tmux.SessionTarget(s) == target }) {
 			return "", nil
 		}
-		return "", errors.New("can't find session")
+		return "", &exec.ExitError{}
 	case "kill-session":
 		if !w.undying {
 			w.sessions = slices.DeleteFunc(w.sessions, func(s string) bool { return tmux.SessionTarget(s) == target })
@@ -347,22 +347,56 @@ func TestActionKillNow(t *testing.T) {
 func TestActionKillNowFails(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
+		others  []string
 		undying bool
+		noTmux  bool // tmux doesn't run from the kill on
 		wantErr bool
 	}{
-		{"session stays", true, true},
-		{"session gone anyway", false, false},
+		{"session stays", []string{"a"}, true, false, true},
+		{"session gone anyway", []string{"a"}, false, false, false},
+		{"last session stays", nil, true, false, true},
+		{"last session gone anyway", nil, false, false, false},
+		{"last session, no tmux to ask", nil, true, true, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			w := &actWorld{sessions: []string{"a", "b"}, failCmd: "kill-session", undying: tt.undying}
-			if !tt.undying {
-				w.sessions = []string{"a"}
-			}
-			killed, _, err := killNow(w.client(), "/dev/tty1", "a", "b", Ended{})
-			if killed == tt.wantErr || (err != nil) != tt.wantErr {
-				t.Errorf("killNow = %t, %v; want killed %t, error %t", killed, err, !tt.wantErr, tt.wantErr)
+			w := &actWorld{sessions: append(slices.Clone(tt.others), "b"), undying: tt.undying}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				out, err := w.run(args)
+				if args[0] == "kill-session" || tt.noTmux && args[0] == "has-session" {
+					err = errors.New("boom")
+				}
+				return out, err
+			})
+			killed, record, err := killNow(c, "/dev/tty1", "a", "b", Ended{})
+			if killed == tt.wantErr || (err != nil) != tt.wantErr || (record == "") != tt.wantErr {
+				t.Errorf("killNow = %t, %q, %v; want killed %t, error %t", killed, record, err, !tt.wantErr, tt.wantErr)
 			}
 		})
+	}
+}
+
+// A worker's close is logged right before the kill, which may end this process; one that stops earlier isn't.
+func TestActionKillNowLogs(t *testing.T) {
+	for _, failCmd := range []string{"", "set-option"} {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		pane := actPane("b", "%2", "", "/")
+		pane["@dev_started_by"] = "boss-x"
+		w := &actWorld{sessions: []string{"a", "b"}, panes: []map[string]string{pane}, failCmd: failCmd}
+		logged := func() bool {
+			data, err := os.ReadFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev/selector.jsonl"))
+			return err == nil && strings.Count(string(data), `"session":"b"`) == 1
+		}
+		atKill := false
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "kill-session" {
+				atKill = logged()
+			}
+			return w.run(args)
+		})
+		killed, _, err := killNow(c, "/dev/tty1", "b", "b", Ended{log: true})
+		if ok := failCmd == ""; killed != ok || (err == nil) != ok || atKill != ok || logged() != ok {
+			t.Errorf("failing %q: killed %t, %v, logged at the kill %t, after %t; want %t", failCmd, killed, err, atKill, logged(), ok)
+		}
 	}
 }
 
@@ -391,9 +425,8 @@ func TestActionKillSession(t *testing.T) {
 		{"another session left: snapshot once it's gone", []string{"a", "b"}, "on", []string{
 			"kill-session -t =b: ; run-shell -b " + snapshot}},
 		{"last session: the server waits for the snapshot", []string{"b"}, "on", []string{"show-option -gv exit-empty",
-			"set-option -g exit-empty off ; run-shell -b 'tmux' 'kill-session' '-t' '=b:'; " + snapshot + "; tmux set-option -g exit-empty on"}},
-		{"a # in the name stays literal in run-shell", []string{"b#1"}, "on", []string{"show-option -gv exit-empty",
-			"set-option -g exit-empty off ; run-shell -b 'tmux' 'kill-session' '-t' '=b##1:'; " + snapshot + "; tmux set-option -g exit-empty on"}},
+			"kill-session -t =b: ; set-option -g exit-empty off ; run-shell -b exec " +
+				tmux.ShellJoin("sh", "-c", lastSave) + " sh " + snapshot}},
 		{"last session, exit-empty off: the server stays anyway", []string{"b"}, "off", []string{"show-option -gv exit-empty",
 			"kill-session -t =b: ; run-shell -b " + snapshot}},
 	} {

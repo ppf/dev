@@ -41,7 +41,7 @@ func newRootCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return openProject(cmd, args[0], wt, false, false, "", "", agent.Start{})
+		return openProject(cmd, args[0], wt, false, nil, "", "", agent.Start{})
 	}
 	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
@@ -119,7 +119,7 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach
 // creates the session without attaching and sends messages to stderr, keeping stdout for results;
 // agentCmd starts in a new session's Agent pane ("" = claude), a claude with start's model and effort.
-func openProject(cmd *cobra.Command, name, wt string, detach, worker bool, agentCmd, boss string, start agent.Start) error {
+func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(string) error, agentCmd, boss string, start agent.Start) error {
 	// Rejected rather than sanitized: a typo must not become a different branch.
 	if wt != "" && worktree.Sanitize(wt) != wt {
 		return fmt.Errorf("invalid worktree name %q: only A-Za-z0-9._/- allowed", wt)
@@ -147,7 +147,7 @@ func openProject(cmd *cobra.Command, name, wt string, detach, worker bool, agent
 		os.Stdout = os.Stderr
 		defer func() { os.Stdout = stdout }()
 	}
-	return open.Run(tmux.New(), open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Worker: worker, Boss: boss, Start: start}, out)
+	return open.Run(tmux.New(), open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, Boss: boss, Start: start}, out)
 }
 
 // printAvailable lists the project names.

@@ -13,12 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/tmux"
 )
 
 func TestSuspendedAgentMarker(t *testing.T) {
 	t.Setenv("DEV_PROOF", "1")
-	for _, shell := range []string{"bash", "fish"} {
+	for _, shell := range []string{"bash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) { testSuspendedAgentMarker(t, shell) })
 	}
 }
@@ -26,17 +27,21 @@ func TestSuspendedAgentMarker(t *testing.T) {
 func testSuspendedAgentMarker(t *testing.T, shell string) {
 	t.Helper()
 	bin, err := exec.LookPath(shell)
-	if shell == "fish" && err != nil {
-		t.Skip("fish is unavailable")
+	if shell != "bash" && err != nil {
+		t.Skip(shell + " is unavailable")
 	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := tempDir(t)
 	var argv []string
-	if shell == "fish" {
+	switch shell {
+	case "fish":
 		argv = []string{bin, "--no-config", "-i", "-C", "set -e DEV_AGENT; alias codex stub-codex"}
-	} else {
+	case "zsh":
+		writeFile(t, filepath.Join(dir, ".zshrc"), "unset DEV_AGENT\nalias codex=stub-codex\n")
+		argv = []string{"env", "ZDOTDIR=" + dir, bin, "-d", "-i"}
+	default:
 		rc := filepath.Join(dir, "bashrc")
 		writeFile(t, rc, "unset DEV_AGENT\nalias codex=stub-codex\n")
 		argv = []string{bin, "--noprofile", "--rcfile", rc, "-i"}
@@ -446,4 +451,39 @@ func TestAgentStart(t *testing.T) {
 		t.Fatalf("start grok: exit %s, %v: %q %q", status, err, out, errOut)
 	}
 	check(t, "grok agent", gk["session"]+" "+gk["agent"]+" "+gk["started_by"], "gk Grok boot")
+}
+
+// A start whose layout fails after its session opened still marks it as the caller's worker, and the start run again
+// keeps that.
+func TestAgentStartLayoutFails(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	boss := d.T("display", "-t", "=boot:", "-p", "#{pane_id}")
+	env := append(d.scriptEnv(writeProjects(t, [2]string{"app", tempDir(t)})), "TMUX_PANE="+boss)
+	// The layout types into window 1, which a new session then lacks
+	d.T("set-option", "-g", "base-index", "5")
+	_, errOut, status := devAgent(env, "", "start", "app", "--timeout", "1s")
+	check(t, "the layout fails", status+" "+strconv.FormatBool(strings.Contains(errOut, "can't find window")), "1 true")
+	by := d.T("show-option", "-qv", "-t", "=app:", "@dev_started_by")
+	check(t, "its session is the caller's worker", by, d.T("display", "-t", "=boot:", "-p", "#{session_id}"))
+	_, _, status = devAgent(env, "", "start", "app", "--timeout", "1s")
+	check(t, "run again, with no agent in it", status, "2")
+	check(t, "still the caller's worker", d.T("show-option", "-qv", "-t", "=app:", "@dev_started_by"), by)
+}
+
+func TestAgentReady(t *testing.T) {
+	d := newDevServer(t, "")
+	pane := d.T("display", "-t", "=boot:", "-p", "#{pane_id}")
+	running := d.T("display", "-t", pane, "-p", "#{pane_current_command}")
+	for _, tt := range []struct{ name, state, cmd, want string }{
+		{"no state", "", "", "idle " + running},
+		{"a hook's state", "working", running, "working " + running},
+		{"a gone process's state", "working", "gone", "idle " + running},
+	} {
+		d.T("set-option", "-p", "-t", pane, "@agent_state", tt.state)
+		d.T("set-option", "-p", "-t", pane, "@agent_cmd", tt.cmd)
+		if err := agent.Ready(d.tmux, pane); err != nil {
+			t.Fatal(err)
+		}
+		check(t, tt.name, d.T("display", "-t", pane, "-p", "#{@agent_state} #{@agent_cmd}"), tt.want)
+	}
 }

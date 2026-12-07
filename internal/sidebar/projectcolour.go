@@ -31,6 +31,17 @@ var projectSpares = []ProjectColour{
 	{"#4f2ca0", "#8a6ee0"},
 }
 
+var paletteANSI = func() map[string]string {
+	codes := make(map[string]string, len(projectPresets)+len(projectSpares))
+	for _, c := range projectPresets {
+		codes[c.Dark] = colourANSI(c.Dark)
+	}
+	for _, c := range projectSpares {
+		codes[c.Dark] = colourANSI(c.Dark)
+	}
+	return codes
+}()
+
 // BoardProject is a list's project as the boards name it, as model.js project does.
 func BoardProject(boss string) string {
 	if strings.HasPrefix(boss, "local_") {
@@ -54,9 +65,16 @@ func ProjectColourOf(project string) ProjectColour {
 
 // ANSI is the colour's terminal escape, its Dark one.
 func (c ProjectColour) ANSI() string {
+	if code, ok := paletteANSI[c.Dark]; ok {
+		return code
+	}
+	return colourANSI(c.Dark)
+}
+
+func colourANSI(dark string) string {
 	var r, g, b uint8
-	if _, err := fmt.Sscanf(c.Dark, "#%02x%02x%02x", &r, &g, &b); err != nil {
-		panic("project colour " + c.Dark + ": " + err.Error())
+	if _, err := fmt.Sscanf(dark, "#%02x%02x%02x", &r, &g, &b); err != nil {
+		panic("project colour " + dark + ": " + err.Error())
 	}
 	return fmt.Sprintf("\033[38;2;%d;%d;%dm", r, g, b)
 }

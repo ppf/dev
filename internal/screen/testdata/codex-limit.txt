@@ -1,0 +1,12 @@
+    + Show details
+    ▸ Ran gofmt -w $(git diff --name-only -- '*.go') …
+
+■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage
+to purchase more credits or try again at Dec 7th, 2026 2:29 AM.
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+› Ask Codex to do anything
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GPT-6.2-Sol medium · ~/PhpstormProjects/ppf/dev/.claude/worktrees/views-leftovers · views-leftovers · Context 23% used
+  · 5h 0% left · weekly 84% left · Standard
+  ← for agents · ? for shortcuts                                                               ⚠ 5 warnings · f2 to view
