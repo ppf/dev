@@ -1,0 +1,13 @@
+
+  \x1b[1mUpdate available\x1b[0;2m · 0.174.0 →\x1b[0m
+  \x1b[2m9.9.9\x1b[0m
+  \x1b[2mRelease notes:\x1b[0m
+  \x1b[2;4m\x1b]8;;https://github.com/openai/codex/releases/latest\x1b\https://github.com/openai/co\x1b[0m\x1b]8;;\x1b\
+  \x1b[2;4m\x1b]8;;https://github.com/openai/codex/releases/latest\x1b\dex/releases/latest\x1b[0m\x1b]8;;\x1b\
+
+\x1b[1;7m› 1. Update now (runs `brew
+     upgrade --cask codex`)
+\x1b[0m  2. Skip
+  3. Skip until next version
+
+  \x1b[1menter\x1b[0;2m continue · \x1b[0;1mesc\x1b[0;2m skip\x1b[0m

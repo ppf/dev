@@ -237,6 +237,9 @@ func (r *promptRig) client() *tmux.Client {
 			if len(r.screens) > 1 {
 				r.screens = r.screens[1:]
 			}
+			if !slices.Contains(args, "-e") {
+				screen = ansi.Strip(screen)
+			}
 			return screen, nil
 		case "load-buffer":
 			b, err := os.ReadFile(args[3])
@@ -1026,5 +1029,33 @@ func TestPromptRefusesCodexRateLimitDialog(t *testing.T) {
 	_, err = PromptWait(r2.client(), fakeClock(), "%1", "keep going", time.Second, time.Second)
 	if err == nil || !NotSent(err) || !strings.Contains(err.Error(), "rate-limit") || r2.pasted != "" {
 		t.Fatalf("PromptWait into codex dialog = %v (NotSent=%v, pasted=%q); want refused before paste", err, NotSent(err), r2.pasted)
+	}
+}
+
+// Codex's menus (an update, a trust question) fire no hook: a prompt's Enter would pick their default.
+func TestPromptCodexBox(t *testing.T) {
+	const menu = "  Update available · 0.174.0 → 9.9.9\n\n› 1. Update now (runs `brew upgrade --cask codex`)\n  2. Skip\n  enter continue · esc skip\n"
+	const trust = "Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n"
+	const box = "› Ask Codex to do anything\n\n  GPT-6.2-Sol medium · ~/x\n"
+	idle := Status{Command: "codex", State: "idle", StateCmd: "codex", Prompts: "3"}
+	taken := idle
+	taken.Prompts = "4"
+	for _, tt := range []struct {
+		name, screen string
+		sent         bool
+	}{{"update", menu, false}, {"trust", trust, false}, {"input box", box, true}, {"numbered draft", "\x1b[1m›\x1b[0m 1. fix the bug\n\n  GPT-6.2-Sol medium · ~/x\n", true}} {
+		for how, send := range map[string]func(*promptRig) error{
+			"Prompt": func(r *promptRig) error { _, err := Prompt(r.client(), fakeClock(), "%1", "keep going"); return err },
+			"PromptWait": func(r *promptRig) error {
+				_, err := PromptWait(r.client(), fakeClock(), "%1", "keep going", time.Second, time.Second)
+				return err
+			},
+		} {
+			r := &promptRig{statuses: []Status{idle, taken}, screens: []string{tt.screen}}
+			err := send(r)
+			if tt.sent && (err != nil || r.pasted != "keep going") || !tt.sent && (!NotSent(err) || r.pasted != "") {
+				t.Errorf("%s at its %s = %v, pasted %q; want sent %v", how, tt.name, err, r.pasted, tt.sent)
+			}
+		}
 	}
 }

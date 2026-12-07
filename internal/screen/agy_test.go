@@ -69,6 +69,26 @@ func TestAgyTrust(t *testing.T) {
 			"Do you trust the contents of this project?", "", cursor, "  No, exit", ""), "\n")
 	}
 	const dir = "/Users/me/src/app/.claude/worktrees/fix-login"
+	// agy's dialog on 2026-12-06, its path shortened
+	const narrow = `Accessing workspace:
+
+/Users/me/PhpstormProjects/pp
+/dev/.claude/worktrees/todo-
+texts
+
+Do you trust the contents of
+this project?
+
+Antigravity CLI requires
+permission to read, edit, and
+execute files here.
+
+> Yes, I trust this folder
+  No, exit
+
+  ↑/↓ Navigate · enter Confirm
+     auto · Gemini 4 Neon · high
+`
 	tests := []struct {
 		name, capture, dir string
 		yes, ok            bool
@@ -76,6 +96,10 @@ func TestAgyTrust(t *testing.T) {
 		{"its folder", dialog("> Yes, I trust this folder", dir), dir, true, true},
 		{"its folder wrapped", dialog("> Yes, I trust this folder", dir[:20], dir[20:]), dir, true, true},
 		{"cursor on No", dialog("  Yes, I trust this folder", dir), dir, false, true},
+		{"in a 32-column pane", narrow, "/Users/me/PhpstormProjects/pp/dev/.claude/worktrees/todo-texts", true, true},
+		{"its answers wrapped", strings.Replace(narrow, "> Yes, I trust this folder", "> Yes, I trust\n  this folder", 1), "/Users/me/PhpstormProjects/pp/dev/.claude/worktrees/todo-texts", true, true},
+		{"wrapped, cursor on No", strings.NewReplacer("> Yes", "  Yes", "  No,", "> No,").Replace(narrow), "/Users/me/PhpstormProjects/pp/dev/.claude/worktrees/todo-texts", false, true},
+		{"another question", strings.Replace(narrow, "this project?", "this plugin?", 1), "", false, false},
 		{"no dialog", strings.Repeat("─", 60) + "\n>\n" + strings.Repeat("─", 60) + "\n? for shortcuts\n", "", false, false},
 	}
 	for _, tt := range tests {

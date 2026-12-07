@@ -162,18 +162,10 @@ type pane struct {
 // ledger of pane's session when it is a boss, else of the session that started it: Claude counts the next
 // conversation's cost from zero. Nothing without a cost, a conversation or a session to keep it.
 func Ended(c *tmux.Client, paneID, conversation string) error {
-	out, err := c.Run("display-message", "-p", "-t", paneID, tmux.Format[pane]())
+	p, err := tmux.Display[pane](c, paneID)
 	if err != nil {
 		return err
 	}
-	ps, err := tmux.Parse[pane](out)
-	if err != nil {
-		return err
-	}
-	if len(ps) != 1 {
-		return fmt.Errorf("spent: %d rows for %s", len(ps), paneID)
-	}
-	p := ps[0]
 	cost, ok := agent.ParseCost(p.Cost)
 	if conversation == "" {
 		conversation = p.Conversation

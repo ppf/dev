@@ -371,7 +371,7 @@ Message another boss on your own when you need something its project owns (a rel
 
 ## Codex panes
 
-With its hooks (`dev state --codex`), a Codex pane has a state and works like Claude; an approval request shows as `waiting` and refuses prompts. Without them (`state` is `""`), `wait` and `prompt --wait` refuse it: send with plain `prompt`, then poll `read` until its output stops changing.
+With its hooks (`dev state --codex`), a Codex pane has a state and works like Claude; an approval request shows as `waiting` and refuses prompts. Without its hooks (`state` is `""`), `wait` and `prompt --wait` refuse it: send with plain `prompt`, then poll `read` until its output stops changing. A menu no hook tells (an update, a trust question) refuses prompts too: `read` it, relay it to the user and answer with `send-keys` per their pick. In the `workspace-write` sandbox a worker commits in its worktree without an approval.
 
 ## agy panes
 

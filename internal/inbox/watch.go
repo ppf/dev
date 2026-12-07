@@ -513,7 +513,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	if managed {
 		errs = append(errs, remindManager(c, clk, b, m, holding))
 	}
-	errs = append(errs, deliverPending(c, clk, b))
+	errs = append(errs, firstRest(c, clk, b, rows), deliverPending(c, clk, b))
 	if len(due) > 0 {
 		errs = append(errs, checkPRs(c, clk, b, due))
 	}
@@ -740,6 +740,32 @@ func nudgeList(c *tmux.Client, b Boss, pane string, live map[string]bool, now ti
 
 // tickKey marks a ToDo note of an item ticked by itself: off the list, so no reminder repeats it.
 const tickKey = "ticked"
+
+// firstRest records b's Codex or agy coordinator idle once its input box shows, when it has no state yet: neither runs
+// a hook before its first turn, and nothing waited for the box of a boss opened attached, so its notes would wait for
+// the user's first prompt. Any other screen (trust, login) is left for a later round.
+func firstRest(c *tmux.Client, clk control.Clock, b Boss, rows []paneRow) error {
+	if !slices.ContainsFunc(rows, func(r paneRow) bool {
+		return r.Session == b.Name && (agent.CodexCommand(r.Command) || agent.AgyCommand(r.Command)) && agent.Trusted(r.State, r.StateCmd, r.Command) == ""
+	}) {
+		return nil
+	}
+	a, err := control.Resolve(c, b.Name)
+	if control.NoAgent(err) || err == nil && a.State != "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Its start checked that its hooks run; no timeout: one look, and for Codex's box its settling
+	switch kind := coordinatorKind(c, a.Pane); {
+	case kind == agent.Codex && a.Label == "Codex":
+		_, err = control.CodexReady(c, clk, a.Pane, true, 0)
+	case kind == agent.Agy && a.Label == "Agy":
+		_, err = control.AgyReady(c, clk, a.Pane, false, true, 0)
+	}
+	return err
+}
 
 // deliverPending delivers b's inbox when notes other than quiet ones wait, once due.
 func deliverPending(c *tmux.Client, clk control.Clock, b Boss) error {
