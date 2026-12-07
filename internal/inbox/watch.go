@@ -17,6 +17,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
@@ -30,7 +31,7 @@ const (
 	// call) and no change on its screen.
 	StuckWorking = 15 * time.Minute
 	// StuckDecision is how long a decision waits unanswered.
-	StuckDecision = 3 * time.Minute
+	StuckDecision = notify.AnswerLimit
 	// StuckIdlePR is how long a worker sits idle before its open PR is checked for merge conflicts and CI.
 	StuckIdlePR = 15 * time.Minute
 	// AskAgain is when an unanswered question is first repeated, after it was asked; then at 2×, 4×, … AskAgain.
@@ -68,7 +69,8 @@ type paneRow struct {
 	WaitUntil   string `tmux:"@dev_wait_until"`
 	WaitReason  string `tmux:"@dev_wait_reason"`
 	WaitPrompts string `tmux:"@dev_wait_prompts"`
-	Note        string `tmux:"@dev_boss_note"` // OptNote
+	Note        string `tmux:"@dev_boss_note"`    // OptNote
+	NotifySince string `tmux:"@dev_notify_since"` // notify.OptNotifiedSince
 	Project     string `tmux:"@project"`
 	Model       string `tmux:"@dev_model"`
 	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
@@ -461,7 +463,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			if err != nil {
 				return err
 			}
-			if !agent.Deciding(st.Trusted(), st.WaitingFor) {
+			if !agent.Deciding(st.Trusted(), st.WaitingFor) || st.Since != r.Since {
 				continue
 			}
 		case resting(w.trusted, r.WaitingFor):
@@ -516,6 +518,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			errs = append(errs, err)
 		}
 	}
+	errs = append(errs, notifyStuckDecisions(c, sights, now))
 	if managed {
 		errs = append(errs, remindManager(c, clk, b, m, holding))
 	}
@@ -854,4 +857,131 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note)
 		return nil
 	}
 	return Deliver(c, clk, m)
+}
+
+// notifyUnanswered sends the 3-minute fallback Mac notification for an unanswered decision; tests replace it.
+var notifyUnanswered = notify.Unanswered
+
+// notifyStuckDecisions notifies, once per stretch (@dev_notify_since), for each worker whose decision stayed open StuckDecision.
+func notifyStuckDecisions(c *tmux.Client, sights []sight, now time.Time) error {
+	bundleID := os.Getenv("__CFBundleIdentifier")
+	var errs []error
+	for _, w := range sights {
+		if !agent.Deciding(w.trusted, w.WaitingFor) || unix(w.Since) == 0 || w.NotifySince == w.Since {
+			continue
+		}
+		held := now.Sub(time.Unix(unix(w.Since), 0))
+		if held < StuckDecision {
+			continue
+		}
+		open, err := stillOpen(c, w.Pane, w.Since, control.Status{Command: w.Command, State: w.State, StateCmd: w.StateCmd, WaitingFor: w.WaitingFor, Since: w.Since})
+		if open {
+			err = notifyUnanswered(c, w.Pane, w.Since, w.Since, unansweredText(w.Note, held), bundleID)
+		}
+		if err != nil && !errors.Is(err, notify.ErrInView) && !strings.Contains(err.Error(), "can't find pane") {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// unansweredText is the fallback notification of a decision open for held, with what it asks when note (OptNote) has it.
+func unansweredText(note string, held time.Duration) string {
+	if detail, ok := strings.CutPrefix(note, Decision+": "); ok && detail != "" {
+		return "Unanswered (" + Span(held) + "): " + detail
+	}
+	return "Waiting on a decision for " + Span(held) + ", unanswered"
+}
+
+// notifyFailed and notifyLater are notify's; tests replace them.
+var (
+	notifyFailed = notify.Failed
+	notifyLater  = notify.Later
+)
+
+// heldAgain is how soon a held back notification that couldn't go out is checked again; heldResume a failure dev is to
+// resume, as the boss that would do it may close.
+const (
+	heldAgain  = time.Minute
+	heldResume = 10 * time.Minute
+)
+
+// NotifyHeld sends h's fallback notification when the user is still needed: its decision is open, or its failure had
+// no prompt since. With its pane in view, a resume ahead or an error it sets the timer again.
+func NotifyHeld(c *tmux.Client, clk control.Clock, h notify.Held, bundleID string) error {
+	again, err := notifyHeld(c, clk.Now(), h, bundleID)
+	if err != nil && strings.Contains(err.Error(), "can't find pane") {
+		return nil
+	}
+	switch {
+	case errors.Is(err, notify.ErrInView):
+		again, err = heldAgain, nil
+	case err != nil:
+		again = heldAgain
+	}
+	if again == 0 {
+		return nil
+	}
+	return errors.Join(err, notifyLater(c, h, again, bundleID))
+}
+
+// notifyHeld is NotifyHeld without the next timer; again is set while a resume is ahead.
+func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (again time.Duration, err error) {
+	st, err := control.ReadChecked(c, h.Pane)
+	if err != nil {
+		return 0, err
+	}
+	if h.Failed != "" {
+		if !resting(st.Trusted(), st.WaitingFor) || st.Prompts != h.Prompts || st.Session != h.Session {
+			return 0, nil
+		}
+		ahead, err := resumeAhead(c, h.Pane, now)
+		if err != nil {
+			return 0, err
+		}
+		if ahead {
+			return heldResume, nil
+		}
+		return 0, notifyFailed(c, h.Pane, h.Failed, bundleID)
+	}
+	open, err := stillOpen(c, h.Pane, h.Since, st)
+	if !open || err != nil {
+		return 0, err
+	}
+	note, err := c.Run("show-options", "-pqv", "-t", h.Pane, OptNote)
+	if err != nil {
+		return 0, err
+	}
+	return 0, notifyUnanswered(c, h.Pane, h.Since, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
+}
+
+// stillOpen reports the decision that came to pane at since as open, by st and, where the hooks can't tell, its screen.
+func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, error) {
+	deciding := agent.Deciding(st.Trusted(), st.WaitingFor)
+	claude, codex := agent.ClaudeCommand(st.Command), agent.CodexCommand(st.Command)
+	if deciding && st.Since != since {
+		return false, nil // a newer one, with its own timer
+	}
+	if st.Trusted() == agent.Working && (claude || codex) {
+		// A tool run alongside may have ended while the dialog was open
+		held, err := c.Run("show-options", "-pqv", "-t", pane, notify.OptHeld)
+		if err != nil || strings.TrimSpace(held) != since {
+			return false, err
+		}
+	} else if !deciding || !codex {
+		return deciding, nil
+	}
+	// A deciding Codex too: it runs no hook on an approval, only once the command ends
+	shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
+	if err != nil {
+		return false, err
+	}
+	// A dialog takes the input box's place
+	if codex && screen.CodexBox(shot) || claude && screen.ClaudeState(shot) != "" {
+		return false, nil
+	}
+	// Past waiting, a screen without the box isn't enough: its choices show too, also with the dialog's top scrolled off
+	return deciding || slices.ContainsFunc(screen.Plain(strings.Split(shot, "\n")), func(l string) bool {
+		return screen.AsksChoice(strings.TrimLeft(l, "❯› "))
+	}), nil
 }
