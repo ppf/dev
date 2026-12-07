@@ -11,6 +11,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 )
 
 // TestAgyBoss verifies dev boss <project> --agent agy: allow-list & manager refusals, idle readiness,
@@ -53,12 +57,26 @@ func TestAgyBoss(t *testing.T) {
 	if pane == "" {
 		t.Fatal("no coordinator pane")
 	}
-	// User confirms the trust dialog, then re-running records idle cleanly.
+	watch := func() {
+		t.Helper()
+		if err := inbox.Watch(d.tmux, control.RealClock, pane); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(d.tmp, "state"))
+	watch()
+	time.Sleep(500 * time.Millisecond) // the stub would log an Enter by now
+	raw, _ := os.ReadFile(d.stubLog)
+	check(t, "its previews leave the trust dialog to the user", d.T("show-option", "-pqv", "-t", pane, "@agent_state")+strconv.FormatBool(strings.Contains(string(raw), "trusted ")), "false")
+	// User confirms the trust dialog: its previews record it idle (as for a boss opened attached), and re-running passes.
 	d.T("send-keys", "-t", pane, "Enter")
 	waitFor(t, "trust accepted in stub", func() bool {
 		raw, _ := os.ReadFile(d.stubLog)
 		return strings.Contains(string(raw), "trusted "+repo+"\n")
 	})
+	waitFor(t, "its input box", func() bool { return strings.Contains(d.T("capture-pane", "-p", "-t", pane), "? for shortcuts") })
+	watch()
+	check(t, "idle by its previews", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
 	check(t, "agy boss start after trust", status+" "+errOut, "0 ")
 	check(t, "idle once box shows", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")

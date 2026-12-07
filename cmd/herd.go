@@ -42,7 +42,7 @@ missing, waits until its Claude registered, and prints how to reach it. --model 
 boss's coordinator with them (with a boss that exists they are an error unless they equal what it was started
 with); it keeps them when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
 entry in projects.toml allows codex (the manager runs on Claude only): its rules as developer_instructions, the
-workspace-write sandbox with the repository's git directory, dev's state and tmux's socket writable, its inbox through
+workspace-write sandbox with the repository's git directories, dev's state and tmux's socket writable, its inbox through
 codex queue and dev state --codex hooks; with a boss that exists --agent is an error unless it runs that agent. dev
 doesn't restart a Codex boss after a tmux restart: the restore says so; open it again with --agent codex.
 --background creates the boss without attaching or switching a client, marks it started by the boss session

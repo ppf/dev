@@ -27,14 +27,17 @@ var ErrShown = errors.New("open failed")
 
 // Options select the session to open.
 type Options struct {
-	Path     string      // project directory, ~ already expanded
-	Name     string      // project key: session base name and @project
-	Worktree string      // worktree name under .claude/worktrees; empty = main checkout
-	Detach   bool        // dev agent start: create the session if missing; no restore, title or attach
-	Agent    string      // agent.Claude, agent.Codex, agent.Grok or agent.Agy, typed into the Agent pane; empty = claude
-	Worker   bool        // dev agent start from a tmux pane or with --boss (marked @dev_started_by): claude starts without Remote Control
-	Boss     string      // dev agent start --boss: the boss session whose window sizes a new session
-	Start    agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
+	Path     string // project directory, ~ already expanded
+	Name     string // project key: session base name and @project
+	Worktree string // worktree name under .claude/worktrees; empty = main checkout
+	Detach   bool   // dev agent start: create the session if missing; no restore, title or attach
+	Agent    string // agent.Claude, agent.Codex, agent.Grok or agent.Agy, typed into the Agent pane; empty = claude
+	// Mark marks a session Run made, before its layout, as a coordinator's worker (dev agent start from a tmux pane or
+	// with --boss), whose claude starts without Remote Control; a session that exists by then is refused. nil for the
+	// user's own and a reused one.
+	Mark  func(session string) error
+	Boss  string      // dev agent start --boss: the boss session whose window sizes a new session
+	Start agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
 }
 
 // ensureSidebar makes sure an existing session shows its sidebar before it is attached.
@@ -91,9 +94,13 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, opts.Worker, opts.Start)
+	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, path, opts.Mark != nil, opts.Start)
 	if err != nil {
 		return err
+	}
+	if found && opts.Mark != nil {
+		// The caller saw none: neither its worker nor checked for its agent
+		return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
 	}
 	if found {
 		if err := opts.Start.CheckExisting(c, session); err != nil {
@@ -104,11 +111,11 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		if found {
 			return nil
 		}
-		return createLayout(c, session, opts.Name, path, agentCmd, opts.Start, width, height)
+		return createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height)
 	}
 	if found {
 		ensureSidebar(c, session)
-	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Start, width, height); err != nil {
+	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height); err != nil {
 		return err
 	}
 	return attach(c, session, inTmux)
@@ -262,8 +269,8 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
 // emptied once it exits, so the pane's shell runs user-only commands again: export, not unset, is fish's too, and an
 // assignment before the command would skip the user's alias for it.
-func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
-	cmd, err := bareCommand(kind, session, worker, start)
+func agentCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
+	cmd, err := bareCommand(kind, session, dir, worker, start)
 	if err != nil {
 		return "", err
 	}
@@ -272,14 +279,26 @@ func agentCommand(kind, session string, worker bool, start agent.Start) (string,
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
 // under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
-// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter; grok bare.
-func bareCommand(kind, session string, worker bool, start agent.Start) (string, error) {
+// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter, a worker's
+// also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval; grok bare.
+func bareCommand(kind, session, dir string, worker bool, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
 		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
 	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
+		if worker {
+			dirs, err := worktree.GitDirs(dir)
+			if err != nil {
+				return "", err
+			}
+			writable, err := agent.CodexWritable(dirs)
+			if err != nil {
+				return "", err
+			}
+			args = append(args, writable...)
+		}
 		return agent.Codex + " " + tmux.ShellJoin(args...), nil
 	case agent.Claude:
 		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, worker, start.Args(false)...)...)
@@ -294,7 +313,7 @@ func bareCommand(kind, session string, worker bool, start agent.Start) (string, 
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the
 // left) and Files (nvim | two terminals), finishing on the agent pane; start is recorded on the session.
-func createLayout(c *tmux.Client, session, project, path, agentCmd string, start agent.Start, width, height int) error {
+func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark func(string) error, start agent.Start, width, height int) error {
 	target := tmux.SessionTarget(session)
 	// A relative project path is the caller's, not the server's (started from home) or a pane's
 	path, err := filepath.Abs(path)
@@ -318,6 +337,13 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, start
 	if _, err := c.RunFromHome("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
 		"-s", session, "-c", path, "-n", "Agent"); err != nil {
 		return err
+	}
+	if mark != nil {
+		if err := mark(session); err != nil {
+			// Run again, the start would take it for another's session and never mark it
+			_, killErr := c.Run("kill-session", "-t", target)
+			return errors.Join(fmt.Errorf("marking %s as a worker: %w", session, err), killErr)
+		}
 	}
 	run("set-option", "-t", target, "@project", project)
 	if set := start.SetOptions(target); set != nil {
