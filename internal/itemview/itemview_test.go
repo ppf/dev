@@ -17,7 +17,8 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-var now = time.Unix(1_800_000_000, 0)
+// Local noon: a time a few hours back is the same day in every zone.
+var now = time.Date(2027, 1, 15, 12, 0, 0, 0, time.Local)
 
 // recorder is Actions that note each call.
 type recorder struct{ calls []string }

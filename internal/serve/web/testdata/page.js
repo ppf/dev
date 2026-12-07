@@ -2,6 +2,13 @@
 // node page.js <static dir>: runs live.js and app.js on a stub DOM, fetch and EventSource; prints one line per failed check.
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
+// The clock starts at noon: a time an hour back is today's at whatever hour the test runs, one a day back is not
+const RealDate = Date, toNoon = new RealDate().setHours(12, 0, 0, 0) - RealDate.now();
+globalThis.Date = class extends RealDate {
+  constructor(...a) { super(...(a.length ? a : [RealDate.now() + toNoon])); }
+  static now() { return RealDate.now() + toNoon; }
+};
+
 function node() {
   let className = '';
   const n = { children: [], dataset: {}, style: { setProperty(k, v) { this[k] = v; } }, hidden: false, inert: false, scrollTop: 0, textContent: '',
@@ -620,7 +627,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   s = await sheetOf([{ boss: 'boss-a', items: [], finished: [settled] }], "item('boss-a', 34, " + at + ')');
   const dec = cls(/^live decided$/)(s)[0], overs = cls(/^opt$/)(s);
   check('Done: an ask decided for you: who and when, the pick over the others and why, not "You answered": ' + textOf(dec || {}),
-    /^Decided for you(\w+ )?\d\d:\d\d · by managerPickedRe-run ★ recommendedOverLook firstWhyknown flake$/.test(textOf(dec || {})) && !/You answered/.test(s.map(textOf).join('')));
+    /^Decided for youtoday \d\d:\d\d · by managerPickedRe-run ★ recommendedOverLook firstWhyknown flake$/.test(textOf(dec || {})) && !/You answered/.test(s.map(textOf).join('')));
   check('Done: each other option an Overrule, in Reopen\'s place', overs.length === 1 && textOf(overs[0]) === 'Look firsta worker reads the log' && !reopenBtns(s).length
     && /Overrule with/.test(s.map(textOf).join('')) && /One tap: reopens #34 with this pick and tells boss-a\./.test(s.map(textOf).join('')));
   posts.length = 0;
@@ -636,6 +643,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const old = { ...settled, done_at: at - 86400 };
   s = await sheetOf([{ boss: 'boss-a', items: [], finished: [old] }], "item('boss-a', 34, " + (at - 86400) + ')');
   check('Done: past a day no Overrule, Reopen as before', !cls(/^opt$/)(s).length && reopenBtns(s).length === 1);
+  const oldDec = textOf(cls(/^live decided$/)(s)[0] || {});
+  check('Done: decided on another day, said with its date: ' + oldDec, /^Decided for you\w{3},? \d{1,2} \w{3,4} \d\d:\d\d · by manager/.test(oldDec));
   s = await sheetOf([{ boss: 'boss-a', closed: true, items: [], finished: [settled] }], "item('boss-a', 34, " + at + ')');
   check('Done: a closed boss\'s: no Overrule (no one to tell)', !cls(/^opt$/)(s).length && /Decided for you/.test(s.map(textOf).join('')));
   const own = { ...asked, id: 22 };
