@@ -161,6 +161,7 @@ func TestTodoClosedBossList(t *testing.T) {
 			linked     bool
 		}{
 			{[]string{"--replaces", strconv.Itoa(id), "--on", "Fix-CI", "Fix the CI"}, "fix-ci", "", true},
+			{[]string{"--replaces", strconv.Itoa(id), "--on", "$9", "Fix all of CI"}, "fix-ci", "", true},
 			{[]string{"--on", "fix-ci", "Other"}, "fix-ci", "on fix-ci: kept as a person's name", false},
 			{[]string{"--waiting-for", "Ana", "Review"}, "Ana", "", false},
 			{[]string{"--on", "boss-shut", "Own"}, todo.Boss, "", false},

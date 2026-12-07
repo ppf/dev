@@ -254,7 +254,7 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 			}
 			for i, n := range f.Notes {
 				// A taken-over list's finished item may have had the number at the same time: whose note it is isn't known
-				other := slices.ContainsFunc(done, func(x Item) bool { return !sameItem(x, orig) && on(n, x) })
+				other := slices.ContainsFunc(slices.Concat(done, f.Items), func(x Item) bool { return !sameItem(x, orig) && on(n, x) })
 				if n.ItemDone && on(n, orig) && !other {
 					f.Notes[i].Item, f.Notes[i].ItemDone = it.ID, false
 				}

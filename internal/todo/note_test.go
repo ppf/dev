@@ -490,12 +490,11 @@ func TestReopenTakenOverLeavesNotes(t *testing.T) {
 	if _, err := a.AddNote(Note{Kind: NoteSaid, Text: "about a one", Item: 1}, now); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []Store{a, b} {
-		if err := s.Done([]int{1}, now.Add(time.Second)); err != nil {
-			t.Fatal(err)
-		}
+	// Its own finished item is no longer kept by the time of the reopen
+	if err := errors.Join(a.Done([]int{1}, now.Add(time.Second)), b.Done([]int{1}, now.Add(KeptFor))); err != nil {
+		t.Fatal(err)
 	}
-	now = now.Add(time.Minute)
+	now = now.Add(KeptFor + time.Minute)
 	if _, err := a.TakeOver(b, now); err != nil {
 		t.Fatal(err)
 	}
@@ -503,6 +502,35 @@ func TestReopenTakenOverLeavesNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if notes, err := a.Notes(now); err != nil || len(notes) != 1 || !notes[0].ItemDone {
+		t.Errorf("notes %+v, %v, want a one's still done", notes, err)
+	}
+}
+
+// So does one whose number an item ticked moments ago, still on the list, had at the same time.
+func TestReopenTakenOverLeavesNotesOfJustTicked(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	a := store(t)
+	b, err := Desktop("local_other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(a.Set([]string{"a one", "a two"}, now), b.Set([]string{"b one", "b two"}, now), b.Done([]int{1}, now.Add(time.Second))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.AddNote(Note{Kind: NoteSaid, Text: "about a one", Item: 1}, now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Minute)
+	if _, err := a.TakeOver(b, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Done([]int{1}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Reopen(1, "b one", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if notes, err := a.Notes(now); err != nil || len(notes) != 1 || !notes[0].ItemDone || notes[0].Item != 1 {
 		t.Errorf("notes %+v, %v, want a one's still done", notes, err)
 	}
 }

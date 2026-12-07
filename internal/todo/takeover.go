@@ -514,7 +514,7 @@ func (s Store) finish(from Store, src file, now time.Time) error {
 
 // merge moves from's list src, pruned at now, into s's dst, pruned too, after dst's items and notes, renumbered:
 // t gets them with their numbers before and after, and the state note dropped. A note's item or a tick of an item src
-// no longer shows loses its number, which may be one of dst's. Over MaxNotes together, besides state, is refused, before anything is
+// no longer shows loses its number, which may be one of dst's; so do dst's notes whose item is done. Over MaxNotes together, besides state, is refused, before anything is
 // written. The PR checks and finished items are copied first, then s is written, stamped as taken from from, then finish.
 func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	notes := src.Notes
@@ -550,8 +550,12 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 		t.Items = append(t.Items, TakenItem{old, it})
 	}
 	nextNote := max(dst.NextNote, 1)
-	for _, n := range dst.Notes {
+	for i, n := range dst.Notes {
 		nextNote = max(nextNote, n.ID+1)
+		if n.ItemDone {
+			// src's finished items keep their numbers: one reopened would take the note
+			dst.Notes[i].Item = 0
+		}
 	}
 	// Its numbers are never reused: not the dropped one's either
 	if dropOwn {

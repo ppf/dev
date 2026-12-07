@@ -303,8 +303,12 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 				it.On = todo.Boss
 			case closed && it.On != "":
 				// Its workers are told by their boss's session, which is gone
-				if old := shownItem(s, replaces, time.Now()); old != nil && old.Session != nil && strings.EqualFold(old.On, it.On) {
-					it.On, it.Session = old.On, old.Session
+				var linked []todo.Session
+				if old := shownItem(s, replaces, time.Now()); old != nil && old.Session != nil {
+					linked = append(linked, *old.Session)
+				}
+				if w, ok := todo.Match(it.On, linked); ok {
+					it.On, it.Session = w.Name, &w
 				} else {
 					fmt.Fprintf(stderr, "on %s: kept as a person's name, as %s is closed: link a worker once it runs\n", it.On, *boss)
 				}
