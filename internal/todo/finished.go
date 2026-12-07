@@ -235,9 +235,10 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		if slices.ContainsFunc(f.Items, func(x Item) bool { return x.ID == it.ID }) {
 			it.ID = max(f.Next, 1)
 		}
-		// A new Added, as a --replaces gives: its checks and age start afresh
+		// A new revision resets its checks.
 		it.Done, it.DoneOn, it.Answer, it.Via, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", nil, nil, 0, max(now.Unix(), it.Added+1)
-		it.Asked, it.Dropped, it.For, it.Was, it.Earlier = 0, nil, 0, nil, nil
+		it.Asked, it.Dropped, it.For, it.Was, it.WasAsked, it.Earlier = 0, nil, 0, nil, nil, nil
+		it.Created = cmp.Or(orig.Created, orig.Added)
 		// Ticked by dev, the events it ticked on don't tick it again
 		if orig.DoneBy == DoneByDev {
 			it.Waived = now.Unix()
@@ -247,7 +248,18 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		if it.Until != 0 && now.Unix() >= it.Until {
 			it.Until = 0
 		}
-		if then != nil {
+		if then == nil {
+			on := func(n Note, x Item) bool {
+				return n.Item == x.ID && n.Added >= cmp.Or(x.Created, x.Added) && n.Added <= x.Done
+			}
+			for i, n := range f.Notes {
+				// A taken-over list's finished item may have had the number at the same time: whose note it is isn't known
+				other := slices.ContainsFunc(slices.Concat(done, f.Items), func(x Item) bool { return !sameItem(x, orig) && on(n, x) })
+				if n.ItemDone && on(n, orig) && !other {
+					f.Notes[i].Item, f.Notes[i].ItemDone = it.ID, false
+				}
+			}
+		} else {
 			of, err := then(&it, orig)
 			if err != nil {
 				return err

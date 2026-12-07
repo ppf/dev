@@ -707,6 +707,15 @@ func TestAddedClock(t *testing.T) {
 	}
 }
 
+func TestAddedClockKeepsOriginalTime(t *testing.T) {
+	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.Local)
+	it := ask
+	it.Created, it.Added = at.Add(-2*time.Hour).Unix(), at.Unix()
+	if got := ansi.Strip(New(it, (&recorder{}).actions(), false).View(Width, 40, at)); !strings.Contains(got, "added   10:00 (2h ago)") {
+		t.Errorf("view missing original added time:\n%s", got)
+	}
+}
+
 func TestAddedClockPreviousYear(t *testing.T) {
 	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
 	it := ask

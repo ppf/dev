@@ -4,6 +4,12 @@ import "testing"
 
 // Asks about one decision, reworded, are similar; asks that share only a project or a date are not.
 func TestSimilar(t *testing.T) {
+	if Similar("Merge PR #377 into main now?", "Merge PR #378 into main now?") {
+		t.Error("different PRs matched")
+	}
+	if !Similar("Merge PR #377 into main now?", "Merge PR #377 into main today?") {
+		t.Error("same PR did not match")
+	}
 	for _, tc := range []struct {
 		a, b    string
 		similar bool

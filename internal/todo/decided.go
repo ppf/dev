@@ -188,7 +188,7 @@ func (s Store) Decide(it Item, why string, now time.Time) (int, error) {
 		if len(f.Items) == 0 {
 			f.Next = 1
 		}
-		it.ID, it.Added, it.On, it.Session, it.For, it.Obvious = max(f.Next, 1), now.Unix(), "", nil, 0, ""
+		it.ID, it.Added, it.Created, it.On, it.Session, it.For, it.Obvious = max(f.Next, 1), now.Unix(), now.Unix(), "", nil, 0, ""
 		if err := it.decide(DecidedBoss, cmp.Or(s.boss, Boss), why, now.Unix()); err != nil {
 			return err
 		}

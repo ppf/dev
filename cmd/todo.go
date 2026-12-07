@@ -54,7 +54,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), tmux.New(), asJSON)
 			}
 			// Not the board's --json read, which runs for every desktop session, boss or not
-			s, closed, err := listStore(boss, !asJSON, cmd.ErrOrStderr())
+			s, closed, err := listStoreOf(boss, !asJSON, true, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -78,15 +78,21 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 			} else if err := l.MarkGone(func() ([]todo.Session, error) { return todoWorkers(boss, cmd.ErrOrStderr()) }); err != nil {
 				return err
 			}
+			now := time.Now()
 			for _, it := range l.Items {
-				printItem(out, "", ofClosed(it, closed), time.Now())
+				printItem(out, "", ofClosed(it, closed), now)
+			}
+			if closed && len(l.Items) == 0 {
+				for _, it := range l.Finished {
+					printItem(out, "", it.Shown(), now)
+				}
 			}
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, `print a JSON object: items (id, text, on, session {id, name} when on is a worker, link, done, until, options ("<label> | <detail> (Recommended)" as given), choices (each option as {label, detail, recommended}), context (its lines) and answer for an ask, added, done_on, check {kind, pr, since} when it may be out of date, started {at, to} and start_late (10 minutes on) once dev todo start asked for it, status: decide, yours, starting, working, blocked, asks, waiting, idle, parked, gone, check or boss closed, none when ticked, or on someone when the workers can't be read, status_on: its worker or person, or the boss a start went to, workers_working: with working on a boss resting while its workers work, how many work, quiet for a test item (--quiet), no_details for the user's own item marked --no-details, now: what its worker does now, when known (a desktop app worker's status text; dev serve's board also reads a tmux worker's tool call or wait), pr_state: its GitHub PR's open, merged or closed at the last lookup, column: todo, progress, waiting, review or done, assignee {kind: you, boss or worker, name, running}, waiting_for: the person it waits for, needs_you when it needs the user, parked for the boss's own that no one has taken up, doing {text, at}: who does it says what they do now, part_of: the id of its other half, for: an ask's item that waits on it (dev todo ask --for), waits_on {id, text, options, choices}: the open ask an item waits on, obvious: why its boss marked an open ask obvious, decided {by: manager or boss, pick, over, why, at}: an ask settled for the user with its recommended option, earlier {question, pick, at}: an open ask's pick of its earlier question, relayed after it changed (ask it again showing it), asking: the manager has its question up now (dev todo asking), finished items too), updated (unix seconds), stale; with --all an array of them, each with its boss, closed for a closed boss's, and error for a list it couldn't read (stale, no items)`)
+	cmd.Flags().BoolVar(&asJSON, "json", false, `print a JSON object: items (id, text, on, session {id, name} when on is a worker, link, done, until, options ("<label> | <detail> (Recommended)" as given), choices (each option as {label, detail, recommended}), context (its lines) and answer for an ask, added (revision time), created (original added time), done_on, check {kind, pr, since} when it may be out of date, started {at, to} and start_late (10 minutes on) once dev todo start asked for it, status: decide, yours, starting, working, blocked, asks, waiting, idle, parked, gone, check or boss closed, none when ticked, or on someone when the workers can't be read, status_on: its worker or person, or the boss a start went to, workers_working: with working on a boss resting while its workers work, how many work, quiet for a test item (--quiet), no_details for the user's own item marked --no-details, now: what its worker does now, when known (a desktop app worker's status text; dev serve's board also reads a tmux worker's tool call or wait), pr_state: its GitHub PR's open, merged or closed at the last lookup, column: todo, progress, waiting, review or done, assignee {kind: you, boss or worker, name, running}, waiting_for: the person it waits for, needs_you when it needs the user, parked for the boss's own that no one has taken up, doing {text, at}: who does it says what they do now, part_of: the id of its other half, for: an ask's item that waits on it (dev todo ask --for), waits_on {id, text, options, choices}: the open ask an item waits on, obvious: why its boss marked an open ask obvious, decided {by: manager or boss, pick, over, why, at}: an ask settled for the user with its recommended option, earlier {question, pick, at}: an open ask's pick of its earlier question, relayed after it changed (ask it again showing it), asking: the manager has its question up now (dev todo asking), finished items too), updated (unix seconds), stale; with --all an array of them, each with its boss, closed for a closed boss's, and error for a list it couldn't read (stale, no items)`)
 	cmd.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, the bosses with none left out: rows start with the boss")
-	cmd.PersistentFlags().StringVar(&boss, "boss", "", "the boss session whose list it is: a session name, or a desktop app session's local_… id; the list, done and check take a closed boss too")
+	cmd.PersistentFlags().StringVar(&boss, "boss", "", "the boss session whose list it is: a session name, or a desktop app session's local_… id; the list, add, done and check take a closed boss too")
 	list := &cobra.Command{Use: "list", Short: "Print the list: the same as dev todo", Long: "Print the list, as dev todo does without a subcommand: see dev todo --help for --json's fields and --boss.", Args: cobra.NoArgs, RunE: cmd.RunE}
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
@@ -148,9 +154,9 @@ func warnNoDetails(s todo.Store, stderr io.Writer, id int, now time.Time) {
 	}
 }
 
-// hintSimilar points new ask id at an ask of the list that asks the same decision (todo.Similar): an open one to
-// correct in place, else the newest answered in the last day: one ask per decision.
-func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
+// hintSimilar points ask id, just asked, decided or replaced (action, which words the advice), at an ask of the list that
+// asks the same decision (todo.Similar): an open one, else the newest answered in the last day: one ask per decision.
+func hintSimilar(s todo.Store, stderr io.Writer, id int, action string, now time.Time) {
 	l, err := s.Read(now)
 	if err != nil {
 		fmt.Fprintf(stderr, "⚠ similar asks not checked: %v\n", err)
@@ -161,6 +167,9 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
 		fmt.Fprintf(stderr, "⚠ similar asks not checked: #%d not on the list\n", id)
 		return
 	}
+	if l.Items[i].Quiet {
+		return
+	}
 	text := l.Items[i].Text
 	similar := func(other string, options []string, quiet bool) bool {
 		return len(options) > 0 && !quiet && todo.Similar(other, text)
@@ -169,26 +178,43 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
 	for _, it := range l.Items {
 		if it.ID != id && !it.Done && similar(it.Text, it.Options, it.Quiet) {
 			hinted = true
-			fmt.Fprintf(stderr, "⚠ #%d looks like open ask #%d %q: one ask per decision: if it is the same one, put the new question in its place (dev todo ask --replaces %d) and tick #%d (dev todo done %d)\n", id, it.ID, it.Text, it.ID, id, id)
+			fmt.Fprintf(stderr, "⚠ #%d looks like open ask #%d %q: one ask per decision: ", id, it.ID, it.Text)
+			switch action {
+			case "decided":
+				fmt.Fprintf(stderr, "if it is the same decision, tick the open duplicate (dev todo done %d) and tell the user what was decided\n", it.ID)
+			case "replaced":
+				fmt.Fprintf(stderr, "if it is the same decision, keep the current question on one item and tick the duplicate\n")
+			default:
+				fmt.Fprintf(stderr, "if it is the same one, put the new question in its place (dev todo ask --replaces %d) and tick #%d (dev todo done %d)\n", it.ID, id, id)
+			}
 		}
 	}
 	if hinted {
 		return
 	}
-	// Newest first: ones ticked seconds ago (still among the items, the later asked first), then the finished
-	ticked := slices.DeleteFunc(slices.Clone(l.Items), func(it todo.Shown) bool { return !it.Done })
-	slices.SortFunc(ticked, func(a, b todo.Shown) int { return cmp.Or(cmp.Compare(b.Added, a.Added), cmp.Compare(b.ID, a.ID)) })
-	var answered []todo.Finished
-	for _, it := range ticked {
-		answered = append(answered, todo.Finished{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: now.Unix()})
+	answered := slices.Clone(l.Finished)
+	for _, it := range l.Items {
+		if it.ID != id && it.Done {
+			answered = append(answered, todo.Finished{ID: it.ID, Text: it.Text, Answer: it.Answer, Options: it.Options, Quiet: it.Quiet, Decided: it.Decided, DoneAt: it.DoneAt})
+		}
 	}
-	for _, f := range append(answered, l.Finished...) {
+	slices.SortStableFunc(answered, func(a, b todo.Finished) int { return cmp.Compare(b.DoneAt, a.DoneAt) })
+	for _, f := range answered {
 		if f.Answer != "" && similar(f.Text, f.Options, f.Quiet) {
 			how := "answered"
 			if f.Decided != nil {
 				how = "decided by " + f.Decided.By
 			}
-			fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, ask again only if that answer no longer holds, else tick #%d (dev todo done %d) and act on it\n", id, f.ID, f.Text, how, f.Answer, inbox.Span(now.Sub(time.Unix(f.DoneAt, 0))), id, id)
+			age := max(now.Sub(time.Unix(f.DoneAt, 0)), 0)
+			ago := inbox.Span(age)
+			if age < time.Minute {
+				ago = fmt.Sprintf("%ds", int(age/time.Second))
+			}
+			if action == "decided" {
+				fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, check whether that answer still holds before acting on the new decision\n", id, f.ID, f.Text, how, f.Answer, ago)
+				return
+			}
+			fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, ask again only if that answer no longer holds, else tick #%d (dev todo done %d) and act on it\n", id, f.ID, f.Text, how, f.Answer, ago, id, id)
 			return
 		}
 	}
@@ -196,10 +222,13 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, now time.Time) {
 
 // waitingFor is person as an item's on, refused when it names what --on means otherwise: me, boss, this list's own
 // boss (own), or a session the boss started.
-func waitingFor(person, own, boss string, stderr io.Writer) (string, error) {
+func waitingFor(person, own, boss string, closed bool, stderr io.Writer) (string, error) {
 	switch {
 	case strings.EqualFold(person, todo.Me), strings.EqualFold(person, todo.Boss), own != "" && strings.EqualFold(person, own):
 		return "", fmt.Errorf("--waiting-for %s: not a person: the user's own is --on me, your own task --on boss", person)
+	}
+	if closed {
+		return person, nil
 	}
 	ws, err := todoWorkers(boss, stderr)
 	if err != nil {
@@ -233,7 +262,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			case waiting && person == "":
 				return errors.New("--waiting-for: no person")
 			}
-			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
+			s, closed, err := listStoreOf(*boss, false, true, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -262,7 +291,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			}
 			switch {
 			case waiting:
-				if it.On, err = waitingFor(person, own, *boss, stderr); err != nil {
+				if it.On, err = waitingFor(person, own, *boss, closed, stderr); err != nil {
 					return err
 				}
 			case strings.EqualFold(it.On, todo.Me):
@@ -270,6 +299,19 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			case strings.EqualFold(it.On, todo.Boss):
 				it.On = todo.Boss
 				fmt.Fprintln(stderr, "on boss: your own task, to do until you work on it")
+			case closed && own != "" && strings.EqualFold(it.On, own):
+				it.On = todo.Boss
+			case closed && it.On != "":
+				// Its workers are told by their boss's session, which is gone
+				var linked []todo.Session
+				if old := shownItem(s, replaces, time.Now()); old != nil && old.Session != nil {
+					linked = append(linked, *old.Session)
+				}
+				if w, ok := todo.Match(it.On, linked); ok {
+					it.On, it.Session = w.Name, &w
+				} else {
+					fmt.Fprintf(stderr, "on %s: kept as a person's name, as %s is closed: link a worker once it runs\n", it.On, *boss)
+				}
 			case it.On != "":
 				// A worker of this boss's is linked, so its board shows the worker's state, or that it's gone
 				ws, err := todoWorkers(*boss, stderr)
@@ -298,18 +340,20 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 				prev = shownItem(s, replaces, now)
 			}
 			// Only once all is checked: a desktop boss's first call takes over an earlier list
-			if err := tryAdoptable(*boss, func(t todo.Store) error {
-				t = t.NeedDetails()
-				if cmd.Flags().Changed("replaces") {
-					return t.Replace(replaces, it, now)
+			if *boss == "" {
+				if err := tryAdoptable(*boss, func(t todo.Store) error {
+					t = t.NeedDetails()
+					if cmd.Flags().Changed("replaces") {
+						return t.Replace(replaces, it, now)
+					}
+					_, err := t.Add(it, now)
+					return err
+				}); err != nil {
+					return err
 				}
-				_, err := t.Add(it, now)
-				return err
-			}); err != nil {
-				return err
-			}
-			if s, err = todoStore(*boss, true, stderr); err != nil {
-				return err
+				if s, err = todoStore(*boss, true, stderr); err != nil {
+					return err
+				}
 			}
 			s = s.NeedDetails()
 			if cmd.Flags().Changed("replaces") {
@@ -318,7 +362,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 				}
 				warnLong(cmd.ErrOrStderr(), it.Text)
 				warnNoDetails(s, cmd.ErrOrStderr(), replaces, now)
-				if it.On == todo.Me || it.Text != "" {
+				if closed {
+					fmt.Fprintln(stderr, "dev todo: "+*boss+" is closed: its list was updated")
+				} else if it.On == todo.Me || it.Text != "" {
 					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now, prev)
 				}
 				baseline(s, cmd.ErrOrStderr())
@@ -330,7 +376,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			}
 			warnLong(cmd.ErrOrStderr(), it.Text)
 			warnNoDetails(s, cmd.ErrOrStderr(), id, now)
-			if !it.Quiet && (it.On == "" || it.On == todo.Me) {
+			if closed {
+				fmt.Fprintln(stderr, "dev todo: "+*boss+" is closed: its list was updated")
+			} else if !it.Quiet && (it.On == "" || it.On == todo.Me) {
 				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, nil, true)
 			}
 			baseline(s, cmd.ErrOrStderr())
@@ -371,7 +419,8 @@ money, the usage limit, scope, outward-facing, hard-to-undo steps, secrets or ta
 that option (dev todo answer --recommended). --decided '<why>' is an easy decision the boss settles itself: the ask goes
 on the list ticked at once with its recommended option, decided for the user by the boss, for them to overrule.
 One ask per decision: a new ask sharing its topic words with an open ask of the list warns to put it in that one's place
-(--replaces), else with one answered in the last day, to ask again only if that answer no longer holds.`,
+(--replaces), else with one answered in the last day, to ask again only if that answer no longer holds. --decided and a --replaces
+with a new question warn too.`,
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			replace := cmd.Flags().Changed("replaces")
@@ -470,6 +519,7 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 				if err != nil {
 					return err
 				}
+				hintSimilar(s, cmd.ErrOrStderr(), id, "decided", now)
 				baseline(s, cmd.ErrOrStderr())
 				return printCount(cmd.OutOrStdout(), s, "decided "+strconv.Itoa(id)+" · ", now)
 			}
@@ -499,6 +549,7 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 				warnNoDetails(s, cmd.ErrOrStderr(), replaces, now)
 				// Only a new question is news to the boss above: it reads the rest from the list
 				if renamed {
+					hintSimilar(s, cmd.ErrOrStderr(), replaces, "replaced", now)
 					replacedWaits(s, *boss, cmd.ErrOrStderr(), replaces, now, prev)
 				}
 				baseline(s, cmd.ErrOrStderr())
@@ -510,7 +561,7 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 			}
 			warnNoDetails(s, cmd.ErrOrStderr(), id, now)
 			if !it.Quiet {
-				hintSimilar(s, cmd.ErrOrStderr(), id, now)
+				hintSimilar(s, cmd.ErrOrStderr(), id, "asked", now)
 				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, it.Options, true)
 			}
 			baseline(s, cmd.ErrOrStderr())
@@ -816,15 +867,18 @@ func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias boo
 	item := fmt.Sprintf(" #%d: ", id)
 	names := func(q string) bool {
 		asked := strings.ToLower(q)
-		named := strings.HasPrefix(asked, strings.ToLower(project)+item) || alias && strings.HasPrefix(asked, strings.ToLower(boss)+item)
-		return named && strings.Contains(asked, strings.ToLower(question))
+		return strings.HasPrefix(asked, strings.ToLower(project)+item) || alias && strings.HasPrefix(asked, strings.ToLower(boss)+item)
 	}
+	hint := ""
 	p := *pick
 	i = -1
 	if len(pick.Asks) > 0 {
 		var asked []string
 		for j, q := range pick.Asks {
 			asked = append(asked, fmt.Sprintf("%q", inbox.FirstLine(q.Question)))
+			if names(q.Question) {
+				hint = asChanged
+			}
 			if line := inbox.FirstLine(q.Question); line != inbox.FirstLine(project+item+question) && (!alias || line != inbox.FirstLine(boss+item+question)) {
 				continue
 			}
@@ -834,13 +888,16 @@ func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias boo
 			i = j
 		}
 		if i < 0 {
-			return -1, fmt.Errorf("--via manager: the user's dialog asked %s, not %q (in a dialog of several, a question's first line is \"<project> #<n>: <item text>\" as written, or the session's name for the project's)%s", strings.Join(asked, ", "), project+item+question, asChanged)
+			return -1, fmt.Errorf("--via manager: the user's dialog asked %s, not %q (in a dialog of several, a question's first line is \"<project> #<n>: <item text>\" as written, or the session's name for the project's)%s", strings.Join(asked, ", "), project+item+question, hint)
 		}
 		p = pick.Ask(i)
 	}
 	switch {
-	case !names(p.Question):
-		return -1, fmt.Errorf("--via manager: the user's pick was for %q, not %s #%d %q%s", p.Question, boss, id, question, asChanged)
+	case !names(p.Question) || !strings.Contains(strings.ToLower(p.Question), strings.ToLower(question)):
+		if names(p.Question) {
+			hint = asChanged
+		}
+		return -1, fmt.Errorf("--via manager: the user's pick was for %q, not %s #%d %q%s", p.Question, boss, id, question, hint)
 	case p.Answer == "":
 		return -1, fmt.Errorf("--via manager: the user left %q unanswered: the item stays open", p.Question)
 	case strings.EqualFold(p.Answer, leaveOpen):
@@ -1044,9 +1101,8 @@ func newTodoNoteCmd(boss *string) *cobra.Command {
 		Short: "Print the boss's notes: decisions with their why, what the user said, open risks",
 		Long: fmt.Sprintf(`Notes are short dated lines a boss keeps with its list, outliving its /clear and its session: dev todo note
 decided|said|risk|state "<text>" adds one, dev todo note drop <n> removes one, without a subcommand they are printed.
-At most %d notes of at most %d characters each; a new one at the cap drops the state note, else the oldest said note whose
-item is done, and prints it. decided, risk and live said notes are never dropped: with only those left it is refused
-with the count and a hint to drop one.
+At most %d notes plus the state note, of at most %d characters each. At the cap a new note drops and prints the oldest
+said note with a done item and no --until. If none qualifies, the add is refused with a hint to drop a note.
 decided: a choice, --why says why; said: what the user told the boss that changes the work, it needs an end (--until or --item); risk: an open risk to watch; state: the boss's standing
 state, kept off the board ("6 fixes parked for after your testing"), one per list: a new one replaces it; kept current as
 it goes (what is half-way, the next step, --why), it comes first in the boss's last-session file. Not actions (dev todo add), not
@@ -1083,7 +1139,7 @@ func newTodoNoteAddCmd(boss *string, kind string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   kind + ` "<text>"`,
 		Short: "Add a " + kind + " note; prints its number",
-		Long:  fmt.Sprintf("Add a %s note; prints its number. The text and --why are at most %d characters each (counted before anything is written); a list keeps %d notes, see dev todo note.", kind, todo.MaxNote, todo.MaxNotes),
+		Long:  fmt.Sprintf("Add a %s note; prints its number. The text and --why are at most %d characters each (counted before anything is written); a list keeps %d notes plus its state note, see dev todo note.", kind, todo.MaxNote, todo.MaxNotes),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			n.Kind, n.Text, n.Why = kind, todo.Clean(args[0]), todo.Clean(n.Why)

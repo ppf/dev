@@ -194,7 +194,9 @@ func TestAskRules(t *testing.T) {
 		"`--replaces` keeps the old item's details, so it refuses only when there were none",
 		"**Each question** starts `<project> #<n>: ` and holds the item text word for word",
 		"each option's detail (after ` | `) in its `description`",
-		"the item's context as `- ` lines",
+		"the item's context as `- ` lines (the `dev todo show --print` check right before each question prints them)",
+		"and you did not close that boss today",
+		"Start a routine turn-end message that only repeats what you already told the user with a bare `fyi:` at the very start; never on a question, a blocker, a result or your last turn.",
 		"**Assess the user's ideas before handing them on.**", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, ask the hand-on question", "Ask it only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste", "holding the assessment and the brief you would send",
 		"one AskUserQuestion of your own", "Drop it or skipped, it isn't handed on", "you decide yourself and report in one line",
 		"follows your assessment of that very work in your previous reply and names or plainly answers it (\"Tak ruszaj\" to \"start it today?\")",
@@ -307,6 +309,12 @@ func TestSettleRule(t *testing.T) {
 func TestAnalysisRules(t *testing.T) {
 	for name, text := range byName {
 		for _, want := range []string{
+			"dev resumes a tmux worker at the reset, up to 3 times in a row; in the desktop app you send the resume on its resume due note",
+			"`fable` for writing a hard draft",
+			"ends its turn with `fyi: nothing new` when nothing changed",
+			"Keep Stan in one paragraph without blank lines. Put every labelled section before free text",
+			"with tests and one short review of that fix only",
+			"A round that leads to no fixes ends the reviews.",
 			// P3: gated commands run bare
 			"Run commands auto mode may gate (commit, push, merge, reset, kill, release) bare: no pipe, chain or redirect",
 			// P4: one CI wait loop, waiting for checks to exist, ending on a pass and on a failed check
@@ -351,7 +359,7 @@ func TestAnalysisRules(t *testing.T) {
 // A boss does three small things itself; the rest stays with workers.
 func TestSmallTasksRule(t *testing.T) {
 	for name, text := range byName {
-		want := "Three small things you do yourself, without a worker: (1) tick or update your list items; (2) write a one-line record or memory note in one file, with no text for people; (3) answer a simple question from what you know or one lookup. Still to workers: texts to people, drafts, meeting notes (the fact-card path stays), multi-step research, code changes, anything touching more than one file."
+		want := "Three small things you do yourself, without a worker: (1) tick or update your list items; (2) write a one-line record or memory note in one file (its index line counts as part of the note), with no text for people; (3) answer a simple question from what you know or one lookup. Still to workers: texts to people, drafts, meeting notes, multi-step research, code changes, anything touching more than one file."
 		for _, w := range []string{want, "file edits beyond the three below, multi-call verification"} {
 			if !strings.Contains(text, w) {
 				t.Errorf("%s/SKILL.md: missing %q", name, w)
