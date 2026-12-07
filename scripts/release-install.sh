@@ -10,7 +10,7 @@ proxy=${RELEASE_PROXY:-}
 sumdb=${RELEASE_SUMDB:-https://sum.golang.org/lookup/github.com/ppf/dev}
 interval=${RELEASE_POLL_INTERVAL:-30}
 timeout=${RELEASE_POLL_TIMEOUT:-600}
-[[ $interval =~ ^[0-9]+$ && $timeout =~ ^[0-9]+$ ]] || { echo "RELEASE_POLL_INTERVAL and RELEASE_POLL_TIMEOUT take whole seconds" >&2; exit 2; }
+[[ $interval =~ ^(0|[1-9][0-9]*)$ && $timeout =~ ^(0|[1-9][0-9]*)$ ]] || { echo "RELEASE_POLL_INTERVAL and RELEASE_POLL_TIMEOUT take whole seconds" >&2; exit 2; }
 
 rc=0
 GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --tags "$remote" "refs/tags/$version" >/dev/null || rc=$?

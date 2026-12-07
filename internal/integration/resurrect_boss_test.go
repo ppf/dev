@@ -73,7 +73,7 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 	setEnv(filepath.Join(stubDir, "other home"))
 	d.T("run-shell", restore+" quiet")
 	check(t, "Codex boss restored", d.T("show-option", "-qv", "-t", target, "@dev_herd")+"/"+d.T("show-option", "-qv", "-t", target, "@dev_boss_agent"), "1/codex")
-	// No prompt since the restore, so no hook reported yet: a save keeps the thread
+	// No hook reports before the first prompt
 	d.T("run-shell", save+" quiet")
 	if last, err = os.Readlink(filepath.Join(resurrectDir, "last")); err != nil {
 		t.Fatal(err)

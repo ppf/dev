@@ -75,8 +75,10 @@ func TestReleaseGoProxy(t *testing.T) {
 	if out, code := run(t, remote, srv.URL, "v1.2.3", "RELEASE_PROXY=", "GOPROXY="+redirect.URL); code != 0 {
 		t.Errorf("redirecting proxy: exit %d: %s", code, out)
 	}
-	if out, code := run(t, remote, srv.URL, "v1.2.3", "RELEASE_POLL_INTERVAL=0.5"); code != 2 {
-		t.Errorf("fractional interval: exit %d, want 2: %s", code, out)
+	for _, interval := range []string{"0.5", "08"} {
+		if out, code := run(t, remote, srv.URL, "v1.2.3", "RELEASE_POLL_INTERVAL="+interval); code != 2 {
+			t.Errorf("interval %s: exit %d, want 2: %s", interval, code, out)
+		}
 	}
 	dir := t.TempDir()
 	mod := filepath.Join(dir, "github.com/ppf/dev/@v")

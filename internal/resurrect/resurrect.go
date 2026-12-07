@@ -651,8 +651,8 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 			return true, &stepError{"boss", err}
 		}
 		if b.CodexHome != nil {
-			if _, err := c.Run("set-option", "-p", "-t", panes[0], optCodexSaved, strconv.Quote(codexFields(thread, file, paths[0], *b.CodexHome))); err != nil {
-				warn(c, b.Session+": "+optCodexSaved+" not set: "+err.Error())
+			if _, err := c.Run("set-option", "-p", "-t", panes[0], inbox.OptCodexSaved, strconv.Quote(codexFields(thread, file, paths[0], *b.CodexHome))); err != nil {
+				warn(c, b.Session+": "+inbox.OptCodexSaved+" not set: "+err.Error())
 			}
 		}
 		return true, nil
@@ -755,10 +755,6 @@ type waitEntry struct{ Session, Pos, Until, Reason string }
 // bossPrefix starts a boss line with its coordinator and previews positions, optional agent kind,
 // and, for Codex after a hook reports, its thread, rollout file, directory and quoted CODEX_HOME.
 const bossPrefix = ":boss"
-
-// optCodexSaved is a restored Codex coordinator's pane option: its codexFields, quoted, for a save before its hooks,
-// which first run with a prompt, report them again.
-const optCodexSaved = "@dev_codex_saved"
 
 // codexFields are the last fields of a Codex boss's line.
 func codexFields(thread, file, path, home string) string {
