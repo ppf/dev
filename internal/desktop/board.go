@@ -438,7 +438,7 @@ func alive(l live) bool {
 	if err := syscall.Kill(l.PID, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
-	started, ok := procStart(l.PID)
+	started, ok := ProcStart(l.PID)
 	return !ok || l.StartedAt == 0 || started.Unix() <= l.StartedAt/1000
 }
 

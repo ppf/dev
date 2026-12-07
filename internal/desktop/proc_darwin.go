@@ -6,8 +6,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// procStart is when process pid started, to the second.
-func procStart(pid int) (time.Time, bool) {
+// ProcStart is when process pid started, to the second.
+func ProcStart(pid int) (time.Time, bool) {
 	kp, err := unix.SysctlKinfoProc("kern.proc.pid", pid)
 	if err != nil || int(kp.Proc.P_pid) != pid {
 		return time.Time{}, false

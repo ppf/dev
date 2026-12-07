@@ -25,6 +25,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/ppf/dev/internal/desktop"
 )
 
 const (
@@ -70,6 +72,7 @@ type pending struct {
 	Expires int64    `json:"expires"`
 	Misses  int      `json:"misses,omitempty"`
 	Scopes  []string `json:"scopes,omitempty"`
+	Track   bool     `json:"track,omitempty"`
 }
 
 type session struct {
@@ -77,6 +80,7 @@ type session struct {
 	Hash   string   `json:"token_sha256"`
 	Paired int64    `json:"paired"`
 	Scopes []string `json:"scopes,omitempty"`
+	PairID string   `json:"pair_id,omitempty"`
 }
 
 // NewCode writes a new one-time pairing code to dir without explicit scopes (keeping pair.json schema compatible), and returns it as "1234 5678".
@@ -86,33 +90,52 @@ func NewCode(dir string, now time.Time) (string, error) {
 
 // NewScopedCode writes a new one-time pairing code granting explicit scopes (nil omits "scopes" in pair.json).
 func NewScopedCode(dir string, scopes []string, now time.Time) (string, error) {
+	code, _, err := newScopedCode(dir, scopes, now, false)
+	return code, err
+}
+
+// NewTrackedCode also returns a lookup for the session created by this particular code.
+func NewTrackedCode(dir string, scopes []string, now time.Time) (string, func() (string, error), error) {
+	return newScopedCode(dir, scopes, now, true)
+}
+
+func newScopedCode(dir string, scopes []string, now time.Time, track bool) (string, func() (string, error), error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(100_000_000))
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	code := fmt.Sprintf("%08d", n.Int64())
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt) // never fails: it crashes instead
 	unlock, err := lock(dir)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer unlock()
-	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes)}
+	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes), Track: track}
 	if p.Hash, err = p.derive(code); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := writeFile(dir, codeFile, p); err != nil {
+		return "", nil, err
+	}
+	device := func() (string, error) {
+		sessions, err := readSessions(dir)
+		for _, s := range sessions {
+			if s.PairID == p.Salt {
+				return s.Device, nil
+			}
+		}
 		return "", err
 	}
-	return code[:4] + " " + code[4:], nil
+	return code[:4] + " " + code[4:], device, nil
 }
 
 // RecordAddr records the address the running dev serve listens on in dir, one record per serve (addrDir/<address>.json,
 // with its pid), for dev serve pair and dev boss, and drops records whose process is gone, and after a reload (same pid)
 // its own from before it; the func removes its record unless another dev serve has since recorded that address.
 // Another record it can't read or drop is logged, not fatal: it is another serve's.
-func RecordAddr(dir string, ap netip.AddrPort, reloaded bool) (func() error, error) {
+func RecordAddr(dir string, ap netip.AddrPort, reloaded bool, socket string) (func() error, error) {
 	unlock, err := lock(dir)
 	if err != nil {
 		return nil, err
@@ -142,7 +165,11 @@ func RecordAddr(dir string, ap netip.AddrPort, reloaded bool) (func() error, err
 		}
 	}
 	own := ap.String() + ".json"
-	if err := writeFile(recs, own, addrRecord{Addr: ap.String(), Pid: pid}); err != nil {
+	rec := addrRecord{Addr: ap.String(), Pid: pid, Socket: socket}
+	if started, ok := desktop.ProcStart(pid); ok {
+		rec.Started = started.Unix()
+	}
+	if err := writeFile(recs, own, rec); err != nil {
 		return nil, err
 	}
 	var legacy string
@@ -171,8 +198,32 @@ func RecordAddr(dir string, ap netip.AddrPort, reloaded bool) (func() error, err
 }
 
 type addrRecord struct {
-	Addr string `json:"addr"`
-	Pid  int    `json:"pid"`
+	Addr    string `json:"addr"`
+	Pid     int    `json:"pid"`
+	Started int64  `json:"started,omitempty"` // pid's start, kept over a reload; 0: an older dev's, or not macOS
+	Socket  string `json:"socket,omitempty"`
+}
+
+// RecordedAlive is whether the process that recorded ap still runs, also while its listener is closed for a reload; a
+// pid reused after a crash has another start.
+func RecordedAlive(dir string, ap netip.AddrPort) (bool, error) {
+	var r addrRecord
+	err := readFile(filepath.Join(dir, addrDir), ap.String()+".json", &r)
+	if unreadable(err) {
+		return false, nil
+	}
+	if err != nil || r.Addr != ap.String() || r.Pid <= 0 || gone(r.Pid) {
+		return false, err
+	}
+	started, ok := desktop.ProcStart(r.Pid)
+	if !ok || r.Started != 0 {
+		return !ok || started.Unix() == r.Started, nil
+	}
+	fi, err := os.Stat(filepath.Join(dir, addrDir, ap.String()+".json")) // an older dev's: written after its process started
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && !started.After(fi.ModTime()), err
 }
 
 // recordNames is the records in recs, not writeFile's temp files.
@@ -213,54 +264,65 @@ var ErrNotRunning = errors.New("dev serve is not running")
 type Running struct {
 	Addr    netip.AddrPort
 	Version string
+	Socket  string
 }
 
 // Served is every dev serve recorded in dir that answers on an address of this Mac (local), phone-reachable ones
 // (not loopback) first, then by address; it waits at most timeout for them. ErrNotRunning when none answers, unless
 // a record can't be read: that error.
 func Served(dir string, local func(netip.Addr) bool, timeout time.Duration) ([]Running, error) {
+	return ServedAt(dir, local, netip.AddrPort{}, timeout)
+}
+
+// ServedAt is Served for the dev serve on want alone when want is valid: another's record or hang doesn't matter then.
+func ServedAt(dir string, local func(netip.Addr) bool, want netip.AddrPort, timeout time.Duration) ([]Running, error) {
 	recs := filepath.Join(dir, addrDir)
 	names, err := recordNames(recs)
 	if err != nil {
 		return nil, err
 	}
-	var addrs []netip.AddrPort
+	var candidates []Running
 	var moved []string // a live dev serve's address this Mac no longer has
 	var readErr error
-	add := func(err error, addr string, pid int) {
+	add := func(err error, r addrRecord) {
 		switch {
 		case unreadable(err):
 		case err != nil:
 			readErr = errors.Join(readErr, err)
-		case gone(pid):
+		case gone(r.Pid):
 		default:
-			ap, err := netip.ParseAddrPort(addr)
+			ap, err := netip.ParseAddrPort(r.Addr)
 			switch {
 			case err != nil: // a record no dev serve wrote
+			case want.IsValid() && want != ap:
 			case !local(ap.Addr()):
-				if pid > 0 { // a legacy record may be a crashed serve's
+				if r.Pid > 0 { // a legacy record may be a crashed serve's
 					moved = append(moved, ap.String())
 				}
-			case !slices.Contains(addrs, ap):
-				addrs = append(addrs, ap)
+			case !slices.ContainsFunc(candidates, func(c Running) bool { return c.Addr == ap }):
+				candidates = append(candidates, Running{Addr: ap, Socket: r.Socket})
 			}
 		}
 	}
 	for _, name := range names {
+		if want.IsValid() && name != want.String()+".json" {
+			continue
+		}
 		var r addrRecord
 		err := readFile(recs, name, &r)
-		add(err, r.Addr, r.Pid)
+		add(err, r)
 	}
 	var legacy string // a dev serve from before one record each, not reloaded yet
 	err = readFile(dir, legacyAddrFile, &legacy)
-	add(err, legacy, 0)
+	add(err, addrRecord{Addr: legacy})
 
-	live := make([]Running, len(addrs))
+	live := make([]Running, len(candidates))
 	var wg sync.WaitGroup
-	for i, ap := range addrs {
+	for i, r := range candidates {
 		wg.Go(func() {
-			if v, ok := health(ap, timeout); ok {
-				live[i] = Running{Addr: ap, Version: v}
+			if v, ok := health(r.Addr, timeout); ok {
+				r.Version = v
+				live[i] = r
 			}
 		})
 	}
@@ -273,14 +335,14 @@ func Served(dir string, local func(netip.Addr) bool, timeout time.Duration) ([]R
 	switch {
 	case readErr != nil:
 		return nil, readErr
-	case len(addrs) == 0 && len(moved) > 0:
+	case len(candidates) == 0 && len(moved) > 0:
 		return nil, fmt.Errorf("%w: it runs on %s, no longer this Mac's address: restart it", ErrNotRunning, strings.Join(moved, ", "))
-	case len(addrs) == 0:
+	case len(candidates) == 0:
 		return nil, fmt.Errorf("%w: start it first (a dev serve from before v0.68.0 must be restarted)", ErrNotRunning)
 	}
-	tried := make([]string, len(addrs))
-	for i, ap := range addrs {
-		tried[i] = ap.String()
+	tried := make([]string, len(candidates))
+	for i, r := range candidates {
+		tried[i] = r.Addr.String()
 	}
 	return nil, fmt.Errorf("%w: it does not answer on %s", ErrNotRunning, strings.Join(tried, ", "))
 }
@@ -560,6 +622,9 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		scopes = []string{ScopeBoard, ScopeManager}
 	}
 	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix(), Scopes: scopes}}
+	if p.Track {
+		kept[0].PairID = p.Salt
+	}
 	for _, s := range sessions {
 		if s.Device != device {
 			kept = append(kept, s)

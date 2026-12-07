@@ -100,6 +100,10 @@ func TestBossStartsServe(t *testing.T) {
 			t.Errorf("❌ /v1/board with no session, Sec-Fetch-Site %q: %d, want %d", site, resp.StatusCode, want)
 		}
 	}
+	record, err := os.ReadFile(filepath.Join(envValue(env, "XDG_STATE_HOME"), "dev/serve/addr", addr+".json"))
+	if socket := d.T("display-message", "-p", "#{socket_path}"); err != nil || !strings.Contains(string(record), strconv.Quote(socket)) {
+		t.Errorf("❌ address record %s %v, want the socket %s", record, err, socket)
+	}
 	ppid, _ := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(first[0])).Output()
 	check(t, "reparented", strings.TrimSpace(string(ppid)), "1")
 
@@ -131,8 +135,14 @@ func TestBossStartsServe(t *testing.T) {
 		t.Errorf("port taken: %q %q", out, errOut)
 	}
 
+	// Two at once: one dev serve
+	other := make(chan string)
+	go func() { out, _ := run(env, "boss", "app", "--background"); other <- out }()
 	out, _ = run(env, "boss", "hq", "--background")
-	check(t, "started again", out, "0 boss-hq\n")
+	check(t, "started again", out+<-other, "0 boss-hq\n0 boss-app\n")
+	if got := pids(); len(got) != 1 {
+		t.Errorf("❌ two dev bosses at once: serve %v, want one", got)
+	}
 	d.kill()
 	if !health() {
 		t.Fatal("dev serve ended with the tmux server")

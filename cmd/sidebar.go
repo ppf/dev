@@ -114,7 +114,14 @@ func boardURLs() (sidebar.BoardURLs, error) {
 	if err != nil {
 		return b, fmt.Errorf("web boards: %w", err)
 	}
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		return b, fmt.Errorf("web boards: %w", err)
+	}
 	for _, r := range live {
+		if r.Socket != "" && r.Socket != socket {
+			continue
+		}
 		url := "http://" + r.Addr.String() + "/manager"
 		switch _, kind, _ := serve.Check(r.Addr.String()); {
 		case kind == serve.Loopback && b.Mac == "":
