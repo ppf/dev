@@ -146,7 +146,7 @@ func TestWaitsOn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.prune(now.Add(time.Hour))
+	f.prune(now.Add(time.Hour), "")
 	if a := f.Items[slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == ask4 })]; a.For != 0 {
 		t.Errorf("an ask's link to an item gone from the list kept: for %d", a.For)
 	}

@@ -311,6 +311,24 @@ func TestBlockOnCheck(t *testing.T) {
 	}
 }
 
+// An overdue item or ask shows "overdue ..." in Gold at the right edge, also on a closed boss's list.
+func TestBlockOverdue(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	due := now.Add(-2 * time.Hour).Unix()
+	r := needRow{NeedRow: sidebar.NeedRow{Kind: sidebar.NeedPlain, Text: "Send mail", Until: due, Overdue: true}}
+	if text, col := r.right(now, true); text != "overdue 2h" || col != sidebar.Gold {
+		t.Errorf("overdue plain = %q (%q), want overdue 2h in Gold", text, col)
+	}
+	r.Kind = sidebar.NeedListAsk
+	if text, col := r.right(now, true); text != "overdue 2h" || col != sidebar.Gold {
+		t.Errorf("overdue ask = %q (%q), want overdue 2h in Gold", text, col)
+	}
+	r.Closed, r.Check = true, &sidebar.Check{Kind: sidebar.CheckBossClosed}
+	if text, col := r.right(now, true); text != "overdue 2h · boss closed" || col != sidebar.Gold {
+		t.Errorf("overdue closed = %q (%q), want overdue 2h · boss closed in Gold", text, col)
+	}
+}
+
 // Over every short height from 9 rows (below, the block may take the pane): at rest the first row shows and every row is
 // shown or in a "+N more"; any selected row shows; the block keeps within the pane.
 func TestBlockShortSweep(t *testing.T) {

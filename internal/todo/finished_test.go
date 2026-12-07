@@ -52,7 +52,7 @@ func TestFinishedWriters(t *testing.T) {
 	}{
 		{"update", nil, func(s Store) error { _, err := s.Add(Item{Text: "next"}, later); return err }},
 		{"TakeTicked", func(s Store) error {
-			_, err := s.Add(Item{Text: "until", Until: t0.Unix() + 1}, t0)
+			_, err := s.Add(Item{Text: "until", On: Boss, Until: t0.Unix() + 1}, t0)
 			return err
 		}, func(s Store) error { _, err := s.TakeTicked(later.Add(time.Second), nil, nil); return err }},
 		{"Lookup", func(s Store) error {
@@ -112,7 +112,7 @@ func TestFinishedWriters(t *testing.T) {
 func TestFinishedRead(t *testing.T) {
 	s := store(t)
 	t0 := time.Unix(1_800_000_000, 0)
-	for _, it := range []Item{{Text: "a"}, {Text: "b?", Options: []string{"Yes", "No"}}, {Text: "c", Until: t0.Unix() + 60}, {Text: "d"}} {
+	for _, it := range []Item{{Text: "a"}, {Text: "b?", Options: []string{"Yes", "No"}}, {Text: "c", On: Boss, Until: t0.Unix() + 60}, {Text: "d"}} {
 		if _, err := s.Add(it, t0); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +142,7 @@ func TestFinishedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.prune(now)
+	f.prune(now, "")
 	if err := s.keepDone(f.dropped, now); err != nil {
 		t.Fatal(err)
 	}

@@ -238,7 +238,7 @@ func (s Store) Kind() string {
 // count sets c's open items, asks, notes and last change from its file f at now, and its moved marker's refusal.
 func (c *Candidate) count(f file, now time.Time) {
 	f.Items, f.Notes = slices.Clone(f.Items), slices.Clone(f.Notes)
-	f.prune(now)
+	f.prune(now, c.List)
 	for _, it := range f.Items {
 		if it.Done == 0 {
 			c.Open++
@@ -398,14 +398,14 @@ func (s Store) takeOver(from Store, now time.Time) (Taken, error) {
 	}
 	// An older dev's item on its own boss's name is the user's (Own): not once another boss has it
 	for i, it := range src.Items {
-		if src.Boss != "" && it.Session == nil && it.On == src.Boss {
+		if Own(it.On, it.Session, cmp.Or(from.boss, src.Boss)) {
 			src.Items[i].On = ""
 		}
 	}
 	// What it moves, as its boards show it now; a move moves the file itself as stored
 	shown := src
 	shown.Items, shown.Notes = slices.Clone(src.Items), slices.Clone(src.Notes)
-	shown.prune(now)
+	shown.prune(now, from.boss)
 	if shown.empty() {
 		return t, Refused{fmt.Errorf("%s is empty (no open items, no notes): nothing to take", from.Name())}
 	}
@@ -423,7 +423,7 @@ func (s Store) takeOver(from Store, now time.Time) (Taken, error) {
 				from.Name(), atTime(dst.TakenAt, now))}
 		}
 	}
-	dst.prune(now)
+	dst.prune(now, s.boss)
 	for _, it := range dst.Items {
 		if it.Done == 0 {
 			t.OwnItems++
@@ -624,7 +624,7 @@ func (s Store) Empty(now time.Time) (bool, error) {
 	if err != nil || f.MovedTo != "" {
 		return false, err
 	}
-	f.prune(now)
+	f.prune(now, s.boss)
 	return f.empty(), nil
 }
 

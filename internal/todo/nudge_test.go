@@ -230,7 +230,7 @@ func TestDoneOnRefused(t *testing.T) {
 func TestUntilTicked(t *testing.T) {
 	s := store(t)
 	t0 := time.Unix(1_800_000_000, 0)
-	if _, err := s.Add(Item{Text: "Pt 10:00 sync", Until: t0.Add(time.Hour).Unix()}, t0); err != nil {
+	if _, err := s.Add(Item{Text: "Pt 10:00 sync", On: Boss, Until: t0.Add(time.Hour).Unix()}, t0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Add(Item{Text: "later"}, t0.Add(2*time.Hour)); err != nil {
@@ -351,7 +351,7 @@ func TestNudgesMergeOnly(t *testing.T) {
 	if err != nil || len(facts) != 1 {
 		t.Errorf("facts %v (%v), want only the open item's", facts, err)
 	}
-	if _, err := s.Add(Item{Text: "Sync", Until: t0.Add(2*day + time.Hour).Unix()}, t0.Add(2*day)); err != nil {
+	if _, err := s.Add(Item{Text: "Sync", On: Boss, Until: t0.Add(2*day + time.Hour).Unix()}, t0.Add(2*day)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Clear(t0.Add(3 * day)); err != nil {
@@ -483,5 +483,82 @@ func TestNudgesSkipUserOwned(t *testing.T) {
 		if got := nudges(t, s, t0.Add(d*24*time.Hour)); len(got) != 0 {
 			t.Errorf("%dd: %q, want none", d, got)
 		}
+	}
+}
+
+// An overdue user item or ask is told to the boss once per Until, also across restarts and concurrent dev processes.
+func TestNudgesOverdue(t *testing.T) {
+	s := store(t)
+	s.boss = "boss-a"
+	t0 := time.Unix(1_800_000_000, 0)
+	due := t0.Add(time.Hour)
+	if _, err := s.Add(Item{Text: "Send the mail", Until: due.Unix()}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Item{Text: "Ship it?", Options: []string{"Yes", "No"}, Until: due.Unix()}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if got := nudges(t, s, due.Add(-time.Second)); len(got) != 0 {
+		t.Fatalf("before due: %q, want none", got)
+	}
+	// Reading while closed does not lose the note
+	if _, err := s.Read(due.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// Several dev processes at once: one note per overdue item
+	const procs = 8
+	ch := make(chan []Nudge, procs)
+	for range procs {
+		go func() {
+			handle := Store{path: s.path, boss: s.boss}
+			ns, err := handle.Nudges(due.Add(time.Minute), func() ([]Session, error) { return nil, nil }, nil)
+			if err != nil {
+				t.Errorf("concurrent Nudges: %v", err)
+			}
+			ch <- ns
+		}()
+	}
+	var all []string
+	for range procs {
+		for _, n := range <-ch {
+			all = append(all, n.String())
+		}
+	}
+	want := []string{
+		`#1 "Send the mail": overdue since ` + due.Format(UntilLayout),
+		`#2 "Ship it?": overdue since ` + due.Format(UntilLayout),
+	}
+	if !slices.Equal(all, want) {
+		t.Fatalf("concurrent notes = %q, want %q", all, want)
+	}
+	restarted := Store{path: s.path, boss: s.boss}
+	if got := nudges(t, restarted, due.Add(2*time.Hour)); len(got) != 0 {
+		t.Errorf("after restart: %q, want none", got)
+	}
+	if err := s.Replace(1, Item{Details: "draft ready"}, due.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := nudges(t, s, due.Add(3*time.Hour)); len(got) != 0 {
+		t.Errorf("after details replace: %q, want none", got)
+	}
+	// A new text or link is no news of its time either
+	if err := s.Replace(2, Item{Text: "Ship it today?", Link: prURL}, due.Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := nudges(t, s, due.Add(3*time.Hour)); len(got) != 0 {
+		t.Errorf("after a new text: %q, want none", got)
+	}
+	newDue := due.Add(5 * time.Hour)
+	if err := s.Replace(1, Item{Until: newDue.Unix()}, due.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if got := nudges(t, s, newDue.Add(-time.Minute)); len(got) != 0 {
+		t.Errorf("before new due: %q, want none", got)
+	}
+	if got := nudges(t, s, newDue); !slices.Equal(got, []string{`#1 "Send the mail": overdue since ` + newDue.Format(UntilLayout)}) {
+		t.Errorf("at new due: %q", got)
+	}
+	if got := nudges(t, s, newDue.Add(time.Hour)); len(got) != 0 {
+		t.Errorf("after new due: %q, want none", got)
 	}
 }
