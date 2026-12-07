@@ -12,6 +12,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -42,7 +43,7 @@ todo start is.`,
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			it, err := reopenItem(args[0], id, question, cmd.ErrOrStderr())
+			it, err := reopenItem(args[0], id, question, "cli", nil, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -66,12 +67,12 @@ func (e noReopenList) Unwrap() error { return e.error }
 
 // reopenItem reopens the user's ticked item id of boss name's list, a closed boss's too, while it reads text; a queued
 // settled note of it goes, as does an answer waiting for the boss's next start, and its owner is told.
-func reopenItem(name string, id int, text string, warn io.Writer) (todo.Item, error) {
+func reopenItem(name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, error) {
 	s, closed, err := listStoreOf(name, false, true, warn)
 	if err != nil {
 		return todo.Item{}, noReopenList{err}
 	}
-	it, err := s.Reopen(id, text, time.Now())
+	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).Reopen(id, text, time.Now())
 	if err == nil || errors.As(err, new(todo.StillDone)) {
 		c := tmux.New()
 		withdrawSettled(c, warn, name, id, text)

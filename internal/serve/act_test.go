@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/openbot"
+
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -19,7 +21,7 @@ type call struct {
 
 func actHandler(calls *[]call, err error) http.Handler {
 	return Handler(Config{
-		Answer: func(boss string, id int, question, answer string) error {
+		Answer: func(boss string, id int, question, answer string, _ *openbot.Device) error {
 			*calls = append(*calls, call{boss, id, question, answer})
 			return err
 		},
@@ -41,11 +43,11 @@ func actHandler(calls *[]call, err error) http.Handler {
 			*calls = append(*calls, call{boss, id, text, "doing " + doing})
 			return err
 		},
-		Reopen: func(boss string, id int, text string) error {
+		Reopen: func(boss string, id int, text string, _ *openbot.Device) error {
 			*calls = append(*calls, call{boss, id, text, "reopen"})
 			return err
 		},
-		Overrule: func(boss string, id int, text, option string) error {
+		Overrule: func(boss string, id int, text, option string, _ *openbot.Device) error {
 			*calls = append(*calls, call{boss, id, text, "overrule " + option})
 			return err
 		},

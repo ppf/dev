@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -24,7 +25,7 @@ func botFailure(cmd *cobra.Command, code int, err error) error {
 		value := false
 		committed = &value
 	}
-	if writeErr := printJSON(cmd.OutOrStdout(), struct {
+	if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		Error     string `json:"error"`
 		Committed *bool  `json:"committed"`
 	}{err.Error(), committed}); writeErr != nil {
@@ -106,11 +107,11 @@ func readBot(cmd *cobra.Command, project string, after uint64, limit int) error 
 	}
 	if limit == 0 {
 		if !page.Enabled {
-			return printJSON(cmd.OutOrStdout(), struct {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 				Bot bool `json:"bot"`
 			}{false})
 		}
-		return printJSON(cmd.OutOrStdout(), struct {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 			Bot  bool   `json:"bot"`
 			Boss string `json:"boss"`
 			Tail uint64 `json:"tail"`
@@ -119,7 +120,7 @@ func readBot(cmd *cobra.Command, project string, after uint64, limit int) error 
 	if len(page.Events) != 0 {
 		after = page.Events[len(page.Events)-1].Seq
 	}
-	return printJSON(cmd.OutOrStdout(), struct {
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		Events    []openbot.Event `json:"events"`
 		NextAfter uint64          `json:"next_after"`
 	}{page.Events, after})

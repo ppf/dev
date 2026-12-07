@@ -94,7 +94,7 @@ func (cfg Config) answer(w http.ResponseWriter, r *http.Request) {
 	if cfg.clearPicked(w, r, req.Boss, req.ID, req.Question, answer) {
 		return
 	}
-	act(w, cfg.Answer(req.Boss, req.ID, req.Question, answer))
+	act(w, cfg.Answer(req.Boss, req.ID, req.Question, answer, pairedDevice(r)))
 }
 
 func (cfg Config) managerAnswer(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +118,7 @@ func (cfg Config) managerAnswer(w http.ResponseWriter, r *http.Request) {
 	if cfg.clearPicked(w, r, req.Boss, req.ID, req.Question, answer) {
 		return
 	}
-	act(w, cfg.ManagerAnswer(req.Boss, req.ID, req.Question, answer, req.HandOnRevision, req.HandOnSHA256))
+	act(w, cfg.ManagerAnswer(req.Boss, req.ID, req.Question, answer, req.HandOnRevision, req.HandOnSHA256, pairedDevice(r)))
 }
 
 func (cfg Config) done(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +142,7 @@ func (cfg Config) reopen(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.Reopen(req.Boss, req.ID, req.Text))
+	act(w, cfg.Reopen(req.Boss, req.ID, req.Text, pairedDevice(r)))
 }
 
 func (cfg Config) overrule(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +150,7 @@ func (cfg Config) overrule(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.Overrule(req.Boss, req.ID, req.Text, req.Option))
+	act(w, cfg.Overrule(req.Boss, req.ID, req.Text, req.Option, pairedDevice(r)))
 }
 
 func (cfg Config) doing(w http.ResponseWriter, r *http.Request) {

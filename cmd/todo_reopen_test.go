@@ -53,7 +53,7 @@ func TestTodoReopen(t *testing.T) {
 		t.Errorf("--json after reopen:\n%s", out)
 	}
 	var ref serve.Refused
-	if err := pageReopen(io.Discard)("local_boss", 2, "theirs"); !errors.As(err, &ref) || ref.Code != http.StatusConflict || !strings.Contains(err.Error(), "not the user's to reopen") {
+	if err := pageReopen(io.Discard)("local_boss", 2, "theirs", nil); !errors.As(err, &ref) || ref.Code != http.StatusConflict || !strings.Contains(err.Error(), "not the user's to reopen") {
 		t.Errorf("not the user's: %v, want 409", err)
 	}
 	// #1 ticked again, the list emptied and a new #1 added: the old one comes back as #2

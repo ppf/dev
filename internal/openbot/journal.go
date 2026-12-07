@@ -30,8 +30,8 @@ type Event struct {
 }
 
 type Device struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
+	ID    string `json:"id,omitempty"`
+	Label string `json:"label,omitempty"`
 }
 
 // Outbox is committed with its source list. Reserved sequences identify pending
@@ -64,7 +64,7 @@ func WithJournal(dir, project, source string, initialized bool, run func(*Journa
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
@@ -84,6 +84,12 @@ func WithJournal(dir, project, source string, initialized bool, run func(*Journa
 		if err := WriteSnapshot(binding, []byte(source), nil); err != nil {
 			return err
 		}
+		if err := SyncDir(filepath.Dir(dir)); err != nil {
+			return err
+		}
+		if err := SyncDir(filepath.Dir(filepath.Dir(dir))); err != nil {
+			return err
+		}
 	case err != nil:
 		return err
 	}
@@ -96,7 +102,7 @@ func initialize(path string) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	st, err := f.Stat()
 	if err != nil {
 		return err
@@ -108,6 +114,16 @@ func initialize(path string) error {
 }
 
 func (j *Journal) Tail() uint64 { return uint64(len(j.events)) }
+
+func (j *Journal) Revision(key string) uint64 {
+	for i := len(j.events) - 1; i >= 0; i-- {
+		e := j.events[i]
+		if e.AskKey == key && (e.Type == "ask" || e.Type == "ask_changed") {
+			return e.Rev
+		}
+	}
+	return 0
+}
 
 func (j *Journal) Acknowledge(box *Outbox) {
 	box.Ack, box.Digest, box.Pending = j.Tail(), j.digest, nil
@@ -134,7 +150,7 @@ func (j *Journal) Recover(box *Outbox) error {
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
@@ -180,7 +196,7 @@ func (j *Journal) Recover(box *Outbox) error {
 		}
 		j.events = append(j.events, event)
 		offset += int64(len(line)) + 1
-		digest.Write(data[:len(line)+1])
+		_, _ = digest.Write(data[:len(line)+1])
 		if seq == ack && hex.EncodeToString(digest.Sum(nil)) != box.Digest {
 			return fmt.Errorf("OpenBot acknowledged bytes differ at row %d", seq)
 		}
@@ -240,7 +256,7 @@ func SyncDir(path string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	return dir.Sync()
 }
 

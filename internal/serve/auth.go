@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"context"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,7 +28,15 @@ import (
 	"unicode"
 
 	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/openbot"
 )
+
+type pairedDeviceKey struct{}
+
+func pairedDevice(r *http.Request) *openbot.Device {
+	device, _ := r.Context().Value(pairedDeviceKey{}).(*openbot.Device)
+	return device
+}
 
 const (
 	// CodeTTL is how long a pairing code from dev serve pair stays valid.
@@ -469,7 +478,8 @@ func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) 
 				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair %s", scope, flags))
 				return
 			}
-			next.ServeHTTP(w, r)
+			device := &openbot.Device{ID: sess.PairID, Label: sess.Device}
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), pairedDeviceKey{}, device)))
 		})
 	}
 }

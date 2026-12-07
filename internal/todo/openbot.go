@@ -3,11 +3,11 @@ package todo
 import (
 	"cmp"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,6 +24,7 @@ type askRef struct {
 	Key      string `json:"key"`
 	Rev      uint64 `json:"rev"`
 	Decision uint64 `json:"decision,omitempty"`
+	Project  string `json:"project,omitempty"`
 }
 
 type journalState struct {
@@ -47,6 +48,7 @@ type askSnapshot struct {
 	DecisionType *string     `json:"decision_type"`
 	State        string      `json:"state"`
 	HandOn       bool        `json:"hand_on,omitempty"`
+	Reason       *string     `json:"reason,omitempty"`
 }
 
 type decisionData struct {
@@ -63,9 +65,21 @@ func snapshot(it Item, state string) askSnapshot {
 		options = append(options, askOption(Split(option)))
 	}
 	link := it.Link
-	if u, err := url.Parse(link); err == nil && u.User != nil {
+	if u, err := url.Parse(link); err == nil && u.Host != "" {
+		changed := u.User != nil
 		u.User = nil
-		link = u.String()
+		query := u.Query()
+		for key := range query {
+			switch strings.ToLower(key) {
+			case "token", "access_token", "auth", "password", "key", "api_key", "signature", "x-amz-signature", "x-amz-credential", "x-amz-security-token":
+				query.Del(key)
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = query.Encode()
+			link = u.String()
+		}
 	}
 	return askSnapshot{Question: it.Text, Options: options, Context: append([]string{}, it.Context...),
 		Details: it.Details, Obvious: it.Obvious, Link: link, State: state, HandOn: it.HandOn != nil}
@@ -84,30 +98,42 @@ func optionalText(s string) *string {
 
 func journalPick(it Item, pick string) string {
 	want := Split(pick)
-	match, count := "", 0
+	var option askOption
+	count := 0
 	for _, o := range it.Options {
-		option := Split(o)
-		if strings.EqualFold(want.Label, option.Label) && (want.Detail == "" || strings.EqualFold(want.Detail, option.Detail)) {
-			match, count = option.Label, count+1
+		parts := Split(o)
+		if strings.EqualFold(want.Label, parts.Label) {
+			option, count = askOption(parts), count+1
 		}
 	}
-	if count == 1 {
-		return match
+	if count == 1 && (want.Detail == "" || strings.EqualFold(want.Detail, option.Detail)) {
+		return option.Label
 	}
 	return pick
 }
 
 func (s Store) WithJournalActor(actor, via string) Store {
 	s.journalActor, s.journalVia = actor, via
+	s.journalCaller = nil
+	return s
+}
+
+func (s Store) WithJournalCaller(actor func() string) Store {
+	s.journalCaller = &actor
+	return s
+}
+
+func (s Store) WithJournalDevice(device *openbot.Device) Store {
+	s.journalDevice = device
 	return s
 }
 
 type journalHooks struct {
-	bossTick func() bool
+	bossTick func() (bool, error)
 	fault    func(string) error
 }
 
-func (s Store) WithBossTick(check func() bool) Store {
+func (s Store) WithBossTick(check func() (bool, error)) Store {
 	s.journalHooks = &journalHooks{bossTick: check}
 	return s
 }
@@ -161,11 +187,10 @@ func (s Store) writeJournal(f file) error {
 		return configErr
 	}
 	if !p.BotEnabled() {
-		if f.OpenBot != nil {
-			f.OpenBot.Enabled = false
-		}
-		// Pending operations belong to the source even while disabled.
-		return s.writeList(f, f.OpenBot != nil)
+		return s.writeBotOff(f)
+	}
+	if s.journalCaller != nil {
+		s.journalActor = (*s.journalCaller)()
 	}
 	old, err := s.read()
 	if err != nil {
@@ -179,12 +204,14 @@ func (s Store) writeJournal(f file) error {
 		if err := s.recoverJournal(j, &old); err != nil {
 			return err
 		}
-		capture := journalCapture{s: s, now: now, box: old.OpenBot}
+		capture := journalCapture{s: s, now: now, box: old.OpenBot, journal: j}
 		if err := capture.baseline(j, &old); err != nil {
 			return err
 		}
 		f.OpenBot = capture.box
-		capture.changes(old, &f)
+		if err := capture.changes(old, &f); err != nil {
+			return err
+		}
 		j.Stage(&f.OpenBot.Outbox, capture.rows)
 		if err := s.journalFault("list"); err != nil {
 			return err
@@ -192,18 +219,30 @@ func (s Store) writeJournal(f file) error {
 		if err := s.writeList(f, true); err != nil {
 			if errors.As(err, new(openbot.Renamed)) {
 				// The next recovery must sync the source before it publishes.
+				log.Printf("dev OpenBot: list rename not synced; journal recovery pending: %v", err)
 				return nil
 			}
 			return err
 		}
 		// The mutation is committed. A failed drain is recovered by the next
 		// write or reader. Existing answer callers can complete their delivery.
-		_ = s.recoverJournal(j, &f)
+		if err := s.recoverJournal(j, &f); err != nil {
+			log.Printf("dev OpenBot: list committed; journal recovery pending: %v", err)
+		}
 		return nil
 	})
 }
 
+func (s Store) writeBotOff(f file) error {
+	if f.OpenBot != nil {
+		f.OpenBot.Enabled = false
+	}
+	// Committed pending operations stay with the source while disabled.
+	return s.writeList(f, f.OpenBot != nil)
+}
+
 func (s Store) withJournal(project string, f file, fn func(*openbot.Journal) error) error {
+	// List lock, then journal lock. Inbox delivery runs after both are released.
 	return openbot.WithJournal(filepath.Dir(filepath.Dir(s.path)), project, filepath.Base(s.path), f.OpenBot != nil, fn)
 }
 
@@ -311,7 +350,7 @@ func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, er
 				return err
 			}
 			if f.OpenBot == nil || !f.OpenBot.Enabled {
-				capture := journalCapture{s: s, now: now, box: f.OpenBot}
+				capture := journalCapture{s: s, now: now, box: f.OpenBot, journal: j}
 				if err := capture.baseline(j, &f); err != nil {
 					return err
 				}
@@ -332,10 +371,11 @@ func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, er
 }
 
 type journalCapture struct {
-	s    Store
-	now  time.Time
-	box  *journalState
-	rows []openbot.Event
+	s       Store
+	now     time.Time
+	box     *journalState
+	journal *openbot.Journal
+	rows    []openbot.Event
 }
 
 func (c *journalCapture) bossActor() string { return "boss:" + c.s.boss }
@@ -346,6 +386,9 @@ func (c *journalCapture) add(kind, actor, via string, it Item, at time.Time, dat
 		panic(err) // All payloads here are JSON-native fields.
 	}
 	event := openbot.Event{At: at.UTC(), Type: kind, Actor: actor, Via: via, Item: it.ID, Data: raw}
+	if via == ViaPage {
+		event.Device = c.s.journalDevice
+	}
 	if it.OpenBot != nil {
 		event.AskKey, event.Rev = it.OpenBot.Key, it.OpenBot.Rev
 	}
@@ -354,16 +397,14 @@ func (c *journalCapture) add(kind, actor, via string, it Item, at time.Time, dat
 }
 
 func newAskRef() *askRef {
-	var key [16]byte
-	rand.Read(key[:])
-	return &askRef{Key: hex.EncodeToString(key[:]), Rev: 1}
+	return &askRef{Key: rand.Text(), Rev: 1}
 }
 
-func advance(ref *askRef) *askRef {
+func (c *journalCapture) advance(ref *askRef) *askRef {
 	if ref == nil {
 		return newAskRef()
 	}
-	return &askRef{Key: ref.Key, Rev: ref.Rev + 1}
+	return &askRef{Key: ref.Key, Rev: max(ref.Rev, c.journal.Revision(ref.Key)) + 1}
 }
 
 func legacyDecision(it Item) string {
@@ -390,6 +431,7 @@ func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 	}
 	ref.Decision = c.add("settle", actor, via, *it, at, decisionData{
 		Pick: journalPick(*it, it.Answer), Reason: optionalText(d.Why), Kind: kind, Snapshot: snap, Baseline: baseline})
+	ref.Project = c.s.botProject()
 	it.OpenBot = &ref
 }
 
@@ -435,8 +477,8 @@ func (c *journalCapture) baseline(j *openbot.Journal, f *file) error {
 			delete(previous, it.OpenBot.Key)
 			kind = "ask_changed"
 		}
-		it.OpenBot = advance(it.OpenBot)
-		c.add(kind, c.bossActor(), "baseline", *it, c.now, snapshot(*it, "open"))
+		it.OpenBot = c.advance(it.OpenBot)
+		c.add(kind, "dev", "baseline", *it, c.now, snapshot(*it, "open"))
 	}
 	for _, key := range order {
 		e, ok := previous[key]
@@ -471,7 +513,7 @@ func (c *journalCapture) baseline(j *openbot.Journal, f *file) error {
 	return nil
 }
 
-func (c *journalCapture) changes(before file, after *file) {
+func (c *journalCapture) changes(before file, after *file) error {
 	actor, via := cmp.Or(c.s.journalActor, c.bossActor()), cmp.Or(c.s.journalVia, "cli")
 	open := make(map[int]Item)
 	for _, it := range before.Items {
@@ -496,7 +538,7 @@ func (c *journalCapture) changes(before file, after *file) {
 		switch {
 		case it.Quiet:
 			if wasOpen {
-				c.withdraw(old, actor, via)
+				c.withdraw(old, actor, via, "")
 			}
 		case it.Decided != nil && (wasOpen || it.Decided.By == DecidedBoss && it.Done != 0 && !hasItem(before.Items, *it)):
 			c.settle(it, old.Obvious, false)
@@ -510,27 +552,39 @@ func (c *journalCapture) changes(before file, after *file) {
 				Pick       string  `json:"pick"`
 				Reason     *string `json:"reason"`
 				OnBehalfOf string  `json:"on_behalf_of,omitempty"`
-			}{journalPick(*it, it.Answer), nil, behalf})
+				Quote      string  `json:"quote,omitempty"`
+			}{journalPick(*it, it.Answer), nil, behalf, after.answerQuote})
 		case wasOpen && !isOpen:
-			it.OpenBot = c.withdraw(old, actor, via)
+			if it.DoneBy == DoneByDev || it.DoneBy == DoneByUntil || it.DoneBy == DoneByPR {
+				it.OpenBot = c.withdraw(old, "dev", "cli", it.Result)
+			} else {
+				it.OpenBot = c.withdraw(old, actor, via, it.Result)
+			}
 		case isOpen && !wasOpen:
 			kind := "ask"
 			if it.OpenBot != nil {
 				kind = "ask_changed"
 			}
-			it.OpenBot = advance(it.OpenBot)
+			it.OpenBot = c.advance(it.OpenBot)
 			c.add(kind, actor, via, *it, c.now, snapshot(*it, "open"))
 		case wasOpen && askEdited(old, *it):
-			it.OpenBot = advance(old.OpenBot)
+			it.OpenBot = c.advance(old.OpenBot)
 			c.add("ask_changed", actor, via, *it, c.now, snapshot(*it, "open"))
 		}
 	}
 	for _, it := range before.Items {
 		if old, ok := open[it.ID]; ok {
-			c.withdraw(old, actor, via)
+			c.withdraw(old, actor, via, "")
 		}
 	}
-	if len(after.workTicks) != 0 && c.s.journalHooks.bossTick() {
+	if len(after.workTicks) != 0 {
+		eligible, err := c.s.journalHooks.bossTick()
+		if err != nil {
+			return fmt.Errorf("cannot verify who ticked work for OpenBot: %w", err)
+		}
+		if !eligible {
+			return nil
+		}
 		for _, id := range after.workTicks {
 			i := slices.IndexFunc(after.Items, func(it Item) bool { return it.ID == id })
 			it := after.Items[i]
@@ -544,6 +598,7 @@ func (c *journalCapture) changes(before file, after *file) {
 			}{it.Text, optionalText(it.Result)})
 		}
 	}
+	return nil
 }
 
 func hasItem(items []Item, want Item) bool {
@@ -559,9 +614,11 @@ func askEdited(a, b Item) bool {
 		(a.HandOn.TargetBoss != b.HandOn.TargetBoss || a.HandOn.BriefSHA256 != b.HandOn.BriefSHA256)
 }
 
-func (c *journalCapture) withdraw(it Item, actor, via string) *askRef {
-	it.OpenBot = advance(it.OpenBot)
-	c.add("ask_changed", actor, via, it, c.now, snapshot(it, "withdrawn"))
+func (c *journalCapture) withdraw(it Item, actor, via, reason string) *askRef {
+	it.OpenBot = c.advance(it.OpenBot)
+	snap := snapshot(it, "withdrawn")
+	snap.Reason = optionalText(reason)
+	c.add("ask_changed", actor, via, it, c.now, snap)
 	return it.OpenBot
 }
 
@@ -572,11 +629,11 @@ func (c *journalCapture) reopen(it *Item, orig Item, via string) {
 		}
 	}
 	if it.Answer == "" {
-		it.OpenBot = advance(orig.OpenBot)
-		c.add("ask_changed", "user", via, *it, c.now, snapshot(*it, "open"))
+		it.OpenBot = c.advance(orig.OpenBot)
+		c.add("ask_changed", cmp.Or(c.s.journalActor, "user"), via, *it, c.now, snapshot(*it, "open"))
 		return
 	}
-	if orig.OpenBot == nil || orig.OpenBot.Decision == 0 {
+	if orig.OpenBot == nil || orig.OpenBot.Decision == 0 || orig.OpenBot.Project != c.s.botProject() {
 		c.settle(&orig, orig.Obvious, true)
 	}
 	it.OpenBot = orig.OpenBot

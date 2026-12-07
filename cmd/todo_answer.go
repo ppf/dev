@@ -9,6 +9,7 @@ import (
 
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -26,7 +27,7 @@ type answered struct {
 // answerTick ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick); resolving the
 // boss first, so an answer it can't send stays open.
 // claim, when set, runs right before ticking and gives the user's pick; its undo runs when the tick is refused.
-func answerTick(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect) (answered, error) {
+func answerTick(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect, device *openbot.Device) (answered, error) {
 	a, err := answerStore(c, name)
 	if err != nil {
 		return a, err
@@ -38,6 +39,7 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, via strin
 			return a, err
 		}
 	}
+	a.store = a.store.WithJournalActor("user", via).WithJournalDevice(device)
 	a.item, err = a.store.AnswerPickChecked(id, question, answer, picked, via, before, expect, time.Now())
 	var already todo.Answered
 	if errors.As(err, &already) && already.Same {
@@ -96,7 +98,7 @@ func (a answered) send(c *tmux.Client, note inbox.Note) (inbox.Fate, error) {
 // takeBack opens the item again, as why kept its answer from the boss, and returns why with what became of the item. A
 // pick relayed for it stays spent: the reopened ask is newer than it.
 func (a answered) takeBack(why error) error {
-	_, err := a.store.Reopen(a.item.ID, a.item.Text, time.Now())
+	_, err := a.store.WithJournalActor("dev", "cli").WithJournalDevice(nil).Reopen(a.item.ID, a.item.Text, time.Now())
 	if err != nil && !errors.As(err, new(todo.StillDone)) {
 		return fmt.Errorf("#%d answered %q and ticked, but %s doesn't know (tell it yourself): %w", a.item.ID, a.item.Answer, a.name, errors.Join(why, fmt.Errorf("opening it again: %w", err)))
 	}

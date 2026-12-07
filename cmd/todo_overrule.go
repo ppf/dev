@@ -12,6 +12,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -41,7 +42,7 @@ reopen is.`,
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			it, err := overruleItem(tmux.New(), cmd.ErrOrStderr(), args[0], id, question, args[2], "")
+			it, err := overruleItem(tmux.New(), cmd.ErrOrStderr(), args[0], id, question, args[2], "", nil)
 			if err != nil {
 				return err
 			}
@@ -61,7 +62,7 @@ reopen is.`,
 // overruleItem answers ask id of boss name's list, decided for the user and reading question, with pick in its place
 // (todo.Store.Overrule), given via, and tells the boss; resolving the boss first, so one that can't be found changes
 // nothing. A manager's settled note of the item still queued goes in the write that queues the overrule.
-func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, question, pick, via string) (todo.Item, error) {
+func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, question, pick, via string, device *openbot.Device) (todo.Item, error) {
 	b, err := inbox.Recipient(c, name)
 	if err != nil {
 		return todo.Item{}, fmt.Errorf("an overrule tells the boss: %w", err)
@@ -74,7 +75,7 @@ func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, questio
 	if err != nil {
 		return todo.Item{}, err
 	}
-	it, was, err := s.Overrule(id, question, pick, via, time.Now())
+	it, was, err := s.WithJournalDevice(device).Overrule(id, question, pick, via, time.Now())
 	if errors.As(err, new(todo.StillDone)) {
 		// Answered all the same: the boss hears of it
 		fmt.Fprintf(stderr, "⚠ dev todo: %v\n", err)

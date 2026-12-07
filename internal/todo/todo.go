@@ -153,9 +153,10 @@ type file struct {
 	Session *sessionMark `json:"session,omitempty"`
 	movedMarker
 	takenStamp
-	OpenBot   *journalState `json:"openbot,omitempty"`
-	reopened  *Item
-	workTicks []int
+	OpenBot     *journalState `json:"openbot,omitempty"`
+	reopened    *Item
+	workTicks   []int
+	answerQuote string
 	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
 	plain bool
 	// dropped are the ticked items prune or a Set or Clear took off at pruned: write keeps them (keepDone)
@@ -310,6 +311,8 @@ type Store struct {
 	name                     string
 	created                  int64
 	journalActor, journalVia string
+	journalCaller            *func() string
+	journalDevice            *openbot.Device
 	journalHooks             *journalHooks
 	journalProject           string
 }
@@ -1447,6 +1450,9 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 		}
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via, p.Earlier = answer, via, nil
+		if via == ViaManager {
+			f.answerQuote = picked
+		}
 		f.note(s, *p, TallyAnswered, "", now)
 		it = *p
 		return nil

@@ -348,19 +348,8 @@ func (s Store) TakeOver(from Store, now time.Time) (t Taken, err error) {
 	}
 	err = lockedPair(s, from, func() error {
 		for _, list := range []Store{s, from} {
-			p, _, err := projectSwitch(list.botProject())
-			if err != nil {
-				// Unenrolled lists have always been usable with invalid config.
-				f, readErr := list.read()
-				if readErr != nil {
-					return readErr
-				}
-				if f.OpenBot != nil && f.OpenBot.Enabled {
-					return err
-				}
-			}
-			if p.BotEnabled() {
-				return Refused{fmt.Errorf("cannot take over a list for %s while OpenBot is enabled", p.Name)}
+			if err := list.checkTakeOverBot(); err != nil {
+				return err
 			}
 		}
 		var err error
@@ -368,6 +357,27 @@ func (s Store) TakeOver(from Store, now time.Time) (t Taken, err error) {
 		return err
 	})
 	return t, err
+}
+
+func (s Store) checkTakeOverBot() error {
+	projects := []string{s.botProject(), s.journalProject}
+	for _, project := range slices.Compact(projects) {
+		p, _, err := projectSwitch(project)
+		if err != nil {
+			// A bad config has always been tolerated for untracked lists.
+			f, readErr := s.read()
+			if readErr != nil {
+				return readErr
+			}
+			if f.OpenBot != nil && f.OpenBot.Enabled {
+				return err
+			}
+		}
+		if p.BotEnabled() {
+			return Refused{fmt.Errorf("cannot take over a list for %s while OpenBot is enabled", p.Name)}
+		}
+	}
+	return nil
 }
 
 // lockedPair runs fn under a's and b's locks, taken in path order: two moves of the same pair in opposite directions
@@ -503,7 +513,7 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	// The taker's session goes on: the list's earlier boss's isn't its own
 	moved.Session = dst.Session
 	moved.OpenBot = dst.OpenBot
-	if err := s.write(moved); err != nil {
+	if err := s.writeBotOff(moved); err != nil {
 		return err
 	}
 	return s.finish(from, src, now)
@@ -521,7 +531,7 @@ func (s Store) copyDone(from Store, items []Item, now time.Time) error {
 // finish ends a take-over of from's list src into s: from's moved marker, then its PR checks and finished items,
 // copied to s, removed.
 func (s Store) finish(from Store, src file, now time.Time) error {
-	if err := from.write(s.marker(src, now)); err != nil {
+	if err := from.writeBotOff(s.marker(src, now)); err != nil {
 		return err
 	}
 	if err := ignoreMissing(os.Remove(from.checksPath())); err != nil {
@@ -620,7 +630,7 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	if err := s.copyDone(from, nil, now); err != nil {
 		return err
 	}
-	if err := s.write(dst); err != nil {
+	if err := s.writeBotOff(dst); err != nil {
 		return err
 	}
 	return s.finish(from, src, now)

@@ -1,12 +1,12 @@
 package todo
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/sidebar"
 )
 
 func botProjectFixture(t *testing.T, name string) (Store, func(bool)) {
@@ -217,13 +218,17 @@ func TestOpenBotOffAndVitay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := s.read()
+			got, err := os.ReadFile(s.path)
 			if err != nil {
 				t.Fatal(err)
 			}
 			want.Boss = s.boss
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("disabled list storage changed: got %+v, want %+v", got, want)
+			expected, err := json.Marshal(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, expected) {
+				t.Fatalf("disabled list bytes changed: got %s, want %s", got, expected)
 			}
 		})
 	}
@@ -244,7 +249,7 @@ func TestOpenBotDoneAndTakeOver(t *testing.T) {
 	ids := []int{add(Item{Text: "Task 1"}), add(Item{Text: "Task 2", Quiet: true}), add(Item{Text: "Task 3"})}
 	user := add(Item{Text: "User task"})
 	worker := add(Item{Text: "Worker task"})
-	done := s.WithBossTick(func() bool { return true })
+	done := s.WithBossTick(func() (bool, error) { return true, nil })
 	if err := done.Done(append(slices.Clone(ids), 99), now.Add(time.Second)); err == nil {
 		t.Fatal("invalid batch succeeded")
 	}
@@ -252,7 +257,7 @@ func TestOpenBotDoneAndTakeOver(t *testing.T) {
 	if err := s.ByUser().Done([]int{user}, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.WithBossTick(func() bool { return false }).Done([]int{worker}, now.Add(time.Second)); err != nil {
+	if err := s.WithBossTick(func() (bool, error) { return false, nil }).Done([]int{worker}, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := done.Done(ids, now.Add(time.Second)); err != nil {
@@ -269,4 +274,230 @@ func TestOpenBotDoneAndTakeOver(t *testing.T) {
 	if _, err := s.TakeOver(from, now); err == nil || !strings.Contains(err.Error(), "while OpenBot is enabled") {
 		t.Fatalf("enrolled takeover refusal: %v", err)
 	}
+}
+
+func TestOpenBotCutbackAndRenumber(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	start := time.Now()
+	ask := Item{Text: "Keep it?", Options: []string{"Yes", "No"}}
+	id, err := s.Add(ask, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := readBotRows(t, s, start, "ask")[0]
+	enable(false)
+	if err := s.ByUser().Done([]int{id}, start.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Item{Text: "Reuse the display number"}, start.Add(doneShown+2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	enable(true)
+	rows := readBotRows(t, s, start.Add(time.Minute), "ask", "ask_changed")
+	if rows[1].AskKey != first.AskKey || rows[1].Rev != 2 || !strings.Contains(string(rows[1].Data), `"state":"withdrawn"`) {
+		t.Fatalf("missing cutback revision: %+v", rows[1])
+	}
+	it, err := s.Reopen(id, ask.Text, start.Add(time.Minute))
+	if err != nil || it.ID == id {
+		t.Fatalf("reopened item was not renumbered: %+v, %v", it, err)
+	}
+	rows = readBotRows(t, s, start.Add(time.Minute), "ask", "ask_changed", "ask_changed")
+	if rows[2].AskKey != first.AskKey || rows[2].Rev != 3 || rows[2].Item != it.ID {
+		t.Fatalf("reopening lost its lineage: %+v", rows[2])
+	}
+	enable(false)
+	if p, err := s.BotRead(0, 0, start.Add(time.Minute)); err != nil || p.Enabled {
+		t.Fatalf("off status: %+v, %v", p, err)
+	}
+	enable(true)
+	rows = readBotRows(t, s, start.Add(time.Minute), "ask", "ask_changed", "ask_changed", "ask_changed")
+	if rows[3].AskKey != first.AskKey || rows[3].Rev != 4 || rows[3].Via != "baseline" {
+		t.Fatalf("reenrolment did not revise open ask: %+v", rows[3])
+	}
+}
+
+func TestOpenBotJournalAtomicRename(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	faulty := s
+	faulty.journalHooks = &journalHooks{fault: func(phase string) error {
+		if phase == "append" {
+			return errors.New("stop before publish")
+		}
+		return nil
+	}}
+	if _, err := faulty.Add(Item{Text: "Moved?", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := initial.OpenBot.Pending[0].AskKey
+	legacy := s
+	legacy.path += ".legacy"
+	if err := os.Rename(s.path, legacy.path); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.take(legacy); err != nil || !ok {
+		t.Fatalf("atomic list rename: %v, %v", ok, err)
+	}
+	rows := readBotRows(t, s, now, "ask")
+	if rows[0].AskKey != key {
+		t.Fatalf("ask key changed on rename: %+v", rows[0])
+	}
+}
+
+func TestOpenBotRejectsCorruptJournal(t *testing.T) {
+	for _, change := range []string{"missing", "truncated", "middle", "unmatched torn tail"} {
+		t.Run(change, func(t *testing.T) {
+			s, enable := botProjectFixture(t, "trial")
+			enable(true)
+			now := time.Now()
+			if _, err := s.Add(Item{Text: "First?", Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Add(Item{Text: "Second?", Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatal(err)
+			}
+			readBotRows(t, s, now, "ask", "ask")
+			log := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot", "trial", "events.jsonl")
+			data, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch change {
+			case "missing":
+				if err := os.Remove(log); err != nil {
+					t.Fatal(err)
+				}
+			case "truncated":
+				data = []byte(strings.SplitAfterN(string(data), "\n", 2)[0])
+			case "middle":
+				data = []byte(strings.Replace(string(data), "First?", "False?", 1))
+			case "unmatched torn tail":
+				data = append(data, '{')
+			}
+			if change != "missing" {
+				if err := os.WriteFile(log, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.BotRead(0, 500, now); err == nil {
+				t.Fatal("damaged journal was accepted")
+			}
+		})
+	}
+}
+
+func TestOpenBotAutomaticAndRepeatedTicks(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	start := time.Now()
+	willTick := []Item{
+		{Text: "Expires", On: "Someone", Until: start.Add(time.Second).Unix()},
+		{Text: "Restarted", Ends: "restart:v1.2.3"},
+		{Text: "Merged", Link: prURL, DoneOn: OnMerged},
+	}
+	for _, it := range willTick {
+		if _, err := s.Add(it, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := start.Add(3 * time.Second)
+	if _, err := s.Expire(now, func() ([]Start, error) {
+		return []Start{{Session: "boss-trial", At: now.Unix(), Version: "v1.2.3"}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Lookup(now, LookupTTL, 0, func(string) (sidebar.PRView, error) {
+		return sidebar.PRView{State: "MERGED", Ended: now}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, who := range []string{DoneByUntil, DoneByDev, DoneByPR} {
+		if got := item(t, s, i+1, now); !got.Done || got.DoneBy != who {
+			t.Fatalf("automatic tick %d: %+v", i+1, got)
+		}
+	}
+	readBotRows(t, s, now)
+	ask, err := s.Add(Item{Text: "Withdraw manually?", Options: []string{"Yes", "No"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work, err := s.Add(Item{Text: "Repeat task"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boss := s.WithBossTick(func() (bool, error) { return true, nil })
+	if err := boss.Trial().Done([]int{work}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := boss.Done([]int{ask}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := boss.WithResult("First tick").Done([]int{work}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reopen(work, "Repeat task", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := boss.Done([]int{work}, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rows := readBotRows(t, s, now.Add(3*time.Second), "ask", "ask_changed", "done", "done")
+	if rows[2].Item != rows[3].Item || !strings.Contains(string(rows[2].Data), `"result":"First tick"`) ||
+		!strings.Contains(string(rows[3].Data), `"result":null`) {
+		t.Fatalf("repeat ticks: %+v", rows[2:])
+	}
+}
+
+func TestOpenBotManagerRelayPreservesUserPick(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	id, err := s.Add(Item{Text: "Run the checks?", Options: []string{"Run | all checks (Recommended)", "Wait"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerPick(id, "Run the checks?", "Run", "Run | all checks", ViaManager, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	row := readBotRows(t, s, now, "ask", "answer")[1]
+	if row.Actor != "manager" || row.Via != "manager" || !strings.Contains(string(row.Data), `"on_behalf_of":"user"`) ||
+		!strings.Contains(string(row.Data), `"quote":"Run | all checks"`) {
+		t.Fatalf("manager answer: %+v", row)
+	}
+}
+
+func TestOpenBotConcurrentAnswer(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	id, err := s.Add(Item{Text: "Choose?", Options: []string{"Yes", "No"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for _, answer := range []string{"Yes", "No"} {
+		go func() {
+			_, err := s.AnswerPick(id, "Choose?", answer, "", "", 0, now)
+			errs <- err
+		}()
+	}
+	won := 0
+	for range 2 {
+		err := <-errs
+		if err == nil {
+			won++
+		} else if !errors.As(err, new(Answered)) {
+			t.Fatal(err)
+		}
+	}
+	if won != 1 {
+		t.Fatalf("%d accepted answers", won)
+	}
+	readBotRows(t, s, now, "ask", "answer")
 }
