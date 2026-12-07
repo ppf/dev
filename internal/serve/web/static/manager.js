@@ -15,6 +15,7 @@ const ui = {
   dialogsDenied: false,
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
+  drawn: 0, // how many of messages the feed already shows
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
@@ -395,6 +396,7 @@ function renderInbox() {
 function mergeFeedMessages(msgs, replace = false) {
   if (replace) {
     ui.messages = [];
+    ui.drawn = 0;
     ui.seenIDs.clear();
   }
   for (const m of (msgs || [])) {
@@ -408,7 +410,7 @@ function renderFeed(scrollToBottom = false) {
   const lane = byId('scroll-lane');
   const nearBottom = scrollToBottom || (lane.scrollHeight - lane.scrollTop - lane.clientHeight < 80);
   const feed = byId('feed');
-  feed.replaceChildren();
+  if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
 
   if (!ui.messages.length) {
@@ -417,7 +419,8 @@ function renderFeed(scrollToBottom = false) {
     return;
   }
 
-  for (const m of ui.messages) {
+  // Messages already shown stay: a redraw would lose a selection and a table's scroll position
+  for (const m of ui.messages.slice(ui.drawn)) {
     if (m.kind === 'divider') {
       feed.append(el('div', { class: 'msg-divider' }, m.text || 'New conversation'));
       continue;
@@ -439,7 +442,7 @@ function renderFeed(scrollToBottom = false) {
     }
     const meta = [m.role === 'system' ? 'System' : 'Manager', formatTime(m.timestamp), m.tool_summary || ''].filter(Boolean).join(' · ');
     feed.append(el('article', { class: 'msg-row manager' },
-      el('div', { class: 'msg-prose' }, m.text),
+      el('div', { class: 'msg-prose' }, renderMarkdown(m.text, el)),
       el('div', { class: 'msg-foot' },
         el('span', null, meta),
         el('button', {
@@ -458,6 +461,7 @@ function renderFeed(scrollToBottom = false) {
     ));
   }
 
+  ui.drawn = ui.messages.length;
   if (nearBottom) lane.scrollTop = lane.scrollHeight;
 }
 
