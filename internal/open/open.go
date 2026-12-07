@@ -104,11 +104,11 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		if found {
 			return nil
 		}
-		return createLayout(c, session, opts.Name, path, agentCmd, opts.Start, width, height)
+		return createLayout(c, session, opts.Name, path, agentCmd, opts.Start, width, height, out)
 	}
 	if found {
 		ensureSidebar(c, session)
-	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Start, width, height); err != nil {
+	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Start, width, height, out); err != nil {
 		return err
 	}
 	return attach(c, session, inTmux)
@@ -259,15 +259,13 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv exported for it and
-// emptied once it exits, so the pane's shell runs user-only commands again: export, not unset, is fish's too, and an
-// assignment before the command would skip the user's alias for it.
+// The command-local assignment leaves the interactive shell unmarked when the job suspends.
 func agentCommand(kind, session string, worker bool, start agent.Start) (string, error) {
 	cmd, err := bareCommand(kind, session, worker, start)
 	if err != nil {
 		return "", err
 	}
-	return "export " + agent.MarkerEnv + "=" + kind + " && " + cmd + "; export " + agent.MarkerEnv + "=", nil
+	return agent.MarkerEnv + "=" + kind + " " + cmd, nil
 }
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
@@ -294,14 +292,14 @@ func bareCommand(kind, session string, worker bool, start agent.Start) (string, 
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the
 // left) and Files (nvim | two terminals), finishing on the agent pane; start is recorded on the session.
-func createLayout(c *tmux.Client, session, project, path, agentCmd string, start agent.Start, width, height int) error {
+func createLayout(c *tmux.Client, session, project, path, agentCmd string, start agent.Start, width, height int, out io.Writer) error {
 	target := tmux.SessionTarget(session)
 	// A relative project path is the caller's, not the server's (started from home) or a pane's
 	path, err := filepath.Abs(path)
 	if err != nil {
 		return err
 	}
-	sidebarCmd, err := sidebar.PaneCommand()
+	sidebarCmd, err := sidebar.PaneCommand(path)
 	if err != nil {
 		return err
 	}
@@ -320,6 +318,13 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, start
 		return err
 	}
 	run("set-option", "-t", target, "@project", project)
+	if dir, err := c.ServerDir(); err != nil {
+		fmt.Fprintln(out, "⚠  Cannot check the tmux server directory:", err)
+	} else if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(out, "⚠  The tmux server directory is gone: new panes start in a deleted folder; restart tmux.")
+	} else if err != nil {
+		fmt.Fprintln(out, "⚠  Cannot check the tmux server directory:", err)
+	}
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
 	}

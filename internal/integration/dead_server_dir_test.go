@@ -62,7 +62,7 @@ func TestDeadServerDir(t *testing.T) {
 	if err := os.Mkdir(dead, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	d := startIn(t, dead, "set -g @dev_notify off\n")
+	d := startIn(t, dead, "set -g @dev_notify off\nset -g @dev_restored 1\n")
 	if err := os.Remove(dead); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +86,9 @@ func TestDeadServerDir(t *testing.T) {
 		t.Fatalf("❌ start repo fix: exit %s: %s", status, errOut)
 	}
 	var started map[string]string
+	if strings.Count(errOut, "new panes start in a deleted folder") != 1 || !strings.Contains(errOut, "restart tmux") {
+		t.Errorf("want one restart warning, got %q", errOut)
+	}
 	if err := json.Unmarshal([]byte(out), &started); err != nil {
 		t.Fatalf("❌ %v: %s", err, out)
 	}
@@ -98,7 +101,7 @@ func TestDeadServerDir(t *testing.T) {
 	})
 	sidebar := d.T("show-option", "-qv", "-t", "=repo-fix:", "@sidebar_pane")
 	waitFor(t, "sidebar running", func() bool {
-		return d.T("display", "-t", sidebar, "-p", "#{pane_dead} #{pane_current_command}") == "0 dev"
+		return d.T("display", "-t", sidebar, "-p", "#{pane_dead} #{pane_current_command} #{pane_current_path}") == "0 dev "+wt
 	})
 
 	// A boss: dev boss without a terminal starts the manager detached
@@ -118,6 +121,6 @@ func TestDeadServerDir(t *testing.T) {
 		return d.T("display", "-t", "=manager:1.1", "-p", "#{pane_current_path}") == managerDir
 	})
 	waitFor(t, "previews running", func() bool {
-		return d.T("display", "-t", "=manager:1.2", "-p", "#{pane_dead} #{pane_current_command}") == "0 dev"
+		return d.T("display", "-t", "=manager:1.2", "-p", "#{pane_dead} #{pane_current_command} #{pane_current_path}") == "0 dev "+managerDir
 	})
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,10 +46,10 @@ func size() string {
 func child(mode string) {
 	sigs := make(chan os.Signal, 4)
 	signal.Notify(sigs, syscall.SIGWINCH, syscall.SIGTERM)
-	// Before the first line: the test's Ctrl-C may follow it at once
-	ints := make(chan os.Signal, 1)
+	// Install handlers before the test sees the child's first line.
+	keys := make(chan os.Signal, 1)
 	if mode == "cooked" {
-		signal.Notify(ints, syscall.SIGINT)
+		signal.Notify(keys, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP)
 	}
 	fmt.Printf("tty=%v,%v TERM=%s size=%s\n", term.IsTerminal(0), term.IsTerminal(1), os.Getenv("TERM"), size())
 	switch mode {
@@ -95,9 +96,9 @@ func child(mode string) {
 		fmt.Print("resumed\n")
 		os.Exit(5)
 	case "cooked":
-		// Claude before it goes raw: Ctrl-C must still interrupt it
-		<-ints
-		fmt.Print("got INT\n")
+		for range 3 {
+			fmt.Printf("got signal %d\n", <-keys)
+		}
 		os.Exit(4)
 	case "orphan":
 		// A process left behind (a background tool) keeps the pty open, and writing
@@ -289,12 +290,39 @@ func TestRunSuspends(t *testing.T) {
 func TestRunCookedKeysSignal(t *testing.T) {
 	tm, cmd := start(t, inTmux, wrapper("cooked")...)
 	tm.waitFor(t, "size=100x30")
-	if _, err := tm.ptmx.Write([]byte("\x03")); err != nil {
-		t.Fatal(err)
+	for _, k := range []struct {
+		key byte
+		sig syscall.Signal
+	}{{3, syscall.SIGINT}, {28, syscall.SIGQUIT}, {26, syscall.SIGTSTP}} {
+		if _, err := tm.ptmx.Write([]byte{k.key}); err != nil {
+			t.Fatal(err)
+		}
+		tm.waitFor(t, fmt.Sprintf("got signal %d", k.sig))
 	}
-	tm.waitFor(t, "got INT")
 	if got := exitCode(t, cmd); got != 4 {
 		t.Errorf("exit code %d, want 4", got)
+	}
+}
+
+func TestCopyInputWritesBeforeSignalling(t *testing.T) {
+	ptmx, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ptmx.Close() }()
+	defer func() { _ = tty.Close() }()
+	const input = "\x03\x1c\x1a"
+	var written bytes.Buffer
+	var signals []os.Signal
+	copyInput(strings.NewReader(input), &written, tty, func(sig os.Signal) error {
+		if got := written.String(); got != input {
+			t.Errorf("sent %s after writing %q, want %q", sig, got, input)
+		}
+		signals = append(signals, sig)
+		return nil
+	})
+	if !slices.Equal(signals, []os.Signal{syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP}) {
+		t.Errorf("unexpected cooked key signals: %v", signals)
 	}
 }
 

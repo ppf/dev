@@ -464,7 +464,7 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 	if kind == agent.Codex {
 		args = start.CodexArgs()
 	}
-	coordinator, err := coordinatorCmd(c, session, dir, kind, args...)
+	coordinator, err := coordinatorCmd(c, session, dir, kind, nil, args...)
 	if err != nil {
 		return "", err
 	}
@@ -500,7 +500,7 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 		run(set...)
 	}
 	run("set-option", "-t", target, "@project", project)
-	previews := run("split-window", "-t", claude, "-h", "-l", strconv.Itoa(previewsPct)+"%", "-c", dir, "-PF", "#{pane_id}", exe, "boss", "--previews")
+	previews := run("split-window", "-t", claude, "-h", "-l", strconv.Itoa(previewsPct)+"%", "-c", dir, "-PF", "#{pane_id}", previewsCommand(dir, exe))
 	if err == nil {
 		err = bind(c, target, exe, claude, previews)
 	}
@@ -514,8 +514,8 @@ func tmuxQuote(s string) string {
 }
 
 // Adopt makes session, restored with bare shells in its coordinator and previews panes, a boss again: the
-// coordinator agent of kind (args: resume args and agent.Start flags) and the previews replace the shells.
-func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string) error {
+// coordinator and previews replace the shells. A nil codexHome keeps the login shell's setting.
+func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string, codexHome *string) error {
 	kind = cmp.Or(kind, agent.Claude)
 	exe, err := os.Executable()
 	if err != nil {
@@ -526,15 +526,22 @@ func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string
 	if err != nil {
 		return err
 	}
-	coordinator, err := coordinatorCmd(c, session, strings.TrimSuffix(dir, "\n"), kind, args...)
+	dir = strings.TrimSuffix(dir, "\n")
+	coordinator, err := coordinatorCmd(c, session, dir, kind, codexHome, args...)
 	if err != nil {
 		return err
 	}
 	target := tmux.SessionTarget(session)
+	if kind == agent.Codex {
+		// Codex's SessionStart hook looks for the coordinator role as soon as the process starts.
+		if _, err := c.Run("set-option", "-p", "-t", claude, OptPane, RoleCoordinator); err != nil {
+			return err
+		}
+	}
 	if _, err := c.Run(append([]string{"respawn-pane", "-k", "-t", claude}, coordinator...)...); err != nil {
 		return err
 	}
-	if _, err := c.Run("respawn-pane", "-k", "-t", previews, exe, "boss", "--previews"); err != nil {
+	if _, err := c.Run("respawn-pane", "-k", "-t", previews, previewsCommand(dir, exe)); err != nil {
 		return err
 	}
 	if err := bind(c, target, exe, claude, previews); err != nil {
@@ -559,11 +566,15 @@ func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string
 	return err
 }
 
+func previewsCommand(dir, exe string) string {
+	return "cd " + tmux.ShellJoin(dir) + " && exec " + tmux.ShellJoin(exe) + " boss --previews"
+}
+
 // coordinatorCmd is the coordinator's pane command: run by tmux's default-shell as an interactive login
 // shell, as a worker's is typed into one, so claude resolves on the user's PATH, not the tmux server's. It
 // changes to dir itself: in a removed server directory tmux 3.8 starts panes there, ignoring -c. kind agent.Codex
 // starts codex (codexArgv), agent.Agy starts agy, else claude; each with MarkerEnv set.
-func coordinatorCmd(c *tmux.Client, session, dir, kind string, args ...string) ([]string, error) {
+func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string, args ...string) ([]string, error) {
 	// start-server: with no server yet (first boss after a reboot) the query alone fails
 	shell, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell")
 	if err != nil {
@@ -597,6 +608,13 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, args ...string) (
 		if err != nil {
 			return nil, err
 		}
+		if codexHome != nil {
+			if *codexHome == "" {
+				argv = append([]string{"env", "-u", "CODEX_HOME"}, argv...)
+			} else {
+				argv = append([]string{"env", "CODEX_HOME=" + *codexHome}, argv...)
+			}
+		}
 		return viaLoginShell(shell, dir, kind, argv), nil
 	case agent.Agy:
 		return viaLoginShell(shell, dir, kind, append([]string{agent.Agy}, args...)), nil
@@ -615,7 +633,7 @@ func posixShell(shell string) bool {
 
 // viaLoginShell is argv run by shell as an interactive login shell in dir, with agent.MarkerEnv set to kind.
 func viaLoginShell(shell, dir, kind string, argv []string) []string {
-	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && export " + agent.MarkerEnv + "=" + kind + " && exec " + tmux.ShellJoin(argv...)}
+	return []string{shell, "-l", "-i", "-c", "cd " + tmux.ShellJoin(dir) + " && " + agent.MarkerEnv + "=" + kind + " exec " + tmux.ShellJoin(argv...)}
 }
 
 // coordinatorSettings is the coordinator's --settings: a SessionStart hook on a compaction running exe's dev state, which

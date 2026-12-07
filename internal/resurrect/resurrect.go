@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -74,20 +75,24 @@ func Save(c *tmux.Client, snapshot string) error {
 	if err != nil {
 		return fail(c, "list-sessions failed, dev state not saved", err)
 	}
-	panes, err := tmux.Query[struct {
-		Session    string `tmux:"session_name"`
-		ID         string `tmux:"pane_id"`
-		Window     string `tmux:"window_index"`
-		Index      string `tmux:"pane_index"`
-		Command    string `tmux:"pane_current_command"`
-		Path       string `tmux:"pane_current_path"`
-		AgentCmd   string `tmux:"@agent_cmd"`
-		AgentID    string `tmux:"@agent_session"`
-		Transcript string `tmux:"@agent_transcript"`
-		BossPane   string `tmux:"@dev_boss_pane"`
-		WaitUntil  string `tmux:"@dev_wait_until"`
-		WaitReason string `tmux:"@dev_wait_reason"`
-	}](c, "list-panes", "-a")
+	type pane struct {
+		Session     string `tmux:"session_name"`
+		ID          string `tmux:"pane_id"`
+		Window      string `tmux:"window_index"`
+		Index       string `tmux:"pane_index"`
+		Command     string `tmux:"pane_current_command"`
+		Path        string `tmux:"pane_current_path"`
+		AgentCmd    string `tmux:"@agent_cmd"`
+		AgentID     string `tmux:"@agent_session"`
+		Transcript  string `tmux:"@agent_transcript"`
+		BossPane    string `tmux:"@dev_boss_pane"`
+		WaitUntil   string `tmux:"@dev_wait_until"`
+		WaitReason  string `tmux:"@dev_wait_reason"`
+		CodexThread string `tmux:"@dev_codex_thread"`
+		CodexHome   string `tmux:"@dev_codex_home"`
+		CodexBin    string `tmux:"@dev_codex_bin"`
+	}
+	panes, err := tmux.Query[pane](c, "list-panes", "-a")
 	// With no session left (the sidebar closed the last one) list-panes -a fails, and there's nothing to save
 	if err != nil && len(sessions) > 0 {
 		return fail(c, "list-panes failed, dev state not saved", err)
@@ -96,12 +101,12 @@ func Save(c *tmux.Client, snapshot string) error {
 	type sessionPane struct{ session, id string }
 	pos := map[sessionPane]string{}
 	type sessionRole struct{ session, role string }
-	roles := map[sessionRole]string{} // → window.pane
+	roles := map[sessionRole]pane{}
 	for _, p := range panes {
 		at := p.Window + "." + p.Index
 		pos[sessionPane{p.Session, p.ID}] = at
 		if p.BossPane != "" {
-			roles[sessionRole{p.Session, p.BossPane}] = at
+			roles[sessionRole{p.Session, p.BossPane}] = p
 		}
 	}
 	var b strings.Builder
@@ -142,12 +147,16 @@ func Save(c *tmux.Client, snapshot string) error {
 	}
 	for _, s := range sessions {
 		coordinator, previews := roles[sessionRole{s.Name, herd.RoleCoordinator}], roles[sessionRole{s.Name, herd.RolePreviews}]
-		if s.Herd == "" || coordinator == "" || previews == "" {
+		if s.Herd == "" || coordinator.ID == "" || previews.ID == "" {
 			continue
 		}
-		fields := []string{bossPrefix, s.Name, coordinator, previews}
+		fields := []string{bossPrefix, s.Name, coordinator.Window + "." + coordinator.Index, previews.Window + "." + previews.Index}
 		if s.Agent != "" {
 			fields = append(fields, s.Agent)
+		}
+		// Codex's hook records its binary even when it uses the default home.
+		if s.Agent == agent.Codex && coordinator.CodexBin != "" {
+			fields = append(fields, coordinator.CodexThread, strconv.Quote(coordinator.CodexHome))
 		}
 		fmt.Fprintln(&b, strings.Join(fields, "\t"))
 	}
@@ -352,7 +361,7 @@ func Restore(c *tmux.Client) error {
 	entries, agents, startedBy, bosses, starts, waits := parseState(string(data))
 	var errs []error
 	// First: rebuilding a sidebar renumbers its window's panes, and agents and bosses are saved by position.
-	// A coordinator restarts with its boss, or as a plain agent when its boss can't be restored; a Codex boss's stays a shell.
+	// A coordinator restarts with its boss, or as a plain agent when the saved agent can resume on its own.
 	type slot struct{ session, pos string }
 	adopted := map[slot]bool{}
 	for _, b := range bosses {
@@ -588,11 +597,10 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 			time.Sleep(stagger)
 		}
 		started = true
-		line := wrap + " " + cmd
-		if a.Kind != agent.Claude {
-			// Non-Claude workers (agy) run directly inside MarkerEnv without Claude's pty-wrap, matching open.go.
-			line = "export " + agent.MarkerEnv + "=" + a.Kind + " && " + cmd + "; export " + agent.MarkerEnv + "="
+		if a.Kind == agent.Claude {
+			cmd = wrap + " " + cmd
 		}
+		line := agent.MarkerEnv + "=" + a.Kind + " " + cmd
 		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
 			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
 			warn(c, err.Error())
@@ -604,18 +612,16 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 
 // restoreBoss makes b's session a boss again when its coordinator and previews panes came back as bare
 // shells: the coordinator resumes its saved conversation (agents, by position) when it can, else starts fresh,
-// either way with start's args. tried reports whether it went on to replace the shells,
-// or refused an unsupported boss such as Codex (its coordinator stays a shell, with a warning).
+// either way with start's args. tried reports whether it went on to replace the shells or refused an unsupported boss.
 func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string) (tried bool, err error) {
 	target := tmux.SessionTarget(b.Session)
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {
 		return false, nil
 	}
 	kind := cmp.Or(b.Agent, agent.Claude)
-	if kind != agent.Claude && kind != agent.Agy {
-		// Its shells stay, the session no boss: resuming a Codex coordinator comes later
+	if kind != agent.Claude && kind != agent.Agy && kind != agent.Codex {
 		project := strings.TrimPrefix(b.Session, "boss-")
-		warn(c, b.Session+": a "+b.Agent+" boss, not restarted (dev restarts only Claude and agy bosses): kill the session, then dev boss "+project+" --agent "+b.Agent)
+		warn(c, b.Session+": a "+b.Agent+" boss, not restarted: kill the session, then dev boss "+project+" --agent "+b.Agent)
 		return true, nil
 	}
 	var panes, paths [2]string
@@ -623,8 +629,18 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 		var ok bool
 		if panes[i], paths[i], ok = bareShell(c, target+pos, shell); !ok {
 			warn(c, b.Session+":"+pos+" is not the boss's bare shell, boss not restored")
-			return false, nil
+			return kind == agent.Codex, nil
 		}
+	}
+	if kind == agent.Codex {
+		var args []string
+		if b.CodexThread != "" {
+			args = []string{"resume", b.CodexThread}
+		}
+		if err := adoptBoss(c, b.Session, panes[0], panes[1], kind, append(args, start.CodexArgs()...), b.CodexHome); err != nil {
+			return true, &stepError{"boss", err}
+		}
+		return true, nil
 	}
 	var resume []string
 	var resumedID string
@@ -643,7 +659,7 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 		}
 	}
 	args := append(resume, start.Args(kind == agent.Claude && resume != nil)...)
-	if err := adoptBoss(c, b.Session, panes[0], panes[1], kind, args); err != nil {
+	if err := adoptBoss(c, b.Session, panes[0], panes[1], kind, args, nil); err != nil {
 		return true, &stepError{"boss", err}
 	}
 	if kind == agent.Agy && resumedID != "" {
@@ -721,12 +737,16 @@ const waitPrefix = ":wait"
 // waitEntry is one wait line of a .dev file.
 type waitEntry struct{ Session, Pos, Until, Reason string }
 
-// bossPrefix starts a "<prefix><TAB>session<TAB>window.pane<TAB>window.pane" line of a .dev file: a boss,
-// its coordinator's and previews' positions.
+// bossPrefix starts a boss line with its coordinator and previews positions, optional agent kind,
+// and, for Codex after a hook reports, optional thread and quoted CODEX_HOME fields.
 const bossPrefix = ":boss"
 
 // bossEntry is one boss line of a .dev file; Agent is its coordinator's when not Claude's (herd.OptAgent).
-type bossEntry struct{ Session, Coordinator, Previews, Agent string }
+type bossEntry struct {
+	Session, Coordinator, Previews, Agent string
+	CodexThread                           string
+	CodexHome                             *string
+}
 
 // startedByEntry is one started-by line of a .dev file.
 type startedByEntry struct {
@@ -756,8 +776,19 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 			continue
 		}
 		if session == bossPrefix {
-			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4) && f[0] != "" && f[1] != "" && f[2] != "" {
-				bosses = append(bosses, bossEntry{f[0], f[1], f[2], strings.Join(f[3:], "")})
+			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4 || len(f) == 6) && f[0] != "" && f[1] != "" && f[2] != "" {
+				b := bossEntry{Session: f[0], Coordinator: f[1], Previews: f[2]}
+				if len(f) >= 4 {
+					b.Agent = f[3]
+				}
+				if len(f) == 6 {
+					home, err := strconv.Unquote(f[5])
+					if b.Agent != agent.Codex || err != nil {
+						continue
+					}
+					b.CodexThread, b.CodexHome = f[4], &home
+				}
+				bosses = append(bosses, b)
 			}
 			continue
 		}

@@ -6,10 +6,84 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func TestResurrectCodexBoss(t *testing.T) {
+	t.Setenv("DEV_PROOF", "1")
+	home := tmuxHome(t)
+	save := filepath.Join(home, "plugins/tmux-resurrect/scripts/save.sh")
+	restore := filepath.Join(home, "plugins/tmux-resurrect/scripts/restore.sh")
+	requireFiles(t, save, restore, filepath.Join(home, "plugins/tmux-resurrect/scripts/helpers.sh"))
+	resurrectDir, project, stubDir := tempDir(t), tempDir(t), tempDir(t)
+	shell := filepath.Join(writeStubs(t, tempDir(t), `[ "$1" = -l ] && [ "$2" = -i ] && shift 2
+exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
+	d := newDevServer(t, resurrectConf(resurrectDir)+"set -g default-shell "+shellQuote(shell)+"\nset -g @dev_notify off\n")
+	codexTUIStub(t, filepath.SplitList(d.path)[0])
+	codexHome := filepath.Join(stubDir, "codex home")
+	writeFile(t, filepath.Join(codexHome, "hooks.json"), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]}}`)
+	setEnv := func(codexHome string) {
+		d.T("set-environment", "-g", "CODEX_STUB_DIR", stubDir)
+		d.T("set-environment", "-g", "DEV_BIN", devBin)
+		d.T("set-environment", "-g", "CODEX_HOME", codexHome)
+	}
+	setEnv(codexHome)
+	env := d.scriptEnv(writeProjectWithAgents(t, "app", project, "codex"), "CODEX_HOME="+codexHome, "TMUX_PANE=", "DEV_AGENT=", "CLAUDECODE=")
+	if _, stderr, status := runDev(env, "", "boss", "app", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s"); status != "0" {
+		t.Fatalf("start Codex boss: exit %s: %s", status, stderr)
+	}
+	const target = "=boss-app:"
+	// Record model and effort without making the stub implement Codex's model catalog.
+	d.T("set-option", "-t", target, "@dev_model", "gpt-a")
+	d.T("set-option", "-t", target, "@dev_effort", "high")
+	recordThread := func() {
+		t.Helper()
+		pane := d.T("list-panes", "-t", target, "-f", "#{==:#{@dev_boss_pane},coordinator}", "-F", "#{pane_id}")
+		d.T("send-keys", "-t", pane, "hello", "Enter")
+		waitFor(t, "Codex hook records the thread and home", func() bool {
+			got, _ := d.Try("display", "-p", "-t", pane, "#{@dev_codex_thread}|#{@dev_codex_home}")
+			return got == "stub-thread|"+codexHome
+		})
+	}
+	recordThread()
+	d.T("run-shell", save+" quiet")
+	last, err := os.Readlink(filepath.Join(resurrectDir, "last"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(resurrectDir, last+".dev"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "\tcodex\tstub-thread\t"+strconv.Quote(codexHome)+"\n") {
+		t.Errorf("Codex thread and home missing from snapshot: %s", data)
+	}
+	log := filepath.Join(stubDir, "env")
+	if err := os.Truncate(log, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	d.kill()
+	d.T("new-session", "-d", "-s", "boot")
+	setEnv(filepath.Join(stubDir, "other home"))
+	d.T("run-shell", restore+" quiet")
+	check(t, "Codex boss restored", d.T("show-option", "-qv", "-t", target, "@dev_herd")+"/"+d.T("show-option", "-qv", "-t", target, "@dev_boss_agent"), "1/codex")
+	recordThread()
+	data, err = os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Split(string(data), "\n")
+	if !strings.HasPrefix(string(data), "codex\nresume\nstub-thread\n-m\ngpt-a\n-c\nmodel_reasoning_effort=high\n") ||
+		!slices.Contains(args, "workspace-write") || !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
+		t.Errorf("restored Codex command: %.300q", data)
+	}
+	check(t, "no Codex restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")
+}
 
 // A saved boss comes back as a boss: marked, its coordinator resumed into its conversation with the
 // coordinator prompt, its previews and sidebar back, so the first `dev boss` of a server attaches it. A plain session named

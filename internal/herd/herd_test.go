@@ -957,7 +957,7 @@ func TestWritePrompt(t *testing.T) {
 // The coordinator runs through an interactive login shell, so claude resolves on the user's PATH like a worker's.
 func TestViaLoginShell(t *testing.T) {
 	got := viaLoginShell("/bin/zsh", "/it's/wt", agent.Claude, []string{"/x/dev", "pty-wrap", "--", "claude", "--append-system-prompt-file", "/it's/boss.md"})
-	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && export DEV_AGENT=claude && exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
+	want := []string{"/bin/zsh", "-l", "-i", "-c", `cd '/it'"'"'s/wt' && DEV_AGENT=claude exec '/x/dev' 'pty-wrap' '--' 'claude' '--append-system-prompt-file' '/it'"'"'s/boss.md'`}
 	if !slices.Equal(got, want) {
 		t.Errorf("%q, want %q", got, want)
 	}
@@ -967,7 +967,7 @@ func TestViaLoginShell(t *testing.T) {
 func TestCoordinatorCmdRefusesNonPosixShell(t *testing.T) {
 	for shell, ok := range map[string]bool{"/bin/zsh": true, "/usr/bin/bash": true, "/opt/homebrew/bin/fish": false, "": false} {
 		c := tmux.NewFake(func([]string) (string, error) { return shell + "\n", nil })
-		cmd, err := coordinatorCmd(c, "boss-p", "/p", agent.Claude)
+		cmd, err := coordinatorCmd(c, "boss-p", "/p", agent.Claude, nil)
 		if ok && (err != nil || cmd[0] != shell) || !ok && (err == nil || !strings.Contains(err.Error(), "not a POSIX shell")) {
 			t.Errorf("shell %q: %q, %v", shell, cmd, err)
 		}
@@ -988,9 +988,9 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 			}
 			return "", nil
 		})
-		err := Adopt(c, "boss-p", "%1", "%2", agent.Claude, nil)
+		err := Adopt(c, "boss-p", "%1", "%2", agent.Claude, nil, nil)
 		respawned := slices.ContainsFunc(ran, func(r string) bool {
-			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && export DEV_AGENT=claude && exec ")
+			return strings.HasPrefix(r, "respawn-pane -k -t %1 "+shell+" -l -i -c cd '/restored' && DEV_AGENT=claude exec ")
 		})
 		if ok != (err == nil) || ok != respawned || !ok && len(ran) != 2 {
 			t.Errorf("shell %q: err %v, ran %q", shell, err, ran)
@@ -1009,11 +1009,11 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 		}
 		return "", nil
 	})
-	if err := Adopt(cAgy, "boss-p", "%1", "%2", agent.Agy, []string{"--resume", "conv-1", "--model", "gemini-4-neon-medium"}); err != nil {
+	if err := Adopt(cAgy, "boss-p", "%1", "%2", agent.Agy, []string{"--resume", "conv-1", "--model", "gemini-4-neon-medium"}, nil); err != nil {
 		t.Fatalf("Adopt(agy): %v", err)
 	}
 	joined := strings.Join(agyRan, "\n")
-	if !strings.Contains(joined, "export DEV_AGENT=agy && exec 'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium'") {
+	if !strings.Contains(joined, "DEV_AGENT=agy exec 'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium'") {
 		t.Errorf("Adopt(agy) respawn missing agy resume argv:\n%s", joined)
 	}
 	if !strings.Contains(joined, "set-option -t =boss-p: @dev_boss_agent agy") || !strings.Contains(joined, "set-option -p -t %1 @dev_agy_prompt ") {
