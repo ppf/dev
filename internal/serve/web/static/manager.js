@@ -257,8 +257,8 @@ async function submitAnswer(boss, item, option, text) {
   }
 }
 
-// A loopback-only dev serve gives a code with --local only
-const pairCommand = 'dev serve pair --scope all' + (/^(localhost|127\..*|\[::1\])$/.test(location.hostname) ? ' --local' : '');
+const pairCommand = 'dev serve pair --scope all';
+byId('pair-device').value = deviceName(navigator.userAgent, navigator.maxTouchPoints, location.host);
 
 function togglePairCard() {
   ui.pairOpen = !ui.pairOpen;
@@ -490,6 +490,10 @@ async function fetchBoardAndDialogs() {
   ]);
   if (bRes.status === 401 || dRes.status === 401 || bRes.status === 403) {
     ui.paired = false;
+    if (bRes.status === 403 && bRes.data?.error) {
+      byId('pair-err').textContent = bRes.data.error;
+      byId('pair-err').hidden = false;
+    }
     return;
   }
   if (bRes.ok && bRes.data) ui.board = bRes.data;
@@ -532,10 +536,9 @@ async function refreshAll(resetFeed = false) {
     if (ui.paired) {
       await Promise.all([fetchBoardAndDialogs(), fetchMessages(resetFeed)]);
       ui.reachable = true;
-      setLine(ui.sseOpen ? 'Live' : 'Connected');
-    } else {
-      setLine('Pairing required', true);
     }
+    if (ui.paired) setLine(ui.sseOpen ? 'Live' : 'Connected');
+    else setLine('Pairing required', true); // the board may have refused it only now
   } catch {
     ui.reachable = false;
     setLine('Offline — retrying', true);
@@ -598,7 +601,7 @@ function connectSSE() {
   });
   es.onerror = () => {
     disconnectSSE();
-    setLine('Reconnecting…', true);
+    if (ui.paired) setLine('Reconnecting…', true); // unpaired, the stream is refused: the line says so
     scheduleReconnect();
   };
 }

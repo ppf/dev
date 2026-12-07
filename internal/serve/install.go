@@ -16,11 +16,11 @@ const Label = "dev.serve"
 // state folder (pairing, lists) must be the one dev serve pair uses.
 var LaunchEnv = []string{"PATH", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "TMUX_TMPDIR", "CLAUDE_CONFIG_DIR"}
 
-// Agent is what the launchd agent runs: Bin serve [--addr Addr] [--awake=false] [--require-auth], with Env, logging to Log.
+// Agent is what the launchd agent runs: Bin serve [--addr Addr] [--awake=false], with Env, logging to Log.
 type Agent struct {
-	Bin, Addr, Log     string
-	Awake, RequireAuth bool
-	Env                map[string]string
+	Bin, Addr, Log string
+	Awake          bool
+	Env            map[string]string
 }
 
 // PlistPath is the agent's plist under home.
@@ -51,9 +51,6 @@ func Plist(a Agent) []byte {
 	}
 	if !a.Awake {
 		args = append(args, "--awake=false")
-	}
-	if a.RequireAuth {
-		args = append(args, "--require-auth")
 	}
 	for _, arg := range args {
 		b.WriteString("\t\t" + str(arg) + "\n")

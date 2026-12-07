@@ -72,16 +72,16 @@ func TestTodoTickNote(t *testing.T) {
 	dev(boss, "todo", "add", "--quiet", "Quiet")
 	dev(boss, "todo", "add", "--no-details", "Own text")
 	dev([]string{"TMUX_PANE=" + paneB, "CLAUDECODE=1"}, "todo", "add", "--no-details", "Close the ticket")
-	url := startServe(t, s, user...)
+	url, page := startServe(t, s, user...)
 
 	const verify = `: his word that it is done; verify where it matters; dev ticked it already, don't tick it again`
 	dev(user, "todo", "done", "--boss", "boss-a", "1")
 	dev(user, "todo", "done", "--where", "the board", "--text", "Beta", "--boss", "boss-a", "2")
 	dev(user, "todo", "done", "--where", "the sidebar", "--text", "Gamma", "--boss", "boss-a", "3")
-	post(t, url, "v1/done", `{"boss":"boss-a","id":4,"text":"Delta"}`)
+	post(t, page, url, "v1/done", `{"boss":"boss-a","id":4,"text":"Delta"}`)
 	dev(user, "todo", "done", "--text", "Quiet", "--boss", "boss-a", "8") // quiet: no note
 	dev(boss, "todo", "done", "5")                                        // the owner's own: no note
-	dev(boss, "todo", "done", "--text", "Own text", "9")                  // nor with --text, which the owner may run too
+	dev(boss, "todo", "done", "9", "--result", "sent")
 	check(t, "boss-a's notes", notes(pane), "[dev boss inbox] 4 worker update(s):\n"+
 		`- the user ticked #1 "Alpha" on his shell`+verify+"\n"+
 		`- the user ticked #2 "Beta" on the board`+verify+"\n"+
@@ -103,7 +103,7 @@ func TestTodoTickNote(t *testing.T) {
 		`- the user reopened #6 "Epsilon": #6 is open again; his tick of it, not yet delivered, is dropped`)
 
 	// A reopen from the page, of a closed boss's item and of a quiet one; a refused tick or a bad --where tells no one
-	post(t, url, "v1/reopen", `{"boss":"boss-a","id":2,"text":"Beta"}`)
+	post(t, page, url, "v1/reopen", `{"boss":"boss-a","id":2,"text":"Beta"}`)
 	dev(user, "todo", "reopen", "boss-b", "1", "--question", "Close the ticket")
 	dev(user, "todo", "reopen", "boss-a", "8", "--question", "Quiet")
 	for _, argv := range [][]string{
@@ -114,6 +114,14 @@ func TestTodoTickNote(t *testing.T) {
 		cmd.Env = s.scriptEnv(user...)
 		if out, err := cmd.CombinedOutput(); err == nil {
 			t.Errorf("❌ dev %v succeeded: %s", argv, out)
+		}
+	}
+	// Nor a boss that says the user ticked
+	for _, flags := range [][]string{{"--where", "the board"}, {"--text", "Keep"}} {
+		cmd := exec.Command(devBin, append([]string{"todo", "done", "7"}, flags...)...)
+		cmd.Env = s.scriptEnv(boss...)
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "refused in an agent's session") {
+			t.Errorf("❌ a boss's done 7 %v: %v %s, want refused", flags, err, out)
 		}
 	}
 	check(t, "boss-a's notes after the page's reopen", notes(pane), "[dev boss inbox] 1 worker update(s):\n"+
@@ -131,7 +139,7 @@ func TestTodoTickNote(t *testing.T) {
 	state(paneC, "idle", "SessionStart")
 	waitFor(t, "boss-c's box drawn", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", paneC), "Try") })
 	dev([]string{"TMUX_PANE=" + paneC, "CLAUDECODE=1"}, "todo", "add", "--no-details", "Wake me")
-	post(t, url, "v1/done", `{"boss":"boss-c","id":1,"text":"Wake me"}`)
+	post(t, page, url, "v1/done", `{"boss":"boss-c","id":1,"text":"Wake me"}`)
 	want := `- the user ticked #1 "Wake me" on the web page` + verify
 	waitFor(t, "the tick pasted into idle boss-c", func() bool {
 		data, _ := os.ReadFile(logC)
@@ -141,15 +149,15 @@ func TestTodoTickNote(t *testing.T) {
 	t.Logf("✅ boss-c's pane received:\n%s", data)
 }
 
-// post is a page's POST to the test server, which must answer 200.
-func post(t *testing.T, url, path, body string) {
+// post is the paired page's POST to the test server, which must answer 200.
+func post(t *testing.T, page *http.Client, url, path, body string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodPost, url+path, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	req.Header.Set("X-Dev-Page", "1")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := page.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

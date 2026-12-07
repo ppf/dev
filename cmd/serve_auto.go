@@ -249,7 +249,7 @@ func (s *starter) ensure(stderr io.Writer) error {
 				ap := live[i].Addr
 				hint := "pair a phone: dev serve pair"
 				if ap.Addr().IsLoopback() {
-					hint = "this Mac only, no pairing needed"
+					hint = "this Mac only; pair a browser: dev serve pair"
 				}
 				fmt.Fprintf(stderr, "dev serve started: http://%s/ (%s)\n", ap, hint)
 				if _, kind, err := serve.Check(ap.String()); err == nil && kind == serve.LAN {

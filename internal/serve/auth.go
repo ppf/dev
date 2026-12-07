@@ -381,6 +381,7 @@ func health(ap netip.AddrPort, timeout time.Duration) (string, bool) {
 
 // Unpair drops the session of device, or every session when device is "", and returns the devices dropped.
 func Unpair(dir, device string) ([]string, error) {
+	stored := device // as listed: one paired on loopback may be longer than deviceName's cut
 	if device != "" {
 		if device = deviceName(device); device == "" {
 			return nil, errors.New("the device name is blank")
@@ -398,7 +399,7 @@ func Unpair(dir, device string) ([]string, error) {
 	var kept []session
 	var dropped []string
 	for _, s := range sessions {
-		if device == "" || s.Device == device {
+		if device == "" || s.Device == device || s.Device == stored {
 			dropped = append(dropped, s.Device)
 		} else {
 			kept = append(kept, s)
@@ -410,7 +411,7 @@ func Unpair(dir, device string) ([]string, error) {
 	return dropped, writeFile(dir, sessionFile, kept)
 }
 
-// Session is the Guard on a tailnet or LAN bind: the request carries a paired device's session cookie, else 401 (500
+// Session is a Guard for any scope: the request carries a paired device's session cookie, else 401 (500
 // if sessions can't be read).
 // It reads sessions.json without the lock: writeFile replaces it by a rename.
 func (a *Auth) Session(next http.Handler) http.Handler {
@@ -422,7 +423,7 @@ func (a *Auth) Session(next http.Handler) http.Handler {
 			return
 		}
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "this phone isn't paired: run dev serve pair on the Mac and enter its code")
+			writeError(w, http.StatusUnauthorized, "this device isn't paired: run dev serve pair on the Mac and enter its code")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -456,17 +457,14 @@ func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) 
 				return
 			}
 			if !ok {
-				writeError(w, http.StatusUnauthorized, "this client isn't paired: run dev serve pair on the Mac and enter its code")
+				writeError(w, http.StatusUnauthorized, "this device isn't paired: run dev serve pair on the Mac and enter its code")
 				return
 			}
 			if scope != "" && !sessionHasScope(sess, scope) {
 				flags := "--scope " + scope
-				if scope == ScopeDialogs {
-					// --scope dialogs alone drops board and manager; all keeps them
+				if scope != ScopeManager {
+					// --scope board or dialogs alone drops the others; manager keeps board
 					flags = "--scope all"
-				}
-				if a.BindKind == Loopback {
-					flags += " --local" // without it pair writes no code for a loopback-only dev serve
 				}
 				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair %s", scope, flags))
 				return
@@ -553,6 +551,9 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 	if device == "" {
 		writeError(w, http.StatusBadRequest, "name the device")
 		return
+	}
+	if a.BindKind == Loopback {
+		device = nameAt(device, r.Host)
 	}
 	code := strings.Map(func(r rune) rune {
 		if r >= '0' && r <= '9' {
@@ -670,6 +671,13 @@ func deviceName(name string) string {
 		name = strings.TrimSpace(string(r[:maxDevice]))
 	}
 	return name
+}
+
+// nameAt is name ending in " (host)", as the page suggests it: a name given on loopback never replaces the phone's, not
+// even "iPhone", which a page an older dev left open there suggests.
+func nameAt(name, host string) string {
+	at := " (" + host + ")"
+	return strings.TrimSuffix(name, at) + at
 }
 
 // checkable is whether p is a code record this build wrote: its hash, a 16-byte salt and a sane iteration count, so

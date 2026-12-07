@@ -28,7 +28,7 @@ func node(t *testing.T) string {
 // The page's scripts parse.
 func TestScriptsParse(t *testing.T) {
 	bin := node(t)
-	for _, f := range []string{"static/live.js", "static/model.js", "static/app.js", "static/manager.js"} {
+	for _, f := range []string{"static/device.js", "static/live.js", "static/model.js", "static/app.js", "static/manager.js"} {
 		if out, err := exec.Command(bin, "--check", f).CombinedOutput(); err != nil {
 			t.Errorf("%s: %v\n%s", f, err, out)
 		}
@@ -44,10 +44,40 @@ func TestPageLive(t *testing.T) {
 
 // The manager page on a stub DOM: the line for a device without the dialogs scope, pairing it again, and none with the scope.
 func TestManagerPage(t *testing.T) {
-	for host, pair := range map[string]string{"100.64.0.1": "dev serve pair --scope all", "127.0.0.1": "dev serve pair --scope all --local"} {
-		if out, err := exec.Command(node(t), "testdata/manager.js", "static", host, pair).CombinedOutput(); err != nil || len(out) > 0 {
+	for _, host := range []string{"100.64.0.1:8417", "127.0.0.1:8417"} {
+		if out, err := exec.Command(node(t), "testdata/manager.js", "static", host).CombinedOutput(); err != nil || len(out) > 0 {
 			t.Errorf("%s: %v\n%s", host, err, out)
 		}
+	}
+}
+
+// The name suggested to pair under: no Mac browser's is the phone's or another's on this Mac, which pairing would unpair.
+func TestDeviceName(t *testing.T) {
+	const cases = `
+const mac = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ';
+const chrome = mac + 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+const safari = mac + 'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+const got = [
+  [chrome, 0, '127.0.0.1:8417', 'Chrome on Mac (127.0.0.1:8417)'],
+  [chrome, 0, '100.64.0.1', 'Chrome on Mac (100.64.0.1)'],
+  [safari, 0, '127.0.0.1', 'Safari on Mac (127.0.0.1)'],
+  [chrome + ' Edg/140.0', 0, 'localhost', 'Edge on Mac (localhost)'],
+  [mac + 'Gecko/20100101 Firefox/140.0', 0, '127.0.0.1', 'Firefox on Mac (127.0.0.1)'],
+  [mac + 'Claude/1.0 Chrome/140.0.0.0 Electron/38.0 Safari/537.36', 0, '127.0.0.1', 'Desktop app on Mac (127.0.0.1)'],
+  ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) Version/26.0 Mobile/15E148 Safari/604.1', 5, '100.64.0.1', 'iPhone'],
+  [safari, 5, '100.64.0.1', 'iPad'],
+  ['Mozilla/5.0 (Linux; Android 16) Chrome/140.0.0.0 Mobile Safari/537.36', 5, '100.64.0.1', 'Android'],
+  ['curl/8', 0, '127.0.0.1', 'Browser (127.0.0.1)'],
+];
+for (const [ua, touch, host, want] of got) if (deviceName(ua, touch, host) !== want) console.log(deviceName(ua, touch, host) + ', want ' + want);
+`
+	src, err := static.ReadFile("static/device.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(node(t), "-e", string(src)+cases).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Errorf("%v\n%s", err, out)
 	}
 }
 
