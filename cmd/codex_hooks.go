@@ -162,11 +162,6 @@ func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
 // codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
 // (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules.
 func codexWorkerRules(c *tmux.Client, warn io.Writer, dir string) (string, error) {
-	// A project's path may be relative
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return "", err
-	}
 	home, err := codexHome(c, warn)
 	if err != nil {
 		return "", err
@@ -210,6 +205,10 @@ func readCodexConfig(file string) (codexConfig, error) {
 // of each for every directory from dir up to its repository's top (dir alone outside one) that holds a .codex, in a
 // trusted project; a linked worktree reads the main checkout's hooks.json instead of its own.
 func codexProjectFiles(dir string, cfg codexConfig) (configs, hooks []string, err error) {
+	// A project's path may be relative
+	if dir, err = filepath.Abs(dir); err != nil {
+		return nil, nil, err
+	}
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}

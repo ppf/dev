@@ -301,7 +301,7 @@ A worker a coordinator started (`dev agent start` from a tmux pane or with `--bo
 - Claude: from its `SessionStart` hook at a start, `/clear` or compaction (dev adds the compaction hook with `--settings`).
 - `agy`: with its first `PreInvocation`, again after each compaction (a new `CHECKPOINT` step in its transcript).
 - Codex: as `-c developer_instructions`, after your own from `config.toml` (the one Codex would take: a trusted project's, else yours), from a file under `$XDG_STATE_HOME/dev/prompts`.
-- A worker started outside tmux without `--boss`, a session you opened that a boss reuses, one a plain session started after `dev resurrect` (it loses its mark) and an `agy` without dev's hooks get none: the brief carries what `dev agent skill worker-rules` (a Claude's: `worker-rules-claude`) prints. `dev agent start` warns of a reused one without a mark and of missing `agy` hooks.
+- A worker started outside tmux without `--boss`, a session you opened that a boss reuses, one a plain session started after `dev resurrect` (it loses its mark) and an `agy` without dev's hooks get none: the brief carries what `dev agent skill worker-rules` (a Claude's: `worker-rules-claude`) prints. `dev agent start` warns of missing `agy` hooks and, from a tmux pane or with `--boss`, of a reused session without a mark.
 
 A boss, the manager and a session you opened yourself get none.
 

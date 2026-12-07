@@ -683,7 +683,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					if a.Label == "Claude" {
 						rules = "worker-rules-claude"
 					}
-					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ no coordinator started %s, so dev gives it no standing rules: its brief carries what dev agent skill %s prints\n", a.Session, rules)
+					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s has no mark of a coordinator that started it, so dev gives it no standing rules: its brief carries what dev agent skill %s prints\n", a.Session, rules)
 				}
 			}
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
@@ -943,9 +943,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 				return err
 			}
 		}
-		// A config.toml dev can't read fails the start; its warnings come then
-		if _, err := codexWorkerRules(c, io.Discard, a.Path); err != nil {
-			return fmt.Errorf("codex worker rules: %w", err)
+		// A config.toml dev can't read fails the start; its warnings come then. No worktree: TakeOver refuses
+		if _, wt, ok := worktree.SessionWorktree(a.Path); ok {
+			if _, err := codexWorkerRules(c, io.Discard, wt); err != nil {
+				return fmt.Errorf("codex worker rules: %w", err)
+			}
 		}
 	case agent.Agy:
 		if start.Model != "" {

@@ -358,7 +358,7 @@ func TestAgentStart(t *testing.T) {
 	check(t, "sessions", d.T("list-sessions", "-F", "#{session_name}"), "app\nboot")
 	fromPane := append(env[:len(env):len(env)], "TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"))
 	_, errOut, status := devAgent(fromPane, "", "start", "app", "--timeout", "30s")
-	check(t, "a reused session no coordinator started", status+" "+errOut, "0 ⚠ no coordinator started app, so dev gives it no standing rules: its brief carries what dev agent skill worker-rules-claude prints\n")
+	check(t, "a reused session no coordinator started", status+" "+errOut, "0 ⚠ app has no mark of a coordinator that started it, so dev gives it no standing rules: its brief carries what dev agent skill worker-rules-claude prints\n")
 	out, errOut, status := devAgent(env, "", "start", "app", "--agent", "codex", "--timeout", "30s")
 	check(t, "reused session running another agent", out+status+" "+errOut, "1 ❌ session app already runs Claude, not codex\n")
 

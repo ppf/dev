@@ -330,7 +330,7 @@ func PreRestore(c *tmux.Client) error {
 
 // Restore restarts the bosses, records again who started each session, and restarts the agents, then sets @project, undoes
 // restored zooms and rebuilds the sidebar of each session in the last snapshot's .dev file that the restore created,
-// preserving its active window and focus, and records again the model and effort its Claude started with.
+// preserving its active window and focus, and records again the model and effort its agent started with.
 func Restore(c *tmux.Client) error {
 	last, err := helper("last_resurrect_file")
 	if err != nil {
