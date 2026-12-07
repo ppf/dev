@@ -1,14 +1,86 @@
 package cmd
 
 import (
+	"bufio"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 )
+
+func TestServePairPopupConfirmation(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("DEV_AGENT", "")
+	t.Setenv(pairGuard, filepath.Join(t.TempDir(), "ack"))
+	origTerm, origServed := hasTerminal, pairServed
+	t.Cleanup(func() { hasTerminal, pairServed = origTerm, origServed })
+	hasTerminal = func() bool { return true }
+	pairServed = func(string, func(netip.Addr) bool, time.Duration) ([]serve.Running, error) {
+		return []serve.Running{{Addr: netip.MustParseAddrPort("192.168.1.9:8417")}}, nil
+	}
+	dir, err := authDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, popup := io.Pipe()
+	in, enter := io.Pipe()
+	cmd := newServePairCmd()
+	cmd.SetIn(in)
+	cmd.SetOut(popup)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Execute(); _ = popup.Close() }()
+	t.Cleanup(func() { _ = enter.Close(); _ = out.Close(); <-done })
+	shown := make(chan string, 8)
+	go func() {
+		defer close(shown)
+		scanner := bufio.NewScanner(out)
+		for scanner.Scan() {
+			shown <- scanner.Text()
+		}
+	}()
+	line := func() string {
+		t.Helper()
+		select {
+		case line, ok := <-shown:
+			if !ok {
+				t.Fatal("popup closed before confirming")
+			}
+			return line
+		case <-time.After(5 * time.Second):
+			t.Fatal("no popup output")
+			return ""
+		}
+	}
+	code := regexp.MustCompile(`\d{4} \d{4}`).FindString(line())
+	req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":"test phone"}`, code)))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	(&serve.Auth{Dir: dir, Now: time.Now}).Pair(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pair request status %d", rec.Code)
+	}
+	for {
+		if line() == "paired: test phone" {
+			break
+		}
+	}
+	if _, err := io.WriteString(enter, "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // dev serve pair --popup is refused outside the manager's coordinator pane, in Claude Code too.
 func TestServePairPopupRefused(t *testing.T) {
@@ -25,6 +97,20 @@ func TestServePairPopupRefused(t *testing.T) {
 func TestServePairPopupAck(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
+	base, err := authDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, fresh := filepath.Join(base, "pair-old"), filepath.Join(base, "pair-fresh")
+	for _, path := range []string{old, fresh} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
 	box, err := inbox.Open("/tmp/tmux-1/default", "$1")
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +168,12 @@ func TestServePairPopupAck(t *testing.T) {
 		}
 	}
 	// A popup up only after --popup stopped waiting makes no code
+	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stale popup directory still present: %v", err)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("fresh popup directory: %v", err)
+	}
 	if _, err := openAck(late); err == nil || !strings.Contains(err.Error(), "the manager stopped waiting") {
 		t.Errorf("late popup's ack: %v, want refused", err)
 	}

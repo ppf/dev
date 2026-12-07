@@ -43,7 +43,7 @@ func TestServePairPopup(t *testing.T) {
 	})}}
 	health.Start()
 	t.Cleanup(health.Close)
-	if _, err := serve.RecordAddr(dir, netip.MustParseAddrPort(ln.Addr().String()), false); err != nil {
+	if _, err := serve.RecordAddr(dir, netip.MustParseAddrPort(ln.Addr().String()), false, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -130,6 +130,9 @@ func TestServePairPopup(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"device": "phone"`) {
 		t.Errorf("❌ pairing with the popup's code: %d %s", rec.Code, rec.Body)
 	}
+	waitFor(t, "paired device confirmation in the popup", func() bool {
+		return strings.Contains(user.T("capture-pane", "-p", "-t", "out"), "paired: phone")
+	})
 	user.T("send-keys", "-t", "out", "Enter")
 	waitFor(t, "the popup closed", func() bool { return !codeRe.MatchString(user.T("capture-pane", "-p", "-t", "out")) })
 

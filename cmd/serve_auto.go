@@ -45,10 +45,10 @@ type starter struct {
 	dir    string // dev serve's state folder: address records, serve.log
 	home   string
 	exe    string
-	served func(dir string, timeout time.Duration) ([]serve.Running, error) // serve.Served on this Mac's addresses
-	alive  func(dir string) (bool, error)                                   // serve.AnyAlive
-	taken  func(ap netip.AddrPort) bool                                     // something listens on ap
-	settle time.Duration                                                    // how long a starting or reloading dev serve takes to listen
+	served func(dir string, want netip.AddrPort, timeout time.Duration) ([]serve.Running, error)
+	alive  func(dir string) (bool, error) // serve.AnyAlive
+	taken  func(ap netip.AddrPort) bool   // something listens on ap
+	settle time.Duration                  // how long a starting or reloading dev serve takes to listen
 	bind   func(addr string) error
 	spawn  func(exe string, args, env []string, log, hold *os.File) (exited <-chan struct{}, err error)
 	own    string
@@ -89,8 +89,8 @@ func newStarter() (*starter, error) {
 		dir:    dir,
 		home:   home,
 		exe:    exe,
-		served: func(dir string, timeout time.Duration) ([]serve.Running, error) {
-			return serve.Served(dir, ownIP, timeout)
+		served: func(dir string, want netip.AddrPort, timeout time.Duration) ([]serve.Running, error) {
+			return serve.ServedAt(dir, ownIP, want, timeout)
 		},
 		alive:  serve.AnyAlive,
 		taken:  portTaken,
@@ -103,15 +103,12 @@ func newStarter() (*starter, error) {
 }
 
 // ensure starts dev serve unless one answers (on loopback: there), a launchd agent owns it, or this boss runs on a
-// private tmux server with no DEV_SERVE_ADDR; it takes at most s.wait (and a health check's last second) in all.
+// private tmux server with no DEV_SERVE_ADDR.
 func (s *starter) ensure(stderr io.Writer) error {
 	deadline := time.Now().Add(s.wait)
-	served := func(most time.Duration) ([]serve.Running, error) {
-		return s.served(s.dir, min(most, max(time.Until(deadline), 300*time.Millisecond)))
-	}
 	addr := autoServeAddr(s.getenv)
 	if s.getenv("DEV_SERVE_ADDR") == "" && !s.defaultServer() {
-		if _, err := served(time.Second); err == nil || !errors.Is(err, serve.ErrNotRunning) {
+		if _, err := s.served(s.dir, netip.AddrPort{}, time.Second); err == nil || !errors.Is(err, serve.ErrNotRunning) {
 			return err
 		}
 		return errors.New("this boss's tmux server isn't the default one: set DEV_SERVE_ADDR to start it for this one")
@@ -125,12 +122,21 @@ func (s *starter) ensure(stderr io.Writer) error {
 		return nil
 	}
 	defer func() { _ = hold.Close() }()
+	agentLog := filepath.Join(s.dir, "serve.log")
+	if err := trimServeLog(agentLog); err != nil {
+		fmt.Fprintf(stderr, "⚠ dev serve: %v\n", err)
+	}
+	logPath := filepath.Join(s.dir, "serve-boss.log")
 	want, wantErr := netip.ParseAddrPort(addr)                  // an error: DEV_SERVE_ADDR not ip:port, s.bind says so
 	want = netip.AddrPortFrom(want.Addr().Unmap(), want.Port()) // as dev serve records it
 	// On loopback dev boss wants its own: a tailnet or LAN one (the launchd agent's) can lose its address, and the
 	// Mac's board with it
 	loopback := wantErr == nil && want.Addr().IsLoopback() && want.Port() != 0
-	live, err := served(time.Second)
+	var target netip.AddrPort
+	if loopback {
+		target = want
+	}
+	live, err := s.served(s.dir, target, time.Second)
 	if err != nil && !errors.Is(err, serve.ErrNotRunning) {
 		return err
 	}
@@ -144,30 +150,22 @@ func (s *starter) ensure(stderr io.Writer) error {
 		}
 		return nil
 	}
-	// One that runs but doesn't answer (its recorded address gone, hung) would be a second; on loopback only one
-	// that holds the port would
 	alive, err := s.alive(s.dir)
 	if err != nil {
 		return err
 	}
 	taken := alive && !loopback
-	if alive && loopback {
-		// One starting or reloading there holds the alive lock a moment before it listens
-		end := time.Now().Add(s.settle)
-		if deadline.Before(end) {
-			end = deadline
-		}
-		for ; ; time.Sleep(50 * time.Millisecond) {
-			if taken = s.taken(want); taken || !time.Now().Before(end) {
-				break
-			}
+	if loopback {
+		taken, err = s.waitLoopback(want, alive, deadline)
+		if err != nil {
+			return err
 		}
 	}
 	if taken && loopback {
-		fmt.Fprintf(stderr, "⚠ dev serve: %s is taken but no dev serve answers there (a hung one, or another program; see %s): not starting another\n", want, filepath.Join(s.dir, "serve.log"))
+		fmt.Fprintf(stderr, "⚠ dev serve: %s is taken but no dev serve answers there (a hung one, or another program; see %s or %s): not starting another\n", want, logPath, agentLog)
 		return nil
 	} else if taken {
-		fmt.Fprintf(stderr, "⚠ dev serve runs but doesn't answer on its address (see %s): not starting another\n", filepath.Join(s.dir, "serve.log"))
+		fmt.Fprintf(stderr, "⚠ dev serve runs but doesn't answer on its address (see %s or %s): not starting another\n", logPath, agentLog)
 		return nil
 	}
 	// One it can't read or parse may be on want: as before, it's the agent's
@@ -191,12 +189,8 @@ func (s *starter) ensure(stderr io.Writer) error {
 	if wantErr == nil && want.Port() == 0 {
 		return errors.New("DEV_SERVE_ADDR: port 0 picks a new port each start, so each dev boss would start another: give one")
 	}
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
-		return err
-	}
-	logPath := filepath.Join(s.dir, "serve.log")
-	if fi, err := os.Stat(logPath); err == nil && fi.Size() > 1<<20 && !alive { // none runs: nothing writes it now
-		if err := os.Truncate(logPath, 0); err != nil {
+	if !alive {
+		if err := trimServeLog(logPath); err != nil {
 			return err
 		}
 	}
@@ -239,13 +233,11 @@ func (s *starter) ensure(stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if least := time.Now().Add(time.Second); deadline.Before(least) { // its turn came late: still give it a second
-		deadline = least
-	}
+	deadline = time.Now().Add(s.wait)
 	ended := false
 	for time.Now().Before(deadline) {
 		// After an exit too: a second dev boss's dev serve may have taken the port first
-		live, err := served(300 * time.Millisecond)
+		live, err := s.served(s.dir, want, min(300*time.Millisecond, time.Until(deadline)))
 		i := slices.IndexFunc(live, func(r serve.Running) bool { return addr == "" || r.Addr == want })
 		if err == nil && i >= 0 {
 			if !ended {
@@ -277,10 +269,50 @@ func (s *starter) ensure(stderr io.Writer) error {
 	return nil
 }
 
+func (s *starter) waitLoopback(want netip.AddrPort, alive bool, deadline time.Time) (bool, error) {
+	settle := time.Now().Add(s.settle)
+	for ; ; time.Sleep(50 * time.Millisecond) {
+		recorded, err := serve.RecordedAlive(s.dir, want)
+		if err != nil || !recorded && !alive {
+			return false, err
+		}
+		if s.taken(want) {
+			return true, nil
+		}
+		if recorded && !time.Now().Before(deadline) {
+			return false, fmt.Errorf("a live dev serve still has %s recorded but is not listening: not starting another", want)
+		}
+		if !recorded && (!time.Now().Before(settle) || !time.Now().Before(deadline)) {
+			return false, nil
+		}
+	}
+}
+
+func trimServeLog(path string) error {
+	fi, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || fi.Size() <= 1<<20 {
+		return err
+	}
+	return os.Truncate(path, 0)
+}
+
 // agentAddr is the last --addr in a launchd agent's ProgramArguments, as dev serve records it; none without one.
 func agentAddr(plist []byte) (netip.AddrPort, error) {
+	if bytes.HasPrefix(plist, []byte("bplist00")) {
+		cmd := exec.Command("/usr/bin/plutil", "-convert", "xml1", "-o", "-", "--", "-")
+		cmd.Stdin = bytes.NewReader(plist)
+		xmlPlist, err := cmd.Output()
+		if err != nil {
+			return netip.AddrPort{}, fmt.Errorf("convert binary launchd plist: %w", err)
+		}
+		plist = xmlPlist
+	}
 	var p struct {
-		Dict struct {
+		XMLName xml.Name `xml:"plist"`
+		Dict    *struct {
 			Nodes []struct {
 				XMLName xml.Name
 				Text    string   `xml:",chardata"`
@@ -290,6 +322,9 @@ func agentAddr(plist []byte) (netip.AddrPort, error) {
 	}
 	if err := xml.Unmarshal(plist, &p); err != nil {
 		return netip.AddrPort{}, err
+	}
+	if p.Dict == nil {
+		return netip.AddrPort{}, errors.New("launchd plist has no dictionary")
 	}
 	var args []string
 	for i, n := range p.Dict.Nodes {
@@ -378,7 +413,6 @@ func lastLine(path string, from int64, none string) string {
 		return err.Error()
 	}
 	lines := strings.Split(strings.TrimSpace(string(bytes.ToValidUTF8(b, nil))), "\n")
-	// A launchd agent beside it may write to the same log: the started one's error comes first
 	for _, l := range slices.Backward(lines) {
 		if l, ok := strings.CutPrefix(strings.TrimSpace(l), "❌ "); ok && l != "" {
 			return l

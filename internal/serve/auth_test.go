@@ -278,11 +278,11 @@ func TestServed(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { health(w, tt.body, tt.code) }))
 		dir := t.TempDir()
 		ap := netip.MustParseAddrPort(srv.Listener.Addr().String())
-		if _, err := RecordAddr(dir, ap, false); err != nil {
+		if _, err := RecordAddr(dir, ap, false, "/tmp/test-socket"); err != nil {
 			t.Fatal(err)
 		}
 		got, err := Served(dir, local, time.Second)
-		if tt.running && (err != nil || !slices.Equal(got, []Running{{ap, tt.version}})) || !tt.running && !errors.Is(err, ErrNotRunning) {
+		if tt.running && (err != nil || !slices.Equal(got, []Running{{Addr: ap, Version: tt.version, Socket: "/tmp/test-socket"}})) || !tt.running && !errors.Is(err, ErrNotRunning) {
 			t.Errorf("%s: %v %v", tt.name, got, err)
 		}
 		srv.Close()
@@ -325,7 +325,7 @@ func startFake(t *testing.T, dir string) *fakeServe {
 	t.Cleanup(srv.Close)
 	f := &fakeServe{srv: srv, ap: netip.MustParseAddrPort(srv.Listener.Addr().String())}
 	var err error
-	if f.forget, err = RecordAddr(dir, f.ap, false); err != nil {
+	if f.forget, err = RecordAddr(dir, f.ap, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -429,7 +429,7 @@ func TestServedMany(t *testing.T) {
 	t.Run("reload re-bound elsewhere", func(t *testing.T) {
 		dir := t.TempDir()
 		a, b := startFake(t, dir), startFake(t, dir) // b: the same pid before its reload's exec
-		if _, err := RecordAddr(dir, netip.AddrPortFrom(b.ap.Addr(), b.ap.Port()+1), true); err != nil {
+		if _, err := RecordAddr(dir, netip.AddrPortFrom(b.ap.Addr(), b.ap.Port()+1), true, ""); err != nil {
 			t.Fatal(err)
 		}
 		names, err := recordNames(filepath.Join(dir, addrDir))
@@ -461,7 +461,7 @@ func TestServedMany(t *testing.T) {
 			t.Errorf("alone: %v, want its read error", err)
 		}
 		startFake(t, t.TempDir()) // nor does it stop a start beside it
-		if _, err := RecordAddr(dir, netip.MustParseAddrPort("127.0.0.1:2"), false); err != nil {
+		if _, err := RecordAddr(dir, netip.MustParseAddrPort("127.0.0.1:2"), false, ""); err != nil {
 			t.Errorf("a start beside it: %v", err)
 		}
 		a := startFake(t, t.TempDir())
@@ -483,7 +483,7 @@ func TestServedMany(t *testing.T) {
 		defer srv.Close()
 		dir := t.TempDir()
 		ap := netip.MustParseAddrPort(ln.Addr().String())
-		forget, err := RecordAddr(dir, ap, false)
+		forget, err := RecordAddr(dir, ap, false, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -520,7 +520,7 @@ func TestServedMany(t *testing.T) {
 			t.Fatal(err)
 		}
 		old.srv.Close()
-		if _, err := RecordAddr(dir, old.ap, false); err != nil { // a dev serve on its address now
+		if _, err := RecordAddr(dir, old.ap, false, ""); err != nil { // a dev serve on its address now
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(dir, legacyAddrFile)); !errors.Is(err, fs.ErrNotExist) {

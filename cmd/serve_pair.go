@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -20,6 +22,44 @@ const pairGuard = "DEV_SERVE_PAIR_IN_POPUP"
 
 // ackCoded is the ack of a popup that showed a code; any other is why it showed none.
 const ackCoded = "code"
+
+func waitForPair(in io.Reader, out io.Writer, device func() (string, error)) error {
+	if _, err := fmt.Fprintln(out, "Press enter to close…"); err != nil {
+		return err
+	}
+	closed := make(chan struct{})
+	go func() {
+		_, _ = bufio.NewReader(in).ReadString('\n')
+		close(closed)
+	}()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	expired := time.NewTimer(serve.CodeTTL)
+	defer expired.Stop()
+	for {
+		select {
+		case <-closed:
+			return nil
+		case <-expired.C:
+			<-closed
+			return nil
+		case <-tick.C:
+			name, err := device()
+			if err != nil {
+				fmt.Fprintf(out, "pairing confirmation: %v\n", err)
+				<-closed
+				return nil
+			}
+			if name != "" {
+				if _, err := fmt.Fprintf(out, "paired: %s\n", name); err != nil {
+					return err
+				}
+				<-closed
+				return nil
+			}
+		}
+	}
+}
 
 var pairTmux, pairSelf = tmux.New, managerSelf // test seams
 
@@ -74,6 +114,9 @@ func pairPopup(out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if err := cleanPairDirs(base, time.Now().Add(-time.Hour)); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp(base, "pair-")
 	if err != nil {
 		return err
@@ -99,6 +142,31 @@ func pairPopup(out io.Writer) error {
 	}
 	_, err = fmt.Fprintf(out, "pair popup opened on %s: the code shows only there\n", client.TTY)
 	return err
+}
+
+func cleanPairDirs(base string, before time.Time) error {
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "pair-") {
+			continue
+		}
+		info, err := entry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue // another popup finished
+		}
+		if err != nil {
+			return err
+		}
+		if info.ModTime().Before(before) {
+			if err := os.RemoveAll(filepath.Join(base, entry.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // awaitAck waits for the popup's ack file in dir, then for what it showed: nil for a code, errShowUnknown when it
