@@ -610,8 +610,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		ownRow = rows[own]
 		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
-	// A boss's own previews retry it too
-	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok || w.Herd != "")
+	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok, w.Herd != "")
 	if retry != "" {
 		n.Text += "; " + retry
 	}
@@ -736,7 +735,7 @@ func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, e boss
 	if !boss || teammates(rows)[pane] {
 		return err
 	}
-	retry, outageErr := outageHook(c, now, r, e, true)
+	retry, outageErr := outageHook(c, now, r, e, false, true)
 	var note string
 	if retry != "" {
 		n, _ := FromHook(r.Session, input)

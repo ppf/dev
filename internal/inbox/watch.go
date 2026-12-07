@@ -313,8 +313,11 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	if err != nil {
 		return err
 	}
-	// First: an inbox held back for a retry is delivered with it
-	retried, retryErr := retryOutages(c, clk, pane, ok)
+	retried, self, retryErr := retryOutages(c, clk, pane, b, ok)
+	if self {
+		// Its inbox goes with the retry's own hook, not as a second prompt behind it: the rest waits a round
+		return retryErr
+	}
 	if !ok {
 		// Its inbox off: its board still shows its list
 		manager, err := lookupList(c, pane, clk.Now())
@@ -944,6 +947,9 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 			return 0, nil
 		}
 		ahead, err := resumeAhead(c, h.Pane, now)
+		if !ahead && err == nil && outageError(h.Failed) {
+			ahead, err = wakeAhead(c, h.Pane, now)
+		}
 		if err != nil {
 			return 0, err
 		}
@@ -961,6 +967,19 @@ func notifyHeld(c *tmux.Client, now time.Time, h notify.Held, bundleID string) (
 		return 0, err
 	}
 	return 0, notifyUnanswered(c, h.Pane, h.Since, st.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
+}
+
+// wakeAhead reports a planned wait on pane still to come, with a boss there to wake it.
+func wakeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
+	r, err := tmux.Display[struct {
+		Until  string `tmux:"@dev_wait_until"`
+		Reason string `tmux:"@dev_wait_reason"`
+	}](c, pane)
+	if w := wait.FromOptions(r.Until, r.Reason); err != nil || !w.Held() || w.Due(now) {
+		return false, err
+	}
+	_, _, ok, err := BossOf(c, pane)
+	return ok, err
 }
 
 // stillOpen reports the decision that came to pane at since as open, by st and, where the hooks can't tell, its screen.

@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/wait"
 )
 
 const (
@@ -121,7 +123,7 @@ func (r outageRig) scheduled(t *testing.T, pane string, after time.Time, delay t
 	return at
 }
 
-// ahead checks whether dev's retry counts as still to come, which holds back pane's notification and inbox.
+// ahead checks whether dev's retry counts as still to come, which holds back pane's inbox and, under a boss, its notification.
 func (r outageRig) ahead(t *testing.T, pane string, want bool) {
 	t.Helper()
 	if got, err := inbox.ResumeAhead(r.s.tmux, pane, time.Now()); got != want || err != nil {
@@ -169,7 +171,7 @@ func TestOutageResumePermissionDraftAndCancellation(t *testing.T) {
 	r := newOutageRig(t)
 	for _, tt := range []struct {
 		name, draft, event, nextState, nextEvent string
-		want, keep                               bool
+		want, keep, limit                        bool
 	}{
 		{name: "connection", event: `"hook_event_name":"StopFailure","error":"server_error","last_assistant_message":"API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"`, want: true},
 		{name: "overload", event: `"hook_event_name":"StopFailure","error":"overloaded","last_assistant_message":"API Error: 529 Overloaded"`, want: true},
@@ -177,6 +179,7 @@ func TestOutageResumePermissionDraftAndCancellation(t *testing.T) {
 		{name: "invalid_request", event: `"hook_event_name":"StopFailure","error":"invalid_request","error_details":"connection error"`},
 		{name: "authentication", event: `"hook_event_name":"StopFailure","error":"authentication_failed"`},
 		{name: "cloud_credentials", event: `"hook_event_name":"StopFailure","error":"cloud_credential_error"`},
+		{name: "usage_limit_resets", event: `"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"You've hit your session limit · resets 7:10pm (Europe/Warsaw)"`, limit: true},
 		{name: "usage_limit", event: `"hook_event_name":"StopFailure","error":"rate_limit","last_assistant_message":"You've hit your individual spend limit"`},
 		{name: "unclassified", event: `"hook_event_name":"StopFailure","error":"unknown","error_details":"something failed"`},
 		{name: "normal_stop", event: turnStop + `,"last_assistant_message":"Connection error"`},
@@ -193,6 +196,13 @@ func TestOutageResumePermissionDraftAndCancellation(t *testing.T) {
 			r.hook(t, pane, "idle", tt.event)
 			if tt.nextEvent != "" {
 				r.hook(t, pane, tt.nextState, tt.nextEvent)
+			}
+			if tt.limit {
+				check(t, "no retry", r.option(pane, outageAt), "")
+				if r.option(pane, inbox.OptResumeAt) == "" {
+					t.Error("the usage limit's own resume isn't scheduled")
+				}
+				return
 			}
 			r.watch(t, r.boss, time.Now().Add(time.Hour))
 			if tt.want {
@@ -253,8 +263,8 @@ func TestOutageResumeConcurrentWatchers(t *testing.T) {
 	check(t, "only one prompt after later watches", r.log(t, "boss-app"), outagePrompt+"\n")
 }
 
-// Esc on a retried turn fires no hook: nothing is sent again. A user's prompt that fails too goes on with the count.
-func TestOutageResumeInterruptedAndCount(t *testing.T) {
+// A running retry gets no other. A user's prompt that fails too goes on with the count.
+func TestOutageResumeCount(t *testing.T) {
 	r := newOutageRig(t)
 	pane := r.session(t, "app-w", "boss-app", false, "")
 	fail := func(delay time.Duration) time.Time {
@@ -267,7 +277,7 @@ func TestOutageResumeInterruptedAndCount(t *testing.T) {
 	waitFor(t, "retry sent", func() bool { return r.log(t, "app-w") == outagePrompt+"\n" })
 	r.hook(t, pane, "working", turnStart)
 	r.watch(t, r.boss, time.Now().Add(2*time.Hour))
-	check(t, "a running or interrupted retry gets no other", r.log(t, "app-w"), outagePrompt+"\n")
+	check(t, "a running retry gets no other", r.log(t, "app-w"), outagePrompt+"\n")
 
 	fail(15 * time.Minute)
 	r.hook(t, pane, "working", turnStart+`,"prompt":"mine"`)
@@ -278,23 +288,139 @@ func TestOutageResumeInterruptedAndCount(t *testing.T) {
 	check(t, "and keeps the count", r.option(pane, outageCount), "1")
 }
 
-// A worker no boss is there to retry isn't told of a retry; its planned wait holds one until the wait's end.
-func TestOutageResumeNoBossAndPlannedWait(t *testing.T) {
+func (r outageRig) plan(pane string, until time.Time) {
+	r.s.T("set-option", "-p", "-t", pane, "@dev_wait_until", strconv.FormatInt(until.Unix(), 10), ";",
+		"set-option", "-p", "-t", pane, "@dev_wait_reason", "a job ends")
+}
+
+// A worker no boss is there to retry isn't told of a retry; a boss whose manager is gone is retried by its own previews.
+func TestOutageResumeNoBoss(t *testing.T) {
 	r := newOutageRig(t)
 	lone := r.session(t, "app-lone", "boss-gone", false, "")
 	r.hook(t, lone, "idle", serverError)
 	check(t, "no retry without a boss", r.option(lone, outageAt)+r.option(lone, inbox.OptNote), "failed: server_error")
 
-	pane := r.session(t, "app-wait", "boss-app", false, "")
+	r.s.T("kill-session", "-t", "="+inbox.Manager+":")
+	r.plan(r.boss, time.Now().Add(time.Hour)) // the manager was to wake it
+	r.hook(t, r.boss, "idle", serverError)
+	r.watch(t, r.boss, r.retryAt(t, r.boss))
+	waitFor(t, "sent by its own previews", func() bool { return r.log(t, "boss-app") == outagePrompt+"\n" })
+}
+
+// A planned wait's wake is the retry: one prompt, also for a boss in two watch loops, whose inbox isn't held meanwhile.
+func TestOutageResumePlannedWait(t *testing.T) {
+	r := newOutageRig(t)
 	until := time.Now().Add(time.Hour).Truncate(time.Second)
-	r.s.T("set-option", "-p", "-t", pane, "@dev_wait_until", strconv.FormatInt(until.Unix(), 10), ";", "set-option", "-p", "-t", pane, "@dev_wait_reason", "a job ends")
-	r.hook(t, pane, "idle", serverError)
-	check(t, "retried at the wait's end", r.option(pane, outageAt), strconv.FormatInt(until.Unix(), 10))
-	r.watch(t, r.boss, until.Add(-time.Minute))
-	check(t, "not before", r.log(t, "app-wait"), "")
+	r.plan(r.boss, until)
+	r.hook(t, r.boss, "idle", serverError)
+	check(t, "no retry of its own", r.option(r.boss, outageAt), "")
+	if note := r.option(r.boss, inbox.OptNote); !strings.HasSuffix(note, "dev tries again at "+wait.Clock(until, time.Now())) {
+		t.Errorf("note %q, want the wait's end", note)
+	}
+	r.ahead(t, r.boss, false)
 	r.watch(t, r.boss, until)
-	waitFor(t, "sent at the wait's end", func() bool { return r.log(t, "app-wait") != "" })
-	check(t, "once, not woken too", r.log(t, "app-wait"), outagePrompt+"\n")
+	r.watch(t, r.manager, until)
+	r.watch(t, r.boss, until.Add(time.Second))
+	waitFor(t, "woken", func() bool { return r.log(t, "boss-app") != "" })
+	if log := r.log(t, "boss-app"); strings.Count(log, "\n") != 1 || !strings.HasPrefix(log, "Your planned wait ") {
+		t.Errorf("sent %q, want only the wait's wake", log)
+	}
+
+	pane := r.session(t, "app-w", "boss-app", false, "")
+	r.hook(t, pane, "idle", serverError)
+	at := r.retryAt(t, pane)
+	r.plan(pane, at.Add(time.Hour))
+	r.watch(t, r.boss, at)
+	check(t, "a wait planned since holds the retry back", r.log(t, "app-w"), "")
+}
+
+// A send that fails before anything was typed is given back, one after it isn't; the boss hears of either.
+func TestOutageResumeSendFails(t *testing.T) {
+	for _, tt := range []struct {
+		cmd  string
+		back bool
+	}{{"load-buffer", true}, {"send-keys", false}} {
+		t.Run(tt.cmd, func(t *testing.T) {
+			r := newOutageRig(t)
+			r.s.T("set-option", "-p", "-t", r.boss, "@agent_state", "working") // keeps its notes in the box
+			pane := r.session(t, "app-w", "boss-app", false, "")
+			r.hook(t, pane, "idle", serverError)
+			at := r.retryAt(t, pane)
+			r.notes(t, "app-w failed: server_error; dev tries again at "+wait.Clock(at, time.Now()))
+			boom := errors.New("boom")
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == tt.cmd {
+					return "", boom
+				}
+				return r.s.tmux.Run(args...)
+			})
+			clk := control.Clock{Now: func() time.Time { return at }, Sleep: func(time.Duration) {}}
+			if err := inbox.Watch(c, clk, r.boss); !errors.Is(err, boom) {
+				t.Fatalf("Watch = %v, want %v", err, boom)
+			}
+			r.notes(t, "app-w failed: trying it again after a model outage: ")
+			wantAt, wantTries := "", "1"
+			if tt.back {
+				wantAt, wantTries = strconv.FormatInt(at.Unix(), 10), "0"
+			}
+			check(t, "retry", r.option(pane, outageAt), wantAt)
+			check(t, "tries", r.option(pane, outageCount), wantTries)
+		})
+	}
+}
+
+// notes takes boss-app's inbox and checks it holds want.
+func (r outageRig) notes(t *testing.T, want string) {
+	t.Helper()
+	b, ok, err := inbox.Here(r.s.tmux, r.boss)
+	if !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if bt, err := b.Box.Take(); err != nil || !strings.Contains(bt.Message(), want) {
+		t.Errorf("inbox %q, %v; want %q", bt.Message(), err, want)
+	}
+}
+
+// A retry is for its conversation and its prompt, whatever the hooks missed; a new conversation starts its own count.
+func TestOutageResumeAnotherTurn(t *testing.T) {
+	r := newOutageRig(t)
+	for name, option := range map[string]string{"app-cleared": "@agent_session", "app-prompted": "@agent_prompts"} {
+		pane := r.session(t, name, "boss-app", false, "")
+		r.hook(t, pane, "idle", serverError)
+		r.s.T("set-option", "-p", "-t", pane, option, "9")
+		r.watch(t, r.boss, r.retryAt(t, pane))
+		check(t, name+": nothing sent", r.log(t, name), "")
+		check(t, name+": retry dropped", r.option(pane, outageAt), "")
+	}
+	pane := r.session(t, "app-w", "boss-app", false, "")
+	r.s.T("set-option", "-p", "-t", pane, outageCount, "3", ";", "set-option", "-p", "-t", pane, "@dev_outage_session", "before")
+	start := time.Now()
+	r.hook(t, pane, "idle", serverError)
+	r.scheduled(t, pane, start, 5*time.Minute)
+
+	// The user's Esc on a turn started as the last one failed
+	r.s.T("set-option", "-p", "-t", pane, outageAt, strconv.FormatInt(start.Unix(), 10))
+	c := tmux.NewFake(func(args []string) (string, error) {
+		out, err := r.s.tmux.Run(args...)
+		if args[0] == "capture-pane" && args[len(args)-1] == pane {
+			out = "⎿  Interrupted · What should Claude do instead?\n" + out
+		}
+		return out, err
+	})
+	if err := inbox.Watch(c, control.RealClock, r.boss); err != nil {
+		t.Fatal(err)
+	}
+	check(t, "an interrupted turn isn't resumed", r.log(t, "app-w")+r.option(pane, outageAt), "")
+}
+
+// A turn that worked resets the count though its Stop waits on background tasks, which the boss doesn't hear of.
+func TestOutageResumeBackgroundedStop(t *testing.T) {
+	r := newOutageRig(t)
+	pane := r.session(t, "app-w", "boss-app", false, "")
+	r.s.T("set-option", "-p", "-t", pane, outageCount, "3")
+	r.hook(t, pane, "idle", turnStop+`,"background_tasks":[{"id":"b1","type":"shell","status":"running"}]`)
+	check(t, "still working", r.option(pane, "@agent_state"), "working")
+	check(t, "count reset", r.option(pane, outageCount), "")
 }
 
 // A boss waiting for its retry gets no inbox batch, which would start its turn early and cancel the retry.

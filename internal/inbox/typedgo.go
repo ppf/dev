@@ -145,7 +145,7 @@ func asks(line []byte) bool {
 	return slices.Contains(e.Message.Content, block{Type: "tool_use", Name: "AskUserQuestion"})
 }
 
-// devPrompt reports text one dev types into a coordinator's pane itself: an inbox batch, a clear's prompt, a wake.
+// devPrompt reports text one dev types into a coordinator's pane itself: an inbox batch, a clear's prompt, a resume, a wake.
 func devPrompt(text string) bool {
 	t := strings.TrimSpace(text)
 	return strings.HasPrefix(t, "[dev ") || t == ResumePrompt || t == OutagePrompt || strings.HasPrefix(t, "Your planned wait ")

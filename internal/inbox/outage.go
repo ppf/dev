@@ -32,16 +32,23 @@ const OutagePrompt = "Continue where you left off: your last turn stopped becaus
 var outageDelays = [...]time.Duration{5 * time.Minute, 15 * time.Minute, 30 * time.Minute}
 
 // outageHook keeps r's retry to hook event e: a turn the model couldn't be reached for (no connection, a server error,
-// overloaded) schedules one when retried (a watch loop is there to send it), a prompt or another failure drops it, a
-// finished turn resets the count too. note is what the failed note adds.
-func outageHook(c *tmux.Client, now time.Time, r paneRow, e bossEvent, retried bool) (note string, err error) {
+// overloaded) schedules one when a watch loop is there to send it, of the boss above or its own (it is a boss); a prompt
+// or another failure drops it, a finished turn resets the count too. A planned wait's wake is its retry. note is what
+// the failed note adds.
+func outageHook(c *tmux.Client, now time.Time, r paneRow, e bossEvent, above, own bool) (note string, err error) {
 	if !agent.ClaudeCommand(r.Command) {
 		return "", nil // Codex runs no hook on a failed turn, agy's error is free text
 	}
-	errType := string(e.Error) // raw JSON
-	outage := e.Name == "StopFailure" && (errType == `"server_error"` || errType == `"overloaded"`)
 	switch {
-	case outage && retried:
+	case e.Name == "StopFailure" && outageError(strings.Trim(string(e.Error), `"`)) && (above || own):
+		if w := wait.FromOptions(r.WaitUntil, r.WaitReason); w.Held() && !w.Due(now) && above {
+			return "dev tries again at " + wait.Clock(w.Until, now), unsetOutage(c, r.Pane, false)
+		} else if w.Held() {
+			// Over, or nobody is there to wake it: it would hold the retry back
+			if err := wait.Unset(c, r.Pane); err != nil {
+				return "", err
+			}
+		}
 		tries, _ := strconv.Atoi(r.OutageTries)
 		if r.OutageSession != r.AgentSession {
 			tries = 0
@@ -50,9 +57,6 @@ func outageHook(c *tmux.Client, now time.Time, r paneRow, e bossEvent, retried b
 			return fmt.Sprintf("dev tried again %d times in a row and stopped trying", tries), unsetOutage(c, r.Pane, false)
 		}
 		at := now.Add(outageDelays[tries])
-		if w := wait.FromOptions(r.WaitUntil, r.WaitReason); w.Held() && !w.Due(now) {
-			at = w.Until
-		}
 		if _, err := c.Run("set-option", "-p", "-t", r.Pane, optOutageAt, strconv.FormatInt(at.Unix(), 10), ";",
 			"set-option", "-p", "-t", r.Pane, optOutagePrompts, r.Prompts, ";",
 			"set-option", "-p", "-t", r.Pane, optOutageSession, r.AgentSession, ";",
@@ -68,6 +72,13 @@ func outageHook(c *tmux.Client, now time.Time, r paneRow, e bossEvent, retried b
 	return "", nil
 }
 
+// outageError reports a StopFailure's error as one of a model that couldn't be reached.
+func outageError(errType string) bool { return errType == "server_error" || errType == "overloaded" }
+
+// TurnWorked resets pane's count of tries in a row for a finished turn WorkerHook doesn't get: one blocked with inbox
+// notes, or waiting on background tasks.
+func TurnWorked(c *tmux.Client, pane string) error { return unsetOutage(c, pane, true) }
+
 // unsetOutage drops pane's scheduled retry, and its count of tries in a row when all is set.
 func unsetOutage(c *tmux.Client, pane string, all bool) error {
 	args := []string{"set-option", "-pu", "-t", pane, optOutageAt, ";", "set-option", "-pu", "-t", pane, optOutagePrompts}
@@ -79,15 +90,16 @@ func unsetOutage(c *tmux.Client, pane string, all bool) error {
 }
 
 // retryOutages retries, from the boss session pane is in, what is due of its own coordinator and, with its inbox on, of
-// the workers it started (retryOutage); retried holds the panes sent the prompt.
-func retryOutages(c *tmux.Client, clk control.Clock, pane string, inboxOn bool) (retried map[string]bool, err error) {
+// the workers it started (retryOutage); retried holds the panes sent the prompt, self reports its own among them. A
+// failed send to a worker is told its boss b, who was told dev tries again.
+func retryOutages(c *tmux.Client, clk control.Clock, pane string, b Boss, inboxOn bool) (retried map[string]bool, self bool, err error) {
 	v, err := view(c, pane)
 	if err != nil || v.Herd == "" {
-		return nil, err
+		return nil, false, err
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	retried = map[string]bool{}
 	var errs []error
@@ -98,10 +110,16 @@ func retryOutages(c *tmux.Client, clk control.Clock, pane string, inboxOn bool) 
 		sent, err := retryOutage(c, clk, r)
 		if err != nil && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
+			if r.Session != v.Name {
+				_, err := b.Box.Add(Note{Worker: r.Session, Kind: Failed, Text: clean("trying it again after a model outage: " + err.Error()),
+					Key: Failed + "\x00outage" + r.OutageAt, Outside: r.Outside != ""}, clk.Now())
+				errs = append(errs, err)
+			}
 		}
 		retried[r.Pane] = sent
+		self = self || sent && r.Session == v.Name
 	}
-	return retried, errors.Join(errs...)
+	return retried, self, errors.Join(errs...)
 }
 
 // retryOutage sends OutagePrompt to r's Claude once its retry (optOutageAt) is due. One prompted since, in another
@@ -113,21 +131,31 @@ func retryOutage(c *tmux.Client, clk control.Clock, r paneRow) (sent bool, err e
 	if err != nil {
 		return false, fmt.Errorf("inbox: %s on %s: %w", optOutageAt, r.Pane, err)
 	}
-	if pw := wait.FromOptions(r.WaitUntil, r.WaitReason); clk.Now().Before(time.Unix(at, 0)) || pw.Held() && !pw.Due(clk.Now()) {
-		return false, nil
+	if clk.Now().Before(time.Unix(at, 0)) || wait.FromOptions(r.WaitUntil, r.WaitReason).Held() {
+		return false, nil // a wait planned since is woken by the boss above
 	}
 	st, err := control.ReadChecked(c, r.Pane)
 	if err != nil {
 		return false, err
 	}
 	same := "#{==:#{" + optOutageAt + "}," + r.OutageAt + "}"
-	if !resting(st.Trusted(), st.WaitingFor) || st.Prompts != r.OutagePrompts || st.Session != r.OutageSession {
+	drop := func() error {
 		_, err := c.Run("if-shell", "-F", "-t", r.Pane, same, "set-option -pu -t "+r.Pane+" "+optOutageAt)
-		return false, err
+		return err
+	}
+	if !resting(st.Trusted(), st.WaitingFor) || st.Prompts != r.OutagePrompts || st.Session != r.OutageSession {
+		return false, drop()
 	}
 	shot, err := c.Run("capture-pane", "-p", "-e", "-t", r.Pane)
-	if err != nil || screen.ClaudeState(shot) != agent.Idle || !InputEmpty(shot) {
+	if err != nil {
 		return false, err
+	}
+	if screen.ClaudeInterrupted(shot) {
+		// The user's Esc fires no hook: a turn started as the last one failed, its hooks crossing
+		return false, drop()
+	}
+	if screen.ClaudeState(shot) != agent.Idle || !InputEmpty(shot) {
+		return false, nil
 	}
 	tries, _ := strconv.Atoi(r.OutageTries)
 	// Before the prompt: a turn failing again at once must see the count and schedule its own retry
@@ -145,7 +173,7 @@ func retryOutage(c *tmux.Client, clk control.Clock, r paneRow) (sent bool, err e
 				err = fmt.Errorf("%w; its retry is lost: %w", err, rerr)
 			}
 		}
-		return false, fmt.Errorf("trying %s again after an outage: %w", r.Session, err)
+		return false, fmt.Errorf("inbox: %s after a model outage: %w", r.Session, err)
 	}
 	return true, nil
 }
