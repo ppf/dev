@@ -46,13 +46,20 @@ func LatestScreenshot(path, socket, conversation string) (Go, []Picture, error) 
 	if err != nil {
 		return refuse(err.Error())
 	}
-	if len(pics) == 0 || len(pics) != len(imageMarker.FindAllString(text, -1)) {
+	// One sent from the Claude app holds only its pictures, no markers
+	markers := len(imageMarker.FindAllString(text, -1))
+	if len(pics) == 0 || markers != 0 && markers != len(pics) {
 		return refuse("the latest message must contain real image blocks matching its image markers")
 	}
-	if web, err := sentPicture(socket, conversation); err != nil {
-		return Go{}, nil, err
-	} else if web {
-		return Go{}, nil, errors.New("--screenshot: a picture came from the /manager web composer in this conversation, and dev can't tell this one from it: ask with a --hand-on approval card and use --approval <id>")
+	// The web composer's text goes through the terminal's input box, which writes markers
+	if markers != 0 {
+		web, err := sentPicture(socket, conversation)
+		if err != nil {
+			return Go{}, nil, err
+		}
+		if web {
+			return Go{}, nil, errors.New("--screenshot: a picture came from the /manager web composer in this conversation, and dev can't tell this one from it: ask with a --hand-on approval card and use --approval <id>")
+		}
 	}
 	return Go{UUID: last.UUID, Text: text}, pics, nil
 }

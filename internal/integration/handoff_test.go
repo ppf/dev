@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -372,6 +373,8 @@ func TestManagerHandOnGate(t *testing.T) {
 	registerScreenshot()
 	refused("screenshot with another kind", "--screenshot goes with --kind work", "agent", "prompt", "boss-a", "--kind", "question", "--screenshot")
 	refused("screenshot with another approval", "--screenshot cannot be combined", "agent", "prompt", "boss-a", "--kind", "work", "--screenshot", "--command", "go")
+	// Not sent: the picture is free again for the send below
+	refused("screenshot to a session with no boss list", "reading plain's list for the brief", "agent", "prompt", "plain", "--kind", "work", "--screenshot")
 	const managerContext = "The fictional sender is Jo."
 	const fixedOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing."
 	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--screenshot", managerContext); err != nil || !strings.Contains(out, "received by boss-a") {
@@ -380,6 +383,9 @@ func TestManagerHandOnGate(t *testing.T) {
 	saved, err := filepath.Glob(filepath.Join(tmp, "state", "dev", "screenshots", "*.png"))
 	if err != nil || len(saved) != 1 {
 		t.Fatalf("saved pictures %v, %v, want one", saved, err)
+	}
+	if data, err := os.ReadFile(saved[0]); err != nil || !bytes.HasPrefix(data, []byte("\x89PNG\r\n")) {
+		t.Errorf("saved picture starts %q, %v, want a PNG", data[:min(8, len(data))], err)
 	}
 	waitFor(t, "boss gets dev's draft order, the path and the manager context", func() bool {
 		log, _ := os.ReadFile(filepath.Join(tmp, "boss-a-2.log"))
@@ -392,8 +398,23 @@ func TestManagerHandOnGate(t *testing.T) {
 	manager[0] = "TMUX_PANE=" + pane["manager"]
 	registerScreenshot()
 	refused("screenshot after the manager restarts", "used for a send already", "agent", "prompt", "boss-b", "--kind", "work", "--screenshot")
+	out, stderr, err = dev([]string{"TMUX_PANE=" + pane["boss-b"], "CLAUDECODE=1"}, "", "agent", "message", "manager", "Anything to draft?")
+	if err != nil {
+		t.Fatalf("boss-b's message: %v %s", err, stderr)
+	}
+	question = strings.Fields(out)[0]
+	refused("a used picture through reply", "used for a send already", "agent", "reply", question, "--kind", "work", "--screenshot", "")
+	if err := os.WriteFile(transcript, bytes.Replace(fixture, []byte(`"uuid":"picture"`), []byte(`"uuid":"next"`), 1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, stderr, err := dev(manager, "", "agent", "reply", question, "--kind", "work", "--screenshot", ""); err != nil {
+		t.Fatalf("screenshot reply: %v %s", err, stderr)
+	}
+	if out, stderr, err := dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "agent", "messages"); err != nil || !strings.Contains(out, fixedOrder) {
+		t.Errorf("screenshot reply stored: %q %v %s", out, err, stderr)
+	}
 	out, stderr, err = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "", "agent", "handoffs")
-	if err != nil || !strings.Contains(out, " · screenshot 1 · ") || !strings.Contains(out, " screenshot boss-a: "+fixedOrder) {
+	if err != nil || !strings.Contains(out, " · screenshot 2 · ") || !strings.Contains(out, " screenshot boss-a: "+fixedOrder) {
 		t.Fatalf("screenshot handoffs: %q %v %s", out, err, stderr)
 	}
 }

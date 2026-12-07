@@ -1175,6 +1175,7 @@ func (b Box) ClaimGo(g Go) error {
 	return b.claimGo(g, maxGoSpent)
 }
 
+// ClaimScreenshot spends g, a picture-only message, for good: its claims are never trimmed.
 func (b Box) ClaimScreenshot(g Go) error {
 	return b.claimGo(g, 0)
 }

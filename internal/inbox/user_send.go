@@ -160,8 +160,7 @@ func IsAppUserSend(socket, conversationID, text string) (bool, error) {
 
 // sentPicture reports a web composer send in the conversation that may have become a picture-only message.
 func sentPicture(socket, conversationID string) (bool, error) {
-	cutoff := time.Now().Add(-userSendPruneAge).Unix()
-	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool { return r.Picture && r.At >= cutoff })
+	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool { return r.Picture })
 }
 
 func anyUserSend(socket, conversationID string, match func(UserSendRecord) bool) (bool, error) {

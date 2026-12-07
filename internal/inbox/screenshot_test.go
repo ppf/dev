@@ -41,6 +41,9 @@ func TestLatestScreenshot(t *testing.T) {
 		{"queued user row", strings.Replace(row, `"typed"`, `"queued"`, 1), 1, ""},
 		{"mid-turn", inSession(lineTyped) + "\n" + queued, 1, ""},
 		{"a boss's message mid-turn after it", picture + "\n" + peer, 1, ""},
+		{"only its pictures, no marker", strings.Replace(row, `{"type":"text","text":"[Image #1]"},`, "", 1), 1, ""},
+		{"only its pictures, mid-turn", inSession(lineTyped) + "\n" + strings.Replace(queued, `{"type":"text","text":"[Image #1]"},`, "", 1), 1, ""},
+		{"more markers than pictures", strings.Replace(row, "[Image #1]", "[Image #1] [Image #2]", 1), 0, "real image blocks"},
 		{"words beside picture", strings.Replace(picture, "[Image #1]", "[Image #1] Please reply", 1), 0, "contains text"},
 		{"dev typed beside picture", strings.Replace(picture, "[Image #1]", "[dev boss inbox] [Image #1]", 1), 0, "one dev typed"},
 		{"peer", strings.Replace(picture, `"human"`, `"peer"`, 1), 0, "another session's"},
@@ -67,6 +70,12 @@ func TestLatestScreenshot(t *testing.T) {
 			}
 		})
 	}
+	second := strings.Replace(strings.Replace(imageBlock, "image/png", "image/jpeg", 1), `"data":"iVBO`, `"data":"/9j/`, 1)
+	_, two, err := LatestScreenshot(transcript(t, strings.Replace(textBlock, "[Image #1]", "[Image #1] [Image #2]", 1)+imageBlock+second+"]}}"), socket, session)
+	if err != nil || len(two) != 2 || two[0].ext != ".png" || two[1].ext != ".jpg" ||
+		!strings.HasPrefix(string(two[0].data), "\x89PNG") || !strings.HasPrefix(string(two[1].data), "\xff\xd8\xff") {
+		t.Fatalf("two different pictures = %v, %v, want them decoded, in order", two, err)
+	}
 	for id, text := range map[string]string{
 		"quoted": `'/tmp/invented\ chat.png'`, "home": "~/Desktop/chat.JPG", "url": "file:///tmp/chat.jpeg", "two": "/tmp/a.webp /tmp/b.png",
 	} {
@@ -76,6 +85,10 @@ func TestLatestScreenshot(t *testing.T) {
 			}
 			if _, _, err := LatestScreenshot(transcript(t, strings.ReplaceAll(row, session, id)), socket, id); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
 				t.Fatalf("LatestScreenshot = %v, want web composer refusal", err)
+			}
+			app := strings.Replace(strings.ReplaceAll(row, session, id), `{"type":"text","text":"[Image #1]"},`, "", 1)
+			if _, _, err := LatestScreenshot(transcript(t, app), socket, id); err != nil {
+				t.Fatalf("a picture without a marker never came from the web composer: %v", err)
 			}
 		})
 	}

@@ -143,11 +143,11 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 			if err := claims.ClaimScreenshot(shot); err != nil {
 				return nil, fmt.Errorf("--screenshot: %w", err)
 			}
+			g.box, g.typed, g.h.Kind = claims, &shot, inbox.Screenshot
 			paths, err := inbox.SavePictures(shot, pics, time.Now())
 			if err != nil {
-				return nil, errors.Join(fmt.Errorf("--screenshot: saving the pictures for the boss: %w", err), claims.UnclaimGo(shot))
+				return nil, errors.Join(fmt.Errorf("--screenshot: saving the pictures for the boss: %w", err), g.done(false, time.Now()))
 			}
-			g.box, g.typed, g.h.Kind = claims, &shot, inbox.Screenshot
 			g.screenshotBrief = screenshotBrief(paths, text)
 			g.h.Line, g.h.Sum = screenshotOrder, inbox.TextSum(g.screenshotBrief)
 			return g, nil
