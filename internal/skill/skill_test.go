@@ -314,11 +314,11 @@ func TestAnalysisRules(t *testing.T) {
 			"ends its turn with `fyi: nothing new` when nothing changed",
 			"Keep Stan in one paragraph without blank lines. Put every labelled section before free text",
 			"with tests and one short review of that fix only",
-			"A round that leads to no fixes ends the reviews.",
 			// P3: gated commands run bare
 			"Run commands auto mode may gate (commit, push, merge, reset, kill, release) bare: no pipe, chain or redirect",
 			// P4: one CI wait loop, waiting for checks to exist, ending on a pass and on a failed check
-			`for i in $(seq 40); do out=$(gh pr checks <n> 2>&1); rc=$?; [ $rc = 8 ] || { [ $rc = 1 ] && [[ $out == *"no checks reported"* ]]; } || break; sleep 30; done; echo "$out"; echo "exit $rc"; (exit $rc)`,
+			"# start only after the commit and push have returned, in the worktree you pushed from\n" + `if sha=$(git rev-parse HEAD 2>&1); then for i in $(seq 40); do head=$(gh pr view <n> --json headRefOid -q .headRefOid 2>&1) || { out=$head; rc=1; break; }; if [ "$head" = "$sha" ]; then out=$(gh pr checks <n> 2>&1); rc=$?; else out="PR head is $head, not $sha (yours is not pushed, or a newer push came)"; rc=8; fi; [ $rc = 8 ] || { [ $rc = 1 ] && [[ $out == *"no checks reported"* ]]; } || break; sleep 30; done; else out=$sha; rc=1; fi; echo "$out"; echo "exit $rc"; (exit $rc)`,
+			"Run it in the worktree that was pushed. Anywhere else, put the full id of the pushed commit in place of `$(git rev-parse HEAD)`. `exit 8` with \"PR head is ...\" means the PR shows another commit than that one.",
 			"it waits until checks exist, then ends on all passed or on any failed check",
 			// P6: chained dev writes
 			"use `&&`, never `;`, and read the item back (`dev todo show --print <boss> <n>` for a tmux boss, `dev todo --json` for a desktop one) before you tell anyone it is written",
@@ -344,7 +344,7 @@ func TestAnalysisRules(t *testing.T) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
 			}
 		}
-		for _, old := range []string{"[ $? = 8 ] || break"} {
+		for _, old := range []string{"[ $? = 8 ] || break", "\nfor i in $(seq 40)"} {
 			if strings.Contains(text, old) {
 				t.Errorf("%s/SKILL.md: still has the old CI wait %q", name, old)
 			}
@@ -375,9 +375,7 @@ func TestAdvisorRules(t *testing.T) {
 			"start that reply with `[advisor]`",
 			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
 			"A session with no advisor tool skips this rule.",
-			"> Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before you report done, always, when stuck, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop.\n",
 			"The brief passes the project's rule on, but a review subagent runs on `opus`, even where the project names `fable` for it.",
-			`Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say "Do not call the advisor."):`,
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -427,5 +425,30 @@ func TestSplitManager(t *testing.T) {
 	}
 	if !strings.HasPrefix(printed["dev-agents"], "---\nname: dev-agents\n") || strings.Contains(printed["dev-agents"], "**You manage, the bosses work.**") {
 		t.Error("printed dev-agents: want its frontmatter and no manager section")
+	}
+}
+
+// The desktop app's workers get the rules from their brief, dev's from dev: the same words, but for the two addressed to
+// the boss in the brief rule.
+func TestWorkerRules(t *testing.T) {
+	review := strings.Replace(reviewRule, "in your final note.", "in your final note; you file each as a parked item.", 1)
+	review = strings.Replace(review, "Review stop:", "Review stop, also in that brief:", 1)
+	for _, want := range []string{
+		"Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):\n\n> " + networkRule + "\n",
+		"Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say \"Do not call the advisor.\"):\n\n> " + advisorRule + "\n",
+		"\nA brief for work with reviews says: " + review + "\n",
+	} {
+		if !strings.Contains(DesktopBoss, want) {
+			t.Errorf("desktop-boss/SKILL.md differs from the worker rules: missing %q", want)
+		}
+	}
+	other, claude := WorkerRules(false), WorkerRules(true)
+	if strings.Contains(other, "dvisor") || strings.Replace(claude, advisorRule+"\n\n", "", 1) != other {
+		t.Errorf("only a Claude worker gets the advisor rule:\n%s", other)
+	}
+	for _, want := range []string{workerHead, networkRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
+		if strings.Count(claude, want) != 1 {
+			t.Errorf("WorkerRules: want %q once", want)
+		}
 	}
 }

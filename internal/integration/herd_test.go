@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,8 +150,21 @@ func TestHerd(t *testing.T) {
 	_, errOut, status := devAgent(append(env, "TMUX_PANE="+coordinator), "", "start", "app", "--timeout", "30s")
 	check(t, "start from the coordinator", status+errOut, "0")
 	check(t, "started by the boss, by name", d.T("show-option", "-qv", "-t", "=app:", "@dev_started_by"), "boss-hq")
-	if args := agentArgs(t, d, "=app:1.2"); !strings.Contains(args, `pty-wrap --close-on-exit -- claude --settings {"remoteControlAtStartup":false}`) || strings.Contains(args, "--autocompact") {
+	if args := agentArgs(t, d, "=app:1.2"); !strings.Contains(args, "pty-wrap --close-on-exit -- claude --settings "+workerSettings()) || strings.Contains(args, "--autocompact") {
 		t.Errorf("worker's claude not started without Remote Control and the manager's window: %q", args)
+	}
+	// Its hooks bring it its standing rules, at its start and after a compaction; the coordinator's bring none
+	for pane, want := range map[string]int{d.T("display", "-t", "=app:1.2", "-p", "#{pane_id}"): 1, coordinator: 0} {
+		for _, source := range []string{"startup", "clear", "compact", "resume"} {
+			n := want
+			if source == "resume" {
+				n = 0
+			}
+			out, errOut, status := runDev(append(slices.Clone(env), "TMUX_PANE="+pane, "DEV_AGENT=claude"), `{"hook_event_name":"SessionStart","source":"`+source+`","session_id":"s1"}`, "state", "idle")
+			if status != "0" || strings.Count(out, "[dev] Standing rules for a worker") != n {
+				t.Errorf("%s of %s: exit %s %s, %q; want the standing rules %d times", source, pane, status, errOut, out, n)
+			}
+		}
 	}
 	_, errOut, status = devAgent(env, "", "prompt", "app", "--wait", "--timeout", "30s", "hello")
 	check(t, "prompt", status+errOut, "0")
@@ -177,7 +191,7 @@ func TestHerd(t *testing.T) {
 		"1 ❌ web was started by a coordinator outside tmux (--boss): leave it to that coordinator\n")
 	_, errOut, status = devAgent(append(env, "TMUX_PANE="+coordinator), "", "close", "web", "--boss", "boss-hq")
 	check(t, "not even with --boss", status+" "+errOut, "1 ❌ web was started by a coordinator outside tmux (--boss): leave it to that coordinator\n")
-	if args := agentArgs(t, d, "=web:1.2"); !strings.Contains(args, `pty-wrap --close-on-exit -- claude --settings {"remoteControlAtStartup":false}`) {
+	if args := agentArgs(t, d, "=web:1.2"); !strings.Contains(args, "pty-wrap --close-on-exit -- claude --settings "+workerSettings()) {
 		t.Errorf("--boss worker's claude not started without Remote Control: %q", args)
 	}
 	mine, errOut, status := devAgent(env, "", "list", "--mine", "--boss", "boss-hq")
