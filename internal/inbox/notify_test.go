@@ -178,7 +178,6 @@ func TestWatchUnansweredFallback(t *testing.T) {
 		})
 		calls := captureFallback(t, r)
 
-		// Before 3 minutes: no fallback notification.
 		if err := Watch(r.client, at(StuckDecision-time.Second), "%1"); err != nil {
 			t.Fatal(err)
 		}
@@ -186,7 +185,6 @@ func TestWatchUnansweredFallback(t *testing.T) {
 			t.Fatalf("before 3m: %+v, want none", *calls)
 		}
 
-		// At 3 minutes: exactly one fallback notification from boss-app.
 		if err := Watch(r.client, at(StuckDecision), "%1"); err != nil {
 			t.Fatal(err)
 		}
@@ -195,7 +193,6 @@ func TestWatchUnansweredFallback(t *testing.T) {
 			t.Fatalf("at 3m: %+v", *calls)
 		}
 
-		// Next round for the same prompt: no second notification.
 		if err := Watch(r.client, at(StuckDecision+time.Minute), "%1"); err != nil {
 			t.Fatal(err)
 		}
@@ -289,7 +286,6 @@ func TestWatchUnansweredFallback(t *testing.T) {
 		if len(*calls) != 0 {
 			t.Fatalf("at 3m from first (1m from second): %+v, want none", *calls)
 		}
-		// At 3m from the second prompt: notifies once for the second.
 		if err := Watch(r.client, at(2*time.Minute+StuckDecision), "%2"); err != nil {
 			t.Fatal(err)
 		}
@@ -346,6 +342,43 @@ func TestWatchUnansweredFallback(t *testing.T) {
 		t.Cleanup(func() { notifyUnanswered = prev })
 		if err := Watch(r.client, at(StuckDecision), "%2"); !errors.Is(err, boom) {
 			t.Errorf("Watch = %v, want %v", err, boom)
+		}
+	})
+}
+
+func TestNotifyHeld(t *testing.T) {
+	now := time.Unix(1700000180, 0)
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+	const since = "1700000000"
+	decision := Held{Pane: "%3", Since: since}
+	for _, tt := range []struct {
+		name   string
+		change func(p watchPane)
+		want   int
+	}{
+		{"still open, its boss gone", func(watchPane) {}, 1},
+		{"answered", func(p watchPane) { p["@agent_state"] = agent.Working }, 0},
+		{"a newer prompt has its own timer", func(p watchPane) { p["@agent_since"] = "1700000100" }, 0},
+		{"its agent exited", func(p watchPane) { p["pane_current_command"] = "zsh" }, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newWatchRig(t, []watchPane{makeWatchPane("app-w", "$2", "%3", "", "boss-app", agent.Waiting, agent.PermissionPrompt, since, "needs a decision: Allow Bash")})
+			calls := captureFallback(t, r)
+			tt.change(r.byID["%3"])
+			if err := NotifyHeld(r.client, clk, decision, ""); err != nil || len(*calls) != tt.want {
+				t.Errorf("NotifyHeld = %v, calls %+v; want %d", err, *calls, tt.want)
+			}
+			if tt.want == 1 && (*calls)[0].msg != "Unanswered (3m): Allow Bash" {
+				t.Errorf("text = %q", (*calls)[0].msg)
+			}
+		})
+	}
+	t.Run("pane closed", func(t *testing.T) {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			return "", &tmux.Error{Args: args, Stderr: "can't find pane: %3", Err: errors.New("exit status 1")}
+		})
+		if err := NotifyHeld(c, clk, decision, ""); err != nil {
+			t.Error(err)
 		}
 	})
 }

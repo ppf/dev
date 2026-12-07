@@ -5,11 +5,15 @@ package notify
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/sidebar"
@@ -20,9 +24,16 @@ import (
 // so the boss watch loop's unanswered fallback notifies at most once across rounds and dev restarts.
 const OptNotifiedSince = "@dev_notify_since"
 
+// AnswerLimit is how long a held back prompt or failure waits for the boss above before its own session notifies.
+const AnswerLimit = 3 * time.Minute
+
+// UnansweredCmd is the hidden dev command a held back notification's timer runs.
+const UnansweredCmd = "notify-unanswered"
+
 // event is the part of a Claude, Codex, Grok or agy hook's stdin that notifications use.
 type event struct {
 	Name      string          `json:"hook_event_name"`
+	Type      string          `json:"notification_type"`
 	Title     string          `json:"title"`
 	Message   string          `json:"message"`
 	Error     string          `json:"error"`
@@ -76,12 +87,13 @@ type paneView struct {
 	StartedBy    string `tmux:"@dev_started_by"`
 	Outside      string `tmux:"@dev_started_outside"`
 	Since        string `tmux:"@agent_since"`
-	NotifySince  string `tmux:"@dev_notify_since"`
 	WindowActive bool   `tmux:"window_active"`
 	PaneActive   bool   `tmux:"pane_active"`
 	Zoomed       bool   `tmux:"window_zoomed_flag"`
 	Socket       string `tmux:"socket_path"`
 	ServerPID    string `tmux:"pid"`
+	Prompts      string `tmux:"@agent_prompts"`
+	Conversation string `tmux:"@agent_session"`
 }
 
 type parentPane struct {
@@ -154,9 +166,33 @@ func parentRuns(c *tmux.Client, p paneView) (bool, error) {
 	return ok, nil
 }
 
+// hold reports p's event e left to the running boss above, with a timer set to check on it after AnswerLimit. An
+// error means not held: a double notification is better than none.
+func hold(c *tmux.Client, pane string, p paneView, e event, n note, bundleID string) (bool, error) {
+	runs, err := parentRuns(c, p)
+	if !runs || err != nil {
+		return false, err
+	}
+	if e.Type == agent.IdlePrompt {
+		return true, nil // a finished turn's reminder: nothing to answer
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false, fmt.Errorf("notify: %w", err)
+	}
+	words := []string{"env", "PATH=" + os.Getenv("PATH"), "TMUX=" + p.Socket + "," + p.ServerPID + ",0", "__CFBundleIdentifier=" + bundleID,
+		exe, UnansweredCmd, "--prompts=" + p.Prompts, "--session=" + p.Conversation}
+	if e.Name == "StopFailure" {
+		words = append(words, "--failed="+n.Message)
+	}
+	// A timer of the tmux server: it outlives the boss above, its watch loop and this dev. Its output would open over the pane
+	job := tmux.ShellJoin(append(words, pane, p.Since)...) + " >/dev/null 2>&1 || :"
+	_, err = c.Run("run-shell", "-b", "-d", strconv.Itoa(int(AnswerLimit/time.Second)), "-t", pane, strings.ReplaceAll(job, "#", "##"))
+	return err == nil, err
+}
+
 // Run notifies for the Claude, Codex, Grok or agy hook event in input; bundleID is the click's fallback for @dev_notify_activate.
-// Events in a session whose news goes to a running boss or manager are skipped; the boss's watch loop
-// sends the fallback notification (Unanswered) if a decision stays open past the unanswered limit.
+// An event in a session whose news goes to a running boss or manager is held back (hold).
 func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	// A field of the wrong type only matters to events that notify; Unmarshal still fills the rest.
 	var e event
@@ -172,36 +208,61 @@ func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
-	args, since, ok, err := buildArgs(c, pane, n, tmuxBin, bundleID, true, "")
+	var holdErr error
+	args, since, ok, err := buildArgs(c, pane, n, tmuxBin, bundleID, func(p paneView) (held bool) {
+		held, holdErr = hold(c, pane, p, e, n, bundleID)
+		return held
+	})
 	if err != nil || !ok {
-		return err
+		return errors.Join(holdErr, err)
 	}
 	if err := send(args); err != nil {
-		return err
+		return errors.Join(holdErr, err)
 	}
 	if e.Name == "StopFailure" {
-		return nil
+		return holdErr
 	}
-	return markNotified(c, pane, since)
+	return errors.Join(holdErr, markNotified(c, pane, since))
 }
 
-// Unanswered sends the fallback notification for a decision on pane that stayed open past the unanswered
-// limit despite a running parent boss, at most once per stretch (since, @agent_since). It skips when
-// @dev_notify is off, the pane is in view, the pane moved on, or OptNotifiedSince already holds since.
+// Unanswered sends the fallback notification for the decision open on pane since since (@agent_since), at most once
+// (OptNotifiedSince); none when @dev_notify is off, the pane is in view or it moved on.
 func Unanswered(c *tmux.Client, pane, since, message, bundleID string) error {
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
 	n := note{Subtitle: "Needs input", Message: cmp.Or(clean(message), "Needs input"), Sound: true}
-	args, _, ok, err := buildArgs(c, pane, n, tmuxBin, bundleID, false, since)
+	args, _, ok, err := buildArgs(c, pane, n, tmuxBin, bundleID, nil)
 	if err != nil || !ok {
 		return err
 	}
-	if err := send(args); err != nil {
+	// Claimed in one tmux command: the timer and the watch loops may come at once
+	out, err := c.Run("if-shell", "-F", "-t", pane,
+		"#{&&:#{==:#{@agent_state},"+agent.Waiting+"},#{&&:#{==:#{@agent_since},"+since+"},#{!=:#{"+OptNotifiedSince+"},"+since+"}}}",
+		"set-option -p -t "+pane+" "+OptNotifiedSince+" "+since+" ; display-message -p claimed")
+	if err != nil || strings.TrimSpace(out) != "claimed" {
 		return err
 	}
-	return markNotified(c, pane, since)
+	if err := send(args); err != nil {
+		// Given back: the next watch round tries again
+		_, uerr := c.Run("set-option", "-pu", "-t", pane, OptNotifiedSince)
+		return errors.Join(err, uerr)
+	}
+	return nil
+}
+
+// Failed sends the fallback notification for a failure on pane that was held back.
+func Failed(c *tmux.Client, pane, message, bundleID string) error {
+	tmuxBin, err := exec.LookPath("tmux")
+	if err != nil {
+		return fmt.Errorf("notify: %w", err)
+	}
+	args, _, ok, err := buildArgs(c, pane, note{Subtitle: "Failed", Message: cmp.Or(clean(message), "Stopped on an error")}, tmuxBin, bundleID, nil)
+	if err != nil || !ok {
+		return err
+	}
+	return send(args)
 }
 
 func markNotified(c *tmux.Client, pane, since string) error {
@@ -215,10 +276,9 @@ func markNotified(c *tmux.Client, pane, since string) error {
 }
 
 // buildArgs returns the terminal-notifier arguments for n on pane (and its @agent_since), or ok=false when
-// @dev_notify is off, the pane is in view, onlySince no longer matches or was already notified, or
-// checkParent finds a running parent boss. A click runs tmuxBin to switch to the pane and raises the app
-// @dev_notify_activate names, else bundleID, if any.
-func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, checkParent bool, onlySince string) (args []string, since string, ok bool, err error) {
+// @dev_notify is off, held (nil: never) takes it, or the pane is in view. A click runs tmuxBin to switch to the pane and
+// raises the app @dev_notify_activate names, else bundleID, if any.
+func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, held func(paneView) bool) (args []string, since string, ok bool, err error) {
 	out, err := c.Run("display", "-p", "-t", pane, tmux.Format[paneView](), ";", "list-clients", "-F", tmux.Format[clientView]())
 	if err != nil {
 		return nil, "", false, err
@@ -240,17 +300,9 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, ch
 	default:
 		return nil, "", false, fmt.Errorf("notify: @dev_notify is %q, want on or off", p.Notify)
 	}
-	if visible(p, clients) {
+	// Held before the view check: the user may look away from an open prompt
+	if held != nil && held(p) || visible(p, clients) {
 		return nil, "", false, nil
-	}
-	if onlySince != "" && (p.Since != onlySince || p.NotifySince == onlySince) {
-		return nil, "", false, nil
-	}
-	if checkParent {
-		runs, err := parentRuns(c, p)
-		if err != nil || runs {
-			return nil, "", false, err
-		}
 	}
 	args = []string{"-title", clean(p.Session), "-subtitle", n.Subtitle, "-message", n.Message, "-group", "dev-" + p.ServerPID + "-" + pane,
 		"-execute", tmux.ShellJoin(tmuxBin, "-S", p.Socket, "switch-client", "-t", pane)}

@@ -69,6 +69,22 @@ func (r *notifyRig) state(t *testing.T, pane, state, stdin, bin string) string {
 	return string(out)
 }
 
+// session starts a session with a working agent, a boss when boss is set, under the session by if any; returns its pane.
+func (r *notifyRig) session(t *testing.T, name, by string, boss bool) string {
+	t.Helper()
+	r.s.T("new-session", "-d", "-s", name, "sleep 600")
+	if boss {
+		r.s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
+	}
+	if by != "" {
+		r.s.T("set-option", "-t", "="+name+":", "@dev_started_by", by)
+	}
+	p := r.s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
+	r.state(t, p, "idle", sessionStart, "")
+	r.state(t, p, "working", promptSubmit, "")
+	return p
+}
+
 // notes waits until n notifications were logged and returns them; more than n already logged fails the test.
 func (r *notifyRig) notes(t *testing.T, n int) [][]string {
 	t.Helper()
@@ -98,6 +114,10 @@ const (
 	needsInput = `{"hook_event_name":"Notification","title":"Permission needed","message":"Claude needs your permission to use Bash"}`
 	stopped    = `{"hook_event_name":"Stop","last_assistant_message":"All tests pass."}`
 	failed     = `{"hook_event_name":"StopFailure","error":"rate_limit"}`
+
+	sessionStart = `{"hook_event_name":"SessionStart"}`
+	promptSubmit = `{"hook_event_name":"UserPromptSubmit"}`
+	permPrompt   = `{"hook_event_name":"Notification","notification_type":"permission_prompt","title":"Permission needed","message":"Claude needs your permission to use Bash"}`
 )
 
 // A pane no client shows notifies; non-notifying events and @dev_notify off don't, each followed by a
@@ -207,39 +227,16 @@ func TestNotifyClickSwitches(t *testing.T) {
 	check(t, "window and pane selected", d.T("display", "-t", "=agents:", "-p", "#{window_index}/#{pane_id}"), "1/"+target)
 }
 
-// Notifications go only from sessions without a running parent boss: manager and parentless boss notify;
-// a boss under a running manager and a worker two levels down send none (prompts and failures alike);
-// when the session above is closed, crashed or has its inbox off, the session below notifies; a worker
-// whose running boss is itself under a closed manager still sends none (its boss notifies).
+// Only a session with no running boss directly above it notifies; one closed, crashed or with its inbox off does not count.
 func TestNotifyParentHierarchy(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	s := newServer(t, "set -g base-index 1\n", "XDG_STATE_HOME="+stateDir)
 	r := newNotifyRig(t, s)
 
-	const (
-		sessionStart = `{"hook_event_name":"SessionStart"}`
-		promptSubmit = `{"hook_event_name":"UserPromptSubmit"}`
-		permPrompt   = `{"hook_event_name":"Notification","notification_type":"permission_prompt","title":"Permission needed","message":"Claude needs your permission to use Bash"}`
-	)
-	makeSession := func(name, by string, boss bool) string {
-		t.Helper()
-		s.T("new-session", "-d", "-s", name, "sleep 600")
-		if boss {
-			s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
-		}
-		if by != "" {
-			s.T("set-option", "-t", "="+name+":", "@dev_started_by", by)
-		}
-		p := s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
-		r.state(t, p, "idle", sessionStart, "")
-		r.state(t, p, "working", promptSubmit, "")
-		return p
-	}
-
-	mgr := makeSession("manager", "", true)
-	app := makeSession("boss-app", "manager", true)
-	solo := makeSession("boss-solo", "", true)
-	w := makeSession("app-w", "boss-app", false)
+	mgr := r.session(t, "manager", "", true)
+	app := r.session(t, "boss-app", "manager", true)
+	solo := r.session(t, "boss-solo", "", true)
+	w := r.session(t, "app-w", "boss-app", false)
 
 	// Under a running parent: boss-app and two-level worker app-w send nothing (prompt or failure).
 	r.state(t, app, "waiting", permPrompt, "")
@@ -263,8 +260,8 @@ func TestNotifyParentHierarchy(t *testing.T) {
 	s.T("set-option", "-u", "-t", "=manager:", inbox.OptOff)
 
 	// Parent crashed (remain-on-exit leaves pane_dead=1): child notifies.
-	deadBoss := makeSession("boss-dead", "", true)
-	deadChild := makeSession("dead-w", "boss-dead", false)
+	deadBoss := r.session(t, "boss-dead", "", true)
+	deadChild := r.session(t, "dead-w", "boss-dead", false)
 	s.T("set-option", "-p", "-t", deadBoss, "remain-on-exit", "on")
 	s.T("respawn-pane", "-k", "-t", deadBoss, "true")
 	waitFor(t, "parent pane dead", func() bool { return s.T("display", "-t", deadBoss, "-p", "#{pane_dead}") == "1" })
@@ -280,9 +277,7 @@ func TestNotifyParentHierarchy(t *testing.T) {
 	check(t, "manager closed: boss-app notifies, app-w stays silent", arg(notes[4], "-title"), "boss-app")
 }
 
-// A suppressed decision prompt that stays open for StuckDecision (3m) notifies once from its own session
-// via the parent's watch loop; answered before 3m sends none; a dev restart does not send a second one;
-// a new prompt right after gets its own 3m fallback.
+// A held back prompt open for StuckDecision notifies once from its own session, via the watch loop of the boss above.
 func TestNotifyUnansweredFallback(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -291,32 +286,11 @@ func TestNotifyUnansweredFallback(t *testing.T) {
 	t.Setenv("PATH", r.bin+":/usr/bin:/bin")
 	t.Setenv("__CFBundleIdentifier", "com.test.term")
 
-	const (
-		sessionStart = `{"hook_event_name":"SessionStart"}`
-		promptSubmit = `{"hook_event_name":"UserPromptSubmit"}`
-		permPrompt   = `{"hook_event_name":"Notification","notification_type":"permission_prompt","title":"Permission needed","message":"Claude needs your permission to use Bash"}`
-	)
-	makeSession := func(name, by string, boss bool) string {
-		t.Helper()
-		s.T("new-session", "-d", "-s", name, "sleep 600")
-		if boss {
-			s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
-		}
-		if by != "" {
-			s.T("set-option", "-t", "="+name+":", "@dev_started_by", by)
-		}
-		p := s.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
-		r.state(t, p, "idle", sessionStart, "")
-		r.state(t, p, "working", promptSubmit, "")
-		return p
-	}
+	mgr := r.session(t, "manager", "", true)
+	app := r.session(t, "boss-app", "manager", true)
+	w := r.session(t, "app-w", "boss-app", false)
+	w2 := r.session(t, "app-w2", "boss-app", false)
 
-	mgr := makeSession("manager", "", true)
-	app := makeSession("boss-app", "manager", true)
-	w := makeSession("app-w", "boss-app", false)
-	w2 := makeSession("app-w2", "boss-app", false)
-
-	// All prompts suppressed initially under running parents.
 	r.state(t, app, "waiting", permPrompt, "")
 	r.state(t, w, "waiting", permPrompt, "")
 	r.state(t, w2, "waiting", permPrompt, "")
@@ -340,7 +314,6 @@ func TestNotifyUnansweredFallback(t *testing.T) {
 	wStart := sinceSec(w)
 	w2Start := sinceSec(w2)
 
-	// Before 3 minutes: nothing notifies.
 	watchAt(mgr, appStart.Add(inbox.StuckDecision-time.Second))
 	watchAt(app, wStart.Add(inbox.StuckDecision-time.Second))
 
@@ -373,4 +346,63 @@ func TestNotifyUnansweredFallback(t *testing.T) {
 	watchAt(mgr, newStart.Add(inbox.StuckDecision))
 	notes = r.notes(t, 3)
 	check(t, "second prompt fallback from boss-app", arg(notes[2], "-title"), "boss-app")
+}
+
+// The timer of a held back notification (dev notify-unanswered) notifies with the boss above gone and no watch loop
+// running: once for a prompt however many come at once, and for a failure nobody prompted since.
+func TestNotifyHeldTimer(t *testing.T) {
+	s := newServer(t, "set -g base-index 1\n")
+	r := newNotifyRig(t, s)
+	s.T("new-session", "-d", "-s", "boss-app", "sleep 600")
+	s.T("set-option", "-t", "=boss-app:", "@dev_herd", "1")
+	s.T("new-session", "-d", "-s", "app-w", "sleep 600")
+	s.T("set-option", "-t", "=app-w:", "@dev_started_by", "boss-app")
+	boss, w := s.T("display", "-t", "=boss-app:", "-p", "#{pane_id}"), s.T("display", "-t", "=app-w:", "-p", "#{pane_id}")
+	r.state(t, boss, "idle", sessionStart, "")
+	r.state(t, w, "working", promptSubmit, "")
+
+	opt := func(name string) string { return s.T("display", "-t", w, "-p", "#{"+name+"}") }
+	timer := func(args ...string) *exec.Cmd {
+		cmd := exec.Command(devBin, append([]string{"notify-unanswered", "--prompts=" + opt("@agent_prompts"), "--session=" + opt("@agent_session")}, args...)...)
+		cmd.Env = r.s.scriptEnv("PATH=" + r.bin + ":/usr/bin:/bin")
+		return cmd
+	}
+	run := func(cmds ...*exec.Cmd) {
+		t.Helper()
+		for _, c := range cmds {
+			if err := c.Start(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, c := range cmds {
+			if err := c.Wait(); err != nil {
+				t.Fatalf("❌ dev notify-unanswered: %v", err)
+			}
+		}
+	}
+
+	r.state(t, w, "waiting", `{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission"}`, "")
+	s.T("kill-session", "-t", "=boss-app:")
+	since := opt("@agent_since")
+	var at []*exec.Cmd
+	for range 5 {
+		at = append(at, timer(w, since))
+	}
+	run(at...)
+	check(t, "the prompt's one note", arg(r.notes(t, 1)[0], "-title"), "app-w")
+
+	// Answered, then failed: a prompt since the failure keeps its timer silent
+	r.state(t, w, "working", promptSubmit, "")
+	run(timer(w, since))
+	s.T("new-session", "-d", "-s", "boss-app", "sleep 600")
+	s.T("set-option", "-t", "=boss-app:", "@dev_herd", "1")
+	r.state(t, s.T("display", "-t", "=boss-app:", "-p", "#{pane_id}"), "idle", sessionStart, "")
+	r.state(t, w, "idle", `{"hook_event_name":"StopFailure","error":"server_error"}`, "")
+	old := timer("--failed=old", w, opt("@agent_since"))
+	r.state(t, w, "working", promptSubmit, "")
+	r.state(t, w, "idle", `{"hook_event_name":"StopFailure","error":"server_error"}`, "")
+	run(old)
+	run(timer("--failed=server_error", w, opt("@agent_since")))
+	notes := r.notes(t, 2)
+	check(t, "the standing failure's note", arg(notes[1], "-subtitle")+": "+arg(notes[1], "-message"), "Failed: server_error")
 }

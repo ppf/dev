@@ -70,8 +70,8 @@ func fakeTmux(pane paneView, clients ...clientView) (*tmux.Client, *[]string) {
 	return tmux.NewFake(func(args []string) (string, error) {
 		got = args
 		out := tmux.FormatRow(pane.Notify, pane.Activate, b(pane.FocusEvents), pane.Session, pane.SessionID,
-			pane.StartedBy, pane.Outside, pane.Since, pane.NotifySince, b(pane.WindowActive),
-			b(pane.PaneActive), b(pane.Zoomed), pane.Socket, pane.ServerPID)
+			pane.StartedBy, pane.Outside, pane.Since, b(pane.WindowActive),
+			b(pane.PaneActive), b(pane.Zoomed), pane.Socket, pane.ServerPID, pane.Prompts, pane.Conversation)
 		for _, c := range clients {
 			out += tmux.FormatRow(c.Session, c.Flags)
 		}
@@ -107,7 +107,7 @@ func TestBuildArgsVisibility(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, _ := fakeTmux(tt.pane, tt.clients...)
-			_, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", true, "")
+			_, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", nil)
 			if err != nil || ok != tt.ok {
 				t.Errorf("buildArgs ok = %v, %v; want %v", ok, err, tt.ok)
 			}
@@ -117,7 +117,7 @@ func TestBuildArgsVisibility(t *testing.T) {
 
 func TestBuildArgsBadNotifyValue(t *testing.T) {
 	c, _ := fakeTmux(paneView{Notify: "0", Session: "web"})
-	if _, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", true, ""); ok || err == nil || !strings.Contains(err.Error(), `@dev_notify is "0", want on or off`) {
+	if _, _, ok, err := buildArgs(c, "%3", failed, "/bin/tmux", "", nil); ok || err == nil || !strings.Contains(err.Error(), `@dev_notify is "0", want on or off`) {
 		t.Errorf("buildArgs = %v, %v; want the @dev_notify error", ok, err)
 	}
 }
@@ -125,7 +125,7 @@ func TestBuildArgsBadNotifyValue(t *testing.T) {
 func TestBuildArgsContent(t *testing.T) {
 	pane := paneView{Session: "web", Socket: "/tmp/tmux 1/it's", ServerPID: "42"}
 	c, query := fakeTmux(pane)
-	args, _, ok, err := buildArgs(c, "%3", note{Subtitle: "Needs input", Message: "Needs Bash", Sound: true}, "/opt/bin/tmux", "com.mitchellh.ghostty", true, "")
+	args, _, ok, err := buildArgs(c, "%3", note{Subtitle: "Needs input", Message: "Needs Bash", Sound: true}, "/opt/bin/tmux", "com.mitchellh.ghostty", nil)
 	if err != nil || !ok {
 		t.Fatalf("buildArgs = %v, %v", ok, err)
 	}
@@ -141,14 +141,14 @@ func TestBuildArgsContent(t *testing.T) {
 
 	pane.Activate = "com.example.term"
 	c, _ = fakeTmux(pane)
-	args, _, _, _ = buildArgs(c, "%3", failed, "/opt/bin/tmux", "com.mitchellh.ghostty", true, "")
+	args, _, _, _ = buildArgs(c, "%3", failed, "/opt/bin/tmux", "com.mitchellh.ghostty", nil)
 	if i := slices.Index(args, "-activate"); i < 0 || args[i+1] != "com.example.term" || slices.Contains(args, "-sound") {
 		t.Errorf("@dev_notify_activate override, no sound without Sound: %q", args)
 	}
 
 	pane.Activate = ""
 	c, _ = fakeTmux(pane)
-	if args, _, _, _ = buildArgs(c, "%3", failed, "/opt/bin/tmux", "", true, ""); slices.Contains(args, "-activate") {
+	if args, _, _, _ = buildArgs(c, "%3", failed, "/opt/bin/tmux", "", nil); slices.Contains(args, "-activate") {
 		t.Errorf("no app to activate: %q", args)
 	}
 }
@@ -156,7 +156,7 @@ func TestBuildArgsContent(t *testing.T) {
 func TestBuildArgsTmuxError(t *testing.T) {
 	boom := errors.New("can't find pane")
 	c := tmux.NewFake(func([]string) (string, error) { return "", boom })
-	if _, _, ok, err := buildArgs(c, "%3", failed, "tmux", "", true, ""); ok || !errors.Is(err, boom) {
+	if _, _, ok, err := buildArgs(c, "%3", failed, "tmux", "", nil); ok || !errors.Is(err, boom) {
 		t.Errorf("buildArgs = %v, %v; want %v", ok, err, boom)
 	}
 }
@@ -270,14 +270,7 @@ func fakeCluster(panes []fakePane, clients ...clientView) (*tmux.Client, map[str
 			fmtStr := args[5]
 			var out string
 			for _, p := range panes {
-				match := false
-				if strings.HasPrefix(target, "$") {
-					match = p["session_id"] == target
-				} else {
-					name := strings.TrimSuffix(strings.TrimPrefix(target, "="), ":")
-					match = p["session_name"] == name
-				}
-				if match {
+				if p["session_id"] == target || tmux.SessionTarget(p["session_name"]) == target {
 					out += expand(fmtStr, p)
 				}
 			}
@@ -285,7 +278,24 @@ func fakeCluster(panes []fakePane, clients ...clientView) (*tmux.Client, map[str
 				return "", &tmux.Error{Args: args, Stderr: "can't find session: " + target, Err: errors.New("exit status 1")}
 			}
 			return out, nil
+		case "run-shell":
+			// run-shell -b -d <seconds> -t <pane> <job>
+			byID[args[5]]["timer"] = args[3] + " " + args[6]
+			return "", nil
+		case "if-shell":
+			// if-shell -F -t <pane> <claim condition> <claim>
+			p := byID[args[3]]
+			since := strings.Fields(args[5])[5]
+			if p["@agent_state"] != "waiting" || p["@agent_since"] != since || p[OptNotifiedSince] == since {
+				return "", nil
+			}
+			p[OptNotifiedSince] = since
+			return "claimed\n", nil
 		case "set-option":
+			if args[1] == "-pu" {
+				delete(byID[args[3]], args[4])
+				return "", nil
+			}
 			// set-option -p -t <pane> <opt> <val>
 			p, ok := byID[args[3]]
 			if !ok {
@@ -314,6 +324,11 @@ func makePane(session, sid, pid, cmd, stateCmd, herd, startedBy string) fakePane
 		"socket_path":          "/tmp/tmux-1/s",
 		"pid":                  "42",
 	}
+}
+
+func (p fakePane) with(key, val string) fakePane {
+	p[key] = val
+	return p
 }
 
 func TestRunParentSuppression(t *testing.T) {
@@ -380,11 +395,7 @@ func TestRunParentSuppression(t *testing.T) {
 		{
 			name: "parent crashed (pane_dead=1): session below notifies",
 			panes: []fakePane{
-				func() fakePane {
-					p := makePane("manager", "$0", "%1", "claude", "claude", "1", "")
-					p["pane_dead"] = "1"
-					return p
-				}(),
+				makePane("manager", "$0", "%1", "claude", "claude", "1", "").with("pane_dead", "1"),
 				makePane("boss-app", "$1", "%2", "claude", "claude", "1", "manager"),
 			},
 			pane: "%2", event: prompt, want: true,
@@ -400,11 +411,7 @@ func TestRunParentSuppression(t *testing.T) {
 		{
 			name: "parent has inbox off: session below notifies",
 			panes: []fakePane{
-				func() fakePane {
-					p := makePane("manager", "$0", "%1", "claude", "claude", "1", "")
-					p["@dev_boss_inbox"] = "off"
-					return p
-				}(),
+				makePane("manager", "$0", "%1", "claude", "claude", "1", "").with("@dev_boss_inbox", "off"),
 				makePane("boss-app", "$1", "%2", "claude", "claude", "1", "manager"),
 			},
 			pane: "%2", event: prompt, want: true,
@@ -437,11 +444,7 @@ func TestRunParentSuppression(t *testing.T) {
 			name: "worker started outside tmux (--boss) notifies",
 			panes: []fakePane{
 				makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""),
-				func() fakePane {
-					p := makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")
-					p["@dev_started_outside"] = "1"
-					return p
-				}(),
+				makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app").with("@dev_started_outside", "1"),
 			},
 			pane: "%3", event: prompt, want: true,
 		},
@@ -489,6 +492,9 @@ func TestRunParentSuppression(t *testing.T) {
 			if len(*sent) != wantCount {
 				t.Fatalf("sent %d notifications %q, want %d", len(*sent), *sent, wantCount)
 			}
+			if got := byID[tt.pane]["timer"] != ""; got == tt.want {
+				t.Errorf("timer set = %v, want it exactly when held back", got)
+			}
 			// Decision notifications record @dev_notify_since; failures and suppressed events do not.
 			wantMark := ""
 			if tt.want && !strings.Contains(tt.event, "StopFailure") {
@@ -506,15 +512,15 @@ func TestRunParentQueryError(t *testing.T) {
 	boom := errors.New("server dead")
 	c := tmux.NewFake(func(args []string) (string, error) {
 		if args[0] == "display" {
-			return tmux.FormatRow("", "", "0", "boss-app", "$1", "manager", "", "1000", "", "0", "0", "0", "/tmp/s", "42"), nil
+			return tmux.FormatRow("", "", "0", "boss-app", "$1", "manager", "", "1000", "0", "0", "0", "/tmp/s", "42", "", ""), nil
 		}
 		return "", boom
 	})
 	if err := Run(c, "%2", []byte(`{"hook_event_name":"Notification","message":"hi"}`), ""); !errors.Is(err, boom) {
 		t.Errorf("Run = %v, want %v", err, boom)
 	}
-	if len(*sent) != 0 {
-		t.Errorf("sent = %q, want none on parent query error", *sent)
+	if len(*sent) != 1 {
+		t.Errorf("sent = %q, want one: an unknown parent mustn't silence it", *sent)
 	}
 }
 
@@ -527,7 +533,6 @@ func TestUnanswered(t *testing.T) {
 		}
 		c, byID := fakeCluster(panes)
 
-		// Suppressed on initial hook while manager runs.
 		if err := Run(c, "%2", []byte(`{"hook_event_name":"Notification","message":"Allow Bash?"}`), "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
@@ -535,7 +540,6 @@ func TestUnanswered(t *testing.T) {
 			t.Fatalf("initial Run notified %d times, want 0", len(*sent))
 		}
 
-		// 3-minute fallback notifies once and stamps @dev_notify_since.
 		if err := Unanswered(c, "%2", "1000", "Unanswered (3m): Allow Bash?", "com.test.term"); err != nil {
 			t.Fatal(err)
 		}
@@ -643,5 +647,54 @@ func TestStartNotifierStub(t *testing.T) {
 	notes := waitNotes(1)
 	if argVal(notes[0], "-title") != "manager" || argVal(notes[0], "-message") != "Allow Bash?" {
 		t.Errorf("stub got %q", notes[0])
+	}
+}
+
+func TestRunHoldsWithTimer(t *testing.T) {
+	cluster := func() (*tmux.Client, map[string]fakePane) {
+		w := makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")
+		w["@agent_prompts"], w["@agent_session"] = "7", "s-1"
+		// In view: held all the same, as the user may look away
+		w["focus-events"], w["window_active"], w["pane_active"] = "1", "1", "1"
+		return fakeCluster([]fakePane{makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""), w}, clientView{Session: "app-w", Flags: "focused"})
+	}
+	for _, tt := range []struct {
+		event string
+		want  []string // in the timer's job; none: no timer
+	}{
+		{`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"hi"}`,
+			[]string{"180 ", "'" + UnansweredCmd + "'", "'--prompts=7' '--session=s-1' '%3' '1000'", "'TMUX=/tmp/tmux-1/s,42,0'"}},
+		{`{"hook_event_name":"StopFailure","error":"it's #1"}`, []string{`'--failed=it'"'"'s ##1' '%3' '1000'`}},
+		{`{"hook_event_name":"Notification","notification_type":"idle_prompt","message":"hi"}`, nil},
+	} {
+		sent := captureSend(t)
+		c, byID := cluster()
+		if err := Run(c, "%3", []byte(tt.event), ""); err != nil {
+			t.Fatal(err)
+		}
+		job := byID["%3"]["timer"]
+		if len(*sent) != 0 || (job != "") != (tt.want != nil) {
+			t.Errorf("%s: sent %q, timer %q", tt.event, *sent, job)
+		}
+		for _, w := range tt.want {
+			if !strings.Contains(job, w) {
+				t.Errorf("%s: timer %q lacks %q", tt.event, job, w)
+			}
+		}
+	}
+}
+
+func TestRunTimerFailsNotifies(t *testing.T) {
+	sent := captureSend(t)
+	inner, _ := fakeCluster([]fakePane{makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""), makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")})
+	boom := errors.New("no timer")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "run-shell" {
+			return "", boom
+		}
+		return inner.Run(args...)
+	})
+	if err := Run(c, "%3", []byte(`{"hook_event_name":"Notification","message":"hi"}`), ""); !errors.Is(err, boom) || len(*sent) != 1 {
+		t.Errorf("Run = %v, sent %q; want the error and one notification", err, *sent)
 	}
 }

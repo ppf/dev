@@ -31,7 +31,7 @@ const (
 	// call) and no change on its screen.
 	StuckWorking = 15 * time.Minute
 	// StuckDecision is how long a decision waits unanswered.
-	StuckDecision = 3 * time.Minute
+	StuckDecision = notify.AnswerLimit
 	// StuckIdlePR is how long a worker sits idle before its open PR is checked for merge conflicts and CI.
 	StuckIdlePR = 15 * time.Minute
 	// AskAgain is when an unanswered question is first repeated, after it was asked; then at 2×, 4×, … AskAgain.
@@ -862,8 +862,7 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note)
 // notifyUnanswered sends the 3-minute fallback Mac notification for an unanswered decision; tests replace it.
 var notifyUnanswered = notify.Unanswered
 
-// notifyStuckDecisions notifies once per stretch for each worker whose decision stayed open StuckDecision
-// despite a running parent boss, skipping stretches already notified (@dev_notify_since).
+// notifyStuckDecisions notifies, once per stretch (@dev_notify_since), for each worker whose decision stayed open StuckDecision.
 func notifyStuckDecisions(c *tmux.Client, sights []sight, now time.Time) error {
 	bundleID := os.Getenv("__CFBundleIdentifier")
 	var errs []error
@@ -875,13 +874,54 @@ func notifyStuckDecisions(c *tmux.Client, sights []sight, now time.Time) error {
 		if held < StuckDecision {
 			continue
 		}
-		msg := "Waiting on a decision for " + Span(held) + ", unanswered"
-		if detail, ok := strings.CutPrefix(w.Note, Decision+": "); ok && detail != "" {
-			msg = "Unanswered (" + Span(held) + "): " + detail
-		}
-		if err := notifyUnanswered(c, w.Pane, w.Since, msg, bundleID); err != nil && !strings.Contains(err.Error(), "can't find pane") {
+		if err := notifyUnanswered(c, w.Pane, w.Since, unansweredText(w.Note, held), bundleID); err != nil && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// unansweredText is the fallback notification of a decision open for held, with what it asks when note (OptNote) has it.
+func unansweredText(note string, held time.Duration) string {
+	if detail, ok := strings.CutPrefix(note, Decision+": "); ok && detail != "" {
+		return "Unanswered (" + Span(held) + "): " + detail
+	}
+	return "Waiting on a decision for " + Span(held) + ", unanswered"
+}
+
+// Held is a notification notify.Run held back for the boss above, as its timer gives it back.
+type Held struct {
+	Pane, Since      string
+	Failed           string // a failure's text, "" for a decision
+	Prompts, Session string // @agent_prompts and @agent_session then
+}
+
+// NotifyHeld sends h's fallback notification when the user is still needed: its decision is open, or its failure had
+// no prompt since and dev won't resume it.
+func NotifyHeld(c *tmux.Client, clk control.Clock, h Held, bundleID string) error {
+	st, err := control.ReadChecked(c, h.Pane)
+	if err != nil && strings.Contains(err.Error(), "can't find pane") {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	now := clk.Now()
+	if h.Failed != "" {
+		if !resting(st.Trusted(), st.WaitingFor) || st.Prompts != h.Prompts || st.Session != h.Session {
+			return nil
+		}
+		if ahead, err := resumeAhead(c, h.Pane, now); ahead || err != nil {
+			return err
+		}
+		return notify.Failed(c, h.Pane, h.Failed, bundleID)
+	}
+	if !agent.Deciding(st.Trusted(), st.WaitingFor) || st.Since != h.Since {
+		return nil
+	}
+	note, err := c.Run("show-options", "-pqv", "-t", h.Pane, OptNote)
+	if err != nil {
+		return err
+	}
+	return notifyUnanswered(c, h.Pane, h.Since, unansweredText(strings.TrimSpace(note), now.Sub(time.Unix(unix(h.Since), 0))), bundleID)
 }
