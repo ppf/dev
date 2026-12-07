@@ -7,8 +7,48 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 )
+
+const MessagePeer = "bot:openbot-manager"
+
+type MessageData struct {
+	ID        string `json:"id"`
+	Thread    string `json:"thread"`
+	ReplyTo   string `json:"reply_to,omitempty"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Text      string `json:"text"`
+	FYI       bool   `json:"fyi"`
+	Done      bool   `json:"done"`
+	RequestID string `json:"request_id"`
+	UserQuote string `json:"user_quote,omitempty"`
+}
+
+func MessageNumber(id string) int {
+	digits, ok := strings.CutPrefix(id, "m")
+	n, err := strconv.Atoi(digits)
+	if !ok || err != nil || n <= 0 || strconv.Itoa(n) != digits {
+		return 0
+	}
+	return n
+}
+
+func validMessageEvent(e Event) bool {
+	var m MessageData
+	if e.Type != "message" || json.Unmarshal(e.Data, &m) != nil || MessageNumber(m.ID) == 0 ||
+		MessageNumber(m.Thread) == 0 || strings.TrimSpace(m.RequestID) == "" || strings.TrimSpace(m.Text) == "" {
+		return false
+	}
+	if m.ReplyTo == "" && (m.Thread != m.ID || m.Done) || m.ReplyTo != "" && (MessageNumber(m.ReplyTo) == 0 || m.FYI || m.UserQuote != "") {
+		return false
+	}
+	boss := "boss-" + e.Project
+	return e.Actor == MessagePeer && e.Via == "bot" && m.From == MessagePeer && m.To == boss ||
+		e.Actor == "boss:"+boss && e.Via == "cli" && m.From == boss && m.To == MessagePeer && m.UserQuote == ""
+}
 
 func MessagePath(dir, serverKey string) string {
 	return filepath.Join(dir, "messages", serverKey+".json")

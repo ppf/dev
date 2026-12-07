@@ -134,7 +134,7 @@ func TestOpenBotMessagesAndRetries(t *testing.T) {
 		4: {OpenBotPeer, "bot", boss.Name, ""},
 	} {
 		row := page.Events[i]
-		var data botMessageData
+		var data openbot.MessageData
 		mustBotTest(t, json.Unmarshal(row.Data, &data))
 		wire, err := json.Marshal(row)
 		mustBotTest(t, err)
@@ -173,6 +173,48 @@ func TestOpenBotConcurrentMessagesReuseReceipt(t *testing.T) {
 	mustBotTest(t, err)
 	if page.Tail != 1 {
 		t.Fatalf("concurrent sends wrote %d rows", page.Tail)
+	}
+}
+
+func TestOpenBotRecoversLegacyMessageStore(t *testing.T) {
+	for _, want := range []string{"queued", "unknown"} {
+		t.Run(want, func(t *testing.T) {
+			m, list, boss, now := botMessageFixture(t)
+			recipient := func() (Boss, error) { return boss, nil }
+			in := BotMessageInput{RequestID: "once", Text: "Check the draft"}
+			if want == "unknown" {
+				mustBotTest(t, os.MkdirAll(boss.Box.path+".tmp", 0o700))
+			}
+			first, committed, err := m.SendBot(list, true, in, now, recipient)
+			if committed == nil || !*committed || (err != nil) != (want == "unknown") {
+				t.Fatalf("first send: %+v, %v, %v", first, committed, err)
+			}
+			f, err := m.read()
+			mustBotTest(t, err)
+			mustBotTest(t, writeJSON(m.path, map[string]any{"next": f.Next, "messages": f.Messages}))
+			page, err := list.BotRead(0, 100, now)
+			mustBotTest(t, err)
+			if page.Tail != 1 {
+				t.Fatalf("recovered journal: %+v", page)
+			}
+			if want == "unknown" {
+				mustBotTest(t, os.Remove(boss.Box.path+".tmp"))
+			}
+			r, _, err := m.SendBot(list, true, in, now, recipient)
+			mustBotTest(t, err)
+			if r != (BotMessageReceipt{"m1", "m1", 1, want}) {
+				t.Fatalf("rebuilt receipt: %+v", r)
+			}
+			in.Text = "Changed input"
+			if _, _, err := m.SendBot(list, true, in, now, recipient); !errors.As(err, new(BotMessageRefused)) {
+				t.Fatalf("changed retry: %v", err)
+			}
+			f, err = m.read()
+			mustBotTest(t, err)
+			if len(f.Messages) != 1 {
+				t.Fatalf("legacy rewrite duplicated messages: %+v", f.Messages)
+			}
+		})
 	}
 }
 
@@ -262,7 +304,7 @@ func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
 		t.Fatalf("recovered journal: %+v", page)
 	}
 	for i, in := range queued {
-		var data botMessageData
+		var data openbot.MessageData
 		mustBotTest(t, json.Unmarshal(page.Events[2*i+1].Data, &data))
 		if data.ID != receipts[i].ID || data.Text != in.Text || data.RequestID != in.RequestID {
 			t.Fatalf("recovered journal row: %+v", data)

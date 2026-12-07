@@ -15,7 +15,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-const OpenBotPeer = "bot:openbot-manager"
+const OpenBotPeer = openbot.MessagePeer
 
 const botProposalText = "Proposed work for approval"
 
@@ -35,19 +35,6 @@ type BotMessageReceipt struct {
 	Thread   string `json:"thread,omitempty"`
 	Seq      uint64 `json:"seq,omitempty"`
 	Delivery string `json:"delivery,omitempty"`
-}
-
-type botMessageData struct {
-	ID        string `json:"id"`
-	Thread    string `json:"thread"`
-	ReplyTo   string `json:"reply_to,omitempty"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Text      string `json:"text"`
-	FYI       bool   `json:"fyi"`
-	Done      bool   `json:"done"`
-	RequestID string `json:"request_id"`
-	UserQuote string `json:"user_quote,omitempty"`
 }
 
 type botDelivery struct {
@@ -91,6 +78,27 @@ func (in BotMessageInput) body() string {
 	return in.Text
 }
 
+func rebuildBotReceipt(j *openbot.Journal, actor string, in BotMessageInput) (BotMessageReceipt, error) {
+	for _, event := range j.Events(0, int(j.Tail())) {
+		if event.Type != "message" || event.Actor != actor {
+			continue
+		}
+		var m openbot.MessageData
+		if err := json.Unmarshal(event.Data, &m); err != nil {
+			return BotMessageReceipt{}, err
+		}
+		if m.RequestID != in.RequestID || (m.ReplyTo == "") != (in.ReplyTo == "") {
+			continue
+		}
+		if m.ReplyTo != in.ReplyTo || m.Text != in.body() || m.UserQuote != in.Quote ||
+			m.FYI != in.FYI || m.Done != (in.ReplyTo != "" && !in.More) {
+			return BotMessageReceipt{}, BotMessageRefused{errors.New("--request-id was already used with different input")}
+		}
+		return BotMessageReceipt{ID: m.ID, Thread: m.Thread, Seq: event.Seq, Delivery: "journaled"}, nil
+	}
+	return BotMessageReceipt{}, nil
+}
+
 // SendBot commits a message and its journal and inbox work in one snapshot.
 // recipient is needed for a fresh bot send or an unfinished inbox delivery.
 func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now time.Time, recipient func() (Boss, error)) (r BotMessageReceipt, committed *bool, err error) {
@@ -112,6 +120,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 	fingerprint := ExactSum(string(encoded))
 	setCommitted := func(value bool) { committed = &value }
 	var target Boss
+	rebuilt := false
 	authorize := func() error {
 		if !fromBot || target.Name != "" {
 			return nil
@@ -139,6 +148,17 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 			setCommitted(true)
 			return nil
 		}
+		if j != nil {
+			replay, err := rebuildBotReceipt(j, actor, in)
+			if err != nil {
+				return err
+			}
+			if replay.ID != "" {
+				r, rebuilt = replay, true
+				setCommitted(true)
+				return nil
+			}
+		}
 		setCommitted(false)
 		file.prune(now)
 		msg := Msg{From: from, To: to, FYI: in.FYI}
@@ -164,7 +184,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 				Box: filepath.Base(target.Box.path), Number: file.Next, Note: msg.note(),
 			})
 		}
-		data, err := json.Marshal(botMessageData{
+		data, err := json.Marshal(openbot.MessageData{
 			ID: msg.ID, Thread: msg.Thread, ReplyTo: msg.ReplyTo, From: msg.From, To: msg.To, Text: msg.Text,
 			FYI: msg.FYI, Done: msg.Done, RequestID: in.RequestID, UserQuote: msg.UserQuote,
 		})
@@ -238,6 +258,13 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		onFault = func(box *openbot.Outbox, err error) error { return commit(nil, box, err) }
 	}
 	err = list.WithBotMessageJournal(now, authorize, onFault, func(j *openbot.Journal) error { return commit(j, nil, nil) })
+	if rebuilt && fromBot {
+		r.Delivery = "unknown"
+		if authorize() == nil && target.Box.hasBotReceipt(r.ID) {
+			r.Delivery = "queued"
+		}
+		return r, committed, err
+	}
 	if committed != nil && *committed {
 		if fromBot {
 			if queueErr := s.recoverBotDelivery(project, r.ID, now, func() (Boss, error) {
@@ -252,6 +279,17 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		}
 	}
 	return r, committed, err
+}
+
+func (b Box) hasBotReceipt(id string) bool {
+	state, err := b.locked()
+	if err != nil {
+		return false
+	}
+	queued := func(n Note) bool { return botNote(n) && n.Key == id }
+	number := openbot.MessageNumber(id)
+	return number != 0 && (state.BotQueued == number || slices.ContainsFunc(state.Notes, queued) ||
+		state.InFlight != nil && slices.ContainsFunc(state.InFlight.Notes, queued))
 }
 
 func (s Messages) publishBotMessage(j *openbot.Journal, box *openbot.Outbox) error {

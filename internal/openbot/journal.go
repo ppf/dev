@@ -163,6 +163,7 @@ func StageAfter(project string, box *Outbox, after uint64, events []Event) {
 func (j *Journal) Recover(boxes ...*Outbox) error {
 	// An older dev may have rewritten the list without its outbox checkpoint.
 	unbased := len(boxes) > 0 && boxes[0] == nil
+	missingMessages := len(boxes) == 2 && boxes[1] == nil
 	f, err := os.OpenFile(j.path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -203,6 +204,7 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		}
 	}
 	j.events = nil
+	adopted := false
 	var offset int64
 	digest := sha256.New()
 	for len(data) != 0 {
@@ -229,7 +231,10 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		if want := pending[seq]; want != nil && !bytes.Equal(want, line) {
 			return fmt.Errorf("OpenBot row %d differs from its committed source operation", seq)
 		} else if want == nil && seq > ack && !unbased {
-			return fmt.Errorf("OpenBot row %d has no committed source operation", seq)
+			if !missingMessages || !validMessageEvent(event) {
+				return fmt.Errorf("OpenBot row %d has no committed source operation", seq)
+			}
+			adopted = true
 		}
 		j.events = append(j.events, event)
 		offset += int64(len(line)) + 1
@@ -263,7 +268,7 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		}
 	}
 	j.digest = hex.EncodeToString(digest.Sum(nil))
-	if len(pending) != 0 {
+	if len(pending) != 0 || adopted {
 		return f.Sync()
 	}
 	return nil

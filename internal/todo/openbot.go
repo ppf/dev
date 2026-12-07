@@ -393,7 +393,7 @@ func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
 	if f.OpenBot.Asks == nil {
 		f.OpenBot.remember(j.Events(0, int(j.Tail())))
 	}
-	if len(f.OpenBot.Pending) == 0 && (messages == nil || len(messages.Pending) == 0 || f.OpenBot.Ack == j.Tail()) {
+	if len(f.OpenBot.Pending) == 0 && f.OpenBot.Ack == j.Tail() {
 		return nil
 	}
 	if err := s.journalFault("ack"); err != nil {

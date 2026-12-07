@@ -144,4 +144,20 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 		t.Fatalf("recovered journal: %s (%v)", out, err)
 	}
 	check(t, "same pending receipt after journal recovery", call(boss, "", "", 0, outage...), pending)
+	if oldBin := os.Getenv("DEV_TEST_OPENBOT_LEGACY_BINARY"); oldBin != "" {
+		args := []string{"agent", "message", inbox.OpenBotPeer, "Saved before the old write", "--json", "--request-id", "legacy"}
+		before := call(boss, "", "", 0, args...)
+		old := exec.Command(oldBin, "agent", "message", "boss-off", "Written by v0.123.0", "--fyi")
+		old.Env = s.scriptEnv("TMUX_PANE="+panes["boss-other"], "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=")
+		if out, err := old.CombinedOutput(); err != nil {
+			t.Fatalf("v0.123.0 message store write: %v\n%s", err, out)
+		}
+		check(t, "status after old message store write", call("", "1", "", 0, "bot", "status", "trial"),
+			"{\"bot\":true,\"boss\":\"boss-trial\",\"tail\":7}\n")
+		check(t, "same receipt after old message store write", call(boss, "", "", 0, args...), before)
+		out := call("", "1", "", 0, "bot", "events", "trial", "--after", "6")
+		if err := json.Unmarshal([]byte(out), &page); err != nil || len(page.Events) != 1 || page.Next != 7 {
+			t.Fatalf("events after old message store write and retry: %s (%v)", out, err)
+		}
+	}
 }
