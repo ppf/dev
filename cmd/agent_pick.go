@@ -98,7 +98,7 @@ func readCodexCap(c *tmux.Client, cfg config.SelectorConfig, excludeSession stri
 	}
 	cap := &selector.CodexCap{MaxWorkers: maxWorkers, MaxHigh: maxHigh}
 	agents, err := listRunningAgents(c)
-	if tmux.IsNoServer(err) {
+	if tmux.IsNoServer(err) || tmux.IsNoSession(err) {
 		return cap, nil
 	}
 	if err != nil {
