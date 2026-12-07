@@ -326,9 +326,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if control.NotSent(err) {
 				gerr = g.done(false, time.Now())
 			}
-			// A gated hand-on keeps its error (it says the brief reached the pane), and so does a timeout before the stall
-			// check could confirm the pickup
-			if gerr == nil && (g == nil || g.pick == nil) && timeout >= stall && timedOut(cmd, st, err, timeout) {
+			// A gated hand-on keeps its error (it says the brief reached the pane), and so does a timeout before the prompt
+			// was seen taken
+			if gerr == nil && (g == nil || g.pick == nil) && !control.Unpicked(err) && timedOut(cmd, st, err, timeout) {
 				if g != nil {
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
 				}
@@ -427,7 +427,7 @@ the user's own, outside Claude Code, still pass.`,
 // addStartFlags adds --model and --effort; who names what they start, for the flag help.
 func addStartFlags(cmd *cobra.Command, start *agent.Start, who string) {
 	cmd.Flags().StringVar(&start.Model, "model", "", "model a new "+who+" starts with (claude --model: an alias or a model id); default: the user's settings")
-	cmd.Flags().StringVar(&start.Effort, "effort", "", "effort a new "+who+" starts with: "+strings.Join(agent.Efforts, ", ")+"; default: the user's settings")
+	cmd.Flags().StringVar(&start.Effort, "effort", "", "effort a new "+who+" starts with: "+strings.Join(agent.Efforts, ", ")+" (Codex also ultra); default: the user's settings")
 }
 
 // effortsOf is the efforts agentCmd takes: Codex's levels, else Claude's.
@@ -464,22 +464,26 @@ func newAgentStartCmd() *cobra.Command {
 		Long: `Open a project's session, or its worktree's (created when missing), without attaching to it, and
 wait until its agent's first hook registers it (a Grok pane counts once its CLI runs, so read its
 screen before the first prompt). A Codex or agy pane counts once its input box shows, recorded idle (neither runs
-a hook before its first turn; Codex only when ~/.codex/hooks.json runs dev state --codex on UserPromptSubmit and Stop,
+a hook before its first turn; Codex only when a hooks.json (in the CODEX_HOME of tmux's default shell, else ~/.codex, or in a trusted project's .codex)
+runs dev state --codex on UserPromptSubmit and Stop and Codex trusts those hooks,
 else no state: send with plain prompt and read); dev confirms agy's trust dialog only in a worktree this start made, and leaves any other
 screen (a login, a dialog) to the user, saying so on stderr. An existing session is reused; one running another
 agent than an explicit --agent or the agent --kind starts is an error. A new session started from a tmux pane, or with --boss, is that
 session's worker.
+
 --model and --effort start a new session's Claude (or agy) with them (list --json and get --json show them, and
 a Claude keeps them when dev restarts it); agy's --model must be one agy models lists. With an existing session
 they are an error unless they equal what it was started with, and with --agent grok always. With --agent codex
 they start codex with -m and -c model_reasoning_effort= (efforts: ` + strings.Join(agent.CodexEfforts, ", ") + `);
 --model must be one codex debug models lists, and --effort one that model takes (a new Codex session's --effort
 needs --model).
+
 --from <worker> hands a worker's half-done branch to a fresh agent (--agent or --kind): refused unless this session
 (or --boss's) started the worker, it is idle (or waiting only because it sat idle) and no other session has a pane
 in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
 branch and uncommitted changes kept, and a new session of the same name starts there with the chosen agent, --model
 and --effort; its to do items stay linked to it. It takes no <project> or [worktree].
+
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
 kind's row the project allows (projects.toml's agents entry; none, Claude only) and its allowed models ([selector.models]
 and optional per-project [project.models]) whose quota pool meets the threshold (unless --no-quota) and is within the
@@ -491,12 +495,15 @@ is out or over cap and the row has no other one of that agent left, unless --no-
 another option of that row (with no --agent, of the pick's agent; --effort alone keeps its model); one outside the row
 is refused unless --override "<why>". An agent the project doesn't allow, or a model off [selector.models], is refused,
 --override or not, with or without --kind. Without --kind, the flags as given (subject to allowed agents, models and the
-Codex worker cap). Each start and takeover writes a line to the selector log
+Codex worker cap).
+
+Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
-session ran already, which keeps its own), the table's pick, the override, --item <n>, the to do item it works on); so
+session ran already, which keeps its own: no pick or override then), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
 delivered) and a rate limit.
+
 Prints the agent like get (with --from, --json adds took_over: session, worktree, branch, base, ahead, dirty, transcript).`,
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
@@ -586,6 +593,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				// A new one needs the checks this one skipped
 				return fmt.Errorf("session %s closed during the start: run it again", session)
 			}
+			agentChosen := cmd.Flags().Changed("agent") || sel != nil
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
 				if sel != nil {
@@ -598,10 +606,17 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					}
 				}
 				if err := start.CheckExisting(c, session); err != nil {
-					if sel != nil {
-						return fmt.Errorf("--kind %s picks %s: %w", kind, sel.Start, err)
-					}
 					return err
+				}
+				// Before openProject, which may make the worktree; one not registered yet is checked below
+				if agentChosen {
+					a, err := control.Resolve(c, session)
+					if err == nil {
+						err = checkRuns(a, agentCmd)
+					}
+					if err != nil && !control.NoAgent(err) {
+						return err
+					}
 				}
 			} else if agentCmd == agent.Codex {
 				if err := checkCodexFlags(start, timeout); err != nil {
@@ -641,14 +656,17 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if openErr != nil {
 				return openErr
 			}
+			began := time.Now()
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
 				return err
 			}
-			if missing == nil && (cmd.Flags().Changed("agent") || sel != nil) && !strings.EqualFold(a.Label, agentCmd) {
-				return fmt.Errorf("session %s already runs %s, not %s", session, a.Label, agentCmd)
+			if missing == nil && agentChosen {
+				if err := checkRuns(a, agentCmd); err != nil {
+					return err
+				}
 			}
-			a, err = finishNonClaudeReady(cmd, c, a, made, "this start", timeout)
+			a, err = finishNonClaudeReady(cmd, c, a, made, missing == nil, "this start", timeLeft(timeout, began))
 			if err != nil {
 				return err
 			}
@@ -661,7 +679,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().StringVar(&agentCmd, "agent", agent.Claude, "agent a new session starts: claude, codex, grok or agy")
-	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered within this")
+	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind picks an agent")
@@ -724,49 +742,6 @@ func agyHooked(dir string) (hooked bool, err error) {
 		}
 	}
 	return found["PreInvocation"] && found["Stop"], err
-}
-
-// codexHooked reports hooks.json in $CODEX_HOME (default ~/.codex) running dev state --codex at a prompt's start
-// (UserPromptSubmit) and a turn's end (Stop): else no turn would count, and prompt --wait would stall. A missing file
-// is no hooks; one dev can't read or parse is err.
-func codexHooked() (bool, error) {
-	dir := os.Getenv("CODEX_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return false, err
-		}
-		dir = filepath.Join(home, ".codex")
-	}
-	file := filepath.Join(dir, "hooks.json")
-	raw, err := os.ReadFile(file)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	var cfg struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	if err == nil {
-		err = json.Unmarshal(raw, &cfg)
-	}
-	if err != nil {
-		return false, fmt.Errorf("codex hooks file %s: %w", file, err)
-	}
-	runs := func(event string) bool {
-		for _, g := range cfg.Hooks[event] {
-			for _, h := range g.Hooks {
-				if strings.Contains(h.Command, "state --codex") {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	return runs("UserPromptSubmit") && runs("Stop"), nil
 }
 
 // agyStateHooks are the events an agy hooks file (named groups of events, each a list of hooks or of matchers
@@ -1031,6 +1006,8 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	if err != nil {
 		return failed(err)
 	}
+	// A --kind pick may differ from the old worker's
+	fmt.Fprintf(stderr, "New session: %s %s %s\n", strings.ToLower(b.Label), cmp.Or(b.Model, "default model"), cmp.Or(b.Effort, "default effort"))
 	if asJSON {
 		return printJSON(cmd.OutOrStdout(), struct {
 			control.Agent
@@ -1054,6 +1031,7 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	if openErr != nil {
 		return control.Agent{}, openErr
 	}
+	began := time.Now()
 	a, err := control.AwaitAgent(c, control.RealClock, took.Session, timeout)
 	if err != nil {
 		return control.Agent{}, err
@@ -1061,7 +1039,7 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	// Takeover reuses the worktree, so its trust dialog needs the user's answer.
 	// Repeating --from would be refused: the plain start reuses the new session.
 	again := shellLine([]string{"dev", "agent", "start", project, took.Name, "--agent", agentCmd})
-	return finishNonClaudeReady(cmd, c, a, false, again, timeout)
+	return finishNonClaudeReady(cmd, c, a, false, false, again, timeLeft(timeout, began))
 }
 
 // marker marks a new session as the worker of pane's coordinator (or --boss's).
@@ -1069,39 +1047,56 @@ func marker(c *tmux.Client, pane, boss string) func(string) error {
 	return func(session string) error { return herd.MarkStartedBy(c, session, pane, outsideBoss(boss)) }
 }
 
-// finishNonClaudeReady records a new agy or Codex idle at its input box; again is the command to run after a screen left to the user.
-func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy bool, again string, timeout time.Duration) (control.Agent, error) {
-	if a.Label == "Agy" && a.State == "" {
+// checkRuns refuses a running session's agent a unless it is agentCmd.
+func checkRuns(a control.Agent, agentCmd string) error {
+	if !strings.EqualFold(a.Label, agentCmd) {
+		return fmt.Errorf("session %s already runs %s, not %s", a.Session, a.Label, agentCmd)
+	}
+	return nil
+}
+
+// timeLeft is what remains of a start's one --timeout since began.
+func timeLeft(timeout time.Duration, began time.Time) time.Duration {
+	// Whole seconds, rounded up, and at least one look at the screen
+	return max((timeout - time.Since(began) + time.Second - 1).Truncate(time.Second), time.Second)
+}
+
+// finishNonClaudeReady records an agy or Codex with no state idle at its input box; again is the command to run after a screen left
+// to the user. A reused Codex without hooks only gets the warning: its box may stay full for the whole timeout.
+func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy, reused bool, again string, timeout time.Duration) (control.Agent, error) {
+	if a.State != "" || a.Label != "Agy" && a.Label != "Codex" {
+		return a, nil
+	}
+	warn := func(msg string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+msg) }
+	var left string
+	var err error
+	if a.Label == "Agy" {
 		hooked, herr := agyHooked(a.Path)
 		if herr != nil {
 			// Read as no hooks: its start records nothing, and says so
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
+			warn(herr.Error())
 		}
-		left, err := control.AgyReady(c, control.RealClock, a.Pane, trustAgy, hooked, timeout)
-		if err != nil {
-			return control.Agent{}, err
-		}
-		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
-		}
-		return control.Resolve(c, a.Session)
-	}
-	if a.Label == "Codex" && a.State == "" {
-		hooked, herr := codexHooked()
+		left, err = control.AgyReady(c, control.RealClock, a.Pane, trustAgy, hooked, timeout)
+	} else {
+		unhooked, herr := codexUnhooked(c, cmd.ErrOrStderr(), a.Path, "UserPromptSubmit", "Stop")
 		if herr != nil {
-			// Read as no hooks: its start records nothing, and says so
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+herr.Error())
+			// Unchecked hooks are not counted on
+			warn(herr.Error())
+			unhooked = "dev couldn't check the codex hooks"
 		}
-		left, err := control.CodexReady(c, control.RealClock, a.Pane, hooked, timeout)
-		if err != nil {
-			return control.Agent{}, err
+		if reused && unhooked != "" {
+			left = unhooked + control.CodexNoState
+		} else {
+			left, err = control.CodexReady(c, control.RealClock, a.Pane, unhooked, timeout)
 		}
-		if left != "" {
-			fmt.Fprintln(cmd.ErrOrStderr(), "⚠ "+strings.Replace(left, "run this start again", "run "+again+" again", 1))
-		}
-		return control.Resolve(c, a.Session)
 	}
-	return a, nil
+	if err != nil {
+		return control.Agent{}, err
+	}
+	if left != "" {
+		warn(strings.Replace(left, "run this start again", "run "+again+" again", 1))
+	}
+	return control.Resolve(c, a.Session)
 }
 
 // shellLine joins words into a command line to paste into a shell, quoting only the words that need it.

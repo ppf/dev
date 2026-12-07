@@ -766,7 +766,7 @@ func firstRest(c *tmux.Client, clk control.Clock, b Boss, rows []paneRow) error 
 	// Its start checked that its hooks run; no timeout: one look, and for Codex's box its settling
 	switch kind := coordinatorKind(c, a.Pane); {
 	case kind == agent.Codex && a.Label == "Codex":
-		_, err = control.CodexReady(c, clk, a.Pane, true, 0)
+		_, err = control.CodexReady(c, clk, a.Pane, "", 0)
 	case kind == agent.Agy && a.Label == "Agy":
 		_, err = control.AgyReady(c, clk, a.Pane, false, true, 0)
 	}

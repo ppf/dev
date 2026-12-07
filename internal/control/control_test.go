@@ -323,6 +323,24 @@ func TestPromptWait(t *testing.T) {
 	}
 }
 
+// A timeout shorter than the stall limit says whether the prompt was seen taken, which a working state alone doesn't.
+func TestPromptWaitUnpicked(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		statuses []Status
+		unpicked bool
+	}{
+		{"counted, still working", []Status{status("idle", "2"), status("working", "3")}, false},
+		{"never counted", []Status{status("idle", "2"), status("working", "2")}, true},
+	} {
+		r := &promptRig{statuses: tt.statuses}
+		st, err := PromptWait(r.client(), fakeClock(), "%1", "next", 10*time.Second, 5*time.Second)
+		if !errors.Is(err, ErrTimeout) || Unpicked(err) != tt.unpicked || st.Trusted() != "working" {
+			t.Errorf("%s: %q, %v, unpicked %v; want a timeout, unpicked %v", tt.name, st.Trusted(), err, Unpicked(err), tt.unpicked)
+		}
+	}
+}
+
 // TestPromptWaitClear: /clear starts no turn (no prompt counted); the new session's SessionStart confirms it.
 func TestPromptWaitClear(t *testing.T) {
 	in := func(session string, st Status) Status {

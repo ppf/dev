@@ -38,7 +38,11 @@ func TestCodexReady(t *testing.T) {
 				}
 				return "", nil
 			})
-			left, err := CodexReady(c, fakeClock(), "%1", !tt.unhooked, 5*time.Second)
+			why := ""
+			if tt.unhooked {
+				why = CodexNoHooks
+			}
+			left, err := CodexReady(c, fakeClock(), "%1", why, 5*time.Second)
 			if err != nil || !strings.HasPrefix(left, tt.left) || (tt.left == "") != (left == "") {
 				t.Errorf("CodexReady = %q, %v; want it to start %q", left, err, tt.left)
 			}

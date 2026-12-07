@@ -143,7 +143,22 @@ func TestCodexBoss(t *testing.T) {
 	if err := os.MkdirAll(stubDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, filepath.Join(codexHome, "hooks.json"), `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]}}`)
+	// Resolved, as Codex keys its trust by the resolved CODEX_HOME
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexHome, err := filepath.EvalSymlinks(codexHome)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooksFile := filepath.Join(codexHome, "hooks.json")
+	hooks := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]`
+	trust := ""
+	for _, event := range []string{"user_prompt_submit", "stop", "session_start"} {
+		trust += "[hooks.state.\"" + hooksFile + ":" + event + ":0:0\"]\ntrusted_hash = \"sha256:stub\"\n"
+	}
+	writeFile(t, filepath.Join(codexHome, "config.toml"), trust)
+	writeFile(t, hooksFile, hooks+"}}")
 	for k, v := range map[string]string{"CODEX_STUB_DIR": stubDir, "DEV_BIN": devBin, "CODEX_HOME": codexHome} {
 		d.T("set-environment", "-g", k, v)
 	}
@@ -165,6 +180,11 @@ func TestCodexBoss(t *testing.T) {
 	check(t, "the manager", status+" "+errOut, "1 ❌ the manager runs on Claude only: --agent codex needs a project\n")
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--effort", "high", "--no-serve")
 	check(t, "an effort without a model", status+" "+errOut, "1 ❌ --effort for --agent codex needs --model: each model takes its own efforts\n")
+
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve")
+	check(t, "no SessionStart hook", status+" "+errOut, "1 ❌ codex runs no dev state --codex hooks (see the README's Codex state) on SessionStart (checked "+hooksFile+"): a Codex boss gets no inbox or start list without them\n")
+	// The stub runs its hooks itself, hooks.json or not: this only passes dev's check
+	writeFile(t, hooksFile, hooks+`,"SessionStart":[{"hooks":[{"command":"dev state --codex idle"}]}]}}`)
 
 	projects := filepath.Join(cfg, "dev", "projects.toml")
 	open, err := os.ReadFile(projects)
@@ -296,4 +316,8 @@ func TestCodexBoss(t *testing.T) {
 	waitFor(t, "idle by its previews", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	askAnswered("Deploy?")
 	waitFor(t, "its first note came with no prompt", func() bool { return strings.Contains(read("rollout.jsonl"), `\"Deploy?\": Yes`) })
+
+	d.T("kill-pane", "-t", pane)
+	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "10s")
+	check(t, "its codex gone", status+" "+errOut, "1 ❌ boss-p has no running codex: unless it is still starting, close the session, then run dev boss p --agent codex\n")
 }
