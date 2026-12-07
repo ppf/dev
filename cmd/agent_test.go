@@ -13,12 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -83,7 +85,12 @@ func TestAgentSkill(t *testing.T) {
 	if err != nil || !strings.HasPrefix(manager, "## Manager\n") || !strings.Contains(manager, "**You manage, the bosses work.**") || strings.Contains(manager, "## Messages between bosses") {
 		t.Errorf("agent skill dev-agents-manager = %.60q, %v, want the manager section alone", manager, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager or desktop-boss` {
+	for name, claude := range map[string]bool{"worker-rules": false, "worker-rules-claude": true} {
+		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(claude)+"\n" {
+			t.Errorf("agent skill %s = %q, %v", name, out, err)
+		}
+	}
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, worker-rules or worker-rules-claude` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
 	}
 }
@@ -391,6 +398,68 @@ func TestCodexUnhookedHomeAndProject(t *testing.T) {
 				t.Errorf("%s in %s: %q, %v; want hooked %v", tt.name, dir, why, err, tt.hooked)
 			}
 		}
+	}
+}
+
+// A Codex worker's rules follow the developer_instructions its -c would replace: the nearest trusted config.toml's.
+func TestCodexWorkerRules(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	home, repo, wt := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "wt")
+	for _, args := range [][]string{{"init", "-q", repo}, {"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"}, {"-C", repo, "worktree", "add", "-q", wt}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v %s", args, err, out)
+		}
+	}
+	trust := fmt.Sprintf("[projects.%q]\ntrust_level = \"trusted\"\n", repo)
+	set := func(v string) string { return fmt.Sprintf("developer_instructions = %q\n", v) }
+	for _, tt := range []struct{ name, home, repo, wt, want string }{
+		{"none set", trust, "", "", ""},
+		{"the user's", set("say \"hi\" $HOME"), "", "", "say \"hi\" $HOME\n\n"},
+		{"an untrusted project's don't count", set("mine"), "", set("theirs"), "mine\n\n"},
+		{"a trusted worktree's own win, not the main checkout's", set("mine") + trust, set("main"), set("theirs"), "theirs\n\n"},
+		{"a project without any keeps the user's", set("mine") + trust, "", "model = \"m\"\n", "mine\n\n"},
+		{"a project's empty ones replace the user's", set("mine") + trust, "", set(""), ""},
+	} {
+		writeTestFile(t, filepath.Join(home, "config.toml"), tt.home)
+		writeTestFile(t, filepath.Join(repo, ".codex", "config.toml"), tt.repo)
+		writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), tt.wt)
+		file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct{ V string }
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false) {
+			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
+		}
+	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), trust)
+	writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), set("theirs"))
+	sub := filepath.Join(wt, "sub")
+	writeTestFile(t, filepath.Join(sub, ".codex", "config.toml"), set("nearest"))
+	if file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, sub); err != nil {
+		t.Error(err)
+	} else if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "nearest") || strings.Contains(string(raw), "theirs") {
+		t.Errorf("two project configs: %s, %v; want the nearest one's", raw, err)
+	}
+	t.Chdir(tmp)
+	file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") {
+		t.Errorf("a relative project path: %s, %v; want the project's own instructions", raw, err)
+	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
+	if _, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt); err == nil {
+		t.Error("an unreadable config.toml: no error")
 	}
 }
 

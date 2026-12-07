@@ -276,6 +276,11 @@ func TestAgentCodexHooks(t *testing.T) {
 		"1 ❌ agent is waiting for a decision (PermissionRequest): read it and answer with send-keys\n")
 }
 
+func workerSettings() string {
+	argv := agent.ClaudeArgv("", devBin)
+	return argv[len(argv)-1]
+}
+
 // agentArgs is the argv of the processes under target's pane (on Linux the shell runs it in another
 // sh), one per line.
 func agentArgs(t *testing.T, d *devServer, target string) string {
@@ -351,6 +356,9 @@ func TestAgentStart(t *testing.T) {
 	second := start()
 	check(t, "reused", second["pane"], first["pane"])
 	check(t, "sessions", d.T("list-sessions", "-F", "#{session_name}"), "app\nboot")
+	fromPane := append(env[:len(env):len(env)], "TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"))
+	_, errOut, status := devAgent(fromPane, "", "start", "app", "--timeout", "30s")
+	check(t, "a reused session no coordinator started", status+" "+errOut, "0 ⚠ app has no mark of a coordinator that started it, so dev gives it no standing rules: its brief carries what dev agent skill worker-rules-claude prints\n")
 	out, errOut, status := devAgent(env, "", "start", "app", "--agent", "codex", "--timeout", "30s")
 	check(t, "reused session running another agent", out+status+" "+errOut, "1 ❌ session app already runs Claude, not codex\n")
 
@@ -434,6 +442,8 @@ func TestAgentStart(t *testing.T) {
 	check(t, "codex start prints the model and effort", cm["agent"]+" "+cm["model"]+" "+cm["effort"], "Codex gpt-a ultra")
 	if args := agentArgs(t, d, cm["pane"]); !strings.Contains(args, "codex -m gpt-a -c model_reasoning_effort=ultra") {
 		t.Errorf("codex not started with the model and effort: %q", args)
+	} else if !strings.Contains(args, `-c developer_instructions="[dev] Standing rules for a worker that a boss started.`) {
+		t.Errorf("codex worker not started with its standing rules: %q", args)
 	}
 	out, _, _ = devAgent(env, "", "get", "cm", "--json")
 	var got map[string]string
