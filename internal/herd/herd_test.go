@@ -1000,6 +1000,7 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 	}
 
 	// Adopting an agy boss sets OptAgent, OptAgyPrompt, and respawns with DEV_AGENT=agy.
+	restored := t.TempDir()
 	var agyRan []string
 	cAgy := tmux.NewFake(func(args []string) (string, error) {
 		agyRan = append(agyRan, strings.Join(args, " "))
@@ -1007,7 +1008,7 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 			return "/bin/zsh\n", nil
 		}
 		if slices.Contains(args, "#{pane_current_path}") {
-			return "/restored\n", nil
+			return restored + "\n", nil
 		}
 		return "", nil
 	})
@@ -1017,6 +1018,22 @@ func TestAdoptCoordinatorShell(t *testing.T) {
 	joined := strings.Join(agyRan, "\n")
 	if !strings.Contains(joined, "export DEV_AGENT=agy && exec 'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium'") {
 		t.Errorf("Adopt(agy) respawn missing agy resume argv:\n%s", joined)
+	}
+	for _, tt := range []struct {
+		home *string
+		want string
+	}{{nil, "exec 'sh'"}, {new(""), "exec 'env' '-u' 'CODEX_HOME' 'sh'"}, {new("/a b"), "exec 'env' 'CODEX_HOME=/a b' 'sh'"}} {
+		agyRan = nil
+		if err := Adopt(cAgy, "boss-p", "%1", "%2", agent.Codex, []string{"resume", "t1"}, tt.home); err != nil {
+			t.Fatalf("Adopt(codex): %v", err)
+		}
+		role := slices.Index(agyRan, "set-option -p -t %1 "+OptPane+" "+RoleCoordinator)
+		respawn := slices.IndexFunc(agyRan, func(r string) bool {
+			return strings.HasPrefix(r, "respawn-pane -k -t %1 ") && strings.Contains(r, tt.want) && strings.Contains(r, "'resume' 't1'")
+		})
+		if role < 0 || respawn < role {
+			t.Errorf("Adopt(codex) role at %d, respawn with %q at %d:\n%s", role, tt.want, respawn, strings.Join(agyRan, "\n"))
+		}
 	}
 	if !strings.Contains(joined, "set-option -t =boss-p: @dev_boss_agent agy") || !strings.Contains(joined, "set-option -p -t %1 @dev_agy_prompt ") {
 		t.Errorf("Adopt(agy) missing @dev_boss_agent or @dev_agy_prompt:\n%s", joined)

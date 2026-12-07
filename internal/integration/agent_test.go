@@ -37,17 +37,19 @@ func testSuspendedAgentMarker(t *testing.T, shell string) {
 	var argv []string
 	switch shell {
 	case "fish":
-		argv = []string{bin, "--no-config", "-i", "-C", "set -e DEV_AGENT; alias codex stub-codex"}
+		argv = []string{bin, "--no-config", "-i", "-C", "alias codex stub-codex"}
 	case "zsh":
-		writeFile(t, filepath.Join(dir, ".zshrc"), "unset DEV_AGENT\nalias codex=stub-codex\n")
+		writeFile(t, filepath.Join(dir, ".zshrc"), "alias codex=stub-codex\n")
 		argv = []string{"env", "ZDOTDIR=" + dir, bin, "-d", "-i"}
 	default:
 		rc := filepath.Join(dir, "bashrc")
-		writeFile(t, rc, "unset DEV_AGENT\nalias codex=stub-codex\n")
+		writeFile(t, rc, "alias codex=stub-codex\n")
 		argv = []string{bin, "--noprofile", "--rcfile", rc, "-i"}
 	}
 	d := newDevServer(t, "set -g @dev_restored 1\n")
 	d.T("set-option", "-g", "default-command", tmux.ShellJoin(argv...))
+	// As a server an agent started has it
+	d.T("set-environment", "-g", "DEV_AGENT", "claude")
 	stubs := filepath.SplitList(d.path)[0]
 	if err := os.Rename(sleeper(t, "codex"), filepath.Join(stubs, "codex")); err != nil {
 		t.Fatal(err)
@@ -68,13 +70,13 @@ exec codex "$@"`, "stub-codex")
 	waitFor(t, "shell regains the pane", func() bool {
 		return d.T("display-message", "-t", pane, "-p", "#{pane_current_command}") == shell
 	})
-	d.T("send-keys", "-t", pane, `sh -c 'echo "${DEV_AGENT-unset}" > shell-marker'`, "Enter")
+	d.T("send-keys", "-t", pane, `sh -c 'echo "[$DEV_AGENT]" > shell-marker'`, "Enter")
 	var marker []byte
 	waitFor(t, "shell writes its marker", func() bool {
 		marker, _ = os.ReadFile(filepath.Join(dir, "shell-marker"))
 		return len(marker) > 0
 	})
-	if string(marker) != "unset\n" {
+	if string(marker) != "[]\n" {
 		t.Errorf("suspended agent's shell marker = %q", marker)
 	}
 }

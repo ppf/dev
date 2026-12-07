@@ -59,7 +59,8 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\tcodex\tstub-thread\t"+filepath.Join(stubDir, "rollout.jsonl")+"\t"+project+"\t"+strconv.Quote(codexHome)+"\n") {
+	saved := "\tcodex\tstub-thread\t" + filepath.Join(stubDir, "rollout.jsonl") + "\t" + project + "\t" + strconv.Quote(codexHome) + "\n"
+	if !strings.Contains(string(data), saved) {
 		t.Errorf("Codex thread and home missing from snapshot: %s", data)
 	}
 	log := filepath.Join(stubDir, "env")
@@ -72,6 +73,14 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 	setEnv(filepath.Join(stubDir, "other home"))
 	d.T("run-shell", restore+" quiet")
 	check(t, "Codex boss restored", d.T("show-option", "-qv", "-t", target, "@dev_herd")+"/"+d.T("show-option", "-qv", "-t", target, "@dev_boss_agent"), "1/codex")
+	// No prompt since the restore, so no hook reported yet: a save keeps the thread
+	d.T("run-shell", save+" quiet")
+	if last, err = os.Readlink(filepath.Join(resurrectDir, "last")); err != nil {
+		t.Fatal(err)
+	}
+	if data, err = os.ReadFile(filepath.Join(resurrectDir, last+".dev")); err != nil || !strings.Contains(string(data), saved) {
+		t.Errorf("a save before the first prompt lost the thread: %v %s", err, data)
+	}
 	recordThread()
 	data, err = os.ReadFile(log)
 	if err != nil {

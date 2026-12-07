@@ -90,13 +90,14 @@ func TestSave(t *testing.T) {
 		tmux.FormatRow("hidden", "proj", "", "$3", "", "", "", "", "", "") + tmux.FormatRow("stale", "p", "%99", "$4", "", "", "", "", "", "") +
 		tmux.FormatRow("boss-p", "", "", "$9", "", "1", "", "opus", "", "codex") + tmux.FormatRow("w-name", "p", "", "$10", "boss-p", "", "", "sonnet", "medium", "") +
 		tmux.FormatRow("w-old", "", "", "$11", "$9", "", "", "", "", "") + tmux.FormatRow("w-gone", "", "", "$12", "$50", "", "", "", "", "") +
-		tmux.FormatRow("boss-old", "", "", "$13", "", "1", "", "", "", "") + tmux.FormatRow("w-out", "", "", "$14", "boss-p", "", "1", "", "", "")
+		tmux.FormatRow("boss-old", "", "", "$13", "", "1", "", "", "", "") + tmux.FormatRow("w-out", "", "", "$14", "boss-p", "", "1", "", "", "") +
+		tmux.FormatRow("boss-q", "", "", "$15", "", "1", "", "", "", "codex") + tmux.FormatRow("boss-r", "", "", "$16", "", "1", "", "", "", "codex")
 	// devt's window 1 is also linked into linked as window 5, listed after devt. %2 runs Claude with a
 	// recorded session, %3 holds a crashed one's leftover, %4 a Claude without a session yet. boss-p's
 	// panes carry their roles (its window 1 also linked into linked as window 6, listed first), plain's
 	// previews-marked pane doesn't make it a boss, and boss-old (made before the roles) has none. hidden's %5 runs
 	// agy with its conversation recorded (%5) is saved alongside Claude panes (%2, %7).
-	// boss-p's coordinator holds a planned wait
+	// boss-p's coordinator holds a planned wait. Codex reported in neither boss-q, restored with a thread, nor boss-r.
 	pane := func(session, id, window, index, command, agentCmd, agentID, role string) string {
 		until, reason := "", ""
 		if id == "%7" {
@@ -106,14 +107,20 @@ func TestSave(t *testing.T) {
 		if id == "%7" {
 			thread, rollout, home, bin = "thread-7", "/t/r7.jsonl", "/home/codex data", "/bin/codex"
 		}
-		return tmux.FormatRow(session, id, window, index, command, "/repo", agentCmd, agentID, "/t/"+agentID+".jsonl", role, until, reason, thread, rollout, home, bin)
+		saved := ""
+		if id == "%20" {
+			saved = strconv.Quote(codexFields("thread-9", "/t/r9.jsonl", "/repo", ""))
+		}
+		return tmux.FormatRow(session, id, window, index, command, "/repo", agentCmd, agentID, "/t/"+agentID+".jsonl", role, until, reason, thread, rollout, home, bin, saved)
 	}
 	panes := pane("devt", "%1", "1", "1", "dev", "", "", "") + pane("devt", "%2", "1", "2", "2.1.3", "2.1.3", "s1", "") +
 		pane("devt", "%3", "1", "3", "zsh", "2.1.3", "s0", "") + pane("plain", "%4", "1", "1", "2.1.3", "2.1.3", "", "previews") +
 		pane("linked", "%1", "5", "1", "dev", "", "", "") + pane("linked", "%2", "5", "2", "2.1.3", "2.1.3", "s1", "") +
 		pane("linked", "%7", "6", "1", "2.1.3", "2.1.3", "b1", "coordinator") +
 		pane("boss-p", "%7", "1", "2", "2.1.3", "2.1.3", "b1", "coordinator") + pane("boss-p", "%8", "1", "3", "dev", "", "", "previews") +
-		pane("boss-old", "%9", "1", "1", "2.1.3", "2.1.3", "", "") + pane("hidden", "%5", "1", "2", "agy", "agy", "a1", "")
+		pane("boss-old", "%9", "1", "1", "2.1.3", "2.1.3", "", "") + pane("hidden", "%5", "1", "2", "agy", "agy", "a1", "") +
+		pane("boss-q", "%20", "1", "1", "codex", "", "", "coordinator") + pane("boss-q", "%21", "1", "2", "dev", "", "", "previews") +
+		pane("boss-r", "%22", "1", "1", "codex", "", "", "coordinator") + pane("boss-r", "%23", "1", "2", "dev", "", "", "previews")
 	tests := []struct {
 		name      string
 		replies   map[string]any
@@ -124,9 +131,10 @@ func TestSave(t *testing.T) {
 		{
 			name:    "one line per session with a project or a boss",
 			replies: map[string]any{"list-sessions": sessions, "list-panes -a": panes},
-			want: "devt\tdevt\t1.1\nhidden\tproj\t\nstale\tp\t\nboss-p\t\t\nw-name\tp\t\nboss-old\t\t\n" +
+			want: "devt\tdevt\t1.1\nhidden\tproj\t\nstale\tp\t\nboss-p\t\t\nw-name\tp\t\nboss-old\t\t\nboss-q\t\t\nboss-r\t\t\n" +
 				":started_by\tw-name\tboss-p\n:started_by\tw-old\tboss-p\n:started_by\tw-out\tboss-p\toutside\n" +
 				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\tcodex\tthread-7\t/t/r7.jsonl\t/repo\t\"/home/codex data\"\n" +
+				":boss\tboss-q\t1.1\t1.2\tcodex\tthread-9\t/t/r9.jsonl\t/repo\t\"\"\n:boss\tboss-r\t1.1\t1.2\tcodex\n" +
 				":agent\tdevt\t1.2\tclaude\ts1\t/t/s1.jsonl\t/repo\n:agent\tboss-p\t1.2\tclaude\tb1\t/t/b1.jsonl\t/repo\n" +
 				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n:agent\thidden\t1.2\tagy\ta1\t/t/a1.jsonl\t/repo\n",
 		},
@@ -644,7 +652,7 @@ func TestRestoreAgents(t *testing.T) {
 	}
 	wrap := tmux.ShellJoin(argv...)
 	send := func(pane, cmd string) string {
-		return "send-keys -t " + pane + " -l DEV_AGENT=claude " + wrap + " " + cmd + " ; send-keys -t " + pane + " Enter"
+		return "send-keys -t " + pane + " -l export DEV_AGENT= && DEV_AGENT=claude " + wrap + " " + cmd + " ; send-keys -t " + pane + " Enter"
 	}
 	resumeT, resumeU := `'claude' '--resume' 's1' '--remote-control=devt'`, `'claude' '--resume' 's1' '--remote-control=devu'`
 	freshT, freshU := `'claude' '--remote-control=devt'`, `'claude' '--remote-control=devu'`
@@ -752,11 +760,11 @@ func TestRestoreAgents(t *testing.T) {
 			name:  "agy worker resumes with DEV_AGENT=agy and model",
 			state: line("devt", "agy", "a1", transcript, "/repo") + ":started_with\tdevt\tgemini-4-neon-medium\t\n",
 			replies: with(map[string]any{
-				"send-keys -t %2 -l DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter": "",
+				"send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter": "",
 				"has-session -t =devt":                                 "",
 				"set-option -t =devt: @dev_model gemini-4-neon-medium": "",
 			}),
-			want: []string{procs, slotQuery("devt"), "send-keys -t %2 -l DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter", "has-session -t =devt", "set-option -t =devt: @dev_model gemini-4-neon-medium"},
+			want: []string{procs, slotQuery("devt"), "send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter", "has-session -t =devt", "set-option -t =devt: @dev_model gemini-4-neon-medium"},
 		},
 		{
 			name:    "resurrect restarting every process",
@@ -846,6 +854,9 @@ func TestRestoreBoss(t *testing.T) {
 	codexBoss := func(rollout, path string) string {
 		return strings.Join([]string{bossPrefix, "boss-p", "1.2", "1.3", "codex", "thread-7", rollout, path, `"/home/codex data"`}, "\t") + "\n"
 	}
+	keep := func(thread, rollout, home string) string {
+		return "set-option -p -t %7 @dev_codex_saved " + strconv.Quote(codexFields(thread, rollout, "/repo", home))
+	}
 	codexFresh := warned("boss-p:1.2: conversation thread-7 not resumed (directory changed or transcript gone), fresh coordinator")
 	slotQuery := func(pos string) string {
 		return "display-message -t =boss-p:" + pos + " -p #{pane_current_command}" + tmux.Sep + "#{pane_id}" + tmux.Sep + "#{pane_current_path}"
@@ -854,6 +865,9 @@ func TestRestoreBoss(t *testing.T) {
 		"has-session -t =boss-p": "",
 		slotQuery("1.2"):         "zsh" + tmux.Sep + "%7" + tmux.Sep + "/repo\n",
 		slotQuery("1.3"):         "zsh" + tmux.Sep + "%8" + tmux.Sep + "/repo\n",
+	}
+	for _, set := range []string{keep("", "", ""), keep("", "", "/home/codex data"), keep("thread-7", transcript, "/home/codex data")} {
+		slots[set] = ""
 	}
 	with := func(overrides map[string]any) map[string]any {
 		m := maps.Clone(slots)
@@ -868,7 +882,7 @@ func TestRestoreBoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	send := func(pane, cmd string) string {
-		return "send-keys -t " + pane + " -l DEV_AGENT=claude " + tmux.ShellJoin(argv...) + " " + cmd + " ; send-keys -t " + pane + " Enter"
+		return "send-keys -t " + pane + " -l export DEV_AGENT= && DEV_AGENT=claude " + tmux.ShellJoin(argv...) + " " + cmd + " ; send-keys -t " + pane + " Enter"
 	}
 	devtResume := `'claude' '--resume' 'b1' '--remote-control=devt'`
 	fresh := warned("boss-p:1.2: conversation b1 not resumed (directory changed or transcript gone), fresh coordinator")
@@ -900,26 +914,27 @@ func TestRestoreBoss(t *testing.T) {
 			name:    "a Codex boss with no thread still keeps its recorded home",
 			state:   ":boss\tboss-p\t1.2\t1.3\tcodex\t\t\t/repo\t\"\"\n",
 			replies: slots,
-			want:    append(queried, `adopt boss-p %7 %8 codex [] home=""`),
+			want:    append(queried, `adopt boss-p %7 %8 codex [] home=""`, keep("", "", "")),
 		},
 		{
 			name:    "a Codex boss resumes with its model, effort and recorded home",
 			state:   codexBoss(transcript, "/repo") + ":started_with\tboss-p\tgpt-a\thigh\n",
 			replies: with(map[string]any{"set-option -t =boss-p: @dev_model gpt-a ; set-option -t =boss-p: @dev_effort high": ""}),
 			want: append(queried, `adopt boss-p %7 %8 codex [resume thread-7 -m gpt-a -c model_reasoning_effort=high] home="/home/codex data"`,
+				keep("thread-7", transcript, "/home/codex data"),
 				"has-session -t =boss-p", "set-option -t =boss-p: @dev_model gpt-a ; set-option -t =boss-p: @dev_effort high"),
 		},
 		{
 			name:    "a Codex boss whose rollout is gone starts fresh",
 			state:   codexBoss(transcript+".gone", "/repo"),
 			replies: slots,
-			want:    slices.Concat(queried, codexFresh, []string{`adopt boss-p %7 %8 codex [] home="/home/codex data"`}),
+			want:    slices.Concat(queried, codexFresh, []string{`adopt boss-p %7 %8 codex [] home="/home/codex data"`, keep("", "", "/home/codex data")}),
 		},
 		{
 			name:    "a Codex boss restored into another directory starts fresh",
 			state:   codexBoss(transcript, "/gone"),
 			replies: slots,
-			want:    slices.Concat(queried, codexFresh, []string{`adopt boss-p %7 %8 codex [] home="/home/codex data"`}),
+			want:    slices.Concat(queried, codexFresh, []string{`adopt boss-p %7 %8 codex [] home="/home/codex data"`, keep("", "", "/home/codex data")}),
 		},
 		{
 			name:    "a Codex boss that cannot be adopted leaves its coordinator shell",
@@ -1128,7 +1143,7 @@ func TestParseState(t *testing.T) {
 		{"agent line with missing fields skipped", ":agent\tdevt\t1.2\tclaude\n", nil, nil, nil, nil, nil, nil},
 		{"started-by lines", ":started_by\tw\tboss-p\n:started_by\tbad\n:started_by\to\tboss-p\toutside\n", nil, nil,
 			[]startedByEntry{{"w", "boss-p", false}, {"o", "boss-p", true}}, nil, nil, nil},
-		{"boss lines", ":boss\tboss-p\t1.2\t1.3\n:boss\tboss-c\t1.2\t1.3\tcodex\n:boss\tbad\t1.2\n:boss\tbad\t\t1.3\n", nil, nil, nil,
+		{"boss lines", ":boss\tboss-p\t1.2\t1.3\n:boss\tboss-c\t1.2\t1.3\tcodex\n:boss\tbad\t1.2\n:boss\tbad\t\t1.3\n:boss\tbad\t1.2\t1.3\tcodex\tt\t/r\t/p\tunquoted\n", nil, nil, nil,
 			[]bossEntry{{Session: "boss-p", Coordinator: "1.2", Previews: "1.3"}, {Session: "boss-c", Coordinator: "1.2", Previews: "1.3", Agent: "codex"}}, nil, nil},
 		{"started-with lines, one of the two maybe empty",
 			":started_with\tw\tsonnet\tmedium\n:started_with\tm\topus\t\n:started_with\te\t\tlow\n:started_with\tbad\t\t\n:started_with\tbad\topus\n:started_with\t\topus\tlow\n",

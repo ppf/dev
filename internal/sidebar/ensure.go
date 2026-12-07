@@ -69,13 +69,13 @@ func displayRow[T any](c *tmux.Client, target string, vars ...string) (T, error)
 	return rows[0], nil
 }
 
-// PaneCommand starts this binary's sidebar in dir even when tmux ignores -c.
+// PaneCommand starts this binary's sidebar in dir even when tmux ignores -c, and where tmux put it when dir is gone.
 func PaneCommand(dir string) (string, error) {
 	cmd, err := selfCommand("sidebar")
 	if err != nil {
 		return "", err
 	}
-	return "cd " + tmux.ShellJoin(dir) + " && exec " + cmd, nil
+	return "cd " + tmux.ShellJoin(dir) + " 2>/dev/null; exec " + cmd, nil
 }
 
 // Ensure shows target's sidebar unless sidebars are hidden (toggle-sidebar.sh <session>): it focuses

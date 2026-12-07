@@ -10,6 +10,7 @@ proxy=${RELEASE_PROXY:-}
 sumdb=${RELEASE_SUMDB:-https://sum.golang.org/lookup/github.com/ppf/dev}
 interval=${RELEASE_POLL_INTERVAL:-30}
 timeout=${RELEASE_POLL_TIMEOUT:-600}
+[[ $interval =~ ^[0-9]+$ && $timeout =~ ^[0-9]+$ ]] || { echo "RELEASE_POLL_INTERVAL and RELEASE_POLL_TIMEOUT take whole seconds" >&2; exit 2; }
 
 rc=0
 GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --tags "$remote" "refs/tags/$version" >/dev/null || rc=$?
@@ -64,11 +65,11 @@ for target in "${targets[@]}"; do
         if [[ $code == 404 ]]; then
           echo "The proxy may have cached the 404." >&2
         fi
-        echo "To install directly: GOPROXY=direct go install github.com/ppf/dev@$version" >&2
+        echo "Only with the user's OK, install directly: GOPROXY=direct go install github.com/ppf/dev@$version" >&2
       fi
       exit 1
     fi
-    if code=$(curl -sI -o /dev/null -w '%{http_code}' --max-time "$((left < 20 ? left : 20))" "$url"); then
+    if code=$(curl -sIL -o /dev/null -w '%{http_code}' --max-time "$((left < 20 ? left : 20))" "$url"); then
       # A successful HEAD against a file:// proxy has no HTTP status.
       if [[ $url == file://* ]]; then
         code=200

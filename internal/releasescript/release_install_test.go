@@ -70,6 +70,14 @@ func TestReleaseGoProxy(t *testing.T) {
 			}
 		})
 	}
+	redirect := httptest.NewServer(http.RedirectHandler(srv.URL+"/sum@v1.2.3", http.StatusFound))
+	defer redirect.Close()
+	if out, code := run(t, remote, srv.URL, "v1.2.3", "RELEASE_PROXY=", "GOPROXY="+redirect.URL); code != 0 {
+		t.Errorf("redirecting proxy: exit %d: %s", code, out)
+	}
+	if out, code := run(t, remote, srv.URL, "v1.2.3", "RELEASE_POLL_INTERVAL=0.5"); code != 2 {
+		t.Errorf("fractional interval: exit %d, want 2: %s", code, out)
+	}
 	dir := t.TempDir()
 	mod := filepath.Join(dir, "github.com/ppf/dev/@v")
 	if err := os.MkdirAll(mod, 0o755); err != nil {

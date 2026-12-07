@@ -79,7 +79,7 @@ func TestEnsurePaneCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := PaneCommand("/a b")
-	if want := "cd '/a b' && exec " + tmux.ShellJoin(exe, "sidebar"); err != nil || got != want {
+	if want := "cd '/a b' 2>/dev/null; exec " + tmux.ShellJoin(exe, "sidebar"); err != nil || got != want {
 		t.Errorf("PaneCommand = %q, %v; want %q", got, err, want)
 	}
 }

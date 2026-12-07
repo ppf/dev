@@ -92,6 +92,7 @@ func Save(c *tmux.Client, snapshot string) error {
 		CodexFile   string `tmux:"@dev_codex_transcript"`
 		CodexHome   string `tmux:"@dev_codex_home"`
 		CodexBin    string `tmux:"@dev_codex_bin"`
+		CodexSaved  string `tmux:"@dev_codex_saved"`
 	}
 	panes, err := tmux.Query[pane](c, "list-panes", "-a")
 	// With no session left (the sidebar closed the last one) list-panes -a fails, and there's nothing to save
@@ -154,9 +155,13 @@ func Save(c *tmux.Client, snapshot string) error {
 		if s.Agent != "" {
 			fields = append(fields, s.Agent)
 		}
-		// Codex's hook records its binary even when it uses the default home.
-		if s.Agent == agent.Codex && coordinator.CodexBin != "" {
-			fields = append(fields, coordinator.CodexThread, coordinator.CodexFile, coordinator.Path, strconv.Quote(coordinator.CodexHome))
+		if s.Agent == agent.Codex {
+			// Codex's hook records its binary even when it uses the default home.
+			if coordinator.CodexBin != "" {
+				fields = append(fields, codexFields(coordinator.CodexThread, coordinator.CodexFile, coordinator.Path, coordinator.CodexHome))
+			} else if saved, err := strconv.Unquote(coordinator.CodexSaved); err == nil {
+				fields = append(fields, saved)
+			}
 		}
 		fmt.Fprintln(&b, strings.Join(fields, "\t"))
 	}
@@ -600,7 +605,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if a.Kind == agent.Claude {
 			cmd = wrap + " " + cmd
 		}
-		line := agent.MarkerEnv + "=" + a.Kind + " " + cmd
+		line := agent.Marked(a.Kind, cmd)
 		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
 			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
 			warn(c, err.Error())
@@ -611,8 +616,8 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 }
 
 // restoreBoss makes b's session a boss again when its coordinator and previews panes came back as bare
-// shells: the coordinator resumes its saved conversation (agents, by position) when it can, else starts fresh,
-// either way with start's args. tried reports whether it went on to replace the shells or refused an unsupported boss.
+// shells: the coordinator resumes its saved conversation (Codex's in b, else agents, by position) when it can, else
+// starts fresh, either way with start's args. tried reports that its coordinator isn't to be resumed as a plain agent.
 func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string) (tried bool, err error) {
 	target := tmux.SessionTarget(b.Session)
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {
@@ -634,14 +639,21 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 	}
 	if kind == agent.Codex {
 		var args []string
+		var thread, file string
 		// codex resume exits on a thread it can't find, which would close the coordinator's pane
 		if b.CodexPath == paths[0] && agent.ResumeArgs(b.CodexThread, b.CodexFile) != nil {
-			args = []string{"resume", b.CodexThread}
+			thread, file = b.CodexThread, b.CodexFile
+			args = []string{"resume", thread}
 		} else if b.CodexThread != "" {
 			warn(c, b.Session+":"+b.Coordinator+": conversation "+b.CodexThread+" not resumed (directory changed or transcript gone), fresh coordinator")
 		}
 		if err := adoptBoss(c, b.Session, panes[0], panes[1], kind, append(args, start.CodexArgs()...), b.CodexHome); err != nil {
 			return true, &stepError{"boss", err}
+		}
+		if b.CodexHome != nil {
+			if _, err := c.Run("set-option", "-p", "-t", panes[0], optCodexSaved, strconv.Quote(codexFields(thread, file, paths[0], *b.CodexHome))); err != nil {
+				warn(c, b.Session+": "+optCodexSaved+" not set: "+err.Error())
+			}
 		}
 		return true, nil
 	}
@@ -743,6 +755,15 @@ type waitEntry struct{ Session, Pos, Until, Reason string }
 // bossPrefix starts a boss line with its coordinator and previews positions, optional agent kind,
 // and, for Codex after a hook reports, its thread, rollout file, directory and quoted CODEX_HOME.
 const bossPrefix = ":boss"
+
+// optCodexSaved is a restored Codex coordinator's pane option: its codexFields, quoted, for a save before its hooks,
+// which first run with a prompt, report them again.
+const optCodexSaved = "@dev_codex_saved"
+
+// codexFields are the last fields of a Codex boss's line.
+func codexFields(thread, file, path, home string) string {
+	return strings.Join([]string{thread, file, path, strconv.Quote(home)}, "\t")
+}
 
 // bossEntry is one boss line of a .dev file; Agent is its coordinator's when not Claude's (herd.OptAgent).
 type bossEntry struct {

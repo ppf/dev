@@ -540,7 +540,7 @@ func Adopt(c *tmux.Client, session, claude, previews, kind string, args []string
 	}
 	target := tmux.SessionTarget(session)
 	if kind == agent.Codex {
-		// Codex's SessionStart hook looks for the coordinator role as soon as the process starts.
+		// Before any of its hooks, which leave a pane without the role alone
 		if _, err := c.Run("set-option", "-p", "-t", claude, OptPane, RoleCoordinator); err != nil {
 			return err
 		}

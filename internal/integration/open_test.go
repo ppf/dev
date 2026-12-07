@@ -167,8 +167,9 @@ func TestOpenProofRunRestoresNothing(t *testing.T) {
 	d := newDevServer(t, "")
 	writeFile(t, filepath.Join(d.tmp, "resurrect/last"),
 		"pane\tsaved\t1\t1\t:*\t1\trestored\t:"+dir+"\t1\tsh\t:\nstate\tboot\tboot\n")
-	_, err := runScript(d.scriptEnv(cfg, "HOME="+home), devBin, "app")
+	out, err := runScript(d.scriptEnv(cfg, "HOME="+home), devBin, "app")
 	check(t, "first run status", errStatus(err), "0")
+	check(t, "no warning on a live server directory", strconv.FormatBool(strings.Contains(out, "tmux server directory")), "false")
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("restore.sh marker: %v, want file absent", err)
 	}
