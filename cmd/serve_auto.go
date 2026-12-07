@@ -122,11 +122,12 @@ func (s *starter) ensure(stderr io.Writer) error {
 		return nil
 	}
 	defer func() { _ = hold.Close() }()
-	agentLog := filepath.Join(s.dir, "serve.log")
-	if err := trimServeLog(agentLog); err != nil {
-		fmt.Fprintf(stderr, "⚠ dev serve: %v\n", err)
+	logPath, agentLog := filepath.Join(s.dir, "serve-boss.log"), filepath.Join(s.dir, "serve.log")
+	trimAgentLog := func() { // never before a line that says to read it
+		if err := trimServeLog(agentLog); err != nil {
+			fmt.Fprintf(stderr, "⚠ dev serve: %v\n", err)
+		}
 	}
-	logPath := filepath.Join(s.dir, "serve-boss.log")
 	want, wantErr := netip.ParseAddrPort(addr)                  // an error: DEV_SERVE_ADDR not ip:port, s.bind says so
 	want = netip.AddrPortFrom(want.Addr().Unmap(), want.Port()) // as dev serve records it
 	// On loopback dev boss wants its own: a tailnet or LAN one (the launchd agent's) can lose its address, and the
@@ -141,6 +142,7 @@ func (s *starter) ensure(stderr io.Writer) error {
 		return err
 	}
 	if len(live) > 0 && (!loopback || slices.ContainsFunc(live, func(r serve.Running) bool { return r.Addr == want })) {
+		trimAgentLog()
 		warned := map[string]bool{}
 		for _, r := range live {
 			if r.Version != s.own && !warned[r.Version] {
@@ -163,8 +165,8 @@ func (s *starter) ensure(stderr io.Writer) error {
 		}
 	}
 	if taken && loopback {
-		if _, err := s.served(s.dir, want, time.Second); err == nil { // its reload ended meanwhile
-			return nil
+		if _, err := s.served(s.dir, want, time.Second); err == nil || !errors.Is(err, serve.ErrNotRunning) {
+			return err // nil: its reload ended meanwhile
 		}
 		fmt.Fprintf(stderr, "⚠ dev serve: %s is taken but no dev serve answers there (a hung one, or another program; see %s or %s): not starting another\n", want, logPath, agentLog)
 		return nil
@@ -193,6 +195,7 @@ func (s *starter) ensure(stderr io.Writer) error {
 	if wantErr == nil && want.Port() == 0 {
 		return errors.New("DEV_SERVE_ADDR: port 0 picks a new port each start, so each dev boss would start another: give one")
 	}
+	trimAgentLog()
 	if err := trimServeLog(logPath); err != nil {
 		return err
 	}

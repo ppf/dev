@@ -38,11 +38,17 @@ func TestServePairPopupConfirmation(t *testing.T) {
 	out, popup := io.Pipe()
 	in, enter := io.Pipe()
 	cmd := newServePairCmd()
+	cmd.SetArgs([]string{})
 	cmd.SetIn(in)
 	cmd.SetOut(popup)
 	done := make(chan error, 1)
-	go func() { done <- cmd.Execute(); _ = popup.Close() }()
-	t.Cleanup(func() { _ = enter.Close(); _ = out.Close(); <-done })
+	go func() { done <- cmd.Execute(); _ = popup.Close(); close(done) }()
+	t.Cleanup(func() {
+		_ = enter.Close()
+		_ = out.Close()
+		for range done {
+		}
+	})
 	shown := make(chan string, 8)
 	go func() {
 		defer close(shown)
@@ -72,13 +78,23 @@ func TestServePairPopupConfirmation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("pair request status %d", rec.Code)
 	}
-	for {
-		if line() == "paired: test phone" {
-			break
-		}
+	for line() != "paired: test phone" {
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("popup closed before Enter: %v", err)
+	case <-time.After(400 * time.Millisecond):
 	}
 	if _, err := io.WriteString(enter, "\n"); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Enter didn't close the popup")
 	}
 }
 

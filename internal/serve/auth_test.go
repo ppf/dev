@@ -493,6 +493,9 @@ func TestServedMany(t *testing.T) {
 		if _, err := Served(dir, local, time.Second); err == nil || errors.Is(err, ErrNotRunning) {
 			t.Errorf("alone: %v, want its read error", err)
 		}
+		if _, err := ServedAt(dir, local, netip.MustParseAddrPort("127.0.0.1:2"), time.Second); !errors.Is(err, ErrNotRunning) {
+			t.Errorf("asked for another address: %v, want not running", err)
+		}
 		startFake(t, t.TempDir()) // nor does it stop a start beside it
 		if _, err := RecordAddr(dir, netip.MustParseAddrPort("127.0.0.1:2"), false, ""); err != nil {
 			t.Errorf("a start beside it: %v", err)

@@ -36,7 +36,7 @@ func waitForPair(in io.Reader, out io.Writer, device func() (string, error)) err
 	}()
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
-	expired := time.NewTimer(serve.CodeTTL)
+	expired := time.NewTimer(serve.CodeTTL + time.Second) // a code sent at its end is still being checked
 	defer expired.Stop()
 	for {
 		select {
@@ -117,7 +117,7 @@ func pairPopup(out io.Writer) error {
 		return err
 	}
 	if err := cleanPairDirs(base, time.Now().Add(-time.Hour)); err != nil {
-		return err
+		fmt.Fprintf(out, "⚠ old pairing folders stay: %v\n", err)
 	}
 	dir, err := os.MkdirTemp(base, "pair-")
 	if err != nil {

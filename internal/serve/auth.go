@@ -165,7 +165,11 @@ func RecordAddr(dir string, ap netip.AddrPort, reloaded bool, socket string) (fu
 		}
 	}
 	own := ap.String() + ".json"
-	if err := writeFile(recs, own, addrRecord{Addr: ap.String(), Pid: pid, Socket: socket}); err != nil {
+	rec := addrRecord{Addr: ap.String(), Pid: pid, Socket: socket}
+	if started, ok := desktop.ProcStart(pid); ok {
+		rec.Started = started.Unix()
+	}
+	if err := writeFile(recs, own, rec); err != nil {
 		return nil, err
 	}
 	var legacy string
@@ -194,32 +198,25 @@ func RecordAddr(dir string, ap netip.AddrPort, reloaded bool, socket string) (fu
 }
 
 type addrRecord struct {
-	Addr   string `json:"addr"`
-	Pid    int    `json:"pid"`
-	Socket string `json:"socket,omitempty"`
+	Addr    string `json:"addr"`
+	Pid     int    `json:"pid"`
+	Started int64  `json:"started,omitempty"` // pid's start, kept over a reload; 0: an older dev's, or not macOS
+	Socket  string `json:"socket,omitempty"`
 }
 
 // RecordedAlive is whether the process that recorded ap still runs, also while its listener is closed for a reload; a
-// pid reused after a crash started later than the record was written.
+// pid reused after a crash has another start.
 func RecordedAlive(dir string, ap netip.AddrPort) (bool, error) {
 	var r addrRecord
-	recs, name := filepath.Join(dir, addrDir), ap.String()+".json"
-	err := readFile(recs, name, &r)
+	err := readFile(filepath.Join(dir, addrDir), ap.String()+".json", &r)
 	if unreadable(err) {
 		return false, nil
 	}
 	if err != nil || r.Addr != ap.String() || r.Pid <= 0 || gone(r.Pid) {
 		return false, err
 	}
-	fi, err := os.Stat(filepath.Join(recs, name))
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
 	started, ok := desktop.ProcStart(r.Pid)
-	return !ok || !started.After(fi.ModTime()), nil
+	return !ok || r.Started == 0 || started.Unix() == r.Started, nil
 }
 
 // recordNames is the records in recs, not writeFile's temp files.
@@ -270,7 +267,7 @@ func Served(dir string, local func(netip.Addr) bool, timeout time.Duration) ([]R
 	return ServedAt(dir, local, netip.AddrPort{}, timeout)
 }
 
-// ServedAt limits the health probes to want when it is a valid address.
+// ServedAt is Served for the dev serve on want alone when want is valid: another's record or hang doesn't matter then.
 func ServedAt(dir string, local func(netip.Addr) bool, want netip.AddrPort, timeout time.Duration) ([]Running, error) {
 	recs := filepath.Join(dir, addrDir)
 	names, err := recordNames(recs)
@@ -301,6 +298,9 @@ func ServedAt(dir string, local func(netip.Addr) bool, want netip.AddrPort, time
 		}
 	}
 	for _, name := range names {
+		if want.IsValid() && name != want.String()+".json" {
+			continue
+		}
 		var r addrRecord
 		err := readFile(recs, name, &r)
 		add(err, r)

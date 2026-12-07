@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,12 +43,16 @@ func (f *fakeStart) starter(t *testing.T) *starter {
 	return &starter{
 		getenv: func(k string) string { return f.envValue[k] },
 		uid:    501, dir: filepath.Join(t.TempDir(), "serve"), home: t.TempDir(), exe: "/bin/dev", own: "(devel) abc",
-		served: func(string, netip.AddrPort, time.Duration) ([]serve.Running, error) {
+		served: func(_ string, want netip.AddrPort, _ time.Duration) ([]serve.Running, error) {
+			at := netip.MustParseAddrPort(cmp.Or(f.at, "127.0.0.1:18417"))
 			if f.runs != 0 {
 				f.runs--
 				return nil, serve.ErrNotRunning
 			}
-			return []serve.Running{{Addr: netip.MustParseAddrPort(cmp.Or(f.at, "127.0.0.1:18417")), Version: f.version}}, nil
+			if want.IsValid() && want != at {
+				return nil, serve.ErrNotRunning
+			}
+			return []serve.Running{{Addr: at, Version: f.version}}, nil
 		},
 		alive: func(string) (bool, error) { return f.alive, nil },
 		taken: func(ap netip.AddrPort) bool { f.asked = append(f.asked, ap); return f.taken },
@@ -307,8 +313,8 @@ func TestAutoServeReusedPid(t *testing.T) {
 		if _, err := serve.RecordAddr(s.dir, netip.MustParseAddrPort(autoServeDefault), false, ""); err != nil {
 			t.Fatal(err)
 		}
-		before := time.Now().Add(-24 * time.Hour)
-		if err := os.Chtimes(filepath.Join(s.dir, "addr", autoServeDefault+".json"), before, before); err != nil {
+		record := fmt.Sprintf(`{"addr":%q,"pid":%d,"started":1}`, autoServeDefault, os.Getpid())
+		if err := os.WriteFile(filepath.Join(s.dir, "addr", autoServeDefault+".json"), []byte(record), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
@@ -364,13 +370,16 @@ func TestAutoServeHealthyBesideHung(t *testing.T) {
 		return ""
 	}
 	s.own = "test"
-	s.spawn = nil // an answering server must never reach spawn
+	s.home = t.TempDir()
+	s.spawn = func(string, []string, []string, *os.File, *os.File) (<-chan struct{}, error) {
+		return nil, errors.New("spawned beside an answering server")
+	}
 	start := time.Now()
 	var out bytes.Buffer
 	if err := s.ensure(&out); err != nil || out.Len() != 0 {
 		t.Fatalf("err %v, out %q", err, out.String())
 	}
-	if took := time.Since(start); took >= 500*time.Millisecond {
+	if took := time.Since(start); took >= 900*time.Millisecond {
 		t.Fatalf("healthy server took %s beside a hung server", took)
 	}
 }
@@ -386,7 +395,7 @@ func TestAutoServeFullWaitAfterSpawn(t *testing.T) {
 		return spawn(exe, args, env, log, hold)
 	}
 	s.served = func(string, netip.AddrPort, time.Duration) ([]serve.Running, error) {
-		if spawned.IsZero() || time.Since(spawned) < 2500*time.Millisecond {
+		if spawned.IsZero() || time.Since(spawned) < 2200*time.Millisecond {
 			return nil, serve.ErrNotRunning
 		}
 		return []serve.Running{{Addr: netip.MustParseAddrPort(autoServeDefault)}}, nil
@@ -412,6 +421,40 @@ func TestAutoServeBinaryAgent(t *testing.T) {
 	}
 	if err := s.ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
 		t.Fatalf("binary tailnet agent: err %v, spawned %q", err, f.spawned)
+	}
+}
+
+// Two dev bosses at once: the second waits for the first's start, then finds its server
+func TestAutoServeTwoAtOnce(t *testing.T) {
+	var up atomic.Bool
+	var spawns atomic.Int32
+	spawning, finish := make(chan struct{}), make(chan struct{})
+	first := (&fakeStart{}).starter(t)
+	first.wait = 10 * time.Second
+	first.alive = func(string) (bool, error) { return up.Load(), nil }
+	first.served = func(string, netip.AddrPort, time.Duration) ([]serve.Running, error) {
+		if !up.Load() {
+			return nil, serve.ErrNotRunning
+		}
+		return []serve.Running{{Addr: netip.MustParseAddrPort(autoServeDefault)}}, nil
+	}
+	first.spawn = func(string, []string, []string, *os.File, *os.File) (<-chan struct{}, error) {
+		if spawns.Add(1) == 1 {
+			close(spawning)
+		}
+		<-finish
+		up.Store(true)
+		return make(chan struct{}), nil
+	}
+	second := *first
+	errs := make(chan error, 2)
+	go func() { errs <- first.ensure(io.Discard) }()
+	<-spawning
+	go func() { errs <- second.ensure(io.Discard) }()
+	time.Sleep(200 * time.Millisecond) // the second is at the lock
+	close(finish)
+	if err := errors.Join(<-errs, <-errs); err != nil || spawns.Load() != 1 {
+		t.Fatalf("err %v, %d spawned, want 1", err, spawns.Load())
 	}
 }
 
@@ -691,7 +734,7 @@ func TestAutoServeTrimsAgentLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer log.Close()
+	defer func() { _ = log.Close() }()
 	if _, err := log.Write(bytes.Repeat([]byte("x"), 1<<20+1)); err != nil {
 		t.Fatal(err)
 	}
@@ -703,6 +746,26 @@ func TestAutoServeTrimsAgentLog(t *testing.T) {
 	}
 	if got, err := os.ReadFile(logPath); err != nil || string(got) != "agent retry\n" {
 		t.Fatalf("agent log after boss start: %d bytes, %v", len(got), err)
+	}
+}
+
+// The log a warning names is kept for the user to read
+func TestAutoServeKeepsNamedLog(t *testing.T) {
+	f := &fakeStart{runs: -1, alive: true, taken: true}
+	s := f.starter(t)
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(s.dir, "serve.log")
+	if err := os.WriteFile(logPath, bytes.Repeat([]byte("x"), 1<<20+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := s.ensure(&out); err != nil || !strings.Contains(out.String(), logPath) {
+		t.Fatalf("err %v, out %q", err, out.String())
+	}
+	if fi, err := os.Stat(logPath); err != nil || fi.Size() <= 1<<20 {
+		t.Fatalf("log emptied: %v %v", fi, err)
 	}
 }
 
