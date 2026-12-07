@@ -16,13 +16,14 @@ import (
 )
 
 // Pane options of a Claude whose turn ended because the model couldn't be reached: when dev tries again (unix seconds),
-// its @agent_prompts and @agent_session then, and the tries in a row. Not a rate limit's (OptResumeAt): an older dev's
-// previews would send those too, as a rate limit's.
+// its @agent_prompts and @agent_session then, the tries in a row, and when the last was taken to be sent. Not a
+// rate limit's (OptResumeAt): an older dev's previews would send those too, as a rate limit's.
 const (
 	optOutageAt      = "@dev_outage_at"
 	optOutagePrompts = "@dev_outage_prompts"
 	optOutageSession = "@dev_outage_session"
 	optOutageTries   = "@dev_outage_tries"
+	optOutageSent    = "@dev_outage_sent"
 )
 
 // OutagePrompt is what dev sends a Claude whose turn ended because the model couldn't be reached.
@@ -168,8 +169,9 @@ func retryOutage(c *tmux.Client, clk control.Clock, r paneRow) (sent bool, err e
 	}
 	tries, _ := strconv.Atoi(r.OutageTries)
 	// Before the prompt: a turn failing again at once must see the count and schedule its own retry
-	out, err := c.Run("if-shell", "-F", "-t", r.Pane, "#{&&:"+same+",#{==:#{@agent_prompts},"+st.Prompts+"}}",
-		"set-option -pu -t "+r.Pane+" "+optOutageAt+" ; set-option -p -t "+r.Pane+" "+optOutageTries+" "+strconv.Itoa(tries+1)+
+	out, err := c.Run("if-shell", "-F", "-t", r.Pane, "#{&&:"+same+",#{&&:#{==:#{@agent_prompts},"+st.Prompts+"},#{==:#{@agent_session},"+st.Session+"}}}",
+		"set-option -pu -t "+r.Pane+" "+optOutageAt+" ; set-option -p -t "+r.Pane+" "+optOutageSent+" "+strconv.FormatInt(now.Unix(), 10)+
+			" ; set-option -p -t "+r.Pane+" "+optOutageTries+" "+strconv.Itoa(tries+1)+
 			" ; display-message -p claimed")
 	if err != nil || strings.TrimSpace(out) != "claimed" {
 		return false, err

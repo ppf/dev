@@ -252,6 +252,7 @@ type resumeView struct {
 	OutageAt      string `tmux:"@dev_outage_at"`
 	OutagePrompts string `tmux:"@dev_outage_prompts"`
 	OutageSession string `tmux:"@dev_outage_session"`
+	OutageSent    string `tmux:"@dev_outage_sent"`
 	Herd          string `tmux:"@dev_herd"`
 }
 
@@ -274,7 +275,8 @@ func resumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	ahead := func(at, prompts, session string) bool {
 		return unix(at)+int64(resumeGrace/time.Second) > now.Unix() && r.Prompts == prompts && r.Session == session
 	}
-	outage := ahead(r.OutageAt, r.OutagePrompts, r.OutageSession)
+	// One being sent counts until its hook counts the prompt: a batch pasted meanwhile would join it in the input box
+	outage := ahead(r.OutageAt, r.OutagePrompts, r.OutageSession) || ahead(r.OutageSent, r.OutagePrompts, r.OutageSession)
 	if outage && r.Herd != "" {
 		return true, nil
 	}

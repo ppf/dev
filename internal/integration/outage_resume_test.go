@@ -263,6 +263,24 @@ func TestOutageResumeConcurrentWatchers(t *testing.T) {
 	check(t, "only one prompt after later watches", r.log(t, "boss-app"), outagePrompt+"\n")
 }
 
+// A conversation cleared as the retry is taken doesn't get it.
+func TestOutageResumeClearedAtClaim(t *testing.T) {
+	r := newOutageRig(t)
+	r.hook(t, r.boss, "idle", serverError)
+	at := r.retryAt(t, r.boss)
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "if-shell" && strings.Contains(strings.Join(args, " "), "claimed") {
+			r.s.T("set-option", "-p", "-t", r.boss, "@agent_session", "cleared")
+		}
+		return r.s.tmux.Run(args...)
+	})
+	if err := inbox.Watch(c, control.Clock{Now: func() time.Time { return at }, Sleep: func(time.Duration) {}}, r.manager); err != nil {
+		t.Fatal(err)
+	}
+	check(t, "nothing sent", r.log(t, "boss-app"), "")
+	check(t, "no try counted", r.option(r.boss, outageCount), "0")
+}
+
 // A running retry gets no other. A user's prompt that fails too goes on with the count.
 func TestOutageResumeCount(t *testing.T) {
 	r := newOutageRig(t)
@@ -454,6 +472,20 @@ func TestOutageResumeHoldsInbox(t *testing.T) {
 	r.hook(t, worker, "waiting", `"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow Bash?"`)
 	r.watch(t, r.boss, at.Add(-time.Second))
 	check(t, "nothing before the retry", r.log(t, "boss-app"), "")
-	r.watch(t, r.manager, at)
-	waitFor(t, "retry sent", func() bool { return r.log(t, "boss-app") == outagePrompt+"\n" })
+	// The boss's own previews run as the manager's send the retry
+	during := false
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "load-buffer" && !during {
+			during = true
+			r.watch(t, r.boss, at)
+		}
+		return r.s.tmux.Run(args...)
+	})
+	if err := inbox.Watch(c, control.Clock{Now: func() time.Time { return at }, Sleep: func(time.Duration) {}}, r.manager); err != nil {
+		t.Fatal(err)
+	}
+	if !during {
+		t.Fatal("no watch ran during the send")
+	}
+	waitFor(t, "only the retry sent", func() bool { return r.log(t, "boss-app") == outagePrompt+"\n" })
 }
