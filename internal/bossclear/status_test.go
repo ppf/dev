@@ -4,6 +4,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestLockAndStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Unix(1_700_000_000, 0)
-	if err := Begin("manager", 7, now); err != nil {
+	if err := Begin(Boss{Pane: Pane{Session: "manager"}, Conversation: "s0"}, 7, now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Lock("manager"); !errors.Is(err, ErrRunning) {
@@ -37,9 +38,33 @@ func TestLockAndStatus(t *testing.T) {
 	if err := lock.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := ReadStatus("manager"); err != nil || s.State != Failed || !s.Kept() || !strings.Contains(s.Reason, "its process is gone") {
+	if s, err := ReadStatus("manager"); err != nil || s.State != Failed || !s.Kept() || !strings.Contains(s.Reason, "its process is gone") || !strings.Contains(s.Reason, "clear.log") {
 		t.Errorf("its process gone = %+v, %v", s, err)
 	}
+	// Readers don't take each other for a clear
+	reader, err := tryLock("manager", syscall.LOCK_SH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := ReadStatus("manager"); err != nil || s.State != Failed {
+		t.Errorf("beside another reader = %+v, %v", s, err)
+	}
+	_ = reader.Close()
+	// Nor does the next clear's lock make the dead one read as running
+	next, err := Lock("manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, err := ReadStatus("manager"); err != nil || s.State != Failed {
+		t.Errorf("under the next clear's lock = %+v, %v", s, err)
+	}
+	if err := Fail("manager", errors.New("no such boss"), now); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := ReadStatus("manager"); err != nil || s.State != Failed || s.Reason != "no such boss" || s.Conversation != "s0" {
+		t.Errorf("failed before its run = %+v, %v", s, err)
+	}
+	_ = next.Close()
 }
 
 // A lock handed down is that boss's own clear lock, nothing else.
@@ -92,7 +117,7 @@ func TestPageReasons(t *testing.T) {
 	}
 }
 
-// Only "Clear it" on dev's own offer clears: not an ask with its words, not once someone replaced it.
+// Only "Clear it" on dev's own offer clears: not an ask with its words, not once someone changed its options.
 func TestPicksClear(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	s, err := todo.Desktop("local_x")
@@ -121,10 +146,21 @@ func TestPicksClear(t *testing.T) {
 			t.Errorf("an ask with its words clears on %q", answer)
 		}
 	}
-	if _, err := s.ReplaceAsk(1, todo.Item{Options: offerOptions, ClearOffer: true}, now); err != nil {
-		t.Fatal(err)
-	}
-	if PicksClear(item(1), "Clear it") || isOffer(item(1)) {
-		t.Error("a replaced offer is still dev's")
+	for _, r := range []struct {
+		id      int
+		options []string
+		want    bool
+	}{
+		{1, offerOptions, true}, // new details only, as the save prompt may have it do
+		{2, offerOptions, false},
+		{1, []string{"Clear it", "Never"}, false},
+		{1, offerOptions, false},
+	} {
+		if _, err := s.ReplaceAsk(r.id, todo.Item{Options: r.options, Details: "New", ClearOffer: true}, now); err != nil {
+			t.Fatal(err)
+		}
+		if it := item(r.id); PicksClear(it, "Clear it") != r.want || isOffer(it) != r.want {
+			t.Errorf("%d replaced with %q: dev's offer = %v, want %v", r.id, r.options, isOffer(it), r.want)
+		}
 	}
 }

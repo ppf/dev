@@ -735,7 +735,8 @@ code, pre { font-family: var(--f-mono); }
 .clear-panel p { margin: 6px 0 0; }
 .clear-panel .clear-title { margin: 0; font-size: 14px; font-weight: 600; }
 .clear-panel ul, .clear-panel ol { margin: 6px 0 0; padding-left: 18px; }
-.clear-path { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.clear-path { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.clear-path .btn { flex: none; }
 .clear-panel .dialog-actions { justify-content: flex-start; margin-top: 10px; }
 #clear-btn { flex: none; margin-left: auto; white-space: nowrap; }
 

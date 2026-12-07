@@ -349,10 +349,8 @@ func hasOpenAsk(c *tmux.Client, a control.Agent, now time.Time) (bool, error) {
 	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 && !it.Quiet }), nil
 }
 
-// clearIt is the offer's option that clears the manager.
 const clearIt = "Clear it"
 
-// offerOptions are OfferQuestion's options.
 var offerOptions = []string{clearIt + " | it saves first, takes a few minutes (Recommended)", "Not now | the manager keeps its context"}
 
 // oldOfferOptions are those up to v0.122: an offer open over the update has them, and no Item.ClearOffer.
@@ -409,8 +407,17 @@ func withdrawOffer(c *tmux.Client, r offerRow, now time.Time) error {
 	var picked bool
 	read := false
 	for _, it := range l.Items {
-		if !isOffer(it) || since < it.Added && created <= it.Added ||
-			failedOn(last, it) && last.Conversation != "" && last.Conversation == r.Conversation {
+		if !isOffer(it) {
+			continue
+		}
+		if failedOn(last, it) && last.Conversation != "" && last.Conversation == r.Conversation {
+			// A clear whose process is gone couldn't say why itself
+			if err := keepOffer(s, it, *last, now); err != nil {
+				return err
+			}
+			continue
+		}
+		if since < it.Added && created <= it.Added {
 			continue
 		}
 		if !read {
@@ -489,10 +496,10 @@ func offerUser(c *tmux.Client, pane, text string, now time.Time) error {
 	_, err = s.Add(todo.Item{
 		Text:    OfferQuestion,
 		Options: offerOptions,
-		Context: []string{text, "A paired web page runs it. Elsewhere: dev agent clear manager in a shell"},
+		Context: []string{text, "A web page paired for the manager runs it. Elsewhere: dev agent clear manager in a shell"},
 		Details: "dev offers this once per idle stretch (" + text + "). The clear saves a handoff, clears " +
-			"its context and checks a proof (dev agent clear --help); the manager never clears itself, so you run it: the pick or Clear context on a web page paired for the manager, or dev agent clear " +
-			"manager in a plain shell. Done when you cleared it or picked Not now.",
+			"its context and checks a proof (dev agent clear --help); the manager never clears itself, so you run it: " +
+			"the pick or Clear context on a web page paired for the manager, or dev agent clear manager in a plain shell. Done when you cleared it or picked Not now.",
 		ClearOffer: true,
 	}, now)
 	return err
@@ -520,17 +527,26 @@ func settleOffer(c *tmux.Client, pane string, s Status, now time.Time) error {
 		case !s.Kept():
 			err = list.Withdraw(it.ID, it.Text, "cleared, proof failed", now)
 		default:
-			why := "Not cleared: "
-			if s.Step == StepClear {
-				why = "Not sure if it was cleared: "
-			}
-			err = list.SetContext(it.ID, it.Text, append(slices.Clone(it.Context[:min(1, len(it.Context))]), short(why+s.Reason)), now)
+			err = keepOffer(list, it, s, now)
 		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// keepOffer puts why clear s failed in the place of offer it's first context line, whose numbers are old.
+func keepOffer(list todo.Store, it todo.Shown, s Status, now time.Time) error {
+	why := "Not cleared: "
+	if s.Step == StepClear {
+		why = "Not sure if it was cleared: "
+	}
+	context := append([]string{short(why + s.Reason)}, it.Context[min(1, len(it.Context)):]...)
+	if slices.Equal(context, it.Context) {
+		return nil
+	}
+	return list.SetContext(it.ID, it.Text, context, now)
 }
 
 // short is s on one line of at most 200 characters.

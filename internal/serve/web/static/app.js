@@ -349,7 +349,7 @@ async function send(list, it) {
   if (res) {
     delete state.picks[k];
     if (from && state.shown?.k === from) state.shown.ask = k;
-    leave(k, res.data?.clearing ? 'Clearing the manager: this card goes away when it passed' : 'Sent to ' + list.boss + ': ' + (p.option || p.text.trim()));
+    leave(k, res.data?.clearing ? 'Clearing the manager: this card goes away once it is cleared, else it stays with the reason' : 'Sent to ' + list.boss + ': ' + (p.option || p.text.trim()));
   }
 }
 

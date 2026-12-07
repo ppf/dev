@@ -47,7 +47,7 @@ func newServeCmd() *cobra.Command {
 		Use:   "serve",
 		Short: "Serve the board to the phone page over HTTP",
 		Long: fmt.Sprintf(`Serve every dev boss's to do list, as dev todo --all --json has it, to a page on the phone: GET /v1/health,
-GET /v1/board, GET /v1/events (the board changed: an event stream), POST /v1/pair, and POST /v1/answer, /v1/done, /v1/start and /v1/doing, which answer, tick, start and mark in progress or end it as dev todo answer --question, done --text, start and doing do. It listens on the Mac's tailnet address (100.64.0.0/10) when it has one, else on its private LAN
+GET /v1/board, GET /v1/events (the board changed: an event stream), POST /v1/pair, and POST /v1/answer, /v1/done, /v1/start and /v1/doing, which answer, tick, start and mark in progress or end it as dev todo answer --question, done --text, start and doing do ("Clear it" on dev's own offer to clear the manager, from a device paired for the manager, starts that clear instead). It listens on the Mac's tailnet address (100.64.0.0/10) when it has one, else on its private LAN
 address, port %d; --addr takes a loopback, tailnet or private LAN ip:port, never 0.0.0.0, :: or a public
 address. Plain HTTP. /v1/board, /v1/events and the answer, done, start and doing POSTs need a paired device, on a
 loopback address too: dev serve pair. There a request a browser marks as another origin's (Sec-Fetch-Site, Origin) is
@@ -619,10 +619,11 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 		}
 		var err error
 		if st.Clear, err = clearStatus(time.Now()); err != nil {
-			return st, fmt.Errorf("the manager's clear: %w", err)
+			// The rest of the state holds, and the next clear writes it anew
+			st.ClearError = homeScrubber()(err.Error())
 		}
 		sessions := managerSessions(c)
-		st.StreamVersion = serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Clear)
+		st.StreamVersion = serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Context, st.Clear)
 		return st, nil
 	}
 }

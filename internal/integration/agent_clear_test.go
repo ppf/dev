@@ -284,6 +284,9 @@ func TestAgentClear(t *testing.T) {
 		write(dir, "save.md", handoff(dir))
 		write(dir, "noclear", "")
 		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-stuck", "s0", "/clear: ", "shows a fresh conversation", "the proof prompt to send by hand first")
+		if s, err := bossclear.ReadStatus("boss-stuck"); err != nil || s.State != bossclear.Failed || s.Step != bossclear.StepClear || s.Prompt == "" {
+			t.Errorf("❌ its status = %+v, %v", s, err)
+		}
 	})
 	t.Run("proof misses twice: cleared, paths and the proof prompt printed", func(t *testing.T) {
 		_, dir := boss("boss-lax")

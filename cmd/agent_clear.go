@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -52,8 +53,8 @@ only into an empty input box, and a turn ending on a permission prompt or dialog
 It prints the handoff, proof and old transcript paths; a failure after the /clear prints them with the proof prompt
 to send by hand. dev checks form, not meaning: compare the two files (an unconfirmed fact done in other words, the
 roles) and tell the user in one line. The files stay on disk.
-The page /manager of dev serve clears the manager too (Clear context), without --force, and shows each clear's step
-and end, also of one run in a shell (<boss>/status.json beside the handoffs).
+The page /manager of dev serve clears the manager too (Clear context), without --force, and shows the step and end of
+the manager's latest clear, also of one run in a shell once its save began (status.json beside its handoffs).
 dev's watch loop offers it once per idle stretch: a boss resting %s with every check above passing (no --force) is
 noted to the manager that started or adopted it ("may be cleared: … clear it?"; none without a live one); the
 manager's own offer is an ask on its list for the user, who picks "Clear it" on a web page paired for the manager
@@ -69,20 +70,18 @@ runs itself.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
-			a, err := typeInto(c, args[0])
-			if err != nil {
-				return err
-			}
-			if !a.Boss {
-				return bossclear.NotBoss(a.Session)
-			}
-			if err := clearCaller(c, a); err != nil {
-				return err
-			}
 			if os.Getenv(envClearLockFd) == "3" {
-				if o.Lock, err = bossclear.Inherited(a.Session, 3); err != nil {
+				var err error
+				if o.Lock, err = bossclear.Inherited(args[0], 3); err != nil {
 					return err
 				}
+			}
+			a, err := clearTarget(c, args[0])
+			if err != nil {
+				if o.Lock != nil {
+					err = errors.Join(err, bossclear.Fail(args[0], err, time.Now()))
+				}
+				return err
 			}
 			o.Out = cmd.ErrOrStderr()
 			r, err := bossclear.Run(c, control.RealClock, a, o)
@@ -104,6 +103,18 @@ runs itself.`,
 
 // envClearLockFd names the clear lock's descriptor in a dev agent clear the web page started.
 const envClearLockFd = "DEV_CLEAR_LOCK_FD"
+
+// clearTarget is the boss arg names, once the caller may clear it.
+func clearTarget(c *tmux.Client, arg string) (control.Agent, error) {
+	a, err := typeInto(c, arg)
+	if err != nil {
+		return a, err
+	}
+	if !a.Boss {
+		return a, bossclear.NotBoss(a.Session)
+	}
+	return a, clearCaller(c, a)
+}
 
 // clearCaller refuses dev agent clear in a Claude Code session other than the one that started or adopted boss a (its
 // manager): another boss never clears a peer.

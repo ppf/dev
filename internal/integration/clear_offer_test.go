@@ -369,6 +369,9 @@ func TestClearOfferManager(t *testing.T) {
 	if items := asks(); len(items) != 1 || !items[0].Done || items[0].Answer != "Clear it" {
 		t.Errorf("❌ the offer after the clear = %+v, want answered Clear it", items)
 	}
+	if s, err := bossclear.ReadStatus("manager"); err != nil || s == nil || s.State != bossclear.Passed || s.Handoff == "" || s.Proof == "" {
+		t.Errorf("❌ the status of a clear from a shell = %+v, %v", s, err)
+	}
 	t.Log("✅ the user clears the manager from a shell; its offer is answered")
 }
 

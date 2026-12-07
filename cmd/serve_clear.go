@@ -3,10 +3,10 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -37,23 +37,22 @@ func newManagerClear(c *tmux.Client) managerClear {
 
 // check is why the manager can't be cleared now, every reason, none when it can.
 func (m managerClear) check() (serve.ClearCheck, error) {
-	a, err := m.manager()
+	b, reasons, err := m.blocked()
 	if err != nil {
 		return serve.ClearCheck{}, err
 	}
-	reasons, context, err := bossclear.Blocked(m.c, a, m.now())
-	if err != nil {
-		return serve.ClearCheck{}, err
-	}
-	return serve.ClearCheck{Reasons: append([]string{}, reasons...), Context: context}, nil
+	return serve.ClearCheck{Reasons: append([]string{}, reasons...), Context: b.Context}, nil
 }
 
-func (m managerClear) manager() (control.Agent, error) {
+func (m managerClear) blocked() (bossclear.Boss, []string, error) {
+	if !running(m.c, sidebar.Manager) {
+		return bossclear.Boss{}, nil, serve.Refused{Code: http.StatusNotFound, Err: errors.New("the manager isn't running")}
+	}
 	a, err := control.Resolve(m.c, sidebar.Manager)
 	if err != nil {
-		return a, serve.Refused{Code: http.StatusNotFound, Err: errors.New("the manager isn't running")}
+		return bossclear.Boss{}, nil, err
 	}
-	return a, nil
+	return bossclear.Blocked(m.c, a, m.now())
 }
 
 // start starts dev agent clear manager on its own, for the pick of ask offer (0: the button), once nothing is in its
@@ -69,22 +68,26 @@ func (m managerClear) start(offer int) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }() // the clear holds it on
-	check, err := m.check()
+	b, reasons, err := m.blocked()
 	if err != nil {
 		return err
 	}
-	if len(check.Reasons) > 0 {
-		return serve.Refused{Code: http.StatusLocked, Err: errors.New("Not cleared: " + strings.Join(check.Reasons, " ") + " Nothing was sent to the manager.")}
+	if len(reasons) > 0 {
+		return serve.Refused{Code: http.StatusLocked, Err: errors.New("Not cleared: " + strings.Join(reasons, " ") + " Nothing was sent to the manager.")}
 	}
-	if err := bossclear.Begin(sidebar.Manager, offer, m.now()); err != nil {
+	if err := bossclear.Begin(b, offer, m.now()); err != nil {
 		return err
 	}
-	return m.spawn(lock)
+	if err := m.spawn(lock); err != nil {
+		return errors.Join(err, bossclear.Fail(sidebar.Manager, err, m.now()))
+	}
+	return nil
 }
 
 // pick starts the clear when answer to ask id of boss's list picks it on dev's own offer (bossclear.PicksClear);
-// started false: an answer like any other. The offer stays open until the clear ends.
-func (m managerClear) pick(boss string, id int, question, answer string) (started bool, err error) {
+// started false: an answer like any other. The offer stays open until the clear ends, and on a page that may not clear
+// the manager: ticked there, it would read as cleared.
+func (m managerClear) pick(boss string, id int, question, answer string, may bool) (started bool, err error) {
 	if boss != sidebar.Manager || !running(m.c, boss) {
 		return false, nil
 	}
@@ -101,19 +104,33 @@ func (m managerClear) pick(boss string, id int, question, answer string) (starte
 	}) {
 		return false, nil
 	}
+	if !may {
+		return false, serve.Refused{Code: http.StatusForbidden, Err: errors.New("Not cleared: this page isn't paired for the manager. Pick it on one that is, or run dev agent clear manager in a shell.")}
+	}
 	return true, m.start(id)
 }
 
-// clearRuns refuses with what while the manager is being cleared; until is the first step that takes it again, "" for none.
+// clearRuns refuses with what while the manager is being cleared; until is the first step that takes it again, "" for
+// none. An unreadable status refuses nothing: at worst what it lets through stops a clear before the /clear.
 func clearRuns(what string, until bossclear.Step) error {
 	s, err := bossclear.ReadStatus(sidebar.Manager)
 	if err != nil {
-		return err
+		log.Printf("dev serve: the manager's clear: %v", err)
+		return nil
 	}
 	if s == nil || s.State != bossclear.Running || until != "" && s.Step == until {
 		return nil
 	}
 	return serve.Refused{Code: http.StatusLocked, Err: errors.New(what)}
+}
+
+// clearTold refuses a change of boss's list whose note would stop a running clear of the manager: its own list's, and a
+// closed boss's, told to the manager.
+func clearTold(c *tmux.Client, boss string) error {
+	if boss != sidebar.Manager && running(c, boss) {
+		return nil
+	}
+	return clearRuns("Not done: the manager is being cleared. Try again once its new conversation started.", bossclear.StepProof)
 }
 
 // clearStatus is the manager's latest clear for the page, its paths with the home folder as ~; nil for none, or one
@@ -124,7 +141,7 @@ func clearStatus(now time.Time) (*bossclear.Status, error) {
 		return nil, err
 	}
 	scrub := homeScrubber()
-	for _, p := range []*string{&s.Reason, &s.Miss, &s.Handoff, &s.Proof, &s.Transcript, &s.Prompt} {
+	for _, p := range []*string{&s.Reason, &s.Miss, &s.Handoff, &s.Proof, &s.Transcript, &s.Prompt, &s.Log} {
 		*p = scrub(*p)
 	}
 	return s, nil
@@ -138,11 +155,11 @@ func spawnClear(lock *os.File) error {
 	if err != nil {
 		return err
 	}
-	dir, err := bossclear.Dir(sidebar.Manager)
+	path, err := bossclear.LogFile(sidebar.Manager)
 	if err != nil {
 		return err
 	}
-	out, err := os.OpenFile(filepath.Join(dir, "clear.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

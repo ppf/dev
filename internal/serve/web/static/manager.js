@@ -32,7 +32,7 @@ const ui = {
   quietTimer: 0,
   retryTimer: 0,
   retries: 0,
-  clear: { open: false, check: null, error: '', starting: false, drawn: '', timer: 0 },
+  clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
 };
 
 function el(tag, attrs, ...kids) {
@@ -272,15 +272,17 @@ const CLEAR_SEEN = 'dev-clear-seen';
 function clearSeen() {
   try { return Number(localStorage.getItem(CLEAR_SEEN)) || 0; } catch { return ui.clear.seen || 0; }
 }
+function closeEnd() {
+  const s = ui.managerState.clear;
+  ui.clear.seen = s.started;
+  try { localStorage.setItem(CLEAR_SEEN, String(s.started)); } catch {}
+  renderClear();
+}
+
 function closeClear() {
-  const s = ui.managerState?.clear;
-  if (s && s.state !== 'running') {
-    ui.clear.seen = s.started;
-    try { localStorage.setItem(CLEAR_SEEN, String(s.started)); } catch {}
-  }
   clearTimeout(ui.clear.timer);
-  Object.assign(ui.clear, { open: false, check: null, error: '' });
-  renderInbox();
+  Object.assign(ui.clear, { open: false, check: null, error: '', startError: '' });
+  renderClear();
 }
 
 // openClear opens the panel and reads what is in the clear's way, again every 10 s while it is open.
@@ -313,7 +315,7 @@ async function checkClear() {
 async function startClear() {
   const c = ui.clear;
   if (c.starting) return;
-  c.starting = true;
+  Object.assign(c, { starting: true, startError: '' });
   renderClear();
   let error = '';
   try {
@@ -326,8 +328,8 @@ async function startClear() {
   c.starting = false;
   if (!error) c.open = false; // its state shows now, also one that ended at once
   else if (!clearing()) {
+    c.startError = error; // stays over the next checks
     await checkClear();
-    c.error = error;
   }
   renderInbox();
 }
@@ -364,7 +366,8 @@ function clearView() {
     };
   }
   if (c.open) {
-    const error = c.error && el('p', { class: 'err' }, c.error);
+    const why = c.startError || c.error;
+    const error = why && el('p', { class: 'err' }, why);
     if (!c.check) {
       return { title: c.error ? 'Can’t check the manager now' : 'Checking if the manager can be cleared…', body: [error], actions: [close] };
     }
@@ -385,7 +388,10 @@ function clearView() {
       actions: [button(c.starting ? 'Starting…' : 'Clear it', startClear, true, c.starting), button('Not now', closeClear)],
     };
   }
+  const unread = ui.managerState?.clear_error;
+  if (unread) return { title: 'Can’t read how the last clear went', body: [el('p', { class: 'err' }, unread), p('The next clear writes it anew.')], actions: [] };
   if (!s || s.started === clearSeen()) return null;
+  const seen = button('Close', closeEnd);
   const path = (label, value) => value && el('div', { class: 'clear-path' }, el('span', null, `${label}: ${value}`), button('Copy', async ev => {
     const btn = ev.currentTarget;
     try {
@@ -399,13 +405,13 @@ function clearView() {
     return {
       title: 'The manager’s context is cleared',
       body: [
-        p(`It restated all ${s.facts} key facts. Done at ${formatTime(s.ended)}. dev checks the form, not the meaning: compare the two files if it matters.`),
+        p(`It restated ${s.facts === 1 ? 'its key fact' : `all ${s.facts} key facts`}. Done at ${formatTime(s.ended)}. dev checks the form, not the meaning: compare the two files if it matters.`),
         path('Handoff', s.handoff), path('Proof', s.proof),
       ],
-      actions: [close],
+      actions: [seen],
     };
   }
-  const reason = el('p', { class: 'err' }, s.reason);
+  const reason = el('p', { class: 'err' }, s.reason.charAt(0).toUpperCase() + s.reason.slice(1));
   const again = button('Try again', openClear);
   const fill = button('Put the proof prompt in the box', () => {
     const input = byId('msg-input');
@@ -417,7 +423,7 @@ function clearView() {
       title: 'Cleared, but its proof failed',
       body: [reason, p('Left to do: send it the proof prompt again, then compare the proof with the handoff. dev doesn’t check it this time.'),
         path('Handoff', s.handoff), path('Proof', s.proof), path('Old transcript', s.transcript)],
-      actions: [fill, close],
+      actions: [fill, seen],
     };
   }
   if (s.step === 'clear') {
@@ -425,15 +431,15 @@ function clearView() {
       title: 'Not sure if the manager was cleared',
       body: [reason, p('Left to do: look at its terminal on your Mac. If it shows a new conversation, send it the proof prompt. If not, nothing was lost: try again.'),
         path('Handoff', s.handoff), path('Old transcript', s.transcript)],
-      actions: [fill, again, close],
+      actions: [fill, again, seen],
     };
   }
-  return { title: 'Not cleared, the manager keeps its context', body: [reason, path('Handoff', s.handoff)], actions: [again, close] };
+  return { title: 'Not cleared, the manager keeps its context', body: [reason, path('Handoff', s.handoff)], actions: [again, seen] };
 }
 
 function renderClear() {
   const st = ui.managerState, run = clearing();
-  if (run) Object.assign(ui.clear, { open: false, check: null, error: '' }); // so its end shows
+  if (run) Object.assign(ui.clear, { open: false, check: null, error: '', startError: '' }); // so its end shows
   const there = ui.paired && !!st?.running;
   const btn = byId('clear-btn');
   btn.hidden = !there;
@@ -447,7 +453,7 @@ function renderClear() {
 
   const v = there ? clearView() : null;
   // Redrawn only on a change: a button keeps its focus, a reader isn't told twice
-  const sig = JSON.stringify([v?.title, run && since(run.step_at), st?.clear, ui.clear.check, ui.clear.error, ui.clear.starting]);
+  const sig = JSON.stringify([v?.title, run && since(run.step_at), st?.clear, st?.clear_error, ui.clear.check, ui.clear.error, ui.clear.startError, ui.clear.starting]);
   if (sig === ui.clear.drawn) return;
   ui.clear.drawn = sig;
   const panel = byId('clear-panel');
@@ -526,12 +532,13 @@ function renderQuestions() {
 
   box.replaceChildren();
   const qs = collectQuestions();
+  const run = clearing();
   let refocusInput = null;
   for (const { boss, item } of qs) {
     const k = `${boss}/${item.id}`;
-    const picked = clearing() && item.clear_offer && clearing().offer === item.id;
+    const picked = run && item.clear_offer && run.offer === item.id;
     // Until the /clear an answer's note would stop it, so the Mac refuses one
-    const busy = ui.pendingAnswer.has(k) || picked || !!clearing() && clearing().step !== 'proof';
+    const busy = ui.pendingAnswer.has(k) || picked || !!run && run.step !== 'proof';
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
     const input = el('input', {
@@ -574,7 +581,7 @@ function renderQuestions() {
         el('span', { class: 'opt-top' }, o.label, o.rec && el('span', { class: 'tag ok' }, 'Recommended')),
         o.detail && el('span', { class: 'opt-desc' }, o.detail)))
       ),
-      picked && el('p', { class: 'hint' }, `You picked “Clear it” at ${formatTime(clearing().started)}. This card goes away when the clear has passed.`),
+      picked && el('p', { class: 'hint' }, `You picked “Clear it” at ${formatTime(run.started)}. This card goes away once the manager is cleared. If it isn’t, the card stays with the reason.`),
       customForm
     );
     box.append(card);

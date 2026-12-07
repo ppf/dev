@@ -107,7 +107,7 @@ type Item struct {
 	WaivedTo  string      `json:"waived_to,omitempty"`  // the newer test version dev last ticked it for: reopened, only a test newer still ticks it
 	HandOn    *HandOnSpec `json:"hand_on,omitempty"`    // non-blocking hand-on brief snapshot awaiting user approval
 
-	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once replaced
+	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
 	ClearOffer bool `json:"clear_offer,omitempty"`
 }
 
@@ -933,7 +933,6 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		}
 		// A new Added even within its second: its checks start afresh
 		it.ID, it.Done, it.Added = id, 0, max(now.Unix(), old.Added+1)
-		it.ClearOffer = false
 		it.Created = cmp.Or(old.Created, old.Added)
 		switch it.On {
 		case Me:
@@ -958,6 +957,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if it.Options == nil {
 			it.Options = old.Options
 		}
+		it.ClearOffer = old.ClearOffer && it.Text == old.Text && slices.Equal(it.Options, old.Options)
 		if it.Context == nil {
 			// Kept as stored, over MaxContext too: an older dev's ask
 			it.Context = old.Context

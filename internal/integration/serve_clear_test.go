@@ -142,12 +142,28 @@ func (p *clearPage) files(proof bool) {
 func (p *clearPage) gate() func() {
 	open := filepath.Join(p.dir, "open")
 	path := filepath.Join(p.dir, "on-save")
-	writeFile(p.t, path, "#!/bin/sh\nwhile [ ! -f "+shellQuote(open)+" ]; do sleep 0.1; done\n")
+	writeFile(p.t, path, "#!/bin/sh\ntouch \"$STUB_DIR/saving\"\nwhile [ ! -f "+shellQuote(open)+" ]; do sleep 0.1; done\n")
 	if err := os.Chmod(path, 0o755); err != nil {
 		p.t.Fatal(err)
 	}
 	p.t.Cleanup(func() { _ = os.WriteFile(open, nil, 0o600) })
 	return func() { writeFile(p.t, open, "") }
+}
+
+// saving is the gated save turn begun.
+func (p *clearPage) saving() bool {
+	_, err := os.Stat(filepath.Join(p.dir, "saving"))
+	return err == nil
+}
+
+func (p *clearPage) clearPid() int {
+	p.t.Helper()
+	pid, _, _ := strings.Cut(p.T("display", "-t", p.manager, "-p", "#{@dev_handoff}"), " ")
+	n, err := strconv.Atoi(pid)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return n
 }
 
 func (p *clearPage) list() todo.Store {
@@ -225,6 +241,12 @@ func TestServeClearManager(t *testing.T) {
 		t.Fatalf("❌ a refused press started something: %+v", s)
 	}
 	p.T("kill-session", "-t", "=boss-new:")
+	transcript := p.T("display", "-t", p.manager, "-p", "#{@agent_transcript}")
+	p.T("set-option", "-p", "-t", p.manager, "@agent_transcript", "")
+	if _, body := p.do(p.browser, http.MethodGet, path, ""); !strings.Contains(body, "dev can't check a clear of this agent.") {
+		t.Errorf("❌ without a transcript: %s", body)
+	}
+	p.T("set-option", "-p", "-t", p.manager, "@agent_transcript", transcript)
 	p.T("set-option", "-p", "-t", p.manager, "@agent_context", "45")
 	t.Log("✅ refused presses start nothing, the reasons reach the page")
 
@@ -232,12 +254,29 @@ func TestServeClearManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := p.gate()
-	if code, body := p.do(p.browser, http.MethodPost, path, ""); code != http.StatusOK {
-		t.Fatalf("❌ the press: %d %s", code, body)
+	codes := make(chan int, 2)
+	for range 2 {
+		go func() {
+			req, _ := http.NewRequest(http.MethodPost, p.url+path, nil)
+			req.Header.Set("X-Dev-Page", "1")
+			resp, err := p.browser.Do(req)
+			if err != nil {
+				codes <- 0
+				return
+			}
+			_ = resp.Body.Close()
+			codes <- resp.StatusCode
+		}()
 	}
-	waitFor(t, "the save", func() bool { return p.status().Step == bossclear.StepSave })
-	if code, body := p.do(p.browser, http.MethodPost, path, ""); code != http.StatusLocked {
-		t.Errorf("❌ a second press: %d %s", code, body)
+	if a, b := <-codes, <-codes; min(a, b) != http.StatusOK || max(a, b) != http.StatusLocked {
+		t.Fatalf("❌ two presses at once: %d and %d, want one 200 and one 423", a, b)
+	}
+	waitFor(t, "the save", p.saving)
+	if code, body := p.do(p.browser, http.MethodPost, path, ""); code != http.StatusLocked || !strings.Contains(body, "being cleared already") {
+		t.Errorf("❌ another press: %d %s", code, body)
+	}
+	if _, body := p.do(p.browser, http.MethodGet, path, ""); !strings.Contains(body, "A clear runs already.") {
+		t.Errorf("❌ the check meanwhile: %s", body)
 	}
 	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/send", `{"client_msg_id":"m1","text":"hi"}`); code != http.StatusLocked {
 		t.Errorf("❌ a message meanwhile: %d %s", code, body)
@@ -246,6 +285,15 @@ func TestServeClearManager(t *testing.T) {
 		if code, body := p.do(p.browser, http.MethodPost, route, answerBody(p.items()[0], "Yes")); code != http.StatusLocked {
 			t.Errorf("❌ an answer on %s meanwhile: %d %s", route, code, body)
 		}
+	}
+	done, _ := json.Marshal(map[string]any{"boss": "manager", "id": p.items()[0].ID, "text": p.items()[0].Text})
+	if code, body := p.do(p.browser, http.MethodPost, "v1/done", string(done)); code != http.StatusLocked {
+		t.Errorf("❌ a tick on the manager's list meanwhile: %d %s", code, body)
+	}
+	clearGroup, err := syscall.Getpgid(p.clearPid())
+	serveGroup, serr := syscall.Getpgid(p.srv.Process.Pid)
+	if err != nil || serr != nil || clearGroup == serveGroup {
+		t.Errorf("❌ the clear runs in dev serve's process group %d (%v, %v): a stop of it would end both", serveGroup, err, serr)
 	}
 	if err := p.srv.Process.Kill(); err != nil {
 		t.Fatal(err)
@@ -280,6 +328,20 @@ func TestServeClearOffer(t *testing.T) {
 	if _, err := p.list().Add(todo.Item{Text: "Keep me", Details: "Never ticked"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	p.T("set-option", "-p", "-t", p.manager, "@agent_context", "12")
+	for _, route := range []string{"v1/answer", "v1/manager/answer"} {
+		if code, body := p.do(p.browser, http.MethodPost, route, answerBody(it, "Clear it")); code != http.StatusLocked || !strings.Contains(body, "only 12% full") {
+			t.Errorf("❌ a pick that can't go on %s: %d %s", route, code, body)
+		}
+	}
+	p.T("set-option", "-p", "-t", p.manager, "@agent_context", "45")
+	if code, body := p.do(p.paired(serve.ScopeBoard), http.MethodPost, "v1/answer", answerBody(it, "Clear it")); code != http.StatusForbidden || !strings.Contains(body, "isn't paired for the manager") {
+		t.Errorf("❌ picked on a device paired for the board only: %d %s", code, body)
+	}
+	if s := p.status(); s.State != "" || p.items()[0].Done {
+		t.Fatalf("❌ after refused picks: %+v, %+v", s, p.items()[0])
+	}
+	t.Log("✅ a refused pick starts nothing and leaves the offer open")
 	// No handoff is written: it fails at the save
 	if code, body := p.do(p.browser, http.MethodPost, "v1/answer", answerBody(it, "Clear it")); code != http.StatusOK || !strings.Contains(body, `"clearing": true`) {
 		t.Fatalf("❌ the pick: %d %s", code, body)
@@ -292,7 +354,7 @@ func TestServeClearOffer(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := p.items()[0]
-		if got.Done || len(got.Context) != 2 || !strings.HasPrefix(got.Context[1], "Not cleared: its handoff still misses") {
+		if got.Done || len(got.Context) != 2 || !strings.HasPrefix(got.Context[0], "Not cleared: its handoff still misses") || !strings.Contains(got.Context[1], "dev agent clear manager") {
 			t.Fatalf("❌ the offer after a failed clear: %+v", got)
 		}
 		// The manager works on, in the same conversation
@@ -316,19 +378,11 @@ func TestServeClearOffer(t *testing.T) {
 	if code, body := p.do(p.browser, http.MethodPost, "v1/answer", answerBody(items[1], "Clear it")); code != http.StatusOK || strings.Contains(body, "clearing") {
 		t.Errorf("❌ the look-alike: %d %s", code, body)
 	}
-	own, err := p.list().Add(todo.Item{Text: it.Text, Options: it.Options, ClearOffer: true}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	it.ID = own
-	if code, body := p.do(p.paired(serve.ScopeBoard), http.MethodPost, "v1/answer", answerBody(it, "Clear it")); code != http.StatusOK || strings.Contains(body, "clearing") {
-		t.Errorf("❌ picked on a device paired for the board only: %d %s", code, body)
-	}
 	time.Sleep(time.Second)
 	if s := p.status(); s.State == bossclear.Running || p.conversation() != "s1" {
 		t.Errorf("❌ a pick that isn't one cleared: %+v", s)
 	}
-	t.Log("✅ other picks are answers like any other")
+	t.Log("✅ a look-alike's pick is an answer like any other")
 }
 
 // Cleared without its proof, the offer is ticked saying so and the page has the proof prompt; a clear killed on the
@@ -341,14 +395,25 @@ func TestServeClearFailures(t *testing.T) {
 	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/clear", ""); code != http.StatusOK {
 		t.Fatalf("❌ the press: %d %s", code, body)
 	}
-	waitFor(t, "the save", func() bool { return p.status().Step == bossclear.StepSave })
-	pid, _, _ := strings.Cut(p.T("display", "-t", p.manager, "-p", "#{@dev_handoff}"), " ")
-	killPid(t, pid)
+	waitFor(t, "the save", p.saving)
+	if err := syscall.Kill(p.clearPid(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
 	if s := p.ended(); !s.Kept() || !strings.Contains(s.Reason, "its process is gone") {
 		t.Fatalf("❌ killed: %+v", s)
 	}
+	if err := bossclear.Offer(p.tmux, control.RealClock, p.manager); err != nil {
+		t.Fatal(err)
+	}
+	if it := p.items()[0]; it.Done || !strings.Contains(it.Context[0], "its process is gone") {
+		t.Errorf("❌ the offer after a killed clear: %+v", it)
+	}
 	open()
 	waitFor(t, "the manager rests", func() bool { return p.T("display", "-t", p.manager, "-p", "#{@agent_state}") == "idle" })
+	p.offer()
+	if items := p.items(); len(items) != 2 || items[0].Result != "offered again by dev" || items[1].Done {
+		t.Fatalf("❌ the offer after a killed clear, put again: %+v", items)
+	}
 	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/clear", ""); code != http.StatusOK {
 		t.Fatalf("❌ the press after a killed clear: %d %s", code, body)
 	}
@@ -356,19 +421,9 @@ func TestServeClearFailures(t *testing.T) {
 	if s.State != bossclear.Failed || s.Step != bossclear.StepProof || !strings.Contains(s.Prompt, "[dev agent clear] Read ") || p.conversation() != "s1" {
 		t.Fatalf("❌ without a proof: %+v", s)
 	}
-	if it := p.items()[0]; !it.Done || it.Answer != "" || it.Result != "cleared, proof failed" {
+	items := p.items()
+	if it := items[len(items)-1]; !it.Done || it.Answer != "" || it.Result != "cleared, proof failed" {
 		t.Errorf("❌ the offer: %+v", it)
 	}
 	t.Log("✅ cleared without its proof: ticked saying so")
-}
-
-func killPid(t *testing.T, pid string) {
-	t.Helper()
-	var n int
-	if err := json.Unmarshal([]byte(pid), &n); err != nil {
-		t.Fatalf("❌ pid %q: %v", pid, err)
-	}
-	if err := syscall.Kill(n, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
 }

@@ -64,6 +64,8 @@ type ManagerState struct {
 	Context *int `json:"context,omitempty"`
 	// Clear is its latest clear, running or ended within a day; nil for none
 	Clear *bossclear.Status `json:"clear,omitempty"`
+	// ClearError is why Clear can't be read
+	ClearError string `json:"clear_error,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -233,9 +235,12 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 }
 
 // ComputeStreamVersion returns a lightweight version string for SSE manager invalidation ticks from file mtimes/sizes,
-// dialog identities, question counts and the manager's clear without decoding transcripts.
-func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs []LiveDialog, activeBosses int, state string, clearing *bossclear.Status) string {
+// dialog identities, question counts, the manager's context share and its clear without decoding transcripts.
+func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs []LiveDialog, activeBosses int, state string, context *int, clearing *bossclear.Status) string {
 	h := sha256.New()
+	if context != nil {
+		_, _ = fmt.Fprintf(h, "x:%d|", *context)
+	}
 	if clearing != nil {
 		_, _ = fmt.Fprintf(h, "c:%+v|", *clearing)
 	}

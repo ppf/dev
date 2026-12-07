@@ -167,7 +167,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const started = ctx.onStart;
   ctx.onStart = () => [423, { error: 'Not cleared: boss-b is working.' }];
   await press('Clear it');
-  check('a refused start says why', panelText().includes('Not cleared: boss-b is working.'));
+  await run('checkClear()');
+  check('a refused start says why, over the next check too', panelText().includes('Not cleared: boss-b is working.'));
   ctx.onStart = started;
   await press('Clear it');
   check('running shows its steps', ctx.posts === 2 && panelText().includes('Save its list, notes and a handoff: for ') && panelText().includes('Start a new conversation: next'));
@@ -187,6 +188,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await press('Try again');
   check('try again checks again', panelText().includes('Clear the manager’s context?') && ctx.posts === 2);
   await press('Not now');
+  check('not now keeps the last end', panelText().includes('open item 28'));
   for (const [step, title] of [['clear', 'Not sure if the manager was cleared'], ['proof', 'Cleared, but its proof failed']]) {
     ctx.clear = { state: 'failed', step, started: ctx.clear.started + 1, ended: 600, reason: 'x', prompt: 'PROVE ' + step };
     await run('refreshAll(false)');

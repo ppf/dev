@@ -174,7 +174,6 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (Result,
 	return r, err
 }
 
-// progress keeps a running clear's Status.
 type progress struct {
 	s       Status
 	session string
@@ -183,22 +182,21 @@ type progress struct {
 	begun   bool
 }
 
-// step keeps the clear at step now.
-func (p *progress) step(s Step) {
+func (p *progress) step(s Step) error {
 	p.s.Step, p.s.StepAt, p.s.Miss = s, p.clk.Now().Unix(), ""
 	p.begun = true
-	p.write()
+	return p.s.write(p.session)
 }
 
 // miss keeps what the boss is sent back to fix.
 func (p *progress) miss(miss []string) {
 	p.s.Miss = strings.Join(miss, "; ")
-	p.write()
+	p.warn(p.s.write(p.session))
 }
 
-// write keeps the status; a failure doesn't stop the clear: only the web page reads it.
-func (p *progress) write() {
-	if err := p.s.write(p.session); err != nil {
+// warn prints a status not kept: the web page and the manager's offer read it, but it doesn't stop the clear.
+func (p *progress) warn(err error) {
+	if err != nil {
 		fmt.Fprintf(p.out, "⚠ progress not kept for the web page: %v\n", err)
 	}
 }
@@ -215,12 +213,17 @@ func (p *progress) end(c *tmux.Client, a control.Agent, r Result, err error) {
 	if err != nil {
 		p.s.State, p.s.Reason = Failed, cmp.Or(p.s.Reason, err.Error())
 	}
+	for _, path := range []*string{&p.s.Handoff, &p.s.Proof} {
+		if _, serr := os.Stat(*path); errors.Is(serr, fs.ErrNotExist) {
+			*path = "" // never written
+		}
+	}
 	if a.Session == sidebar.Manager {
 		if serr := settleOffer(c, a.Pane, p.s, p.clk.Now()); serr != nil {
 			fmt.Fprintf(p.out, "⚠ %q left open on the manager's list: %v\n", OfferQuestion, serr)
 		}
 	}
-	p.write()
+	p.warn(p.s.write(p.session))
 }
 
 func run(c *tmux.Client, clk control.Clock, a control.Agent, o Options, p *progress) (r Result, err error) {
@@ -291,11 +294,16 @@ func run(c *tmux.Client, clk control.Clock, a control.Agent, o Options, p *progr
 	defer func() {
 		// Only its own: once this process ends it holds nothing anyway (inbox.clearing)
 		if uerr := release(c, a.Pane, hold); uerr != nil {
-			err = errors.Join(err, fmt.Errorf("unsetting %s: %w", inbox.OptHandoff, uerr))
+			uerr = fmt.Errorf("unsetting %s: %w", inbox.OptHandoff, uerr)
+			if err == nil { // its proof passed
+				fmt.Fprintf(o.Out, "⚠ %v\n", uerr)
+				return
+			}
+			err = errors.Join(err, uerr)
 		}
 	}()
 	p.s.Conversation, p.s.Handoff, p.s.Transcript = conversation, r.Handoff, r.Transcript
-	p.step(StepSave)
+	p.warn(p.step(StepSave))
 	fmt.Fprintf(o.Out, "Saving: %s updates its list and notes and writes %s (old transcript %s)\n", a.Session, r.Handoff, r.Transcript)
 	if err := prompt(c, clk, a, SavePrompt(r.Handoff, r.Transcript, factsCopy), o); err != nil {
 		return r, p.fail(fmt.Errorf("save: %w", err), "; nothing cleared")
@@ -335,14 +343,18 @@ func run(c *tmux.Client, clk control.Clock, a control.Agent, o Options, p *progr
 	manual := fmt.Sprintf("handoff %s, old transcript %s; the proof prompt to send by hand first (its held inbox notes reach it once this "+
 		"command ends): %s", r.Handoff, r.Transcript, proof)
 	p.s.Proof, p.s.Prompt = r.Proof, proof
-	p.step(StepClear)
+	if err := p.step(StepClear); err != nil {
+		// Cleared with "saving" kept, it would read as not cleared
+		p.s.Step = StepSave
+		return r, p.fail(err, "; nothing cleared, handoff "+r.Handoff+" kept")
+	}
 	if _, err := control.PromptWait(c, clk, a.Pane, "/clear", o.Stall, o.Timeout); err != nil {
 		if control.NotSent(err) {
-			p.step(StepSave)
+			p.warn(p.step(StepSave))
 		}
 		return r, p.fail(fmt.Errorf("/clear: %w", err), "; once dev agent read "+a.Session+" shows a fresh conversation, "+manual)
 	}
-	p.step(StepProof)
+	p.warn(p.step(StepProof))
 	fmt.Fprintf(o.Out, "Cleared: %s runs a new conversation; it writes its proof to %s\n", a.Session, r.Proof)
 
 	if err := prompt(c, clk, a, proof, o); err != nil {
