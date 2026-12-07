@@ -6,34 +6,31 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"unicode"
+	"time"
+
+	"github.com/ppf/dev/internal/config"
 )
 
-var resizedImage = regexp.MustCompile(`, original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by \d+\.\d+ to map to original image\.$`)
-
-func (e *entry) addImagePaths(companion entry) {
-	if companion.Type != "user" || !companion.TurnCompanion || !companion.IsMeta || companion.IsSidechain ||
-		e.PromptID == "" || companion.PromptID != e.PromptID || companion.SessionID != e.SessionID {
-		return
-	}
-	for line := range strings.SplitSeq(companion.text(), "\n") {
-		if path, ok := strings.CutPrefix(line, "[Image: source: "); ok && strings.HasSuffix(path, "]") {
-			e.imagePaths = append(e.imagePaths, resizedImage.ReplaceAllString(strings.TrimSuffix(path, "]"), ""))
-		}
-	}
+// Picture is one picture of a message, as the transcript holds it.
+type Picture struct {
+	ext  string
+	data []byte
 }
 
-// LatestScreenshot checks only the newest manager message and returns the paths Claude attached to it.
-func LatestScreenshot(path, socket, conversation string) (Go, []string, error) {
+// pictureExts are the media types Claude Code attaches.
+var pictureExts = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
+
+// LatestScreenshot is the user's latest message in the transcript at path when it holds only pictures, under LatestGo's
+// checks of who sent it; unlike a go, never an earlier one of the turn.
+func LatestScreenshot(path, socket, conversation string) (Go, []Picture, error) {
 	turn, _, err := readTurn(path, "--screenshot")
 	if err != nil {
 		return Go{}, nil, err
 	}
 	last := turn[len(turn)-1]
 	text := last.text()
-	refuse := func(reason string) (Go, []string, error) {
+	refuse := func(reason string) (Go, []Picture, error) {
 		return Go{}, nil, errors.New("--screenshot: " + reason + askAgain)
 	}
 	if why := typedRefusal(last, text); why != "" {
@@ -42,70 +39,80 @@ func LatestScreenshot(path, socket, conversation string) (Go, []string, error) {
 	if conversation == "" || last.SessionID != conversation {
 		return refuse("the latest message is outside the manager's current conversation")
 	}
-	// A web text paste of a local image path becomes a picture block in Claude.
-	if web, err := isAppUserSend(socket, conversation, text, last.imagePaths, false); err != nil {
-		return Go{}, nil, err
-	} else if web {
-		return Go{}, nil, errors.New("--screenshot: this message came from the /manager web composer: ask with a --hand-on approval card and use --approval <id>")
-	}
 	if strings.TrimSpace(imageMarker.ReplaceAllString(text, "")) != "" {
 		return refuse("the latest message contains text beside or instead of pictures")
 	}
-	markers := imageMarker.FindAllString(text, -1)
-	if len(markers) == 0 || !imageBlocks(last.Message.Content, len(markers)) {
+	pics, err := pictures(last.Message.Content)
+	if err != nil {
+		return refuse(err.Error())
+	}
+	if len(pics) == 0 || len(pics) != len(imageMarker.FindAllString(text, -1)) {
 		return refuse("the latest message must contain real image blocks matching its image markers")
 	}
-	if len(last.imagePaths) != len(markers) {
-		return refuse("the latest message does not have a source path for every picture")
+	if web, err := sentPicture(socket, conversation); err != nil {
+		return Go{}, nil, err
+	} else if web {
+		return Go{}, nil, errors.New("--screenshot: a picture came from the /manager web composer in this conversation, and dev can't tell this one from it: ask with a --hand-on approval card and use --approval <id>")
 	}
-	for _, path := range last.imagePaths {
-		if !filepath.IsAbs(path) || strings.ContainsFunc(path, unicode.IsControl) {
-			return refuse("a picture source path is invalid")
-		}
-		if err := readablePicture(path); err != nil {
-			return Go{}, nil, fmt.Errorf("--screenshot: opening picture %q: %w%s", path, err, askAgain)
-		}
-	}
-	return Go{UUID: last.UUID, Text: text}, last.imagePaths, nil
+	return Go{UUID: last.UUID, Text: text}, pics, nil
 }
 
-func imageBlocks(content json.RawMessage, want int) bool {
+func pictures(content json.RawMessage) ([]Picture, error) {
+	// A plain string holds no picture
+	if len(content) > 0 && content[0] == '"' {
+		return nil, nil
+	}
 	var blocks []struct {
 		Type   string `json:"type"`
 		Source struct {
-			Type  string `json:"type"`
 			Media string `json:"media_type"`
-			Data  string `json:"data"`
+			Data  []byte `json:"data"`
 		} `json:"source"`
 	}
-	if json.Unmarshal(content, &blocks) != nil {
-		return false
+	if err := json.Unmarshal(content, &blocks); err != nil {
+		return nil, fmt.Errorf("a picture of the latest message can't be read: %w", err)
 	}
-	count := 0
-	for _, block := range blocks {
-		switch {
-		case block.Type == "text":
-		case block.Type == "image" && block.Source.Type == "base64" &&
-			strings.HasPrefix(block.Source.Media, "image/") && block.Source.Data != "":
-			count++
-		default:
-			return false
+	var pics []Picture
+	for _, b := range blocks {
+		if b.Type == "text" {
+			continue
 		}
+		ext := pictureExts[b.Source.Media]
+		if b.Type != "image" || ext == "" || len(b.Source.Data) == 0 {
+			return nil, fmt.Errorf("the latest message holds something dev can't hand on as a picture (%q, %q)", b.Type, b.Source.Media)
+		}
+		pics = append(pics, Picture{ext: ext, data: b.Source.Data})
 	}
-	return count == want
+	return pics, nil
 }
 
-func readablePicture(path string) error {
-	info, err := os.Stat(path)
+// SavePictures writes g's pictures to files the boss can open and returns their paths: a pasted picture has no file of
+// its own, and macOS deletes a dragged screenshot's. Files older than keepThreads go.
+func SavePictures(g Go, pics []Picture, now time.Time) ([]string, error) {
+	state, err := config.StateDir()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !info.Mode().IsRegular() {
-		return errors.New("source is not a regular file")
+	dir := filepath.Join(state, "screenshots")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
 	}
-	f, err := os.Open(path)
+	old, err := os.ReadDir(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return f.Close()
+	for _, f := range old {
+		if info, err := f.Info(); err == nil && now.Sub(info.ModTime()) > keepThreads {
+			_ = os.Remove(filepath.Join(dir, f.Name()))
+		}
+	}
+	var paths []string
+	for i, p := range pics {
+		path := filepath.Join(dir, fmt.Sprintf("%s-%d%s", TextSum(g.UUID), i+1, p.ext))
+		if err := os.WriteFile(path, p.data, 0o600); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
 }

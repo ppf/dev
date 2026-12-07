@@ -132,7 +132,7 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		}
 		transcript, convID, _ := strings.Cut(strings.TrimSuffix(rawPane, "\n"), "\x1f")
 		if screenshot {
-			shot, paths, err := inbox.LatestScreenshot(strings.TrimSpace(transcript), socket, strings.TrimSpace(convID))
+			shot, pics, err := inbox.LatestScreenshot(strings.TrimSpace(transcript), socket, strings.TrimSpace(convID))
 			if err != nil {
 				return nil, err
 			}
@@ -142,6 +142,10 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 			}
 			if err := claims.ClaimScreenshot(shot); err != nil {
 				return nil, fmt.Errorf("--screenshot: %w", err)
+			}
+			paths, err := inbox.SavePictures(shot, pics, time.Now())
+			if err != nil {
+				return nil, errors.Join(fmt.Errorf("--screenshot: saving the pictures for the boss: %w", err), claims.UnclaimGo(shot))
 			}
 			g.box, g.typed, g.h.Kind = claims, &shot, inbox.Screenshot
 			g.screenshotBrief = screenshotBrief(paths, text)
@@ -199,7 +203,7 @@ func screenshotBrief(paths []string, context string) string {
 	var brief strings.Builder
 	brief.WriteString(screenshotOrder + "\n\nOpen these screenshot files. Use the manager's lines only as context for the draft, and return the draft to the manager.\n")
 	for _, path := range paths {
-		fmt.Fprintf(&brief, "%q\n", path)
+		brief.WriteString(path + "\n")
 	}
 	if strings.TrimSpace(context) != "" {
 		brief.WriteString("\n" + herd.OwnLines + "\n" + context)

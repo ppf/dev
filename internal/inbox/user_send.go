@@ -7,10 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/ppf/dev/internal/config"
 )
@@ -33,7 +33,7 @@ type UserSendRecord struct {
 	TextSHA256     string `json:"text_sha256"`
 	TextSum        string `json:"text_sum"`
 	NormSum        string `json:"norm_sum,omitempty"`
-	PictureSum     string `json:"picture_sum,omitempty"`
+	Picture        bool   `json:"picture,omitempty"` // it names a picture file
 	Via            string `json:"via"`
 	State          string `json:"state"`
 	At             int64  `json:"at"`
@@ -45,15 +45,8 @@ func NormalizeUserText(s string) string {
 	return TextSum(cleaned)
 }
 
-// picturePasteSum ignores the quotes, escapes and separators Claude removes when pasting image paths.
-func picturePasteSum(text string) string {
-	return TextSum(strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) || strings.ContainsRune("\"'\\", r) {
-			return -1
-		}
-		return r
-	}, text))
-}
+// Claude Code turns a pasted picture path into the picture itself, leaving none of the sent text to match.
+var pictureFile = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|bmp)\b`)
 
 func userSendsPath(socket string) (string, error) {
 	dir, err := config.StateDir()
@@ -117,7 +110,7 @@ func BeginUserSend(socket, clientMsgID, conversationID, text, via string, now ti
 		TextSHA256:     exact,
 		TextSum:        TextSum(text),
 		NormSum:        NormalizeUserText(text),
-		PictureSum:     picturePasteSum(text),
+		Picture:        pictureFile.MatchString(text),
 		Via:            via,
 		State:          UserSendQueued,
 		At:             now.Unix(),
@@ -159,10 +152,19 @@ func FinishUserSend(socket, clientMsgID, state string, remove bool) error {
 // IsAppUserSend reports whether text matches a non-terminal app/web composer send in the same conversation so typed
 // --go/--command gates require an explicit hand_on card rather than trusting pasted composer prompts.
 func IsAppUserSend(socket, conversationID, text string) (bool, error) {
-	return isAppUserSend(socket, conversationID, text, nil, true)
+	exact, collapsed, norm := ExactSum(text), TextSum(text), NormalizeUserText(text)
+	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool {
+		return r.TextSHA256 == exact || r.TextSum == collapsed || (norm != "" && r.NormSum == norm)
+	})
 }
 
-func isAppUserSend(socket, conversationID, text string, picturePaths []string, matchNormalized bool) (bool, error) {
+// sentPicture reports a web composer send in the conversation that may have become a picture-only message.
+func sentPicture(socket, conversationID string) (bool, error) {
+	cutoff := time.Now().Add(-userSendPruneAge).Unix()
+	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool { return r.Picture && r.At >= cutoff })
+}
+
+func anyUserSend(socket, conversationID string, match func(UserSendRecord) bool) (bool, error) {
 	p, err := userSendsPath(socket)
 	if err != nil {
 		return false, err
@@ -176,21 +178,11 @@ func isAppUserSend(socket, conversationID, text string, picturePaths []string, m
 	if err != nil {
 		return false, err
 	}
-	exact := ExactSum(text)
-	collapsed := TextSum(text)
-	norm := NormalizeUserText(text)
-	joinedPaths := strings.Join(picturePaths, "\n")
-	pictures, oldPictures := picturePasteSum(joinedPaths), TextSum(joinedPaths)
 	for _, r := range slices.Backward(all) {
 		if conversationID != "" && r.ConversationID != "" && r.ConversationID != conversationID {
 			continue
 		}
-		switch {
-		case r.TextSHA256 == exact || r.TextSum == collapsed:
-			return true, nil
-		case matchNormalized && r.NormSum == norm:
-			return true, nil
-		case len(picturePaths) != 0 && (r.PictureSum == pictures || r.TextSum == oldPictures):
+		if match(r) {
 			return true, nil
 		}
 	}

@@ -5,8 +5,6 @@ package integration
 import (
 	"encoding/json"
 	"fmt"
-	"image"
-	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,16 +363,7 @@ func TestManagerHandOnGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	picture := filepath.Join(tmp, "invented chat.png")
-	f, err := os.Create(picture)
-	if err != nil {
-		t.Fatal(err)
-	}
-	encodeErr := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 4, 4)))
-	if err := f.Close(); err != nil || encodeErr != nil {
-		t.Fatalf("writing invented picture: %v, %v", encodeErr, err)
-	}
-	if err := os.WriteFile(transcript, []byte(strings.ReplaceAll(string(fixture), "PICTURE_PATH", picture)), 0o600); err != nil {
+	if err := os.WriteFile(transcript, fixture, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	registerScreenshot := func() {
@@ -388,10 +377,14 @@ func TestManagerHandOnGate(t *testing.T) {
 	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--screenshot", managerContext); err != nil || !strings.Contains(out, "received by boss-a") {
 		t.Fatalf("screenshot prompt: %q %v %s", out, err, stderr)
 	}
+	saved, err := filepath.Glob(filepath.Join(tmp, "state", "dev", "screenshots", "*.png"))
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("saved pictures %v, %v, want one", saved, err)
+	}
 	waitFor(t, "boss gets dev's draft order, the path and the manager context", func() bool {
 		log, _ := os.ReadFile(filepath.Join(tmp, "boss-a-2.log"))
 		text := string(log)
-		return strings.Contains(text, fixedOrder+"\n") && strings.Contains(text, fmt.Sprintf("%q", picture)) &&
+		return strings.Contains(text, fixedOrder+"\n") && strings.Contains(text, "\n"+saved[0]+"\n") &&
 			strings.Contains(text, "Manager's lines (not the user's words):\n"+managerContext)
 	})
 	refused("a second hand-on through message", "used for a send already", "agent", "message", "boss-b", "--kind", "work", "--screenshot", "")

@@ -23,23 +23,20 @@ type Go struct {
 // entry is the part of a Claude Code transcript line the typed go reads: Origin and PromptSource mark a prompt's
 // sender (human typed, peer, plugin, task-notification), ToolUseResult.answers an AskUserQuestion pick.
 type entry struct {
-	Type          string `json:"type"`
-	UUID          string `json:"uuid"`
-	PromptID      string `json:"promptId"`
-	SessionID     string `json:"sessionId"`
-	IsSidechain   bool   `json:"isSidechain"`
-	IsMeta        bool   `json:"isMeta"`
-	TurnCompanion bool   `json:"turnCompanion"`
-	HookText      bool   `json:"hookText"`
-	PromptSource  string `json:"promptSource"`
-	Origin        *struct {
+	Type         string `json:"type"`
+	UUID         string `json:"uuid"`
+	SessionID    string `json:"sessionId"`
+	IsSidechain  bool   `json:"isSidechain"`
+	IsMeta       bool   `json:"isMeta"`
+	HookText     bool   `json:"hookText"`
+	PromptSource string `json:"promptSource"`
+	Origin       *struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
 	ToolUseResult json.RawMessage `json:"toolUseResult"`
 	Message       struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
-	imagePaths []string
 }
 
 // pick reports e an AskUserQuestion pick: a tool result holding the user's answers.
@@ -89,8 +86,8 @@ var (
 	url = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+`)
 )
 
-// midTurn reads a queued command, including peer messages when checking the latest picture.
-func midTurn(line []byte, screenshot bool) (e entry, found bool, err error) {
+// midTurn reads a queued_command attachment (a message sent mid-turn) as e; human only when the user typed it.
+func midTurn(line []byte) (e entry, human bool, err error) {
 	var a struct {
 		UUID        string `json:"uuid"`
 		SessionID   string `json:"sessionId"`
@@ -99,8 +96,6 @@ func midTurn(line []byte, screenshot bool) (e entry, found bool, err error) {
 			Type        string          `json:"type"`
 			Prompt      json.RawMessage `json:"prompt"`
 			CommandMode string          `json:"commandMode"`
-			SourceUUID  string          `json:"source_uuid"`
-			ImagePaths  []string        `json:"inlinedImagePaths"`
 			Origin      *struct {
 				Kind string `json:"kind"`
 			} `json:"origin"`
@@ -118,21 +113,15 @@ func midTurn(line []byte, screenshot bool) (e entry, found bool, err error) {
 	}
 	// Others' messages withdraw none of the user's words; one of a kind dev doesn't know might be theirs
 	switch {
-	case !screenshot && (kind == "peer" || kind == "task-notification"):
+	case kind == "peer" || kind == "task-notification":
 		return entry{}, false, nil
-	case kind == "human" && a.Attachment.CommandMode != "prompt", !screenshot && kind != "human":
+	case kind != "human" || a.Attachment.CommandMode != "prompt":
 		return entry{}, false, fmt.Errorf("a message of a kind dev doesn't know came mid-turn (%q, %q)", kind, a.Attachment.CommandMode)
 	}
 	if a.UUID == "" {
 		return entry{}, false, errors.New("a queued message without its uuid")
 	}
 	e = entry{Type: "user", UUID: a.UUID, SessionID: a.SessionID, PromptSource: "queued", Origin: a.Attachment.Origin}
-	if screenshot {
-		e.PromptID, e.imagePaths = a.Attachment.SourceUUID, a.Attachment.ImagePaths
-		if e.PromptID != "" {
-			e.UUID = e.PromptID
-		}
-	}
 	e.Message.Content = a.Attachment.Prompt
 	return e, true, nil
 }
@@ -214,8 +203,9 @@ func latestTyped(path, words string, command bool) (Go, error) {
 	return Go{}, first
 }
 
+// readTurn is the latest turn's messages in the transcript at path, flag's name in its refusals, and the index of the
+// oldest one a go may come from.
 func readTurn(path, flag string) ([]entry, int, error) {
-	screenshot := flag == "--screenshot"
 	if path == "" {
 		return nil, 0, errors.New(flag + ": the manager's transcript is unknown" + askAgain)
 	}
@@ -246,14 +236,12 @@ func readTurn(path, flag string) ([]entry, int, error) {
 				broken, base = uerr, len(turn)
 			} else if e.message() {
 				turn, asked, broken, base = []entry{e}, false, nil, 0
-			} else if screenshot && len(turn) != 0 {
-				turn[len(turn)-1].addImagePaths(e)
 			}
 		}
 		if bytes.Contains(line, []byte(`"queued_command"`)) {
-			if e, found, merr := midTurn(line, screenshot); merr != nil {
+			if e, human, merr := midTurn(line); merr != nil {
 				broken, base = merr, len(turn)
-			} else if found {
+			} else if human {
 				turn, asked, broken = append(turn, e), false, nil
 			}
 		}
@@ -300,13 +288,14 @@ func judgeTyped(last entry, words string, command bool) (g Go, why string, missi
 	return Go{}, why, missing
 }
 
+// typedRefusal is why last isn't the user's own message, "" when it is.
 func typedRefusal(last entry, text string) (why string) {
 	switch {
 	case last.UUID == "":
 		why = "the user's latest message has no uuid dev can claim"
 	case last.pick():
 		why = "the user's latest words here are a pick, not a typed message"
-	case last.HookText:
+	case last.HookText && last.Origin == nil:
 		why = "the latest message here is a hook's text (an inbox batch), not the user's"
 	case last.Origin == nil:
 		why = "the latest message here is of a kind dev doesn't know"
