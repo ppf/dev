@@ -102,8 +102,9 @@ func (m Model) render() frame {
 			dotState = agent.Idle
 		}
 		onWorkers := 0
-		if r := rolls[s.Name]; r != nil {
-			onWorkers = r.OnWorkers
+		roll := rolls[s.Name]
+		if roll != nil {
+			onWorkers = roll.OnWorkers
 		}
 		dot := statusDot(s.Agent, dotState)
 		if onWorkers > 0 {
@@ -133,7 +134,7 @@ func (m Model) render() frame {
 		f.lines = append(f.lines, cardLine(line, vis, w, selected))
 
 		body, colour := "no agent", faint
-		cost, title := "", ""
+		cost, title, workerLabel := "", "", ""
 		if s.Agent != "" {
 			body, colour = s.Agent, muted
 			switch {
@@ -150,10 +151,13 @@ func (m Model) render() frame {
 				body, colour = StatusWord(StatusAsks), gold
 			case asksBoss:
 				body, colour = body+" · "+StatusWord(StatusAsks), gold
-			case onWorkers > 0 && s.Agent == "Claude":
-				body = WorkingLabel(onWorkers)
 			case onWorkers > 0:
-				body += " · " + WorkingLabel(onWorkers)
+				workerLabel = WorkingLabel(onWorkers)
+				if s.Agent == "Claude" {
+					body = ""
+				} else {
+					body += " · "
+				}
 			case s.State == "":
 			case s.Agent == "Claude":
 				// Claude is the default agent: its name is left out of the line
@@ -177,6 +181,15 @@ func (m Model) render() frame {
 			body = " · " + body
 		}
 		avail := maxMeta - (vis - 4)
+		if workerLabel != "" {
+			if s.PR.Number != 0 && ansi.StringWidth(body+workerLabel) > avail {
+				workerLabel = fmt.Sprintf("%d working", onWorkers)
+				if ansi.StringWidth(body+workerLabel) > avail {
+					body = " · "
+				}
+			}
+			body += workerLabel
+		}
 		// The cost only whole, before the title: a cut "$18…" would read as another amount
 		withCost := cost != "" && ansi.StringWidth(body+" · "+cost) <= avail
 		// Selected row wraps a cut title onto lines below only if every session still fits (no scrolling)
@@ -207,8 +220,8 @@ func (m Model) render() frame {
 		for _, l := range wrapped {
 			f.lines = append(f.lines, cardLine(lead+"   "+strings.Repeat(" ", iw)+colour+l+reset, 4+iw+ansi.StringWidth(l), w, selected))
 		}
-		if r := rolls[s.Name]; hasRollLine(r) {
-			text, tw := rollLine(r, maxMeta-iw)
+		if hasRollLine(roll) {
+			text, tw := rollLine(roll, maxMeta-iw)
 			f.lines = append(f.lines, cardLine(lead+"   "+strings.Repeat(" ", iw)+text, 4+iw+tw, w, selected))
 		}
 	}
@@ -276,8 +289,8 @@ func headsFor(sessions []Session, i int) []head {
 
 // rawHeadsFor are the dividers above sessions[i], if any: a manager's group has one header, then a divider each time its
 // boss's group changes; a group of projects (Parent) has its own header, then one per project, by its SubLabel (nested
-// one step inside a manager's group); other rows get one per group, and one right after a manager's group or a group of
-// projects.
+// one step inside a manager's group, where an ungrouped boss named like the group shares its header); other rows get
+// one per group, and one right after a manager's group or a group of projects.
 func rawHeadsFor(sessions []Session, i int) []head {
 	s := sessions[i]
 	parent := []head{{label: s.Parent, kind: headParent, gap: i > 0}, {label: SubLabel(s.Group, s.Parent), kind: headSub}}
@@ -298,7 +311,7 @@ func rawHeadsFor(sessions []Session, i int) []head {
 		// Each boss opens its own, even in the manager's group
 		nested := head{label: SubLabel(s.Group, s.Parent), kind: headNested}
 		switch {
-		case s.Parent != "" && (s.Parent != prev.Parent || s.Depth == 0 && ownRow(sessions, i-1)):
+		case s.Parent != "" && (s.Parent != cmp.Or(prev.Parent, prev.Group) || s.Depth == 0 && ownRow(sessions, i-1)):
 			return []head{{label: s.Parent, kind: headSub}, nested}
 		case s.Parent != "" && (s.Group != prev.Group || s.Depth == 0):
 			return []head{nested}
@@ -326,6 +339,7 @@ func ownRow(sessions []Session, i int) bool {
 
 func (h head) line(width int) string {
 	start, colour := " "+faint+"─"+reset, muted
+	paneWidth := width
 	if h.project != "" {
 		colour = ProjectColourOf(h.project).ANSI()
 	}
@@ -345,7 +359,8 @@ func (h head) line(width int) string {
 	if n < 0 {
 		n = -n
 	}
-	return start + " " + colour + label + reset + " " + faint + strings.Repeat("─", n) + reset
+	line := start + " " + colour + label + reset + " " + faint + strings.Repeat("─", n) + reset
+	return ansi.Truncate(line, paneWidth, "")
 }
 
 // lead is a row's first column: a faint rail inside a manager's group or a group of projects, else a space.
@@ -469,12 +484,17 @@ func hasRollLine(r *Rollup) bool {
 }
 
 // rollLine is a boss's roll-up (Subtree) as its third line in width columns and its display width: the state
-// with its ⚠ (a bare idle or working, or a WorkingLabel, is left out: the row above says it), what waits on the user, "N need you" and
+// (a bare idle or working, or a WorkingLabel, is left out: the row above says it), what waits on the user, "N need you" and
 // "N decide" red, "N to do" muted, then its counts (a manager's bosses · workers first), what it and everything under
 // it cost, closed sessions included, and "N on others" last and only whole; the cost goes before the counts do,
-// "N on others" before the cost.
+// "N on others" before the cost. The ⚠ of a stuck session under it leads the line, any other warning's follows the
+// first part.
 func rollLine(r *Rollup, width int) (string, int) {
 	var plain, styled string
+	prefix, prefixWidth := "", 0
+	if r.stuckUnder {
+		prefix, prefixWidth = gold+"⚠"+reset+" ", 2
+	}
 	add := func(colour, text string) {
 		if plain != "" {
 			plain += " · "
@@ -485,9 +505,9 @@ func rollLine(r *Rollup, width int) (string, int) {
 	}
 	fits := func(text string) bool {
 		if plain == "" {
-			return ansi.StringWidth(text) <= width
+			return prefixWidth+ansi.StringWidth(text) <= width
 		}
-		return ansi.StringWidth(plain+" · "+text) <= width
+		return prefixWidth+ansi.StringWidth(plain+" · "+text) <= width
 	}
 	// What waits on the user, never cut: by the state, or leading
 	var user, parts []string
@@ -542,7 +562,7 @@ func rollLine(r *Rollup, width int) (string, int) {
 			colour = red
 		}
 		add(colour, p)
-		if i == 0 && r.Warn {
+		if i == 0 && r.Warn && !r.stuckUnder {
 			// By the state, where the cut never takes it
 			plain, styled = plain+" ⚠", styled+" "+gold+"⚠"+reset
 		}
@@ -592,7 +612,7 @@ func rollLine(r *Rollup, width int) (string, int) {
 		}
 		add(muted, state)
 	}
-	return truncate(styled, width), min(ansi.StringWidth(plain), max(width, 0))
+	return truncate(prefix+styled, width), min(prefixWidth+ansi.StringWidth(plain), max(width, 0))
 }
 
 // plural is "1 one" or "n many".
