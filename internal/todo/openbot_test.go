@@ -107,6 +107,9 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 			t.Fatalf("row %d: key %q rev %d", index+1, row.AskKey, row.Rev)
 		}
 	}
+	if !rows[3].At.Equal(now.Add(6 * time.Second)) {
+		t.Fatalf("withdrawal time came from an older list update: %v", rows[3].At)
+	}
 	for i, fields := range map[int][]string{
 		2: {`"detail":"revised"`, `"recommended":false`, `"decision_type":null`},
 		3: {`"state":"withdrawn"`, `"detail":"revised"`},
@@ -500,4 +503,28 @@ func TestOpenBotConcurrentAnswer(t *testing.T) {
 		t.Fatalf("%d accepted answers", won)
 	}
 	readBotRows(t, s, now, "ask", "answer")
+}
+
+func TestOpenBotBaselineKeepsDecidingBossAfterDisabledTakeOver(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(false)
+	old, err := BotStore("earlier", "/tmp/test-socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := old.Add(Item{Text: "Keep on the board"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Decide(Item{Text: "Check first?", Options: []string{"Yes (Recommended)", "No"}}, "A quick check", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TakeOver(old, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	enable(true)
+	row := readBotRows(t, s, now.Add(2*time.Second), "settle")[0]
+	if row.Actor != "boss:boss-earlier" || !row.At.Equal(now.Truncate(time.Second)) {
+		t.Fatalf("historical decision lost its original provenance: %+v", row)
+	}
 }

@@ -280,6 +280,7 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 			return nil
 		}
 		f.Updated = now.Unix()
+		f.journalTime = now
 		if err := s.write(f); err != nil {
 			return err
 		}

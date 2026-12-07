@@ -196,9 +196,9 @@ func (s Store) writeJournal(f file) error {
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	if f.Updated != 0 {
-		now = time.Unix(f.Updated, 0)
+	now := f.journalTime
+	if now.IsZero() {
+		now = time.Now()
 	}
 	return s.withJournal(project, old, func(j *openbot.Journal) error {
 		if err := s.recoverJournal(j, &old); err != nil {
@@ -421,6 +421,9 @@ func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 	actor, via, kind := "manager", "manager", "settle"
 	if d.By == DecidedBoss {
 		actor, via, kind = c.bossActor(), "cli", "decide"
+		if strings.HasPrefix(it.DoneBy, "boss-") {
+			actor = "boss:" + it.DoneBy
+		}
 	} else if baseline && it.Via == "" {
 		via = "baseline"
 	}

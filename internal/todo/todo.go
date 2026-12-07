@@ -157,6 +157,7 @@ type file struct {
 	reopened    *Item
 	workTicks   []int
 	answerQuote string
+	journalTime time.Time
 	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
 	plain bool
 	// dropped are the ticked items prune or a Set or Clear took off at pruned: write keeps them (keepDone)
@@ -1713,6 +1714,7 @@ func (s Store) update(now time.Time, fn func(*file) error) error {
 			return err
 		}
 		f.Updated = now.Unix()
+		f.journalTime = now
 		return s.write(f)
 	})
 }
