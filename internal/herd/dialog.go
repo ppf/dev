@@ -14,7 +14,7 @@ import (
 const maxDialogTail = 6
 
 // dialog is a numbered choice an agent shows at the bottom of its screen: Claude's questions and permission
-// prompts, Codex's and Grok's menus.
+// prompts and Codex's menus.
 type dialog struct {
 	title string // the text just above the options, wrapped lines joined
 	// what is the text above the title up to the dialog's top rule (a permission's command or file), spaces
@@ -70,7 +70,7 @@ func (d dialog) option(r int) int {
 	return r
 }
 
-// optionLine is a numbered option, maybe under the cursor (❯ Claude and Grok, › Codex, > agy).
+// optionLine is a numbered option, maybe under the cursor (❯ Claude, › Codex, > agy).
 var optionLine = regexp.MustCompile(`^(\s*)(?:([❯›>])\s*)?(\d{1,2})\.\s(.*)$`)
 
 // parseDialog finds the dialog at the bottom of a captured screen; ok=false when there is none.
@@ -78,7 +78,7 @@ func parseDialog(capture string) (dialog, bool) {
 	lines := screenLines(capture)
 	plain := make([]string, len(lines))
 	for i, l := range lines {
-		plain[i] = unbox(strings.TrimRight(ansi.Strip(l), " "))
+		plain[i] = strings.TrimRight(ansi.Strip(l), " ")
 	}
 	last := -1
 	for i := len(plain) - 1; i >= 0 && i >= len(plain)-maxDialogTail; i-- {
@@ -192,15 +192,6 @@ const maxWhat = 30
 func isTopRule(l string) bool {
 	t := strings.TrimSpace(l)
 	return len([]rune(t)) >= screen.MinRule && strings.Trim(t, "─") == ""
-}
-
-// unbox is a │…│ box row's inside (Grok's dialogs), keeping its indentation.
-func unbox(l string) string {
-	t := strings.TrimSpace(l)
-	if !strings.HasPrefix(t, "│") || !strings.HasSuffix(t, "│") || t == "│" {
-		return l
-	}
-	return strings.TrimRight(strings.TrimSuffix(strings.TrimPrefix(t, "│"), "│"), " ")
 }
 
 // digitCol is the column of an option line's number.

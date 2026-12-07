@@ -101,4 +101,8 @@ func TestNeedLineCheck(t *testing.T) {
 	if line := m.needLine(r, 44, false); !strings.Contains(line, gold+"unchanged 3d") {
 		t.Errorf("line %q", line)
 	}
+	ov := NeedRow{Kind: NeedPlain, Project: "kite", Text: "Send the mail", Until: now.Add(-2 * time.Hour).Unix(), Overdue: true}
+	if line := m.needLine(ov, 44, false); !strings.Contains(line, gold+"overdue 2h") {
+		t.Errorf("overdue line %q", line)
+	}
 }

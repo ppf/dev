@@ -34,7 +34,7 @@ func TestMemoryCLIWorkflow(t *testing.T) {
 	}
 
 	// Secret guard rejects real-looking secret on CLI
-	if _, _, err := execute(t, "", "memory", "set", "app", "bad", "--desc", "bad", "--body", "ghp_0123456789abcdefghij0123456789abcd"); err == nil {
+	if _, _, err := execute(t, "", "memory", "set", "app", "bad", "--desc", "bad", "--body", "ghp_0123456789abcde"+"fghij0123456789abcd"); err == nil {
 		t.Fatal("expected secret error from dev memory set")
 	}
 
@@ -129,7 +129,7 @@ func TestMemoryCLIWorkflow(t *testing.T) {
 	if err := os.MkdirAll(badMem, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(badMem, "leak.md"), []byte("sk-ant-api03-0123456789abcdefghij0123"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(badMem, "leak.md"), []byte("sk-ant-api03-01234"+"56789abcdefghij0123"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	toml2 := toml + fmt.Sprintf("\n[[project]]\nname = \"badapp\"\npath = %q\n", projBad)

@@ -349,3 +349,19 @@ func TestRemindEmptiedWhenDue(t *testing.T) {
 		t.Errorf("emptied when due = %q, want what left it", got)
 	}
 }
+
+// A boss without notes hears of an overdue item in its next reminder; after that it is only counted.
+func TestRemindOverdue(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1_800_000_000, 0)
+	if _, err := s.Add(Item{Text: "mail", Details: "d", Until: now.Unix() + 60}, now); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"1. mail (until", "1. mail ⚠ overdue", "1 to re-check as before"} {
+		at := now.Add(time.Duration(i) * time.Minute)
+		got, err := s.Remind(read(t, s, at), nil, "c1", at)
+		if err != nil || !strings.Contains(got, want) || i == 2 && strings.Contains(got, "mail") {
+			t.Errorf("reminder %d = %q (%v), want %q", i, got, err, want)
+		}
+	}
+}

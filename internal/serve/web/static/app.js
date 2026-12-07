@@ -67,10 +67,10 @@ function when(unix) {
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hhmm(d);
 }
 const DAY = 86400;
-// due is the chip for when an item ticks by itself: red once past, amber within 12 h
-function due(unix) {
+// due is the chip for an item's --until time: red once overdue, amber within 12 h
+function due(unix, overdue) {
   const left = unix - Date.now() / 1000;
-  if (left < 0) return el('span', { class: 'tag hot' }, '⏱ overdue ' + age(unix));
+  if (overdue || left < 0) return el('span', { class: 'tag hot' }, '⏱ overdue' + (left < 0 ? ' ' + age(unix) : ''));
   const d = new Date(unix * 1000), at = d.toDateString() === new Date().toDateString() ? hhmm(d) : when(unix);
   return el('span', { class: 'tag' + (left < DAY / 2 ? ' wait' : '') }, '⏱ ' + at);
 }
@@ -524,7 +524,7 @@ function openCard(x) {
       m.chips.filter(([, tone]) => !said(tone)).map(([text, tone]) => el('span', { class: 'tag' + (tone ? ' ' + TAGS[tone] : '') }, text)),
       it.quiet && el('span', { class: 'tag test' }, 'TEST'),
       !answerable(list, it) && it.options?.length > 0 && el('span', { class: 'tag' }, it.options.length + ' options'),
-      it.until && due(it.until), prChip(it),
+      it.until && due(it.until, it.overdue), prChip(it),
       startBtn, assignee(x)));
 }
 
@@ -785,7 +785,7 @@ function facts(x, live = false, session = false) {
   if (it.now && !live) rows.push(['Now', it.now]);
   if (waitsOn(list, it)) rows.push(['Waits on', '#' + it.waits_on.id]);
   if (it.started) rows.push(['Started', 'sent to ' + it.started.to + ' ' + when(it.started.at)]);
-  if (it.until) rows.push(['Till', when(it.until)]);
+  if (it.until) rows.push(['Till', it.overdue ? el('span', { class: 'tag hot' }, 'overdue · ' + when(it.until)) : when(it.until)]);
   if (it.added) rows.push(['Added', when(it.created || it.added)]);
   return el('dl', { class: 'facts' }, rows.map(([k, v]) => el('div', null, el('dt', null, k), el('dd', null, v))));
 }

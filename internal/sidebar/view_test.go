@@ -563,11 +563,11 @@ func TestViewAgentName(t *testing.T) {
 	m := Model{snap: snapshot{width: 40, height: 14, current: "x", sessions: []Session{
 		{Name: "a", Group: "g", Agent: "Claude", State: "idle", Title: "t"},
 		{Name: "b", Group: "g", Agent: "Codex", State: "idle", Title: "t"},
-		{Name: "c", Group: "g", Agent: "Grok", State: "working"},
+		{Name: "c", Group: "g", Agent: "Agy", State: "working"},
 		{Name: "d", Group: "g", Agent: "Claude"},
 	}}}
 	f := m.render()
-	for i, want := range map[int]string{4: "    idle · t", 6: "    Codex · idle · t", 8: "    Grok · working", 10: "    Claude"} {
+	for i, want := range map[int]string{4: "    idle · t", 6: "    Codex · idle · t", 8: "    Agy · working", 10: "    Claude"} {
 		if got := strings.TrimRight(ansi.Strip(f.lines[i]), " "); got != want {
 			t.Errorf("line %d = %q, want %q", i, got, want)
 		}

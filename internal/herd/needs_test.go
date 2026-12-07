@@ -1147,3 +1147,21 @@ func TestNeedsQuiet(t *testing.T) {
 		t.Errorf("row #9 quiet %v: %q", r.Quiet, ansi.Strip(lines[0]))
 	}
 }
+
+// An overdue item or ask reaches its TO DO row as overdue.
+func TestNeedItemsOverdue(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	items := needItems([]todo.Shown{
+		{ID: 1, Text: "mail", Until: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
+		{ID: 2, Text: "ask?", Options: []string{"Yes", "No"}, Until: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusDecide, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
+	})
+	rows := sidebar.NeedRows(nil, []sidebar.NeedList{{Boss: "boss-a", Items: items}}, "")
+	if len(rows) != 2 {
+		t.Fatalf("rows: %+v", rows)
+	}
+	for _, r := range rows {
+		if r.Age(now) != "overdue 2h" {
+			t.Errorf("#%d age %q", r.ID, r.Age(now))
+		}
+	}
+}

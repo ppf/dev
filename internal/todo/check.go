@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -368,7 +369,7 @@ func (s Store) TakeTicked(now time.Time, take func(Ticked) bool, tell func([]Tic
 		if err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		var kept []Ticked
 		for _, t := range f.Ticked {
 			if take == nil || take(t) {
@@ -401,7 +402,8 @@ func sameBar(a, b string) bool {
 
 // keepTold carries what old's boss was told (Nudges) over to it, which replaced it keeping its text (but for its
 // "N of M" counter), link and who does it: a reason isn't told again; its PR's moves count from its next lookup, its age from now.
-func (s Store) keepTold(old, it Item) error {
+// With overdueOnly, one that changed those, only that it is overdue. A new Until is told anew.
+func (s Store) keepTold(old, it Item, overdueOnly bool) error {
 	if s.trial {
 		return nil
 	}
@@ -409,7 +411,17 @@ func (s Store) keepTold(old, it Item) error {
 	if err != nil || facts[old.key()].Told == nil {
 		return err
 	}
-	facts[it.key()] = fact{Told: facts[old.key()].Told}
+	told := maps.Clone(facts[old.key()].Told)
+	maps.DeleteFunc(told, func(reason string, _ int64) bool {
+		if reason == toldOverdue {
+			return it.Until != old.Until
+		}
+		return overdueOnly
+	})
+	if len(told) == 0 {
+		return nil
+	}
+	facts[it.key()] = fact{Told: told}
 	return s.writeChecks(facts)
 }
 
@@ -446,13 +458,14 @@ func waitsOnUser(it Item, open []Item) bool {
 const (
 	toldGone      = "gone"
 	toldUnchanged = sidebar.CheckUnchanged
+	toldOverdue   = "overdue"
 )
 
 // Nudges are the open items to tell their boss about at now, each reason once, keeping that it was told: its PR
 // merged, closed, approved, changes requested, checks green or failing since its first lookup; the worker it is on
 // (Session) not among workers any more; unchanged for two days (as check, an ask and a dated item aside), told again
 // after two more days (seven for one an open ask waits on) without a --replaces (an item waiting for a person, nothing else to check: once only, no news is no
-// reason). Never the user's own items (Own). workers is read only when an open item is on one; with tell, they count as told only once tell took them.
+// reason), never the user's own (Own); the user's own or an ask overdue, once per Until. workers is read only when an open item is on one; with tell, they count as told only once tell took them.
 // The facts of items no longer open go.
 func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell func([]Nudge) error) ([]Nudge, error) {
 	var out []Nudge
@@ -470,6 +483,7 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 			return err
 		}
 		told := false
+		boss := cmp.Or(s.boss, f.Boss)
 		isOpen := map[string]bool{}
 		for i, it := range openItems {
 			isOpen[it.key()] = true
@@ -488,6 +502,9 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 			}
 			if l.Items[i].Gone && fc.Told[toldGone] == 0 {
 				tell(toldGone, "its session is gone")
+			}
+			if it.overdue(boss, now) && fc.Told[toldOverdue] == 0 {
+				tell(toldOverdue, "overdue since "+time.Unix(it.Until, 0).Format(UntilLayout))
 			}
 			// One waiting for a person is told once: no news since is no reason to tell again
 			// Its PR's state is news, as check puts it first: only an unchanged check left needs no action
@@ -564,7 +581,7 @@ func (s Store) readBoth(now time.Time) (file, map[string]fact, error) {
 	if err != nil {
 		return f, nil, err
 	}
-	f.prune(now)
+	f.prune(now, s.boss)
 	facts, err := s.readChecks()
 	return f, facts, err
 }

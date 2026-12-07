@@ -167,3 +167,49 @@ func TestFixtureProjectColours(t *testing.T) {
 		t.Errorf("project_colours %v, want %v", board.ProjectColours, want)
 	}
 }
+
+// Overdue items render as an overdue tag on cards (both when overdue is set and when the clock passed until) and in facts.
+func TestDueOverdue(t *testing.T) {
+	app, err := static.ReadFile("static/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	model, err := static.ReadFile("static/model.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := `
+const appSrc = ` + string(mustJSON(t, string(app))) + `;
+new Function(appSrc);
+const m = appSrc.match(/function due\(unix, overdue\) \{[\s\S]*?\n\}/);
+if (!m) throw new Error('due() not found');
+const DAY = 86400;
+const pad = n => String(n).padStart(2, '0');
+const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const when = () => 'today 10:00';
+const el = (tag, attrs, ...kids) => ({ tag, cls: attrs?.class || '', text: kids.join('') });
+` + string(model) + `
+const due = eval('(' + m[0] + ')');
+const now = Math.floor(Date.now() / 1000);
+const past = due(now - 7200, true);
+if (past.cls !== 'tag hot' || !past.text.includes('overdue 2h')) throw new Error('past: ' + JSON.stringify(past));
+const flag = due(now + 10, true);
+if (flag.cls !== 'tag hot' || !flag.text.includes('overdue')) throw new Error('flag: ' + JSON.stringify(flag));
+const future = due(now + 3600, false);
+if (future.text.includes('overdue')) throw new Error('future: ' + JSON.stringify(future));
+if (!appSrc.includes('due(it.until, it.overdue)')) throw new Error('card missing due(it.until, it.overdue)');
+if (!appSrc.includes("it.overdue ? el('span', { class: 'tag hot' }, 'overdue")) throw new Error('facts missing overdue tag');
+`
+	if out, err := exec.Command(node(t), "-e", script).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+func mustJSON(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
