@@ -102,11 +102,11 @@ func TestSave(t *testing.T) {
 		if id == "%7" {
 			until, reason = "1700000000", "Codex limit resets"
 		}
-		thread, home, bin := "", "", ""
+		thread, rollout, home, bin := "", "", "", ""
 		if id == "%7" {
-			thread, home, bin = "thread-7", "/home/codex data", "/bin/codex"
+			thread, rollout, home, bin = "thread-7", "/t/r7.jsonl", "/home/codex data", "/bin/codex"
 		}
-		return tmux.FormatRow(session, id, window, index, command, "/repo", agentCmd, agentID, "/t/"+agentID+".jsonl", role, until, reason, thread, home, bin)
+		return tmux.FormatRow(session, id, window, index, command, "/repo", agentCmd, agentID, "/t/"+agentID+".jsonl", role, until, reason, thread, rollout, home, bin)
 	}
 	panes := pane("devt", "%1", "1", "1", "dev", "", "", "") + pane("devt", "%2", "1", "2", "2.1.3", "2.1.3", "s1", "") +
 		pane("devt", "%3", "1", "3", "zsh", "2.1.3", "s0", "") + pane("plain", "%4", "1", "1", "2.1.3", "2.1.3", "", "previews") +
@@ -126,7 +126,7 @@ func TestSave(t *testing.T) {
 			replies: map[string]any{"list-sessions": sessions, "list-panes -a": panes},
 			want: "devt\tdevt\t1.1\nhidden\tproj\t\nstale\tp\t\nboss-p\t\t\nw-name\tp\t\nboss-old\t\t\n" +
 				":started_by\tw-name\tboss-p\n:started_by\tw-old\tboss-p\n:started_by\tw-out\tboss-p\toutside\n" +
-				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\tcodex\tthread-7\t\"/home/codex data\"\n" +
+				":started_with\tplain\t\tlow\n:started_with\tboss-p\topus\t\n:started_with\tw-name\tsonnet\tmedium\n:boss\tboss-p\t1.2\t1.3\tcodex\tthread-7\t/t/r7.jsonl\t/repo\t\"/home/codex data\"\n" +
 				":agent\tdevt\t1.2\tclaude\ts1\t/t/s1.jsonl\t/repo\n:agent\tboss-p\t1.2\tclaude\tb1\t/t/b1.jsonl\t/repo\n" +
 				":wait\tboss-p\t1.2\t1700000000\tCodex limit resets\n:agent\thidden\t1.2\tagy\ta1\t/t/a1.jsonl\t/repo\n",
 		},
@@ -843,6 +843,10 @@ func TestRestoreBoss(t *testing.T) {
 	coordinator := func(transcript, path string) string {
 		return strings.Join([]string{agentPrefix, "boss-p", "1.2", "claude", "b1", transcript, path}, "\t") + "\n"
 	}
+	codexBoss := func(rollout, path string) string {
+		return strings.Join([]string{bossPrefix, "boss-p", "1.2", "1.3", "codex", "thread-7", rollout, path, `"/home/codex data"`}, "\t") + "\n"
+	}
+	codexFresh := warned("boss-p:1.2: conversation thread-7 not resumed (directory changed or transcript gone), fresh coordinator")
 	slotQuery := func(pos string) string {
 		return "display-message -t =boss-p:" + pos + " -p #{pane_current_command}" + tmux.Sep + "#{pane_id}" + tmux.Sep + "#{pane_current_path}"
 	}
@@ -894,16 +898,28 @@ func TestRestoreBoss(t *testing.T) {
 		},
 		{
 			name:    "a Codex boss with no thread still keeps its recorded home",
-			state:   ":boss\tboss-p\t1.2\t1.3\tcodex\t\t\"\"\n",
+			state:   ":boss\tboss-p\t1.2\t1.3\tcodex\t\t\t/repo\t\"\"\n",
 			replies: slots,
 			want:    append(queried, `adopt boss-p %7 %8 codex [] home=""`),
 		},
 		{
 			name:    "a Codex boss resumes with its model, effort and recorded home",
-			state:   ":boss\tboss-p\t1.2\t1.3\tcodex\tthread-7\t\"/home/codex data\"\n:started_with\tboss-p\tgpt-a\thigh\n",
+			state:   codexBoss(transcript, "/repo") + ":started_with\tboss-p\tgpt-a\thigh\n",
 			replies: with(map[string]any{"set-option -t =boss-p: @dev_model gpt-a ; set-option -t =boss-p: @dev_effort high": ""}),
 			want: append(queried, `adopt boss-p %7 %8 codex [resume thread-7 -m gpt-a -c model_reasoning_effort=high] home="/home/codex data"`,
 				"has-session -t =boss-p", "set-option -t =boss-p: @dev_model gpt-a ; set-option -t =boss-p: @dev_effort high"),
+		},
+		{
+			name:    "a Codex boss whose rollout is gone starts fresh",
+			state:   codexBoss(transcript+".gone", "/repo"),
+			replies: slots,
+			want:    slices.Concat(queried, codexFresh, []string{`adopt boss-p %7 %8 codex [] home="/home/codex data"`}),
+		},
+		{
+			name:    "a Codex boss restored into another directory starts fresh",
+			state:   codexBoss(transcript, "/gone"),
+			replies: slots,
+			want:    slices.Concat(queried, codexFresh, []string{`adopt boss-p %7 %8 codex [] home="/home/codex data"`}),
 		},
 		{
 			name:    "a Codex boss that cannot be adopted leaves its coordinator shell",

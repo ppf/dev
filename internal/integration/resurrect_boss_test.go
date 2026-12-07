@@ -59,7 +59,7 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\tcodex\tstub-thread\t"+strconv.Quote(codexHome)+"\n") {
+	if !strings.Contains(string(data), "\tcodex\tstub-thread\t"+filepath.Join(stubDir, "rollout.jsonl")+"\t"+project+"\t"+strconv.Quote(codexHome)+"\n") {
 		t.Errorf("Codex thread and home missing from snapshot: %s", data)
 	}
 	log := filepath.Join(stubDir, "env")

@@ -89,6 +89,7 @@ func Save(c *tmux.Client, snapshot string) error {
 		WaitUntil   string `tmux:"@dev_wait_until"`
 		WaitReason  string `tmux:"@dev_wait_reason"`
 		CodexThread string `tmux:"@dev_codex_thread"`
+		CodexFile   string `tmux:"@dev_codex_transcript"`
 		CodexHome   string `tmux:"@dev_codex_home"`
 		CodexBin    string `tmux:"@dev_codex_bin"`
 	}
@@ -156,7 +157,7 @@ func Save(c *tmux.Client, snapshot string) error {
 		}
 		// Codex's hook records its binary even when it uses the default home.
 		if s.Agent == agent.Codex && coordinator.CodexBin != "" {
-			fields = append(fields, coordinator.CodexThread, strconv.Quote(coordinator.CodexHome))
+			fields = append(fields, coordinator.CodexThread, coordinator.CodexFile, coordinator.Path, strconv.Quote(coordinator.CodexHome))
 		}
 		fmt.Fprintln(&b, strings.Join(fields, "\t"))
 	}
@@ -634,8 +635,11 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 	}
 	if kind == agent.Codex {
 		var args []string
-		if b.CodexThread != "" {
+		// codex resume exits on a thread it can't find, which would close the coordinator's pane
+		if b.CodexPath == paths[0] && agent.ResumeArgs(b.CodexThread, b.CodexFile) != nil {
 			args = []string{"resume", b.CodexThread}
+		} else if b.CodexThread != "" {
+			warn(c, b.Session+":"+b.Coordinator+": conversation "+b.CodexThread+" not resumed (directory changed or transcript gone), fresh coordinator")
 		}
 		if err := adoptBoss(c, b.Session, panes[0], panes[1], kind, append(args, start.CodexArgs()...), b.CodexHome); err != nil {
 			return true, &stepError{"boss", err}
@@ -738,13 +742,13 @@ const waitPrefix = ":wait"
 type waitEntry struct{ Session, Pos, Until, Reason string }
 
 // bossPrefix starts a boss line with its coordinator and previews positions, optional agent kind,
-// and, for Codex after a hook reports, optional thread and quoted CODEX_HOME fields.
+// and, for Codex after a hook reports, its thread, rollout file, directory and quoted CODEX_HOME.
 const bossPrefix = ":boss"
 
 // bossEntry is one boss line of a .dev file; Agent is its coordinator's when not Claude's (herd.OptAgent).
 type bossEntry struct {
 	Session, Coordinator, Previews, Agent string
-	CodexThread                           string
+	CodexThread, CodexFile, CodexPath     string
 	CodexHome                             *string
 }
 
@@ -776,17 +780,17 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 			continue
 		}
 		if session == bossPrefix {
-			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4 || len(f) == 6) && f[0] != "" && f[1] != "" && f[2] != "" {
+			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4 || len(f) == 8) && f[0] != "" && f[1] != "" && f[2] != "" {
 				b := bossEntry{Session: f[0], Coordinator: f[1], Previews: f[2]}
 				if len(f) >= 4 {
 					b.Agent = f[3]
 				}
-				if len(f) == 6 {
-					home, err := strconv.Unquote(f[5])
+				if len(f) == 8 {
+					home, err := strconv.Unquote(f[7])
 					if b.Agent != agent.Codex || err != nil {
 						continue
 					}
-					b.CodexThread, b.CodexHome = f[4], &home
+					b.CodexThread, b.CodexFile, b.CodexPath, b.CodexHome = f[4], f[5], f[6], &home
 				}
 				bosses = append(bosses, b)
 			}
