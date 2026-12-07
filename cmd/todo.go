@@ -1448,18 +1448,22 @@ func todoJournalCaller(s todo.Store) todo.Store {
 	if !agent.InAgent() {
 		return s.WithJournalActor("user", "cli")
 	}
-	return s.WithJournalCaller(func() string {
+	return s.WithJournalCaller(func() (string, error) {
 		pane := os.Getenv("TMUX_PANE")
-		if pane != "" {
-			self, ok, _ := inbox.Coordinator(tmux.New(), pane)
-			if ok && self.Name == inbox.Manager {
-				return "manager"
-			}
-			if ok {
-				return "boss:" + self.Name
-			}
+		if pane == "" {
+			return "", errors.New("the agent has no tmux pane")
 		}
-		return "dev"
+		self, ok, err := inbox.Coordinator(tmux.New(), pane)
+		switch {
+		case err != nil:
+			return "", err
+		case ok && self.Name == inbox.Manager:
+			return "manager", nil
+		case ok:
+			return "boss:" + self.Name, nil
+		default:
+			return "dev", nil
+		}
 	})
 }
 

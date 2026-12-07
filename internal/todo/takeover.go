@@ -289,6 +289,15 @@ func (c *Candidate) classify(own Store, ownProject string, stateErr error, anyPr
 		refuse("running: close it first", fmt.Errorf("%s is running: close it first (/exit in it), then take it over", c.List))
 	}
 	if anyProject || c.Project != "" && c.Project == ownProject {
+		if c.refusal == nil {
+			err := own.WithProject(ownProject).checkTakeOverBot()
+			if err == nil {
+				err = c.store.WithProject(c.Project).checkTakeOverBot()
+			}
+			if err != nil {
+				refuse(err.Error(), err)
+			}
+		}
 		c.Takeable = c.refusal == nil
 		return
 	}

@@ -144,6 +144,9 @@ func TestOpenBotJournalFaults(t *testing.T) {
 			s, enable := botProjectFixture(t, "fault")
 			enable(true)
 			now := time.Now()
+			if _, err := s.Add(Item{Text: "Keep on the board"}, now); err != nil {
+				t.Fatal(err)
+			}
 			readBotRows(t, s, now)
 			log := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot", "fault", "events.jsonl")
 			testError := errors.New("injected fault")
@@ -257,7 +260,7 @@ func TestOpenBotDoneAndTakeOver(t *testing.T) {
 		t.Fatal("invalid batch succeeded")
 	}
 	readBotRows(t, s, now)
-	if err := s.ByUser().Done([]int{user}, now.Add(time.Second)); err != nil {
+	if err := done.ByUser().Done([]int{user}, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.WithBossTick(func() (bool, error) { return false, nil }).Done([]int{worker}, now.Add(time.Second)); err != nil {

@@ -42,6 +42,9 @@ func newBotCmd() *cobra.Command {
 			return botFailure(cmd, 2, errors.New("use dev bot status <project> or dev bot events <project> --after <seq>"))
 		},
 	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
 	cmd.AddCommand(newBotReadCmd(false), newBotReadCmd(true))
 	return cmd
 }
@@ -127,7 +130,8 @@ func readBot(cmd *cobra.Command, project string, after uint64, limit int) error 
 }
 
 func botReadFailure(cmd *cobra.Command, err error) error {
-	if errors.Is(err, todo.ErrUnknownBotProject) || errors.Is(err, todo.ErrBotDisabled) || errors.Is(err, openbot.ErrSource) || errors.Is(err, todo.ErrNotBoss) {
+	if errors.Is(err, todo.ErrUnknownBotProject) || errors.Is(err, todo.ErrBotDisabled) || errors.Is(err, openbot.ErrSource) ||
+		errors.Is(err, openbot.ErrNoSource) || errors.Is(err, todo.ErrNotBoss) {
 		return botFailure(cmd, 3, err)
 	}
 	return botFailure(cmd, 1, err)

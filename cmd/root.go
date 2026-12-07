@@ -33,6 +33,10 @@ func newRootCmd() *cobra.Command {
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
 			if agent.InOpenBot() && !inBotCommand(cmd) {
+				if cmd.Parent() == cmd.Root() && (cmd.Name() == "state" || cmd.Name() == "statusline") {
+					cmd.RunE = func(*cobra.Command, []string) error { return nil }
+					return nil
+				}
 				return botExit{3, errors.New("OpenBot callers may only use dev bot")}
 			}
 			return nil

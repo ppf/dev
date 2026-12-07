@@ -50,13 +50,19 @@ type Journal struct {
 }
 
 var ErrSource = errors.New("OpenBot project is enrolled on a different tmux server")
+var ErrNoSource = errors.New("no OpenBot list on this tmux server")
 
 // WithJournal serializes a project's journal. The caller holds its source lock.
-func WithJournal(dir, project, source string, initialized bool, run func(*Journal) error) error {
+func WithJournal(dir, project, source string, initialized, create bool, run func(*Journal) error) error {
 	if project == "." || project == ".." || !filepath.IsLocal(project) || filepath.Base(project) != project {
 		return fmt.Errorf("invalid OpenBot project name %q", project)
 	}
 	dir = filepath.Join(dir, "openbot", project)
+	if !create {
+		if _, err := os.Stat(filepath.Join(dir, "source")); errors.Is(err, fs.ErrNotExist) {
+			return ErrNoSource
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -77,6 +83,8 @@ func WithJournal(dir, project, source string, initialized bool, run func(*Journa
 		return ErrSource
 	case initialized && errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("OpenBot source binding is missing: %w", err)
+	case !create && errors.Is(err, fs.ErrNotExist):
+		return ErrNoSource
 	case errors.Is(err, fs.ErrNotExist):
 		if err := initialize(j.path); err != nil {
 			return err
@@ -115,16 +123,6 @@ func initialize(path string) error {
 
 func (j *Journal) Tail() uint64 { return uint64(len(j.events)) }
 
-func (j *Journal) Revision(key string) uint64 {
-	for i := len(j.events) - 1; i >= 0; i-- {
-		e := j.events[i]
-		if e.AskKey == key && (e.Type == "ask" || e.Type == "ask_changed") {
-			return e.Rev
-		}
-	}
-	return 0
-}
-
 func (j *Journal) Acknowledge(box *Outbox) {
 	box.Ack, box.Digest, box.Pending = j.Tail(), j.digest, nil
 }
@@ -135,12 +133,13 @@ func (j *Journal) Events(after uint64, limit int) []Event {
 	return append([]Event{}, j.events[start:end]...)
 }
 
-func (j *Journal) Stage(box *Outbox, events []Event) {
+func Stage(project string, box *Outbox, events []Event) {
+	next := box.Ack + uint64(len(box.Pending)) + 1
 	for i := range events {
-		events[i].Seq = box.Ack + uint64(i) + 1
-		events[i].Project = j.project
+		events[i].Seq = next + uint64(i)
+		events[i].Project = project
 	}
-	box.Pending = events
+	box.Pending = append(box.Pending, events...)
 }
 
 // Recover syncs every committed pending row, including a complete append whose
@@ -184,7 +183,7 @@ func (j *Journal) Recover(box *Outbox) error {
 			event.Project != j.project || event.Type == "" || event.At.IsZero() || len(event.Data) == 0 {
 			return fmt.Errorf("OpenBot corrupt row %d", seq)
 		}
-		if seq > ack {
+		if box != nil && seq > ack {
 			i := seq - ack - 1
 			if i >= uint64(len(pending)) {
 				return fmt.Errorf("OpenBot row %d has no committed source operation", seq)
@@ -206,6 +205,7 @@ func (j *Journal) Recover(box *Outbox) error {
 		return fmt.Errorf("OpenBot journal truncated at %d, expected at least %d", j.Tail(), ack)
 	}
 	if len(pending) == 0 {
+		j.digest = hex.EncodeToString(digest.Sum(nil))
 		return nil
 	}
 	if _, err := f.Seek(offset, io.SeekStart); err != nil {
