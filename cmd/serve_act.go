@@ -86,7 +86,7 @@ func pageDone(stderr io.Writer) func(boss string, id int, text string) error {
 		if err != nil {
 			return err
 		}
-		if err := s.DoneText(id, text, now); err != nil {
+		if err := s.WithJournalActor("user", "page").DoneText(id, text, now); err != nil {
 			return refused(err)
 		}
 		tellTicked(tmux.New(), boss, closed, ticked, wherePage, stderr)

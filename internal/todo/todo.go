@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -108,7 +109,8 @@ type Item struct {
 	HandOn    *HandOnSpec `json:"hand_on,omitempty"`    // non-blocking hand-on brief snapshot awaiting user approval
 
 	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
-	ClearOffer bool `json:"clear_offer,omitempty"`
+	ClearOffer bool    `json:"clear_offer,omitempty"`
+	OpenBot    *askRef `json:"openbot,omitempty"`
 }
 
 // HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
@@ -151,6 +153,9 @@ type file struct {
 	Session *sessionMark `json:"session,omitempty"`
 	movedMarker
 	takenStamp
+	OpenBot   *journalState `json:"openbot,omitempty"`
+	reopened  *Item
+	workTicks []int
 	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
 	plain bool
 	// dropped are the ticked items prune or a Set or Clear took off at pruned: write keeps them (keepDone)
@@ -298,12 +303,15 @@ var ErrNotBoss = errors.New("not a boss session (dev boss): the to do list is it
 // is the list's name for take-over (Name); created when its tmux session was created, unix seconds, which a moved
 // marker (TakeOver) older than it doesn't hold.
 type Store struct {
-	path, boss string
-	trial      bool
-	details    bool
-	result, by string
-	name       string
-	created    int64
+	path, boss               string
+	trial                    bool
+	details                  bool
+	result, by               string
+	name                     string
+	created                  int64
+	journalActor, journalVia string
+	journalHooks             *journalHooks
+	journalProject           string
 }
 
 // Trial is s with its changes tried, not written: their refusals, nothing else.
@@ -1070,6 +1078,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if err := s.checkDetails(it); err != nil {
 			return err
 		}
+		it.OpenBot = old.OpenBot
 		f.Items[i] = it
 		*renamed = !sameBar(it.Text, old.Text)
 		same := !*renamed && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session)
@@ -1106,6 +1115,9 @@ func (s Store) Done(ids []int, now time.Time) error {
 			}
 			f.Items[i].tick(now.Unix(), cmp.Or(s.by, s.boss, Boss))
 			f.Items[i].Result = s.result
+		}
+		if s.journalHooks != nil && s.journalHooks.bossTick != nil {
+			f.workTicks = ids
 		}
 		return nil
 	})
@@ -1643,7 +1655,7 @@ func (s Store) read() (file, error) {
 	f.plain = loadUntil(f.Items, cmp.Or(s.boss, f.Boss))
 	// A tmux boss opened under the name after the move starts afresh: the marker is its earlier session's
 	if f.MovedTo != "" && s.created != 0 && s.created >= f.MovedAt {
-		return file{}, nil
+		return file{OpenBot: f.OpenBot}, nil
 	}
 	return f, nil
 }
@@ -1702,6 +1714,10 @@ func (s Store) update(now time.Time, fn func(*file) error) error {
 // write writes f, with its boss's name when known, its dropped items kept first: a failed write keeps them twice, never
 // none. Its caller holds the file's lock.
 func (s Store) write(f file) error {
+	return s.writeJournal(f)
+}
+
+func (s Store) writeList(f file, durable bool) error {
 	if s.boss != "" {
 		f.Boss = s.boss
 	}
@@ -1717,6 +1733,14 @@ func (s Store) write(f file) error {
 		return err
 	}
 	tmp := s.path + ".tmp"
+	if durable {
+		return openbot.WriteSnapshot(s.path, data, func() error {
+			if len(f.events) == 0 {
+				return nil
+			}
+			return appendEvents(f.events)
+		})
+	}
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}

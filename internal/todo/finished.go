@@ -231,6 +231,7 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 			return Refused{fmt.Errorf("item %d was on %s, not the user's to reopen", id, it.On)}
 		}
 		orig := it
+		f.reopened = &orig
 		f.dropped = slices.DeleteFunc(f.dropped, func(x Item) bool { return sameItem(x, orig) })
 		f.Ticked = slices.DeleteFunc(f.Ticked, func(t Ticked) bool { return t.ID == orig.ID && t.Text == orig.Text })
 		if slices.ContainsFunc(f.Items, func(x Item) bool { return x.ID == it.ID }) {

@@ -1001,7 +1001,17 @@ refused in an agent's session.`,
 			}
 			s = s.WithResult(result)
 			if byUser {
-				s = s.ByUser()
+				s = s.ByUser().WithJournalActor("user", "cli")
+			} else {
+				target := s.Boss()
+				s = s.WithBossTick(func() bool {
+					pane := os.Getenv("TMUX_PANE")
+					if pane == "" {
+						return false
+					}
+					self, ok, err := inbox.Coordinator(tmux.New(), pane)
+					return err == nil && ok && self.Name == target
+				})
 			}
 			now := time.Now()
 			// The user's tick tells the list's owner; the owner's own tells no one

@@ -66,9 +66,13 @@ type Project struct {
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
 	ShareMemory bool `toml:"share_memory,omitempty"`
+	Bot         bool `toml:"bot,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
 }
+
+// BotEnabled is the effective project switch.
+func (p Project) BotEnabled() bool { return p.Bot && !strings.EqualFold(p.Name, "vitay") }
 
 // MergeModels is global with project's lists replacing its own per agent.
 func MergeModels(global, project map[string][]string) map[string][]string {

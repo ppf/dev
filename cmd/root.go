@@ -45,7 +45,7 @@ func newRootCmd() *cobra.Command {
 	}
 	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd())
 	return root
 }
 

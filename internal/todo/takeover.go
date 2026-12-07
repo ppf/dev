@@ -347,6 +347,22 @@ func (s Store) TakeOver(from Store, now time.Time) (t Taken, err error) {
 		return t, Refused{fmt.Errorf("%s is this boss's own list", s.Name())}
 	}
 	err = lockedPair(s, from, func() error {
+		for _, list := range []Store{s, from} {
+			p, _, err := projectSwitch(list.botProject())
+			if err != nil {
+				// Unenrolled lists have always been usable with invalid config.
+				f, readErr := list.read()
+				if readErr != nil {
+					return readErr
+				}
+				if f.OpenBot != nil && f.OpenBot.Enabled {
+					return err
+				}
+			}
+			if p.BotEnabled() {
+				return Refused{fmt.Errorf("cannot take over a list for %s while OpenBot is enabled", p.Name)}
+			}
+		}
 		var err error
 		t, err = s.takeOver(from, now)
 		return err
@@ -460,7 +476,7 @@ func (s Store) takeOver(from Store, now time.Time) (Taken, error) {
 
 // marker is the moved marker from's list src leaves at now, pointing at s.
 func (s Store) marker(src file, now time.Time) file {
-	return file{Updated: now.Unix(), Boss: src.Boss, movedMarker: movedMarker{
+	return file{Updated: now.Unix(), Boss: src.Boss, OpenBot: src.OpenBot, movedMarker: movedMarker{
 		MovedTo: s.key(), MovedToName: s.Name(), MovedAt: now.Unix(),
 	}}
 }
@@ -486,6 +502,7 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	moved.Ticked = slices.Concat(dst.Ticked, src.Ticked)
 	// The taker's session goes on: the list's earlier boss's isn't its own
 	moved.Session = dst.Session
+	moved.OpenBot = dst.OpenBot
 	if err := s.write(moved); err != nil {
 		return err
 	}

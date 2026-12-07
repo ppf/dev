@@ -61,7 +61,7 @@ over 12 notes together besides state.`,
 			if err := c.Refusal(); err != nil {
 				return err
 			}
-			t, err := own.TakeOver(c.Store(), now)
+			t, err := own.WithProject(ownProject).TakeOver(c.Store().WithProject(c.Project), now)
 			if err != nil {
 				return err
 			}

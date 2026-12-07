@@ -53,6 +53,9 @@ func timedOut(cmd *cobra.Command, st control.Status, err error, timeout time.Dur
 
 // exitCode maps an error to dev's exit status.
 func exitCode(err error) int {
+	if e, ok := errors.AsType[botExit](err); ok {
+		return e.code
+	}
 	switch {
 	case errors.Is(err, control.ErrTimeout):
 		return exitTimeout
