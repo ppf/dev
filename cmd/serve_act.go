@@ -35,7 +35,7 @@ func answerPage(boss string, id int, question, answer string, expect *todo.HandO
 }
 
 func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect) error {
-	// Its note, also another boss's on its way up, would stop the clear at its second check
+	// The handoff would miss it, also another boss's on its way up
 	if err := clearRuns("Not sent: the manager is being cleared. Answer once its new conversation started.", bossclear.StepProof); err != nil {
 		return err
 	}

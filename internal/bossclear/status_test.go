@@ -95,8 +95,6 @@ func TestPageReasons(t *testing.T) {
 	}
 	want := []string{
 		"Its terminal holds text that wasn't sent, maybe your draft.",
-		"boss-a is working.",
-		"boss-b may be working: dev can't tell.",
 		"boss-c waits on a decision.",
 		"Notes wait in its inbox. It has to read them first.",
 		"The manager has a planned wait until 15:30 · CI.",
@@ -105,6 +103,10 @@ func TestPageReasons(t *testing.T) {
 	}
 	if got := pages(b, workers); !slices.Equal(got, want) {
 		t.Errorf("reasons =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	b.Session = "boss-x"
+	if got := pages(b, workers); !slices.Contains(got, "boss-a is working.") || !slices.Contains(got, "boss-b may be working: dev can't tell.") {
+		t.Errorf("a project boss's reasons = %q", got)
 	}
 	for _, tt := range []struct{ state, waiting, want string }{
 		{agent.Working, "", "The manager is working."},

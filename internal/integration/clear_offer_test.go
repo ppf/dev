@@ -285,7 +285,7 @@ func TestClearOfferManagerBig(t *testing.T) {
 	}
 	items := round("45", bossclear.QuietFor+time.Minute)
 	if len(items) != 1 || items[0].Text != bossclear.OfferQuestion ||
-		!strings.Contains(strings.Join(items[0].Context, "\n"), "idle 3m, no worker running, context 45%") {
+		!strings.Contains(strings.Join(items[0].Context, "\n"), "idle 3m, context 45%") {
 		t.Fatalf("❌ a big context, quiet: manager's list = %+v", items)
 	}
 	// "Not now" closes the ask; the next stretch's early offer waits IdleLimit after the last
@@ -319,6 +319,9 @@ func TestClearOfferManager(t *testing.T) {
 	s.T("set-option", "-p", "-t", manager, "@dev_boss_pane", "coordinator")
 	waitFor(t, "manager registered", func() bool { return s.T("display", "-t", manager, "-p", "#{@agent_session}") == "s0" })
 	s.T("set-option", "-p", "-t", manager, "@agent_context", "45")
+	// A boss at work (no hook state counts as such) holds back neither the offer nor the clear
+	s.T("new-session", "-d", "-s", "boss-app", "sleep 600")
+	s.T("set-option", "-t", "=boss-app:", "@dev_started_by", "manager")
 	clk := control.Clock{Now: func() time.Time { return time.Now().Add(bossclear.IdleLimit + time.Minute) }, Sleep: time.Sleep}
 	asks := func() []todo.Shown {
 		t.Helper()
@@ -346,7 +349,7 @@ func TestClearOfferManager(t *testing.T) {
 	}
 	items := asks()
 	if len(items) != 1 || items[0].Text != bossclear.OfferQuestion || items[0].On != "" || len(items[0].Options) != 2 ||
-		!strings.Contains(strings.Join(items[0].Context, "\n"), "idle 31m, no worker running, context 45%") {
+		!strings.Contains(strings.Join(items[0].Context, "\n"), "idle 31m, context 45%") {
 		t.Fatalf("❌ manager's list = %+v", items)
 	}
 	// The board's read: the user's, needing them
@@ -489,7 +492,7 @@ func TestClearOfferWithdrawn(t *testing.T) {
 			open = append(open, it)
 		}
 	}
-	if len(open) != 1 || !strings.Contains(open[0].Context[0], "idle 31m, no worker running, context 50%") {
+	if len(open) != 1 || !strings.Contains(open[0].Context[0], "idle 31m, context 50%") {
 		t.Fatalf("❌ the next stretch: %+v, want a fresh offer", items)
 	}
 	t.Log("✅ a fresh offer follows a withdrawn one")

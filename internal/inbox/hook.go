@@ -135,7 +135,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	}
 	werr := errors.Join(drainPending(c, pane), b.Box.WithdrawTicked(listItem(c, time.Now())))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
-		// Its notes wait for the clear's end (dev agent clear refuses while any but quiet ones wait)
+		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)
 	}
 	take := b.Box.Take

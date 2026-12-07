@@ -112,7 +112,7 @@ func (m managerClear) pick(boss string, id int, question, answer string, may boo
 }
 
 // clearRuns refuses with what while the manager is being cleared; until is the first step that takes it again, "" for
-// none. An unreadable status refuses nothing: at worst what it lets through fails a running clear.
+// none. An unreadable status refuses nothing: at worst what it lets through fails a running clear or misses its handoff.
 func clearRuns(what string, until bossclear.Step) error {
 	s, err := bossclear.ReadStatus(sidebar.Manager)
 	if err != nil {
@@ -125,7 +125,7 @@ func clearRuns(what string, until bossclear.Step) error {
 	return serve.Refused{Code: http.StatusLocked, Err: errors.New(what)}
 }
 
-// clearTold refuses a change of boss's list whose note would stop a running clear of the manager: its own list's, and a
+// clearTold refuses a change of boss's list whose note a running clear's handoff would miss: its own list's, and a
 // closed boss's, told to the manager. A desktop boss (local_) is told nothing.
 func clearTold(c *tmux.Client, boss string) error {
 	if strings.HasPrefix(boss, "local_") || boss != sidebar.Manager && running(c, boss) {

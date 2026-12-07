@@ -32,15 +32,8 @@ func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) 
 	if b.InputEmpty, err = inputEmpty(c, a.Pane); err != nil {
 		return b, nil, err
 	}
-	// Its inbox switched off still keeps what was queued
-	box, ok, err := inbox.Coordinator(c, a.Pane)
-	if err != nil {
+	if b.Queued, err = queued(c, a, false); err != nil {
 		return b, nil, err
-	}
-	if ok {
-		if b.Queued, err = box.Box.Pending(); err != nil {
-			return b, nil, err
-		}
 	}
 	owned, err := startedBy(c, a)
 	if err != nil {
@@ -59,12 +52,29 @@ func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) 
 			continue
 		}
 		p, _, err := readPane(c, agents[i], now)
+		if err != nil && strings.Contains(err.Error(), "can't find pane") {
+			continue // closed since the list was read
+		}
 		if err != nil {
 			return b, nil, err
 		}
 		workers = append(workers, p)
 	}
 	return b, workers, nil
+}
+
+// queued reports inbox notes that stop a clear of boss a: any but quiet ones; of the manager, once its notes are held
+// back (from the save on), only a batch sent right before that, which the /clear could lose.
+func queued(c *tmux.Client, a control.Agent, held bool) (bool, error) {
+	// Its inbox switched off still keeps what was queued
+	box, ok, err := inbox.Coordinator(c, a.Pane)
+	if err != nil || !ok {
+		return false, err
+	}
+	if held && a.Session == sidebar.Manager {
+		return box.Box.Sent()
+	}
+	return box.Box.Pending()
 }
 
 // readContext is session's context share as its pane option (agent.OptContext) holds it, written by dev statusline; nil
@@ -139,7 +149,7 @@ type Result struct {
 // a person's without details), the checks again, /clear confirmed by the new session (its start hook names the
 // handoff), then a proof prompt and VerifyProof. A failed verify prompts the boss once with what it missed and
 // verifies again. From the save on, inbox.OptHandoff holds the boss's inbox notes back (a note that came in refuses
-// the clear at the second check). A --facts fact the boss couldn't fix (carriedMisses) is refused before anything is
+// the clear at the second check, but the manager's: it gets it once Run ends). A --facts fact the boss couldn't fix (carriedMisses) is refused before anything is
 // sent; nothing is cleared before the handoff passes; the handoff, facts copy and transcript stay. A cleared manager's
 // open offer (OfferQuestion) is answered "Clear it"; after a failure settleOffer says what becomes of it. Each step
 // and the end are kept as the boss's Status, unless it was refused before the save and nobody kept its start (Begin).
@@ -223,7 +233,7 @@ func (p *progress) end(c *tmux.Client, a control.Agent, r Result, err error) {
 }
 
 func run(c *tmux.Client, clk control.Clock, a control.Agent, o Options, p *progress) (r Result, err error) {
-	if err := check(c, a, o.Force, clk.Now()); err != nil {
+	if err := check(c, a, o.Force, false, clk.Now()); err != nil {
 		return r, err
 	}
 	if held, err := inbox.ClearHeld(c, a.Pane); held || err != nil {
@@ -329,13 +339,16 @@ func run(c *tmux.Client, clk control.Clock, a control.Agent, o Options, p *progr
 	}
 
 	// A worker may have started or a note come in during the save
-	if err := check(c, a, o.Force, clk.Now()); err != nil {
+	if err := check(c, a, o.Force, true, clk.Now()); err != nil {
 		return r, p.fail(err, "; nothing cleared, handoff "+r.Handoff+" kept")
 	}
 	if err := unchanged(c, a, conversation, saved); err != nil {
 		return r, p.fail(err, "; nothing cleared, handoff "+r.Handoff+" kept")
 	}
 	proof := ProofPrompt(r.Handoff, r.Proof)
+	if a.Session == sidebar.Manager {
+		proof += managerProof
+	}
 	manual := fmt.Sprintf("handoff %s, old transcript %s; the proof prompt to send by hand first (its held inbox notes reach it once this "+
 		"command ends): %s", r.Handoff, r.Transcript, proof)
 	p.s.Proof, p.s.Prompt = r.Proof, proof
@@ -400,7 +413,7 @@ func carriedMisses(fs []Fact) []string {
 }
 
 // unchanged refuses the /clear unless boss a, right before it, still runs conversation and has had no turn since its
-// handoff passed (saved: its session and prompt count then), its input box is empty and no inbox note waits: a
+// handoff passed (saved: its session and prompt count then), its input box is empty and no inbox note stops it (queued): a
 // check() reads every worker first, which takes a while.
 func unchanged(c *tmux.Client, a control.Agent, conversation, saved string) error {
 	now, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session} #{@agent_prompts}")
@@ -417,11 +430,7 @@ func unchanged(c *tmux.Client, a control.Agent, conversation, saved string) erro
 	if err != nil || !empty {
 		return cmp.Or(err, fmt.Errorf("%s's input box holds text, maybe the user's draft", a.Session))
 	}
-	box, ok, err := inbox.Coordinator(c, a.Pane)
-	if err != nil || !ok {
-		return err
-	}
-	if queued, err := box.Box.Pending(); err != nil || queued {
+	if waits, err := queued(c, a, true); err != nil || waits {
 		return cmp.Or(err, fmt.Errorf("inbox notes wait for %s", a.Session))
 	}
 	return nil
@@ -437,11 +446,16 @@ func release(c *tmux.Client, pane, hold string) error {
 	return err
 }
 
-// check reads boss a and its workers (readAll), and runs Check.
-func check(c *tmux.Client, a control.Agent, force bool, now time.Time) error {
+// check reads boss a and its workers (readAll), and runs Check; held: its notes are held back by this clear (queued).
+func check(c *tmux.Client, a control.Agent, force, held bool, now time.Time) error {
 	b, workers, err := readAll(c, a, now)
 	if err != nil {
 		return err
+	}
+	if held {
+		if b.Queued, err = queued(c, a, true); err != nil {
+			return err
+		}
 	}
 	return Check(b, workers, force)
 }
@@ -595,6 +609,9 @@ func ProofPrompt(path, proof string) string {
 		"#number), what you do on each pick. Under ## Roles: who answers your workers' permission prompts and dialogs, " +
 		"and who relays asks to the user. Then end your turn."
 }
+
+// managerProof ends the manager's proof prompt: its bosses worked on since the save.
+const managerProof = " Your bosses may have sent notes since the handoff was written: those are newer than it and may reach you only after this."
 
 // ProofFixPrompt asks the boss to fix its proof, naming what dev's check missed.
 func ProofFixPrompt(path, proof string, miss []string) string {

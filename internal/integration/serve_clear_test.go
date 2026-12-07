@@ -18,6 +18,7 @@ import (
 
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -150,6 +151,17 @@ func (p *clearPage) gate() func() {
 	return func() { writeFile(p.t, open, "") }
 }
 
+// boss opens a working boss of the manager's and gives its pane.
+func (p *clearPage) boss(name string) string {
+	p.t.Helper()
+	p.T("new-session", "-d", "-s", name, "sleep 600")
+	p.T("set-option", "-t", "="+name+":", "@dev_started_by", "manager", ";", "set-option", "-t", "="+name+":", "@dev_herd", "1")
+	pane := p.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
+	p.T("set-option", "-p", "-t", pane, "@dev_boss_pane", "coordinator")
+	p.T("set-option", "-p", "-t", pane, "@agent_state", "working", ";", "set-option", "-p", "-t", pane, "@agent_cmd", "sleep")
+	return pane
+}
+
 // saving is the gated save turn begun.
 func (p *clearPage) saving() bool {
 	_, err := os.Stat(filepath.Join(p.dir, "saving"))
@@ -227,11 +239,14 @@ func TestServeClearManager(t *testing.T) {
 	}
 
 	p.T("set-option", "-p", "-t", p.manager, "@agent_context", "12")
-	p.T("new-session", "-d", "-s", "boss-new", "sleep 600")
-	p.T("set-option", "-t", "=boss-new:", "@dev_started_by", "manager")
+	boss := p.boss("boss-new")
+	work := func(state, waiting string) {
+		p.T("set-option", "-p", "-t", boss, "@agent_state", state, ";", "set-option", "-p", "-t", boss, "@agent_waiting_for", waiting)
+	}
+	work("waiting", "permission_prompt")
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
 		code, body := p.do(p.browser, method, path, "")
-		for _, want := range []string{"boss-new may be working: dev can't tell.", "Its context is only 12% full. Clearing starts at 20%."} {
+		for _, want := range []string{"boss-new waits on a decision.", "Its context is only 12% full. Clearing starts at 20%."} {
 			if !strings.Contains(body, want) || method == http.MethodPost && code != http.StatusLocked {
 				t.Errorf("❌ %s: %d %s, want %q", method, code, body, want)
 			}
@@ -240,7 +255,10 @@ func TestServeClearManager(t *testing.T) {
 	if s := p.status(); s.State != "" || p.conversation() != "s0" {
 		t.Fatalf("❌ a refused press started something: %+v", s)
 	}
-	p.T("kill-session", "-t", "=boss-new:")
+	work("working", "")
+	if _, body := p.do(p.browser, http.MethodGet, path, ""); strings.Contains(body, "boss-new") {
+		t.Errorf("❌ a boss at work is a reason: %s", body)
+	}
 	transcript := p.T("display", "-t", p.manager, "-p", "#{@agent_transcript}")
 	p.T("set-option", "-p", "-t", p.manager, "@agent_transcript", "")
 	if _, body := p.do(p.browser, http.MethodGet, path, ""); !strings.Contains(body, "dev can't check a clear of this agent.") {
@@ -435,4 +453,105 @@ func TestServeClearFailures(t *testing.T) {
 		t.Errorf("❌ the offer: %+v", it)
 	}
 	t.Log("✅ cleared without its proof: ticked saying so")
+}
+
+// A boss's note during the save stops no clear of the manager: held until the clear ends, however it does, then delivered once.
+func TestServeClearNote(t *testing.T) {
+	for _, tt := range []struct {
+		name         string
+		save, proof  bool
+		kill         bool
+		conversation string
+		reason       string // of its failure, "" when it passed
+	}{
+		{"passed", true, true, false, "s1", ""},
+		{"failed save", false, false, false, "s0", "wasn't written"},
+		{"failed proof", true, false, false, "s1", "wasn't written"},
+		{"killed", true, true, true, "s0", "its process is gone"},
+		{"a boss on a decision", true, true, false, "s0", "worker boss-app waits on a decision"},
+		{"sent right before the hold", true, true, false, "s0", "inbox notes wait for it"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := newClearPage(t)
+			pane := p.boss("boss-app")
+			if tt.save {
+				p.files(tt.proof)
+			}
+			open := p.gate()
+			if code, body := p.do(p.browser, http.MethodPost, "v1/manager/clear", ""); code != http.StatusOK {
+				t.Fatalf("❌ the press beside a working boss: %d %s", code, body)
+			}
+			waitFor(t, "the save", p.saving)
+			env := p.scriptEnv("XDG_STATE_HOME="+p.state, "TMUX_PANE="+pane)
+			if _, e, st := runDev(env, "", "agent", "message", "manager", "the cache fix is in"); st != "0" {
+				t.Fatalf("❌ the boss's message: exit %s: %s", st, e)
+			}
+			box, ok, err := inbox.Coordinator(p.tmux, p.manager)
+			if !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			given := func() int {
+				data, err := os.ReadFile(filepath.Join(p.dir, "given"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Not the start hook's line on open threads, which names it at every start
+				return strings.Count(string(data), "message m1 from boss-app: the cache fix is in")
+			}
+			later := control.Clock{Now: func() time.Time { return time.Now().Add(time.Hour) }, Sleep: time.Sleep}
+			deliver := func() {
+				t.Helper()
+				if err := inbox.Deliver(p.tmux, later, box); err != nil {
+					t.Fatal(err)
+				}
+			}
+			deliver()
+			if waits, err := box.Box.Pending(); !waits || err != nil || given() != 0 {
+				t.Fatalf("❌ the note isn't held: %v, %v, given %d times", waits, err, given())
+			}
+			switch tt.name {
+			case "a boss on a decision":
+				p.T("set-option", "-p", "-t", pane, "@agent_state", "waiting", ";", "set-option", "-p", "-t", pane, "@agent_waiting_for", "permission_prompt")
+			case "sent right before the hold":
+				if _, _, err := box.Box.TakeForSend(later.Now(), true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.kill {
+				if err := syscall.Kill(p.clearPid(), syscall.SIGKILL); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open()
+			if s := p.ended(); (s.State == bossclear.Passed) != (tt.reason == "") || !strings.Contains(s.Reason, tt.reason) {
+				t.Fatalf("❌ ended %+v", s)
+			} else if waits, err := box.Box.Pending(); !tt.kill && (!waits || err != nil || given() != 0) {
+				t.Fatalf("❌ handed over before the clear ended: waits %v, %v, given %d times", waits, err, given())
+			} else if tt.conversation == "s1" && !strings.Contains(s.Prompt, "may have sent notes since the handoff") {
+				t.Errorf("❌ the proof prompt: %s", s.Prompt)
+			}
+			if tt.kill {
+				// The save turn's own end hands it over, which keeps the manager at work
+				waitFor(t, "the note at the turn's end", func() bool { return given() == 1 })
+				p.T("set-option", "-p", "-t", p.manager, "@agent_state", "idle")
+			}
+			waitFor(t, "the manager rests", func() bool { return p.T("display", "-t", p.manager, "-p", "#{@agent_state}") == "idle" })
+			check(t, "its conversation", p.conversation(), tt.conversation)
+			if tt.name == "passed" {
+				check(t, "the boss works on", p.T("display", "-t", pane, "-p", "#{@agent_state}"), "working")
+			}
+			if err := box.Box.Unsend(); err != nil {
+				t.Fatal(err)
+			}
+			deliver()
+			waitFor(t, "the note delivered", func() bool { return given() > 0 })
+			time.Sleep(500 * time.Millisecond)
+			deliver()
+			time.Sleep(500 * time.Millisecond)
+			if waits, err := box.Box.Pending(); waits || err != nil || given() != 1 {
+				t.Fatalf("❌ given %d times, waits still %v, %v", given(), waits, err)
+			}
+			t.Log("✅ the note came once, after the clear ended")
+		})
+	}
 }

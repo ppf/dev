@@ -1316,3 +1316,9 @@ func (b Box) Pending() (bool, error) {
 	s, err := b.read()
 	return s.awake() || s.InFlight != nil, err
 }
+
+// Sent reports a batch sent to the coordinator, not shown yet.
+func (b Box) Sent() (bool, error) {
+	s, err := b.locked()
+	return s.InFlight != nil, err
+}

@@ -192,10 +192,10 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.CloseIt, Key: inbox.CloseIt + "\x00" + r.Since,
 			Text: "idle " + inbox.Span(idle) + ", no workers, no open asks: close it? (dev agent close " + r.Session + " --if-free " + stretch(r.Created, r.Prompts) + ")"}, now)
 	case manager:
-		err = offerUser(c, r.Pane, clearText(idle, *b.Context), now)
+		err = offerUser(c, r.Pane, fmt.Sprintf("idle %s, context %d%%", inbox.Span(idle), *b.Context), now)
 	default:
 		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.ClearIt, Key: inbox.ClearIt + "\x00" + r.Since,
-			Text: clearText(idle, *b.Context) + ": clear it? (dev agent clear " + r.Session + ", in the background)"}, now)
+			Text: fmt.Sprintf("idle %s, no worker running, context %d%%: clear it? (dev agent clear %s, in the background)", inbox.Span(idle), *b.Context, r.Session)}, now)
 	}
 	if err != nil {
 		return err
@@ -212,11 +212,6 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		return err
 	}
 	return inbox.Deliver(c, clk, m)
-}
-
-// clearText is why a clear is offered.
-func clearText(idle time.Duration, context int) string {
-	return fmt.Sprintf("idle %s, no worker running, context %d%%", inbox.Span(idle), context)
 }
 
 // stretch is the token a close offer names a boss's idle stretch by: its session's creation time, as a boss started

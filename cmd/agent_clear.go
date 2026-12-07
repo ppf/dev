@@ -29,7 +29,8 @@ empty input box (dim suggestion text counts as empty), no other dev agent clear 
 it started is working, without an agent or hook state, or waiting on a decision, no inbox note waits for it, no
 planned wait or rate-limit resume is ahead for it or a worker, and its context share is at least %d%% (about 200k
 tokens of a 1M window; --force skips only this check, also with the share unknown). Open asks to the user don't
-block it.
+block it. The manager is cleared while its bosses work, wait or have a resume ahead: of them only one that waits on a
+decision refuses it.
 From the save on, the boss's inbox notes are held back (@dev_handoff) until the command ends. Then, each prompt sent
 only into an empty input box, and a turn ending on a permission prompt or dialog stopping it:
  1. dev prompts the boss to update its list (statuses, --details on every item the user or a person owes) and notes,
@@ -44,7 +45,8 @@ only into an empty input box, and a turn ending on a permission prompt or dialog
     miss prompts the boss once to fix it; a second stops, nothing cleared. "Worded as done" is by words only: a done
     word (merged, released, fixed, …) and no hedge (reported, not, may, pending, "?", …); "PR #41 is in main" or a
     hedge elsewhere in the fact passes, and a confirmed fact's source isn't checked.
- 3. The checks again (a note that came in during the save refuses it), and right before the /clear: still the
+ 3. The checks again (a note that came in during the save refuses it; the manager's doesn't and reaches it once
+    the command ends), and right before the /clear: still the
     conversation that saved, no turn since, its box empty. /clear is confirmed by the new session, whose start hook
     gives it its list, notes and the handoff's path.
  4. Proof: dev prompts it to write <time>-proof.md (%s) before touching any worker, and checks

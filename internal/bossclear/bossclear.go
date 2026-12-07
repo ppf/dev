@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/sidebar"
 )
 
 // Sections are a handoff file's "## " headings, in the order the save prompt asks for.
@@ -54,7 +55,8 @@ func NotBoss(session string) error {
 // Check refuses a clear, naming every failed check: b isn't a boss whose hook records its session, it works or
 // waits on a decision or its input box holds text, a worker of it works (or has no hook state) or waits on a
 // decision, notes other than quiet ones wait in its inbox, a planned wait or rate-limit resume is ahead for it or a worker, or, without
-// force, its context share is unknown or under MinContext.
+// force, its context share is unknown or under MinContext. The manager's workers are the bosses: of them only one that
+// waits on a decision counts.
 func Check(b Boss, workers []Pane, force bool) error {
 	if !b.IsBoss {
 		return NotBoss(b.Session)
@@ -95,6 +97,16 @@ func contextBlocks(b Boss) []block {
 // blocks is why b can't be cleared or closed now, whatever its context share: it or a worker busy, text in its input
 // box, notes waiting for it, or a planned wait or rate-limit resume ahead.
 func blocks(b Boss, workers []Pane) []block {
+	if b.Session == sidebar.Manager {
+		var deciding []Pane
+		for _, w := range workers {
+			if agent.Deciding(w.State, w.WaitingFor) {
+				w.Wait, w.Resume = "", false // a boss's own don't count
+				deciding = append(deciding, w)
+			}
+		}
+		workers = deciding
+	}
 	var failed []block
 	if why := busy(b.Pane); why != "" {
 		page := busyPage("The "+b.Session, b.Pane)

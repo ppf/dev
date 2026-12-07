@@ -537,7 +537,7 @@ function renderQuestions() {
   for (const { boss, item } of qs) {
     const k = `${boss}/${item.id}`;
     const picked = run && item.clear_offer && run.offer === item.id;
-    // Until the /clear an answer's note would stop it, so the Mac refuses one
+    // Until the /clear the handoff would miss an answer, so the Mac refuses one
     const busy = ui.pendingAnswer.has(k) || picked || !!run && run.step !== 'proof';
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
