@@ -977,8 +977,11 @@ func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, err
 		return false, err
 	}
 	// A dialog takes the input box's place
-	if codex {
-		return !screen.CodexBox(shot), nil
+	if codex && screen.CodexBox(shot) || claude && screen.ClaudeState(shot) != "" {
+		return false, nil
 	}
-	return screen.ClaudeState(shot) == "", nil
+	// Past waiting, a screen without the box isn't enough: its choices show too, also with the dialog's top scrolled off
+	return deciding || slices.ContainsFunc(screen.Plain(strings.Split(shot, "\n")), func(l string) bool {
+		return screen.AsksChoice(strings.TrimLeft(l, "❯› "))
+	}), nil
 }

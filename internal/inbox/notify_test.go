@@ -371,6 +371,8 @@ func TestNotifyHeld(t *testing.T) {
 	}{
 		{name: "still open, its boss gone", want: 1},
 		{name: "answered", change: func(p watchPane) { p["@agent_state"] = agent.Working }, screen: box},
+		{name: "answered, a screen dev doesn't know", change: alongside, screen: "● Running the tests\n"},
+		{name: "Codex's answered, a screen dev doesn't know", change: func(p watchPane) { codex(p); alongside(p) }},
 		{name: "open, a tool run alongside ended", change: alongside, screen: dialog, want: 1},
 		{name: "open, its top scrolled off", change: alongside, screen: " rm foo\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n", want: 1},
 		{name: "a newer one open, a tool run alongside ended", change: func(p watchPane) { alongside(p); p[notify.OptHeld] = "1700000090" }, screen: dialog},
