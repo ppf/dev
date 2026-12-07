@@ -163,9 +163,8 @@ func TestScheduleResumeAcrossMidnight(t *testing.T) {
 	}
 }
 
-// A resume holds the boss's inbox and a failure's notification only while it is still to come, resumeGrace past its
-// time, for the conversation and prompts it was scheduled for, and someone is there to resume it: the boss above, after
-// a model outage a boss's own previews too.
+// A resume holds the boss's inbox and a failure's notification only while it is still to come and someone is there to
+// resume it: the boss above, after a model outage a boss's own previews too.
 func TestResumeAhead(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	now := time.Unix(10_000, 0)

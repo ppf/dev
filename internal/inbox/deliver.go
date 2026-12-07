@@ -128,7 +128,8 @@ func InputEmpty(capture string) bool {
 // coordinator hasn't shown flightTimeout into a rest goes back too (Expire), for the paste (left with only quiet notes:
 // for its next turn), and is reported; one queued to Codex is queued again first (ExpireCodex). A coordinator a rate
 // limit (a boss under a boss, OptResumeAt) or a model outage (optOutageAt) stopped gets none while its resume is ahead
-// (resumeAhead): its resume prompt's hook hands them over. Only due notes start a delivery (Box.Due), which takes all that wait.
+// (resumeAhead): its resume prompt's hook hands them over. Only due notes start a delivery (Box.Due), which takes all
+// that wait.
 // First the notes that the user is on an item ticked since go (WithdrawTicked); a failed lookup is reported, its note
 // still sent.
 func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
@@ -263,7 +264,8 @@ func ResumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 }
 
 // resumeAhead reports pane's resume still to come: due after now (resumeGrace past it), nobody prompted it since,
-// it runs the same conversation (else resume drops it once due) and a boss with its inbox on is there to resume it; after a model outage a boss's own previews do.
+// it runs the same conversation (else resume drops it once due) and a boss with its inbox on is there to resume it;
+// after a model outage a boss's own previews do.
 func resumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	r, err := tmux.Display[resumeView](c, pane)
 	if err != nil {

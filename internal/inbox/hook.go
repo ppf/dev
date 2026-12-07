@@ -561,10 +561,9 @@ func PromptContext(text string) (string, error) {
 // teammate pane beside it (an agent team's) sends only its decisions, named "<worker> (%N)".
 // A worker's new prompt resets its dedupe, so two turns ending alike both reach the boss, and clears its note.
 // A rate limit schedules the worker's resume (scheduleResume), a model outage its retry (outageHook), which its failed
-// note tells. A turn ending in a
-// planned wait (dev agent wait-until) sends a waiting note in place of finished; a prompt ends the wait, a background
-// task's end (agent.TaskEnded) doesn't. A worker that is itself a boss sends only the notes up reports:
-// not its finished turns.
+// note tells. A turn ending in a planned wait (dev agent wait-until) sends a waiting note in place of finished; a prompt
+// ends the wait, a background task's end (agent.TaskEnded) doesn't. A worker that is itself a boss sends only the notes
+// up reports: not its finished turns.
 func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) error {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil {
@@ -579,7 +578,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		return err
 	}
 	if w.StartedBy == "" {
-		return unstartedHook(c, clk.Now(), pane, w.Herd != "", input)
+		return unstartedHook(c, clk.Now(), pane, w.Herd != "", e, input)
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
 	if err != nil {
@@ -612,7 +611,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
 	// A boss's own previews retry it too
-	retry, outageErr := outageHook(c, clk.Now(), ownRow, e.Name, errorType(e.Error), ok || w.Herd != "")
+	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok || w.Herd != "")
 	if retry != "" {
 		n.Text += "; " + retry
 	}
@@ -718,9 +717,8 @@ func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool,
 // unstartedHook is WorkerHook for a pane in a session no one started, where no boss note goes: a rate limit is logged,
 // and a boss's (the manager's) turn a model outage ended is tried again by its own previews (outageHook), its failed
 // note on its pane (OptNote) until the next turn.
-func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, input []byte) error {
-	var e bossEvent
-	if json.Unmarshal(input, &e) != nil || e.Name != "StopFailure" && (!boss || e.Name != "Stop" && e.Name != "UserPromptSubmit") {
+func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, e bossEvent, input []byte) error {
+	if e.Name != "StopFailure" && (!boss || e.Name != "Stop" && e.Name != "UserPromptSubmit") {
 		return nil
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
@@ -738,7 +736,7 @@ func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, input 
 	if !boss || teammates(rows)[pane] {
 		return err
 	}
-	retry, outageErr := outageHook(c, now, r, e.Name, errorType(e.Error), true)
+	retry, outageErr := outageHook(c, now, r, e, true)
 	var note string
 	if retry != "" {
 		n, _ := FromHook(r.Session, input)
@@ -749,13 +747,6 @@ func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, input 
 		outageErr = errors.Join(outageErr, setNote(c, pane, note))
 	}
 	return errors.Join(err, outageErr)
-}
-
-// errorType is a StopFailure's error, "" for one that isn't a string.
-func errorType(raw json.RawMessage) string {
-	var s string
-	_ = json.Unmarshal(raw, &s)
-	return s
 }
 
 // isRateLimitError reports a StopFailure error payload indicating a quota or rate limit (used for agy Stop errors).

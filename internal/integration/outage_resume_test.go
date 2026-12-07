@@ -100,13 +100,21 @@ func (r outageRig) watch(t *testing.T, pane string, at time.Time) {
 	}
 }
 
-func (r outageRig) scheduled(t *testing.T, pane string, after time.Time, delay time.Duration) time.Time {
+func (r outageRig) retryAt(t *testing.T, pane string) time.Time {
 	t.Helper()
 	n, err := strconv.ParseInt(r.option(pane, outageAt), 10, 64)
-	if err != nil || n < after.Add(delay).Unix() || n > time.Now().Add(delay).Unix() {
-		t.Fatalf("pane %s retry at %d, %v, want %s after failure, note %q", pane, n, err, delay, r.option(pane, inbox.OptNote))
+	if err != nil {
+		t.Fatalf("pane %s retry: %v, note %q", pane, err, r.option(pane, inbox.OptNote))
 	}
-	at := time.Unix(n, 0)
+	return time.Unix(n, 0)
+}
+
+func (r outageRig) scheduled(t *testing.T, pane string, after time.Time, delay time.Duration) time.Time {
+	t.Helper()
+	at := r.retryAt(t, pane)
+	if at.Unix() < after.Add(delay).Unix() || at.After(time.Now().Add(delay)) {
+		t.Fatalf("pane %s retry at %s, want %s after failure, note %q", pane, at, delay, r.option(pane, inbox.OptNote))
+	}
 	if note := r.option(pane, inbox.OptNote); !strings.Contains(note, "dev tries again at ") || !strings.HasSuffix(note, at.Format("15:04")) {
 		t.Fatalf("pane %s failed note %q, want retry time %s", pane, note, at.Format("15:04"))
 	}
@@ -202,10 +210,7 @@ func TestOutageResumePermissionDraftAndCancellation(t *testing.T) {
 func TestOutageResumeConcurrentWatchers(t *testing.T) {
 	r := newOutageRig(t)
 	r.hook(t, r.boss, "idle", serverError)
-	at, err := strconv.ParseInt(r.option(r.boss, outageAt), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	at := r.retryAt(t, r.boss)
 	// The parent and the boss itself can see the same due retry before either sends it.
 	captured := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -223,7 +228,7 @@ func TestOutageResumeConcurrentWatchers(t *testing.T) {
 				}
 				return out, err
 			})
-			clk := control.Clock{Now: func() time.Time { return time.Unix(at, 0) }, Sleep: func(time.Duration) {}}
+			clk := control.Clock{Now: func() time.Time { return at }, Sleep: func(time.Duration) {}}
 			results <- inbox.Watch(c, clk, pane)
 		}()
 	}
@@ -243,8 +248,8 @@ func TestOutageResumeConcurrentWatchers(t *testing.T) {
 	}
 	waitFor(t, "one retry delivered", func() bool { return strings.Contains(r.log(t, "boss-app"), outagePrompt) })
 	check(t, "retry count shared across watches", r.option(r.boss, outageCount), "1")
-	r.watch(t, r.manager, time.Unix(at+1, 0))
-	r.watch(t, r.boss, time.Unix(at+1, 0))
+	r.watch(t, r.manager, at.Add(time.Second))
+	r.watch(t, r.boss, at.Add(time.Second))
 	check(t, "only one prompt after later watches", r.log(t, "boss-app"), outagePrompt+"\n")
 }
 
@@ -297,13 +302,10 @@ func TestOutageResumeHoldsInbox(t *testing.T) {
 	r := newOutageRig(t)
 	worker := r.session(t, "app-w", "boss-app", false, "")
 	r.hook(t, r.boss, "idle", serverError)
-	at, err := strconv.ParseInt(r.option(r.boss, outageAt), 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	at := r.retryAt(t, r.boss)
 	r.hook(t, worker, "waiting", `"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Allow Bash?"`)
-	r.watch(t, r.boss, time.Unix(at-1, 0))
+	r.watch(t, r.boss, at.Add(-time.Second))
 	check(t, "nothing before the retry", r.log(t, "boss-app"), "")
-	r.watch(t, r.manager, time.Unix(at, 0))
+	r.watch(t, r.manager, at)
 	waitFor(t, "retry sent", func() bool { return r.log(t, "boss-app") == outagePrompt+"\n" })
 }
