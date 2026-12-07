@@ -28,7 +28,7 @@ func newStateCmd() *cobra.Command {
 	var codex, agy bool
 	cmd := &cobra.Command{
 		Use:   "state <working|waiting|idle|clear|tool-failed>",
-		Short: "Claude, Codex, Grok or agy hook: record the agent state on its tmux pane (or a desktop app session's hook file)",
+		Short: "Claude, Codex or agy hook: record the agent state on its tmux pane (or a desktop app session's hook file)",
 		Args: cobra.MatchAll(cobra.ExactArgs(1), func(_ *cobra.Command, args []string) error {
 			if !slices.Contains(states, args[0]) {
 				return fmt.Errorf("unknown state %q, want one of %v", args[0], states)
@@ -36,6 +36,9 @@ func newStateCmd() *cobra.Command {
 			return nil
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if os.Getenv("GROK_HOOK_EVENT") != "" { // Ignore legacy hooks, including those imported from Claude.
+				return nil
+			}
 			state := args[0]
 			pane := os.Getenv("TMUX_PANE")
 			if pane == "" && (agy || !codex && !desktop.InApp()) {
@@ -96,9 +99,7 @@ func newStateCmd() *cobra.Command {
 				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 				return nil
 			}
-			// Grok sets GROK_HOOK_EVENT on every hook, also on the Claude hooks it imports from ~/.claude
-			grok := os.Getenv("GROK_HOOK_EVENT") != ""
-			claude := !codex && !grok && !agy
+			claude := !codex && !agy
 			var pid string
 			if claude {
 				pid = os.Getenv("CLAUDE_PID")
@@ -111,8 +112,8 @@ func newStateCmd() *cobra.Command {
 					return nil
 				}
 			}
-			if !ok || grok && agent.GrokSkip(input) {
-				// A subagent's tool call (or Grok's session end): progress for the boss inbox, though not the pane's state
+			if !ok {
+				// A subagent's tool call: progress for the boss inbox, though not the pane's state
 				if pane != "" && !codex {
 					if err := agent.Touch(c, pane); err != nil {
 						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
@@ -121,19 +122,8 @@ func newStateCmd() *cobra.Command {
 				return nil
 			}
 			hook := agent.ParseHook(input)
-			if grok {
-				stale, err := agent.GrokStale(c, pane, hook)
-				if err != nil {
-					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
-					return nil
-				}
-				if stale {
-					return nil
-				}
-			}
-			// Codex's and Grok's hooks carry no conversation dev records; Claude's and agy's are recorded and resumed.
 			var session agent.Session
-			if claude || agy {
+			if !codex {
 				session = agent.HookSession(input)
 			}
 			if claude {
@@ -165,7 +155,6 @@ func newStateCmd() *cobra.Command {
 			}
 			var out string
 			busy := false
-			// Grok reads a Stop hook's stdout as a reply.
 			if claude || codexBoss {
 				bossKind := agent.Claude
 				if codexBoss {

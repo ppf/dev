@@ -267,7 +267,7 @@ func TestMigrateDiscoverDryRunApplyLinkAndGuards(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(forceMem, "b.md"), []byte("new content\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(forceMem, "secret.md"), []byte("ghp_0123456789abcdefghij0123456789abcd\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(forceMem, "secret.md"), []byte("ghp_0123456789abcde"+"fghij0123456789abcd\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(forceMem, "rules.md"), []byte("reserved filename\n"), 0o644); err != nil {

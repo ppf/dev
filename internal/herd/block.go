@@ -389,6 +389,9 @@ func (r needRow) right(now time.Time, named bool) (text, colour string) {
 	case r.WaitingFor != "":
 		add("waiting for " + r.WaitingFor)
 		colour = sidebar.Green
+	case r.Overdue:
+		// its age below says it
+		colour = sidebar.Gold
 	case r.Until != 0 && r.Age(now) == "":
 		add("till " + wait.Clock(time.Unix(r.Until, 0), now))
 		colour = sidebar.Muted
@@ -398,6 +401,9 @@ func (r needRow) right(now time.Time, named bool) (text, colour string) {
 	default:
 		add(r.Age(now))
 		colour, check = r.Tone().Colour(), false
+	}
+	if r.Overdue {
+		add(r.Age(now))
 	}
 	if check {
 		add("⚠ " + r.Check.Short(now))

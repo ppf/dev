@@ -100,14 +100,6 @@ func TestParseDialogNone(t *testing.T) {
 	}
 }
 
-func TestParseDialogGrokBox(t *testing.T) {
-	capture := "╭──────────────────────╮\n│ Allow bash: ls?      │\n│                      │\n│ ❯ 1. Yes             │\n│   2. No              │\n╰──────────────────────╯\n"
-	d, ok := parseDialog(capture)
-	if !ok || d.title != "Allow bash: ls?" || len(d.opts) != 2 || d.opts[1].label != "No" || d.cursor != 0 {
-		t.Errorf("parseDialog = %v %+v", ok, d)
-	}
-}
-
 func TestParseDialogTitleGutter(t *testing.T) {
 	d, ok := parseDialog("────────\n│\n│ ❓ Which color?\n\n❯ 1. Red\n  2. Green\n")
 	if !ok || d.title != "❓ Which color?" {

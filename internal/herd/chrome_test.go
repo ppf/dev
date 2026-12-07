@@ -95,7 +95,7 @@ func TestPreviewLines(t *testing.T) {
 	}
 }
 
-// Real Codex v0.163.0 and Grok 1.0.62 screens (tmux capture-pane -p -e, ESC written as \x1b) lose their
+// Captured screens (tmux capture-pane -p -e, ESC written as \x1b) lose their
 // input box and the status lines under it; a › menu stays whole.
 func TestPreviewLinesGolden(t *testing.T) {
 	// last starts the tile's last line; shown is a line the tile keeps despite the blank screen under it
@@ -105,11 +105,6 @@ func TestPreviewLinesGolden(t *testing.T) {
 		{"codex-working-draft", "Codex", "• Working (1s • esc to interrupt)", ">_ OpenAI Codex (v0.163.0)"},
 		{"codex-interrupted", "Codex", "■ Conversation interrupted - use /feedback if something went wrong", "› rebase onto master"},
 		{"codex-trust", "Codex", "enter continue · esc back", "› 1. Trust and continue"}, // a › menu, not the input: whole
-		{"grok-idle", "Grok", "Worked for 10s", "Hi. What do you want to work on?"},
-		{"grok-start", "Grok", "╰─", "Grok Build  1.0.62"},
-		{"grok-draft", "Grok", "/p/t/c/-/b/scratchpad/play", "[Dashboard]"},
-		{"grok-working-draft", "Grok", "⠦ Waiting for response…", "❯ rebase onto master"},
-		{"grok-working", "Grok", "⠧ Find ppf-dev and tile-crop worktree…", "◆ Thought for 2.4s"},
 		// agy 1.5.16
 		{"agy-idle", "Agy", "The command execution was denied by a pre-tool hook.", "Antigravity CLI 1.5.16"},
 		{"agy-working", "Agy", "⣷  Generating...", "> say ok"},
@@ -127,8 +122,7 @@ func TestPreviewLinesGolden(t *testing.T) {
 				t.Fatal("empty tile")
 			}
 			plain := ansi.Strip(strings.Join(got, "\n"))
-			if last := strings.TrimSpace(ansi.Strip(got[len(got)-1])); !strings.HasPrefix(last, tt.last) || !strings.Contains(plain, tt.shown) ||
-				strings.Contains(plain, "Help improve Grok") {
+			if last := strings.TrimSpace(ansi.Strip(got[len(got)-1])); !strings.HasPrefix(last, tt.last) || !strings.Contains(plain, tt.shown) {
 				t.Errorf("last line %q, want %q, showing %q; tile:\n%s", last, tt.last, tt.shown, plain)
 			}
 			deciding := tile{sess: sidebar.Session{Agent: tt.agent, State: agent.Waiting}, deciding: true}
@@ -162,54 +156,6 @@ func TestCropCodexInput(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := cropCodexInput(tt.lines); !slices.Equal(got, tt.want) {
 				t.Errorf("cropCodexInput =\n%q\nwant\n%q", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestCropGrokInput(t *testing.T) {
-	top, bottom := "  ╭"+strings.Repeat("─", 60)+"╮", "  ╰"+strings.Repeat("─", 40)+" Grok 4.7 (high) ─╯"
-	row := func(s string) string { return "  │ " + s + strings.Repeat(" ", 20) + "│" }
-	conversation := []string{"     ❯ hi", "", "     Hi. What do you want to work on?", ""}
-	screen := func(box ...string) []string {
-		lines := append(slices.Clone(conversation), top)
-		for _, b := range box {
-			lines = append(lines, row(b))
-		}
-		return append(lines, bottom, "", "  Shift+Tab:mode  │  Ctrl+x:shortcuts", "", "  [stable]")
-	}
-	splash := []string{top, row("Grok Build  1.0.62"), bottom}
-	far := append(screen("❯ "), slices.Repeat([]string{"  text"}, scr.MaxBelowBox-3)...)
-	tall := screen(slices.Repeat([]string{"❯ line"}, scr.MaxBoxLines+1)...)
-	open := append(slices.Clone(conversation), row("❯ "), bottom)
-	banner := []string{"  Help improve Grok        [Opt out] [Opt in]", "  Off by default.", "  Change anytime via settings.", "  Read Terms and Privacy Policy.", ""}
-	withBanner := append(append(slices.Clone(conversation), banner...), screen("❯ ")[len(conversation):]...)
-	wrapped := slices.Insert(slices.Clone(banner), 2, "  for training and", "  debugging purposes.")
-	wrappedBanner := append(append(slices.Clone(conversation), wrapped...), screen("❯ ")[len(conversation):]...)
-	farBanner := append(append(append(slices.Clone(conversation), banner[0]), slices.Repeat([]string{"  text"}, maxBanner-1)...), banner[3])
-	headingOnly := append(append(slices.Clone(conversation), banner[0], "  text"), screen("❯ ")[len(conversation):]...)
-	tests := []struct {
-		name  string
-		lines []string
-		want  []string
-	}{
-		{"empty prompt", screen("❯ "), conversation[:3]},
-		{"multi-line draft", screen("❯ first line", "  second line"), conversation[:3]},
-		{"numbered option", screen("❯ 1. Yes", "  2. No"), screen("❯ 1. Yes", "  2. No")},
-		{"a box without a ❯ prompt", append(slices.Clone(conversation), splash...), append(slices.Clone(conversation), splash...)},
-		{"no box", conversation[:3], conversation[:3]},
-		{"a box far from the bottom", far, far},
-		{"a box taller than a draft", tall, tall},
-		{"rows without a top border", open, open},
-		{"opt-in banner above the box", withBanner, conversation[:3]},
-		{"opt-in banner wrapped in a narrow pane", wrappedBanner, conversation[:3]},
-		{"a banner heading far above the box stays", append(slices.Clone(farBanner), screen("❯ ")[len(conversation):]...), farBanner},
-		{"a banner heading without the banner's last line stays", headingOnly, headingOnly[:len(conversation)+2]},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := cropGrokInput(tt.lines); !slices.Equal(got, tt.want) {
-				t.Errorf("cropGrokInput =\n%q\nwant\n%q", got, tt.want)
 			}
 		})
 	}

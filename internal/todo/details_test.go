@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -106,7 +107,7 @@ func TestDoneByAndResult(t *testing.T) {
 	mail := add(Item{Text: "Send the reminder", Context: []string{"template: Mahnung 2"}, Details: "Second reminder."})
 	mine := add(Item{Text: "Call the bank"})
 	ask := add(Item{Text: "Send it now?", Options: []string{"Yes", "No"}})
-	until := add(Item{Text: "Wait for the reply", Until: now.Add(time.Minute).Unix()})
+	until := add(Item{Text: "Wait for the reply", On: Boss, Until: now.Add(time.Minute).Unix()})
 	two := add(Item{Text: "Two"})
 
 	if err := s.WithResult("x").Done([]int{two, mine}, now); err == nil {
@@ -143,9 +144,9 @@ func TestDoneByAndResult(t *testing.T) {
 		if f.ID == mail {
 			fin = f
 		}
-		if f.ID == until && f.DoneBy != DoneByUntil {
-			t.Errorf("--until tick = %+v", f)
-		}
+	}
+	if !slices.ContainsFunc(l.Finished, func(f Finished) bool { return f.ID == until && f.DoneBy == DoneByUntil }) {
+		t.Errorf("no --until tick in %+v", l.Finished)
 	}
 	if fin.Result == "" || fin.DoneBy != "boss-vitay" || fin.Details != "Second reminder." || len(fin.Context) != 1 {
 		t.Errorf("finished = %+v, want its result, done_by, details and context", fin)

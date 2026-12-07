@@ -31,7 +31,7 @@ type Options struct {
 	Name     string // project key: session base name and @project
 	Worktree string // worktree name under .claude/worktrees; empty = main checkout
 	Detach   bool   // dev agent start: create the session if missing; no restore, title or attach
-	Agent    string // agent.Claude, agent.Codex, agent.Grok or agent.Agy, typed into the Agent pane; empty = claude
+	Agent    string // agent.Claude, agent.Codex or agent.Agy, typed into the Agent pane; empty = claude
 	// Mark marks a session Run made, before its layout, as a coordinator's worker (dev agent start from a tmux pane or
 	// with --boss), whose claude starts without Remote Control; a session that exists by then is refused. nil for the
 	// user's own and a reused one.
@@ -282,7 +282,7 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 }
 
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
-// pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex or grok applies.
+// pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex applies.
 func agentCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	cmd, err := bareCommand(kind, session, dir, worker, rules, start)
 	if err != nil {
@@ -295,7 +295,7 @@ func agentCommand(kind, session, dir string, worker bool, rules string, start ag
 // under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
 // effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter, a worker's
 // also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
-// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them; grok bare.
+// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them.
 func bareCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
@@ -334,7 +334,7 @@ func bareCommand(kind, session, dir string, worker bool, rules string, start age
 		}
 		return tmux.ShellJoin(argv...), nil
 	default:
-		return kind, nil
+		return "", fmt.Errorf("unknown agent %q, want claude, codex or agy", kind)
 	}
 }
 

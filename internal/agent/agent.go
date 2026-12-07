@@ -1,4 +1,4 @@
-// Package agent records Claude, Codex, Grok and agy hook state on tmux panes, detects a session's agent pane and
+// Package agent records Claude, Codex and agy hook state on tmux panes, detects a session's agent pane and
 // gives the command that reopens a saved Claude conversation.
 package agent
 
@@ -56,28 +56,6 @@ func Resolve(state string, input []byte) (resolved string, ok bool, err error) {
 		return Working, true, nil
 	}
 	return state, true, nil
-}
-
-// GrokSkip reports a Grok hook event that isn't the main session's turn, so it must not move the pane:
-//   - a subagent's event (Grok marks it with subagentType, not agent_id), except a permission prompt or
-//     question, which blocks the pane like the main session's;
-//   - the observe-only Stop at session end (reason other than end_turn), which would notify "done".
-//
-// Malformed input isn't skipped.
-func GrokSkip(input []byte) bool {
-	var e struct {
-		Event            string  `json:"hook_event_name"`
-		NotificationType string  `json:"notification_type"`
-		Subagent         *string `json:"subagentType"`
-		Reason           string  `json:"reason"`
-	}
-	if json.Unmarshal(input, &e) != nil {
-		return false
-	}
-	if e.Subagent != nil {
-		return e.Event != "Notification" || e.NotificationType != "permission_prompt" && e.NotificationType != "elicitation_dialog"
-	}
-	return e.Event == "Stop" && e.Reason != "end_turn"
 }
 
 // AgyKind is what an agy hook event is to the pane's state (AgyHook).
@@ -224,21 +202,6 @@ func Backgrounded(input []byte) bool {
 	return false
 }
 
-// GrokStale reports a Grok turn end (Stop, StopFailure, StopCancelled) for another turn than the one the
-// pane runs: Grok sends a cancelled turn's report off its command loop, so it can land after the next
-// UserPromptSubmit. An event or pane without a prompt id isn't stale.
-func GrokStale(c *tmux.Client, pane string, h Hook) (bool, error) {
-	if h.PromptID == "" || h.Event != "Stop" && h.Event != "StopFailure" && h.Event != "StopCancelled" {
-		return false, nil
-	}
-	current, err := c.Run("display-message", "-t", pane, "-p", "#{@agent_prompt_id}")
-	if err != nil {
-		return false, err
-	}
-	current = strings.TrimSpace(current)
-	return current != "" && current != h.PromptID, nil
-}
-
 // taskEnded is the start of the prompt Claude Code starts a turn with when a background task ends: a shell's
 // notification, or a subagent's hand-back after any indented notes (a cross-session message is an <agent-message>
 // without that frame).
@@ -263,7 +226,6 @@ func Deciding(state, waitingFor string) bool {
 type Hook struct {
 	Event            string `json:"hook_event_name"`
 	NotificationType string `json:"notification_type"`
-	PromptID         string `json:"promptId"` // Grok's turn id
 	Prompt           string `json:"prompt"`
 	PermissionMode   string `json:"permission_mode"`
 	Source           string `json:"source"` // how a SessionStart began: startup, resume, clear, compact
@@ -323,9 +285,9 @@ func HookSession(input []byte) Session {
 }
 
 // Record writes state to @agent_state (and when it changed to @agent_since), the time to @agent_active, the pane's current command to @agent_cmd and s to @agent_session
-// and @agent_transcript in one chained tmux call, bumping @agent_prompts (and recording Grok's turn id in
-// @agent_prompt_id) on UserPromptSubmit, setting @agent_waiting_for to why a waiting state waits (Claude's
-// notification type, else the event: Codex's PermissionRequest), unsetting @agent_question at a turn's start
+// and @agent_transcript in one chained tmux call, bumping @agent_prompts on UserPromptSubmit,
+// setting @agent_waiting_for to why a waiting state waits (Claude's notification type, else the event:
+// Codex's PermissionRequest), unsetting @agent_question at a turn's start
 // or end, recording h's socket (OptSocket), pid (OptPID) and permission mode (OptMode), and bumping @dev_pr_gen on a PostToolUse
 // of a gh command that changes a PR; Clear (or no session) unsets the session options; Clear keeps the
 // cleared conversation in OptEndedSession and OptEndedTranscript.
@@ -335,7 +297,7 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	var cmds [][]string
 	if state == Clear {
 		// @agent_prompts stays: a count that restarted could repeat the value a waiter read before /clear
-		cmds = [][]string{unset("@agent_state"), unset("@agent_cmd"), unset("@agent_cost"), unset(OptContext), unset("@agent_since"), unset(OptActive), unset("@agent_prompt_id"), unset(OptQuestion), unset(OptSocket), unset(OptMode), unset(OptPID)}
+		cmds = [][]string{unset("@agent_state"), unset("@agent_cmd"), unset("@agent_cost"), unset(OptContext), unset("@agent_since"), unset(OptActive), unset(OptQuestion), unset(OptSocket), unset(OptMode), unset(OptPID)}
 		// For the archive record of a session closed once its agent exited
 		if s.ID != "" {
 			cmds = append(cmds, set(OptEndedSession, s.ID), set(OptEndedTranscript, s.Transcript))
@@ -362,9 +324,6 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		if h.Event == "UserPromptSubmit" {
 			// Counts prompts, so `dev agent prompt --wait` sees a turn that ended between two polls
 			cmds = append(cmds, []string{"set-option", "-pF", "-t", pane, "@agent_prompts", "#{e|+:#{@agent_prompts},1}"})
-			if h.PromptID != "" {
-				cmds = append(cmds, set("@agent_prompt_id", h.PromptID))
-			}
 			if TaskEnded(h.Prompt) {
 				// Not a prompt: a planned wait no prompt came since moves its count along, so the boss's Watch keeps it
 				cmds = append(cmds, []string{"if-shell", "-F", "-t", pane, "#{==:#{" + wait.OptPrompts + "},#{e|-:#{@agent_prompts},1}}",
@@ -674,7 +633,7 @@ var now = time.Now
 
 // Trusted is state when the process that recorded it (stateCmd) still runs in the pane, else "".
 func Trusted(state, stateCmd, command string) string {
-	if stateCmd == "" || stateCmd != command {
+	if stateCmd == "" || stateCmd != command || isGrok(command) {
 		return ""
 	}
 	return state
@@ -705,10 +664,9 @@ func InAgent() bool {
 // Claude is the agent kind whose sessions `dev state` records.
 const Claude = "claude"
 
-// Codex, Grok and Agy (Antigravity's CLI) are the other agent kinds dev agent start can open.
+// Codex and Agy (Antigravity's CLI) are the other agent kinds dev agent start can open.
 const (
 	Codex = "codex"
-	Grok  = "grok"
 	Agy   = "agy"
 )
 
@@ -986,7 +944,7 @@ type Pane struct {
 // Agent is a session's detected agent pane.
 type Agent struct {
 	Pane  Pane
-	Label string // "Claude", "Codex", "Grok" or "Agy"
+	Label string // "Claude", "Codex" or "Agy"
 	State string // hook state, only when @agent_cmd matches the pane's command; else ""
 	// Cost is @agent_cost in USD, only for a hook-registered Claude pane (@agent_cmd ties it to the process)
 	Cost   float64
@@ -994,20 +952,12 @@ type Agent struct {
 }
 
 // Detect finds the agent among one session's panes: in window 1, excluding sidebarPane, the pane whose
-// command equals its @agent_cmd (hook-registered Claude), else one whose command is grok or grok-*, else
-// agy, else one whose command is codex or codex-*.
+// command equals its @agent_cmd (hook-registered Claude), else agy, else one whose command is codex or codex-*.
 func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
-	var codex, grok, agy *Pane
+	var codex, agy *Pane
 	for i := range panes {
 		p := &panes[i]
 		if p.Window != 1 || p.ID == sidebarPane {
-			continue
-		}
-		// Before the Claude check: Grok's and agy's hooks set @agent_cmd too
-		if isGrok(p.Command) {
-			if grok == nil {
-				grok = p
-			}
 			continue
 		}
 		if AgyCommand(p.Command) {
@@ -1022,14 +972,11 @@ func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
 			}
 			continue
 		}
-		if p.StateCmd != "" && p.Command == p.StateCmd {
+		if p.StateCmd != "" && p.Command == p.StateCmd && ClaudeCommand(p.Command) {
 			a := Agent{Pane: *p, Label: "Claude", State: p.State}
 			a.Cost, a.CostOK = ParseCost(p.Cost)
 			return a, true
 		}
-	}
-	if grok != nil {
-		return Agent{Pane: *grok, Label: "Grok", State: Trusted(grok.State, grok.StateCmd, grok.Command)}, true
 	}
 	if agy != nil {
 		return Agent{Pane: *agy, Label: "Agy", State: Trusted(agy.State, agy.StateCmd, agy.Command)}, true
@@ -1040,10 +987,14 @@ func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
 	return Agent{Pane: *codex, Label: "Codex", State: Trusted(codex.State, codex.StateCmd, codex.Command)}, true
 }
 
-// ClaudeCommand reports a pane command that isn't Codex's, Grok's or agy's: Claude's screens are the only ones
-// screen.ClaudeState reads.
+// ClaudeCommand excludes other agents from Claude screen reading and hook state.
 func ClaudeCommand(command string) bool {
-	return !isCodex(command) && !isGrok(command) && !AgyCommand(command)
+	return !isCodex(command) && !AgyCommand(command) && !isGrok(command)
+}
+
+// isGrok matches a pane dev treats as plain: an older dev state may have left hook state on it.
+func isGrok(command string) bool {
+	return command == "grok" || strings.HasPrefix(command, "grok-")
 }
 
 // AgyCommand reports a pane running agy, Antigravity's CLI.
@@ -1054,11 +1005,6 @@ func CodexCommand(command string) bool { return isCodex(command) }
 
 func isCodex(command string) bool {
 	return command == "codex" || strings.HasPrefix(command, "codex-")
-}
-
-// isGrok matches grok and its versioned binary (grok-1.0.62-macos-aarch64, cut by macOS to grok-1.0.62-mac).
-func isGrok(command string) bool {
-	return command == "grok" || strings.HasPrefix(command, "grok-")
 }
 
 // AgyModels are the model slugs in agy models' output: each line's first tab-separated field.

@@ -26,6 +26,9 @@ desktop board (an AskUserQuestion also as a decision). In the manager's pane a h
 option) drops the user's latest prompt and hand-on pick (an item's pick stays), so a dismissed one leaves none to hand on with. It never decides: nothing goes to stdout, where Claude reads a decision.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if os.Getenv("GROK_HOOK_EVENT") != "" { // As in dev state: Grok runs Claude's hooks too.
+				return nil
+			}
 			pane := os.Getenv("TMUX_PANE")
 			if pane == "" && !desktop.InApp() {
 				return nil

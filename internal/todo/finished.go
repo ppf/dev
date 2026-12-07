@@ -69,6 +69,7 @@ func (s Store) readDone(aside bool) ([]Item, error) {
 		}
 		return nil, nil
 	}
+	loadUntil(items, s.boss)
 	return items, nil
 }
 
@@ -207,7 +208,7 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		kept, err := s.readDone(true)
 		if err != nil {
 			return err

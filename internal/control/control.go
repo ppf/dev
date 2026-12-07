@@ -27,7 +27,7 @@ var (
 	ErrStalled = errors.New("stalled: the agent never picked up the prompt")
 
 	// errNoState: waiting needs the hook state, which only Claude panes have.
-	errNoState = errors.New("agent has no hook state (Codex or Grok without its hooks): use read")
+	errNoState = errors.New("agent has no hook state (Codex without its hooks): use read")
 	// errGone: the hook state stopped being trusted mid-wait, as the agent left its pane.
 	errGone = errors.New("agent's hook state is gone: did it exit? read the pane")
 	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time.
@@ -40,7 +40,7 @@ var (
 type Agent struct {
 	Session string `json:"session"`
 	Pane    string `json:"pane"`
-	Label   string `json:"agent"` // "Claude", "Codex", "Grok" or "Agy"
+	Label   string `json:"agent"` // "Claude", "Codex" or "Agy"
 	State   string `json:"state"` // trusted hook state (working, waiting, idle) or "" when unknown
 	// Queued marks a working Claude holding a prompt it reads at its turn's next step (screen.ClaudeQueued).
 	Queued bool `json:"queued,omitempty"`
@@ -522,7 +522,7 @@ var RealClock = Clock{Now: time.Now, Sleep: time.Sleep}
 const pollInterval = 200 * time.Millisecond
 
 // Wait polls pane until done reports true for its status, or timeout passes (ErrTimeout). A pane
-// without a trusted state (Codex or Grok without its hooks, agy before its start saw its input box) fails at once.
+// without a trusted state (Codex without its hooks, agy before its start saw its input box) fails at once.
 func Wait(c *tmux.Client, clk Clock, pane string, timeout time.Duration, done func(Status) bool) (Status, error) {
 	st, err := ReadChecked(c, pane)
 	if err != nil {
@@ -809,7 +809,7 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	reset := slices.Contains([]string{"/clear", "/reset", "/new"}, strings.TrimSpace(text))
 	// agy's hooks record a session, but only from its first turn on: none starts with /clear
 	if reset && (before.Session == "" || agent.AgyCommand(before.Command)) {
-		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, Grok, agy): send it without --wait")}
+		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait")}
 	}
 	err = paste(c, clk, pane, text, agent.AgyCommand(before.Command))
 	if !NotSent(err) {
