@@ -133,16 +133,18 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				if !slices.Contains(allowed, kind) {
 					return fmt.Errorf("project %s doesn't allow %s (its agents entry in projects.toml allows %s)", p.Name, kind, strings.Join(allowed, ", "))
 				}
-				if kind == agent.Codex {
-					// Before the boss starts: one without them would run with no inbox
-					hooked, err := codexHooked()
+				// A running Codex boss with a state is not refused: the check is for a start, or a boss still to be recorded idle
+				running, noBoss := control.Resolve(c, herd.SessionName(p.Name))
+				if kind == agent.Codex && (noBoss != nil || running.State == "") {
+					// Before the boss starts: one without them would run with no inbox or start list
+					unhooked, err := codexUnhooked(c, cmd.ErrOrStderr(), dir, "UserPromptSubmit", "Stop", "SessionStart")
 					if err != nil {
 						return err
 					}
-					if !hooked {
-						return errors.New("codex runs no dev state --codex hooks (see the README's Codex state): a Codex boss gets no inbox without them")
+					if unhooked != "" {
+						return errors.New(unhooked + ": a Codex boss gets no inbox or start list without them")
 					}
-				} else {
+				} else if kind == agent.Agy {
 					hooked, err := agyHooked(dir)
 					if err != nil {
 						return err
@@ -184,7 +186,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().BoolVar(&background, "background", false, "create the boss detached and wait until its Claude registered")
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "with --background in the manager's pane: make an existing boss no live session started the manager's")
 	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't start dev serve (also DEV_NO_SERVE=1)")
-	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered within this")
+	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&kind, "agent", "", "agent a project's new boss's coordinator runs: claude (default), codex or agy")
 	addStartFlags(cmd, &start, "boss's coordinator")
 	return cmd
@@ -245,11 +247,11 @@ func codexBossReady(c *tmux.Client, session string, timeout time.Duration) error
 	if err != nil || kind != agent.Codex {
 		return err
 	}
-	a, err := control.Resolve(c, session)
+	a, err := resolveBoss(c, session, kind)
 	if err != nil || a.State != "" {
 		return err
 	}
-	left, err := control.CodexReady(c, control.RealClock, a.Pane, true, timeout)
+	left, err := control.CodexReady(c, control.RealClock, a.Pane, "", timeout)
 	if err != nil {
 		return err
 	}
@@ -266,7 +268,7 @@ func agyBossReady(c *tmux.Client, session string, timeout time.Duration) error {
 	if err != nil || kind != agent.Agy {
 		return err
 	}
-	a, err := control.Resolve(c, session)
+	a, err := resolveBoss(c, session, kind)
 	if err != nil || a.State != "" {
 		return err
 	}
@@ -278,6 +280,15 @@ func agyBossReady(c *tmux.Client, session string, timeout time.Duration) error {
 		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", "run dev boss "+strings.TrimPrefix(session, "boss-")+" --background again", 1))
 	}
 	return nil
+}
+
+// resolveBoss is control.Resolve of boss session, whose coordinator runs kind, saying what to do once that exited.
+func resolveBoss(c *tmux.Client, session, kind string) (control.Agent, error) {
+	a, err := control.Resolve(c, session)
+	if control.NoAgent(err) {
+		return a, fmt.Errorf("%s has no running %s: unless it is still starting, close the session, then run dev boss %s --agent %s", session, kind, strings.TrimPrefix(session, "boss-"), kind)
+	}
+	return a, err
 }
 
 // askStarts takes over for boss session each open item's start sent to the manager while it was closed and sends it

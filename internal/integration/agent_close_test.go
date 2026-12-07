@@ -439,6 +439,15 @@ func TestAgentClose(t *testing.T) {
 	if _, err := gitTry(root, "show-ref", "--verify", "refs/heads/unsent"); err == nil {
 		t.Error("❌ branch unsent still there")
 	}
+	log, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
+		return strings.Contains(l, `"session":"unsent"`) && strings.Contains(l, `"delivered":false`) && strings.Contains(l, `"lost":1`)
+	}) {
+		t.Errorf("❌ no log line of the --local close, delivered false and lost 1: %s", log)
+	}
 	counted := worker("counted", true, "idle", idle)
 	git(t, counted, "commit", "-q", "--allow-empty", "-m", "c")
 	if out, err := devCmd(coord, "", "agent", "close", "counted", "--local", "--force", "--json"); err != nil || !strings.Contains(out, `"unpushed": 1`) {

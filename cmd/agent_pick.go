@@ -193,6 +193,16 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 	if err != nil {
 		return selector.Result{}, err
 	}
+	// With no --agent the first check took Codex's levels, which a project without codex can't use
+	if r.Agent == "" && r.Effort != "" && !slices.Contains(agent.Efforts, r.Effort) {
+		allowed, err := selector.Allowed(ctx.project.Agents)
+		if err != nil {
+			return selector.Result{}, fmt.Errorf("%s: %w", project, err)
+		}
+		if !slices.Contains(allowed, agent.Codex) {
+			return selector.Result{}, fmt.Errorf("unknown --effort %q, want %s", r.Effort, strings.Join(agent.Efforts, ", "))
+		}
+	}
 	r.Table = ctx.table
 	r.Models = ctx.models
 	r.ModelsSource = ctx.projectsPath
@@ -279,7 +289,11 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd, model string, ru
 func logStart(cmd *cobra.Command, e selector.Entry, sel *selector.Result, agentCmd string, start agent.Start) {
 	e.Kind, e.Agent, e.Model, e.Effort = "none", agentCmd, start.Model, start.Effort
 	if sel != nil {
-		e.Kind, e.Pick, e.Override, e.Skipped, e.QuotaNote = sel.Kind, &sel.Pick, sel.Override, sel.Skipped, sel.QuotaNote
+		e.Kind = sel.Kind
+		// A reused session used no pick
+		if !e.Reused {
+			e.Pick, e.Override, e.Skipped, e.QuotaNote = &sel.Pick, sel.Override, sel.Skipped, sel.QuotaNote
+		}
 	}
 	logEntry(cmd, e)
 }

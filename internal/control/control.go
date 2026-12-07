@@ -822,15 +822,16 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	if !reset && isCommand(text) && agent.ClaudeCommand(before.Command) {
 		cmd = &command{text: text}
 	}
-	running := false
+	running, taken := false, false
 	// Its start hook may take longer than lostGrace; stall bounds it while the agent still runs in the pane
 	clearing := func(st Status) bool { return reset && st.Command == before.Command }
-	return poll(c, clk, pane, timeout, clearing, func(st Status, elapsed time.Duration) (bool, error) {
+	st, err := poll(c, clk, pane, timeout, clearing, func(st Status, elapsed time.Duration) (bool, error) {
 		picked := st.Prompts != before.Prompts
 		if reset {
 			picked = st.Session != "" && st.Session != before.Session
 		}
 		if picked {
+			taken = true
 			return st.Settled(), nil
 		}
 		if cmd != nil {
@@ -839,6 +840,7 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 				return err == nil, err
 			}
 			running = running || ran != ""
+			taken = taken || running
 		}
 		if reset && st.Trusted() == "" && elapsed >= stall {
 			if !clearing(st) {
@@ -851,6 +853,21 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 		}
 		return false, nil
 	})
+	if errors.Is(err, ErrTimeout) && !taken {
+		err = unpicked{err}
+	}
+	return st, err
+}
+
+// unpicked marks a timeout before the agent was seen taking the prompt: its working state is not this prompt's.
+type unpicked struct{ error }
+
+func (e unpicked) Unwrap() error { return e.error }
+
+// Unpicked reports whether err, from PromptWait, timed out with the prompt not seen taken.
+func Unpicked(err error) bool {
+	var u unpicked
+	return errors.As(err, &u)
 }
 
 // Read returns the last lines of pane's history and screen, trailing spaces and blank lines trimmed.

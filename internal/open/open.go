@@ -81,6 +81,9 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	}
 
 	width, height := terminalSize(sizeSources(c, inTmux, opts.Boss, os.Getenv)...)
+	if opts.Detach {
+		width, height = max(width, detachedWidth), max(height, detachedHeight)
+	}
 
 	// Detached: tmux-resurrect's restore switches clients, which would pull the user's client away
 	if !opts.Detach {
@@ -120,6 +123,10 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	}
 	return attach(c, session, inTmux)
 }
+
+// detachedWidth and detachedHeight are the least a session nobody attaches to is made with: with no client the size
+// search may end at 80x24, where the sidebar leaves the agent's half 1 column and its input box unread.
+const detachedWidth, detachedHeight = 160, 40
 
 // sizeSources is boss's window, which a --boss worker is watched from, then project.sh's order (tmux client,
 // stty on /dev/tty, COLUMNS/LINES, tput) with the widest attached client after the tty, for a caller with
