@@ -45,7 +45,7 @@ func (s Store) EndSession(now time.Time, from, only int64, next bool, write func
 		if err != nil || f.MovedTo != "" {
 			return err
 		}
-		f.prune(now)
+		f.prune(now, s.boss)
 		m := f.Session
 		if m == nil && from != 0 {
 			m = &sessionMark{Start: from}

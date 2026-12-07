@@ -471,7 +471,7 @@ func TestStartContextTicked(t *testing.T) {
 		t.Fatal(err)
 	}
 	then := time.Unix(1700000000, 0)
-	if _, err := s.Add(todo.Item{Text: "Sync", Until: then.Add(time.Hour).Unix()}, then); err != nil {
+	if _, err := s.Add(todo.Item{Text: "Sync", On: todo.Boss, Until: then.Add(time.Hour).Unix()}, then); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Add(todo.Item{Text: "Rework", On: "fix", Session: &todo.Session{ID: "fix", Name: "fix"}}, then); err != nil {
@@ -523,7 +523,7 @@ func TestStartContextNotes(t *testing.T) {
 	if out, _ := StartContext(s, none, noHint, "", "compact", "c1", then.Add(time.Hour)); !strings.Contains(out, "Your open to do list") || !strings.Contains(out, "Your notes") {
 		t.Errorf("compact = %q, want the list and notes", out)
 	}
-	if _, err := s.Add(todo.Item{Text: "Sync", Until: then.Add(time.Hour).Unix()}, then); err != nil {
+	if _, err := s.Add(todo.Item{Text: "Sync", On: todo.Boss, Until: then.Add(time.Hour).Unix()}, then); err != nil {
 		t.Fatal(err)
 	}
 	later := then.Add(2 * time.Hour)

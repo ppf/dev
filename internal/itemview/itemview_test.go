@@ -708,6 +708,24 @@ func TestAddedClock(t *testing.T) {
 	}
 }
 
+// An overdue item shows "overdue since ..." in Gold in its facts; a future user item says "overdue at", another "ticks itself".
+func TestOverdueFacts(t *testing.T) {
+	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.Local)
+	ov := Item{Boss: "boss-dev", Shown: todo.Shown{ID: 1, Text: "Send mail", Status: sidebar.StatusYours, Until: at.Add(-2 * time.Hour).Unix(), Overdue: true}}
+	raw := New(ov, (&recorder{}).actions(), false).View(Width, 40, at)
+	if !strings.Contains(raw, sidebar.Gold+"overdue since 10:00") {
+		t.Errorf("overdue view missing Gold overdue since 10:00:\n%s", raw)
+	}
+	futureOwn := Item{Boss: "boss-dev", Shown: todo.Shown{ID: 2, Text: "Later", Status: sidebar.StatusYours, Until: at.Add(2 * time.Hour).Unix()}}
+	if v := ansi.Strip(New(futureOwn, (&recorder{}).actions(), false).View(Width, 40, at)); !strings.Contains(v, "overdue at 14:00") {
+		t.Errorf("future user item view:\n%s", v)
+	}
+	futureOther := Item{Boss: "boss-dev", Shown: todo.Shown{ID: 3, Text: "Sync", On: "Marek", Status: sidebar.StatusWaiting, Until: at.Add(2 * time.Hour).Unix()}}
+	if v := ansi.Strip(New(futureOther, (&recorder{}).actions(), false).View(Width, 40, at)); !strings.Contains(v, "ticks itself 14:00") {
+		t.Errorf("future other item view:\n%s", v)
+	}
+}
+
 func TestAddedClockKeepsOriginalTime(t *testing.T) {
 	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.Local)
 	it := ask
