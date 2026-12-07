@@ -290,3 +290,38 @@ func TestRunClosesUnmarkedSession(t *testing.T) {
 		t.Errorf("Run = %v after %q, want the mark's error and the session closed with no agent started", err, calls)
 	}
 }
+
+// A Codex worker's rules are written for its worktree, whose config.toml Codex reads; the user's own Codex gets none.
+func TestRunCodexRules(t *testing.T) {
+	t.Setenv("TMUX", "")
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(repo, ".claude", "worktrees", "fix")
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v %s", err, out)
+	}
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v %s", err, out)
+	}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "has-session" {
+			return "", &exec.ExitError{}
+		}
+		return "", nil
+	})
+	var dirs []string
+	opts := Options{Path: repo, Name: "x", Worktree: "fix", Detach: true, Agent: agent.Codex, Mark: func(string) error { return nil },
+		CodexRules: func(dir string) (string, error) { dirs = append(dirs, dir); return "", errors.New("unreadable") }}
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex worker rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
+		t.Errorf("a worker's start = %v, rules asked for %q; want them for %s and their error", err, dirs, wt)
+	}
+	opts.Mark, dirs = nil, nil
+	if err := Run(c, opts, &bytes.Buffer{}); dirs != nil || err != nil && strings.Contains(err.Error(), "rules") {
+		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)
+	}
+}

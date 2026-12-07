@@ -32,7 +32,7 @@ type codexConfig struct {
 			TrustedHash string `toml:"trusted_hash"`
 		} `toml:"state"`
 	} `toml:"hooks"`
-	Instructions string `toml:"developer_instructions"`
+	Instructions *string `toml:"developer_instructions"`
 	Projects     map[string]struct {
 		TrustLevel string `toml:"trust_level"`
 	} `toml:"projects"`
@@ -47,7 +47,7 @@ func codexUnhooked(c *tmux.Client, warn io.Writer, dir string, events ...string)
 	if err != nil {
 		return "", err
 	}
-	cfg, _, err := readCodexConfig(filepath.Join(home, "config.toml"))
+	cfg, err := readCodexConfig(filepath.Join(home, "config.toml"))
 	if err != nil {
 		return "", err
 	}
@@ -162,11 +162,16 @@ func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
 // codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
 // (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules.
 func codexWorkerRules(c *tmux.Client, warn io.Writer, dir string) (string, error) {
+	// A project's path may be relative
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
 	home, err := codexHome(c, warn)
 	if err != nil {
 		return "", err
 	}
-	cfg, _, err := readCodexConfig(filepath.Join(home, "config.toml"))
+	cfg, err := readCodexConfig(filepath.Join(home, "config.toml"))
 	if err != nil {
 		return "", err
 	}
@@ -176,30 +181,29 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir string) (string, error
 	}
 	// The nearest directory's wins
 	for _, file := range project {
-		p, set, err := readCodexConfig(file)
+		p, err := readCodexConfig(file)
 		if err != nil {
 			return "", err
 		}
-		if set {
+		if p.Instructions != nil {
 			cfg.Instructions = p.Instructions
 			break
 		}
 	}
 	text := skill.WorkerRules(false)
-	if strings.TrimSpace(cfg.Instructions) != "" {
-		text = cfg.Instructions + "\n\n" + text
+	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
+		text = *own + "\n\n" + text
 	}
 	return herd.CodexInstructions("worker-codex", text)
 }
 
-// readCodexConfig reads a Codex config.toml, instructions reporting that it sets developer_instructions; a missing file
-// sets nothing.
-func readCodexConfig(file string) (cfg codexConfig, instructions bool, err error) {
-	meta, err := toml.DecodeFile(file, &cfg)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return codexConfig{}, false, fmt.Errorf("codex config %s: %w", file, err)
+// readCodexConfig reads a Codex config.toml; a missing file sets nothing.
+func readCodexConfig(file string) (codexConfig, error) {
+	var cfg codexConfig
+	if _, err := toml.DecodeFile(file, &cfg); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return codexConfig{}, fmt.Errorf("codex config %s: %w", file, err)
 	}
-	return cfg, err == nil && meta.IsDefined("developer_instructions"), nil
+	return cfg, nil
 }
 
 // codexProjectFiles are the project config.toml and hooks.json files Codex loads when started in dir, nearest first: one

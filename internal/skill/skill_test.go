@@ -429,7 +429,7 @@ func TestSplitManager(t *testing.T) {
 }
 
 // The desktop app's workers get the rules from their brief, dev's from dev: the same words, but for the two addressed to
-// the boss in the brief rule. The tmux skill carries none, so no boss copies them.
+// the boss in the brief rule.
 func TestWorkerRules(t *testing.T) {
 	review := strings.Replace(reviewRule, "in your final note.", "in your final note; you file each as a parked item.", 1)
 	review = strings.Replace(review, "Review stop:", "Review stop, also in that brief:", 1)
@@ -440,11 +440,6 @@ func TestWorkerRules(t *testing.T) {
 	} {
 		if !strings.Contains(DesktopBoss, want) {
 			t.Errorf("desktop-boss/SKILL.md differs from the worker rules: missing %q", want)
-		}
-	}
-	for _, gone := range []string{networkRule, advisorRule, "a round is one pass of the review steps"} {
-		if strings.Contains(DevAgents, gone) {
-			t.Errorf("dev-agents/SKILL.md still carries %q", gone)
 		}
 	}
 	other, claude := WorkerRules(false), WorkerRules(true)

@@ -18,7 +18,7 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// OptAgyMemInit is the pane option recording what got its start text on an agy worker: AgyStarted's value.
+// OptAgyMemInit is the pane option recording what got its start text on an agy worker: agyStarted's value.
 const OptAgyMemInit = "@dev_agy_mem_init"
 
 func coordinatorKind(c *tmux.Client, pane string) string {
@@ -131,7 +131,8 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 // workerRules is the standing rules for pane's agent when dev started it (agent.MarkerEnv) as a coordinator's worker
 // (@dev_started_by, set before the agent starts), else "": a boss the manager started has that mark too.
 func workerRules(c *tmux.Client, pane, agentKind string) (string, error) {
-	if os.Getenv(agent.MarkerEnv) == "" {
+	// Another kind's is a claude or agy the worker runs itself
+	if os.Getenv(agent.MarkerEnv) != agentKind {
 		return "", nil
 	}
 	out, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_started_by}\t#{@dev_herd}")
@@ -169,14 +170,14 @@ func WorkerContext(c *tmux.Client, pane, agentKind string) (string, error) {
 	return string(data), errors.Join(err, jerr)
 }
 
-// AgyStarted is OptAgyMemInit's value once conversation got its start text: its id and how often it was compacted.
-func AgyStarted(conversation string, compactions int) string {
+// agyStarted is OptAgyMemInit's value once conversation got its start text: its id and how often it was compacted.
+func agyStarted(conversation string, compactions int) string {
 	return conversation + " " + strconv.Itoa(compactions)
 }
 
-// AgyCompactions counts the compactions in an agy transcript: agy keeps the conversationId and fires no hook for one,
+// agyCompactions counts the compactions in an agy transcript: agy keeps the conversationId and fires no hook for one,
 // but logs a CHECKPOINT step, whose summary drops what hooks injected before it. 0 for no transcript yet.
-func AgyCompactions(transcript string) (int, error) {
+func agyCompactions(transcript string) (int, error) {
 	if transcript == "" {
 		return 0, nil
 	}
@@ -220,7 +221,7 @@ func AgyWorkerHook(c *tmux.Client, pane string, input []byte) (string, error) {
 	if isCoord, err := isCoordinatorPane(c, pane); isCoord || err != nil {
 		return "", err
 	}
-	compactions, cerr := AgyCompactions(e.Transcript)
+	compactions, cerr := agyCompactions(e.Transcript)
 	prev, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyMemInit+"}")
 	if err != nil {
 		return "", errors.Join(cerr, err)
@@ -236,7 +237,7 @@ func AgyWorkerHook(c *tmux.Client, pane string, input []byte) (string, error) {
 		// Not recorded: the next invocation tries again
 		return "", errors.Join(cerr, terr)
 	}
-	if _, err := c.Run("set-option", "-p", "-t", pane, OptAgyMemInit, AgyStarted(e.Conversation, compactions)); err != nil {
+	if _, err := c.Run("set-option", "-p", "-t", pane, OptAgyMemInit, agyStarted(e.Conversation, compactions)); err != nil {
 		return "", errors.Join(cerr, err)
 	}
 	data, err := json.Marshal(map[string]any{

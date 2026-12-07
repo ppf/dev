@@ -276,7 +276,6 @@ func TestAgentCodexHooks(t *testing.T) {
 		"1 ❌ agent is waiting for a decision (PermissionRequest): read it and answer with send-keys\n")
 }
 
-// workerSettings is the --settings of a Claude worker the test's dev starts.
 func workerSettings() string {
 	argv := agent.ClaudeArgv("", devBin)
 	return argv[len(argv)-1]
@@ -357,6 +356,9 @@ func TestAgentStart(t *testing.T) {
 	second := start()
 	check(t, "reused", second["pane"], first["pane"])
 	check(t, "sessions", d.T("list-sessions", "-F", "#{session_name}"), "app\nboot")
+	fromPane := append(env[:len(env):len(env)], "TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"))
+	_, errOut, status := devAgent(fromPane, "", "start", "app", "--timeout", "30s")
+	check(t, "a reused session no coordinator started", status+" "+errOut, "0 ⚠ no coordinator started app, so dev gives it no standing rules: its brief carries what dev agent skill worker-rules-claude prints\n")
 	out, errOut, status := devAgent(env, "", "start", "app", "--agent", "codex", "--timeout", "30s")
 	check(t, "reused session running another agent", out+status+" "+errOut, "1 ❌ session app already runs Claude, not codex\n")
 

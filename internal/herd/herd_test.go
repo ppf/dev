@@ -862,7 +862,7 @@ func TestPromptAskRules(t *testing.T) {
 			"its worker checks the premise against records or repo docs and cites the source line before drafting", "its writer subagent's prompt carries the project's writing rules word for word",
 			"after a pick to send it, nothing is sent, pasted or relayed to a worker in that turn: run sleep 60 in the background, end the turn, then send (or prompt its worker) once later notes and the user's words hold nothing against it.",
 			"never write a current time by hand there; other clock times (briefs, records) come from date, never estimated (a past event: its source)", "you send every open boss dev agent message <boss> --fyi with them (a worker can't)", "done-when includes gh release view v<X> (or its host's release page)",
-			"Each brief carries the standing rules, items already on your list it touches, shared hot files, the build or test recipe and where results go (never a tracked file)"}},
+			"Each brief carries the user's standing rules for this work, items already on your list it touches, shared hot files, the build or test recipe and where results go (never a tracked file)"}},
 		{"managerPrompt", managerPrompt, []string{bossBriefAsk, "to them yourself with AskUserQuestion", "Up to 4 asks per call, in order, one per question (2 while any boss or its workers work: relay notes first)",
 			"only independent ones (no pick changes another's options or whether it is needed; else one per call)",
 			"a hand-on question stays alone in its call, as does an item offering \"Hand it on\"", "Relay every pick of a call before the next call",
@@ -1136,6 +1136,11 @@ func TestPromptSessionRules(t *testing.T) {
 // one copy alone fails here. A new rule added in one place only isn't caught.
 func TestSharedRules(t *testing.T) {
 	every := []string{
+		`never with unrelated or merely related work`,
+		`pushing its branch and opening its PR`,
+		`(more slices than the first step, or more than one PR)`,
+		`A push, comment or merge in the user's name that the user's rules gate is an ask`,
+		`Start one only on the user's yes`,
 		`Anything longer (multi-step research, browser testing, drafting, file edits beyond the three below, multi-call verification) goes to a worker. Checks a plugin or hook asks for after your answer count as lookups too: run those that take one command; hand longer ones to a worker or name them as unverified.`,
 		`When unsure, delegate. Three small things you do yourself, without a worker: (1) tick or update your list items; (2) write a one-line record or memory note in one file (its index line counts as part of the note), with no text for people; (3) answer a simple question from what you know or one lookup. Still to workers: texts to people, drafts, meeting notes, multi-step research, code changes, anything touching more than one file.`,
 		`gets no "Start?" ask: write the contract file and start; ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them).`,
@@ -1152,7 +1157,7 @@ func TestSharedRules(t *testing.T) {
 		`3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk`,
 	}
 	boss := []string{
-		`dev gives every worker you start its standing rules itself (network retries, advisor, review stop): don't repeat them in a brief, write only what differs, as "instead of the standing rule: ...". File each "not fixed" finding of its final note as a parked item. At the review cap, with every required review done, recommend the merge and leave the other findings parked, not another round; only a real logic, security or data-loss bug gets one more fix, with tests and one short review of that fix only. A fix that undoes the round before it, or the cap reached with a required review missing, comes to you as a question: the PR is not ready to merge. Your own subagent prompts say "Do not call the advisor." A Grok worker gets none of them from dev: its brief carries what dev agent skill worker-rules prints.`,
+		`dev gives every worker you start its standing rules itself (network retries, advisor, review stop): don't repeat them in a brief, write only what differs, as "instead of the standing rule: ...". File each "not fixed" finding of its final note as a parked item. At the review cap, with every required review done, recommend the merge and leave the other findings parked, not another round; only a real logic, security or data-loss bug gets one more fix, with tests and one short review of that fix only. A fix that undoes the round before it, or the cap reached with a required review missing, comes to you as a question: the PR is not ready to merge. Your own subagent prompts say "Do not call the advisor."`,
 		`"Start a routine turn-end message that only repeats what you already told the user with a bare fyi: at the very start; never on a question, a blocker, a result or your last turn."`,
 		`Once a worker's work is delivered (its PR/MR opened, or its result reported with nothing left for it) and the user hasn't asked to keep it, close it without asking`,
 		`A worker still doing its task (running, waiting on CI or a merge condition, a planned wait, a worker held for a pick you act on in this sitting; a worker held for a pick on its own draft gets no other work, sends right after the 60-second pause that follows the pick and is closed then, and is held at most about 30 minutes from the ask (you close it when you next see it past that), after which it is closed and a fresh worker sends from the described file) is not delivered; the user asking to keep one wins.`,
@@ -1160,6 +1165,7 @@ func TestSharedRules(t *testing.T) {
 		`one ask bundles several proposals and one part changes a standing user rule, that part gets its own option in the same ask, each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest, and no part is asked again`,
 		`another boss's repo goes to that boss's list from the start (closed boss: add to its saved list with dev todo add --boss, which takes one with items open or finished in the last day, and say it is closed in the ask).`,
 		`you close or are cleared, list the questions you left unanswered in your state note.`,
+		`Never keep an idle worker for a possible follow-up`,
 	}
 	manager := []string{
 		`every line of yours (an addition, "contract first", context, anything they didn't say) goes below them under its own heading`,
@@ -1198,6 +1204,14 @@ func TestSharedRules(t *testing.T) {
 		for _, rule := range tt.rules {
 			if !strings.Contains(text, plain(rule)) {
 				t.Errorf("%s: missing the shared rule %q", tt.name, rule)
+			}
+		}
+	}
+	// dev gives these to the worker itself (skill.WorkerRules): a boss that has them copies them into briefs
+	for _, gone := range []string{"retried 3 times, 10 s apart", "Advisor (this overrides", "a round is one pass of the review steps"} {
+		for name, text := range map[string]string{"coordinatorPrompt": coordinatorPrompt, "dev-agents/SKILL.md": skill.DevAgents} {
+			if strings.Contains(plain(text), gone) {
+				t.Errorf("%s still carries the worker rule %q", name, gone)
 			}
 		}
 	}

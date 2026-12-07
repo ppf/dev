@@ -295,7 +295,7 @@ func agentCommand(kind, session, dir string, worker bool, rules string, start ag
 // under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
 // effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter, a worker's
 // also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
-// and the developer_instructions in the file rules (Options.CodexRules): its hooks add nothing after a compaction; grok bare.
+// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them; grok bare.
 func bareCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:

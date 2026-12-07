@@ -53,7 +53,7 @@ func newStateCmd() *cobra.Command {
 			c := tmux.New()
 			rawInput := input
 			if agy {
-				// agy reads a hook's stdout as its decision ({} on PreToolUse denies the tool call): nothing goes there
+				// agy reads a hook's stdout as its decision ({} on PreToolUse denies the tool call): only runAgyHooks' output goes there
 				command, err := c.Run("display-message", "-p", "-t", pane, "#{pane_current_command}")
 				if err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())

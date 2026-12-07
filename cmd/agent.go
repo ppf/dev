@@ -663,6 +663,18 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing == nil {
 				// What it runs, not what was asked
 				logStart(cmd, entry, sel, strings.ToLower(a.Label), agent.Start{Model: a.Model, Effort: a.Effort})
+				// Not a.StartedBy, "" for a closed starter too
+				by, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_started_by}")
+				if err != nil {
+					return err
+				}
+				if pane != "" && strings.TrimSpace(by) == "" {
+					rules := "worker-rules"
+					if a.Label == "Claude" {
+						rules = "worker-rules-claude"
+					}
+					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ no coordinator started %s, so dev gives it no standing rules: its brief carries what dev agent skill %s prints\n", a.Session, rules)
+				}
 			}
 			return printAgent(cmd.OutOrStdout(), asJSON, a)
 		},
@@ -920,6 +932,10 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 			if err := checkCodexCap(c, plainCfg, a.Project, a.Session, start); err != nil {
 				return err
 			}
+		}
+		// A config.toml dev can't read fails the start; its warnings come then
+		if _, err := codexWorkerRules(c, io.Discard, a.Path); err != nil {
+			return fmt.Errorf("codex worker rules: %w", err)
 		}
 	case agent.Agy:
 		if start.Model != "" {

@@ -29,7 +29,7 @@ func AgyReady(c *tmux.Client, clk Clock, pane string, trust, hooked bool, timeou
 			return "", err
 		}
 		if screen.AgyIdle(capture) && !hooked {
-			return "agy runs no dev state --agy hook (see the README's agy state): no state recorded; send with plain prompt and read", nil
+			return "agy runs no dev state --agy hook (see the README's agy state): no state recorded; send with plain prompt and read; dev gives it no standing rules: its brief carries what dev agent skill worker-rules prints", nil
 		}
 		if screen.AgyIdle(capture) {
 			return "", agent.Ready(c, pane)

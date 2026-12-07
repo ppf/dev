@@ -85,6 +85,7 @@ func Save(c *tmux.Client, snapshot string) error {
 		AgentCmd    string `tmux:"@agent_cmd"`
 		AgentID     string `tmux:"@agent_session"`
 		Transcript  string `tmux:"@agent_transcript"`
+		AgyStarted  string `tmux:"@dev_agy_mem_init"`
 		BossPane    string `tmux:"@dev_boss_pane"`
 		WaitUntil   string `tmux:"@dev_wait_until"`
 		WaitReason  string `tmux:"@dev_wait_reason"`
@@ -188,8 +189,12 @@ func Save(c *tmux.Client, snapshot string) error {
 			continue
 		}
 		saved[p.ID] = true
-		fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\t%s\t%s\n", agentPrefix, p.Session, p.Window, p.Index,
+		fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\t%s\t%s", agentPrefix, p.Session, p.Window, p.Index,
 			kind, p.AgentID, p.Transcript, p.Path)
+		if kind == agent.Agy && p.AgyStarted != "" {
+			fmt.Fprint(&b, "\t"+p.AgyStarted)
+		}
+		fmt.Fprintln(&b)
 		if p.WaitUntil != "" {
 			fmt.Fprintf(&b, "%s\t%s\t%s.%s\t%s\t%s\n", waitPrefix, p.Session, p.Window, p.Index, p.WaitUntil, p.WaitReason)
 		}
@@ -323,9 +328,9 @@ func PreRestore(c *tmux.Client) error {
 	return nil
 }
 
-// Restore restarts the agents and bosses, then sets @project, undoes restored zooms and rebuilds the sidebar of each
-// session in the last snapshot's .dev file that the restore created, preserving its active window and focus, and
-// records again who started it and the model and effort its Claude started with.
+// Restore restarts the bosses, records again who started each session, and restarts the agents, then sets @project, undoes
+// restored zooms and rebuilds the sidebar of each session in the last snapshot's .dev file that the restore created,
+// preserving its active window and focus, and records again the model and effort its Claude started with.
 func Restore(c *tmux.Client) error {
 	last, err := helper("last_resurrect_file")
 	if err != nil {
@@ -607,13 +612,9 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if !resumed {
 			warn(c, a.Session+":"+a.Pos+": conversation "+a.ID+" not resumed (directory changed or transcript gone), fresh agent")
 		}
-		if resumed && a.Kind == agent.Agy {
-			// Its conversation has its start text already
-			n, err := inbox.AgyCompactions(a.Transcript)
-			if err == nil {
-				_, err = c.Run("set-option", "-p", "-t", pane, inbox.OptAgyMemInit, inbox.AgyStarted(id, n))
-			}
-			if err != nil {
+		if resumed && a.AgyStarted != "" {
+			// Its conversation has that start text already
+			if _, err := c.Run("set-option", "-p", "-t", pane, inbox.OptAgyMemInit, a.AgyStarted); err != nil {
 				warn(c, a.Session+":"+a.Pos+": "+inbox.OptAgyMemInit+" not set, its start text comes again: "+err.Error())
 			}
 		}
@@ -749,7 +750,7 @@ type entry struct {
 }
 
 // agentPrefix starts an agent line of a .dev file: "<prefix><TAB>session<TAB>window.pane<TAB>kind<TAB>id
-// <TAB>transcript<TAB>path". tmux session names can't contain ":", so older parsers take it for a session
+// <TAB>transcript<TAB>path", an agy's with <TAB> and its inbox.OptAgyMemInit once set. tmux session names can't contain ":", so older parsers take it for a session
 // that doesn't exist and skip it.
 const agentPrefix = ":agent"
 
@@ -796,6 +797,7 @@ type startedByEntry struct {
 // agentEntry is one agent line of a .dev file.
 type agentEntry struct {
 	Session, Pos, Kind, ID, Transcript, Path string
+	AgyStarted                               string // inbox.OptAgyMemInit of an agy pane
 }
 
 // parseState reads a .dev file's session, agent, started-by, boss, started-with (by session) and wait lines.
@@ -845,8 +847,12 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 		}
 		if session == agentPrefix {
 			f := strings.Split(rest, "\t")
-			if len(f) == 6 {
-				agents = append(agents, agentEntry{Session: f[0], Pos: f[1], Kind: f[2], ID: f[3], Transcript: f[4], Path: f[5]})
+			if len(f) == 6 || len(f) == 7 {
+				a := agentEntry{Session: f[0], Pos: f[1], Kind: f[2], ID: f[3], Transcript: f[4], Path: f[5]}
+				if len(f) == 7 {
+					a.AgyStarted = f[6]
+				}
+				agents = append(agents, a)
 			}
 			continue
 		}

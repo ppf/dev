@@ -131,6 +131,21 @@ func main() {
 	}
 }
 
+// The hooks.json a Codex boss needs, to be closed with "}}"; the stub runs its hooks itself, so it only passes dev's check.
+const (
+	codexHooks     = `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]`
+	codexStartHook = `,"SessionStart":[{"hooks":[{"command":"dev state --codex idle"}]}]`
+)
+
+// codexTrust is the config.toml trusting the hooks in hooksFile, its path resolved as Codex keys them.
+func codexTrust(hooksFile string) string {
+	trust := ""
+	for _, event := range []string{"user_prompt_submit", "stop", "session_start"} {
+		trust += "[hooks.state.\"" + hooksFile + ":" + event + ":0:0\"]\ntrusted_hash = \"sha256:stub\"\n"
+	}
+	return trust
+}
+
 // dev boss <project> --agent codex starts the project's boss on Codex once its agents entry allows it: its rules as
 // developer_instructions, the marker set, idle once its input box shows. Its hooks record its thread; a board answer
 // reaches it through codex queue with a batch id, and the same batch delivered again is blocked by dev's hook. A
@@ -152,13 +167,8 @@ func TestCodexBoss(t *testing.T) {
 		t.Fatal(err)
 	}
 	hooksFile := filepath.Join(codexHome, "hooks.json")
-	hooks := `{"hooks":{"UserPromptSubmit":[{"hooks":[{"command":"dev state --codex working"}]}],"Stop":[{"hooks":[{"command":"dev state --codex idle"}]}]`
-	trust := ""
-	for _, event := range []string{"user_prompt_submit", "stop", "session_start"} {
-		trust += "[hooks.state.\"" + hooksFile + ":" + event + ":0:0\"]\ntrusted_hash = \"sha256:stub\"\n"
-	}
-	writeFile(t, filepath.Join(codexHome, "config.toml"), trust)
-	writeFile(t, hooksFile, hooks+"}}")
+	writeFile(t, filepath.Join(codexHome, "config.toml"), codexTrust(hooksFile))
+	writeFile(t, hooksFile, codexHooks+"}}")
 	for k, v := range map[string]string{"CODEX_STUB_DIR": stubDir, "DEV_BIN": devBin, "CODEX_HOME": codexHome} {
 		d.T("set-environment", "-g", k, v)
 	}
@@ -183,8 +193,7 @@ func TestCodexBoss(t *testing.T) {
 
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve")
 	check(t, "no SessionStart hook", status+" "+errOut, "1 ❌ codex runs no dev state --codex hooks (see the README's Codex state) on SessionStart (checked "+hooksFile+"): a Codex boss gets no inbox or start list without them\n")
-	// The stub runs its hooks itself, hooks.json or not: this only passes dev's check
-	writeFile(t, hooksFile, hooks+`,"SessionStart":[{"hooks":[{"command":"dev state --codex idle"}]}]}}`)
+	writeFile(t, hooksFile, codexHooks+codexStartHook+"}}")
 
 	projects := filepath.Join(cfg, "dev", "projects.toml")
 	open, err := os.ReadFile(projects)

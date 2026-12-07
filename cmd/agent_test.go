@@ -440,6 +440,23 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
 		}
 	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), trust)
+	writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), set("theirs"))
+	sub := filepath.Join(wt, "sub")
+	writeTestFile(t, filepath.Join(sub, ".codex", "config.toml"), set("nearest"))
+	if file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, sub); err != nil {
+		t.Error(err)
+	} else if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "nearest") || strings.Contains(string(raw), "theirs") {
+		t.Errorf("two project configs: %s, %v; want the nearest one's", raw, err)
+	}
+	t.Chdir(tmp)
+	file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, "wt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") {
+		t.Errorf("a relative project path: %s, %v; want the project's own instructions", raw, err)
+	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
 	if _, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt); err == nil {
 		t.Error("an unreadable config.toml: no error")

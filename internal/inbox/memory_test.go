@@ -267,6 +267,16 @@ func TestHookMemoryMatrix(t *testing.T) {
 	}
 }
 
+// fakeStartedBy is base answering workerRules' query with mark and err.
+func fakeStartedBy(base *tmux.Client, mark string, err error) *tmux.Client {
+	return tmux.NewFake(func(args []string) (string, error) {
+		if args[len(args)-1] == "#{@dev_started_by}\t#{@dev_herd}" {
+			return mark, err
+		}
+		return base.Run(args...)
+	})
+}
+
 // Only an agent dev started as a coordinator's worker gets the standing rules, once per start, clear and compaction,
 // whatever its project shares.
 func TestWorkerRules(t *testing.T) {
@@ -283,18 +293,13 @@ func TestWorkerRules(t *testing.T) {
 			{"Codex worker: in its developer_instructions", agent.Codex, agent.Codex, "boss-app\t\n", "", false},
 			{"the user's session", agent.Claude, agent.Claude, "\t\n", "", false},
 			{"the user's claude in a worker's session", agent.Claude, "", "boss-app\t\n", "", false},
+			{"a claude a Codex worker runs", agent.Claude, agent.Codex, "boss-app\t\n", "", false},
 			{"boss of the manager", agent.Claude, agent.Claude, "manager\t1\n", "coordinator", false},
 			{"another pane of that boss", agent.Claude, agent.Claude, "manager\t1\n", "", false},
 		} {
 			t.Setenv(agent.MarkerEnv, tt.marker)
 			started := ""
-			base := fakeMemoryTmux(sock, "app-w1", "app", tt.role, tt.kind, nil, &started, nil)
-			c := tmux.NewFake(func(args []string) (string, error) {
-				if args[len(args)-1] == "#{@dev_started_by}\t#{@dev_herd}" {
-					return tt.mark, nil
-				}
-				return base.Run(args...)
-			})
+			c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", tt.role, tt.kind, nil, &started, nil), tt.mark, nil)
 			var out string
 			var err error
 			if tt.kind == agent.Agy {
@@ -324,13 +329,7 @@ func TestAgyWorkerCompaction(t *testing.T) {
 	_, _, _, sock := setupMemoryHookEnv(t, false, false)
 	t.Setenv(agent.MarkerEnv, agent.Agy)
 	started := "c1" // an older dev's value
-	base := fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil)
-	c := tmux.NewFake(func(args []string) (string, error) {
-		if args[len(args)-1] == "#{@dev_started_by}\t#{@dev_herd}" {
-			return "boss-app\t\n", nil
-		}
-		return base.Run(args...)
-	})
+	c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil), "boss-app\t\n", nil)
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
 	step := `{"step_index":1,"source":"SYSTEM","type":"CHECKPOINT","content":"# Resuming"}` + "\n"
 	quoted := `{"step_index":2,"type":"GENERIC","content":"{\"type\":\"CHECKPOINT\"}"}` + "\n"
@@ -361,16 +360,11 @@ func TestWorkerRulesUnread(t *testing.T) {
 	_, _, _, sock := setupMemoryHookEnv(t, true, false)
 	t.Setenv(agent.MarkerEnv, agent.Claude)
 	started := ""
-	base := fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil)
-	c := tmux.NewFake(func(args []string) (string, error) {
-		if args[len(args)-1] == "#{@dev_started_by}\t#{@dev_herd}" {
-			return "", fmt.Errorf("tmux error")
-		}
-		return base.Run(args...)
-	})
+	c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil), "", fmt.Errorf("tmux error"))
 	if out, err := WorkerContext(c, "%2", agent.Claude); err == nil || !strings.Contains(out, "shared architecture note") {
 		t.Errorf("WorkerContext = %q, %v; want the memory and an error", out, err)
 	}
+	t.Setenv(agent.MarkerEnv, agent.Agy)
 	if out, err := AgyWorkerHook(c, "%2", []byte(`{"hookEventName":"PreInvocation","conversationId":"c1"}`)); err == nil || out != "" || started != "" {
 		t.Errorf("AgyWorkerHook = %q, %v, recorded %q; want an error, nothing recorded", out, err, started)
 	}
