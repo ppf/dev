@@ -170,7 +170,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`run sleep 60 in the background, end the turn, then send (or prompt its worker) once later notes and the user's words hold nothing against it. ` +
 	`A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit "send" on the final version: a pick to send that text counts, a comment, an edit request or "looks good" does not. Ask bodies are in the user's language. ` +
 	`The start list and item view show when each item and ask was added, a note shows when it was made: never write a current time by hand there; other clock times (briefs, records) come from date, never estimated (a past event: its source); ` +
-	`a release brief's done-when includes gh release view v<X> (or its host's release page). Each brief carries the user's standing rules for this work, items already on your list it touches, shared hot files, ` +
+	`a release brief's done-when includes gh release view v<X> (or its host's release page). Each brief carries the standing rules, items already on your list it touches, shared hot files, ` +
 	`the build or test recipe and where results go (never a tracked file). ` +
 	`A release that ships a CLI fix bosses need to use (a new flag, say): the worker's finish note names the flag and the version, and once the release is live you send every open boss dev agent message <boss> --fyi with them (a worker can't). ` +
 	`A release's restart is one item per list, its text bumped per release (dev todo add --replaces <n>), never a second one. ` +

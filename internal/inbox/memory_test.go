@@ -267,7 +267,6 @@ func TestHookMemoryMatrix(t *testing.T) {
 	}
 }
 
-// fakeStartedBy is base answering workerRules' query with mark and err.
 func fakeStartedBy(base *tmux.Client, mark string, err error) *tmux.Client {
 	return tmux.NewFake(func(args []string) (string, error) {
 		if args[len(args)-1] == "#{@dev_started_by}\t#{@dev_herd}" {
