@@ -130,7 +130,8 @@ func Starts(c *tmux.Client) ([]Start, error) {
 // (Ticked): restart:V once every running coordinator (starts, read only when such an item is open) started fresh on V
 // or later after the item's Waived; test:V once a test:W item, W newer than V and than its WaivedTo, is on the list or
 // finished in the last day (the newest such names it, and becomes its WaivedTo). Updated stays: not the boss's change. A starts failure or an --ends it can't read skips
-// those items only and is returned, the others ticked all the same. It reports how many it ticked.
+// those items only and is returned, the others ticked all the same. It reports how many it ticked. A list an older dev
+// wrote is written again (plain), so that one doesn't tick the user's items at their time.
 func (s Store) Expire(now time.Time, starts func() ([]Start, error)) (int, error) {
 	n := 0
 	var skipped []error
@@ -140,7 +141,7 @@ func (s Store) Expire(now time.Time, starts func() ([]Start, error)) (int, error
 			return err
 		}
 		f.prune(now, s.boss)
-		if !slices.ContainsFunc(f.Items, func(it Item) bool { return it.Done == 0 && it.Ends != "" }) {
+		if !f.plain && !slices.ContainsFunc(f.Items, func(it Item) bool { return it.Done == 0 && it.Ends != "" }) {
 			return nil
 		}
 		kept, err := s.readDone(true)
@@ -186,7 +187,7 @@ func (s Store) Expire(now time.Time, starts func() ([]Start, error)) (int, error
 			f.tell(Ticked{ID: it.ID, Text: it.Text, Ends: it.Ends, Rule: result})
 			n++
 		}
-		if n == 0 || s.trial {
+		if n == 0 && !f.plain || s.trial {
 			return nil
 		}
 		return s.write(f)

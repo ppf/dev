@@ -148,6 +148,8 @@ type file struct {
 	Session *sessionMark `json:"session,omitempty"`
 	movedMarker
 	takenStamp
+	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
+	plain bool
 	// dropped are the ticked items prune or a Set or Clear took off at pruned: write keeps them (keepDone)
 	dropped []Item
 	pruned  time.Time
@@ -1542,31 +1544,43 @@ var overdueFrom = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC).Unix()
 
 // overdue reports an open item the user does, or an ask to the user, whose --until time has come.
 func (it Item) overdue(boss string, now time.Time) bool {
-	return it.Done == 0 && it.Until >= overdueFrom && now.Unix() >= it.Until && Own(it.On, it.Session, boss)
+	return it.keepsOpen(boss) && now.Unix() >= it.Until
 }
 
 // keptOpen is added to the Until of the user's open items in the list's file: an older dev ticks any item at its Until,
 // and drops fields it doesn't know. So it keeps them open, dated some 3000 years on.
 const keptOpen = 100_000_000_000
 
+// keepsOpen reports an open item that is overdue at its Until, not ticked.
+func (it Item) keepsOpen(boss string) bool {
+	return it.Done == 0 && it.Until >= overdueFrom && Own(it.On, it.Session, boss)
+}
+
 // storeUntil is items as the list's file holds them (keptOpen), boss's list.
 func storeUntil(items []Item, boss string) []Item {
 	items = slices.Clone(items)
 	for i, it := range items {
-		if it.Done == 0 && it.Until >= overdueFrom && Own(it.On, it.Session, boss) {
+		if it.keepsOpen(boss) {
 			items[i].Until += keptOpen
 		}
 	}
 	return items
 }
 
-// loadUntil undoes storeUntil in items, also in one an older dev ticked or gave to someone since.
-func loadUntil(items []Item) {
+// loadUntil undoes storeUntil in items, boss's list, and reports one storeUntil didn't store (plain). One an older dev
+// gave to someone else since loses its time: it would tick at once when passed.
+func loadUntil(items []Item, boss string) (plain bool) {
 	for i, it := range items {
-		if it.Until >= keptOpen {
+		switch {
+		case it.Until < keptOpen:
+			plain = plain || it.keepsOpen(boss)
+		case it.Done == 0 && !Own(it.On, it.Session, boss):
+			items[i].Until = 0
+		default:
 			items[i].Until -= keptOpen
 		}
 	}
+	return plain
 }
 
 // prune ticks the open items whose Until has come, but the overdue ones, as at Until, keeping them in Ticked, drops the
@@ -1605,7 +1619,7 @@ func (s Store) read() (file, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return file{}, fmt.Errorf("todo %s: %w", s.path, err)
 	}
-	loadUntil(f.Items)
+	f.plain = loadUntil(f.Items, cmp.Or(s.boss, f.Boss))
 	// A tmux boss opened under the name after the move starts afresh: the marker is its earlier session's
 	if f.MovedTo != "" && s.created != 0 && s.created >= f.MovedAt {
 		return file{}, nil
@@ -1695,7 +1709,7 @@ func (s Store) write(f file) error {
 }
 
 // ParseUntil reads an --until time in now's location: "15:30" today, "2026-11-16" the end of that day,
-// "2026-11-16 10:00". A time not after now is an error: its item would tick at once.
+// "2026-11-16 10:00". A time not after now is an error: its item would tick, or be overdue, at once.
 func ParseUntil(s string, now time.Time) (time.Time, error) {
 	loc := now.Location()
 	t, err := time.ParseInLocation("15:04", s, loc)
@@ -1807,7 +1821,7 @@ func (it Shown) line(now time.Time) string {
 		b.WriteString(" (on " + it.On + ")")
 	}
 	if it.Overdue {
-		b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
+		b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + "; open until ticked, answered or given a new --until)")
 	} else if it.Until != 0 {
 		b.WriteString(" (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
 	}

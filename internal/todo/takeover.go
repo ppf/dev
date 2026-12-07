@@ -398,7 +398,7 @@ func (s Store) takeOver(from Store, now time.Time) (Taken, error) {
 	}
 	// An older dev's item on its own boss's name is the user's (Own): not once another boss has it
 	for i, it := range src.Items {
-		if src.Boss != "" && it.Session == nil && it.On == src.Boss {
+		if Own(it.On, it.Session, cmp.Or(from.boss, src.Boss)) {
 			src.Items[i].On = ""
 		}
 	}

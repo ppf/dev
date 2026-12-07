@@ -877,7 +877,9 @@ func (m Model) facts(in int, now time.Time) []string {
 		facts = append(facts, [2]string{"until", sidebar.Gold + "overdue since " + wait.Clock(time.Unix(it.Until, 0), now) + reset})
 	} else if it.Until != 0 {
 		label := "ticks itself "
-		if todo.Own(it.On, it.Session, m.it.Boss) {
+		if it.Done {
+			label = ""
+		} else if todo.Own(it.On, it.Session, m.it.Boss) {
 			label = "overdue at "
 		}
 		facts = append(facts, [2]string{"until", label + wait.Clock(time.Unix(it.Until, 0), now)})

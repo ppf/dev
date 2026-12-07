@@ -393,7 +393,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 	cmd.Flags().StringVar(&it.Ends, "ends", "", "dev ticks it by itself once its own state shows it over, and tells the boss: restart:<version> once every running coordinator (the manager, each dev boss) started fresh on that dev version or later (a /clear or resume isn't one); test:<version> once a test:<newer version> item is on this list (the tick names it)")
 	cmd.Flags().StringArrayVar(&it.Context, "context", nil, "a line of context under the item, in order (with --replaces, replaces its context)")
 	cmd.Flags().StringVar(&it.Details, "details", "", detailsHelp)
-	cmd.Flags().IntVar(&replaces, "replaces", 0, "put it in place of open item n, keeping n's number, place and the text, --on, --link, --until, --done-on, --ends, --context, --details, --part-of not given, and its doing line unless --on changes")
+	cmd.Flags().IntVar(&replaces, "replaces", 0, "put it in place of open item n, keeping n's number, place and the text, --on, --link, --until, --done-on, --ends, --context, --details, --part-of not given (a passed --until goes when another one gets it), and its doing line unless --on changes")
 	cmd.Flags().BoolVar(&it.NoDetails, "no-details", false, "an item the user does that needs no details, kept on it (never marked or counted as missing them) while the user does it without details (--details, --on or --waiting-for drop it); a waiting item still warns: without it or that mark, one the user does with none (none given, none kept by --replaces) is refused")
 	cmd.Flags().BoolVar(&it.Quiet, "quiet", false, quietHelp)
 	cmd.Flags().IntVar(&it.PartOf, "part-of", 0, "the other half of a task split between two assignees: open item n, not linked yet; both show the link until one leaves the list")

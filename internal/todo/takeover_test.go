@@ -883,9 +883,10 @@ func TestTakeOverDoneNoteEviction(t *testing.T) {
 	}
 }
 
-// An overdue item stays open and overdue on the list that takes it, moved or merged, and its boss isn't told twice.
+// An overdue item stays overdue on the list that takes it, moved or merged, and is told once, before or after.
 func TestTakeOverOverdue(t *testing.T) {
-	for _, merged := range []bool{false, true} {
+	for _, c := range []struct{ merged, told bool }{{false, true}, {true, true}, {false, false}, {true, false}} {
+		merged := c.merged
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
 		now := time.Unix(1_800_000_000, 0)
 		from, to := tmuxStore(t, "boss-a"), deskStore(t, "local_bbbbbbbb")
@@ -898,8 +899,12 @@ func TestTakeOverOverdue(t *testing.T) {
 		if _, err := from.Add(Item{Text: "mail", Until: due.Unix()}, now); err != nil {
 			t.Fatal(err)
 		}
-		if got := nudges(t, from, due); len(got) != 1 {
-			t.Fatalf("merged %v: told %q before the take-over", merged, got)
+		want := 1
+		if c.told {
+			want = 0
+			if got := nudges(t, from, due); len(got) != 1 {
+				t.Fatalf("merged %v: told %q before the take-over", merged, got)
+			}
 		}
 		later := due.Add(time.Hour)
 		if _, err := to.TakeOver(from, later); err != nil {
@@ -910,8 +915,31 @@ func TestTakeOverOverdue(t *testing.T) {
 		if it.Text != "mail" || it.Done || !it.Overdue || it.Until != due.Unix() {
 			t.Errorf("merged %v: taken as %+v", merged, it)
 		}
-		if got := nudges(t, to, later); len(got) != 0 {
-			t.Errorf("merged %v: told again %q", merged, got)
+		if got := nudges(t, to, later); len(got) != want {
+			t.Errorf("%+v: told %q after the take-over, want %d", c, got, want)
 		}
+		if got := nudges(t, to, later); len(got) != 0 {
+			t.Errorf("%+v: told again %q", c, got)
+		}
+	}
+}
+
+// An older dev's item on its boss's own name is the user's: overdue, not ticked by a take-over.
+func TestTakeOverOverdueOwnName(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	now := time.Unix(1_800_000_000, 0)
+	from, to := tmuxStore(t, "boss-a"), deskStore(t, "local_bbbbbbbb")
+	if _, err := from.Add(Item{Text: "mail", On: "Boss-A", Until: now.Unix() + 60}, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Hour)
+	if l := read(t, Store{path: from.path}, later); len(l.Items) != 1 || !l.Items[0].Overdue {
+		t.Errorf("read without the boss's name: %+v", l.Items)
+	}
+	if _, err := to.TakeOver(from, later); err != nil {
+		t.Fatal(err)
+	}
+	if l := read(t, to, later); len(l.Items) != 1 || l.Items[0].On != "" || !l.Items[0].Overdue {
+		t.Errorf("taken over: %+v", l.Items)
 	}
 }

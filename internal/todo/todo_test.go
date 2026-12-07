@@ -1687,3 +1687,49 @@ func TestOlderDevList(t *testing.T) {
 		t.Errorf("created %d, want the older list's added time", it.Created)
 	}
 }
+
+// Expire stores an older dev's list anew, once, so that dev doesn't tick the user's item.
+func TestExpireStoresPlainUntil(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1_800_000_000, 0)
+	due := now.Unix() - 60
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, fmt.Appendf(nil, `{"items":[{"id":1,"text":"mail","until":%d,"added":%d}],"updated":5,"next":2}`, due, due-60), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var before os.FileInfo
+	for range 2 {
+		if n, err := s.Expire(now, nil); n != 0 || err != nil {
+			t.Fatalf("Expire = %d, %v", n, err)
+		}
+		if f := rawFile(t, s); f.Items[0].Until != due+keptOpen || f.Items[0].Done != 0 || f.Updated != 5 {
+			t.Errorf("stored %+v", f)
+		}
+		info, err := os.Stat(s.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before != nil && !os.SameFile(before, info) {
+			t.Error("written again")
+		}
+		before = info
+	}
+}
+
+// An item an older dev gave to a worker keeps the stored time: it reads without one, open.
+func TestOlderDevHandsOn(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1_800_000_000, 0)
+	raw := fmt.Sprintf(`{"items":[{"id":1,"text":"mail","on":"w","session":{"id":"w","name":"w"},"until":%d,"added":5}],"next":2}`, now.Unix()-60+keptOpen)
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if l := read(t, s, now); len(l.Items) != 1 || l.Items[0].Done || l.Items[0].Until != 0 {
+		t.Errorf("read: %+v", l.Items)
+	}
+}

@@ -69,7 +69,7 @@ func (s Store) readDone(aside bool) ([]Item, error) {
 		}
 		return nil, nil
 	}
-	loadUntil(items)
+	loadUntil(items, s.boss)
 	return items, nil
 }
 

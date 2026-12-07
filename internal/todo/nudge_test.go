@@ -351,7 +351,7 @@ func TestNudgesMergeOnly(t *testing.T) {
 	if err != nil || len(facts) != 1 {
 		t.Errorf("facts %v (%v), want only the open item's", facts, err)
 	}
-	if _, err := s.Add(Item{Text: "Sync", Until: t0.Add(2*day + time.Hour).Unix()}, t0.Add(2*day)); err != nil {
+	if _, err := s.Add(Item{Text: "Sync", On: Boss, Until: t0.Add(2*day + time.Hour).Unix()}, t0.Add(2*day)); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Clear(t0.Add(3 * day)); err != nil {
