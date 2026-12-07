@@ -170,6 +170,9 @@ func tmuxEnvSocket() (string, error) {
 		return strings.Split(env, ",")[0], nil
 	}
 	dir, err := filepath.EvalSymlinks(cmp.Or(os.Getenv("TMUX_TMPDIR"), "/tmp"))
+	if err != nil { // tmux takes /tmp then
+		dir, err = filepath.EvalSymlinks("/tmp")
+	}
 	if err != nil {
 		return "", err
 	}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,6 +24,7 @@ const pairGuard = "DEV_SERVE_PAIR_IN_POPUP"
 // ackCoded is the ack of a popup that showed a code; any other is why it showed none.
 const ackCoded = "code"
 
+// waitForPair keeps the popup open until Enter and names the device that paired with its code.
 func waitForPair(in io.Reader, out io.Writer, device func() (string, error)) error {
 	if _, err := fmt.Fprintln(out, "Press enter to close…"); err != nil {
 		return err
@@ -144,13 +146,17 @@ func pairPopup(out io.Writer) error {
 	return err
 }
 
+// pairDir is a folder pairPopup made (os.MkdirTemp), also as awaitAck closed it.
+var pairDir = regexp.MustCompile(`^pair-\d+(\.closed)?$`)
+
+// cleanPairDirs removes the folders killed pairPopups left in base before before; a live one's lasts under a minute.
 func cleanPairDirs(base string, before time.Time) error {
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "pair-") {
+		if !entry.IsDir() || !pairDir.MatchString(entry.Name()) {
 			continue
 		}
 		info, err := entry.Info()

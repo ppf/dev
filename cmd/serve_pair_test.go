@@ -101,15 +101,18 @@ func TestServePairPopupAck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, fresh := filepath.Join(base, "pair-old"), filepath.Join(base, "pair-fresh")
-	for _, path := range []string{old, fresh} {
+	old, closed := filepath.Join(base, "pair-1"), filepath.Join(base, "pair-2.closed")
+	fresh, foreign := filepath.Join(base, "pair-3"), filepath.Join(base, "pair-notes")
+	for _, path := range []string{old, closed, fresh, foreign} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	past := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(old, past, past); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{old, closed, foreign} {
+		if err := os.Chtimes(path, past, past); err != nil {
+			t.Fatal(err)
+		}
 	}
 	box, err := inbox.Open("/tmp/tmux-1/default", "$1")
 	if err != nil {
@@ -167,13 +170,12 @@ func TestServePairPopupAck(t *testing.T) {
 			t.Errorf("%s: %q %v, want %q", c.name, out, err, c.want)
 		}
 	}
+	for path, kept := range map[string]bool{old: false, closed: false, fresh: true, foreign: true} {
+		if exists(path) != kept {
+			t.Errorf("%s: kept %v, want %v", filepath.Base(path), !kept, kept)
+		}
+	}
 	// A popup up only after --popup stopped waiting makes no code
-	if _, err := os.Stat(old); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("stale popup directory still present: %v", err)
-	}
-	if _, err := os.Stat(fresh); err != nil {
-		t.Errorf("fresh popup directory: %v", err)
-	}
 	if _, err := openAck(late); err == nil || !strings.Contains(err.Error(), "the manager stopped waiting") {
 		t.Errorf("late popup's ack: %v, want refused", err)
 	}

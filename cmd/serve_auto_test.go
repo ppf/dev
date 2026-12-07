@@ -272,6 +272,51 @@ func TestAutoServeSlowRebind(t *testing.T) {
 	}
 }
 
+// A reload that ends while dev boss waits is no stuck server: no warning
+func TestAutoServeReloadEnds(t *testing.T) {
+	f := &fakeStart{runs: 1, at: autoServeDefault, alive: true, taken: true}
+	var out bytes.Buffer
+	if err := f.starter(t).ensure(&out); err != nil || len(f.spawned) > 0 || out.Len() > 0 {
+		t.Fatalf("err %v, out %q, spawned %q", err, out.String(), f.spawned)
+	}
+}
+
+// One that never listens again is still not replaced
+func TestAutoServeStuckReload(t *testing.T) {
+	f := &fakeStart{runs: -1, alive: true}
+	s := f.starter(t)
+	s.wait = 200 * time.Millisecond
+	if _, err := serve.RecordAddr(s.dir, netip.MustParseAddrPort(autoServeDefault), false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ensure(&bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "not starting another") || len(f.spawned) > 0 {
+		t.Fatalf("err %v, spawned %q", err, f.spawned)
+	}
+}
+
+// A crashed server's record whose pid another process has now must not block the start: with no dev serve alive, nor
+// beside the launchd agent's
+func TestAutoServeReusedPid(t *testing.T) {
+	for _, alive := range []bool{false, true} {
+		if alive && runtime.GOOS != "darwin" {
+			continue // a process's start is read on macOS only
+		}
+		f := &fakeStart{runs: 1, at: autoServeDefault, alive: alive}
+		s := f.starter(t)
+		s.wait = time.Second
+		if _, err := serve.RecordAddr(s.dir, netip.MustParseAddrPort(autoServeDefault), false, ""); err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now().Add(-24 * time.Hour)
+		if err := os.Chtimes(filepath.Join(s.dir, "addr", autoServeDefault+".json"), before, before); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
+			t.Fatalf("alive %v: err %v, spawned %q", alive, err, f.spawned)
+		}
+	}
+}
+
 func TestAutoServeIgnoresDeadRecord(t *testing.T) {
 	f := &fakeStart{runs: 1, at: autoServeDefault, alive: true}
 	s := f.starter(t)
@@ -367,6 +412,25 @@ func TestAutoServeBinaryAgent(t *testing.T) {
 	}
 	if err := s.ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
 		t.Fatalf("binary tailnet agent: err %v, spawned %q", err, f.spawned)
+	}
+}
+
+// The boss's own log is cut too while the launchd agent runs
+func TestAutoServeTrimsBossLog(t *testing.T) {
+	f := &fakeStart{runs: 1, at: autoServeDefault, alive: true}
+	s := f.starter(t)
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(s.dir, "serve-boss.log")
+	if err := os.WriteFile(logPath, bytes.Repeat([]byte("x"), 1<<20+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ensure(&bytes.Buffer{}); err != nil || len(f.spawned) != 1 {
+		t.Fatalf("err %v, spawned %q", err, f.spawned)
+	}
+	if fi, err := os.Stat(logPath); err != nil || fi.Size() > 1<<20 {
+		t.Fatalf("log not cut: %v %v", fi, err)
 	}
 }
 

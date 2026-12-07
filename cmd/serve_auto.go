@@ -150,18 +150,22 @@ func (s *starter) ensure(stderr io.Writer) error {
 		}
 		return nil
 	}
+	// One that runs but doesn't answer (its recorded address gone, hung) would be a second; on loopback only one
+	// that holds the port or has it recorded would
 	alive, err := s.alive(s.dir)
 	if err != nil {
 		return err
 	}
 	taken := alive && !loopback
-	if loopback {
-		taken, err = s.waitLoopback(want, alive, deadline)
-		if err != nil {
+	if alive && loopback {
+		if taken, err = s.waitLoopback(want, deadline); err != nil {
 			return err
 		}
 	}
 	if taken && loopback {
+		if _, err := s.served(s.dir, want, time.Second); err == nil { // its reload ended meanwhile
+			return nil
+		}
 		fmt.Fprintf(stderr, "⚠ dev serve: %s is taken but no dev serve answers there (a hung one, or another program; see %s or %s): not starting another\n", want, logPath, agentLog)
 		return nil
 	} else if taken {
@@ -189,10 +193,8 @@ func (s *starter) ensure(stderr io.Writer) error {
 	if wantErr == nil && want.Port() == 0 {
 		return errors.New("DEV_SERVE_ADDR: port 0 picks a new port each start, so each dev boss would start another: give one")
 	}
-	if !alive {
-		if err := trimServeLog(logPath); err != nil {
-			return err
-		}
+	if err := trimServeLog(logPath); err != nil {
+		return err
 	}
 	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -237,7 +239,7 @@ func (s *starter) ensure(stderr io.Writer) error {
 	ended := false
 	for time.Now().Before(deadline) {
 		// After an exit too: a second dev boss's dev serve may have taken the port first
-		live, err := s.served(s.dir, want, min(300*time.Millisecond, time.Until(deadline)))
+		live, err := s.served(s.dir, want, 300*time.Millisecond)
 		i := slices.IndexFunc(live, func(r serve.Running) bool { return addr == "" || r.Addr == want })
 		if err == nil && i >= 0 {
 			if !ended {
@@ -269,25 +271,29 @@ func (s *starter) ensure(stderr io.Writer) error {
 	return nil
 }
 
-func (s *starter) waitLoopback(want netip.AddrPort, alive bool, deadline time.Time) (bool, error) {
+// waitLoopback is whether something listens on want, once a dev serve starting (s.settle) or reloading there (until
+// deadline: its record stays) had time to; an error when the reloading one still doesn't.
+func (s *starter) waitLoopback(want netip.AddrPort, deadline time.Time) (bool, error) {
 	settle := time.Now().Add(s.settle)
 	for ; ; time.Sleep(50 * time.Millisecond) {
 		recorded, err := serve.RecordedAlive(s.dir, want)
-		if err != nil || !recorded && !alive {
+		if err != nil {
 			return false, err
 		}
 		if s.taken(want) {
 			return true, nil
 		}
-		if recorded && !time.Now().Before(deadline) {
+		switch now := time.Now(); {
+		case now.Before(settle) || recorded && now.Before(deadline):
+		case recorded:
 			return false, fmt.Errorf("a live dev serve still has %s recorded but is not listening: not starting another", want)
-		}
-		if !recorded && (!time.Now().Before(settle) || !time.Now().Before(deadline)) {
+		default:
 			return false, nil
 		}
 	}
 }
 
+// trimServeLog empties a log over 1 MB; its writers (launchd, dev boss) append, so a live one goes on at its start.
 func trimServeLog(path string) error {
 	fi, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {

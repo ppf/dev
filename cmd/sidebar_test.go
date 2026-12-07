@@ -88,3 +88,23 @@ func TestBoardURLsBySocket(t *testing.T) {
 		}
 	}
 }
+
+// As tmux resolves its socket, also with a TMUX_TMPDIR that is gone
+func TestTmuxEnvSocket(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks("/tmp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byUser := filepath.Join(tmp, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+	for _, tt := range []struct{ tmux, dir, want string }{
+		{"/x/sock,1,0", "", "/x/sock"},
+		{"", "", byUser},
+		{"", filepath.Join(t.TempDir(), "gone"), byUser},
+	} {
+		t.Setenv("TMUX", tt.tmux)
+		t.Setenv("TMUX_TMPDIR", tt.dir)
+		if got, err := tmuxEnvSocket(); err != nil || got != tt.want {
+			t.Errorf("%+v: got %q %v", tt, got, err)
+		}
+	}
+}

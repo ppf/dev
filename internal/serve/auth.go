@@ -25,6 +25,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/ppf/dev/internal/desktop"
 )
 
 const (
@@ -117,18 +119,14 @@ func newScopedCode(dir string, scopes []string, now time.Time, track bool) (stri
 	if err := writeFile(dir, codeFile, p); err != nil {
 		return "", nil, err
 	}
-	var device func() (string, error)
-	if track {
-		id := p.Salt
-		device = func() (string, error) {
-			sessions, err := readSessions(dir)
-			for _, s := range sessions {
-				if s.PairID == id {
-					return s.Device, nil
-				}
+	device := func() (string, error) {
+		sessions, err := readSessions(dir)
+		for _, s := range sessions {
+			if s.PairID == p.Salt {
+				return s.Device, nil
 			}
-			return "", err
 		}
+		return "", err
 	}
 	return code[:4] + " " + code[4:], device, nil
 }
@@ -201,14 +199,27 @@ type addrRecord struct {
 	Socket string `json:"socket,omitempty"`
 }
 
-// RecordedAlive checks whether a live process recorded ap, even while its listener is closed for reload.
+// RecordedAlive is whether the process that recorded ap still runs, also while its listener is closed for a reload; a
+// pid reused after a crash started later than the record was written.
 func RecordedAlive(dir string, ap netip.AddrPort) (bool, error) {
 	var r addrRecord
-	err := readFile(filepath.Join(dir, addrDir), ap.String()+".json", &r)
+	recs, name := filepath.Join(dir, addrDir), ap.String()+".json"
+	err := readFile(recs, name, &r)
 	if unreadable(err) {
 		return false, nil
 	}
-	return r.Addr == ap.String() && r.Pid > 0 && !gone(r.Pid), err
+	if err != nil || r.Addr != ap.String() || r.Pid <= 0 || gone(r.Pid) {
+		return false, err
+	}
+	fi, err := os.Stat(filepath.Join(recs, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	started, ok := desktop.ProcStart(r.Pid)
+	return !ok || !started.After(fi.ModTime()), nil
 }
 
 // recordNames is the records in recs, not writeFile's temp files.

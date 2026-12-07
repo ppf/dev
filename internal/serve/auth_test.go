@@ -261,6 +261,39 @@ func TestUnpair(t *testing.T) {
 	}
 }
 
+// A tracked code's lookup names only the device that used that code
+func TestTrackedCode(t *testing.T) {
+	dir := t.TempDir()
+	pair := func(code, device string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(fmt.Sprintf(`{"code":%q,"device":%q}`, code, device)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		(&Auth{Dir: dir, Now: time.Now}).Pair(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pair %s: %d %s", device, rec.Code, rec.Body)
+		}
+	}
+	voided, first, err := NewTrackedCode(dir, nil, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, second, err := NewTrackedCode(dir, nil, time.Now()) // voids the first
+	if err != nil || code == voided {
+		t.Fatal(code, err)
+	}
+	pair(code, "tablet")
+	if code, err = NewCode(dir, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	pair(code, "phone")
+	for want, device := range map[string]func() (string, error){"": first, "tablet": second} {
+		if got, err := device(); err != nil || got != want {
+			t.Errorf("got %q %v, want %q", got, err, want)
+		}
+	}
+}
+
 func TestServed(t *testing.T) {
 	local := func(netip.Addr) bool { return true }
 	health := func(w http.ResponseWriter, body string, code int) { w.WriteHeader(code); _, _ = w.Write([]byte(body)) }
