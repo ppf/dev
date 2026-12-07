@@ -134,8 +134,7 @@ function mdSettle(nodes) {
   return out;
 }
 
-// mdCloseMarks pairs the marks of close with the nearest opening ones that fit, as CommonMark does: out holds the nodes so far,
-// stack the open marks in it, floor how far down the stack a search for such marks found none.
+// mdCloseMarks pairs close with the nearest open marks that fit, as CommonMark does. floor: up to where a search for such marks found none.
 function mdCloseMarks(close, out, stack, floor, lastSpace) {
   const key = [close.ch, close.both, close.len === 1, close.len % 3, close.slashBefore, close.slashAfter].join();
   while (close.count > (close.ch === '~' ? 1 : 0)) {

@@ -421,6 +421,8 @@ for (const [md, want] of [
   ['**/a/** b** c', '<strong>/a/** b</strong> c'],
   ['*"**:*,', '<em>"**:</em>,'],
   ['__._*_', '__._*_'],
+  ['a )_b-__.__', 'a )<em>b-__.</em>_'],
+  ['a **.a*_****', 'a <strong>.a*_</strong>**'],
   // An emoji is a symbol
   ['✅_done_ and 🚨**"x"** now', '✅<em>done</em> and 🚨<strong>"x"</strong> now'],
   ['**Uwaga!**🚨 x', '<strong>Uwaga!</strong>🚨 x'],
@@ -430,6 +432,8 @@ for (const [md, want] of [
   ['*a src/*/x b* c', '<em>a src/*/x b</em> c'],
   ['*a*/*b* and x*/*c*', '<em>a</em>/<em>b</em> and x*/*c*'],
   ['a/**"b"** a/**(c)** a/**_d_**', 'a/<strong>"b"</strong> a/<strong>(c)</strong> a/<strong><em>d</em></strong>'],
+  ['a/**' + BT + 'b' + BT + '** a/**[c]**', 'a/<strong><code>b</code></strong> a/<strong>[c]</strong>'],
+  ['__-v__ and __dev-__, *.go* and *-v*', '<strong>-v</strong> and <strong>dev-</strong>, *.go* and *-v*'],
   // Strikethrough
   ['~5 to 6~~ x, from ~~ a~~ b', '~5 to 6~~ x, from ~~ a~~ b'],
   ['~~x ~~y~~~ z', '~~x <del>y</del>~ z'],
