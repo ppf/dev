@@ -187,7 +187,7 @@ type Limit struct {
 type PoolLimits struct {
 	Pool string `json:"pool"`
 	Name string `json:"name"`
-	// Out: dev counts the pool as out by OutSource's word of OutAt, until OutUntil when the reset is known
+	// Out: a window is out or dev counts the pool as out, by OutSource's word of OutAt, until OutUntil when the reset is known
 	Out       bool       `json:"out"`
 	OutUntil  *time.Time `json:"out_until,omitempty"`
 	OutAt     time.Time  `json:"out_at,omitzero"`
@@ -218,11 +218,17 @@ func (q *QuotaSnapshot) Limits(minPct float64, now time.Time) []PoolLimits {
 			if !pq.ResetUnknown {
 				l.OutUntil = pq.ResetAt
 			}
-			// It is back once every window that is out has reset
-			for _, w := range []Limit{l.FiveHour, l.Week} {
-				if w.State == LimitOut && w.ResetAt != nil && (l.OutUntil == nil || w.ResetAt.After(*l.OutUntil)) {
-					l.OutUntil = w.ResetAt
-				}
+		}
+		// It is back once every window that is out has reset
+		for _, w := range []Limit{l.FiveHour, l.Week} {
+			if w.State != LimitOut {
+				continue
+			}
+			if !l.Out {
+				l.Out, l.OutAt, l.OutSource = true, *w.At, w.Source
+			}
+			if w.ResetAt != nil && (l.OutUntil == nil || w.ResetAt.After(*l.OutUntil)) {
+				l.OutUntil = w.ResetAt
 			}
 		}
 		all = append(all, l)

@@ -39,6 +39,7 @@ const (
 	// The errors themselves may hold account data, and the page shows these
 	agyFailed   = "agy usage failed"
 	agyPartly   = "agy usage not fully read"
+	agyUnread   = "agy usage's output can't be read"
 	codexFailed = "Codex didn't give its limits"
 )
 
@@ -209,24 +210,33 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	}
 	gem, cl, err := ParseAgyUsage(string(out))
 	gem, cl = gem.stamped(now), cl.stamped(now)
-	for pool, q := range map[string]PoolQuota{"agy-gemini": gem, "agy-claude": cl} {
+	cached := map[string]PoolQuota{"agy-gemini": gem, "agy-claude": cl}
+	for pool, q := range cached {
 		if !q.Known {
+			old := last.Pools[pool]
+			old.Error = agyUnread
+			cached[pool] = old
+			if shown, ok := snap.Pools[pool]; ok {
+				shown.Error = agyUnread
+				snap.Pools[pool] = shown
+			}
 			continue
 		}
 		if q.FiveHour == nil || q.Week == nil {
 			old := last.Pools[pool]
 			q.FiveHour, q.Week, q.Error = cmp.Or(q.FiveHour, old.FiveHour), cmp.Or(q.Week, old.Week), agyPartly
 		}
-		snap.Pools[pool] = q
+		snap.Pools[pool], cached[pool] = q, q
 	}
-	if err == nil && cachePath != "" {
-		_ = writeQuotaCache(cachePath, &QuotaSnapshot{
-			FetchedAt: now,
-			Pools: map[string]PoolQuota{
-				"agy-gemini": gem,
-				"agy-claude": cl,
-			},
-		})
+	if err != nil {
+		// Not Known: for show only, as picks ask agy again
+		for pool, q := range cached {
+			cached[pool] = PoolQuota{Source: q.Source, At: q.At, FiveHour: q.FiveHour, Week: q.Week, Error: q.Error}
+		}
+	}
+	// A partial answer doesn't replace one picks still go by, which another dev may have got meanwhile
+	if cachePath != "" && (err == nil || (gem.Known || cl.Known) && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
+		_ = writeQuotaCache(cachePath, &QuotaSnapshot{FetchedAt: now, Pools: cached})
 	}
 	return err
 }
@@ -277,10 +287,15 @@ func (q *QuotaSnapshot) fresh(now time.Time, windows bool, pools ...string) bool
 
 // sinceHit is a cached q's pool, or hit, the limit a session hit at, when that is newer and still counts.
 func (q *QuotaSnapshot) sinceHit(pool string, at time.Time, hit PoolQuota) PoolQuota {
-	if hit.Known && at.After(q.FetchedAt) {
-		return hit.showing(q.Pools[pool])
+	last := q.Pools[pool]
+	read := last.At // a partly read agy leaves a pool older than the snapshot, or never read
+	if last.Known {
+		read = cmp.Or(read, q.FetchedAt) // a dev before At wrote it
 	}
-	return q.Pools[pool]
+	if hit.Known && at.After(read) {
+		return hit.showing(last)
+	}
+	return last
 }
 
 func writeQuotaCache(path string, snap *QuotaSnapshot) error { return writeState(path, snap) }

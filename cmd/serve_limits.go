@@ -39,7 +39,7 @@ func (p *pageLimits) limits() ([]selector.PoolLimits, error) {
 	defer p.mu.Unlock()
 	if p.last != nil {
 		for pool, q := range p.last.Pools {
-			// The cache lacks what failed or was only partly read; it is ahead with another dev's figures or a limit hit since.
+			// The cache lacks why a read failed, and what could not be written; it is ahead with another dev's figures or a limit hit since.
 			// Claude's is read anew each time
 			if pool != "claude" && !snap.Pools[pool].At.After(p.last.FetchedAt) {
 				snap.Pools[pool] = q

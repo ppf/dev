@@ -302,7 +302,7 @@ code, pre { font-family: var(--f-mono); }
   font-size: 12.5px;
 }
 .limits summary::-webkit-details-marker { display: none; }
-.limits summary::after { content: "Details"; margin-left: auto; }
+.limits summary::after { content: "Details"; flex: none; margin-left: auto; }
 .limits[open] summary::after { content: "Close"; }
 .limits summary:hover::after { color: var(--ink); }
 .limits-line { display: flex; flex-wrap: wrap; gap: 2px 18px; }
@@ -787,7 +787,7 @@ code, pre { font-family: var(--f-mono); }
   .crumb-path strong { font-size: 16px; font-weight: 650; }
   .crumb-board, .crumb-chip, .crumb-toggle { min-height: 36px; display: inline-flex; align-items: center; }
   .limits { padding: 0 14px; }
-  .limits summary { min-height: 56px; font-size: 13px; }
+  .limits summary { min-height: 56px; padding: 6px 0; font-size: 13px; }
   .limits-line { display: grid; grid-template-columns: auto auto; }
   .limits-table { font-size: 13px; }
   .scroll-lane { padding: 14px 14px 16px; }

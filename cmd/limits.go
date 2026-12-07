@@ -38,10 +38,8 @@ figure it gave before stays until its reset).`,
 				return err
 			}
 			r.Windows = true
-			snap, err := selector.ReadQuota(cmd.Context(), r)
-			if err != nil {
-				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy's limits not fully read: %v\n", err)
-			}
+			// Each pool's Error says what failed; the error itself may hold account data
+			snap, _ := selector.ReadQuota(cmd.Context(), r)
 			now := time.Now()
 			limits := snap.Limits(r.MinRemainingPct, now)
 			if asJSON {

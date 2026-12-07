@@ -402,8 +402,8 @@ func TestLimitHitWithoutReset(t *testing.T) {
 	if err := RecordClaudeLimits(dir, claudeStatus(100, five, 54, now.Add(80*time.Hour)), now); err != nil {
 		t.Fatal(err)
 	}
-	if l := cachedLimits(t, dir, now.Add(time.Minute))["claude"]; l.OutUntil == nil || !l.OutUntil.Equal(five) {
-		t.Errorf("Claude after a hit, its 5 hours used up = %+v; want out until %v", l, five)
+	if l := cachedLimits(t, dir, now.Add(time.Minute))["claude"]; l.OutUntil == nil || !l.OutUntil.Equal(five) || l.OutSource != SourceLimitHit {
+		t.Errorf("Claude after a hit, its 5 hours used up = %+v; want out by the hit until %v", l, five)
 	}
 }
 
@@ -517,6 +517,80 @@ func TestAgyPartlyRead(t *testing.T) {
 	if left, _ := snap.Remaining("agy-gemini", later); left != 96 {
 		t.Errorf("a pick's figure = %v, want the one read, 96", left)
 	}
+
+	if got := cachedLimits(t, dir, later)["agy-gemini"].Error; got != agyPartly {
+		t.Errorf("page: Error = %q, want %q", got, agyPartly)
+	}
+
+	// What was read stays when agy then fails, and is no figure for a pick
+	asked := false
+	last := later.Add(time.Minute)
+	snap, _ = ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: last,
+		RunAgy: func(context.Context) ([]byte, error) { asked = true; return nil, errors.New("offline") }})
+	limits = snap.Limits(0, last)
+	wantLimit(t, "Gemini 5h, agy then failing", limits[2].FiveHour, LimitOK, 96, later)
+	wantLimit(t, "Gemini week, agy then failing", limits[2].Week, LimitOK, 40, now)
+	wantLimit(t, "Claude/GPT week, agy then failing", limits[3].Week, LimitOK, 50, later)
+	if _, known := snap.Remaining("agy-claude", last); known || !asked {
+		t.Errorf("asked %v, known %v; want agy asked again and no figure for a pick", asked, known)
+	}
+}
+
+// A read without one pool keeps that pool's older figures, and a limit hit since those.
+func TestAgyPoolMissing(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	dir, now := filepath.Join(state, "dev"), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	const gemini, claude = "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n",
+		"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"
+	read := func(at time.Time, out string) {
+		_, _ = ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at,
+			RunAgy: func(context.Context) ([]byte, error) { return []byte(out), nil }})
+	}
+	if err := Log(Entry{Event: "rate_limit", Session: "w", Agent: "agy", Model: "claude-opus-5-5-medium", Time: now.Add(-2 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	read(now.Add(-time.Minute), gemini)
+	if l := cachedLimits(t, dir, now)["agy-claude"]; !l.Out {
+		t.Errorf("Claude/GPT, never read = %+v; want the hit to count", l)
+	}
+
+	read(now, gemini+claude)
+	if err := Log(Entry{Event: "rate_limit", Session: "w", Agent: "agy", Model: "claude-opus-5-5-medium", Time: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(10 * time.Minute)
+	read(later, gemini)
+	read(later.Add(time.Second), "a new format")
+	l := cachedLimits(t, dir, later)
+	wantLimit(t, "Gemini week", l["agy-gemini"].Week, LimitOK, 80, later)
+	wantLimit(t, "Claude/GPT week, not read", l["agy-claude"].Week, LimitOK, 50, now)
+	if !l["agy-claude"].Out || l["agy-gemini"].Out {
+		t.Errorf("out: Claude/GPT %v, Gemini %v; want the hit to count", l["agy-claude"].Out, l["agy-gemini"].Out)
+	}
+	snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: later,
+		RunAgy: func(context.Context) ([]byte, error) { return []byte("a new format"), nil }})
+	for _, pool := range []string{"agy-gemini", "agy-claude"} {
+		if got := snap.Pools[pool].Error; err == nil || got != agyUnread {
+			t.Errorf("%s: Error = %q, %v; want %q", pool, got, err, agyUnread)
+		}
+	}
+}
+
+// Another dev is fully answered while this one is partly: picks keep its figures.
+func TestAgyPartlyReadBesideFull(t *testing.T) {
+	dir, now := t.TempDir(), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	path := filepath.Join(dir, quotaCacheFile)
+	full := PoolQuota{Known: true, RemainingPct: 5, At: now}
+	_, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: now, RunAgy: func(context.Context) ([]byte, error) {
+		if err := writeQuotaCache(path, &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": full, "agy-claude": full}}); err != nil {
+			t.Error(err)
+		}
+		return []byte("Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\n"), nil
+	}})
+	if left, known := readQuotaCache(path).Remaining("agy-gemini", now); err == nil || !known || left != 5 {
+		t.Errorf("cached = %v, %v (err %v); want the full answer's 5", left, known, err)
+	}
 }
 
 // Codex refusing all use with quota left in its windows names no reset.
@@ -542,6 +616,10 @@ func TestCodexBlocked(t *testing.T) {
 	}
 	if l := cachedLimits(t, dir, later)["codex"]; !l.Out || l.OutUntil == nil || !l.OutUntil.Equal(now.Add(50*time.Hour)) {
 		t.Errorf("Codex with both windows out = %+v; want out until the week's reset", l)
+	}
+	// Picks take the pool as full once the 5 hours reset; the week is still out
+	if l := cachedLimits(t, dir, now.Add(2*time.Hour))["codex"]; !l.Out || l.OutUntil == nil || !l.OutUntil.Equal(now.Add(50*time.Hour)) || !l.OutAt.Equal(later) || l.OutSource != SourceCodex {
+		t.Errorf("Codex with the week out = %+v; want out until its reset", l)
 	}
 }
 

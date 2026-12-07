@@ -33,9 +33,9 @@ func TestInstallAgent(t *testing.T) {
 }
 
 func TestLaunchEnv(t *testing.T) {
-	set := map[string]string{"PATH": "/opt/homebrew/bin:/bin", "XDG_STATE_HOME": "/s", "HOME": "/h"}
+	set := map[string]string{"PATH": "/opt/homebrew/bin:/bin", "XDG_STATE_HOME": "/s", "CODEX_HOME": "/c", "HOME": "/h"}
 	env := launchEnv(func(k string) string { return set[k] })
-	if len(env) != 2 || env["PATH"] != "/opt/homebrew/bin:/bin" || env["XDG_STATE_HOME"] != "/s" {
+	if len(env) != 3 || env["CODEX_HOME"] != "/c" || env["PATH"] != "/opt/homebrew/bin:/bin" || env["XDG_STATE_HOME"] != "/s" {
 		t.Fatalf("got %v", env)
 	}
 }

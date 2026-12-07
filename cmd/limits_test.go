@@ -66,7 +66,7 @@ func TestLimitsCommand(t *testing.T) {
 		t.Fatalf("statusline = %q, %q, %v", out, errOut, err)
 	}
 	out, errOut, err := execute(t, "", "limits")
-	if err != nil || !strings.Contains(out, "46% left") || strings.Count(out, "\n") != 4 || !strings.Contains(errOut, "⚠ agy's limits not fully read") {
+	if err != nil || !strings.Contains(out, "46% left") || strings.Count(out, "\n") != 4 || strings.Count(out, "⚠ agy usage failed: not found on PATH") != 2 || errOut != "" {
 		t.Errorf("limits = %q, %q, %v; want four lines, Claude's week at 46%%, and agy's failure", out, errOut, err)
 	}
 	out, _, err = execute(t, "", "limits", "--json")
@@ -79,6 +79,23 @@ func TestLimitsCommand(t *testing.T) {
 	}
 	if c := pools[1]; c.FiveHour.State != selector.LimitUnknown || c.Error == "" {
 		t.Errorf("Codex = %+v; want unknown and why", c)
+	}
+}
+
+// What agy itself says as it fails may hold account data.
+func TestLimitsCommandHidesAgyStderr(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("PATH", bin)
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\necho me@example.com >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"limits"}, {"limits", "--json"}} {
+		out, errOut, err := execute(t, "", args...)
+		if err != nil || strings.Count(out, "agy usage failed") != 2 || strings.Contains(out+errOut, "example.com") {
+			t.Errorf("%v = %q, %q, %v; want agy's failure without its words", args, out, errOut, err)
+		}
 	}
 }
 

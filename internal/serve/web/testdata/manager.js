@@ -169,7 +169,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     { name: 'Past', out: false, five_hour: win('reset', undefined, soon), week: none },
     { name: 'Blocked', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0), week: win('ok', 54, far) },
     { name: 'Other', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: none, week: win('ok', 54, far) },
-    { name: 'Own', out: false, five_hour: win('out', 0, soon), week: win('out', 0, far) },
+    { name: 'Own', out: true, out_until: far, five_hour: win('out', 0, soon), week: win('out', 0, far) },
   ];
   await run('fetchLimits()');
   const line = els['limits-line'].children.map(textOf), rows = els['limits-rows'].children;
