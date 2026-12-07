@@ -3,7 +3,9 @@
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
 
 function node() {
-  const n = { children: [], dataset: {}, style: { setProperty(k, v) { this[k] = v; } }, hidden: false, inert: false, scrollTop: 0, className: '', textContent: '',
+  let className = '';
+  const n = { children: [], dataset: {}, style: { setProperty(k, v) { this[k] = v; } }, hidden: false, inert: false, scrollTop: 0, textContent: '',
+    get className() { return className; }, set className(v) { className = String(v); },
     classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, contains(c) { return this.set.has(c); } },
     attrs: {}, setAttribute(k, v) { n.attrs[k] = v; }, getAttribute() { return null; }, on: {}, addEventListener(k, f) { n.on[k] = f; }, focus() {},
     contains() { return false; }, append(...k) { for (const c of k) if (typeof c === 'object') c.parent = n; n.children.push(...k); },
@@ -228,6 +230,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   tag = 'D2';
   const moving = run("move(find('boss-a', 1), 'progress')");
   check('a drop shows the card in its target, pending: ' + laneOf(1), laneOf(1) === 'progress' && /\bmoving\b/.test(cardFor(1).className) && run("state.moves['boss-a/1'].to") === 'progress');
+  check('a pending move shows the target column in the sheet header', textOf(run("item('boss-a', 1)[0]")).includes('In progress'));
   await moving;
   await settle();
   check('a drop on In progress sends what I\'m on it sends: ' + JSON.stringify(posts), posts.length === 1 && posts[0][0] === '/v1/doing'
@@ -402,6 +405,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a worker gone: no Status row, its live block names it: ' + JSON.stringify(goneRows), !('Status' in goneRows) && textOf(run("liveBlock(find('boss-a', 7))")).includes('dev-x'));
   const closedPlain = await rowsOf('boss-shed', [{ id: 8, text: 'Plain', status: 'boss closed', column: 'todo', assignee: { kind: 'boss', name: 'boss-shed' }, check: { kind: 'boss closed' } }], true);
   check('closed boss, no wait: ' + JSON.stringify(closedPlain), !('Status' in closedPlain) && closedPlain.On === 'boss-shed' && closedPlain.List === 'boss-shed (closed)' && !('Check' in closedPlain) && !('Follows up' in closedPlain));
+  check('closed list: the sheet header shows the column alone', textOf(run("item('boss-shed', 8)[0]")).endsWith('#8 ·To do×'));
   const closedLinked = await rowsOf('boss-shed', [{ id: 11, text: 'Linked', status: 'boss closed', status_on: 'dev-x', on: 'dev-x', column: 'todo', session: { name: 'dev-x' }, assignee: { kind: 'boss', name: 'boss-shed' } }], true);
   check('closed boss, linked to a worker: no Status row, its live block names it: ' + JSON.stringify(closedLinked), !('Status' in closedLinked) && textOf(run("liveBlock(find('boss-shed', 11))")).includes('dev-x'));
   const stillWaiting = await rowsOf('boss-vitay', [person({ status: 'blocked', status_on: 'boss-vitay' })], false);
@@ -506,6 +510,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const reopenBtns = nodes => nodes.flatMap(n => walk(n, c => c.tag === 'button' && c.children[0] === 'Reopen'));
   const draft = 'Draft ready, not sent\n\nHallo Frau Weber,\nanbei die Rechnung.\n\n- attach the PDF\n  - the March one\n- cc Jana';
   let s = await sheetOf([{ boss: 'boss-a', items: [{ id: 1, text: 'Send the reminder', status: 'yours', column: 'todo', assignee: { kind: 'you' }, details: draft, context: ['template: Mahnung 2'] }] }], "item('boss-a', 1)");
+  check('your item: the sheet header shows the column and the facts say On you', textOf(s[0]).endsWith('#1 ·To do×') && textOf(cls(/^facts$/)(s)[0]).includes('Onyou'));
   const det = cls(/^details$/)(s)[0];
   check('To do: details under the title, before the context', !!det && s.indexOf(det) < s.findIndex(n => n.className === 'context') && !cls(/^live\b/)(s).length);
   check('details: the draft\'s state the first line, its own paragraph', textOf(det.children[0]) === 'Draft ready, not sent' && det.children[0].tag === 'p');
@@ -527,6 +532,13 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('live block: state, how long, now, last note with its kind, PR and check', /dev-xworkingon it 42m/.test(lvText) && /Nowgo test/.test(lvText) && /Lastfinished: PR #285 open/.test(lvText)
     && /#285checks failing/.test(lvText) && walk(lv, c => c.tag === 'i')[0]?.children[0] === 'finished');
   check('In progress: Now left out of the facts, the block says it', !Object.keys(Object.fromEntries(walk(s.at(-1), n => n.tag === 'div').map(d => [textOf(d.children[0]), 1]))).includes('Now'));
+  s = await sheetOf([{ boss: 'boss-a', items: [{ ...fixing, check: null, workers_working: 2 }] }], "item('boss-a', 5)");
+  const workingLabelled = nodes => cls(/^st s-working$/)(nodes).some(n => textOf(n) === 'working · 2 workers');
+  check('the sheet header and live block show the worker count in the working colour', workingLabelled([s[0]]) && workingLabelled(cls(/^live$/)(s)));
+  check('the card still shows the worker count in the working colour', workingLabelled(drawnCards()));
+  s = await sheetOf([{ boss: 'boss-a', items: [{ ...fixing, status: 'check', session: null, column: 'review', assignee: { kind: 'boss', name: 'boss-a' } }] }], "item('boss-a', 5)");
+  const checkFacts = Object.fromEntries(walk(cls(/^facts$/)(s)[0], n => n.tag === 'div').map(d => d.children.map(textOf)));
+  check('an unlinked check names its worker when the sheet has no live block', !cls(/^live$/)(s).length && checkFacts.On === 'boss-a' && checkFacts.Worker === 'dev-x');
   s = await sheetOf([{ boss: 'boss-a', items: [{ ...fixing, status: 'blocked' }] }], "item('boss-a', 5)");
   s = await sheetOf([{ boss: 'boss-a', items: [{ ...fixing, status: 'gone', assignee: { kind: 'boss', name: 'boss-a' } }] }], "item('boss-a', 5)");
   check('a gone worker: the block names it, not the boss it went back to', /^dev-xsession gone/.test(textOf(cls(/^live\b/)(s)[0] || {}).replace(/^[A-Z]+/, '')));
@@ -683,6 +695,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const seg = run('board()').flatMap(n => walk(n, c => c.className === 'seg'))[0];
   const segText = (seg?.children || []).map(c => c.className === 'gsep' ? '|' : (c.className ? c.className + ':' : '') + textOf(c));
   check('wide: the group\'s chip, its projects after it: ' + JSON.stringify(segText), JSON.stringify(segText) === JSON.stringify(['All', 'dev', '|', 'shop-agent', 'sp:business', 'sp:platform']));
+  check('a plain project chip has no null class', seg.children[1].className === '');
+  run(`state.board.lists.push({ boss: 'boss-shop-agent', items: [${JSON.stringify(item(4, 'Same name'))}] })`);
+  const sameNamedChips = run('board()').flatMap(n => walk(n, c => ['project:shop-agent', 'project:shop-agent:'].includes(c.attrs?.['data-f'])));
+  check('wide: a group and a project with the same name have distinct chips', JSON.stringify(sameNamedChips.map(textOf)) === JSON.stringify(['shop-agent', 'All of shop-agent']));
+  run('state.board.lists.pop()');
   const groupDot = walk(seg?.children[3], c => c.className === 'pdot')[0];
   check('wide: the group\'s dot in its colour', groupDot?.style['--hl'] === pc.x.light);
   const cart = run('board()').flatMap(n => walk(n, c => /^card\b/.test(c.className || ''))).find(c => /Cart/.test(textOf(c)));

@@ -31,6 +31,14 @@
     {"label": "", "text": "A\n\nB"},
     {"label": "Why", "text": "x"},
     {"label": "", "text": "C\n\nD"}]},
+  {"name": "empty label does not end the sections", "in": "Why: a\n\nDone when:\n\nDue: Fri", "want": [
+    {"label": "Why", "text": "a"},
+    {"label": "", "text": "Done when:"},
+    {"label": "Due", "text": "Fri"}]},
+  {"name": "plain paragraphs separated by Stan stay separate", "in": "intro\n\nStan: sent\n\nafter", "want": [
+    {"label": "Stan", "text": "sent"},
+    {"label": "", "text": "intro"},
+    {"label": "", "text": "after"}]},
   {"name": "repeated label, two rows", "in": "Stan: a\n\nStan: b", "want": [
     {"label": "Stan", "text": "a"},
     {"label": "Stan", "text": "b"}]},

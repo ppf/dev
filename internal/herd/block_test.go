@@ -73,6 +73,14 @@ func TestBlockGroups(t *testing.T) {
 	}
 }
 
+func TestBlockWorkingWithWorkers(t *testing.T) {
+	m := blockBoard(t)
+	m.snap.asks[0].Items[2].WorkersWorking = 2
+	if out := strings.Join(m.render(), "\n"); !strings.Contains(out, sidebar.StatusColours[sidebar.StatusWorking]+"working · 2 workers") {
+		t.Errorf("TO DO row is missing the worker count:\n%s", ansi.Strip(out))
+	}
+}
+
 // ⏎ or a click on Waiting's row opens it under its row, ⏎ again folds it; its rows wait on whom they name.
 func TestBlockFoldWaiting(t *testing.T) {
 	m := blockBoard(t)

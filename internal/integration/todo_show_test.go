@@ -67,6 +67,17 @@ func TestTodoShow(t *testing.T) {
 	})
 }
 
+// The detached server has no client to open a popup on.
+func TestTodoShowWithoutTerminal(t *testing.T) {
+	s := newServer(t, "set -g @dev_restored 1\nset -g @resurrect-dir "+shellQuote(t.TempDir())+"\nset -g @dev_notify off\n",
+		"DEV_PROOF=1", "XDG_STATE_HOME="+filepath.Join(t.TempDir(), "state"))
+	dev := askingBoss(t, s)
+	out, err := dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "todo", "show", "boss-a", "1")
+	if want := "1\t☐\tMerge #148?\toptions: Merge | ships today (Recommended) · Wait\n    - CI green\n"; err != nil || out != want {
+		t.Errorf("show without a terminal = %q, %v, want %q", out, err, want)
+	}
+}
+
 // askingBoss starts boss session boss-a on s, its list holding ask #1 "Merge #148?", and returns dev run against s.
 func askingBoss(t *testing.T, s *server) func(env []string, argv ...string) (string, error) {
 	t.Helper()

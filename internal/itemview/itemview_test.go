@@ -706,3 +706,24 @@ func TestAddedClock(t *testing.T) {
 		}
 	}
 }
+
+func TestAddedClockPreviousYear(t *testing.T) {
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
+	it := ask
+	it.Added = at.Add(-24 * time.Hour).Unix()
+	if v := ansi.Strip(New(it, Actions{}, false).View(Width, 40, at)); !strings.Contains(v, "added   Dec 31 2025 12:00") {
+		t.Errorf("added time is missing its year:\n%s", v)
+	}
+}
+
+func TestWorkingWithWorkers(t *testing.T) {
+	it := Item{Boss: "manager", Shown: todo.Shown{ID: 1, Text: "Prepare release", On: "boss-dev",
+		Session: &todo.Session{ID: "$2", Name: "boss-dev"}, Status: sidebar.StatusWorking, WorkersWorking: 2,
+		Placement: todo.Placement{Column: sidebar.ColumnProgress, Assignee: todo.Assignee{Kind: sidebar.AssigneeWorker, Name: "boss-dev"}}}}
+	v := ansi.Strip(New(it, Actions{}, false).View(Width, 40, now))
+	for _, want := range []string{"working · 2 workers ─", "status  working · 2 workers"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view missing %q:\n%s", want, v)
+		}
+	}
+}

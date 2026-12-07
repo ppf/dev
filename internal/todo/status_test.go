@@ -22,15 +22,15 @@ func TestOwnerOf(t *testing.T) {
 		{Name: "w2", StartedBy: "boss-x"},
 		{Name: "other", StartedBy: sidebar.Starter("$9", "boss-y", true)},
 	}
-	o := OwnerOf(live, "boss-x", true)
+	o := OwnerOf(live, "boss-x", true, WorkerCounts(live))
 	if o.Name != "boss-x" || !o.Closed || o.Unread || len(o.Workers) != 2 || o.Workers[0].Name != "w1" || o.Workers[1].Name != "w2" {
 		t.Errorf("OwnerOf = %+v, want boss-x closed with w1 and w2", o)
 	}
 	// A boss not listed: an open one's workers can't be told, a closed one's needn't be
-	if o := OwnerOf(live, "boss-gone", false); !o.Unread || len(o.Workers) != 0 {
+	if o := OwnerOf(live, "boss-gone", false, nil); !o.Unread || len(o.Workers) != 0 {
 		t.Errorf("OwnerOf(open boss not listed) = %+v, want unread", o)
 	}
-	if o := OwnerOf(nil, "boss-gone", true); o.Unread || !o.Closed {
+	if o := OwnerOf(nil, "boss-gone", true, nil); o.Unread || !o.Closed {
 		t.Errorf("OwnerOf(closed boss) = %+v, want closed, not unread", o)
 	}
 }
@@ -135,7 +135,7 @@ func TestSetStatusBossOnWorkers(t *testing.T) {
 		{ID: 1, On: "boss-dev", Session: &Session{ID: "$2", Name: "boss-dev"}, PRState: PROpen},
 		{ID: 2, On: "boss-ops", Session: &Session{ID: "$4", Name: "boss-ops"}},
 	}}
-	l.SetStatus(OwnerOf(live, "manager", false))
+	l.SetStatus(OwnerOf(live, "manager", false, WorkerCounts(live)))
 	for i, want := range []string{"working boss-dev 1 progress", "idle boss-ops 0 progress"} {
 		it := l.Items[i]
 		if got := fmt.Sprintf("%s %s %d %s", it.Status, it.StatusOn, it.WorkersWorking, it.Column); got != want {
@@ -144,9 +144,32 @@ func TestSetStatusBossOnWorkers(t *testing.T) {
 	}
 	// Its workers rest: idle, the count cleared, back to Review for its open PR
 	live[2].State = agent.Idle
-	l.SetStatus(OwnerOf(live, "manager", false))
+	l.SetStatus(OwnerOf(live, "manager", false, WorkerCounts(live)))
 	if it := l.Items[0]; it.Status != StatusIdle || it.WorkersWorking != 0 || it.Column != sidebar.ColumnReview {
 		t.Errorf("after its workers rest: %s %d %s", it.Status, it.WorkersWorking, it.Column)
+	}
+}
+
+func TestSetStatusSharedWorkerCounts(t *testing.T) {
+	live := []sidebar.Session{
+		{Name: "manager", ID: "$1", Boss: true, Agent: "Claude", State: agent.Idle},
+		{Name: "boss-dev", ID: "$2", Boss: true, StartedBy: "manager", Agent: "Claude", State: agent.Idle},
+		{Name: "boss-sub", ID: "$3", Boss: true, StartedBy: "boss-dev", Agent: "Claude", State: agent.Idle},
+		{Name: "w1", ID: "$4", StartedBy: "boss-sub", Agent: "Claude", State: agent.Working},
+		{Name: "w2", ID: "$5", StartedBy: "boss-sub", Agent: "Claude", State: agent.Working},
+	}
+	counts := WorkerCounts(live)
+	// A second computation would now return different counts.
+	live[3].State, live[4].State = agent.Idle, agent.Idle
+	for _, tt := range []struct{ boss, worker, id string }{
+		{"manager", "boss-dev", "$2"},
+		{"boss-dev", "boss-sub", "$3"},
+	} {
+		l := List{Items: []Shown{{On: tt.worker, Session: &Session{ID: tt.id, Name: tt.worker}}}}
+		l.SetStatus(OwnerOf(live, tt.boss, false, counts))
+		if it := l.Items[0]; it.Status != StatusWorking || it.WorkersWorking != 2 {
+			t.Errorf("%s's list = %s with %d workers, want working with 2", tt.boss, it.Status, it.WorkersWorking)
+		}
 	}
 }
 

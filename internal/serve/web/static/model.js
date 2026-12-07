@@ -16,6 +16,7 @@ const WORKER_WORDS = ['working', 'idle', 'waiting'];
 const wordOf = s => s === 'asks' ? 'asks its boss' : s;
 // workingLabel is a resting boss's working status with its working workers (sidebar.WorkingLabel): "working · 2 workers".
 const workingLabel = n => 'working · ' + n + (n === 1 ? ' worker' : ' workers');
+const itemStatusWord = it => it.status === 'working' && it.workers_working > 0 ? workingLabel(it.workers_working) : wordOf(it.status || 'no status');
 
 // The project is the boss's name without boss-: the board has no project of its own.
 const project = l => l.boss.startsWith('local_') ? 'desktop' : l.boss.replace(/^boss-/, '');
@@ -39,6 +40,7 @@ function projectsOf(xs) {
     if (!out.has(p)) out.set(p, { key: p, label: subLabel(p, g), project: p, group: g });
   }
   const top = c => c.group || c.key, own = c => c.key === groupKey(c.group);
+  for (const c of out.values()) if (own(c) && out.has(c.group)) c.label = 'All of ' + c.group;
   return [...out.values()].sort((a, b) => top(a) < top(b) ? -1 : top(a) > top(b) ? 1
     : !!a.group - !!b.group || own(b) - own(a) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
@@ -93,7 +95,7 @@ function marks(x, now = Date.now()) {
   else if (it.status === 'gone') m.band = ['worker ' + (it.session?.name || it.on) + ' gone', 'soft-red'];
   else m.band = checkBand(it, now);
   if (!it.status) m.word = '?'; // its boss's workers unread
-  else if (it.assignee?.kind === 'worker' && WORKER_WORDS.includes(it.status)) m.word = it.workers_working ? workingLabel(it.workers_working) : it.status;
+  else if (it.assignee?.kind === 'worker' && WORKER_WORDS.includes(it.status)) m.word = itemStatusWord(it);
   if (it.status === 'decide') m.chips.push(['decide', 'red']);
   else if (it.status === 'asks') m.chips.push([wordOf(it.status), 'amber']);
   else if (m.red && !m.band?.[0].includes('needs you') && !it.start_late) m.chips.push(['needs you', 'red']);
@@ -211,19 +213,20 @@ function verdict(x, from, to, managerRuns) {
 // todo.SectionLabels: a details paragraph starting "<Label>:" then a space or line end, with text after it, is a section
 const SECTION_LABELS = ['Stan', 'Po co', 'Gotowe, gdy', 'Termin', 'Rekord', 'Status', 'Why', 'Done when', 'Due', 'Record'];
 
-// sections are details' parts as todo.Sections reads them: { label, text }, labels read until a plain paragraph
-// follows a section, Stan (Status) first, the rest as written, adjacent plain paragraphs (label '') joined back into one.
+// sections mirrors todo.Sections: an unlabelled paragraph after a section ends the sections, an empty label stays plain.
+// Stan (Status) comes first and adjacent plain paragraphs are joined.
 function sections(details) {
   const stan = [], rest = [];
-  let seen = false, plain = false;
+  let seen = false, plain = false, prevPlain = false;
   for (const p of paragraphs(details)) {
-    const [label, text] = plain ? ['', p] : sectionLabel(p);
-    seen = seen || !!label;
+    let [label, text] = plain ? ['', p] : sectionLabel(p);
     plain = plain || seen && !label;
-    const last = rest[rest.length - 1];
+    if (!text) [label, text] = ['', p];
+    seen = seen || !!label;
     if (label === 'Stan' || label === 'Status') stan.push({ label, text });
-    else if (!label && last && !last.label) last.text += '\n\n' + text;
+    else if (!label && prevPlain) rest.at(-1).text += '\n\n' + text;
     else rest.push({ label, text });
+    prevPlain = !label;
   }
   return [...stan, ...rest];
 }
@@ -240,8 +243,7 @@ function sectionLabel(p) {
     if (!p.startsWith(l + ':')) continue;
     const rest = p.slice(l.length + 1);
     if (rest && !/^[ \n]/.test(rest)) continue;
-    const text = rest.replace(/^ */, '').replace(/^\n/, '');
-    if (text) return [l, text];
+    return [l, rest.replace(/^ */, '').replace(/^\n/, '')];
   }
   return ['', p];
 }

@@ -552,6 +552,9 @@ func (m Model) projectName(p string, shown bool) string {
 	}
 	if g, ok := strings.CutSuffix(p, ":"); ok {
 		colour, label = colourOf("", g), g
+		if slices.ContainsFunc(m.lists, func(l List) bool { return project(l.Boss) == g }) {
+			label = "All of " + g
+		}
 	} else if g := m.group(p); g != "" {
 		colour, label = colourOf("", g), sidebar.SubLabel(p, g)
 	} else {

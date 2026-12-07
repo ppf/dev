@@ -44,17 +44,49 @@ func TestDetailsShown(t *testing.T) {
 	}
 }
 
-// Details with labels: a row each, label column 8 wide (a longer label wraps), Stan first, a long section cut to 3
-// lines, plain text a paragraph of its own.
+// Details with labels: label column 8 wide (a longer label wraps), Stan first, all lines when there is room.
 func TestDetailSections(t *testing.T) {
 	details := "Po co: the doc and the diagram differ.\n\nGotowe, gdy: he answers.\n\nStan: Sent to Jan.\n\nRekord:\n- a\n- b\n- c\n- d\n- e\n\nPytanie: is it a VPN?"
 	it := Item{Boss: "boss-vitay", Shown: todo.Shown{ID: 318, Text: "Tunnel", Status: sidebar.StatusYours, Details: details,
 		Placement: todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
 	lines := in(ansi.Strip(New(it, Actions{}, false).View(Width, 60, now)))
 	want := []string{"Tunnel", "Stan    Sent to Jan.", "Po co   the doc and the diagram differ.", "Gotowe, he answers.", "gdy",
-		"Rekord  - a", "- b", "- c", "… 2 more lines: open it on the page", "", "Pytanie: is it a VPN?"}
+		"Rekord  - a", "- b", "- c", "- d", "- e", "", "Pytanie: is it a VPN?"}
 	if !hasLines(lines, want) {
 		t.Errorf("view:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestDetailSectionNestedList(t *testing.T) {
+	it := Item{Boss: "boss-dev", Shown: todo.Shown{Text: "Release", Details: "Why:\n- parent\n  - child"}}
+	rows := strings.Split(ansi.Strip(New(it, Actions{}, false).View(Width, 40, now)), "\n")
+	for i := 0; i+1 < len(rows); i++ {
+		if strings.HasPrefix(rows[i], "│ Why     - parent") && strings.HasPrefix(rows[i+1], "│           - child") {
+			return
+		}
+	}
+	t.Errorf("nested list alignment:\n%s", strings.Join(rows, "\n"))
+}
+
+func TestDetailSectionShortBox(t *testing.T) {
+	it := Item{Boss: "boss-dev", Shown: todo.Shown{Text: "Release", Details: "Why:\n- one\n- two\n- three\n- four\n- five\n- six\n\nDone when: shipped.\n\nDue: Fri"}}
+	m := New(it, Actions{}, false)
+	full := ansi.Strip(m.View(Width, 40, now))
+	if !strings.Contains(full, "- six") || !strings.Contains(full, "shipped.") || strings.Contains(full, "more lines") {
+		t.Fatalf("details were cut with room to show them:\n%s", full)
+	}
+	height := len(strings.Split(full, "\n"))
+	for _, tt := range []struct {
+		height int
+		hidden string
+	}{
+		{height - 1, "… 2 more lines of details"},
+		{height - 5, "… 5 more lines of details"},
+	} {
+		v := ansi.Strip(m.View(Width, tt.height, now))
+		if strings.Contains(v, "│ Done") || strings.Contains(v, "shipped.") || !strings.Contains(v, tt.hidden) {
+			t.Errorf("box height %d, want %q and no partial label:\n%s", tt.height, tt.hidden, v)
+		}
 	}
 }
 
