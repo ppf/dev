@@ -106,7 +106,7 @@ function mdClosesEmphasis(text, i, end, opening) {
   if (prev === '/' && (slashBefore || slashAfter || next === '/')) return false;
   if (slashAfter && next === '/') return false;
   if (delim === '~~') return true;
-  if (mdIsAlnum(next) && /[([{]/.test(prev)) return false; // g(**opts) opens there
+  if (mdIsAlnum(next) && !mdIsAlnum(prev) && !/[*_~`]/.test(prev)) return false; // as CommonMark: f(**a,**b) and (x)**2 stay text
   if (delim[0] === '*' && delim.length > 1) return true;
   return !mdIsAlnum(next) && !(next === '.' && mdIsAlnum(text[end + 1]));
 }
