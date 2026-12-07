@@ -247,16 +247,20 @@ func (s Store) withJournal(project string, f file, fn func(*openbot.Journal) err
 	return openbot.WithJournal(filepath.Dir(filepath.Dir(s.path)), project, filepath.Base(s.path), f.OpenBot != nil, fn)
 }
 
+func (s Store) messageOutbox() (string, *openbot.Outbox, error) {
+	server, ok := strings.CutSuffix(filepath.Base(s.path), "-"+sessionKey(s.boss)+".json")
+	if !ok {
+		return "", nil, nil
+	}
+	path := openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), server)
+	box, err := openbot.MessageOutbox(path, s.botProject())
+	return path, box, err
+}
+
 func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
-	var messages *openbot.Outbox
-	var messagePath string
-	if server, ok := strings.CutSuffix(filepath.Base(s.path), "-"+sessionKey(s.boss)+".json"); ok {
-		var err error
-		messagePath = openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), server)
-		messages, err = openbot.MessageOutbox(messagePath, s.botProject())
-		if err != nil {
-			return err
-		}
+	messagePath, messages, err := s.messageOutbox()
+	if err != nil {
+		return err
 	}
 	if f.OpenBot == nil {
 		return j.Recover(messages)

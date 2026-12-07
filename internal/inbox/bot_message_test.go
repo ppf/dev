@@ -145,6 +145,37 @@ func TestOpenBotMessagesAndRetries(t *testing.T) {
 	}
 }
 
+func TestOpenBotConcurrentMessagesReuseReceipt(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	in := BotMessageInput{RequestID: "shared", Text: "One message"}
+	type result struct {
+		receipt BotMessageReceipt
+		err     error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range cap(results) {
+		go func() {
+			<-start
+			r, _, err := m.SendBot(list, false, in, now, nil)
+			results <- result{r, err}
+		}()
+	}
+	close(start)
+	for range cap(results) {
+		got := <-results
+		mustBotTest(t, got.err)
+		if got.receipt != (BotMessageReceipt{"m1", "m1", 1, "journaled"}) {
+			t.Fatalf("concurrent send: %+v", got.receipt)
+		}
+	}
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 1 {
+		t.Fatalf("concurrent sends wrote %d rows", page.Tail)
+	}
+}
+
 func TestOpenBotRecoveryAfterBossRestart(t *testing.T) {
 	m, list, old, now := botMessageFixture(t)
 	obstruction := old.Box.path + ".tmp"
@@ -258,6 +289,12 @@ func TestOpenBotBossMessageBeforeJournalCanOpen(t *testing.T) {
 		t.Fatalf("first send: %+v, committed %v", sent, committed)
 	}
 	mustBotTest(t, os.Remove(lock))
+	temp := m.path + ".tmp"
+	mustBotTest(t, os.Mkdir(temp, 0o700))
+	if _, err := list.BotRead(0, 100, now); err == nil {
+		t.Fatal("publishing a deferred message must first save its sequence")
+	}
+	mustBotTest(t, os.Remove(temp))
 	page, err := list.BotRead(0, 100, now)
 	mustBotTest(t, err)
 	if page.Tail != 1 || page.Events[0].Seq != 1 || !strings.Contains(string(page.Events[0].Data), `"id":"m1"`) {
