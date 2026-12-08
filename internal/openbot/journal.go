@@ -25,7 +25,7 @@ type Event struct {
 	Device  *Device         `json:"device,omitempty"`
 	AskKey  string          `json:"ask_key,omitempty"`
 	Rev     uint64          `json:"rev,omitempty"`
-	Item    int             `json:"item"`
+	Item    int             `json:"item,omitempty"`
 	Data    json.RawMessage `json:"data"`
 }
 
@@ -34,13 +34,14 @@ type Device struct {
 	Label string `json:"label,omitempty"`
 }
 
-// Outbox is committed with its source list. Reserved sequences identify pending
+// Outbox is committed with its source snapshot. Reserved sequences identify pending
 // operations until their exact bytes are durable in the journal.
 type Outbox struct {
-	Enabled bool    `json:"enabled"`
-	Ack     uint64  `json:"ack"`
-	Digest  string  `json:"digest,omitempty"`
-	Pending []Event `json:"pending,omitempty"`
+	Enabled    bool    `json:"enabled"`
+	Ack        uint64  `json:"ack"`
+	Digest     string  `json:"digest,omitempty"`
+	Pending    []Event `json:"pending,omitempty"`
+	Unnumbered []Event `json:"unnumbered,omitempty"`
 }
 
 type Journal struct {
@@ -133,10 +134,25 @@ func (j *Journal) Events(after uint64, limit int) []Event {
 	return append([]Event{}, j.events[start:end]...)
 }
 
-func Stage(project string, box *Outbox, events []Event) {
-	next := box.Ack + uint64(len(box.Pending)) + 1
+func (j *Journal) Stage(box *Outbox, events []Event) {
+	j.Acknowledge(box)
+	StageAfter(j.project, box, j.Tail(), events)
+}
+
+func (box *Outbox) ReservedTail() uint64 {
+	if box == nil {
+		return 0
+	}
+	if len(box.Pending) == 0 {
+		return box.Ack
+	}
+	return box.Pending[len(box.Pending)-1].Seq
+}
+
+func StageAfter(project string, box *Outbox, after uint64, events []Event) {
+	after = max(after, box.ReservedTail())
 	for i := range events {
-		events[i].Seq = next + uint64(i)
+		events[i].Seq = after + uint64(i) + 1
 		events[i].Project = project
 	}
 	box.Pending = append(box.Pending, events...)
@@ -144,7 +160,11 @@ func Stage(project string, box *Outbox, events []Event) {
 
 // Recover syncs every committed pending row, including a complete append whose
 // original sync was interrupted. Only a prefix of the next pending row is torn.
-func (j *Journal) Recover(box *Outbox) error {
+func (j *Journal) Recover(boxes ...*Outbox) error {
+	// An older dev may have rewritten the list without its outbox checkpoint.
+	unbased := len(boxes) > 0 && boxes[0] == nil
+	// The same for the message store, also when an outage send has since started a new outbox.
+	missingMessages := len(boxes) == 2 && (boxes[1] == nil || boxes[1].Ack == 0 && len(boxes[1].Pending) == 0)
 	f, err := os.OpenFile(j.path, os.O_RDWR, 0)
 	if err != nil {
 		return err
@@ -154,23 +174,49 @@ func (j *Journal) Recover(box *Outbox) error {
 	if err != nil {
 		return err
 	}
-	ack := uint64(0)
-	var pending []Event
-	if box != nil {
-		ack, pending = box.Ack, box.Pending
+	var ack, end uint64
+	checkpoints := map[uint64]string{}
+	pending := map[uint64][]byte{}
+	for _, box := range boxes {
+		if box == nil {
+			continue
+		}
+		if sum, ok := checkpoints[box.Ack]; ok && sum != box.Digest && box.Ack != 0 {
+			return fmt.Errorf("OpenBot sources disagree at row %d", box.Ack)
+		}
+		checkpoints[box.Ack] = box.Digest
+		ack = max(ack, box.Ack)
+		previous := box.Ack
+		for _, e := range box.Pending {
+			seq := e.Seq
+			if seq <= previous || e.Project != j.project {
+				return errors.New("OpenBot invalid pending sequence")
+			}
+			previous = seq
+			line, err := json.Marshal(e)
+			if err != nil {
+				return err
+			}
+			if prior := pending[seq]; prior != nil && !bytes.Equal(prior, line) {
+				return fmt.Errorf("OpenBot pending source operations disagree at row %d", seq)
+			}
+			pending[seq] = line
+			end = max(end, seq)
+		}
 	}
 	j.events = nil
+	adopted := false
 	var offset int64
 	digest := sha256.New()
 	for len(data) != 0 {
 		line, rest, complete := bytes.Cut(data, []byte{'\n'})
 		seq := j.Tail() + 1
 		if !complete {
-			if seq <= ack || seq-ack > uint64(len(pending)) {
+			want := pending[seq]
+			if seq <= ack || want == nil {
 				return fmt.Errorf("OpenBot unexpected incomplete row %d", seq)
 			}
-			want, err := json.Marshal(pending[seq-ack-1])
-			if err != nil || !bytes.HasPrefix(want, line) {
+			if !bytes.HasPrefix(want, line) {
 				return fmt.Errorf("OpenBot corrupt incomplete row %d", seq)
 			}
 			if err := f.Truncate(offset); err != nil {
@@ -183,20 +229,18 @@ func (j *Journal) Recover(box *Outbox) error {
 			event.Project != j.project || event.Type == "" || event.At.IsZero() || len(event.Data) == 0 {
 			return fmt.Errorf("OpenBot corrupt row %d", seq)
 		}
-		if box != nil && seq > ack {
-			i := seq - ack - 1
-			if i >= uint64(len(pending)) {
+		if want := pending[seq]; want != nil && !bytes.Equal(want, line) {
+			return fmt.Errorf("OpenBot row %d differs from its committed source operation", seq)
+		} else if want == nil && seq > ack && !unbased {
+			if !missingMessages || !validMessageEvent(event) {
 				return fmt.Errorf("OpenBot row %d has no committed source operation", seq)
 			}
-			want, err := json.Marshal(pending[i])
-			if err != nil || !bytes.Equal(want, line) {
-				return fmt.Errorf("OpenBot row %d differs from its committed source operation", seq)
-			}
+			adopted = true
 		}
 		j.events = append(j.events, event)
 		offset += int64(len(line)) + 1
 		_, _ = digest.Write(data[:len(line)+1])
-		if seq == ack && hex.EncodeToString(digest.Sum(nil)) != box.Digest {
+		if want, ok := checkpoints[seq]; ok && hex.EncodeToString(digest.Sum(nil)) != want {
 			return fmt.Errorf("OpenBot acknowledged bytes differ at row %d", seq)
 		}
 		data = rest
@@ -204,25 +248,31 @@ func (j *Journal) Recover(box *Outbox) error {
 	if j.Tail() < ack {
 		return fmt.Errorf("OpenBot journal truncated at %d, expected at least %d", j.Tail(), ack)
 	}
-	if len(pending) == 0 {
-		j.digest = hex.EncodeToString(digest.Sum(nil))
-		return nil
-	}
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return err
-	}
-	enc := json.NewEncoder(io.MultiWriter(f, digest))
-	for _, e := range pending[j.Tail()-ack:] {
-		if e.Seq != j.Tail()+1 || e.Project != j.project {
-			return errors.New("OpenBot invalid pending sequence")
-		}
-		if err := enc.Encode(e); err != nil {
+	if end > j.Tail() {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
 			return err
 		}
-		j.events = append(j.events, e)
+		out := io.MultiWriter(f, digest)
+		for seq := j.Tail() + 1; seq <= end; seq++ {
+			line := pending[seq]
+			if line == nil {
+				return fmt.Errorf("OpenBot missing pending row %d", seq)
+			}
+			if _, err := out.Write(append(line, '\n')); err != nil {
+				return err
+			}
+			var e Event
+			if err := json.Unmarshal(line, &e); err != nil {
+				return err
+			}
+			j.events = append(j.events, e)
+		}
 	}
 	j.digest = hex.EncodeToString(digest.Sum(nil))
-	return f.Sync()
+	if len(pending) != 0 || adopted {
+		return f.Sync()
+	}
+	return nil
 }
 
 // WriteSnapshot syncs the file and its rename. beforeRename preserves the

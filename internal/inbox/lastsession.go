@@ -290,8 +290,12 @@ func (t Thread) brief(session, mark string) string {
 	if t.Last().From == session {
 		turn = "waits on " + peer
 	}
-	line, _, _ := strings.Cut(t.Messages[0].Text, "\n")
-	return t.ID + " with " + peer + mark + ", " + turn + ": " + short(line)
+	line, _, _ := strings.Cut(t.Messages[0].DisplayText(), "\n")
+	brief := t.ID + " with " + peer + mark + ", " + turn + ": " + short(line)
+	if command := t.BotReplyCommand(); command != "" && turn == "your turn" {
+		brief += " (" + command + ")"
+	}
+	return brief
 }
 
 // Briefs are open's Brief lines as session sees them.
@@ -440,14 +444,14 @@ func LastSessionText(boss, how string, f todo.SessionFacts, workers []Worker, un
 		if m.To == boss {
 			who = "from " + m.From
 		}
-		first, _, _ := strings.Cut(m.Text, "\n")
+		first, _, _ := strings.Cut(m.DisplayText(), "\n")
 		line("- %s %s (%s): %s", m.ID, who, at(m.At), short(first))
 	}
 	none(len(msgs))
 
 	section("Open threads")
 	fresh, left := FreshThreads(open, time.Unix(f.End, 0))
-	if len(fresh) > 0 {
+	if slices.ContainsFunc(fresh, func(t Thread) bool { return t.BotReplyCommand() == "" }) {
 		line(answerOpenThreads)
 	}
 	for _, brief := range Briefs(fresh, boss) {

@@ -59,9 +59,12 @@ func (m Model) msgRows(rem int) []string {
 			}
 			at := time.Unix(msg.At, 0).In(m.clk.Now().Location()).Format("15:04")
 			rows = append(rows, padRow(" "+sidebar.Muted+at+reset+" "+bold+msg.From+reset+sidebar.Muted+" → "+to+reset, w))
-			rows = append(rows, wrapText(msg.Text, w)...)
+			rows = append(rows, wrapText(msg.DisplayText(), w)...)
 		}
 		rows = append(rows, padRow(" "+sidebar.Muted+"open · "+strconv.Itoa(len(t.Messages))+" of "+strconv.Itoa(inbox.ThreadCap)+reset, w))
+		if reply := t.BotReplyCommand(); reply != "" {
+			rows = append(rows, wrapText(reply, w)...)
+		}
 	}
 	if len(rows) > room {
 		// The header, then as many rows as fit with the hint

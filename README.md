@@ -46,7 +46,7 @@ If `dev` is a zsh alias rather than the binary on `PATH`, also `setopt completea
 
 ### OpenBot journal
 
-Set `bot = true` in a project's `[[project]]` entry to record asks, decisions and the boss coordinator's explicit work ticks. The default is off, and `vitay` is always off. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
+Set `bot = true` in a project's `[[project]]` entry to record asks, decisions, the boss coordinator's explicit work ticks, and OpenBot messages with their text and any verbatim quotes. The default is off, and `vitay` is always off. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
 
 ```bash
 dev bot status <project>
@@ -163,6 +163,23 @@ dev agent skill dev-agents-manager             # that manager section, which the
 dev agent skill worker-rules                   # a worker's standing rules (a Claude's: worker-rules-claude), for a brief to one dev gives none
 dev agent skill desktop-boss > ~/.claude/skills/desktop-boss/SKILL.md   # its desktop-app twin (start_session, SendMessage)
 ```
+
+With `bot = true` on a project in `projects.toml`, OpenBot and its boss can use the same message threads without an OpenBot tmux session. The switch defaults to off and stays off for vitay. OpenBot runs its commands with `OPENBOT_AGENT_PROCESS` set. Its project boss sends from the coordinator pane.
+
+```bash
+dev bot message <project> --text 'How is the check going?' --request-id <id>
+dev bot message <project> --quote 'Please draft the weekly note' --request-id <id>
+dev bot reply <project> <message-id> --text 'Thanks' --request-id <id>
+dev agent message bot:openbot-manager 'The checks passed' --json --request-id <id>
+dev agent reply <message-id> 'The checks passed' --json --request-id <id>
+dev bot events <project> --after <seq>
+```
+
+Each send returns one JSON receipt with the message ID, thread ID, journal sequence and delivery state (`queued` in the boss's inbox or `journaled` for OpenBot). Reuse the same request ID and input after a failed send or a lost receipt. Changing the input under the same ID is refused. Use `-` for stdin, `--fyi` for a new text message that takes no reply, or `--more` on a reply to keep the thread open. A thread holds up to six messages and expires after seven days without a message. `--quote` carries your exact words as a proposal. The boss puts a **Start?** ask on its list and starts only when you pick **Start**.
+
+If the journal is unavailable, the boss can still send. The receipt says `pending` and omits the journal sequence. `dev bot events` reports the outage and publishes the pending messages on recovery. Retries return the original receipt.
+
+A write by an older dev can discard a pending inbox delivery, so a receipt rebuilt from the journal reports `unknown` unless the boss inbox confirms delivery. A boss message still `pending` can be lost the same way.
 
 A boss resting while its workers work (its own turn over: no dialog, ask, planned wait or rate-limit resume) keeps its own state (`idle`, or `waiting` for Claude's idle reminder: it takes prompts and notes; `prompt --wait`, `wait`, `clear` and close read that), but `list` says `working · 2 workers` in its place and `list`/`get --json` add `"workers_working": 2` (its whole subtree; bosses under it count only when no worker works). The sidebar, the previews card and dialog and the desktop board's BOSSES block show it with a half dot `◐`; a to do item on such a boss (on its starter's list) gets status `working` with `workers_working`, which the boss board's TO DO, `dev todo board`, the item popup and `dev serve`'s page show as `working · 2 workers`.
 

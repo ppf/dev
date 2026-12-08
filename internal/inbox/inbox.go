@@ -17,11 +17,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
@@ -541,8 +542,15 @@ func (bt Batch) String() string {
 		}
 		fmt.Fprintf(&b, "\n(%d older update(s) dropped%s: run dev agent list --mine and dev agent messages)", bt.Dropped, kept)
 	}
-	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Message }) {
+	hasBot := slices.ContainsFunc(bt.Notes, botNote)
+	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Message && !botNote(n) }) {
 		b.WriteString("\n" + messageHint)
+		if hasBot {
+			b.WriteString("\n(Messages from bot:openbot-manager follow the OpenBot rule and replies require --json --request-id.)")
+		}
+	}
+	if hasBot {
+		b.WriteString("\n(" + skill.OpenBotMessageRule + ` Reply with dev agent reply <id> "text" --json --request-id <id>; --more keeps the thread open.)`)
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Answered }) {
 		b.WriteString("\n" + answeredHint)
@@ -599,7 +607,8 @@ type state struct {
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
 	// Drained is the keys of the pending notes the latest drain took (drainPending)
-	Drained []string `json:"drained,omitempty"`
+	Drained   []string `json:"drained,omitempty"`
+	BotQueued int      `json:"bot_queued,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -738,18 +747,7 @@ func (b Box) lock() (*os.File, error) { return lockPath(b.path) }
 
 // lockPath takes the exclusive lock of the file at path; close the file to release it.
 func lockPath(path string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		_ = lock.Close()
-		return nil, err
-	}
-	return lock, nil
+	return openbot.LockSnapshot(path)
 }
 
 // read loads the inbox file; a missing one is empty. Call it under lock.
@@ -799,7 +797,18 @@ func (b Box) update(f func(*state) error) error {
 			return fmt.Errorf("keeping the notes a full inbox drops: %w", err)
 		}
 	}
+	if s.BotQueued != 0 {
+		return writeDurableJSON(b.path, s)
+	}
 	return writeJSON(b.path, s)
+}
+
+func writeDurableJSON(path string, value any) error {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return openbot.WriteSnapshot(path, data, nil)
 }
 
 // writeJSON replaces the file at path with v as JSON; call it under the file's lock.
@@ -860,9 +869,9 @@ func (s *state) add(n Note, now time.Time) bool {
 	// rest: the boss's list still says the user is on it (a closed boss's, once reopened)
 	for over := len(s.Notes) - maxNotes; over > 0; over-- {
 		i := slices.IndexFunc(s.Notes, func(n Note) bool {
-			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == ""
+			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == "" && !botNote(n)
 		})
-		if q := slices.IndexFunc(s.Notes, Note.quiet); q >= 0 {
+		if q := slices.IndexFunc(s.Notes, func(n Note) bool { return n.quiet() && !botNote(n) }); q >= 0 {
 			// Quiet ones go first: they wait for a turn, and would push out what wakes it
 			i = q
 		}

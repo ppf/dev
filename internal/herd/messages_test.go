@@ -51,6 +51,20 @@ func TestMessageBlock(t *testing.T) {
 	}
 }
 
+func TestOpenBotMessageBlockShowsProposalAndReply(t *testing.T) {
+	m := withThread()
+	m.width = 100
+	thread := &m.snap.threads[0]
+	thread.Messages = thread.Messages[:1]
+	msg := &thread.Messages[0]
+	msg.From, msg.Text, msg.UserQuote = inbox.OpenBotPeer, "Proposed work for approval", "Draft the note.\nUse the new figures."
+	got := strings.Join(plain(m.msgRows(39)), "\n")
+	if !strings.Contains(got, `"Draft the note.\nUse the new figures."`) ||
+		!strings.Contains(got, `dev agent reply m14 "<text>" --json --request-id <id>`) {
+		t.Fatalf("OpenBot preview:\n%s", got)
+	}
+}
+
 // The block sits under the board, above the bottom row, and takes its rows from the board.
 func TestMessageBlockLayout(t *testing.T) {
 	m := withThread()

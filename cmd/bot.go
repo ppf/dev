@@ -3,10 +3,12 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -37,15 +39,15 @@ func botFailure(cmd *cobra.Command, code int, err error) error {
 func newBotCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "bot",
-		Short: "Read a project's OpenBot journal",
+		Short: "Read a project's OpenBot journal or message its boss",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return botFailure(cmd, 2, errors.New("use dev bot status <project> or dev bot events <project> --after <seq>"))
+			return botFailure(cmd, 2, errors.New("use dev bot status, events, message or reply"))
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.AddCommand(newBotReadCmd(false), newBotReadCmd(true))
+	cmd.AddCommand(newBotReadCmd(false), newBotReadCmd(true), newBotMessageCmd(false), newBotMessageCmd(true))
 	return cmd
 }
 
@@ -85,26 +87,26 @@ func readBot(cmd *cobra.Command, project string, after uint64, limit int) error 
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
-	s, err := todo.BotStore(project, socket)
-	if err != nil {
-		return botFailure(cmd, 1, err)
-	}
-	// The named list is also the closed boss's list. Let an existing live
-	// boss migrate its pre-name list before the first baseline.
 	p, err := todo.BotProject(project)
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}
-	if p.BotEnabled() {
-		c := tmux.New()
-		if running(c, s.Boss()) {
-			s, err = todo.ForPane(c, tmux.SessionTarget(s.Boss()))
-			if err != nil {
-				return botReadFailure(cmd, err)
-			}
+	c := tmux.New()
+	s, err := botList(c, project, socket, p.BotEnabled())
+	if err != nil {
+		return botReadFailure(cmd, err)
+	}
+	now := time.Now()
+	page, err := s.BotRead(after, limit, now)
+	if p.BotEnabled() && (page.Enabled || err != nil) && !errors.Is(err, openbot.ErrSource) && !errors.Is(err, todo.ErrBotDisabled) {
+		messages, queueErr := inbox.OpenMessages(socket)
+		if queueErr == nil {
+			queueErr = messages.RecoverBotDelivery(project, now, func() (inbox.Boss, error) { return inbox.Recipient(c, s.Boss()) })
+		}
+		if queueErr != nil && !errors.Is(queueErr, inbox.ErrNoRecipient) && !tmux.IsNoServer(queueErr) {
+			fmt.Fprintln(cmd.ErrOrStderr(), "OpenBot inbox recovery:", queueErr)
 		}
 	}
-	page, err := s.BotRead(after, limit, time.Now())
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}
@@ -127,6 +129,14 @@ func readBot(cmd *cobra.Command, project string, after uint64, limit int) error 
 		Events    []openbot.Event `json:"events"`
 		NextAfter uint64          `json:"next_after"`
 	}{page.Events, after})
+}
+
+func botList(c *tmux.Client, project, socket string, enabled bool) (todo.Store, error) {
+	s, err := todo.BotStore(project, socket)
+	if err != nil || !enabled {
+		return s, err
+	}
+	return s.MigrateBotList(c)
 }
 
 func botReadFailure(cmd *cobra.Command, err error) error {

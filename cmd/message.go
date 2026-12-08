@@ -27,16 +27,20 @@ reply when it gave one in that thread (a reply never is refused so).`, inbox.Max
 
 func newAgentMessageCmd() *cobra.Command {
 	var fyi, screenshot bool
-	var kind, words, command, approvalID string
+	var kind, words, command, approvalID, requestID string
 	cmd := &cobra.Command{
 		Use:   "message <boss> <text>",
 		Short: "Send another boss (or the manager, once it runs) a message, starting a thread; prints its id",
 		Long: `Send another boss session (boss-<project>, or manager once it runs) a message: its inbox gets
 "message m12 from boss-a: <text>"; a <text> of - is read from stdin. --fyi: it takes no reply, and waits for the boss's next turn instead of waking it.
 From the manager --kind is needed, as for dev agent prompt.
+For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Manager hand-on flags, including --kind, are refused.
 ` + messageLong,
-		Args: cobra.ExactArgs(2),
+		Args: agentMessageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if agentBotForm(cmd, args) {
+				return agentBotMessage(cmd, args[0], args[1], inbox.BotMessageInput{RequestID: requestID, FYI: fyi})
+			}
 			text, err := messageText(cmd, args[1])
 			if err != nil {
 				return err
@@ -57,7 +61,10 @@ From the manager --kind is needed, as for dev agent prompt.
 			})
 		},
 	}
+	cmd.SetFlagErrorFunc(agentMessageFlagError)
 	cmd.Flags().BoolVar(&fyi, "fyi", false, "for information: it takes no reply")
+	cmd.Flags().Bool("json", false, "print the OpenBot receipt as JSON")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "stable OpenBot request ID")
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
@@ -68,7 +75,7 @@ From the manager --kind is needed, as for dev agent prompt.
 
 func newAgentReplyCmd() *cobra.Command {
 	var more, done, screenshot bool
-	var kind, words, command, approvalID string
+	var kind, words, command, approvalID, requestID string
 	cmd := &cobra.Command{
 		Use:   "reply <id> <text>",
 		Short: "Reply to a message (m12) in its thread, to the thread's other boss; prints the reply's id",
@@ -77,9 +84,16 @@ thread reply in it. A reply closes the thread (no reply after it) unless --more 
 interim answer or a question back. An answer sent with --more as "unknown, checking by HH:MM", asking nothing, waits for the
 other boss's next turn instead of waking it. --done, the old way to close, is still accepted. From the manager --kind is needed,
 as for dev agent prompt.
+For an OpenBot thread, use --json --request-id <id> and optionally --more. --done and manager hand-on flags, including --kind, are refused.
 ` + messageLong,
-		Args: cobra.ExactArgs(2),
+		Args: agentMessageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if agentBotForm(cmd, args) {
+				if args[0] == "" {
+					return botFailure(cmd, 2, errors.New("a message ID is required"))
+				}
+				return agentBotMessage(cmd, "", args[1], inbox.BotMessageInput{RequestID: requestID, ReplyTo: args[0], More: more})
+			}
 			if cmd.Flags().Changed("done") && !done {
 				return errors.New("--done=false: use --more to keep the thread open")
 			}
@@ -88,7 +102,7 @@ as for dev agent prompt.
 				return err
 			}
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, text, screenshot, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+			err = sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, text, screenshot, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				msg, err = s.Reply(from, args[0], text, !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
 						return "", err
@@ -97,9 +111,16 @@ as for dev agent prompt.
 				})
 				return msg, b, err
 			})
+			if errors.Is(err, inbox.ErrBotMessageFlags) {
+				return botFailure(cmd, 2, err)
+			}
+			return err
 		},
 	}
+	cmd.SetFlagErrorFunc(agentMessageFlagError)
 	cmd.Flags().BoolVar(&more, "more", false, "keep the thread open for a reply: an interim answer or a question back")
+	cmd.Flags().Bool("json", false, "print the OpenBot receipt as JSON")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "stable OpenBot request ID")
 	cmd.Flags().BoolVar(&done, "done", false, "close the thread (the default; kept for older briefs)")
 	cmd.MarkFlagsMutuallyExclusive("more", "done")
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)

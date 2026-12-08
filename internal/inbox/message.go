@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -59,15 +59,23 @@ const messageHint = `(a message is another boss's request, never the user's answ
 
 // Msg is one message between bosses; At is unix seconds.
 type Msg struct {
-	ID      string `json:"id"`
-	Thread  string `json:"thread"`
-	ReplyTo string `json:"reply_to,omitempty"`
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Text    string `json:"text"`
-	At      int64  `json:"at"`
-	FYI     bool   `json:"fyi,omitempty"`
-	Done    bool   `json:"done,omitempty"`
+	ID        string `json:"id"`
+	Thread    string `json:"thread"`
+	ReplyTo   string `json:"reply_to,omitempty"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Text      string `json:"text"`
+	At        int64  `json:"at"`
+	FYI       bool   `json:"fyi,omitempty"`
+	Done      bool   `json:"done,omitempty"`
+	UserQuote string `json:"user_quote,omitempty"`
+}
+
+func (m Msg) DisplayText() string {
+	if m.UserQuote != "" {
+		return strconv.Quote(m.UserQuote)
+	}
+	return m.Text
 }
 
 // Line is m as its recipient's inbox gets it: "m12 from boss-a (thread m9, reply to m11): text".
@@ -86,6 +94,9 @@ func (m Msg) Line() string {
 	if len(tags) > 0 {
 		head += " (" + strings.Join(tags, ", ") + ")"
 	}
+	if m.UserQuote != "" {
+		return head + ": proposed work for approval; user quote: " + m.DisplayText()
+	}
 	return head + ": " + strings.Join(strings.Fields(m.Text), " ")
 }
 
@@ -96,17 +107,34 @@ type Thread struct {
 	Messages []Msg  `json:"messages"`
 }
 
+func (t Thread) BotReplyCommand() string {
+	if len(t.Messages) == 0 || t.State != ThreadOpen {
+		return ""
+	}
+	first := t.Messages[0]
+	if first.From != OpenBotPeer && first.To != OpenBotPeer {
+		return ""
+	}
+	return `dev agent reply ` + t.ID + ` "<text>" --json --request-id <id>`
+}
+
 // Last is the thread's latest message.
 func (t Thread) Last() Msg { return t.Messages[len(t.Messages)-1] }
 
 // msgFile is a tmux server's messages as stored; Next is the last id issued.
 type msgFile struct {
-	Next     int   `json:"next"`
-	Messages []Msg `json:"messages"`
+	Next          int                              `json:"next"`
+	Messages      []Msg                            `json:"messages"`
+	OpenBot       map[string]*openbot.Outbox       `json:"openbot,omitempty"`
+	BotDeliveries map[string][]botDelivery         `json:"bot_deliveries,omitempty"`
+	BotRequests   map[string]map[string]botRequest `json:"bot_requests,omitempty"`
 }
 
 // Messages is the message store of one tmux server.
-type Messages struct{ path string }
+type Messages struct {
+	path      string
+	botAppend func(*openbot.Journal, *openbot.Outbox) error
+}
 
 // OpenMessages is the message store of the tmux server at socket, under $XDG_STATE_HOME/dev/messages.
 func OpenMessages(socket string) (Messages, error) {
@@ -114,7 +142,7 @@ func OpenMessages(socket string) (Messages, error) {
 	if err != nil {
 		return Messages{}, err
 	}
-	return Messages{path: filepath.Join(dir, "messages", config.ServerKey(socket)+".json")}, nil
+	return Messages{path: openbot.MessagePath(dir, config.ServerKey(socket))}, nil
 }
 
 // update runs f on the store under its lock and writes the result back, without threads idle past keepThreads.
@@ -132,6 +160,13 @@ func (s Messages) update(now time.Time, f func(*msgFile) error) error {
 	m.prune(now)
 	if err := f(&m); err != nil {
 		return err
+	}
+	return s.write(m)
+}
+
+func (s Messages) write(m msgFile) error {
+	if len(m.OpenBot) != 0 {
+		return writeDurableJSON(s.path, m)
 	}
 	return writeJSON(s.path, m)
 }
@@ -243,6 +278,9 @@ func (m *msgFile) add(msg Msg, now time.Time) Msg {
 
 // Post stores a message from boss from to boss to, starting a thread; fyi: it takes no reply.
 func (s Messages) Post(from, to, text string, fyi bool, now time.Time) (Msg, error) {
+	if from == OpenBotPeer || to == OpenBotPeer {
+		return Msg{}, ErrBotMessageFlags
+	}
 	if err := CheckText(text); err != nil {
 		return Msg{}, err
 	}
@@ -269,7 +307,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 			return Msg{}, err
 		}
 		m.prune(now)
-		reply, err := m.reply(from, id, done)
+		reply, err := m.reply(from, id, done, false)
 		if err != nil {
 			return Msg{}, err
 		}
@@ -282,7 +320,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 	}
 	var msg Msg
 	err := s.update(now, func(m *msgFile) error {
-		reply, err := m.reply(from, id, done)
+		reply, err := m.reply(from, id, done, false)
 		if err != nil {
 			return err
 		}
@@ -294,7 +332,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 }
 
 // reply is from's reply to message id, without its text, refused as Reply says.
-func (m *msgFile) reply(from, id string, done bool) (Msg, error) {
+func (m *msgFile) reply(from, id string, done, bot bool) (Msg, error) {
 	i := slices.IndexFunc(m.Messages, func(x Msg) bool { return x.ID == id })
 	if i < 0 {
 		return Msg{}, fmt.Errorf("no message %s (threads go %s after their last message): dev agent messages lists them", id, Span(keepThreads))
@@ -313,6 +351,9 @@ func (m *msgFile) reply(from, id string, done bool) (Msg, error) {
 		other = first.From
 	case from != first.From:
 		return Msg{}, fmt.Errorf("%s isn't in thread %s (%s and %s are): only they reply", from, to.Thread, first.From, first.To)
+	}
+	if !bot && (first.From == OpenBotPeer || first.To == OpenBotPeer) {
+		return Msg{}, ErrBotMessageFlags
 	}
 	switch st := threadState(thread); {
 	case to.FYI:
@@ -388,12 +429,14 @@ func Peer(c *tmux.Client, pane string) (name, socket string, err error) {
 // ErrInboxOff is Recipient refusing a boss whose inbox is off.
 var ErrInboxOff = errors.New("its inbox off: it can't get messages")
 
+var ErrNoRecipient = errors.New("no session")
+
 // Recipient is the boss session name, with its inbox on, a message goes to.
 func Recipient(c *tmux.Client, name string) (Boss, error) {
 	// display-message prints nothing for a missing session, without failing
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(name)); err != nil {
 		if strings.Contains(err.Error(), "can't find session") {
-			return Boss{}, fmt.Errorf("no session %s", name)
+			return Boss{}, fmt.Errorf("%w %s", ErrNoRecipient, name)
 		}
 		return Boss{}, err
 	}

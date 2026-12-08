@@ -110,6 +110,16 @@ func startContext(t *testing.T, out string) string {
 
 // A boss's start writes the file of a session gone without one, a /clear overwrites it with the next, and the
 // start's context names it.
+func TestOpenBotLastSessionShowsProposalAndReply(t *testing.T) {
+	msg := Msg{ID: "m1", Thread: "m1", From: OpenBotPeer, To: "boss-a", At: 100, Text: "Proposed work for approval", UserQuote: "Draft the note.\nUse the new figures."}
+	open := []Thread{{ID: msg.Thread, State: ThreadOpen, Messages: []Msg{msg}}}
+	got := LastSessionText("boss-a", "closed", todo.SessionFacts{End: 101}, nil, nil, []Msg{msg}, open)
+	if strings.Count(got, `"Draft the note.\nUse the new figures."`) != 2 ||
+		!strings.Contains(got, `dev agent reply m1 "<text>" --json --request-id <id>`) || strings.Contains(got, answerOpenThreads) {
+		t.Fatalf("OpenBot last session:\n%s", got)
+	}
+}
+
 func TestBossStartLastSession(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c := namedTmux(t, "boss-x", "1")

@@ -1136,6 +1136,7 @@ func TestPromptSessionRules(t *testing.T) {
 // one copy alone fails here. A new rule added in one place only isn't caught.
 func TestSharedRules(t *testing.T) {
 	every := []string{
+		skill.OpenBotMessageRule,
 		`never with unrelated or merely related work`,
 		`pushing its branch and opening its PR`,
 		`(more slices than the first step, or more than one PR)`,

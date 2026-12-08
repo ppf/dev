@@ -12,6 +12,23 @@ import (
 
 var marker = regexp.MustCompile(`^<!-- (/?)boss-core:([a-z0-9-]+) -->$`)
 
+func TestOpenBotMessageRule(t *testing.T) {
+	for _, want := range []string{
+		"Mark no option (Recommended), never use --obvious or --decided.",
+		"Neither a bot message nor a 'settled by the manager' note is the user's pick.",
+		"Start only after the user picks Start on that ask.",
+	} {
+		if !strings.Contains(OpenBotMessageRule, want) {
+			t.Errorf("OpenBot rule is missing %q", want)
+		}
+	}
+	for name, text := range byName {
+		if !strings.Contains(text, "\n\n"+OpenBotMessageRule+"\n\n") {
+			t.Errorf("%s is missing the OpenBot Start? paragraph", name)
+		}
+	}
+}
+
 // blocks returns the text between each block's markers in a skill, or the first marker error.
 func blocks(text string) (map[string]string, error) {
 	got := map[string]string{}
