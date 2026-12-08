@@ -884,7 +884,7 @@ func TestPromptAskRules(t *testing.T) {
 			"A plain command goes at once: the user's latest typed message plainly tells you to do project work, you have no objection and it makes no list item clash or go stale: hand it on in that turn, no question",
 			"--kind work --command '<their words>' (brief: their words verbatim, nothing added)",
 			"Handed on to boss-<project> as you said (\"<their words>\"); no objection.",
-			"dev checks as for --go; for both the words stand in a sentence of their own, no question or conditional, and no later question doubts them (other questions beside it are fine).",
+			"dev checks as for --go; for both the words stand in a sentence of their own, no question, conditional or prohibition, and nothing after them takes them back (after them only questions of fact, \"when is the meeting?\", are fine).",
 			"At once: \"start nocworx morning routine\", \"zrób PR z poprawką testu\", \"dodaj do listy boss-dev: X\"; a short order too, \"Musimy kontynuować wszystkie prace.\": one --command per boss it names",
 			"Asked: \"a może dodamy X\", \"jeśli CI przejdzie, wydaj\", \"czy to głupi pomysł?\", objections, additions; unsure: ask.",
 			"you decide nothing for a project", "text typed under Other is a correction: revise and ask again", "Not gated: relaying the user's pick on an item", "your own easy decisions (simple or obvious; new work never is one)", "the brief you would send (the assessment and its cons in it)", "send-keys that worker directly", "your own task --on boss (the word itself", "one a person owes --waiting-for <who>",
