@@ -313,6 +313,34 @@ func TestOwnedScratchDirReplacementSafety(t *testing.T) {
 			t.Fatalf("original owned file was not emptied via rootFD (err=%v)", err)
 		}
 	})
+
+	t.Run("restrictive umasks normalize to 0700 without leaking", func(t *testing.T) {
+		for _, mask := range []int{0o020, 0o200, 0o222} {
+			old := syscall.Umask(mask)
+			d, err := createOwnedScratchDir(resolvedParent, home, "", "")
+			syscall.Umask(old)
+			if err != nil {
+				t.Fatalf("createOwnedScratchDir under umask %04o: %v", mask, err)
+			}
+			fi, err := os.Stat(d.path)
+			if err != nil {
+				d.Cleanup()
+				t.Fatalf("stat under umask %04o: %v", mask, err)
+			}
+			if got := fi.Mode().Perm(); got != 0o700 {
+				d.Cleanup()
+				t.Fatalf("mode under umask %04o = %04o, want 0700", mask, got)
+			}
+			if err := os.Mkdir(filepath.Join(d.path, "sub"), 0o700); err != nil {
+				d.Cleanup()
+				t.Fatalf("mkdir inside normalized scratch dir under umask %04o: %v", mask, err)
+			}
+			d.Cleanup()
+			if _, err := os.Stat(d.path); !os.IsNotExist(err) {
+				t.Fatalf("scratch dir leaked under umask %04o (err=%v)", mask, err)
+			}
+		}
+	})
 }
 
 func TestServeTestConfigNoAgentOrLimitsExec(t *testing.T) {

@@ -84,6 +84,10 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	if err != nil {
 		return fmt.Errorf("open home: %w", err)
 	}
+	if err := unix.Fchmod(homeFD, 0o700); err != nil {
+		_ = unix.Close(homeFD)
+		return fmt.Errorf("chmod home: %w", err)
+	}
 	for _, sub := range []string{".codex", ".claude"} {
 		if err := unix.Mkdirat(homeFD, sub, 0o700); err != nil {
 			_ = unix.Close(homeFD)
@@ -322,7 +326,7 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 	}
 	if st.Uid != uint32(os.Geteuid()) ||
 		st.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		st.Mode&0o777 != 0o700 ||
+		st.Mode&0o077 != 0 ||
 		dotdot.Dev != parentStat.Dev || dotdot.Ino != parentStat.Ino {
 		_ = unix.Close(rootFD)
 		_ = unix.Close(parentFD)
@@ -333,44 +337,53 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 		_ = unix.Close(parentFD)
 		return nil, errors.New("test directory was modified during creation")
 	}
-	return &ownedScratchDir{
+	d := &ownedScratchDir{
 		path:       rootPath,
 		name:       name,
 		parentFD:   parentFD,
 		rootFD:     rootFD,
 		parentStat: parentStat,
 		stat:       st,
-	}, nil
+	}
+	// Normalize to 0700 via rootFD so restrictive caller umasks (e.g. 0200/0222) do not break subdir creation.
+	if err := unix.Fchmod(rootFD, 0o700); err != nil {
+		d.Cleanup()
+		return nil, fmt.Errorf("chmod test directory: %w", err)
+	}
+	return d, nil
 }
 
 // Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW),
-// then removes the empty directory entry from parentFD while its parent and inode still match.
+// then removes the empty directory entry from parentFD while rootFD remains open to pin the inode.
 func (d *ownedScratchDir) Cleanup() {
 	if d == nil {
 		return
 	}
-	stillChild := false
+	defer func() {
+		if d.rootFD >= 0 {
+			_ = unix.Close(d.rootFD)
+			d.rootFD = -1
+		}
+		if d.parentFD >= 0 {
+			_ = unix.Close(d.parentFD)
+			d.parentFD = -1
+		}
+	}()
 	if d.rootFD >= 0 {
 		removeDirContentsFD(d.rootFD)
+	}
+	if d.rootFD >= 0 && d.parentFD >= 0 {
 		var dotdot unix.Stat_t
 		if err := unix.Fstatat(d.rootFD, "..", &dotdot, 0); err == nil &&
 			dotdot.Dev == d.parentStat.Dev && dotdot.Ino == d.parentStat.Ino {
-			stillChild = true
-		}
-		_ = unix.Close(d.rootFD)
-		d.rootFD = -1
-	}
-	if d.parentFD >= 0 {
-		if stillChild {
-			// POSIX has no unlinkat-by-inode; AT_REMOVEDIR never follows symlinks and refuses non-empty directories.
+			// POSIX has no unlinkat-by-inode; keeping rootFD open pins the inode across check+AT_REMOVEDIR
+			// (which never follows symlinks and refuses non-empty directories).
 			var cur unix.Stat_t
 			if err := unix.Fstatat(d.parentFD, d.name, &cur, unix.AT_SYMLINK_NOFOLLOW); err == nil &&
 				cur.Dev == d.stat.Dev && cur.Ino == d.stat.Ino {
 				_ = unix.Unlinkat(d.parentFD, d.name, unix.AT_REMOVEDIR)
 			}
 		}
-		_ = unix.Close(d.parentFD)
-		d.parentFD = -1
 	}
 }
 
