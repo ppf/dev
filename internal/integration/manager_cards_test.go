@@ -256,8 +256,7 @@ func TestHandOnCardCounted(t *testing.T) {
 	}
 }
 
-// A manager started before this release: a hand-on card is refused before its dialog opens and when relayed, in one line
-// saying what to do; the pick isn't spent, and an ask of a boss goes the old way.
+// A manager with the old prompt is told what to do with a hand-on card it asks or relays; a boss's ask is still relayed.
 func TestHandOnCardOldManager(t *testing.T) {
 	r := newCardRig(t, "set -g @dev_notify off\n")
 	r.card()
@@ -292,8 +291,7 @@ func TestHandOnCardOldManager(t *testing.T) {
 	}
 }
 
-// 1 on a hand-on row, of the sidebar for a boss no board covers and of a board, opens the card's popup on the client,
-// which answers it.
+// 1 on a hand-on row, in the sidebar or on a board, opens the card's popup on the client, which answers it.
 func TestHandOnCardRows(t *testing.T) {
 	for _, where := range []string{"sidebar", "board"} {
 		t.Run(where, func(t *testing.T) {

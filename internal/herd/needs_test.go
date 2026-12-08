@@ -1166,8 +1166,7 @@ func TestNeedItemsOverdue(t *testing.T) {
 	}
 }
 
-// 1-9 on the board answer a closed boss's ask too; on a hand-on ask, closed or not, they open its popup, which shows the
-// whole brief.
+// 1-9 on the board answer a closed boss's ask too; on a hand-on ask, closed or not, they open its popup.
 func TestNeedsAnswerClosedAndHandOn(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		for _, handOn := range []bool{false, true} {

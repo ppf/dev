@@ -149,39 +149,38 @@ func issueHandOnIfNeeded(c *tmux.Client, s todo.Store, it todo.Item, via string,
 // showBrief prints the whole brief of open hand-on card id on boss name's list and gives what was shown, for the answer
 // to be pinned to; one that hands it on needs the user's yes in a terminal. An empty one for any other item.
 func showBrief(c *tmux.Client, in io.Reader, out io.Writer, name string, id int, question, answer string) (*todo.HandOnExpect, error) {
-	none := &todo.HandOnExpect{}
 	a, err := answerStore(c, name)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	l, err := a.store.Read(time.Now())
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	i := slices.IndexFunc(l.Items, func(it todo.Shown) bool {
 		return it.ID == id && !it.Done && it.HandOn != nil && (question == "" || it.Text == question)
 	})
 	if i < 0 {
-		return none, nil
+		return &todo.HandOnExpect{}, nil
 	}
 	it := l.Items[i]
 	picked, err := todo.Pick(it.Options, answer)
 	if err != nil {
-		return none, err
+		return nil, err
 	}
 	fmt.Fprintf(out, "#%d %s\n", it.ID, it.Text)
 	printBrief(out, it.HandOn)
 	if inbox.IsPicked(picked, inbox.HandItOn) {
 		if !hasTerminal() {
-			return none, errors.New("not handed on: that needs your yes in a terminal")
+			return nil, errors.New("not handed on: that needs your yes in a terminal")
 		}
 		fmt.Fprintf(out, "Hand it on to %s? [y/N] ", it.HandOn.TargetBoss)
 		line, err := bufio.NewReader(in).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
-			return none, err
+			return nil, err
 		}
 		if yes := strings.ToLower(strings.TrimSpace(line)); yes != "y" && yes != "yes" {
-			return none, fmt.Errorf("not handed on: #%d stays open", id)
+			return nil, fmt.Errorf("not handed on: #%d stays open", id)
 		}
 	}
 	return &todo.HandOnExpect{Revision: cmp.Or(it.HandOn.Revision, 1), BriefSHA256: inbox.ExactSum(it.HandOn.Brief), Options: it.Options}, nil

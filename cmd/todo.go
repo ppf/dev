@@ -780,9 +780,12 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			}
 			var expect *todo.HandOnExpect
 			where := ""
-			if said != nil {
+			switch {
+			case said != nil:
 				where = todo.ViaManager
-			} else if expect = (&todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}); handOnRev == 0 && handOnSHA == "" {
+			case handOnRev != 0 || handOnSHA != "":
+				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
+			default:
 				if expect, err = showBrief(c, cmd.InOrStdin(), cmd.OutOrStdout(), name, id, question, args[2]); err != nil {
 					return err
 				}

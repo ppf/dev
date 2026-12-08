@@ -114,14 +114,14 @@ func printTally(out, stderr io.Writer, c *tmux.Client, days int, asJSON bool, no
 		return err
 	}
 	d := t.Dialogs
-	from = ""
+	counted := ""
 	switch {
 	case t.DialogsSince == 0:
-		from = " (none recorded yet)"
+		counted = " (none recorded yet)"
 	case t.DialogsSince > since:
-		from = " (counted from " + time.Unix(t.DialogsSince, 0).Format("2006-01-02 15:04") + ")"
+		counted = " (counted from " + time.Unix(t.DialogsSince, 0).Format("2006-01-02 15:04") + ")"
 	}
 	_, err = fmt.Fprintf(out, "manager's own dialogs%s: %d with %d questions: relayed asks %d, hand-on %d, permission prompts and dialogs %d, own %d\n",
-		from, d.Dialogs, d.Questions(), d.Relayed, d.HandOn, d.Prompts, d.Own)
+		counted, d.Dialogs, d.Questions(), d.Relayed, d.HandOn, d.Prompts, d.Own)
 	return err
 }
