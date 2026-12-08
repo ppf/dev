@@ -84,7 +84,8 @@ func TestOpenBotRelay(t *testing.T) {
 	var data map[string]any
 	mustBotTest(t, json.Unmarshal(row.Data, &data))
 	if row.Type != "answer" || row.Seq != 2 || row.Actor != OpenBotPeer || row.Via != "bot" || row.AskKey != in.Key || row.Rev != in.Rev ||
-		len(data) != 4 || data["pick"] != "Run" || data["quote"] != in.Quote || data["reason"] != in.Why || data["on_behalf_of"] != "user" {
+		len(data) != 7 || data["pick"] != "Run" || data["quote"] != in.Quote || data["reason"] != in.Why || data["on_behalf_of"] != "user" ||
+		data["snapshot"] == nil || data["item_added"] == nil || data["item_done"] == nil {
 		t.Fatalf("answer row %+v: %s", row, row.Data)
 	}
 	for range 2 {

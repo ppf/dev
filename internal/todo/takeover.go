@@ -516,6 +516,10 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 		return err
 	}
 	moved := src
+	moved.Items = slices.Clone(src.Items)
+	for i := range moved.Items {
+		moved.Items[i].OpenBot = nil
+	}
 	moved.Boss, moved.Updated = s.boss, now.Unix()
 	moved.takenStamp = takenStamp{TakenFrom: from.key(), TakenAt: now.Unix()}
 	moved.Ticked = slices.Concat(dst.Ticked, src.Ticked)
@@ -583,6 +587,7 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	for _, it := range src.Items {
 		old := it.ID
 		it.ID, it.PartOf, it.For = ids[it.ID], ids[it.PartOf], ids[it.For]
+		it.OpenBot = nil
 		dst.Items = append(dst.Items, it)
 		t.Items = append(t.Items, TakenItem{old, it})
 	}

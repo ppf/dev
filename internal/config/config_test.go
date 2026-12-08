@@ -81,16 +81,33 @@ func TestBotNamesThatDifferOnlyByCase(t *testing.T) {
 }
 
 func TestBotNameTheJournalCannotTake(t *testing.T) {
-	entry := "[[project]]\nname = 'group/one'\npath = '/tmp/one'\n"
-	projects, err := Load(write(t, "projects.toml", "bot_all = true\n"+entry+"[[project]]\nname = 'two'\npath = '/tmp/two'\n"), nil)
-	if err != nil || len(projects) != 2 || projects[0].BotEnabled() || !projects[1].BotEnabled() {
-		t.Errorf("bot_all: %+v, %v", projects, err)
+	for _, entry := range []string{
+		"[[project]]\nname = 'group/one'\npath = '/tmp/one'\n",
+		"[[project]]\nname = \"bad\\u0000name\"\npath = '/tmp/one'\n",
+	} {
+		projects, err := Load(write(t, "projects.toml", "bot_all = true\n"+entry+"[[project]]\nname = 'two'\npath = '/tmp/two'\n"), nil)
+		if err != nil || len(projects) != 2 || projects[0].BotEnabled() || !projects[1].BotEnabled() {
+			t.Errorf("bot_all (%s): %+v, %v", entry, projects, err)
+		}
+		if _, err := Load(write(t, "projects.toml", entry+"bot = true\n"), nil); err == nil || !strings.Contains(err.Error(), "can't take this name") {
+			t.Errorf("its own bot = true (%s): %v", entry, err)
+		}
+		if _, err := Load(write(t, "projects.toml", entry+"bot = false\n"), nil); err != nil {
+			t.Errorf("its own bot = false (%s): %v", entry, err)
+		}
 	}
-	if _, err := Load(write(t, "projects.toml", entry+"bot = true\n"), nil); err == nil || !strings.Contains(err.Error(), `project "group/one"`) {
-		t.Errorf("its own bot = true: %v", err)
+}
+
+func TestBotNamesUnicodeEquivalent(t *testing.T) {
+	composed := "caf\u00e9"
+	decomposed := "cafe\u0301"
+	body := "[[project]]\nname = '" + composed + "'\npath = '/tmp/first'\n" +
+		"[[project]]\nname = '" + decomposed + "'\npath = '/tmp/second'\n"
+	if projects, err := Load(write(t, "projects.toml", body), nil); err != nil || len(projects) != 2 {
+		t.Fatalf("bot off Unicode pair must still load: %+v, %v", projects, err)
 	}
-	if _, err := Load(write(t, "projects.toml", entry+"bot = false\n"), nil); err != nil {
-		t.Errorf("its own bot = false: %v", err)
+	if _, err := Load(write(t, "projects.toml", "bot_all = true\n"+body), nil); err == nil || !strings.Contains(err.Error(), "share the same journal directory") {
+		t.Fatalf("bot on Unicode pair: %v", err)
 	}
 }
 

@@ -11,8 +11,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 type Event struct {
@@ -51,11 +54,38 @@ type Journal struct {
 }
 
 var ErrSource = errors.New("OpenBot project is enrolled on a different tmux server")
+var ErrAlias = errors.New("journal directory is bound to another project on this tmux server")
 var ErrNoSource = errors.New("no OpenBot list on this tmux server")
 
 // ValidProjectName reports whether project can be used as a journal directory name.
 func ValidProjectName(project string) bool {
-	return project != "." && project != ".." && filepath.IsLocal(project) && filepath.Base(project) == project
+	return project != "." && project != ".." && !strings.ContainsRune(project, 0) &&
+		filepath.IsLocal(project) && filepath.Base(project) == project
+}
+
+// SameProjectDir reports whether two project names can resolve to the same journal directory
+// (case-insensitive or canonically equivalent Unicode).
+func SameProjectDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return strings.EqualFold(norm.NFD.String(a), norm.NFD.String(b))
+}
+
+func sameServerSource(stored, source string) bool {
+	a, okA := sourceServerPrefix(stored)
+	b, okB := sourceServerPrefix(source)
+	return okA && okB && a == b
+}
+
+func sourceServerPrefix(source string) (string, bool) {
+	if p, ok := strings.CutSuffix(source, "-manager.json"); ok && p != "" {
+		return p, true
+	}
+	if i := strings.LastIndex(source, "-boss-"); i > 0 {
+		return source[:i], true
+	}
+	return "", false
 }
 
 // WithJournal serializes a project's journal. The caller holds its source lock.
@@ -86,6 +116,9 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	stored, err := os.ReadFile(binding)
 	switch {
 	case err == nil && string(stored) != source:
+		if sameServerSource(string(stored), source) {
+			return ErrAlias
+		}
 		return ErrSource
 	case initialized && errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("OpenBot source binding is missing: %w", err)

@@ -309,9 +309,10 @@ func TestOpenBotComparesListAfterBindingIsRestored(t *testing.T) {
 	if err := os.WriteFile(binding, right, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	rows := readBotRows(t, s, now, "ask", "ask", "ask_changed")
-	if rows[1].Item != 2 || rows[2].AskKey != old.AskKey || !strings.Contains(string(rows[2].Data), `"state":"withdrawn"`) {
-		t.Fatalf("list was not compared again: %+v", rows)
+	rows := readBotRows(t, s, now, "ask", "ask", "ask_changed", "answer")
+	if rows[1].Item != 2 || rows[2].AskKey != old.AskKey || !strings.Contains(string(rows[2].Data), `"state":"withdrawn"`) ||
+		!strings.Contains(string(rows[3].Data), `"baseline":true`) {
+		t.Fatalf("list was not compared and caught up: %+v", rows)
 	}
 }
 
@@ -419,9 +420,9 @@ func TestOpenBotMissingConfigAndLinkCredentials(t *testing.T) {
 		t.Fatalf("unexpected ask snapshot: %+v", payload)
 	}
 	botProjects(t, map[string]bool{"trial": true, "other": true})
-	baseline := readBotRows(t, other, now, "ask")
-	if baseline[0].Via != "baseline" {
-		t.Fatalf("first read after repair: %+v", baseline[0])
+	recorded := readBotRows(t, other, now, "ask")
+	if recorded[0].Via != "cli" {
+		t.Fatalf("first write during missing config: %+v", recorded[0])
 	}
 }
 
@@ -444,8 +445,8 @@ func TestOpenBotWriteFirstReenrolmentAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := readBotRows(t, s, now, "ask", "settle", "ask")
-	if rows[0].Via != "baseline" || rows[2].Actor != "boss:boss-trial" || rows[2].Via != "cli" {
-		t.Fatalf("wrong first-write baseline or actor: %+v", rows)
+	if rows[0].Via != "cli" || rows[2].Actor != "boss:boss-trial" || rows[2].Via != "cli" {
+		t.Fatalf("wrong bot-off recording or actor: %+v", rows)
 	}
 	q.Options = []string{"Yes | more detail (Recommended)", "No"}
 	if _, err := s.ReplaceAsk(id, q, now); err != nil {
@@ -536,7 +537,12 @@ func TestOpenBotReopenUnseenAskStartsWithAsk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AnswerPick(id, "Old?", "Yes", "", "", 0, now); err != nil {
+	// Simulate an older dev ticking (withdrawing) the ask without recording a journal.
+	if err := s.ByUser().Done([]int{id}, now); err != nil {
+		t.Fatal(err)
+	}
+	legacyOverwrite(t, s)
+	if err := os.RemoveAll(botDir(s)); err != nil {
 		t.Fatal(err)
 	}
 	enable(true)
@@ -576,15 +582,22 @@ func TestOpenBotReenrolsOnlyOpenAsksAfterOffChanges(t *testing.T) {
 	}
 	add("New?")
 	enable(true)
-	rows := readBotRows(t, s, now, "ask", "ask", "ask_changed", "ask", "ask_changed")
+	// Bot-off recorded edit, answer, decide, and new ask live; turning bot back on re-revs open asks via baseline.
+	rows := readBotRows(t, s, now, "ask", "ask", "ask_changed", "answer", "settle", "ask", "ask_changed", "ask_changed")
 	if got := rows[2]; got.AskKey != initial[0].AskKey || got.Rev != 2 || !bytes.Contains(got.Data, []byte("Updated while off")) {
 		t.Fatalf("edited ask: %+v", got)
 	}
-	if got := rows[3]; got.Rev != 1 || !bytes.Contains(got.Data, []byte("New?")) {
+	if got := rows[3]; got.AskKey != initial[1].AskKey || got.Type != "answer" {
+		t.Fatalf("answered ask: %+v", got)
+	}
+	if got := rows[5]; got.Rev != 1 || !bytes.Contains(got.Data, []byte("New?")) {
 		t.Fatalf("new ask: %+v", got)
 	}
-	if got := rows[4]; got.AskKey != initial[1].AskKey || got.Rev != 2 || !bytes.Contains(got.Data, []byte(`"state":"withdrawn"`)) {
-		t.Fatalf("answered ask: %+v", got)
+	if got := rows[6]; got.AskKey != initial[0].AskKey || got.Rev != 3 || got.Via != "baseline" {
+		t.Fatalf("re-enabled ask rev bump: %+v", got)
+	}
+	if got := rows[7]; got.AskKey != rows[5].AskKey || got.Rev != 2 || got.Via != "baseline" {
+		t.Fatalf("re-enabled new ask rev bump: %+v", got)
 	}
 }
 
@@ -695,5 +708,247 @@ func TestOpenBotLiveSettleOccursAfterItsAsk(t *testing.T) {
 	rows := readBotRows(t, s, settled, "ask", "settle")
 	if !rows[1].At.Equal(settled) || !rows[1].At.After(rows[0].At) {
 		t.Fatalf("live settle timestamp: %+v", rows)
+	}
+}
+
+func TestRecordBotOffNeverBlocksOnFaults(t *testing.T) {
+	t.Run("agent without pane records unknown", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "trial")
+		enable(false)
+		now := time.Now()
+		noPane := s.WithJournalCaller(func() (string, error) { return "", errors.New("the agent has no tmux pane") })
+		if _, err := noPane.Add(Item{Text: "No pane?", Options: []string{"Yes", "No"}}, now); err != nil {
+			t.Fatalf("bot off refused agent without pane: %v", err)
+		}
+		rows := readOffRows(t, s, now, "ask")
+		if rows[0].Actor != "unknown" {
+			t.Fatalf("actor = %q, want unknown", rows[0].Actor)
+		}
+	})
+
+	t.Run("bossTick failure skips work ticks and logs", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "trial")
+		enable(false)
+		now := time.Now()
+		id, err := s.Add(Item{Text: "Work"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failing := s.WithBossTick(func() (bool, error) { return false, errors.New("tmux gone") })
+		if err := failing.Done([]int{id}, now.Add(time.Second)); err != nil {
+			t.Fatalf("bossTick error blocked bot-off Done: %v", err)
+		}
+		readOffRows(t, s, now.Add(2*time.Second))
+	})
+
+	t.Run("unreadable and read-only journal keep list working and recover", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file permissions")
+		}
+		for _, mode := range []os.FileMode{0o000, 0o400} {
+			s, enable := botProjectFixture(t, "trial")
+			enable(false)
+			now := time.Now()
+			if _, err := s.Add(Item{Text: "Before?", Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatal(err)
+			}
+			path := botLog(s)
+			if err := os.Chmod(path, mode); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AnswerPick(1, "Before?", "Yes", "", "", 0, now.Add(time.Second)); err != nil {
+				_ = os.Chmod(path, 0o600)
+				t.Fatalf("mode %o blocked write: %v", mode, err)
+			}
+			if err := os.Chmod(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			readOffRows(t, s, now.Add(2*time.Second), "ask", "answer")
+		}
+	})
+
+	t.Run("other server journal does not record or pile up", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "trial")
+		enable(false)
+		now := time.Now()
+		if _, err := s.Add(Item{Text: "Server 1?", Options: []string{"Yes", "No"}}, now); err != nil {
+			t.Fatal(err)
+		}
+		other, err := BotStore("trial", "/tmp/other-socket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := other.Add(Item{Text: "Server 2?", Options: []string{"Yes", "No"}}, now); err != nil {
+			t.Fatalf("other server write blocked: %v", err)
+		}
+		f, err := other.read()
+		if err != nil || f.OpenBot != nil {
+			t.Fatalf("other server piled up state: %+v, %v", f.OpenBot, err)
+		}
+		readOffRows(t, s, now, "ask")
+	})
+
+	t.Run("corrupt message outbox does not block bot-off recording", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "trial")
+		enable(false)
+		now := time.Now()
+		msgPath := openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), "tmp_test-socket")
+		if err := os.MkdirAll(filepath.Dir(msgPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(msgPath, []byte("{broken json"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Decide(Item{Text: "Proceed?", Options: []string{"Yes (Recommended)", "No"}}, "agreed", now); err != nil {
+			t.Fatalf("corrupt message outbox blocked bot-off Decide: %v", err)
+		}
+		readOffRows(t, s, now, "settle")
+	})
+
+	t.Run("WithFault phases recover with bot off", func(t *testing.T) {
+		for _, phase := range []string{"list", "append", "ack", "torn"} {
+			s, enable := botProjectFixture(t, "trial")
+			enable(false)
+			now := time.Now()
+			if _, err := s.Add(Item{Text: "Init"}, now); err != nil {
+				t.Fatal(err)
+			}
+			testErr := errors.New("fault " + phase)
+			faulty := s.WithFault(func(at string) error {
+				if at == phase || phase == "torn" && at == "append" {
+					return testErr
+				}
+				return nil
+			})
+			_, err := faulty.Add(Item{Text: "Durable?", Options: []string{"Yes", "No"}}, now)
+			if phase == "list" {
+				if !errors.Is(err, testErr) {
+					t.Fatalf("list fault: %v", err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatalf("phase %s: %v", phase, err)
+			}
+			if phase == "torn" {
+				f, err := s.read()
+				if err != nil || len(f.OpenBot.Pending) != 1 {
+					t.Fatalf("pending: %+v, %v", f.OpenBot, err)
+				}
+				b, _ := json.Marshal(f.OpenBot.Pending[0])
+				if err := os.WriteFile(botLog(s), b[:len(b)/2], 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			readOffRows(t, s, now, "ask")
+		}
+	})
+}
+
+func TestRecordCatchUpBesideLegacyWriter(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(false)
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	// 1. New dev records a boss decision and a user answer.
+	decID, err := s.Decide(Item{Text: "First decision?", Options: []string{"Yes (Recommended)", "No"}}, "agreed", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	askID, err := s.Add(Item{Text: "User question?", Options: []string{"A (Recommended)", "B"}}, now.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerPick(askID, "User question?", "A", "", ViaPage, 0, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	readOffRows(t, s, now.Add(3*time.Second), "settle", "ask", "answer")
+
+	// 2. Simulate v0.123.0 overwriting list + done: strips openbot, adds an unrecorded decision and an unrecorded user answer.
+	legacyOverwrite(t, s)
+	f, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDec := Item{
+		ID: 10, Text: "Old binary decision?", Options: []string{"Keep (Recommended)", "Drop"},
+		Added: now.Add(4 * time.Second).Unix(), Created: now.Add(4 * time.Second).Unix(),
+		Done: now.Add(5 * time.Second).Unix(), DoneBy: "boss-trial", Answer: "Keep",
+		Decided: &Decided{By: DecidedBoss, Pick: "Keep (Recommended)", Over: []string{"Drop"}, Why: "legacy reason", At: now.Add(5 * time.Second).Unix()},
+	}
+	oldAns := Item{
+		ID: 11, Text: "Old binary answer?", Options: []string{"One (Recommended)", "Two"},
+		Added: now.Add(6 * time.Second).Unix(), Created: now.Add(6 * time.Second).Unix(),
+		Done: now.Add(7 * time.Second).Unix(), DoneBy: DoneByYou, Answer: "Two", Via: ViaPage,
+	}
+	f.Items = append(f.Items, oldDec)
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveDone([]Item{oldAns}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Read-time catch-up appends both missing rows with baseline=true and at=done, without duplicating existing ones.
+	rows := readOffRows(t, s, now.Add(8*time.Second), "settle", "ask", "answer", "settle", "answer")
+	if !rows[3].At.Equal(now.Add(5*time.Second)) || !strings.Contains(string(rows[3].Data), `"baseline":true`) {
+		t.Fatalf("caught-up decision: %+v", rows[3])
+	}
+	if !rows[4].At.Equal(now.Add(7*time.Second)) || !strings.Contains(string(rows[4].Data), `"baseline":true`) ||
+		!strings.Contains(string(rows[4].Data), `"question":"Old binary answer?"`) {
+		t.Fatalf("caught-up answer: %+v", rows[4])
+	}
+	// Repeating read or write adds no duplicates.
+	readOffRows(t, s, now.Add(9*time.Second), "settle", "ask", "answer", "settle", "answer")
+
+	// 4. Legacy drops openbot again; overruling decID finds seq 1 by identity and does NOT duplicate settle.
+	legacyOverwrite(t, s)
+	if _, _, err := s.Overrule(decID, "First decision?", "No", "", now.Add(10*time.Second)); err != nil {
+		t.Fatalf("overrule after legacy overwrite: %v", err)
+	}
+	rows = readOffRows(t, s, now.Add(11*time.Second), "settle", "ask", "answer", "settle", "answer", "overrule")
+	var ov overruleData
+	if err := json.Unmarshal(rows[5].Data, &ov); err != nil {
+		t.Fatal(err)
+	}
+	if ov.DecisionSeq != 1 || ov.Pick != "No" {
+		t.Fatalf("overrule after legacy overwrite: %+v", ov)
+	}
+
+	// 5. Legacy overwrites AGAIN after the overrule: catch-up must NOT duplicate the overruled item as an answer.
+	legacyOverwrite(t, s)
+	readOffRows(t, s, now.Add(12*time.Second), "settle", "ask", "answer", "settle", "answer", "overrule")
+}
+
+func TestRecordTakeOverBotOff(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(false)
+	old, err := BotStore("earlier", "/tmp/test-socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	if _, err := old.Add(Item{Text: "Still open?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Decide(Item{Text: "Earlier decision?", Options: []string{"Yes (Recommended)", "No"}}, "done", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TakeOver(old, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("bot-off takeover: %v", err)
+	}
+	// Earlier rows stay intact in the old project's journal.
+	readOffRows(t, old, now.Add(3*time.Second), "ask", "settle")
+	// Open asks go on under the new project's journal.
+	if _, err := s.AnswerPick(1, "Still open?", "Yes", "", ViaPage, 0, now.Add(4*time.Second)); err != nil {
+		t.Fatalf("answer taken-over ask: %v", err)
+	}
+	rows := readOffRows(t, s, now.Add(5*time.Second), "ask", "settle", "answer")
+	if rows[0].Project != "trial" || rows[0].Rev != 1 || rows[2].AskKey != rows[0].AskKey {
+		t.Fatalf("taken-over open ask in new project: %+v", rows)
 	}
 }

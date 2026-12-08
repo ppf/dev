@@ -525,7 +525,8 @@ with a new question warn too.`,
 				if err != nil {
 					return err
 				}
-				id, err := s.Decide(it, decided, now)
+				agentKind, model := deciderMeta(tmux.New(), os.Getenv("TMUX_PANE"))
+				id, err := s.WithJournalDecider(agentKind, model).Decide(it, decided, now)
 				if err != nil {
 					return err
 				}
@@ -1512,6 +1513,22 @@ func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.St
 		return s, false, err
 	}
 	return todoJournalCaller(gone), true, nil
+}
+
+func deciderMeta(c *tmux.Client, pane string) (agentKind, model string) {
+	if pane == "" {
+		return "", ""
+	}
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+herd.OptAgent+"}\t#{"+agent.OptModel+"}")
+	if err != nil {
+		return "", ""
+	}
+	kind, mod, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = agent.Claude
+	}
+	return kind, strings.TrimSpace(mod)
 }
 
 func todoJournalCaller(s todo.Store) todo.Store {

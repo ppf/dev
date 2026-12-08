@@ -249,7 +249,8 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if err != nil {
 		return err
 	}
-	it, err := s.Settle(id, question, pick, why, handOnAsk, time.Now())
+	agentKind, model := deciderMeta(c, os.Getenv("TMUX_PANE"))
+	it, err := s.WithJournalDecider(agentKind, model).Settle(id, question, pick, why, handOnAsk, time.Now())
 	if err != nil {
 		return err
 	}

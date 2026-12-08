@@ -293,12 +293,18 @@ func Load(path string, reserved []string) ([]Project, error) {
 	return f.Project, nil
 }
 
-// checkBotNames rejects names that differ only by case with OpenBot on for either: they would share one journal.
+// checkBotNames rejects names that resolve to the same journal directory with OpenBot on for either.
 func checkBotNames(projects []Project) error {
 	for i, p := range projects {
 		for _, q := range projects[:i] {
-			if strings.EqualFold(p.Name, q.Name) && (p.BotEnabled() || q.BotEnabled()) {
+			if !p.BotEnabled() && !q.BotEnabled() {
+				continue
+			}
+			if strings.EqualFold(p.Name, q.Name) {
 				return fmt.Errorf("projects %q and %q differ only by case, and OpenBot is on", q.Name, p.Name)
+			}
+			if openbot.SameProjectDir(p.Name, q.Name) {
+				return fmt.Errorf("projects %q and %q share the same journal directory, and OpenBot is on", q.Name, p.Name)
 			}
 		}
 	}

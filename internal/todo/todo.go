@@ -335,17 +335,18 @@ var ErrNotBoss = errors.New("not a boss session (dev boss): the to do list is it
 // is the list's name for take-over (Name); created when its tmux session was created, unix seconds, which a moved
 // marker (TakeOver) older than it doesn't hold.
 type Store struct {
-	path, boss               string
-	trial                    bool
-	details                  bool
-	result, by, reason       string
-	name                     string
-	created                  int64
-	journalActor, journalVia string
-	journalCaller            *func() (string, error)
-	journalDevice            *openbot.Device
-	journalHooks             *journalHooks
-	journalProject           string
+	path, boss                             string
+	trial                                  bool
+	details                                bool
+	result, by, reason                     string
+	name                                   string
+	created                                int64
+	journalActor, journalVia               string
+	journalCaller                          *func() (string, error)
+	journalDevice                          *openbot.Device
+	journalHooks                           *journalHooks
+	journalProject                         string
+	journalDeciderAgent, journalDeciderMod string
 }
 
 // Trial is s with its changes tried, not written: their refusals, nothing else.

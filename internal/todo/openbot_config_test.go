@@ -166,3 +166,158 @@ func TestOpenBotEmptyAnswerNeedsNoJournalRows(t *testing.T) {
 		t.Errorf("empty journal without a binding: %+v, %v", page, err)
 	}
 }
+
+// Trap 2: with recording on everywhere (bot off), an unreadable projects.toml must NOT lock the manager out.
+func TestRecordTrap2UnreadableConfigDoesNotLockManagerOut(t *testing.T) {
+	for name, content := range unreadable {
+		t.Run(name, func(t *testing.T) {
+			s, enable := botProjectFixture(t, "trial")
+			enable(false)
+			now := time.Now()
+			ask := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}}
+			if _, err := as(s, "boss:boss-trial").Add(ask, now); err != nil {
+				t.Fatal(err)
+			}
+			// Verify recording is active (Enabled=true) while BotLeads=false.
+			f, err := s.read()
+			if err != nil || f.OpenBot == nil || !f.OpenBot.Enabled || f.OpenBot.BotLeads {
+				t.Fatalf("unexpected flags before outage: %+v, %v", f.OpenBot, err)
+			}
+			breakConfig(t, content)
+			if s.BotOn() || BotOn("boss-trial", "/tmp/test-socket") {
+				t.Fatal("BotOn returned true during outage for a bot-off recorded list")
+			}
+			// Manager can settle and answer during config outage, and both are recorded.
+			if _, err := s.Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now.Add(time.Second)); err != nil {
+				t.Fatalf("manager settle refused during outage: %v", err)
+			}
+			id2, err := s.Add(Item{Text: "Next?", Options: ask.Options}, now.Add(2*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.AnswerPick(id2, "Next?", "Yes", "Yes", ViaManager, 0, now.Add(3*time.Second)); err != nil {
+				t.Fatalf("manager relay refused during outage: %v", err)
+			}
+			// Take-over is still allowed during config outage for a bot-off recorded list.
+			other, err := BotStore("other", "/tmp/test-socket")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := other.Add(Item{Text: "Other work"}, now.Add(4*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.TakeOver(other, now.Add(5*time.Second)); err != nil {
+				t.Fatalf("take-over refused during outage: %v", err)
+			}
+			rows := readOffRows(t, s, now.Add(6*time.Second), "ask", "settle", "ask", "answer")
+			if rows[1].Actor != "manager" || rows[3].Actor != "manager" {
+				t.Fatalf("unexpected actors: %+v", rows)
+			}
+		})
+	}
+}
+
+func TestRecordInvalidAndAliasingProjectNames(t *testing.T) {
+	t.Run("invalid name", func(t *testing.T) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+		s, enable := botProjectFixture(t, "group/one")
+		enable(false)
+		now := time.Now()
+		if _, err := s.Add(Item{Text: "Go?", Options: []string{"Yes", "No"}}, now); err != nil {
+			t.Fatalf("invalid project name blocked list write: %v", err)
+		}
+		if !strings.Contains(out.String(), "invalid project name") {
+			t.Errorf("expected log for invalid project name, got %q", out.String())
+		}
+	})
+
+	t.Run("case-only pair in config", func(t *testing.T) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+		upper, enable := botProjectFixture(t, "Alpha")
+		enable(false)
+		breakConfig(t, "[[project]]\nname = 'Alpha'\npath = '/tmp/a1'\n[[project]]\nname = 'alpha'\npath = '/tmp/a2'\n")
+		lower, err := BotStore("alpha", "/tmp/test-socket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		for _, s := range []Store{upper, lower} {
+			out.Reset()
+			if _, err := s.Add(Item{Text: "Go?", Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatalf("%s write failed: %v", s.boss, err)
+			}
+			if !strings.Contains(out.String(), "shares journal directory") {
+				t.Errorf("%s: expected alias log, got %q", s.boss, out.String())
+			}
+			if _, err := os.Stat(botLog(s)); !os.IsNotExist(err) {
+				t.Errorf("%s should not have created a journal", s.boss)
+			}
+		}
+	})
+
+	t.Run("unicode-equivalent pair in config", func(t *testing.T) {
+		var out bytes.Buffer
+		log.SetOutput(&out)
+		t.Cleanup(func() { log.SetOutput(os.Stderr) })
+		composed := "caf\u00e9"
+		decomposed := "cafe\u0301"
+		s1, enable := botProjectFixture(t, composed)
+		enable(false)
+		breakConfig(t, "[[project]]\nname = '"+composed+"'\npath = '/tmp/c1'\n[[project]]\nname = '"+decomposed+"'\npath = '/tmp/c2'\n")
+		s2, err := BotStore(decomposed, "/tmp/test-socket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		for _, s := range []Store{s1, s2} {
+			out.Reset()
+			if _, err := s.Add(Item{Text: "Go?", Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatalf("%s write failed: %v", s.boss, err)
+			}
+			if !strings.Contains(out.String(), "shares journal directory") {
+				t.Errorf("%s: expected alias log, got %q", s.boss, out.String())
+			}
+		}
+		if _, err := os.Stat(botLog(s1)); !os.IsNotExist(err) {
+			t.Errorf("Unicode-equivalent pair should not create a journal")
+		}
+	})
+
+	t.Run("unicode-equivalent pair without config returns ErrAlias not ErrSource", func(t *testing.T) {
+		composed := "caf\u00e9"
+		decomposed := "cafe\u0301"
+		s1, enable := botProjectFixture(t, composed)
+		enable(false)
+		breakConfig(t, "")
+		s2, err := BotStore(decomposed, "/tmp/test-socket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		if _, err := s1.Add(Item{Text: "First?", Options: []string{"Yes", "No"}}, now); err != nil {
+			t.Fatal(err)
+		}
+		// Check whether the underlying filesystem folds NFC/NFD (macOS APFS/HFS+).
+		st1, err1 := os.Stat(botDir(s1))
+		st2, err2 := os.Stat(botDir(s2))
+		if err1 == nil && err2 == nil && os.SameFile(st1, st2) {
+			var out bytes.Buffer
+			log.SetOutput(&out)
+			t.Cleanup(func() { log.SetOutput(os.Stderr) })
+			if _, err := s2.Add(Item{Text: "Second?", Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatalf("second list write failed: %v", err)
+			}
+			f, err := s2.read()
+			if err != nil || f.OpenBot != nil {
+				t.Fatalf("aliased list piled up journal state: %+v, %v", f.OpenBot, err)
+			}
+			if _, err := s2.ReadJournal(now); !errors.Is(err, openbot.ErrAlias) {
+				t.Fatalf("expected ErrAlias, got %v", err)
+			}
+		}
+	})
+}
