@@ -44,6 +44,11 @@ var (
 	noCondition = word(`(check|see|verify|find out|ask me|ask|tell me|message me|ping me|let me know|sprawdz|zobacz|zapytaj|daj znac|daj mi znac|powiedz|napisz),? (if|when|once|gdy|kiedy|jak|jesli|jezeli)|` +
 		`as soon as possible|once (more|again)|jak (naj\pL+|mowi\pL+|wyzej|zwykle|zawsze)|an if|dopiero co|((crash|fail|break|bug|error)\pL*|blad),? (if|jesli|jezeli)`)
 
+	// An order on the answer to the question before it ("Is CI green? Then release it."), unless that is a statement
+	// with a tag ("CI is green, right?")
+	onAnswer  = regexp.MustCompile(`^((and|ok|so|a|no),? )?(then|in that case|wtedy|w takim razie|to)([^\pL]|$)|(^|[^\pL])(then|in that case|wtedy|w takim razie)[^\pL]*$`)
+	tagged    = regexp.MustCompile(`, (right|ok|tak|prawda)\?$`)
+	asksAtAll = regexp.MustCompile(`^((and|so|ok|but|a|i),? )?(is|are|was|were|do|does|did|has|have|can|could|will|would|should|czy|when|what|who|where|which|why|how|kiedy|co|kto|gdzie|jak|ile)([^\pL]|$)`)
 	// A short condition alone: "If CI passes."
 	conditionAlone = regexp.MustCompile(`^(if|when|once|jesli|jezeli|gdy|jak)( [^\s,?？]+){1,3}$`)
 
@@ -140,8 +145,15 @@ func orderRefusal(all, newer []sentence, words string, command bool) string {
 		slices.ContainsFunc(all, func(s sentence) bool { return s.asks && !asksFact.MatchString(s.plain) && choice.MatchString(s.plain) })
 	quote := plain(words)
 	over := len(run) - (j - i)
-	cut := func(s sentence) bool { return s.cuts() && !conditionCut.MatchString(quote) }
-	lead := func(s sentence) bool { return s.under || strings.HasSuffix(s.plain, ":") && cut(s) }
+	cut := func(s sentence) bool { return s.under || s.cuts() && !conditionCut.MatchString(quote) }
+	// Of the text above a list only the sentence directly above it sets a condition
+	above := slices.IndexFunc(run[:over], func(s sentence) bool { return !s.item })
+	if above < 0 {
+		above = over - 1
+	}
+	bound := slices.Concat(run[:above+1], run[over:])
+	answers := i > 0 && all[i-1].asks && onAnswer.MatchString(all[i].plain) &&
+		(!tagged.MatchString(all[i-1].plain) || asksAtAll.MatchString(all[i-1].plain))
 	// A withdrawal behind an abbreviation's dot ("on Fri. Wait, no.") is still in the order's sentence
 	_, rest, found := strings.Cut(all[j-1].plain, strings.TrimRight(quote, "."))
 	if !found {
@@ -157,7 +169,7 @@ func orderRefusal(all, newer []sentence, words string, command bool) string {
 		return "the quoted sentence holds a question, not a plain command"
 	case asks:
 		return "the quoted sentence is a question, not a go"
-	case slices.ContainsFunc(run, lead), slices.ContainsFunc(run[over:], cut), slices.ContainsFunc(all[:i], func(s sentence) bool { return s.under && holds(s.plain, quote) }):
+	case answers, slices.ContainsFunc(bound, cut), slices.ContainsFunc(all[:i], func(s sentence) bool { return s.under && holds(s.plain, quote) }):
 		return "the quoted words stand under a condition"
 	case slices.ContainsFunc(run, func(s sentence) bool { return not.MatchString(s.plain) }):
 		return "the user's message says not to do the quoted words"
