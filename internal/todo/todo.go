@@ -111,6 +111,7 @@ type Item struct {
 	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
 	ClearOffer bool    `json:"clear_offer,omitempty"`
 	OpenBot    *askRef `json:"openbot,omitempty"`
+	Type       string  `json:"type,omitempty"` // an ask's decision type (Types), given by its own boss
 }
 
 // HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
@@ -308,7 +309,7 @@ type Store struct {
 	path, boss               string
 	trial                    bool
 	details                  bool
-	result, by               string
+	result, by, reason       string
 	name                     string
 	created                  int64
 	journalActor, journalVia string
@@ -327,6 +328,12 @@ func (s Store) Trial() Store {
 // WithResult is s with result, what was done, stored on the item Done or DoneText ticks (CheckResult first).
 func (s Store) WithResult(result string) Store {
 	s.result = result
+	return s
+}
+
+// WithReason is s with reason, why the user picked what they answer or overrule with, for the OpenBot journal.
+func (s Store) WithReason(reason string) Store {
+	s.reason = strings.TrimSpace(reason)
 	return s
 }
 
@@ -879,6 +886,9 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		if err := s.checkDetails(it); err != nil {
 			return err
 		}
+		if err := s.checkType(f, it, true); err != nil {
+			return err
+		}
 		f.Items = append(f.Items, it)
 		f.Next, id = it.ID+1, it.ID
 		return nil
@@ -943,6 +953,10 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 				return err
 			}
 		}
+		if err := s.checkType(f, it, false); err != nil {
+			return err
+		}
+		it.Type = cmp.Or(it.Type, old.Type)
 		// A new Added even within its second: its checks start afresh
 		it.ID, it.Done, it.Added = id, 0, max(now.Unix(), old.Added+1)
 		it.Created = cmp.Or(old.Created, old.Added)
@@ -1385,6 +1399,11 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 	var unread error
 	var rewritten *Rewritten
 	err := s.update(now, refusing(func(f *file) error {
+		if via == ViaManager {
+			if err := s.keepManagerOut(f); err != nil {
+				return err
+			}
+		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && (it.Done == 0 || it.Answer != "") })
 		if i < 0 {
 			was, err := s.answeredItem(f, id, question, now)

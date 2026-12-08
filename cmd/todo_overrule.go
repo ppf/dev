@@ -18,7 +18,7 @@ import (
 )
 
 func newTodoOverruleCmd(boss *string) *cobra.Command {
-	var question string
+	var question, why string
 	cmd := &cobra.Command{
 		Use:   "overrule <boss> <n> <option> --question <text>",
 		Short: "Answer ask n of a dev boss's list, decided for the user, with another of its options, as the user",
@@ -42,7 +42,7 @@ reopen is.`,
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			it, err := overruleItem(tmux.New(), cmd.ErrOrStderr(), args[0], id, question, args[2], "", nil)
+			it, err := overruleItem(tmux.New(), cmd.ErrOrStderr(), args[0], id, question, args[2], why, "", nil)
 			if err != nil {
 				return err
 			}
@@ -55,14 +55,15 @@ reopen is.`,
 		},
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when ticked item n reads otherwise")
+	cmd.Flags().StringVar(&why, "why", "", whyHelp)
 	oldBoardFlag(cmd)
 	return cmd
 }
 
 // overruleItem answers ask id of boss name's list, decided for the user and reading question, with pick in its place
-// (todo.Store.Overrule), given via, and tells the boss; resolving the boss first, so one that can't be found changes
+// (todo.Store.Overrule), for reason when not "", given via, and tells the boss; resolving the boss first, so one that can't be found changes
 // nothing. A manager's settled note of the item still queued goes in the write that queues the overrule.
-func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, question, pick, via string, device *openbot.Device) (todo.Item, error) {
+func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, question, pick, reason, via string, device *openbot.Device) (todo.Item, error) {
 	b, err := inbox.Recipient(c, name)
 	if err != nil {
 		return todo.Item{}, fmt.Errorf("an overrule tells the boss: %w", err)
@@ -75,7 +76,7 @@ func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, questio
 	if err != nil {
 		return todo.Item{}, err
 	}
-	it, was, err := s.WithJournalDevice(device).Overrule(id, question, pick, via, time.Now())
+	it, was, err := s.WithReason(reason).WithJournalDevice(device).Overrule(id, question, pick, via, time.Now())
 	if errors.As(err, new(todo.StillDone)) {
 		// Answered all the same: the boss hears of it
 		fmt.Fprintf(stderr, "⚠ dev todo: %v\n", err)

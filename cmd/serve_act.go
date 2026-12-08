@@ -23,20 +23,20 @@ import (
 
 // pageAnswer is dev todo answer --question from the web page. The refusal in an agent's session can't apply to a server:
 // the Guard's paired session stands in.
-func pageAnswer(boss string, id int, question, answer string, device *openbot.Device) error {
-	return answerPageWith(tmux.New(), boss, id, question, answer, nil, device)
+func pageAnswer(boss string, id int, question, answer, reason string, device *openbot.Device) error {
+	return answerPageWith(tmux.New(), boss, id, question, answer, reason, nil, device)
 }
 
-func pageManagerAnswer(boss string, id int, question, answer string, handOnRev int, handOnSHA string, device *openbot.Device) error {
-	return answerPageWith(tmux.New(), boss, id, question, answer, &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}, device)
+func pageManagerAnswer(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error {
+	return answerPageWith(tmux.New(), boss, id, question, answer, reason, &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}, device)
 }
 
-func answerPageWith(c *tmux.Client, boss string, id int, question, answer string, expect *todo.HandOnExpect, device *openbot.Device) error {
+func answerPageWith(c *tmux.Client, boss string, id int, question, answer, reason string, expect *todo.HandOnExpect, device *openbot.Device) error {
 	// The handoff would miss it, also another boss's on its way up
 	if err := clearRuns("Not sent: the manager is being cleared. Answer once its new conversation started.", bossclear.StepProof); err != nil {
 		return err
 	}
-	a, err := answerTick(c, boss, id, question, answer, todo.ViaPage, 0, nil, expect, device)
+	a, err := answerTick(c, boss, id, question, answer, reason, todo.ViaPage, 0, nil, expect, device)
 	if errors.As(err, new(noList)) {
 		return serve.Refused{Code: http.StatusNotFound, Err: err}
 	}
@@ -141,8 +141,8 @@ func pageReopen(stderr io.Writer) func(boss string, id int, text string, device 
 }
 
 // pageOverrule is dev todo overrule --question from the web page: its boss must run, to be told.
-func pageOverrule(stderr io.Writer) func(boss string, id int, text, option string, device *openbot.Device) error {
-	return func(boss string, id int, text, option string, device *openbot.Device) error {
+func pageOverrule(stderr io.Writer) func(boss string, id int, text, option, reason string, device *openbot.Device) error {
+	return func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 		c := tmux.New()
 		if !running(c, boss) {
 			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running: its decisions can't be overruled", boss)}
@@ -150,7 +150,7 @@ func pageOverrule(stderr io.Writer) func(boss string, id int, text, option strin
 		if err := clearTold(c, boss); err != nil {
 			return err
 		}
-		_, err := overruleItem(c, stderr, boss, id, text, option, todo.ViaPage, device)
+		_, err := overruleItem(c, stderr, boss, id, text, option, reason, todo.ViaPage, device)
 		if errors.As(err, new(notTold)) {
 			log.Printf("dev serve: %v", err)
 			return serve.Refused{Code: http.StatusInternalServerError, Err: err}

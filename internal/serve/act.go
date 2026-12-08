@@ -29,6 +29,7 @@ type answerReq struct {
 	Question string `json:"question"`
 	Option   string `json:"option"`
 	Text     string `json:"text"`
+	Reason   string `json:"reason"`
 }
 
 type managerAnswerReq struct {
@@ -37,6 +38,7 @@ type managerAnswerReq struct {
 	Question       string `json:"question"`
 	Option         string `json:"option"`
 	Text           string `json:"text"`
+	Reason         string `json:"reason"`
 	HandOnRevision int    `json:"hand_on_revision"`
 	HandOnSHA256   string `json:"hand_on_sha256"`
 }
@@ -52,6 +54,7 @@ type overruleReq struct {
 	ID     int    `json:"id"`
 	Text   string `json:"text"`
 	Option string `json:"option"`
+	Reason string `json:"reason"`
 }
 
 func (req *overruleReq) check() string {
@@ -94,7 +97,7 @@ func (cfg Config) answer(w http.ResponseWriter, r *http.Request) {
 	if cfg.clearPicked(w, r, req.Boss, req.ID, req.Question, answer) {
 		return
 	}
-	act(w, cfg.Answer(req.Boss, req.ID, req.Question, answer, pairedDevice(r)))
+	act(w, cfg.Answer(req.Boss, req.ID, req.Question, answer, req.Reason, pairedDevice(r)))
 }
 
 func (cfg Config) managerAnswer(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +121,7 @@ func (cfg Config) managerAnswer(w http.ResponseWriter, r *http.Request) {
 	if cfg.clearPicked(w, r, req.Boss, req.ID, req.Question, answer) {
 		return
 	}
-	act(w, cfg.ManagerAnswer(req.Boss, req.ID, req.Question, answer, req.HandOnRevision, req.HandOnSHA256, pairedDevice(r)))
+	act(w, cfg.ManagerAnswer(req.Boss, req.ID, req.Question, answer, req.HandOnRevision, req.HandOnSHA256, req.Reason, pairedDevice(r)))
 }
 
 func (cfg Config) done(w http.ResponseWriter, r *http.Request) {
@@ -150,7 +153,7 @@ func (cfg Config) overrule(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.Overrule(req.Boss, req.ID, req.Text, req.Option, pairedDevice(r)))
+	act(w, cfg.Overrule(req.Boss, req.ID, req.Text, req.Option, req.Reason, pairedDevice(r)))
 }
 
 func (cfg Config) doing(w http.ResponseWriter, r *http.Request) {

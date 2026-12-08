@@ -616,13 +616,12 @@ func TestOpenBotLiveSettleOccursAfterItsAsk(t *testing.T) {
 	s, enable := botProjectFixture(t, "trial")
 	enable(true)
 	start := time.Now().Truncate(time.Second)
-	id, err := s.Add(Item{Text: "Settle?", Options: []string{"Yes (Recommended)", "No"}, Obvious: "Agreed"},
-		start.Add(100*time.Millisecond))
-	if err != nil {
+	q := Item{Text: "Settle?", Options: []string{"Yes (Recommended)", "No"}}
+	if _, err := s.Add(q, start.Add(100*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	settled := start.Add(600 * time.Millisecond)
-	if _, err := s.Settle(id, "Settle?", "Yes", "", func(Item) bool { return false }, settled); err != nil {
+	if _, err := s.Decide(q, "Agreed", settled); err != nil {
 		t.Fatal(err)
 	}
 	rows := readBotRows(t, s, settled, "ask", "settle")

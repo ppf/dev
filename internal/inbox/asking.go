@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // AskingFor is how long the manager's question counts as up without a pick: a dialog closed with Esc fires no hook.
@@ -68,5 +69,11 @@ func ManagerAsking(c *tmux.Client, now time.Time) ([]Asking, error) {
 	if !ok || err != nil {
 		return nil, err
 	}
-	return m.Box.Asking(now)
+	as, err := m.Box.Asking(now)
+	return withoutBot(as), err
+}
+
+// withoutBot is as without the asks that go to OpenBot since they were marked.
+func withoutBot(as []Asking) []Asking {
+	return slices.DeleteFunc(as, func(a Asking) bool { return todo.BotOn(a.Boss) })
 }

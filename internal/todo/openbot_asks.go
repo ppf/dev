@@ -1,0 +1,115 @@
+package todo
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+// Types are the decision types of an ask (dev todo ask --type). OpenBot may come to settle the first two; the others
+// are always the user's.
+var Types = []string{"local_check", "work_order", "people", "money", "access_secrets", "irreversible", "new_scope", "taste", "permission", "other"}
+
+// CheckType refuses a type that isn't one of Types.
+func CheckType(kind string) error {
+	if !slices.Contains(Types, kind) {
+		return fmt.Errorf("--type %q: one of %s", kind, strings.Join(Types, ", "))
+	}
+	return nil
+}
+
+// ErrBotAsk refuses the manager a change to an ask of a project whose asks go to OpenBot.
+var ErrBotAsk = errors.New("this project's asks go to OpenBot (bot = true in projects.toml), not through the manager: leave it to the user, who answers there, on a board or in a shell")
+
+// BotOn reports whether the asks of boss's project go to OpenBot. A switch that can't be read counts as off here: the
+// write of an answer checks it again (botOn).
+func BotOn(boss string) bool {
+	on, _ := Store{boss: boss}.botOn(&file{})
+	return on
+}
+
+// botOn reads the project's switch; its caller holds f's lock. One that can't be read fails only a list enrolled already.
+func (s Store) botOn(f *file) (bool, error) {
+	project, ok := strings.CutPrefix(s.boss, "boss-")
+	if !ok {
+		return false, nil
+	}
+	p, _, err := projectSwitch(project)
+	if err != nil && f.OpenBot != nil && f.OpenBot.Enabled {
+		return false, err
+	}
+	return p.BotEnabled(), nil
+}
+
+// keepManagerOut refuses the manager's answer or settlement on f while its project's asks go to OpenBot.
+func (s Store) keepManagerOut(f *file) error {
+	on, err := s.botOn(f)
+	if on {
+		return ErrBotAsk
+	}
+	return err
+}
+
+// caller is who changes the list, "" when the store wasn't told.
+func (s Store) caller() (string, error) {
+	if s.journalCaller == nil {
+		return s.journalActor, nil
+	}
+	actor, err := (*s.journalCaller)()
+	if err != nil {
+		return "", fmt.Errorf("cannot verify who changed the list for OpenBot: %w", err)
+	}
+	return actor, nil
+}
+
+// checkType refuses it a type from anyone but the list's own boss, and that boss a new ask with none while its
+// project's asks go to OpenBot.
+func (s Store) checkType(f *file, it Item, added bool) error {
+	own := "boss:" + s.boss
+	if it.Type != "" {
+		if err := CheckType(it.Type); err != nil {
+			return err
+		}
+		actor, err := s.caller()
+		if err == nil && actor != "" && actor != own {
+			err = Refused{errors.New("only the list's own boss gives its asks a --type")}
+		}
+		return err
+	}
+	if !added || it.Quiet || len(it.Options) == 0 {
+		return nil
+	}
+	if on, err := s.botOn(f); !on || err != nil {
+		return err
+	}
+	actor, err := s.caller()
+	if err == nil && actor == own {
+		err = fmt.Errorf("this project's asks go to OpenBot: give it --type, one of %s", strings.Join(Types, ", "))
+	}
+	return err
+}
+
+// asksChanged reports an open ask of old that f closes, edits or no longer has, other than by dev's own tick.
+func asksChanged(old, f file, boss string) bool {
+	return slices.ContainsFunc(old.Items, func(was Item) bool {
+		if !openAsk(was, boss) {
+			return false
+		}
+		same := func(it Item) bool { return it.ID == was.ID }
+		items := f.Items
+		i := slices.IndexFunc(items, same)
+		if i < 0 {
+			items = f.dropped
+			i = slices.IndexFunc(items, same)
+		}
+		switch {
+		case i < 0:
+			return true
+		case items[i].Done != 0:
+			by := items[i].DoneBy
+			return by != DoneByDev && by != DoneByUntil && by != DoneByPR
+		}
+		return !openAsk(items[i], boss) || askEdited(was, items[i])
+	})
+}

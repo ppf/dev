@@ -21,7 +21,7 @@ type call struct {
 
 func actHandler(calls *[]call, err error) http.Handler {
 	return Handler(Config{
-		Answer: func(boss string, id int, question, answer string, _ *openbot.Device) error {
+		Answer: func(boss string, id int, question, answer, _ string, _ *openbot.Device) error {
 			*calls = append(*calls, call{boss, id, question, answer})
 			return err
 		},
@@ -47,7 +47,7 @@ func actHandler(calls *[]call, err error) http.Handler {
 			*calls = append(*calls, call{boss, id, text, "reopen"})
 			return err
 		},
-		Overrule: func(boss string, id int, text, option string, _ *openbot.Device) error {
+		Overrule: func(boss string, id int, text, option, _ string, _ *openbot.Device) error {
 			*calls = append(*calls, call{boss, id, text, "overrule " + option})
 			return err
 		},

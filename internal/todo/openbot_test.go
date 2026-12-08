@@ -94,14 +94,12 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 	_, err = s.AnswerPick(reopened.ID, ask.Text, "Yes", "", ViaPage, 0, now.Add(9*time.Second))
 	must(err)
 
-	other, err := s.Add(Item{Text: "Manager?", Options: ask.Options, Obvious: "pre-agreed"}, now.Add(10*time.Second))
+	other, err := s.Decide(Item{Text: "Boss?", Options: ask.Options}, "pre-agreed", now.Add(10*time.Second))
 	must(err)
-	_, err = s.Settle(other, "Manager?", "Yes", "", func(Item) bool { return false }, now.Add(11*time.Second))
-	must(err)
-	_, _, err = s.Overrule(other, "Manager?", "No", ViaPage, now.Add(12*time.Second))
+	_, _, err = s.Overrule(other, "Boss?", "No", ViaPage, now.Add(12*time.Second))
 	must(err)
 
-	rows = readBotRows(t, s, now.Add(13*time.Second), "ask", "settle", "ask_changed", "ask_changed", "ask_changed", "answer", "ask", "settle", "overrule")
+	rows = readBotRows(t, s, now.Add(13*time.Second), "ask", "settle", "ask_changed", "ask_changed", "ask_changed", "answer", "settle", "overrule")
 	for index, rev := range map[int]uint64{2: 2, 3: 3, 4: 4, 5: 4} {
 		if row := rows[index]; row.AskKey != key || row.Rev != rev {
 			t.Fatalf("row %d: key %q rev %d", index+1, row.AskKey, row.Rev)
@@ -114,8 +112,8 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 		2: {`"detail":"revised"`, `"recommended":false`, `"decision_type":null`},
 		3: {`"state":"withdrawn"`, `"detail":"revised"`},
 		4: {`"state":"open"`}, 5: {`"pick":"Yes"`, `"reason":null`},
-		7: {`"kind":"settle"`, `"reason":"pre-agreed"`, `"obvious":"pre-agreed"`},
-		8: {`"decision_seq":8`, `"was":"Yes"`, `"pick":"No"`},
+		6: {`"kind":"decide"`, `"reason":"pre-agreed"`, `"obvious":""`},
+		7: {`"decision_seq":7`, `"was":"Yes"`, `"pick":"No"`},
 	} {
 		for _, field := range fields {
 			if !strings.Contains(string(rows[i].Data), field) {
@@ -123,7 +121,7 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 			}
 		}
 	}
-	if rows[5].Actor != "user" || rows[5].Via != "page" || rows[7].Actor != "manager" || rows[8].Via != "page" {
+	if rows[5].Actor != "user" || rows[5].Via != "page" || rows[6].Actor != "boss:boss-sample" || rows[7].Via != "page" {
 		t.Fatalf("incorrect provenance: %+v", rows)
 	}
 	page, err := s.BotRead(3, 2, now.Add(14*time.Second))
@@ -131,7 +129,7 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 	if len(page.Events) != 2 || page.Events[0].Seq != 4 || page.Events[1].Seq != 5 {
 		t.Fatalf("unexpected page: %+v", page)
 	}
-	page, err = s.BotRead(9, 2, now.Add(15*time.Second))
+	page, err = s.BotRead(8, 2, now.Add(15*time.Second))
 	must(err)
 	if page.Events == nil || len(page.Events) != 0 {
 		t.Fatalf("unexpected tail: %+v", page)
@@ -476,24 +474,6 @@ func TestOpenBotAutomaticAndRepeatedTicks(t *testing.T) {
 	if rows[2].Item != rows[3].Item || !strings.Contains(string(rows[2].Data), `"result":"First tick"`) ||
 		!strings.Contains(string(rows[3].Data), `"result":null`) {
 		t.Fatalf("repeat ticks: %+v", rows[2:])
-	}
-}
-
-func TestOpenBotManagerRelayPreservesUserPick(t *testing.T) {
-	s, enable := botProjectFixture(t, "trial")
-	enable(true)
-	now := time.Now()
-	id, err := s.Add(Item{Text: "Run the checks?", Options: []string{"Run | all checks (Recommended)", "Wait"}}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.AnswerPick(id, "Run the checks?", "Run", "Run | all checks", ViaManager, 0, now); err != nil {
-		t.Fatal(err)
-	}
-	row := readBotRows(t, s, now, "ask", "answer")[1]
-	if row.Actor != "manager" || row.Via != "manager" || !strings.Contains(string(row.Data), `"on_behalf_of":"user"`) ||
-		!strings.Contains(string(row.Data), `"quote":"Run | all checks"`) {
-		t.Fatalf("manager answer: %+v", row)
 	}
 }
 

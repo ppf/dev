@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ppf/dev/internal/config"
@@ -135,7 +136,7 @@ func snapshot(it Item, state string) askSnapshot {
 		}
 	}
 	return askSnapshot{Question: it.Text, Options: options, Context: append([]string{}, it.Context...),
-		Details: it.Details, Obvious: it.Obvious, Link: link, State: state, HandOn: it.HandOn != nil}
+		Details: it.Details, Obvious: it.Obvious, Link: link, DecisionType: optionalText(it.Type), State: state, HandOn: it.HandOn != nil}
 }
 
 func openAsk(it Item, boss string) bool {
@@ -243,18 +244,27 @@ func (s Store) writeJournal(f file) error {
 	if err != nil {
 		return err
 	}
+	if s.journalCaller != nil {
+		once := sync.OnceValues(*s.journalCaller)
+		s.journalCaller = &once
+	}
+	if asksChanged(old, f, s.boss) {
+		if actor, err := s.caller(); err != nil {
+			return err
+		} else if actor == "manager" {
+			return Refused{ErrBotAsk}
+		}
+	}
 	now := f.journalTime
 	if now.IsZero() {
 		now = time.Now()
 	}
 	write := func(j *openbot.Journal) error {
-		if s.journalCaller != nil {
-			actor, err := (*s.journalCaller)()
-			if err != nil {
-				return fmt.Errorf("cannot verify who changed the list for OpenBot: %w", err)
-			}
-			s.journalActor = actor
+		actor, err := s.caller()
+		if err != nil {
+			return err
 		}
+		s.journalActor = actor
 		if j == nil && old.OpenBot == nil {
 			decisions, err := s.recentDecisions(old, now)
 			if err != nil {
@@ -860,7 +870,7 @@ func (c *journalCapture) changes(before file, after *file) error {
 				Reason     *string `json:"reason"`
 				OnBehalfOf string  `json:"on_behalf_of,omitempty"`
 				Quote      string  `json:"quote,omitempty"`
-			}{journalPick(*it, it.Answer), nil, behalf, after.answerQuote})
+			}{journalPick(*it, it.Answer), optionalText(c.s.reason), behalf, after.answerQuote})
 		case wasOpen && !isOpen:
 			if it.DoneBy == DoneByDev || it.DoneBy == DoneByUntil || it.DoneBy == DoneByPR {
 				it.OpenBot = c.withdraw(old, "dev", "cli", it.Result)
@@ -947,7 +957,7 @@ func (c *journalCapture) reopen(it *Item, orig Item, via string) {
 	}
 	it.OpenBot = orig.OpenBot
 	c.add("overrule", "user", cmp.Or(it.Via, via), *it, c.now,
-		overruleData{DecisionSeq: seq, FormerItem: orig.ID, Was: journalPick(orig, orig.Answer), Pick: journalPick(*it, it.Answer), DecisionDeferred: deferred})
+		overruleData{DecisionSeq: seq, FormerItem: orig.ID, Was: journalPick(orig, orig.Answer), Pick: journalPick(*it, it.Answer), Reason: optionalText(c.s.reason), DecisionDeferred: deferred})
 }
 
 func (c *journalCapture) decisionSequence(ref *askRef) (uint64, bool) {
