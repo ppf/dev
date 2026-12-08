@@ -14,6 +14,8 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/ppf/dev/internal/agent"
 )
 
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
@@ -67,6 +69,8 @@ type Project struct {
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
 	ShareMemory bool `toml:"share_memory,omitempty"`
 	Bot         bool `toml:"bot,omitempty"`
+	// BossEffort overrides the default medium effort for a new Claude boss of this project.
+	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
 }
@@ -248,12 +252,24 @@ func Load(path string, reserved []string) ([]Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var f file
+	var f struct {
+		ManagerAutoCompact *int            `toml:"manager_autocompact"`
+		Selector           *SelectorConfig `toml:"selector"`
+		Project            []struct {
+			Project
+			BossEffort *string `toml:"boss_effort"`
+		} `toml:"project"`
+	}
 	if _, err := toml.Decode(string(data), &f); err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
+	if len(f.Project) == 0 {
+		return nil, nil
+	}
+	projects := make([]Project, 0, len(f.Project))
 	seen := make(map[string]bool, len(f.Project))
-	for i, p := range f.Project {
+	for i, raw := range f.Project {
+		p := raw.Project
 		if p.Name == "" {
 			return nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
 		}
@@ -263,11 +279,18 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Path == "" {
 			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
 		}
+		if raw.BossEffort != nil {
+			if !slices.Contains(agent.Efforts, *raw.BossEffort) {
+				return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, *raw.BossEffort, strings.Join(agent.Efforts, ", "))
+			}
+			p.BossEffort = *raw.BossEffort
+		}
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
+		projects = append(projects, p)
 	}
-	return f.Project, nil
+	return projects, nil
 }
 
 // checkName rejects a name already seen or reserved, then records it as seen.
