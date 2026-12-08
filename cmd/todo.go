@@ -693,21 +693,21 @@ words. It ticks the item and the boss's inbox gets "you answered #<n> \"<questio
 takes as the user's answer. Refused in an agent's session, so no Claude answers for the user,
 and for a desktop app boss, which has no dev inbox: answer it in its chat. --question refuses the answer unless item n
 still reads that text (item numbers restart once a list empties). A hand-on card's whole brief prints first, and "Hand
-it on" asks for your yes in a terminal. --via manager is the manager relaying what the user
-told it, only from their pick in the manager's AskUserQuestion: only in the manager's coordinator pane, for an item
+it on" asks for your yes in a terminal. --via manager without --recommended is for a
+manager started before its questions were cards, relaying the user's pick in its AskUserQuestion: only in the manager's coordinator pane, for an item
 older than that pick; the dialog's question that starts "<project> #<n>: " and contains --question (one of up to 4,
 each relayed once; one left unanswered or "Leave it open" leaves its item open; none beside a hand-on question, which
 stays alone in its dialog), the answer must be the option picked there (or what they typed under Other), and the note
 quotes it: "you answered #<n> \"<question>\" via manager (\"<question> picked <pick>\"): <answer>"; the command prints the
 receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)" while it waits there (don't relay it again). The pick is the
-user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
-instead. An
+user's latest dialog, typed messages after it or not; a typed message is never the answer: the card
+stays open. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
 but not the manager in a project with bot = true.
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
 its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
-reversible and inside what the user agreed), never a hand-on question. The answer names that option as the manager
+reversible and inside what the user agreed), never a hand-on card. The answer names that option as the manager
 checked it, refused once it is no longer the recommended one; only from the manager's coordinator pane, never the
 manager's own, a permission prompt or a dialog. The item records it as decided for the user by the manager, with the
 mark's why or --why, and the boss's note says so: "you answered #<n> \"<question>\" settled by the manager with your recommended option: <answer>".`,
@@ -836,7 +836,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise")
 	oldBoardFlag(cmd)
-	cmd.Flags().StringVar(&via, "via", "", "manager: the manager relaying the user's pick in its AskUserQuestion (only in its coordinator pane)")
+	cmd.Flags().StringVar(&via, "via", "", "manager: the manager settling an ask (--recommended), or one started before its questions were cards relaying the user's pick (only in its coordinator pane)")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
 	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
 	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "the revision of the hand-on card's brief you were shown, as the popup sends it with --hand-on-sha (give both; with neither, the brief prints here)")
@@ -874,7 +874,7 @@ func managerPrompt(c *tmux.Client) (inbox.Boss, *inbox.Prompt, error) {
 }
 
 // asChanged ends a refused pick naming another question: the item's may have changed since the dialog asked it.
-const asChanged = "; if its boss changed the question since: give --question as the dialog asked it, so the item keeps the pick to ask again"
+const asChanged = "; if its boss changed the question since: give --question as the dialog asked it, so the item keeps it as its earlier pick"
 
 // pickFor refuses the user's latest pick to the manager unless one of its questions asks item id of boss, question,
 // answered other than "Leave it open"; i is that question of several (Prompt.Asks), -1 for a pick of one. A question
@@ -882,13 +882,13 @@ const asChanged = "; if its boss changed the question since: give --question as 
 func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias bool) (i int, err error) {
 	switch {
 	case !pick.Pick:
-		return -1, errors.New("--via manager: the user's latest words here are a typed message, not a pick: ask the item as a one-click question (AskUserQuestion; they can still type under Other)")
+		return -1, errors.New("--via manager: the user's latest words here are a typed message, not a pick: the item's card stays open, the user answers it there")
 	case question == "":
 		return -1, errors.New("--via manager from a pick needs --question with the item's text")
 	case pick.HandOnMixed:
-		return -1, errors.New("--via manager: the user's dialog held a hand-on question beside others: a hand-on question stays alone in its dialog: ask the items again, without it")
+		return -1, errors.New("--via manager: the user's dialog held a hand-on question beside others: a hand-on question stays alone in its dialog: the items' cards stay open, the user answers them there")
 	case len(pick.Asks) == 0 && pick.Question == "":
-		return -1, errors.New("--via manager: the user's pick held no question: ask the item again")
+		return -1, errors.New("--via manager: the user's pick held no question: the item's card stays open")
 	}
 	project := strings.TrimPrefix(boss, "boss-")
 	item := fmt.Sprintf(" #%d: ", id)
@@ -910,7 +910,7 @@ func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias boo
 				continue
 			}
 			if i >= 0 {
-				return -1, fmt.Errorf("--via manager: the user's dialog asked %s #%d twice: ask it again on its own", boss, id)
+				return -1, fmt.Errorf("--via manager: the user's dialog asked %s #%d twice: its card stays open", boss, id)
 			}
 			i = j
 		}

@@ -262,9 +262,10 @@ exit 2 on --timeout of a worker not working (a still-working one prints a neutra
 conversation started (its hook recorded a new session). Refused for Codex, whose hooks record none, and for agy, whose
 hook records one only from its first turn.
 
-From the manager's coordinator pane --kind is needed (see dev agent handoffs): work only passes on the user's
-latest pick there, typed messages since or not, being "Hand it on" on one question whose first line starts "Hand on to <target>"
-and that holds the brief's first line as a line of its own, once per pick; a new hand-on question drops it. Or, with
+From the manager's coordinator pane --kind is needed (see dev agent handoffs): work passes with
+--approval <id>, from the note of the user's "Hand it on" on a hand-on card (dev todo ask --hand-on), once, within 24 h and
+only with that card's brief unchanged (give its file on stdin); in a manager started before its questions were cards, also on
+their latest "Hand it on" pick in its dialog. Or, with
 --go '<the user's words>', on their latest message there (one typed while a turn ran too, or an earlier one of that
 turn when the newer ones are theirs, typed, only lack the words and take nothing back) when they typed it themselves
 (by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a

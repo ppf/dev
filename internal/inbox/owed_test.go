@@ -60,7 +60,7 @@ func TestCompactOwed(t *testing.T) {
 	})
 	owed := "[dev] Owed from before the compaction:\n" +
 		`- The user picked "Yes" on "dev #3: Ship v1 today?", not relayed yet: relay it with dev todo answer --via manager.` + "\n" +
-		`- boss-app #2 "Which DB?" is marked asked in manager now, with no pick since: re-check it (dev todo show --print) and ask it again with AskUserQuestion if still open.` + "\n"
+		`- boss-app #2 "Which DB?" is marked asked in manager now, with no pick since: its card is there: name it to the user if it is still open (dev todo show --print).` + "\n"
 	list, notes := strings.Index(got, "Your open to do list"), strings.Index(got, "CSV only (why: parser)")
 	if !strings.HasPrefix(got, owed) || list < 0 || notes < list || !strings.Contains(got, "1. Ship v1") {
 		t.Errorf("manager = %q, want the owed lines, then the list, then the notes", got)
@@ -99,7 +99,7 @@ func TestOwedLines(t *testing.T) {
 		{"hand-on corrected", []agent.Pick{{Question: hand, Answer: "JSON too", Labels: labels}}, false, "", `corrected the hand-on question "Hand on to boss-app: CSV export" with "JSON too"`},
 		{"dropped", []agent.Pick{{Question: hand, Answer: DropIt, Labels: labels}}, false, "", ""},
 		{"several", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes"}, {Question: "web #4: Tag?", Answer: "No"}}, false, "", `on "app #1: Ship?"` + ", not relayed yet: relay it with dev todo answer --via manager.\n" + `- The user picked "No" on "web #4: Tag?"`},
-		{"typed since", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes", Labels: []string{"Yes", LeaveOpen}}}, false, "no, wait", "- The user typed after that pick: \"no, wait\": if it withdraws or changes the pick, ask again instead."},
+		{"typed since", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes", Labels: []string{"Yes", LeaveOpen}}}, false, "no, wait", "- The user typed after that pick: \"no, wait\": if it withdraws or changes the pick, don't act on it: an item's card stays open, for a hand-on " + PutUpCard + "."},
 		{"hand-on beside others", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes"}, {Question: hand, Answer: HandItOn, Labels: labels}}, false, "", "held a hand-on question beside others"},
 	} {
 		b := Box{path: t.TempDir() + "/inbox.json"}

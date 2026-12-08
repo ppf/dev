@@ -111,7 +111,7 @@ func (a answered) takeBack(why error) error {
 	}
 	again := ""
 	if a.item.Via == todo.ViaManager {
-		again = ", ask the user again"
+		again = ", its card waits for the user"
 	}
 	return fmt.Errorf("#%d not answered, it is open again%s: %w", a.item.ID, again, errors.Join(why, err))
 }

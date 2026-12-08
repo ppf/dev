@@ -81,7 +81,7 @@ func TestGateHandOnFlags(t *testing.T) {
 		{"", "", "zrób PR", "--command goes with --kind work"},
 		{"question", "Tak", "", "--go goes with --kind work"},
 		{"work", "Tak", "zrób PR", "--go or --command, not both"},
-		{"work", "", "zrób PR z cache", `--command: the brief doesn't carry the user's words word for word: ask with the hand-on question ("Hand it on" / "Drop it")`},
+		{"work", "", "zrób PR z cache", `--command: the brief doesn't carry the user's words word for word: ` + inbox.PutUpCard},
 	} {
 		if _, err := gateHandOn(nil, tt.kind, tt.words, tt.command, "boss-dev", "Zrób PR"); err == nil || err.Error() != tt.want {
 			t.Errorf("%+v: %v, want %q", tt, err, tt.want)

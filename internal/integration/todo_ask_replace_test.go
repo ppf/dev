@@ -14,7 +14,7 @@ import (
 // A boss corrects an open ask with ask --replaces: same number on --all --json with the new context, options and link.
 // The manager's pick made before the correction still answers it with an option kept; a board's answer naming an
 // option the correction dropped is refused; an answered ask can't be replaced. A pick of a question the boss rewrote
-// since isn't taken: the item keeps it as its earlier pick, for the manager to ask again once showing it.
+// since isn't taken: the item keeps it as its earlier pick, its card still open.
 func TestTodoAskReplaces(t *testing.T) {
 	tmp := t.TempDir()
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
@@ -102,8 +102,8 @@ func TestTodoAskReplaces(t *testing.T) {
 	}
 	must(boss, "todo", "ask", "--replaces", "3", "Teams to Ernest: Polish text, or English?")
 	relay := []string{"todo", "answer", "boss-a", "3", "This text", "--via", "manager", "--question", "Teams to Ernest, this text?"}
-	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["manager"], "CLAUDECODE=1"}, "", relay...); err == nil || !strings.Contains(stderr, `earlier pick: This text`) {
-		t.Errorf("❌ a pick of the rewritten question: %v %q, want refused, asked again with the earlier pick", err, stderr)
+	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["manager"], "CLAUDECODE=1"}, "", relay...); err == nil || !strings.Contains(stderr, `kept on the item as its earlier pick: its card stays open`) {
+		t.Errorf("❌ a pick of the rewritten question: %v %q, want refused, kept as the earlier pick", err, stderr)
 	}
 	if out := must([]string{"TMUX_PANE=", "CLAUDECODE="}, "todo", "--all"); !strings.Contains(out, `earlier pick: This text (to "Teams to Ernest, this text?")`) {
 		t.Errorf("❌ --all doesn't show the earlier pick:\n%s", out)

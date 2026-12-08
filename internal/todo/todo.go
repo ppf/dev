@@ -286,7 +286,7 @@ type Rewritten struct {
 }
 
 func (r Rewritten) Error() string {
-	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: ask it again once, the line under its question's first \"earlier pick: %s\"", r.ID, r.Now, r.Asked, r.Pick, r.Pick)
+	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: its card stays open, tell the user it changed", r.ID, r.Now, r.Asked, r.Pick)
 }
 
 // NoFor is a replace's For that unlinks the ask from its item (dev todo ask --replaces <n> --for 0).

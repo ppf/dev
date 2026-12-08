@@ -134,11 +134,11 @@ func (s Handoffs) ClaimApproval(id, targetBoss, brief string, now time.Time) (Ap
 	case a.ConsumedAt > 0:
 		return Approval{}, fmt.Errorf("--approval %s: already used", id)
 	case now.Unix() >= a.ExpiresAt:
-		return Approval{}, fmt.Errorf("--approval %s: expired: ask the user again", id)
+		return Approval{}, fmt.Errorf("--approval %s: expired: %s again", id, PutUpCard)
 	case !strings.EqualFold(a.TargetBoss, targetBoss):
 		return Approval{}, fmt.Errorf("--approval %s: approved for %s, not %s", id, a.TargetBoss, targetBoss)
 	case ExactSum(brief) != a.BriefSHA256:
-		return Approval{}, fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): revise and ask again", id, a.AskID, a.Revision)
+		return Approval{}, fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): send that brief unchanged, or %s with the new one", id, a.AskID, a.Revision, PutUpCard)
 	}
 	a.ConsumedAt = now.Unix()
 	all[i] = a

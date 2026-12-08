@@ -36,7 +36,7 @@ func owedLines(b Box, now time.Time) (string, error) {
 	switch {
 	case perr != nil || pick == nil || !pick.Pick:
 	case pick.HandOnMixed:
-		lines = append(lines, "- The user's last dialog held a hand-on question beside others: nothing in it is relayed; ask its items again, the hand-on question on its own.")
+		lines = append(lines, "- The user's last dialog held a hand-on question beside others: nothing in it is relayed; its items' cards stay open, and for the work "+PutUpCard+".")
 	case len(pick.Asks) == 0:
 		lines = append(lines, owedPick(Asked{Question: pick.Question, Answer: pick.Answer, Typed: pick.Typed, Spent: pick.Spent})...)
 	default:
@@ -49,12 +49,12 @@ func owedLines(b Box, now time.Time) (string, error) {
 		if typed, err := b.UserPrompt(); err != nil {
 			perr = err
 		} else if typed != nil && !typed.Pick && typed.At >= pick.At {
-			lines = append(lines, fmt.Sprintf("- The user typed after that pick: %q: if it withdraws or changes the pick, ask again instead.", typed.Text))
+			lines = append(lines, fmt.Sprintf("- The user typed after that pick: %q: if it withdraws or changes the pick, don't act on it: an item's card stays open, for a hand-on %s.", typed.Text, PutUpCard))
 		}
 	}
 	asking, aerr := b.Asking(now)
 	for _, a := range withoutBot(asking) {
-		lines = append(lines, fmt.Sprintf("- %s #%d %q is marked asked in manager now, with no pick since: re-check it (dev todo show --print) and ask it again with AskUserQuestion if still open.", a.Boss, a.ID, a.Text))
+		lines = append(lines, fmt.Sprintf("- %s #%d %q is marked asked in manager now, with no pick since: its card is there: name it to the user if it is still open (dev todo show --print).", a.Boss, a.ID, a.Text))
 	}
 	err := errors.Join(perr, aerr)
 	if len(lines) == 0 {
@@ -74,7 +74,7 @@ func owedPick(a Asked) []string {
 		case !a.Typed && IsPicked(a.Answer, HandItOn):
 			return []string{fmt.Sprintf("- The user picked %q on this hand-on question, not sent yet: send the brief it holds with --kind work: %q", HandItOn, a.Question)}
 		case a.Typed || !IsPicked(a.Answer, DropIt):
-			return []string{fmt.Sprintf("- The user corrected the hand-on question %q with %q: revise and ask again.", line, a.Answer)}
+			return []string{fmt.Sprintf("- The user corrected the hand-on question %q with %q: revise and %s.", line, a.Answer, PutUpCard)}
 		}
 	case itemQuestion.MatchString(line) && todo.BotOn("boss-"+strings.TrimPrefix(line[:strings.Index(line, " #")], "boss-")):
 		// Its asks go to OpenBot since: dev refuses the relay
