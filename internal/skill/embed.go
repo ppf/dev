@@ -17,6 +17,11 @@ var DevAgents string
 //go:embed desktop-boss/SKILL.md
 var DesktopBoss string
 
+// SecondReader is second-reader.md: the second-reader rule and prompt template for important texts to people.
+//
+//go:embed second-reader.md
+var SecondReader string
+
 // Default is the skill `dev agent skill` prints without a name.
 const Default = "dev-agents"
 
@@ -56,7 +61,8 @@ var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopB
 
 var printed = map[string]string{
 	"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss,
-	"worker-rules": WorkerRules(false) + "\n", "worker-rules-claude": WorkerRules(true) + "\n",
+	"second-reader": SecondReader,
+	"worker-rules":  WorkerRules(false) + "\n", "worker-rules-claude": WorkerRules(true) + "\n",
 }
 
 // Text returns the skill named name (its directory): dev-agents without its manager section, which dev-agents-manager
@@ -64,7 +70,7 @@ var printed = map[string]string{
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, desktop-boss, worker-rules or worker-rules-claude", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, desktop-boss, second-reader, worker-rules or worker-rules-claude", name)
 	}
 	return text, nil
 }

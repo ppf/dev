@@ -101,6 +101,27 @@ code, pre { font-family: var(--f-mono); }
 }
 .sb-brand { display: flex; align-items: center; gap: 8px; font: 650 15px/1 var(--f-head); }
 .brand-mark { color: var(--ink2); font-size: 13px; }
+.test-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f5b82e;
+  color: #1b1400;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.test-banner {
+  flex: none;
+  background: #f5b82e;
+  color: #1b1400;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  padding: 6px 16px;
+  border-bottom: 1px solid rgba(0, 0, 0, .14);
+}
 .sb-head-actions { display: flex; align-items: center; gap: 6px; }
 .sb-icon-link {
   font-size: 12px;
@@ -708,6 +729,40 @@ code, pre { font-family: var(--f-mono); }
   padding: 6px 20px calc(16px + env(safe-area-inset-bottom));
   background: var(--canvas);
 }
+.composer-dock .center-lane { position: relative; }
+.scroll-bottom-btn {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  min-width: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-composer);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+}
+.scroll-bottom-btn:hover { border-color: var(--edge-strong); }
+.scroll-bottom-btn[hidden] { display: none; }
+.scroll-bottom-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--act);
+  flex: none;
+}
+.scroll-bottom-dot[hidden] { display: none; }
 .composer-card {
   background: var(--surface);
   border: 1px solid var(--edge);
@@ -861,5 +916,6 @@ code, pre { font-family: var(--f-mono); }
   .composer-card textarea, .custom-reply input, .field input { font-size: 16px; }
   .custom-reply button, .btn, .send-btn { min-height: 40px; }
   .send-btn { width: 40px; height: 40px; }
+  .scroll-bottom-btn { height: 40px; min-width: 40px; }
   .kbd-hint { display: none; }
 }
