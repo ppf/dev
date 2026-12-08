@@ -27,8 +27,8 @@ func newTodoTallyCmd(boss *string) *cobra.Command {
   overruled boss / manager marked / manager unmarked: settled asks the user overruled, of each kind
   open: asks open now, whenever put (needs a running tmux server, tmux bosses' lists only: a desktop app boss's events count, its open asks don't)
 and a total line, then the manager's own question dialogs (AskUserQuestion) and their questions by kind: relayed asks,
-hand-on questions, relayed permission prompts and dialogs, its own. An overruled ask counts as overruled and, as it was, settled, never as answered. The counts come from an append-only log,
-one line per event (time, list, item number and text hash, kind, and for an overrule the kind overruled), kept under the dev state directory in todo/tally.jsonl;
+hand-on questions, relayed permission prompts and dialogs, its own. An overruled ask counts as overruled and, as it was, settled, never as answered. The asks' counts come from an append-only log,
+one line per event (time, list, item number and text hash, kind, and for an overrule the kind overruled), kept under the dev state directory in todo/tally.jsonl (the dialogs' from handoffs/dialogs.jsonl, with its own start);
 it starts at the release that ships it, so a window reaching further back counts only from its first line, which the
 output names. The log is per dev state directory, not per tmux server. A test item (--quiet) is left out. The manager's hand-on tally is another count: dev agent handoffs.`,
 		Args: cobra.NoArgs,

@@ -224,7 +224,7 @@ func TestCut(t *testing.T) {
 	}
 }
 
-// A closed boss's ask is answered as any other: dev todo answer keeps it for its next start. Only g says it is closed.
+// A closed boss's ask is answered as any other: dev todo answer keeps it for its next start. Only g and s say it is closed.
 func TestClosedAsk(t *testing.T) {
 	it := ask
 	it.Closed = true

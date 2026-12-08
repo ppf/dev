@@ -27,13 +27,13 @@ const OptNotifiedSince = "@dev_notify_since"
 // @agent_since with the dialog still open, and a newer decision has its own timer.
 const OptHeld = "@dev_notify_held"
 
-// AnswerLimit is how long a held back prompt or failure waits for the boss above before its own session notifies.
+// AnswerLimit is how long a held back prompt or failure, or a new card, waits for the boss above before its own session notifies.
 const AnswerLimit = 3 * time.Minute
 
 // UnansweredCmd is the hidden dev command a held back notification's timer runs.
 const UnansweredCmd = "notify-unanswered"
 
-// ErrInView is a fallback notification not sent as the user looks at its pane: it is due once they look away.
+// ErrInView is a fallback or card notification not sent as the user looks at its pane: it is due once they look away.
 var ErrInView = errors.New("notify: the pane is in view")
 
 // Held is a notification held back for the boss above, as its timer gives it back.
@@ -109,6 +109,17 @@ type paneView struct {
 	ServerPID    string `tmux:"pid"`
 	Prompts      string `tmux:"@agent_prompts"`
 	Conversation string `tmux:"@agent_session"`
+}
+
+// off reports @dev_notify off; another value than on or off is an error.
+func (p paneView) off() (bool, error) {
+	switch p.Notify {
+	case "", "on":
+		return false, nil
+	case "off":
+		return true, nil
+	}
+	return false, fmt.Errorf("notify: @dev_notify is %q, want on or off", p.Notify)
 }
 
 type parentPane struct {
@@ -319,12 +330,8 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 		return nil, "", false, err
 	}
 	p := panes[0]
-	switch p.Notify {
-	case "", "on":
-	case "off":
-		return nil, "", false, nil
-	default:
-		return nil, "", false, fmt.Errorf("notify: @dev_notify is %q, want on or off", p.Notify)
+	if off, err := p.off(); off || err != nil {
+		return nil, "", false, err
 	}
 	// Held before the view check: the user may look away from an open prompt
 	if held != nil && held(p) {

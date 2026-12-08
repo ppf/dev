@@ -161,6 +161,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 		m.fix()
+		if m.item != nil {
+			v := m.item.Resize(m.w, m.h, time.Now())
+			m.item = &v
+		}
 		return m, nil
 	case loadedMsg:
 		if msg.seq < m.shown {
@@ -259,7 +263,7 @@ func (m Model) key(k string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		c := cs[m.card]
-		v := itemview.New(itemview.Item{Boss: c.boss, Closed: c.closed, DoneAt: c.doneAt, Shown: c.it}, m.acts, m.managerRuns)
+		v := itemview.New(itemview.Item{Boss: c.boss, Closed: c.closed, DoneAt: c.doneAt, Shown: c.it}, m.acts, m.managerRuns).Resize(m.w, m.h, time.Now())
 		m.switched.Store(false)
 		m.item = &v
 		return m, nil

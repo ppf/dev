@@ -26,14 +26,14 @@ type Card struct {
 }
 
 // NewCard notifies once of card, just put on a list from pane: at once, or after AnswerLimit by a timer, if still open
-// then, when a running boss above may settle it or the pane is in view.
+// then, when a running boss above may settle it, the pane is in view or sending failed.
 func NewCard(c *tmux.Client, pane string, card Card, bundleID string) error {
 	p, err := tmux.Display[paneView](c, pane)
 	if err != nil {
 		return err
 	}
-	if p.Notify == "off" {
-		return nil
+	if off, err := p.off(); off || err != nil {
+		return err
 	}
 	if _, err := exec.LookPath(notifier); err != nil {
 		return nil // The hooks' notifications report it: not again at each ask
@@ -41,8 +41,12 @@ func NewCard(c *tmux.Client, pane string, card Card, bundleID string) error {
 	under, perr := parentRuns(c, p)
 	if !under {
 		// Also when the lookup failed: a notification too many is better than none
-		if err := SendCard(c, pane, card, bundleID); !errors.Is(err, ErrInView) {
-			return errors.Join(perr, err)
+		err := SendCard(c, pane, card, bundleID)
+		if err == nil {
+			return perr
+		}
+		if !errors.Is(err, ErrInView) {
+			perr = errors.Join(perr, err)
 		}
 	}
 	return errors.Join(perr, CardLater(c, pane, card, AnswerLimit, bundleID))

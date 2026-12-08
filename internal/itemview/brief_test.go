@@ -121,3 +121,13 @@ func TestBriefShown(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// A long line wraps, and what would act on the terminal shows as its code: nothing of a brief is hidden in the box.
+func TestHandOnWholeLine(t *testing.T) {
+	it, _, acts := handOnCard(1)
+	it.HandOn.Brief = strings.Repeat("word ", 60) + "keep\x1b[2Kgone"
+	m := New(it, acts, false).Resize(Width, 40, now)
+	if v := m.View(Width, 40, now); !m.allRead || !strings.Contains(ansi.Strip(v), "keep<U+001B>[2Kgone") || strings.Contains(v, "\x1b[2K") {
+		t.Errorf("all read %v:\n%s", m.allRead, ansi.Strip(v))
+	}
+}

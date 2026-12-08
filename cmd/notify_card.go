@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -44,11 +45,15 @@ func newNotifyCardCmd() *cobra.Command {
 const cardAgain = time.Minute
 
 // notifyCard sends card's notification while it is open, its question as it reads now. With the pane in view or on an
-// error it sets the timer again; a pane gone since leaves it to the manager's.
+// error it sets the timer again; for a pane gone since it takes one the boss has now, else the manager's, if any.
 func notifyCard(c *tmux.Client, pane string, card notify.Card, bundleID string) error {
-	if _, err := c.Run("display-message", "-p", "-t", pane, "#{pane_id}"); err != nil && strings.Contains(err.Error(), "can't find pane") {
-		if pane, err = control.BossPane(c, sidebar.Manager); err != nil {
-			return err
+	// Empty for a gone pane, without failing
+	if out, _ := c.Run("display-message", "-p", "-t", pane, "#{pane_id}"); strings.TrimSpace(out) == "" {
+		for _, boss := range []string{card.Boss, sidebar.Manager} {
+			if p, err := control.BossPane(c, boss); err == nil {
+				pane = p
+				break
+			}
 		}
 	}
 	it, err := openCard(c, card)
@@ -70,14 +75,11 @@ func notifyCard(c *tmux.Client, pane string, card notify.Card, bundleID string) 
 
 // openCard is card's item while the user still has to answer it, nil once not.
 func openCard(c *tmux.Client, card notify.Card) (*todo.Shown, error) {
-	a, err := answerStore(c, card.Boss)
-	if errors.As(err, new(noList)) {
-		return nil, nil
-	}
-	if err != nil {
+	s, ok, err := cardStore(c, card.Boss)
+	if err != nil || !ok {
 		return nil, err
 	}
-	l, err := a.store.Read(time.Now())
+	l, err := s.Read(time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -88,6 +90,22 @@ func openCard(c *tmux.Client, card notify.Card) (*todo.Shown, error) {
 		return nil, nil
 	}
 	return &l.Items[i], nil
+}
+
+// cardStore is boss's list, also with its inbox off, which takes no answer; ok is false when it has none.
+func cardStore(c *tmux.Client, boss string) (s todo.Store, ok bool, err error) {
+	if !running(c, boss) {
+		return todo.ClosedStore(c, boss, time.Now(), true)
+	}
+	if _, err := inbox.Recipient(c, boss); errors.Is(err, inbox.ErrNotBoss) {
+		return s, false, nil
+	}
+	pane, err := control.BossPane(c, boss)
+	if err != nil {
+		return s, false, err
+	}
+	s, err = todo.ForPane(c, pane)
+	return s, err == nil, err
 }
 
 // notifyAsk notifies the user of ask id just put on the list of boss (--boss, "" for the one it runs in); a desktop app

@@ -187,7 +187,19 @@ func TestHandOnCardAnswered(t *testing.T) {
 				if manager == "closed" {
 					r.boss("manager", "")
 				}
-				r.gets(`you answered #1 "` + handOnQ + `": Hand it on [approval:`)
+				note := `you answered #1 "` + handOnQ + `": Hand it on [approval:`
+				pasted := func() bool {
+					data, _ := os.ReadFile(filepath.Join(r.tmp, "manager.log"))
+					return strings.Contains(string(data), note)
+				}
+				if manager == "idle" {
+					waitFor(t, "pasted into the idle manager", pasted)
+					return
+				}
+				if pasted() {
+					t.Error("❌ pasted into a manager that isn't idle")
+				}
+				r.gets(note)
 			})
 		}
 	}
@@ -235,6 +247,10 @@ func TestHandOnCardShellRefusals(t *testing.T) {
 			t.Fatalf("❌ %s: answered", c.what)
 		}
 	}
+	replace("--brief", "keep\x1b[2Kgone")()
+	if out := r.must("", "todo", "show", "--print", "manager", "1"); !strings.Contains(out, "| keep<U+001B>[2Kgone\n") {
+		t.Errorf("❌ a brief's escape printed as it is: %q", out)
+	}
 	r.must("", append([]string{"todo", "answer", "manager", "1", "Hand it on"}, r.pin(1)...)...)
 	if r.open(1) {
 		t.Error("❌ open after the user's pinned answer")
@@ -273,8 +289,8 @@ func TestHandOnCardOldManager(t *testing.T) {
 		r.hook("manager", string(in), "state", "working")
 	}
 	pick("manager #1: "+handOnQ, "Hand it on")
-	for range 2 {
-		_, stderr, err := r.dev("manager", "", "todo", "answer", "manager", "1", "Hand it on", "--question", handOnQ, "--via", "manager")
+	for _, pins := range [][]string{nil, r.pin(1)} {
+		_, stderr, err := r.dev("manager", "", append([]string{"todo", "answer", "manager", "1", "Hand it on", "--question", handOnQ, "--via", "manager"}, pins...)...)
 		if err == nil || !strings.Contains(stderr, what) || strings.Count(strings.TrimSpace(stderr), "\n") != 0 {
 			t.Errorf("❌ relaying a hand-on card: %v %q", err, stderr)
 		}
@@ -409,10 +425,43 @@ func TestCardNotifiesOnce(t *testing.T) {
 	r.later("boss-dev", 2, at2)
 	check(t, "the open one's", arg(r.notes(t, 3)[2], "-message"), "Merge #2?")
 
-	// The manager closed, its card's timer too has a list to look at
+	// With the manager closed a boss's card notifies at once
 	r.s.T("kill-session", "-t", "=manager:")
 	ask("boss-dev", "Merge #3?")
 	check(t, "with the manager closed", arg(r.notes(t, 4)[3], "-message"), "Merge #3?")
+}
+
+// A card's timer also reads the list of a boss with its inbox off; with the pane it was put from gone, the click goes to
+// the boss's pane now, else the manager's, and with neither it still notifies.
+func TestCardTimerPane(t *testing.T) {
+	r := newCardRig(t, "")
+	r.s.T("set-option", "-t", "=boss-dev:", "@dev_boss_inbox", "off")
+	r.must("boss-dev", "todo", "ask", "Merge?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
+	at, gone, n := r.created("boss-dev", 1), "%99", 0
+	notifies := func(pane string) {
+		t.Helper()
+		r.later("boss-dev", 1, at)
+		n++
+		if note := r.notes(t, n)[n-1]; arg(note, "-message") != "Merge?" || !strings.HasSuffix(arg(note, "-execute"), "'"+pane+"'") {
+			t.Errorf("❌ note %d: %q, want a click to %s", n, note, pane)
+		}
+	}
+	was := r.pane["boss-dev"]
+	notifies(was)
+	r.pane["boss-dev"] = gone
+	notifies(was)
+	r.s.T("kill-session", "-t", "=boss-dev:")
+	notifies(r.pane["manager"])
+	r.s.T("kill-session", "-t", "=manager:")
+	notifies(gone)
+}
+
+// An unknown @dev_notify is reported at the ask, also where only the timer would send.
+func TestCardNotifyValue(t *testing.T) {
+	r := newCardRig(t, "set -g @dev_notify maybe\n")
+	if _, stderr, err := r.dev("boss-dev", "", "todo", "ask", "Merge?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x"); err != nil || !strings.Contains(stderr, `@dev_notify is "maybe", want on or off`) {
+		t.Errorf("❌ ask: %v %q", err, stderr)
+	}
 }
 
 // No notification of a correction, an ask settled by its boss, a test item, or with @dev_notify off; without
@@ -420,21 +469,26 @@ func TestCardNotifiesOnce(t *testing.T) {
 func TestCardNotNotified(t *testing.T) {
 	r := newCardRig(t, "")
 	r.fastTimers()
+	// The manager runs: the ask would set a timer
+	bare := filepath.Join(r.tmp, "bare")
+	if err := os.Mkdir(bare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(r.bin, "tmux"), filepath.Join(bare, "tmux")); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(devBin, "todo", "ask", "No notifier?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
+	cmd.Env = r.s.scriptEnv("TMUX_PANE="+r.pane["boss-dev"], "CLAUDECODE=1", "PATH="+bare+":/usr/bin:/bin")
+	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "notif") {
+		t.Errorf("❌ ask without a notifier: %v %s", err, out)
+	}
 	r.s.T("kill-session", "-t", "=manager:")
 	r.must("boss-dev", "todo", "ask", "Easy?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x", "--decided", "cheap")
 	r.must("boss-dev", "todo", "ask", "Test?", "--option", "Yes (Recommended)", "--option", "No", "--quiet")
 	r.s.T("set-option", "-g", "@dev_notify", "off")
 	r.must("boss-dev", "todo", "ask", "Off?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
 	r.s.T("set-option", "-gu", "@dev_notify")
-	r.must("boss-dev", "todo", "ask", "--replaces", "3", "--option", "Yes (Recommended)", "--option", "Never")
-
-	bare := t.TempDir()
-	linkTmux(t, bare)
-	cmd := exec.Command(devBin, "todo", "ask", "No notifier?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
-	cmd.Env = r.s.scriptEnv("TMUX_PANE="+r.pane["boss-dev"], "CLAUDECODE=1", "PATH="+bare+":/usr/bin:/bin")
-	if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "notif") {
-		t.Errorf("❌ ask without a notifier: %v %s", err, out)
-	}
+	r.must("boss-dev", "todo", "ask", "--replaces", "4", "--option", "Yes (Recommended)", "--option", "Never")
 
 	r.must("boss-dev", "todo", "ask", "Last?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
 	check(t, "the only note", arg(r.notes(t, 1)[0], "-message"), "Last?")

@@ -128,6 +128,9 @@ func (m Model) bottom() []string {
 			}
 			return m.hintRow(keys + open + "  g/⏎ go  t fold to do  esc cards  b board")
 		}
+		if r.Closed {
+			return m.hintRow("j/k move  1-9 answer" + open + "  t fold to do  esc cards  b board")
+		}
 		return m.hintRow("j/k move  1-9 answer  m reply" + open + "  g/⏎ go  t fold to do  esc cards  b board")
 	}
 	pages := ""

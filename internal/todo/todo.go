@@ -1399,8 +1399,8 @@ func (s Store) Answer(id int, question, arg string, before int64, now time.Time)
 	return s.AnswerPick(id, question, arg, "", "", before, now)
 }
 
-// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected, and to the options its number
-// was read from (nil for one given by its text).
+// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected, and to the options shown
+// with it (nil: not checked, as from the popup and the page, which send an option's text).
 type HandOnExpect struct {
 	Revision    int
 	BriefSHA256 string

@@ -190,7 +190,7 @@ func pickOptions(p *pick) []string {
 	return out
 }
 
-// answerable reports a row whose options 1-9 send: a list ask, a dialog on screen, a question on the board.
+// answerable reports a row whose options 1-9 send: a list ask (a hand-on one opens its popup), a dialog on screen, a question on the board.
 func (m Model) answerable(r needRow) bool {
 	switch r.Kind {
 	case sidebar.NeedListAsk:
@@ -406,7 +406,7 @@ func (m *Model) openPicker(t tile) {
 	m.syncPick()
 }
 
-// answerNeed answers r with its option n (k the key): a list ask through dev todo answer, a question as a typed
+// answerNeed answers r with its option n (k the key): a list ask through dev todo answer (a hand-on one in its popup), a question as a typed
 // reply, a dialog through its picker, which checks the screen still shows it before each key.
 func (m Model) answerNeed(r needRow, n int, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
