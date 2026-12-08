@@ -539,6 +539,102 @@ func TestManagerSwitchCarriesQueuedInboxNotes(t *testing.T) {
 			t.Fatalf("Stop pending drain = %q, busy=%v, err=%v; want busy=true with #40", out, busy, err)
 		}
 	})
+
+	t.Run("closing agy Stop cannot reclaim notes carried for replacement", func(t *testing.T) {
+		cfgRoot := t.TempDir()
+		stateRoot := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", cfgRoot)
+		t.Setenv("XDG_STATE_HOME", stateRoot)
+		sock := "/tmp/tmux-test/carry-stop-race"
+		promptFile := filepath.Join(t.TempDir(), "manager.prompt")
+		if err := os.WriteFile(promptFile, []byte("MANAGER_BASE"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Old agy manager ($9-900) has an undelivered card answer; BossClosing runs before tmux kills it.
+		oldBox, err := Open(sock, "$9-900")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := oldBox.Add(Answer(50, "Approve race card?", "Yes"), now); err != nil {
+			t.Fatal(err)
+		}
+		var oldInit = "conv-old-agy"
+		oldC := newManagerTmux(sock, "%9", "$9", "900", agent.Agy, agent.Agy, promptFile, &oldInit)
+		if _, err := BossClosing(oldC, Manager, 900); err != nil {
+			t.Fatalf("BossClosing: %v", err)
+		}
+
+		// 2. Old agy manager's Stop (and PreInvocation) fires during the gap before tmux kill-session.
+		stopOut, stopBusy, stopErr := AgyBossHook(oldC, "%9", []byte(`{"hookEventName":"Stop","conversationId":"conv-old-agy","terminationReason":"NO_TOOL_CALL"}`), nil)
+		if stopErr != nil || stopBusy || stopOut != "" {
+			t.Fatalf("closing agy Stop reclaimed carried note: out=%q busy=%v err=%v", stopOut, stopBusy, stopErr)
+		}
+		preOut, preBusy, preErr := AgyBossHook(oldC, "%9", []byte(`{"hookEventName":"PreInvocation","invocationNum":1,"conversationId":"conv-old-agy","lastUserInput":"hi"}`), nil)
+		if preErr != nil || preBusy || preOut != "" {
+			t.Fatalf("closing agy PreInvocation reclaimed carried note: out=%q busy=%v err=%v", preOut, preBusy, preErr)
+		}
+
+		// 3. Replacement manager ($10-1000) starts and receives #50 intact.
+		var newInit string
+		newC := newManagerTmux(sock, "%10", "$10", "1000", agent.Agy, agent.Agy, promptFile, &newInit)
+		out, _, err := AgyBossHook(newC, "%10", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-new-agy","lastUserInput":"hi"}`), nil)
+		if err != nil {
+			t.Fatalf("replacement agy PreInvocation: %v", err)
+		}
+		if msg := extractInjectedText(t, out); !strings.Contains(msg, `you answered #50 "Approve race card?": Yes`) {
+			t.Fatalf("replacement agy missed #50 after closing Stop race:\n%s", msg)
+		}
+	})
+
+	t.Run("migrated UserOn note keeps semantic doingKey for stale withdrawal", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		sock := "/tmp/tmux-test/carry-doing-key"
+
+		oldBox, err := Open(sock, "$11-1100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := oldBox.Add(UserDoing("boss-dev", 7, "Ship fix", "on it", false, false), now); err != nil {
+			t.Fatal(err)
+		}
+		oldC := newManagerTmux(sock, "%11", "$11", "1100", "", "claude", "", nil)
+		if _, err := BossClosing(oldC, Manager, 1100); err != nil {
+			t.Fatalf("BossClosing: %v", err)
+		}
+
+		newBox, err := Open(sock, "$12-1200")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := newBox.drainPending(sock, Manager, now); err != nil {
+			t.Fatalf("newBox.drainPending: %v", err)
+		}
+		st, err := newBox.locked()
+		if err != nil || len(st.Notes) != 1 {
+			t.Fatalf("migrated notes = %+v (%v), want 1", st.Notes, err)
+		}
+		if boss, id, ok := doingKey(st.Notes[0]); !ok || boss != "boss-dev" || id != 7 {
+			t.Fatalf("doingKey(%q) = (%q, %d, %v), want (boss-dev, 7, true)", st.Notes[0].Key, boss, id, ok)
+		}
+		lookups := 0
+		if err := newBox.WithdrawTicked(func(boss string, id int) (bool, bool, error) {
+			lookups++
+			if boss != "boss-dev" || id != 7 {
+				t.Errorf("unexpected lookup (%q, %d)", boss, id)
+			}
+			return false, false, nil // item closed
+		}); err != nil {
+			t.Fatalf("WithdrawTicked: %v", err)
+		}
+		if lookups != 1 {
+			t.Fatalf("WithdrawTicked lookups = %d, want 1", lookups)
+		}
+		bt, err := newBox.Take()
+		if err != nil || len(bt.Notes) != 0 {
+			t.Fatalf("stale migrated UserOn note survived WithdrawTicked: %+v (%v)", bt.Notes, err)
+		}
+	})
 }
 
 func TestIsAgyManagerPane(t *testing.T) {

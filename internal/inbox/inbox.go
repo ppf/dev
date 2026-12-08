@@ -109,6 +109,12 @@ type Note struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
 	Item string `json:"item,omitempty"`
+	// TransferID uniquely identifies a note placed in or carried through the pending queue
+	// without mutating Key (so semantic parsers such as doingKey still match).
+	TransferID string `json:"transfer_id,omitempty"`
+	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
+	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
+	SkipSession string `json:"skip_session,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -721,8 +727,11 @@ type health struct {
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
 }
 
-// Box is one boss's inbox file.
-type Box struct{ path string }
+// Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
+type Box struct {
+	path    string
+	session string
+}
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -734,7 +743,7 @@ func Open(socket, session string) (Box, error) {
 		return Box{}, err
 	}
 	name := strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_")
-	return Box{path: filepath.Join(dir, "inbox", name+".json")}, nil
+	return Box{path: filepath.Join(dir, "inbox", name+".json"), session: session}, nil
 }
 
 // OpenScreenshotClaims keeps image claims through manager and tmux restarts.

@@ -73,12 +73,32 @@ func TestBossManagerAgentFlags(t *testing.T) {
 		t.Errorf("boss --agent agy without PreToolUse: err = %v, want missing PreToolUse", err)
 	}
 
-	// With PreInvocation, Stop, and PreToolUse configured, --agent agy reaches tmux cleanly.
-	hooksJSON := `{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"command":"dev state --agy working"}]}}`
-	if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
-		t.Fatal(err)
+	// PreToolUse matched only to run_command misses ask_question and must be refused.
+	for _, narrow := range []string{
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"run_command","hooks":[{"command":"dev state --agy working"}]}]}}`,
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"run_command","command":"dev state --agy working"}]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(narrow), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := execute(t, "", "boss", "--agent", "agy"); err == nil ||
+			!strings.Contains(err.Error(), "PreToolUse (matching ask_question)") {
+			t.Errorf("boss --agent agy with narrow PreToolUse (%s): err = %v, want missing ask_question matcher", narrow, err)
+		}
 	}
-	if _, _, err := execute(t, "", "boss", "--agent", "agy"); !errors.Is(err, tmux.ErrNoSocket) {
-		t.Errorf("boss --agent agy with hooks: err = %v, want ErrNoSocket", err)
+
+	// PreToolUse covering ask_question (unmatched, wildcard, regex union, exact) reaches tmux cleanly.
+	for _, valid := range []string{
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"command":"dev state --agy working"}]}}`,
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"*","hooks":[{"command":"dev state --agy working"}]}]}}`,
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"run_command|ask_question","hooks":[{"command":"dev state --agy working"}]}]}}`,
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"ask_*","hooks":[{"command":"dev state --agy working"}]}]}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(valid), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := execute(t, "", "boss", "--agent", "agy"); !errors.Is(err, tmux.ErrNoSocket) {
+			t.Errorf("boss --agent agy with valid PreToolUse (%s): err = %v, want ErrNoSocket", valid, err)
+		}
 	}
 }

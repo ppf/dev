@@ -1332,7 +1332,8 @@ func TestManagerStateActiveModel(t *testing.T) {
 	}
 	claudeTranscript := filepath.Join(dir, "claude.jsonl")
 	if err := os.WriteFile(claudeTranscript, []byte(
-		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`+"\n",
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`+"\n"+
+			`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[]}}`+"\n",
 	), 0o600); err != nil {
 		t.Fatal(err)
 	}

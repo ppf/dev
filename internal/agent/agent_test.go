@@ -885,11 +885,21 @@ func TestAgyAndClaudeLastModel(t *testing.T) {
 		`{"type":"user","message":{"role":"user","content":"hi"}}`,
 		`{"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-6","content":[]}}`,
 		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error"}]}}`,
 	}, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := ClaudeLastModel(claudePath); got != "claude-sonnet-4-6" {
-		t.Errorf("ClaudeLastModel = %q, want claude-sonnet-4-6", got)
+		t.Errorf("ClaudeLastModel with trailing <synthetic> = %q, want claude-sonnet-4-6", got)
+	}
+	onlySynthetic := filepath.Join(dir, "claude-synth.jsonl")
+	if err := os.WriteFile(onlySynthetic, []byte(
+		`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ClaudeLastModel(onlySynthetic); got != "" {
+		t.Errorf("ClaudeLastModel(only <synthetic>) = %q, want empty", got)
 	}
 	if got := ClaudeLastModel(""); got != "" {
 		t.Errorf("ClaudeLastModel(empty) = %q, want empty", got)

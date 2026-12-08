@@ -226,7 +226,7 @@ func pendingPath(socket, boss string) (string, error) {
 
 // AddPendingNote queues n for boss, closed, to get at its next start.
 func AddPendingNote(socket, boss string, n Note) error {
-	_, err := addPendingNotes(socket, boss, []Note{n}, false)
+	_, err := addPendingNotes(socket, boss, []Note{n}, false, "")
 	return err
 }
 
@@ -235,9 +235,10 @@ func stripPendingMark(key string) string {
 	return base
 }
 
-// addPendingNotes adds notes to closed boss's pending queue (appending, or prepending ahead of notes queued
-// while closed) and returns the unique pending keys assigned to each note.
-func addPendingNotes(socket, boss string, notes []Note, prepend bool) ([]string, error) {
+// addPendingNotes adds notes to closed boss's pending queue, keeping each note's semantic Key intact
+// and recording a unique TransferID (and optional SkipSession so a closing session cannot reclaim them).
+// When prepend is true, notes are placed ahead of closed-time notes (after any already carrying skipSession).
+func addPendingNotes(socket, boss string, notes []Note, prepend bool, skipSession string) ([]string, error) {
 	if len(notes) == 0 {
 		return nil, nil
 	}
@@ -256,35 +257,49 @@ func addPendingNotes(socket, boss string, notes []Note, prepend bool) ([]string,
 	}
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
 	tagged := make([]Note, len(notes))
-	keys := make([]string, len(notes))
+	ids := make([]string, len(notes))
 	for i, n := range notes {
-		// Unique per note even within the same nanosecond, so Box.drainPending recognises each one.
-		n.Key = stripPendingMark(n.Key) + pendingMark + stamp + "-" + strconv.Itoa(i)
+		n.Key = stripPendingMark(n.Key)
+		// Unique per note even within the same nanosecond, separate from semantic Key.
+		n.TransferID = stamp + "-" + strconv.Itoa(i)
+		n.SkipSession = skipSession
 		tagged[i] = n
-		keys[i] = n.Key
+		ids[i] = n.TransferID
 	}
 	var next []Note
 	if prepend {
-		next = append(tagged, all...)
+		// Insert after any notes already carried for the same closing session, ahead of closed-time notes.
+		at := 0
+		if skipSession != "" {
+			for at < len(all) && all[at].SkipSession == skipSession {
+				at++
+			}
+		}
+		next = make([]Note, 0, len(all)+len(tagged))
+		next = append(next, all[:at]...)
+		next = append(next, tagged...)
+		next = append(next, all[at:]...)
 	} else {
 		next = append(all, tagged...)
 	}
 	if err := writeJSON(p, next); err != nil {
 		return nil, err
 	}
-	return keys, nil
+	return ids, nil
 }
 
-// removePendingKeys removes notes whose Key is in keys from boss's pending queue and returns the removed notes.
-func removePendingKeys(socket, boss string, keys []string) ([]Note, error) {
-	if len(keys) == 0 {
+// removePendingTransfers removes notes whose TransferID is in ids from boss's pending queue and returns them.
+func removePendingTransfers(socket, boss string, ids []string) ([]Note, error) {
+	if len(ids) == 0 {
 		return nil, nil
 	}
 	var removed []Note
 	err := changePending(socket, boss, func(all []Note) ([]Note, error) {
 		var kept []Note
 		for _, n := range all {
-			if slices.Contains(keys, n.Key) {
+			if n.TransferID != "" && slices.Contains(ids, n.TransferID) {
+				n.TransferID = ""
+				n.SkipSession = ""
 				removed = append(removed, n)
 			} else {
 				kept = append(kept, n)
@@ -315,14 +330,15 @@ func managerSessionPath(socket string) (string, error) {
 }
 
 // carryManagerClosing moves any undelivered notes from the closing manager's session-keyed inbox into
-// the name-keyed pending queue so the replacement manager (Claude or agy) drains them on start.
-// Prompt provenance and spent-pick state stay scoped to the closing session's inbox.
+// the name-keyed pending queue, tagged with SkipSession so the closing session cannot drain them back
+// before tmux kills it. Prompt provenance and spent-pick state stay scoped to the closing session's inbox.
 func carryManagerClosing(c *tmux.Client) (undo func() error, err error) {
 	v, err := view(c, tmux.SessionTarget(Manager))
 	if err != nil || v.Herd == "" || v.Socket == "" || v.ID == "" || v.Created == "" {
 		return nil, err
 	}
-	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	closingKey := v.ID + "-" + v.Created
+	box, err := Open(v.Socket, closingKey)
 	if err != nil {
 		return nil, err
 	}
@@ -334,12 +350,12 @@ func carryManagerClosing(c *tmux.Client) (undo func() error, err error) {
 	if len(carried) == 0 {
 		return nil, nil
 	}
-	keys, err := addPendingNotes(v.Socket, Manager, carried, false)
+	ids, err := addPendingNotes(v.Socket, Manager, carried, false, closingKey)
 	if err != nil {
 		return nil, errors.Join(err, box.restoreUndelivered(origNotes, origInFlight))
 	}
 	return func() error {
-		removed, rerr := removePendingKeys(v.Socket, Manager, keys)
+		removed, rerr := removePendingTransfers(v.Socket, Manager, ids)
 		if len(removed) == 0 {
 			return rerr
 		}
@@ -383,7 +399,7 @@ func carryPriorManager(socket, current string) error {
 			return err
 		}
 		if carried := combinedUndelivered(origInFlight, origNotes); len(carried) > 0 {
-			if _, err := addPendingNotes(socket, Manager, carried, true); err != nil {
+			if _, err := addPendingNotes(socket, Manager, carried, true, prev); err != nil {
 				return errors.Join(err, prevBox.restoreUndelivered(origNotes, origInFlight))
 			}
 		}
@@ -428,11 +444,31 @@ func WithdrawPending(socket, boss string, id int, text string) error {
 // DrainPending passes the notes queued for boss while it was closed (AddPendingNote) to deliver, under their lock, and
 // removes them only when that succeeds.
 func DrainPending(socket, boss string, deliver func([]Note) error) error {
+	return drainPendingFor(socket, boss, "", deliver)
+}
+
+// drainPendingFor drains notes eligible for session (skipping notes reserved for a replacement via SkipSession == session)
+// and leaves any held notes intact in the pending file.
+func drainPendingFor(socket, boss, session string, deliver func([]Note) error) error {
 	return changePending(socket, boss, func(all []Note) ([]Note, error) {
 		if len(all) == 0 {
 			return nil, nil
 		}
-		return nil, deliver(all)
+		var eligible, held []Note
+		for _, n := range all {
+			if session != "" && n.SkipSession == session {
+				held = append(held, n)
+			} else {
+				eligible = append(eligible, n)
+			}
+		}
+		if len(eligible) == 0 {
+			return held, nil
+		}
+		if err := deliver(eligible); err != nil {
+			return all, err
+		}
+		return held, nil
 	})
 }
 

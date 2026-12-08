@@ -571,7 +571,7 @@ func AgyLastReply(path string) (string, error) {
 // agyTail is how much of an agy transcript's end AgyLastReply reads.
 const agyTail = 1 << 20
 
-// AgyLastModel reads the model of the latest PLANNER_RESPONSE in agy's transcript (path), or "" if unavailable.
+// AgyLastModel reads the model of the latest non-synthetic PLANNER_RESPONSE in agy's transcript (path), or "" if unavailable.
 func AgyLastModel(path string) string {
 	lines := tailJSONLLines(path, agyTail)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -583,14 +583,16 @@ func AgyLastModel(path string) string {
 			Type   string `json:"type"`
 			Model  string `json:"model"`
 		}
-		if json.Unmarshal([]byte(lines[i]), &step) == nil && step.Source == "MODEL" && step.Type == "PLANNER_RESPONSE" && strings.TrimSpace(step.Model) != "" {
-			return strings.TrimSpace(step.Model)
+		if json.Unmarshal([]byte(lines[i]), &step) == nil && step.Source == "MODEL" && step.Type == "PLANNER_RESPONSE" {
+			if m := validModelName(step.Model); m != "" {
+				return m
+			}
 		}
 	}
 	return ""
 }
 
-// ClaudeLastModel reads the model of the latest assistant entry in Claude's JSONL transcript (path), or "" if unavailable.
+// ClaudeLastModel reads the model of the latest non-synthetic assistant entry in Claude's JSONL transcript (path), or "" if unavailable.
 func ClaudeLastModel(path string) string {
 	lines := tailJSONLLines(path, agyTail)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -603,11 +605,22 @@ func ClaudeLastModel(path string) string {
 				Model string `json:"model"`
 			} `json:"message"`
 		}
-		if json.Unmarshal([]byte(lines[i]), &entry) == nil && entry.Type == "assistant" && strings.TrimSpace(entry.Message.Model) != "" {
-			return strings.TrimSpace(entry.Message.Model)
+		if json.Unmarshal([]byte(lines[i]), &entry) == nil && entry.Type == "assistant" {
+			if m := validModelName(entry.Message.Model); m != "" {
+				return m
+			}
 		}
 	}
 	return ""
+}
+
+// validModelName trims raw and skips empty or synthetic placeholder tags (such as Claude's "<synthetic>").
+func validModelName(raw string) string {
+	m := strings.TrimSpace(raw)
+	if m == "" || (strings.HasPrefix(m, "<") && strings.HasSuffix(m, ">")) {
+		return ""
+	}
+	return m
 }
 
 func tailJSONLLines(path string, maxBytes int64) []string {
