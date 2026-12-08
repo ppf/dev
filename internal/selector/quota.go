@@ -340,13 +340,14 @@ func writeState(path string, v any) error {
 }
 
 // ParseAgyUsage reads each pool's weekly and five-hour windows and the tightest of them; the caller stamps when.
-// A window it can't read is an error; the pool then has the other one's.
+// A disabled window has no figure, and the pool goes by the other one. So it does with one that can't be read, an error.
 func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	const weekly, fiveHour = "Weekly Limit Remaining", "Five Hour Limit Remaining"
 	geminiWindows, claudeWindows := map[string]PoolQuota{}, map[string]PoolQuota{}
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Split(strings.TrimSpace(line), "\t")
-		if len(fields) != 4 || (fields[1] != weekly && fields[1] != fiveHour) {
+		disabled := len(fields) == 3 && fields[2] == "disabled" // its reset is empty, and trimmed with its tab
+		if len(fields) != 4 && !disabled || (fields[1] != weekly && fields[1] != fiveHour) {
 			continue
 		}
 		var windows map[string]PoolQuota
@@ -356,6 +357,10 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 		case "Claude and GPT models":
 			windows = claudeWindows
 		default:
+			continue
+		}
+		if disabled {
+			windows[fields[1]] = PoolQuota{Source: SourceAgy}
 			continue
 		}
 		value, percent := strings.CutSuffix(fields[2], "%")
@@ -372,8 +377,8 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	}
 	shown := func(q PoolQuota, windows map[string]PoolQuota) PoolQuota {
 		for name, length := range map[string]time.Duration{weekly: week, fiveHour: fiveHours} {
-			if w := windows[name]; w.Known {
-				q.window(length, Window{RemainingPct: w.RemainingPct, ResetAt: w.ResetAt, Source: w.Source})
+			if w, ok := windows[name]; ok {
+				q.window(length, Window{RemainingPct: w.RemainingPct, ResetAt: w.ResetAt, Source: w.Source, Disabled: !w.Known})
 			}
 		}
 		return q
@@ -381,22 +386,23 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 
 	tightest := func(windows map[string]PoolQuota) PoolQuota {
 		w, h := windows[weekly], windows[fiveHour]
-		if !w.Known || !h.Known {
-			return cmp.Or(w, h)
+		if !h.Known {
+			return w
 		}
-		if h.RemainingPct < w.RemainingPct || (h.RemainingPct == w.RemainingPct && w.ResetAt == nil) {
+		if !w.Known || h.RemainingPct < w.RemainingPct || (h.RemainingPct == w.RemainingPct && w.ResetAt == nil) {
 			return h
 		}
 		return w
 	}
 
 	gemini, claude = shown(tightest(geminiWindows), geminiWindows), shown(tightest(claudeWindows), claudeWindows)
+	geminiRead, claudeRead := gemini.Known && len(geminiWindows) == 2, claude.Known && len(claudeWindows) == 2
 	switch {
-	case len(geminiWindows) < 2 && len(claudeWindows) < 2:
+	case !geminiRead && !claudeRead:
 		err = errors.New("could not parse agy usage output: expected weekly and five-hour limits for both pools")
-	case len(geminiWindows) < 2:
+	case !geminiRead:
 		err = errors.New("agy-gemini is missing a valid weekly or five-hour limit in agy usage output")
-	case len(claudeWindows) < 2:
+	case !claudeRead:
 		err = errors.New("agy-claude is missing a valid weekly or five-hour limit in agy usage output")
 	}
 	return gemini, claude, err

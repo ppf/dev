@@ -3,6 +3,7 @@ package selector
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -533,6 +534,39 @@ func TestAgyPartlyRead(t *testing.T) {
 	wantLimit(t, "Claude/GPT week, agy then failing", limits[3].Week, LimitOK, 50, later)
 	if _, known := snap.Remaining("agy-claude", last); known || !asked {
 		t.Errorf("asked %v, known %v; want agy asked again and no figure for a pick", asked, known)
+	}
+}
+
+// A window agy has disabled is fully read: no figure, no error, not out, and picks have the week's from the cache too.
+func TestAgyDisabledWindow(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 13, 0, 0, time.UTC)
+	const gemini = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-08T15:13:06Z\n"
+	for _, week := range []float64{0, 50} {
+		dir, asked := t.TempDir(), 0
+		read := func(at time.Time, fiveHour string) *QuotaSnapshot {
+			t.Helper()
+			snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at,
+				RunAgy: func(context.Context) ([]byte, error) {
+					asked++
+					return []byte(fmt.Sprintf("%sClaude and GPT models\tWeekly Limit Remaining\t%.0f%%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t%s\n", gemini, week, fiveHour)), nil
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return snap
+		}
+		read(now.Add(-10*time.Minute), "70%\t2026-12-08T12:00:00Z")
+		read(now, "disabled\t")
+		later := now.Add(time.Minute)
+		if left, known := read(later, "").Remaining("agy-claude", later); !known || left != week || asked != 2 {
+			t.Errorf("a pick's figure = %v, %v, agy asked %d times; want the week's %v from the cache", left, known, asked, week)
+		}
+		l := cachedLimits(t, dir, later)["agy-claude"]
+		wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
+		if l.Error != "" || l.Out != (week == 0) {
+			t.Errorf("week %v: %+v; want no error, out only by the week", week, l)
+		}
+		wantLimit(t, "5h, long ago", cachedLimits(t, dir, now.Add(6*time.Hour))["agy-claude"].FiveHour, LimitUnknown, -1, now)
 	}
 }
 
