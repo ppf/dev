@@ -253,7 +253,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	var f struct {
-		Project []struct {
+		ManagerAutoCompact *int            `toml:"manager_autocompact"`
+		Selector           *SelectorConfig `toml:"selector"`
+		Project            []struct {
 			Project
 			BossEffort *string `toml:"boss_effort"`
 		} `toml:"project"`

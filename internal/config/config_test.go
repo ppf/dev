@@ -390,4 +390,13 @@ path = "/b"
 			t.Errorf("Load(boss_effort=%q) = %v, want unknown boss_effort", bad, err)
 		}
 	}
+	for name, top := range map[string]string{
+		"bad manager_autocompact": `manager_autocompact = "300k"`,
+		"bad selector":            `selector = false`,
+	} {
+		badPath := write(t, name+".toml", top+"\n[[project]]\nname = \"a\"\npath = \"/a\"\n")
+		if _, err := Load(badPath, nil); err == nil {
+			t.Errorf("Load(%s): expected error", name)
+		}
+	}
 }
