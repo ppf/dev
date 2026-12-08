@@ -129,7 +129,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		target, err = recipient()
 		return err
 	}
-	commit := func(j *openbot.Journal, listBox *openbot.Outbox, journalErr error) error {
+	commit := func(j *openbot.Journal, journalErr error) error {
 		lock, err := lockPath(s.path)
 		if err != nil {
 			return err
@@ -201,14 +201,11 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		}
 		event := openbot.Event{At: now.UTC(), Type: "message", Actor: actor, Via: via, Data: data}
 		receipt := BotMessageReceipt{ID: msg.ID, Thread: msg.Thread}
-		switch {
-		case j != nil:
+		var seq uint64
+		if j != nil {
 			j.Stage(box, []openbot.Event{event})
-			receipt.Seq = box.Pending[0].Seq
-		case listBox != nil && len(box.Unnumbered) == 0:
-			openbot.StageAfter(project, box, listBox.ReservedTail(), []openbot.Event{event})
-			receipt.Seq = box.ReservedTail()
-		default:
+			seq = box.Pending[0].Seq
+		} else {
 			box.Unnumbered = append(box.Unnumbered, event)
 		}
 		if file.BotRequests == nil {
@@ -220,6 +217,8 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		}
 		if !fromBot {
 			receipt.Delivery = "pending"
+		} else {
+			receipt.Seq = seq
 		}
 		requests[key] = botRequest{fingerprint, receipt}
 		if err := s.write(file); err != nil {
@@ -244,7 +243,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		}
 		j.Acknowledge(box)
 		if !fromBot {
-			receipt.Delivery = "journaled"
+			receipt.Delivery, receipt.Seq = "journaled", seq
 			requests[key] = botRequest{fingerprint, receipt}
 		}
 		if err := s.write(file); err != nil {
@@ -253,11 +252,11 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		r = receipt
 		return nil
 	}
-	var onFault func(*openbot.Outbox, error) error
+	var onFault func(error) error
 	if !fromBot {
-		onFault = func(box *openbot.Outbox, err error) error { return commit(nil, box, err) }
+		onFault = func(err error) error { return commit(nil, err) }
 	}
-	err = list.WithBotMessageJournal(now, authorize, onFault, func(j *openbot.Journal) error { return commit(j, nil, nil) })
+	err = list.WithBotMessageJournal(now, authorize, onFault, func(j *openbot.Journal) error { return commit(j, nil) })
 	if rebuilt && fromBot {
 		r.Delivery = "unknown"
 		if authorize() == nil && target.Box.hasBotReceipt(r.ID) {

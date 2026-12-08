@@ -131,7 +131,7 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 	}
 	outage := []string{"agent", "message", inbox.OpenBotPeer, "Saved during journal outage", "--json", "--request-id", "outage"}
 	pending := call(boss, "", "", 0, outage...)
-	receipt(pending, inbox.BotMessageReceipt{ID: "m6", Thread: "m6", Seq: 6, Delivery: "pending"})
+	receipt(pending, inbox.BotMessageReceipt{ID: "m6", Thread: "m6", Delivery: "pending"})
 	out = call("", "1", "", 1, "bot", "events", "trial", "--after", "5")
 	if !strings.Contains(out, "OpenBot corrupt row") {
 		t.Fatalf("journal outage: %s", out)

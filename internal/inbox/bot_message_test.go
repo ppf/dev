@@ -274,7 +274,7 @@ func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
 	for i, in := range queued {
 		r, committed, err := m.SendBot(list, false, in, now, nil)
 		mustBotTest(t, err)
-		if r.ID != fmt.Sprintf("m%d", i+2) || r.Seq != uint64(2*i+2) || r.Delivery != "pending" || committed == nil || !*committed {
+		if r.ID != fmt.Sprintf("m%d", i+2) || r.Seq != 0 || r.Delivery != "pending" || committed == nil || !*committed {
 			t.Fatalf("outage send: %+v, committed %v", r, committed)
 		}
 		receipts[i] = r
@@ -300,12 +300,12 @@ func TestOpenBotBossMessagesDuringJournalOutage(t *testing.T) {
 	mustBotTest(t, os.WriteFile(journal, original, 0o600))
 	page, err := list.BotRead(0, 100, now)
 	mustBotTest(t, err)
-	if page.Tail != 4 || len(page.Events) != 4 || page.Events[2].Type != "ask" {
+	if page.Tail != 4 || len(page.Events) != 4 || page.Events[1].Type != "ask" {
 		t.Fatalf("recovered journal: %+v", page)
 	}
 	for i, in := range queued {
 		var data openbot.MessageData
-		mustBotTest(t, json.Unmarshal(page.Events[2*i+1].Data, &data))
+		mustBotTest(t, json.Unmarshal(page.Events[i+2].Data, &data))
 		if data.ID != receipts[i].ID || data.Text != in.Text || data.RequestID != in.RequestID {
 			t.Fatalf("recovered journal row: %+v", data)
 		}
@@ -350,6 +350,76 @@ func TestOpenBotBossMessageBeforeJournalCanOpen(t *testing.T) {
 	mustBotTest(t, err)
 	if replay != sent {
 		t.Fatalf("replay after enrolment: %+v, want %+v", replay, sent)
+	}
+}
+
+func TestOpenBotListWritesWhenMessageReservationsAreUnreadable(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	decide := func(text string) int {
+		t.Helper()
+		id, err := list.Decide(todo.Item{Text: text, Options: []string{"Yes (Recommended)", "No"}}, "Agreed", now)
+		mustBotTest(t, err)
+		return id
+	}
+	first := decide("Already decided?")
+	_, _, err := m.SendBot(list, false, BotMessageInput{RequestID: "one", Text: "First message"}, now, nil)
+	mustBotTest(t, err)
+	snapshot, err := os.ReadFile(m.path)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(m.path, []byte("unreadable message snapshot"), 0o600))
+	second := decide("Decided during the outage?")
+	for _, d := range []struct {
+		id   int
+		text string
+	}{{first, "Already decided?"}, {second, "Decided during the outage?"}} {
+		_, _, err := list.Overrule(d.id, d.text, "No", "", now)
+		mustBotTest(t, err)
+	}
+	mustBotTest(t, os.WriteFile(m.path, snapshot, 0o600))
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 5 || page.Events[1].Type != "message" || page.Events[2].Type != "settle" {
+		t.Fatalf("journal after recovery: %+v", page)
+	}
+	for i, seq := range []uint64{1, 3} {
+		var data struct {
+			Decision uint64 `json:"decision_seq"`
+		}
+		row := page.Events[3+i]
+		mustBotTest(t, json.Unmarshal(row.Data, &data))
+		if row.Type != "overrule" || data.Decision != seq || row.AskKey != page.Events[seq-1].AskKey {
+			t.Fatalf("overrule %d lost its decision: %+v, %+v", i, row, data)
+		}
+	}
+}
+
+func TestOpenBotMessageOutageSurvivesLegacyListWrite(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	_, err := list.Add(todo.Item{Text: "First?", Options: []string{"Yes", "No"}}, now)
+	mustBotTest(t, err)
+	stateDir, err := config.StateDir()
+	mustBotTest(t, err)
+	journal := filepath.Join(stateDir, "openbot", "trial", "events.jsonl")
+	good, err := os.ReadFile(journal)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(journal, []byte("corrupt\n"), 0o600))
+	_, err = list.Add(todo.Item{Text: "Second?", Options: []string{"Yes", "No"}}, now)
+	mustBotTest(t, err)
+	in := BotMessageInput{RequestID: "once", Text: "During outage"}
+	r, _, err := m.SendBot(list, false, in, now, nil)
+	mustBotTest(t, err)
+	path := filepath.Join(stateDir, "todo", config.ServerKey(botTestSocket)+"-boss-trial.json")
+	blob, err := os.ReadFile(path)
+	mustBotTest(t, err)
+	var file map[string]json.RawMessage
+	mustBotTest(t, json.Unmarshal(blob, &file))
+	delete(file, "openbot")
+	mustBotTest(t, writeJSON(path, file))
+	mustBotTest(t, os.WriteFile(journal, good, 0o600))
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if r.Seq != 0 || !strings.Contains(string(page.Events[len(page.Events)-1].Data), "During outage") {
+		t.Fatalf("receipt %+v and recovered events %+v", r, page)
 	}
 }
 
