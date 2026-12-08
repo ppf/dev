@@ -77,11 +77,29 @@ func reopenItem(name string, id int, text, via string, device *openbot.Device, w
 		c := tmux.New()
 		withdrawSettled(c, warn, name, id, text)
 		withdrawPending(c, warn, name, id, text)
+		revokeHandOn(c, warn, id, it)
 		// Started meanwhile, it may have the answer already: it is told, not the manager
 		closed = closed && !running(c, name)
 		tellReopened(c, name, closed, id, it, warn)
 	}
 	return it, err
+}
+
+// revokeHandOn drops the unused approval the taken back answer to hand-on card id gave, it the card.
+func revokeHandOn(c *tmux.Client, warn io.Writer, id int, it todo.Item) {
+	if it.HandOn == nil {
+		return
+	}
+	socket, err := inbox.Socket(c)
+	if err == nil {
+		var store inbox.Handoffs
+		if store, err = inbox.OpenHandoffs(socket); err == nil {
+			err = store.RevokeApprovals(id, it.HandOn.Brief)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(warn, "⚠ dev todo: the manager may still hand #%d on: %v\n", id, err)
+	}
 }
 
 // withdrawPending drops the answer to item id, text that waits for boss name's next start, as the user reopened it.

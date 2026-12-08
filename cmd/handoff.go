@@ -511,7 +511,7 @@ func printHandoffs(out io.Writer, hs []inbox.Handoff) {
 		switch {
 		case h.Kind == inbox.Command:
 			words = fmt.Sprintf(" (command: %q)", h.Go)
-		case strings.HasPrefix(h.Go, "approval:"):
+		case h.Kind == inbox.KindWork && strings.HasPrefix(h.Go, "approval:"):
 			words = " (" + h.Go + ")"
 		case h.Go != "":
 			words = fmt.Sprintf(" (go: %q)", h.Go)

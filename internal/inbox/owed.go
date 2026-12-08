@@ -27,7 +27,7 @@ func compactOwed(c *tmux.Client, pane string, now time.Time) (string, error) {
 	if b.Name != Manager {
 		return owed, err
 	}
-	lines, aerr := owedApprovals(c, now)
+	lines, aerr := owedApprovals(c, b.Box, now)
 	if owed == "" && lines != "" {
 		owed = owedHead
 	}
@@ -35,7 +35,7 @@ func compactOwed(c *tmux.Client, pane string, now time.Time) (string, error) {
 }
 
 // owedApprovals is a line, each after a newline, for every brief the user approved on a hand-on card that wasn't sent yet.
-func owedApprovals(c *tmux.Client, now time.Time) (string, error) {
+func owedApprovals(c *tmux.Client, b Box, now time.Time) (string, error) {
 	socket, err := Socket(c)
 	if err != nil {
 		return "", err
@@ -45,16 +45,20 @@ func owedApprovals(c *tmux.Client, now time.Time) (string, error) {
 		return "", err
 	}
 	all, err := store.readApprovals()
+	// A message typed since may withdraw it, and the summary may have lost it
+	typed, terr := b.UserPrompt()
 	var lines strings.Builder
 	for _, a := range all {
 		if a.ConsumedAt == 0 && now.Unix() < a.ExpiresAt {
-			fmt.Fprintf(&lines, "\n- The user approved handing %q on to %s (card #%d), not sent on that approval yet: unless that work already went or they withdrew it, send its brief file unchanged with --kind work --approval %s.", FirstLine(a.Brief), a.TargetBoss, a.AskID, a.ID)
+			fmt.Fprintf(&lines, "\n- The user approved handing %q on to %s (card #%d), not sent on that approval yet: unless that work already went or they withdrew it, send its brief file unchanged with --kind work --approval %s; its path lost, write exactly this text to a file: %q.", FirstLine(a.Brief), a.TargetBoss, a.AskID, a.ID, a.Brief)
+			if typed != nil && !typed.Pick && typed.At >= a.IssuedAt {
+				fmt.Fprintf(&lines, " The user typed since: %q.", typed.Text)
+			}
 		}
 	}
-	return lines.String(), err
+	return lines.String(), errors.Join(err, terr)
 }
 
-// owedHead starts what a coordinator still owes after a compaction.
 const owedHead = "[dev] Owed from before the compaction:"
 
 // owedLines is what the coordinator of inbox b still owes that a compaction's summary may lose, one line each: the user's

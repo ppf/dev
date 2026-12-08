@@ -152,3 +152,42 @@ func TestCompactOwedUnread(t *testing.T) {
 		t.Errorf("out = %q, want the unknown owed line and the list", out)
 	}
 }
+
+// An approval not sent yet is owed with its whole brief and what the user typed since; an approvals file that can't be
+// read still leaves the pick's line.
+func TestCompactOwedApproval(t *testing.T) {
+	now := time.Now()
+	c := namedTmux(t, Manager, "1")
+	b, _, err := Coordinator(c, "%1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenHandoffs(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IssueApproval("boss-app", "CSV export\nAdmins only.", 5, 1, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Box.Picked([]agent.Pick{{Question: "dev #3: Ship?", Answer: "Yes", Labels: []string{"Yes", "No"}}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Box.Arrived("no, wait", now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := compactOwed(c, "%1", now)
+	if err != nil || !strings.Contains(got, `handing "CSV export" on to boss-app (card #5)`) || !strings.Contains(got, `"CSV export\nAdmins only.". The user typed since: "no, wait".`) {
+		t.Errorf("❌ owed = %q, %v", got, err)
+	}
+	if err := os.WriteFile(store.approvalsPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"compact","session_id":"c1"}`), noHint)
+	if err == nil || !strings.Contains(out, "not relayed yet") || !strings.Contains(out, "hand-on cards answered but not in dev agent handoffs") {
+		t.Errorf("❌ approvals unreadable: %q, %v; want the pick's line and the warning", out, err)
+	}
+}

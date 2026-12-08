@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -105,6 +106,7 @@ func (a answered) send(c *tmux.Client, note inbox.Note) (inbox.Fate, error) {
 // takeBack opens the item again, as why kept its answer from the boss, and returns why with what became of the item. A
 // pick relayed for it stays spent: the reopened ask is newer than it.
 func (a answered) takeBack(why error) error {
+	revokeHandOn(tmux.New(), os.Stderr, a.item.ID, a.item)
 	_, err := a.store.WithJournalActor("dev", "cli").WithJournalDevice(nil).Reopen(a.item.ID, a.item.Text, time.Now())
 	if err != nil && !errors.As(err, new(todo.StillDone)) {
 		return fmt.Errorf("#%d answered %q and ticked, but %s doesn't know (tell it yourself): %w", a.item.ID, a.item.Answer, a.name, errors.Join(why, fmt.Errorf("opening it again: %w", err)))

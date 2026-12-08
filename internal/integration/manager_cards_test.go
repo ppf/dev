@@ -589,14 +589,16 @@ func TestManagerDialogsCounted(t *testing.T) {
 	}
 }
 
-// The commands the manager's prompt teaches: a card from a brief file without options, then that file sent unchanged on
-// its approval, once.
+// The commands the manager's prompt teaches: a card from a brief file, then that file sent unchanged on its approval, once.
 func TestHandOnCardFromFile(t *testing.T) {
 	r := newCardRig(t, "set -g @dev_notify off\n")
 	brief := filepath.Join(r.tmp, "brief.md")
 	writeFile(t, brief, handOnBrief+"\n")
 	r.must("manager", "todo", "ask", handOnQ, "--hand-on", "boss-dev", "--brief-file", brief, "--context", brief)
-	r.must("", append([]string{"todo", "answer", "manager", "1", "Hand it on", "--question", handOnQ}, r.pin(1)...)...)
+	approve := func() {
+		r.must("", append([]string{"todo", "answer", "manager", "1", "Hand it on", "--question", handOnQ}, r.pin(1)...)...)
+	}
+	approve()
 	approval := regexp.MustCompile(`Hand it on \[approval:([0-9a-f]+) `)
 	var id string
 	waitFor(t, "the approval's note", func() bool {
@@ -617,6 +619,22 @@ func TestHandOnCardFromFile(t *testing.T) {
 	if !owed() {
 		t.Error("❌ a compaction loses the approval not sent yet")
 	}
+	// Taken back, the approval is gone; approved again, the new one counts
+	r.must("", "todo", "reopen", "manager", "1", "--question", handOnQ)
+	if owed() {
+		t.Error("❌ an approval taken back is still owed")
+	}
+	if stderr, err := send(); err == nil || !strings.Contains(stderr, "unknown approval id") {
+		t.Errorf("❌ sent on an approval taken back: %v %q", err, stderr)
+	}
+	approve()
+	// Its note waits: the stub manager confirms no batch
+	files, _ := filepath.Glob(filepath.Join(r.state, "dev", "handoffs", "*.approvals.json"))
+	var left []struct{ ID string }
+	if data, err := os.ReadFile(strings.Join(files, "")); err != nil || json.Unmarshal(data, &left) != nil || len(left) != 1 || left[0].ID == id {
+		t.Fatalf("❌ approvals after a new one: %v %s", err, data)
+	}
+	id = left[0].ID
 	if stderr, err := send(); err != nil {
 		t.Fatalf("❌ the approved brief: %v %s", err, stderr)
 	}

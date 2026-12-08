@@ -172,6 +172,28 @@ func (s Handoffs) ReleaseApproval(id string) error {
 	return writeJSON(p, all)
 }
 
+// RevokeApprovals drops the approvals of brief on ask askID not used yet: the user took their answer back.
+func (s Handoffs) RevokeApprovals(askID int, brief string) error {
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	n := len(all)
+	all = slices.DeleteFunc(all, func(a Approval) bool {
+		return a.AskID == askID && a.ConsumedAt == 0 && a.BriefSHA256 == ExactSum(brief)
+	})
+	if len(all) == n {
+		return nil
+	}
+	return writeJSON(p, all)
+}
+
 // GetApproval returns an approval record by id without claiming it.
 func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 	p := s.approvalsPath()
