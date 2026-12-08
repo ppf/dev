@@ -537,7 +537,7 @@ func TestAgyPartlyRead(t *testing.T) {
 	}
 }
 
-// A window agy has disabled is fully read: no figure, no error, not out, and picks have the week's from the cache too.
+// A window agy has disabled has no figure or error, and display reads can reuse it along with the week.
 func TestAgyDisabledWindow(t *testing.T) {
 	now := time.Date(2026, 12, 8, 10, 13, 0, 0, time.UTC)
 	const gemini = "Gemini Models\tWeekly Limit Remaining\t0%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t100%\t2026-12-08T15:13:06Z\n"
@@ -545,7 +545,7 @@ func TestAgyDisabledWindow(t *testing.T) {
 		dir, asked := t.TempDir(), 0
 		read := func(at time.Time, fiveHour string) *QuotaSnapshot {
 			t.Helper()
-			snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at,
+			snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at, Windows: true,
 				RunAgy: func(context.Context) ([]byte, error) {
 					asked++
 					return []byte(fmt.Sprintf("%sClaude and GPT models\tWeekly Limit Remaining\t%.0f%%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t%s\n", gemini, week, fiveHour)), nil
@@ -559,7 +559,7 @@ func TestAgyDisabledWindow(t *testing.T) {
 		read(now, "disabled\t")
 		later := now.Add(time.Minute)
 		if left, known := read(later, "").Remaining("agy-claude", later); !known || left != week || asked != 2 {
-			t.Errorf("a pick's figure = %v, %v, agy asked %d times; want the week's %v from the cache", left, known, asked, week)
+			t.Errorf("remaining = %v, %v, agy asked %d times; want the week's %v from the display cache", left, known, asked, week)
 		}
 		l := cachedLimits(t, dir, later)["agy-claude"]
 		wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
@@ -611,19 +611,33 @@ func TestAgyPoolMissing(t *testing.T) {
 	}
 }
 
-// Another dev is fully answered while this one is partly: picks keep its figures.
+// Another dev gets figures for both windows while this one is reading: picks keep the complete figures.
 func TestAgyPartlyReadBesideFull(t *testing.T) {
-	dir, now := t.TempDir(), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	path := filepath.Join(dir, quotaCacheFile)
-	full := PoolQuota{Known: true, RemainingPct: 5, At: now}
-	_, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: now, RunAgy: func(context.Context) ([]byte, error) {
-		if err := writeQuotaCache(path, &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": full, "agy-claude": full}}); err != nil {
-			t.Error(err)
-		}
-		return []byte("Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\n"), nil
-	}})
-	if left, known := readQuotaCache(path).Remaining("agy-gemini", now); err == nil || !known || left != 5 {
-		t.Errorf("cached = %v, %v (err %v); want the full answer's 5", left, known, err)
+	const gemini = "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\n"
+	const disabled = "Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n" +
+		"Claude and GPT models\tWeekly Limit Remaining\t70%\t2026-12-13T07:05:55Z\n" +
+		"Claude and GPT models\tFive Hour Limit Remaining\t90%\t2026-12-07T12:05:55Z\n"
+	for _, tc := range []struct {
+		name, usage string
+		wantErr     bool
+	}{
+		{"missing window", gemini, true},
+		{"disabled window", gemini + disabled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, now := t.TempDir(), time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+			path := filepath.Join(dir, quotaCacheFile)
+			full := PoolQuota{Known: true, RemainingPct: 5, At: now}
+			_, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: now, RunAgy: func(context.Context) ([]byte, error) {
+				if err := writeQuotaCache(path, &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": full, "agy-claude": full}}); err != nil {
+					t.Fatal(err)
+				}
+				return []byte(tc.usage), nil
+			}})
+			if left, known := readQuotaCache(path).Remaining("agy-gemini", now); (err != nil) != tc.wantErr || !known || left != 5 {
+				t.Errorf("cached = %v, %v (err %v, want error %v); want the full answer's 5", left, known, err, tc.wantErr)
+			}
+		})
 	}
 }
 

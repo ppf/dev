@@ -70,6 +70,10 @@ type PoolQuota struct {
 
 func (q PoolQuota) hit() bool { return q.Source == SourceLimitHit }
 
+func (q PoolQuota) hasDisabledWindow() bool {
+	return q.FiveHour != nil && q.FiveHour.Disabled || q.Week != nil && q.Week.Disabled
+}
+
 // QuotaSnapshot holds per-pool remaining quota data at FetchedAt.
 type QuotaSnapshot struct {
 	FetchedAt time.Time            `json:"fetched_at"`
@@ -234,8 +238,9 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 			cached[pool] = PoolQuota{Source: q.Source, At: q.At, FiveHour: q.FiveHour, Week: q.Week, Error: q.Error}
 		}
 	}
-	// A partial answer doesn't replace one picks still go by, which another dev may have got meanwhile
-	if cachePath != "" && (err == nil || (gem.Known || cl.Known) && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
+	// A display-only answer doesn't replace one picks still go by, which another dev may have got meanwhile.
+	completeForPicks := err == nil && !gem.hasDisabledWindow() && !cl.hasDisabledWindow()
+	if cachePath != "" && (completeForPicks || (gem.Known || cl.Known) && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
 		_ = writeQuotaCache(cachePath, &QuotaSnapshot{FetchedAt: now, Pools: cached})
 	}
 	return err
@@ -267,14 +272,14 @@ func readQuotaCache(path string) *QuotaSnapshot {
 	return &snap
 }
 
-// fresh is whether a cached q is new enough for a pick and knows each of pools, with windows when those are wanted.
+// fresh checks whether the cached figures can be reused. Windows requests are for display and accept disabled windows.
 func (q *QuotaSnapshot) fresh(now time.Time, windows bool, pools ...string) bool {
 	if q.FetchedAt.IsZero() || now.Sub(q.FetchedAt) > quotaCacheTTL || now.Before(q.FetchedAt.Add(-time.Minute)) {
 		return false
 	}
 	for _, pool := range pools {
 		p := q.Pools[pool]
-		if !p.Known || windows && p.FiveHour == nil && p.Week == nil {
+		if !p.Known || windows && p.FiveHour == nil && p.Week == nil || !windows && p.hasDisabledWindow() {
 			return false
 		}
 		if p.ResetAt != nil && !now.Before(*p.ResetAt) {
