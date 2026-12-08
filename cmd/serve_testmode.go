@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -37,6 +38,9 @@ var errTestNoAgent = serve.Refused{
 	Err:  errors.New("not cleared: test server runs no real agent"),
 }
 
+// testServeBeforeListen is a test seam invoked after the private tmux server is ready and before net.Listen.
+var testServeBeforeListen func(root, sockName string)
+
 // runServeTest runs dev serve --test: fresh scratch dir, private tmux server with stand-in boss sessions,
 // loopback-only listener (never port 8417), no pairing, no self-reload, no real agents, no notifications.
 // Stopping it kills only its private tmux server and removes only the directory it created.
@@ -49,15 +53,48 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	origXDGState := os.Getenv("XDG_STATE_HOME")
 	origXDGConfig := os.Getenv("XDG_CONFIG_HOME")
 
-	root, err := os.MkdirTemp("", "dev-serve-test-*")
+	// Validate the temp parent before creating anything on disk.
+	resolvedParent, err := serve.CheckTestParent(os.TempDir(), origHome, origXDGState, origXDGConfig)
+	if err != nil {
+		return err
+	}
+
+	// Install signal handling before allocating the scratch directory or starting tmux
+	// so SIGINT/SIGTERM during startup still runs every deferred cleanup.
+	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	rawRoot, err := os.MkdirTemp(resolvedParent, "dev-serve-test-*")
 	if err != nil {
 		return fmt.Errorf("create test directory: %w", err)
+	}
+	root, err := filepath.EvalSymlinks(rawRoot)
+	if err != nil {
+		_ = os.Remove(rawRoot)
+		return fmt.Errorf("resolve test directory: %w", err)
+	}
+	root, err = filepath.Abs(root)
+	if err != nil {
+		_ = os.Remove(rawRoot)
+		return fmt.Errorf("abs test directory: %w", err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		_ = os.Remove(root)
+		return fmt.Errorf("stat test directory: %w", err)
 	}
 	if err := serve.CheckTestDir(root, origHome, origXDGState, origXDGConfig); err != nil {
 		_ = os.Remove(root)
 		return err
 	}
-	defer func() { _ = os.RemoveAll(root) }()
+	defer func() {
+		if cur, err := os.Stat(root); err == nil && os.SameFile(rootInfo, cur) {
+			_ = os.RemoveAll(root)
+		}
+	}()
 
 	homeDir := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
@@ -74,10 +111,19 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	if err := isolateTestEnv(homeDir, stateDir, configDir, codexDir, claudeDir); err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	sleepBin, err := exec.LookPath("sleep")
+	if err != nil {
+		sleepBin = "/bin/sleep"
+	}
 
 	sockName := fmt.Sprintf("dev-serve-test-%d-%s", os.Getpid(), randomHex(4))
 	tm := tmux.NewIsolated(sockName, "/dev/null")
-	if _, err := tm.Run("new-session", "-d", "-s", sidebar.Manager, "-c", homeDir, "exec sleep 2147483647"); err != nil {
+	// Pass sleepBin and its argument separately so tmux execs sleep directly without invoking any user shell.
+	if _, err := tm.Run("new-session", "-d", "-s", sidebar.Manager, "-c", homeDir, sleepBin, "2147483647"); err != nil {
 		return fmt.Errorf("start private tmux server: %w", err)
 	}
 	var sockPath string
@@ -91,7 +137,7 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 		{"set-option", "-g", "@dev_notify", "off"},
 		{"set-option", "-g", "@resurrect-dir", resurrectDir},
 		{"set-option", "-t", tmux.SessionTarget(sidebar.Manager), sidebar.OptHerd, "1"},
-		{"new-session", "-d", "-s", testBossSession, "-c", homeDir, "exec sleep 2147483647"},
+		{"new-session", "-d", "-s", testBossSession, "-c", homeDir, sleepBin, "2147483647"},
 		{"set-option", "-t", tmux.SessionTarget(testBossSession), sidebar.OptHerd, "1"},
 	} {
 		if _, err := tm.Run(args...); err != nil {
@@ -110,6 +156,12 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	}
 	if err := os.Setenv("TMUX", tmuxVal); err != nil {
 		return err
+	}
+	if testServeBeforeListen != nil {
+		testServeBeforeListen(root, sockName)
+	}
+	if ctx.Err() != nil {
+		return nil
 	}
 
 	ln, err := net.Listen("tcp", ap.String())
@@ -130,19 +182,27 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	fmt.Fprintf(out, "add cards: %s dev todo --boss %s ask \"Test question?\" --option \"Yes (Recommended)\" --option \"No\"\n", envLine, testBossSession)
 	fmt.Fprintf(out, "bosses: %s, %s\n", sidebar.Manager, testBossSession)
 
-	ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	var actions atomic.Int64
 	_, _, err = listenAndServe(ctx, stop, ln, serveTestConfig(tm, stderr), &actions, nil, nil)
 	return err
 }
 
-// isolateTestEnv removes caller tmux/XDG variables and points every state/config/home variable at the test root.
+// isolateTestEnv scrubs every caller XDG_* variable, tmux pointer, and shell startup hook,
+// then points state/config/home variables at the isolated test root.
 func isolateTestEnv(homeDir, stateDir, configDir, codexDir, claudeDir string) error {
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "XDG_") {
+			if err := os.Unsetenv(k); err != nil {
+				return err
+			}
+		}
+	}
 	for _, k := range []string{
 		"TMUX", "TMUX_PANE", "TMUX_TMPDIR",
-		"XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
 		"CLAUDE_CODE_HOST_SESSION_ID",
+		"ZDOTDIR", "ENV", "BASH_ENV", "ZSHENV", "SHELLOPTS", "BASHOPTS",
+		"DEV_SERVE_ADDR", "DEV_SERVE_REEXEC", "DEV_SERVE_START_FD",
 	} {
 		if err := os.Unsetenv(k); err != nil {
 			return err
@@ -150,6 +210,7 @@ func isolateTestEnv(homeDir, stateDir, configDir, codexDir, claudeDir string) er
 	}
 	for k, v := range map[string]string{
 		"HOME":              homeDir,
+		"SHELL":             "/bin/sh",
 		"XDG_STATE_HOME":    stateDir,
 		"XDG_CONFIG_HOME":   configDir,
 		"CODEX_HOME":        codexDir,

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -42,14 +43,15 @@ func TestCheckTestAddr(t *testing.T) {
 	}
 }
 
-func TestCheckTestDir(t *testing.T) {
+func TestCheckTestDirAndParent(t *testing.T) {
 	base := t.TempDir()
 	home := filepath.Join(base, "home")
 	liveState := filepath.Join(home, ".local", "state", "dev")
 	liveConfig := filepath.Join(home, ".config", "dev")
 	xdgState := filepath.Join(base, "custom-state")
 	xdgConfig := filepath.Join(base, "custom-config")
-	for _, d := range []string{liveState, liveConfig, filepath.Join(xdgState, "dev"), filepath.Join(xdgConfig, "dev")} {
+	scratchParent := filepath.Join(base, "scratch")
+	for _, d := range []string{liveState, liveConfig, filepath.Join(xdgState, "dev"), filepath.Join(xdgConfig, "dev"), scratchParent} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -62,13 +64,29 @@ func TestCheckTestDir(t *testing.T) {
 	if err := os.Symlink(filepath.Join(xdgState, "dev"), linkXDG); err != nil {
 		t.Fatal(err)
 	}
+	linkScratch := filepath.Join(base, "link-scratch")
+	if err := os.Symlink(scratchParent, linkScratch); err != nil {
+		t.Fatal(err)
+	}
 
-	good := filepath.Join(base, "scratch", "dev-serve-test-123")
+	good := filepath.Join(scratchParent, "dev-serve-test-123")
 	if err := CheckTestDir(good, home, xdgState, xdgConfig); err != nil {
 		t.Fatalf("CheckTestDir(%q) = %v, want nil", good, err)
 	}
+	resolvedScratch, err := filepath.EvalSymlinks(scratchParent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := CheckTestParent(linkScratch, home, xdgState, xdgConfig); err != nil || got != resolvedScratch {
+		t.Fatalf("CheckTestParent(%q) = (%q, %v), want (%q, nil)", linkScratch, got, err, resolvedScratch)
+	}
+	// A shared parent like base (containing custom-state as a child) is allowed as a temp parent
+	// because MkdirTemp creates a fresh sibling directory inside it, not inside custom-state.
+	if _, err := CheckTestParent(base, home, xdgState, xdgConfig); err != nil {
+		t.Fatalf("CheckTestParent(%q) = %v, want nil", base, err)
+	}
 
-	refused := []struct {
+	refusedDir := []struct {
 		name string
 		dir  string
 	}{
@@ -86,11 +104,59 @@ func TestCheckTestDir(t *testing.T) {
 		{"xdg config dev", filepath.Join(xdgConfig, "dev")},
 		{"ancestor of live", home},
 	}
-	for _, tc := range refused {
+	for _, tc := range refusedDir {
 		if err := CheckTestDir(tc.dir, home, xdgState, xdgConfig); err == nil {
 			t.Errorf("%s: CheckTestDir(%q) = nil, want error", tc.name, tc.dir)
 		}
 	}
+
+	refusedParent := []struct {
+		name string
+		dir  string
+	}{
+		{"empty", ""},
+		{"live state dev", liveState},
+		{"live state root", filepath.Join(home, ".local", "state")},
+		{"live config dev", liveConfig},
+		{"symlink to live state", linkLive},
+		{"xdg state dev", filepath.Join(xdgState, "dev")},
+		{"xdg state root", xdgState},
+		{"symlink to xdg state dev", linkXDG},
+		{"xdg config dev", filepath.Join(xdgConfig, "dev")},
+	}
+	for _, tc := range refusedParent {
+		if got, err := CheckTestParent(tc.dir, home, xdgState, xdgConfig); err == nil {
+			t.Errorf("%s: CheckTestParent(%q) = %q, want error", tc.name, tc.dir, got)
+		}
+	}
+
+	// Case-alias checks on macOS / case-insensitive filesystems.
+	upperLive := filepath.Join(home, ".LOCAL", "STATE", "DEV")
+	upperXDG := filepath.Join(base, "CUSTOM-STATE", "DEV")
+	if runtime.GOOS == "darwin" || sameFile(liveState, upperLive) {
+		if err := CheckTestDir(upperLive, home, xdgState, xdgConfig); err == nil {
+			t.Errorf("CheckTestDir(case alias %q) = nil, want error", upperLive)
+		}
+		if err := CheckTestDir(upperXDG, home, xdgState, xdgConfig); err == nil {
+			t.Errorf("CheckTestDir(case alias %q) = nil, want error", upperXDG)
+		}
+		if sameFile(liveState, upperLive) {
+			if got, err := CheckTestParent(upperLive, home, xdgState, xdgConfig); err == nil {
+				t.Errorf("CheckTestParent(case alias %q) = %q, want error", upperLive, got)
+			}
+		}
+		if sameFile(filepath.Join(xdgState, "dev"), upperXDG) {
+			if got, err := CheckTestParent(upperXDG, home, xdgState, xdgConfig); err == nil {
+				t.Errorf("CheckTestParent(case alias %q) = %q, want error", upperXDG, got)
+			}
+		}
+	}
+}
+
+func sameFile(a, b string) bool {
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
 }
 
 func TestTestGuardAndModeHandler(t *testing.T) {
@@ -137,8 +203,22 @@ func TestTestGuardAndModeHandler(t *testing.T) {
 		return w
 	}
 
-	// Health, board, and manager state work without cookie, mark test_mode: true, and set no cookie.
-	for _, p := range []string{"/v1/health", "/v1/board", "/v1/manager/state"} {
+	// Health omits "ok": true (so pre-PR health readers also reject it), marks test_mode: true, and sets no cookie.
+	hw := req(http.MethodGet, "/v1/health", "")
+	if hw.Code != http.StatusOK || len(hw.Result().Cookies()) != 0 {
+		t.Fatalf("GET /v1/health: %d cookies=%v body=%s", hw.Code, hw.Result().Cookies(), hw.Body)
+	}
+	var hbody struct {
+		OK       bool   `json:"ok"`
+		TestMode bool   `json:"test_mode"`
+		Version  string `json:"version"`
+	}
+	if err := json.Unmarshal(hw.Body.Bytes(), &hbody); err != nil || hbody.OK || !hbody.TestMode || hbody.Version != "v0.0.0-test" {
+		t.Fatalf("GET /v1/health decoded=%+v err=%v body=%s", hbody, err, hw.Body)
+	}
+
+	// Board and manager state work without cookie, mark test_mode: true, and set no cookie.
+	for _, p := range []string{"/v1/board", "/v1/manager/state"} {
 		w := req(http.MethodGet, p, "")
 		if w.Code != http.StatusOK {
 			t.Fatalf("GET %s: %d %s", p, w.Code, w.Body)
@@ -173,18 +253,20 @@ func TestTestGuardAndModeHandler(t *testing.T) {
 		t.Errorf("POST /v1/pair: %d cookies=%v body=%s", w.Code, w.Result().Cookies(), w.Body)
 	}
 
-	// Mutations work without cookie and tag the device with Test: true.
-	if w := req(http.MethodPost, "/v1/answer", `{"boss":"boss-a","id":1,"question":"Merge?","option":"Merge"}`, "X-Dev-Page", "1"); w.Code != http.StatusOK {
-		t.Fatalf("POST /v1/answer: %d %s", w.Code, w.Body)
-	}
-	if w := req(http.MethodPost, "/v1/manager/answer", `{"boss":"boss-a","id":1,"question":"Merge?","option":"Merge"}`, "X-Dev-Page", "1"); w.Code != http.StatusOK {
-		t.Fatalf("POST /v1/manager/answer: %d %s", w.Code, w.Body)
-	}
-	if w := req(http.MethodPost, "/v1/reopen", `{"boss":"boss-a","id":1,"text":"Read"}`, "X-Dev-Page", "1"); w.Code != http.StatusOK {
-		t.Fatalf("POST /v1/reopen: %d %s", w.Code, w.Body)
-	}
-	if w := req(http.MethodPost, "/v1/overrule", `{"boss":"boss-a","id":1,"text":"Merge?","option":"Wait"}`, "X-Dev-Page", "1"); w.Code != http.StatusOK {
-		t.Fatalf("POST /v1/overrule: %d %s", w.Code, w.Body)
+	// Mutations work without cookie, set no cookie, and tag the device with Test: true.
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/v1/answer", `{"boss":"boss-a","id":1,"question":"Merge?","option":"Merge"}`},
+		{"/v1/manager/answer", `{"boss":"boss-a","id":1,"question":"Merge?","option":"Merge"}`},
+		{"/v1/reopen", `{"boss":"boss-a","id":1,"text":"Read"}`},
+		{"/v1/overrule", `{"boss":"boss-a","id":1,"text":"Merge?","option":"Wait"}`},
+	} {
+		w := req(http.MethodPost, tc.path, tc.body, "X-Dev-Page", "1")
+		if w.Code != http.StatusOK || len(w.Result().Cookies()) != 0 {
+			t.Fatalf("POST %s: %d cookies=%v body=%s", tc.path, w.Code, w.Result().Cookies(), w.Body)
+		}
 	}
 	for name, d := range map[string]*openbot.Device{
 		"Answer":        gotAnswerDev,
@@ -198,7 +280,7 @@ func TestTestGuardAndModeHandler(t *testing.T) {
 	}
 }
 
-// health() and Served() never treat a test server (test_mode: true) as a live dev serve.
+// health() and Served() never treat a test server as a live dev serve (even for pre-PR health readers).
 func TestServedIgnoresTestServer(t *testing.T) {
 	srv := httptest.NewServer(Handler(Config{
 		Version:  "v1.0.0",
@@ -209,6 +291,23 @@ func TestServedIgnoresTestServer(t *testing.T) {
 		Pair:     TestPairRefused(),
 	}))
 	defer srv.Close()
+
+	// Pre-PR health check (only checked ok && version != ""): must also reject test server.
+	resp, err := http.Get(srv.URL + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy struct {
+		OK      bool   `json:"ok"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&legacy); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if legacy.OK {
+		t.Fatalf("test server /v1/health set ok=true; older dev binaries would treat it as live")
+	}
 
 	ap := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
 	dir := t.TempDir()

@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -58,7 +60,7 @@ func TestServeTestRefusesLiveDirViaTmpdir(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", xdgState)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "xdg-config"))
 
-	for _, tc := range []struct {
+	cases := []struct {
 		name   string
 		tmpdir string
 	}{
@@ -66,7 +68,14 @@ func TestServeTestRefusesLiveDirViaTmpdir(t *testing.T) {
 		{"symlink to live state dir", linkLive},
 		{"XDG_STATE_HOME/dev", xdgDev},
 		{"XDG_STATE_HOME", xdgState},
-	} {
+	}
+	if runtime.GOOS == "darwin" {
+		cases = append(cases,
+			struct{ name, tmpdir string }{"case alias live state", filepath.Join(home, ".LOCAL", "STATE", "DEV")},
+			struct{ name, tmpdir string }{"case alias XDG_STATE_HOME/dev", filepath.Join(base, "XDG-STATE", "DEV")},
+		)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("TMPDIR", tc.tmpdir)
 			var out, errOut bytes.Buffer
@@ -74,7 +83,124 @@ func TestServeTestRefusesLiveDirViaTmpdir(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "overlaps live directory") {
 				t.Fatalf("runServeTest with TMPDIR=%s: err=%v, want live-dir refusal", tc.tmpdir, err)
 			}
+			// Nothing was created inside the forbidden directories before refusal.
+			for _, d := range []string{liveState, xdgDev} {
+				entries, rerr := os.ReadDir(d)
+				if rerr != nil || len(entries) != 0 {
+					t.Errorf("forbidden dir %s modified: entries=%v err=%v", d, entries, rerr)
+				}
+			}
 		})
+	}
+}
+
+func TestIsolateTestEnvScrubsAllXDGAndShellStartup(t *testing.T) {
+	tmp := t.TempDir()
+	leaked := map[string]string{
+		"XDG_CONFIG_DIRS":             "/caller/etc/xdg",
+		"XDG_DATA_DIRS":               "/caller/share",
+		"XDG_SESSION_ID":              "caller-session-42",
+		"XDG_CUSTOM_VAR":              "caller-custom",
+		"ZDOTDIR":                     "/caller/zsh",
+		"BASH_ENV":                    "/caller/bashenv",
+		"ENV":                         "/caller/shinit",
+		"ZSHENV":                      "/caller/zshenv",
+		"TMUX":                        "/tmp/tmux-0/other,123,0",
+		"TMUX_PANE":                   "%9",
+		"TMUX_TMPDIR":                 "/caller/tmux-tmp",
+		"CLAUDE_CODE_HOST_SESSION_ID": "local_caller",
+		"SHELL":                       "/bin/zsh",
+	}
+	for k, v := range leaked {
+		t.Setenv(k, v)
+	}
+	t.Setenv("HOME", filepath.Join(tmp, "orig-home"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "orig-state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "orig-config"))
+	t.Setenv("CODEX_HOME", filepath.Join(tmp, "orig-codex"))
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "orig-claude"))
+	t.Setenv("DEV_PROOF", "")
+	t.Setenv("DEV_NO_RELOAD", "")
+	t.Setenv("DEV_NO_SERVE", "")
+
+	homeDir := filepath.Join(tmp, "home")
+	stateDir := filepath.Join(tmp, "state")
+	configDir := filepath.Join(tmp, "config")
+	codexDir := filepath.Join(homeDir, ".codex")
+	claudeDir := filepath.Join(homeDir, ".claude")
+	if err := isolateTestEnv(homeDir, stateDir, configDir, codexDir, claudeDir); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, k := range []string{
+		"XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "XDG_SESSION_ID", "XDG_CUSTOM_VAR",
+		"ZDOTDIR", "BASH_ENV", "ENV", "ZSHENV",
+		"TMUX", "TMUX_PANE", "TMUX_TMPDIR", "CLAUDE_CODE_HOST_SESSION_ID",
+	} {
+		if _, exists := os.LookupEnv(k); exists {
+			t.Errorf("env %s survived isolateTestEnv", k)
+		}
+	}
+	if got := os.Getenv("SHELL"); got != "/bin/sh" {
+		t.Errorf("SHELL = %q, want /bin/sh", got)
+	}
+	if got := os.Getenv("XDG_STATE_HOME"); got != stateDir {
+		t.Errorf("XDG_STATE_HOME = %q, want %q", got, stateDir)
+	}
+	if got := os.Getenv("XDG_CONFIG_HOME"); got != configDir {
+		t.Errorf("XDG_CONFIG_HOME = %q, want %q", got, configDir)
+	}
+}
+
+// TestServeTestEarlySIGTERM verifies that SIGTERM arriving after tmux starts but before HTTP serves
+// still runs deferred cleanup: kills the private tmux server and removes the scratch directory.
+func TestServeTestEarlySIGTERM(t *testing.T) {
+	origEnv := os.Environ()
+	t.Cleanup(func() {
+		// Restore process environment mutated by isolateTestEnv.
+		os.Clearenv()
+		for _, kv := range origEnv {
+			k, v, _ := strings.Cut(kv, "=")
+			_ = os.Setenv(k, v)
+		}
+	})
+
+	base := t.TempDir()
+	t.Setenv("HOME", filepath.Join(base, "home"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(base, "live-state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(base, "live-config"))
+	scratchTmp := filepath.Join(base, "tmp")
+	if err := os.MkdirAll(scratchTmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", scratchTmp)
+
+	var createdRoot, createdSock string
+	prevHook := testServeBeforeListen
+	testServeBeforeListen = func(root, sockName string) {
+		createdRoot = root
+		createdSock = sockName
+		_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+		// Wait briefly for the signal goroutine to cancel ctx before runServeTest checks ctx.Err().
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Cleanup(func() { testServeBeforeListen = prevHook })
+
+	var out, errOut bytes.Buffer
+	if err := runServeTest(context.Background(), "127.0.0.1:0", &out, &errOut); err != nil {
+		t.Fatalf("runServeTest on early SIGTERM: %v (stderr: %s)", err, errOut.String())
+	}
+	if createdRoot == "" || createdSock == "" {
+		t.Fatalf("startup hook did not run: root=%q sock=%q", createdRoot, createdSock)
+	}
+	if out.Len() != 0 {
+		t.Errorf("HTTP startup output printed despite early SIGTERM: %s", out.String())
+	}
+	if _, err := os.Stat(createdRoot); !os.IsNotExist(err) {
+		t.Errorf("scratch dir %s still exists after early SIGTERM (err=%v)", createdRoot, err)
+	}
+	if _, err := tmux.NewIsolated(createdSock, "/dev/null").Run("has-session"); err == nil {
+		t.Errorf("private tmux server %s still running after early SIGTERM", createdSock)
 	}
 }
 

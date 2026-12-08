@@ -81,11 +81,12 @@ type Config struct {
 func Handler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
-		resp := map[string]any{"ok": true, "version": cfg.Version}
 		if cfg.TestMode {
-			resp["test_mode"] = true
+			// Omit "ok": true so older dev binaries reading a stale address record never treat a test listener as live.
+			writeJSON(w, http.StatusOK, map[string]any{"test_mode": true, "version": cfg.Version})
+			return
 		}
-		writeJSON(w, http.StatusOK, resp)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cfg.Version})
 	})
 	mgrGuard := cfg.ManagerGuard
 	if mgrGuard == nil {
