@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -47,14 +48,15 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, reason, v
 		}
 	}
 	a.store = a.store.WithReason(reason).WithJournalActor("user", via).WithJournalDevice(device)
-	a.item, err = a.store.AnswerPickChecked(id, question, answer, picked, via, before, expect, time.Now())
+	a.item, err = a.store.AnswerPickWithApproval(id, question, answer, picked, via, before, expect, time.Now(),
+		func(it todo.Item) (string, error) { return issueHandOn(c, it) })
 	var already todo.Answered
 	if errors.As(err, &already) && already.Same {
 		// The pick is spent on the user's own answer, given elsewhere: nothing to undo
 		return a, err
 	}
 	if err != nil {
-		return a, errors.Join(err, undo())
+		return a, errors.Join(err, undo(), revokeHandOn(c, a.item))
 	}
 	return a, nil
 }
@@ -105,45 +107,45 @@ func (a answered) send(c *tmux.Client, note inbox.Note) (inbox.Fate, error) {
 // takeBack opens the item again, as why kept its answer from the boss, and returns why with what became of the item. A
 // pick relayed for it stays spent: the reopened ask is newer than it.
 func (a answered) takeBack(why error) error {
-	_, err := a.store.WithJournalActor("dev", "cli").WithJournalDevice(nil).Reopen(a.item.ID, a.item.Text, time.Now())
+	_, err := a.store.WithJournalActor("dev", "cli").WithJournalDevice(nil).
+		ReopenAnswer(a.item, time.Now(), handOnReopened(tmux.New(), os.Stderr))
 	if err != nil && !errors.As(err, new(todo.StillDone)) {
 		return fmt.Errorf("#%d answered %q and ticked, but %s doesn't know (tell it yourself): %w", a.item.ID, a.item.Answer, a.name, errors.Join(why, fmt.Errorf("opening it again: %w", err)))
 	}
 	again := ""
 	if a.item.Via == todo.ViaManager {
-		again = ", ask the user again"
+		again = ", its card waits for the user"
 	}
 	return fmt.Errorf("#%d not answered, it is open again%s: %w", a.item.ID, again, errors.Join(why, err))
 }
 
-// issueHandOnIfNeeded issues a single-use approval when a HandOn ask is answered with HandItOn and attaches the token
-// to note.
-func issueHandOnIfNeeded(c *tmux.Client, s todo.Store, it todo.Item, via string, note *inbox.Note) error {
-	if it.HandOn == nil || !inbox.IsPicked(it.Answer, inbox.HandItOn) {
-		return nil
+func issueHandOn(c *tmux.Client, it todo.Item) (string, error) {
+	if !inbox.IsPicked(it.Answer, inbox.HandItOn) {
+		return "", nil
 	}
 	socket, err := inbox.Socket(c)
 	if err != nil {
-		return err
+		return "", err
 	}
 	store, err := inbox.OpenHandoffs(socket)
 	if err != nil {
-		return err
+		return "", err
 	}
-	now := time.Now()
-	appr, err := store.IssueApproval(it.HandOn.TargetBoss, it.HandOn.Brief, it.ID, cmp.Or(it.HandOn.Revision, 1), via, now)
+	appr, err := store.IssueApproval(it.HandOn.TargetBoss, it.HandOn.Brief, it.ID, cmp.Or(it.HandOn.Revision, 1), it.Via, time.Now())
 	if err != nil {
-		return err
+		return "", fmt.Errorf("issuing hand-on approval for #%d: %w", it.ID, err)
 	}
-	_ = s.SetApprovalID(it.ID, appr.ID, now)
-	if note != nil {
-		sha := appr.BriefSHA256
+	return appr.ID, nil
+}
+
+func addHandOnApproval(it todo.Item, note *inbox.Note) {
+	if it.HandOn != nil && it.HandOn.ApprovalID != "" {
+		sha := it.HandOn.BriefSHA256
 		if len(sha) > 12 {
 			sha = sha[:12]
 		}
-		note.Text += fmt.Sprintf(" [approval:%s target:%s sha:%s]", appr.ID, appr.TargetBoss, sha)
+		note.Text += fmt.Sprintf(" [approval:%s target:%s sha:%s]", it.HandOn.ApprovalID, it.HandOn.TargetBoss, sha)
 	}
-	return nil
 }
 
 // showBrief prints the whole brief of open hand-on card id on boss name's list and gives what was shown, for the answer

@@ -134,11 +134,11 @@ func (s Handoffs) ClaimApproval(id, targetBoss, brief string, now time.Time) (Ap
 	case a.ConsumedAt > 0:
 		return Approval{}, fmt.Errorf("--approval %s: already used", id)
 	case now.Unix() >= a.ExpiresAt:
-		return Approval{}, fmt.Errorf("--approval %s: expired: ask the user again", id)
+		return Approval{}, fmt.Errorf("--approval %s: expired: %s again", id, PutUpCard)
 	case !strings.EqualFold(a.TargetBoss, targetBoss):
 		return Approval{}, fmt.Errorf("--approval %s: approved for %s, not %s", id, a.TargetBoss, targetBoss)
 	case ExactSum(brief) != a.BriefSHA256:
-		return Approval{}, fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): revise and ask again", id, a.AskID, a.Revision)
+		return Approval{}, fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): send that brief unchanged, or %s with the new one", id, a.AskID, a.Revision, PutUpCard)
 	}
 	a.ConsumedAt = now.Unix()
 	all[i] = a
@@ -169,6 +169,28 @@ func (s Handoffs) ReleaseApproval(id string) error {
 		return nil
 	}
 	all[i].ConsumedAt = 0
+	return writeJSON(p, all)
+}
+
+// RevokeApproval removes the exact approval of a withdrawn answer, even if a send has already claimed it.
+func (s Handoffs) RevokeApproval(id string) error {
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	n := len(all)
+	all = slices.DeleteFunc(all, func(a Approval) bool {
+		return a.ID == id
+	})
+	if len(all) == n {
+		return nil
+	}
 	return writeJSON(p, all)
 }
 

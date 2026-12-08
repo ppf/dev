@@ -154,8 +154,11 @@ func devPrompt(text string) bool {
 // withdraws matches words that may take back an order, in a newer message the walk back to it would pass.
 var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczekaj|wstrzymaj|anuluj|cofnij|zostaw|nie rób|nie wysyłaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
 
+// PutUpCard is what the manager does when work needs the user's go.
+const PutUpCard = "put up a hand-on card (dev todo ask 'Hand on to <boss>: <what>?' --hand-on <boss> --brief-file <file>)"
+
 // askAgain ends every refusal of a typed go.
-const askAgain = `: ask with the hand-on question ("Hand it on" / "Drop it")`
+const askAgain = ": " + PutUpCard
 
 // LatestGo is the user's latest message in the transcript at path (one typed mid-turn too) when they typed it themselves and it holds words:
 // refused when the latest message is anyone else's (an inbox batch, another session's, a plugin's, a task's end, a

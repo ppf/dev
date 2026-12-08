@@ -271,8 +271,8 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 	var oerr error
 	if source == "compact" {
 		if owed, oerr = compactOwed(c, pane, time.Now()); oerr != nil {
-			owed = "[dev] dev couldn't tell what you still owe from before the compaction (" + oerr.Error() + "): re-check the " +
-				"user's last picks and the items you marked asked (dev todo --all) before acting."
+			owed = strings.TrimSpace(owed + "\n[dev] dev couldn't tell what you still owe from before the compaction (" + oerr.Error() + "): re-check the " +
+				"user's last picks, the items you marked asked (dev todo --all) and the hand-on cards answered but not in dev agent handoffs before acting.")
 		}
 	}
 	var handoff string

@@ -23,7 +23,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only on the user's \"Hand it on\" pick of a question whose first line starts \"Hand on to <target>\" and that holds the brief's first line as a line of its own, or with --approval, --go, --command or --screenshot), question (state or a fact), pick (a follow-up to a relayed pick) or own (its easy decision)"
+const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only with --approval (the user's \"Hand it on\" on a hand-on card), --go, --command or --screenshot), question (state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (its easy decision)"
 
 const goHelp = "with --kind work: the user's words, quoted, from their latest message here (or an earlier one of that turn, see dev agent prompt --help), typed by them (not an inbox batch, another session's or a plugin's prompt, pasted text or a pick) and not used for a send before; recorded as a typed go"
 
@@ -68,7 +68,7 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 	case command != "" && kind != inbox.KindWork:
 		return nil, errors.New("--command goes with --kind work")
 	case command != "" && !inbox.Quotes(text, command):
-		return nil, errors.New("--command: the brief doesn't carry the user's words word for word" + `: ask with the hand-on question ("Hand it on" / "Drop it")`)
+		return nil, errors.New("--command: the brief doesn't carry the user's words word for word: " + inbox.PutUpCard)
 	}
 	var self inbox.Boss
 	manager := false
@@ -91,7 +91,7 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 	case !manager:
 		return nil, errors.New("--kind is the manager's: only in its coordinator pane")
 	case kind == "":
-		return nil, fmt.Errorf("the manager's sends to a boss need --kind %s: work only on the user's %q pick, --approval <id>, their typed go (--go), their plain command (--command) or a screenshot draft (--screenshot)", strings.Join(inbox.Kinds, "|"), inbox.HandItOn)
+		return nil, fmt.Errorf("the manager's sends to a boss need --kind %s: work only on the user's %q on a hand-on card (--approval <id>), their typed go (--go), their plain command (--command) or a screenshot draft (--screenshot)", strings.Join(inbox.Kinds, "|"), inbox.HandItOn)
 	case !slices.Contains(inbox.Kinds, kind):
 		return nil, fmt.Errorf("--kind %s: one of %s", kind, strings.Join(inbox.Kinds, ", "))
 	}
@@ -163,7 +163,7 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		if fromApp, ferr := inbox.IsAppUserSend(socket, strings.TrimSpace(convID), typed.Text); ferr != nil {
 			return nil, ferr
 		} else if fromApp {
-			return nil, fmt.Errorf("%s: this message came from the /manager web composer: ask with a --hand-on approval card and use --approval <id>", flag)
+			return nil, fmt.Errorf("%s: this message came from the /manager web composer: %s and use --approval <id>", flag, inbox.PutUpCard)
 		}
 		// A command may name several bosses ("continue all work"): spent once per boss, a go once
 		if command != "" {
@@ -184,13 +184,13 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		return nil, err
 	}
 	if p == nil {
-		return nil, fmt.Errorf("--kind work: the user hasn't picked %q here yet: ask them first", inbox.HandItOn)
+		return nil, fmt.Errorf("--kind work: the user hasn't picked %q here yet: %s, then --approval <id>", inbox.HandItOn, inbox.PutUpCard)
 	}
 	if err := handOnPick(p, boss, text); err != nil {
 		return nil, g.refused(p, err)
 	}
 	if p.Spent {
-		return nil, errors.New("--kind work: the user's latest pick was used already: ask them again")
+		return nil, errors.New("--kind work: the user's latest pick was used already: " + inbox.PutUpCard)
 	}
 	if err := self.Box.ClaimPick(*p, -1); err != nil {
 		return nil, g.refused(p, fmt.Errorf("--kind work: %w", err))
@@ -237,17 +237,17 @@ func handOnPick(p *inbox.Prompt, boss, text string) error {
 	line := strings.ToLower(inbox.FirstLine(text))
 	switch {
 	case !p.Pick:
-		return fmt.Errorf("--kind work: the user's latest words here are a typed message, not a pick: ask with AskUserQuestion (%q / %q), or, on their typed go, add --go '<their words>', on their plain command, --command '<their words>'", inbox.HandItOn, inbox.DropIt)
+		return fmt.Errorf("--kind work: the user's latest words here are a typed message, not a pick: %s, or, on their typed go, add --go '<their words>', on their plain command, --command '<their words>'", inbox.PutUpCard)
 	case p.HandOnMixed:
-		return errors.New("--kind work: the user's dialog held the hand-on question beside others: a hand-on question stays alone in its dialog: ask it again on its own")
+		return errors.New("--kind work: the user's dialog held the hand-on question beside others: a hand-on question stays alone in its dialog: " + inbox.PutUpCard)
 	case p.Question == "":
-		return errors.New("--kind work: the user's pick wasn't one question: a hand-on question stays alone in its dialog: ask it on its own")
+		return errors.New("--kind work: the user's pick wasn't one question: a hand-on question stays alone in its dialog: " + inbox.PutUpCard)
 	case p.Typed:
-		return fmt.Errorf("--kind work: the user typed %q under Other: a correction: revise and ask again", p.Answer)
+		return fmt.Errorf("--kind work: the user typed %q under Other: a correction: revise and %s", p.Answer, inbox.PutUpCard)
 	case inbox.IsPicked(p.Answer, inbox.DropIt):
 		return fmt.Errorf("--kind work: the user picked %q: not handed on", inbox.DropIt)
 	case !inbox.IsPicked(p.Answer, inbox.HandItOn):
-		return fmt.Errorf("--kind work: the user answered %q, not %q: revise and ask again", p.Answer, inbox.HandItOn)
+		return fmt.Errorf("--kind work: the user answered %q, not %q: revise and %s", p.Answer, inbox.HandItOn, inbox.PutUpCard)
 	case line == "":
 		return errors.New("--kind work: the brief is empty")
 	case !handOnTo(inbox.FirstLine(asked), strings.ToLower(boss)) || !slices.ContainsFunc(strings.Split(asked, "\n"), func(l string) bool { return inbox.FirstLine(l) == line }):
@@ -286,11 +286,11 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		}
 	case g.pick != nil:
 		if err := g.box.Unclaim(*g.pick, -1); err != nil {
-			return fmt.Errorf("not sent, and the user's pick couldn't be given back: ask them again: %w", err)
+			return fmt.Errorf("not sent, and the user's pick couldn't be given back: %s: %w", inbox.PutUpCard, err)
 		}
 	case g.typed != nil:
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
-			return fmt.Errorf("not sent, and the user's message couldn't be given back: ask them again: %w", err)
+			return fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err)
 		}
 	}
 	return nil
@@ -457,10 +457,10 @@ func (g *handOn) reached(err error) error {
 		return err
 	case g.reserved:
 		return fmt.Errorf("%w (the text reached %s's pane: recorded, a resend within %s is refused: read the pane with dev agent read %s; text left in its input box gets Enter there, never a resend)", err, g.h.Boss, inbox.Span(inbox.ResendWindow), g.h.Boss)
-	case g.pick == nil && g.typed == nil:
+	case g.pick == nil && g.typed == nil && g.approvalID == "":
 		return err
 	}
-	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's pick, go, command or screenshot is used; read the pane)", err, g.h.Boss)
+	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's approval, pick, go, command or screenshot is used; read the pane)", err, g.h.Boss)
 }
 
 func newAgentHandoffsCmd() *cobra.Command {
@@ -471,10 +471,9 @@ func newAgentHandoffsCmd() *cobra.Command {
 		Long: `List what the manager sent its bosses with dev agent prompt/message/reply --kind, ungated kinds (question, pick, own)
 first so a mislabel shows, then work (each on the user's "Hand it on" pick) and typed go (work on the user's typed words,
 --go, shown after the brief), command (work on the user's plain command, --command, its words shown the same way) and
-screenshot (a draft on the user's picture-only message, --screenshot), then hand-on questions that sent nothing
-(dropped: "Drop it" picked; corrected: typed under Other or another option picked), then the user's "Hand it on" clicks the gate
-refused (refused); newest first in each. The first line counts them. A
-dismissed question is not seen. --json prints [{kind, at, boss?, line, go?, sum?, session?, pending?}], at in unix seconds,
+screenshot (a draft on the user's picture-only message, --screenshot), then hand-on cards that sent nothing
+(dropped: "Drop it" picked; corrected: answered in the user's own words), then the user's "Hand it on" clicks the gate
+refused (refused); newest first in each. The first line counts them. --json prints [{kind, at, boss?, line, go?, sum?, session?, pending?}], at in unix seconds,
 session the boss's tmux session then, pending a send on its way or cut off.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -512,6 +511,8 @@ func printHandoffs(out io.Writer, hs []inbox.Handoff) {
 		switch {
 		case h.Kind == inbox.Command:
 			words = fmt.Sprintf(" (command: %q)", h.Go)
+		case h.Kind == inbox.KindWork && strings.HasPrefix(h.Go, "approval:"):
+			words = " (" + h.Go + ")"
 		case h.Go != "":
 			words = fmt.Sprintf(" (go: %q)", h.Go)
 		}

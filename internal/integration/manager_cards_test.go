@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -629,5 +630,69 @@ func TestManagerDialogsCounted(t *testing.T) {
 	check(t, "dialogs", fmt.Sprint(got.Dialogs), "map[dialogs:4 hand_on:1 own:1 prompts:1 relayed_asks:2]")
 	if out := r.must("", "todo", "tally"); !strings.Contains(out, ": 4 with 5 questions: relayed asks 2, hand-on 1, permission prompts and dialogs 1, own 1\n") {
 		t.Errorf("❌ tally: %s", out)
+	}
+}
+
+// The commands the manager's prompt teaches: a card from a brief file, then that file sent unchanged on its approval, once.
+func TestHandOnCardFromFile(t *testing.T) {
+	r := newCardRig(t, "set -g @dev_notify off\n")
+	brief := filepath.Join(r.tmp, "brief.md")
+	writeFile(t, brief, handOnBrief+"\n")
+	r.must("manager", "todo", "ask", handOnQ, "--hand-on", "boss-dev", "--brief-file", brief, "--context", brief)
+	approve := func() {
+		r.must("", append([]string{"todo", "answer", "manager", "1", "Hand it on", "--question", handOnQ}, r.pin(1)...)...)
+	}
+	approve()
+	approval := regexp.MustCompile(`Hand it on \[approval:([0-9a-f]+) `)
+	var id string
+	waitFor(t, "the approval's note", func() bool {
+		data, _ := os.ReadFile(filepath.Join(r.tmp, "manager.log"))
+		if m := approval.FindSubmatch(data); m != nil {
+			id = string(m[1])
+		}
+		return id != ""
+	})
+	send := func() (string, error) {
+		_, stderr, err := r.dev("manager", handOnBrief+"\n", "agent", "prompt", "boss-dev", "--kind", "work", "--approval", id)
+		return stderr, err
+	}
+	owed := func() bool {
+		out, _, _ := r.dev("manager", `{"hook_event_name":"SessionStart","source":"compact","session_id":"c1"}`, "state", "idle")
+		return strings.Contains(out, "on to boss-dev (card #1), not sent on that approval yet") && strings.Contains(out, "--approval "+id)
+	}
+	if !owed() {
+		t.Error("❌ a compaction loses the approval not sent yet")
+	}
+	// Taken back, the approval is gone; approved again, the new one counts
+	r.must("", "todo", "reopen", "manager", "1", "--question", handOnQ)
+	if owed() {
+		t.Error("❌ an approval taken back is still owed")
+	}
+	if stderr, err := send(); err == nil || !strings.Contains(stderr, "unknown approval id") {
+		t.Errorf("❌ sent on an approval taken back: %v %q", err, stderr)
+	}
+	approve()
+	// Its note waits: the stub manager confirms no batch
+	files, _ := filepath.Glob(filepath.Join(r.state, "dev", "handoffs", "*.approvals.json"))
+	var left []struct{ ID string }
+	if data, err := os.ReadFile(strings.Join(files, "")); err != nil || json.Unmarshal(data, &left) != nil || len(left) != 1 || left[0].ID == id {
+		t.Fatalf("❌ approvals after a new one: %v %s", err, data)
+	}
+	id = left[0].ID
+	if stderr, err := send(); err != nil {
+		t.Fatalf("❌ the approved brief: %v %s", err, stderr)
+	}
+	waitFor(t, "the brief in the boss", func() bool {
+		data, _ := os.ReadFile(filepath.Join(r.tmp, "boss-dev.log"))
+		return strings.Contains(string(data), "Only the modules.")
+	})
+	if owed() {
+		t.Error("❌ still owed once sent")
+	}
+	if out := r.must("", "agent", "handoffs"); !strings.Contains(out, "(approval:"+id+")") {
+		t.Errorf("❌ the send isn't listed by its approval: %s", out)
+	}
+	if stderr, err := send(); err == nil || !strings.Contains(stderr, "already used") {
+		t.Errorf("❌ sent twice on one approval: %v %q", err, stderr)
 	}
 }

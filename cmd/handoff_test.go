@@ -18,6 +18,18 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
+func TestAgentPromptHandOnHelp(t *testing.T) {
+	help := newAgentPromptCmd().Long
+	for _, want := range []string{
+		"Close its open card with dev todo done only after\nthe send reaches the boss. A refused send leaves it open.",
+		"Work requested from the /manager web page's message box always gets a hand-on card. --go and --command are refused for it.",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("prompt help missing %q", want)
+		}
+	}
+}
+
 func TestScreenshotFlag(t *testing.T) {
 	for _, cmd := range []*cobra.Command{newAgentPromptCmd(), newAgentMessageCmd(), newAgentReplyCmd()} {
 		if cmd.Flags().Lookup("screenshot") == nil {
@@ -81,7 +93,7 @@ func TestGateHandOnFlags(t *testing.T) {
 		{"", "", "zrób PR", "--command goes with --kind work"},
 		{"question", "Tak", "", "--go goes with --kind work"},
 		{"work", "Tak", "zrób PR", "--go or --command, not both"},
-		{"work", "", "zrób PR z cache", `--command: the brief doesn't carry the user's words word for word: ask with the hand-on question ("Hand it on" / "Drop it")`},
+		{"work", "", "zrób PR z cache", `--command: the brief doesn't carry the user's words word for word: ` + inbox.PutUpCard},
 	} {
 		if _, err := gateHandOn(nil, tt.kind, tt.words, tt.command, "boss-dev", "Zrób PR"); err == nil || err.Error() != tt.want {
 			t.Errorf("%+v: %v, want %q", tt, err, tt.want)
@@ -221,6 +233,9 @@ func TestReservedSend(t *testing.T) {
 	}
 	if err := g.reached(errors.New("Enter not pressed")); !strings.Contains(err.Error(), "a resend within "+inbox.Span(inbox.ResendWindow)+" is refused: read the pane with dev agent read boss-a") {
 		t.Errorf("reached = %v", err)
+	}
+	if err := (&handOn{h: g.h, approvalID: "a1"}).reached(failed); !strings.Contains(err.Error(), "the brief reached boss-a's pane") {
+		t.Errorf("reached on an approval = %v", err)
 	}
 	if err := store.Drop(g.h); err != nil {
 		t.Fatal(err)

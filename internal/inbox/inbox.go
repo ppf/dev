@@ -1106,13 +1106,13 @@ func (b Box) claim(p Prompt, i int, latest func(*state) *Prompt, since string) e
 		case !q.is(p):
 			return errors.New(since)
 		case !q.has(i) && i < 0:
-			return errors.New("the user's pick was of several questions: ask one on its own")
+			return errors.New("the user's pick was of several questions: this one needs its own card answered")
 		case !q.has(i):
 			return fmt.Errorf("the user's pick has no question %d: look again", i+1)
 		case i >= 0 && q.Asks[i].Spent:
-			return errors.New("the user's pick on this question was used already: ask them this one")
+			return errors.New("the user's pick on this question was used already: this one needs its own card answered")
 		case i < 0 && q.Spent:
-			return errors.New("the user's latest pick was used already: ask them this one")
+			return errors.New("the user's latest pick was used already: this one needs its own card answered")
 		}
 		s.spend(p, i, true)
 		return nil

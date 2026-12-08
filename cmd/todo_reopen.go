@@ -72,9 +72,10 @@ func reopenItem(name string, id int, text, via string, device *openbot.Device, w
 	if err != nil {
 		return todo.Item{}, noReopenList{err}
 	}
-	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).Reopen(id, text, time.Now())
+	c := tmux.New()
+	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).
+		ReopenWith(id, text, time.Now(), handOnReopened(c, warn))
 	if err == nil || errors.As(err, new(todo.StillDone)) {
-		c := tmux.New()
 		withdrawSettled(c, warn, name, id, text)
 		withdrawPending(c, warn, name, id, text)
 		// Started meanwhile, it may have the answer already: it is told, not the manager
@@ -82,6 +83,29 @@ func reopenItem(name string, id int, text, via string, device *openbot.Device, w
 		tellReopened(c, name, closed, id, it, warn)
 	}
 	return it, err
+}
+
+func handOnReopened(c *tmux.Client, warn io.Writer) func(todo.Item) {
+	return func(it todo.Item) {
+		if err := revokeHandOn(c, it); err != nil {
+			fmt.Fprintf(warn, "⚠ dev todo: the manager may still hand #%d on: %v\n", it.ID, err)
+		}
+	}
+}
+
+func revokeHandOn(c *tmux.Client, it todo.Item) error {
+	if it.HandOn == nil || it.HandOn.ApprovalID == "" {
+		return nil
+	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	store, err := inbox.OpenHandoffs(socket)
+	if err != nil {
+		return err
+	}
+	return store.RevokeApproval(it.HandOn.ApprovalID)
 }
 
 // withdrawPending drops the answer to item id, text that waits for boss name's next start, as the user reopened it.
