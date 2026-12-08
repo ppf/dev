@@ -107,6 +107,8 @@ type Note struct {
 	At int64 `json:"at,omitempty"`
 	// Quiet marks a note that wakes no coordinator (quiet): it goes with the next batch or prompt.
 	Quiet bool `json:"quiet,omitempty"`
+	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
+	Item string `json:"item,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -799,7 +801,7 @@ func (b Box) update(f func(*state) error) error {
 			return fmt.Errorf("keeping the notes a full inbox drops: %w", err)
 		}
 	}
-	if s.BotQueued != 0 || len(s.Relayed) != 0 {
+	if s.BotQueued != 0 || s.holdsNote(isRelay) {
 		return writeDurableJSON(b.path, s)
 	}
 	return writeJSON(b.path, s)

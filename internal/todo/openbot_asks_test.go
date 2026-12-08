@@ -196,6 +196,24 @@ func TestOpenBotUnlinkIsNoEdit(t *testing.T) {
 	}
 }
 
+func TestOpenBotUnlinkByHandIsAnEdit(t *testing.T) {
+	work := Item{ID: 1, Text: "Work", Added: 5}
+	ask := Item{ID: 2, Text: "Go?", Options: []string{"Yes", "No"}, For: 1}
+	unlinked, ticked, reused := ask, work, work
+	unlinked.For, ticked.Done, reused.Added = 0, 9, 9
+	for name, tt := range map[string]struct {
+		after []Item
+		want  bool
+	}{
+		"still listed": {[]Item{work, unlinked}, true}, "ticked in the same write": {[]Item{ticked, unlinked}, true},
+		"gone": {[]Item{unlinked}, false}, "its number reused": {[]Item{unlinked, reused}, false},
+	} {
+		if got := askEdited(ask, unlinked, []Item{work, ask}, tt.after); got != tt.want {
+			t.Errorf("%s: edited %t, want %t", name, got, tt.want)
+		}
+	}
+}
+
 func TestOpenBotTypes(t *testing.T) {
 	s, enable := botProjectFixture(t, "trial")
 	enable(false)
@@ -241,6 +259,9 @@ func TestOpenBotTypes(t *testing.T) {
 	for _, actor := range []string{"manager", "boss:boss-other", "dev", "user"} {
 		if _, err := as(s, actor).Add(typed, now); !errors.As(err, new(Refused)) {
 			t.Fatalf("%s gave a type: %v", actor, err)
+		}
+		if _, err := as(s, actor).Decide(typed, "Easy", now); !errors.As(err, new(Refused)) {
+			t.Fatalf("%s decided with a type: %v", actor, err)
 		}
 		if _, err := as(s, actor).ReplaceAsk(1, Item{Type: "money"}, now); !errors.As(err, new(Refused)) {
 			t.Fatalf("%s changed a type: %v", actor, err)

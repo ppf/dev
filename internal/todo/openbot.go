@@ -393,6 +393,7 @@ func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
 	if err != nil {
 		return err
 	}
+	j.Messages = messagePath
 	if f.OpenBot == nil {
 		if err := j.Recover(nil, messages); err != nil {
 			return err
@@ -973,7 +974,8 @@ func hasItem(items []Item, want Item) bool {
 
 // askEdited reports ask a of before edited to b of after. Its link cleared as the item it is for left (unlinkGone) is no edit.
 func askEdited(a, b Item, before, after []Item) bool {
-	if i := slices.IndexFunc(before, func(it Item) bool { return it.ID == a.For }); b.For == 0 && (i < 0 || !hasItem(after, before[i])) {
+	if i := slices.IndexFunc(before, func(it Item) bool { return it.ID == a.For }); b.For == 0 && (i < 0 ||
+		!slices.ContainsFunc(after, func(it Item) bool { return it.ID == a.For && it.Added == before[i].Added })) {
 		a.For = 0
 	}
 	if a.For != b.For || a.On != b.On || a.ClearOffer != b.ClearOffer ||

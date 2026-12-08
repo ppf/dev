@@ -28,6 +28,8 @@ func TestOpenBotManagerNoticesAndReminders(t *testing.T) {
 		for _, n := range []Note{
 			{Worker: boss, Kind: WaitsOnYou, Text: "#1 Go?" + askOptions + "Yes / No)", Key: boss + "ask"},
 			{Worker: boss, Kind: WaitsOnYou, Text: "#2 Send the mail", Key: boss + "item"},
+			{Worker: boss, Kind: WaitsOnYou, Text: "#4 Check display (options: dark mode)", Key: boss + "work", Item: itemWork},
+			{Worker: boss, Kind: WaitsOnYou, Text: "#5 Marked?", Key: boss + "marked", Item: itemAsk},
 			{Worker: boss, Kind: AskAnswered, Text: "#3 done: \"Ship?\": Yes", Key: boss + "answered"},
 			{Worker: boss, Kind: Finished, Text: "status", Key: boss + "finished"},
 		} {
@@ -69,7 +71,7 @@ func TestOpenBotManagerNoticesAndReminders(t *testing.T) {
 	setBot(true)
 	owed(`"plain #1: Go?"`, "boss-plain #5")
 	mustBotTest(t, b.withdrawBotAsks())
-	if got, want := waiting(), "oneitem onefinished twoitem twofinished plainask plainitem plainanswered plainfinished"; got != want {
+	if got, want := waiting(), "oneitem onework onefinished twoitem twowork twofinished plainask plainitem plainwork plainmarked plainanswered plainfinished"; got != want {
 		t.Fatalf("notes left with bot on:\n%s\nwant\n%s", got, want)
 	}
 	setBot(false)

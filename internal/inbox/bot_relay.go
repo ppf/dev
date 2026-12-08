@@ -12,10 +12,14 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// AnswerBot is Answer passed on by OpenBot, with the user's words on one line.
+// noteEscapes are the ones skill.OpenBotAskRule names; strconv.Quote would also rewrite a no-break space or a joined emoji.
+var noteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+
+// AnswerBot is Answer passed on by OpenBot: the user's words and the answer each as a quoted, escaped string, so
+// neither reads as part of the other.
 func AnswerBot(id int, text, answer, quote string) Note {
 	n := Answer(id, text, answer)
-	n.Text = fmt.Sprintf(`%s via OpenBot ("%s"): %s`, answerPrefix(id, text), strings.Join(strings.Fields(quote), " "), answer)
+	n.Text = fmt.Sprintf(`%s via OpenBot ("%s"): "%s"`, answerPrefix(id, text), noteEscapes.Replace(quote), noteEscapes.Replace(answer))
 	return n
 }
 
@@ -57,10 +61,15 @@ func (b Box) HasRelay(id string) (bool, error) {
 }
 
 func (s *state) hasRelay(id string) bool {
-	is := func(n Note) bool { return n.Key == relayKey(id) }
-	return slices.Contains(s.Relayed, id) || slices.ContainsFunc(s.Notes, is) ||
-		s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+	return slices.Contains(s.Relayed, id) || s.holdsNote(func(n Note) bool { return n.Key == relayKey(id) })
 }
+
+func (s *state) holdsNote(is func(Note) bool) bool {
+	return slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+}
+
+// isRelay reports a note of DeliverRelays: its list drops it once it is here, so the inbox is synced while it holds one.
+func isRelay(n Note) bool { return strings.HasPrefix(n.Key, relayKey("")) }
 
 // recoverRelays is DeliverRelays for the boss's own list on the server at socket; none for the manager.
 func (b Boss) recoverRelays(socket string, now time.Time) error {

@@ -780,8 +780,18 @@ func (b Box) withdraw(gone func(Note) bool) error {
 	})
 }
 
-// askOptions starts an ask's options in its WaitsOnYou note: a plain item has none.
+// askOptions starts an ask's options in its WaitsOnYou note.
 const askOptions = " (options: "
+
+const (
+	itemAsk  = "ask"
+	itemWork = "work"
+)
+
+// ofAsk reports a WaitsOnYou note of an ask; one without Item goes by its text.
+func (n Note) ofAsk() bool {
+	return n.Kind == WaitsOnYou && (n.Item == itemAsk || n.Item == "" && strings.Contains(n.Text, askOptions))
+}
 
 // withdrawStale drops b's queued notes that no longer hold: WithdrawTicked's, and the manager's on asks that go to
 // OpenBot since.
@@ -800,7 +810,7 @@ func (b Box) withdrawBotAsks() error {
 	}
 	on := map[string]bool{}
 	gone := func(n Note) bool {
-		if n.Kind != AskAnswered && (n.Kind != WaitsOnYou || !strings.Contains(n.Text, askOptions)) {
+		if n.Kind != AskAnswered && !n.ofAsk() {
 			return false
 		}
 		if _, ok := on[n.Worker]; !ok {
