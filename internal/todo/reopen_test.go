@@ -307,11 +307,11 @@ func TestReopenNewest(t *testing.T) {
 func TestReopenDropsApproval(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1000, 0)
-	id, err := s.Add(Item{Text: "Hand on?", Options: []string{"Hand it on", "Drop it"}, HandOn: &HandOnSpec{TargetBoss: "boss-a", Brief: "Cache CI"}}, now)
+	id, err := s.Add(Item{Text: "Hand on?", Options: []string{"Hand it on", "Drop it"}, HandOn: &HandOnSpec{TargetBoss: "boss-a", Brief: "Cache CI", BriefSHA256: "s"}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AnswerPickChecked(id, "Hand on?", "Hand it on", "", ViaManager, 0, nil, now); err != nil {
+	if _, err := s.AnswerPickChecked(id, "Hand on?", "Hand it on", "", "", 0, &HandOnExpect{Revision: 1, BriefSHA256: "s"}, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetApprovalID(id, "abc", now); err != nil {

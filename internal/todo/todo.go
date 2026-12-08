@@ -123,6 +123,23 @@ type HandOnSpec struct {
 	ApprovalID  string `json:"approval_id,omitempty"`
 }
 
+// Shown is the brief for a terminal: characters that would act on it or hide text stand as their code.
+func (h HandOnSpec) Shown() string {
+	var b strings.Builder
+	for _, r := range h.Brief {
+		switch {
+		case r == '\t':
+			b.WriteString("    ")
+		// The joiner of an emoji, and its colour, hide nothing
+		case r != '\n' && r != '\u200d' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)):
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // Doing is what an item's doer said it does now, and since when, unix seconds.
 type Doing struct {
 	Text string `json:"text"`
@@ -270,6 +287,8 @@ type WaitsOn struct {
 	Text    string   `json:"text"`
 	Options []string `json:"options"`
 	Choices []Choice `json:"choices"`
+	// HandOn is a hand-on ask's brief, for the terminal's item view: the page reads it from the ask itself
+	HandOn *HandOnSpec `json:"-"`
 }
 
 // MarkGone marks the open items whose Session isn't among workers, read only when one has a Session.
@@ -818,7 +837,7 @@ func (s Store) Read(now time.Time) (List, error) {
 			sh.Choices = append(sh.Choices, Split(o))
 		}
 		if a := f.askFor(it.ID); it.Done == 0 && len(it.Options) == 0 && a != nil {
-			sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options}
+			sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options, HandOn: a.HandOn}
 			for _, o := range a.Options {
 				sh.WaitsOn.Choices = append(sh.WaitsOn.Choices, Split(o))
 			}
@@ -1388,7 +1407,7 @@ type HandOnExpect struct {
 
 // Hand-on approval errors returned under AnswerPickChecked's lock.
 var (
-	ErrHandOnScope    = errors.New("hand-on items require manager scope and snapshot verification")
+	ErrHandOnScope    = errors.New("a hand-on card is answered only by the user, where its whole brief shows: the manager page, its popup (dev todo show) or dev todo answer in their shell")
 	ErrHandOnSnapshot = errors.New("hand-on brief changed since shown; refresh and review before approving")
 )
 
@@ -1449,7 +1468,7 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
 		case before != 0 && cmp.Or(p.Asked, p.Added) >= before:
 			return fmt.Errorf("item %d is newer than the user's latest prompt: the user hasn't seen it", id)
-		case p.HandOn != nil && via != ViaManager && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
+		case p.HandOn != nil && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
 			return ErrHandOnScope
 		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):
 			return ErrHandOnSnapshot

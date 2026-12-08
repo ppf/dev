@@ -224,19 +224,22 @@ func TestCut(t *testing.T) {
 	}
 }
 
-// A closed boss's ask shows its options but takes no answer: 1-9 and ⏎ say how to reopen it.
+// A closed boss's ask is answered as any other: dev todo answer keeps it for its next start. Only g says it is closed.
 func TestClosedAsk(t *testing.T) {
-	var r recorder
 	it := ask
 	it.Closed = true
 	for _, k := range []string{"1", "enter"} {
-		m := press(New(it, r.actions(), false), k)
-		if m.Done || len(r.calls) != 0 || !strings.Contains(m.msg, "dev boss dev reopens it") {
+		var r recorder
+		if m := press(New(it, r.actions(), false), k); !m.Done || !slices.Equal(r.calls, []string{"answer boss-dev Merge #221 now? Merge now | ships today (Recommended)"}) {
 			t.Errorf("%s: done %v calls %v msg %q", k, m.Done, r.calls, m.msg)
 		}
 	}
-	if keys := ansi.Strip(New(it, r.actions(), false).keys()); strings.Contains(keys, "answer") {
-		t.Errorf("keys %q offer an answer", keys)
+	var r recorder
+	if m := press(New(it, r.actions(), false), "g"); m.Done || len(r.calls) != 0 || !strings.Contains(m.msg, "dev boss dev reopens it") {
+		t.Errorf("g: done %v calls %v msg %q", m.Done, r.calls, m.msg)
+	}
+	if keys := ansi.Strip(New(it, r.actions(), false).keys()); !strings.Contains(keys, "1-2 answer") {
+		t.Errorf("keys %q offer no answer", keys)
 	}
 }
 
@@ -344,11 +347,11 @@ func TestClick(t *testing.T) {
 		t.Errorf("click on Merge now while typing: done %v calls %v", m.Done, r.calls)
 	}
 
-	// A closed boss's ask refuses as 1 does
+	// A closed boss's ask too
 	closed := ask
 	closed.Closed = true
 	r.calls = nil
-	if m := click(New(closed, r.actions(), false), row(t, New(closed, r.actions(), false), Width, 40, "Wait"), Width, 40); m.Done || len(r.calls) != 0 || !strings.Contains(m.msg, "reopens it") {
+	if m := click(New(closed, r.actions(), false), row(t, New(closed, r.actions(), false), Width, 40, "Wait"), Width, 40); !m.Done || !slices.Equal(r.calls, []string{"answer boss-dev Merge #221 now? Wait | after the test"}) {
 		t.Errorf("click on a closed boss's option: done %v calls %v msg %q", m.Done, r.calls, m.msg)
 	}
 

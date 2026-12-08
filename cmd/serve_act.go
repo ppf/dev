@@ -57,6 +57,9 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer, reaso
 	case err != nil:
 		log.Printf("dev serve: #%d %s: %v", id, fate.Despite(boss), err)
 	}
+	if err := recordCard(c, a.item); err != nil {
+		log.Printf("dev serve: #%d not counted in dev agent handoffs: %v", id, err)
+	}
 	if a.pane != "" {
 		tellAbove(c, a.pane, a.item, note, func(s string) { log.Printf("dev serve: %s", s) })
 	}

@@ -118,7 +118,7 @@ func (m Model) bottom() []string {
 		switch {
 		case r.fold != nil:
 			return m.hintRow("j/k move  ⏎ open or fold  t fold to do  esc cards  b board")
-		case r.Kind == sidebar.NeedPlain || r.Kind == sidebar.NeedOn || r.Kind == sidebar.NeedUnread || r.Closed:
+		case r.Kind == sidebar.NeedPlain || r.Kind == sidebar.NeedOn || r.Kind == sidebar.NeedUnread || r.Closed && r.Kind != sidebar.NeedListAsk:
 			keys := "j/k move"
 			if r.Startable(m.managerRuns()) {
 				keys += "  s start"

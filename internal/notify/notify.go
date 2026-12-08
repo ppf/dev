@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -55,11 +54,13 @@ type event struct {
 	ToolInput json.RawMessage `json:"tool_input"`
 }
 
-// note is a notification's text, without its title (the session name).
+// note is a notification's text; Title and Group, when empty, are the session's name and the pane.
 type note struct {
 	Subtitle string
 	Message  string
 	Sound    bool
+	Title    string
+	Group    string
 }
 
 const maxText = 100
@@ -211,12 +212,8 @@ func Later(c *tmux.Client, h Held, d time.Duration, bundleID string) error {
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
-	job := tmux.ShellJoin("PATH="+os.Getenv("PATH"), "__CFBundleIdentifier="+bundleID, exe, UnansweredCmd,
+	return runLater(c, h.Pane, d, "PATH="+os.Getenv("PATH"), "__CFBundleIdentifier="+bundleID, exe, UnansweredCmd,
 		"--prompts="+h.Prompts, "--session="+h.Session, "--failed="+h.Failed, h.Pane, h.Since)
-	// run-shell expands formats, and would open the job's output over the pane
-	_, err = c.Run("run-shell", "-b", "-d", strconv.Itoa(int(d/time.Second)), "-t", h.Pane,
-		"env TMUX=#{q:socket_path},#{pid},0 "+strings.ReplaceAll(job, "#", "##")+" >/dev/null 2>&1 || :")
-	return err
 }
 
 // Run notifies for the Claude, Codex or agy hook event in input; bundleID is the click's fallback for @dev_notify_activate.
@@ -339,7 +336,7 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 		}
 		return nil, "", false, nil
 	}
-	args = []string{"-title", clean(p.Session), "-subtitle", n.Subtitle, "-message", n.Message, "-group", "dev-" + p.ServerPID + "-" + pane,
+	args = []string{"-title", clean(cmp.Or(n.Title, p.Session)), "-subtitle", n.Subtitle, "-message", n.Message, "-group", "dev-" + p.ServerPID + "-" + cmp.Or(n.Group, pane),
 		"-execute", tmux.ShellJoin(tmuxBin, "-S", p.Socket, "switch-client", "-t", pane)}
 	if app := cmp.Or(p.Activate, bundleID); app != "" {
 		args = append(args, "-activate", app)
@@ -352,6 +349,10 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 
 const notifier = "terminal-notifier"
 
+func noNotifier(err error) error {
+	return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
+}
+
 // send starts terminal-notifier; tests may replace it.
 var send = startNotifier
 
@@ -360,7 +361,7 @@ var send = startNotifier
 func startNotifier(args []string) error {
 	bin, err := exec.LookPath(notifier)
 	if err != nil {
-		return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
+		return noNotifier(err)
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
