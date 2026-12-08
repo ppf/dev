@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
+	"golang.org/x/sys/unix"
 )
 
 const testBossSession = "boss-test"
@@ -67,34 +68,29 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 		return nil
 	}
 
-	rawRoot, err := os.MkdirTemp(resolvedParent, "dev-serve-test-*")
+	scratch, err := createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig)
 	if err != nil {
-		return fmt.Errorf("create test directory: %w", err)
-	}
-	root, err := filepath.EvalSymlinks(rawRoot)
-	if err != nil {
-		_ = os.Remove(rawRoot)
-		return fmt.Errorf("resolve test directory: %w", err)
-	}
-	root, err = filepath.Abs(root)
-	if err != nil {
-		_ = os.Remove(rawRoot)
-		return fmt.Errorf("abs test directory: %w", err)
-	}
-	rootInfo, err := os.Stat(root)
-	if err != nil {
-		_ = os.Remove(root)
-		return fmt.Errorf("stat test directory: %w", err)
-	}
-	if err := serve.CheckTestDir(root, origHome, origXDGState, origXDGConfig); err != nil {
-		_ = os.Remove(root)
 		return err
 	}
-	defer func() {
-		if cur, err := os.Stat(root); err == nil && os.SameFile(rootInfo, cur) {
-			_ = os.RemoveAll(root)
+	defer scratch.Cleanup()
+
+	root := scratch.path
+	for _, sub := range []string{"home", "state", "config", "resurrect"} {
+		if err := unix.Mkdirat(scratch.rootFD, sub, 0o700); err != nil {
+			return fmt.Errorf("create %s: %w", sub, err)
 		}
-	}()
+	}
+	homeFD, err := unix.Openat(scratch.rootFD, "home", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("open home: %w", err)
+	}
+	for _, sub := range []string{".codex", ".claude"} {
+		if err := unix.Mkdirat(homeFD, sub, 0o700); err != nil {
+			_ = unix.Close(homeFD)
+			return fmt.Errorf("create home/%s: %w", sub, err)
+		}
+	}
+	_ = unix.Close(homeFD)
 
 	homeDir := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
@@ -102,11 +98,6 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	resurrectDir := filepath.Join(root, "resurrect")
 	codexDir := filepath.Join(homeDir, ".codex")
 	claudeDir := filepath.Join(homeDir, ".claude")
-	for _, d := range []string{homeDir, stateDir, configDir, resurrectDir, codexDir, claudeDir} {
-		if err := os.MkdirAll(d, 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", d, err)
-		}
-	}
 
 	if err := isolateTestEnv(homeDir, stateDir, configDir, codexDir, claudeDir); err != nil {
 		return err
@@ -264,6 +255,148 @@ func randomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// ownedScratchDir binds a freshly created scratch directory to open directory descriptors
+// (parentFD and rootFD) so creation and cleanup never follow symlinks or delete a replaced directory.
+type ownedScratchDir struct {
+	path     string
+	name     string
+	parentFD int
+	rootFD   int
+	stat     unix.Stat_t
+}
+
+func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig string) (*ownedScratchDir, error) {
+	parentFD, err := unix.Open(resolvedParent, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open temp parent %s: %w", resolvedParent, err)
+	}
+	var name string
+	for range 64 {
+		cand := "dev-serve-test-" + randomHex(8)
+		err = unix.Mkdirat(parentFD, cand, 0o700)
+		if err == nil {
+			name = cand
+			break
+		}
+		if !errors.Is(err, unix.EEXIST) {
+			_ = unix.Close(parentFD)
+			return nil, fmt.Errorf("create test directory: %w", err)
+		}
+	}
+	if name == "" {
+		_ = unix.Close(parentFD)
+		return nil, errors.New("create test directory: exhausted random names")
+	}
+
+	rootFD, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		_ = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
+		_ = unix.Close(parentFD)
+		return nil, fmt.Errorf("open test directory: %w", err)
+	}
+	var st unix.Stat_t
+	if err := unix.Fstat(rootFD, &st); err != nil {
+		_ = unix.Close(rootFD)
+		_ = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
+		_ = unix.Close(parentFD)
+		return nil, fmt.Errorf("stat test directory: %w", err)
+	}
+	if st.Uid != uint32(os.Getuid()) || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		_ = unix.Close(rootFD)
+		_ = unix.Close(parentFD)
+		return nil, errors.New("test directory ownership check failed")
+	}
+	if empty, err := isEmptyFD(rootFD); err != nil || !empty {
+		_ = unix.Close(rootFD)
+		_ = unix.Close(parentFD)
+		return nil, errors.New("test directory was modified during creation")
+	}
+
+	rootPath := filepath.Join(resolvedParent, name)
+	if err := serve.CheckTestDir(rootPath, origHome, origXDGState, origXDGConfig); err != nil {
+		_ = unix.Close(rootFD)
+		_ = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
+		_ = unix.Close(parentFD)
+		return nil, err
+	}
+	return &ownedScratchDir{
+		path:     rootPath,
+		name:     name,
+		parentFD: parentFD,
+		rootFD:   rootFD,
+		stat:     st,
+	}, nil
+}
+
+// Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW)
+// and removes the directory entry from parentFD only if it still refers to the same inode.
+func (d *ownedScratchDir) Cleanup() {
+	if d == nil {
+		return
+	}
+	if d.rootFD >= 0 {
+		removeDirContentsFD(d.rootFD)
+		_ = unix.Close(d.rootFD)
+		d.rootFD = -1
+	}
+	if d.parentFD >= 0 {
+		var cur unix.Stat_t
+		if err := unix.Fstatat(d.parentFD, d.name, &cur, unix.AT_SYMLINK_NOFOLLOW); err == nil &&
+			cur.Dev == d.stat.Dev && cur.Ino == d.stat.Ino {
+			_ = unix.Unlinkat(d.parentFD, d.name, unix.AT_REMOVEDIR)
+		}
+		_ = unix.Close(d.parentFD)
+		d.parentFD = -1
+	}
+}
+
+func isEmptyFD(dirFD int) (bool, error) {
+	listFD, err := unix.Openat(dirFD, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, err
+	}
+	f := os.NewFile(uintptr(listFD), ".")
+	names, err := f.Readdirnames(1)
+	_ = f.Close()
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return len(names) == 0, err
+}
+
+func removeDirContentsFD(dirFD int) {
+	listFD, err := unix.Openat(dirFD, ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return
+	}
+	f := os.NewFile(uintptr(listFD), ".")
+	names, _ := f.Readdirnames(-1)
+	_ = f.Close()
+
+	for _, name := range names {
+		if name == "." || name == ".." {
+			continue
+		}
+		err := unix.Unlinkat(dirFD, name, 0)
+		if err == nil || errors.Is(err, unix.ENOENT) {
+			continue
+		}
+		if !errors.Is(err, unix.EISDIR) && !errors.Is(err, unix.EPERM) {
+			continue
+		}
+		childFD, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
+				_ = unix.Unlinkat(dirFD, name, 0)
+			}
+			continue
+		}
+		removeDirContentsFD(childFD)
+		_ = unix.Close(childFD)
+		_ = unix.Unlinkat(dirFD, name, unix.AT_REMOVEDIR)
+	}
 }
 
 // serveTestConfig wires an isolated test serve.Config backed by c: no pairing, SameOrigin enforced,

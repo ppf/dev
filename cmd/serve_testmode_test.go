@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -69,11 +68,13 @@ func TestServeTestRefusesLiveDirViaTmpdir(t *testing.T) {
 		{"XDG_STATE_HOME/dev", xdgDev},
 		{"XDG_STATE_HOME", xdgState},
 	}
-	if runtime.GOOS == "darwin" {
-		cases = append(cases,
-			struct{ name, tmpdir string }{"case alias live state", filepath.Join(home, ".LOCAL", "STATE", "DEV")},
-			struct{ name, tmpdir string }{"case alias XDG_STATE_HOME/dev", filepath.Join(base, "XDG-STATE", "DEV")},
-		)
+	upperLive := filepath.Join(home, ".LOCAL", "STATE", "DEV")
+	if sameDir(liveState, upperLive) {
+		cases = append(cases, struct{ name, tmpdir string }{"case alias live state", upperLive})
+	}
+	upperXDG := filepath.Join(base, "XDG-STATE", "DEV")
+	if sameDir(xdgDev, upperXDG) {
+		cases = append(cases, struct{ name, tmpdir string }{"case alias XDG_STATE_HOME/dev", upperXDG})
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -202,6 +203,116 @@ func TestServeTestEarlySIGTERM(t *testing.T) {
 	if _, err := tmux.NewIsolated(createdSock, "/dev/null").Run("has-session"); err == nil {
 		t.Errorf("private tmux server %s still running after early SIGTERM", createdSock)
 	}
+}
+
+func sameDir(a, b string) bool {
+	fa, err1 := os.Stat(a)
+	fb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(fa, fb)
+}
+
+func TestOwnedScratchDirReplacementSafety(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	parent := filepath.Join(base, "parent")
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolvedParent, err := serve.CheckTestParent(parent, home, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("normal cleanup does not follow inner symlink", func(t *testing.T) {
+		victim := filepath.Join(base, "victim-inner")
+		if err := os.MkdirAll(victim, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keep := filepath.Join(victim, "keep.txt")
+		if err := os.WriteFile(keep, []byte("safe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, err := createOwnedScratchDir(resolvedParent, home, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(d.path, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d.path, "sub", "a.txt"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, filepath.Join(d.path, "link")); err != nil {
+			t.Fatal(err)
+		}
+		d.Cleanup()
+		if _, err := os.Stat(d.path); !os.IsNotExist(err) {
+			t.Fatalf("scratch dir %s still exists (err=%v)", d.path, err)
+		}
+		if got, err := os.ReadFile(keep); err != nil || string(got) != "safe" {
+			t.Fatalf("victim file damaged: %q err=%v", got, err)
+		}
+	})
+
+	t.Run("entry replaced with symlink to victim", func(t *testing.T) {
+		victim := filepath.Join(base, "victim-symlink")
+		if err := os.MkdirAll(victim, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		keep := filepath.Join(victim, "keep.txt")
+		if err := os.WriteFile(keep, []byte("safe"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d, err := createOwnedScratchDir(resolvedParent, home, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d.path, "owned.txt"), []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		moved := filepath.Join(base, "moved-symlink-case")
+		if err := os.Rename(d.path, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(victim, d.path); err != nil {
+			t.Fatal(err)
+		}
+		d.Cleanup()
+		if got, err := os.ReadFile(keep); err != nil || string(got) != "safe" {
+			t.Fatalf("victim dir damaged after entry replaced by symlink: %q err=%v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(moved, "owned.txt")); !os.IsNotExist(err) {
+			t.Fatalf("original owned file was not emptied via rootFD (err=%v)", err)
+		}
+	})
+
+	t.Run("entry replaced with different directory", func(t *testing.T) {
+		d, err := createOwnedScratchDir(resolvedParent, home, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d.path, "owned.txt"), []byte("mine"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		moved := filepath.Join(base, "moved-dir-case")
+		if err := os.Rename(d.path, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(d.path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		otherFile := filepath.Join(d.path, "other.txt")
+		if err := os.WriteFile(otherFile, []byte("keep-me"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d.Cleanup()
+		if got, err := os.ReadFile(otherFile); err != nil || string(got) != "keep-me" {
+			t.Fatalf("replacement directory was damaged: %q err=%v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(moved, "owned.txt")); !os.IsNotExist(err) {
+			t.Fatalf("original owned file was not emptied via rootFD (err=%v)", err)
+		}
+	})
 }
 
 func TestServeTestConfigNoAgentOrLimitsExec(t *testing.T) {
