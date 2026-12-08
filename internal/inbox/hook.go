@@ -200,7 +200,8 @@ func openList(c *tmux.Client, pane, conversation string) (string, error) {
 	return s.Remind(l, ticked, conversation, now)
 }
 
-// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed into its inbox; they
+// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed, and the answers through
+// OpenBot its list still holds, into its inbox; they
 // stay queued while that is off.
 func drainPending(c *tmux.Client, pane string) error {
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
@@ -215,7 +216,8 @@ func drainPending(c *tmux.Client, pane string) error {
 	if err != nil {
 		return err
 	}
-	return box.drainPending(v.Socket, v.Name, time.Now())
+	now := time.Now()
+	return errors.Join(box.drainPending(v.Socket, v.Name, now), Boss{v.Name, box}.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,

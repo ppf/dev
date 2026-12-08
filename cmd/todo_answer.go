@@ -183,14 +183,7 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if err != nil {
 		return err
 	}
-	handOn := func(it todo.Item) bool {
-		labels := make([]string, len(it.Options))
-		for i, o := range it.Options {
-			labels[i] = todo.Split(o).Label
-		}
-		return inbox.IsHandOn(it.Text, labels)
-	}
-	it, err := s.Settle(id, question, pick, why, handOn, time.Now())
+	it, err := s.Settle(id, question, pick, why, handOnAsk, time.Now())
 	if err != nil {
 		return err
 	}
@@ -203,6 +196,15 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	}
 	_, err = fmt.Fprintf(out, "#%d settled with %q, %s\n", id, it.Answer, fate.Receipt("received by "+name, name))
 	return err
+}
+
+// handOnAsk reports an ask worded as a hand-on question (inbox.IsHandOn).
+func handOnAsk(it todo.Item) bool {
+	labels := make([]string, len(it.Options))
+	for i, o := range it.Options {
+		labels[i] = todo.Split(o).Label
+	}
+	return inbox.IsHandOn(it.Text, labels)
 }
 
 // inManagerPane refuses a run outside the manager's coordinator pane.

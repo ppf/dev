@@ -609,6 +609,8 @@ type state struct {
 	// Drained is the keys of the pending notes the latest drain took (drainPending)
 	Drained   []string `json:"drained,omitempty"`
 	BotQueued int      `json:"bot_queued,omitempty"`
+	// Relayed is the ids of the user's answers through OpenBot it got (DeliverRelays)
+	Relayed []string `json:"relayed,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }

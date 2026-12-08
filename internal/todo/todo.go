@@ -86,7 +86,7 @@ type Item struct {
 	Result    string      `json:"result,omitempty"`  // what was done, said as it was ticked (dev todo done --result)
 	DoneBy    string      `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
 	Answer    string      `json:"answer,omitempty"`
-	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, "" for a shell, sidebar or board
+	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, ViaBot, "" for a shell, sidebar or board
 	Added     int64       `json:"added,omitempty"`      // when it was added or last replaced, unix seconds
 	Created   int64       `json:"created,omitempty"`    // its original added time, unix seconds
 	DoneOn    string      `json:"done_on,omitempty"`    // the state of its linked PR that ticks it by itself (DoneOns)
@@ -158,6 +158,7 @@ type file struct {
 	reopened    *Item
 	workTicks   []int
 	answerQuote string
+	relay       *RelayNote
 	journalTime time.Time
 	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
 	plain bool
@@ -1340,6 +1341,7 @@ func answerOf(options []string, o string) string {
 const (
 	ViaPage    = "page"
 	ViaManager = "manager"
+	ViaBot     = "bot" // through OpenBot (RelayBot)
 )
 
 // Answered is the refusal of an answer to an ask the user answered already, Same when the refused answer is that one.
@@ -1356,6 +1358,8 @@ func (a Answered) Error() string {
 		where = "on the web page"
 	case ViaManager:
 		where = "via manager"
+	case ViaBot:
+		where = "via OpenBot"
 	}
 	msg := fmt.Sprintf("item %d is answered already: the user answered %q %s", a.Item.ID, a.Item.Answer, where)
 	if d := a.Item.Decided; d != nil {

@@ -350,7 +350,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	// Codex and agy run no hook before their first prompt
 	socket, err := Socket(c)
 	if err == nil {
-		err = b.Box.drainPending(socket, b.Name, now)
+		err = errors.Join(b.Box.drainPending(socket, b.Name, now), b.recoverRelays(socket, now))
 	}
 	errs = append(errs, err)
 	for _, r := range rows {

@@ -1,0 +1,76 @@
+package inbox
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/todo"
+)
+
+// AnswerBot is Answer passed on by OpenBot, with the user's exact words.
+func AnswerBot(id int, text, answer, quote string) Note {
+	n := Answer(id, text, answer)
+	n.Text = fmt.Sprintf(`%s via OpenBot ("%s"): %s`, answerPrefix(id, text), strings.Join(strings.Fields(quote), " "), answer)
+	return n
+}
+
+// CheckBotText refuses text OpenBot passes on as CheckText does, and text that isn't UTF-8.
+func CheckBotText(text string) error { return checkBotText(text) }
+
+// DeliverRelays puts the user's answers through OpenBot that b's list still holds (todo.Store.RelayBot) in b's inbox,
+// each once, also with the project's bot off since.
+func (b Boss) DeliverRelays(list todo.Store, now time.Time) error {
+	dir := filepath.Dir(b.Box.path)
+	return list.DeliverRelays(filepath.Base(b.Box.path), func(box, id string) (bool, error) {
+		if !filepath.IsLocal(box) || filepath.Base(box) != box {
+			return false, errors.New("invalid inbox of a pending OpenBot answer")
+		}
+		had, err := Box{path: filepath.Join(dir, box)}.HasRelay(id)
+		if !had || err != nil {
+			return false, err
+		}
+		return true, openbot.SyncDir(dir)
+	}, func(id string, r todo.RelayNote) error {
+		n := AnswerBot(r.Item, r.Text, r.Answer, r.Quote)
+		n.Key = relayKey(id)
+		return b.Box.update(func(s *state) error {
+			if !s.hasRelay(id) {
+				s.add(n, now)
+				s.Relayed = append(s.Relayed, id)
+			}
+			return nil
+		})
+	})
+}
+
+func relayKey(id string) string { return "relay " + id }
+
+// HasRelay reports the note of relay id queued in b, then or now.
+func (b Box) HasRelay(id string) (bool, error) {
+	s, err := b.locked()
+	return err == nil && s.hasRelay(id), err
+}
+
+func (s *state) hasRelay(id string) bool {
+	is := func(n Note) bool { return n.Key == relayKey(id) }
+	return slices.Contains(s.Relayed, id) || slices.ContainsFunc(s.Notes, is) ||
+		s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+}
+
+// recoverRelays is DeliverRelays for the boss's own list on the server at socket; none for the manager.
+func (b Boss) recoverRelays(socket string, now time.Time) error {
+	project, ok := strings.CutPrefix(b.Name, "boss-")
+	if !ok {
+		return nil
+	}
+	list, err := todo.BotStore(project, socket)
+	if err != nil {
+		return err
+	}
+	return b.DeliverRelays(list, now)
+}

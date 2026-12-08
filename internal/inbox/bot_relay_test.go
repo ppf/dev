@@ -1,0 +1,368 @@
+package inbox
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/todo"
+)
+
+type relayTest struct {
+	t    *testing.T
+	list todo.Store
+	boss Boss
+	now  time.Time
+}
+
+func newRelayTest(t *testing.T) relayTest {
+	_, list, boss, now := botMessageFixture(t)
+	return relayTest{t, list, boss, now}
+}
+
+func (r relayTest) setBot(on bool) {
+	r.t.Helper()
+	path, err := config.DefaultPath()
+	mustBotTest(r.t, err)
+	data, err := os.ReadFile(path)
+	mustBotTest(r.t, err)
+	from, to := "bot = true", "bot = false"
+	if on {
+		from, to = to, from
+	}
+	mustBotTest(r.t, os.WriteFile(path, []byte(strings.ReplaceAll(string(data), from, to)), 0o600))
+}
+
+func (r relayTest) ask(list todo.Store, text string) todo.Relay {
+	r.t.Helper()
+	_, err := list.Add(todo.Item{Text: text, Options: []string{"Run | all checks (Recommended)", "Wait"}}, r.now)
+	mustBotTest(r.t, err)
+	e := r.last(list)
+	return todo.Relay{Key: e.AskKey, Rev: e.Rev, Pick: "Run", Quote: "Yes,\nrun it"}
+}
+
+func (r relayTest) last(list todo.Store) openbot.Event {
+	r.t.Helper()
+	page, err := list.BotRead(0, 500, r.now)
+	mustBotTest(r.t, err)
+	return page.Events[len(page.Events)-1]
+}
+
+func (r relayTest) relay(list todo.Store, in todo.Relay) (todo.RelayReceipt, *bool, error) {
+	return list.RelayBot(in, func(it todo.Item) bool {
+		return IsHandOn(it.Text, it.Options)
+	}, func() error { return nil }, r.now)
+}
+
+func (r relayTest) notes(b Boss) (texts []string) {
+	r.t.Helper()
+	s, err := b.Box.read()
+	mustBotTest(r.t, err)
+	for _, n := range s.Notes {
+		texts = append(texts, n.String())
+	}
+	return texts
+}
+
+func TestOpenBotRelay(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Run checks?")
+	in.Why = "They are cheap"
+	first, committed, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	if committed == nil || !*committed || first.Seq != 2 || !first.Known || !first.Waits {
+		t.Fatalf("receipt %+v, %v", first, committed)
+	}
+	row := r.last(r.list)
+	var data map[string]any
+	mustBotTest(t, json.Unmarshal(row.Data, &data))
+	if row.Type != "answer" || row.Seq != 2 || row.Actor != OpenBotPeer || row.Via != "bot" || row.AskKey != in.Key || row.Rev != in.Rev ||
+		len(data) != 4 || data["pick"] != "Run" || data["quote"] != in.Quote || data["reason"] != in.Why || data["on_behalf_of"] != "user" {
+		t.Fatalf("answer row %+v: %s", row, row.Data)
+	}
+	for range 2 {
+		mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+	}
+	want := `you answered #1 "Run checks?" via OpenBot ("Yes, run it"): Run`
+	if got := r.notes(r.boss); len(got) != 1 || got[0] != want {
+		t.Fatalf("notes %q, want %q", got, want)
+	}
+	// The full option text is the same pick
+	for _, pick := range []string{"Run", "run | all checks", "1"} {
+		again := in
+		again.Pick = pick
+		got, _, err := r.relay(r.list, again)
+		mustBotTest(t, err)
+		if got.Seq != first.Seq || !got.Known || got.Waits {
+			t.Fatalf("replay %q: %+v", pick, got)
+		}
+	}
+	for name, change := range map[string]func(*todo.Relay){
+		"pick": func(x *todo.Relay) { x.Pick = "Wait" }, "quote": func(x *todo.Relay) { x.Quote = "Yes, run it" },
+		"why": func(x *todo.Relay) { x.Why = "" }, "revision": func(x *todo.Relay) { x.Rev++ }, "key": func(x *todo.Relay) { x.Key = "other" },
+	} {
+		changed := in
+		change(&changed)
+		if _, committed, err := r.relay(r.list, changed); !errors.As(err, new(todo.Refused)) || committed == nil || *committed {
+			t.Fatalf("changed %s: %v, %v", name, committed, err)
+		}
+	}
+	_, err = r.list.AnswerPick(1, "Run checks?", "Wait", "", "", 0, r.now)
+	var already todo.Answered
+	if !errors.As(err, &already) || !strings.Contains(err.Error(), "via OpenBot") {
+		t.Fatalf("a board's late answer: %v", err)
+	}
+	if page, err := r.list.BotRead(0, 100, r.now); err != nil || page.Tail != 2 {
+		t.Fatalf("journal after replays: %+v, %v", page, err)
+	}
+}
+
+func TestOpenBotRelayRefusals(t *testing.T) {
+	r := newRelayTest(t)
+	stale := func(in todo.Relay, what string) {
+		t.Helper()
+		if _, committed, err := r.relay(r.list, in); !errors.Is(err, todo.ErrStaleAsk) || err.Error() != "stale ask" || committed == nil || *committed {
+			t.Fatalf("%s: %v, %v", what, committed, err)
+		}
+	}
+	in := r.ask(r.list, "Changed?")
+	_, err := r.list.ReplaceAsk(1, todo.Item{Details: "More"}, r.now)
+	mustBotTest(t, err)
+	stale(in, "changed ask")
+	in.Rev++
+	_, err = r.list.AnswerPick(1, "Changed?", "Wait", "", todo.ViaPage, 0, r.now)
+	mustBotTest(t, err)
+	stale(in, "answered on the page")
+	_, err = r.list.Reopen(1, "Changed?", r.now)
+	mustBotTest(t, err)
+	stale(in, "reopened")
+
+	in = r.ask(r.list, "Closed?")
+	mustBotTest(t, r.list.Done([]int{2}, r.now))
+	stale(in, "closed ask")
+	in = r.ask(r.list, "Quiet?")
+	_, err = r.list.ReplaceAsk(3, todo.Item{Quiet: true}, r.now)
+	mustBotTest(t, err)
+	stale(in, "test item")
+
+	for _, it := range []todo.Item{
+		{Text: "Hand it over?", Options: []string{"Yes", "No"}, HandOn: &todo.HandOnSpec{TargetBoss: "boss-other", Brief: "b", BriefSHA256: "s", Revision: 1}},
+		{Text: "Hand on to boss-other: a brief", Options: []string{HandItOn, DropIt}},
+		{Text: "Clear the manager?", Options: []string{"Clear", "Not now"}, ClearOffer: true},
+	} {
+		_, err := r.list.Add(it, r.now)
+		mustBotTest(t, err)
+		e := r.last(r.list)
+		_, committed, err := r.relay(r.list, todo.Relay{Key: e.AskKey, Rev: e.Rev, Pick: "Yes", Quote: "Yes"})
+		if !errors.As(err, new(todo.Refused)) || errors.Is(err, todo.ErrStaleAsk) || *committed {
+			t.Fatalf("%s: %v", it.Text, err)
+		}
+	}
+
+	in = r.ask(r.list, "Switched?")
+	r.setBot(false)
+	if _, _, err := r.relay(r.list, in); !errors.Is(err, todo.ErrBotDisabled) {
+		t.Fatalf("bot off: %v", err)
+	}
+	r.setBot(true)
+	stale(in, "revision from before the switch-off")
+	page, err := r.list.BotRead(0, 500, r.now)
+	mustBotTest(t, err)
+	for _, e := range page.Events {
+		if e.AskKey == in.Key {
+			in.Rev = e.Rev
+		}
+	}
+	if _, _, err := r.relay(r.list, in); err != nil {
+		t.Fatalf("new revision: %v", err)
+	}
+	notReady := errors.New("inbox off")
+	in = r.ask(r.list, "No inbox?")
+	_, committed, err := r.list.RelayBot(in, func(todo.Item) bool { return false }, func() error { return notReady }, r.now)
+	if !errors.Is(err, notReady) || *committed || r.last(r.list).Type != "ask" {
+		t.Fatalf("unreachable boss: %v, %v", committed, err)
+	}
+}
+
+func TestOpenBotRelayRacesBoard(t *testing.T) {
+	r := newRelayTest(t)
+	for i := range 10 {
+		in := r.ask(r.list, "Race?")
+		var relayErr, boardErr error
+		var wg sync.WaitGroup
+		wg.Go(func() { _, _, relayErr = r.relay(r.list, in) })
+		wg.Go(func() { _, boardErr = r.list.AnswerPick(i+1, "Race?", "Wait", "", todo.ViaPage, 0, r.now) })
+		wg.Wait()
+		if (relayErr == nil) == (boardErr == nil) {
+			t.Fatalf("round %d: relay %v, board %v", i, relayErr, boardErr)
+		}
+	}
+	page, err := r.list.BotRead(0, 500, r.now)
+	mustBotTest(t, err)
+	if page.Tail != 20 {
+		t.Fatalf("%d rows for 10 asks and 10 answers", page.Tail)
+	}
+}
+
+func TestOpenBotRelayDeliveryFaults(t *testing.T) {
+	for _, phase := range []string{"list", "append", "ack", "inbox", "delivered"} {
+		t.Run(phase, func(t *testing.T) {
+			r := newRelayTest(t)
+			in := r.ask(r.list, "Durable?")
+			fault := errors.New("injected fault")
+			faulty := r.list.WithFault(func(at string) error {
+				if at == phase {
+					return fault
+				}
+				return nil
+			})
+			got, committed, err := r.relay(faulty, in)
+			switch phase {
+			case "list":
+				if !errors.Is(err, fault) || *committed || r.last(r.list).Type != "ask" {
+					t.Fatalf("list fault: %v, %v", committed, err)
+				}
+			case "append", "ack":
+				if !errors.Is(err, fault) || !*committed || got.Seq != 2 {
+					t.Fatalf("journal fault: %+v, %v, %v", got, committed, err)
+				}
+			default:
+				mustBotTest(t, err)
+				if err := r.boss.DeliverRelays(faulty, r.now); !errors.Is(err, fault) {
+					t.Fatalf("delivery fault: %v", err)
+				}
+			}
+			// The boss closed and opened again: an earlier enqueue still counts
+			reopened := Boss{Name: r.boss.Name, Box: Box{path: filepath.Join(filepath.Dir(r.boss.Box.path), "reopened.json")}}
+			got, _, err = r.relay(r.list, in)
+			mustBotTest(t, err)
+			if got.Seq != 2 || !got.Known {
+				t.Fatalf("retry: %+v", got)
+			}
+			mustBotTest(t, reopened.DeliverRelays(r.list, r.now))
+			mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+			if n := len(r.notes(r.boss)) + len(r.notes(reopened)); n != 1 {
+				t.Fatalf("%d notes", n)
+			}
+		})
+	}
+}
+
+func TestOpenBotRelayNeedsItsJournal(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Journal?")
+	state, err := config.StateDir()
+	mustBotTest(t, err)
+	path := filepath.Join(state, "openbot", "trial", "events.jsonl")
+	good, err := os.ReadFile(path)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(path, []byte("corrupt\n"), 0o600))
+	if _, _, err := r.relay(r.list, in); err == nil || errors.As(err, new(todo.Refused)) {
+		t.Fatalf("broken journal: %v", err)
+	}
+	mustBotTest(t, os.WriteFile(path, good, 0o600))
+	if got, _, err := r.relay(r.list, in); err != nil || got.Seq != 2 {
+		t.Fatalf("after the repair: %+v, %v", got, err)
+	}
+}
+
+func TestOpenBotRelayDeliveredAfterSwitchOff(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Committed?")
+	_, _, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	// dev died before the inbox write; a list write with the bot off keeps the delivery
+	r.setBot(false)
+	_, err = r.list.Add(todo.Item{Text: "Other work"}, r.now)
+	mustBotTest(t, err)
+	for range 2 {
+		mustBotTest(t, r.boss.recoverRelays(botTestSocket, r.now))
+	}
+	if got := r.notes(r.boss); len(got) != 1 || !strings.Contains(got[0], `"Committed?" via OpenBot`) {
+		t.Fatalf("notes after the switch-off: %q", got)
+	}
+	if _, _, err := r.relay(r.list, in); !errors.Is(err, todo.ErrBotDisabled) {
+		t.Fatalf("relay with the bot off: %v", err)
+	}
+}
+
+func TestOpenBotReopenDropsUndeliveredRelay(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		r := newRelayTest(t)
+		_, _, err := r.relay(r.list, r.ask(r.list, "Taken back?"))
+		mustBotTest(t, err)
+		r.setBot(on)
+		_, err = r.list.Reopen(1, "Taken back?", r.now)
+		mustBotTest(t, err)
+		mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+		if got := r.notes(r.boss); len(got) != 0 {
+			t.Fatalf("bot %t: notes of an answer taken back: %q", on, got)
+		}
+	}
+}
+
+func TestOpenBotRelayAfterLegacyListWrite(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Old dev?")
+	_, _, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	state, err := config.StateDir()
+	mustBotTest(t, err)
+	lists, err := filepath.Glob(filepath.Join(state, "todo", "*boss-trial.json"))
+	if err != nil || len(lists) != 1 {
+		t.Fatalf("lists %v, %v", lists, err)
+	}
+	data, err := os.ReadFile(lists[0])
+	mustBotTest(t, err)
+	var list map[string]json.RawMessage
+	mustBotTest(t, json.Unmarshal(data, &list))
+	delete(list, "openbot")
+	mustBotTest(t, writeJSON(lists[0], list))
+	got, committed, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	if !*committed || got.Seq != 2 || got.Known {
+		t.Fatalf("rebuilt receipt: %+v", got)
+	}
+	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+	if got := r.notes(r.boss); len(got) != 0 {
+		t.Fatalf("a second note: %q", got)
+	}
+	in.Quote = "Other words"
+	if _, _, err := r.relay(r.list, in); !errors.As(err, new(todo.Refused)) {
+		t.Fatalf("changed input after the rebuild: %v", err)
+	}
+}
+
+func TestOpenBotRelayTwoProjects(t *testing.T) {
+	r := newRelayTest(t)
+	other, err := todo.BotStore("other", botTestSocket)
+	mustBotTest(t, err)
+	otherBox, err := Open(botTestSocket, "$1-1")
+	mustBotTest(t, err)
+	otherBoss := Boss{Name: other.Boss(), Box: otherBox}
+	one, two := r.ask(r.list, "Same?"), r.ask(other, "Same?")
+	if _, _, err := r.relay(other, one); !errors.Is(err, todo.ErrStaleAsk) {
+		t.Fatalf("another project's key: %v", err)
+	}
+	two.Quote = "Second project"
+	for _, x := range []struct {
+		list todo.Store
+		in   todo.Relay
+	}{{r.list, one}, {other, two}, {r.list, one}, {other, two}} {
+		if got, _, err := r.relay(x.list, x.in); err != nil || got.Seq != 2 {
+			t.Fatalf("%s: %+v, %v", x.list.Boss(), got, err)
+		}
+	}
+	mustBotTest(t, r.boss.recoverRelays(botTestSocket, r.now))
+	mustBotTest(t, otherBoss.recoverRelays(botTestSocket, r.now))
+	if a, b := r.notes(r.boss), r.notes(otherBoss); len(a) != 1 || len(b) != 1 || !strings.Contains(a[0], "run it") || !strings.Contains(b[0], "Second project") {
+		t.Fatalf("notes %q and %q", a, b)
+	}
+}
