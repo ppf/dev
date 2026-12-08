@@ -181,7 +181,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     { name: 'Own', out: true, out_until: far, out_at: at(-3.5), five_hour: win('disabled'), week: win('out', 0, far) },
     { name: 'Off', out: false, five_hour: win('disabled'), week: win('ok', 54, far) },
     { name: 'Old', out: false, five_hour: win('low', 8, soon, 'codex-rollout', 200), week: win('ok', 54, far, 'codex-rollout', 200), error: 'why' },
-    { name: 'Edge', out: false, five_hour: win('ok', 42, soon, 'codex-live', 14), week: none },
+    { name: 'Still', out: false, five_hour: win('unknown', undefined, undefined, 'agy-usage', 400), week: win('ok', 45, far, 'claude-statusline', 40) },
+    { name: 'Hit long ago', out: true, out_until: soon, out_at: at(-200), out_source: 'selector.jsonl:rate_limit', five_hour: none, week: none },
+    { name: 'Idle', out: false, five_hour: none, week: win('ok', 45, far, 'claude-statusline', 14.4) },
+    { name: 'Edge', out: false, five_hour: win('ok', 42, soon, 'codex-live', 12), week: none },
   ];
   await run('fetchLimits()');
   const line = els['limits-line'].children.map(textOf), rows = els['limits-rows'].children;
@@ -195,9 +198,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     };
   };
   check('limits shown', els.limits.hidden === false && els['limits-table'].hidden === false);
-  checkEqual('limits line', line, ['Claude 45% week', 'Codex out until ' + clock(soon), 'Gemini <1% low, week', 'Hit out, reset unknown ⚠agy usage failed', 'None no data', 'Past no data', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far), 'Off 54% week', 'Old 8% low, 5h, read 3h ago ⚠why', 'Edge 42% 5h']);
-  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot', 'hot', '', 'wait', '']);
-  checkEqual('the head: the oldest reading that is not old', els['limits-read'].textContent, 'read 14m ago');
+  checkEqual('limits line', line, ['Claude 45% week', 'Codex out until ' + clock(soon), 'Gemini <1% low, week', 'Hit out, reset unknown ⚠agy usage failed', 'None no data', 'Past no data', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far), 'Off 54% week', 'Old 8% low, 5h, read 3h ago ⚠why', 'Still 45% week, changed 40m ago', 'Hit long ago out until ' + clock(soon) + ', hit 3h ago', 'Idle 45% week', 'Edge 42% 5h']);
+  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot', 'hot', '', 'wait', '', 'hot', '', '']);
+  checkEqual("the head: the oldest reading that is not old, not Claude's last change", els['limits-read'].textContent, 'read 12m ago');
   const resets = iso => 'resets ' + clock(iso);
   checkEqual('cells', [0, 1, 2, 3, 4, 6, 8, 9].map(i => row(i).cells), [
     ['no data', '45%|' + resets(far)],
@@ -211,7 +214,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ]);
   checkEqual('bars', [0, 1, 2].map(i => row(i).bars), [['', '45.9%'], ['', '54%'], ['100%', '0.4%']]);
   checkEqual('tones', [1, 2].map(i => row(i).tones), [['limits-say hot', ''], ['', 'wait']]);
-  checkEqual('details', [0, 1, 2, 3, 4, 5, 7, 8, 9, 10].map(i => row(i).tips), [
+  checkEqual('details', [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11].map(i => row(i).tips), [
     ['5 hours: not reported by Claude now', 'Week: status line, 3m ago'],
     ['5 hours: Codex, 3m ago', 'Week: Codex, 2h ago'],
     ['agy usage, 3m ago'],
@@ -222,8 +225,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ['5 hours: agy gives no figure while the week is out', 'Week: agy usage, 3m ago'],
     ['5 hours: agy gives no figure, it has this limit disabled', 'Week: agy usage, 3m ago'],
     ['Codex session file, 3h ago', '⚠ why'],
+    ['5 hours: last figure too old, agy usage, 6h ago', 'Week: status line, 40m ago'],
   ]);
-  checkEqual('beside the name', [0, 1, 3, 7, 10].map(i => row(i).notes), [[], ['read 2h ago'], [' ⚠agy usage failed', 'out, reset unknown'], ['out until ' + clock(soon)], [' ⚠why', 'read 3h ago']]);
+  checkEqual('beside the name', [0, 1, 3, 7, 10, 11, 12].map(i => row(i).notes), [[], ['read 2h ago'], [' ⚠agy usage failed', 'out, reset unknown'], ['out until ' + clock(soon)], [' ⚠why', 'read 3h ago'], ['changed 40m ago'], ['hit 3h ago', 'out until ' + clock(soon)]]);
   checkEqual('out beside the name is marked', row(7).noteTones, ['limits-age hot']);
 
   const { button, tip } = row(0), expanded = () => button.attrs['aria-expanded'];
@@ -232,19 +236,38 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('the details are closed at first', !tip.open && expanded() === 'false');
   button.on.pointerenter({ pointerType: 'touch' });
   check('a touch opens them by its click only', !tip.open);
-  button.on.click();
+  button.on.click({ detail: 0 });
   check('a press opens the details', tip.open && expanded() === 'true');
   checkEqual('moved in from the right edge, below the name', [tip.style.left, tip.style.top], ['182px', '726px']);
   ctx.limits[0].week.remaining_pct = 30;
+  ctx.limits[0].error = 'x';
   await run('fetchLimits()');
   check('a redraw keeps the name and its open details', row(0).button === button && row(0).tip === tip && tip.open && row(0).cells[1].startsWith('30%'));
+  check('with a new error', row(0).notes.join() === ' ⚠x' && row(0).tips.at(-1) === '⚠ x');
+  delete ctx.limits[0].error;
+  await run('fetchLimits()');
+  check('which goes with its end', !row(0).notes.length && row(0).tips.length === 2);
+  button.on.click({ detail: 0 });
+  check('the key again closes them', !tip.open);
+  const tap = () => { button.on.pointerdown({ pointerType: 'touch' }); tip.open && tip.hidePopover(); button.on.click({ detail: 1 }); }; // the browser's light dismiss
+  tap();
+  check('a tap opens them', tip.open);
+  tap();
+  check('a second tap closes them', !tip.open);
+  button.on.pointerenter({ pointerType: 'mouse' });
+  button.on.pointerdown({ pointerType: 'mouse' });
+  button.on.click({ detail: 1 });
+  check('a click leaves what pointing opened', tip.open);
   button.on.blur({ relatedTarget: null });
   check('a press on them keeps them', tip.open);
   button.on.blur({ relatedTarget: {} });
   check('focus moving on closes them', !tip.open);
-  button.on.click();
+  button.on.click({ detail: 0 });
   els.limits.on.scroll();
   check('scrolling closes them', !tip.open && expanded() === 'false');
+  button.on.click({ detail: 0 });
+  els.limits.on.toggle();
+  check('so does closing the panel', !tip.open);
   button.rect.bottom = 760;
   button.on.pointerenter({ pointerType: 'mouse' });
   check('pointing opens them, above a name at the bottom', tip.open && tip.style.top === '644px');
@@ -268,7 +291,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const pools = ctx.limits;
   ctx.limits = 'down';
   await run('fetchLimits()');
-  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 12);
+  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 15);
   ctx.limits = 500;
   await run('fetchLimits()');
   check('a failed read is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])) && els['limits-rows'].children.length === 0 && els['limits-table'].hidden === true && /can’t be read/.test(els['limits-read'].textContent));
@@ -277,7 +300,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('offline with no figures is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])));
   ctx.limits = pools;
   await run('fetchLimits()');
-  check('figures come back after a failure', els['limits-rows'].children.length === 12 && !/can’t be read/.test(textOf(els['limits-line']) + els['limits-read'].textContent) && els['limits-table'].hidden === false);
+  check('figures come back after a failure', els['limits-rows'].children.length === 15 && !/can’t be read/.test(textOf(els['limits-line']) + els['limits-read'].textContent) && els['limits-table'].hidden === false);
   ctx.limits = 403;
   await run('fetchLimits()');
   check('refused, the figures go', els.limits.hidden === true);

@@ -5,7 +5,7 @@ const QUIET_MS = 40000;
 const TIMEOUT_MS = 6000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
-const LIMITS_OLD_MS = 15 * 60000; // a reading older than this says so
+const LIMITS_OLD_MS = 15 * 60000; // a figure older than this says so
 const MSG_PLACEHOLDER = 'Ask Manager anything, give instructions, or reply…';
 
 const ui = {
@@ -235,8 +235,11 @@ function limitAge(iso) {
   return min < 48 * 60 ? `${Math.floor(min / 60)}h ago` : `${Math.floor(min / 1440)}d ago`;
 }
 const limitOld = iso => Date.now() - new Date(iso) > LIMITS_OLD_MS;
-const limitOldest = ats => ats.filter(Boolean).sort((a, b) => new Date(a) - new Date(b))[0];
-const limitRead = iso => iso && limitOld(iso) ? 'read ' + limitAge(iso) : '';
+// A figure is a window's, or a pool's being out: {source, at}
+const limitOldest = figures => figures.filter(f => f.at).sort((a, b) => new Date(a.at) - new Date(b.at))[0];
+// Claude's at is when the figure last changed, however often it was read since
+const limitVerb = f => ({ 'claude-statusline': 'changed', 'selector.jsonl:rate_limit': 'hit' })[f.source] || 'read';
+const limitRead = f => f?.at && limitOld(f.at) ? `${limitVerb(f)} ${limitAge(f.at)}` : '';
 
 const limitSources = {
   'claude-statusline': 'status line',
@@ -252,12 +255,14 @@ const limitPct = l => (l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math
 const limitTone = l => ({ out: 'hot', low: 'wait' })[l.state] || '';
 const limitOut = until => 'out' + (until ? ' until ' + limitClock(until) : ', reset unknown');
 
-// limitShort is a pool's [text, tone, when read] on the closed line: out, else its tighter window.
+const limitOutFigure = p => ({ source: p.out_source, at: p.out_at });
+
+// limitShort is a pool's [text, tone, figure] on the closed line: out, else its tighter window.
 function limitShort(p) {
-  if (p.out) return [limitOut(p.out_until), 'hot', p.out_at];
+  if (p.out) return [limitOut(p.out_until), 'hot', limitOutFigure(p)];
   const [l] = [p.five_hour, p.week].filter(limitHas).sort((a, b) => a.remaining_pct - b.remaining_pct);
-  if (!l) return ['no data', '', ''];
-  return [limitPct(l) + (l.state === 'low' ? ', ' : ' ') + (l === p.week ? 'week' : '5h'), limitTone(l), l.at];
+  if (!l) return ['no data', ''];
+  return [limitPct(l) + (l.state === 'low' ? ', ' : ' ') + (l === p.week ? 'week' : '5h'), limitTone(l), l];
 }
 
 function limitCell(label, l) {
@@ -279,7 +284,8 @@ function limitCell(label, l) {
 function limitWhy(l, other, others) {
   if (l.state === 'not_reported') return 'not reported by Claude now';
   if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
-  return l.at && l.source ? limitFrom(l.source, l.at) : 'no source gave a figure';
+  if (!l.at || !l.source) return 'no source gave a figure';
+  return (l.state === 'unknown' ? 'last figure too old, ' : '') + limitFrom(l.source, l.at);
 }
 
 // limitOutside: no window says that the pool is out.
@@ -301,7 +307,7 @@ const hideLimitTips = () => ui.limitRows.forEach(row => hideLimitTip(row.tip));
 // limitRow is a pool's row: its name opens the details, in the top layer as the panel scrolls and would cut them off.
 function limitRow(name) {
   const tip = el('div', { class: 'limits-tip', popover: 'auto' });
-  let leaving = 0;
+  let leaving = 0, tapped = false;
   const show = () => {
     clearTimeout(leaving);
     if (limitTipOpen(tip)) return;
@@ -312,11 +318,14 @@ function limitRow(name) {
     tip.style.top = (below + size.height > innerHeight - 8 ? Math.max(8, at.top - 6 - size.height) : below) + 'px';
   };
   const hide = () => hideLimitTip(tip);
+  // A second press closes them, but for the mouse, whose pointing opened them. A tap has closed them by its click
+  const down = ev => { tapped = ev.pointerType !== 'mouse' && limitTipOpen(tip); };
+  const click = ev => { if (tapped || (ev.detail === 0 && limitTipOpen(tip))) hide(); else show(); tapped = false; };
   const enter = ev => { if (ev.pointerType === 'mouse') show(); };
   // Time to move onto the details
   const leave = ev => { if (ev.pointerType === 'mouse') leaving = setTimeout(hide, 120); };
   const blur = ev => { if (ev.relatedTarget) hide(); }; // they would cover the next name; null: a press on them
-  const button = el('button', { type: 'button', 'aria-expanded': 'false', onclick: show, onpointerenter: enter, onpointerleave: leave, onblur: blur }, name);
+  const button = el('button', { type: 'button', 'aria-expanded': 'false', onclick: click, onpointerdown: down, onpointerenter: enter, onpointerleave: leave, onblur: blur }, name);
   tip.addEventListener('pointerenter', enter);
   tip.addEventListener('pointerleave', leave);
   tip.addEventListener('toggle', ev => button.setAttribute('aria-expanded', String(ev.newState === 'open')));
@@ -340,7 +349,7 @@ function renderLimits() {
   }
   const pools = ui.limits || [];
   byId('limits-line').replaceChildren(...pools.map(p => {
-    const [text, tone, at] = limitShort(p), read = limitRead(at);
+    const [text, tone, figure] = limitShort(p), read = limitRead(figure);
     return el('span', null, p.name + ' ', el('b', { class: tone }, text), read && ', ' + read, limitWarn(p));
   }));
   if (ui.limitRows.map(r => r.name).join('\n') !== pools.map(p => p.name).join('\n')) {
@@ -349,9 +358,10 @@ function renderLimits() {
   }
   const fresh = [];
   pools.forEach((p, i) => {
-    const row = ui.limitRows[i], ats = [p.five_hour, p.week].filter(limitHas).map(l => l.at);
-    fresh.push(...ats.filter(at => !limitOld(at)));
-    const read = limitRead(limitOldest(ats));
+    const row = ui.limitRows[i], figures = [p.five_hour, p.week].filter(limitHas);
+    if (limitOutside(p)) figures.push(limitOutFigure(p));
+    fresh.push(...figures.filter(f => limitVerb(f) === 'read' && !limitOld(f.at)));
+    const read = limitRead(limitOldest(figures));
     row.notes.replaceChildren(...[
       limitWarn(p),
       read && el('span', { class: 'limits-age' }, read),
@@ -362,7 +372,7 @@ function renderLimits() {
     row.week.replaceChildren(limitCell('Week', p.week));
   });
   const oldest = limitOldest(fresh);
-  byId('limits-read').textContent = oldest ? 'read ' + limitAge(oldest) : '';
+  byId('limits-read').textContent = oldest ? 'read ' + limitAge(oldest.at) : '';
 }
 
 // fetchLimits has its own timer: the events don't tell of limits, and only a page in view may have the Mac ask for them.
