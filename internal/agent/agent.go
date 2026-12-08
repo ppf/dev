@@ -577,7 +577,16 @@ const agyTail = 1 << 20
 // the working state (a tool call's end, once its prompt was approved, only stamps @agent_active). recorded reports the
 // pane now waits on it.
 func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, title string) (q Question, recorded bool, err error) {
-	q = Question{Tool: cmp.Or(tool, "command"), Command: cut(what), Description: cut(title)}
+	fallbackTool := "command"
+	if what == "" {
+		fallbackTool = "dialog"
+	}
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Description: cut(title)}
+	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
+		q.File = cut(what)
+	} else {
+		q.Command = cut(what)
+	}
 	data, err := json.Marshal(q)
 	if err != nil {
 		return q, false, err

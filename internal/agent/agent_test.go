@@ -197,6 +197,21 @@ func TestAgyPermission(t *testing.T) {
 	if _, _, err := AgyPermission(tmux.NewFake(func([]string) (string, error) { return "", errors.New("boom") }), "%1", "50", "7", "55", "", "ls", "?"); err == nil {
 		t.Error("a failed write: no error")
 	}
+	// File access sets Question.File; generic menu without what uses Tool="dialog" and shows title in Ask().
+	fake := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			return "agy-dialog-100000000000\n", nil
+		}
+		return "", nil
+	})
+	fq, rec, err := AgyPermission(fake, "%1", "50", "7", "55", "Read", "/Users/storm/repo/.git", "Allow access to this file?")
+	if err != nil || !rec || fq.File != "/Users/storm/repo/.git" || fq.Command != "" || fq.Ask() != "allow Read: /Users/storm/repo/.git" {
+		t.Errorf("file access: AgyPermission = %+v, %v, %v", fq, rec, err)
+	}
+	mq, rec, err := AgyPermission(fake, "%1", "50", "7", "55", "", "", "Approve this action?")
+	if err != nil || !rec || mq.Tool != "dialog" || mq.Ask() != "allow dialog: Approve this action?" {
+		t.Errorf("generic menu: AgyPermission = %+v, %v, %v", mq, rec, err)
+	}
 }
 
 func TestResumeCommand(t *testing.T) {

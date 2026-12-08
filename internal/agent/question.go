@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -180,15 +182,17 @@ func (q Question) Ask() string {
 		}
 		return s
 	}
-	if d := cmp.Or(q.Command, q.File, q.URL); d != "" {
+	if d := cmp.Or(q.Command, q.File, q.URL, q.Description); d != "" {
 		return "allow " + q.Tool + ": " + d
 	}
 	return "allow " + q.Tool
 }
 
-// Shows reports whether screen shows q's dialog: its first question, else a permission's "Do you want" with
-// its file name, command or URL, else its tool's name (up to maxNeedle), ignoring how the screen wraps it.
+// Shows reports whether screen shows q's dialog: its first question, else a permission's "Do you want" (Claude)
+// or active agy dialog title and body with its file name, command, URL, or title (up to maxNeedle), ignoring how
+// the screen wraps or styles it.
 func (q Question) Shows(screen string) bool {
+	screen = ansi.Strip(screen)
 	var s string
 	switch {
 	case q.Tool == AskUserQuestion && len(q.Questions) > 0:
@@ -196,14 +200,173 @@ func (q Question) Shows(screen string) bool {
 	case q.File != "":
 		s = filepath.Base(q.File)
 	default:
-		s = cmp.Or(q.Command, q.URL, q.Tool)
-	}
-	screen = squeeze(screen)
-	if q.Tool != AskUserQuestion && !strings.Contains(screen, "Doyouwant") {
-		return false
+		s = cmp.Or(q.Command, q.URL, q.Description, q.Tool)
 	}
 	r := []rune(squeeze(strings.TrimSuffix(s, "…")))
-	return len(r) > 0 && strings.Contains(screen, string(r[:min(len(r), maxNeedle)]))
+	if len(r) == 0 {
+		return false
+	}
+	needle := string(r[:min(len(r), maxNeedle)])
+	sq := squeeze(screen)
+	if q.Tool == AskUserQuestion {
+		return strings.Contains(sq, needle)
+	}
+	if title, body, ok := agyDialogParts(screen); ok {
+		if q.Description == "" {
+			return false
+		}
+		desc := []rune(squeeze(strings.TrimSuffix(q.Description, "…")))
+		if len(desc) == 0 || !strings.Contains(squeeze(title), string(desc[:min(len(desc), maxNeedle)])) {
+			return false
+		}
+		return strings.Contains(squeeze(body+"\n"+title), needle)
+	}
+	return strings.Contains(sq, "Doyouwant") && strings.Contains(sq, needle)
+}
+
+// agyDialogParts extracts the active agy numbered-option dialog's title and body from the bottom of an
+// ANSI-stripped screen capture; ok=false when no agy dialog is open.
+func agyDialogParts(screen string) (title, body string, ok bool) {
+	raw := strings.Split(screen, "\n")
+	plain := make([]string, len(raw))
+	for i, l := range raw {
+		plain[i] = strings.TrimSpace(l)
+	}
+	for len(plain) > 0 && plain[len(plain)-1] == "" {
+		plain = plain[:len(plain)-1]
+	}
+	if len(plain) == 0 {
+		return "", "", false
+	}
+	hasFooter := strings.HasPrefix(plain[len(plain)-1], "esc to cancel")
+	for i := len(plain) - 1; !hasFooter && i >= 0 && i >= len(plain)-3; i-- {
+		hasFooter = strings.Contains(plain[i], "↑/↓ Navigate")
+	}
+	if !hasFooter {
+		return "", "", false
+	}
+	lastOpt := -1
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-6; i-- {
+		if agyNumbered(plain[i]) {
+			lastOpt = i
+			break
+		}
+	}
+	if lastOpt < 0 {
+		return "", "", false
+	}
+	firstOpt, hasCursor := -1, false
+	for i := lastOpt; i >= 0 && i >= lastOpt-40; i-- {
+		l := plain[i]
+		if l == "" || agyRule(l) {
+			break
+		}
+		if agyNumbered(l) {
+			if strings.HasPrefix(l, "> ") {
+				hasCursor = true
+			}
+			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+				firstOpt = i
+				break
+			}
+		}
+	}
+	if firstOpt < 0 || !hasCursor {
+		return "", "", false
+	}
+	i := firstOpt - 1
+	for i >= 0 && plain[i] == "" {
+		i--
+	}
+	var titleLines []string
+	for ; i >= 0 && len(titleLines) < 4 && plain[i] != "" && !agyRule(plain[i]); i-- {
+		titleLines = append([]string{plain[i]}, titleLines...)
+	}
+	if len(titleLines) == 0 {
+		return "", "", false
+	}
+	title = strings.Join(titleLines, " ")
+	titleStart := i + 1
+	ruleIdx := -1
+	for r := titleStart - 1; r >= 0 && r >= titleStart-40; r-- {
+		if agyDialogStop(plain[r]) {
+			break
+		}
+		if agyRule(plain[r]) {
+			ruleIdx = r
+			break
+		}
+	}
+	if ruleIdx >= 0 {
+		return title, strings.Join(plain[ruleIdx+1:titleStart], "\n"), true
+	}
+	return title, agyClippedBody(plain, titleStart, title), true
+}
+
+func agyDialogStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿") ||
+		strings.HasPrefix(l, "esc to cancel") ||
+		strings.Contains(l, "↑/↓ Navigate")
+}
+
+func agyBodyLabel(l string) bool {
+	return len(l) > 1 && strings.HasSuffix(l, ":") && !strings.ContainsAny(l, " \t")
+}
+
+// agyClippedBody returns the active clipped agy dialog's body when its header and top rule scrolled
+// offscreen, bounded by the nearest explicit permission marker matching title.
+func agyClippedBody(plain []string, titleStart int, title string) string {
+	end := titleStart - 1
+	for end >= 0 && plain[end] == "" {
+		end--
+	}
+	if end < 0 {
+		return ""
+	}
+	lo := max(0, titleStart-40)
+	lowTitle := strings.ToLower(title)
+	switch {
+	case lowTitle == "run this command?":
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "Requesting permission for:" {
+				var body []string
+				for _, b := range plain[m+1 : end+1] {
+					if b != "" {
+						body = append(body, b)
+					}
+				}
+				return strings.Join(body, "\n")
+			}
+			if agyRule(l) || agyDialogStop(l) {
+				break
+			}
+		}
+	case strings.HasPrefix(lowTitle, "allow access to ") && strings.HasSuffix(lowTitle, "?"):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "" || agyRule(l) || agyDialogStop(l) {
+				break
+			}
+			if agyBodyLabel(l) {
+				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+					return strings.Join(plain[m+1:end+1], "\n")
+				}
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+func agyRule(l string) bool { return len([]rune(l)) >= 10 && strings.Trim(l, "─") == "" }
+
+func agyNumbered(l string) bool {
+	s := strings.TrimPrefix(l, "> ")
+	digits := strings.TrimLeftFunc(s, unicode.IsDigit)
+	return len(digits) < len(s) && strings.HasPrefix(digits, ".")
 }
 
 // maxNeedle bounds how much of a question or command must show: a long one may be cut on screen.
