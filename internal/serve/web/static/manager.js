@@ -285,7 +285,7 @@ function limitWhy(l, other, others) {
   if (l.state === 'not_reported') return 'not reported by Claude now';
   if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
   if (!l.at || !l.source) return 'no source gave a figure';
-  return (l.state === 'unknown' ? 'last figure too old, ' : '') + limitFrom(l.source, l.at);
+  return (l.state === 'unknown' ? 'last reading too old, ' : '') + limitFrom(l.source, l.at);
 }
 
 // limitOutside: no window says that the pool is out.
@@ -320,7 +320,7 @@ function limitRow(name) {
   const hide = () => hideLimitTip(tip);
   // A second press closes them, but for the mouse, whose pointing opened them. A tap has closed them by its click
   const down = ev => { tapped = ev.pointerType !== 'mouse' && limitTipOpen(tip); };
-  const click = ev => { if (tapped || (ev.detail === 0 && limitTipOpen(tip))) hide(); else show(); tapped = false; };
+  const click = ev => { if (ev.detail === 0 ? limitTipOpen(tip) : tapped) hide(); else show(); };
   const enter = ev => { if (ev.pointerType === 'mouse') show(); };
   // Time to move onto the details
   const leave = ev => { if (ev.pointerType === 'mouse') leaving = setTimeout(hide, 120); };

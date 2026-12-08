@@ -225,7 +225,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ['5 hours: agy gives no figure while the week is out', 'Week: agy usage, 3m ago'],
     ['5 hours: agy gives no figure, it has this limit disabled', 'Week: agy usage, 3m ago'],
     ['Codex session file, 3h ago', '⚠ why'],
-    ['5 hours: last figure too old, agy usage, 6h ago', 'Week: status line, 40m ago'],
+    ['5 hours: last reading too old, agy usage, 6h ago', 'Week: status line, 40m ago'],
   ]);
   checkEqual('beside the name', [0, 1, 3, 7, 10, 11, 12].map(i => row(i).notes), [[], ['read 2h ago'], [' ⚠agy usage failed', 'out, reset unknown'], ['out until ' + clock(soon)], [' ⚠why', 'read 3h ago'], ['changed 40m ago'], ['hit 3h ago', 'out until ' + clock(soon)]]);
   checkEqual('out beside the name is marked', row(7).noteTones, ['limits-age hot']);
@@ -254,8 +254,15 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a tap opens them', tip.open);
   tap();
   check('a second tap closes them', !tip.open);
+  tap();
+  button.on.pointerdown({ pointerType: 'touch' });
+  tip.hidePopover();
+  button.on.click({ detail: 0 });
+  check('after a touch that became a scroll, the key opens them', tip.open);
+  tip.hidePopover();
   button.on.pointerenter({ pointerType: 'mouse' });
   button.on.pointerdown({ pointerType: 'mouse' });
+  tip.hidePopover();
   button.on.click({ detail: 1 });
   check('a click leaves what pointing opened', tip.open);
   button.on.blur({ relatedTarget: null });
