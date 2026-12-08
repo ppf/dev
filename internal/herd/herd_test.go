@@ -1304,6 +1304,7 @@ func TestBossEffort(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TMUX", "/tmp/fake,1,0")
 	if err := os.MkdirAll(filepath.Join(cfg, "dev"), 0o755); err != nil {
 		t.Fatal(err)
 	}
