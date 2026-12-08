@@ -1399,16 +1399,19 @@ func (s Store) Answer(id int, question, arg string, before int64, now time.Time)
 	return s.AnswerPick(id, question, arg, "", "", before, now)
 }
 
-// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected.
+// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected, and to the options its number
+// was read from (nil for one given by its text).
 type HandOnExpect struct {
 	Revision    int
 	BriefSHA256 string
+	Options     []string
 }
 
 // Hand-on approval errors returned under AnswerPickChecked's lock.
 var (
-	ErrHandOnScope    = errors.New("a hand-on card is answered only by the user, where its whole brief shows: the manager page, its popup (dev todo show) or dev todo answer in their shell")
+	ErrHandOnScope    = errors.New("a hand-on card isn't relayed: leave it open, the user answers it where its whole brief shows (the manager page, its popup, or dev todo answer in a shell) and the answer comes to its boss's inbox")
 	ErrHandOnSnapshot = errors.New("hand-on brief changed since shown; refresh and review before approving")
+	ErrHandOnOptions  = errors.New("the hand-on card's options changed since shown: look at it again")
 )
 
 // AnswerPick is Answer refusing an answer other than picked, the user's pick for it, when given; via is where (Item.Via).
@@ -1472,6 +1475,8 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			return ErrHandOnScope
 		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):
 			return ErrHandOnSnapshot
+		case p.HandOn != nil && expect.Options != nil && !slices.Equal(expect.Options, p.Options):
+			return ErrHandOnOptions
 		}
 		for _, a := range []string{arg, picked} {
 			if err := p.droppedPick(a); err != nil {

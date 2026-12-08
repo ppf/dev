@@ -86,7 +86,8 @@ func TestHandOnOther(t *testing.T) {
 	m := New(it, acts, false).Resize(Width, 20, now)
 	press(m, "2")
 	press(m, "m", "smaller", "enter")
-	if want := []string{"manager #7 Drop it 3 true", "manager #7 smaller 3 true"}; !slices.Equal(calls(), want) {
+	press(m, "m", "2", "enter") // a typed number goes out as the option it names here
+	if want := []string{"manager #7 Drop it 3 true", "manager #7 smaller 3 true", "manager #7 Drop it 3 true"}; !slices.Equal(calls(), want) {
 		t.Errorf("calls %v, want %v", calls(), want)
 	}
 	if n := press(m, " ", " ").Resize(50, 20, now); n.scroll != 0 || n.allRead {

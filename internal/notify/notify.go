@@ -349,10 +349,6 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 
 const notifier = "terminal-notifier"
 
-func noNotifier(err error) error {
-	return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
-}
-
 // send starts terminal-notifier; tests may replace it.
 var send = startNotifier
 
@@ -361,7 +357,7 @@ var send = startNotifier
 func startNotifier(args []string) error {
 	bin, err := exec.LookPath(notifier)
 	if err != nil {
-		return noNotifier(err)
+		return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

@@ -1202,6 +1202,24 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	if appr.TargetBoss != "boss-dev" {
 		t.Errorf("claimed approval target = %q", appr.TargetBoss)
 	}
+
+	// Dropped or corrected on the page, a card counts as a pick in the manager's dialog does; handed on, when it is sent
+	for i, answer := range []string{"Drop it", "only for main"} {
+		live = true
+		question := "Hand on again? " + answer
+		id, err := s.Add(todo.Item{Text: question, Options: []string{"Hand it on", "Drop it"}, HandOn: &todo.HandOnSpec{TargetBoss: "boss-dev", Brief: brief, BriefSHA256: inbox.ExactSum(brief), Revision: 1}}, now.Add(time.Duration(i+2)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = false
+		if err := answerPageWith(c, sidebar.Manager, id, question, answer, "", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counted, err := store.List()
+	if err != nil || len(counted) != 2 || counted[0].Kind != inbox.Corrected || counted[1].Kind != inbox.Dropped {
+		t.Errorf("handoffs = %+v (%v), want one corrected, one dropped, newest first", counted, err)
+	}
 }
 
 func TestPageManagerSendSafety(t *testing.T) {

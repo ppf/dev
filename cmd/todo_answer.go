@@ -184,7 +184,7 @@ func showBrief(c *tmux.Client, in io.Reader, out io.Writer, name string, id int,
 			return none, fmt.Errorf("not handed on: #%d stays open", id)
 		}
 	}
-	return &todo.HandOnExpect{Revision: cmp.Or(it.HandOn.Revision, 1), BriefSHA256: inbox.ExactSum(it.HandOn.Brief)}, nil
+	return &todo.HandOnExpect{Revision: cmp.Or(it.HandOn.Revision, 1), BriefSHA256: inbox.ExactSum(it.HandOn.Brief), Options: it.Options}, nil
 }
 
 // recordCard counts a hand-on card the user dropped or corrected in dev agent handoffs, as a pick in the manager's

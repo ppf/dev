@@ -3,6 +3,7 @@ package itemview
 import (
 	"cmp"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,6 +96,9 @@ func (m Model) answer(id int, question, answer string) (Model, tea.Cmd) {
 			m.msg = "No room to show the brief: make the terminal taller"
 		}
 		return m, nil
+	}
+	if err == nil && !slices.Contains(options, answer) {
+		answer = picked // A typed number, as the options read here
 	}
 	return m.run("answering", func() (string, error) {
 		return m.acts.HandOn(boss, id, question, answer, cmp.Or(h.Revision, 1), inbox.ExactSum(h.Brief))

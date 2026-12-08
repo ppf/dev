@@ -35,9 +35,8 @@ func NewCard(c *tmux.Client, pane string, card Card, bundleID string) error {
 	if p.Notify == "off" {
 		return nil
 	}
-	// Reported now, as hold does: the timer's errors show nowhere
 	if _, err := exec.LookPath(notifier); err != nil {
-		return noNotifier(err)
+		return nil // The hooks' notifications report it: not again at each ask
 	}
 	under, perr := parentRuns(c, p)
 	if !under {
