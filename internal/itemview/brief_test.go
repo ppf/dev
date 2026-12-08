@@ -117,10 +117,13 @@ func TestHandOnWaitsOn(t *testing.T) {
 // What would act on the terminal or hide text shows as its code; the hash stays the original's.
 func TestBriefShown(t *testing.T) {
 	for in, want := range map[string]string{
-		"a\U000e0100\ufe0e\u3164\u2800b":       "a<U+E0100><U+FE0E><U+3164><U+2800>b",
-		"a\ufe0f\u200db `\u200drm`":            "a<U+FE0F><U+200D>b `<U+200D>rm`",
-		"1\ufe0f\u20e3 \u2194\ufe0f":           "1\ufe0f\u20e3 \u2194\ufe0f",
-		"x\u200dy\u2764\ufe0f\u200d\U0001f525": "x<U+200D>y\u2764\ufe0f\u200d\U0001f525",
+		"a\U000e0100\ufe0e\u3164\u2800b":                     "a<U+E0100><U+FE0E><U+3164><U+2800>b",
+		"a\ufe0f\u200db `\u200drm`":                          "a<U+FE0F><U+200D>b `<U+200D>rm`",
+		"v1\ufe0f *\ufe0f |\ufe0f 1\ufe0f\u200d2":            "v1<U+FE0F> *<U+FE0F> |<U+FE0F> 1<U+FE0F><U+200D>2",
+		"\U0001f525\u200drm":                                 "\U0001f525<U+200D>rm",
+		"\U0001f469\U0001f3fd\u200d\U0001f4bb #\ufe0f\u20e3": "\U0001f469\U0001f3fd\u200d\U0001f4bb #\ufe0f\u20e3",
+		"1\ufe0f\u20e3 \u2194\ufe0f":                         "1\ufe0f\u20e3 \u2194\ufe0f",
+		"x\u200dy\u2764\ufe0f\u200d\U0001f525":               "x<U+200D>y\u2764\ufe0f\u200d\U0001f525",
 	} {
 		if got := (todo.HandOnSpec{Brief: in}).Shown(); got != want {
 			t.Errorf("got %q, want %q", got, want)

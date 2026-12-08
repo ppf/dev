@@ -126,12 +126,17 @@ type HandOnSpec struct {
 // Shown is the brief for a terminal: characters that would act on it or hide text stand as their code.
 func (h HandOnSpec) Shown() string {
 	var b strings.Builder
-	var prev rune
+	var prev, next rune
 	joins := false // prev is an emoji, or its colour
-	for _, r := range h.Brief {
-		// The joiner of an emoji, and its colour, hide nothing
-		colour := r == '\ufe0f' && (unicode.In(prev, unicode.So, unicode.Sm, unicode.Nd) || strings.ContainsRune("#*‼⁉ℹ", prev))
-		emoji := colour || r == '\u200d' && joins
+	brief := []rune(h.Brief)
+	for i, r := range brief {
+		if next = 0; i+1 < len(brief) {
+			next = brief[i+1]
+		}
+		// The joiner of two emoji, an emoji's colour and a keycap's hide nothing
+		colour := r == '\ufe0f' && (unicode.Is(unicode.So, prev) || prev > unicode.MaxASCII && unicode.Is(unicode.Sm, prev) || strings.ContainsRune("‼⁉ℹ", prev))
+		keycap := r == '\ufe0f' && next == '\u20e3' && strings.ContainsRune("0123456789#*", prev)
+		emoji := colour || keycap || r == '\u200d' && joins && unicode.Is(unicode.So, next)
 		switch {
 		case r == '\t':
 			b.WriteString("    ")
