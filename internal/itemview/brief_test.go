@@ -190,8 +190,19 @@ func TestHandOnCountsWrittenFrames(t *testing.T) {
 	if got := press(m, "1"); got.Done || len(calls()) != 0 {
 		t.Fatalf("approved without writing the pages: %v", calls())
 	}
-	if got := press(m.Resize(Width, 100).Resize(Width, 20), "1"); got.Done {
-		t.Fatal("approved after an unrendered height change")
+	tall := m.Resize(Width, 100)
+	if got := press(tall, "1"); got.Done {
+		t.Fatal("approved before the taller frame was written")
+	}
+	_, _, tallSpan := tall.render(tall.w, tall.h, now)
+	frame := briefFrame{tall.layout, tallSpan}
+	if drawn, _ := tall.Update(frame); !drawn.allRead {
+		t.Fatal("the full frame did not count at its original width")
+	}
+	m = m.Resize(Width-1, 20)
+	m, _ = m.Update(frame)
+	if got := press(m, "1"); got.Done {
+		t.Fatal("an acknowledgement from the old width counted after rewrapping")
 	}
 	for range 30 {
 		m = press(drawBrief(t, m), " ")

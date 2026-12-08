@@ -224,6 +224,31 @@ func TestHandOnPopupRefusesOptionsEdit(t *testing.T) {
 	waitFor(t, "fresh choice answered", func() bool { return !r.open(1) })
 }
 
+func TestHandOnTerminalPages(t *testing.T) {
+	for _, where := range []string{"popup", "board"} {
+		t.Run(where, func(t *testing.T) {
+			r := newCardRig(t, "set -g @dev_notify off\n")
+			r.card()
+			r.must("manager", "todo", "ask", "--replaces", "1", "--brief", strings.Repeat("Brief line.\n", 50)+"The end of the brief.")
+			var view string
+			if where == "board" {
+				view = r.shell([]string{"DEV_TODO_BOARD_IN_POPUP=1"}, "todo", "board", "--client", "none", "--", "manager")
+				waitScreen(t, r.s, view, handOnQ)
+				r.s.T("send-keys", "-t", view, "Enter")
+			} else {
+				view = r.shell([]string{"DEV_TODO_SHOW_IN_POPUP=1"}, "todo", "show", "manager", "1")
+			}
+			waitScreen(t, r.s, view, "Brief line.")
+			r.s.T("send-keys", "-t", view, "1")
+			waitScreen(t, r.s, view, "Read the whole brief first")
+			r.s.T("send-keys", "-t", view, "PageDown")
+			waitScreen(t, r.s, view, "The end of the brief.")
+			r.s.T("send-keys", "-t", view, "1")
+			waitFor(t, "rendered brief answered", func() bool { return !r.open(1) })
+		})
+	}
+}
+
 // The shell hands a card on only on a yes, in a terminal, for the brief and the options it printed; an agent's session is
 // refused with the right revision and hash too.
 func TestHandOnCardShellRefusals(t *testing.T) {
@@ -266,8 +291,8 @@ func TestHandOnCardShellRefusals(t *testing.T) {
 			t.Fatalf("❌ %s: answered", c.what)
 		}
 	}
-	replace("--brief", "keep\x1b[2Kgone")()
-	if out := r.must("", "todo", "show", "--print", "manager", "1"); !strings.Contains(out, "| keep<U+001B>[2Kgone\n") {
+	replace("--brief", "keep\x1b[2Kgone\tleaf")()
+	if out := r.must("", "todo", "show", "--print", "manager", "1"); !strings.Contains(out, "| keep<U+001B>[2Kgone<U+0009>leaf\n") {
 		t.Errorf("❌ a brief's escape printed as it is: %q", out)
 	}
 	r.must("", append([]string{"todo", "answer", "manager", "1", "Hand it on"}, r.pin(1)...)...)
