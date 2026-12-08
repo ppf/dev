@@ -725,12 +725,11 @@ func (s *Store) Recover(via string) (RecoverResult, error) {
 			return headErr
 		}
 
-		// Case 1: Interrupted write (valid committed prefix matching head, followed by valid complete records).
+		// Case 1: Interrupted write (valid committed prefix matching head's size, hash, record boundary,
+		// and exact record count, followed by valid complete records).
 		if logExists && headExists {
-			if head, herr := parseApprovalsHead(headData, headDisplay); herr == nil &&
-				int64(len(data)) > head.Size &&
-				SHA256Hex(data[:head.Size]) == head.SHA256 {
-				if records, perr := parseApprovalsRecords(data, s.ApprovalsPath); perr == nil && len(records) > head.Count {
+			if head, herr := parseApprovalsHead(headData, headDisplay); herr == nil {
+				if records, ok := verifyCommittedPrefix(data, head, s.ApprovalsPath); ok {
 					// Collect channels whose uncommitted tail ended in ActionApprove.
 					tailHistory := buildApprovalHistory(records[head.Count:])
 					var pending []Record
@@ -851,6 +850,28 @@ func (s *Store) appendCompensatingWithdrawalsAt(dirFD int, base string, curRaw [
 	})
 }
 
+// verifyCommittedPrefix checks that data extends a valid committed prefix matching head's exact
+// byte size, SHA-256, record boundary, and parsed record count, and that the full data parses
+// cleanly with strictly more records than head.Count.
+func verifyCommittedPrefix(data []byte, head approvalsHead, displayPath string) ([]Record, bool) {
+	if head.Size < 1 || head.Count < 1 || int64(len(data)) <= head.Size {
+		return nil, false
+	}
+	prefix := data[:head.Size]
+	if SHA256Hex(prefix) != head.SHA256 {
+		return nil, false
+	}
+	prefixRecords, err := parseApprovalsRecords(prefix, displayPath)
+	if err != nil || len(prefixRecords) != head.Count {
+		return nil, false
+	}
+	allRecords, err := parseApprovalsRecords(data, displayPath)
+	if err != nil || len(allRecords) <= head.Count {
+		return nil, false
+	}
+	return allRecords, true
+}
+
 func trySealInterruptedWithdrawalAt(dirFD int, base, displayPath, project, channel, expectedSHA256 string) (records []Record, raw []byte, alreadyWithdrawn *Record, ok bool, err error) {
 	headBase := headFileName(base)
 	headDisplay := headFileName(displayPath)
@@ -864,11 +885,11 @@ func trySealInterruptedWithdrawalAt(dirFD int, base, displayPath, project, chann
 		return nil, nil, nil, false, nil
 	}
 	head, herr := parseApprovalsHead(headData, headDisplay)
-	if herr != nil || int64(len(data)) <= head.Size || SHA256Hex(data[:head.Size]) != head.SHA256 {
+	if herr != nil {
 		return nil, nil, nil, false, nil
 	}
-	parsed, perr := parseApprovalsRecords(data, displayPath)
-	if perr != nil || len(parsed) <= head.Count {
+	parsed, ok := verifyCommittedPrefix(data, head, displayPath)
+	if !ok {
 		return nil, nil, nil, false, nil
 	}
 	// Only seal automatically if every uncommitted trailing record is a withdrawal (never an approval).

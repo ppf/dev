@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -645,6 +646,93 @@ type = "fake"
 		afterA, err := store.Find("vitay", "ch-a")
 		if err != nil || afterA.State != StateWaiting || afterA.Usable() {
 			t.Fatalf("truncated withdrawal must leave ch-a waiting (never active): %+v, %v", afterA, err)
+		}
+	})
+
+	t.Run("head count disagreeing with verified prefix is rejected by Withdraw and archived by Recover", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			setupTail func(t *testing.T, store *Store, eA, eB Entry, headPath string)
+		}{
+			{
+				// Prefix has 1 record (approve ch-a); tail adds approve ch-b + withdraw ch-a;
+				// head.Count is inflated to 2 so naive indexing would skip uncommitted approve ch-b.
+				name: "inflated head count hides uncommitted approval",
+				setupTail: func(t *testing.T, store *Store, eA, eB Entry, headPath string) {
+					if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+						t.Fatal(err)
+					}
+					prefixRaw, err := os.ReadFile(store.ApprovalsPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Approve("vitay", "ch-b", eB.SHA256, "cli"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Withdraw("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+						t.Fatal(err)
+					}
+					badHead := `{"count":2,"size":` + strconv.Itoa(len(prefixRaw)) + `,"sha256":"` + SHA256Hex(prefixRaw) + `"}` + "\n"
+					if err := os.WriteFile(headPath, []byte(badHead), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				// Prefix has 2 records (approve ch-a + approve ch-b); tail adds withdraw ch-b;
+				// head.Count is deflated to 1 so naive indexing would treat committed ch-b as uncommitted.
+				name: "deflated head count disagrees with prefix",
+				setupTail: func(t *testing.T, store *Store, eA, eB Entry, headPath string) {
+					if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Approve("vitay", "ch-b", eB.SHA256, "cli"); err != nil {
+						t.Fatal(err)
+					}
+					prefixRaw, err := os.ReadFile(store.ApprovalsPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, err := store.Withdraw("vitay", "ch-b", eB.SHA256, "cli"); err != nil {
+						t.Fatal(err)
+					}
+					badHead := `{"count":1,"size":` + strconv.Itoa(len(prefixRaw)) + `,"sha256":"` + SHA256Hex(prefixRaw) + `"}` + "\n"
+					if err := os.WriteFile(headPath, []byte(badHead), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmp := t.TempDir()
+				cfgPath := writeProjectsTOML(t, tmp, cfgBody)
+				approvalsPath := filepath.Join(tmp, "channels", "approvals.jsonl")
+				headPath := approvalsPath + ".head"
+				store := NewStore(cfgPath, approvalsPath, nil)
+
+				eA, _ := store.Find("vitay", "ch-a")
+				eB, _ := store.Find("vitay", "ch-b")
+				tc.setupTail(t, store, eA, eB, headPath)
+
+				// Withdraw must NOT auto-seal a head whose count disagrees with its prefix.
+				if _, err := store.Withdraw("vitay", "ch-a", "", "cli"); !errors.Is(err, ErrApprovals) {
+					t.Fatalf("Withdraw with inconsistent head count err = %v, want ErrApprovals", err)
+				}
+				// Recover must archive the damaged pair instead of sealing an uncommitted approval.
+				res, err := store.Recover("cli-recover")
+				if err != nil {
+					t.Fatalf("Recover: %v", err)
+				}
+				if res.Action != RecoverArchivedDamaged || len(res.Archived) != 2 {
+					t.Fatalf("Recover result = %+v, want archived_damaged(2)", res)
+				}
+				for _, ch := range []string{"ch-a", "ch-b"} {
+					ent, err := store.Find("vitay", ch)
+					if err != nil || ent.State != StateWaiting || ent.Usable() {
+						t.Fatalf("after damaged-count recovery %s = %+v, %v; want waiting", ch, ent, err)
+					}
+				}
+			})
 		}
 	})
 }
