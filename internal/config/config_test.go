@@ -49,15 +49,48 @@ bot = false
 			}
 		}
 	}
-	path := write(t, "projects.toml", `[[project]]
-name = "Sample"
-path = "/tmp/first"
-[[project]]
-name = "sample"
-path = "/tmp/second"
-`)
-	if _, err := Load(path, nil); err == nil || !strings.Contains(err.Error(), `"Sample" and "sample" differ only by case`) {
-		t.Errorf("case collision: %v", err)
+}
+
+func TestBotNamesThatDifferOnlyByCase(t *testing.T) {
+	for _, tc := range []struct {
+		top, first, second string
+		refused            bool
+	}{
+		{},
+		{first: "bot = false\n"},
+		{top: "bot_all = true\n", first: "bot = false\n", second: "bot = false\n"},
+		{first: "bot = true\n", refused: true},
+		{second: "bot = true\n", refused: true},
+		{top: "bot_all = true\n", refused: true},
+		{top: "bot_all = true\n", second: "bot = false\n", refused: true},
+	} {
+		path := write(t, "projects.toml", tc.top+"[[project]]\nname = 'Sample'\npath = '/tmp/first'\n"+tc.first+
+			"[[project]]\nname = 'sample'\npath = '/tmp/second'\n"+tc.second)
+		projects, err := Load(path, nil)
+		if tc.refused != (err != nil && strings.Contains(err.Error(), `"Sample" and "sample" differ only by case`)) || !tc.refused && len(projects) != 2 {
+			t.Errorf("%+v: Load = %v, %v", tc, projects, err)
+		}
+		if _, err := Groups(path); err != nil {
+			t.Errorf("%+v: Groups = %v", tc, err)
+		}
+	}
+	conf := write(t, "projects.conf", "Sample|/tmp/first|\nsample|/tmp/second|\n")
+	if n, err := Import(conf, filepath.Join(t.TempDir(), "projects.toml"), nil); n != 2 || err != nil {
+		t.Errorf("Import = %d, %v", n, err)
+	}
+}
+
+func TestBotNameTheJournalCannotTake(t *testing.T) {
+	entry := "[[project]]\nname = 'group/one'\npath = '/tmp/one'\n"
+	projects, err := Load(write(t, "projects.toml", "bot_all = true\n"+entry+"[[project]]\nname = 'two'\npath = '/tmp/two'\n"), nil)
+	if err != nil || len(projects) != 2 || projects[0].BotEnabled() || !projects[1].BotEnabled() {
+		t.Errorf("bot_all: %+v, %v", projects, err)
+	}
+	if _, err := Load(write(t, "projects.toml", entry+"bot = true\n"), nil); err == nil || !strings.Contains(err.Error(), `project "group/one"`) {
+		t.Errorf("its own bot = true: %v", err)
+	}
+	if _, err := Load(write(t, "projects.toml", entry+"bot = false\n"), nil); err != nil {
+		t.Errorf("its own bot = false: %v", err)
 	}
 }
 

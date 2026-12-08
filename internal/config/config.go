@@ -14,6 +14,8 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/ppf/dev/internal/openbot"
 )
 
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
@@ -72,7 +74,7 @@ type Project struct {
 	Models map[string][]string `toml:"models,omitempty"`
 }
 
-// BotEnabled is the effective project switch.
+// BotEnabled is the effective project switch. bot_all leaves out a name the journal can't take.
 func (p Project) BotEnabled() bool {
 	if p.Bot != nil {
 		return *p.Bot
@@ -279,9 +281,28 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
-		f.Project[i].botAll = f.BotAll
+		valid := openbot.ValidProjectName(p.Name)
+		if p.Bot != nil && *p.Bot && !valid {
+			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
+		}
+		f.Project[i].botAll = f.BotAll && valid
+	}
+	if err := checkBotNames(f.Project); err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
 	return f.Project, nil
+}
+
+// checkBotNames rejects names that differ only by case with OpenBot on for either: they would share one journal.
+func checkBotNames(projects []Project) error {
+	for i, p := range projects {
+		for _, q := range projects[:i] {
+			if strings.EqualFold(p.Name, q.Name) && (p.BotEnabled() || q.BotEnabled()) {
+				return fmt.Errorf("projects %q and %q differ only by case, and OpenBot is on", q.Name, p.Name)
+			}
+		}
+	}
+	return nil
 }
 
 // checkName rejects a name already seen or reserved, then records it as seen.
@@ -291,11 +312,6 @@ func checkName(name string, seen map[string]bool, reserved []string) error {
 		return fmt.Errorf("duplicate project %q", name)
 	case slices.Contains(reserved, name):
 		return fmt.Errorf("project %q clashes with a subcommand or the manager session", name)
-	}
-	for previously := range seen {
-		if strings.EqualFold(name, previously) {
-			return fmt.Errorf("projects %q and %q differ only by case", previously, name)
-		}
 	}
 	seen[name] = true
 	return nil

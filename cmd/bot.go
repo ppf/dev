@@ -67,7 +67,7 @@ func newBotReadCmd(events bool) *cobra.Command {
 			if events && (!cmd.Flags().Changed("after") || limit < 1 || limit > 500) {
 				return botFailure(cmd, 2, errors.New("events requires --after <seq> and --limit in 1–500"))
 			}
-			return readBot(cmd, args[0], after, limit)
+			return readBot(cmd, tmux.New(), args[0], after, limit)
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
@@ -82,7 +82,7 @@ func newBotReadCmd(events bool) *cobra.Command {
 	return cmd
 }
 
-func readBot(cmd *cobra.Command, project string, after uint64, limit int) error {
+func readBot(cmd *cobra.Command, c *tmux.Client, project string, after uint64, limit int) error {
 	socket, err := tmuxEnvSocket()
 	if err != nil {
 		return botFailure(cmd, 1, err)
@@ -91,7 +91,6 @@ func readBot(cmd *cobra.Command, project string, after uint64, limit int) error 
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}
-	c := tmux.New()
 	s, err := botList(c, project, socket, p.BotEnabled())
 	if err != nil {
 		return botReadFailure(cmd, err)

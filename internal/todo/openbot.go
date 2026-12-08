@@ -223,16 +223,26 @@ func projectSwitch(project string) (p config.Project, configured bool, err error
 	if project == "" {
 		return p, false, nil
 	}
-	path, err := config.DefaultPath()
-	if err != nil {
-		return p, false, err
-	}
-	ps, err := config.Load(path, nil)
+	ps, err := BotProjects()
 	if err != nil {
 		return p, false, err
 	}
 	p, configured = config.Find(ps, project)
 	return p, configured, nil
+}
+
+// BotProjects loads projects.toml for its OpenBot switches. A file with no projects is an error: it may be mid-rewrite,
+// and reading it as off would withdraw open asks.
+func BotProjects() ([]config.Project, error) {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return nil, err
+	}
+	ps, err := config.Load(path, nil)
+	if err == nil && len(ps) == 0 {
+		err = fmt.Errorf("config: %s has no projects", path)
+	}
+	return ps, err
 }
 
 func (f file) botEnrolled() bool { return f.OpenBot != nil && f.OpenBot.Enabled }
@@ -252,6 +262,9 @@ func (s Store) writeJournal(f file) error {
 	p, _, configErr := projectSwitch(project)
 	if !f.botOn(p, configErr) {
 		return s.writeBotOff(f)
+	}
+	if configErr != nil {
+		s.logJournal("switch not read; list stays on", configErr)
 	}
 	old, err := s.read()
 	if err != nil {
@@ -573,14 +586,17 @@ func (s Store) MigrateBotList(c *tmux.Client) (Store, error) {
 	}
 	target := tmux.SessionTarget(s.Boss())
 	if _, err := c.Run("has-session", "-t", target); err != nil {
-		return s, nil
+		if tmux.IsNoServer(err) || strings.Contains(err.Error(), "can't find session") {
+			return s, nil
+		}
+		return s, err
 	}
 	return ForPane(c, target)
 }
 
 type BotPage struct {
 	Enabled bool
-	Empty   bool // no list or journal source yet
+	Empty   bool // no list or journal yet
 	Tail    uint64
 	Events  []openbot.Event
 }
@@ -598,11 +614,11 @@ func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, er
 			return page, err
 		}
 		if !create {
-			hasSource, err := openbot.HasSource(filepath.Dir(filepath.Dir(s.path)), p.Name)
+			hasJournal, err := openbot.HasJournal(filepath.Dir(filepath.Dir(s.path)), p.Name)
 			if err != nil {
 				return page, err
 			}
-			if !hasSource {
+			if !hasJournal {
 				return BotPage{Enabled: true, Empty: true, Events: []openbot.Event{}}, nil
 			}
 		}

@@ -2,11 +2,17 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func TestOpenBotMarker(t *testing.T) {
@@ -94,10 +100,8 @@ bot = false
 		{[]string{"--bad"}, 2, `"committed":false`},
 		{[]string{"projects", "extra"}, 2, `"committed":false`},
 		{[]string{"projects", "--unknown"}, 2, `"committed":false`},
-		{[]string{"status", "fresh"}, 0, `{"bot":true,"boss":"boss-fresh","tail":0}`},
 		{[]string{"status", "opt-out"}, 0, `{"bot":false}`},
 		{[]string{"status", "missing"}, 3, `"committed":false`},
-		{[]string{"events", "fresh", "--after", "7"}, 0, `{"events":[],"next_after":7}`},
 		{[]string{"events", "opt-out", "--after", "0"}, 3, `"committed":false`},
 		{[]string{"events", "fresh"}, 2, `"committed":false`},
 		{[]string{"events", "fresh", "--after", "-1"}, 2, `"committed":false`},
@@ -115,5 +119,61 @@ bot = false
 	}
 	if matches, err := filepath.Glob(filepath.Join(state, "dev", "*")); err != nil || len(matches) != 0 {
 		t.Fatalf("empty or off reads created state: %v, %v", matches, err)
+	}
+}
+
+// A project with no list under its name: empty with its boss closed, its earlier list with it live, else tmux's error.
+func TestOpenBotReadBeforeNamedList(t *testing.T) {
+	failing := func(stderr string) func([]string) (string, error) {
+		return func([]string) (string, error) {
+			return "", &tmux.Error{Stderr: stderr, Err: errors.New("exit status 1")}
+		}
+	}
+	read := func(run func([]string) (string, error), limit int) (string, int) {
+		t.Helper()
+		cmd, out := &cobra.Command{}, &strings.Builder{}
+		cmd.SetOut(out)
+		if err := readBot(cmd, tmux.NewFake(run), "trial", 0, limit); err != nil {
+			return out.String(), exitCode(err)
+		}
+		return out.String(), 0
+	}
+	list, state, setBot := relayCLI(t)
+	for _, closed := range []string{"no server running on /x", "can't find session: =boss-trial:"} {
+		for limit, want := range map[int]string{0: `{"bot":true,"boss":"boss-trial","tail":0}`, 100: `{"events":[],"next_after":0}`} {
+			if out, code := read(failing(closed), limit); code != 0 || out != want+"\n" {
+				t.Errorf("%s, limit %d: exit %d, %s", closed, limit, code, out)
+			}
+		}
+	}
+	if matches, err := filepath.Glob(filepath.Join(state, "dev", "*")); err != nil || len(matches) != 0 {
+		t.Fatalf("empty reads created state: %v, %v", matches, err)
+	}
+
+	setBot(false)
+	addAsk(t, list)
+	setBot(true)
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists, err := filepath.Glob(filepath.Join(state, "dev", "todo", "*.json"))
+	if err != nil || len(lists) != 1 {
+		t.Fatalf("lists: %v, %v", lists, err)
+	}
+	if err := os.Rename(lists[0], filepath.Join(state, "dev", "todo", config.ServerKey(socket)+"-_1-100.json")); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := read(failing("protocol version mismatch (client 8, server 7)"), 100); code != 1 || !strings.Contains(out, "protocol version mismatch") {
+		t.Errorf("failed tmux call: exit %d, %s", code, out)
+	}
+	live := func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			return tmux.FormatRow(socket, "boss-trial", "1", "$1", "100"), nil
+		}
+		return "", nil
+	}
+	if out, code := read(live, 100); code != 0 || !strings.Contains(out, "Run checks?") || !strings.Contains(out, `"next_after":1`) {
+		t.Errorf("live boss with an earlier list: exit %d, %s", code, out)
 	}
 }

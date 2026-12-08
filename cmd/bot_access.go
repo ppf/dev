@@ -7,8 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/ppf/dev/internal/config"
-	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/todo"
 )
 
 var errOpenBotAccess = errors.New("OpenBot callers may only use dev bot and these reads: agent list, agent get, agent read, agent messages, limits, todo and todo list with --all or --boss boss-…, todo show --print")
@@ -73,11 +72,7 @@ func newBotProjectsCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			path, err := config.DefaultPath()
-			if err != nil {
-				return botFailure(cmd, 1, err)
-			}
-			projects, err := config.Load(path, nil)
+			projects, err := todo.BotProjects()
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
@@ -87,7 +82,7 @@ func newBotProjectsCmd() *cobra.Command {
 			}
 			rows := make([]row, 0, len(projects))
 			for _, project := range projects {
-				rows = append(rows, row{project.Name, project.BotEnabled() && openbot.ValidProjectName(project.Name)})
+				rows = append(rows, row{project.Name, project.BotEnabled()})
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 				Projects []row `json:"projects"`

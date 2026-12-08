@@ -112,16 +112,20 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	return run(j)
 }
 
-// HasSource reports whether project has a source binding without creating journal files.
-func HasSource(dir, project string) (bool, error) {
+// HasJournal reports whether project has a source binding or journal rows without creating journal files.
+func HasJournal(dir, project string) (bool, error) {
 	if !ValidProjectName(project) {
 		return false, fmt.Errorf("invalid OpenBot project name %q", project)
 	}
-	_, err := os.Stat(filepath.Join(dir, "openbot", project, "source"))
+	dir = filepath.Join(dir, "openbot", project)
+	if _, err := os.Stat(filepath.Join(dir, "source")); !errors.Is(err, fs.ErrNotExist) {
+		return err == nil, err
+	}
+	st, err := os.Stat(filepath.Join(dir, "events.jsonl"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	return err == nil, err
+	return err == nil && st.Size() != 0, err
 }
 
 // initialize admits an empty, unbound journal left by interrupted enrolment.

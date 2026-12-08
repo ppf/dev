@@ -44,7 +44,11 @@ func TestOpenBotPrivateSwitch(t *testing.T) {
 		cmd := exec.Command(devBin, args...)
 		cmd.Env = s.scriptEnv("TMUX_PANE="+pane, "CLAUDECODE="+claude, "DEV_AGENT=", "OPENBOT_AGENT_PROCESS="+bot)
 		if args[0] == "state" {
-			cmd.Stdin = strings.NewReader(`{"hook_event_name":"SessionStart","source":"startup"}`)
+			event := `{"hook_event_name":"SessionStart","source":"startup"}`
+			if args[1] == "working" {
+				event = `{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"boss-active #1: Keep this?"}],"answers":{"boss-active #1: Keep this?":"Keep"}}}`
+			}
+			cmd.Stdin = strings.NewReader(event)
 		}
 		var stderr strings.Builder
 		cmd.Stderr = &stderr
@@ -87,6 +91,26 @@ func TestOpenBotPrivateSwitch(t *testing.T) {
 	call(later, "", 0, "state", "idle")
 	ask(later, "Added later?")
 	check(t, "new project's first event", bot(0, "status", "later"), "{\"bot\":true,\"boss\":\"boss-later\",\"tail\":1}\n")
+	off := start("boss-off")
+	call(off, "", 0, "state", "idle")
+	for _, name := range []string{"boss-active", "boss-off"} {
+		s.T("set-option", "-t", "="+name+":", "@dev_started_by", "manager")
+	}
+	// The user's pick on the manager's question, which only the switch keeps from being relayed
+	call(manager, "", 0, "state", "working")
+	refused := func(pane, want string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(devBin, args...)
+		cmd.Env = s.scriptEnv("TMUX_PANE="+pane, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=")
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
+			t.Fatalf("dev %v: %v, want %q\n%s", args, err, want, out)
+		}
+	}
+	told := func(text string) bool {
+		t.Helper()
+		out, err := exec.Command("grep", "-rlF", text, filepath.Join(state, "dev", "inbox")).Output()
+		return err == nil && len(out) != 0
+	}
 	t.Log("private tmux: running and closed bosses report tail 1, unopened project reports tail 0 without writes, opt-out stays off, and a new project enrols without restart")
 
 	for _, broken := range []string{
@@ -114,6 +138,19 @@ func TestOpenBotPrivateSwitch(t *testing.T) {
 				}
 			}
 		}
+		if out := bot(1, "projects"); !strings.Contains(out, "projects.toml") {
+			t.Fatalf("bot projects: expected config error, got %s", out)
+		}
+		const toBot = "asks go to OpenBot"
+		refused(manager, toBot, "todo", "asking", "boss-active", "1", "--question", question)
+		relay := toBot
+		if broken != "" {
+			// The pick's question names a project, so an invalid file refuses it first
+			relay = "alias lookup"
+		}
+		refused(manager, relay, "todo", "answer", "boss-active", "1", "Keep", "--via", "manager", "--question", question)
+		refused(manager, toBot, "todo", "answer", "boss-active", "1", "Keep", "--via", "manager", "--recommended", "--question", question)
+		refused(active, "give it --type", "todo", "ask", "Untyped?", "--option", "Yes", "--option", "No")
 	}
 	if out := call(manager, "", 0, "todo", "--all", "--json"); strings.Contains(out, question) {
 		t.Fatalf("manager still sees OpenBot asks during config failure: %s", out)
@@ -125,6 +162,14 @@ func TestOpenBotPrivateSwitch(t *testing.T) {
 		call("", "", 0, "todo", "answer", "boss-"+name, "1", "Keep", "--question", question)
 	}
 	ask(active, "Keep working during an outage?")
+	call(off, "", 0, "todo", "ask", "Still the manager's?", "--option", "Yes", "--option", "No")
+	call("", "", 0, "todo", "answer", "boss-off", "1", "Yes", "--question", "Still the manager's?")
+	if !told("Still the manager's? (options: ") || told("Keep working during an outage? (options: ") {
+		t.Fatal("during the outage the manager was told of an ask that goes to OpenBot, or not of another project's")
+	}
+	if !told(`#1 ☑ answered: \"Still the manager's?\"`) || told(`#1 ☑ answered: \"`+question+`\"`) {
+		t.Fatal("during the outage the manager was told of the answer to an ask that goes to OpenBot, or not of another project's")
+	}
 	writeFile(t, path, good)
 	for _, name := range []string{"active", "closed"} {
 		out := bot(0, "events", name, "--after", "1")
