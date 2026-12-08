@@ -109,6 +109,12 @@ type Note struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
 	Item string `json:"item,omitempty"`
+	// TransferID uniquely identifies a note placed in or carried through the pending queue
+	// without mutating Key (so semantic parsers such as doingKey still match).
+	TransferID string `json:"transfer_id,omitempty"`
+	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
+	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
+	SkipSession string `json:"skip_session,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -721,8 +727,11 @@ type health struct {
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
 }
 
-// Box is one boss's inbox file.
-type Box struct{ path string }
+// Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
+type Box struct {
+	path    string
+	session string
+}
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -734,7 +743,7 @@ func Open(socket, session string) (Box, error) {
 		return Box{}, err
 	}
 	name := strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_")
-	return Box{path: filepath.Join(dir, "inbox", name+".json")}, nil
+	return Box{path: filepath.Join(dir, "inbox", name+".json"), session: session}, nil
 }
 
 // OpenScreenshotClaims keeps image claims through manager and tmux restarts.
@@ -899,6 +908,57 @@ func (b Box) Take() (Batch, error) {
 		return nil
 	})
 	return bt, err
+}
+
+// takeUndelivered atomically removes queued and unacknowledged in-flight notes from b while keeping
+// session-scoped provenance (Prompt, Pick, Asking, GoSpent, Prompts) untouched.
+func (b Box) takeUndelivered() (notes []Note, inFlight *flight, err error) {
+	lock, err := b.lock()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	s, err := b.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	hasFlight := s.InFlight != nil && len(s.InFlight.Notes) > 0
+	if len(s.Notes) == 0 && !hasFlight {
+		return nil, nil, nil
+	}
+	notes = slices.Clone(s.Notes)
+	if hasFlight {
+		f := *s.InFlight
+		f.Notes = slices.Clone(f.Notes)
+		inFlight = &f
+	}
+	s.Notes, s.InFlight, s.Dropped, s.DroppedIn, s.PasteNext = nil, nil, 0, "", false
+	if s.BotQueued != 0 || s.holdsNote(isRelay) {
+		return notes, inFlight, writeDurableJSON(b.path, s)
+	}
+	return notes, inFlight, writeJSON(b.path, s)
+}
+
+// restoreUndelivered puts notes and an optional inFlight batch back ahead of any notes added since.
+func (b Box) restoreUndelivered(notes []Note, inFlight *flight) error {
+	if len(notes) == 0 && (inFlight == nil || len(inFlight.Notes) == 0) {
+		return nil
+	}
+	return b.update(func(s *state) error {
+		if inFlight != nil && len(inFlight.Notes) > 0 {
+			if s.InFlight == nil {
+				f := *inFlight
+				f.Notes = slices.Clone(f.Notes)
+				s.InFlight = &f
+			} else {
+				s.Notes = append(slices.Clone(inFlight.Notes), s.Notes...)
+			}
+		}
+		if len(notes) > 0 {
+			s.Notes = append(slices.Clone(notes), s.Notes...)
+		}
+		return nil
+	})
 }
 
 func (s *state) take() Batch {

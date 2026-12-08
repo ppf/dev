@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
@@ -1315,5 +1316,106 @@ func TestPageManagerSendSafety(t *testing.T) {
 	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello")
 	if !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
 		t.Fatalf("offline err = %v, want 404 Refused", err)
+	}
+}
+
+func TestManagerStateActiveModel(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+
+	agyTranscript := filepath.Join(dir, "agy.jsonl")
+	if err := os.WriteFile(agyTranscript, []byte(
+		`{"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","content":"ready"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeTranscript := filepath.Join(dir, "claude.jsonl")
+	if err := os.WriteFile(claudeTranscript, []byte(
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`+"\n"+
+			`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := strings.Repeat("─", 40)
+	runCase := func(bossAgent, cmdName, launchModel, transcript, capture string) serve.ManagerState {
+		t.Helper()
+		vals := map[string]string{
+			"#{pane_id}":              "%1",
+			"#{window_index}":         "1",
+			"#{session_name}":         sidebar.Manager,
+			"#{session_id}":           "$1",
+			"#{session_created}":      "100",
+			"#{pane_current_command}": cmdName,
+			"#{@agent_state}":         "idle",
+			"#{@agent_cmd}":           cmdName,
+			"#{@agent_session}":       "sess-1",
+			"#{@agent_transcript}":    transcript,
+			"#{@dev_boss_agent}":      bossAgent,
+			"#{@dev_boss_pane}":       "coordinator",
+			"#{@dev_herd}":            "1",
+			"#{@dev_model}":           launchModel,
+		}
+		expand := func(fmtStr string) string {
+			fields := strings.Split(strings.TrimSuffix(fmtStr, tmux.Sep), tmux.Sep)
+			out := make([]string, len(fields))
+			for i, f := range fields {
+				out[i] = vals[f]
+			}
+			res := strings.Join(out, tmux.Sep)
+			if strings.HasSuffix(fmtStr, tmux.Sep) {
+				res += tmux.Sep
+			}
+			return res + "\n"
+		}
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "list-panes", "list-sessions", "display-message":
+				return expand(args[len(args)-1]), nil
+			case "capture-pane":
+				return capture, nil
+			}
+			return "", nil
+		})
+		stateFn := managerStateFn(c,
+			func() (json.RawMessage, error) { return json.RawMessage("[]"), nil },
+			func() ([]serve.LiveDialog, error) { return nil, nil },
+		)
+		st, err := stateFn()
+		if err != nil {
+			t.Fatalf("managerStateFn: %v", err)
+		}
+		return st
+	}
+
+	// 1. Default agy launch without --model (@dev_model unset): live footer supplies active model.
+	st := runCase(agent.Agy, agent.Agy, "", "", rule+"\n> \n"+rule+"\n? for shortcuts   auto · Gemini 3.8 Flash · low\n")
+	if !st.Running || st.Agent != agent.Agy || st.Model != "Gemini 3.8 Flash · low" {
+		t.Errorf("default agy launch = %+v, want running agy with Gemini 3.8 Flash · low", st)
+	}
+
+	// 2. Explicit --model at launch, then in-session model switch: live footer overrides stale @dev_model.
+	st = runCase(agent.Agy, agent.Agy, "gemini-3.8-flash-high", "", rule+"\n> \n"+rule+"\n? for shortcuts   auto · Gemini 4 Neon · high\n")
+	if st.Model != "Gemini 4 Neon · high" {
+		t.Errorf("agy in-session switch = %q, want Gemini 4 Neon · high", st.Model)
+	}
+
+	// 3. agy without visible footer falls back to transcript model over stale @dev_model.
+	st = runCase(agent.Agy, agent.Agy, "gemini-3.8-flash-high", agyTranscript, "trust screen\n")
+	if st.Model != "gemini-4-neon-high" {
+		t.Errorf("agy transcript fallback = %q, want gemini-4-neon-high", st.Model)
+	}
+
+	// 4. Claude with in-session switch in transcript overrides launch @dev_model.
+	st = runCase("", agent.Claude, "opus", claudeTranscript, "")
+	if st.Agent != agent.Claude || st.Model != "claude-sonnet-4-6" {
+		t.Errorf("claude transcript switch = %+v, want claude with claude-sonnet-4-6", st)
+	}
+
+	// 5. Claude before any assistant turn falls back to launch @dev_model.
+	st = runCase("", agent.Claude, "opus", "", "")
+	if st.Model != "opus" {
+		t.Errorf("claude fresh fallback = %q, want opus", st.Model)
 	}
 }
