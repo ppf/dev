@@ -40,6 +40,7 @@ const (
 type HumanRowSummary struct {
 	UUID       string
 	Offset     int64
+	At         time.Time
 	TextSHA256 string
 	HasImage   bool
 }
@@ -368,6 +369,7 @@ func readTurn(path, flag string) ([]entry, int, []HumanRowSummary, error) {
 					allHumans = append(allHumans, HumanRowSummary{
 						UUID:       e.UUID,
 						Offset:     lineStart,
+						At:         e.at(),
 						TextSHA256: ExactSum(CanonicalUserText(e.text())),
 						HasImage:   e.hasImage(),
 					})
@@ -402,6 +404,7 @@ func readTurn(path, flag string) ([]entry, int, []HumanRowSummary, error) {
 					allHumans = append(allHumans, HumanRowSummary{
 						UUID:       e.UUID,
 						Offset:     lineStart,
+						At:         e.at(),
 						TextSHA256: ExactSum(CanonicalUserText(e.text())),
 						HasImage:   e.hasImage(),
 					})

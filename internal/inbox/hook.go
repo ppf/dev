@@ -180,20 +180,20 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	// - UserPromptSubmit for an unrelated prompt (not an inbox batch and not matching expectedPrompt) -> clear stale @dev_active_handoff.
 	switch e.Name {
 	case "Stop":
-		if hid := BatchHandoffID(bt); len(bt.Notes) > 0 && hid != "" {
+		if hids := BatchHandoffIDs(bt); len(bt.Notes) > 0 && len(hids) > 0 {
 			if curP, pok := readPanePrompts(c, pane); pok {
-				MarkBossActiveHandoff(c, pane, hid, curP)
+				MarkBossActiveHandoffs(c, pane, hids, curP)
 			}
 		} else if len(bt.Notes) == 0 {
 			ClearBossActiveHandoff(c, pane)
 		}
 	case "UserPromptSubmit":
-		if hid := BatchHandoffID(bt); hid != "" {
+		if hids := BatchHandoffIDs(bt); len(hids) > 0 {
 			if curP, pok := readPanePrompts(c, pane); pok {
-				MarkBossActiveHandoff(c, pane, hid, curP+1)
+				MarkBossActiveHandoffs(c, pane, hids, curP+1)
 			}
 		} else if !strings.Contains(e.Prompt, Header) {
-			if _, exp, ok := ReadBossActiveHandoff(c, pane); ok {
+			if _, exp, ok := ReadBossActiveHandoffs(c, pane); ok {
 				if curP, pok := readPanePrompts(c, pane); !pok || exp != curP+1 {
 					ClearBossActiveHandoff(c, pane)
 				}
@@ -907,6 +907,9 @@ func asked(c *tmux.Client, question, pane string) (string, error) {
 	out, err := c.Run("capture-pane", "-p", "-t", pane)
 	if err != nil || !q.Shows(screen.ClaudeDialog(out)) {
 		return "", err
+	}
+	if _, _, _, agy := screen.AgyPermission(out); agy && q.Command == "" && q.File == "" && q.URL == "" {
+		return clean(agyPermissionMessage(q)), nil
 	}
 	return clean(q.Ask()), nil
 }

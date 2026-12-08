@@ -20,6 +20,10 @@ const ui = {
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
   drawn: 0, // how many of messages the feed already shows
+  unreadBelow: false,
+  followBottom: true,
+  savedScrollTop: null,
+  pendingScrollBottom: false,
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
@@ -161,10 +165,16 @@ function renderSidebarNav(qs) {
 }
 
 function setView(nextView) {
+  const wasBoard = ui.view === 'board';
   ui.view = nextView === 'board' ? 'board' : 'chat';
   const showBoard = ui.view === 'board';
+  const lane = byId('scroll-lane');
+  if (!wasBoard && showBoard) {
+    ui.followBottom = isNearBottom(lane);
+    ui.savedScrollTop = lane.scrollTop;
+  }
   byId('board-pane').hidden = !showBoard;
-  byId('scroll-lane').hidden = showBoard;
+  lane.hidden = showBoard;
   byId('composer-dock').hidden = showBoard;
 
   const toggle = byId('board-toggle');
@@ -179,6 +189,15 @@ function setView(nextView) {
     byId('board-frame').src = '/?embed=1';
     ui.boardLoaded = true;
   }
+  if (wasBoard && !showBoard) {
+    if (ui.pendingScrollBottom) {
+      ui.pendingScrollBottom = false;
+      scrollToBottomNow();
+    } else {
+      if (ui.savedScrollTop != null) lane.scrollTop = ui.savedScrollTop;
+      updateScrollBottomBtn();
+    }
+  }
 }
 
 function jumpToCard(id) {
@@ -190,6 +209,12 @@ function jumpToCard(id) {
 
 function renderHeader() {
   const st = ui.managerState;
+  const isTest = !!(st?.test_mode || ui.board?.test_mode);
+  const tb = byId('test-banner');
+  if (tb) tb.hidden = !isTest;
+  const badge = byId('test-badge');
+  if (badge) badge.hidden = !isTest;
+  document.title = isTest ? '[TEST] Manager — dev' : 'Manager — dev';
   const pill = byId('state-pill');
   const mode = st?.running ? (st.state || 'idle') : 'offline';
   pill.textContent = mode.replace(/_/g, ' ');
@@ -919,9 +944,37 @@ function mergeFeedMessages(msgs, replace = false) {
   }
 }
 
-function renderFeed(scrollToBottom = false) {
+const SCROLL_BOTTOM_TOLERANCE = 4;
+
+function isNearBottom(lane = byId('scroll-lane')) {
+  return lane.scrollHeight - lane.scrollTop - lane.clientHeight <= SCROLL_BOTTOM_TOLERANCE;
+}
+
+function updateScrollBottomBtn() {
   const lane = byId('scroll-lane');
-  const nearBottom = scrollToBottom || (lane.scrollHeight - lane.scrollTop - lane.clientHeight < 80);
+  const btn = byId('scroll-bottom-btn');
+  if (!btn || lane.hidden) return;
+  const near = isNearBottom(lane);
+  ui.followBottom = near;
+  if (near) ui.unreadBelow = false;
+  btn.hidden = near;
+  const dot = byId('scroll-bottom-dot');
+  if (dot) dot.hidden = !ui.unreadBelow;
+  btn.setAttribute('aria-label', ui.unreadBelow ? 'Jump to new messages' : 'Scroll to bottom');
+}
+
+function scrollToBottomNow() {
+  const lane = byId('scroll-lane');
+  lane.scrollTop = lane.scrollHeight;
+  ui.followBottom = true;
+  ui.pendingScrollBottom = false;
+  ui.unreadBelow = false;
+  updateScrollBottomBtn();
+}
+
+function renderFeed(scrollToBottom = false, markUnread = true) {
+  const lane = byId('scroll-lane');
+  const nearBottom = scrollToBottom || (lane.hidden ? ui.followBottom : isNearBottom(lane));
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -931,8 +984,11 @@ function renderFeed(scrollToBottom = false) {
       !ui.paired ? 'Pair this device to read the Manager stream.'
         : ui.managerState?.state === 'working' ? 'The Manager is working. Its messages show here.'
           : 'No Manager transcript messages in this session yet.'));
+    updateScrollBottomBtn();
     return;
   }
+
+  const prevDrawn = ui.drawn;
 
   // Messages already shown stay: a redraw would lose a selection and a table's scroll position
   for (const m of ui.messages.slice(ui.drawn)) {
@@ -977,7 +1033,18 @@ function renderFeed(scrollToBottom = false) {
   }
 
   ui.drawn = ui.messages.length;
-  if (nearBottom) lane.scrollTop = lane.scrollHeight;
+  if (nearBottom) {
+    if (lane.hidden) {
+      ui.pendingScrollBottom = true;
+    } else {
+      lane.scrollTop = lane.scrollHeight;
+    }
+    ui.followBottom = true;
+    ui.unreadBelow = false;
+  } else if (markUnread && ui.messages.length > prevDrawn) {
+    ui.unreadBelow = true;
+  }
+  updateScrollBottomBtn();
 }
 
 async function fetchState() {
@@ -1131,6 +1198,21 @@ function setSendBanner(msg) {
   b.textContent = msg || '';
 }
 
+function isCoarsePointer() {
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+}
+
+function onMsgInputKeydown(ev) {
+  if (ev.key !== 'Enter') return;
+  if (ev.isComposing || ev.keyCode === 229) return;
+  if (ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (isCoarsePointer()) return;
+  ev.preventDefault();
+  if (!byId('send-btn').disabled && byId('msg-input').value.trim()) {
+    sendMessage(ev);
+  }
+}
+
 async function sendMessage(ev) {
   ev?.preventDefault();
   if (ui.sending || clearing()) return;
@@ -1173,7 +1255,7 @@ async function sendMessage(ev) {
     input.value = '';
     byId('send-status').textContent = res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent');
     await refreshAll(false);
-    byId('scroll-lane').scrollTop = byId('scroll-lane').scrollHeight;
+    scrollToBottomNow();
   } catch {
     setSendBanner('No reply from your Mac. Check Manager stream before retrying.');
     byId('send-status').textContent = '';
@@ -1244,9 +1326,9 @@ byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
 byId('clear-btn').addEventListener('click', openClear);
-byId('msg-input').addEventListener('keydown', ev => {
-  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) sendMessage(ev);
-});
+byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
+byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
+byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
   byId('pair-card').hidden = !byId('pair-card').hidden;
@@ -1257,8 +1339,11 @@ byId('load-older').addEventListener('click', async () => {
     ui.hasMore = false;
     ui.cursor = res.data.next_cursor || ui.cursor;
     ui.sessionID = res.data.session_id || ui.sessionID;
+    const prevTailID = ui.messages.at(-1)?.id || '';
     mergeFeedMessages(res.data.messages, true);
-    renderFeed(false);
+    const tailIdx = prevTailID ? ui.messages.findIndex(m => m.id === prevTailID) : -1;
+    const hasNewTail = ui.messages.length > 0 && (!prevTailID || tailIdx !== ui.messages.length - 1);
+    renderFeed(false, hasNewTail);
   }
 });
 document.addEventListener('visibilitychange', () => {

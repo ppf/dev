@@ -1384,14 +1384,15 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if len(hs) != 2 || hs[0].FalseStart || hs[1].FalseStart {
 		t.Fatalf("ordinary sentences stopped handoff: %+v", hs)
 	}
-	// Blocker 4: bare "/stop" retried with the SAME client_msg_id must stop ONLY h2 (latest) and NEVER touch h1!
+	// Blocker 4 + Fix #5: bare "/stop" retried with the SAME client_msg_id must stop ONLY h2 (latest) and NEVER touch h1;
+	// because h2 has no recorded tmux session, live cancellation is unverified so State reports "stop_unverified" + CancelState="unverified".
 	beforeCalls := calls
 	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
-	if err != nil || stopRes.State != "stopped" || calls != beforeCalls {
+	if err != nil || stopRes.State != "stop_unverified" || stopRes.CancelState != inbox.CancelUnverified || calls != beforeCalls {
 		t.Fatalf("bare /stop via /manager send = %+v, %v, calls=%d (before %d)", stopRes, err, calls, beforeCalls)
 	}
 	stopRetry, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
-	if err != nil || stopRetry.State != "stopped" || calls != beforeCalls {
+	if err != nil || stopRetry.State != "stop_unverified" || stopRetry.CancelState != inbox.CancelUnverified || calls != beforeCalls {
 		t.Fatalf("retried bare /stop via /manager send = %+v, %v", stopRetry, err)
 	}
 	hs, _ = store.RecentNoCard(5)
@@ -1399,7 +1400,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 		t.Fatalf("retried bare /stop must stop only %s and leave %s active: %+v", h2.ID, h.ID, hs)
 	}
 	stopRes1, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, dev)
-	if err != nil || stopRes1.State != "stopped" || calls != beforeCalls {
+	if err != nil || stopRes1.State != "stop_unverified" || stopRes1.CancelState != inbox.CancelUnverified || calls != beforeCalls {
 		t.Fatalf("/stop %s via /manager send = %+v, %v", h.ID, stopRes1, err)
 	}
 	hs, _ = store.RecentNoCard(5)

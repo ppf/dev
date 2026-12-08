@@ -108,6 +108,8 @@ type ManagerState struct {
 	RecentHandoffs []ManagerHandoff `json:"recent_handoffs,omitempty"`
 	// HandOnPolicy is the selective card-skipping policy and false-start counter summary.
 	HandOnPolicy *ManagerHandOnPolicy `json:"hand_on_policy,omitempty"`
+	// TestMode marks an isolated dev serve --test process.
+	TestMode bool `json:"test_mode,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -148,7 +150,8 @@ type ManagerFeed struct {
 // ManagerSendResult reports delivery status for POST /v1/manager/send.
 type ManagerSendResult struct {
 	ClientMsgID string `json:"client_msg_id"`
-	State       string `json:"state"` // queued | dispatched | uncertain | stopped | policy_updated
+	State       string `json:"state"` // queued | dispatched | uncertain | stopped | stop_unverified | policy_updated
+	CancelState string `json:"cancel_state,omitempty"`
 	Via         string `json:"via"`
 	Message     string `json:"message,omitempty"`
 }

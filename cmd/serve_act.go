@@ -67,97 +67,114 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer, reaso
 // pageDone is dev todo done --text from the web page.
 func pageDone(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
-		if err := clearTold(tmux.New(), boss); err != nil {
-			return err
-		}
-		s, closed, err := listStore(boss, true, stderr)
-		switch {
-		case err != nil && !errors.As(err, new(unreadList)) && !running(tmux.New(), boss):
-			// A closed boss's list leaves once its last item is ticked: that and an unknown boss look the same
-			log.Printf("dev serve: %v", err)
-			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
-		case err != nil:
-			return err
-		}
-		now := time.Now()
-		ticked, err := openItems(s, []int{id}, now)
-		if err != nil {
-			return err
-		}
-		if err := s.WithJournalActor("user", "page").DoneText(id, text, now); err != nil {
-			return refused(err)
-		}
-		tellTicked(tmux.New(), boss, closed, ticked, wherePage, stderr)
-		return nil
+		return pageDoneWith(tmux.New(), stderr, boss, id, text)
 	}
+}
+
+func pageDoneWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string) error {
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	s, closed, err := listStore(boss, true, stderr)
+	switch {
+	case err != nil && !errors.As(err, new(unreadList)) && !running(c, boss):
+		// A closed boss's list leaves once its last item is ticked: that and an unknown boss look the same
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
+	case err != nil:
+		return err
+	}
+	now := time.Now()
+	ticked, err := openItems(s, []int{id}, now)
+	if err != nil {
+		return err
+	}
+	if err := s.WithJournalActor("user", "page").DoneText(id, text, now); err != nil {
+		return refused(err)
+	}
+	tellTicked(c, boss, closed, ticked, wherePage, stderr)
+	return nil
 }
 
 func pageStart(stderr io.Writer) func(boss string, id int, text string) error {
 	return func(boss string, id int, text string) error {
-		c := tmux.New()
-		if err := clearTold(c, boss); err != nil {
-			return err
-		}
-		_, err := startItem(c, boss, id, text, stderr)
-		if errors.As(err, new(notStarted)) {
-			return serve.Refused{Code: http.StatusConflict, Err: err}
-		}
-		return refused(err)
+		return pageStartWith(tmux.New(), stderr, boss, id, text)
 	}
+}
+
+func pageStartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string) error {
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	_, err := startItem(c, boss, id, text, stderr)
+	if errors.As(err, new(notStarted)) {
+		return serve.Refused{Code: http.StatusConflict, Err: err}
+	}
+	return refused(err)
 }
 
 // pageDoing is dev todo doing --question from the web page, refused once the item's doing or start changed since the page read it.
 func pageDoing(stderr io.Writer) func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 	return func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
-		c := tmux.New()
-		if err := clearTold(c, boss); err != nil {
-			return err
-		}
-		_, err := userDoing(c, boss, id, text, &seen, doing, stop, stderr)
-		switch {
-		case errors.As(err, new(noList)) && !errors.As(err, new(unreadList)) && !running(c, boss):
-			log.Printf("dev serve: %v", err)
-			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
-		case errors.As(err, new(notTold)):
-			log.Printf("dev serve: %v", err)
-			return serve.Refused{Code: http.StatusInternalServerError, Err: err}
-		}
-		return refused(err)
+		return pageDoingWith(tmux.New(), stderr, boss, id, text, seen, doing, stop)
 	}
+}
+
+func pageDoingWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	_, err := userDoing(c, boss, id, text, &seen, doing, stop, stderr)
+	switch {
+	case errors.As(err, new(noList)) && !errors.As(err, new(unreadList)) && !running(c, boss):
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
+	case errors.As(err, new(notTold)):
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
+	}
+	return refused(err)
 }
 
 // pageReopen is dev todo reopen --question from the web page.
 func pageReopen(stderr io.Writer) func(boss string, id int, text string, device *openbot.Device) error {
 	return func(boss string, id int, text string, device *openbot.Device) error {
-		if err := clearTold(tmux.New(), boss); err != nil {
-			return err
-		}
-		_, err := reopenItem(boss, id, text, todo.ViaPage, device, stderr)
-		if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(tmux.New(), boss) {
-			log.Printf("dev serve: %v", err)
-			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
-		}
-		return refused(err)
+		return pageReopenWith(tmux.New(), stderr, boss, id, text, device)
 	}
+}
+
+func pageReopenWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, device *openbot.Device) error {
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	_, err := reopenItem(boss, id, text, todo.ViaPage, device, stderr)
+	if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(c, boss) {
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
+	}
+	return refused(err)
 }
 
 // pageOverrule is dev todo overrule --question from the web page: its boss must run, to be told.
 func pageOverrule(stderr io.Writer) func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 	return func(boss string, id int, text, option, reason string, device *openbot.Device) error {
-		c := tmux.New()
-		if !running(c, boss) {
-			return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running: its decisions can't be overruled", boss)}
-		}
-		if err := clearTold(c, boss); err != nil {
-			return err
-		}
-		_, err := overruleItem(c, stderr, boss, id, text, option, reason, todo.ViaPage, device)
-		if errors.As(err, new(notTold)) {
-			log.Printf("dev serve: %v", err)
-			return serve.Refused{Code: http.StatusInternalServerError, Err: err}
-		}
-		return refused(err)
+		return pageOverruleWith(tmux.New(), stderr, boss, id, text, option, reason, device)
 	}
+}
+
+func pageOverruleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, option, reason string, device *openbot.Device) error {
+	if !running(c, boss) {
+		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("%s isn't running: its decisions can't be overruled", boss)}
+	}
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	_, err := overruleItem(c, stderr, boss, id, text, option, reason, todo.ViaPage, device)
+	if errors.As(err, new(notTold)) {
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
+	}
+	return refused(err)
 }
 
 // running is whether boss's session is on c's server.
@@ -210,7 +227,17 @@ func pageManagerSendWith(
 			}
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 		}
-		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: "stopped", Via: todo.ViaPage, Message: res.Message}, nil
+		state := "stopped"
+		if res.CancelState == inbox.CancelUnverified {
+			state = "stop_unverified"
+		}
+		return serve.ManagerSendResult{
+			ClientMsgID: clientMsgID,
+			State:       state,
+			CancelState: res.CancelState,
+			Via:         todo.ViaPage,
+			Message:     res.Message,
+		}, nil
 	}
 	if strings.EqualFold(strings.TrimSpace(text), "wracamy do kart") {
 		socket, err := inbox.Socket(c)

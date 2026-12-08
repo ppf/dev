@@ -130,7 +130,7 @@ func TestHerd(t *testing.T) {
 	check(t, "herd option", d.T("show-option", "-qv", "-t", "=boss-hq:", "@dev_herd"), "1")
 	// Left to right: its sidebar, the coordinator, the previews
 	panes := strings.Split(d.T("list-panes", "-t", "=boss-hq:1", "-F", "#{pane_id} #{pane_start_command}"), "\n")
-	if len(panes) != 3 || !strings.Contains(panes[0], "'sidebar'") || !strings.Contains(panes[1], `-l -i -c "cd `) || !strings.Contains(panes[1], `&& exec `) || !strings.Contains(panes[1], `'pty-wrap' '--' 'claude' '--settings' '{\"hooks\":`) ||
+	if len(panes) != 3 || !strings.Contains(panes[0], "'sidebar'") || !strings.Contains(panes[1], `-l -i -c "cd `) || !strings.Contains(panes[1], `&& exec `) || !strings.Contains(panes[1], `'pty-wrap' '--' 'claude' '--effort' 'medium' '--settings' '{\"hooks\":`) ||
 		!strings.Contains(panes[1], `\"matcher\":\"compact\"}]}}' '--append-system-prompt-file' '`+d.promptFile("boss", "You are the coordinator")+"'") ||
 		!strings.HasSuffix(panes[1], `'--remote-control=boss-hq'"`) || strings.Contains(panes[1], "--autocompact") ||
 		!strings.Contains(panes[2], "boss --previews") {

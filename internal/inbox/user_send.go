@@ -56,7 +56,9 @@ type UserSendRecord struct {
 	ManagerScope   bool     `json:"manager_scope,omitempty"`
 	BeforeOffset   *int64   `json:"before_offset,omitempty"`
 	ClaimedUUID    string   `json:"claimed_uuid,omitempty"`
+	ClaimKeys      []string `json:"claim_keys,omitempty"`   // legacy pre-token holds preserved across upgrades
 	ClaimTokens    []string `json:"claim_tokens,omitempty"` // unique per-attempt reservation tokens owning ClaimedUUID
+	LegacyHold     bool     `json:"legacy_hold,omitempty"`  // true when ClaimedUUID originated before ClaimTokens existed
 }
 
 // CanonicalUserText explicitly canonicalizes line endings (CRLF/CR -> LF) and removes trailing newlines before hashing
@@ -95,6 +97,14 @@ func readUserSends(path string) ([]UserSendRecord, error) {
 	}
 	if err := json.Unmarshal(data, &all); err != nil {
 		return nil, fmt.Errorf("user sends %s: %w", path, err)
+	}
+	// Preserve legacy spent bindings across upgrades: any existing record that already holds ClaimedUUID
+	// without ClaimTokens (whether it has legacy ClaimKeys or neither) retains a LegacyHold so a refused
+	// duplicate attempt adding and removing its own token can never clear the spent ClaimedUUID.
+	for i := range all {
+		if all[i].ClaimedUUID != "" && len(all[i].ClaimTokens) == 0 {
+			all[i].LegacyHold = true
+		}
 	}
 	return all, nil
 }
@@ -261,15 +271,24 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	collapsedClean, normClean := TextSum(in.CleanedText), NormalizeUserText(in.CleanedText)
 	maxSkew := int64(PageSendMaxSkew / time.Second)
 
-	// Account for earlier unclaimed non-picture page sends that already appeared in PriorHumans (FIFO order).
+	// Account for earlier unclaimed non-picture page sends ONLY with positive delivery evidence:
+	// - r.BeforeOffset MUST be present and <= row.Offset (an offset-less record NEVER gets accounted away by an
+	//   older terminal row that happened to share the same digest, which would let a rewritten web row fall through),
+	// - when both timestamps are known, row.At MUST fall in [r.At-60s, r.At+PageSendMaxSkew].
 	accounted := make([]bool, len(all))
 	for _, row := range in.PriorHumans {
 		for i, r := range all {
 			if accounted[i] || r.ClaimedUUID != "" || r.Picture {
 				continue
 			}
-			if r.BeforeOffset != nil && *r.BeforeOffset > row.Offset {
+			if r.BeforeOffset == nil || *r.BeforeOffset > row.Offset {
 				continue
+			}
+			if !row.At.IsZero() && r.At > 0 {
+				diff := row.At.Unix() - r.At
+				if diff < -60 || diff > maxSkew {
+					continue
+				}
 			}
 			if r.Via != "page" || !r.ManagerScope || strings.TrimSpace(r.DeviceID) == "" {
 				continue
@@ -475,7 +494,7 @@ func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimToken string) error
 	if len(all[i].ClaimTokens) == before {
 		return nil
 	}
-	if len(all[i].ClaimTokens) == 0 {
+	if len(all[i].ClaimTokens) == 0 && len(all[i].ClaimKeys) == 0 && !all[i].LegacyHold {
 		all[i].ClaimedUUID = ""
 	}
 	return writeJSON(p, all)

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,13 +28,13 @@ const (
 	FalseStart7dWindow        = 7 * 24 * time.Hour
 )
 
-// Tmux options carrying the no-card handoff ID through active boss turns and child worker assignments.
+// Tmux options carrying no-card handoff IDs through active boss turns and child worker assignments.
 const (
-	// OptActiveHandoff is a boss pane option holding "<HandoffID>:<expectedPrompt>" (e.g. "H42:6") while that exact
-	// prompt turn executes the no-card handoff.
+	// OptActiveHandoff is a boss pane option holding "<id1[,id2,...]>:<expectedPrompt>" (e.g. "H42:6" or "H1,H2:6")
+	// while that exact prompt turn executes one or more batched no-card handoffs.
 	OptActiveHandoff = "@dev_active_handoff"
-	// OptWorkerHandoff is a child worker session option holding "<HandoffID>" (e.g. "H42") when the worker was started
-	// by a boss whose active turn was executing that handoff.
+	// OptWorkerHandoff is a child worker session option holding "<id1[,id2,...]>" (e.g. "H42" or "H1,H2") when the
+	// worker was started by a boss whose active turn was executing those handoffs.
 	OptWorkerHandoff = "@dev_handoff_id"
 )
 
@@ -48,20 +49,20 @@ const (
 // ErrStopConflict is returned when a request_id is reused for a different explicit handoff ID.
 var ErrStopConflict = errors.New("stop request_id already used for a different handoff")
 
-// ErrStopDelivery is wrapped around live cancellation or final-state persistence failures when CancelState remains
-// "requested" so callers can surface the error and retry safely.
+// ErrStopDelivery is wrapped around live cancellation, worker-lookup, or final-state persistence failures when
+// CancelState remains "requested" so callers can surface the error and retry safely.
 var ErrStopDelivery = errors.New("handoff stop recorded as false_start, but cancellation did not finish")
 
 // Test seams for live tmux cancellation.
 var (
-	stopSendKeys          = control.SendKeys
-	stopResolve           = control.Resolve
-	stopList              = control.List
-	stopStartedBy         = control.StartedBy
-	stopReadStatus        = control.ReadStatus
-	stopRecipient         = Recipient
-	stopReadActiveHandoff = ReadBossActiveHandoff
-	stopReadWorkerHandoff = ReadWorkerHandoff
+	stopSendKeys           = control.SendKeys
+	stopResolve            = control.Resolve
+	stopList               = control.List
+	stopStartedBy          = control.StartedBy
+	stopReadStatus         = control.ReadStatus
+	stopRecipient          = Recipient
+	stopReadActiveHandoffs = ReadBossActiveHandoffs
+	stopReadWorkerHandoffs = ReadWorkerHandoffs
 )
 
 // HandOnPolicy is the server's persisted card-requirement state (manual or auto-fallback).
@@ -141,23 +142,35 @@ func FormatNoCardNotice(h Handoff) string {
 	return fmt.Sprintf("[przekazano #%s → %s: %s · zatrzymaj: /stop %s lub przycisk „Zatrzymaj”]", h.ID, h.Boss, h.Line, h.ID)
 }
 
-// BatchHandoffID returns the latest non-empty HandoffID carried by bt's notes, or "".
-func BatchHandoffID(bt Batch) string {
-	for i := len(bt.Notes) - 1; i >= 0; i-- {
-		if id := strings.TrimSpace(bt.Notes[i].HandoffID); id != "" {
-			return id
+// BatchHandoffIDs returns all unique normalized HandoffIDs carried by bt's notes, in delivery order.
+func BatchHandoffIDs(bt Batch) []string {
+	var out []string
+	for _, n := range bt.Notes {
+		if id := NormalizeHandoffID(n.HandoffID); id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
 		}
 	}
-	return ""
+	return out
 }
 
-// MarkBossActiveHandoff stamps OptActiveHandoff on a boss pane for expectedPrompt so live stops and child worker
-// starts can attribute work strictly to handoffID on that exact turn.
+// MarkBossActiveHandoff stamps a single handoff ID on OptActiveHandoff for expectedPrompt.
 func MarkBossActiveHandoff(c *tmux.Client, pane, handoffID string, expectedPrompt int) {
-	if c == nil || pane == "" || handoffID == "" || expectedPrompt <= 0 {
+	if id := NormalizeHandoffID(handoffID); id != "" {
+		MarkBossActiveHandoffs(c, pane, []string{id}, expectedPrompt)
+	}
+}
+
+// MarkBossActiveHandoffs stamps all handoff IDs delivered together in one turn onto OptActiveHandoff
+// ("<id1[,id2,...]>:<expectedPrompt>") so stopping any handoff in a multi-handoff batch finds its active turn and workers.
+func MarkBossActiveHandoffs(c *tmux.Client, pane string, ids []string, expectedPrompt int) {
+	if c == nil || pane == "" || expectedPrompt <= 0 {
 		return
 	}
-	_, _ = c.Run("set-option", "-p", "-t", pane, OptActiveHandoff, fmt.Sprintf("%s:%d", handoffID, expectedPrompt))
+	clean := normalizeIDList(ids)
+	if len(clean) == 0 {
+		return
+	}
+	_, _ = c.Run("set-option", "-p", "-t", pane, OptActiveHandoff, fmt.Sprintf("%s:%d", strings.Join(clean, ","), expectedPrompt))
 }
 
 // ClearBossActiveHandoff unsets OptActiveHandoff on pane when the handoff turn finishes or fails before delivery.
@@ -165,65 +178,95 @@ func ClearBossActiveHandoff(c *tmux.Client, pane string) {
 	if c == nil || pane == "" {
 		return
 	}
-	if _, _, ok := ReadBossActiveHandoff(c, pane); !ok {
+	if _, _, ok := ReadBossActiveHandoffs(c, pane); !ok {
 		return
 	}
 	_, _ = c.Run("set-option", "-pu", "-t", pane, OptActiveHandoff)
 }
 
-// ReadBossActiveHandoff parses OptActiveHandoff ("<HandoffID>:<expectedPrompt>") from pane.
-func ReadBossActiveHandoff(c *tmux.Client, pane string) (id string, expectedPrompt int, ok bool) {
+// ReadBossActiveHandoffs parses OptActiveHandoff ("<id1[,id2,...]>:<expectedPrompt>") from pane.
+func ReadBossActiveHandoffs(c *tmux.Client, pane string) (ids []string, expectedPrompt int, ok bool) {
 	if c == nil || pane == "" {
-		return "", 0, false
+		return nil, 0, false
 	}
 	raw, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptActiveHandoff+"}")
 	if err != nil {
-		return "", 0, false
+		return nil, 0, false
 	}
-	return parseActiveHandoff(raw)
+	return parseActiveHandoffs(raw)
 }
 
-func parseActiveHandoff(raw string) (id string, expectedPrompt int, ok bool) {
+func parseActiveHandoffs(raw string) (ids []string, expectedPrompt int, ok bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", 0, false
+		return nil, 0, false
 	}
 	left, right, found := strings.Cut(s, ":")
 	if !found {
-		return "", 0, false
+		return nil, 0, false
 	}
-	id = NormalizeHandoffID(left)
+	ids = parseIDList(left)
 	n, err := strconv.Atoi(strings.TrimSpace(right))
-	if id == "" || err != nil || n <= 0 {
-		return "", 0, false
+	if len(ids) == 0 || err != nil || n <= 0 {
+		return nil, 0, false
 	}
-	return id, n, true
+	return ids, n, true
 }
 
-// ActiveHandoffID returns the handoff ID currently executing on pane ONLY when OptActiveHandoff matches pane's exact
-// live @agent_prompts turn number; otherwise "" so child workers started on unrelated turns never inherit a handoff ID.
-func ActiveHandoffID(c *tmux.Client, pane string) string {
-	id, expected, ok := ReadBossActiveHandoff(c, pane)
+// ActiveHandoffIDs returns all handoff IDs currently executing on pane ONLY when OptActiveHandoff matches pane's exact
+// live @agent_prompts turn number; otherwise nil so child workers started on unrelated turns never inherit handoff IDs.
+func ActiveHandoffIDs(c *tmux.Client, pane string) []string {
+	ids, expected, ok := ReadBossActiveHandoffs(c, pane)
 	if !ok {
-		return ""
+		return nil
 	}
 	cur, pok := readPanePrompts(c, pane)
 	if !pok || cur != expected {
-		return ""
+		return nil
 	}
-	return id
+	return ids
 }
 
-// ReadWorkerHandoff reads the explicit OptWorkerHandoff ("H<n>") stamped on a child worker's tmux session.
-func ReadWorkerHandoff(c *tmux.Client, session string) string {
-	if c == nil || session == "" {
+// ActiveHandoffID returns the first active handoff ID on pane when @agent_prompts matches expectedPrompt, else "".
+func ActiveHandoffID(c *tmux.Client, pane string) string {
+	ids := ActiveHandoffIDs(c, pane)
+	if len(ids) == 0 {
 		return ""
+	}
+	return ids[0]
+}
+
+// ReadWorkerHandoffs reads all explicit OptWorkerHandoff IDs ("H1,H2") stamped on a child worker's tmux session.
+// Non-missing-session tmux errors are returned so callers never silently treat a lookup failure as "no matching worker".
+func ReadWorkerHandoffs(c *tmux.Client, session string) ([]string, error) {
+	if c == nil || session == "" {
+		return nil, nil
 	}
 	raw, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{"+OptWorkerHandoff+"}")
 	if err != nil {
-		return ""
+		if isMissingSessionErr(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return NormalizeHandoffID(raw)
+	return parseIDList(raw), nil
+}
+
+func parseIDList(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	return normalizeIDList(strings.Split(raw, ","))
+}
+
+func normalizeIDList(raw []string) []string {
+	var out []string
+	for _, part := range raw {
+		if id := NormalizeHandoffID(part); id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func readPanePrompts(c *tmux.Client, pane string) (int, bool) {
@@ -436,9 +479,13 @@ func (s Handoffs) MarkFalseStart(id, by string, now time.Time) (h Handoff, alrea
 	return h, alreadyStopped, autoFallback, policy, err
 }
 
-// beginStop atomically resolves the target handoff (honoring requestID idempotency via StopRequestID persisted in the
-// SAME atomic handoffs.json write — never split across two files), records FalseStart=true + CancelState=CancelRequested
-// + StopRequestID in handoffs.json, and derives/best-effort persists auto-fallback policy.
+func handoffHasStopRequest(h Handoff, reqID string) bool {
+	return reqID != "" && (h.StopRequestID == reqID || slices.Contains(h.StopRequestIDs, reqID))
+}
+
+// beginStop atomically resolves the target handoff (honoring requestID idempotency via StopRequestID/StopRequestIDs
+// persisted in the SAME atomic handoffs.json write — never split across two files), records FalseStart=true +
+// CancelState=CancelRequested + EVERY accepted requestID in handoffs.json, and derives/best-effort persists auto-fallback.
 func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Handoff, all []Handoff, alreadyDone bool, autoFallback bool, policy HandOnPolicy, err error) {
 	requestID = strings.TrimSpace(requestID)
 	wantID := ""
@@ -469,12 +516,11 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 		persistedPolicy = HandOnPolicy{}
 	}
 
-	// Atomic single-file idempotency lookup: StopRequestID is stored right on the target Handoff inside handoffs.json,
-	// so a partial write can NEVER save FalseStart without also saving the retry target mapping.
+	// Atomic single-file idempotency lookup across all recorded StopRequestID / StopRequestIDs.
 	idx := -1
 	if requestID != "" {
 		for i := len(all) - 1; i >= 0; i-- {
-			if all[i].StopRequestID == requestID {
+			if handoffHasStopRequest(all[i], requestID) {
 				if wantID != "" && !strings.EqualFold(wantID, all[i].ID) {
 					return Handoff{}, nil, false, false, persistedPolicy, fmt.Errorf("%w (%s vs %s)", ErrStopConflict, all[i].ID, wantID)
 				}
@@ -528,8 +574,13 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 		all[idx].CancelState = CancelRequested
 		needWrite = true
 	}
-	if requestID != "" && all[idx].StopRequestID == "" {
-		all[idx].StopRequestID = requestID
+	// Persist EVERY accepted request ID on the target handoff so a second bare request selecting a still-pending
+	// handoff can NEVER retarget a newer handoff when retried.
+	if requestID != "" && !handoffHasStopRequest(all[idx], requestID) {
+		if all[idx].StopRequestID == "" {
+			all[idx].StopRequestID = requestID
+		}
+		all[idx].StopRequestIDs = append(all[idx].StopRequestIDs, requestID)
 		needWrite = true
 	}
 	if needWrite {
@@ -541,8 +592,6 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 	effPolicy, _, tripped := deriveEffectivePolicy(all, persistedPolicy, now)
 	if tripped {
 		autoFallback = true
-		// Best-effort persist policy.json; EffectivePolicy still enforces RequireCards=true from handoffs.json even if
-		// this cache write fails, and we never skip live cancellation because of a policy cache write error.
 		_ = writeJSON(s.policyPath(), effPolicy)
 	}
 	return all[idx], all, false, autoFallback, effPolicy, nil
@@ -576,16 +625,15 @@ func StopHandoff(c *tmux.Client, socket, id, by string, now time.Time) (StopResu
 }
 
 // StopHandoffWithRequestID stops a misunderstood no-card handoff safely and idempotently:
-//  1. Atomically resolves the target and persists FalseStart=true, CancelState="requested", and StopRequestID together
-//     in handoffs.json so a partial write can never lose the retry target, and derives auto-fallback durably.
+//  1. Atomically resolves the target and persists FalseStart=true, CancelState="requested", and every accepted
+//     requestID together in handoffs.json so a retry never retargets a newer handoff, and derives auto-fallback durably.
 //  2. If the handoff is still queued in that boss session's inbox (MessageID or HandoffID), removes the pending note
 //     directly before delivery (CancelState="confirmed", no Escape needed).
-//  3. Otherwise verifies live tmux session, conversation, explicit @dev_active_handoff == "H<n>:<expectedPrompt>" with
-//     exact @agent_prompts == expectedPrompt, and explicit @dev_handoff_id == H<n> on working child workers before
-//     sending Escape and queuing a stop note. Unrelated turns, unchanged prompt counts, and untagged workers are never
-//     interrupted.
-//  4. Persists the final CancelState ("confirmed", "inactive", or "unverified"); if either live cancellation or saving
-//     the final CancelState fails, keeps CancelState="requested" and returns an error wrapping ErrStopDelivery.
+//  3. Otherwise verifies live tmux session, conversation, explicit @dev_active_handoff containing h.ID at exact
+//     @agent_prompts == expectedPrompt, and explicit @dev_handoff_id containing h.ID on working child workers before
+//     sending Escape and queuing a stop note. Worker lookup errors stay retryable (never masked as confirmed/inactive).
+//  4. Persists the final CancelState ("confirmed", "inactive", or "unverified"); if live cancellation, worker lookup,
+//     or saving the final CancelState fails, keeps CancelState="requested" and returns an error wrapping ErrStopDelivery.
 func StopHandoffWithRequestID(c *tmux.Client, socket, requestID, id, by string, now time.Time) (StopResult, error) {
 	store, err := OpenHandoffs(socket)
 	if err != nil {
@@ -686,25 +734,36 @@ func cancelLiveHandoff(c *tmux.Client, socket string, h Handoff, now time.Time) 
 
 	bossState := st.Trusted()
 	curPrompts, promptsOK := parseIntField(st.Prompts)
-	activeID, expectedPrompt, activeOK := stopReadActiveHandoff(c, bossAgent.Pane)
+	activeIDs, expectedPrompt, activeOK := stopReadActiveHandoffs(c, bossAgent.Pane)
+	activeMatchesH := activeOK && slices.ContainsFunc(activeIDs, func(x string) bool { return strings.EqualFold(x, h.ID) })
 
-	// Strict boss active-turn match: requires explicit @dev_active_handoff == "<h.ID>:<expectedPrompt>" AND exact
+	// Strict boss active-turn match: requires explicit @dev_active_handoff containing h.ID AND exact
 	// @agent_prompts == expectedPrompt while the boss is actively Working. An unchanged prompt count or later turn
 	// NEVER qualifies.
-	bossActiveOnH := bossState == agent.Working &&
-		activeOK && strings.EqualFold(activeID, h.ID) &&
-		promptsOK && curPrompts == expectedPrompt
+	bossActiveOnH := bossState == agent.Working && activeMatchesH && promptsOK && curPrompts == expectedPrompt
 
-	// Strict child-worker match: ONLY Working child workers explicitly stamped with @dev_handoff_id == h.ID.
-	// Never infers worker ownership from parent session or creation timestamp.
+	// Strict child-worker match: ONLY Working child workers whose @dev_handoff_id contains h.ID.
+	// Worker lookup errors are tracked and kept retryable (never masked as confirmed/inactive while a child may run).
 	var targetWorkers []control.Agent
-	if agents, lerr := stopList(c); lerr == nil {
-		if kids, kerr := stopStartedBy(c, agents, bossAgent.Pane); kerr == nil {
+	var workerLookupErrs []error
+	agents, lerr := stopList(c)
+	if lerr != nil {
+		workerLookupErrs = append(workerLookupErrs, fmt.Errorf("listing workers for #%s: %w", h.ID, lerr))
+	} else {
+		kids, kerr := stopStartedBy(c, agents, bossAgent.Pane)
+		if kerr != nil {
+			workerLookupErrs = append(workerLookupErrs, fmt.Errorf("listing child workers of %s for #%s: %w", h.Boss, h.ID, kerr))
+		} else {
 			for _, w := range kids {
 				if w.Pane == bossAgent.Pane || w.State != agent.Working {
 					continue
 				}
-				if strings.EqualFold(stopReadWorkerHandoff(c, w.Session), h.ID) {
+				wids, werr := stopReadWorkerHandoffs(c, w.Session)
+				if werr != nil {
+					workerLookupErrs = append(workerLookupErrs, fmt.Errorf("reading handoff id of worker %s: %w", w.Session, werr))
+					continue
+				}
+				if slices.ContainsFunc(wids, func(x string) bool { return strings.EqualFold(x, h.ID) }) {
 					targetWorkers = append(targetWorkers, w)
 				}
 			}
@@ -712,12 +771,15 @@ func cancelLiveHandoff(c *tmux.Client, socket string, h Handoff, now time.Time) 
 	}
 
 	if !bossActiveOnH && len(targetWorkers) == 0 {
+		if len(workerLookupErrs) > 0 {
+			return CancelRequested, false, nil, false, errors.Join(workerLookupErrs...)
+		}
 		switch {
 		case bossState == agent.Idle || bossState == agent.Waiting:
 			return CancelInactive, false, nil, false, nil
-		case activeOK && !strings.EqualFold(activeID, h.ID):
+		case activeOK && !activeMatchesH:
 			return CancelInactive, false, nil, false, nil
-		case activeOK && promptsOK && curPrompts > expectedPrompt:
+		case activeMatchesH && promptsOK && curPrompts > expectedPrompt:
 			return CancelInactive, false, nil, false, nil
 		case h.BossPrompts != nil && promptsOK && curPrompts > *h.BossPrompts+1:
 			return CancelInactive, false, nil, false, nil
@@ -727,6 +789,7 @@ func cancelLiveHandoff(c *tmux.Client, socket string, h Handoff, now time.Time) 
 	}
 
 	var errs []error
+	errs = append(errs, workerLookupErrs...)
 	for _, w := range targetWorkers {
 		if kerr := stopSendKeys(c, w.Pane, []string{"esc"}); kerr != nil {
 			errs = append(errs, fmt.Errorf("interrupting worker %s: %w", w.Session, kerr))

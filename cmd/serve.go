@@ -44,7 +44,7 @@ import (
 
 func newServeCmd() *cobra.Command {
 	var addr string
-	var install, uninstall, awake bool
+	var install, uninstall, awake, testMode bool
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Serve the board to the phone page over HTTP",
@@ -56,6 +56,12 @@ loopback address too: dev serve pair. There a request a browser marks as another
 refused as well.`, serve.DefaultPort),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if testMode {
+				if install || uninstall {
+					return errors.New("--test cannot be used with --install or --uninstall")
+				}
+				return runServeTest(cmd.Context(), addr, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			}
 			if install || uninstall {
 				return launchAgent(cmd.OutOrStdout(), install, addr, awake)
 			}
@@ -159,9 +165,12 @@ refused as well.`, serve.DefaultPort),
 	cmd.Flags().BoolVar(&install, "install", false, "write a launchd agent that runs dev serve (with --addr) at login, and print the launchctl line to start it")
 	cmd.Flags().BoolVar(&uninstall, "uninstall", false, "remove dev serve's launchd agent")
 	cmd.Flags().BoolVar(&awake, "awake", runtime.GOOS == "darwin", "keep the Mac from sleeping while serving, on mains power (caffeinate -s)")
+	cmd.Flags().BoolVar(&testMode, "test", false, "run an isolated test server on loopback (never port 8417) with fresh data, its own tmux server, and no pairing")
 	cmd.MarkFlagsMutuallyExclusive("install", "uninstall")
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "addr")
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
+	cmd.MarkFlagsMutuallyExclusive("test", "install")
+	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
 	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd())
 	return cmd
 }

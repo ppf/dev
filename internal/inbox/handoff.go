@@ -83,6 +83,7 @@ type Handoff struct {
 	FalseStart      bool     `json:"false_start,omitempty"`
 	CancelState     string   `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
 	StopRequestID   string   `json:"stop_request_id,omitempty"`
+	StopRequestIDs  []string `json:"stop_request_ids,omitempty"`
 	StoppedAt       int64    `json:"stopped_at,omitempty"`
 	StoppedBy       string   `json:"stopped_by,omitempty"`
 }

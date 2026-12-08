@@ -24,8 +24,9 @@ import (
 
 // Config is what the server reads the board from.
 type Config struct {
-	Version string
-	Now     func() time.Time
+	Version  string
+	TestMode bool
+	Now      func() time.Time
 	// Lists is the JSON dev todo --all --json prints: an array of lists, each with its items' status.
 	Lists func() (json.RawMessage, error)
 	// ManagerRuns is whether the manager's session is open: it takes a closed boss's starts. nil: it isn't.
@@ -82,6 +83,11 @@ type Config struct {
 func Handler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		if cfg.TestMode {
+			// Omit "ok": true so older dev binaries reading a stale address record never treat a test listener as live.
+			writeJSON(w, http.StatusOK, map[string]any{"test_mode": true, "version": cfg.Version})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cfg.Version})
 	})
 	mgrGuard := cfg.ManagerGuard
@@ -175,6 +181,7 @@ type counts struct {
 // board is everything but generated, which the ETag leaves out so an unchanged board answers 304.
 type board struct {
 	Version  string   `json:"version"`
+	TestMode bool     `json:"test_mode,omitempty"`
 	Statuses []string `json:"statuses"`
 	Counts   counts   `json:"counts"`
 	// ManagerRuns: Start on a closed boss's item needs it
@@ -273,7 +280,7 @@ func (cfg Config) read() (board, string, error) {
 			groupsErr = "project groups not read: " + err.Error()
 		}
 	}
-	b := board{Version: cfg.Version, Statuses: todo.Statuses, Lists: lists, ManagerRuns: cfg.ManagerRuns != nil && cfg.ManagerRuns(),
+	b := board{Version: cfg.Version, TestMode: cfg.TestMode, Statuses: todo.Statuses, Lists: lists, ManagerRuns: cfg.ManagerRuns != nil && cfg.ManagerRuns(),
 		ProjectColours: map[string]sidebar.ProjectColour{}, ProjectGroups: map[string]string{}, GroupsError: groupsErr}
 	for _, l := range statuses {
 		p := sidebar.BoardProject(l.Boss)
@@ -342,6 +349,7 @@ func (cfg Config) managerState(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read manager state")
 		return
 	}
+	st.TestMode = cfg.TestMode
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }

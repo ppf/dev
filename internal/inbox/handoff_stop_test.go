@@ -180,6 +180,16 @@ func TestClaimPageUserSendProvenanceAndReplay(t *testing.T) {
 			t.Fatalf("missing-offset rewritten web send fell through: rec=%+v err=%v", rec, err)
 		}
 
+		// Fix #1 (review-436-fixes2): with BeforeOffset == nil, an OLDER terminal row in PriorHumans sharing the same
+		// digest ("do X") MUST NOT account away the later web send and let a rewritten web row ("do Y") fall through!
+		if rec, _, err := ClaimPageUserSend(sockNoOff, PageMatchInput{
+			ConversationID: "conv-1", RawText: "do Y", CleanedText: "do Y",
+			BaseUUID: "u-no-2", MsgAt: now.Add(2 * time.Second), Offset: 400, PrevHumanOffset: 50,
+			PriorHumans: []HumanRowSummary{{UUID: "u-old-term", Offset: 50, At: now.Add(-5 * time.Minute), TextSHA256: ExactSum("do X")}},
+		}); err == nil || rec != nil {
+			t.Fatalf("offset-less web send was wrongly accounted away by older terminal row: rec=%+v err=%v", rec, err)
+		}
+
 		// Stale page send beyond PageSendMaxSkew MUST fail closed.
 		sockStale := "/tmp/tmux-200/stale"
 		_, _, _ = BeginUserSendWithDevice(sockStale, "m-stale", "conv-1", "stale order", "page", dev, now)
@@ -236,10 +246,61 @@ func TestClaimPageUserSendProvenanceAndReplay(t *testing.T) {
 		rec, tok, err := ClaimPageUserSend(sock, PageMatchInput{
 			ConversationID: "conv-1", RawText: "terminal only command", CleanedText: "terminal only command",
 			BaseUUID: "u-term", MsgAt: now.Add(10 * time.Second), Offset: 400, PrevHumanOffset: 100,
-			PriorHumans: []HumanRowSummary{{UUID: "u-chat", Offset: 100, TextSHA256: ExactSum("status?")}},
+			PriorHumans: []HumanRowSummary{{UUID: "u-chat", Offset: 100, At: now.Add(time.Second), TextSHA256: ExactSum("status?")}},
 		})
 		if err != nil || rec != nil || tok != "" {
 			t.Fatalf("genuine terminal message = (%+v, %q, %v); want (nil, \"\", nil)", rec, tok, err)
+		}
+	})
+
+	// Subtest 5 (Fix #2, review-436-fixes2): pre-upgrade records with claimed_uuid + legacy claim_keys (or neither
+	// claim_keys nor claim_tokens) MUST preserve their spent binding when a refused duplicate adds & removes its token.
+	t.Run("upgrade preserves legacy claimed_uuid holds on rollback", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			sock string
+			raw  string
+		}{
+			{
+				name: "legacy claim_keys without claim_tokens",
+				sock: "/tmp/tmux-200/legacy-keys",
+				raw:  `[{"client_msg_id":"m-leg","conversation_id":"conv-1","text_sha256":"` + ExactSum("zrób PR") + `","text_sum":"` + TextSum("zrób PR") + `","via":"page","state":"dispatched","at":1700000000,"device_id":"pair-1","manager_scope":true,"claimed_uuid":"u1","claim_keys":["u1 boss-a"]}]`,
+			},
+			{
+				name: "bare legacy claimed_uuid without claim_keys or claim_tokens",
+				sock: "/tmp/tmux-200/legacy-bare",
+				raw:  `[{"client_msg_id":"m-leg","conversation_id":"conv-1","text_sha256":"` + ExactSum("zrób PR") + `","text_sum":"` + TextSum("zrób PR") + `","via":"page","state":"dispatched","at":1700000000,"device_id":"pair-1","manager_scope":true,"claimed_uuid":"u1"}]`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p, err := userSendsPath(tc.sock)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(p[:strings.LastIndex(p, "/")], 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(tc.raw), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				rec, tok, err := ClaimPageUserSend(tc.sock, PageMatchInput{
+					ConversationID: "conv-1", RawText: "zrób PR", CleanedText: "zrób PR",
+					BaseUUID: "u1", MsgAt: now.Add(2 * time.Second), Offset: 100, PrevHumanOffset: -1,
+				})
+				if err != nil || rec == nil || tok == "" {
+					t.Fatalf("duplicate claim on legacy record = %+v, %q, %v", rec, tok, err)
+				}
+				// Refused duplicate rolls back its own token -> legacy hold MUST keep claimed_uuid == "u1"!
+				if err := UnclaimPageUserSend(tc.sock, "m-leg", "u1", tok); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := ClaimPageUserSend(tc.sock, PageMatchInput{
+					ConversationID: "conv-1", RawText: "zrób PR", CleanedText: "zrób PR",
+					BaseUUID: "u2", MsgAt: now.Add(3 * time.Second), Offset: 200, PrevHumanOffset: 100,
+				}); err == nil || !strings.Contains(err.Error(), "replay refused") {
+					t.Fatalf("replay after legacy rollback err = %v, want replay refused", err)
+				}
+			})
 		}
 	})
 }
@@ -343,18 +404,19 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 	}
 
 	origSendKeys, origResolve, origList, origStartedBy, origReadStatus, origRecipient, origReadActive, origReadWorker :=
-		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoff, stopReadWorkerHandoff
+		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoffs, stopReadWorkerHandoffs
 	t.Cleanup(func() {
-		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoff, stopReadWorkerHandoff =
+		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoffs, stopReadWorkerHandoffs =
 			origSendKeys, origResolve, origList, origStartedBy, origReadStatus, origRecipient, origReadActive, origReadWorker
 	})
 
 	var escPanes []string
 	var stopStatus control.Status
 	var liveWorkers []control.Agent
-	var activeHID string
+	var activeHIDs []string
 	var activePrompt int
-	workerHID := map[string]string{}
+	workerHIDs := map[string][]string{}
+	var listErr error
 	sessionOut := "$2-100"
 	var sessionErr error
 
@@ -368,17 +430,17 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 		return control.Agent{Session: target, Pane: "%2", Label: "Claude", State: stopStatus.Trusted()}, nil
 	}
 	stopReadStatus = func(_ *tmux.Client, _ string) (control.Status, error) { return stopStatus, nil }
-	stopList = func(_ *tmux.Client) ([]control.Agent, error) { return liveWorkers, nil }
+	stopList = func(_ *tmux.Client) ([]control.Agent, error) { return liveWorkers, listErr }
 	stopStartedBy = func(_ *tmux.Client, agents []control.Agent, _ string) ([]control.Agent, error) { return agents, nil }
 	stopRecipient = func(_ *tmux.Client, name string) (Boss, error) {
 		b, err := Open(sock, sessionOut)
 		return Boss{Name: name, Box: b}, err
 	}
-	stopReadActiveHandoff = func(_ *tmux.Client, _ string) (string, int, bool) {
-		return activeHID, activePrompt, activeHID != "" && activePrompt > 0
+	stopReadActiveHandoffs = func(_ *tmux.Client, _ string) ([]string, int, bool) {
+		return activeHIDs, activePrompt, len(activeHIDs) > 0 && activePrompt > 0
 	}
-	stopReadWorkerHandoff = func(_ *tmux.Client, session string) string {
-		return workerHID[session]
+	stopReadWorkerHandoffs = func(_ *tmux.Client, session string) ([]string, error) {
+		return workerHIDs[session], nil
 	}
 
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -401,7 +463,7 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 
 	// Case 3 (Finding #3): recent working stretch with UNCHANGED prompt count (Prompts=5, expected=6) MUST NOT qualify!
 	hUnchanged, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "unchanged", Go: "u", Session: "$2-100", BossPrompts: intPtr(5), At: now.Unix()})
-	activeHID, activePrompt = hUnchanged.ID, 6
+	activeHIDs, activePrompt = []string{hUnchanged.ID}, 6
 	stopStatus = control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "5", Since: strconv.FormatInt(now.Unix(), 10)}
 	escPanes = nil
 	res, err = StopHandoff(c, sock, hUnchanged.ID, "/stop", now.Add(2*time.Second))
@@ -411,7 +473,7 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 
 	// Case 4 (Finding #3): boss moved on to a different turn (Prompts=7 > expected=6) -> CancelInactive, no Escape!
 	hOldTurn, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "b", Go: "b", Session: "$2-100", BossPrompts: intPtr(5), At: now.Unix()})
-	activeHID, activePrompt = hOldTurn.ID, 6
+	activeHIDs, activePrompt = []string{hOldTurn.ID}, 6
 	stopStatus = control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "7", Since: strconv.FormatInt(now.Unix()+10, 10)}
 	escPanes = nil
 	res, err = StopHandoff(c, sock, hOldTurn.ID, "/stop", now.Add(15*time.Second))
@@ -419,11 +481,11 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 		t.Fatalf("newer prompt turn = %+v, esc=%v, err=%v; want inactive and no Escape", res, escPanes, err)
 	}
 
-	// Case 5 (Finding #3): child worker attribution uses ONLY explicit @dev_handoff_id == h.ID.
-	// Even when the boss already moved on to another handoff/turn, w-tagged (with @dev_handoff_id == hChild.ID) IS
-	// interrupted, while w-untagged and w-other (different handoff ID) are NEVER interrupted!
+	// Case 5 (Finding #3): child worker attribution uses ONLY explicit @dev_handoff_id containing h.ID.
+	// Even when the boss already moved on to another handoff/turn, w-tagged (with @dev_handoff_id containing hChild.ID)
+	// IS interrupted, while w-untagged and w-other (different handoff ID) are NEVER interrupted!
 	hChild, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "child task", Go: "c", Session: "$2-100", BossPrompts: intPtr(8), At: now.Unix()})
-	activeHID, activePrompt = "H99", 10 // boss moved on to a totally different handoff H99!
+	activeHIDs, activePrompt = []string{"H99"}, 10 // boss moved on to a totally different handoff H99!
 	stopStatus = control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "10", Since: strconv.FormatInt(now.Unix()+20, 10)}
 	liveWorkers = []control.Agent{
 		{Session: "w-untagged", Pane: "%10", State: agent.Working},
@@ -431,11 +493,11 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 		{Session: "w-tagged", Pane: "%12", State: agent.Working},
 		{Session: "w-unknown-state", Pane: "%13", State: ""},
 	}
-	workerHID = map[string]string{
-		"w-untagged":      "",
-		"w-other":         "H99",
-		"w-tagged":        hChild.ID,
-		"w-unknown-state": hChild.ID,
+	workerHIDs = map[string][]string{
+		"w-untagged":      nil,
+		"w-other":         {"H99"},
+		"w-tagged":        {hChild.ID, "H77"},
+		"w-unknown-state": {hChild.ID},
 	}
 	escPanes = nil
 	res, err = StopHandoff(c, sock, hChild.ID, "/stop", now.Add(25*time.Second))
@@ -443,19 +505,39 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 		t.Fatalf("explicitly tagged worker stop = %+v, %v", res, err)
 	}
 	if !slices.Equal(escPanes, []string{"%12"}) {
-		t.Fatalf("escPanes = %v, want ONLY tagged working child %%12 (not boss %%2 on H99, not untagged %%10, not H99 worker %%11, not unknown-state %%13)", escPanes)
+		t.Fatalf("escPanes = %v, want ONLY tagged working child %%12", escPanes)
 	}
 
-	// Case 6: boss actively executing exact active handoff (activeHID==hActive.ID && curPrompts==expectedPrompt).
-	hActive, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "active task", Go: "active", Session: "$2-100", BossPrompts: intPtr(10), At: now.Unix()})
-	activeHID, activePrompt = hActive.ID, 11
-	stopStatus = control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "11", Since: strconv.FormatInt(now.Unix()+1, 10)}
-	liveWorkers = nil
-	escPanes = nil
-	res, err = StopHandoff(c, sock, hActive.ID, "/stop", now.Add(30*time.Second))
-	if err != nil || res.CancelState != CancelConfirmed || !res.NoteSent || !slices.Equal(escPanes, []string{"%2"}) {
-		t.Fatalf("confirmed active boss stop = %+v, esc=%v, err=%v", res, escPanes, err)
+	// Case 6 (Fix #3, review-436-fixes2): multi-handoff batch delivers [hBatch1, hBatch2] together on turn 11.
+	// Stopping the EARLIER handoff hBatch1 MUST interrupt BOTH the active boss turn AND the batched child worker!
+	hBatch1, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "batched 1", Go: "b1", Session: "$2-100", BossPrompts: intPtr(10), At: now.Unix()})
+	hBatch2, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "batched 2", Go: "b2", Session: "$2-100", BossPrompts: intPtr(10), At: now.Unix()})
+	batchIDs := BatchHandoffIDs(Batch{Notes: []Note{{HandoffID: hBatch1.ID}, {HandoffID: hBatch2.ID}}})
+	if !slices.Equal(batchIDs, []string{hBatch1.ID, hBatch2.ID}) {
+		t.Fatalf("BatchHandoffIDs = %v, want [%s %s]", batchIDs, hBatch1.ID, hBatch2.ID)
 	}
+	activeHIDs, activePrompt = batchIDs, 11
+	stopStatus = control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "11", Since: strconv.FormatInt(now.Unix()+1, 10)}
+	liveWorkers = []control.Agent{{Session: "w-batch", Pane: "%14", State: agent.Working}}
+	workerHIDs = map[string][]string{"w-batch": batchIDs}
+	escPanes = nil
+	res, err = StopHandoff(c, sock, hBatch1.ID, "/stop", now.Add(30*time.Second))
+	if err != nil || res.CancelState != CancelConfirmed || !res.NoteSent || !slices.Contains(escPanes, "%2") || !slices.Contains(escPanes, "%14") {
+		t.Fatalf("earlier batched handoff stop = %+v, esc=%v, err=%v; want confirmed + boss %%2 + worker %%14", res, escPanes, err)
+	}
+
+	// Case 7 (Fix #5, review-436-fixes2): worker lookup error MUST stay retryable (CancelRequested + ErrStopDelivery),
+	// NEVER masked as CancelConfirmed even if escaping the boss succeeded!
+	hLookupErr, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "lookup fail", Go: "lf", Session: "$2-100", BossPrompts: intPtr(11), At: now.Unix()})
+	activeHIDs, activePrompt = []string{hLookupErr.ID}, 12
+	stopStatus = control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "12", Since: strconv.FormatInt(now.Unix()+2, 10)}
+	listErr = errors.New("tmux list-panes transient failure")
+	escPanes = nil
+	res, err = StopHandoff(c, sock, hLookupErr.ID, "/stop", now.Add(35*time.Second))
+	if !errors.Is(err, ErrStopDelivery) || res.CancelState != CancelRequested {
+		t.Fatalf("worker lookup failure = %+v, %v; want ErrStopDelivery + CancelRequested", res, err)
+	}
+	listErr = nil
 }
 
 // ActiveHandoffID must only return the handoff ID when @agent_prompts matches expectedPrompt.
@@ -464,22 +546,22 @@ func TestActiveHandoffIDExactPromptMatch(t *testing.T) {
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch args[len(args)-1] {
 		case "#{" + OptActiveHandoff + "}":
-			return "H42:6", nil
+			return "H41,H42:6", nil
 		case "#{@agent_prompts}":
 			return prompts, nil
 		}
 		return "", nil
 	})
-	if got := ActiveHandoffID(c, "%2"); got != "H42" {
-		t.Fatalf("ActiveHandoffID on exact prompt 6 = %q, want H42", got)
+	if got := ActiveHandoffIDs(c, "%2"); !slices.Equal(got, []string{"H41", "H42"}) {
+		t.Fatalf("ActiveHandoffIDs on exact prompt 6 = %v, want [H41 H42]", got)
 	}
 	prompts = "5"
-	if got := ActiveHandoffID(c, "%2"); got != "" {
-		t.Fatalf("ActiveHandoffID on unchanged prompt 5 = %q, want empty", got)
+	if got := ActiveHandoffIDs(c, "%2"); len(got) != 0 {
+		t.Fatalf("ActiveHandoffIDs on unchanged prompt 5 = %v, want empty", got)
 	}
 	prompts = "7"
-	if got := ActiveHandoffID(c, "%2"); got != "" {
-		t.Fatalf("ActiveHandoffID on newer prompt 7 = %q, want empty", got)
+	if got := ActiveHandoffIDs(c, "%2"); len(got) != 0 {
+		t.Fatalf("ActiveHandoffIDs on newer prompt 7 = %v, want empty", got)
 	}
 }
 
@@ -533,9 +615,9 @@ func TestStopHandoffPartialFailureAndDurablePolicy(t *testing.T) {
 	}
 
 	origSendKeys, origResolve, origList, origStartedBy, origReadStatus, origRecipient, origReadActive, origReadWorker :=
-		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoff, stopReadWorkerHandoff
+		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoffs, stopReadWorkerHandoffs
 	t.Cleanup(func() {
-		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoff, stopReadWorkerHandoff =
+		stopSendKeys, stopResolve, stopList, stopStartedBy, stopReadStatus, stopRecipient, stopReadActiveHandoffs, stopReadWorkerHandoffs =
 			origSendKeys, origResolve, origList, origStartedBy, origReadStatus, origRecipient, origReadActive, origReadWorker
 	})
 
@@ -565,8 +647,8 @@ func TestStopHandoffPartialFailureAndDurablePolicy(t *testing.T) {
 		b, err := Open(sock, "$2-100")
 		return Boss{Name: name, Box: b}, err
 	}
-	stopReadActiveHandoff = func(_ *tmux.Client, _ string) (string, int, bool) { return "H2", 4, true }
-	stopReadWorkerHandoff = func(_ *tmux.Client, _ string) string { return "" }
+	stopReadActiveHandoffs = func(_ *tmux.Client, _ string) ([]string, int, bool) { return []string{"H2"}, 4, true }
+	stopReadWorkerHandoffs = func(_ *tmux.Client, _ string) ([]string, error) { return nil, nil }
 	c := tmux.NewFake(func(args []string) (string, error) {
 		if args[0] == "display-message" && args[len(args)-1] == "#{session_id}-#{session_created}" {
 			return "$2-100", nil
@@ -616,6 +698,36 @@ func TestStopHandoffPartialFailureAndDurablePolicy(t *testing.T) {
 	}
 	if escCalls != 3 {
 		t.Errorf("escCalls = %d, want 3 (1 failed Esc + 1 failed state save + 1 clean retry)", escCalls)
+	}
+
+	// Fix #4 (review-436-fixes2): a SECOND bare request ("req-second") selecting a still-pending handoff (h3) MUST
+	// ALSO persist its own request ID on h3 so if h4 arrives later, retrying "req-second" NEVER retargets h4!
+	_, _ = s.SetRequireCards(false, "reset", "cli", now.Add(7*time.Second))
+	_ = os.RemoveAll(s.policyPath() + ".tmp")
+	h3, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "three", Go: "three", Session: "$2-100", BossPrompts: intPtr(5), At: now.Add(8 * time.Second).Unix()})
+	stopReadActiveHandoffs = func(_ *tmux.Client, _ string) ([]string, int, bool) { return []string{h3.ID}, 6, true }
+	stopReadStatus = func(_ *tmux.Client, _ string) (control.Status, error) {
+		return control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Prompts: "6", Since: strconv.FormatInt(now.Unix()+9, 10)}, nil
+	}
+	failEsc = true
+	if _, err := StopHandoffWithRequestID(c, sock, "req-first", "", "/stop", now.Add(9*time.Second)); !errors.Is(err, ErrStopDelivery) {
+		t.Fatalf("req-first on h3 err = %v, want ErrStopDelivery", err)
+	}
+	// Second bare request also selects pending h3 and fails -> MUST record "req-second" on h3!
+	if _, err := StopHandoffWithRequestID(c, sock, "req-second", "", "/stop", now.Add(10*time.Second)); !errors.Is(err, ErrStopDelivery) {
+		t.Fatalf("req-second on h3 err = %v, want ErrStopDelivery", err)
+	}
+	// Now a newer handoff h4 arrives!
+	h4, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "four", Go: "four", Session: "$2-100", BossPrompts: intPtr(7), At: now.Add(11 * time.Second).Unix()})
+	// Retry "req-second" once Escape recovers -> MUST still target h3 and NEVER touch h4!
+	failEsc = false
+	resSecond, err := StopHandoffWithRequestID(c, sock, "req-second", "", "/stop", now.Add(12*time.Second))
+	if err != nil || resSecond.Handoff.ID != h3.ID || resSecond.CancelState != CancelConfirmed {
+		t.Fatalf("retried req-second = %+v, %v; want confirmed on %s (NOT %s)", resSecond, err, h3.ID, h4.ID)
+	}
+	recent, _ := s.RecentNoCard(5)
+	if len(recent) == 0 || recent[0].ID != h4.ID || recent[0].FalseStart {
+		t.Fatalf("newer handoff %s was wrongly stopped by retried req-second: %+v", h4.ID, recent[0])
 	}
 }
 

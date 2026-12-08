@@ -1135,15 +1135,16 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	return finishNonClaudeReady(cmd, c, a, false, false, again, timeLeft(timeout, began))
 }
 
-// marker marks a new session as the worker of pane's coordinator (or --boss's), and carries the starting boss's
-// active no-card handoff ID onto the worker session so /stop <id> interrupts only workers assigned by that handoff.
+// marker marks a new session as the worker of pane's coordinator (or --boss's), and carries all active no-card
+// handoff IDs from the starting boss pane onto the worker session so /stop <id> interrupts every worker assigned by
+// that handoff (including multi-handoff inbox batches).
 func marker(c *tmux.Client, pane, boss string) func(string) error {
 	return func(session string) error {
 		if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
 			return err
 		}
-		if hid := inbox.ActiveHandoffID(c, pane); hid != "" {
-			_, _ = c.Run("set-option", "-t", tmux.SessionTarget(session), inbox.OptWorkerHandoff, hid)
+		if hids := inbox.ActiveHandoffIDs(c, pane); len(hids) > 0 {
+			_, _ = c.Run("set-option", "-t", tmux.SessionTarget(session), inbox.OptWorkerHandoff, strings.Join(hids, ","))
 		}
 		return nil
 	}

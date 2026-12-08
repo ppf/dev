@@ -224,17 +224,17 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	}
 	// The user may have started typing while the inbox was locked
 	ok, err := ready()
-	hid := BatchHandoffID(bt)
+	hids := BatchHandoffIDs(bt)
 	if ok && err == nil {
-		if hid != "" {
+		if len(hids) > 0 {
 			if curP, pok := readPanePrompts(c, a.Pane); pok {
-				MarkBossActiveHandoff(c, a.Pane, hid, curP+1)
+				MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
 			}
 		}
 		_, err = control.Prompt(c, clk, a.Pane, bt.String())
 	}
 	if !ok || err != nil {
-		if hid != "" {
+		if len(hids) > 0 {
 			ClearBossActiveHandoff(c, a.Pane)
 		}
 		err = errors.Join(err, b.Box.Restore(bt))
