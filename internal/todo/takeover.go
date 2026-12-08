@@ -437,6 +437,7 @@ func (s Store) takeOver(from Store, now time.Time) (Taken, error) {
 			src.Items[i].On = ""
 		}
 	}
+	from.stampRecordedItems(src.Items)
 	// What it moves, as its boards show it now; a move moves the file itself as stored
 	shown := src
 	shown.Items, shown.Notes = slices.Clone(src.Items), slices.Clone(src.Notes)
@@ -517,7 +518,6 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	}
 	moved := src
 	moved.Items = slices.Clone(src.Items)
-	from.stampRecordedItems(moved.Items)
 	for i := range moved.Items {
 		if moved.Items[i].Done == 0 {
 			moved.Items[i].OpenBot = nil
@@ -588,9 +588,7 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 		ids[it.ID] = next
 		next++
 	}
-	srcItems := slices.Clone(src.Items)
-	from.stampRecordedItems(srcItems)
-	for _, it := range srcItems {
+	for _, it := range src.Items {
 		old := it.ID
 		it.ID, it.PartOf, it.For = ids[it.ID], ids[it.PartOf], ids[it.For]
 		if it.Done == 0 {

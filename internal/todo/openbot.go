@@ -110,6 +110,8 @@ func (b *journalState) pruneLegacy(now time.Time) {
 }
 
 func legacyKeyDone(key string) int64 {
+	key = strings.TrimPrefix(key, "settle:")
+	key = strings.TrimPrefix(key, "user:")
 	_, rest, ok := strings.Cut(key, ":")
 	if !ok {
 		return 0
@@ -136,21 +138,21 @@ func eventIdentity(row openbot.Event, decisionSeq uint64) (string, askRef, bool)
 		if seq == 0 {
 			seq = row.Seq
 		}
-		key := fmt.Sprintf("%d:%d:%d:%s", row.Item, data.ItemDone, data.ItemAdded, data.Snapshot.Question)
+		key := fmt.Sprintf("settle:%d:%d:%d:%s", row.Item, data.ItemDone, data.ItemAdded, data.Snapshot.Question)
 		return key, askRef{Key: row.AskKey, Rev: row.Rev, Decision: seq, Project: row.Project}, true
 	case "answer":
 		var data answerData
 		if json.Unmarshal(row.Data, &data) != nil || data.ItemDone == 0 {
 			return "", askRef{}, false
 		}
-		key := fmt.Sprintf("%d:%d:%d:%s", row.Item, data.ItemDone, data.ItemAdded, data.Snapshot.Question)
+		key := fmt.Sprintf("user:%d:%d:%d:%s", row.Item, data.ItemDone, data.ItemAdded, data.Snapshot.Question)
 		return key, askRef{Key: row.AskKey, Rev: row.Rev, Project: row.Project}, true
 	case "overrule":
 		var data overruleData
 		if json.Unmarshal(row.Data, &data) != nil || data.ItemDone == 0 {
 			return "", askRef{}, false
 		}
-		key := fmt.Sprintf("%d:%d:%d:%s", row.Item, data.ItemDone, data.ItemAdded, data.Question)
+		key := fmt.Sprintf("user:%d:%d:%d:%s", row.Item, data.ItemDone, data.ItemAdded, data.Question)
 		return key, askRef{Key: row.AskKey, Rev: row.Rev, Project: row.Project}, true
 	}
 	return "", askRef{}, false
@@ -1104,6 +1106,24 @@ func legacyDecision(it Item) string {
 	return fmt.Sprintf("%d:%d:%d:%s", it.ID, it.Done, it.Added, it.Text)
 }
 
+func tickedIdentity(it Item) string {
+	if it.Decided != nil {
+		return "settle:" + legacyDecision(it)
+	}
+	return "user:" + legacyDecision(it)
+}
+
+func sameTickedAsk(a, b Item) bool {
+	return sameItem(a, b) && (a.Decided != nil) == (b.Decided != nil) && a.Answer == b.Answer
+}
+
+func boolOrder(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
 func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 	if it.OpenBot == nil {
 		it.OpenBot = newAskRef()
@@ -1276,9 +1296,16 @@ func (s Store) recentTickedAsks(f file, botLeads bool) ([]Item, error) {
 		return it.OpenBot != nil && it.OpenBot.Project != "" && it.OpenBot.Project != project
 	})
 	slices.SortFunc(all, func(a, b Item) int {
-		return cmp.Or(cmp.Compare(a.Done, b.Done), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Added, b.Added), strings.Compare(a.Text, b.Text))
+		return cmp.Or(
+			cmp.Compare(a.Done, b.Done),
+			cmp.Compare(a.ID, b.ID),
+			cmp.Compare(a.Added, b.Added),
+			strings.Compare(a.Text, b.Text),
+			cmp.Compare(boolOrder(a.Decided == nil), boolOrder(b.Decided == nil)),
+			strings.Compare(a.Answer, b.Answer),
+		)
 	})
-	return slices.CompactFunc(all, sameItem), nil
+	return slices.CompactFunc(all, sameTickedAsk), nil
 }
 
 func (c *journalCapture) lookupJournalIdentities(wantItems map[int]bool) map[string]askRef {
@@ -1315,7 +1342,7 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 	wantItems := make(map[int]bool)
 	needTally := false
 	for _, it := range items {
-		key := legacyDecision(it)
+		key := tickedIdentity(it)
 		if _, ok := c.box.Legacy[key]; ok {
 			continue
 		}
@@ -1336,13 +1363,13 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 		stillDecided = make(map[string]bool)
 		for _, item := range items {
 			if item.Decided != nil {
-				stillDecided[legacyDecision(item)] = true
+				stillDecided[tickedIdentity(item)] = true
 			}
 		}
 	}
 	claimed := make(map[uint64]bool)
 	for _, it := range need {
-		key := legacyDecision(it)
+		key := tickedIdentity(it)
 		if ref, ok := known[key]; ok {
 			if c.box.Legacy == nil {
 				c.box.Legacy = make(map[string]askRef)
@@ -1409,7 +1436,7 @@ func (s Store) stampRecordedItems(items []Item) {
 		if it.Done == 0 || it.OpenBot != nil {
 			continue
 		}
-		if ref, ok := known[legacyDecision(*it)]; ok {
+		if ref, ok := known[tickedIdentity(*it)]; ok {
 			it.OpenBot = &ref
 		}
 	}
@@ -1520,7 +1547,7 @@ func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, stillDecided
 		}
 		// Overrule removes the original decision from the list and done/, so any decision still present wasn't overruled.
 		if s.data.ItemDone != 0 {
-			settleKey := fmt.Sprintf("%d:%d:%d:%s", s.row.Item, s.data.ItemDone, s.data.ItemAdded, s.data.Snapshot.Question)
+			settleKey := fmt.Sprintf("settle:%d:%d:%d:%s", s.row.Item, s.data.ItemDone, s.data.ItemAdded, s.data.Snapshot.Question)
 			if stillDecided[settleKey] {
 				continue
 			}
@@ -1537,15 +1564,25 @@ func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, stillDecided
 		if tallyOf != "" && !matchesTallyOf(tallyOf, s.data, c.s.boss) {
 			continue
 		}
-		exactCreated := it.Created != 0 && s.data.ItemAdded == it.Created
-		bestExactCreated := found && it.Created != 0 && bestData.ItemAdded == it.Created
-		if !found ||
-			(exactCreated && !bestExactCreated) ||
-			(exactCreated == bestExactCreated && s.row.Seq > best.Seq) {
+		if !found || betterOverruleTarget(it, s.row, s.data, best, bestData) {
 			best, bestData, found = s.row, s.data, true
 		}
 	}
 	return best, bestData, found
+}
+
+func betterOverruleTarget(it Item, row openbot.Event, data decisionData, best openbot.Event, bestData decisionData) bool {
+	exactCreated := it.Created != 0 && data.ItemAdded == it.Created
+	bestExactCreated := it.Created != 0 && bestData.ItemAdded == it.Created
+	if exactCreated != bestExactCreated {
+		return exactCreated
+	}
+	sameID := row.Item == it.ID
+	bestSameID := best.Item == it.ID
+	if sameID != bestSameID {
+		return sameID
+	}
+	return row.Seq < best.Seq
 }
 
 func matchesTallyOf(of string, d decisionData, boss string) bool {
@@ -1701,10 +1738,10 @@ func (c *journalCapture) withdraw(it Item, actor, via, reason string) *askRef {
 
 func (c *journalCapture) reopen(it *Item, orig Item, via string) {
 	if orig.OpenBot == nil {
-		if legacy, ok := c.box.Legacy[legacyDecision(orig)]; ok {
+		if legacy, ok := c.box.Legacy[tickedIdentity(orig)]; ok {
 			orig.OpenBot = &legacy
 		} else if known := c.lookupJournalIdentities(map[int]bool{orig.ID: true}); len(known) != 0 {
-			if ref, ok := known[legacyDecision(orig)]; ok {
+			if ref, ok := known[tickedIdentity(orig)]; ok {
 				orig.OpenBot = &ref
 			}
 		}
@@ -1722,7 +1759,7 @@ func (c *journalCapture) reopen(it *Item, orig Item, via string) {
 		if c.box.Legacy == nil {
 			c.box.Legacy = make(map[string]askRef)
 		}
-		c.box.Legacy[legacyDecision(orig)] = *orig.OpenBot
+		c.box.Legacy[tickedIdentity(orig)] = *orig.OpenBot
 	}
 	ref := *orig.OpenBot
 	ref.Project = c.project

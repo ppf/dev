@@ -940,11 +940,14 @@ func TestRecordTakeOverBotOff(t *testing.T) {
 		name   string
 		inDone bool
 		legacy bool
+		merge  bool
 	}{
 		{name: "settlement on list"},
 		{name: "settlement in done", inDone: true},
 		{name: "settlement after legacy rewrite", legacy: true},
 		{name: "settlement in done after legacy rewrite", inDone: true, legacy: true},
+		{name: "merge aged settlement after legacy rewrite", legacy: true, merge: true},
+		{name: "merge settlement in done after legacy rewrite", inDone: true, legacy: true, merge: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, enable := botProjectFixture(t, "trial")
@@ -954,6 +957,11 @@ func TestRecordTakeOverBotOff(t *testing.T) {
 				t.Fatal(err)
 			}
 			now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+			if tc.merge {
+				if _, err := s.Add(Item{Text: "Existing target work"}, now); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if _, err := old.Add(Item{Text: "Still open?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
 				t.Fatal(err)
 			}
@@ -979,13 +987,21 @@ func TestRecordTakeOverBotOff(t *testing.T) {
 				}
 			}
 			takeAt := now.Add(doneShown + 3*time.Second)
-			if _, err := s.TakeOver(old, takeAt); err != nil {
+			taken, err := s.TakeOver(old, takeAt)
+			if err != nil {
 				t.Fatalf("bot-off takeover: %v", err)
+			}
+			if taken.Merged != tc.merge {
+				t.Fatalf("taken.Merged = %v, want %v", taken.Merged, tc.merge)
 			}
 			// Earlier rows stay intact in the old project's journal.
 			readOffRows(t, old, takeAt.Add(time.Second), "ask", "settle")
 			// Open asks go on under the new project's journal without copying already-recorded settlements.
-			if _, err := s.AnswerPick(1, "Still open?", "Yes", "", ViaPage, 0, takeAt.Add(2*time.Second)); err != nil {
+			openID := 1
+			if tc.merge {
+				openID = 2
+			}
+			if _, err := s.AnswerPick(openID, "Still open?", "Yes", "", ViaPage, 0, takeAt.Add(2*time.Second)); err != nil {
 				t.Fatalf("answer taken-over ask: %v", err)
 			}
 			rows := readOffRows(t, s, takeAt.Add(3*time.Second), "ask", "answer")
@@ -1128,6 +1144,145 @@ func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 			t.Fatalf("renumbered legacy overrule linked to wrong decision: row=%+v ov=%+v (want seq 1 key %s)",
 				rows[2], ov, origRows[0].AskKey)
 		}
+	})
+
+	t.Run("same-second double overrule preserves each settlement link", func(t *testing.T) {
+		for _, reverseOrder := range []bool{false, true} {
+			name := "item 1 then item 2"
+			if reverseOrder {
+				name = "item 2 then item 1"
+			}
+			t.Run(name, func(t *testing.T) {
+				s, enable := botProjectFixture(t, "trial")
+				enable(false)
+				t1 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+				q := Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}}
+				id1, err := s.Decide(q, "first", t1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				id2, err := s.Decide(q, "second", t1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if id1 != 1 || id2 != 2 {
+					t.Fatalf("expected ids 1, 2; got %d, %d", id1, id2)
+				}
+				origRows := readOffRows(t, s, t1, "settle", "settle")
+
+				// Simulate v0.123.0 overruling both decisions before catch-up runs.
+				ov1At, ov2At := t1.Add(2*time.Second), t1.Add(3*time.Second)
+				if reverseOrder {
+					ov1At, ov2At = t1.Add(3*time.Second), t1.Add(2*time.Second)
+				}
+				rep1 := Item{
+					ID: 1, Text: q.Text, Options: q.Options,
+					Added: ov1At.Unix(), Created: t1.Unix(), Done: ov1At.Unix(),
+					DoneBy: DoneByYou, Answer: "No",
+				}
+				rep2 := Item{
+					ID: 2, Text: q.Text, Options: q.Options,
+					Added: ov2At.Unix(), Created: t1.Unix(), Done: ov2At.Unix(),
+					DoneBy: DoneByYou, Answer: "No",
+				}
+				f, err := s.read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.OpenBot = nil
+				f.Items = []Item{rep1, rep2}
+				raw, err := json.Marshal(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var tallyFile file
+				tallyFile.note(s, rep1, TallyOverruled, TallyBoss, ov1At)
+				tallyFile.note(s, rep2, TallyOverruled, TallyBoss, ov2At)
+				if err := appendEvents(tallyFile.events); err != nil {
+					t.Fatal(err)
+				}
+
+				rows := readOffRows(t, s, t1.Add(4*time.Second), "settle", "settle", "overrule", "overrule")
+				for _, r := range rows[2:] {
+					var ov overruleData
+					if err := json.Unmarshal(r.Data, &ov); err != nil {
+						t.Fatal(err)
+					}
+					wantSeq := uint64(r.Item)
+					wantKey := origRows[r.Item-1].AskKey
+					if ov.DecisionSeq != wantSeq || ov.FormerItem != r.Item || r.AskKey != wantKey {
+						t.Fatalf("overrule for item %d swapped link: row=%+v ov=%+v (want seq %d key %s)",
+							r.Item, r, ov, wantSeq, wantKey)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("same-second renumbered overrule does not collide with surviving settlement", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "trial")
+		enable(false)
+		t1 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+		t2 := t1.Add(time.Second)
+		q := Item{Text: "Repeat check?", Options: []string{"Run (Recommended)", "Skip"}}
+		if _, err := s.Decide(q, "first", t1); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Decide(q, "second", t2); err != nil {
+			t.Fatal(err)
+		}
+		origRows := readOffRows(t, s, t2, "settle", "settle")
+
+		// Settlement #2 stays in done/ with (ID=2, Added=t2, Done=t2).
+		// Work item takes ID=1; v0.123.0 overrules #1 at the SAME second t2, producing replacement
+		// item (ID=2, Added=t2, Done=t2, Created=t1, Decided=nil, Answer="Skip").
+		f, err := s.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		surviving := f.Items[1]
+		surviving.OpenBot = nil
+		if err := s.saveDone([]Item{surviving}); err != nil {
+			t.Fatal(err)
+		}
+		rep := Item{
+			ID: 2, Text: q.Text, Options: q.Options,
+			Added: t2.Unix(), Created: t1.Unix(), Done: t2.Unix(),
+			DoneBy: DoneByYou, Answer: "Skip",
+		}
+		f.OpenBot = nil
+		f.Items = []Item{
+			{ID: 1, Text: "Work item", Added: t2.Unix()},
+			rep,
+		}
+		f.Next = 3
+		raw, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var tallyFile file
+		tallyFile.note(s, rep, TallyOverruled, TallyBoss, t2)
+		if err := appendEvents(tallyFile.events); err != nil {
+			t.Fatal(err)
+		}
+
+		rows := readOffRows(t, s, t2.Add(time.Second), "settle", "settle", "overrule")
+		var ov overruleData
+		if err := json.Unmarshal(rows[2].Data, &ov); err != nil {
+			t.Fatal(err)
+		}
+		if ov.DecisionSeq != 1 || ov.FormerItem != 1 || rows[2].AskKey != origRows[0].AskKey {
+			t.Fatalf("same-second renumbered overrule linked wrong: row=%+v ov=%+v (want seq 1 key %s)",
+				rows[2], ov, origRows[0].AskKey)
+		}
+		// Repeating read must not duplicate.
+		readOffRows(t, s, t2.Add(2*time.Second), "settle", "settle", "overrule")
 	})
 }
 

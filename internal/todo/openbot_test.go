@@ -803,24 +803,36 @@ func TestRecordTokenStripping(t *testing.T) {
 			}
 		}
 	}
-	// Also verify query-like fragments (raw and percent-encoded) keep non-secret keys while dropping secret ones.
-	for name, link := range map[string]struct {
-		raw, secret, keep string
+	// Also verify query-like fragments (raw, percent-encoded, and mixed-encoding) keep non-secret keys while dropping secret ones.
+	for name, tc := range map[string]struct {
+		raw     string
+		secrets []string
+		keep    string
 	}{
-		"raw query fragment":     {"https://example.org/pr/2?view=full#p=" + ghp + "&tab=files", ghp, "#tab=files"},
-		"encoded bare fragment":  {"https://example.org/pr/3?view=full#access_token%3Denc_secret_1", "enc_secret_1", "view=full"},
-		"encoded multi fragment": {"https://example.org/pr/4#tab%3Dfiles%26access_token%3Denc_secret_2", "enc_secret_2", "#tab=files"},
-		"mixed encoded fragment": {"https://example.org/pr/5#tab=files&access_token%3Denc_secret_3", "enc_secret_3", "#tab=files"},
+		"raw query fragment":         {"https://example.org/pr/2?view=full#p=" + ghp + "&tab=files", []string{ghp}, "#tab=files"},
+		"encoded bare fragment":      {"https://example.org/pr/3?view=full#access_token%3Denc_secret_1", []string{"enc_secret_1"}, "view=full"},
+		"encoded multi fragment":     {"https://example.org/pr/4#tab%3Dfiles%26access_token%3Denc_secret_2", []string{"enc_secret_2"}, "#tab=files"},
+		"mixed encoded fragment":     {"https://example.org/pr/5#tab=files&access_token%3Denc_secret_3", []string{"enc_secret_3"}, "#tab=files"},
+		"mixed raw+encoded fragment": {"https://example.org/pr/6#token=raw_secret&tab%3Dfiles%26access_token%3Denc_secret", []string{"raw_secret", "enc_secret"}, "#tab=files"},
+		"mixed semicolon fragment":   {"https://example.org/pr/7#token=raw_secret&tab%3Dfiles%3Baccess_token%3Denc_secret", []string{"raw_secret", "enc_secret"}, "#tab=files"},
+		"invalid escape + encoded":   {"https://example.org/pr/8#token=raw_secret&bad%ZZ%26access_token%3Denc_secret", []string{"raw_secret", "enc_secret"}, "https://example.org/pr/8"},
+		"mixed encoded query":        {"https://example.org/pr/9?token=raw_secret&tab%3Dfiles%26access_token%3Denc_secret", []string{"raw_secret", "enc_secret"}, "tab=files"},
+		"preserve benign %20":        {"https://example.org/pr/10#token=raw_secret&note=hello%20world", []string{"raw_secret"}, "#note=hello%20world"},
 	} {
 		s := snapshot(Item{
 			Text: "Frag?", Options: []string{"Yes", "No"},
-			Link:    link.raw,
-			Context: []string{"Link " + link.raw + " ok"},
-			Details: "See " + link.raw + " here",
+			Link:    tc.raw,
+			Context: []string{"Link " + tc.raw + " ok"},
+			Details: "See " + tc.raw + " here",
 		}, "open")
 		for field, got := range map[string]string{"Link": s.Link, "Context": s.Context[0], "Details": s.Details} {
-			if strings.Contains(got, link.secret) || !strings.Contains(got, link.keep) {
-				t.Errorf("%s %s = %q (must drop %q, keep %q)", name, field, got, link.secret, link.keep)
+			for _, secret := range tc.secrets {
+				if strings.Contains(got, secret) {
+					t.Errorf("%s %s = %q (leaked %q)", name, field, got, secret)
+				}
+			}
+			if !strings.Contains(got, tc.keep) {
+				t.Errorf("%s %s = %q (must keep %q)", name, field, got, tc.keep)
 			}
 		}
 	}
