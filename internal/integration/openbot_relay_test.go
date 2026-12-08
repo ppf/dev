@@ -10,7 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 )
 
@@ -116,5 +119,141 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 	if out := call(trial, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working"); strings.Contains(out, "Run it later") {
 		t.Fatalf("the note came twice: %s", out)
 	}
-	t.Log("private tmux: two projects' relays, retries, stale asks, a closed boss told once after the switch-off")
+
+	setBot(true)
+	off := ask(other, "other", "Inbox off?")
+	s.T("set-option", "-t", "=boss-other:", "@dev_boss_inbox", "off")
+	if out := call("", "", "1", "", 3, relay("other", off, "Inbox words")...); !strings.Contains(out, "its inbox off") || !strings.Contains(out, `"committed":false`) {
+		t.Fatalf("relay to a boss with its inbox off: %s", out)
+	}
+	s.T("set-option", "-u", "-t", "=boss-other:", "@dev_boss_inbox")
+	receipt := call("", "", "1", "", 0, relay("other", off, "Inbox words")...)
+	if !strings.Contains(receipt, `"delivery":"queued"`) {
+		t.Fatalf("relay with the inbox on again: %s", receipt)
+	}
+	heard := func() int {
+		t.Helper()
+		out := call(other, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working")
+		return strings.Count(out, "Inbox words") + told("boss-other", "Inbox words")
+	}
+	if n := heard(); n != 1 {
+		t.Fatalf("the boss heard the relay %d times with its inbox on again", n)
+	}
+
+	// An old dev's write drops what it doesn't know, first from the list, then from the inbox too
+	forget := func(files, key string) {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(state, "dev", files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dropped := false
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file map[string]json.RawMessage
+			if err := json.Unmarshal(data, &file); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if file[key] == nil {
+				continue
+			}
+			delete(file, key)
+			if data, err = json.Marshal(file); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, path, string(data))
+			dropped = true
+		}
+		if !dropped {
+			t.Fatalf("no %s in %v", key, paths)
+		}
+	}
+	forget("todo/*boss-other.json", "openbot")
+	check(t, "the inbox still knows the relay", call("", "", "1", "", 0, relay("other", off, "Inbox words")...), receipt)
+	forget("inbox/*.json", "relayed")
+	check(t, "neither knows the relay", call("", "", "1", "", 0, relay("other", off, "Inbox words")...),
+		strings.Replace(receipt, "queued", "unknown", 1))
+	if heard() != 0 {
+		t.Fatal("a second note after an old dev's write")
+	}
+
+	// The manager's refused relay leaves the user's pick unspent
+	ask(trial, "trial", "Unspent?")
+	asked := time.Now().Unix()
+	waitFor(t, "dialog after the ask", func() bool { return time.Now().Unix() > asked })
+	setBot(false)
+	call(manager, "1", "", "", 0, "todo", "asking", "boss-trial", "4", "--question", "Unspent?")
+	call(manager, "1", "", `{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"boss-trial #4: Unspent?"}],"answers":{"boss-trial #4: Unspent?":"Wait"}}}`, 0, "state", "working")
+	viaManager := []string{"todo", "answer", "boss-trial", "4", "Wait", "--via", "manager", "--question", "Unspent?"}
+	setBot(true)
+	call(manager, "1", "", "", 1, viaManager...)
+	setBot(false)
+	call(manager, "1", "", "", 0, viaManager...)
+
+	// A notice queued for the manager before the switch, and its mark on the ask, go with it
+	s.T("set-option", "-t", "=boss-trial:", "@dev_started_by", "manager")
+	call(trial, "1", "", "", 0, "todo", "ask", "Before the switch?", "--option", "Yes", "--option", "No")
+	call(trial, "1", "", "", 0, "todo", "add", "Send the mail", "--no-details")
+	call(manager, "1", "", "", 0, "todo", "asking", "boss-trial", "5", "--question", "Before the switch?")
+	queuedNote := func(text string) bool {
+		t.Helper()
+		out, err := exec.Command("grep", "-rlF", text, filepath.Join(state, "dev", "inbox")).Output()
+		return err == nil && len(out) != 0
+	}
+	marked := func() bool {
+		t.Helper()
+		return strings.Contains(strings.ReplaceAll(call("", "", "", "", 0, "todo", "--all", "--json"), " ", ""), `"asking":true`)
+	}
+	if !queuedNote("Before the switch? (options: ") || !marked() {
+		t.Fatal("bot off: the manager wasn't told of the ask, or its mark doesn't show")
+	}
+	setBot(true)
+	if marked() {
+		t.Fatal("the manager's mark still shows with the bot on")
+	}
+	if out := call(manager, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"go on"}`, 0, "state", "working"); strings.Contains(out, "Before the switch?") || !strings.Contains(out, "Send the mail") {
+		t.Fatalf("the manager's notes after the switch: %s", out)
+	}
+
+	// A boss above that isn't the manager hears of the answer once
+	s.T("set-option", "-t", "=boss-other:", "@dev_started_by", "boss-trial")
+	above := ask(other, "other", "Tell above?")
+	for range 2 {
+		call("", "", "1", "", 0, relay("other", above, "Above words")...)
+	}
+	heardAbove := call(trial, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working")
+	if n := strings.Count(heardAbove, "Above words") + told("boss-trial", "Above words"); n != 1 {
+		t.Fatalf("the boss above heard of the answer %d times: %s", n, heardAbove)
+	}
+
+	// The answer is in, the boss's inbox can't be written: a round of the previews delivers it, the bot off by then
+	failed := ask(other, "other", "Inbox broken?")
+	inboxes := filepath.Join(state, "dev", "inbox")
+	if err := os.Chmod(inboxes, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(inboxes, 0o700) })
+	out = call("", "", "1", "", 1, relay("other", failed, "Broken words")...)
+	if err := os.Chmod(inboxes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"committed":true`) || !strings.Contains(out, `"seq":`) || strings.Contains(out, "delivery") {
+		t.Fatalf("relay with a broken inbox: %s", out)
+	}
+	setBot(false)
+	t.Setenv("XDG_STATE_HOME", state) // Watch runs in this process
+	t.Setenv("XDG_CONFIG_HOME", config)
+	if queuedNote("Broken words") {
+		t.Fatal("the failed inbox write left the note")
+	}
+	if err := inbox.Watch(s.tmux, control.RealClock, other); err != nil {
+		t.Fatal(err)
+	}
+	if !queuedNote("Broken words") && told("boss-other", "Broken words") != 1 {
+		t.Fatal("a watch didn't deliver the committed answer")
+	}
+	t.Log("private tmux: two projects' relays, retries, stale asks, a closed boss told once after the switch-off, inbox off or broken, an old dev's write, an unspent pick, a notice from before the switch")
 }

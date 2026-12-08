@@ -83,6 +83,9 @@ func (s Store) caller() (string, error) {
 // project's asks go to OpenBot.
 func (s Store) checkType(f *file, it Item, added bool) error {
 	own := "boss:" + s.boss
+	if s.boss == ViaManager {
+		own = ViaManager
+	}
 	if it.Type != "" {
 		if err := CheckType(it.Type); err != nil {
 			return err
@@ -108,17 +111,12 @@ func (s Store) checkType(f *file, it Item, added bool) error {
 
 // asksChanged reports an open ask of old that f closes, edits or no longer has, other than by dev's own tick.
 func asksChanged(old, f file, boss string) bool {
+	items := slices.Concat(f.Items, f.dropped)
 	return slices.ContainsFunc(old.Items, func(was Item) bool {
 		if !openAsk(was, boss) {
 			return false
 		}
-		same := func(it Item) bool { return it.ID == was.ID }
-		items := f.Items
-		i := slices.IndexFunc(items, same)
-		if i < 0 {
-			items = f.dropped
-			i = slices.IndexFunc(items, same)
-		}
+		i := slices.IndexFunc(items, func(it Item) bool { return it.ID == was.ID })
 		switch {
 		case i < 0:
 			return true
@@ -126,6 +124,6 @@ func asksChanged(old, f file, boss string) bool {
 			by := items[i].DoneBy
 			return by != DoneByDev && by != DoneByUntil && by != DoneByPR
 		}
-		return !openAsk(items[i], boss) || askEdited(was, items[i])
+		return !openAsk(items[i], boss) || askEdited(was, items[i], old.Items, f.Items)
 	})
 }

@@ -799,7 +799,7 @@ func (b Box) update(f func(*state) error) error {
 			return fmt.Errorf("keeping the notes a full inbox drops: %w", err)
 		}
 	}
-	if s.BotQueued != 0 {
+	if s.BotQueued != 0 || len(s.Relayed) != 0 {
 		return writeDurableJSON(b.path, s)
 	}
 	return writeJSON(b.path, s)

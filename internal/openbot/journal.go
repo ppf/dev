@@ -176,7 +176,8 @@ func StageAfter(project string, box *Outbox, after uint64, events []Event) {
 }
 
 // Recover syncs every committed pending row, including a complete append whose
-// original sync was interrupted. Only a prefix of the next pending row is torn.
+// original sync was interrupted. An incomplete last row is cut when it is a prefix of the next
+// pending row, or when an older dev dropped the outbox it may belong to; any other is an error.
 func (j *Journal) Recover(boxes ...*Outbox) error {
 	// An older dev may have rewritten the list without its outbox checkpoint.
 	unbased := len(boxes) > 0 && boxes[0] == nil

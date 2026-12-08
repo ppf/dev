@@ -11,7 +11,6 @@ import (
 	"github.com/ppf/dev/internal/config"
 )
 
-// botProjects writes a projects.toml whose projects have bot as given.
 func botProjects(t *testing.T, projects map[string]bool) {
 	t.Helper()
 	path, err := config.DefaultPath()
@@ -158,6 +157,45 @@ func TestOpenBotTwoProjectsKeepTheirOwnAsks(t *testing.T) {
 	}
 }
 
+// dev clearing an ask's --for link as that item leaves the list is no edit: the manager's other writes pass and the
+// revision the user saw stays.
+func TestOpenBotUnlinkIsNoEdit(t *testing.T) {
+	for _, askFirst := range []bool{false, true} {
+		s, enable := botProjectFixture(t, "trial")
+		enable(true)
+		now := time.Now()
+		ask := Item{Text: "Go?", Options: []string{"Yes", "No"}}
+		items := []Item{{Text: "Work"}, ask}
+		work, id := 1, 2
+		if askFirst {
+			items, work, id = []Item{ask, {Text: "Work"}}, 2, 1
+		}
+		for _, it := range items {
+			if _, err := s.Add(it, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.ReplaceAsk(id, Item{For: work}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Done([]int{work}, now); err != nil {
+			t.Fatal(err)
+		}
+		before, err := s.BotRead(0, 100, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		later := now.Add(2 * doneShown)
+		if _, err := as(s, "manager").Add(Item{Text: "Plain"}, later); err != nil {
+			t.Fatalf("ask first %t: the manager's plain item: %v", askFirst, err)
+		}
+		after, err := s.BotRead(0, 100, later)
+		if err != nil || after.Tail != before.Tail {
+			t.Fatalf("ask first %t: rows after the unlink: %+v, %v", askFirst, after.Events[before.Tail:], err)
+		}
+	}
+}
+
 func TestOpenBotTypes(t *testing.T) {
 	s, enable := botProjectFixture(t, "trial")
 	enable(false)
@@ -178,6 +216,11 @@ func TestOpenBotTypes(t *testing.T) {
 		if !strings.Contains(string(rows[i].Data), want) {
 			t.Fatalf("baseline row %d: %s", i+1, rows[i].Data)
 		}
+	}
+	managers := s
+	managers.boss = ViaManager
+	if err := as(managers, "manager").checkType(&file{}, typed, true); err != nil {
+		t.Fatalf("the manager's type on its own list: %v", err)
 	}
 	q.Text = "New?"
 	if _, err := own.Add(q, now); err == nil || !strings.Contains(err.Error(), "--type") {

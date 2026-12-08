@@ -12,7 +12,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// AnswerBot is Answer passed on by OpenBot, with the user's exact words.
+// AnswerBot is Answer passed on by OpenBot, with the user's words on one line.
 func AnswerBot(id int, text, answer, quote string) Note {
 	n := Answer(id, text, answer)
 	n.Text = fmt.Sprintf(`%s via OpenBot ("%s"): %s`, answerPrefix(id, text), strings.Join(strings.Fields(quote), " "), answer)
