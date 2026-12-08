@@ -161,6 +161,18 @@ func TestParseBrokenEachWay(t *testing.T) {
 			name: "sibling ordered item 2. after 1. keeps list-scoped fence",
 			body: "1. pierwszy krok\n2. drugi krok:\n   ```\n   ## udawany nagłówek\n   ```",
 		},
+		{
+			name: "ordered item 2. with fence on marker line after setext heading",
+			body: "Wprowadzenie\n===\n2. ```\n   ## udawany nagłówek\n   ```",
+		},
+		{
+			name: "ordered item 2. with fence on marker line after setext dash underline",
+			body: "Wprowadzenie\n--\n2. ```\n   ## udawany nagłówek\n   ```",
+		},
+		{
+			name: "ordered item 2. with fence on marker line after H3 heading",
+			body: "Wprowadzenie.\n### Podsekcja\n2. ```\n   ## udawany nagłówek\n   ```",
+		},
 	}
 	for _, tc := range listFenceCases {
 		raw := makeValidRule("work_order", PickRecommended, "Lista z kodem", "Zdanie.", map[string]string{
@@ -182,6 +194,7 @@ func TestParseBrokenEachWay(t *testing.T) {
 		{"3) after paragraph text", "Wiersz akapitu.\n3) dalszy ciąg akapitu."},
 		{"0. after paragraph text", "Wiersz akapitu.\n0. dalszy ciąg akapitu."},
 		{"empty 1. after paragraph text", "Wiersz akapitu.\n1."},
+		{"2. after bare === paragraph without preceding text", "===\n2. dalszy ciąg akapitu."},
 	}
 	for _, tc := range paraContCases {
 		raw := makeValidRule("work_order", PickRecommended, "Ciąg akapitu", "Zdanie.", map[string]string{
@@ -193,14 +206,25 @@ func TestParseBrokenEachWay(t *testing.T) {
 		}
 	}
 
-	// Contrast: "2. " after a blank line DOES start an ordered list, so a 3-space indented H2 directly
-	// under it is inside the list and rejected.
-	orderedAfterBlank := makeValidRule("work_order", PickRecommended, "Lista od 2", "Zdanie.", map[string]string{
-		Sections[0]: "Wiersz akapitu.\n\n2. prawdziwy punkt listy.",
-	})
-	orderedAfterBlank = strings.Replace(orderedAfterBlank, "\n\n## "+Sections[1]+"\n", "\n   ## "+Sections[1]+"\n", 1)
-	if _, err := Parse([]byte(orderedAfterBlank)); err == nil || !strings.Contains(err.Error(), "not allowed inside a list") {
-		t.Fatalf("2. after blank line + 3-space H2: err = %v, want heading inside list error", err)
+	// Contrast: "2. " after a blank line, Setext heading underline, or H3 DOES start an ordered list,
+	// so a 3-space indented H2 directly under it is inside the list and rejected.
+	orderedListStarts := []struct {
+		name string
+		body string
+	}{
+		{"2. after blank line", "Wiersz akapitu.\n\n2. prawdziwy punkt listy."},
+		{"2. after setext === heading", "Wprowadzenie\n===\n2. Punkt listy"},
+		{"2. after setext - heading", "Wprowadzenie\n-\n2. Punkt listy"},
+		{"2. after H3 heading", "Wprowadzenie.\n### Podsekcja\n2. Punkt listy"},
+	}
+	for _, tc := range orderedListStarts {
+		raw := makeValidRule("work_order", PickRecommended, "Lista od 2", "Zdanie.", map[string]string{
+			Sections[0]: tc.body,
+		})
+		raw = strings.Replace(raw, "\n\n## "+Sections[1]+"\n", "\n   ## "+Sections[1]+"\n", 1)
+		if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "not allowed inside a list") {
+			t.Fatalf("%s + 3-space H2: err = %v, want heading inside list error", tc.name, err)
+		}
 	}
 
 	// Wrap all 8 H2 sections inside backtick and tilde code fences after the summary.

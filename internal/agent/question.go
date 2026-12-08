@@ -192,6 +192,7 @@ func (q Question) Ask() string {
 // or active agy dialog title and body with its file name, command, URL, or title (up to maxNeedle), ignoring how
 // the screen wraps or styles it.
 func (q Question) Shows(screen string) bool {
+	rawScreen := screen
 	screen = ansi.Strip(screen)
 	var s string
 	switch {
@@ -211,7 +212,7 @@ func (q Question) Shows(screen string) bool {
 	if q.Tool == AskUserQuestion {
 		return strings.Contains(sq, needle)
 	}
-	if title, body, ok := agyDialogParts(screen); ok {
+	if title, body, ok := agyDialogParts(rawScreen); ok {
 		if q.Description == "" {
 			return false
 		}
@@ -224,13 +225,13 @@ func (q Question) Shows(screen string) bool {
 	return strings.Contains(sq, "Doyouwant") && strings.Contains(sq, needle)
 }
 
-// agyDialogParts extracts the active agy numbered-option dialog's title and body from the bottom of an
-// ANSI-stripped screen capture; ok=false when no agy dialog is open.
+// agyDialogParts extracts the active agy numbered-option dialog's title and body from the bottom of a
+// screen capture (with or without ANSI escapes); ok=false when no agy dialog is open.
 func agyDialogParts(screen string) (title, body string, ok bool) {
 	raw := strings.Split(screen, "\n")
 	plain := make([]string, len(raw))
 	for i, l := range raw {
-		plain[i] = strings.TrimSpace(l)
+		plain[i] = strings.TrimSpace(ansi.Strip(l))
 	}
 	for len(plain) > 0 && plain[len(plain)-1] == "" {
 		plain = plain[:len(plain)-1]
@@ -300,7 +301,7 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 	if ruleIdx >= 0 {
 		return title, strings.Join(plain[ruleIdx+1:titleStart], "\n"), true
 	}
-	return title, agyClippedBody(plain, titleStart, title), true
+	return title, agyClippedBody(raw, plain, titleStart, title), true
 }
 
 func agyFooterLine(l string) bool {
@@ -325,7 +326,7 @@ func agyBodyLabel(l string) bool {
 		return false
 	}
 	for i, r := range l[:len(l)-1] {
-		if i == 0 && !unicode.IsLetter(r) {
+		if i == 0 && !unicode.IsUpper(r) {
 			return false
 		}
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
@@ -335,9 +336,60 @@ func agyBodyLabel(l string) bool {
 	return true
 }
 
+func agyLeadingSGR(s string) string {
+	s = strings.TrimLeft(s, " \t")
+	i := 0
+	for strings.HasPrefix(s[i:], "\x1b[") {
+		end := strings.IndexByte(s[i+2:], 'm')
+		if end < 0 {
+			break
+		}
+		i += 2 + end + 1
+	}
+	return s[:i]
+}
+
+func agyBoldSGR(sgr string) bool {
+	for len(sgr) > 0 {
+		if !strings.HasPrefix(sgr, "\x1b[") {
+			return false
+		}
+		end := strings.IndexByte(sgr[2:], 'm')
+		if end < 0 {
+			return false
+		}
+		params := strings.Split(sgr[2:2+end], ";")
+		for i := 0; i < len(params); i++ {
+			switch params[i] {
+			case "1":
+				return true
+			case "38", "48":
+				if i+1 < len(params) {
+					switch params[i+1] {
+					case "5":
+						i += 2
+					case "2":
+						i += 4
+					}
+				}
+			}
+		}
+		sgr = sgr[2+end+1:]
+	}
+	return false
+}
+
+func agyStyledPathContinuation(raw []string, m int) bool {
+	if m <= 0 || m >= len(raw) {
+		return false
+	}
+	cur := agyLeadingSGR(raw[m])
+	return cur != "" && !agyBoldSGR(cur) && cur == agyLeadingSGR(raw[m-1])
+}
+
 // agyClippedBody returns the active clipped agy dialog's body when its header and top rule scrolled
 // offscreen, bounded by the nearest explicit permission marker matching title.
-func agyClippedBody(plain []string, titleStart int, title string) string {
+func agyClippedBody(raw, plain []string, titleStart int, title string) string {
 	end := titleStart - 1
 	for end >= 0 && plain[end] == "" {
 		end--
@@ -370,8 +422,14 @@ func agyClippedBody(plain []string, titleStart int, title string) string {
 			if l == "" || agyRule(l) || agyDialogStop(l) {
 				break
 			}
-			if agyBodyLabel(l) && m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
-				return strings.Join(plain[m+1:end+1], "\n")
+			if agyBodyLabel(l) {
+				if m > lo && agyStyledPathContinuation(raw, m) {
+					continue
+				}
+				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+					return strings.Join(plain[m+1:end+1], "\n")
+				}
+				return ""
 			}
 		}
 	}

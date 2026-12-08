@@ -202,6 +202,15 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: "Read", File: "/tmp/example/report:", Description: "Allow access to this file?"}); !q.Shows(clippedColonPath) {
 		t.Error("clipped styled file path ending in colon not shown")
 	}
+	clippedCapColonPath := "\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/\x1b[39m\n\x1b[37mReport:\x1b[39m\n\n\x1b[1mAllow access to this file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/Report:", Description: "Allow access to this file?"}); !q.Shows(clippedCapColonPath) {
+		t.Error("clipped styled file path ending in capitalized colon not shown")
+	}
+	// An active file operation label with no visible path must not inherit an earlier stale file path.
+	activeEmptyWrite := "Read:\n/tmp/old.txt\nWrite:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/tmp/old.txt", Description: "Allow access to this file?"}); q.Shows(activeEmptyWrite) {
+		t.Error("clipped file dialog with empty Write: inherited stale /tmp/old.txt")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway

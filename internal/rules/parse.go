@@ -381,11 +381,9 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 					}
 					if ch, n, opened := parseFenceOpen(rest); opened {
 						fenceChar, fenceCount, fenceContainerIndent = ch, n, currentListIndent()
-					} else if strings.TrimSpace(rest) != "" {
-						if _, _, isH := parseATXHeading(rest); !isH {
-							if tr, ind := trimLeadingSpaces(rest, 3); ind > 3 || len(tr) == 0 || !isThematicBreak(tr) {
-								inParagraph = true
-							}
+					} else if strings.TrimSpace(rest) != "" && !isAnyATXHeading(rest) {
+						if tr, ind := trimLeadingSpaces(rest, 3); ind > 3 || len(tr) == 0 || !isThematicBreak(tr) {
+							inParagraph = true
 						}
 					}
 					break
@@ -421,6 +419,8 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 
 		if !inParagraph && leadingColumns(inner) >= 4 {
 			// Indented code block does not open a paragraph.
+		} else if isAnyATXHeading(inner) || (inParagraph && isSetextUnderline(inner)) {
+			inParagraph = false
 		} else if tr, ind := trimLeadingSpaces(inner, 3); ind <= 3 && len(tr) > 0 && isThematicBreak(tr) {
 			inParagraph = false
 		} else {
@@ -659,6 +659,47 @@ func isFenceClose(line string, char byte, minCount int) bool {
 		return false
 	}
 	return strings.Trim(trimmed[n:], " \t") == ""
+}
+
+// isSetextUnderline reports a CommonMark setext heading underline (0-3 leading spaces,
+// one or more '=' or '-' characters, optional trailing spaces or tabs).
+func isSetextUnderline(line string) bool {
+	trimmed, indent := trimLeadingSpaces(line, 3)
+	if indent > 3 || len(trimmed) == 0 {
+		return false
+	}
+	ch := trimmed[0]
+	if ch != '=' && ch != '-' {
+		return false
+	}
+	i := 0
+	for i < len(trimmed) && trimmed[i] == ch {
+		i++
+	}
+	for i < len(trimmed) {
+		if trimmed[i] != ' ' && trimmed[i] != '\t' {
+			return false
+		}
+		i++
+	}
+	return true
+}
+
+// isAnyATXHeading reports any CommonMark ATX heading (levels 1-6, 0-3 leading spaces).
+func isAnyATXHeading(line string) bool {
+	trimmed, indent := trimLeadingSpaces(line, 3)
+	if indent > 3 || !strings.HasPrefix(trimmed, "#") {
+		return false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '#' {
+		n++
+	}
+	if n < 1 || n > 6 {
+		return false
+	}
+	rest := trimmed[n:]
+	return rest == "" || rest[0] == ' ' || rest[0] == '\t'
 }
 
 // parseATXHeading detects CommonMark ATX H1 or H2 headings (0-3 leading spaces).

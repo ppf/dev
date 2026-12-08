@@ -120,6 +120,23 @@ func TestAgyPermissionBlindNoteSaysTextNotVisible(t *testing.T) {
 			wantSub: "dev-agy-w1 needs a decision: allow dialog: Allow access to this file? (command/file text not visible; read the pane)",
 		},
 		{
+			name: "clipped active Write label without path keeps blind warning and drops stale Read path",
+			capture: strings.Join([]string{
+				"Read:",
+				"/tmp/old.txt",
+				"Write:",
+				"",
+				"Allow access to this file?",
+				"> 1. Yes, allow access",
+				"  2. No, deny access",
+				"",
+				"  ↑/↓ Navigate",
+				"esc to cancel",
+			}, "\n") + "\n",
+			wantSub:  "dev-agy-w1 needs a decision: allow dialog: Allow access to this file? (command/file text not visible; read the pane)",
+			wantNone: "/tmp/old.txt",
+		},
+		{
 			name: "unclipped command dialog without visible body keeps blind warning through asked",
 			capture: strings.Join([]string{
 				"Command",
