@@ -101,6 +101,27 @@ code, pre { font-family: var(--f-mono); }
 }
 .sb-brand { display: flex; align-items: center; gap: 8px; font: 650 15px/1 var(--f-head); }
 .brand-mark { color: var(--ink2); font-size: 13px; }
+.test-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #f5b82e;
+  color: #1b1400;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.test-banner {
+  flex: none;
+  background: #f5b82e;
+  color: #1b1400;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: .02em;
+  padding: 6px 16px;
+  border-bottom: 1px solid rgba(0, 0, 0, .14);
+}
 .sb-head-actions { display: flex; align-items: center; gap: 6px; }
 .sb-icon-link {
   font-size: 12px;

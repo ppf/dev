@@ -188,6 +188,12 @@ function jumpToCard(id) {
 
 function renderHeader() {
   const st = ui.managerState;
+  const isTest = !!(st?.test_mode || ui.board?.test_mode);
+  const tb = byId('test-banner');
+  if (tb) tb.hidden = !isTest;
+  const badge = byId('test-badge');
+  if (badge) badge.hidden = !isTest;
+  document.title = isTest ? '[TEST] Manager — dev' : 'Manager — dev';
   const pill = byId('state-pill');
   const mode = st?.running ? (st.state || 'idle') : 'offline';
   pill.textContent = mode.replace(/_/g, ' ');
