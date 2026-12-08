@@ -176,6 +176,19 @@ func TestOpenBotConcurrentMessagesReuseReceipt(t *testing.T) {
 	}
 }
 
+func TestOpenBotBatchScopesMessageHints(t *testing.T) {
+	bot := Msg{ID: "m1", From: OpenBotPeer, Text: "OpenBot note"}.note()
+	peer := Msg{ID: "m2", From: "boss-other", Text: "Ordinary note"}.note()
+	onlyBot := (Batch{Notes: []Note{bot}}).String()
+	if strings.Contains(onlyBot, messageHint) || !strings.Contains(onlyBot, "--json --request-id") {
+		t.Fatalf("bot-only hint: %s", onlyBot)
+	}
+	mixed := (Batch{Notes: []Note{bot, peer}}).String()
+	if !strings.Contains(mixed, messageHint) || !strings.Contains(mixed, "follow the OpenBot rule and replies require --json --request-id") {
+		t.Fatalf("mixed hint: %s", mixed)
+	}
+}
+
 func TestOpenBotRecoversLegacyMessageStore(t *testing.T) {
 	for _, want := range []string{"queued", "unknown"} {
 		t.Run(want, func(t *testing.T) {

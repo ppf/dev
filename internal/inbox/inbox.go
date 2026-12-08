@@ -542,10 +542,14 @@ func (bt Batch) String() string {
 		}
 		fmt.Fprintf(&b, "\n(%d older update(s) dropped%s: run dev agent list --mine and dev agent messages)", bt.Dropped, kept)
 	}
+	hasBot := slices.ContainsFunc(bt.Notes, botNote)
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Message && !botNote(n) }) {
 		b.WriteString("\n" + messageHint)
+		if hasBot {
+			b.WriteString("\n(Messages from bot:openbot-manager follow the OpenBot rule and replies require --json --request-id.)")
+		}
 	}
-	if slices.ContainsFunc(bt.Notes, botNote) {
+	if hasBot {
 		b.WriteString("\n(" + skill.OpenBotMessageRule + ` Reply with dev agent reply <id> "text" --json --request-id <id>; --more keeps the thread open.)`)
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Answered }) {
