@@ -198,7 +198,6 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	return err
 }
 
-// handOnAsk reports an ask worded as a hand-on question (inbox.IsHandOn).
 func handOnAsk(it todo.Item) bool {
 	labels := make([]string, len(it.Options))
 	for i, o := range it.Options {

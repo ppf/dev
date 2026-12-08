@@ -238,10 +238,11 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	user("todo", "answer", "boss-trial", "12", "Yes", "--question", "CLI reopen?")
 	user("todo", "reopen", "boss-trial", "12", "--question", "CLI reopen?")
 	boss("todo", "ask", "CLI overrule?", "--type", "other", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Agreed")
-	user("todo", "overrule", "boss-trial", "13", "No", "--question", "CLI overrule?")
+	user("todo", "overrule", "boss-trial", "13", "No", "--question", "CLI overrule?", "--why", "Not this week")
 	rows, next = read("--after", "15")
 	if len(rows) != 5 || next != 20 || rows[2].Type != "ask_changed" || rows[2].Actor != "user" ||
-		rows[2].Via != "cli" || rows[4].Type != "overrule" || rows[4].Via != "cli" {
+		rows[2].Via != "cli" || rows[4].Type != "overrule" || rows[4].Via != "cli" ||
+		!strings.Contains(string(rows[4].Data), `"reason":"Not this week"`) {
 		t.Fatalf("CLI reopen or overrule missing: %+v, next %d", rows, next)
 	}
 

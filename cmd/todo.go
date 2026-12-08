@@ -701,7 +701,8 @@ receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)"
 user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
 instead. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
-answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered").
+answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
+but not the manager in a project with bot = true.
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
 its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
 reversible and inside what the user agreed), never a hand-on question. The answer names that option as the manager
@@ -1285,12 +1286,15 @@ func printAll(out, stderr io.Writer, c *tmux.Client, asJSON bool) error {
 // withoutBotAsks is lists for the manager without the open asks of projects whose asks go to OpenBot, a list left
 // with nothing gone; for anyone else lists as they are.
 func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" || !agent.InAgent() {
+		return lists, nil
+	}
 	on := make([]bool, len(lists))
 	for i, bl := range lists {
 		on[i] = todo.BotOn(bl.Boss)
 	}
-	pane := os.Getenv("TMUX_PANE")
-	if !slices.Contains(on, true) || pane == "" || !agent.InAgent() {
+	if !slices.Contains(on, true) {
 		return lists, nil
 	}
 	self, ok, err := inbox.Coordinator(c, pane)

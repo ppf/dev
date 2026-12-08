@@ -26,11 +26,13 @@ type Relay struct {
 }
 
 // RelayReceipt is a committed relay: its journal row, and ID, its stable key. Known is false for one whose delivery
-// state an older dev dropped from the list; Waits reports its boss not told yet.
+// state an older dev dropped from the list; Waits reports its boss not told yet. Item is the ask as this call ticked it,
+// zero for a repeat.
 type RelayReceipt struct {
 	ID           string
 	Seq          uint64
 	Known, Waits bool
+	Item         Item
 }
 
 // RelayNote is a committed relay its boss wasn't told of yet. Box is the inbox a delivery chose, "" before one did.
@@ -84,9 +86,6 @@ func (s Store) RelayBot(in Relay, handOn func(Item) bool, ready func() error, no
 		if err != nil {
 			return err
 		}
-		if err := s.refuseMoved(old); err != nil {
-			return err
-		}
 		seq, err := s.relayed(j, in)
 		if err != nil {
 			return err
@@ -95,8 +94,11 @@ func (s Store) RelayBot(in Relay, handOn func(Item) bool, ready func() error, no
 		if seq != 0 {
 			*committed = true
 			was, known := old.OpenBot.Relays[id]
-			r = RelayReceipt{id, seq, known, was.Note != nil}
+			r = RelayReceipt{ID: id, Seq: seq, Known: known, Waits: was.Note != nil}
 			return nil
+		}
+		if err := s.refuseMoved(old); err != nil {
+			return err
 		}
 		f, err := s.read()
 		if err != nil {
@@ -105,6 +107,9 @@ func (s Store) RelayBot(in Relay, handOn func(Item) bool, ready func() error, no
 		f.prune(now, s.boss)
 		p, err := s.relayAsk(&f, in, handOn)
 		if err != nil {
+			return Refused{err}
+		}
+		if err := p.droppedPick(in.Pick); err != nil {
 			return Refused{err}
 		}
 		answer, err := Pick(p.Options, in.Pick)
@@ -128,13 +133,12 @@ func (s Store) RelayBot(in Relay, handOn func(Item) bool, ready func() error, no
 			return err
 		}
 		*committed = true
-		r = RelayReceipt{id, f.OpenBot.Relays[id].Seq, true, true}
+		r = RelayReceipt{id, f.OpenBot.Relays[id].Seq, true, true, *p}
 		return nil
 	})
 	return r, committed, errors.Join(err, unpublished)
 }
 
-// relayAsk is the open ask in answers.
 func (s Store) relayAsk(f *file, in Relay, handOn func(Item) bool) (*Item, error) {
 	i := slices.IndexFunc(f.Items, func(it Item) bool { return it.OpenBot != nil && it.OpenBot.Key == in.Key })
 	if i < 0 || f.Items[i].OpenBot.Rev != in.Rev || !openAsk(f.Items[i], s.boss) {

@@ -243,7 +243,7 @@ func TestOpenBotRelayDeliveryFaults(t *testing.T) {
 			reopened := Boss{Name: r.boss.Name, Box: Box{path: filepath.Join(filepath.Dir(r.boss.Box.path), "reopened.json")}}
 			got, _, err = r.relay(r.list, in)
 			mustBotTest(t, err)
-			if got.Seq != 2 || !got.Known {
+			if got.Seq != 2 || !got.Known || !got.Waits {
 				t.Fatalf("retry: %+v", got)
 			}
 			mustBotTest(t, reopened.DeliverRelays(r.list, r.now))
@@ -252,6 +252,73 @@ func TestOpenBotRelayDeliveryFaults(t *testing.T) {
 				t.Fatalf("%d notes", n)
 			}
 		})
+	}
+}
+
+// A list whose rename showed but whose directory sync failed may hold the answer.
+func TestOpenBotRelayUncertainCommit(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Synced?")
+	_, committed, err := r.relay(r.list.WithFault(func(at string) error {
+		if at == "list" {
+			return openbot.Renamed{}
+		}
+		return nil
+	}), in)
+	if committed != nil || !errors.As(err, new(openbot.Renamed)) {
+		t.Fatalf("uncertain commit: %v, %v", committed, err)
+	}
+}
+
+func TestOpenBotRelayAgainAfterReopen(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Twice?")
+	_, _, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+	_, err = r.list.Reopen(1, "Twice?", r.now)
+	mustBotTest(t, err)
+	in.Rev, in.Pick, in.Quote = r.last(r.list).Rev, "Only the fast ones | today", "The fast ones"
+	for range 2 {
+		_, _, err = r.relay(r.list, in)
+		mustBotTest(t, err)
+		mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+	}
+	if got := r.notes(r.boss); len(got) != 2 || !strings.HasSuffix(got[1], `via OpenBot ("The fast ones"): Only the fast ones | today`) {
+		t.Fatalf("notes of both answers: %q", got)
+	}
+}
+
+func TestOpenBotRelayRefusesDroppedOption(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Which?")
+	_, err := r.list.ReplaceAsk(1, todo.Item{Options: []string{"Wait", "Stop"}}, r.now)
+	mustBotTest(t, err)
+	in.Rev = r.last(r.list).Rev
+	if _, committed, err := r.relay(r.list, in); !errors.As(err, new(todo.Refused)) || !strings.Contains(err.Error(), "changed or removed") || *committed {
+		t.Fatalf("a removed option: %v, %v", committed, err)
+	}
+}
+
+// The bot asking again for a lost receipt gets it, also when another boss took the list over meanwhile.
+func TestOpenBotRelayReceiptAfterTakeOver(t *testing.T) {
+	r := newRelayTest(t)
+	in, open := r.ask(r.list, "Moved?"), r.ask(r.list, "Still open?")
+	_, _, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	r.setBot(false)
+	taker, err := todo.BotStore("off", botTestSocket)
+	mustBotTest(t, err)
+	_, err = taker.TakeOver(r.list, r.now.Add(time.Second))
+	mustBotTest(t, err)
+	r.setBot(true)
+	got, committed, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	if committed == nil || !*committed || got.Seq != 3 {
+		t.Fatalf("receipt after the take-over: %+v, %v", got, committed)
+	}
+	if _, committed, err := r.relay(r.list, open); !errors.As(err, new(todo.Refused)) || *committed {
+		t.Fatalf("a new relay to a moved list: %v, %v", committed, err)
 	}
 }
 
@@ -313,6 +380,7 @@ func TestOpenBotRelayAfterLegacyListWrite(t *testing.T) {
 	in := r.ask(r.list, "Old dev?")
 	_, _, err := r.relay(r.list, in)
 	mustBotTest(t, err)
+	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
 	state, err := config.StateDir()
 	mustBotTest(t, err)
 	lists, err := filepath.Glob(filepath.Join(state, "todo", "*boss-trial.json"))
@@ -331,8 +399,8 @@ func TestOpenBotRelayAfterLegacyListWrite(t *testing.T) {
 		t.Fatalf("rebuilt receipt: %+v", got)
 	}
 	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
-	if got := r.notes(r.boss); len(got) != 0 {
-		t.Fatalf("a second note: %q", got)
+	if got := r.notes(r.boss); len(got) != 1 {
+		t.Fatalf("want the one note from before the old write: %q", got)
 	}
 	in.Quote = "Other words"
 	if _, _, err := r.relay(r.list, in); !errors.As(err, new(todo.Refused)) {

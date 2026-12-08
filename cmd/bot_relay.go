@@ -45,7 +45,7 @@ func newBotRelayCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return botFailure(cmd, 2, err) })
 	cmd.Flags().StringVar(&in.Key, "ask", "", "the ask's key (ask_key in its event)")
 	cmd.Flags().Uint64Var(&in.Rev, "rev", 0, "the revision the user answered")
-	cmd.Flags().StringVar(&in.Pick, "pick", "", "the option's label, or the user's own answer")
+	cmd.Flags().StringVar(&in.Pick, "pick", "", "the option's label or number, or the user's own answer")
 	cmd.Flags().StringVar(&in.Quote, "quote", "", "the user's exact words (- reads stdin)")
 	cmd.Flags().StringVar(&in.Why, "why", "", "the user's reason, only if they gave one")
 	return cmd
@@ -119,6 +119,10 @@ func runBotRelay(cmd *cobra.Command, project string, in todo.Relay) error {
 		}
 		if deliveryErr := inbox.Deliver(c, control.RealClock, live); deliveryErr != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), "OpenBot inbox delivery:", deliveryErr)
+		}
+		if r.Item.ID != 0 {
+			note := inbox.AnswerBot(r.Item.ID, r.Item.Text, r.Item.Answer, in.Quote)
+			tellAbove(c, tmux.SessionTarget(live.Name), r.Item, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev bot: "+s) })
 		}
 	}
 	if err != nil {

@@ -367,7 +367,8 @@ func (s Store) logJournal(message string, err error) {
 }
 
 func (s Store) withJournal(project string, f file, create bool, fn func(*openbot.Journal) error) error {
-	// List lock, then journal lock. Inbox delivery runs after both are released.
+	// List lock, then journal lock. Inbox delivery runs after both are released, but for DeliverRelays, which takes
+	// the inbox lock under the list lock: never the other way round.
 	return openbot.WithJournal(filepath.Dir(filepath.Dir(s.path)), project, filepath.Base(s.path), f.OpenBot != nil && !f.OpenBot.Unbased, create, fn)
 }
 
@@ -894,7 +895,7 @@ func (c *journalCapture) changes(before file, after *file) error {
 			}
 		case isOpen && !wasOpen:
 			c.introduce(it, actor, via)
-		case wasOpen && askEdited(old, *it):
+		case wasOpen && askEdited(old, *it, before.Items, after.Items):
 			it.OpenBot = c.advance(old.OpenBot)
 			c.add("ask_changed", actor, via, *it, c.now, snapshot(*it, "open"))
 		}
@@ -939,7 +940,11 @@ func hasItem(items []Item, want Item) bool {
 	return slices.ContainsFunc(items, func(it Item) bool { return sameItem(it, want) })
 }
 
-func askEdited(a, b Item) bool {
+// askEdited reports ask a of before edited to b of after. Its link cleared as the item it is for left (unlinkGone) is no edit.
+func askEdited(a, b Item, before, after []Item) bool {
+	if i := slices.IndexFunc(before, func(it Item) bool { return it.ID == a.For }); b.For == 0 && (i < 0 || !hasItem(after, before[i])) {
+		a.For = 0
+	}
 	if a.For != b.For || a.On != b.On || a.ClearOffer != b.ClearOffer ||
 		!reflect.DeepEqual(snapshot(a, "open"), snapshot(b, "open")) {
 		return true
