@@ -314,32 +314,73 @@ func TestOwnedScratchDirReplacementSafety(t *testing.T) {
 		}
 	})
 
-	t.Run("restrictive umasks normalize to 0700 without leaking", func(t *testing.T) {
+	t.Run("restrictive umasks normalize root and subdirs to 0700 without leaking", func(t *testing.T) {
 		for _, mask := range []int{0o020, 0o200, 0o222} {
 			old := syscall.Umask(mask)
 			d, err := createOwnedScratchDir(resolvedParent, home, "", "")
+			var initErr, stateWriteErr error
+			if err == nil {
+				initErr = d.initSubdirs()
+				if initErr == nil {
+					// Keep the restrictive umask active while verifying state/dev creation works.
+					stateWriteErr = os.Mkdir(filepath.Join(d.path, "state", "dev"), 0o700)
+				}
+			}
 			syscall.Umask(old)
 			if err != nil {
 				t.Fatalf("createOwnedScratchDir under umask %04o: %v", mask, err)
 			}
-			fi, err := os.Stat(d.path)
-			if err != nil {
+			if initErr != nil {
 				d.Cleanup()
-				t.Fatalf("stat under umask %04o: %v", mask, err)
+				t.Fatalf("initSubdirs under umask %04o: %v", mask, initErr)
 			}
-			if got := fi.Mode().Perm(); got != 0o700 {
+			if stateWriteErr != nil {
 				d.Cleanup()
-				t.Fatalf("mode under umask %04o = %04o, want 0700", mask, got)
+				t.Fatalf("mkdir state/dev under umask %04o: %v", mask, stateWriteErr)
 			}
-			if err := os.Mkdir(filepath.Join(d.path, "sub"), 0o700); err != nil {
-				d.Cleanup()
-				t.Fatalf("mkdir inside normalized scratch dir under umask %04o: %v", mask, err)
+			for _, rel := range []string{"", "home", "state", "config", "resurrect", filepath.Join("home", ".codex"), filepath.Join("home", ".claude")} {
+				p := filepath.Join(d.path, rel)
+				fi, err := os.Stat(p)
+				if err != nil {
+					d.Cleanup()
+					t.Fatalf("stat %s under umask %04o: %v", p, mask, err)
+				}
+				if got := fi.Mode().Perm(); got != 0o700 {
+					d.Cleanup()
+					t.Fatalf("mode %s under umask %04o = %04o, want 0700", p, mask, got)
+				}
 			}
 			d.Cleanup()
 			if _, err := os.Stat(d.path); !os.IsNotExist(err) {
 				t.Fatalf("scratch dir leaked under umask %04o (err=%v)", mask, err)
 			}
 		}
+	})
+
+	t.Run("empty-only rollback removes empty root and preserves non-empty root", func(t *testing.T) {
+		emptyDir, err := createOwnedScratchDir(resolvedParent, home, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		emptyDir.removeEmptyOnly()
+		if _, err := os.Stat(emptyDir.path); !os.IsNotExist(err) {
+			t.Fatalf("empty root %s was not removed by removeEmptyOnly (err=%v)", emptyDir.path, err)
+		}
+
+		nonEmpty, err := createOwnedScratchDir(resolvedParent, home, "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		keep := filepath.Join(nonEmpty.path, "keep.txt")
+		if err := os.WriteFile(keep, []byte("survive"), 0o600); err != nil {
+			nonEmpty.Cleanup()
+			t.Fatal(err)
+		}
+		nonEmpty.removeEmptyOnly()
+		if got, err := os.ReadFile(keep); err != nil || string(got) != "survive" {
+			t.Fatalf("removeEmptyOnly deleted non-empty content: %q err=%v", got, err)
+		}
+		_ = os.RemoveAll(nonEmpty.path)
 	})
 }
 

@@ -74,28 +74,11 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	}
 	defer scratch.Cleanup()
 
-	root := scratch.path
-	for _, sub := range []string{"home", "state", "config", "resurrect"} {
-		if err := unix.Mkdirat(scratch.rootFD, sub, 0o700); err != nil {
-			return fmt.Errorf("create %s: %w", sub, err)
-		}
+	if err := scratch.initSubdirs(); err != nil {
+		return err
 	}
-	homeFD, err := unix.Openat(scratch.rootFD, "home", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return fmt.Errorf("open home: %w", err)
-	}
-	if err := unix.Fchmod(homeFD, 0o700); err != nil {
-		_ = unix.Close(homeFD)
-		return fmt.Errorf("chmod home: %w", err)
-	}
-	for _, sub := range []string{".codex", ".claude"} {
-		if err := unix.Mkdirat(homeFD, sub, 0o700); err != nil {
-			_ = unix.Close(homeFD)
-			return fmt.Errorf("create home/%s: %w", sub, err)
-		}
-	}
-	_ = unix.Close(homeFD)
 
+	root := scratch.path
 	homeDir := filepath.Join(root, "home")
 	stateDir := filepath.Join(root, "state")
 	configDir := filepath.Join(root, "config")
@@ -347,15 +330,60 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 	}
 	// Normalize to 0700 via rootFD so restrictive caller umasks (e.g. 0200/0222) do not break subdir creation.
 	if err := unix.Fchmod(rootFD, 0o700); err != nil {
-		d.Cleanup()
+		d.removeEmptyOnly()
 		return nil, fmt.Errorf("chmod test directory: %w", err)
 	}
 	return d, nil
 }
 
-// Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW),
-// then removes the empty directory entry from parentFD while rootFD remains open to pin the inode.
-func (d *ownedScratchDir) Cleanup() {
+// initSubdirs creates every scratch subdirectory via open directory descriptors and normalizes each to 0700
+// so state/config/home writes still work under restrictive caller umasks (e.g. 0200/0222).
+func (d *ownedScratchDir) initSubdirs() error {
+	var homeFD int = -1
+	defer func() {
+		if homeFD >= 0 {
+			_ = unix.Close(homeFD)
+		}
+	}()
+	for _, sub := range []string{"home", "state", "config", "resurrect"} {
+		fd, err := mkdirNormalized0700(d.rootFD, sub)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", sub, err)
+		}
+		if sub == "home" {
+			homeFD = fd
+		} else {
+			_ = unix.Close(fd)
+		}
+	}
+	for _, sub := range []string{".codex", ".claude"} {
+		fd, err := mkdirNormalized0700(homeFD, sub)
+		if err != nil {
+			return fmt.Errorf("create home/%s: %w", sub, err)
+		}
+		_ = unix.Close(fd)
+	}
+	return nil
+}
+
+func mkdirNormalized0700(parentFD int, name string) (int, error) {
+	if err := unix.Mkdirat(parentFD, name, 0o700); err != nil {
+		return -1, err
+	}
+	fd, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, err
+	}
+	if err := unix.Fchmod(fd, 0o700); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+// removeEmptyOnly removes the outer directory entry only if it is still our empty directory inode,
+// without recursing into any contents, while keeping rootFD open to pin the inode.
+func (d *ownedScratchDir) removeEmptyOnly() {
 	if d == nil {
 		return
 	}
@@ -369,9 +397,6 @@ func (d *ownedScratchDir) Cleanup() {
 			d.parentFD = -1
 		}
 	}()
-	if d.rootFD >= 0 {
-		removeDirContentsFD(d.rootFD)
-	}
 	if d.rootFD >= 0 && d.parentFD >= 0 {
 		var dotdot unix.Stat_t
 		if err := unix.Fstatat(d.rootFD, "..", &dotdot, 0); err == nil &&
@@ -385,6 +410,18 @@ func (d *ownedScratchDir) Cleanup() {
 			}
 		}
 	}
+}
+
+// Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW),
+// then removes the empty directory entry from parentFD while rootFD remains open to pin the inode.
+func (d *ownedScratchDir) Cleanup() {
+	if d == nil {
+		return
+	}
+	if d.rootFD >= 0 {
+		removeDirContentsFD(d.rootFD)
+	}
+	d.removeEmptyOnly()
 }
 
 func isEmptyFD(dirFD int) (bool, error) {
