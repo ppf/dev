@@ -3,6 +3,7 @@ package kanban
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -51,8 +52,8 @@ func (f *fakeActs) acts() itemview.Actions {
 			f.answered = append(f.answered, fmt.Sprintf("%s#%d=%s", boss, id, answer))
 			return "answered " + boss, nil
 		},
-		HandOn: func(boss string, id int, _, answer string, rev int, _ string) (string, error) {
-			f.answered = append(f.answered, fmt.Sprintf("%s#%d=%s rev %d", boss, id, todo.Split(answer).Label, rev))
+		HandOn: func(boss string, id int, _, answer string, expect todo.HandOnExpect) (string, error) {
+			f.answered = append(f.answered, fmt.Sprintf("%s#%d=%s rev %d", boss, id, todo.Split(answer).Label, expect.Revision))
 			return "handed on", nil
 		},
 		Tick: func(boss string, id int, _ string) (string, error) {
@@ -1108,6 +1109,11 @@ func TestProjectGroupsOrderAndGone(t *testing.T) {
 
 // A hand-on card opened from the board is handed on once its whole brief was on screen, also after a resize.
 func TestItemViewHandOn(t *testing.T) {
+	fout, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fout.Close() }()
 	for _, c := range []struct {
 		lines  int
 		size   *tea.WindowSizeMsg
@@ -1121,11 +1127,21 @@ func TestItemViewHandOn(t *testing.T) {
 		if c.size != nil {
 			m = step(t, m, *c.size)
 		}
+		draw := func() {
+			out := itemview.FrameOutput{File: fout, Drawn: func(msg tea.Msg) { m = step(t, m, msg) }}
+			if _, err := out.Write([]byte(m.View())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		draw()
 		if c.unread {
 			if m = keys(t, m, "1"); len(f.answered) != 0 || !strings.Contains(plain(m), "Read the whole brief first") {
 				t.Fatalf("❌ unread: answered %v\n%s", f.answered, plain(m))
 			}
-			m = keys(t, m, " ", " ", " ")
+			for range 3 {
+				m = keys(t, m, " ")
+				draw()
+			}
 		}
 		if !strings.Contains(plain(m), "the end") {
 			t.Fatalf("❌ the brief's end not shown:\n%s", plain(m))

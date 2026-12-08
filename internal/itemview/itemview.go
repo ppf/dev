@@ -46,7 +46,8 @@ type Item struct {
 // and doing (their output, or why not), the browser, a switch of the client to a session.
 type Actions struct {
 	Answer   func(boss string, id int, question, answer string) (string, error)
-	HandOn   func(boss string, id int, question, answer string, rev int, sha string) (string, error) // Answer of a hand-on card, for the brief shown
+	HandOn   func(boss string, id int, question, answer string, expect todo.HandOnExpect) (string, error)
+	Reload   func(boss string, id int) (Item, error)
 	Tick     func(boss string, id int, text string) (string, error)
 	Start    func(boss string, id int, text string) (string, error)
 	Reopen   func(boss string, id int, text string) (string, error)
@@ -82,12 +83,14 @@ type Model struct {
 	scroll      int  // a hand-on card's first body row on screen
 	read        int  // its body rows on screen so far, from the first
 	allRead     bool // all of them were
+	layout      uint64
 }
 
 // doneMsg is an action's outcome.
 type doneMsg struct {
-	out string
-	err error
+	out   string
+	err   error
+	fresh *Item
 }
 
 // New is the view of it; managerRuns offers Start on a closed boss's own item, which the manager then takes.
@@ -233,15 +236,15 @@ func (m Model) startTo() string {
 
 // Update takes a key, or an action's outcome.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
-	m, cmd := m.update(msg)
-	return m.look(timeNow()), cmd
-}
-
-func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case briefFrame:
+		return m.readFrame(msg), nil
 	case doneMsg:
 		m.busy = ""
 		if msg.err != nil {
+			if msg.fresh != nil {
+				m = New(*msg.fresh, m.acts, m.managerRuns).Resize(m.w, m.h)
+			}
 			m.msg = "❌ " + strings.Join(strings.Fields(msg.err.Error()), " ")
 			// I'm on it's field closes: a failure may have marked it anyway (its boss not told), which esc and the
 			// board's next read show
@@ -431,7 +434,10 @@ const minWidth = 20
 // go first, then the facts, then the list's lines farthest from the selection; the border, title and keys stay. A
 // hand-on card's body scrolls instead, its facts cut first.
 func (m Model) View(w, h int, now time.Time) string {
-	rows, _, _ := m.render(w, h, now)
+	rows, _, s := m.render(w, h, now)
+	if len(rows) > 0 && m.layout != 0 && s.from <= m.read && s.to > m.read {
+		rows[0] = briefFrame{m.layout, s}.mark() + rows[0]
+	}
 	return strings.Join(rows, "\n")
 }
 
@@ -783,8 +789,7 @@ func (m Model) Click(x, y, w, h int, now time.Time) (Model, tea.Cmd) {
 		m.typing = ""
 	}
 	m.sel = at[y]
-	m, cmd := m.key("enter")
-	return m.look(now), cmd
+	return m.key("enter")
 }
 
 // Height is how many rows View takes uncut at width w.

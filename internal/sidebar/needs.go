@@ -363,9 +363,13 @@ func AnswerNeed(boss string, id int, question, option string) (string, error) {
 	return strings.TrimSpace(out + " " + warning), err
 }
 
-// AnswerHandOn is AnswerNeed of a hand-on ask, only while its brief is still revision rev with hash sha, as shown.
-func AnswerHandOn(boss string, id int, question, option string, rev int, sha string) (string, error) {
-	out, warning, err := runTodo(answerTimeout, "answer", "--question="+question, "--hand-on-rev="+strconv.Itoa(rev), "--hand-on-sha="+sha, "--", boss, strconv.Itoa(id), option)
+// AnswerHandOn answers a hand-on ask against the brief and options shown in the popup.
+func AnswerHandOn(boss string, id int, question, answer string, rev int, sha string, options []string) (string, error) {
+	args := []string{"answer", "--question=" + question, "--hand-on-rev=" + strconv.Itoa(rev), "--hand-on-sha=" + sha}
+	for _, option := range options {
+		args = append(args, "--hand-on-option="+option)
+	}
+	out, warning, err := runTodo(answerTimeout, append(args, "--", boss, strconv.Itoa(id), answer)...)
 	return strings.TrimSpace(out + " " + warning), err
 }
 

@@ -85,7 +85,7 @@ checks one item, or a worker reads one on its boss's list (it changes nothing th
 			if os.Getenv(showGuard) == "" {
 				return showPopup(c, client, m, name, id, it.Text)
 			}
-			p, err := tea.NewProgram(showModel{m: m}, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+			p, err := runTodoView(showModel{m: m})
 			if err != nil {
 				return err
 			}
@@ -177,8 +177,13 @@ func showItem(c *tmux.Client, stderr io.Writer, name string, id int, question st
 // browser, and a switch of client.
 func showActions(c *tmux.Client, client string) itemview.Actions {
 	return itemview.Actions{
-		Answer:   sidebar.AnswerNeed,
-		HandOn:   sidebar.AnswerHandOn,
+		Answer: sidebar.AnswerNeed,
+		HandOn: func(boss string, id int, question, answer string, expect todo.HandOnExpect) (string, error) {
+			return sidebar.AnswerHandOn(boss, id, question, answer, expect.Revision, expect.BriefSHA256, expect.Options)
+		},
+		Reload: func(boss string, id int) (itemview.Item, error) {
+			return showItem(c, io.Discard, boss, id, "")
+		},
 		Tick:     sidebar.TickNeed(sidebar.WhereBoard),
 		Start:    sidebar.StartNeed,
 		Reopen:   sidebar.ReopenNeed,
@@ -196,6 +201,16 @@ func showActions(c *tmux.Client, client string) itemview.Actions {
 			return err
 		},
 	}
+}
+
+func runTodoView(m tea.Model) (tea.Model, error) {
+	var p *tea.Program
+	out := itemview.FrameOutput{File: os.Stdout, Drawn: func(msg tea.Msg) {
+		// The renderer holds its lock while writing. Let the event loop receive after the write returns.
+		go p.Send(msg)
+	}}
+	p = tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	return p.Run()
 }
 
 // showPopup re-runs dev todo show for item id in a borderless popup on client (the view draws its own), as wide and
@@ -245,7 +260,7 @@ func (s showModel) Init() tea.Cmd { return nil }
 func (s showModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if size, ok := msg.(tea.WindowSizeMsg); ok {
 		s.w, s.h = size.Width, size.Height
-		s.m = s.m.Resize(s.w, s.h, time.Now())
+		s.m = s.m.Resize(s.w, s.h)
 		return s, nil
 	}
 	var cmd tea.Cmd

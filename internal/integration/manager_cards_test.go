@@ -205,6 +205,25 @@ func TestHandOnCardAnswered(t *testing.T) {
 	}
 }
 
+func TestHandOnPopupRefusesOptionsEdit(t *testing.T) {
+	r := newCardRig(t, "set -g @dev_notify off\n")
+	r.card()
+	r.must("manager", "todo", "ask", "--replaces", "1", "--brief", strings.Repeat("Brief line.\n", 60))
+	view := r.shell([]string{"DEV_TODO_SHOW_IN_POPUP=1"}, "todo", "show", "manager", "1")
+	waitScreen(t, r.s, view, "In your own words")
+	r.must("manager", "todo", "ask", "--replaces", "1", "--option", "Hand it on | after CI (Recommended)", "--option", "Drop it | Cancel the change")
+	r.s.T("send-keys", "-t", view, "m")
+	r.s.T("send-keys", "-t", view, "-l", "Hand it on | after CI")
+	r.s.T("send-keys", "-t", view, "Enter")
+	waitScreen(t, r.s, view, "options changed since shown")
+	waitScreen(t, r.s, view, "Cancel the change")
+	if !r.open(1) {
+		t.Fatal("the edited card was answered")
+	}
+	r.s.T("send-keys", "-t", view, "2")
+	waitFor(t, "fresh choice answered", func() bool { return !r.open(1) })
+}
+
 // The shell hands a card on only on a yes, in a terminal, for the brief and the options it printed; an agent's session is
 // refused with the right revision and hash too.
 func TestHandOnCardShellRefusals(t *testing.T) {

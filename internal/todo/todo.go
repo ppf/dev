@@ -138,8 +138,6 @@ func (h HandOnSpec) Shown() string {
 		keycap := r == '\ufe0f' && next == '\u20e3' && strings.ContainsRune("0123456789#*", prev)
 		emoji := colour || keycap || r == '\u200d' && joins && unicode.Is(unicode.So, next)
 		switch {
-		case r == '\t':
-			b.WriteString("    ")
 		case r != '\n' && !emoji && (r == '\u2800' || unicode.IsControl(r) ||
 			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)):
 			fmt.Fprintf(&b, "<U+%04X>", r)
@@ -1411,7 +1409,7 @@ func (s Store) Answer(id int, question, arg string, before int64, now time.Time)
 }
 
 // HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected, and to the options shown
-// with it (nil: not checked, as from the popup and the page, which send an option's text).
+// with it (nil: not checked, as from the page).
 type HandOnExpect struct {
 	Revision    int
 	BriefSHA256 string
@@ -1487,6 +1485,8 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			return ErrHandOnRelay
 		case p.HandOn != nil && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
 			return ErrHandOnScope
+		case p.HandOn == nil && expect != nil && len(expect.Options) > 0:
+			return ErrHandOnSnapshot
 		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):
 			return ErrHandOnSnapshot
 		case p.HandOn != nil && expect.Options != nil && !slices.Equal(expect.Options, p.Options):
