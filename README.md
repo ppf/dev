@@ -58,7 +58,7 @@ Each command returns one JSON object. Start at `--after 0` and save `next_after`
 
 `relay` is OpenBot passing on your answer to an ask, with the key and revision from its event, your pick, your exact words and your reason if you gave one. The ask is ticked as answered by you via OpenBot, and its boss gets one note with your words, at its next start if it is closed. The same relay again returns the first receipt. An ask that changed or closed since is refused as `stale ask`. Only OpenBot can run it (`OPENBOT_AGENT_PROCESS` set), and it is refused while the journal is unavailable. Hand-on cards, offers to clear the manager and test items stay yours to answer on the board.
 
-While the project is on, the manager doesn't see its asks in `dev todo --all` and can't answer, settle, change or close them. You still can, on a board, the page or in a shell. `dev todo answer` and `dev todo overrule` take `--why` for the journal. The boss gives each new ask and `--decided` a `--type` (`dev todo ask --help` lists them).
+While the project is on, the manager doesn't see its asks in `dev todo --all` and can't answer, settle, change or close them. You still can, on a board, the page or in a shell. `dev todo answer` and `dev todo overrule` take `--why` for the journal. The boss gives each new ask and `--decided` a `--type`, except test items (`--quiet`) (`dev todo ask --help` lists them).
 
 ## Notifications
 

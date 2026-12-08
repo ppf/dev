@@ -1,15 +1,18 @@
 package openbot
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const MessagePeer = "bot:openbot-manager"
@@ -90,6 +93,53 @@ func MessageOutbox(path, project string) (*Outbox, error) {
 		return box, SyncDir(filepath.Dir(path))
 	}
 	return box, nil
+}
+
+// lostMessage reports torn, the bytes after j's last complete row, as the start of the row of a message that the store
+// holds with neither a row nor an outbox entry: it is committed with its outbox, which an older dev's write drops.
+func (j *Journal) lostMessage(torn []byte) (bool, error) {
+	data, err := os.ReadFile(j.Messages)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var file struct {
+		Messages []struct {
+			ID   string `json:"id"`
+			From string `json:"from"`
+			To   string `json:"to"`
+			At   int64  `json:"at"`
+		} `json:"messages"`
+		OpenBot map[string]*Outbox `json:"openbot"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return false, fmt.Errorf("messages %s: %w", j.Messages, err)
+	}
+	rows := j.events
+	if box := file.OpenBot[j.project]; box != nil {
+		rows = slices.Concat(rows, box.Unnumbered)
+	}
+	known := map[string]bool{}
+	for _, e := range rows {
+		var m MessageData
+		if e.Type == "message" && json.Unmarshal(e.Data, &m) == nil {
+			known[m.ID] = true
+		}
+	}
+	boss := "boss-" + j.project
+	for _, m := range file.Messages {
+		if known[m.ID] || (m.From != MessagePeer || m.To != boss) && (m.From != boss || m.To != MessagePeer) {
+			continue
+		}
+		// The row starts with its number and the message's time, which the store keeps in whole seconds
+		start := fmt.Appendf(nil, `{"seq":%d,"at":"%s`, j.Tail()+1, time.Unix(m.At, 0).UTC().Format("2006-01-02T15:04:05"))
+		if n := min(len(torn), len(start)); bytes.Equal(torn[:n], start[:n]) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // NumberMessages reserves sequences in the message snapshot before publishing

@@ -90,9 +90,9 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 		check(t, "relay", call("", "", "1", "", 0, relay("trial", one, "Yes, run it")...), queued)
 		check(t, "the other project's relay", call("", "", "1", "Go\n", 0, relay("other", two, "-")...), queued)
 	}
-	const note = `you answered #1 "Run checks?" via OpenBot ("Yes, run it"): Run`
+	const note = `you answered #1 "Run checks?" via OpenBot ("Yes, run it"): "Run"`
 	waitFor(t, "the boss's note", func() bool { return told("boss-trial", note) != 0 })
-	waitFor(t, "the other boss's note", func() bool { return told("boss-other", `via OpenBot ("Go"): Run`) != 0 })
+	waitFor(t, "the other boss's note", func() bool { return told("boss-other", `via OpenBot ("Go\n"): "Run"`) != 0 })
 	if told("boss-trial", "via OpenBot") != 1 || told("boss-other", "via OpenBot") != 1 {
 		t.Fatal("a retried relay reached its boss twice")
 	}
@@ -196,7 +196,7 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 	// A notice queued for the manager before the switch, and its mark on the ask, go with it
 	s.T("set-option", "-t", "=boss-trial:", "@dev_started_by", "manager")
 	call(trial, "1", "", "", 0, "todo", "ask", "Before the switch?", "--option", "Yes", "--option", "No")
-	call(trial, "1", "", "", 0, "todo", "add", "Send the mail", "--no-details")
+	call(trial, "1", "", "", 0, "todo", "add", "Check display (options: dark mode)", "--no-details")
 	call(manager, "1", "", "", 0, "todo", "asking", "boss-trial", "5", "--question", "Before the switch?")
 	queuedNote := func(text string) bool {
 		t.Helper()
@@ -214,7 +214,7 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 	if marked() {
 		t.Fatal("the manager's mark still shows with the bot on")
 	}
-	if out := call(manager, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"go on"}`, 0, "state", "working"); strings.Contains(out, "Before the switch?") || !strings.Contains(out, "Send the mail") {
+	if out := call(manager, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"go on"}`, 0, "state", "working"); strings.Contains(out, "Before the switch?") || !strings.Contains(out, "Check display (options: dark mode)") {
 		t.Fatalf("the manager's notes after the switch: %s", out)
 	}
 

@@ -260,6 +260,9 @@ func TestOpenBotTypes(t *testing.T) {
 		if _, err := as(s, actor).Add(typed, now); !errors.As(err, new(Refused)) {
 			t.Fatalf("%s gave a type: %v", actor, err)
 		}
+		if _, err := as(s, actor).Decide(typed, "Easy", now); !errors.As(err, new(Refused)) {
+			t.Fatalf("%s decided with a type: %v", actor, err)
+		}
 		if _, err := as(s, actor).ReplaceAsk(1, Item{Type: "money"}, now); !errors.As(err, new(Refused)) {
 			t.Fatalf("%s changed a type: %v", actor, err)
 		}

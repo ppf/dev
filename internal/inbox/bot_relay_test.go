@@ -90,7 +90,7 @@ func TestOpenBotRelay(t *testing.T) {
 	for range 2 {
 		mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
 	}
-	want := `you answered #1 "Run checks?" via OpenBot ("Yes, run it"): Run`
+	want := `you answered #1 "Run checks?" via OpenBot ("Yes,\nrun it"): "Run"`
 	if got := r.notes(r.boss); len(got) != 1 || got[0] != want {
 		t.Fatalf("notes %q, want %q", got, want)
 	}
@@ -121,6 +121,34 @@ func TestOpenBotRelay(t *testing.T) {
 	}
 	if page, err := r.list.BotRead(0, 100, r.now); err != nil || page.Tail != 2 {
 		t.Fatalf("journal after replays: %+v, %v", page, err)
+	}
+}
+
+// The user's words and the answer never run into each other in the boss's note.
+func TestOpenBotRelayNoteFields(t *testing.T) {
+	note := func(quote, answer string) string { return AnswerBot(1, "Which?", answer, quote).String() }
+	if got, want := note("Zażółć, \"tak\"\nteraz", "Run"), `you answered #1 "Which?" via OpenBot ("Zażółć, \"tak\"\nteraz"): "Run"`; got != want {
+		t.Fatalf("note %s, want %s", got, want)
+	}
+	seen := map[string][2]string{}
+	parts := []string{"Alpha", "Beta", `"`, `"): "`, `"): `, "): ", "(", `\`, `\n`, "\n"}
+	var texts []string
+	for _, a := range parts {
+		for _, b := range parts {
+			texts = append(texts, a, a+b, a+b+"Gamma")
+		}
+	}
+	for _, quote := range texts {
+		for _, answer := range texts {
+			got, is := note(quote, answer), [2]string{quote, answer}
+			if was, ok := seen[got]; ok && was != is {
+				t.Fatalf("%q and %q both read %s", was, is, got)
+			}
+			if strings.Contains(got, "\n") {
+				t.Fatalf("a note of more than one line: %s", got)
+			}
+			seen[got] = is
+		}
 	}
 }
 
@@ -305,7 +333,7 @@ func TestOpenBotRelayAgainAfterReopen(t *testing.T) {
 		mustBotTest(t, err)
 		mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
 	}
-	if got := r.notes(r.boss); len(got) != 2 || !strings.HasSuffix(got[1], `via OpenBot ("The fast ones"): Only the fast ones | today`) {
+	if got := r.notes(r.boss); len(got) != 2 || !strings.HasSuffix(got[1], `via OpenBot ("The fast ones"): "Only the fast ones | today"`) {
 		t.Fatalf("notes of both answers: %q", got)
 	}
 }
@@ -396,24 +424,30 @@ func TestOpenBotReopenDropsUndeliveredRelay(t *testing.T) {
 	}
 }
 
+// legacyWrite drops what v0.123.0 drops from the trial's list.
+func (r relayTest) legacyWrite() {
+	r.t.Helper()
+	state, err := config.StateDir()
+	mustBotTest(r.t, err)
+	lists, err := filepath.Glob(filepath.Join(state, "todo", "*boss-trial.json"))
+	if err != nil || len(lists) != 1 {
+		r.t.Fatalf("lists %v, %v", lists, err)
+	}
+	data, err := os.ReadFile(lists[0])
+	mustBotTest(r.t, err)
+	var list map[string]json.RawMessage
+	mustBotTest(r.t, json.Unmarshal(data, &list))
+	delete(list, "openbot")
+	mustBotTest(r.t, writeJSON(lists[0], list))
+}
+
 func TestOpenBotRelayAfterLegacyListWrite(t *testing.T) {
 	r := newRelayTest(t)
 	in := r.ask(r.list, "Old dev?")
 	_, _, err := r.relay(r.list, in)
 	mustBotTest(t, err)
 	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
-	state, err := config.StateDir()
-	mustBotTest(t, err)
-	lists, err := filepath.Glob(filepath.Join(state, "todo", "*boss-trial.json"))
-	if err != nil || len(lists) != 1 {
-		t.Fatalf("lists %v, %v", lists, err)
-	}
-	data, err := os.ReadFile(lists[0])
-	mustBotTest(t, err)
-	var list map[string]json.RawMessage
-	mustBotTest(t, json.Unmarshal(data, &list))
-	delete(list, "openbot")
-	mustBotTest(t, writeJSON(lists[0], list))
+	r.legacyWrite()
 	got, committed, err := r.relay(r.list, in)
 	mustBotTest(t, err)
 	if !*committed || got.Seq != 2 || got.Known {
@@ -426,6 +460,31 @@ func TestOpenBotRelayAfterLegacyListWrite(t *testing.T) {
 	in.Quote = "Other words"
 	if _, _, err := r.relay(r.list, in); !errors.As(err, new(todo.Refused)) {
 		t.Fatalf("changed input after the rebuild: %v", err)
+	}
+}
+
+// Known limit: an old dev's list write between the commit and its journal row loses both; the retry never claims it queued.
+func TestOpenBotRelayLostToLegacyListWrite(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Lost?")
+	fault := errors.New("injected fault")
+	_, committed, err := r.relay(r.list.WithFault(func(at string) error {
+		if at == "append" {
+			return fault
+		}
+		return nil
+	}), in)
+	if !errors.Is(err, fault) || !*committed {
+		t.Fatalf("relay before its row: %v, %v", committed, err)
+	}
+	r.legacyWrite()
+	got, committed, err := r.relay(r.list, in)
+	if !errors.Is(err, todo.ErrStaleAsk) || committed == nil || *committed || got.Seq != 0 {
+		t.Fatalf("retry: %+v, %v, %v", got, committed, err)
+	}
+	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+	if got := r.notes(r.boss); len(got) != 0 {
+		t.Fatalf("notes %q", got)
 	}
 }
 

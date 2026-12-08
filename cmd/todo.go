@@ -419,7 +419,7 @@ money, the usage limit, scope, outward-facing, hard-to-undo steps, secrets or ta
 that option (dev todo answer --recommended). --decided '<why>' is an easy decision the boss settles itself: the ask goes
 on the list ticked at once with its recommended option, decided for the user by the boss, for them to overrule.
 --type says what kind of decision it is; a project with bot on (projects.toml) needs it on its boss's new asks and
---decided, and --replaces keeps it unless given.
+--decided, not on a test item (--quiet), and --replaces keeps it unless given.
 One ask per decision: a new ask sharing its topic words with an open ask of the list warns to put it in that one's place
 (--replaces), else with one answered in the last day, to ask again only if that answer no longer holds. --decided and a --replaces
 with a new question warn too.`,

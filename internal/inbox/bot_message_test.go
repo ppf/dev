@@ -352,6 +352,78 @@ func TestOpenBotTornMessageAfterLegacyStoreWrite(t *testing.T) {
 	}
 }
 
+// Only the message whose row is torn lets the repair cut it: a message store without an outbox alone doesn't.
+func TestOpenBotTornRowNeedsItsLostMessage(t *testing.T) {
+	for _, tt := range []struct {
+		name             string
+		send, tear, drop bool
+		tail             string
+		outage, repaired bool
+	}{
+		{name: "never a message", tail: `{"seq":2`},
+		{name: "only one sent since the damage", tail: `{"seq":2`, outage: true},
+		{name: "every message has its row", send: true, drop: true, tail: `{"seq":3`},
+		{name: "other bytes", send: true, tear: true, drop: true, tail: `{"seq":2,"at":"1999`},
+		{name: "the lost message's row", send: true, tear: true, drop: true, repaired: true},
+		{name: "the lost message's row, one sent since", send: true, tear: true, drop: true, outage: true, repaired: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, list, _, now := botMessageFixture(t)
+			_, err := list.Add(todo.Item{Text: "First?", Options: []string{"Yes", "No"}}, now)
+			mustBotTest(t, err)
+			_, err = list.BotRead(0, 100, now)
+			mustBotTest(t, err)
+			state, err := config.StateDir()
+			mustBotTest(t, err)
+			journal := filepath.Join(state, "openbot", "trial", "events.jsonl")
+			asked, err := os.ReadFile(journal)
+			mustBotTest(t, err)
+			if tt.send {
+				_, _, err = m.SendBot(list, false, BotMessageInput{RequestID: "lost", Text: "Lost"}, now, nil)
+				mustBotTest(t, err)
+			}
+			data, err := os.ReadFile(journal)
+			mustBotTest(t, err)
+			switch {
+			case tt.tear && tt.tail == "":
+				data = data[:len(data)-10]
+			case tt.tear:
+				data = asked
+			}
+			data = append(data, tt.tail...)
+			if tt.drop {
+				f, err := m.read()
+				mustBotTest(t, err)
+				mustBotTest(t, writeJSON(m.path, map[string]any{"next": f.Next, "messages": f.Messages}))
+			}
+			if tt.outage {
+				mustBotTest(t, os.WriteFile(journal, []byte("corrupt\n"), 0o600))
+				r, _, err := m.SendBot(list, false, BotMessageInput{RequestID: "since", Text: "Sent since"}, now, nil)
+				if err != nil || r.Delivery != "pending" {
+					t.Fatalf("a message during the outage: %+v, %v", r, err)
+				}
+			}
+			mustBotTest(t, os.WriteFile(journal, data, 0o600))
+			page, err := list.BotRead(0, 100, now)
+			if !tt.repaired {
+				left, readErr := os.ReadFile(journal)
+				if err == nil || readErr != nil || string(left) != string(data) {
+					t.Fatalf("want an error and the journal as it was, got %v, %v:\n%s", err, readErr, left)
+				}
+				return
+			}
+			mustBotTest(t, err)
+			want := uint64(1)
+			if tt.outage {
+				want = 2
+			}
+			if page.Tail != want || tt.outage && !strings.Contains(string(page.Events[1].Data), "Sent since") {
+				t.Fatalf("recovered journal: %+v", page)
+			}
+		})
+	}
+}
+
 func TestOpenBotRecoveryAfterBossRestart(t *testing.T) {
 	m, list, old, now := botMessageFixture(t)
 	obstruction := old.Box.path + ".tmp"

@@ -79,14 +79,16 @@ func runBotRelay(cmd *cobra.Command, project string, in todo.Relay) error {
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}
-	if !p.BotEnabled() {
-		return botFailure(cmd, 3, todo.ErrBotDisabled)
-	}
 	c := tmux.New()
-	list, err := botList(c, project, socket, true)
+	// Off, the list refuses it and keeps that it saw the switch off: an ask then gets a new revision once it is on
+	list, err := botList(c, project, socket, p.BotEnabled())
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}
+	return relayTo(cmd, c, list, in)
+}
+
+func relayTo(cmd *cobra.Command, c *tmux.Client, list todo.Store, in todo.Relay) error {
 	now := time.Now()
 	// A closed boss gets it at its next start: its list keeps it until then
 	live, closed, liveErr := relayBoss(c, list.Boss())

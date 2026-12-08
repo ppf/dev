@@ -889,7 +889,9 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	now, gist := clk.Now(), todo.Gist(text, options)
 	// Still sent without its state: the item is on the list
 	state, noState := itemState(c, pane, id, text, now)
+	item := itemWork
 	if len(options) > 0 {
+		item = itemAsk
 		text += askOptions + strings.Join(options, " / ") + ")"
 	}
 	// The state outside the clip: it never cuts the options
@@ -899,7 +901,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	text = fmt.Sprintf("#%d %s", id, state) + clean(text)
 	// Each its own: an item given back with the same text is news again
 	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
-	repeat, err := b.Box.Tell(Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""}, id, gist, news, now)
+	repeat, err := b.Box.Tell(Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != "", Item: item}, id, gist, news, now)
 	if repeat || err != nil {
 		return false, nil, err
 	}
