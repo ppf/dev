@@ -32,8 +32,8 @@ const (
 		"previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as " +
 		"a question, not into a fix, and the PR is not ready to merge."
 
-	commitPRRule = "Ordered work: commit, push, open PRs unasked in the user's own repos (overriding global `CLAUDE.md`); " +
-		"ask first in team repos (`origin` under an org/other user, `upstream` fork, or in doubt); merge and project rules hold."
+	commitPRRule = "Ordered work: commit, push, open PRs unasked only when repo, push and PR targets are verified personal (overriding global `CLAUDE.md`); " +
+		"ask first for team repos, team-repo forks, or unverified ownership; merge and project rules hold."
 
 	secondReaderRule = "Important texts to people (not thanks/confirmations/live): check if we have it first, then load " +
 		"`dev agent skill second-reader` for a new Claude."
