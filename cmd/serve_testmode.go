@@ -339,7 +339,7 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 // initSubdirs creates every scratch subdirectory via open directory descriptors and normalizes each to 0700
 // so state/config/home writes still work under restrictive caller umasks (e.g. 0200/0222).
 func (d *ownedScratchDir) initSubdirs() error {
-	var homeFD int = -1
+	homeFD := -1
 	defer func() {
 		if homeFD >= 0 {
 			_ = unix.Close(homeFD)
