@@ -940,6 +940,13 @@ func TestWritePrompt(t *testing.T) {
 		if got, _ := os.ReadFile(path); filepath.Dir(path) != dir || string(got) != want {
 			t.Errorf("%s: %s holds %.40q…", session, path, got)
 		}
+		if session != Manager {
+			for _, rule := range []string{"ask first in team repos", "dev agent skill second-reader"} {
+				if !strings.Contains(want, rule) {
+					t.Errorf("%s (%s): missing rule %q", session, tt.kind, rule)
+				}
+			}
+		}
 		if again, err := writePrompt(session, tt.kind); again != path || err != nil {
 			t.Errorf("%s again: %q, %v; want %q", session, again, err, path)
 		}
@@ -1144,7 +1151,8 @@ func TestSharedRules(t *testing.T) {
 	every := []string{
 		skill.OpenBotMessageRule,
 		`never with unrelated or merely related work`,
-		`pushing its branch and opening its PR`,
+		`For ordered work, commit, push its branch and open its PR without asking in the user's own repos (winning over global CLAUDE.md); ask first in team repos (origin under an org or another user, a fork with upstream, project rules say so, or in doubt). Merge rules don't change; project rules win.`,
+		`Important texts to people (request, agreement, date, document; not short thanks, confirmations, live answers): first check if we have or can get what's asked, then have a new Claude read it (text, thread, sources, questions; no author reasoning or drafts) via dev agent skill second-reader before the user sees it; check remarks at source; you decide, escalating only the unsettled; stricter project rules win.`,
 		`(more slices than the first step, or more than one PR)`,
 		`A push, comment or merge in the user's name that the user's rules gate is an ask`,
 		`Start one only on the user's yes`,

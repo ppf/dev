@@ -32,13 +32,19 @@ const (
 		"previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as " +
 		"a question, not into a fix, and the PR is not ready to merge."
 
+	commitPRRule = "Ordered work: commit, push, open PRs unasked in the user's own repos (overriding global `CLAUDE.md`); " +
+		"ask first in team repos (`origin` under an org/other user, `upstream` fork, or in doubt); merge and project rules hold."
+
+	secondReaderRule = "Important texts to people (not thanks/confirmations/live): check if we have it first, then load " +
+		"`dev agent skill second-reader` for a new Claude."
+
 	backgroundRule = "Before your last message, stop every background command or subagent you no longer need: while one runs, " +
 		"your boss is not told that you finished."
 )
 
 // WorkerRules is the start text of a worker, the advisor rule in it for a Claude.
 func WorkerRules(claude bool) string {
-	rules := []string{workerHead, networkRule}
+	rules := []string{workerHead, networkRule, commitPRRule, secondReaderRule}
 	if claude {
 		rules = append(rules, advisorRule)
 	}
