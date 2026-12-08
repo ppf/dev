@@ -206,7 +206,7 @@ func TestAskRules(t *testing.T) {
 		"A brief to a boss (the manager's) says instead",
 		"A brief you hand a boss carries the boss line",
 		"Relayed worker permission prompts and dialogs (a worker's own AskUserQuestion dialog too) go through your AskUserQuestion",
-		// The manager puts asks to the user itself; the shared boss rule stays dev todo ask
+		// The manager opens a dialog only to relay one
 		"name the item's number, mark and who it waits on as dev had them when the note went (`boss-<project> waits on you: #<n> ☐ on you: …`)",
 		"only the items changed since you last got it, under a count line",
 		"your start list again after a compaction (a `dev boss` coordinator), the full list at least once an hour (a rewind or a reused item number",
@@ -236,7 +236,7 @@ func TestAskRules(t *testing.T) {
 		"your own easy decisions (simple or obvious; new work never is one)", "the brief you would send (the assessment and its cons in it)",
 		"`message` or `reply` you send a boss carries `--kind`: `work` (new work, refused without an approval, a typed go or a plain command)", "prompt the boss (`--kind own`) with the missing fact", "`dev agent message --kind question` while it works", "`dev agent handoffs`", "--kind question \"…; answer with dev agent message manager\"",
 		"ending `the manager asks the user: leave it to the manager` is the manager's",
-		"**A worker's permission prompt or dialog under a boss of yours**",
+		"\n- **A boss's permission prompt or dialog** (`needs a decision`) you relay with AskUserQuestion", "Never answer one on your own, nor an item but one you settle (above).", "(a dialog holds every inbox note until it closes: relay the notes you have first)", "work it names always gets a hand-on card", "whether to adopt them, unless one is open or was answered", "**A worker's permission prompt or dialog under a boss of yours**",
 		"only the answer after the colon is theirs",
 		// The boss may mark an ask obvious; the manager settles a boss's ask, marked or not
 		"gets `--obvious '<why>'` on its `dev todo ask` (exactly one option recommended)",
@@ -253,7 +253,6 @@ func TestAskRules(t *testing.T) {
 		"`--agent codex --model <slug> --effort <effort>`, the slug one `codex debug models` lists",
 		// An agy worker's decisions, relayed with the keys its lists take
 		"agy's lists take the option's digit alone", "`esc` cancels a permission prompt or skips a question",
-		// Short dialogs
 		"(also for a time you stamp on the user's words, in a brief or a note)",
 		"(a go to send a text to a person waits first: see A saved draft, below)",
 		"After a pick to send a text to a person (not one to drop or revise it), or a work prompt from the manager that tells you to send one, neither you",

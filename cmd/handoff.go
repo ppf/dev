@@ -23,7 +23,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only with --approval (the user's \"Hand it on\" on a hand-on card), --go, --command or --screenshot), question (state or a fact), pick (a follow-up to the user's answer) or own (its easy decision)"
+const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only with --approval (the user's \"Hand it on\" on a hand-on card), --go, --command or --screenshot), question (state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (its easy decision)"
 
 const goHelp = "with --kind work: the user's words, quoted, from their latest message here (or an earlier one of that turn, see dev agent prompt --help), typed by them (not an inbox batch, another session's or a plugin's prompt, pasted text or a pick) and not used for a send before; recorded as a typed go"
 

@@ -155,7 +155,7 @@ func devPrompt(text string) bool {
 var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczekaj|wstrzymaj|anuluj|cofnij|zostaw|nie rób|nie wysyłaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
 
 // PutUpCard is what the manager does when work needs the user's go.
-const PutUpCard = "put up a hand-on card (dev todo ask --hand-on <boss> --brief-file <file>)"
+const PutUpCard = "put up a hand-on card (dev todo ask 'Hand on to <boss>: <what>?' --hand-on <boss> --brief-file <file>)"
 
 // askAgain ends every refusal of a typed go.
 const askAgain = ": " + PutUpCard

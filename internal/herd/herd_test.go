@@ -868,7 +868,7 @@ func TestPromptAskRules(t *testing.T) {
 			"on start and after a /clear, read `dev todo --all` and dev agent list before acting",
 			"Plain to do items (not asks) aren't questions",
 			"dev refuses any other Claude's keys until it is answered",
-			"answer a permission prompt or dialog without the user's pick", "do anything destructive",
+			"a recommended option you chose or a suggestion text: only the user answers it, on its card", "answer a permission prompt or dialog without the user's pick", "do anything destructive",
 			"project research and project decisions stay with that project's boss", "answer with dev agent message manager",
 			"for you the source is the boss", `is not opened again`, "plus \"contract first\"; don't scope it yourself", "Checks a plugin or hook asks for: run those that read only dev's own state",
 			"Before handing on the user's own new idea or request", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card", "Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste",
@@ -1177,8 +1177,8 @@ func TestSharedRules(t *testing.T) {
 	manager := []string{
 		cardRule,
 		relayRule,
-		`The card: write the brief you would send (the assessment and its cons in it) to a new file, named by its full path, then dev todo ask 'Hand on to boss-<project>: <what>?' --hand-on boss-<project> --brief-file <file> --context <file> (dev adds "Hand it on" / "Drop it"), name it in one line and go on. On its "you answered #<n>" note with Hand it on [approval:<id> …], send that file unchanged: dev agent prompt boss-<project> --kind work --approval <id> < <file> (not when words they typed since withdraw or change it: a new card); Drop it: it isn't handed on, say so; their own words are a correction: revise, a new card (one still open: --replaces <n>).`,
-		`and close its card if one is open (dev todo done <n>)`,
+		`The card: write the brief you would send (the assessment and its cons in it) to a new file, named by its full path, then dev todo ask 'Hand on to boss-<project>: <what>?' --hand-on boss-<project> --brief-file <file> --context <file> (dev adds "Hand it on" / "Drop it"), name it in one line and go on. On its "you answered #<n>" note with Hand it on [approval:<id> …], send that file unchanged: dev agent prompt boss-<project> --kind work --approval <id> < <file> (not when that work already went; words they typed since withdraw or change it: a new card); Drop it: it isn't handed on, say so; their own words are a correction: revise, a new card (one still open: --replaces <n>).`,
+		`close its card if one is open (dev todo done <n>; refused, it was answered: go by that answer), then hand it on with --kind work --go`,
 		`every line of yours (an addition, "contract first", context, anything they didn't say) goes below them under its own heading`,
 		`On every --kind work send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no "no conflict" line of your own`,
 		`For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers; an idea already clear on scope, what and where may skip the questions. Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card. Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste; the user's own request with none of these goes on without it, as a plain command (below).`,
@@ -1249,7 +1249,7 @@ func TestManagerAsksThroughCards(t *testing.T) {
 				t.Errorf("❌ %s: missing %q", name, want)
 			}
 		}
-		for _, old := range []string{"hand-on question", "dev todo asking", "under Other", "AskUserQuestion of your own", "yourself with AskUserQuestion", "once, with AskUserQuestion", "opens its dialog", "Leave it open"} {
+		for _, old := range []string{"hand-on question", "dev todo asking", "under Other", "AskUserQuestion of your own", "yourself with AskUserQuestion", "once, with AskUserQuestion", "opens its dialog", "Leave it open", "asks per call", "pick of a call", "ask the item once more"} {
 			if strings.Contains(text, old) {
 				t.Errorf("❌ %s: still has %q", name, old)
 			}

@@ -199,7 +199,7 @@ func TestTodoAnswerViaManager(t *testing.T) {
 	s.T("kill-session", "-t", "=boss-a")
 	pending := filepath.Join(state, "dev", "inbox", "pending-boss-a-"+config.ServerKey(s.T("display", "-p", "#{socket_path}"))+".json")
 	writeFile(t, pending, "{")
-	if _, stderr, err := answer("4", "Now", "Release?"); err == nil || !strings.Contains(stderr, "#4 not answered, it is open again, ask the user again: ") {
+	if _, stderr, err := answer("4", "Now", "Release?"); err == nil || !strings.Contains(stderr, "#4 not answered, it is open again, its card waits for the user: ") {
 		t.Errorf("❌ an answer that can't be kept: %v %q", err, stderr)
 	}
 	if err := os.Remove(pending); err != nil {

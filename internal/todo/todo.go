@@ -100,7 +100,7 @@ type Item struct {
 	Dropped   []string    `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
 	WasAsked  []int64     `json:"was_asked,omitempty"`  // when each question in Was was put, 0 (or none) from an older dev
 	Was       []string    `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
-	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
+	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed
 	Obvious   string      `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
 	Decided   *Decided    `json:"decided,omitempty"`    // an ask settled for the user with its recommended option (Settle, Decide)
 	Ends      string      `json:"ends,omitempty"`       // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)

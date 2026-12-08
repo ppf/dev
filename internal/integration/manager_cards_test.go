@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -585,5 +586,38 @@ func TestManagerDialogsCounted(t *testing.T) {
 	check(t, "dialogs", fmt.Sprint(got.Dialogs), "map[dialogs:4 hand_on:1 own:1 prompts:1 relayed_asks:2]")
 	if out := r.must("", "todo", "tally"); !strings.Contains(out, ": 4 with 5 questions: relayed asks 2, hand-on 1, permission prompts and dialogs 1, own 1\n") {
 		t.Errorf("❌ tally: %s", out)
+	}
+}
+
+// The commands the manager's prompt teaches: a card from a brief file without options, then that file sent unchanged on
+// its approval, once.
+func TestHandOnCardFromFile(t *testing.T) {
+	r := newCardRig(t, "set -g @dev_notify off\n")
+	brief := filepath.Join(r.tmp, "brief.md")
+	writeFile(t, brief, handOnBrief+"\n")
+	r.must("manager", "todo", "ask", handOnQ, "--hand-on", "boss-dev", "--brief-file", brief, "--context", brief)
+	r.must("", append([]string{"todo", "answer", "manager", "1", "Hand it on", "--question", handOnQ}, r.pin(1)...)...)
+	approval := regexp.MustCompile(`Hand it on \[approval:([0-9a-f]+) `)
+	var id string
+	waitFor(t, "the approval's note", func() bool {
+		data, _ := os.ReadFile(filepath.Join(r.tmp, "manager.log"))
+		if m := approval.FindSubmatch(data); m != nil {
+			id = string(m[1])
+		}
+		return id != ""
+	})
+	send := func() (string, error) {
+		_, stderr, err := r.dev("manager", handOnBrief+"\n", "agent", "prompt", "boss-dev", "--kind", "work", "--approval", id)
+		return stderr, err
+	}
+	if stderr, err := send(); err != nil {
+		t.Fatalf("❌ the approved brief: %v %s", err, stderr)
+	}
+	waitFor(t, "the brief in the boss", func() bool {
+		data, _ := os.ReadFile(filepath.Join(r.tmp, "boss-dev.log"))
+		return strings.Contains(string(data), "Only the modules.")
+	})
+	if stderr, err := send(); err == nil || !strings.Contains(stderr, "already used") {
+		t.Errorf("❌ sent twice on one approval: %v %q", err, stderr)
 	}
 }
