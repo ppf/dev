@@ -124,6 +124,19 @@ func TestOpenBotRelay(t *testing.T) {
 	}
 }
 
+func TestOpenBotRelayJournalKeepsLineSeparators(t *testing.T) {
+	r := newRelayTest(t)
+	in := r.ask(r.list, "Separators?")
+	in.Quote = "Yes\u2028run\u2029it"
+	_, _, err := r.relay(r.list, in)
+	mustBotTest(t, err)
+	var data struct{ Quote string }
+	mustBotTest(t, json.Unmarshal(r.last(r.list).Data, &data))
+	if data.Quote != in.Quote {
+		t.Fatalf("journal quote %q, want %q", data.Quote, in.Quote)
+	}
+}
+
 // The user's words and the answer never run into each other in the boss's note.
 func TestOpenBotRelayNoteFields(t *testing.T) {
 	note := func(quote, answer string) string { return AnswerBot(1, "Which?", answer, quote).String() }
@@ -131,6 +144,9 @@ func TestOpenBotRelayNoteFields(t *testing.T) {
 		t.Fatalf("note %s, want %s", got, want)
 	}
 	if got, want := note("a\tb\n👩\u200d💻", "\\d+\u00a0x"), `("a\tb\n`+"👩\u200d💻"+`"): "\\d+`+"\u00a0x"+`"`; !strings.HasSuffix(got, want) {
+		t.Fatalf("note %s, want it to end %s", got, want)
+	}
+	if got, want := note("a\u2028b\u2029c", "d\u2028e"), `("a\nb\nc"): "d\ne"`; !strings.HasSuffix(got, want) {
 		t.Fatalf("note %s, want it to end %s", got, want)
 	}
 	seen := map[string][2]string{}

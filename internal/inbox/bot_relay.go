@@ -13,7 +13,7 @@ import (
 )
 
 // noteEscapes are the ones skill.OpenBotAskRule names; strconv.Quote would also rewrite a no-break space or a joined emoji.
-var noteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+var noteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\u2028", `\n`, "\u2029", `\n`, "\t", `\t`)
 
 // AnswerBot is Answer passed on by OpenBot: the user's words and the answer each as a quoted, escaped string, so
 // neither reads as part of the other.
