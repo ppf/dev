@@ -238,7 +238,7 @@ func TestAskRules(t *testing.T) {
 		"refused without that pick, a typed go or a plain command", "(not a pick, an answer, a dev command or a plain command)",
 		"**A plain command is handed on at once:** when the user's latest message, typed by them, tells you to do a piece of project work as a plain command",
 		"`--kind work --command '<their words, quoted>'`",
-		"dev checks as for `--go`, and that the message holds no `?` outside a URL; `dev agent handoffs` counts it as a `command`; refused: ask with the hand-on question",
+		"dev checks as for `--go`; for both the words stand in a sentence of their own, no question or conditional, and no later question doubts them (other questions beside it are fine); `dev agent handoffs` counts it as a `command`; refused: ask with the hand-on question",
 		"Handed on at once: \"start nocworx morning routine\", \"zrób PR z poprawką testu\", \"dodaj do listy boss-dev: X\"",
 		"Still asked with the hand-on question: an idea (\"a może dodamy X\"), a conditional (\"jeśli CI przejdzie, wydaj\"), a question (\"czy to głupi pomysł?\")",
 		"also anything you would object to, that conflicts with or makes stale an item on a boss's list, an addition to work handed on and every addition of your own; unsure whether it is a command or an idea: ask.",

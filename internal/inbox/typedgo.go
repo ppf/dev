@@ -82,8 +82,8 @@ func (e entry) text() string {
 var (
 	pasted      = regexp.MustCompile(`(?s)<pasted_content[ >].*?</pasted_content[^>]*>`)
 	imageMarker = regexp.MustCompile(`\[Image #\d+\]`)
-	// A URL, whose query's "?" is no question
-	url = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+`)
+	// A URL, whose query's "?" is no question; one at its end is the sentence's
+	url = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s\x00]*[^\s\x00.,:;!?？)"'”’]`)
 )
 
 // midTurn reads a queued_command attachment (a message sent mid-turn) as e; human only when the user typed it.
@@ -151,8 +151,8 @@ func devPrompt(text string) bool {
 	return strings.HasPrefix(t, "[dev ") || t == ResumePrompt || t == OutagePrompt || strings.HasPrefix(t, "Your planned wait ")
 }
 
-// withdraws matches words that may take back an order, in a newer message the walk back to it would pass.
-var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczekaj|wstrzymaj|anuluj|cofnij|zostaw|nie rób|nie wysyłaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
+// withdraws matches, in plain text, words that may take back an order, in a newer message the walk back to it would pass.
+var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczeka[jc]|wstrzyma[jc]|anuluj|cofnij|zostaw|nie rob|nie wysylaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
 
 // askAgain ends every refusal of a typed go.
 const askAgain = `: ask with the hand-on question ("Hand it on" / "Drop it")`
@@ -160,13 +160,14 @@ const askAgain = `: ask with the hand-on question ("Hand it on" / "Drop it")`
 // LatestGo is the user's latest message in the transcript at path (one typed mid-turn too) when they typed it themselves and it holds words:
 // refused when the latest message is anyone else's (an inbox batch, another session's, a plugin's, a task's end, a
 // hook's text, one dev typed, one dev can't read or doesn't know), a pick, an accepted suggestion, only pasted text,
-// doesn't hold words, or an AskUserQuestion was asked after it (even dismissed, it asked instead). An earlier message
+// doesn't hold words, or an AskUserQuestion was asked after it (even dismissed, it asked instead). The words must stand
+// in sentences that neither ask nor set a condition, with nothing after them that may withdraw them (doubted). An earlier message
 // of the turn counts past newer typed ones that only lack the words; mid-turn inbox batches stay unseen.
 func LatestGo(path, words string) (Go, error) {
 	return latestTyped(path, words, false)
 }
 
-// LatestCommand is LatestGo for a plain command (--command), refused also on a "?" outside a URL.
+// LatestCommand is LatestGo for a plain command (--command).
 func LatestCommand(path, words string) (Go, error) {
 	return latestTyped(path, words, true)
 }
@@ -185,15 +186,17 @@ func latestTyped(path, words string, command bool) (Go, error) {
 	}
 	// Newest first: an earlier message of the turn counts only past newer ones that merely lack the words
 	var first error
+	var newer []sentence
 	for i := len(turn) - 1; i >= base; i-- {
-		g, why, missing := judgeTyped(turn[i], words, command)
+		g, why, missing := judgeTyped(turn[i], newer, words, command)
 		if why == "" {
 			return g, nil
 		}
 		if first == nil {
 			first = errors.New(flag + ": " + why + askAgain)
 		}
-		if missing && i > base && withdraws.MatchString(fold(turn[i].text())) {
+		newer = slices.Concat(sentences(typedText(turn[i].text())), newer)
+		if missing && i > base && (withdraws.MatchString(plain(turn[i].text())) || doubted(newer)) {
 			return Go{}, errors.New(flag + ": a newer message of the user's may withdraw it" + askAgain)
 		}
 		if !missing {
@@ -266,26 +269,29 @@ func readTurn(path, flag string) ([]entry, int, error) {
 
 // judgeTyped is last as a go (a command) holding words: why it isn't one, "" when it is; missing reports it a message
 // the user typed that only lacks the words.
-func judgeTyped(last entry, words string, command bool) (g Go, why string, missing bool) {
+func judgeTyped(last entry, newer []sentence, words string, command bool) (g Go, why string, missing bool) {
 	text := last.text()
 	if why = typedRefusal(last, text); why != "" {
 		return Go{}, why, false
 	}
-	// A pasted block or image splits the typed words: no phrase across one
-	typed := strings.TrimSpace(imageMarker.ReplaceAllString(pasted.ReplaceAllString(text, "\x00"), "\x00"))
+	typed := typedText(text)
 	switch {
 	case strings.Trim(typed, "\x00 \t\n") == "":
 		why = "the user's latest message is pasted text, not typed"
-	case command && strings.ContainsAny(url.ReplaceAllString(typed, ""), "?？"):
-		why = "the user's latest message holds a question, not a plain command"
-	case strings.HasSuffix(strings.TrimRight(typed, "\x00 \t\n"), "?"):
-		why = "the user's latest message is a question, not a go"
 	case !holds(fold(typed), fold(words)):
 		why, missing = fmt.Sprintf("%q is not in the user's latest message", words), true
 	default:
-		return Go{UUID: last.UUID, Text: strings.ReplaceAll(typed, "\x00", " ")}, "", false
+		why = orderRefusal(sentences(typed), newer, words, command)
 	}
-	return Go{}, why, missing
+	if why != "" {
+		return Go{}, why, missing
+	}
+	return Go{UUID: last.UUID, Text: strings.ReplaceAll(typed, "\x00", " ")}, "", false
+}
+
+// typedText is text without its pasted blocks and images, each a NUL: no phrase goes across one.
+func typedText(text string) string {
+	return strings.TrimSpace(imageMarker.ReplaceAllString(pasted.ReplaceAllString(text, "\x00"), "\x00"))
 }
 
 // typedRefusal is why last isn't the user's own message, "" when it is.

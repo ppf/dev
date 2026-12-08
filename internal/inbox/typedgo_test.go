@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Transcript lines as Claude Code writes them, by sender.
@@ -153,7 +154,7 @@ func midTurnLine(text string) string {
 	return `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":` + string(b) + `,"commandMode":"prompt","origin":{"kind":"human"}},"type":"attachment","uuid":"m9"}`
 }
 
-// A plain command passes as a typed go does, and is refused also when a sentence of it ends in "?".
+// A plain command passes as a typed go does.
 func TestLatestCommand(t *testing.T) {
 	for _, tc := range []struct {
 		name, words, want, uuid string
@@ -163,7 +164,7 @@ func TestLatestCommand(t *testing.T) {
 		{name: "a command with a link's query", words: "zrób PR", lines: []string{cmdLine("zrób PR wg https://x.dev/a?b=1 teraz")}},
 		{name: "a command beside a paste", words: "zrób PR", lines: []string{cmdLine("zrób PR <pasted_content id=\"a\">\nczy?\n</pasted_content id=\"a\">")}},
 		{name: "an idea asked", words: "dodamy X", lines: []string{cmdLine("a może dodamy X?")}, want: "holds a question, not a plain command"},
-		{name: "a question mid-message", words: "zrób PR", lines: []string{cmdLine("czy to głupi pomysł? zrób PR")}, want: "holds a question, not a plain command"},
+		{name: "a question mid-message", words: "zrób PR", lines: []string{cmdLine("czy to głupi pomysł? zrób PR")}},
 		{name: "a question before a paste", words: "zrób PR", lines: []string{cmdLine("zrób PR, ok?<pasted_content id=\"a\">\nlog\n</pasted_content id=\"a\"> i dalej")}, want: "holds a question"},
 		{name: "a question run into the next sentence", words: "zrób PR", lines: []string{cmdLine("ok?zrób PR")}, want: "holds a question"},
 		{name: "a link's encoded query", words: "zrób PR", lines: []string{cmdLine("zrób PR wg https://x.dev/?%71=1")}},
@@ -180,7 +181,7 @@ func TestLatestCommand(t *testing.T) {
 		{name: "a peer's batch mid-turn stays unseen", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, lineMidTurnTask}},
 		{name: "a pick after a mid-turn command", words: "Musimy", lines: []string{lineMidTurn, linePick}, want: "a pick, not a typed message"},
 		{name: "another message typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}},
-		{name: "a question typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("a może jednak nie?")}, want: "holds a question"},
+		{name: "a question typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("a może jednak nie?")}, want: "may withdraw it"},
 		{name: "a later turn's message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTyped}, want: `"zrób PR" is not in the user's latest message`},
 		{name: "a question then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineAsk, midTurnLine("ok")}, want: `"zrób PR" is not in the user's latest message`},
 		{name: "a dismissed question then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineAsk, lineTool, midTurnLine("ok")}, want: `"zrób PR" is not in`},
@@ -204,8 +205,141 @@ func TestLatestCommand(t *testing.T) {
 			}
 		})
 	}
-	// --go keeps its check: a question mark mid-message is no question there
-	if _, err := LatestGo(transcript(t, cmdLine("czy to głupi pomysł? zrób PR")), "zrób PR"); err != nil {
-		t.Errorf("❌ LatestGo on a question mid-message: %v", err)
+}
+
+// The sentence holding the quoted words decides, for --go and --command alike.
+func TestTypedOrder(t *testing.T) {
+	const question, condition, doubted = "question, not a", "stand under a condition", "may withdraw it"
+	for _, tc := range []struct {
+		name, text, words, want string
+		newer                   []string // typed later in the turn
+	}{
+		{name: "an order between questions", text: "And we already have the collection, right? Go ahead then. Will any of it help before the meeting at 11?", words: "Go ahead then"},
+		{name: "an order after a question", text: "czy to głupi pomysł? zrób PR", words: "zrób PR"},
+		{name: "an order before a question", text: "Zrób PR. Ile to potrwa?", words: "zrób PR"},
+		{name: "in lower case", text: "zrób pr z cache. kiedy mamy spotkanie?", words: "zrób pr z cache"},
+		{name: "an exclamation", text: "Ruszaj! Kiedy spotkanie?", words: "Ruszaj"},
+		{name: "two sentences quoted", text: "Tak. Ruszaj z tym. Kiedy spotkanie?", words: "Tak. Ruszaj z tym."},
+		{name: "a link with a query", text: "Zrób PR wg https://x.dev/a?b=1. Kiedy spotkanie?", words: "zrób PR wg https://x.dev/a?b=1"},
+		{name: "an abbreviation in the order", text: "Zrób PR, np. z cache CI. Kiedy spotkanie?", words: "np. z cache CI"},
+		{name: "a version in the order", text: "Wydaj v0.123.0 dziś. Kiedy spotkanie?", words: "wydaj v0.123.0 dziś"},
+		{name: "a question on the next line", text: "Zrób PR\nKiedy spotkanie?", words: "zrób PR"},
+		{name: "a question in the next paragraph", text: "zrób PR\n\nkiedy spotkanie?", words: "zrób PR"},
+		{name: "a list", text: "- zrób PR\n- kiedy spotkanie?", words: "zrób PR"},
+		{name: "a numbered list", text: "1. kiedy spotkanie?\n\n2. zrób PR", words: "zrób PR"},
+		{name: "an order over two lines", text: "zrób PR\nz cache CI", words: "zrób PR z cache CI"},
+		{name: "a check, not a condition", text: "Check if the tests pass. When is the meeting?", words: "check if the tests pass"},
+		{name: "a limit on the order", text: "Zrób PR. Nie wysyłaj nic.", words: "zrób PR"},
+		{name: "a newer question", text: "Zrób PR", words: "zrób PR", newer: []string{"Ile to potrwa?"}},
+		{name: "newer questions", text: "Zrób PR", words: "zrób PR", newer: []string{"Ile to potrwa?", "And when is the meeting?"}},
+
+		{name: "a newer question beside a paste", text: "Go ahead", words: "go ahead", newer: []string{"When is it? <pasted_content id=\"a\">\nmaybe\n</pasted_content id=\"a\">"}},
+		{name: "an order ending in a number", text: "Zrób PR do 8. Kiedy spotkanie?", words: "zrób PR do 8"},
+		{name: "a number, then a paragraph", text: "Zrób PR 420.\n\nkiedy spotkanie?", words: "zrób PR 420"},
+		{name: "a short question of fact", text: "Zrób PR. A kiedy?", words: "zrób PR"},
+		{name: "an order ending in a bracket", text: "Zrób PR (z cache.) Kiedy spotkanie?", words: "zrób PR"},
+		{name: "a word of doubt in a link", text: "Zrób PR. Kiedy będzie https://x.dev/first/a gotowe?", words: "zrób PR"},
+		{name: "as soon as possible", text: "Release it as soon as possible.", words: "release it"},
+		{name: "as soon as possible in Polish", text: "Jak najszybciej zrób PR.", words: "zrób PR"},
+		{name: "as I said", text: "Jak mówiłem, zrób PR.", words: "zrób PR"},
+		{name: "a bug's description", text: "Fix the crash when the list is empty", words: "fix the crash when the list is empty"},
+		{name: "a bug's description in Polish", text: "Napraw błąd, gdy lista jest pusta", words: "napraw błąd, gdy lista jest pusta"},
+		{name: "news asked for", text: "Zrób PR i daj znać, jeżeli coś nie działa", words: "zrób PR"},
+
+		{name: "a link's closing question mark", text: "Merge https://x.dev/pr/1?", words: "merge", want: question},
+		{name: "a link's full-width question mark", text: "Merge https://x.dev/pr/1？", words: "merge", want: question},
+		{name: "an unknown abbreviation", text: "Release it Mon. after the meeting?", words: "release it", want: question},
+		{name: "a company's abbreviation", text: "Mam zrobić PR dla sp. z o.o. Kowalski?", words: "zrobić PR", want: question},
+		{name: "a date's abbreviation", text: "Wydać wersję z dn. 8 grudnia?", words: "wydać wersję", want: question},
+		{name: "an English question without its mark", text: "so, should we go ahead", words: "go ahead", want: question},
+		{name: "a maybe without its mark", text: "maybe go ahead", words: "go ahead", want: question},
+		{name: "a question without its mark in a list", text: "- czy mam zrobić PR", words: "zrobić PR", want: question},
+		{name: "a question split by an image", text: "Should[Image #1]we go ahead", words: "go ahead", want: question},
+		{name: "a question over a colon and a blank line", text: "PR zrobić:\n\ndziś?", words: "PR zrobić", want: question},
+		{name: "an option of two sentences", text: "Co wolisz?\n- Zrób PR. Dziś.\n- wydaj", words: "dziś", want: question},
+		{name: "lettered options", text: "Co wolisz?\na) zrób PR\nb) wydaj", words: "wydaj", want: question},
+		{name: "options without markers", text: "Co wolisz?\nzrób PR\nwydaj", words: "wydaj", want: question},
+		{name: "options above their question", text: "- zrób PR\n- wydaj\n\nKtóre z nich jest ważniejsze?", words: "wydaj", want: question},
+		{name: "a condition with once", text: "Once CI passes, release it.", words: "release it", want: condition},
+		{name: "a condition with once after it", text: "Release it once CI passes.", words: "release it", want: condition},
+		{name: "a condition with jak", text: "Jak CI przejdzie, wydaj.", words: "wydaj", want: condition},
+		{name: "a condition with jak after it", text: "Wydaj, jak CI przejdzie.", words: "wydaj", want: condition},
+		{name: "a condition on the next line", text: "Release it\nWhen CI passes", words: "release it", want: condition},
+		{name: "a condition as a list's item", text: "- if CI passes:\n  - release it\n- fix docs", words: "release it", want: condition},
+		{name: "another one asked", text: "Do the PR. Or the release?", words: "do the PR", want: doubted},
+		{name: "another one asked in a list", text: "- zrób PR teraz\n- albo wydaj jutro?", words: "zrób PR teraz", want: doubted},
+		{name: "another one asked in Polish", text: "Zrób PR. Czy zrobić wydanie?", words: "zrób PR", want: doubted},
+		{name: "without Polish letters", text: "Zrob PR. A moze wydanie?", words: "zrob PR", want: doubted},
+		{name: "a mistake asked", text: "Do the PR. Is that a mistake?", words: "do the PR", want: doubted},
+		{name: "an approval asked", text: "Go ahead. Is that OK with you?", words: "go ahead", want: doubted},
+		{name: "a wait asked", text: "Zrób PR. Czy powinniśmy poczekać?", words: "zrób PR", want: doubted},
+		{name: "held after a question", text: "Go ahead. When is the meeting? Please hold.", words: "go ahead", want: doubted},
+		{name: "a curly apostrophe", text: "Go ahead. When is the meeting? Don’t send it yet.", words: "go ahead", want: doubted},
+		{name: "taken back without a question", text: "Go ahead. No, wait.", words: "go ahead", want: doubted},
+		{name: "a condition after it without a question", text: "Release it. But only if CI passes.", words: "release it", want: doubted},
+		{name: "a newer question, then another order", text: "Zrób PR", words: "zrób PR", newer: []string{"Kiedy spotkanie?", "Lepiej wydanie"}, want: doubted},
+		{name: "a newer no", text: "Zrób PR", words: "zrób PR", newer: []string{"Nie."}, want: doubted},
+		{name: "a doubt beside the order, then a newer question", text: "Zrób PR. Lepiej dziś.", words: "zrób PR", newer: []string{"Kiedy spotkanie?"}, want: "is not in the user's latest message"},
+		{name: "cut out of a question", text: "should I go ahead?", words: "go ahead", want: question},
+		{name: "cut out of a question before another sentence", text: "Should I go ahead? The meeting is at 11.", words: "go ahead", want: question},
+		{name: "a question without its mark", text: "czy mam zrobić PR", words: "zrobić PR", want: question},
+		{name: "a question after a comma", text: "Go ahead, will it help?", words: "go ahead", want: question},
+		{name: "a question with an abbreviation", text: "Mam zrobić PR, np. dziś?", words: "zrobić PR", want: question},
+		{name: "a question with an English abbreviation", text: "Do I go ahead, e.g. Today?", words: "go ahead", want: question},
+		{name: "a question with a date", text: "Mam zrobić PR 8. grudnia?", words: "zrobić PR", want: question},
+		{name: "a question with dots", text: "Go ahead... or not?", words: "go ahead", want: question},
+		{name: "a question ending in a link", text: "Do I merge https://x.dev/pr/1?", words: "merge https://x.dev/pr/1", want: question},
+		{name: "a question over lines", text: "Mam\nzrobić PR dziś\nczy jutro?", words: "zrobić PR dziś", want: question},
+		{name: "a question around an image", text: "Mam zrobić PR [Image #1] dziś?", words: "zrobić PR", want: question},
+		{name: "a bracketed question inside", text: "Do I (really?) go ahead", words: "go ahead", want: question},
+		{name: "a list of options", text: "Co wolisz?\n- zrób PR\n- wydaj", words: "wydaj", want: question},
+		{name: "a question's sentence quoted along", text: "Dobrze? Zrób PR.", words: "dobrze? zrób PR", want: question},
+		{name: "a condition", text: "Jeśli CI przejdzie, wydaj.", words: "wydaj", want: condition},
+		{name: "a condition after the order", text: "Release it if CI passes. When is the meeting?", words: "release it", want: condition},
+		{name: "a condition over a list", text: "If CI passes:\n- release it\n- tell me", words: "tell me", want: condition},
+		{name: "a doubt", text: "Do the PR. Or rather the release?", words: "do the PR", want: doubted},
+		{name: "a doubt in Polish", text: "Zrób PR. A może lepiej wydanie?", words: "zrób PR", want: doubted},
+		{name: "an order taken back", text: "Zrób PR. Albo jednak nie?", words: "zrób PR", want: doubted},
+		{name: "a doubt after one letter", text: "Do X. Or rather Y?", words: "do X", want: question},
+		{name: "a tag question", text: "Go ahead. OK?", words: "go ahead", want: doubted},
+		{name: "a tag question in Polish", text: "Zrób PR. Dobrze?", words: "zrób PR", want: doubted},
+		{name: "an opinion asked", text: "Zrób PR. Co myślisz?", words: "zrób PR", want: doubted},
+		{name: "taken back after a question", text: "Go ahead. When is the meeting? No, wait.", words: "go ahead", want: doubted},
+		{name: "a better way asked", text: "Go ahead. Would the release be simpler?", words: "go ahead", want: doubted},
+		{name: "another order first", text: "Go ahead. Can you do the other one first?", words: "go ahead", want: doubted},
+		{name: "too early", text: "Go ahead. Is it too early?", words: "go ahead", want: doubted},
+		{name: "safe, in Polish", text: "Zrób PR. Czy to bezpieczne?", words: "zrób PR", want: doubted},
+		{name: "another one in Polish", text: "Zrób PR. A nie samo wydanie?", words: "zrób PR", want: doubted},
+		{name: "a condition beside a question", text: "Go ahead. Only if CI passes. When is the meeting?", words: "go ahead", want: doubted},
+		{name: "asked again", text: "Zrób PR. Zrób PR jeszcze dziś?", words: "zrób PR", want: question},
+		{name: "a newer doubt", text: "Zrób X", words: "zrób X", newer: []string{"a może lepiej Y?"}, want: doubted},
+		{name: "a newer doubt past a question", text: "Do X", words: "do X", newer: []string{"Or rather Y?", "When is the meeting?"}, want: doubted},
+		{name: "a newer question on the order", text: "Zrób PR", words: "zrób PR", newer: []string{"zrób PR? ile to potrwa?"}, want: question},
+	} {
+		lines := []string{cmdLine(tc.text)}
+		for _, n := range tc.newer {
+			lines = append(lines, midTurnLine(n))
+		}
+		path := transcript(t, lines...)
+		for flag, latest := range map[string]func(string, string) (Go, error){"--go": LatestGo, "--command": LatestCommand} {
+			t.Run(tc.name+" "+flag, func(t *testing.T) {
+				g, err := latest(path, tc.words)
+				switch {
+				case tc.want == "" && (err != nil || g.UUID != "c1" || g.Text != tc.text):
+					t.Errorf("❌ %+v, %v; want the order", g, err)
+				case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), flag+": ") || !strings.HasSuffix(err.Error(), askAgain)):
+					t.Errorf("❌ %+v, %v; want %q", g, err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A long list is judged at once.
+func TestTypedOrderLong(t *testing.T) {
+	path := transcript(t, cmdLine("Zrób PR.\n"+strings.Repeat("- popraw jeszcze jeden plik w katalogu cmd\n", 2000)))
+	start := time.Now()
+	if _, err := LatestCommand(path, "zrób PR"); err != nil || time.Since(start) > 5*time.Second {
+		t.Errorf("❌ %v after %s", err, time.Since(start))
 	}
 }

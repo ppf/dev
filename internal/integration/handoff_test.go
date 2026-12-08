@@ -251,8 +251,8 @@ func TestManagerHandOnGate(t *testing.T) {
 	})
 	say("human", "typed", "a może zrobimy cache CI?")
 	refused("an idea asked as a command", "holds a question, not a plain command: ask with the hand-on question", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrobimy cache CI", "Zrobimy cache CI.")
-	say("human", "typed", "czy to głupi pomysł? zrób PR z cache CI")
-	refused("a command beside a question", "holds a question, not a plain command", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief)
+	say("human", "typed", "Zrób PR z cache CI. A może lepiej nie?")
+	refused("a command doubted after it", "may withdraw it", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief)
 	say("human", "typed", "zrób PR z cache CI")
 	refused("a command without its words", `"start the release" is not in the user's latest message`, "agent", "prompt", "boss-a", "--kind", "work", "--command", "start the release", "Start the release.")
 	// The click passes after a typed go as before
