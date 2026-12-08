@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,8 +19,9 @@ import (
 // Tests inject a fake runner so real Mail.app and osascript are never invoked.
 type CommandRunner func(ctx context.Context, name string, args ...string) (stdout, stderr []byte, err error)
 
-// MailDriver queries macOS Mail.app read-only for RFC Message-IDs matching a channel's structured filters.
-// It checks `pgrep -x Mail` before invoking `osascript` so Mail.app is never launched if closed.
+// MailDriver queries macOS Mail.app read-only for message IDs matching a channel's structured filters.
+// It resolves the running Mail.app PID via `pgrep -x Mail` and targets that exact kernel PID via
+// JXA `Application(pid)` so macOS never launches Mail.app if it is closed or exits mid-query.
 type MailDriver struct {
 	Run CommandRunner
 }
@@ -51,7 +53,21 @@ func execCommandRunner(ctx context.Context, name string, args ...string) ([]byte
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 
+// FallbackMessageID computes the deterministic, privacy-preserving fallback identifier used when a
+// matching email lacks an RFC 5322 Message-ID header. No raw subject or sender appears in the output.
+func FallbackMessageID(account, sender string, receivedAt time.Time, subject string) string {
+	acc := strings.ToLower(strings.TrimSpace(account))
+	addr := ExtractEmailAddress(sender)
+	unixSec := ""
+	if !receivedAt.IsZero() {
+		unixSec = strconv.FormatInt(receivedAt.UTC().Unix(), 10)
+	}
+	preimage := acc + "\x00" + addr + "\x00" + unixSec + "\x00" + subject
+	return "fallback:sha256:" + SHA256Hex([]byte(preimage))
+}
+
 type mailQueryPayload struct {
+	PID           int      `json:"pid"`
 	Account       string   `json:"account"`
 	Sources       []string `json:"sources"`
 	SenderDomains []string `json:"sender_domains,omitempty"`
@@ -61,31 +77,41 @@ type mailQueryPayload struct {
 	NeverSenders  []string `json:"never_senders,omitempty"`
 }
 
-// BuildMailQuery validates ch and constructs the read-only JXA script and JSON filter payload.
-// No configuration values are interpolated into script code, preventing script injection.
-func BuildMailQuery(ch config.Channel) (script string, payload []byte, err error) {
+func validateMailChannel(ch config.Channel) (account string, sources []string, err error) {
 	if ch.Type != "mail" {
-		return "", nil, fmt.Errorf("mail driver cannot handle channel type %q", ch.Type)
+		return "", nil, &PollError{Status: StatusError, Err: errors.New("unsupported channel type for mail driver")}
 	}
-	account := strings.TrimSpace(ch.Account)
+	account = strings.TrimSpace(ch.Account)
 	if account == "" {
-		return "", nil, errors.New("mail channel requires account")
+		return "", nil, &PollError{Status: StatusError, Err: errors.New("mail channel requires account")}
 	}
 	if strings.EqualFold(account, "ORLEN") {
-		return "", nil, errors.New("refused: ORLEN mailbox must never be opened")
+		return "", nil, &PollError{Status: StatusAccountDenied, Err: errors.New("refused: ORLEN mailbox must never be opened")}
 	}
 	for _, denied := range ch.NeverAccounts {
 		if strings.EqualFold(account, strings.TrimSpace(denied)) {
-			return "", nil, fmt.Errorf("refused: account %q is listed in never_accounts", account)
+			return "", nil, &PollError{Status: StatusAccountDenied, Err: errors.New("refused: configured account is listed in never_accounts")}
 		}
 	}
-
-	sources := ch.EffectiveSources()
+	sources = ch.EffectiveSources()
 	if len(sources) == 0 {
 		sources = []string{"INBOX"}
 	}
+	return account, sources, nil
+}
 
+// BuildMailQuery validates ch and pid and constructs the read-only JXA script and JSON filter payload.
+// No configuration values are interpolated into script code, preventing script injection.
+func BuildMailQuery(ch config.Channel, pid int) (script string, payload []byte, err error) {
+	account, sources, err := validateMailChannel(ch)
+	if err != nil {
+		return "", nil, err
+	}
+	if pid <= 0 {
+		return "", nil, &PollError{Status: StatusMailClosed, Err: errors.New(StatusSummary(StatusMailClosed))}
+	}
 	p := mailQueryPayload{
+		PID:           pid,
 		Account:       account,
 		Sources:       sources,
 		SenderDomains: ch.SenderDomains,
@@ -96,73 +122,79 @@ func BuildMailQuery(ch config.Channel) (script string, payload []byte, err error
 	}
 	data, err := json.Marshal(p)
 	if err != nil {
-		return "", nil, err
+		return "", nil, &PollError{Status: StatusError, Err: errors.New(StatusSummary(StatusError))}
 	}
 	return mailQueryJXA, data, nil
 }
 
 type mailQueryResponse struct {
 	Error    string `json:"error,omitempty"`
-	Detail   string `json:"detail,omitempty"`
 	Messages []struct {
 		ID         string `json:"id"`
 		ReceivedAt string `json:"received_at,omitempty"`
 	} `json:"messages,omitempty"`
 }
 
-// Poll checks whether Mail.app is running (`pgrep -x Mail`), then queries only the approved
-// account and mailboxes read-only via `osascript -l JavaScript`, returning only matching message IDs.
+// Poll resolves the running Mail.app PID via `pgrep -x Mail`, then queries only the approved
+// account and mailboxes read-only by kernel PID via `osascript -l JavaScript`, returning only
+// matching RFC Message-IDs (or SHA-256 fallback IDs when an email has no Message-ID header).
 func (d *MailDriver) Poll(ctx context.Context, ch config.Channel) ([]Message, error) {
-	script, payload, err := BuildMailQuery(ch)
-	if err != nil {
-		return nil, &PollError{Status: StatusError, Err: err}
+	if _, _, err := validateMailChannel(ch); err != nil {
+		return nil, err
 	}
 
 	run := d.runner()
 
-	// Guard: never launch Mail.app if it is not already running.
-	if _, stderr, err := run(ctx, "pgrep", "-x", "Mail"); err != nil {
+	// Resolve exact running Mail.app PID; never launch Mail.app if it is not running.
+	pgrepOut, pgrepErrOut, err := run(ctx, "pgrep", "-x", "Mail")
+	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &PollError{Status: StatusTimeout, Err: errors.New(StatusSummary(StatusTimeout))}
+		}
 		if ctx.Err() != nil {
-			return nil, &PollError{Status: StatusError, Err: ctx.Err()}
+			return nil, &PollError{Status: StatusError, Err: errors.New(StatusSummary(StatusError))}
 		}
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return nil, &PollError{Status: StatusMailClosed, Err: errors.New("Mail.app is not running")}
+			return nil, &PollError{Status: StatusMailClosed, Err: errors.New(StatusSummary(StatusMailClosed))}
 		}
-		// Fake runners in tests may return a non-ExitError sentinel or exit-1 message.
-		if isPgrepNotRunning(err, stderr) {
-			return nil, &PollError{Status: StatusMailClosed, Err: errors.New("Mail.app is not running")}
+		if isPgrepNotRunning(err, pgrepErrOut) {
+			return nil, &PollError{Status: StatusMailClosed, Err: errors.New(StatusSummary(StatusMailClosed))}
 		}
-		return nil, &PollError{Status: StatusError, Err: fmt.Errorf("check Mail.app process: %w", err)}
+		return nil, &PollError{Status: StatusError, Err: errors.New(StatusSummary(StatusError))}
+	}
+
+	pid, ok := parsePgrepPID(pgrepOut)
+	if !ok {
+		return nil, &PollError{Status: StatusMailClosed, Err: errors.New(StatusSummary(StatusMailClosed))}
+	}
+
+	script, payload, err := BuildMailQuery(ch, pid)
+	if err != nil {
+		return nil, err
 	}
 
 	stdout, stderr, err := run(ctx, "osascript", "-l", "JavaScript", "-e", script, "--", string(payload))
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, &PollError{Status: StatusTimeout, Err: errors.New(StatusSummary(StatusTimeout))}
+		}
 		if ctx.Err() != nil {
-			return nil, &PollError{Status: StatusError, Err: ctx.Err()}
+			return nil, &PollError{Status: StatusError, Err: errors.New(StatusSummary(StatusError))}
 		}
 		return nil, classifyOsascriptError(err, stderr)
 	}
 
 	var resp mailQueryResponse
 	if err := json.Unmarshal(bytes.TrimSpace(stdout), &resp); err != nil {
-		return nil, &PollError{Status: StatusError, Err: fmt.Errorf("parse mail query response: %w", err)}
+		return nil, &PollError{Status: StatusInvalidResponse, Err: errors.New(StatusSummary(StatusInvalidResponse))}
 	}
 	if resp.Error != "" {
-		msg := resp.Error
-		if resp.Detail != "" {
-			msg = resp.Detail
+		status := NormalizeStatus(resp.Error)
+		if status == StatusOK {
+			status = StatusError
 		}
-		switch resp.Error {
-		case StatusMailClosed:
-			return nil, &PollError{Status: StatusMailClosed, Err: errors.New(msg)}
-		case StatusPermDenied:
-			return nil, &PollError{Status: StatusPermDenied, Err: errors.New(msg)}
-		case StatusAccountErr:
-			return nil, &PollError{Status: StatusAccountErr, Err: errors.New(msg)}
-		default:
-			return nil, &PollError{Status: StatusError, Err: errors.New(msg)}
-		}
+		return nil, &PollError{Status: status, Err: errors.New(StatusSummary(status))}
 	}
 
 	seen := make(map[string]bool, len(resp.Messages))
@@ -184,148 +216,259 @@ func (d *MailDriver) Poll(ctx context.Context, ch config.Channel) ([]Message, er
 	return out, nil
 }
 
+func parsePgrepPID(stdout []byte) (int, bool) {
+	for _, field := range strings.Fields(string(stdout)) {
+		pid, err := strconv.Atoi(field)
+		if err == nil && pid > 0 {
+			return pid, true
+		}
+	}
+	return 0, false
+}
+
 func isPgrepNotRunning(err error, stderr []byte) bool {
 	if err == nil {
 		return false
 	}
-	if len(bytes.TrimSpace(stderr)) == 0 && strings.Contains(strings.ToLower(err.Error()), "exit status 1") {
-		return true
-	}
-	return false
+	return len(bytes.TrimSpace(stderr)) == 0 && strings.Contains(strings.ToLower(err.Error()), "exit status 1")
 }
 
+// classifyOsascriptError inspects stderr solely to classify the failure into a closed-set status
+// with a fixed, metadata-free summary so raw stderr never enters durable state or user output.
 func classifyOsascriptError(err error, stderr []byte) error {
 	combined := strings.ToLower(string(stderr) + " " + err.Error())
 	switch {
 	case strings.Contains(combined, "-1743") || strings.Contains(combined, "not authorized to send apple events"):
-		return &PollError{Status: StatusPermDenied, Err: errors.New("macOS Automation permission denied for Mail.app (-1743)")}
+		return &PollError{Status: StatusPermDenied, Err: errors.New(StatusSummary(StatusPermDenied))}
+	case strings.Contains(combined, "-600") ||
+		strings.Contains(combined, "-609") ||
+		strings.Contains(combined, "-2700") ||
+		strings.Contains(combined, "application can't be found") ||
+		strings.Contains(combined, "application isn't running") ||
+		strings.Contains(combined, "procnotfound") ||
+		strings.Contains(combined, "connection is invalid"):
+		return &PollError{Status: StatusMailClosed, Err: errors.New(StatusSummary(StatusMailClosed))}
 	case strings.Contains(combined, "-1728") || strings.Contains(combined, "can't get account") || strings.Contains(combined, "can't get mailbox"):
-		return &PollError{Status: StatusAccountErr, Err: errors.New("Mail.app account or mailbox unavailable")}
+		return &PollError{Status: StatusAccountErr, Err: errors.New(StatusSummary(StatusAccountErr))}
 	default:
-		detail := strings.TrimSpace(string(stderr))
-		if detail == "" {
-			detail = err.Error()
-		}
-		return &PollError{Status: StatusError, Err: errors.New(detail)}
+		return &PollError{Status: StatusError, Err: errors.New(StatusSummary(StatusError))}
 	}
 }
 
 // mailQueryJXA is a static, read-only JXA script executed by osascript with structured JSON filters in argv[0].
-// It checks Mail.running() before accessing Mail, never modifies any mailbox, never opens denied/ORLEN accounts,
-// applies deny-lists before allow-lists in memory, and returns ONLY RFC Message-IDs and received timestamps.
+// Safety invariants:
+//   - Verifies cfg.pid is a live com.apple.mail process via NSRunningApplication and addresses it strictly
+//     by kernel PID (`Application(pid)`), never by application name, so Mail.app can never be launched
+//     even if it exits between pgrep and the first Apple Event.
+//   - Never modifies any mailbox and never opens ORLEN or never_accounts.
+//   - Evaluates hard deny-lists before allow-lists in memory.
+//   - Returns ONLY RFC Message-IDs (or SHA-256 fallback IDs when Message-ID is absent) and received timestamps.
+//   - Catches Apple Event errors and emits only closed-set status codes, never raw error strings.
 const mailQueryJXA = `function run(argv) {
   const cfg = JSON.parse(argv[0]);
   const lower = (s) => String(s || "").trim().toLowerCase();
   const targetAccount = lower(cfg.account);
   const neverAccounts = (cfg.never_accounts || []).map(lower);
   if (!targetAccount || targetAccount === "orlen" || neverAccounts.indexOf(targetAccount) !== -1) {
-    return JSON.stringify({error: "account_denied", detail: "configured account is denied"});
+    return JSON.stringify({error: "account_denied"});
   }
 
-  const Mail = Application("Mail");
-  if (!Mail.running()) {
-    return JSON.stringify({error: "mail_closed", detail: "Mail.app is not running"});
+  const pid = Number(cfg.pid);
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return JSON.stringify({error: "mail_closed"});
   }
 
-  const accounts = Mail.accounts();
-  let account = null;
-  for (let i = 0; i < accounts.length; i++) {
-    const accName = lower(accounts[i].name());
-    if (accName === "orlen" || neverAccounts.indexOf(accName) !== -1) {
-      continue;
-    }
-    if (accName === targetAccount) {
-      account = accounts[i];
-      break;
-    }
-  }
-  if (!account || !account.enabled()) {
-    return JSON.stringify({error: "account_unavailable", detail: "account not found or disabled in Mail.app"});
-  }
-
-  const extractEmail = (raw) => {
-    let s = String(raw || "").trim();
-    const lt = s.lastIndexOf("<");
-    if (lt >= 0) {
-      const gt = s.indexOf(">", lt + 1);
-      if (gt >= 0) {
-        s = s.slice(lt + 1, gt);
+  function sha256Hex(str) {
+    const bytes = [];
+    for (let i = 0; i < str.length; i++) {
+      let c = str.charCodeAt(i);
+      if (c >= 0xd800 && c <= 0xdbff && i + 1 < str.length) {
+        const c2 = str.charCodeAt(++i);
+        c = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00);
       }
+      if (c < 0x80) bytes.push(c);
+      else if (c < 0x800) bytes.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+      else if (c < 0x10000) bytes.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+      else bytes.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 0x3f), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
     }
-    return s.trim().toLowerCase();
-  };
-
-  const domainMatches = (senderDomain, ruleDomain) => {
-    const rd = lower(ruleDomain).replace(/^\.+/, "");
-    if (!senderDomain || !rd) return false;
-    return senderDomain === rd || senderDomain.endsWith("." + rd);
-  };
-
-  const neverSenders = (cfg.never_senders || []).map(lower);
-  const neverDomains = (cfg.never_domains || []).map(lower);
-  const allowSenders = (cfg.senders || []).map(lower);
-  const allowDomains = (cfg.sender_domains || []).map(lower);
-
-  const matchSender = (rawSender) => {
-    const addr = extractEmail(rawSender);
-    if (!addr) return false;
-    const at = addr.lastIndexOf("@");
-    const dom = at >= 0 ? addr.slice(at + 1) : "";
-    for (let i = 0; i < neverSenders.length; i++) {
-      if (addr === neverSenders[i]) return false;
+    const bitLen = bytes.length * 8;
+    bytes.push(0x80);
+    while ((bytes.length % 64) !== 56) bytes.push(0);
+    const hi = Math.floor(bitLen / 0x100000000);
+    const lo = bitLen >>> 0;
+    bytes.push((hi >>> 24) & 255, (hi >>> 16) & 255, (hi >>> 8) & 255, hi & 255, (lo >>> 24) & 255, (lo >>> 16) & 255, (lo >>> 8) & 255, lo & 255);
+    const K = [
+      0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+      0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+      0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+      0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+      0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+      0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+      0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+      0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+    ];
+    let H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+    const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+    const W = new Array(64);
+    for (let off = 0; off < bytes.length; off += 64) {
+      for (let i = 0; i < 16; i++) {
+        W[i] = ((bytes[off + i*4] << 24) | (bytes[off + i*4 + 1] << 16) | (bytes[off + i*4 + 2] << 8) | bytes[off + i*4 + 3]) >>> 0;
+      }
+      for (let i = 16; i < 64; i++) {
+        const s0 = rotr(W[i-15], 7) ^ rotr(W[i-15], 18) ^ (W[i-15] >>> 3);
+        const s1 = rotr(W[i-2], 17) ^ rotr(W[i-2], 19) ^ (W[i-2] >>> 10);
+        W[i] = (W[i-16] + s0 + W[i-7] + s1) >>> 0;
+      }
+      let [a, b, c, d, e, f, g, h] = H;
+      for (let i = 0; i < 64; i++) {
+        const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        const ch = (e & f) ^ ((~e) & g);
+        const t1 = (h + S1 + ch + K[i] + W[i]) >>> 0;
+        const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        const maj = (a & b) ^ (a & c) ^ (b & c);
+        const t2 = (S0 + maj) >>> 0;
+        h = g; g = f; f = e; e = (d + t1) >>> 0;
+        d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+      }
+      H = [(H[0]+a)>>>0,(H[1]+b)>>>0,(H[2]+c)>>>0,(H[3]+d)>>>0,(H[4]+e)>>>0,(H[5]+f)>>>0,(H[6]+g)>>>0,(H[7]+h)>>>0];
     }
-    for (let i = 0; i < neverDomains.length; i++) {
-      if (domainMatches(dom, neverDomains[i])) return false;
-    }
-    if (allowSenders.length === 0 && allowDomains.length === 0) {
-      return true;
-    }
-    for (let i = 0; i < allowSenders.length; i++) {
-      if (addr === allowSenders[i]) return true;
-    }
-    for (let i = 0; i < allowDomains.length; i++) {
-      if (domainMatches(dom, allowDomains[i])) return true;
-    }
-    return false;
-  };
-
-  const wantedSources = (cfg.sources && cfg.sources.length > 0 ? cfg.sources : ["INBOX"]).map(lower);
-  const mailboxes = account.mailboxes();
-  const matchedBoxes = [];
-  for (let i = 0; i < mailboxes.length; i++) {
-    const mbName = lower(mailboxes[i].name());
-    if (wantedSources.indexOf(mbName) !== -1) {
-      matchedBoxes.push(mailboxes[i]);
-    }
-  }
-  if (matchedBoxes.length === 0) {
-    return JSON.stringify({error: "account_unavailable", detail: "no configured source mailbox found"});
+    return H.map((v) => ("00000000" + v.toString(16)).slice(-8)).join("");
   }
 
-  const out = [];
-  const seen = {};
-  for (let b = 0; b < matchedBoxes.length; b++) {
-    const msgs = matchedBoxes[b].messages();
-    for (let m = 0; m < msgs.length; m++) {
-      const msg = msgs[m];
-      if (!matchSender(msg.sender())) {
+  try {
+    ObjC.import("AppKit");
+    const proc = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+    if (!proc || proc.isNil() || Boolean(proc.terminated)) {
+      return JSON.stringify({error: "mail_closed"});
+    }
+    const bid = proc.bundleIdentifier;
+    if (!bid || bid.isNil() || lower(ObjC.unwrap(bid)) !== "com.apple.mail") {
+      return JSON.stringify({error: "mail_closed"});
+    }
+
+    const Mail = Application(pid);
+    const accounts = Mail.accounts();
+    let account = null;
+    for (let i = 0; i < accounts.length; i++) {
+      const accName = lower(accounts[i].name());
+      if (accName === "orlen" || neverAccounts.indexOf(accName) !== -1) {
         continue;
       }
-      const mid = String(msg.messageId() || "").trim();
-      if (!mid || seen[mid]) {
-        continue;
+      if (accName === targetAccount) {
+        account = accounts[i];
+        break;
       }
-      seen[mid] = true;
-      let recv = "";
-      try {
-        const dt = msg.dateReceived();
-        if (dt && typeof dt.toISOString === "function") {
-          recv = dt.toISOString();
+    }
+    if (!account || !account.enabled()) {
+      return JSON.stringify({error: "account_unavailable"});
+    }
+
+    const extractEmail = (raw) => {
+      let s = String(raw || "").trim();
+      const lt = s.lastIndexOf("<");
+      if (lt >= 0) {
+        const gt = s.indexOf(">", lt + 1);
+        if (gt >= 0) {
+          s = s.slice(lt + 1, gt);
         }
-      } catch (_) {}
-      out.push({id: mid, received_at: recv});
+      }
+      return s.trim().toLowerCase();
+    };
+
+    const domainMatches = (senderDomain, ruleDomain) => {
+      const rd = lower(ruleDomain).replace(/^\.+/, "");
+      if (!senderDomain || !rd) return false;
+      return senderDomain === rd || senderDomain.endsWith("." + rd);
+    };
+
+    const neverSenders = (cfg.never_senders || []).map(lower);
+    const neverDomains = (cfg.never_domains || []).map(lower);
+    const allowSenders = (cfg.senders || []).map(lower);
+    const allowDomains = (cfg.sender_domains || []).map(lower);
+
+    const matchSender = (addr) => {
+      if (!addr) return false;
+      const at = addr.lastIndexOf("@");
+      const dom = at >= 0 ? addr.slice(at + 1) : "";
+      for (let i = 0; i < neverSenders.length; i++) {
+        if (addr === neverSenders[i]) return false;
+      }
+      for (let i = 0; i < neverDomains.length; i++) {
+        if (domainMatches(dom, neverDomains[i])) return false;
+      }
+      if (allowSenders.length === 0 && allowDomains.length === 0) {
+        return true;
+      }
+      for (let i = 0; i < allowSenders.length; i++) {
+        if (addr === allowSenders[i]) return true;
+      }
+      for (let i = 0; i < allowDomains.length; i++) {
+        if (domainMatches(dom, allowDomains[i])) return true;
+      }
+      return false;
+    };
+
+    const wantedSources = (cfg.sources && cfg.sources.length > 0 ? cfg.sources : ["INBOX"]).map(lower);
+    const mailboxes = account.mailboxes();
+    const matchedBoxes = [];
+    for (let i = 0; i < mailboxes.length; i++) {
+      const mbName = lower(mailboxes[i].name());
+      if (wantedSources.indexOf(mbName) !== -1) {
+        matchedBoxes.push(mailboxes[i]);
+      }
     }
+    if (matchedBoxes.length === 0) {
+      return JSON.stringify({error: "account_unavailable"});
+    }
+
+    const out = [];
+    const seen = {};
+    for (let b = 0; b < matchedBoxes.length; b++) {
+      const msgs = matchedBoxes[b].messages();
+      for (let m = 0; m < msgs.length; m++) {
+        const msg = msgs[m];
+        const senderAddr = extractEmail(msg.sender());
+        if (!matchSender(senderAddr)) {
+          continue;
+        }
+        let recv = "";
+        let unixSec = "";
+        try {
+          const dt = msg.dateReceived();
+          if (dt && typeof dt.toISOString === "function") {
+            recv = dt.toISOString();
+            unixSec = String(Math.floor(dt.getTime() / 1000));
+          }
+        } catch (_) {}
+        let mid = String(msg.messageId() || "").trim();
+        if (!mid) {
+          let subj = "";
+          try {
+            subj = String(msg.subject() || "");
+          } catch (_) {}
+          mid = "fallback:sha256:" + sha256Hex(targetAccount + "\u0000" + senderAddr + "\u0000" + unixSec + "\u0000" + subj);
+        }
+        if (seen[mid]) {
+          continue;
+        }
+        seen[mid] = true;
+        out.push({id: mid, received_at: recv});
+      }
+    }
+    return JSON.stringify({messages: out});
+  } catch (e) {
+    const code = Number(e && e.errorNumber);
+    const msg = lower(e);
+    if (code === -1743 || msg.indexOf("not authorized") !== -1) {
+      return JSON.stringify({error: "permission_denied"});
+    }
+    if (code === -600 || code === -609 || code === -2700 || msg.indexOf("can't be found") !== -1 || msg.indexOf("isn't running") !== -1 || msg.indexOf("connection is invalid") !== -1) {
+      return JSON.stringify({error: "mail_closed"});
+    }
+    if (code === -1728 || msg.indexOf("can't get account") !== -1 || msg.indexOf("can't get mailbox") !== -1) {
+      return JSON.stringify({error: "account_unavailable"});
+    }
+    return JSON.stringify({error: "error"});
   }
-  return JSON.stringify({messages: out});
 }
 `

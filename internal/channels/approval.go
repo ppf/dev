@@ -5,6 +5,7 @@ package channels
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -318,7 +319,7 @@ func (s *Store) Approve(project, channel, expectedSHA256, via string) (Record, e
 	var rec Record
 	err := withDirLock(filepath.Dir(s.ApprovalsPath), approvalsLockName, unix.LOCK_EX, ErrApprovals, func(dirFD int) error {
 		base := filepath.Base(s.ApprovalsPath)
-		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
+		records, raw, err := readApprovalsWithRawAt(dirFD, base, s.ApprovalsPath)
 		if err != nil {
 			return err
 		}
@@ -353,7 +354,7 @@ func (s *Store) Approve(project, channel, expectedSHA256, via string) (Record, e
 			Snapshot: snap,
 			Via:      via,
 		}
-		return appendRecordAt(dirFD, base, rec)
+		return appendRecordAt(dirFD, base, raw, len(records), rec)
 	})
 	return rec, err
 }
@@ -380,7 +381,7 @@ func (s *Store) Withdraw(project, channel, expectedSHA256, via string) (Record, 
 	var rec Record
 	err := withDirLock(filepath.Dir(s.ApprovalsPath), approvalsLockName, unix.LOCK_EX, ErrApprovals, func(dirFD int) error {
 		base := filepath.Base(s.ApprovalsPath)
-		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
+		records, raw, err := readApprovalsWithRawAt(dirFD, base, s.ApprovalsPath)
 		if err != nil {
 			return err
 		}
@@ -403,7 +404,7 @@ func (s *Store) Withdraw(project, channel, expectedSHA256, via string) (Record, 
 			Snapshot: h.last.Snapshot,
 			Via:      via,
 		}
-		return appendRecordAt(dirFD, base, rec)
+		return appendRecordAt(dirFD, base, raw, len(records), rec)
 	})
 	return rec, err
 }
@@ -499,37 +500,103 @@ func (s *Store) readApprovals() ([]Record, error) {
 	return readApprovalsAt(dirFD, base, s.ApprovalsPath)
 }
 
-func readApprovalsAt(dirFD int, base, displayPath string) ([]Record, error) {
-	fd, err := unix.Openat(dirFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+type approvalsHead struct {
+	Count  int    `json:"count"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+func headFileName(base string) string {
+	return base + ".head"
+}
+
+func readRegularAt(dirFD int, name, displayPath string) (data []byte, exists bool, err error) {
+	fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {
-		return nil, nil
+		return nil, false, nil
 	}
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) {
-			return nil, fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, displayPath)
+			return nil, false, fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, displayPath)
 		}
-		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
+		return nil, false, fmt.Errorf("%w: %v", ErrApprovals, err)
 	}
 	f := os.NewFile(uintptr(fd), displayPath)
 	defer func() { _ = f.Close() }()
 
 	st, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
+		return nil, false, fmt.Errorf("%w: %v", ErrApprovals, err)
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrApprovals, displayPath)
+		return nil, false, fmt.Errorf("%w: %s is not a regular file", ErrApprovals, displayPath)
+	}
+	data, err = io.ReadAll(f)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrApprovals, err)
+	}
+	return data, true, nil
+}
+
+func parseApprovalsHead(data []byte, displayPath string) (approvalsHead, error) {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return approvalsHead{}, fmt.Errorf("%w: %s is empty", ErrApprovals, displayPath)
+	}
+	var h approvalsHead
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&h); err != nil {
+		return approvalsHead{}, fmt.Errorf("%w: %s: %v", ErrApprovals, displayPath, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return approvalsHead{}, fmt.Errorf("%w: %s: trailing data after JSON object", ErrApprovals, displayPath)
+	}
+	if h.Count < 1 || h.Size < 1 || !isValidSHA256Hex(h.SHA256) {
+		return approvalsHead{}, fmt.Errorf("%w: %s has invalid head metadata", ErrApprovals, displayPath)
+	}
+	return h, nil
+}
+
+func readApprovalsAt(dirFD int, base, displayPath string) ([]Record, error) {
+	records, _, err := readApprovalsWithRawAt(dirFD, base, displayPath)
+	return records, err
+}
+
+func readApprovalsWithRawAt(dirFD int, base, displayPath string) ([]Record, []byte, error) {
+	headBase := headFileName(base)
+	headDisplay := headFileName(displayPath)
+
+	data, logExists, err := readRegularAt(dirFD, base, displayPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	headData, headExists, err := readRegularAt(dirFD, headBase, headDisplay)
+	if err != nil {
+		return nil, nil, err
 	}
 
-	data, err := io.ReadAll(f)
+	switch {
+	case !logExists && !headExists:
+		return nil, nil, nil
+	case headExists && !logExists:
+		return nil, nil, fmt.Errorf("%w: %s is missing while committed head %s exists", ErrApprovals, displayPath, headDisplay)
+	case logExists && !headExists:
+		return nil, nil, fmt.Errorf("%w: %s is missing its committed head marker %s", ErrApprovals, displayPath, headDisplay)
+	}
+
+	head, err := parseApprovalsHead(headData, headDisplay)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
+		return nil, nil, err
+	}
+	if int64(len(data)) != head.Size || SHA256Hex(data) != head.SHA256 {
+		return nil, nil, fmt.Errorf("%w: %s does not match committed head %s (log may be truncated or altered)", ErrApprovals, displayPath, headDisplay)
 	}
 	if len(data) == 0 {
-		return nil, nil
+		return nil, nil, fmt.Errorf("%w: %s is empty while committed head expects %d record(s)", ErrApprovals, displayPath, head.Count)
 	}
 	if data[len(data)-1] != '\n' {
-		return nil, fmt.Errorf("%w: %s has an incomplete trailing line", ErrApprovals, displayPath)
+		return nil, nil, fmt.Errorf("%w: %s has an incomplete trailing line", ErrApprovals, displayPath)
 	}
 
 	var records []Record
@@ -541,20 +608,20 @@ func readApprovalsAt(dirFD int, base, displayPath string) ([]Record, error) {
 		line, after, _ := bytes.Cut(rest, []byte{'\n'})
 		rest = after
 		if len(bytes.TrimSpace(line)) == 0 {
-			return nil, fmt.Errorf("%w: %s:%d: empty line", ErrApprovals, displayPath, lineNum)
+			return nil, nil, fmt.Errorf("%w: %s:%d: empty line", ErrApprovals, displayPath, lineNum)
 		}
 		var rec Record
 		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rec); err != nil {
-			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
+			return nil, nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
 		}
 		var trailing any
 		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%w: %s:%d: trailing data after JSON object", ErrApprovals, displayPath, lineNum)
+			return nil, nil, fmt.Errorf("%w: %s:%d: trailing data after JSON object", ErrApprovals, displayPath, lineNum)
 		}
 		if err := validateRecord(rec); err != nil {
-			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
+			return nil, nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
 		}
 
 		// Replay consistency: every withdrawal must match a preceding, outstanding approval
@@ -566,16 +633,19 @@ func readApprovalsAt(dirFD int, base, displayPath string) ([]Record, error) {
 		case ActionWithdraw:
 			wantSHA, ok := outstanding[key]
 			if !ok {
-				return nil, fmt.Errorf("%w: %s:%d: withdrawal for %s/%s has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
+				return nil, nil, fmt.Errorf("%w: %s:%d: withdrawal for %s/%s has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
 			}
 			if rec.SHA256 != wantSHA {
-				return nil, fmt.Errorf("%w: %s:%d: withdrawal sha256 for %s/%s does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
+				return nil, nil, fmt.Errorf("%w: %s:%d: withdrawal sha256 for %s/%s does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
 			}
 			delete(outstanding, key)
 		}
 		records = append(records, rec)
 	}
-	return records, nil
+	if len(records) != head.Count {
+		return nil, nil, fmt.Errorf("%w: %s record count %d does not match committed head %d", ErrApprovals, displayPath, len(records), head.Count)
+	}
+	return records, data, nil
 }
 
 func validateRecord(rec Record) error {
@@ -633,7 +703,7 @@ func isValidSHA256Hex(s string) bool {
 	return err == nil
 }
 
-func appendRecordAt(dirFD int, base string, rec Record) error {
+func appendRecordAt(dirFD int, base string, priorRaw []byte, priorCount int, rec Record) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -666,6 +736,70 @@ func appendRecordAt(dirFD int, base string, rec Record) error {
 	if err := errors.Join(werr, cerr); err != nil {
 		return err
 	}
+	if err := unix.Fsync(dirFD); err != nil {
+		return err
+	}
+
+	nextRaw := make([]byte, 0, len(priorRaw)+len(line))
+	nextRaw = append(nextRaw, priorRaw...)
+	nextRaw = append(nextRaw, line...)
+	head := approvalsHead{
+		Count:  priorCount + 1,
+		Size:   int64(len(nextRaw)),
+		SHA256: SHA256Hex(nextRaw),
+	}
+	return writeHeadAt(dirFD, headFileName(base), head)
+}
+
+func writeHeadAt(dirFD int, headBase string, h approvalsHead) error {
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+
+	var st unix.Stat_t
+	if err := unix.Fstatat(dirFD, headBase, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
+		if st.Mode&unix.S_IFMT != unix.S_IFREG {
+			return fmt.Errorf("%w: %s must be a regular file", ErrApprovals, headBase)
+		}
+	} else if !errors.Is(err, unix.ENOENT) {
+		return fmt.Errorf("%w: stat %s: %v", ErrApprovals, headBase, err)
+	}
+
+	var rnd [8]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return err
+	}
+	tmpName := fmt.Sprintf(".%s.tmp.%d.%s", headBase, os.Getpid(), hex.EncodeToString(rnd[:]))
+	fd, err := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create temp approvals head: %w", err)
+	}
+	tmp := os.NewFile(uintptr(fd), tmpName)
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = unix.Unlinkat(dirFD, tmpName, 0)
+		}
+	}()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	_, werr := tmp.Write(data)
+	if werr == nil {
+		werr = tmp.Sync()
+	}
+	cerr := tmp.Close()
+	if err := errors.Join(werr, cerr); err != nil {
+		return err
+	}
+	if err := unix.Renameat(dirFD, tmpName, dirFD, headBase); err != nil {
+		return fmt.Errorf("rename approvals head: %w", err)
+	}
+	cleanup = false
 	return unix.Fsync(dirFD)
 }
 

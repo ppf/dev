@@ -75,32 +75,82 @@ func TestChannelStateOnceOnlyAndDailyLimit(t *testing.T) {
 	}
 }
 
-func TestChannelStateSingleWarningAndRecovery(t *testing.T) {
+func TestChannelStateDurableDedupNoPrematureEviction(t *testing.T) {
+	// Regression test for Blocker 3: acknowledging a 5,001-ID batch or aging past 90 days
+	// must NOT evict seen IDs and requeue delivered messages on the next identical scan.
+	const count = 5001
+	ids := make([]string, count)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("<msg-%05d@orlen.pl>", i)
+	}
+
+	tmp := t.TempDir()
+	store := NewStateStore(filepath.Join(tmp, "channels", "state.json"))
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+
+	if err := store.Update(func(sf *StateFile) error {
+		cs := sf.Ensure("vitay", "orlen-mail")
+		cs.MarkDelivered(ids, t0)
+		return nil
+	}); err != nil {
+		t.Fatalf("Update 5001 IDs: %v", err)
+	}
+
+	loaded, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load 5001 IDs: %v", err)
+	}
+	cs := loaded.Get("vitay", "orlen-mail")
+	if got := cs.PendingIDs(ids); len(got) != 0 {
+		t.Fatalf("requeued %d IDs immediately after 5001-ID batch delivery", len(got))
+	}
+	if got := cs.FilterUnseen(ids); len(got) != 0 {
+		t.Fatalf("FilterUnseen returned %d IDs after 5001-ID batch delivery", len(got))
+	}
+
+	// A year later, previously delivered IDs are still retained until explicitly pruned.
+	t1 := t0.Add(365 * 24 * time.Hour)
+	cs.MarkDelivered([]string{"<newer@orlen.pl>"}, t1)
+	if !cs.IsSeen(ids[0]) || len(cs.PendingIDs([]string{ids[0]})) != 0 {
+		t.Fatal("older delivered ID was evicted and rediscovered")
+	}
+
+	// Explicit PruneSeenOlderThan removes entries older than cutoff when a driver's boundary allows it.
+	cs.PruneSeenOlderThan(t1.Add(-24 * time.Hour))
+	if cs.IsSeen(ids[0]) {
+		t.Error("PruneSeenOlderThan did not prune old ID")
+	}
+	if !cs.IsSeen("<newer@orlen.pl>") {
+		t.Error("PruneSeenOlderThan pruned fresh ID")
+	}
+}
+
+func TestChannelStateSingleWarningAndSanitizedDiagnostics(t *testing.T) {
 	cs := &ChannelState{}
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
 	// 3 consecutive mail_closed failures -> warn ONLY once.
-	if !cs.RecordFailure(StatusMailClosed, "Mail.app not running", 1, now) {
+	if !cs.RecordFailure(StatusMailClosed, 1, now) {
 		t.Fatal("first mail_closed should warn")
 	}
-	if cs.RecordFailure(StatusMailClosed, "Mail.app not running", 1, now.Add(time.Minute)) {
+	if cs.RecordFailure(StatusMailClosed, 1, now.Add(time.Minute)) {
 		t.Fatal("second mail_closed should NOT warn again")
 	}
-	if cs.RecordFailure(StatusMailClosed, "Mail.app not running", 1, now.Add(2*time.Minute)) {
+	if cs.RecordFailure(StatusMailClosed, 1, now.Add(2*time.Minute)) {
 		t.Fatal("third mail_closed should NOT warn again")
 	}
-	if cs.ConsecutiveErrors != 3 || cs.WarnedStatus != StatusMailClosed {
-		t.Fatalf("unexpected error state: consecutive=%d warned=%q", cs.ConsecutiveErrors, cs.WarnedStatus)
+	if cs.ConsecutiveErrors != 3 || cs.WarnedStatus != StatusMailClosed || cs.LastError != StatusSummary(StatusMailClosed) {
+		t.Fatalf("unexpected error state: consecutive=%d warned=%q lastErr=%q", cs.ConsecutiveErrors, cs.WarnedStatus, cs.LastError)
 	}
 
 	// Transition to a different error status warns once (with minConsecutive=2 for wake-race protection).
-	if cs.RecordFailure(StatusAccountErr, "account Sii offline", 2, now.Add(3*time.Minute)) {
+	if cs.RecordFailure(StatusAccountErr, 2, now.Add(3*time.Minute)) {
 		t.Fatal("first account_unavailable with minConsecutive=2 should not warn yet")
 	}
-	if !cs.RecordFailure(StatusAccountErr, "account Sii offline", 2, now.Add(4*time.Minute)) {
+	if !cs.RecordFailure(StatusAccountErr, 2, now.Add(4*time.Minute)) {
 		t.Fatal("second account_unavailable with minConsecutive=2 should warn")
 	}
-	if cs.RecordFailure(StatusAccountErr, "account Sii offline", 2, now.Add(5*time.Minute)) {
+	if cs.RecordFailure(StatusAccountErr, 2, now.Add(5*time.Minute)) {
 		t.Fatal("third account_unavailable should suppress duplicate warning")
 	}
 
@@ -109,12 +159,23 @@ func TestChannelStateSingleWarningAndRecovery(t *testing.T) {
 	if cs.LastStatus != StatusOK || cs.WarnedStatus != "" || cs.ConsecutiveErrors != 0 || cs.LastError != "" {
 		t.Fatalf("RecordSuccess did not clear error state: %+v", cs)
 	}
-	if !cs.RecordFailure(StatusMailClosed, "Mail.app not running", 1, now.Add(7*time.Minute)) {
+	if !cs.RecordFailure(StatusMailClosed, 1, now.Add(7*time.Minute)) {
 		t.Fatal("mail_closed after recovery should warn once again")
+	}
+
+	// Regression test for Should-Fix 5: arbitrary diagnostic text passed as status is collapsed
+	// to StatusError + fixed summary and never persisted verbatim.
+	syntheticLeak := "Subject: Confidential Contract from boss@orlen.pl"
+	cs.RecordFailure(syntheticLeak, 1, now.Add(8*time.Minute))
+	if cs.LastStatus != StatusError || cs.LastError != StatusSummary(StatusError) {
+		t.Fatalf("arbitrary status was not normalized: status=%q err=%q", cs.LastStatus, cs.LastError)
+	}
+	if strings.Contains(cs.LastStatus, "Confidential") || strings.Contains(cs.LastError, "Confidential") {
+		t.Fatal("arbitrary diagnostic leaked into durable state fields")
 	}
 }
 
-func TestChannelStateDueAndPruning(t *testing.T) {
+func TestChannelStateDue(t *testing.T) {
 	cs := &ChannelState{}
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
@@ -127,19 +188,6 @@ func TestChannelStateDueAndPruning(t *testing.T) {
 	}
 	if !cs.Due(30, now.Add(30*time.Minute)) {
 		t.Fatal("30m elapsed should be due for 30m interval")
-	}
-
-	// Retention pruning drops entries older than SeenRetention.
-	cs.SeenIDs = map[string]time.Time{
-		"<old@orlen.pl>":   now.Add(-SeenRetention - time.Hour),
-		"<fresh@orlen.pl>": now.Add(-time.Hour),
-	}
-	cs.MarkDelivered([]string{"<new@orlen.pl>"}, now)
-	if cs.IsSeen("<old@orlen.pl>") {
-		t.Error("old seen ID was not pruned")
-	}
-	if !cs.IsSeen("<fresh@orlen.pl>") || !cs.IsSeen("<new@orlen.pl>") {
-		t.Error("fresh seen IDs were unexpectedly pruned")
 	}
 }
 

@@ -375,3 +375,81 @@ type = "fake"
 		}
 	}
 }
+
+func TestApprovalFailClosedOnCompleteTrailingWithdrawalTruncation(t *testing.T) {
+	clearAgentEnv(t)
+	tmp := t.TempDir()
+	cfgPath := writeProjectsTOML(t, tmp, `
+[[project]]
+name = "vitay"
+path = "/vitay"
+[[project.channel]]
+name = "orlen-mail"
+type = "mail"
+account = "Sii"
+sender_domains = ["orlen.pl"]
+`)
+	approvalsPath := filepath.Join(tmp, "channels", "approvals.jsonl")
+	headPath := approvalsPath + ".head"
+	store := NewStore(cfgPath, approvalsPath, nil)
+
+	e, err := store.Find("vitay", "orlen-mail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve("vitay", "orlen-mail", e.SHA256, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(headPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("head perm = %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+	if _, err := store.Withdraw("vitay", "orlen-mail", e.SHA256, "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(approvalsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 lines (approve + withdraw), got %d", len(lines))
+	}
+
+	// Remove the complete trailing withdrawal record so the remaining file is syntactically valid
+	// and ends with the earlier approval record. Must fail closed instead of reactivating!
+	if err := os.WriteFile(approvalsPath, []byte(lines[0]+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.Load()
+	if !errors.Is(err, ErrApprovals) {
+		t.Fatalf("Load after trailing withdrawal truncation err = %v, want ErrApprovals", err)
+	}
+	for _, ent := range entries {
+		if ent.State != StateInvalid || ent.Usable() {
+			t.Fatalf("truncated withdrawal reactivated channel: %+v", ent)
+		}
+	}
+
+	// Missing head marker while log exists must also fail closed.
+	if err := os.WriteFile(approvalsPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(headPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+		t.Fatalf("Load with missing head err = %v, want ErrApprovals", err)
+	}
+
+	// Missing log while head exists must also fail closed.
+	if err := os.WriteFile(headPath, []byte(`{"count":2,"size":10,"sha256":"`+SHA256Hex(raw)+`"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(approvalsPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+		t.Fatalf("Load with missing log + existing head err = %v, want ErrApprovals", err)
+	}
+}

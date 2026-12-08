@@ -508,13 +508,43 @@ func TestProjectChannelsValidation(t *testing.T) {
 		},
 		{
 			name:    "literal token in options value",
-			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\ntoken = \"" + ghToken + "\"\n",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\nendpoint = \"" + ghToken + "\"\n",
 			wantErr: "GitHub token",
 		},
 		{
 			name:    "password key=value in options",
 			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\npassword = \"mySuperSecretValue123\"\n",
-			wantErr: "key=value credential",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short 5-char password in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\npassword = \"ab12!\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short 1-char token in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nbot_token = \"x\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "camelCase apiKey in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\napiKey = \"12345\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "camelCase clientSecret in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nclientSecret = \"abc\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short db_pass in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\ndb_pass = \"pw1\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "Polish haslo in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nhaslo = \"12345\"\n",
+			wantErr: "credential key",
 		},
 		{
 			name:    "secret in check summary",
@@ -540,9 +570,27 @@ func TestProjectChannelsValidation(t *testing.T) {
 				t.Fatalf("err = %v, want containing %q", err, tc.wantErr)
 			}
 			// Never echo literal secrets in error messages.
-			if strings.Contains(err.Error(), ghToken) || strings.Contains(err.Error(), slackToken) || strings.Contains(err.Error(), "mySuperSecretValue123") {
-				t.Fatalf("error leaked secret: %v", err)
+			for _, leaked := range []string{ghToken, slackToken, "mySuperSecretValue123", "ab12!", "12345", "pw1"} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Fatalf("error leaked secret %q: %v", leaked, err)
+				}
 			}
 		})
+	}
+
+	// Non-credential option keys containing substrings like "pass" (bypass, compass) remain allowed.
+	nonCredToml := `
+[[project]]
+name = "a"
+path = "/a"
+[[project.channel]]
+name = "s"
+type = "fake"
+[project.channel.options]
+bypass_cache = "true"
+compass_mode = "north"
+`
+	if _, err := Load(write(t, "noncred.toml", nonCredToml), nil); err != nil {
+		t.Fatalf("non-credential options unexpectedly rejected: %v", err)
 	}
 }

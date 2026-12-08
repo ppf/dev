@@ -2,7 +2,6 @@ package channels
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -23,19 +21,52 @@ import (
 const (
 	// DailyLimit is the maximum number of boss deliveries per channel per day.
 	DailyLimit = 6
-	// MaxSeenIDs caps how many seen message IDs are retained per channel.
-	MaxSeenIDs = 5000
-	// SeenRetention is the maximum age of retained seen message IDs.
-	SeenRetention = 90 * 24 * time.Hour
 
-	StatusOK         = "ok"
-	StatusMailClosed = "mail_closed"
-	StatusPermDenied = "permission_denied"
-	StatusAccountErr = "account_unavailable"
-	StatusError      = "error"
+	StatusOK              = "ok"
+	StatusMailClosed      = "mail_closed"
+	StatusPermDenied      = "permission_denied"
+	StatusAccountErr      = "account_unavailable"
+	StatusAccountDenied   = "account_denied"
+	StatusTimeout         = "timeout"
+	StatusInvalidResponse = "invalid_response"
+	StatusError           = "error"
 
 	stateLockName = "state.lock"
 )
+
+// NormalizeStatus maps any status code to a known closed-set status constant.
+// Unknown or arbitrary strings collapse to StatusError so driver diagnostics cannot enter durable state.
+func NormalizeStatus(status string) string {
+	switch status {
+	case StatusOK, StatusMailClosed, StatusPermDenied, StatusAccountErr,
+		StatusAccountDenied, StatusTimeout, StatusInvalidResponse, StatusError:
+		return status
+	default:
+		return StatusError
+	}
+}
+
+// StatusSummary returns a fixed, metadata-free human summary for a channel status code.
+func StatusSummary(status string) string {
+	switch NormalizeStatus(status) {
+	case StatusOK:
+		return ""
+	case StatusMailClosed:
+		return "Mail.app is not running"
+	case StatusPermDenied:
+		return "macOS Automation permission denied"
+	case StatusAccountErr:
+		return "configured account or source unavailable"
+	case StatusAccountDenied:
+		return "configured account is denied"
+	case StatusTimeout:
+		return "channel poll timed out"
+	case StatusInvalidResponse:
+		return "invalid response from channel driver"
+	default:
+		return "channel poll failed"
+	}
+}
 
 // ErrState reports an unreadable or damaged channel state file.
 var ErrState = errors.New("channel state file is unavailable")
@@ -219,7 +250,8 @@ func (cs *ChannelState) RecordDailyCapHit(ids []string, now time.Time) (shouldWa
 }
 
 // MarkDelivered records confirmed delivery of ids: promotes them into SeenIDs, removes them from
-// QueuedIDs, increments today's DailyCount by 1 (one batch delivery), and prunes old SeenIDs.
+// QueuedIDs, and increments today's DailyCount by 1 (one batch delivery). Seen IDs are kept durably
+// so drivers that rescan full mailboxes never requeue previously delivered messages.
 // Must only be called AFTER the recipient confirms delivery.
 func (cs *ChannelState) MarkDelivered(ids []string, now time.Time) {
 	utc := now.UTC()
@@ -258,42 +290,16 @@ func (cs *ChannelState) MarkDelivered(ids []string, now time.Time) {
 		cs.DailyCount++
 		cs.LastDeliveredAt = &utc
 	}
-	cs.pruneSeen(utc)
 }
 
-func (cs *ChannelState) pruneSeen(nowUTC time.Time) {
-	if len(cs.SeenIDs) == 0 {
-		return
-	}
-	cutoff := nowUTC.Add(-SeenRetention)
+// PruneSeenOlderThan removes seen IDs recorded strictly before cutoff.
+// Callers must only invoke this when the channel driver enforces a matching discovery boundary
+// so pruned IDs cannot be rediscovered.
+func (cs *ChannelState) PruneSeenOlderThan(cutoff time.Time) {
 	for id, at := range cs.SeenIDs {
 		if at.Before(cutoff) {
 			delete(cs.SeenIDs, id)
 		}
-	}
-	if len(cs.SeenIDs) <= MaxSeenIDs {
-		return
-	}
-	type pair struct {
-		id string
-		at time.Time
-	}
-	all := make([]pair, 0, len(cs.SeenIDs))
-	for id, at := range cs.SeenIDs {
-		all = append(all, pair{id: id, at: at})
-	}
-	slices.SortFunc(all, func(a, b pair) int {
-		if !a.at.Equal(b.at) {
-			if a.at.Before(b.at) {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Compare(a.id, b.id)
-	})
-	drop := len(all) - MaxSeenIDs
-	for i := 0; i < drop; i++ {
-		delete(cs.SeenIDs, all[i].id)
 	}
 }
 
@@ -307,27 +313,29 @@ func (cs *ChannelState) RecordSuccess(now time.Time) {
 	cs.ConsecutiveErrors = 0
 }
 
-// RecordFailure records an unavailable-channel or driver failure and implements single-warning state:
-// returns shouldWarn=true once when consecutive failures reach minConsecutive for a new error status,
-// suppresses repeats while the same status persists, and resets once RecordSuccess is called.
-func (cs *ChannelState) RecordFailure(status, errMsg string, minConsecutive int, now time.Time) (shouldWarn bool) {
+// RecordFailure records an unavailable-channel or driver failure using a normalized closed-set
+// status code and its fixed summary (never persisting arbitrary driver diagnostics).
+// Returns shouldWarn=true once when consecutive failures reach minConsecutive for a new error
+// status, suppresses repeats while the same status persists, and resets on RecordSuccess.
+func (cs *ChannelState) RecordFailure(status string, minConsecutive int, now time.Time) (shouldWarn bool) {
 	utc := now.UTC()
 	cs.LastCheckedAt = &utc
-	if status == "" {
-		status = StatusError
+	norm := NormalizeStatus(status)
+	if norm == StatusOK {
+		norm = StatusError
 	}
 	if minConsecutive < 1 {
 		minConsecutive = 1
 	}
-	if cs.LastStatus == status {
+	if cs.LastStatus == norm {
 		cs.ConsecutiveErrors++
 	} else {
 		cs.ConsecutiveErrors = 1
 	}
-	cs.LastStatus = status
-	cs.LastError = errMsg
-	if cs.ConsecutiveErrors >= minConsecutive && cs.WarnedStatus != status {
-		cs.WarnedStatus = status
+	cs.LastStatus = norm
+	cs.LastError = StatusSummary(norm)
+	if cs.ConsecutiveErrors >= minConsecutive && cs.WarnedStatus != norm {
+		cs.WarnedStatus = norm
 		return true
 	}
 	return false

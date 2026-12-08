@@ -118,7 +118,7 @@ check = "synthetic feed"
 	now := time.Now().UTC().Truncate(time.Minute)
 	if err := stateStore.Update(func(sf *channels.StateFile) error {
 		cs := sf.Ensure("vitay", "orlen-mail")
-		cs.RecordFailure(channels.StatusMailClosed, "Mail.app is not running", 1, now)
+		cs.RecordFailure(channels.StatusMailClosed, 1, now)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -317,5 +317,51 @@ func TestChannelsHelpAndReservedName(t *testing.T) {
 	withConfig(t, "[[project]]\nname = \"channels\"\npath = \"/x\"\n")
 	if _, _, err := execute(t, "", "list"); err == nil || !strings.Contains(err.Error(), "clashes with a subcommand") {
 		t.Errorf("project named channels: err = %v, want subcommand clash", err)
+	}
+}
+
+func TestChannelsWithdrawSucceedsWithBrokenConfig(t *testing.T) {
+	valid := `
+[[project]]
+name = "vitay"
+path = "/vitay"
+[[project.channel]]
+name = "orlen-mail"
+type = "mail"
+account = "Sii"
+sender_domains = ["orlen.pl"]
+`
+	cfgPath, _ := setupChannelsEnv(t, valid)
+	withTerminal(t, true)
+
+	if _, _, err := execute(t, "yes\n", "channels", "approve", "vitay", "orlen-mail"); err != nil {
+		t.Fatalf("approve: %v", err)
+	}
+
+	// Introduce a TOML syntax error in projects.toml.
+	if err := os.WriteFile(cfgPath, []byte("[[project]\nbroken toml\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Withdraw must still succeed independently of config parsing.
+	withTerminal(t, false)
+	out, _, err := execute(t, "", "channels", "withdraw", "vitay", "orlen-mail")
+	if err != nil {
+		t.Fatalf("withdraw with broken config failed: %v", err)
+	}
+	if !strings.Contains(out, "Withdrew approval for channel vitay/orlen-mail.") {
+		t.Errorf("withdraw output = %q", out)
+	}
+
+	// Repairing projects.toml must show the channel as withdrawn, NOT active.
+	if err := os.WriteFile(cfgPath, []byte(valid), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	showOut, _, err := execute(t, "", "channels", "show", "vitay", "orlen-mail")
+	if err != nil {
+		t.Fatalf("show after repair: %v", err)
+	}
+	if !strings.Contains(showOut, "State: withdrawn") {
+		t.Fatalf("channel should be withdrawn after config repair, got:\n%s", showOut)
 	}
 }

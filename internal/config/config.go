@@ -423,6 +423,9 @@ func validateChannel(project string, idx int, ch Channel, seen map[string]bool) 
 		if err := checkChannelText(project, ch.Name, "options key", k, false); err != nil {
 			return err
 		}
+		if isCredentialOptionKey(k) {
+			return fmt.Errorf("project %q channel %q: options.%s is a credential key and is not allowed; store credentials in macOS Keychain and set keychain_item instead", project, ch.Name, k)
+		}
 		if err := checkChannelText(project, ch.Name, "options."+k, v, false); err != nil {
 			return err
 		}
@@ -477,6 +480,57 @@ func isUnsafeChannelControl(r rune) bool {
 		return true
 	}
 	return (r >= '\u202A' && r <= '\u202E') || (r >= '\u2066' && r <= '\u2069')
+}
+
+// isCredentialOptionKey reports whether an option key name represents a credential
+// (password, token, secret, api_key, etc.) regardless of value length or shape.
+func isCredentialOptionKey(key string) bool {
+	words := splitOptionKeyWords(key)
+	for i, w := range words {
+		switch w {
+		case "password", "passwd", "pwd", "pass", "passphrase", "haslo", "hasło",
+			"secret", "secrets", "token", "tokens", "apikey", "bearer",
+			"credential", "credentials", "auth", "authorization",
+			"privatekey", "accesskey", "cookie", "cookies", "sessionkey", "pin":
+			return true
+		case "key":
+			if i > 0 {
+				switch words[i-1] {
+				case "api", "private", "access", "signing", "session", "client", "secret", "master", "encryption", "auth":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func splitOptionKeyWords(key string) []string {
+	runes := []rune(key)
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := cur[len(cur)-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
 }
 
 // checkName rejects a name already seen or reserved, then records it as seen.

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,22 @@ func TestExtractEmailAddressAndMatchSender(t *testing.T) {
 	}
 }
 
+func TestFallbackMessageIDDeterministicAndPrivate(t *testing.T) {
+	at := time.Unix(1765216800, 0).UTC()
+	id1 := FallbackMessageID("Sii", "Jan <Jan@ORLEN.PL>", at, "Faktura żółć")
+	id2 := FallbackMessageID("sii", "jan@orlen.pl", at, "Faktura żółć")
+	if id1 != id2 {
+		t.Fatalf("FallbackMessageID not normalized/deterministic: %q vs %q", id1, id2)
+	}
+	want := "fallback:sha256:46aa8c206732a0a785b2cbdb1c94f6f2f7af819907ab3e633332412bdefc252f"
+	if id1 != want {
+		t.Fatalf("FallbackMessageID = %q, want %q", id1, want)
+	}
+	if strings.Contains(id1, "Faktura") || strings.Contains(id1, "orlen.pl") {
+		t.Fatalf("FallbackMessageID leaked raw metadata: %q", id1)
+	}
+}
+
 func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 	baseCh := config.Channel{
 		Name:          "orlen-mail",
@@ -87,8 +105,8 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 			},
 		}
 		orlenCh := config.Channel{Name: "bad", Type: "mail", Account: "ORLEN"}
-		if _, err := d.Poll(context.Background(), orlenCh); err == nil || !strings.Contains(err.Error(), "ORLEN") {
-			t.Fatalf("ORLEN account err = %v, want refusal", err)
+		if _, err := d.Poll(context.Background(), orlenCh); err == nil || StatusOfError(err) != StatusAccountDenied {
+			t.Fatalf("ORLEN account err = %v, status = %q; want account_denied", err, StatusOfError(err))
 		}
 		if called {
 			t.Fatal("command runner must not be called for ORLEN account")
@@ -104,18 +122,19 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 			},
 		}
 		deniedCh := config.Channel{Name: "bad", Type: "mail", Account: "Personal", NeverAccounts: []string{"personal"}}
-		if _, err := d.Poll(context.Background(), deniedCh); err == nil || !strings.Contains(err.Error(), "never_accounts") {
-			t.Fatalf("never_accounts err = %v, want refusal", err)
+		if _, err := d.Poll(context.Background(), deniedCh); err == nil || StatusOfError(err) != StatusAccountDenied {
+			t.Fatalf("never_accounts err = %v, status = %q; want account_denied", err, StatusOfError(err))
 		}
 		if called {
 			t.Fatal("command runner must not be called for denied account")
 		}
 	})
 
-	t.Run("builds structured query and parses RFC Message-IDs", func(t *testing.T) {
+	t.Run("targets running PID and parses RFC Message-IDs plus fallback IDs", func(t *testing.T) {
 		var gotScript string
 		var gotPayload mailQueryPayload
 		callIdx := 0
+		fallbackID := FallbackMessageID("Sii", "jan@orlen.pl", time.Unix(1765216800, 0).UTC(), "No header")
 		d := &MailDriver{
 			Run: func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
 				callIdx++
@@ -123,7 +142,7 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 					if name != "pgrep" || !reflect.DeepEqual(args, []string{"-x", "Mail"}) {
 						t.Fatalf("first call = %s %v, want pgrep -x Mail", name, args)
 					}
-					return []byte("1234\n"), nil, nil
+					return []byte("4321\n"), nil, nil
 				}
 				if name != "osascript" {
 					t.Fatalf("second call = %s, want osascript", name)
@@ -135,34 +154,92 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 				if err := json.Unmarshal([]byte(args[5]), &gotPayload); err != nil {
 					t.Fatalf("unmarshal payload: %v", err)
 				}
-				return []byte(`{"messages":[{"id":"<msg-1@orlen.pl>","received_at":"2026-12-08T18:10:00Z"},{"id":"<msg-1@orlen.pl>","received_at":"2026-12-08T18:10:00Z"},{"id":"<msg-2@orlen.pl>"}]}`), nil, nil
+				return []byte(`{"messages":[{"id":"<msg-1@orlen.pl>","received_at":"2026-12-08T18:10:00Z"},{"id":"<msg-1@orlen.pl>","received_at":"2026-12-08T18:10:00Z"},{"id":"` + fallbackID + `","received_at":"2026-12-08T18:00:00Z"}]}`), nil, nil
 			},
 		}
 		msgs, err := d.Poll(context.Background(), baseCh)
 		if err != nil {
 			t.Fatalf("Poll: %v", err)
 		}
-		if gotPayload.Account != "Sii" || !reflect.DeepEqual(gotPayload.Sources, []string{"INBOX"}) ||
+		if gotPayload.PID != 4321 || gotPayload.Account != "Sii" || !reflect.DeepEqual(gotPayload.Sources, []string{"INBOX"}) ||
 			!reflect.DeepEqual(gotPayload.SenderDomains, []string{"orlen.pl"}) ||
 			!reflect.DeepEqual(gotPayload.NeverAccounts, []string{"ORLEN"}) {
 			t.Fatalf("unexpected payload: %+v", gotPayload)
 		}
-		// Static script invariants: checks Mail.running(), skips ORLEN, read-only (no write methods).
-		if !strings.Contains(gotScript, "Mail.running()") || !strings.Contains(gotScript, `"orlen"`) {
-			t.Errorf("JXA script missing safety guards")
+		// Static script invariants: PID-addressed (never Application("Mail")), bundle check,
+		// skips ORLEN, fallback sha256 for empty Message-ID, read-only (no write methods).
+		for _, want := range []string{
+			"Application(pid)",
+			"runningApplicationWithProcessIdentifier(pid)",
+			`"com.apple.mail"`,
+			`"orlen"`,
+			`"fallback:sha256:"`,
+			"function sha256Hex(",
+		} {
+			if !strings.Contains(gotScript, want) {
+				t.Errorf("JXA script missing %q", want)
+			}
 		}
-		for _, writeOp := range []string{".delete(", ".move(", ".send(", "readStatus =", "readStatus="} {
-			if strings.Contains(gotScript, writeOp) {
-				t.Errorf("JXA script must be read-only, found %q", writeOp)
+		for _, forbidden := range []string{`Application("Mail")`, `Application("com.apple.mail")`, ".delete(", ".move(", ".send(", "readStatus =", "readStatus="} {
+			if strings.Contains(gotScript, forbidden) {
+				t.Errorf("JXA script must not contain %q", forbidden)
 			}
 		}
 		wantAt := time.Date(2026, 12, 8, 18, 10, 0, 0, time.UTC)
-		if len(msgs) != 2 || msgs[0].ID != "<msg-1@orlen.pl>" || !msgs[0].ReceivedAt.Equal(wantAt) || msgs[1].ID != "<msg-2@orlen.pl>" {
+		if len(msgs) != 2 || msgs[0].ID != "<msg-1@orlen.pl>" || !msgs[0].ReceivedAt.Equal(wantAt) || msgs[1].ID != fallbackID {
 			t.Fatalf("unexpected messages: %+v", msgs)
 		}
 	})
 
-	t.Run("classifies osascript and structured errors", func(t *testing.T) {
+	t.Run("disposable exited PID fails closed as mail_closed without launching", func(t *testing.T) {
+		// Create a real disposable process and wait for it to exit so we have a guaranteed dead PID.
+		cmd := exec.Command("true")
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("disposable fixture command failed: %v", err)
+		}
+		deadPID := cmd.Process.Pid
+
+		for _, sim := range []struct {
+			name   string
+			stdout string
+			stderr string
+			err    error
+		}{
+			{"jxa pid check detects exit", `{"error":"mail_closed"}`, "", nil},
+			{"apple event procNotFound -600", "", "execution error: Mail got an error: Application isn't running. (-600)", errors.New("exit status 1")},
+			{"apple event connection invalid -609", "", "execution error: Connection is invalid. (-609)", errors.New("exit status 1")},
+			{"jxa Application(deadPID) -2700", "", "execution error: Error: Application can't be found. (-2700)", errors.New("exit status 1")},
+		} {
+			t.Run(sim.name, func(t *testing.T) {
+				var seenPID int
+				step := 0
+				d := &MailDriver{
+					Run: func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
+						step++
+						if step == 1 {
+							return []byte(strconv.Itoa(deadPID) + "\n"), nil, nil
+						}
+						var p mailQueryPayload
+						if err := json.Unmarshal([]byte(args[5]), &p); err != nil {
+							t.Fatalf("unmarshal payload: %v", err)
+						}
+						seenPID = p.PID
+						return []byte(sim.stdout), []byte(sim.stderr), sim.err
+					},
+				}
+				_, err := d.Poll(context.Background(), baseCh)
+				if seenPID != deadPID {
+					t.Fatalf("osascript did not receive exited PID %d, got %d", deadPID, seenPID)
+				}
+				if err == nil || StatusOfError(err) != StatusMailClosed {
+					t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
+				}
+			})
+		}
+	})
+
+	t.Run("classifies errors without leaking raw stderr or stdout metadata", func(t *testing.T) {
+		secretSubject := "Subject: Secret Merger Details from ceo@orlen.pl"
 		cases := []struct {
 			name       string
 			stdout     string
@@ -170,10 +247,11 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 			err        error
 			wantStatus string
 		}{
-			{"permission denied -1743", "", "execution error: Not authorized to send Apple events to Mail. (-1743)", errors.New("exit status 1"), StatusPermDenied},
-			{"account unavailable json", `{"error":"account_unavailable","detail":"disabled"}`, "", nil, StatusAccountErr},
+			{"permission denied -1743", "", "execution error: Not authorized to send Apple events to Mail. (-1743) " + secretSubject, errors.New("exit status 1"), StatusPermDenied},
+			{"account unavailable json", `{"error":"account_unavailable"}`, "", nil, StatusAccountErr},
 			{"mail closed json", `{"error":"mail_closed"}`, "", nil, StatusMailClosed},
-			{"malformed json", `not json`, "", nil, StatusError},
+			{"malformed json with sensitive stdout", secretSubject, "", nil, StatusInvalidResponse},
+			{"unclassified stderr with sensitive text", "", "osascript crash: " + secretSubject, errors.New("exit status 1"), StatusError},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -190,6 +268,9 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 				_, err := d.Poll(context.Background(), baseCh)
 				if err == nil || StatusOfError(err) != tc.wantStatus {
 					t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, tc.wantStatus)
+				}
+				if strings.Contains(err.Error(), "Secret Merger") || strings.Contains(err.Error(), "ceo@orlen.pl") {
+					t.Fatalf("error leaked raw driver diagnostics: %v", err)
 				}
 			})
 		}

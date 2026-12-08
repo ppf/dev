@@ -455,18 +455,9 @@ channel stays inactive until approved again. Refused inside an agent session.
 			if err != nil {
 				return err
 			}
-			expectedSHA := ""
-			e, err := store.Find(project, chName)
-			switch {
-			case err == nil:
-				expectedSHA = e.ApprovedSHA256
-			case errors.Is(err, channels.ErrNotFound):
-				// Allow withdrawing an outstanding approval even if the channel was removed from projects.toml.
-			default:
-				return wrapConfigNotFound(err)
-			}
-
-			if _, err := store.Withdraw(project, chName, expectedSHA, "cli"); err != nil {
+			// Withdraw operates directly on approvals.jsonl under lock so a broken projects.toml
+			// can never block revoking an active approval.
+			if _, err := store.Withdraw(project, chName, "", "cli"); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for channel %s/%s.\n", sanitizeTerminal(project), sanitizeTerminal(chName))
