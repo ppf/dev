@@ -37,16 +37,24 @@ func newRootCmd() *cobra.Command {
 					cmd.RunE = func(*cobra.Command, []string) error { return nil }
 					return nil
 				}
-				err := errors.New("OpenBot callers may only use dev bot")
+				if openBotReadAllowed(cmd) {
+					return nil
+				}
 				if cmd.Parent() != nil && cmd.Parent().Name() == "agent" &&
 					(cmd.Name() == "message" || cmd.Name() == "reply") && agentBotForm(cmd, args) {
-					return botFailure(cmd, 3, err)
+					return botFailure(cmd, 3, errOpenBotAccess)
 				}
-				return botExit{3, err}
+				return botExit{3, errOpenBotAccess}
 			}
 			return nil
 		},
 	}
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		if _, read := botReadRules[cmd.CommandPath()]; read && agent.InOpenBot() {
+			return botExit{3, errOpenBotAccess}
+		}
+		return err
+	})
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
