@@ -208,8 +208,14 @@ func (b Boss) keep(now time.Time, edit func([]Note) []Note, after func(*state)) 
 			return nil
 		})
 	})
+	if kept && err != nil {
+		err = fmt.Errorf("%s, its inbox took nothing: %w", keptForNext, err)
+	}
 	return kept, unread, err
 }
+
+// keptForNext is where a note is that its boss's inbox didn't take.
+const keptForNext = "kept for its next session"
 
 // had reports the pending note with key still on its way through s, or received: s had it and holds it no more.
 func (s *state) had(key string) (waits, received bool) {
@@ -225,8 +231,10 @@ func (s *state) drop(key string) {
 		s.Held.Notes = slices.DeleteFunc(s.Held.Notes, is)
 	}
 	if s.InFlight != nil {
-		for i := range s.InFlight.Notes {
-			s.InFlight.Notes[i].Gone = s.InFlight.Notes[i].Gone || is(s.InFlight.Notes[i])
+		for i, n := range s.InFlight.Notes {
+			if is(n) {
+				s.InFlight.Notes[i].Gone = true
+			}
 		}
 	}
 	s.withdrawFlight(is)
@@ -242,16 +250,14 @@ func (s *state) hold(now time.Time) Batch {
 		return Batch{}
 	}
 	bt := s.take()
-	bt.id = s.nextID("h")
+	bt.id = batchID("h")
 	s.Held = bt.flight(now)
 	s.Held.PID = os.Getpid()
 	return bt
 }
 
-func (s *state) nextID(kind string) string {
-	s.Seq++
-	return kind + strconv.Itoa(s.Seq)
-}
+// batchID is a held ("h") or pasted ("p") batch's own: Seq counts only those queued to Codex, which it shows.
+func batchID(kind string) string { return kind + strconv.FormatInt(time.Now().UnixNano(), 10) }
 
 func (bt Batch) flight(now time.Time) *flight {
 	return &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix(), ID: bt.id}
@@ -277,9 +283,14 @@ func (b Box) got(id string) error {
 }
 
 // unhold puts back the batch a hook held and never printed, once that hook's process is gone.
-func (b Box) unhold() error {
-	_, err := b.unholdIf(func(f *flight) bool { return f.PID == os.Getpid() || !alive(f.PID) })
-	return err
+func (b Box) unhold() (back bool, err error) {
+	return b.unholdIf(func(f *flight) bool { return f.PID == os.Getpid() || !alive(f.PID) })
+}
+
+// backAndCheck is unhold, then withdrawStale, for a hook about to take b's notes.
+func (b Boss) backAndCheck(c *tmux.Client, now time.Time) error {
+	_, err := b.Box.unhold()
+	return errors.Join(err, b.withdrawStale(c, now))
 }
 
 // expireHeld is unhold once the coordinator, resting since rest (zero: it doesn't), had no hook to take it for

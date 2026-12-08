@@ -611,7 +611,7 @@ type state struct {
 	GoSpent []string `json:"go_spent,omitempty"`
 	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Tell dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
-	// Seq numbers the batches queued to Codex, and those held or pasted with a pending note (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
+	// Seq numbers the batches queued to Codex (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
 	// or may get late from a batch given up on
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
@@ -877,14 +877,14 @@ func (s *state) add(n Note, now time.Time) bool {
 		return true
 	}
 	s.Notes = append(s.Notes, n)
-	// The oldest go first, answers (also to a boss below), starts, ticks (by itself, or the user's) and decisions handed over never: an answered or ticked item is off the
+	// The oldest go first, pending notes (kept until received), answers (also to a boss below), starts, ticks (by itself, or the user's) and decisions handed over never: an answered or ticked item is off the
 	// list, a started one waits on its note, a handed decision has no one else asking. The user's doing goes last of the
 	// rest: the boss's list still says the user is on it (a closed boss's, once reopened)
 	for over := len(s.Notes) - maxNotes; over > 0; over-- {
 		i := slices.IndexFunc(s.Notes, func(n Note) bool {
-			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == "" && !botNote(n)
+			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == "" && !botNote(n) && !sure(n)
 		})
-		if q := slices.IndexFunc(s.Notes, func(n Note) bool { return n.quiet() && !botNote(n) }); q >= 0 {
+		if q := slices.IndexFunc(s.Notes, func(n Note) bool { return n.quiet() && !botNote(n) && !sure(n) }); q >= 0 {
 			// Quiet ones go first: they wait for a turn, and would push out what wakes it
 			i = q
 		}
@@ -974,7 +974,7 @@ func (s *state) due(now time.Time, hold bool) bool {
 const pasteGap = 10 * time.Second
 
 // TakeForPaste is Take, but at most once per pasteGap and only when due (Due with hold); it records now as the last
-// paste. Put the batch back with Restore if the paste fails. One with a pending note is in flight until Pasted, and waits
+// paste. Put the batch back with Restore if the paste fails. One with a pending note is in flight until got, and waits
 // while another is.
 func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
@@ -982,14 +982,14 @@ func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 		if !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
-		sure := slices.ContainsFunc(s.Notes, sure)
-		if sure && s.InFlight != nil {
+		pending := slices.ContainsFunc(s.Notes, sure)
+		if pending && s.InFlight != nil {
 			return nil
 		}
 		bt = s.take()
 		s.LastPaste = now.Unix()
-		if sure {
-			bt.id = s.nextID("p")
+		if pending {
+			bt.id = batchID("p")
 			s.InFlight = bt.flight(now)
 		}
 		return nil

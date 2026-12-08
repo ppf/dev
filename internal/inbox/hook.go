@@ -133,7 +133,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if !ok || err != nil {
 		return "", false, err
 	}
-	werr := errors.Join(drainPending(c, pane), b.Box.unhold(), b.withdrawStale(c, time.Now()))
+	werr := errors.Join(drainPending(c, pane), b.backAndCheck(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
 		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)

@@ -496,6 +496,8 @@ func (f Fate) Despite(boss string) string {
 	switch {
 	case f.Dropped != "":
 		return f.Receipt("", boss)
+	case f.Waits == keptForNext:
+		return "not in " + boss + "'s inbox yet, " + keptForNext
 	case f.Waits != "":
 		return "queued in " + boss + "'s inbox, delivered when it next rests"
 	}
@@ -518,10 +520,14 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 			f.Dropped = b.Box.droppedPath()
 		}
 	}
+	var unread error
 	if keep {
-		kept, _, err := b.keep(now, func(all []Note) []Note { return append(all, n) }, after)
+		var kept bool
+		var err error
+		kept, unread, err = b.keep(now, func(all []Note) []Note { return append(all, n) }, after)
 		if err != nil {
-			return Fate{Queued: kept, Waits: "kept until its inbox takes it"}, err
+			// An answer's sender tells the boss itself; a message sent again would come twice
+			return Fate{Queued: kept && n.Kind == Message, Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if err := b.Box.update(func(s *state) error {
 		s.add(n, now)
@@ -542,7 +548,7 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 			f.Waits = "in its inbox, not read yet"
 		}
 	}
-	return f, errors.Join(err, rerr)
+	return f, errors.Join(unread, err, rerr)
 }
 
 // Send is Place for a caller that only needs to know whether n reached b's inbox.
@@ -633,7 +639,7 @@ func newestAnswer(notes []Note, prefix string) int {
 func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, text string) (queued bool, err error) {
 	n.Key = pendingKey(n.Key)
 	var settled string
-	if kept, _, err := b.keep(clk.Now(), func(all []Note) []Note {
+	_, unread, err := b.keep(clk.Now(), func(all []Note) []Note {
 		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
 			settled = all[i].Key
 			all = slices.Delete(all, i, i+1)
@@ -646,11 +652,12 @@ func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, t
 			return
 		}
 		s.drop(settled)
-	}); err != nil {
-		return kept, err
+	})
+	if err != nil {
+		return false, errors.Join(unread, err)
 	}
 	_, err = b.flush(c, clk)
-	return true, err
+	return true, errors.Join(unread, err)
 }
 
 // AnswerPage is Answer given on the web page.

@@ -178,23 +178,30 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if resting(st.Trusted(), st.WaitingFor) {
 		rest = time.Unix(unix(st.Since), 0)
 	}
-	unheld, err := b.Box.expireHeld(clk.Now(), rest)
+	// Before what came since
+	unheld, err := b.Box.unhold()
 	if err != nil {
 		return false, nil, err
 	}
+	late, err := b.Box.expireHeld(clk.Now(), rest)
+	if err != nil {
+		return false, nil, err
+	}
+	unheld = unheld || late
 	pasted, err := b.Box.pasting()
 	if err != nil {
 		return false, nil, err
 	}
 	var expired bool
 	var lost string
-	if pasted {
+	switch {
+	case pasted:
 		expired, err = b.Box.Expire(clk.Now(), rest)
 		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
-	} else if a.Label == "Codex" {
+	case a.Label == "Codex":
 		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
-	} else {
+	default:
 		expired, err = b.Box.Expire(clk.Now(), rest)
 		lost = fmt.Sprintf("the batch sent over Claude's messaging socket went unshown %s into a rest", flightTimeout)
 	}

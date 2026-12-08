@@ -74,7 +74,11 @@ func TestSureDelivery(t *testing.T) {
 		t.Helper()
 		sent++
 		settle("Run checks?")
-		call(manager, "1", "", "agent", "message", "boss-app", fmt.Sprint(message, " ", sent), "--fyi", "--kind", "question")
+		args := []string{"agent", "message", "boss-app", fmt.Sprint(message, " ", sent), "--kind", "question"}
+		if sent > 1 {
+			args = append(args, "--fyi")
+		}
+		call(manager, "1", "", args...)
 	}
 
 	send()

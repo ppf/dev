@@ -106,21 +106,18 @@ func (r *sureRig) kill() {
 
 func (r *sureRig) hook(event string) string {
 	r.t.Helper()
-	run := func(in map[string]any) (string, error) {
-		data, err := json.Marshal(in)
-		r.must(err)
-		if r.label == "agy" {
-			out, _, err := AgyBossHook(r.c, "%1", data, nil)
-			return out, err
-		}
-		out, _, err := BossHookFor(r.c, "%1", r.label, data, func(todo.Store) string { return "" })
-		return out, err
-	}
 	in := map[string]any{"hook_event_name": event, "prompt": "hello", "session_id": "s"}
 	if r.label == "agy" {
 		in = map[string]any{"hookEventName": event, "conversationId": "conv", "invocationNum": 0, "lastUserInput": "hello"}
 	}
-	out, err := run(in)
+	data, err := json.Marshal(in)
+	r.must(err)
+	var out string
+	if r.label == "agy" {
+		out, _, err = AgyBossHook(r.c, "%1", data, nil)
+	} else {
+		out, _, err = BossHookFor(r.c, "%1", r.label, data, func(todo.Store) string { return "" })
+	}
 	r.must(err)
 	return out
 }
@@ -356,7 +353,7 @@ func TestTakenBack(t *testing.T) {
 						r.restart()
 						r.must(r.boss.pull(r.now))
 					} else {
-						later := r.now.Add(flightTimeout)
+						later := r.now.Add(flightTimeout + time.Minute) // Held.At is the real clock's
 						none := func(string) (bool, error) { return false, nil }
 						_, err1 := r.boss.Box.expireHeld(later, r.now)
 						_, err2 := r.boss.Box.ExpireCodex(later, r.now, none)
@@ -438,8 +435,8 @@ func (r *sureRig) oldDrain() {
 	r.must(writeJSON(r.boss.Box.path, s))
 }
 
-// An older dev's previews beside this one: no note twice, none lost while both run; what it leaves out is only what a
-// hook stopped before its print held.
+// An older dev's previews beside this one: no note twice, none lost while the boss runs. They drop the pending file and a
+// held batch, so one a stopped hook held, or a killed boss hadn't read, is lost as before.
 func TestBesideOlderDev(t *testing.T) {
 	for _, name := range slices.Sorted(maps.Keys(onWay)) {
 		w := onWay[name]
@@ -489,6 +486,16 @@ func TestBesideOlderDev(t *testing.T) {
 			t.Errorf("next session: %+v", s.Notes)
 		}
 	})
+	t.Run("killed unread after its round", func(t *testing.T) {
+		r := newSureRig(t, agent.Claude)
+		r.keep(Answer(1, "Ship?", "Yes"))
+		r.oldDrain()
+		r.restart()
+		r.must(r.boss.pull(r.now))
+		if s := r.state(); len(s.Notes) != 0 {
+			t.Errorf("the known window is closed: say so in the docs: %+v", s.Notes)
+		}
+	})
 	t.Run("stopped before its print", func(t *testing.T) {
 		r := newSureRig(t, agent.Claude)
 		r.keep(Answer(1, "Ship?", "Yes"))
@@ -501,18 +508,55 @@ func TestBesideOlderDev(t *testing.T) {
 	})
 }
 
-// A message the inbox can't take is kept, and said to be.
+// A dead hook's batch goes back before a delivery takes what came since: the order holds.
+func TestUnholdOrder(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	r.keep(Answer(1, "Ship?", "Yes"))
+	_ = r.hook("Stop")
+	r.kill()
+	r.keep(Answer(2, "Tag?", "No"))
+	if back, err := r.boss.Box.unhold(); !back || err != nil {
+		t.Fatal(back, err)
+	}
+	if bt, _, err := r.boss.Box.TakeForSend(r.now, true); err != nil || len(bt.Notes) != 2 || !strings.Contains(bt.Notes[0].Text, "Ship?") {
+		t.Errorf("sent %+v, %v", bt.Notes, err)
+	}
+}
+
+// A full inbox drops no message: its next session gets all.
+func TestFullInboxKeepsMessages(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	for i := range maxNotes + 3 {
+		r.keep(Msg{ID: "m" + strconv.Itoa(i), From: Manager, Text: "x", FYI: i%2 == 0}.note())
+	}
+	r.restart()
+	r.must(r.boss.pull(r.now))
+	if s := r.state(); len(s.Notes) != maxNotes+3 || s.Dropped != 0 || !strings.HasPrefix(s.Notes[0].Key, "m0\x00") {
+		t.Errorf("%d notes, %d dropped", len(s.Notes), s.Dropped)
+	}
+}
+
+// What the inbox can't take is kept, and said to be: an answer's sender is told to tell the boss. A pending file that
+// can't be read takes nothing.
 func TestPlaceBrokenInbox(t *testing.T) {
 	r := newSureRig(t, agent.Claude)
 	r.must(os.MkdirAll(filepath.Dir(r.boss.Box.path), 0o700))
 	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
 	f, err := r.boss.Place(r.c, control.RealClock, Answer(1, "Ship?", "Yes"))
-	if !f.Queued || f.Waits == "" || err == nil {
-		t.Errorf("Place = %+v, %v", f, err)
+	if f.Queued || err == nil || !strings.Contains(err.Error(), keptForNext) {
+		t.Errorf("answer: %+v, %v", f, err)
+	}
+	f, err = r.boss.Place(r.c, control.RealClock, Msg{ID: "m1", From: Manager, Text: "x"}.note())
+	if want := "not in boss-app's inbox yet, kept for its next session"; !f.Queued || err == nil || f.Despite("boss-app") != want {
+		t.Errorf("message: %+v, %v, %q", f, err, f.Despite("boss-app"))
 	}
 	r.restart()
 	r.must(r.boss.pull(r.now))
-	if s := r.state(); len(s.Notes) != 1 {
+	if s := r.state(); len(s.Notes) != 2 {
 		t.Errorf("next session: %+v", s.Notes)
+	}
+	r.must(os.WriteFile(r.path, []byte("{"), 0o600))
+	if f, err := r.boss.Place(r.c, control.RealClock, Msg{ID: "m2", From: Manager, Text: "x"}.note()); f.Queued || err == nil {
+		t.Errorf("unreadable pending file: %+v, %v", f, err)
 	}
 }
