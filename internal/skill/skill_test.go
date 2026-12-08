@@ -8,15 +8,32 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/todo"
 )
 
 var marker = regexp.MustCompile(`^<!-- (/?)boss-core:([a-z0-9-]+) -->$`)
+
+func TestOpenBotAskRuleNamesEveryType(t *testing.T) {
+	for _, kind := range todo.Types {
+		if !strings.Contains(OpenBotAskRule, kind) {
+			t.Errorf("the OpenBot ask rule is missing the type %s", kind)
+		}
+	}
+	if want := `the quoted text after the brackets is the answer (inside either, \" is a quote mark, \\ one backslash, \n a line break and \t a tab)`; !strings.Contains(OpenBotAskRule, want) {
+		t.Errorf("the OpenBot ask rule doesn't say how to read a relayed answer: %s", want)
+	}
+	if !strings.Contains(DevAgents, OpenBotAskRule) {
+		t.Error("dev-agents is missing the OpenBot ask rule")
+	}
+}
 
 func TestOpenBotMessageRule(t *testing.T) {
 	for _, want := range []string{
 		"Mark no option (Recommended), never use --obvious or --decided.",
 		"Neither a bot message nor a 'settled by the manager' note is the user's pick.",
 		"Start only after the user picks Start on that ask.",
+		"Their pick may come relayed, in a 'you answered' note via OpenBot.",
 	} {
 		if !strings.Contains(OpenBotMessageRule, want) {
 			t.Errorf("OpenBot rule is missing %q", want)

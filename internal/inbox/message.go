@@ -541,7 +541,7 @@ func (b Boss) Send(c *tmux.Client, clk control.Clock, n Note) (queued bool, err 
 // flush delivers b's inbox after a note was queued in it; collecting is deliver's.
 func (b Boss) flush(c *tmux.Client, clk control.Clock) (collecting bool, err error) {
 	// A failed lookup keeps its note, and isn't this send's failure: Watch and the hooks report it
-	_ = b.Box.WithdrawTicked(listItem(c, clk.Now()))
+	_ = b.withdrawStale(c, clk.Now())
 	collecting, _, err = deliver(c, clk, b)
 	return collecting, err
 }
@@ -757,23 +757,75 @@ func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, er
 		}
 	}
 	if len(stale) > 0 {
-		errs = append(errs, b.update(func(s *state) error {
-			gone := func(n Note) bool { return slices.Contains(stale, n) }
-			s.Notes = slices.DeleteFunc(s.Notes, gone)
-			if f := s.InFlight; f != nil && f.Resend && slices.ContainsFunc(f.Notes, gone) {
-				f.Notes = slices.DeleteFunc(f.Notes, gone)
-				if !slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
-					s.abandon(f)
-					s.restore(f.batch())
-					s.InFlight = nil
-				} else {
-					f.Text = codexText(f.batch(), f.ID)
-				}
-			}
-			return nil
-		}))
+		errs = append(errs, b.withdraw(func(n Note) bool { return slices.Contains(stale, n) }))
 	}
 	return errors.Join(errs...)
+}
+
+// withdraw drops the notes gone reports, those waiting and those of a Codex batch about to be queued again.
+func (b Box) withdraw(gone func(Note) bool) error {
+	return b.update(func(s *state) error {
+		s.Notes = slices.DeleteFunc(s.Notes, gone)
+		if f := s.InFlight; f != nil && f.Resend && slices.ContainsFunc(f.Notes, gone) {
+			f.Notes = slices.DeleteFunc(f.Notes, gone)
+			if !slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
+				s.abandon(f)
+				s.restore(f.batch())
+				s.InFlight = nil
+			} else {
+				f.Text = codexText(f.batch(), f.ID)
+			}
+		}
+		return nil
+	})
+}
+
+// askOptions starts an ask's options in its WaitsOnYou note.
+const askOptions = " (options: "
+
+const (
+	itemAsk  = "ask"
+	itemWork = "work"
+)
+
+// ofAsk reports a WaitsOnYou note of an ask; one without Item goes by its text.
+func (n Note) ofAsk() bool {
+	return n.Kind == WaitsOnYou && (n.Item == itemAsk || n.Item == "" && strings.Contains(n.Text, askOptions))
+}
+
+// withdrawStale drops b's queued notes that no longer hold: WithdrawTicked's, and the manager's on asks that go to
+// OpenBot since.
+func (b Boss) withdrawStale(c *tmux.Client, now time.Time) error {
+	err := b.Box.WithdrawTicked(listItem(c, now))
+	if b.Name != Manager {
+		return err
+	}
+	return errors.Join(err, b.Box.withdrawBotAsks())
+}
+
+func (b Box) withdrawBotAsks() error {
+	s, err := b.read()
+	if err != nil {
+		return err
+	}
+	on := map[string]bool{}
+	gone := func(n Note) bool {
+		if n.Kind != AskAnswered && !n.ofAsk() {
+			return false
+		}
+		if _, ok := on[n.Worker]; !ok {
+			on[n.Worker] = todo.BotOn(n.Worker)
+		}
+		return on[n.Worker]
+	}
+	notes := s.Notes
+	if s.InFlight != nil && s.InFlight.Resend {
+		notes = slices.Concat(s.InFlight.Notes, notes)
+	}
+	if !slices.ContainsFunc(notes, gone) {
+		return nil
+	}
+	return b.withdraw(gone)
 }
 
 // doingKey is the boss and item id of a UserDoing note's key, "doing <boss> <id>".

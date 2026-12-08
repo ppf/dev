@@ -58,7 +58,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 
 	setBot(true)
 	check(t, "enrolled status", user("bot", "status", "trial"), "{\"bot\":true,\"boss\":\"boss-trial\",\"tail\":1}\n")
-	boss("todo", "ask", "Run checks?", "--option", "Run | old (Recommended)", "--option", "Wait")
+	boss("todo", "ask", "Run checks?", "--type", "other", "--option", "Run | old (Recommended)", "--option", "Wait")
 	boss("todo", "ask", "--replaces", "2", "--option", "Run | new (Recommended)", "--option", "Wait")
 
 	url, browser := startServe(t, s, "TMUX_PANE=", "CLAUDECODE=")
@@ -81,7 +81,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 			t.Fatalf("%s: %d %s", route, resp.StatusCode, data)
 		}
 	}
-	post("v1/answer", `{"boss":"boss-trial","id":2,"question":"Run checks?","option":"Run"}`)
+	post("v1/answer", `{"boss":"boss-trial","id":2,"question":"Run checks?","option":"Run","reason":"Checks first"}`)
 	s.T("new-session", "-d", "-s", "trial-worker", claude, "600")
 	s.T("set-option", "-t", "=trial-worker:", "@dev_started_by", "boss-trial")
 	worker := s.T("display", "-p", "-t", "=trial-worker:", "#{pane_id}")
@@ -115,7 +115,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	}
 	if rows[0].Via != "baseline" || rows[1].Actor != "boss:boss-trial" || rows[2].Actor != "boss:boss-trial" ||
 		rows[1].AskKey == "" || rows[1].AskKey != rows[2].AskKey ||
-		rows[2].Rev != 2 || rows[3].Rev != 2 || rows[3].Via != "page" || rows[3].Device == nil ||
+		rows[2].Rev != 2 || rows[3].Rev != 2 || rows[3].Via != "page" || rows[3].Device == nil || !strings.Contains(string(rows[3].Data), `"reason":"Checks first"`) ||
 		!strings.HasPrefix(rows[3].Device.Label, "test (127.0.0.1:") || string(rows[4].Data) != `{"text":"Record completed task","result":"Checked"}` ||
 		rows[4].Actor != "boss:boss-trial" {
 		t.Fatalf("unexpected journal provenance: %+v", rows)
@@ -132,14 +132,15 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 
 	post("v1/reopen", `{"boss":"boss-trial","id":2,"text":"Run checks?"}`)
 	user("todo", "answer", "--question", "Run checks?", "boss-trial", "2", "Wait")
-	boss("todo", "ask", "Pick now?", "--option", "Now (Recommended)", "--option", "Later",
+	boss("todo", "ask", "Pick now?", "--type", "other", "--option", "Now (Recommended)", "--option", "Later",
 		"--decided", "Checks are complete")
-	post("v1/overrule", `{"boss":"boss-trial","id":5,"text":"Pick now?","option":"Later"}`)
+	post("v1/overrule", `{"boss":"boss-trial","id":5,"text":"Pick now?","option":"Later","reason":"After the demo"}`)
 	rows, next = read("--after", "5")
 	if len(rows) != 4 || next != 9 || rows[0].Type != "ask_changed" || rows[0].Via != "page" ||
 		rows[0].Device == nil || rows[1].Type != "answer" || rows[1].Via != "cli" ||
 		rows[2].Type != "settle" || !strings.Contains(string(rows[2].Data), `"kind":"decide"`) ||
-		rows[3].Type != "overrule" || rows[3].Device == nil || !strings.Contains(string(rows[3].Data), `"decision_seq":8`) {
+		rows[3].Type != "overrule" || rows[3].Device == nil || !strings.Contains(string(rows[3].Data), `"decision_seq":8`) ||
+		!strings.Contains(string(rows[3].Data), `"reason":"After the demo"`) {
 		t.Fatalf("reopen, shell answer, Decide and page Overrule: %+v, next %d", rows, next)
 	}
 
@@ -147,24 +148,71 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	s.T("set-option", "-t", "=manager:", "@dev_herd", "1")
 	manager := s.T("display", "-p", "-t", "=manager:", "#{pane_id}")
 	call(manager, "1", `{"hook_event_name":"SessionStart","source":"startup"}`, "state", "idle")
-	boss("todo", "ask", "Settle it?", "--option", "Continue (Recommended)", "--option", "Hold",
+	s.T("set-option", "-t", "=boss-trial:", "@dev_started_by", "manager")
+	told := func(text string) bool {
+		t.Helper()
+		out, err := exec.Command("grep", "-rlF", text, filepath.Join(state, "dev", "inbox")).Output()
+		return err == nil && len(out) != 0
+	}
+	toldUp := func(id int, text string) bool {
+		t.Helper()
+		return told(fmt.Sprintf(`#%d ☑ answered: \"%s\"`, id, text))
+	}
+	refused := func(pane, want string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(devBin, args...)
+		cmd.Env = s.scriptEnv("TMUX_PANE="+pane, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=")
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
+			t.Fatalf("dev %v: %v, want %q\n%s", args, err, want, out)
+		}
+	}
+	refused(pane, "give it --type", "todo", "ask", "Untyped?", "--option", "Yes", "--option", "No")
+	refused(pane, "one of local_check", "todo", "ask", "Unknown?", "--option", "Yes", "--option", "No", "--type", "cash")
+	boss("todo", "ask", "Settle it?", "--type", "work_order", "--option", "Continue (Recommended)", "--option", "Hold",
 		"--obvious", "Already agreed")
-	call(manager, "1", "", "todo", "answer", "boss-trial", "6", "Continue", "--via", "manager",
-		"--recommended", "--question", "Settle it?")
-	boss("todo", "ask", "Relay the pick?", "--option", "Continue", "--option", "Hold")
+	const toBot = "asks go to OpenBot"
+	refused(manager, toBot, "todo", "answer", "boss-trial", "6", "Continue", "--via", "manager", "--recommended", "--question", "Settle it?")
+	refused(manager, toBot, "todo", "asking", "boss-trial", "6", "--question", "Settle it?")
+	refused(manager, toBot, "todo", "--boss", "boss-trial", "done", "6")
+	refused(manager, toBot, "todo", "--boss", "boss-trial", "clear")
+	refused(manager, toBot, "todo", "--boss", "boss-trial", "ask", "--replaces", "6", "--details", "Changed")
+	refused(manager, "only the list's own boss", "todo", "--boss", "boss-trial", "ask", "--replaces", "6", "--type", "money")
+	if out := call(manager, "1", "", "todo", "--all"); strings.Contains(out, "Settle it?") {
+		t.Fatalf("the manager still finds the ask:\n%s", out)
+	}
+	cmd := exec.Command(devBin, "todo", "--all")
+	cmd.Env = s.scriptEnv("TMUX_PANE="+manager, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=1")
+	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "Settle it?") {
+		t.Fatalf("OpenBot's own read lacks the ask: %v\n%s", err, out)
+	}
+	if out := user("todo", "--all"); !strings.Contains(out, "Settle it?") {
+		t.Fatalf("the user's list lacks the ask:\n%s", out)
+	}
+	user("todo", "answer", "boss-trial", "6", "Continue", "--question", "Settle it?", "--why", "As agreed")
+	boss("todo", "ask", "Relay the pick?", "--type", "other", "--option", "Continue", "--option", "Hold")
 	added := time.Now().Unix()
 	waitFor(t, "dialog after the ask", func() bool { return time.Now().Unix() > added })
+	// A dialog opened while the switch was off can't answer once it is on
+	setBot(false)
+	if out := call(manager, "1", "", "todo", "--all"); !strings.Contains(out, "Relay the pick?") {
+		t.Fatalf("bot off: the manager lacks the ask:\n%s", out)
+	}
+	call(manager, "1", "", "todo", "asking", "boss-trial", "7", "--question", "Relay the pick?")
+	setBot(true)
 	call(manager, "1", `{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"boss-trial #7: Relay the pick?"}],"answers":{"boss-trial #7: Relay the pick?":"Hold"}}}`, "state", "working")
-	call(manager, "1", "", "todo", "answer", "boss-trial", "7", "Hold", "--via", "manager", "--question", "Relay the pick?")
-	boss("todo", "ask", "Answer on manager page?", "--option", "Yes", "--option", "No")
+	refused(manager, toBot, "todo", "answer", "boss-trial", "7", "Hold", "--via", "manager", "--question", "Relay the pick?")
+	user("todo", "answer", "boss-trial", "7", "Hold", "--question", "Relay the pick?")
+	boss("todo", "ask", "Answer on manager page?", "--type", "other", "--option", "Yes", "--option", "No")
 	managerPage := clearPage{t: t, state: state, url: url}
 	browser = managerPage.paired(serve.ScopeBoard, serve.ScopeManager)
-	post("v1/manager/answer", `{"boss":"boss-trial","id":8,"question":"Answer on manager page?","option":"Yes"}`)
+	post("v1/manager/answer", `{"boss":"boss-trial","id":8,"question":"Answer on manager page?","option":"Yes","reason":"From the phone"}`)
 	rows, next = read("--after", "9")
-	if len(rows) != 6 || next != 15 || rows[1].Type != "settle" || rows[1].Actor != "manager" ||
-		rows[3].Type != "answer" || rows[3].Via != "manager" || !strings.Contains(string(rows[3].Data), `"quote":"Hold"`) ||
-		rows[5].Type != "answer" || rows[5].Via != "page" || rows[5].Device == nil {
-		t.Fatalf("manager writing paths: %+v, next %d", rows, next)
+	if len(rows) != 6 || next != 15 || rows[1].Type != "answer" || rows[1].Actor != "user" ||
+		!strings.Contains(string(rows[1].Data), `"reason":"As agreed"`) || !strings.Contains(string(rows[0].Data), `"decision_type":"work_order"`) ||
+		rows[3].Type != "answer" || rows[3].Actor != "user" || rows[3].Rev != 1 ||
+		rows[5].Type != "answer" || rows[5].Via != "page" || rows[5].Device == nil ||
+		!strings.Contains(string(rows[5].Data), `"reason":"From the phone"`) {
+		t.Fatalf("asks the manager is kept out of: %+v, next %d", rows, next)
 	}
 	boss("todo", "add", "Page tick", "--no-details")
 	post("v1/done", `{"boss":"boss-trial","id":9,"text":"Page tick"}`)
@@ -176,18 +224,30 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	call(foreign, "1", `{"hook_event_name":"SessionStart","source":"startup"}`, "state", "idle")
 	boss("todo", "add", "Other boss tick", "--no-details")
 	call(foreign, "1", "", "todo", "--boss", "boss-trial", "done", "11")
+	s.T("set-option", "-t", "=boss-other:", "@dev_started_by", "manager")
+	call(foreign, "1", "", "todo", "ask", "Another project?", "--option", "Yes (Recommended)", "--option", "No", "--obvious", "Agreed")
+	if !told("Another project? (options: ") || told("Settle it? (options: ") || told("Relay the pick? (options: ") {
+		t.Fatal("the manager was told of an ask that goes to OpenBot, or not of another project's")
+	}
+	call(manager, "1", "", "todo", "answer", "boss-other", "1", "Yes", "--via", "manager", "--recommended", "--question", "Another project?")
+	call(foreign, "1", "", "todo", "ask", "Tell the manager?", "--option", "Yes", "--option", "No")
+	user("todo", "answer", "boss-other", "2", "Yes", "--question", "Tell the manager?")
+	if !toldUp(2, "Tell the manager?") || toldUp(7, "Relay the pick?") {
+		t.Fatal("the manager was told of the user's answer to an ask that goes to OpenBot, or not of another project's")
+	}
 	if rows, next = read("--after", "15"); len(rows) != 0 || next != 15 {
 		t.Fatalf("a page, manager or other boss tick leaked into the journal: %+v", rows)
 	}
 
-	boss("todo", "ask", "CLI reopen?", "--option", "Yes", "--option", "No")
+	boss("todo", "ask", "CLI reopen?", "--type", "other", "--option", "Yes", "--option", "No")
 	user("todo", "answer", "boss-trial", "12", "Yes", "--question", "CLI reopen?")
 	user("todo", "reopen", "boss-trial", "12", "--question", "CLI reopen?")
-	boss("todo", "ask", "CLI overrule?", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Agreed")
-	user("todo", "overrule", "boss-trial", "13", "No", "--question", "CLI overrule?")
+	boss("todo", "ask", "CLI overrule?", "--type", "other", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Agreed")
+	user("todo", "overrule", "boss-trial", "13", "No", "--question", "CLI overrule?", "--why", "Not this week")
 	rows, next = read("--after", "15")
 	if len(rows) != 5 || next != 20 || rows[2].Type != "ask_changed" || rows[2].Actor != "user" ||
-		rows[2].Via != "cli" || rows[4].Type != "overrule" || rows[4].Via != "cli" {
+		rows[2].Via != "cli" || rows[4].Type != "overrule" || rows[4].Via != "cli" ||
+		!strings.Contains(string(rows[4].Data), `"reason":"Not this week"`) {
 		t.Fatalf("CLI reopen or overrule missing: %+v, next %d", rows, next)
 	}
 
@@ -212,7 +272,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = os.Chmod(logPath, 0o600) }()
-	out := boss("todo", "ask", "While unwritable?", "--option", "Yes", "--option", "No")
+	out := boss("todo", "ask", "While unwritable?", "--type", "other", "--option", "Yes", "--option", "No")
 	var id int
 	if _, err := fmt.Sscanf(out, "asked %d", &id); err != nil {
 		t.Fatalf("cannot read new ask's number from %q: %v", out, err)

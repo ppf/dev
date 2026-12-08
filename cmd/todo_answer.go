@@ -24,10 +24,10 @@ type answered struct {
 	socket string
 }
 
-// answerTick ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick); resolving the
-// boss first, so an answer it can't send stays open.
+// answerTick ticks ask id on boss name's list with the user's answer given via (todo.Store.AnswerPick), reason
+// why they picked it ("" for none); resolving the boss first, so an answer it can't send stays open.
 // claim, when set, runs right before ticking and gives the user's pick; its undo runs when the tick is refused.
-func answerTick(c *tmux.Client, name string, id int, question, answer, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect, device *openbot.Device) (answered, error) {
+func answerTick(c *tmux.Client, name string, id int, question, answer, reason, via string, before int64, claim func() (picked string, undo func() error, err error), expect *todo.HandOnExpect, device *openbot.Device) (answered, error) {
 	a, err := answerStore(c, name)
 	if err != nil {
 		return a, err
@@ -35,11 +35,15 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, via strin
 	var picked string
 	undo := func() error { return nil }
 	if claim != nil {
+		if todo.BotOn(name) {
+			// Before the pick is spent; the store checks again
+			return a, todo.ErrBotAsk
+		}
 		if picked, undo, err = claim(); err != nil {
 			return a, err
 		}
 	}
-	a.store = a.store.WithJournalActor("user", via).WithJournalDevice(device)
+	a.store = a.store.WithReason(reason).WithJournalActor("user", via).WithJournalDevice(device)
 	a.item, err = a.store.AnswerPickChecked(id, question, answer, picked, via, before, expect, time.Now())
 	var already todo.Answered
 	if errors.As(err, &already) && already.Same {
@@ -179,14 +183,7 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if err != nil {
 		return err
 	}
-	handOn := func(it todo.Item) bool {
-		labels := make([]string, len(it.Options))
-		for i, o := range it.Options {
-			labels[i] = todo.Split(o).Label
-		}
-		return inbox.IsHandOn(it.Text, labels)
-	}
-	it, err := s.Settle(id, question, pick, why, handOn, time.Now())
+	it, err := s.Settle(id, question, pick, why, handOnAsk, time.Now())
 	if err != nil {
 		return err
 	}
@@ -199,6 +196,14 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	}
 	_, err = fmt.Fprintf(out, "#%d settled with %q, %s\n", id, it.Answer, fate.Receipt("received by "+name, name))
 	return err
+}
+
+func handOnAsk(it todo.Item) bool {
+	labels := make([]string, len(it.Options))
+	for i, o := range it.Options {
+		labels[i] = todo.Split(o).Label
+	}
+	return inbox.IsHandOn(it.Text, labels)
 }
 
 // inManagerPane refuses a run outside the manager's coordinator pane.

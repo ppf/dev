@@ -16,6 +16,14 @@ func TestOpenBotMessageCLIValidation(t *testing.T) {
 		args []string
 	}{
 		{"", 3, "require OPENBOT_AGENT_PROCESS", []string{"bot", "message", "trial", "--text", "hi", "--request-id", "one"}},
+		{"", 3, "require OPENBOT_AGENT_PROCESS", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "1", "--pick", "Yes", "--quote", "yes"}},
+		{"1", 2, "relay requires --ask", []string{"bot", "relay", "trial", "--pick", "Yes", "--quote", "yes"}},
+		{"1", 2, "--quote: empty", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "1", "--pick", "Yes", "--quote", " \n"}},
+		{"1", 2, "--quote: empty", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "1", "--pick", "Yes", "--quote", "-"}},
+		{"1", 2, "--pick: empty", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "1", "--quote", "yes"}},
+		{"1", 2, "--why: empty", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "1", "--pick", "Yes", "--quote", "yes", "--why", ""}},
+		{"1", 2, "control characters", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "1", "--pick", "Yes", "--quote", "\x1b[2J"}},
+		{"1", 2, "invalid argument", []string{"bot", "relay", "trial", "--ask", "k", "--rev", "-1", "--pick", "Yes", "--quote", "yes"}},
 		{"1", 2, "new non-FYI proposal", []string{"bot", "message", "trial", "--quote", "hi", "--fyi", "--request-id", "one"}},
 		{"1", 2, "--request-id is required", []string{"bot", "reply", "trial", "m1", "--text", "hi"}},
 		{"", 2, "require --json and --request-id", []string{"agent", "message", "bot:openbot-manager", "hi", "--json"}},

@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ppf/dev/internal/config"
@@ -35,6 +36,7 @@ type journalState struct {
 	Asks     map[string]journalAsk `json:"asks,omitempty"`
 	Unbased  bool                  `json:"unbased,omitempty"`
 	Baseline []Item                `json:"baseline,omitempty"`
+	Relays   map[string]relay      `json:"relays,omitempty"` // the user's answers through the bot, by askRevision
 }
 
 type journalAsk struct {
@@ -135,7 +137,7 @@ func snapshot(it Item, state string) askSnapshot {
 		}
 	}
 	return askSnapshot{Question: it.Text, Options: options, Context: append([]string{}, it.Context...),
-		Details: it.Details, Obvious: it.Obvious, Link: link, State: state, HandOn: it.HandOn != nil}
+		Details: it.Details, Obvious: it.Obvious, Link: link, DecisionType: optionalText(it.Type), State: state, HandOn: it.HandOn != nil}
 }
 
 func openAsk(it Item, boss string) bool {
@@ -191,6 +193,12 @@ func (s Store) WithBossTick(check func() (bool, error)) Store {
 	return s
 }
 
+// WithFault is s failing at fault's phases, for tests.
+func (s Store) WithFault(fault func(phase string) error) Store {
+	s.journalHooks = &journalHooks{fault: fault}
+	return s
+}
+
 func (s Store) journalFault(phase string) error {
 	if s.journalHooks != nil && s.journalHooks.fault != nil {
 		return s.journalHooks.fault(phase)
@@ -243,64 +251,32 @@ func (s Store) writeJournal(f file) error {
 	if err != nil {
 		return err
 	}
+	if s.journalCaller != nil {
+		once := sync.OnceValues(*s.journalCaller)
+		s.journalCaller = &once
+	}
+	if asksChanged(old, f, s.boss) {
+		if actor, err := s.caller(); err != nil {
+			return err
+		} else if actor == "manager" {
+			return Refused{ErrBotAsk}
+		}
+	}
 	now := f.journalTime
 	if now.IsZero() {
 		now = time.Now()
 	}
 	write := func(j *openbot.Journal) error {
-		if s.journalCaller != nil {
-			actor, err := (*s.journalCaller)()
-			if err != nil {
-				return fmt.Errorf("cannot verify who changed the list for OpenBot: %w", err)
-			}
-			s.journalActor = actor
+		pending, err := s.commitJournal(j, old, &f, now)
+		if pending != nil {
+			s.logJournal("list committed; journal recovery pending", pending)
 		}
-		if j == nil && old.OpenBot == nil {
-			decisions, err := s.recentDecisions(old, now)
-			if err != nil {
-				return err
-			}
-			old.OpenBot = &journalState{Unbased: true}
-			old.OpenBot.Baseline = decisions
+		if errors.As(err, new(openbot.Renamed)) {
+			// The next recovery must sync the source before it publishes.
+			s.logJournal("list rename not synced; journal recovery pending", err)
+			return nil
 		}
-		capture := journalCapture{s: s, now: now, box: old.OpenBot}
-		if j != nil {
-			capture.after = j.Tail()
-		} else {
-			capture.deferred = !old.OpenBot.Unbased
-		}
-		if err := capture.baseline(&old); err != nil {
-			return err
-		}
-		f.OpenBot = capture.box
-		if err := capture.changes(old, &f); err != nil {
-			return err
-		}
-		if capture.deferred {
-			f.OpenBot.remember(capture.rows, uint64(len(f.OpenBot.Unnumbered))+1)
-			f.OpenBot.Unnumbered = append(f.OpenBot.Unnumbered, capture.rows...)
-		} else {
-			f.OpenBot.stage(project, capture.after, capture.rows)
-		}
-		if err := s.journalFault("list"); err != nil {
-			return err
-		}
-		if err := s.writeList(f, true); err != nil {
-			if errors.As(err, new(openbot.Renamed)) {
-				// The next recovery must sync the source before it publishes.
-				s.logJournal("list rename not synced; journal recovery pending", err)
-				return nil
-			}
-			return err
-		}
-		// The mutation is committed. A failed drain is recovered by the next
-		// write or reader. Existing answer callers can complete their delivery.
-		if j != nil {
-			if err := s.recoverJournal(j, &f); err != nil {
-				s.logJournal("list committed; journal recovery pending", err)
-			}
-		}
-		return nil
+		return err
 	}
 	entered := false
 	err = s.withJournal(project, old, true, func(j *openbot.Journal) error {
@@ -314,16 +290,67 @@ func (s Store) writeJournal(f file) error {
 	if !entered && err != nil {
 		s.logJournal("journal unavailable", err)
 		if errors.Is(err, openbot.ErrSource) {
-			return s.writeList(f, f.OpenBot != nil)
+			return s.writeBotOff(f)
 		}
 		return write(nil)
 	}
 	return err
 }
 
+// commitJournal writes f with the rows of its changes since old, in one snapshot, and publishes them to j (nil: they
+// stay pending). unpublished is a failed publish of the committed change, which the next write or reader recovers.
+func (s Store) commitJournal(j *openbot.Journal, old file, f *file, now time.Time) (unpublished, err error) {
+	if s.journalActor, err = s.caller(); err != nil {
+		return nil, err
+	}
+	if j == nil && old.OpenBot == nil {
+		decisions, err := s.recentDecisions(old, now)
+		if err != nil {
+			return nil, err
+		}
+		old.OpenBot = &journalState{Unbased: true}
+		old.OpenBot.Baseline = decisions
+	}
+	capture := journalCapture{s: s, now: now, box: old.OpenBot}
+	if j != nil {
+		capture.after = j.Tail()
+	} else {
+		capture.deferred = !old.OpenBot.Unbased
+	}
+	if err := capture.baseline(&old); err != nil {
+		return nil, err
+	}
+	f.OpenBot = capture.box
+	f.dropRelay()
+	if err := capture.changes(old, f); err != nil {
+		return nil, err
+	}
+	if capture.deferred {
+		f.OpenBot.remember(capture.rows, uint64(len(f.OpenBot.Unnumbered))+1)
+		f.OpenBot.Unnumbered = append(f.OpenBot.Unnumbered, capture.rows...)
+	} else {
+		f.OpenBot.stage(s.botProject(), capture.after, capture.rows)
+	}
+	if f.relay != nil {
+		f.OpenBot.addRelay(*f.relay)
+	}
+	if err := s.journalFault("list"); err != nil {
+		return nil, err
+	}
+	if err := s.writeList(*f, true); err != nil {
+		return nil, err
+	}
+	// Committed: existing answer callers can complete their delivery whatever becomes of the rows.
+	if j != nil {
+		return s.recoverJournal(j, f), nil
+	}
+	return nil, nil
+}
+
 func (s Store) writeBotOff(f file) error {
 	if f.OpenBot != nil {
 		f.OpenBot.Enabled = false
+		f.dropRelay()
 	}
 	// Committed pending operations stay with the source while disabled.
 	err := s.writeList(f, f.OpenBot != nil)
@@ -340,7 +367,8 @@ func (s Store) logJournal(message string, err error) {
 }
 
 func (s Store) withJournal(project string, f file, create bool, fn func(*openbot.Journal) error) error {
-	// List lock, then journal lock. Inbox delivery runs after both are released.
+	// List lock, then journal lock. Inbox delivery runs after both are released, but for DeliverRelays, which takes
+	// the inbox lock under the list lock: never the other way round.
 	return openbot.WithJournal(filepath.Dir(filepath.Dir(s.path)), project, filepath.Base(s.path), f.OpenBot != nil && !f.OpenBot.Unbased, create, fn)
 }
 
@@ -455,7 +483,7 @@ func (s Store) basePending(j *openbot.Journal, f *file, messages *openbot.Outbox
 		return err
 	}
 	old := f.OpenBot
-	next := &journalState{Legacy: maps.Clone(old.Legacy)}
+	next := &journalState{Legacy: maps.Clone(old.Legacy), Relays: old.Relays}
 	next.Enabled = old.Enabled
 	j.Acknowledge(&next.Outbox)
 	next.remember(j.Events(0, int(j.Tail())), 0)
@@ -852,15 +880,13 @@ func (c *journalCapture) changes(before file, after *file) error {
 		case wasOpen && it.Done != 0 && it.Answer != "":
 			via := cmp.Or(it.Via, "cli")
 			actor, behalf := "user", ""
-			if via == ViaManager {
+			switch via {
+			case ViaManager:
 				actor, behalf = "manager", "user"
+			case ViaBot:
+				actor, behalf = openbot.MessagePeer, "user"
 			}
-			c.add("answer", actor, via, *it, c.now, struct {
-				Pick       string  `json:"pick"`
-				Reason     *string `json:"reason"`
-				OnBehalfOf string  `json:"on_behalf_of,omitempty"`
-				Quote      string  `json:"quote,omitempty"`
-			}{journalPick(*it, it.Answer), nil, behalf, after.answerQuote})
+			c.add("answer", actor, via, *it, c.now, answerData{journalPick(*it, it.Answer), optionalText(c.s.reason), behalf, after.answerQuote})
 		case wasOpen && !isOpen:
 			if it.DoneBy == DoneByDev || it.DoneBy == DoneByUntil || it.DoneBy == DoneByPR {
 				it.OpenBot = c.withdraw(old, "dev", "cli", it.Result)
@@ -869,7 +895,7 @@ func (c *journalCapture) changes(before file, after *file) error {
 			}
 		case isOpen && !wasOpen:
 			c.introduce(it, actor, via)
-		case wasOpen && askEdited(old, *it):
+		case wasOpen && askEdited(old, *it, before.Items, after.Items):
 			it.OpenBot = c.advance(old.OpenBot)
 			c.add("ask_changed", actor, via, *it, c.now, snapshot(*it, "open"))
 		}
@@ -903,11 +929,23 @@ func (c *journalCapture) changes(before file, after *file) error {
 	return nil
 }
 
+type answerData struct {
+	Pick       string  `json:"pick"`
+	Reason     *string `json:"reason"`
+	OnBehalfOf string  `json:"on_behalf_of,omitempty"`
+	Quote      string  `json:"quote,omitempty"`
+}
+
 func hasItem(items []Item, want Item) bool {
 	return slices.ContainsFunc(items, func(it Item) bool { return sameItem(it, want) })
 }
 
-func askEdited(a, b Item) bool {
+// askEdited reports ask a of before edited to b of after. Its link cleared as the item it is for left (unlinkGone) is no edit.
+func askEdited(a, b Item, before, after []Item) bool {
+	if i := slices.IndexFunc(before, func(it Item) bool { return it.ID == a.For }); b.For == 0 && (i < 0 ||
+		!slices.ContainsFunc(after, func(it Item) bool { return it.ID == a.For && it.Added == before[i].Added })) {
+		a.For = 0
+	}
 	if a.For != b.For || a.On != b.On || a.ClearOffer != b.ClearOffer ||
 		!reflect.DeepEqual(snapshot(a, "open"), snapshot(b, "open")) {
 		return true
@@ -947,7 +985,7 @@ func (c *journalCapture) reopen(it *Item, orig Item, via string) {
 	}
 	it.OpenBot = orig.OpenBot
 	c.add("overrule", "user", cmp.Or(it.Via, via), *it, c.now,
-		overruleData{DecisionSeq: seq, FormerItem: orig.ID, Was: journalPick(orig, orig.Answer), Pick: journalPick(*it, it.Answer), DecisionDeferred: deferred})
+		overruleData{DecisionSeq: seq, FormerItem: orig.ID, Was: journalPick(orig, orig.Answer), Pick: journalPick(*it, it.Answer), Reason: optionalText(c.s.reason), DecisionDeferred: deferred})
 }
 
 func (c *journalCapture) decisionSequence(ref *askRef) (uint64, bool) {

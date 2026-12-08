@@ -130,15 +130,15 @@ func InputEmpty(capture string) bool {
 // limit (a boss under a boss, OptResumeAt) or a model outage (optOutageAt) stopped gets none while its resume is ahead
 // (resumeAhead): its resume prompt's hook hands them over. Only due notes start a delivery (Box.Due), which takes all
 // that wait.
-// First the notes that the user is on an item ticked since go (WithdrawTicked); a failed lookup is reported, its note
+// First the notes that no longer hold go (withdrawStale); a failed lookup is reported, its note
 // still sent.
 func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
-	werr := b.Box.WithdrawTicked(listItem(c, clk.Now()))
+	werr := b.withdrawStale(c, clk.Now())
 	_, lookup, err := deliver(c, clk, b)
 	return errors.Join(err, lookup, werr)
 }
 
-// deliver is Deliver without WithdrawTicked; collecting reports a resting coordinator whose notes wait for more
+// deliver is Deliver without withdrawStale; collecting reports a resting coordinator whose notes wait for more
 // (collectWindow), or are all quiet; lookup is a failed WithdrawTicked of a batch that goes again, no failed delivery.
 func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup, err error) {
 	a, err := control.Resolve(c, b.Name)
@@ -195,7 +195,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	var expiredErr error
 	if expired || resend {
 		// Its notes go again: what the user was on may have ticked since
-		lookup = b.Box.WithdrawTicked(listItem(c, clk.Now()))
+		lookup = b.withdrawStale(c, clk.Now())
 	}
 	if expired {
 		s, err := b.Box.locked()

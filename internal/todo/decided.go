@@ -117,6 +117,9 @@ func (s Store) Settle(id int, question, pick, why string, handOn func(Item) bool
 		return other
 	}
 	err := s.update(now, refusing(func(f *file) error {
+		if err := s.keepManagerOut(f); err != nil {
+			return err
+		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id })
 		if i < 0 {
 			return answered(f, fmt.Errorf("no open item %d", id))
@@ -185,6 +188,9 @@ func (s Store) Decide(it Item, why string, now time.Time) (int, error) {
 	}
 	var id int
 	err := s.update(now, func(f *file) error {
+		if err := s.checkType(f, it, true); err != nil {
+			return err
+		}
 		if len(f.Items) == 0 {
 			f.Next = 1
 		}

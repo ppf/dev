@@ -14,8 +14,11 @@ import (
 // OptAgent is the session option holding a boss's coordinator agent when it isn't Claude: agent.Codex.
 const OptAgent = "@dev_boss_agent"
 
+// relayInPane keeps permission prompts off the list of a coordinator with no AskUserQuestion to relay them with.
+const relayInPane = `, except relays: never put a permission prompt or menu on the list, send the user to the pane that shows it (dev goto); `
+
 // codexRules follow coordinatorPrompt for a coordinator on Codex.
-const codexRules = `You run on Codex, not Claude Code: where these rules name AskUserQuestion, put the question with dev todo ask; ` +
+const codexRules = `You run on Codex, not Claude Code: where these rules name AskUserQuestion, put the question with dev todo ask` + relayInPane +
 	`/clear and Claude's hooks don't apply, dev's own hooks bring your list and notes. Each inbox batch carries an id ` +
 	`("` + "[dev boss inbox] batch b<n>, ..." + `"). dev may deliver a batch again when it can't tell you got it: a batch whose ` +
 	`id you already acted on is done already, so don't act on it again; say so in one line.`

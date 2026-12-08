@@ -418,6 +418,8 @@ keeping its number: a pick the user made before it still answers it while the qu
 money, the usage limit, scope, outward-facing, hard-to-undo steps, secrets or taste: the manager may settle it with
 that option (dev todo answer --recommended). --decided '<why>' is an easy decision the boss settles itself: the ask goes
 on the list ticked at once with its recommended option, decided for the user by the boss, for them to overrule.
+--type says what kind of decision it is; a project with bot on (projects.toml) needs it on its boss's new asks and
+--decided, not on a test item (--quiet), and --replaces keeps it unless given.
 One ask per decision: a new ask sharing its topic words with an open ask of the list warns to put it in that one's place
 (--replaces), else with one answered in the last day, to ask again only if that answer no longer holds. --decided and a --replaces
 with a new question warn too.`,
@@ -431,11 +433,19 @@ with a new question warn too.`,
 				}
 			case !replace:
 				return errors.New("no question: only --replaces keeps the ask's question")
-			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file"):
-				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --quiet, --obvious, --hand-on or --brief")
+			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file") && !cmd.Flags().Changed("type"):
+				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --type, --quiet, --obvious, --hand-on or --brief")
 			}
 			if it.For < 0 {
 				return fmt.Errorf("--for %d: an item's number, or 0 to unlink", it.For)
+			}
+			if cmd.Flags().Changed("type") {
+				if *boss != "" {
+					return errors.New("only the list's own boss gives its asks a --type: leave out --boss")
+				}
+				if err := todo.CheckType(it.Type); err != nil {
+					return err
+				}
 			}
 			markObvious, markDecided := cmd.Flags().Changed("obvious"), cmd.Flags().Changed("decided")
 			marks := markObvious || markDecided
@@ -577,6 +587,7 @@ with a new question warn too.`,
 	cmd.Flags().IntVar(&it.For, "for", 0, "open item n of this list that waits on this answer: its card and opened item show the ask's options (with --replaces, links it anew; 0 unlinks it)")
 	cmd.Flags().StringVar(&it.Obvious, "obvious", "", "why the ask is obvious, one line: the manager may settle it with its one recommended option (kept by a --replaces that keeps the question and options; - removes it)")
 	cmd.Flags().StringVar(&decided, "decided", "", "why the ask is an easy decision, one line: settled now by the boss with its one recommended option, ticked")
+	cmd.Flags().StringVar(&it.Type, "type", "", "what kind of decision it is, only by the list's own boss: "+strings.Join(todo.Types, ", "))
 	cmd.Flags().StringVar(&handOnBoss, "hand-on", "", "target boss session for a non-blocking hand-on approval card (requires --brief or --brief-file)")
 	cmd.Flags().StringVar(&briefArg, "brief", "", "exact immutable brief text for --hand-on (- reads stdin)")
 	cmd.Flags().StringVar(&briefFile, "brief-file", "", "path to file holding exact immutable brief text for --hand-on")
@@ -667,6 +678,8 @@ func detailsFlag(cmd *cobra.Command, raw string) (string, error) {
 
 const quietHelp = "a test item: a TEST tag on the boards, left out of their tallies and roll-ups (a column still lists it), the boss above not told; kept by --replaces"
 
+const whyHelp = "why you picked it, kept in the OpenBot journal of a project with bot on"
+
 func newTodoAnswerCmd(boss *string) *cobra.Command {
 	var question, via, why, handOnSHA string
 	var handOnRev int
@@ -688,7 +701,8 @@ receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)"
 user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
 instead. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
-answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered").
+answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
+but not the manager in a project with bot = true.
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
 its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
 reversible and inside what the user agreed), never a hand-on question. The answer names that option as the manager
@@ -698,14 +712,19 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
-			why = todo.Clean(why)
+			reason := ""
+			if recommended {
+				why = todo.Clean(why)
+			} else {
+				reason = why
+			}
 			switch {
 			case via != "" && via != inbox.Manager:
 				return fmt.Errorf("--via %s: only --via %s", via, inbox.Manager)
 			case recommended && via == "":
 				return errors.New("--recommended is the manager settling a boss's ask: needs --via manager")
-			case why != "" && !recommended:
-				return errors.New("--why is why the manager settles an unmarked ask: only with --recommended")
+			case reason != "" && via != "":
+				return errors.New("--why with --via manager is why the manager settles an unmarked ask: only with --recommended")
 			case len(args) == 2 && recommended:
 				return errors.New("--recommended needs the recommended option you checked as the answer")
 			case len(args) == 2:
@@ -764,7 +783,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			} else {
 				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
 			}
-			a, err := answerTick(c, name, id, question, args[2], where, before, claim, expect, nil)
+			a, err := answerTick(c, name, id, question, args[2], reason, where, before, claim, expect, nil)
 			var already todo.Answered
 			if said != nil && errors.As(err, &already) && already.Same {
 				// The user answered it elsewhere while the manager's question was up, the same way
@@ -809,7 +828,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	oldBoardFlag(cmd)
 	cmd.Flags().StringVar(&via, "via", "", "manager: the manager relaying the user's pick in its AskUserQuestion (only in its coordinator pane)")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
-	cmd.Flags().StringVar(&why, "why", "", "with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
+	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
 	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "expected revision when answering a hand-on card from CLI")
 	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "expected brief SHA-256 when answering a hand-on card from CLI")
 	return cmd
@@ -1248,6 +1267,9 @@ func printAll(out, stderr io.Writer, c *tmux.Client, asJSON bool) error {
 	if err != nil {
 		return err
 	}
+	if lists, err = withoutBotAsks(c, lists); err != nil {
+		return err
+	}
 	if asJSON {
 		return printJSON(out, lists)
 	}
@@ -1259,6 +1281,42 @@ func printAll(out, stderr io.Writer, c *tmux.Client, asJSON bool) error {
 		printBossList(out, bl, now)
 	}
 	return nil
+}
+
+// withoutBotAsks is lists for the manager without the open asks of projects whose asks go to OpenBot, a list left
+// with nothing gone; for anyone else lists as they are.
+func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" || !agent.InAgent() || agent.InOpenBot() {
+		return lists, nil
+	}
+	on := make([]bool, len(lists))
+	for i, bl := range lists {
+		on[i] = todo.BotOn(bl.Boss)
+	}
+	if !slices.Contains(on, true) {
+		return lists, nil
+	}
+	self, ok, err := inbox.Coordinator(c, pane)
+	if err != nil || !ok || self.Name != inbox.Manager {
+		return lists, err
+	}
+	kept := []bossList{}
+	for i, bl := range lists {
+		if on[i] {
+			bl.Items = slices.DeleteFunc(slices.Clone(bl.Items), func(it todo.Shown) bool {
+				return !it.Done && len(it.Options) > 0 && todo.Own(it.On, it.Session, bl.Boss)
+			})
+			for j := range bl.Items {
+				bl.Items[j].WaitsOn = nil
+			}
+			if len(bl.Items) == 0 && len(bl.Finished) == 0 && bl.Error == "" {
+				continue
+			}
+		}
+		kept = append(kept, bl)
+	}
+	return kept, nil
 }
 
 // printBossList prints bl's rows for --all, each after its boss: a row for a list not read, then its items.

@@ -57,6 +57,9 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 				if err != nil {
 					return fmt.Errorf("item number %q: %w", args[k+1], err)
 				}
+				if todo.BotOn(name) {
+					return fmt.Errorf("%s #%d isn't asked here: %w", name, id, todo.ErrBotAsk)
+				}
 				it, err := showItem(c, cmd.ErrOrStderr(), name, id, questions[k/2])
 				switch {
 				case err != nil:

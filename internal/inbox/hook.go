@@ -133,7 +133,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if !ok || err != nil {
 		return "", false, err
 	}
-	werr := errors.Join(drainPending(c, pane), b.Box.WithdrawTicked(listItem(c, time.Now())))
+	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
 		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)
@@ -200,7 +200,8 @@ func openList(c *tmux.Client, pane, conversation string) (string, error) {
 	return s.Remind(l, ticked, conversation, now)
 }
 
-// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed into its inbox; they
+// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed, and the answers through
+// OpenBot its list still holds, into its inbox; they
 // stay queued while that is off.
 func drainPending(c *tmux.Client, pane string) error {
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
@@ -215,7 +216,8 @@ func drainPending(c *tmux.Client, pane string) error {
 	if err != nil {
 		return err
 	}
-	return box.drainPending(v.Socket, v.Name, time.Now())
+	now := time.Now()
+	return errors.Join(box.drainPending(v.Socket, v.Name, now), Boss{v.Name, box}.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
@@ -873,7 +875,7 @@ func setNote(c *tmux.Client, pane, summary string) error {
 
 // WaitsOn tells the boss that started the boss session pane is in (a boss under a boss) that item id of its list
 // waits on the user: a WaitsOnYou note with the item's text and options, delivered. Nothing for a boss no boss
-// started, or whose boss is gone or has its inbox off; nor, unless news (a new item, or one given back), for one
+// started, or whose boss is gone or has its inbox off, nor for the manager an ask that goes to OpenBot; nor, unless news (a new item, or one given back), for one
 // whose last note there within RepeatGap reads the same but for its counts (todo.Gist). queued reports the note in
 // that boss's inbox, err then being its delivery's; noState why the note went without the item's state.
 func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string, options []string, news bool) (queued bool, noState, err error) {
@@ -881,11 +883,16 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
+	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session) {
+		return false, nil, nil
+	}
 	now, gist := clk.Now(), todo.Gist(text, options)
 	// Still sent without its state: the item is on the list
 	state, noState := itemState(c, pane, id, text, now)
+	item := itemWork
 	if len(options) > 0 {
-		text += " (options: " + strings.Join(options, " / ") + ")"
+		item = itemAsk
+		text += askOptions + strings.Join(options, " / ") + ")"
 	}
 	// The state outside the clip: it never cuts the options
 	if state != "" {
@@ -894,7 +901,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	text = fmt.Sprintf("#%d %s", id, state) + clean(text)
 	// Each its own: an item given back with the same text is news again
 	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
-	repeat, err := b.Box.Tell(Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != ""}, id, gist, news, now)
+	repeat, err := b.Box.Tell(Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != "", Item: item}, id, gist, news, now)
 	if repeat || err != nil {
 		return false, nil, err
 	}
@@ -927,6 +934,9 @@ func AnsweredUp(c *tmux.Client, clk control.Clock, pane string, it todo.Item, an
 	b, w, ok, err := BossOf(c, pane)
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
+	}
+	if b.Name == Manager && todo.BotOn(w.Session) {
+		return false, nil, nil
 	}
 	// The answered item itself: a list set since may give its number to another
 	num, text := fmt.Sprintf("#%d ", it.ID), clean(answer.Text)

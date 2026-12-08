@@ -86,7 +86,7 @@ type Item struct {
 	Result    string      `json:"result,omitempty"`  // what was done, said as it was ticked (dev todo done --result)
 	DoneBy    string      `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
 	Answer    string      `json:"answer,omitempty"`
-	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, "" for a shell, sidebar or board
+	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, ViaBot, "" for a shell, sidebar or board
 	Added     int64       `json:"added,omitempty"`      // when it was added or last replaced, unix seconds
 	Created   int64       `json:"created,omitempty"`    // its original added time, unix seconds
 	DoneOn    string      `json:"done_on,omitempty"`    // the state of its linked PR that ticks it by itself (DoneOns)
@@ -111,6 +111,7 @@ type Item struct {
 	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
 	ClearOffer bool    `json:"clear_offer,omitempty"`
 	OpenBot    *askRef `json:"openbot,omitempty"`
+	Type       string  `json:"type,omitempty"` // an ask's decision type (Types), given by its own boss
 }
 
 // HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
@@ -157,6 +158,7 @@ type file struct {
 	reopened    *Item
 	workTicks   []int
 	answerQuote string
+	relay       *RelayNote
 	journalTime time.Time
 	// plain reports an open item of the user's stored with its own Until (keptOpen), as an older dev writes it
 	plain bool
@@ -308,7 +310,7 @@ type Store struct {
 	path, boss               string
 	trial                    bool
 	details                  bool
-	result, by               string
+	result, by, reason       string
 	name                     string
 	created                  int64
 	journalActor, journalVia string
@@ -327,6 +329,12 @@ func (s Store) Trial() Store {
 // WithResult is s with result, what was done, stored on the item Done or DoneText ticks (CheckResult first).
 func (s Store) WithResult(result string) Store {
 	s.result = result
+	return s
+}
+
+// WithReason is s with reason, why the user picked what they answer or overrule with, for the OpenBot journal.
+func (s Store) WithReason(reason string) Store {
+	s.reason = strings.TrimSpace(reason)
 	return s
 }
 
@@ -879,6 +887,9 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		if err := s.checkDetails(it); err != nil {
 			return err
 		}
+		if err := s.checkType(f, it, true); err != nil {
+			return err
+		}
 		f.Items = append(f.Items, it)
 		f.Next, id = it.ID+1, it.ID
 		return nil
@@ -943,6 +954,10 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 				return err
 			}
 		}
+		if err := s.checkType(f, it, false); err != nil {
+			return err
+		}
+		it.Type = cmp.Or(it.Type, old.Type)
 		// A new Added even within its second: its checks start afresh
 		it.ID, it.Done, it.Added = id, 0, max(now.Unix(), old.Added+1)
 		it.Created = cmp.Or(old.Created, old.Added)
@@ -1326,6 +1341,7 @@ func answerOf(options []string, o string) string {
 const (
 	ViaPage    = "page"
 	ViaManager = "manager"
+	ViaBot     = "bot" // through OpenBot (RelayBot)
 )
 
 // Answered is the refusal of an answer to an ask the user answered already, Same when the refused answer is that one.
@@ -1342,6 +1358,8 @@ func (a Answered) Error() string {
 		where = "on the web page"
 	case ViaManager:
 		where = "via manager"
+	case ViaBot:
+		where = "via OpenBot"
 	}
 	msg := fmt.Sprintf("item %d is answered already: the user answered %q %s", a.Item.ID, a.Item.Answer, where)
 	if d := a.Item.Decided; d != nil {
@@ -1385,6 +1403,11 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 	var unread error
 	var rewritten *Rewritten
 	err := s.update(now, refusing(func(f *file) error {
+		if via == ViaManager {
+			if err := s.keepManagerOut(f); err != nil {
+				return err
+			}
+		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && (it.Done == 0 || it.Answer != "") })
 		if i < 0 {
 			was, err := s.answeredItem(f, id, question, now)

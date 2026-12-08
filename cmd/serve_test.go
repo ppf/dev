@@ -1136,14 +1136,14 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	// Manager closes, making store accessible via ClosedStore.
 	live = false
 
-	if err := answerPageWith(c, sidebar.Manager, 1, "Run deploy now?", "Yes", nil, nil); err != nil {
+	if err := answerPageWith(c, sidebar.Manager, 1, "Run deploy now?", "Yes", "", nil, nil); err != nil {
 		t.Fatalf("answerPageWith #1: %v", err)
 	}
 	// Hand-on item must refuse generic pageAnswer (expect=nil) and mismatched SHA, and succeed only with exact expect.
-	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", nil, nil); !errors.Is(err, todo.ErrHandOnScope) {
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", nil, nil); !errors.Is(err, todo.ErrHandOnScope) {
 		t.Fatalf("answerPageWith #2 without expect = %v, want ErrHandOnScope", err)
 	}
-	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}, nil); !errors.Is(err, todo.ErrHandOnSnapshot) {
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}, nil); !errors.Is(err, todo.ErrHandOnSnapshot) {
 		t.Fatalf("answerPageWith #2 wrong sha = %v, want ErrHandOnSnapshot", err)
 	}
 	// No approval to issue: the ask is open again
@@ -1155,13 +1155,13 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	if err := errors.Join(os.MkdirAll(filepath.Dir(approvals), 0o700), os.WriteFile(approvals, []byte("{"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err == nil || !strings.Contains(err.Error(), "#2 not answered, it is open again: issuing its hand-on approval: ") {
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err == nil || !strings.Contains(err.Error(), "#2 not answered, it is open again: issuing its hand-on approval: ") {
 		t.Fatalf("answerPageWith #2 with no approval to issue = %v", err)
 	}
 	if err := os.Remove(approvals); err != nil {
 		t.Fatal(err)
 	}
-	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err != nil {
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err != nil {
 		t.Fatalf("answerPageWith #2: %v", err)
 	}
 

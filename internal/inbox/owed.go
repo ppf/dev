@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // LeaveOpen is the option an item's question offers beside its one option: picked, the item stays open.
@@ -52,7 +53,7 @@ func owedLines(b Box, now time.Time) (string, error) {
 		}
 	}
 	asking, aerr := b.Asking(now)
-	for _, a := range asking {
+	for _, a := range withoutBot(asking) {
 		lines = append(lines, fmt.Sprintf("- %s #%d %q is marked asked in manager now, with no pick since: re-check it (dev todo show --print) and ask it again with AskUserQuestion if still open.", a.Boss, a.ID, a.Text))
 	}
 	err := errors.Join(perr, aerr)
@@ -75,6 +76,8 @@ func owedPick(a Asked) []string {
 		case a.Typed || !IsPicked(a.Answer, DropIt):
 			return []string{fmt.Sprintf("- The user corrected the hand-on question %q with %q: revise and ask again.", line, a.Answer)}
 		}
+	case itemQuestion.MatchString(line) && todo.BotOn("boss-"+strings.TrimPrefix(line[:strings.Index(line, " #")], "boss-")):
+		// Its asks go to OpenBot since: dev refuses the relay
 	case itemQuestion.MatchString(line) && !strings.EqualFold(a.Answer, LeaveOpen):
 		return []string{fmt.Sprintf("- The user picked %q on %q, not relayed yet: relay it with dev todo answer --via manager.", a.Answer, line)}
 	}

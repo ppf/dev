@@ -34,8 +34,8 @@ type Config struct {
 	Groups func() (map[string]string, error)
 	// Answer answers ask id of boss's list as the user while it still reads question; Done ticks the user's own item
 	// id while it still reads text; Start asks for that item to be started while it still reads text. Refused tells
-	// the page why not.
-	Answer func(boss string, id int, question, answer string, device *openbot.Device) error
+	// the page why not. An answer's or overrule's reason is why the user picked it, "" for none given.
+	Answer func(boss string, id int, question, answer, reason string, device *openbot.Device) error
 	Done   func(boss string, id int, text string) error
 	Start  func(boss string, id int, text string) error
 	// Doing marks the user's own item id in progress with doing, or ends it (stop), while it still reads text and its
@@ -45,10 +45,10 @@ type Config struct {
 	Reopen func(boss string, id int, text string, device *openbot.Device) error
 	// Overrule answers the user's ask id, decided for them in the last day, with option, one of those it was picked
 	// over, while it still reads text, and tells its boss.
-	Overrule func(boss string, id int, text, option string, device *openbot.Device) error
+	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
 	HasManagerScope func(*http.Request) bool
-	ManagerAnswer   func(boss string, id int, question, answer string, handOnRev int, handOnSHA string, device *openbot.Device) error
+	ManagerAnswer   func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
 	ManagerState    func() (ManagerState, error)
 	ManagerFeed     func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs  func() ([]LiveDialog, error)

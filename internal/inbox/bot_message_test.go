@@ -320,6 +320,65 @@ func TestOpenBotRecoversLegacyMessageStore(t *testing.T) {
 	}
 }
 
+// An incomplete last row is repaired only from its pending row: without one it is an error and the journal stays as it is.
+func TestOpenBotIncompleteMessageRow(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		send   bool
+		cut    int
+		tail   string
+		legacy bool
+		fails  bool
+	}{
+		{name: "torn, still pending", send: true, cut: 10},
+		{name: "no newline, still pending", send: true, cut: 1},
+		{name: "torn, then a legacy write", send: true, cut: 10, legacy: true, fails: true},
+		{name: "no newline, then a legacy write", send: true, cut: 1, legacy: true, fails: true},
+		{name: "unrelated bytes, then a legacy write", send: true, tail: `{"seq":3`, legacy: true, fails: true},
+		{name: "unrelated bytes, never a message", tail: `{"seq":2`, fails: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m, list, _, now := botMessageFixture(t)
+			_, err := list.Add(todo.Item{Text: "First?", Options: []string{"Yes", "No"}}, now)
+			mustBotTest(t, err)
+			// The list acknowledges its own row only, as if dev died in the next append.
+			_, err = list.BotRead(0, 100, now)
+			mustBotTest(t, err)
+			state, err := config.StateDir()
+			mustBotTest(t, err)
+			journal := filepath.Join(state, "openbot", "trial", "events.jsonl")
+			if tt.send {
+				// The row is written, its acknowledgement in the store isn't
+				m.botAppend = func(j *openbot.Journal, box *openbot.Outbox) error {
+					return errors.Join(j.Recover(box), errors.New("died after the append"))
+				}
+				_, _, err = m.SendBot(list, false, BotMessageInput{RequestID: "one", Text: "The message"}, now, nil)
+				mustBotTest(t, err)
+			}
+			data, err := os.ReadFile(journal)
+			mustBotTest(t, err)
+			whole := string(data)
+			data = append(data[:len(data)-tt.cut], tt.tail...)
+			mustBotTest(t, os.WriteFile(journal, data, 0o600))
+			if tt.legacy {
+				f, err := m.read()
+				mustBotTest(t, err)
+				mustBotTest(t, writeJSON(m.path, map[string]any{"next": f.Next, "messages": f.Messages}))
+			}
+			want := whole
+			if tt.fails {
+				want = string(data)
+			}
+			_, err = list.BotRead(0, 100, now)
+			left, readErr := os.ReadFile(journal)
+			mustBotTest(t, readErr)
+			if tt.fails != (err != nil) || tt.fails && !strings.Contains(err.Error(), "unexpected incomplete row") || string(left) != want {
+				t.Fatalf("error %v, journal:\n%s\nwant\n%s", err, left, want)
+			}
+		})
+	}
+}
+
 func TestOpenBotRecoveryAfterBossRestart(t *testing.T) {
 	m, list, old, now := botMessageFixture(t)
 	obstruction := old.Box.path + ".tmp"

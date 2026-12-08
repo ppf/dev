@@ -84,6 +84,7 @@ func TestOpenBotCommandTree(t *testing.T) {
 		"dev bot projects":   "",
 		"dev bot status":     "alpha",
 		"dev bot events":     "--after=0 alpha",
+		"dev bot relay":      "alpha",
 		"dev bot message":    "alpha",
 		"dev bot reply":      "alpha",
 	}

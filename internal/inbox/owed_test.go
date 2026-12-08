@@ -77,6 +77,7 @@ func TestCompactOwed(t *testing.T) {
 // A pick is owed while unspent and answered: on an item, but "Leave it open"; on a hand-on question, "Hand it on" (to
 // send) or a correction (to ask again), not "Drop it"; a pick of several, each question on its own.
 func TestOwedLines(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	now := time.Now()
 	hand := "Hand on to boss-app: CSV export\nCSV export"
