@@ -3,6 +3,7 @@ package screen
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // agyBelowBox is how many lines agy draws under its input box: its footer ("? for shortcuts", mode, model, effort).
@@ -138,42 +139,326 @@ func block(plain []string) (lines, rest []string) {
 // agyDialogLines bounds how far above its footer agy's permission prompt may start.
 const agyDialogLines = 40
 
-// AgyPermission reads agy's permission prompt at the bottom of its captured screen: the tool it's for (the "● Bash("
-// line above it), what it asks to run (the lines under "Requesting permission for:", wrapped lines joined) and its
-// question ("Run this command?"), over numbered options, its footer "esc to cancel" in the input box's place.
-// ok=false without it: agy fires no hook for it, so only its screen tells it from an approved call.
+// AgyPermission reads an agy permission or decision dialog at the bottom of its captured screen: command
+// permission prompts ("Requesting permission for:"), file access prompts ("File access" / "Read:" / path), and
+// general agy numbered-option menus ("> 1. ..." with "↑/↓ Navigate" or "esc to cancel"), excluding agy's
+// ask_question dialog (which has its own PreToolUse hook). ok=false without one, or when the input box is shown.
 func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	plain := plainScreen(capture)
-	if len(plain) == 0 || !strings.HasPrefix(plain[len(plain)-1], "esc to cancel") || AgyBox(capture) {
+	if len(plain) == 0 || AgyBox(capture) || AgyBoxBottom(capture) || !agyDialogFooter(plain) {
 		return "", "", "", false
 	}
-	at := -1
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-agyDialogLines; i-- {
-		if plain[i] == "Requesting permission for:" {
-			at = i
+	firstOpt, _, ok := agyOptions(plain)
+	if !ok {
+		return "", "", "", false
+	}
+	// Title: the paragraph directly above option 1
+	i := firstOpt - 1
+	for i >= 0 && plain[i] == "" {
+		i--
+	}
+	var titleLines []string
+	for ; i >= 0 && len(titleLines) < 4 && plain[i] != "" && !isRule(plain[i]); i-- {
+		titleLines = append([]string{plain[i]}, titleLines...)
+	}
+	titleStart := i + 1
+	title = strings.Join(titleLines, " ")
+	if title == "" || isAgyQuestionTitle(title) {
+		return "", "", "", false
+	}
+	// Top rule above the dialog body (stopping before any previous turn or dialog)
+	ruleIdx := -1
+	for r := titleStart - 1; r >= 0 && r >= titleStart-agyDialogLines; r-- {
+		if isAgyDialogStop(plain[r]) {
+			break
+		}
+		if isRule(plain[r]) {
+			ruleIdx = r
 			break
 		}
 	}
-	if at < 0 {
-		return "", "", "", false
+	var header, bodyLabel string
+	searchFrom := titleStart - 1
+	if ruleIdx >= 0 {
+		searchFrom = ruleIdx - 1
+		for h := ruleIdx - 1; h >= 0 && h >= ruleIdx-2; h-- {
+			if plain[h] == "" {
+				continue
+			}
+			if !strings.HasPrefix(plain[h], "● ") && !strings.HasPrefix(plain[h], ">") {
+				header = plain[h]
+				searchFrom = h - 1
+			}
+			break
+		}
+		if header == "Question" {
+			return "", "", "", false
+		}
+		var body []string
+		for _, l := range plain[ruleIdx+1 : titleStart] {
+			if l != "" {
+				body = append(body, l)
+			}
+		}
+		bodyLabel, what = parseAgyBody(header, body)
+	} else if body, start, ok := clippedAgyBody(strings.Split(capture, "\n"), plain, titleStart, title); ok {
+		bodyLabel, what = parseAgyBody("", body)
+		searchFrom = start - 1
 	}
-	i := at + 1
-	var asked []string
-	for ; i < len(plain) && plain[i] != ""; i++ {
-		asked = append(asked, plain[i])
-	}
-	for i < len(plain) && plain[i] == "" {
-		i++
-	}
-	if i+1 >= len(plain) || !strings.HasSuffix(plain[i], "?") || !startsNumbered(strings.TrimPrefix(plain[i+1], "> ")) {
-		return "", "", "", false
-	}
-	// Up to the prompt it answers: agy may leave many blank lines between
-	for k := at - 1; k >= 0 && k >= at-agyDialogLines && !strings.HasPrefix(plain[k], ">"); k-- {
+	// Tool name from "● Tool(...)" above the dialog
+	for k := searchFrom; k >= 0 && k >= searchFrom-agyDialogLines && !strings.HasPrefix(plain[k], ">"); k-- {
 		if name, ok := strings.CutPrefix(plain[k], "● "); ok {
 			tool, _, _ = strings.Cut(name, "(")
 			break
 		}
 	}
-	return tool, strings.Join(asked, " "), plain[i], len(asked) > 0
+	if tool == "" {
+		switch {
+		case bodyLabel != "":
+			tool = bodyLabel
+		case header != "" && header != "Command":
+			tool = header
+		}
+	}
+	return tool, what, title, true
+}
+
+// agyDialogFooter reports agy's dialog footer at the bottom of plain: "esc to cancel" on the last line,
+// or "↑/↓ Navigate" in the last few lines.
+func agyDialogFooter(plain []string) bool {
+	if strings.HasPrefix(plain[len(plain)-1], "esc to cancel") {
+		return true
+	}
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-3; i-- {
+		if strings.Contains(plain[i], "↑/↓ Navigate") {
+			return true
+		}
+	}
+	return false
+}
+
+// agyOptions finds a numbered option menu near the bottom of plain (starting at "1." with at least one
+// option marked by the ">" cursor). Wrapped option continuations between numbered options are skipped.
+func agyOptions(plain []string) (first, last int, ok bool) {
+	last = -1
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-6; i-- {
+		if isAgyOption(plain[i]) {
+			last = i
+			break
+		}
+	}
+	if last < 0 {
+		return 0, 0, false
+	}
+	hasCursor := false
+	for i := last; i >= 0 && i >= last-agyDialogLines; i-- {
+		l := plain[i]
+		if l == "" || isRule(l) {
+			break
+		}
+		if isAgyOption(l) {
+			if strings.HasPrefix(l, "> ") {
+				hasCursor = true
+			}
+			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+				return i, last, hasCursor
+			}
+			continue
+		}
+	}
+	return 0, 0, false
+}
+
+func parseAgyBody(header string, body []string) (bodyLabel, what string) {
+	switch {
+	case len(body) > 0 && body[0] == "Requesting permission for:":
+		return "", strings.Join(body[1:], " ")
+	case len(body) >= 2 && isAgyBodyLabel(body[0]):
+		return strings.TrimSuffix(body[0], ":"), joinAgyBody(header, body[1:])
+	case len(body) > 0:
+		return "", joinAgyBody(header, body)
+	}
+	return "", ""
+}
+
+func isAgyOption(l string) bool {
+	return startsNumbered(strings.TrimPrefix(l, "> "))
+}
+
+// isAgyQuestionTitle reports agy's ask_question header ("Question 1/1: ..."), which has its own hook.
+func isAgyQuestionTitle(title string) bool {
+	if !strings.HasPrefix(title, "Question ") {
+		return false
+	}
+	prefix, _, ok := strings.Cut(title, ":")
+	return ok && strings.Contains(prefix, "/")
+}
+
+// isAgyBodyLabel reports a single capitalized label ending in ":" inside an agy permission dialog ("Read:", "Write:").
+func isAgyBodyLabel(l string) bool {
+	if len(l) < 2 || !strings.HasSuffix(l, ":") {
+		return false
+	}
+	for i, r := range l[:len(l)-1] {
+		if i == 0 && !unicode.IsUpper(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func leadingSGR(s string) string {
+	s = strings.TrimLeft(s, " \t")
+	i := 0
+	for strings.HasPrefix(s[i:], "\x1b[") {
+		end := strings.IndexByte(s[i+2:], 'm')
+		if end < 0 {
+			break
+		}
+		i += 2 + end + 1
+	}
+	return s[:i]
+}
+
+func isBoldSGR(sgr string) bool {
+	for len(sgr) > 0 {
+		if !strings.HasPrefix(sgr, "\x1b[") {
+			return false
+		}
+		end := strings.IndexByte(sgr[2:], 'm')
+		if end < 0 {
+			return false
+		}
+		params := strings.Split(sgr[2:2+end], ";")
+		for i := 0; i < len(params); i++ {
+			switch params[i] {
+			case "1":
+				return true
+			case "38", "48":
+				if i+1 < len(params) {
+					switch params[i+1] {
+					case "5":
+						i += 2
+					case "2":
+						i += 4
+					}
+				}
+			}
+		}
+		sgr = sgr[2+end+1:]
+	}
+	return false
+}
+
+func isAgyFileOpLabel(l string) bool {
+	switch l {
+	case "Read:", "Write:", "Edit:", "Delete:", "Create:", "Update:",
+		"Modify:", "Remove:", "List:", "Access:", "Move:", "Copy:",
+		"Rename:", "Append:", "Search:", "File:", "Path:":
+		return true
+	}
+	return false
+}
+
+// isStyledPathContinuation reports raw[m] sharing the non-bold leading ANSI style of raw[m-1],
+// distinguishing a wrapped path segment ending in ":" from a new bold operation label.
+func isStyledPathContinuation(raw []string, m int) bool {
+	if m <= 0 || m >= len(raw) {
+		return false
+	}
+	cur := leadingSGR(raw[m])
+	return cur != "" && !isBoldSGR(cur) && cur == leadingSGR(raw[m-1])
+}
+
+func isAgyFooterLine(l string) bool {
+	return l == "esc to cancel" ||
+		strings.HasPrefix(l, "esc to cancel ") ||
+		l == "↑/↓ Navigate" ||
+		strings.HasPrefix(l, "↑/↓ Navigate ")
+}
+
+func isAgyTurnStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿")
+}
+
+// isAgyDialogStop reports a line that stops an upward scan for the current dialog's rule or clipped body.
+func isAgyDialogStop(l string) bool {
+	return isAgyTurnStop(l) || isAgyFooterLine(l)
+}
+
+func isAgyCommandTitle(title string) bool {
+	return strings.EqualFold(title, "Run this command?")
+}
+
+func isAgyFileTitle(title string) bool {
+	low := strings.ToLower(title)
+	return strings.HasPrefix(low, "allow access to ") && strings.HasSuffix(low, "?")
+}
+
+// clippedAgyBody extracts the body of a clipped agy permission dialog whose header and top rule scrolled
+// offscreen, binding only to the nearest explicit permission marker matching the active dialog's title.
+func clippedAgyBody(raw, plain []string, titleStart int, title string) (body []string, start int, ok bool) {
+	end := titleStart - 1
+	for end >= 0 && plain[end] == "" {
+		end--
+	}
+	if end < 0 {
+		return nil, 0, false
+	}
+	lo := max(0, titleStart-agyDialogLines)
+	switch {
+	case isAgyCommandTitle(title):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "Requesting permission for:" {
+				for _, b := range plain[m : end+1] {
+					if b != "" {
+						body = append(body, b)
+					}
+				}
+				if len(body) >= 2 {
+					return body, m, true
+				}
+				return nil, 0, false
+			}
+			if isRule(l) || isAgyTurnStop(l) {
+				break
+			}
+		}
+	case isAgyFileTitle(title):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "" || isRule(l) || isAgyDialogStop(l) {
+				break
+			}
+			if isAgyBodyLabel(l) {
+				if m > lo && isStyledPathContinuation(raw, m) {
+					continue
+				}
+				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+					return plain[m : end+1], m, true
+				}
+				if isAgyFileOpLabel(l) || (m < len(raw) && isBoldSGR(leadingSGR(raw[m]))) {
+					return nil, 0, false
+				}
+			}
+		}
+	}
+	return nil, 0, false
+}
+
+// joinAgyBody joins wrapped body lines: without spaces for file paths (as in "File access"), with spaces otherwise.
+func joinAgyBody(header string, lines []string) string {
+	if len(lines) == 0 {
+		return ""
+	}
+	if header == "File access" || strings.HasPrefix(lines[0], "/") || strings.HasPrefix(lines[0], "~/") {
+		return strings.Join(lines, "")
+	}
+	return strings.Join(lines, " ")
 }

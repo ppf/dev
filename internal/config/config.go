@@ -15,6 +15,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/openbot"
 )
 
@@ -70,6 +71,8 @@ type Project struct {
 	ShareMemory bool  `toml:"share_memory,omitempty"`
 	Bot         *bool `toml:"bot,omitempty"`
 	botAll      bool
+	// BossEffort overrides the default medium effort for a new Claude boss of this project.
+	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
 }
@@ -257,7 +260,15 @@ func Load(path string, reserved []string) ([]Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var f file
+	var f struct {
+		BotAll             bool            `toml:"bot_all,omitempty"`
+		ManagerAutoCompact *int            `toml:"manager_autocompact"`
+		Selector           *SelectorConfig `toml:"selector"`
+		Project            []struct {
+			Project
+			BossEffort *string `toml:"boss_effort"`
+		} `toml:"project"`
+	}
 	md, err := toml.Decode(string(data), &f)
 	if err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
@@ -267,8 +278,13 @@ func Load(path string, reserved []string) ([]Project, error) {
 			return nil, fmt.Errorf("config: %s: %s is misplaced: bot_all goes at the top, before any table", path, strings.Join(k, "."))
 		}
 	}
+	if len(f.Project) == 0 {
+		return nil, nil
+	}
+	projects := make([]Project, 0, len(f.Project))
 	seen := make(map[string]bool, len(f.Project))
-	for i, p := range f.Project {
+	for i, raw := range f.Project {
+		p := raw.Project
 		if p.Name == "" {
 			return nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
 		}
@@ -278,6 +294,12 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Path == "" {
 			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
 		}
+		if raw.BossEffort != nil {
+			if !slices.Contains(agent.Efforts, *raw.BossEffort) {
+				return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, *raw.BossEffort, strings.Join(agent.Efforts, ", "))
+			}
+			p.BossEffort = *raw.BossEffort
+		}
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
@@ -285,12 +307,13 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Bot != nil && *p.Bot && !valid {
 			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
 		}
-		f.Project[i].botAll = f.BotAll && valid
+		p.botAll = f.BotAll && valid
+		projects = append(projects, p)
 	}
-	if err := checkBotNames(f.Project); err != nil {
+	if err := checkBotNames(projects); err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
-	return f.Project, nil
+	return projects, nil
 }
 
 // checkBotNames rejects names that resolve to the same journal directory with OpenBot on for either.

@@ -458,6 +458,8 @@ func TestWorkerRules(t *testing.T) {
 		"Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):\n\n> " + networkRule + "\n",
 		"Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say \"Do not call the advisor.\"):\n\n> " + advisorRule + "\n",
 		"\nA brief for work with reviews says: " + review + "\n",
+		"For important texts (request, agreement, date, document; not thanks/confirmations/live): check if we have it first, then load `dev agent skill second-reader` for a fresh Claude review before showing the user.",
+		"commit, push and open the PR unasked only when repo, push and PR targets are verified personal",
 	} {
 		if !strings.Contains(DesktopBoss, want) {
 			t.Errorf("desktop-boss/SKILL.md differs from the worker rules: missing %q", want)
@@ -467,9 +469,18 @@ func TestWorkerRules(t *testing.T) {
 	if strings.Contains(other, "dvisor") || strings.Replace(claude, advisorRule+"\n\n", "", 1) != other {
 		t.Errorf("only a Claude worker gets the advisor rule:\n%s", other)
 	}
-	for _, want := range []string{workerHead, networkRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
+	for _, want := range []string{workerHead, networkRule, commitPRRule, secondReaderRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
 		if strings.Count(claude, want) != 1 {
 			t.Errorf("WorkerRules: want %q once", want)
+		}
+	}
+	sr, err := Text("second-reader")
+	if err != nil {
+		t.Fatalf("Text(second-reader): %v", err)
+	}
+	for _, want := range []string{"new Claude", "Prompt template", "1. Is this request needed?", "Author's reasoning or conclusions", "Stricter project rules win."} {
+		if !strings.Contains(sr, want) {
+			t.Errorf("second-reader skill: missing %q", want)
 		}
 	}
 }

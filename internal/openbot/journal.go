@@ -35,6 +35,7 @@ type Event struct {
 type Device struct {
 	ID    string `json:"id,omitempty"`
 	Label string `json:"label,omitempty"`
+	Test  bool   `json:"test,omitempty"`
 }
 
 // Outbox is committed with its source snapshot. Reserved sequences identify pending

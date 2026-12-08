@@ -466,3 +466,38 @@ codex = ["gpt-6.2-sol"]
 		}
 	}
 }
+
+func TestBossEffort(t *testing.T) {
+	p := write(t, "projects.toml", `
+[[project]]
+name = "a"
+path = "/a"
+boss_effort = "high"
+
+[[project]]
+name = "b"
+path = "/b"
+`)
+	ps, err := Load(p, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if ps[0].BossEffort != "high" || ps[1].BossEffort != "" {
+		t.Fatalf("BossEffort = %q, %q; want high, empty", ps[0].BossEffort, ps[1].BossEffort)
+	}
+	for _, bad := range []string{"", "ultra", "bogus"} {
+		badPath := write(t, "bad-"+bad+".toml", "[[project]]\nname = \"a\"\npath = \"/a\"\nboss_effort = "+`"`+bad+`"`+"\n")
+		if _, err := Load(badPath, nil); err == nil || !strings.Contains(err.Error(), "unknown boss_effort") {
+			t.Errorf("Load(boss_effort=%q) = %v, want unknown boss_effort", bad, err)
+		}
+	}
+	for name, top := range map[string]string{
+		"bad manager_autocompact": `manager_autocompact = "300k"`,
+		"bad selector":            `selector = false`,
+	} {
+		badPath := write(t, name+".toml", top+"\n[[project]]\nname = \"a\"\npath = \"/a\"\n")
+		if _, err := Load(badPath, nil); err == nil {
+			t.Errorf("Load(%s): expected error", name)
+		}
+	}
+}
