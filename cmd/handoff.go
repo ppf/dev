@@ -653,11 +653,7 @@ Without an id, stops the most recent active (unstopped) no-card handoff.`,
 	return cmd
 }
 
-// printHandoffs prints the counts, then a line per hand-on.
-func printHandoffs(out io.Writer, hs []inbox.Handoff) {
-	printHandoffsWithPolicy(out, hs, inbox.HandOnPolicy{})
-}
-
+// printHandoffsWithPolicy prints the counts, optional card-requirement policy, and one line per hand-on.
 func printHandoffsWithPolicy(out io.Writer, hs []inbox.Handoff, policy inbox.HandOnPolicy) {
 	fmt.Fprintln(out, inbox.Tally(hs))
 	if policy.RequireCards {
