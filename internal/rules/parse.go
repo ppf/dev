@@ -296,8 +296,17 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 	var summaryLines []string
 	var rawSections []Section
 	inSection := false
+	var listIndents []int
 	var fenceChar byte
 	var fenceCount int
+	var fenceContainerIndent int
+
+	currentListIndent := func() int {
+		if len(listIndents) == 0 {
+			return 0
+		}
+		return listIndents[len(listIndents)-1]
+	}
 
 	appendLine := func(line string) {
 		if !inSection {
@@ -314,26 +323,70 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 
 	for ; idx < len(lines); idx++ {
 		line := lines[idx]
+		if strings.TrimSpace(line) == "" {
+			appendLine(line)
+			continue
+		}
+
+		indent := leadingColumns(line)
+		for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
+			listIndents = listIndents[:len(listIndents)-1]
+			if fenceChar != 0 && fenceContainerIndent > currentListIndent() {
+				fenceChar, fenceCount, fenceContainerIndent = 0, 0, 0
+			}
+		}
+
 		if fenceChar != 0 {
 			appendLine(line)
-			if isFenceClose(line, fenceChar, fenceCount) {
-				fenceChar, fenceCount = 0, 0
+			inner := stripColumns(line, fenceContainerIndent)
+			if isFenceClose(inner, fenceChar, fenceCount) {
+				fenceChar, fenceCount, fenceContainerIndent = 0, 0, 0
 			}
 			continue
 		}
-		if ch, n, ok := parseFenceOpen(line); ok {
-			fenceChar, fenceCount = ch, n
+
+		// Handle list items (including nested lists and fences opened on the list marker line).
+		containerIndent := currentListIndent()
+		inner := stripColumns(line, containerIndent)
+		if rest, contentCols, ok := parseListMarker(inner); ok {
+			listIndents = append(listIndents, containerIndent+contentCols)
+			for {
+				if nextRest, nextCols, nested := parseListMarker(rest); nested {
+					listIndents = append(listIndents, currentListIndent()+nextCols)
+					rest = nextRest
+					continue
+				}
+				if ch, n, opened := parseFenceOpen(rest); opened {
+					fenceChar, fenceCount, fenceContainerIndent = ch, n, currentListIndent()
+				}
+				break
+			}
 			appendLine(line)
 			continue
 		}
-		if lvl, title, ok := parseATXHeading(line); ok {
+
+		if ch, n, ok := parseFenceOpen(inner); ok {
+			fenceChar, fenceCount, fenceContainerIndent = ch, n, containerIndent
+			appendLine(line)
+			continue
+		}
+
+		if containerIndent == 0 {
+			if lvl, title, ok := parseATXHeading(line); ok {
+				if lvl == 1 {
+					return "", "", nil, errors.New("multiple '# ' headings are not allowed")
+				}
+				rawSections = append(rawSections, Section{Title: title})
+				inSection = true
+				continue
+			}
+		} else if lvl, title, ok := parseATXHeading(inner); ok {
 			if lvl == 1 {
 				return "", "", nil, errors.New("multiple '# ' headings are not allowed")
 			}
-			rawSections = append(rawSections, Section{Title: title})
-			inSection = true
-			continue
+			return "", "", nil, fmt.Errorf("heading %q is not allowed inside a list", title)
 		}
+
 		appendLine(line)
 	}
 
@@ -377,6 +430,124 @@ func trimLeadingSpaces(s string, max int) (string, int) {
 		i++
 	}
 	return s[i:], i
+}
+
+// leadingColumns returns the CommonMark column width of leading spaces and tabs on line.
+func leadingColumns(line string) int {
+	col := 0
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			col++
+		case '\t':
+			col += 4 - (col % 4)
+		default:
+			return col
+		}
+	}
+	return col
+}
+
+// stripColumns removes up to cols leading columns (spaces/tabs) from line.
+func stripColumns(line string, cols int) string {
+	if cols <= 0 {
+		return line
+	}
+	col := 0
+	i := 0
+	for i < len(line) && col < cols {
+		switch line[i] {
+		case ' ':
+			col++
+			i++
+		case '\t':
+			next := col + (4 - (col % 4))
+			i++
+			if next > cols {
+				return strings.Repeat(" ", next-cols) + line[i:]
+			}
+			col = next
+		default:
+			return line[i:]
+		}
+	}
+	return line[i:]
+}
+
+// parseListMarker detects a CommonMark bullet or ordered list item marker (0-3 leading spaces).
+// Returns the line content after the marker+padding, the item's content column indent, and true if matched.
+func parseListMarker(line string) (rest string, contentCols int, ok bool) {
+	trimmed, indent := trimLeadingSpaces(line, 3)
+	if indent > 3 || len(trimmed) == 0 {
+		return "", 0, false
+	}
+	markerLen := 0
+	switch trimmed[0] {
+	case '-', '+', '*':
+		if isThematicBreak(trimmed) {
+			return "", 0, false
+		}
+		markerLen = 1
+	default:
+		digits := 0
+		for digits < len(trimmed) && digits < 9 && trimmed[digits] >= '0' && trimmed[digits] <= '9' {
+			digits++
+		}
+		if digits == 0 || digits >= len(trimmed) || (trimmed[digits] != '.' && trimmed[digits] != ')') {
+			return "", 0, false
+		}
+		markerLen = digits + 1
+	}
+
+	after := trimmed[markerLen:]
+	if after == "" {
+		return "", indent + markerLen + 1, true
+	}
+	if after[0] != ' ' && after[0] != '\t' {
+		return "", 0, false
+	}
+	if strings.Trim(after, " \t") == "" {
+		return "", indent + markerLen + 1, true
+	}
+
+	col := indent + markerLen
+	startCol := col
+	i := 0
+	for i < len(after) && (after[i] == ' ' || after[i] == '\t') {
+		if after[i] == ' ' {
+			col++
+		} else {
+			col += 4 - (col % 4)
+		}
+		i++
+	}
+	spCols := col - startCol
+	if spCols >= 5 {
+		if after[0] == '\t' {
+			tabW := 4 - (startCol % 4)
+			return strings.Repeat(" ", tabW-1) + after[1:], indent + markerLen + 1, true
+		}
+		return after[1:], indent + markerLen + 1, true
+	}
+	return after[i:], indent + markerLen + spCols, true
+}
+
+func isThematicBreak(trimmed string) bool {
+	ch := trimmed[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	count := 0
+	for i := 0; i < len(trimmed); i++ {
+		switch trimmed[i] {
+		case ch:
+			count++
+		case ' ', '\t':
+		default:
+			return false
+		}
+	}
+	return count >= 3
 }
 
 // parseFenceOpen detects a CommonMark fenced code block opener (0-3 spaces, 3+ backticks or tildes).

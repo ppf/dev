@@ -135,6 +135,38 @@ func TestParseBrokenEachWay(t *testing.T) {
 		t.Fatalf("code fence inside section body should parse, got: %v", err)
 	}
 
+	// Fenced code blocks inside list items (including unclosed fences terminated by list outdent,
+	// fences opened on the list marker line, and nested lists) must not swallow following H2 sections.
+	listFenceCases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "unclosed fence inside bullet list ended by outdent",
+			body: "- przykład:\n  ```md\n  ## udawany nagłówek\n  wiersz kodu",
+		},
+		{
+			name: "closed fence inside ordered list",
+			body: "1. krok:\n   ```\n   ## udawany nagłówek\n   ```",
+		},
+		{
+			name: "fence opened on list marker line and ended by outdent",
+			body: "- ```\n  kod w punkcie",
+		},
+		{
+			name: "nested list with 4-space indented closed fence",
+			body: "- poziom 1:\n  - poziom 2:\n    ```\n    ## udawany nagłówek\n    ```",
+		},
+	}
+	for _, tc := range listFenceCases {
+		raw := makeValidRule("work_order", PickRecommended, "Lista z kodem", "Zdanie.", map[string]string{
+			Sections[0]: tc.body,
+		})
+		if _, err := Parse([]byte(raw)); err != nil {
+			t.Fatalf("%s should parse, got: %v", tc.name, err)
+		}
+	}
+
 	// Wrap all 8 H2 sections inside backtick and tilde code fences after the summary.
 	bodyStart := strings.Index(valid, "\n## "+Sections[0])
 	fencedBacktick := valid[:bodyStart] + "\n```md" + valid[bodyStart:] + "\n```\n"
@@ -403,7 +435,14 @@ func TestStateLifecycleAndTransitions(t *testing.T) {
 		t.Fatalf("missing approval metadata: %+v", r)
 	}
 
-	// Verify folder 0700 and file 0600 permissions.
+	// Verify folder 0700 (including newly created parent dev state dir) and file 0600 permissions.
+	parentInfo, err := os.Stat(filepath.Dir(filepath.Dir(store.ApprovalsPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := parentInfo.Mode().Perm(); perm != 0o700 {
+		t.Errorf("shared state parent dir perm = %o, want 0700", perm)
+	}
 	dirInfo, err := os.Stat(filepath.Dir(store.ApprovalsPath))
 	if err != nil {
 		t.Fatal(err)
