@@ -18,6 +18,18 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
+func TestAgentPromptHandOnHelp(t *testing.T) {
+	help := newAgentPromptCmd().Long
+	for _, want := range []string{
+		"Close its open card with dev todo done only after\nthe send reaches the boss. A refused send leaves it open.",
+		"Work requested from the /manager web page's message box always gets a hand-on card. --go and --command are refused for it.",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("prompt help missing %q", want)
+		}
+	}
+}
+
 func TestScreenshotFlag(t *testing.T) {
 	for _, cmd := range []*cobra.Command{newAgentPromptCmd(), newAgentMessageCmd(), newAgentReplyCmd()} {
 		if cmd.Flags().Lookup("screenshot") == nil {

@@ -147,7 +147,17 @@ func shownFinished(items []Item, boss string) []Finished {
 // the answer, its doer, start and other half. It returns the item as reopened. The list is written before the
 // finished items, so a failure between keeps it twice, never none.
 func (s Store) Reopen(id int, text string, now time.Time) (Item, error) {
-	return s.reopen(id, text, nil, now)
+	return s.ReopenWith(id, text, now, nil)
+}
+
+// ReopenWith calls reopened with the original item after writing the open item, under the same list lock.
+func (s Store) ReopenWith(id int, text string, now time.Time, reopened func(Item)) (Item, error) {
+	return s.reopen(id, text, nil, nil, reopened, now)
+}
+
+// ReopenAnswer rolls back the answer that failed to reach its recipient, while that answer is still current.
+func (s Store) ReopenAnswer(answered Item, now time.Time, reopened func(Item)) (Item, error) {
+	return s.reopen(answered.ID, answered.Text, &answered, nil, reopened, now)
 }
 
 // Overrule reopens the user's ticked item id, an ask decided for them (Decided), while it reads text, and answers it
@@ -156,7 +166,7 @@ func (s Store) Reopen(id int, text string, now time.Time) (Item, error) {
 // Refused, changing nothing, for an item Reopen refuses (not the user's, ticked over a day ago), one not decided for the
 // user, or a pick not among the others. A StillDone error says it is answered all the same.
 func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item, was Decided, err error) {
-	it, err = s.reopen(id, text, func(p *Item, orig Item) (string, error) {
+	it, err = s.reopen(id, text, nil, func(p *Item, orig Item) (string, error) {
 		if orig.Decided == nil {
 			return "", Refused{fmt.Errorf("item %d wasn't decided for the user: reopen it to answer it again", id)}
 		}
@@ -177,7 +187,7 @@ func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item,
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via = answerOf(p.Options, was.Over[i]), via
 		return was.kind(), nil
-	}, now)
+	}, nil, now)
 	return it, was, err
 }
 
@@ -198,7 +208,7 @@ func quoted(ss []string) []string {
 
 // reopen is Reopen, running then (when not nil) on the reopened item before it is written: its refusal writes nothing,
 // the tally kind of the decision it returns is noted as an overruled event.
-func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overruled string, err error), now time.Time) (Item, error) {
+func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, orig Item) (overruled string, err error), reopened func(Item), now time.Time) (Item, error) {
 	var it Item
 	err := s.locked(func() error {
 		f, err := s.read()
@@ -229,6 +239,9 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		}
 		if !Own(it.On, it.Session, s.boss) {
 			return Refused{fmt.Errorf("item %d was on %s, not the user's to reopen", id, it.On)}
+		}
+		if answered != nil && !sameItem(it, *answered) {
+			return Refused{fmt.Errorf("item %d's answer changed before it could be taken back", id)}
 		}
 		orig := it
 		f.reopened = &orig
@@ -283,6 +296,9 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		f.journalTime = now
 		if err := s.write(f); err != nil {
 			return err
+		}
+		if reopened != nil {
+			reopened(orig)
 		}
 		if !slices.ContainsFunc(kept, func(x Item) bool { return sameItem(x, orig) }) {
 			return nil

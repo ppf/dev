@@ -172,9 +172,8 @@ func (s Handoffs) ReleaseApproval(id string) error {
 	return writeJSON(p, all)
 }
 
-// RevokeApprovals drops the approvals of brief on ask askID, as the user took their answer back; a claimed one too, so a
-// send that fails doesn't bring it back (ReleaseApproval).
-func (s Handoffs) RevokeApprovals(askID int, brief string) error {
+// RevokeApproval removes the exact approval of a withdrawn answer, even if a send has already claimed it.
+func (s Handoffs) RevokeApproval(id string) error {
 	p := s.approvalsPath()
 	lock, err := lockPath(p)
 	if err != nil {
@@ -187,7 +186,7 @@ func (s Handoffs) RevokeApprovals(askID int, brief string) error {
 	}
 	n := len(all)
 	all = slices.DeleteFunc(all, func(a Approval) bool {
-		return a.AskID == askID && a.BriefSHA256 == ExactSum(brief)
+		return a.ID == id
 	})
 	if len(all) == n {
 		return nil

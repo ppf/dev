@@ -221,7 +221,7 @@ func TestAskRules(t *testing.T) {
 		"**Assess the user's ideas before handing them on.**", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card", "Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste",
 		"you decide yourself and report in one line",
 		"follows your assessment of that very work in your previous reply and names or plainly answers it (\"Tak ruszaj\" to \"start it today?\")",
-		"`--kind work --go '<their words, quoted>'`", "words about something else, a conditional or a question are no go: put up a hand-on card",
+		"`--kind work --go '<their words, quoted>'`", "Close its open card (`dev todo done <n>`) only after the send reaches the boss. A refused send leaves it open.", "Words about something else, a conditional or a question are no go: put up a hand-on card",
 		"refused without an approval, a typed go or a plain command", "(not a pick, an answer, a dev command or a plain command)",
 		"**A plain command is handed on at once:** when the user's latest message, typed by them, tells you to do a piece of project work as a plain command",
 		"`--kind work --command '<their words, quoted>'`",

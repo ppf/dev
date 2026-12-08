@@ -269,9 +269,11 @@ their latest "Hand it on" pick in its dialog. Or, with
 --go '<the user's words>', on their latest message there (one typed while a turn ran too, or an earlier one of that
 turn when the newer ones are theirs, typed, only lack the words and take nothing back) when they typed it themselves
 (by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a
-pick) and it holds the words, once per message, listed as a typed go. Or, with --command '<the user's words>', the same on
+pick) and it holds the words, once per message, listed as a typed go. Close its open card with dev todo done only after
+the send reaches the boss. A refused send leaves it open. Or, with --command '<the user's words>', the same on
 their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
 outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief.
+Work requested from the /manager web page's message box always gets a hand-on card. --go and --command are refused for it.
 With --screenshot, dev uses the user's latest picture-only message once for a draft, writing the order and saving the pictures
 to files the boss can open; the text (arguments or stdin, may be empty) is the manager's context. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints

@@ -806,9 +806,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			if said != nil {
 				note = inbox.AnswerVia(it.ID, it.Text, it.Answer, said.Text)
 			}
-			if err := issueHandOnIfNeeded(c, a.store, it, where, &note); err != nil {
-				return a.takeBack(fmt.Errorf("issuing its hand-on approval: %w", err))
-			}
+			addHandOnApproval(it, &note)
 			fate, err := a.send(c, note)
 			switch {
 			case !fate.Queued:

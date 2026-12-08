@@ -1431,8 +1431,13 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 
 // AnswerPickChecked is AnswerPick verifying optional HandOnExpect under the store lock.
 func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, before int64, expect *HandOnExpect, now time.Time) (Item, error) {
+	return s.AnswerPickWithApproval(id, question, arg, picked, via, before, expect, now, nil)
+}
+
+// AnswerPickWithApproval issues the hand-on approval while the list is locked. The issuer returns an empty id for other picks.
+func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string, before int64, expect *HandOnExpect, now time.Time, issue func(Item) (string, error)) (Item, error) {
 	var it Item
-	var unread error
+	var storageErr error
 	var rewritten *Rewritten
 	err := s.update(now, refusing(func(f *file) error {
 		if via == ViaManager {
@@ -1445,7 +1450,7 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			was, err := s.answeredItem(f, id, question, now)
 			switch {
 			case err != nil:
-				unread = err
+				storageErr = err
 				return err
 			case was == nil:
 				return fmt.Errorf("no open item %d", id)
@@ -1459,7 +1464,7 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			was, err := s.answeredItem(f, id, question, now)
 			switch {
 			case err != nil:
-				unread = err
+				storageErr = err
 				return err
 			case was != nil && (before == 0 || before <= was.Done):
 				return answeredAlready(*was, cmp.Or(picked, arg), before)
@@ -1512,6 +1517,14 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 		}
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via, p.Earlier = answer, via, nil
+		if p.HandOn != nil && issue != nil && !s.trial {
+			approvalID, err := issue(*p)
+			if err != nil {
+				storageErr = err
+				return err
+			}
+			p.HandOn.ApprovalID = approvalID
+		}
 		if via == ViaManager {
 			f.answerQuote = picked
 		}
@@ -1519,31 +1532,13 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 		it = *p
 		return nil
 	}))
-	if unread != nil {
-		// A failed read of the finished items is no refusal
-		return it, unread
+	if storageErr != nil {
+		return it, storageErr
 	}
 	if err == nil && rewritten != nil {
 		return it, Refused{*rewritten}
 	}
 	return it, err
-}
-
-// SetApprovalID records the issued hand-on approval id on answered item id (ignoring errors if already pruned).
-func (s Store) SetApprovalID(id int, approvalID string, now time.Time) error {
-	if approvalID == "" {
-		return nil
-	}
-	return s.update(now, func(f *file) error {
-		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id })
-		if i < 0 || f.Items[i].HandOn == nil {
-			return nil
-		}
-		h := *f.Items[i].HandOn
-		h.ApprovalID = approvalID
-		f.Items[i].HandOn = &h
-		return nil
-	})
 }
 
 // sawEarlier reports a pick made at before as one of an earlier question of it; one an older dev kept has no time and counts.

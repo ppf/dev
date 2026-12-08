@@ -295,8 +295,7 @@ func TestDrainPendingOnce(t *testing.T) {
 	}
 }
 
-// Revoked while a send holds it, an approval doesn't come back when that send fails; another brief's under the same number stays.
-func TestRevokeApprovals(t *testing.T) {
+func TestRevokeExactApproval(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	s, err := OpenHandoffs("/tmp/revoke")
 	if err != nil {
@@ -307,20 +306,20 @@ func TestRevokeApprovals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := s.IssueApproval("boss-a", "Dark mode", 1, 1, "", now)
+	other, err := s.IssueApproval("boss-a", "Cache the CI", 1, 1, "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ClaimApproval(a.ID, "boss-a", "Cache the CI", now); err != nil {
 		t.Fatal(err)
 	}
-	if err := errors.Join(s.RevokeApprovals(1, "Cache the CI"), s.ReleaseApproval(a.ID)); err != nil {
+	if err := errors.Join(s.RevokeApproval(a.ID), s.ReleaseApproval(a.ID)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ClaimApproval(a.ID, "boss-a", "Cache the CI", now); err == nil {
 		t.Error("❌ a revoked approval came back with its failed send")
 	}
-	if _, err := s.ClaimApproval(other.ID, "boss-a", "Dark mode", now); err != nil {
-		t.Errorf("❌ another brief's approval revoked: %v", err)
+	if _, err := s.ClaimApproval(other.ID, "boss-a", "Cache the CI", now); err != nil {
+		t.Errorf("❌ another card with the same number and brief lost its approval: %v", err)
 	}
 }

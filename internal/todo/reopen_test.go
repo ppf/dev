@@ -304,20 +304,71 @@ func TestReopenNewest(t *testing.T) {
 }
 
 // A hand-on ask taken back loses the approval its answer got: the brief needs the user's answer again.
-func TestReopenDropsApproval(t *testing.T) {
+func TestReopenWaitsForHandOnApproval(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1000, 0)
 	id, err := s.Add(Item{Text: "Hand on?", Options: []string{"Hand it on", "Drop it"}, HandOn: &HandOnSpec{TargetBoss: "boss-a", Brief: "Cache CI", BriefSHA256: "s"}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AnswerPickChecked(id, "Hand on?", "Hand it on", "", "", 0, &HandOnExpect{Revision: 1, BriefSHA256: "s"}, now); err != nil {
+	issuing, issue := make(chan struct{}), make(chan struct{})
+	answered := make(chan error, 1)
+	go func() {
+		_, err := s.AnswerPickWithApproval(id, "Hand on?", "Hand it on", "", "", 0, &HandOnExpect{Revision: 1, BriefSHA256: "s"}, now, func(Item) (string, error) {
+			close(issuing)
+			<-issue
+			return "abc", nil
+		})
+		answered <- err
+	}()
+	select {
+	case <-issuing:
+	case err := <-answered:
+		t.Fatalf("answer returned before issuing approval: %v", err)
+	}
+	reopened := make(chan error, 1)
+	go func() {
+		token := ""
+		it, err := s.ReopenWith(id, "Hand on?", now, func(original Item) { token = original.HandOn.ApprovalID })
+		if err == nil && (it.HandOn == nil || it.HandOn.ApprovalID != "" || token != "abc") {
+			err = fmt.Errorf("reopened %v, withdrawn token %q", it.HandOn, token)
+		}
+		reopened <- err
+	}()
+	select {
+	case err := <-reopened:
+		close(issue)
+		<-answered
+		t.Fatalf("reopened before approval was issued: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	close(issue)
+	if err := <-answered; err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SetApprovalID(id, "abc", now); err != nil {
+	if err := <-reopened; err != nil {
 		t.Fatal(err)
 	}
-	if it, err := s.Reopen(id, "Hand on?", now); err != nil || it.HandOn == nil || it.HandOn.ApprovalID != "" || it.HandOn.Brief != "Cache CI" {
-		t.Errorf("reopened: %+v, %v", it.HandOn, err)
+}
+
+func TestReopenAnswerRefusesNewAnswer(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1000, 0)
+	id, err := s.Add(Item{Text: "Continue?", Options: []string{"Yes", "No"}}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.Answer(id, "Continue?", "Yes", 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reopen(id, old.Text, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Answer(id, old.Text, "No", 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReopenAnswer(old, now, func(Item) { t.Error("a newer answer was taken back") }); !errors.As(err, new(Refused)) {
+		t.Fatalf("reopening the old answer returned %v", err)
 	}
 }
