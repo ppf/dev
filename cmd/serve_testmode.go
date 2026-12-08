@@ -287,8 +287,7 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 			_ = unix.Close(parentFD)
 			return nil, err
 		}
-		// Create with mode 0500 (read-only for owner) so no entries can be added before we open and verify it.
-		err = unix.Mkdirat(parentFD, cand, 0o500)
+		err = unix.Mkdirat(parentFD, cand, 0o700)
 		if err == nil {
 			name = cand
 			rootPath = candPath
@@ -321,10 +320,9 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 		_ = unix.Close(parentFD)
 		return nil, fmt.Errorf("stat test directory parent: %w", err)
 	}
-	if st.Uid != uint32(os.Getuid()) ||
+	if st.Uid != uint32(os.Geteuid()) ||
 		st.Mode&unix.S_IFMT != unix.S_IFDIR ||
-		st.Mode&0o777 != 0o500 ||
-		st.Nlink != 2 ||
+		st.Mode&0o777 != 0o700 ||
 		dotdot.Dev != parentStat.Dev || dotdot.Ino != parentStat.Ino {
 		_ = unix.Close(rootFD)
 		_ = unix.Close(parentFD)
@@ -334,11 +332,6 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 		_ = unix.Close(rootFD)
 		_ = unix.Close(parentFD)
 		return nil, errors.New("test directory was modified during creation")
-	}
-	if err := unix.Fchmod(rootFD, 0o700); err != nil {
-		_ = unix.Close(rootFD)
-		_ = unix.Close(parentFD)
-		return nil, fmt.Errorf("chmod test directory: %w", err)
 	}
 	return &ownedScratchDir{
 		path:       rootPath,
@@ -351,7 +344,7 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 }
 
 // Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW),
-// then removes the empty directory entry from parentFD only while rootFD's parent and parentFD/name match creation.
+// then removes the empty directory entry from parentFD while its parent and inode still match.
 func (d *ownedScratchDir) Cleanup() {
 	if d == nil {
 		return
@@ -369,6 +362,7 @@ func (d *ownedScratchDir) Cleanup() {
 	}
 	if d.parentFD >= 0 {
 		if stillChild {
+			// POSIX has no unlinkat-by-inode; AT_REMOVEDIR never follows symlinks and refuses non-empty directories.
 			var cur unix.Stat_t
 			if err := unix.Fstatat(d.parentFD, d.name, &cur, unix.AT_SYMLINK_NOFOLLOW); err == nil &&
 				cur.Dev == d.stat.Dev && cur.Ino == d.stat.Ino {
