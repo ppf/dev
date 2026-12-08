@@ -378,7 +378,7 @@ func (s Store) checkTakeOverBot() error {
 			if readErr != nil {
 				return readErr
 			}
-			if f.OpenBot != nil && f.OpenBot.Enabled {
+			if f.botEnrolled() {
 				return err
 			}
 		}

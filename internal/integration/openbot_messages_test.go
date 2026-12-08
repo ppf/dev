@@ -19,8 +19,12 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 	tmp := t.TempDir()
 	state, config := filepath.Join(tmp, "state"), filepath.Join(tmp, "config")
 	var projects strings.Builder
-	for _, name := range []string{"trial", "other", "off", "vitay"} {
-		fmt.Fprintf(&projects, "[[project]]\nname = %q\npath = %q\nbot = %t\n", name, filepath.Join(tmp, name), name != "off")
+	projects.WriteString("bot_all = true\n")
+	for _, name := range []string{"trial", "other", "off"} {
+		fmt.Fprintf(&projects, "[[project]]\nname = %q\npath = %q\n", name, filepath.Join(tmp, name))
+		if name == "off" {
+			projects.WriteString("bot = false\n")
+		}
 	}
 	writeFile(t, filepath.Join(config, "dev", "projects.toml"), projects.String())
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\nset -g @resurrect-dir "+shellQuote(filepath.Join(tmp, "resurrect"))+"\n",
@@ -41,7 +45,7 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
 	panes := map[string]string{}
-	for _, name := range []string{"boss-trial", "boss-other", "boss-off", "boss-vitay", "manager"} {
+	for _, name := range []string{"boss-trial", "boss-other", "boss-off", "manager"} {
 		s.T("new-session", "-d", "-s", name, "bash", script, "", filepath.Join(tmp, name+".log"))
 		s.T("set-option", "-t", "="+name+":", "@dev_herd", "1")
 		pane := s.T("display", "-p", "-t", "="+name+":", "#{pane_id}")
@@ -79,7 +83,7 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 	})
 	call(boss, "", `{"hook_event_name":"UserPromptSubmit","prompt":"Working"}`, 0, "state", "working")
 
-	for name, why := range map[string]string{"boss-other": "isn't in thread", "boss-off": "OpenBot is off", "boss-vitay": "OpenBot is off", "manager": "only the project's boss", "worker": "not a boss session"} {
+	for name, why := range map[string]string{"boss-other": "isn't in thread", "boss-off": "OpenBot is off", "manager": "only the project's boss", "worker": "not a boss session"} {
 		refused(call(panes[name], "", "", 3, "agent", "reply", "m1", "Checked", "--json", "--request-id", "reply-1"), why)
 	}
 	refused(call("", "1", "", 3, "bot", "reply", "other", "m1", "--text", "wrong boss", "--request-id", "wrong"), "outside this project's")

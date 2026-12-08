@@ -33,7 +33,7 @@ func (r relayTest) setBot(on bool) {
 	mustBotTest(r.t, err)
 	data, err := os.ReadFile(path)
 	mustBotTest(r.t, err)
-	from, to := "bot = true", "bot = false"
+	from, to := "bot_all = true", "bot_all = false"
 	if on {
 		from, to = to, from
 	}

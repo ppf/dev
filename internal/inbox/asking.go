@@ -70,10 +70,10 @@ func ManagerAsking(c *tmux.Client, now time.Time) ([]Asking, error) {
 		return nil, err
 	}
 	as, err := m.Box.Asking(now)
-	return withoutBot(as), err
+	return withoutBot(as, m.Box.socket), err
 }
 
 // withoutBot is as without the asks that go to OpenBot since they were marked.
-func withoutBot(as []Asking) []Asking {
-	return slices.DeleteFunc(as, func(a Asking) bool { return todo.BotOn(a.Boss) })
+func withoutBot(as []Asking, socket string) []Asking {
+	return slices.DeleteFunc(as, func(a Asking) bool { return todo.BotOn(a.Boss, socket) })
 }

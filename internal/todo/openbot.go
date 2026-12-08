@@ -235,16 +235,22 @@ func projectSwitch(project string) (p config.Project, configured bool, err error
 	return p, configured, nil
 }
 
+func (f file) botEnrolled() bool { return f.OpenBot != nil && f.OpenBot.Enabled }
+
+func (f file) botOn(p config.Project, configErr error) bool {
+	if configErr != nil {
+		return f.botEnrolled()
+	}
+	return p.BotEnabled()
+}
+
 func (s Store) writeJournal(f file) error {
 	project := s.botProject()
-	if !strings.HasPrefix(s.boss, "boss-") || strings.EqualFold(project, "vitay") {
+	if !strings.HasPrefix(s.boss, "boss-") {
 		return s.writeList(f, false)
 	}
 	p, _, configErr := projectSwitch(project)
-	if configErr != nil && f.OpenBot != nil && f.OpenBot.Enabled {
-		return configErr
-	}
-	if !p.BotEnabled() {
+	if !f.botOn(p, configErr) {
 		return s.writeBotOff(f)
 	}
 	old, err := s.read()
@@ -289,7 +295,7 @@ func (s Store) writeJournal(f file) error {
 	})
 	if !entered && err != nil {
 		s.logJournal("journal unavailable", err)
-		if errors.Is(err, openbot.ErrSource) {
+		if errors.Is(err, openbot.ErrSource) && configErr == nil {
 			return s.writeBotOff(f)
 		}
 		return write(nil)
@@ -533,12 +539,20 @@ func rebaseDecision(row *openbot.Event, offset uint64, onlyDeferred bool) error 
 var ErrUnknownBotProject = errors.New("unknown OpenBot project")
 var ErrBotDisabled = errors.New("OpenBot is off for this project")
 
+// BotConfigError reports a failure to load the OpenBot switch from projects.toml.
+type BotConfigError struct{ error }
+
+func (e BotConfigError) Unwrap() error { return e.error }
+
 func BotProject(project string) (config.Project, error) {
 	p, ok, err := projectSwitch(project)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && !ok {
-		err = ErrUnknownBotProject
+	if err != nil {
+		return p, BotConfigError{err}
 	}
-	return p, err
+	if !ok {
+		return p, ErrUnknownBotProject
+	}
+	return p, nil
 }
 
 // BotStore resolves the same named list whether or not its boss has a live pane.
@@ -564,6 +578,7 @@ func (s Store) MigrateBotList(c *tmux.Client) (Store, error) {
 
 type BotPage struct {
 	Enabled bool
+	Empty   bool // no list or journal source yet
 	Tail    uint64
 	Events  []openbot.Event
 }
@@ -571,6 +586,25 @@ type BotPage struct {
 // BotRead recovers committed rows and captures the baseline under the source lock.
 // A limit of zero reads status only.
 func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, err error) {
+	p, err := BotProject(s.botProject())
+	if err != nil {
+		return page, err
+	}
+	if p.BotEnabled() {
+		create, err := s.canBindBotJournal(nil)
+		if err != nil {
+			return page, err
+		}
+		if !create {
+			hasSource, err := openbot.HasSource(filepath.Dir(filepath.Dir(s.path)), p.Name)
+			if err != nil {
+				return page, err
+			}
+			if !hasSource {
+				return BotPage{Enabled: true, Empty: true, Events: []openbot.Event{}}, nil
+			}
+		}
+	}
 	err = s.withBotJournal(now, limit == 0, nil, nil, func(j *openbot.Journal) error {
 		page = BotPage{Enabled: true, Tail: j.Tail(), Events: j.Events(after, limit)}
 		return nil
@@ -599,12 +633,9 @@ func (s Store) withBotJournal(now time.Time, status bool, authorize func() error
 	}
 	return s.locked(func() error {
 		project := s.botProject()
-		p, ok, err := projectSwitch(project)
+		p, err := BotProject(project)
 		if err != nil {
 			return err
-		}
-		if !ok {
-			return ErrUnknownBotProject
 		}
 		f, err := s.read()
 		if err != nil {

@@ -38,10 +38,10 @@ func owedLines(b Box, now time.Time) (string, error) {
 	case pick.HandOnMixed:
 		lines = append(lines, "- The user's last dialog held a hand-on question beside others: nothing in it is relayed; ask its items again, the hand-on question on its own.")
 	case len(pick.Asks) == 0:
-		lines = append(lines, owedPick(Asked{Question: pick.Question, Answer: pick.Answer, Typed: pick.Typed, Spent: pick.Spent})...)
+		lines = append(lines, owedPick(Asked{Question: pick.Question, Answer: pick.Answer, Typed: pick.Typed, Spent: pick.Spent}, b.socket)...)
 	default:
 		for _, a := range pick.Asks {
-			lines = append(lines, owedPick(a)...)
+			lines = append(lines, owedPick(a, b.socket)...)
 		}
 	}
 	if len(lines) > 0 {
@@ -53,7 +53,7 @@ func owedLines(b Box, now time.Time) (string, error) {
 		}
 	}
 	asking, aerr := b.Asking(now)
-	for _, a := range withoutBot(asking) {
+	for _, a := range withoutBot(asking, b.socket) {
 		lines = append(lines, fmt.Sprintf("- %s #%d %q is marked asked in manager now, with no pick since: re-check it (dev todo show --print) and ask it again with AskUserQuestion if still open.", a.Boss, a.ID, a.Text))
 	}
 	err := errors.Join(perr, aerr)
@@ -65,7 +65,7 @@ func owedLines(b Box, now time.Time) (string, error) {
 
 // owedPick is the line for a, one question of the user's pick, when it is owed: unspent, answered, on an item (other
 // than LeaveOpen, as dev todo answer takes it) or a hand-on question (other than DropIt).
-func owedPick(a Asked) []string {
+func owedPick(a Asked, socket string) []string {
 	line := FirstLine(a.Question)
 	switch {
 	case a.Spent || a.Answer == "":
@@ -76,7 +76,7 @@ func owedPick(a Asked) []string {
 		case a.Typed || !IsPicked(a.Answer, DropIt):
 			return []string{fmt.Sprintf("- The user corrected the hand-on question %q with %q: revise and ask again.", line, a.Answer)}
 		}
-	case itemQuestion.MatchString(line) && todo.BotOn("boss-"+strings.TrimPrefix(line[:strings.Index(line, " #")], "boss-")):
+	case itemQuestion.MatchString(line) && todo.BotOn("boss-"+strings.TrimPrefix(line[:strings.Index(line, " #")], "boss-"), socket):
 		// Its asks go to OpenBot since: dev refuses the relay
 	case itemQuestion.MatchString(line) && !strings.EqualFold(a.Answer, LeaveOpen):
 		return []string{fmt.Sprintf("- The user picked %q on %q, not relayed yet: relay it with dev todo answer --via manager.", a.Answer, line)}

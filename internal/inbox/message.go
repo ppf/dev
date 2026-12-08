@@ -804,7 +804,7 @@ func (b Box) withdrawBotAsks() error {
 			return false
 		}
 		if _, ok := on[n.Worker]; !ok {
-			on[n.Worker] = todo.BotOn(n.Worker)
+			on[n.Worker] = todo.BotOn(n.Worker, b.socket)
 		}
 		return on[n.Worker]
 	}

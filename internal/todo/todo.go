@@ -643,7 +643,7 @@ func All(c *tmux.Client, now time.Time, keep func(name string) bool, closed, fin
 			continue
 		}
 		if len(l.Items) > 0 || finished && len(l.Finished) > 0 {
-			lists = append(lists, BossList{Boss: sess.Name, List: l})
+			lists = append(lists, BossList{Boss: sess.Name, Store: s, List: l})
 		}
 	}
 	if !closed || len(sessions) == 0 {

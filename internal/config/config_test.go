@@ -10,6 +10,57 @@ import (
 	"testing"
 )
 
+func TestBotSwitch(t *testing.T) {
+	for _, top := range []struct {
+		key string
+		on  bool
+	}{{}, {"bot_all = false\n", false}, {"bot_all = true\n", true}} {
+		path := write(t, "projects.toml", top.key+`[[project]]
+name = "default"
+path = "/tmp/default"
+[[project]]
+name = "on"
+path = "/tmp/on"
+bot = true
+[[project]]
+name = "off"
+path = "/tmp/off"
+bot = false
+`)
+		projects, err := Load(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]bool{"default": top.on, "on": true, "off": false, "absent": false} {
+			p, _ := Find(projects, name)
+			if p.BotEnabled() != want {
+				t.Errorf("%q, %s: BotEnabled = %t, want %t", top.key, name, p.BotEnabled(), want)
+			}
+		}
+	}
+	for _, top := range []string{"", "bot_all = false\n", "bot_all = true\n"} {
+		for section, want := range map[string]string{
+			"[[project]]\nname = 'sample'\npath = '/tmp/sample'\n": "project.bot_all",
+			"[selector]\n": "selector.bot_all",
+		} {
+			path := write(t, "projects.toml", top+section+"bot_all = true\n")
+			if _, err := Load(path, nil); err == nil || !strings.Contains(err.Error(), want+" is misplaced") {
+				t.Errorf("%s: Load = %v", want, err)
+			}
+		}
+	}
+	path := write(t, "projects.toml", `[[project]]
+name = "Sample"
+path = "/tmp/first"
+[[project]]
+name = "sample"
+path = "/tmp/second"
+`)
+	if _, err := Load(path, nil); err == nil || !strings.Contains(err.Error(), `"Sample" and "sample" differ only by case`) {
+		t.Errorf("case collision: %v", err)
+	}
+}
+
 func write(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)

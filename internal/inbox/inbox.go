@@ -720,7 +720,7 @@ type health struct {
 }
 
 // Box is one boss's inbox file.
-type Box struct{ path string }
+type Box struct{ path, socket string }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -732,7 +732,7 @@ func Open(socket, session string) (Box, error) {
 		return Box{}, err
 	}
 	name := strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_")
-	return Box{path: filepath.Join(dir, "inbox", name+".json")}, nil
+	return Box{path: filepath.Join(dir, "inbox", name+".json"), socket: socket}, nil
 }
 
 // OpenScreenshotClaims keeps image claims through manager and tmux restarts.

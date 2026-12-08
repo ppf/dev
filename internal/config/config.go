@@ -65,14 +65,20 @@ type Project struct {
 	Agents []string `toml:"agents,omitempty"`
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
-	ShareMemory bool `toml:"share_memory,omitempty"`
-	Bot         bool `toml:"bot,omitempty"`
+	ShareMemory bool  `toml:"share_memory,omitempty"`
+	Bot         *bool `toml:"bot,omitempty"`
+	botAll      bool
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
 }
 
 // BotEnabled is the effective project switch.
-func (p Project) BotEnabled() bool { return p.Bot && !strings.EqualFold(p.Name, "vitay") }
+func (p Project) BotEnabled() bool {
+	if p.Bot != nil {
+		return *p.Bot
+	}
+	return p.botAll
+}
 
 // MergeModels is global with project's lists replacing its own per agent.
 func MergeModels(global, project map[string][]string) map[string][]string {
@@ -104,6 +110,7 @@ func validateModelLists(where string, models map[string][]string) error {
 }
 
 type file struct {
+	BotAll             bool            `toml:"bot_all,omitempty"`
 	ManagerAutoCompact *int            `toml:"manager_autocompact"`
 	Selector           *SelectorConfig `toml:"selector"`
 	Project            []Project       `toml:"project"`
@@ -249,8 +256,14 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	var f file
-	if _, err := toml.Decode(string(data), &f); err != nil {
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	for _, k := range md.Undecoded() {
+		if k[len(k)-1] == "bot_all" {
+			return nil, fmt.Errorf("config: %s: %s is misplaced: bot_all goes at the top, before any table", path, strings.Join(k, "."))
+		}
 	}
 	seen := make(map[string]bool, len(f.Project))
 	for i, p := range f.Project {
@@ -266,6 +279,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
+		f.Project[i].botAll = f.BotAll
 	}
 	return f.Project, nil
 }
@@ -277,6 +291,11 @@ func checkName(name string, seen map[string]bool, reserved []string) error {
 		return fmt.Errorf("duplicate project %q", name)
 	case slices.Contains(reserved, name):
 		return fmt.Errorf("project %q clashes with a subcommand or the manager session", name)
+	}
+	for previously := range seen {
+		if strings.EqualFold(name, previously) {
+			return fmt.Errorf("projects %q and %q differ only by case", previously, name)
+		}
 	}
 	seen[name] = true
 	return nil

@@ -4,6 +4,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/config"
 )
 
 func runOffListChanges(t *testing.T, s Store, check func(string, string, string)) {
@@ -54,20 +56,31 @@ func TestOpenBotOffMatchesOriginMainListAndDoneBytes(t *testing.T) {
 		{"done", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020}],"updated":1800000021,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
 		{"clear", `{"items":null,"updated":1800000030,"next":1,"boss":"boss-trial"}`, `[{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
 	}
-	s, enable := botProjectFixture(t, "trial")
-	enable(false)
-	i := 0
-	runOffListChanges(t, s, func(step, list, done string) {
-		entry := want[i]
-		i++
-		if step != entry.step || list != entry.list || done != entry.done {
-			t.Errorf("%s bytes differ from origin/main\nlist: %s\nwant: %s\ndone: %s\nwant: %s", step, list, entry.list, done, entry.done)
-		}
-	})
-	if i != len(want) {
-		t.Fatalf("checked %d snapshots, want %d", i, len(want))
-	}
-	if _, err := os.Stat(botLog(s)); !os.IsNotExist(err) {
-		t.Fatalf("off writes created an OpenBot journal: %v", err)
+	for name, flag := range map[string]string{"unset": "", "explicit off": "bot = false\n"} {
+		t.Run(name, func(t *testing.T) {
+			s, enable := botProjectFixture(t, "trial")
+			enable(false)
+			path, err := config.DefaultPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("[[project]]\nname = 'trial'\npath = '/tmp/trial'\n"+flag), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			i := 0
+			runOffListChanges(t, s, func(step, list, done string) {
+				entry := want[i]
+				i++
+				if step != entry.step || list != entry.list || done != entry.done {
+					t.Errorf("%s bytes differ from origin/main\nlist: %s\nwant: %s\ndone: %s\nwant: %s", step, list, entry.list, done, entry.done)
+				}
+			})
+			if i != len(want) {
+				t.Fatalf("checked %d snapshots, want %d", i, len(want))
+			}
+			if _, err := os.Stat(botLog(s)); !os.IsNotExist(err) {
+				t.Fatalf("off writes created an OpenBot journal: %v", err)
+			}
+		})
 	}
 }

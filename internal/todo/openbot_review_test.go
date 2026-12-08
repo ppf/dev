@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/openbot"
 )
 
 func botLog(s Store) string {
@@ -155,17 +157,23 @@ func TestOpenBotWrongServerDoesNotBindOrBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := other.BotRead(0, 0, now); err == nil {
-		t.Fatal("status bound a server with no list")
+	if page, err := other.BotRead(0, 0, now); err != nil || !page.Enabled || !page.Empty || page.Tail != 0 {
+		t.Fatalf("status of a server with no list: %+v, %v", page, err)
+	}
+	if _, err := os.Stat(filepath.Dir(other.path)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("status created list state: %v", err)
 	}
 	if _, err := s.Add(Item{Text: "Real?", Options: []string{"Yes", "No"}}, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := other.BotRead(0, 0, now); !errors.Is(err, openbot.ErrSource) {
+		t.Fatalf("status on another server without a list: %v", err)
+	}
 	if _, err := other.Add(Item{Text: "Private?", Options: []string{"Yes", "No"}}, now); err != nil {
 		t.Fatalf("other server's list write was refused: %v", err)
 	}
-	if _, err := other.BotRead(0, 100, now); err == nil {
-		t.Fatal("other server could read the journal")
+	if _, err := other.BotRead(0, 100, now); !errors.Is(err, openbot.ErrSource) {
+		t.Fatalf("other server's events: %v", err)
 	}
 	readBotRows(t, s, now, "ask")
 }
@@ -378,11 +386,27 @@ func TestOpenBotMissingConfigAndLinkCredentials(t *testing.T) {
 	if err := os.Remove(cfg); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AnswerPick(id, "Private link?", "Yes", "", "", 0, now); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("missing config was treated as disabled: %v", err)
+	if _, err := s.AnswerPick(id, "Private link?", "Yes", "", "", 0, now); err != nil {
+		t.Fatalf("answer with missing config: %v", err)
+	}
+	if _, err := s.BotRead(0, 100, now); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("bot read with missing config: %v", err)
+	}
+	other, err := BotStore("other", "/tmp/test-socket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.Add(Item{Text: "New list?", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatalf("first write with missing config: %v", err)
+	}
+	if other.BotOn() || !s.BotOn() {
+		t.Fatal("only the enrolled list should be treated as on")
+	}
+	if _, err := other.TakeOver(s, now); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("take-over from an enrolled list with missing config: %v", err)
 	}
 	enable(true)
-	rows := readBotRows(t, s, now, "ask")
+	rows := readBotRows(t, s, now, "ask", "answer")
 	if rows[0].Actor != "boss:boss-trial" {
 		t.Fatalf("wrong actor: %+v", rows[0])
 	}
@@ -393,6 +417,11 @@ func TestOpenBotMissingConfigAndLinkCredentials(t *testing.T) {
 	if payload.Link != "https://example.org/path?view=full" || !payload.Options[0].Recommended ||
 		payload.Details != "Keep details" || strings.Join(payload.Context, "") != "Keep context" {
 		t.Fatalf("unexpected ask snapshot: %+v", payload)
+	}
+	botProjects(t, map[string]bool{"trial": true, "other": true})
+	baseline := readBotRows(t, other, now, "ask")
+	if baseline[0].Via != "baseline" {
+		t.Fatalf("first read after repair: %+v", baseline[0])
 	}
 }
 
@@ -517,6 +546,45 @@ func TestOpenBotReopenUnseenAskStartsWithAsk(t *testing.T) {
 	rows := readBotRows(t, s, now, "ask")
 	if rows[0].Rev != 1 || rows[0].Actor != "user" {
 		t.Fatalf("reopened unseen ask: %+v", rows[0])
+	}
+}
+
+func TestOpenBotReenrolsOnlyOpenAsksAfterOffChanges(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	ask := func(text string) Item { return Item{Text: text, Options: []string{"Yes (Recommended)", "No"}} }
+	add := func(text string) int {
+		t.Helper()
+		id, err := s.Add(ask(text), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	edit, answer := add("Edit?"), add("Answer?")
+	initial := readBotRows(t, s, now, "ask", "ask")
+	enable(false)
+	if _, err := s.ReplaceAsk(edit, Item{Details: "Updated while off"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerPick(answer, "Answer?", "Yes", "", ViaPage, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Decide(ask("Decide?"), "Resolved while off", now); err != nil {
+		t.Fatal(err)
+	}
+	add("New?")
+	enable(true)
+	rows := readBotRows(t, s, now, "ask", "ask", "ask_changed", "ask", "ask_changed")
+	if got := rows[2]; got.AskKey != initial[0].AskKey || got.Rev != 2 || !bytes.Contains(got.Data, []byte("Updated while off")) {
+		t.Fatalf("edited ask: %+v", got)
+	}
+	if got := rows[3]; got.Rev != 1 || !bytes.Contains(got.Data, []byte("New?")) {
+		t.Fatalf("new ask: %+v", got)
+	}
+	if got := rows[4]; got.AskKey != initial[1].AskKey || got.Rev != 2 || !bytes.Contains(got.Data, []byte(`"state":"withdrawn"`)) {
+		t.Fatalf("answered ask: %+v", got)
 	}
 }
 

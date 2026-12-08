@@ -35,7 +35,7 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, reason, v
 	var picked string
 	undo := func() error { return nil }
 	if claim != nil {
-		if todo.BotOn(name) {
+		if a.store.BotOn() {
 			// Before the pick is spent; the store checks again
 			return a, todo.ErrBotAsk
 		}

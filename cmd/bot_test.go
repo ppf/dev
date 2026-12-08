@@ -72,10 +72,14 @@ func TestOpenBotCLIWire(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
-	withConfig(t, projectsTOML+`[[project]]
-name = "vitay"
-path = "/tmp/vitay"
-bot = true
+	withConfig(t, `bot_all = true
+[[project]]
+name = "fresh"
+path = "/tmp/fresh"
+[[project]]
+name = "opt-out"
+path = "/tmp/opt-out"
+bot = false
 `)
 	for _, tc := range []struct {
 		args     []string
@@ -83,15 +87,15 @@ bot = true
 		contains string
 	}{
 		{[]string{"--bad"}, 2, `"committed":false`},
-		{[]string{"status", "notes"}, 0, `"bot":false`},
-		{[]string{"status", "vitay"}, 0, `"bot":false`},
+		{[]string{"status", "fresh"}, 0, `{"bot":true,"boss":"boss-fresh","tail":0}`},
+		{[]string{"status", "opt-out"}, 0, `{"bot":false}`},
 		{[]string{"status", "missing"}, 3, `"committed":false`},
-		{[]string{"events", "notes", "--after", "0"}, 3, `"committed":false`},
-		{[]string{"events", "vitay", "--after", "0"}, 3, `"committed":false`},
-		{[]string{"events", "notes"}, 2, `"committed":false`},
-		{[]string{"events", "notes", "--after", "-1"}, 2, `"committed":false`},
-		{[]string{"events", "notes", "--after", "0", "--limit", "0"}, 2, `"committed":false`},
-		{[]string{"events", "notes", "--after", "0", "--limit", "501"}, 2, `"committed":false`},
+		{[]string{"events", "fresh", "--after", "7"}, 0, `{"events":[],"next_after":7}`},
+		{[]string{"events", "opt-out", "--after", "0"}, 3, `"committed":false`},
+		{[]string{"events", "fresh"}, 2, `"committed":false`},
+		{[]string{"events", "fresh", "--after", "-1"}, 2, `"committed":false`},
+		{[]string{"events", "fresh", "--after", "0", "--limit", "0"}, 2, `"committed":false`},
+		{[]string{"events", "fresh", "--after", "0", "--limit", "501"}, 2, `"committed":false`},
 	} {
 		out, _, err := execute(t, "", append([]string{"bot"}, tc.args...)...)
 		var got int
@@ -103,6 +107,6 @@ bot = true
 		}
 	}
 	if matches, err := filepath.Glob(filepath.Join(state, "dev", "*")); err != nil || len(matches) != 0 {
-		t.Fatalf("off reads created state: %v, %v", matches, err)
+		t.Fatalf("empty or off reads created state: %v, %v", matches, err)
 	}
 }

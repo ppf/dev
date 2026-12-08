@@ -1256,6 +1256,7 @@ type bossList struct {
 	Error  string `json:"error,omitempty"`
 	Closed bool   `json:"closed,omitempty"`
 	todo.List
+	store todo.Store
 }
 
 // printAll prints each dev boss session's list with items on c's server, by session name; none without a server.
@@ -1287,7 +1288,7 @@ func printAll(out, stderr io.Writer, c *tmux.Client, asJSON bool) error {
 func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
 	on := make([]bool, len(lists))
 	for i, bl := range lists {
-		on[i] = todo.BotOn(bl.Boss)
+		on[i] = bl.store.BotOn()
 	}
 	pane := os.Getenv("TMUX_PANE")
 	if !slices.Contains(on, true) || pane == "" || !agent.InAgent() {
@@ -1343,7 +1344,7 @@ func todoAll(c *tmux.Client, stderr io.Writer, now time.Time, asJSON, withNow, f
 	}
 	lists := []bossList{}
 	for _, l := range all {
-		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List}
+		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List, store: l.Store}
 		switch {
 		case l.Err != nil:
 			bl.Error = "list not read: " + l.Err.Error()

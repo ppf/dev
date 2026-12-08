@@ -28,8 +28,12 @@ func botMessageFixture(t *testing.T) (Messages, todo.Store, Boss, time.Time) {
 	}
 	mustBotTest(t, os.MkdirAll(filepath.Dir(path), 0o700))
 	var projects strings.Builder
-	for _, project := range []string{"trial", "other", "off", "vitay"} {
-		fmt.Fprintf(&projects, "[[project]]\nname = %q\npath = %q\nbot = %t\n", project, t.TempDir(), project != "off")
+	projects.WriteString("bot_all = true\n")
+	for _, project := range []string{"trial", "other", "off"} {
+		fmt.Fprintf(&projects, "[[project]]\nname = %q\npath = %q\n", project, t.TempDir())
+		if project == "off" {
+			projects.WriteString("bot = false\n")
+		}
 	}
 	mustBotTest(t, os.WriteFile(path, []byte(projects.String()), 0o600))
 	m, err := OpenMessages(botTestSocket)
@@ -607,11 +611,9 @@ func TestOpenBotThreadLimitsAndProject(t *testing.T) {
 	testReply.ReplyTo = open.ID
 	send(other, true, now, testReply, "outside this project's")
 	send(other, false, now, testReply, "isn't in thread")
-	for _, project := range []string{"off", "vitay"} {
-		s, err := todo.BotStore(project, botTestSocket)
-		mustBotTest(t, err)
-		send(s, false, now, post, "OpenBot is off")
-	}
+	off, err := todo.BotStore("off", botTestSocket)
+	mustBotTest(t, err)
+	send(off, false, now, post, "OpenBot is off")
 	testReply.More = true
 	for i := 1; i < ThreadCap; i++ {
 		testReply.RequestID = fmt.Sprint(i)

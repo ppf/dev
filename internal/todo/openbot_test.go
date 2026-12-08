@@ -192,11 +192,24 @@ func TestOpenBotJournalFaults(t *testing.T) {
 	}
 }
 
-func TestOpenBotOffAndVitay(t *testing.T) {
-	for _, name := range []string{"ordinary", "vitay"} {
+func TestOpenBotOffAndOptOut(t *testing.T) {
+	for _, name := range []string{"ordinary", "opt-out"} {
 		t.Run(name, func(t *testing.T) {
 			s, enable := botProjectFixture(t, name)
-			enable(name == "vitay")
+			enable(false)
+			if name == "opt-out" {
+				path, err := config.DefaultPath()
+				if err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, append([]byte("bot_all = true\n"), data...), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			at := time.Now()
 			item := Item{Text: "Question?", Options: []string{"Yes", "No"}}
 			unbound := s

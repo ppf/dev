@@ -53,9 +53,14 @@ type Journal struct {
 var ErrSource = errors.New("OpenBot project is enrolled on a different tmux server")
 var ErrNoSource = errors.New("no OpenBot list on this tmux server")
 
+// ValidProjectName reports whether project can be used as a journal directory name.
+func ValidProjectName(project string) bool {
+	return project != "." && project != ".." && filepath.IsLocal(project) && filepath.Base(project) == project
+}
+
 // WithJournal serializes a project's journal. The caller holds its source lock.
 func WithJournal(dir, project, source string, initialized, create bool, run func(*Journal) error) error {
-	if project == "." || project == ".." || !filepath.IsLocal(project) || filepath.Base(project) != project {
+	if !ValidProjectName(project) {
 		return fmt.Errorf("invalid OpenBot project name %q", project)
 	}
 	dir = filepath.Join(dir, "openbot", project)
@@ -103,6 +108,18 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 		return err
 	}
 	return run(j)
+}
+
+// HasSource reports whether project has a source binding without creating journal files.
+func HasSource(dir, project string) (bool, error) {
+	if !ValidProjectName(project) {
+		return false, fmt.Errorf("invalid OpenBot project name %q", project)
+	}
+	_, err := os.Stat(filepath.Join(dir, "openbot", project, "source"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // initialize admits an empty, unbound journal left by interrupted enrolment.

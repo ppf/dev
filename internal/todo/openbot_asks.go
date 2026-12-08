@@ -20,35 +20,51 @@ func CheckType(kind string) error {
 }
 
 // ErrBotAsk refuses the manager a change to an ask of a project whose asks go to OpenBot.
-var ErrBotAsk = errors.New("this project's asks go to OpenBot (bot = true in projects.toml), not through the manager: leave it to the user, who answers there, on a board or in a shell")
+var ErrBotAsk = errors.New("this project's asks go to OpenBot, not through the manager: leave it to the user, who answers there, on a board or in a shell")
 
-// BotOn reports whether the asks of boss's project go to OpenBot. A switch that can't be read counts as off here: the
-// write of an answer checks it again (botOn).
-func BotOn(boss string) bool {
-	on, _ := Store{boss: boss}.botOn(&file{})
-	return on
+// BotOn reports whether the asks of boss's project go to OpenBot on this server.
+func BotOn(boss, socket string) bool {
+	project, ok := strings.CutPrefix(boss, "boss-")
+	if !ok {
+		return false
+	}
+	s, err := BotStore(project, socket)
+	if err != nil {
+		return false
+	}
+	return s.BotOn()
 }
 
-// botOn reads the project's switch; its caller holds f's lock. One that can't be read fails only a list enrolled already.
-func (s Store) botOn(f *file) (bool, error) {
+// BotOn reports whether this list's asks go to OpenBot.
+func (s Store) BotOn() bool {
 	project, ok := strings.CutPrefix(s.boss, "boss-")
 	if !ok {
-		return false, nil
+		return false
 	}
 	p, _, err := projectSwitch(project)
-	if err != nil && f.OpenBot != nil && f.OpenBot.Enabled {
-		return false, err
+	if err == nil {
+		return p.BotEnabled()
 	}
-	return p.BotEnabled(), nil
+	f, err := s.read()
+	return err == nil && f.botEnrolled()
+}
+
+// botOn uses the list's last enrolment if the switch cannot be read. Its caller holds the list lock.
+func (s Store) botOn(f *file) bool {
+	project, ok := strings.CutPrefix(s.boss, "boss-")
+	if !ok {
+		return false
+	}
+	p, _, err := projectSwitch(project)
+	return f.botOn(p, err)
 }
 
 // keepManagerOut refuses the manager's answer or settlement on f while its project's asks go to OpenBot.
 func (s Store) keepManagerOut(f *file) error {
-	on, err := s.botOn(f)
-	if on {
+	if s.botOn(f) {
 		return ErrBotAsk
 	}
-	return err
+	return nil
 }
 
 // caller is who changes the list, "" when the store wasn't told.
@@ -80,8 +96,8 @@ func (s Store) checkType(f *file, it Item, added bool) error {
 	if !added || it.Quiet || len(it.Options) == 0 {
 		return nil
 	}
-	if on, err := s.botOn(f); !on || err != nil {
-		return err
+	if !s.botOn(f) {
+		return nil
 	}
 	actor, err := s.caller()
 	if err == nil && actor == own {

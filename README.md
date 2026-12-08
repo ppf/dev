@@ -46,7 +46,7 @@ If `dev` is a zsh alias rather than the binary on `PATH`, also `setopt completea
 
 ### OpenBot journal
 
-Set `bot = true` in a project's `[[project]]` entry to record asks, decisions, the boss coordinator's explicit work ticks, and OpenBot messages with their text and any verbatim quotes. The default is off, and `vitay` is always off. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
+Set `bot_all = true` at the top of `projects.toml`, before any table, to enable OpenBot for every configured project, including projects added later. The default is off. A project's own `bot = true` or `bot = false` in its `[[project]]` entry overrides the default. OpenBot records asks, decisions, the boss coordinator's explicit work ticks, and OpenBot messages with their text and any verbatim quotes. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
 
 ```bash
 dev bot status <project>
@@ -54,7 +54,7 @@ dev bot events <project> --after 0        # optional --limit, 1–500 (default 1
 dev bot relay <project> --ask <key> --rev <n> --pick 'Run' --quote 'Yes, run it'   # optional --why
 ```
 
-Each command returns one JSON object. Start at `--after 0` and save `next_after` once you've processed the page. An off project returns only `{"bot":false}` from status and refuses events. Read through the CLI so pending rows are recovered before you poll. If the journal is unavailable, list writes continue and their events wait for recovery. Calls with a nonempty `OPENBOT_AGENT_PROCESS` can only use `dev bot`. The `state` and `statusline` hooks exit quietly for those callers.
+Each command returns one JSON object. Start at `--after 0` and save `next_after` once you've processed the page. An enabled project with no list or journal binding reports a tail of zero and an empty event page. An off project returns only `{"bot":false}` from status and refuses events. If the journal is unavailable, list writes continue and their events wait for recovery. If `projects.toml` cannot be read, commands that need the switch exit 1 and enrolled lists continue recording events. Calls with a nonempty `OPENBOT_AGENT_PROCESS` can only use `dev bot`. The `state` and `statusline` hooks exit quietly for those callers.
 
 `relay` is OpenBot passing on your answer to an ask, with the key and revision from its event, your pick, your exact words and your reason if you gave one. The ask is ticked as answered by you via OpenBot, and its boss gets one note with your words, at its next start if it is closed. The same relay again returns the first receipt. An ask that changed or closed since is refused as `stale ask`. Hand-on cards, offers to clear the manager and test items stay yours to answer on the board.
 
@@ -169,7 +169,7 @@ dev agent skill worker-rules                   # a worker's standing rules (a Cl
 dev agent skill desktop-boss > ~/.claude/skills/desktop-boss/SKILL.md   # its desktop-app twin (start_session, SendMessage)
 ```
 
-With `bot = true` on a project in `projects.toml`, OpenBot and its boss can use the same message threads without an OpenBot tmux session. The switch defaults to off and stays off for vitay. OpenBot runs its commands with `OPENBOT_AGENT_PROCESS` set. Its project boss sends from the coordinator pane.
+When OpenBot is enabled for a project, OpenBot and its boss can use the same message threads without an OpenBot tmux session. OpenBot runs its commands with `OPENBOT_AGENT_PROCESS` set. Its project boss sends from the coordinator pane.
 
 ```bash
 dev bot message <project> --text 'How is the check going?' --request-id <id>
