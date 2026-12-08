@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/serve"
@@ -80,14 +81,21 @@ func TestServeTestMode(t *testing.T) {
 		return runOtherDevStdin("", env, argv...)
 	}
 
-	// Register other's manager as a recognized idle agent so a wrong-server /v1/manager/send or /clear WOULD reach it.
-	runOtherDevStdin(`{"hook_event_name":"SessionStart","session_id":"live-mgr-0"}`,
+	// Register other's manager as a recognized, genuinely clearable idle agent so a wrong-server /v1/manager/send or /clear WOULD reach it.
+	otherMgrTranscript := filepath.Join(tmp, "other-mgr.jsonl")
+	writeFile(t, otherMgrTranscript, "{\"type\":\"assistant\"}\n")
+	runOtherDevStdin(`{"hook_event_name":"SessionStart","session_id":"live-mgr-0","transcript_path":"`+otherMgrTranscript+`"}`,
 		[]string{"TMUX_PANE=" + otherMgrPane, "CLAUDECODE=1"}, "state", "idle")
 	other.T("set-option", "-p", "-t", otherMgrPane, "@agent_cmd", "bash")
 	other.T("set-option", "-p", "-t", otherMgrPane, "@agent_command", "claude")
 	other.T("set-option", "-p", "-t", otherMgrPane, "@agent_context", "45")
-	if resolved, err := control.Resolve(other.tmux, "manager"); err != nil || resolved.Pane != otherMgrPane {
-		t.Fatalf("other manager should be a recognized idle agent: resolved=%+v err=%v", resolved, err)
+	resolvedMgr, err := control.Resolve(other.tmux, "manager")
+	if err != nil || resolvedMgr.Pane != otherMgrPane {
+		t.Fatalf("other manager should be a recognized idle agent: resolved=%+v err=%v", resolvedMgr, err)
+	}
+	t.Setenv("XDG_STATE_HOME", liveState)
+	if _, reasons, berr := bossclear.Blocked(other.tmux, resolvedMgr, time.Now()); berr != nil || len(reasons) != 0 {
+		t.Fatalf("other manager should be unblocked for clear: reasons=%v err=%v", reasons, berr)
 	}
 
 	otherBossEnv := []string{"TMUX_PANE=" + otherBossPane, "CLAUDECODE=1"}
@@ -527,20 +535,17 @@ func TestServeTestMode(t *testing.T) {
 		"Content-Type", "application/json", "X-Dev-Page", "1"); r.StatusCode == http.StatusOK {
 		t.Fatalf("POST /v1/start for LIVE task unexpectedly succeeded: %d %s", r.StatusCode, b)
 	}
+	if r, b := doReq(client, http.MethodGet, testBase+"/v1/manager/clear", ""); r.StatusCode != http.StatusOK || !strings.Contains(b, "test server runs no real agent") {
+		t.Fatalf("GET /v1/manager/clear: %d %s, want 200 with test-server reason", r.StatusCode, b)
+	}
 	if r, b := doReq(client, http.MethodPost, testBase+"/v1/manager/clear", "", "X-Dev-Page", "1"); r.StatusCode != http.StatusConflict {
 		t.Fatalf("POST /v1/manager/clear: %d %s, want 409", r.StatusCode, b)
 	}
 
-	// Verify no real agent, notifier, or clear process was launched anywhere, and other's pane/logs/inbox/handoff are untouched.
+	// Verify no real agent, notifier, or clear launcher ran (lock/status/clear.log stay absent in both state dirs),
+	// and other's unblocked manager pane/logs/inbox/handoff are untouched.
 	if got, err := os.ReadFile(launchSentinel); err == nil {
 		t.Fatalf("forbidden agent/notifier was launched:\n%s", got)
-	}
-	if psOut, err := exec.Command("ps", "-eo", "command").Output(); err == nil {
-		for _, line := range strings.Split(string(psOut), "\n") {
-			if strings.Contains(line, devBin) && strings.Contains(line, "agent clear") {
-				t.Fatalf("unexpected dev agent clear process running: %s", line)
-			}
-		}
 	}
 	if got, _ := os.ReadFile(otherBossLog); string(got) != string(origBossLog) {
 		t.Fatalf("other server boss-test log changed:\nbefore: %q\nafter:  %q", origBossLog, got)
@@ -678,6 +683,17 @@ func TestServeTestMode(t *testing.T) {
 	if err := srv2.Start(); err != nil {
 		t.Fatal(err)
 	}
+	stopped2 := false
+	var testSock2 string
+	t.Cleanup(func() {
+		if !stopped2 {
+			_ = srv2.Process.Signal(syscall.SIGTERM)
+			_ = srv2.Wait()
+		}
+		if testSock2 != "" {
+			_, _ = tmux.NewIsolated(testSock2, "/dev/null").Run("kill-server")
+		}
+	})
 	rd2 := bufio.NewReader(stdout2)
 	var lines2 []string
 	for range 5 {
@@ -697,7 +713,7 @@ func TestServeTestMode(t *testing.T) {
 	if tMatch2 == nil {
 		t.Fatalf("unexpected second server env line: %q", lines2[2])
 	}
-	testSock2 := filepath.Base(tMatch2[1])
+	testSock2 = filepath.Base(tMatch2[1])
 
 	// Move the actual scratch directory aside and put a symlink to victimDir at its exact path.
 	moved2 := filepath.Join(tmp, "moved-testroot-2")
@@ -714,6 +730,7 @@ func TestServeTestMode(t *testing.T) {
 	if err := srv2.Wait(); err != nil {
 		t.Fatalf("second dev serve --test exit on SIGTERM: %v", err)
 	}
+	stopped2 = true
 	if _, err := tmux.NewIsolated(testSock2, "/dev/null").Run("has-session"); err == nil {
 		t.Fatalf("second private tmux server %s still running after SIGTERM", testSock2)
 	}

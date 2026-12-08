@@ -258,13 +258,14 @@ func randomHex(n int) string {
 }
 
 // ownedScratchDir binds a freshly created scratch directory to open directory descriptors
-// (parentFD and rootFD) so creation and cleanup never follow symlinks or delete a replaced directory.
+// (parentFD and rootFD) so creation and cleanup never follow symlinks or delete a replaced directory's contents.
 type ownedScratchDir struct {
-	path     string
-	name     string
-	parentFD int
-	rootFD   int
-	stat     unix.Stat_t
+	path       string
+	name       string
+	parentFD   int
+	rootFD     int
+	parentStat unix.Stat_t
+	stat       unix.Stat_t
 }
 
 func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig string) (*ownedScratchDir, error) {
@@ -272,12 +273,25 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 	if err != nil {
 		return nil, fmt.Errorf("open temp parent %s: %w", resolvedParent, err)
 	}
-	var name string
+	var parentStat unix.Stat_t
+	if err := unix.Fstat(parentFD, &parentStat); err != nil {
+		_ = unix.Close(parentFD)
+		return nil, fmt.Errorf("stat temp parent %s: %w", resolvedParent, err)
+	}
+	var name, rootPath string
 	for range 64 {
 		cand := "dev-serve-test-" + randomHex(8)
-		err = unix.Mkdirat(parentFD, cand, 0o700)
+		candPath := filepath.Join(resolvedParent, cand)
+		// Validate the target path before creating anything on disk.
+		if err := serve.CheckTestDir(candPath, origHome, origXDGState, origXDGConfig); err != nil {
+			_ = unix.Close(parentFD)
+			return nil, err
+		}
+		// Create with mode 0500 (read-only for owner) so no entries can be added before we open and verify it.
+		err = unix.Mkdirat(parentFD, cand, 0o500)
 		if err == nil {
 			name = cand
+			rootPath = candPath
 			break
 		}
 		if !errors.Is(err, unix.EEXIST) {
@@ -292,60 +306,74 @@ func createOwnedScratchDir(resolvedParent, origHome, origXDGState, origXDGConfig
 
 	rootFD, err := unix.Openat(parentFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
-		_ = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
 		_ = unix.Close(parentFD)
 		return nil, fmt.Errorf("open test directory: %w", err)
 	}
 	var st unix.Stat_t
 	if err := unix.Fstat(rootFD, &st); err != nil {
 		_ = unix.Close(rootFD)
-		_ = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
 		_ = unix.Close(parentFD)
 		return nil, fmt.Errorf("stat test directory: %w", err)
 	}
-	if st.Uid != uint32(os.Getuid()) || st.Mode&unix.S_IFMT != unix.S_IFDIR {
+	var dotdot unix.Stat_t
+	if err := unix.Fstatat(rootFD, "..", &dotdot, 0); err != nil {
 		_ = unix.Close(rootFD)
 		_ = unix.Close(parentFD)
-		return nil, errors.New("test directory ownership check failed")
+		return nil, fmt.Errorf("stat test directory parent: %w", err)
+	}
+	if st.Uid != uint32(os.Getuid()) ||
+		st.Mode&unix.S_IFMT != unix.S_IFDIR ||
+		st.Mode&0o777 != 0o500 ||
+		st.Nlink != 2 ||
+		dotdot.Dev != parentStat.Dev || dotdot.Ino != parentStat.Ino {
+		_ = unix.Close(rootFD)
+		_ = unix.Close(parentFD)
+		return nil, errors.New("test directory identity check failed during creation")
 	}
 	if empty, err := isEmptyFD(rootFD); err != nil || !empty {
 		_ = unix.Close(rootFD)
 		_ = unix.Close(parentFD)
 		return nil, errors.New("test directory was modified during creation")
 	}
-
-	rootPath := filepath.Join(resolvedParent, name)
-	if err := serve.CheckTestDir(rootPath, origHome, origXDGState, origXDGConfig); err != nil {
+	if err := unix.Fchmod(rootFD, 0o700); err != nil {
 		_ = unix.Close(rootFD)
-		_ = unix.Unlinkat(parentFD, name, unix.AT_REMOVEDIR)
 		_ = unix.Close(parentFD)
-		return nil, err
+		return nil, fmt.Errorf("chmod test directory: %w", err)
 	}
 	return &ownedScratchDir{
-		path:     rootPath,
-		name:     name,
-		parentFD: parentFD,
-		rootFD:   rootFD,
-		stat:     st,
+		path:       rootPath,
+		name:       name,
+		parentFD:   parentFD,
+		rootFD:     rootFD,
+		parentStat: parentStat,
+		stat:       st,
 	}, nil
 }
 
-// Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW)
-// and removes the directory entry from parentFD only if it still refers to the same inode.
+// Cleanup empties only the exact directory inode opened at creation (via fd-relative syscalls with O_NOFOLLOW),
+// then removes the empty directory entry from parentFD only while rootFD's parent and parentFD/name match creation.
 func (d *ownedScratchDir) Cleanup() {
 	if d == nil {
 		return
 	}
+	stillChild := false
 	if d.rootFD >= 0 {
 		removeDirContentsFD(d.rootFD)
+		var dotdot unix.Stat_t
+		if err := unix.Fstatat(d.rootFD, "..", &dotdot, 0); err == nil &&
+			dotdot.Dev == d.parentStat.Dev && dotdot.Ino == d.parentStat.Ino {
+			stillChild = true
+		}
 		_ = unix.Close(d.rootFD)
 		d.rootFD = -1
 	}
 	if d.parentFD >= 0 {
-		var cur unix.Stat_t
-		if err := unix.Fstatat(d.parentFD, d.name, &cur, unix.AT_SYMLINK_NOFOLLOW); err == nil &&
-			cur.Dev == d.stat.Dev && cur.Ino == d.stat.Ino {
-			_ = unix.Unlinkat(d.parentFD, d.name, unix.AT_REMOVEDIR)
+		if stillChild {
+			var cur unix.Stat_t
+			if err := unix.Fstatat(d.parentFD, d.name, &cur, unix.AT_SYMLINK_NOFOLLOW); err == nil &&
+				cur.Dev == d.stat.Dev && cur.Ino == d.stat.Ino {
+				_ = unix.Unlinkat(d.parentFD, d.name, unix.AT_REMOVEDIR)
+			}
 		}
 		_ = unix.Close(d.parentFD)
 		d.parentFD = -1
