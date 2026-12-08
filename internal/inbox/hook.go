@@ -857,6 +857,9 @@ func asked(c *tmux.Client, question, pane string) (string, error) {
 	if err != nil || !q.Shows(screen.ClaudeDialog(out)) {
 		return "", err
 	}
+	if _, _, _, agy := screen.AgyPermission(out); agy && q.Command == "" && q.File == "" && q.URL == "" {
+		return clean(agyPermissionMessage(q)), nil
+	}
 	return clean(q.Ask()), nil
 }
 

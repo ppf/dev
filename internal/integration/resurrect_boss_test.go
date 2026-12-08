@@ -120,20 +120,20 @@ func TestResurrectBoss(t *testing.T) {
 		check(t, "client on the boss ("+desc+")", d.T("list-clients", "-F", "#{client_session}"), "boss-app")
 	}
 
-	openBoss("new", "--model", "opus", "--effort", "medium")
+	openBoss("new", "--model", "opus", "--effort", "high")
 	started, err := os.ReadFile(d.bossStart("boss-app"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	coordinator := display("=boss-app:1.2", "#{pane_id}")
-	if start := display(coordinator, "#{pane_start_command}"); !strings.Contains(start, `'pty-wrap' '--' 'claude' '--model' 'opus' '--effort' 'medium' '--settings' '{\"hooks\":`) {
+	if start := display(coordinator, "#{pane_start_command}"); !strings.Contains(start, `'pty-wrap' '--' 'claude' '--model' 'opus' '--effort' 'high' '--settings' '{\"hooks\":`) {
 		t.Errorf("coordinator not started with the model and effort: %q", start)
 	}
 	flagged := exec.Command(devBin, "boss", "app", "--effort", "low")
 	flagged.Env = env
 	out, err := flagged.CombinedOutput()
 	check(t, "another effort for an existing boss", boolStr(err != nil)+" "+string(out),
-		"1 ❌ session boss-app was started with --effort medium, not low: --model and --effort only apply to a new session\n")
+		"1 ❌ session boss-app was started with --effort high, not low: --model and --effort only apply to a new session\n")
 	waitFor(t, "previews running", func() bool { return display("=boss-app:1.3", "#{pane_current_command}") == "dev" })
 	transcript := filepath.Join(tempDir(t), "b1.jsonl")
 	writeFile(t, transcript, "{}\n")
@@ -149,7 +149,7 @@ func TestResurrectBoss(t *testing.T) {
 	d.T("run-shell", save+" quiet")
 	last, _ := os.Readlink(filepath.Join(resurrectDir, "last"))
 	state, _ := os.ReadFile(filepath.Join(resurrectDir, last+".dev"))
-	check(t, "boss saved", string(state), "boss-app\tapp\t1.1\n:started_by\tworker\tboss-app\n:started_with\tboss-app\topus\tmedium\n:boss\tboss-app\t1.2\t1.3\n"+
+	check(t, "boss saved", string(state), "boss-app\tapp\t1.1\n:started_by\tworker\tboss-app\n:started_with\tboss-app\topus\thigh\n:boss\tboss-app\t1.2\t1.3\n"+
 		":agent\tboss-app\t1.2\tclaude\tb1\t"+transcript+"\t"+dir+"\n")
 	if err := os.Truncate(d.stubLog, 0); err != nil {
 		t.Fatal(err)
@@ -164,8 +164,8 @@ func TestResurrectBoss(t *testing.T) {
 		c, _ := d.Try("list-clients", "-F", "#{client_session}")
 		return c == "boot"
 	})
-	// With the model and effort it was started with, the restored boss is attached, not refused
-	openBoss("restored", "--model", "opus", "--effort", "medium")
+	// Restoring and attaching without flags keeps the saved effort (high) rather than reapplying the default (medium)
+	openBoss("restored")
 	// A restore counts as a start: a close before it no longer says the boss is closed
 	if again, err := os.ReadFile(d.bossStart("boss-app")); err != nil || string(again) == string(started) {
 		t.Errorf("start after the restore = %s, %v; want a new one", again, err)
@@ -182,7 +182,7 @@ func TestResurrectBoss(t *testing.T) {
 	})
 	log, _ := os.ReadFile(d.stubLog)
 	// Its compaction hook runs this dev
-	if line := strings.TrimSpace(string(log)); !strings.HasPrefix(line, coordinator+" claude --resume b1 --effort medium --settings {\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"command\":\"'"+devBin+"' 'state' 'idle'\"") ||
+	if line := strings.TrimSpace(string(log)); !strings.HasPrefix(line, coordinator+" claude --resume b1 --effort high --settings {\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"command\":\"'"+devBin+"' 'state' 'idle'\"") ||
 		!strings.Contains(line, `"matcher":"compact"}]}} --append-system-prompt-file `+d.promptFile("boss", "You are the coordinator")+" ") || !strings.HasSuffix(line, "--remote-control=boss-app") {
 		t.Errorf("coordinator command: %q", line)
 	}
@@ -195,7 +195,7 @@ func TestResurrectBoss(t *testing.T) {
 	check(t, "sidebar rebuilt", devSidebarStart(display(sidebar, "#{pane_start_command}")), "true")
 	check(t, "worker still the boss's", d.T("show-option", "-qv", "-t", "=worker:", "@dev_started_by"), "boss-app")
 	check(t, "model and effort still the boss's", d.T("show-option", "-qv", "-t", "=boss-app:", "@dev_model")+" "+
-		d.T("show-option", "-qv", "-t", "=boss-app:", "@dev_effort"), "opus medium")
+		d.T("show-option", "-qv", "-t", "=boss-app:", "@dev_effort"), "opus high")
 	check(t, "no restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")
 	openBoss("again")
 	check(t, "attached, not recreated", display("=boss-app:1.2", "#{pane_id}"), coordinator)

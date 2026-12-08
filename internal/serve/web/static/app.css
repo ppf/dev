@@ -46,6 +46,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
 a { color: var(--act); }
 :focus-visible { outline: 2px solid var(--act); outline-offset: 2px; }
 
+/* test server banner */
+.test-banner {
+  background: #f5b82e; color: #1b1400; font-size: 12.5px; font-weight: 700; letter-spacing: .02em;
+  padding: 6px max(var(--sp-page), env(safe-area-inset-right)) 6px max(var(--sp-page), env(safe-area-inset-left));
+  border-bottom: 1px solid rgba(0, 0, 0, .14);
+}
+.test-banner[hidden] { display: none; }
+
 /* top bar: dark, full width, the page's sides inside it */
 #top {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; background: var(--bar); color: var(--bar-ink);
@@ -384,6 +392,7 @@ html.embedded {
     --bar-chip: #1b212c;
   }
 }
+html.embedded .test-banner { display: none; }
 html.embedded #top {
   border-bottom: 1px solid var(--edge);
   padding: 10px 18px;

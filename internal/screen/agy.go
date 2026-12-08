@@ -3,6 +3,7 @@ package screen
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // agyBelowBox is how many lines agy draws under its input box: its footer ("? for shortcuts", mode, model, effort).
@@ -242,7 +243,7 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 			}
 		}
 		bodyLabel, what = parseAgyBody(header, body)
-	} else if body, start, ok := clippedAgyBody(plain, titleStart, title); ok {
+	} else if body, start, ok := clippedAgyBody(strings.Split(capture, "\n"), plain, titleStart, title); ok {
 		bodyLabel, what = parseAgyBody("", body)
 		searchFrom = start - 1
 	}
@@ -335,18 +336,101 @@ func isAgyQuestionTitle(title string) bool {
 	return ok && strings.Contains(prefix, "/")
 }
 
-// isAgyBodyLabel reports a single-word label ending in ":" inside an agy permission dialog ("Read:", "Write:").
+// isAgyBodyLabel reports a single capitalized label ending in ":" inside an agy permission dialog ("Read:", "Write:").
 func isAgyBodyLabel(l string) bool {
-	return len(l) > 1 && strings.HasSuffix(l, ":") && !strings.ContainsAny(l, " \t")
+	if len(l) < 2 || !strings.HasSuffix(l, ":") {
+		return false
+	}
+	for i, r := range l[:len(l)-1] {
+		if i == 0 && !unicode.IsUpper(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func leadingSGR(s string) string {
+	s = strings.TrimLeft(s, " \t")
+	i := 0
+	for strings.HasPrefix(s[i:], "\x1b[") {
+		end := strings.IndexByte(s[i+2:], 'm')
+		if end < 0 {
+			break
+		}
+		i += 2 + end + 1
+	}
+	return s[:i]
+}
+
+func isBoldSGR(sgr string) bool {
+	for len(sgr) > 0 {
+		if !strings.HasPrefix(sgr, "\x1b[") {
+			return false
+		}
+		end := strings.IndexByte(sgr[2:], 'm')
+		if end < 0 {
+			return false
+		}
+		params := strings.Split(sgr[2:2+end], ";")
+		for i := 0; i < len(params); i++ {
+			switch params[i] {
+			case "1":
+				return true
+			case "38", "48":
+				if i+1 < len(params) {
+					switch params[i+1] {
+					case "5":
+						i += 2
+					case "2":
+						i += 4
+					}
+				}
+			}
+		}
+		sgr = sgr[2+end+1:]
+	}
+	return false
+}
+
+func isAgyFileOpLabel(l string) bool {
+	switch l {
+	case "Read:", "Write:", "Edit:", "Delete:", "Create:", "Update:",
+		"Modify:", "Remove:", "List:", "Access:", "Move:", "Copy:",
+		"Rename:", "Append:", "Search:", "File:", "Path:":
+		return true
+	}
+	return false
+}
+
+// isStyledPathContinuation reports raw[m] sharing the non-bold leading ANSI style of raw[m-1],
+// distinguishing a wrapped path segment ending in ":" from a new bold operation label.
+func isStyledPathContinuation(raw []string, m int) bool {
+	if m <= 0 || m >= len(raw) {
+		return false
+	}
+	cur := leadingSGR(raw[m])
+	return cur != "" && !isBoldSGR(cur) && cur == leadingSGR(raw[m-1])
+}
+
+func isAgyFooterLine(l string) bool {
+	return l == "esc to cancel" ||
+		strings.HasPrefix(l, "esc to cancel ") ||
+		l == "↑/↓ Navigate" ||
+		strings.HasPrefix(l, "↑/↓ Navigate ")
+}
+
+func isAgyTurnStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿")
 }
 
 // isAgyDialogStop reports a line that stops an upward scan for the current dialog's rule or clipped body.
 func isAgyDialogStop(l string) bool {
-	return strings.HasPrefix(l, "> ") ||
-		strings.HasPrefix(l, "● ") ||
-		strings.HasPrefix(l, "⎿") ||
-		strings.HasPrefix(l, "esc to cancel") ||
-		strings.Contains(l, "↑/↓ Navigate")
+	return isAgyTurnStop(l) || isAgyFooterLine(l)
 }
 
 func isAgyCommandTitle(title string) bool {
@@ -360,7 +444,7 @@ func isAgyFileTitle(title string) bool {
 
 // clippedAgyBody extracts the body of a clipped agy permission dialog whose header and top rule scrolled
 // offscreen, binding only to the nearest explicit permission marker matching the active dialog's title.
-func clippedAgyBody(plain []string, titleStart int, title string) (body []string, start int, ok bool) {
+func clippedAgyBody(raw, plain []string, titleStart int, title string) (body []string, start int, ok bool) {
 	end := titleStart - 1
 	for end >= 0 && plain[end] == "" {
 		end--
@@ -384,7 +468,7 @@ func clippedAgyBody(plain []string, titleStart int, title string) (body []string
 				}
 				return nil, 0, false
 			}
-			if isRule(l) || isAgyDialogStop(l) {
+			if isRule(l) || isAgyTurnStop(l) {
 				break
 			}
 		}
@@ -395,10 +479,15 @@ func clippedAgyBody(plain []string, titleStart int, title string) (body []string
 				break
 			}
 			if isAgyBodyLabel(l) {
+				if m > lo && isStyledPathContinuation(raw, m) {
+					continue
+				}
 				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
 					return plain[m : end+1], m, true
 				}
-				return nil, 0, false
+				if isAgyFileOpLabel(l) || (m < len(raw) && isBoldSGR(leadingSGR(raw[m]))) {
+					return nil, 0, false
+				}
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
@@ -11,6 +12,20 @@ import (
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/tmux"
 )
+
+const agyBlindNote = " (command/file text not visible; read the pane)"
+
+func agyPermissionMessage(q agent.Question) string {
+	msg := strings.Join(strings.Fields(q.Ask()), " ")
+	if q.Command != "" || q.File != "" || q.URL != "" {
+		return msg
+	}
+	suffixRunes := len([]rune(agyBlindNote))
+	if r := []rune(msg); len(r) > maxText-suffixRunes {
+		msg = string(r[:maxText-suffixRunes-1]) + "…"
+	}
+	return msg + agyBlindNote
+}
 
 // AgyPermission records agy pane st, working, as waiting on the permission prompt its screen (capture) shows
 // (agent.AgyPermission), and gives its boss the needs-a-decision note and the user the notification that Claude's
@@ -25,7 +40,7 @@ func AgyPermission(c *tmux.Client, clk control.Clock, pane string, st control.St
 		return false, err
 	}
 	input, err := json.Marshal(map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
-		"title": "Needs approval", "message": q.Ask()})
+		"title": "Needs approval", "message": agyPermissionMessage(q)})
 	if err != nil {
 		return true, err
 	}

@@ -66,6 +66,8 @@ type ManagerState struct {
 	Clear *bossclear.Status `json:"clear,omitempty"`
 	// ClearError is why Clear can't be read
 	ClearError string `json:"clear_error,omitempty"`
+	// TestMode marks an isolated dev serve --test process.
+	TestMode bool `json:"test_mode,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.

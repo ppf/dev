@@ -38,9 +38,11 @@ project's main checkout that drives the other sessions with the dev-agents skill
 the workers it started. Without a project it opens or attaches the manager (session "manager", in
 ~/.config/dev/manager), a boss whose workers are bosses, on opus and medium effort unless --model or
 --effort say otherwise; with no terminal (stdin or stdout not one) it starts the manager detached when
-missing, waits until its Claude registered, and prints how to reach it. --model and --effort start a new
-boss's coordinator with them (with a boss that exists they are an error unless they equal what it was started
-with); it keeps them when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
+missing, waits until its Claude registered, and prints how to reach it. A new Claude project boss starts
+on medium effort unless --effort or the project's boss_effort in projects.toml says otherwise; its model
+still comes from its project's settings. --model and --effort start a new boss's coordinator with them
+(with a boss that exists they are an error unless they equal what it was started with); it keeps them
+when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
 entry in projects.toml allows codex (the manager runs on Claude by default, or on agy with --agent agy): its rules as developer_instructions, the
 workspace-write sandbox with the repository's git directories, dev's state and tmux's socket writable, its inbox through
 codex queue and dev state --codex hooks; --agent agy starts a project's boss (when projects.toml allows agy) or the
@@ -168,7 +170,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
-				if err := openBackground(cmd, c, p.Name, dir, kind, start, timeout, adopt); err != nil {
+				if err := openBackground(cmd, c, p.Name, dir, kind, p.BossEffort, start, timeout, adopt); err != nil {
 					return err
 				}
 				if !adopt {
@@ -184,7 +186,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				return err
 			}
 			autoServe(cmd.ErrOrStderr(), noServe)
-			return herd.Open(c, p.Name, dir, kind, start)
+			return herd.Open(c, p.Name, dir, kind, p.BossEffort, start)
 		},
 	}
 	cmd.Flags().BoolVar(&previews, "previews", false, "run the previews pane (inside the boss session)")
@@ -195,13 +197,16 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&kind, "agent", "", "agent a new boss's (or the manager's) coordinator runs: claude (default), codex (project boss only) or agy")
 	addStartFlags(cmd, &start, "boss's coordinator")
+	if f := cmd.Flags().Lookup("effort"); f != nil {
+		f.Usage = "effort a new boss's coordinator starts with: " + strings.Join(agent.Efforts, ", ") + " (Codex also ultra); default: project's boss_effort in projects.toml, else medium (manager: medium; Codex/agy: agent settings)"
+	}
 	return cmd
 }
 
 // openBackground is dev boss <project> --background: the boss exists detached, started by the boss session this
 // runs in, and is printed once its Claude registered, or its Codex shows its input box (codexBossReady); adopt only
 // makes an open one the manager's (herd.TakeOver).
-func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind string, start agent.Start, timeout time.Duration, adopt bool) error {
+func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start, timeout time.Duration, adopt bool) error {
 	pane := os.Getenv("TMUX_PANE")
 	if adopt {
 		if !herd.IsManagerPane(c, pane) {
@@ -215,7 +220,7 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 		return nil
 	}
 	began := time.Now()
-	session, created, err := herd.OpenBackground(c, project, dir, kind, start)
+	session, created, err := herd.OpenBackground(c, project, dir, kind, bossEffort, start)
 	if err != nil {
 		return err
 	}
