@@ -206,6 +206,10 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: "Read", File: "/tmp/example/Report:", Description: "Allow access to this file?"}); !q.Shows(clippedCapColonPath) {
 		t.Error("clipped styled file path ending in capitalized colon not shown")
 	}
+	clippedPlainCapColonPath := "Read:\n/tmp/example/\nReport:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/Report:", Description: "Allow access to this file?"}); !q.Shows(clippedPlainCapColonPath) {
+		t.Error("clipped plain file path ending in capitalized colon not shown")
+	}
 	// An active file operation label with no visible path must not inherit an earlier stale file path.
 	activeEmptyWrite := "Read:\n/tmp/old.txt\nWrite:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
 	if q := (Question{Tool: "Read", File: "/tmp/old.txt", Description: "Allow access to this file?"}); q.Shows(activeEmptyWrite) {

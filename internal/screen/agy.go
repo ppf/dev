@@ -353,6 +353,16 @@ func isBoldSGR(sgr string) bool {
 	return false
 }
 
+func isAgyFileOpLabel(l string) bool {
+	switch l {
+	case "Read:", "Write:", "Edit:", "Delete:", "Create:", "Update:",
+		"Modify:", "Remove:", "List:", "Access:", "Move:", "Copy:",
+		"Rename:", "Append:", "Search:", "File:", "Path:":
+		return true
+	}
+	return false
+}
+
 // isStyledPathContinuation reports raw[m] sharing the non-bold leading ANSI style of raw[m-1],
 // distinguishing a wrapped path segment ending in ":" from a new bold operation label.
 func isStyledPathContinuation(raw []string, m int) bool {
@@ -433,7 +443,9 @@ func clippedAgyBody(raw, plain []string, titleStart int, title string) (body []s
 				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
 					return plain[m : end+1], m, true
 				}
-				return nil, 0, false
+				if isAgyFileOpLabel(l) || (m < len(raw) && isBoldSGR(leadingSGR(raw[m]))) {
+					return nil, 0, false
+				}
 			}
 		}
 	}

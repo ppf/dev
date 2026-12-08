@@ -379,6 +379,16 @@ func agyBoldSGR(sgr string) bool {
 	return false
 }
 
+func agyFileOpLabel(l string) bool {
+	switch l {
+	case "Read:", "Write:", "Edit:", "Delete:", "Create:", "Update:",
+		"Modify:", "Remove:", "List:", "Access:", "Move:", "Copy:",
+		"Rename:", "Append:", "Search:", "File:", "Path:":
+		return true
+	}
+	return false
+}
+
 func agyStyledPathContinuation(raw []string, m int) bool {
 	if m <= 0 || m >= len(raw) {
 		return false
@@ -429,7 +439,9 @@ func agyClippedBody(raw, plain []string, titleStart int, title string) string {
 				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
 					return strings.Join(plain[m+1:end+1], "\n")
 				}
-				return ""
+				if agyFileOpLabel(l) || (m < len(raw) && agyBoldSGR(agyLeadingSGR(raw[m]))) {
+					return ""
+				}
 			}
 		}
 	}

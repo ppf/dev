@@ -312,6 +312,18 @@ func TestAgyPermission(t *testing.T) {
 			"  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m",
 			"\x1b[90mesc to cancel\x1b[39m",
 		}, "Read|/tmp/example/Report:|Allow access to this file?|true"},
+		{"clipped plain file path continuation ending in capitalized colon", []string{
+			"Read:",
+			"/tmp/example/",
+			"Report:",
+			"",
+			"Allow access to this file?",
+			"> 1. Yes, allow access",
+			"  2. No, deny access",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "Read|/tmp/example/Report:|Allow access to this file?|true"},
 		{"clipped active file label without path does not inherit stale path", []string{
 			"Read:",
 			"/tmp/old.txt",

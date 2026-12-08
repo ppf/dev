@@ -25,6 +25,7 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 	clippedNavCmd := "Requesting permission for:\n   echo '↑/↓ Navigate'\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
 	clippedColonFile := "\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/\x1b[39m\n\x1b[37mreport:\x1b[39m\n\n\x1b[1mAllow access to this file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
 	activeEmptyWrite := "Read:\n/tmp/old.txt\nWrite:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	clippedPlainCapColonFile := "Read:\n/tmp/example/\nReport:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
 
 	tests := []struct {
 		name        string
@@ -98,6 +99,12 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 			q:        agent.Question{Tool: "Read", File: "/tmp/old.txt", Description: "Allow access to this file?"},
 			capture:  activeEmptyWrite,
 			wantFile: "",
+		},
+		{
+			name:     "clipped plain file path ending in capitalized colon keeps file",
+			q:        agent.Question{Tool: "Read", File: "/tmp/example/Report:", Description: "Allow access to this file?"},
+			capture:  clippedPlainCapColonFile,
+			wantFile: "/tmp/example/Report:",
 		},
 	}
 
