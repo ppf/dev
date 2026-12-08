@@ -431,7 +431,7 @@ func scanRules(root string) ([]Rule, error) {
 		if err := unix.Fstatat(rootFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return nil, fmt.Errorf("stat %s: %w", entryPath, err)
 		}
-		kind := uint32(st.Mode) & unix.S_IFMT
+		kind := st.Mode & unix.S_IFMT
 		if kind == unix.S_IFLNK {
 			// Refuse symlinks at the scope boundary without enumerating or following their targets.
 			if strings.HasSuffix(name, ".md") {
