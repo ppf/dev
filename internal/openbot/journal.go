@@ -46,10 +46,8 @@ type Outbox struct {
 
 type Journal struct {
 	path, project string
-	// Messages is the path of the message store whose outbox Recover gets second.
-	Messages string
-	events   []Event
-	digest   string
+	events        []Event
+	digest        string
 }
 
 var ErrSource = errors.New("OpenBot project is enrolled on a different tmux server")
@@ -183,8 +181,7 @@ func StageAfter(project string, box *Outbox, after uint64, events []Event) {
 
 // Recover syncs every committed pending row, including a complete append whose
 // original sync was interrupted. An incomplete last row is cut when it is a prefix of the next
-// pending row, or when an older dev dropped the outbox it belongs to: the list's, or the message store's
-// while that still holds the message (lostMessage). Any other is an error.
+// pending row, or when an older dev dropped the list's outbox; any other is an error, also with the message outbox gone.
 func (j *Journal) Recover(boxes ...*Outbox) error {
 	// An older dev may have rewritten the list without its outbox checkpoint.
 	unbased := len(boxes) > 0 && boxes[0] == nil
@@ -238,13 +235,8 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		seq := j.Tail() + 1
 		if !complete {
 			want := pending[seq]
-			// An older dev can also drop the pending row a torn append belongs to.
+			// An older dev's list write can also drop the pending row a torn append belongs to.
 			dropped := want == nil && unbased
-			if want == nil && !dropped && missingMessages {
-				if dropped, err = j.lostMessage(line); err != nil {
-					return err
-				}
-			}
 			if seq <= ack || want == nil && !dropped {
 				return fmt.Errorf("OpenBot unexpected incomplete row %d", seq)
 			}

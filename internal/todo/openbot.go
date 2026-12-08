@@ -406,7 +406,6 @@ func (s Store) recoverJournal(j *openbot.Journal, f *file) error {
 	if err != nil {
 		return err
 	}
-	j.Messages = messagePath
 	if f.OpenBot == nil {
 		if err := j.Recover(nil, messages); err != nil {
 			return err
