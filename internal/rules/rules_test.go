@@ -1,0 +1,746 @@
+package rules
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+// makeValidRule builds a valid rule using the package's single Sections list.
+func makeValidRule(ruleType, pick, name, summary string, overrides map[string]string) string {
+	var b strings.Builder
+	b.WriteString("---\n")
+	b.WriteString("type: " + ruleType + "\n")
+	b.WriteString("pick: " + pick + "\n")
+	b.WriteString("---\n")
+	b.WriteString("# " + name + "\n")
+	b.WriteString(summary + "\n")
+	for _, sec := range Sections {
+		b.WriteString("\n## " + sec + "\n")
+		if body, ok := overrides[sec]; ok {
+			b.WriteString(body + "\n")
+		} else {
+			b.WriteString("Treść sekcji: " + sec + ".\n")
+		}
+	}
+	return b.String()
+}
+
+func writeRuleFile(t *testing.T, root, scope, name, content string) string {
+	t.Helper()
+	dir := filepath.Join(root, scope)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	base := t.TempDir()
+	return NewStore(filepath.Join(base, "decisions"), filepath.Join(base, "state", "rules", "approvals.jsonl"))
+}
+
+func TestParseValidAllTypes(t *testing.T) {
+	for _, kind := range Types {
+		t.Run(kind, func(t *testing.T) {
+			raw := makeValidRule(kind, PickRecommended, "Przykładowa reguła", "Jedno zdanie o tym, co rozstrzyga reguła.", nil)
+			p, err := Parse([]byte(raw))
+			if err != nil {
+				t.Fatalf("Parse(%s) unexpected error: %v", kind, err)
+			}
+			if p.Type != kind {
+				t.Errorf("Type = %q, want %q", p.Type, kind)
+			}
+			if p.Pick != PickRecommended {
+				t.Errorf("Pick = %q, want %q", p.Pick, PickRecommended)
+			}
+			if p.Name != "Przykładowa reguła" {
+				t.Errorf("Name = %q", p.Name)
+			}
+			if p.Summary != "Jedno zdanie o tym, co rozstrzyga reguła." {
+				t.Errorf("Summary = %q", p.Summary)
+			}
+			if len(p.Sections) != len(Sections) {
+				t.Fatalf("len(Sections) = %d, want %d", len(p.Sections), len(Sections))
+			}
+			for i, want := range Sections {
+				if p.Sections[i].Title != want {
+					t.Errorf("section[%d] = %q, want %q", i, p.Sections[i].Title, want)
+				}
+			}
+			if p.SHA256 != SHA256Hex([]byte(raw)) {
+				t.Errorf("SHA256 mismatch")
+			}
+			if p.Text != raw {
+				t.Errorf("Text does not preserve exact raw bytes")
+			}
+		})
+	}
+}
+
+func TestParseBrokenEachWay(t *testing.T) {
+	valid := makeValidRule("work_order", PickRecommended, "Nazwa reguły", "Co rozstrzyga.", nil)
+
+	// Build a rule at exact MaxChars and MaxChars+1 runes.
+	padBase := makeValidRule("work_order", PickRecommended, "Nazwa", "Zdanie.", map[string]string{
+		Sections[0]: "X",
+	})
+	needExact := MaxChars - utf8.RuneCountInString(padBase)
+	exactMax := strings.Replace(padBase, "\nX\n", "\n"+strings.Repeat("ą", needExact+1)+"\n", 1)
+	if utf8.RuneCountInString(exactMax) != MaxChars {
+		t.Fatalf("setup exactMax = %d runes, want %d", utf8.RuneCountInString(exactMax), MaxChars)
+	}
+	if _, err := Parse([]byte(exactMax)); err != nil {
+		t.Fatalf("exact MaxChars (%d runes) should parse, got: %v", MaxChars, err)
+	}
+	overMax := strings.Replace(padBase, "\nX\n", "\n"+strings.Repeat("ą", needExact+2)+"\n", 1)
+	if utf8.RuneCountInString(overMax) != MaxChars+1 {
+		t.Fatalf("setup overMax = %d runes, want %d", utf8.RuneCountInString(overMax), MaxChars+1)
+	}
+
+	secretRule := makeValidRule("work_order", PickRecommended, "Sekret", "Zdanie.", map[string]string{
+		Sections[0]: "Użyj tokenu ghp_0123456789abcde" + "fghij0123456789abcd do testu.",
+	})
+
+	// Swap first two sections for out-of-order test.
+	swapped := strings.Replace(valid, "## "+Sections[0], "## __TMP__", 1)
+	swapped = strings.Replace(swapped, "## "+Sections[1], "## "+Sections[0], 1)
+	swapped = strings.Replace(swapped, "## __TMP__", "## "+Sections[1], 1)
+
+	tests := []struct {
+		name    string
+		raw     []byte
+		wantErr string
+	}{
+		{"invalid UTF-8", []byte{0xff, 0xfe, 0xfd}, "valid UTF-8"},
+		{"over 3000 chars", []byte(overMax), "maximum is 3000"},
+		{"contains secret", []byte(secretRule), "rule contains a GitHub token"},
+		{"missing frontmatter", []byte("# Nazwa\nZdanie.\n"), "missing frontmatter"},
+		{"unterminated frontmatter", []byte("---\ntype: work_order\npick: recommended\n# Nazwa\n"), "unterminated frontmatter"},
+		{"malformed frontmatter line", []byte("---\ntype work_order\npick: recommended\n---\n# Nazwa\n"), "expected 'key: value'"},
+		{"duplicate frontmatter key", []byte("---\ntype: work_order\ntype: draft\npick: recommended\n---\n# Nazwa\n"), "duplicate frontmatter key"},
+		{"extra frontmatter key", []byte(strings.Replace(valid, "pick: recommended\n", "pick: recommended\nstate: active\n", 1)), "unknown frontmatter key"},
+		{"missing type", []byte(strings.Replace(valid, "type: work_order\n", "", 1)), "missing frontmatter key \"type\""},
+		{"unsupported type", []byte(strings.Replace(valid, "type: work_order", "type: money", 1)), "unsupported type"},
+		{"missing pick", []byte(strings.Replace(valid, "pick: recommended\n", "", 1)), "missing frontmatter key \"pick\""},
+		{"unsupported pick", []byte(strings.Replace(valid, "pick: recommended", "pick: first", 1)), "unsupported pick"},
+		{"missing heading", []byte(strings.Replace(valid, "# Nazwa reguły\n", "", 1)), "expected rule heading"},
+		{"empty heading", []byte(strings.Replace(valid, "# Nazwa reguły", "#   ", 1)), "cannot be empty"},
+		{"multiple H1 headings", []byte(valid + "\n# Drugi tytuł\n"), "multiple '# ' headings"},
+		{"missing summary", []byte(strings.Replace(valid, "Co rozstrzyga.\n", "", 1)), "missing summary sentence"},
+		{"unexpected section", []byte(valid + "\n## Dodatkowa sekcja\nTekst.\n"), "unexpected section"},
+		{"duplicate section", []byte(valid + "\n## " + Sections[0] + "\nJeszcze raz.\n"), "duplicate section"},
+		{"out of order sections", []byte(swapped), "out of order"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(tt.raw)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %q, want substring %q", err.Error(), tt.wantErr)
+			}
+			if strings.Contains(err.Error(), "memory entry") {
+				t.Errorf("error should be worded for rules, not memory: %q", err.Error())
+			}
+		})
+	}
+
+	// Missing each required section (driven by Sections).
+	for _, sec := range Sections {
+		t.Run("missing section "+sec, func(t *testing.T) {
+			block := "\n## " + sec + "\nTreść sekcji: " + sec + ".\n"
+			broken := strings.Replace(valid, block, "\n", 1)
+			_, err := Parse([]byte(broken))
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("missing section %q", sec)) {
+				t.Errorf("err = %v, want missing section %q", err, sec)
+			}
+		})
+	}
+
+	// Empty each required section (driven by Sections).
+	for _, sec := range Sections {
+		t.Run("empty section "+sec, func(t *testing.T) {
+			broken := makeValidRule("work_order", PickRecommended, "Nazwa", "Zdanie.", map[string]string{
+				sec: "   ",
+			})
+			_, err := Parse([]byte(broken))
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("section %q is empty", sec)) {
+				t.Errorf("err = %v, want empty section %q", err, sec)
+			}
+		})
+	}
+}
+
+func TestPathScopeNumberAndSymlinkChecks(t *testing.T) {
+	for _, bad := range []string{"", "_other", ".hidden", "..", "a/b", "a\\b", "has space", "tab\there"} {
+		if err := ValidateScope(bad); err == nil {
+			t.Errorf("ValidateScope(%q) = nil, want error", bad)
+		}
+	}
+	for _, good := range []string{AllScope, "dev", "my-project", "app.v2"} {
+		if err := ValidateScope(good); err != nil {
+			t.Errorf("ValidateScope(%q) = %v, want nil", good, err)
+		}
+	}
+
+	for _, bad := range []string{"0.md", "01.md", "001.md", "-1.md", "+1.md", "abc.md", "1.txt", ".md"} {
+		if _, err := ParseNumber(bad); err == nil {
+			t.Errorf("ParseNumber(%q) = nil, want error", bad)
+		}
+	}
+	for _, good := range []struct {
+		file string
+		want int
+	}{{"1.md", 1}, {"2.md", 2}, {"42.md", 42}, {"100.md", 100}} {
+		got, err := ParseNumber(good.file)
+		if err != nil || got != good.want {
+			t.Errorf("ParseNumber(%q) = %d, %v; want %d, nil", good.file, got, err, good.want)
+		}
+	}
+
+	t.Run("symlink file outside folder rejected", func(t *testing.T) {
+		store := newTestStore(t)
+		outside := filepath.Join(t.TempDir(), "outside.md")
+		valid := makeValidRule("local_check", PickRecommended, "Link", "Zdanie.", nil)
+		if err := os.WriteFile(outside, []byte(valid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(store.Dir, AllScope), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(store.Dir, AllScope, "1.md")); err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || list[0].State != StateInvalid || !strings.Contains(list[0].Reason, "symlink") {
+			t.Fatalf("got %+v, want invalid symlink", list)
+		}
+		if list[0].Text != "" {
+			t.Errorf("symlink target bytes should not be read")
+		}
+	})
+
+	t.Run("symlink scope dir outside folder rejected", func(t *testing.T) {
+		store := newTestStore(t)
+		outsideDir := t.TempDir()
+		valid := makeValidRule("local_check", PickRecommended, "LinkDir", "Zdanie.", nil)
+		if err := os.WriteFile(filepath.Join(outsideDir, "1.md"), []byte(valid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(store.Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(store.Dir, "escaped")); err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || list[0].State != StateInvalid || !strings.Contains(list[0].Reason, "symlink") {
+			t.Fatalf("got %+v, want invalid symlink scope", list)
+		}
+	})
+
+	t.Run("directory named 1.md rejected as non-regular", func(t *testing.T) {
+		store := newTestStore(t)
+		if err := os.MkdirAll(filepath.Join(store.Dir, AllScope, "1.md"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || list[0].State != StateInvalid || !strings.Contains(list[0].Reason, "regular file") {
+			t.Fatalf("got %+v, want invalid non-regular file", list)
+		}
+	})
+
+	t.Run("bad filename and bad scope reported invalid", func(t *testing.T) {
+		store := newTestStore(t)
+		valid := makeValidRule("work_order", PickRecommended, "Zły", "Zdanie.", nil)
+		writeRuleFile(t, store.Dir, AllScope, "01.md", valid)
+		writeRuleFile(t, store.Dir, "_reserved", "2.md", valid)
+		if err := os.WriteFile(filepath.Join(store.Dir, "3.md"), []byte(valid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 3 {
+			t.Fatalf("len(list) = %d, want 3: %+v", len(list), list)
+		}
+		for _, r := range list {
+			if r.State != StateInvalid {
+				t.Errorf("rule %+v: state = %q, want invalid", r, r.State)
+			}
+		}
+	})
+}
+
+func TestStateLifecycleAndTransitions(t *testing.T) {
+	store := newTestStore(t)
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	store.Now = func() time.Time {
+		now = now.Add(time.Minute)
+		return now
+	}
+
+	v1 := makeValidRule("work_order", PickRecommended, "Kolejność", "Rozstrzyga kolejność.", nil)
+	v2 := makeValidRule("work_order", PickRecommended, "Kolejność", "Rozstrzyga kolejność inaczej.", nil)
+	rulePath := writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+
+	mustOne := func(want State) Rule {
+		t.Helper()
+		list, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(list) != 1 {
+			t.Fatalf("len(list) = %d, want 1: %+v", len(list), list)
+		}
+		if list[0].State != want {
+			t.Fatalf("state = %q (reason %q), want %q", list[0].State, list[0].Reason, want)
+		}
+		if list[0].Usable() != (want == StateActive) {
+			t.Fatalf("Usable() = %v for state %q", list[0].Usable(), want)
+		}
+		return list[0]
+	}
+
+	// 1. waiting
+	r := mustOne(StateWaiting)
+
+	// Cannot withdraw before approval.
+	if _, err := store.Withdraw(AllScope, 1, "", "cli"); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("withdraw waiting: err = %v, want ErrNotApproved", err)
+	}
+
+	// 2. waiting -> active
+	rec, err := store.Approve(AllScope, 1, r.SHA256, "cli")
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if rec.Action != ActionApprove || rec.Via != "cli" || rec.SHA256 != r.SHA256 || rec.Text != v1 {
+		t.Fatalf("unexpected record: %+v", rec)
+	}
+	r = mustOne(StateActive)
+	if r.ApprovedAt == nil || r.ApprovedVia != "cli" {
+		t.Fatalf("missing approval metadata: %+v", r)
+	}
+
+	// Verify folder 0700 and file 0600 permissions.
+	dirInfo, err := os.Stat(filepath.Dir(store.ApprovalsPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+		t.Errorf("approvals dir perm = %o, want 0700", perm)
+	}
+	fileInfo, err := os.Stat(store.ApprovalsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+		t.Errorf("approvals file perm = %o, want 0600", perm)
+	}
+
+	// Re-approving identical active bytes is refused.
+	if _, err := store.Approve(AllScope, 1, r.SHA256, "cli"); !errors.Is(err, ErrAlreadyApproved) {
+		t.Fatalf("re-approve active: err = %v, want ErrAlreadyApproved", err)
+	}
+
+	// 3. active -> changed
+	if err := os.WriteFile(rulePath, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = mustOne(StateChanged)
+	if r.ApprovedText != v1 || r.Text != v2 {
+		t.Fatalf("changed rule missing approved/current text")
+	}
+
+	// 4. changed -> active (putting exact approved bytes back)
+	if err := os.WriteFile(rulePath, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustOne(StateActive)
+
+	// 5. active -> withdrawn
+	if _, err := store.Withdraw(AllScope, 1, r.ApprovedSHA256, "cli"); err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	r = mustOne(StateWithdrawn)
+	if r.WithdrawnAt == nil || r.WithdrawnVia != "cli" {
+		t.Fatalf("missing withdrawal metadata: %+v", r)
+	}
+
+	// Withdrawn stays withdrawn even with original approved bytes, and double withdraw is refused.
+	if _, err := store.Withdraw(AllScope, 1, "", "cli"); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("double withdraw: err = %v, want ErrNotApproved", err)
+	}
+
+	// 6. withdrawn -> active (requires new approval)
+	if _, err := store.Approve(AllScope, 1, r.SHA256, "web"); err != nil {
+		t.Fatalf("re-approve after withdraw: %v", err)
+	}
+	r = mustOne(StateActive)
+	if r.ApprovedVia != "web" {
+		t.Errorf("ApprovedVia = %q, want web", r.ApprovedVia)
+	}
+
+	// 7. active -> deleted (file removed)
+	if err := os.Remove(rulePath); err != nil {
+		t.Fatal(err)
+	}
+	r = mustOne(StateDeleted)
+	if r.Name != "Kolejność" || r.Type != "work_order" || r.ApprovedText != v1 {
+		t.Fatalf("deleted rule metadata wrong: %+v", r)
+	}
+
+	// 8. deleted -> withdrawn (clears deleted entry from list)
+	if _, err := store.Withdraw(AllScope, 1, r.ApprovedSHA256, "cli"); err != nil {
+		t.Fatalf("withdraw deleted: %v", err)
+	}
+	list, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("expected 0 rules after withdrawing deleted rule, got %+v", list)
+	}
+}
+
+func TestActiveEditedToInvalidIsNeverActive(t *testing.T) {
+	store := newTestStore(t)
+	v1 := makeValidRule("draft", PickRecommended, "Drafty", "Rozstrzyga drafty.", nil)
+	p := writeRuleFile(t, store.Dir, AllScope, "3.md", v1)
+	if _, err := store.Approve(AllScope, 3, SHA256Hex([]byte(v1)), "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Break the file by removing frontmatter.
+	if err := os.WriteFile(p, []byte("broken rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].State != StateInvalid || list[0].Usable() {
+		t.Fatalf("got %+v, want invalid", list)
+	}
+	if _, err := store.Approve(AllScope, 3, list[0].SHA256, "cli"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("approve invalid: err = %v, want ErrInvalid", err)
+	}
+}
+
+func TestMovedRenumberedAndDuplicateFiles(t *testing.T) {
+	v1 := makeValidRule("work_order", PickRecommended, "Reguła", "Zdanie.", nil)
+	sha := SHA256Hex([]byte(v1))
+
+	t.Run("moved from project to _all loses approval", func(t *testing.T) {
+		store := newTestStore(t)
+		oldPath := writeRuleFile(t, store.Dir, "app", "1.md", v1)
+		if _, err := store.Approve("app", 1, sha, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(oldPath); err != nil {
+			t.Fatal(err)
+		}
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("len(list) = %d, want 2: %+v", len(list), list)
+		}
+		if list[0].Scope != AllScope || list[0].State != StateWaiting {
+			t.Errorf("moved rule = %+v, want _all waiting", list[0])
+		}
+		if list[1].Scope != "app" || list[1].State != StateDeleted {
+			t.Errorf("old scope rule = %+v, want app deleted", list[1])
+		}
+	})
+
+	t.Run("renumbered file loses approval", func(t *testing.T) {
+		store := newTestStore(t)
+		oldPath := writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, sha, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(oldPath); err != nil {
+			t.Fatal(err)
+		}
+		writeRuleFile(t, store.Dir, AllScope, "2.md", v1)
+
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("len(list) = %d, want 2: %+v", len(list), list)
+		}
+		if list[0].Number != 1 || list[0].State != StateDeleted {
+			t.Errorf("rule 1 = %+v, want deleted", list[0])
+		}
+		if list[1].Number != 2 || list[1].State != StateWaiting {
+			t.Errorf("rule 2 = %+v, want waiting", list[1])
+		}
+	})
+
+	t.Run("duplicate number makes both files invalid", func(t *testing.T) {
+		store := newTestStore(t)
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, sha, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		writeRuleFile(t, store.Dir, "app", "1.md", v1)
+
+		list, err := store.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 {
+			t.Fatalf("len(list) = %d, want 2: %+v", len(list), list)
+		}
+		for _, r := range list {
+			if r.State != StateInvalid || !strings.Contains(r.Reason, "duplicate rule number 1") {
+				t.Errorf("duplicate rule = %+v, want invalid duplicate", r)
+			}
+			if r.Usable() {
+				t.Errorf("duplicate rule must never be usable")
+			}
+		}
+		if _, err := store.Approve("app", 1, sha, "cli"); !errors.Is(err, ErrInvalid) {
+			t.Errorf("approve duplicate: err = %v, want ErrInvalid", err)
+		}
+	})
+}
+
+func TestFailClosedOnDamagedOrUnreadableApprovals(t *testing.T) {
+	v1 := makeValidRule("local_check", PickRecommended, "Sprawdzenie", "Zdanie.", nil)
+	sha := SHA256Hex([]byte(v1))
+
+	damagedCases := []struct {
+		name    string
+		content string
+	}{
+		{"invalid json", "{not json\n"},
+		{"truncated no trailing newline", `{"at":"2026-12-08T18:00:00Z","action":"approve","scope":"_all","number":1,"sha256":"` + sha + `","text":"x","via":"cli"}`},
+		{"empty line", "\n"},
+		{"unknown field", `{"at":"2026-12-08T18:00:00Z","action":"approve","scope":"_all","number":1,"sha256":"` + sha + `","text":"x","via":"cli","extra":true}` + "\n"},
+		{"bad action", `{"at":"2026-12-08T18:00:00Z","action":"force","scope":"_all","number":1,"sha256":"` + sha + `","text":"x","via":"cli"}` + "\n"},
+		{"sha256 text mismatch", `{"at":"2026-12-08T18:00:00Z","action":"approve","scope":"_all","number":1,"sha256":"` + sha + `","text":"tampered","via":"cli"}` + "\n"},
+		{"missing via", `{"at":"2026-12-08T18:00:00Z","action":"approve","scope":"_all","number":1,"sha256":"` + sha + `","text":"x","via":""}` + "\n"},
+	}
+
+	for _, tc := range damagedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestStore(t)
+			writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+			if err := os.MkdirAll(filepath.Dir(store.ApprovalsPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(store.ApprovalsPath, []byte(tc.content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			list, err := store.Load()
+			if !errors.Is(err, ErrApprovals) {
+				t.Fatalf("Load err = %v, want ErrApprovals", err)
+			}
+			for _, r := range list {
+				if r.State == StateActive || r.Usable() {
+					t.Errorf("rule must not be active when approvals damaged: %+v", r)
+				}
+			}
+			if _, err := store.Approve(AllScope, 1, sha, "cli"); !errors.Is(err, ErrApprovals) {
+				t.Errorf("Approve on damaged file: err = %v, want ErrApprovals", err)
+			}
+		})
+	}
+
+	t.Run("unreadable approvals file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses chmod 0000")
+		}
+		store := newTestStore(t)
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, sha, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(store.ApprovalsPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(store.ApprovalsPath, 0o600) })
+
+		list, err := store.Load()
+		if !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load err = %v, want ErrApprovals", err)
+		}
+		for _, r := range list {
+			if r.State == StateActive || r.Usable() {
+				t.Errorf("rule must not be active when approvals unreadable: %+v", r)
+			}
+		}
+	})
+}
+
+func TestApproveRefusesChangedFileBetweenShowAndApprove(t *testing.T) {
+	store := newTestStore(t)
+	v1 := makeValidRule("work_order", PickRecommended, "Pierwotna", "Zdanie.", nil)
+	v2 := makeValidRule("work_order", PickRecommended, "Zmieniona", "Zdanie.", nil)
+	p := writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+
+	shownSHA := SHA256Hex([]byte(v1))
+	// File changes after showing, before approving.
+	if err := os.WriteFile(p, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve(AllScope, 1, shownSHA, "cli"); !errors.Is(err, ErrChanged) {
+		t.Fatalf("Approve after file edit: err = %v, want ErrChanged", err)
+	}
+	list, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].State != StateWaiting {
+		t.Fatalf("rule should remain waiting, got %+v", list)
+	}
+}
+
+func TestConcurrentApprovals(t *testing.T) {
+	store := newTestStore(t)
+	const n = 10
+	hashes := make([]string, n)
+	for i := 1; i <= n; i++ {
+		body := makeValidRule("work_order", PickRecommended, fmt.Sprintf("Reguła %d", i), "Zdanie.", nil)
+		writeRuleFile(t, store.Dir, AllScope, fmt.Sprintf("%d.md", i), body)
+		hashes[i-1] = SHA256Hex([]byte(body))
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := 1; i <= n; i++ {
+		wg.Add(1)
+		go func(num int, sha string) {
+			defer wg.Done()
+			_, errs[num-1] = store.Approve(AllScope, num, sha, "cli")
+		}(i, hashes[i-1])
+	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("concurrent approve #%d failed: %v", i+1, err)
+		}
+	}
+
+	list, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load after concurrent approvals: %v", err)
+	}
+	if len(list) != n {
+		t.Fatalf("len(list) = %d, want %d", len(list), n)
+	}
+	for _, r := range list {
+		if r.State != StateActive {
+			t.Errorf("rule #%d state = %q, want active", r.Number, r.State)
+		}
+	}
+
+	// Two concurrent approvals of the exact same rule: exactly one succeeds, one gets ErrAlreadyApproved, log intact.
+	sameBody := makeValidRule("local_check", PickRecommended, "Wspólna", "Zdanie.", nil)
+	writeRuleFile(t, store.Dir, "app", "99.md", sameBody)
+	sameSHA := SHA256Hex([]byte(sameBody))
+	sameErrs := make([]error, 2)
+	var wg2 sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg2.Add(1)
+		go func(idx int) {
+			defer wg2.Done()
+			_, sameErrs[idx] = store.Approve("app", 99, sameSHA, "cli")
+		}(i)
+	}
+	wg2.Wait()
+	var okCount, alreadyCount int
+	for _, e := range sameErrs {
+		switch {
+		case e == nil:
+			okCount++
+		case errors.Is(e, ErrAlreadyApproved):
+			alreadyCount++
+		default:
+			t.Errorf("unexpected concurrent same-rule error: %v", e)
+		}
+	}
+	if okCount != 1 || alreadyCount != 1 {
+		t.Errorf("same-rule concurrent results: ok=%d already=%d, want 1 and 1", okCount, alreadyCount)
+	}
+}
+
+func TestListProjectFilter(t *testing.T) {
+	store := newTestStore(t)
+	v := makeValidRule("work_order", PickRecommended, "Test", "Zdanie.", nil)
+	writeRuleFile(t, store.Dir, AllScope, "1.md", v)
+	writeRuleFile(t, store.Dir, "alpha", "2.md", v)
+	writeRuleFile(t, store.Dir, "beta", "3.md", v)
+
+	filtered, err := store.List("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNums := make([]int, len(filtered))
+	for i, r := range filtered {
+		gotNums[i] = r.Number
+	}
+	if !slices.Equal(gotNums, []int{1, 2}) {
+		t.Errorf("List(alpha) numbers = %v, want [1 2]", gotNums)
+	}
+}
+
+func TestDiff(t *testing.T) {
+	if got := Diff("a\nb\n", "a\nb\n"); got != "" {
+		t.Errorf("identical diff = %q, want empty", got)
+	}
+	d := Diff("a\nb\nc\n", "a\nB\nc\n")
+	if !strings.Contains(d, "-b\n") || !strings.Contains(d, "+B\n") {
+		t.Errorf("diff missing change:\n%s", d)
+	}
+	// Trailing newline difference must produce non-empty diff.
+	dNL := Diff("a\nb\n", "a\nb")
+	if dNL == "" || !strings.Contains(dNL, "No newline") {
+		t.Errorf("trailing newline diff = %q, want non-empty note", dNL)
+	}
+	// CRLF vs LF difference must produce non-empty diff.
+	dCR := Diff("a\nb\n", "a\r\nb\n")
+	if dCR == "" || !strings.Contains(dCR, "\\r") {
+		t.Errorf("CRLF diff = %q, want visible \\r", dCR)
+	}
+}
+
+func TestPausedIsNotUsable(t *testing.T) {
+	r := Rule{State: StatePaused}
+	if r.Usable() {
+		t.Fatal("paused rule must not be usable")
+	}
+}
