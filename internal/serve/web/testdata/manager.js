@@ -46,9 +46,22 @@ const ctx = {
   location: { host: process.argv[3] },
   matchMedia: () => ({ matches: false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
   clear: undefined, reasons: [], posts: 0, lists: [],
+  recentHandoffs: [], handOnPolicy: null, stopPosts: [], policyPosts: [],
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   fetch: async (p, opts) => {
-    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
+    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: ctx.recentHandoffs, hand_on_policy: ctx.handOnPolicy });
+    if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.stopPosts.push(body.id);
+      ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, false_start: true } : h);
+      return res(200, { ok: true, id: body.id, message: `Zatrzymano #${body.id}.` });
+    }
+    if (p === '/v1/manager/handoffs/policy' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.policyPosts.push(body.require_cards);
+      ctx.handOnPolicy = { require_cards: !!body.require_cards, reason: body.require_cards ? 'manual' : '' };
+      return res(200, ctx.handOnPolicy);
+    }
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
     if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
     if (p === '/v1/pair') {
@@ -436,6 +449,28 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('ui.paired = true; ui.board = null; renderInbox()');
   check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
-  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'handoffs-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+
+  // Recent no-card handoffs bar: "Zatrzymaj" button and manual/auto-fallback card-policy toggle.
+  ctx.recentHandoffs = [{ id: 'H42', boss: 'boss-dev', line: 'zrównoleglenie prac', source: 'page', at: 1700000000, false_start: false }];
+  ctx.handOnPolicy = { require_cards: false };
+  await run('refreshAll(false)');
+  const bar = els['handoffs-bar'];
+  const findBtn = (n, label) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).map(c => findBtn(c, label)).find(Boolean);
+  check('handoffs bar shows recent no-card handoff with #H42 and via page', bar.hidden === false && textOf(bar).includes('#H42') && textOf(bar).includes('via page'));
+  const stopBtn = findBtn(bar, 'Zatrzymaj');
+  check('handoffs bar has Zatrzymaj button', !!stopBtn);
+  stopBtn?.on.click();
+  await settle();
+  check('clicking Zatrzymaj posts stop and marks stopped', ctx.stopPosts.join(',') === 'H42' && textOf(bar).includes('Zatrzymano') && els['send-status'].textContent.includes('#H42'));
+  const reqBtn = findBtn(bar, 'Wymagaj kart');
+  check('handoffs bar has Wymagaj kart toggle', !!reqBtn);
+  reqBtn?.on.click();
+  await settle();
+  check('clicking Wymagaj kart enables require_cards and switches button label', ctx.policyPosts.join(',') === 'true' && textOf(bar).includes('Karty hand-on wymagane') && !!findBtn(bar, 'Włącz tryb selektywny'));
+  ctx.recentHandoffs = [];
+  ctx.handOnPolicy = { require_cards: false };
+  await run('refreshAll(false)');
+  check('handoffs bar hides when no recent handoffs and selective mode on', bar.hidden === true);
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

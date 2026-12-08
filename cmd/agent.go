@@ -75,7 +75,7 @@ Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordin
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
 		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
-		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentClearCmd())
+		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentStopCmd(), newAgentClearCmd())
 	return cmd
 }
 
@@ -242,7 +242,7 @@ const typedOnly = " (typed in its pane, start not checked)"
 
 func newAgentPromptCmd() *cobra.Command {
 	var wait, screenshot bool
-	var kind, words, command, approvalID string
+	var kind, words, command, approvalID, why string
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "prompt <target> [text...]",
@@ -265,16 +265,22 @@ hook records one only from its first turn.
 From the manager's coordinator pane --kind is needed (see dev agent handoffs): work passes with
 --approval <id>, from the note of the user's "Hand it on" on a hand-on card (dev todo ask --hand-on), once, within 24 h and
 only with that card's brief unchanged (give its file on stdin); in a manager started before its questions were cards, also on
-their latest "Hand it on" pick in its dialog. Or, with
---go '<the user's words>', on their latest message there (one typed while a turn ran too, or an earlier one of that
-turn when the newer ones are theirs, typed, only lack the words and take nothing back) when they typed it themselves
-(by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a
-pick) and it holds the words, once per message, listed as a typed go. Close its open card with dev todo done only after
-the send reaches the boss. A refused send leaves it open. Or, with --command '<the user's words>', the same on
-their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
-outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief.
-Work requested from the /manager web page's message box always gets a hand-on card. --go and --command are refused for it.
-With --screenshot, dev uses the user's latest picture-only message once for a draft, writing the order and saving the pictures
+their latest "Hand it on" pick in its dialog. Or, with --go '<the user's words>' (once per message) or --command '<the user's words>'
+(once per message and boss, for batch orders; brief carries the words, and without one they are the brief), selective card-skipping
+passes through dev's provenance gate: terminal typed/queued messages (including mid-turn or an earlier message of that turn when
+newer ones only lack the words and take nothing back), authenticated /manager web page messages (paired device with manager scope,
+exact text, non-picture, non-uncertain, bound to one transcript UUID), or an accepted suggestion (suggestion_accepted) immediately
+following the manager's own text reply with nothing else in between. dev enforces provenance (rejecting peer, plugin, task-notification,
+hookText, dev-typed prompts, picks, pasted-only/image-only content, web pictures per #652, and non-Claude managers such as
+agy whose transcript provenance cannot be verified like Claude's yet), one-shot ClaimGo, and auto-fallback to
+mandatory cards after 3 false starts in the last 20 no-card handoffs or 2 consecutive false starts (or manual dev agent handoffs
+--require-cards); permission prompts and dialogs stay untouched. The manager judges semantic exclusions (cost, access/secrets, sending
+to people, hard-to-reverse steps, large/multi-message scope like #194, and non-orders like conditions/prohibitions/quotes/withdrawals)
+and keeps those on hand-on cards. Every no-card handoff gets an ID (#H<n>) that the user can stop in one move with /stop, /stop <id>,
+dev agent stop [id], or the /manager UI "Zatrzymaj" button. Close an open card with dev todo done only after
+the send reaches the boss. A refused send leaves it open.
+With --screenshot, dev uses the user's latest picture-only message once for a draft (refusing web pictures per #652 and accepted
+suggestions), writing the order and saving the pictures
 to files the boss can open; the text (arguments or stdin, may be empty) is the manager's context. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
 "received by <boss>" once typed in its pane, without --wait adding that its start isn't checked; one of --kind question, pick or own whose text
@@ -299,7 +305,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err != nil {
 				return err
 			}
-			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text, screenshot)
+			g, err := gateHandOnFull(c, kind, words, command, approvalID, why, a.Session, text, screenshot)
 			if err != nil {
 				return err
 			}
@@ -315,16 +321,19 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			if !wait {
 				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)
+				sent := !control.NotSent(err)
+				derr := g.done(sent, time.Now())
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
 				}
-				if !control.NotSent(err) {
+				if sent {
 					printBlock(cmd.OutOrStdout(), block)
 				}
 				if err == nil && g != nil {
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session)+typedOnly)
+					g.printNotice(cmd.OutOrStdout())
 				}
-				return errors.Join(g.reached(err), g.done(!control.NotSent(err), time.Now()))
+				return errors.Join(g.reached(err), derr)
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
@@ -340,6 +349,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if gerr == nil && (g == nil || g.pick == nil) && !control.Unpicked(err) && timedOut(cmd, st, err, timeout) {
 				if g != nil {
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+					g.printNotice(cmd.OutOrStdout())
 				}
 				return nil
 			}
@@ -348,6 +358,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			if g != nil {
 				fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+				g.printNotice(cmd.OutOrStdout())
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), st.Trusted())
 			return nil
@@ -357,6 +368,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&why, "why", "", handoffWhyHelp)
 	cmd.Flags().BoolVar(&screenshot, "screenshot", false, screenshotHelp)
 	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	cmd.Flags().DurationVar(&stall, "stall", 10*time.Second, "with --wait: give up when the prompt isn't picked up within this")

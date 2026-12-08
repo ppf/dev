@@ -28,7 +28,7 @@ reply when it gave one in that thread (a reply never is refused so).`, inbox.Max
 
 func newAgentMessageCmd() *cobra.Command {
 	var fyi, screenshot bool
-	var kind, words, command, approvalID, requestID string
+	var kind, words, command, approvalID, why, requestID string
 	cmd := &cobra.Command{
 		Use:   "message <boss> <text>",
 		Short: "Send another boss (or the manager, once it runs) a message, starting a thread; prints its id",
@@ -47,7 +47,7 @@ For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Mana
 				return err
 			}
 			c := tmux.New()
-			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, text, screenshot, true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, why, text, screenshot, true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				// Before storing: a refusal doesn't count against the caps
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
 					return msg, b, err
@@ -69,6 +69,7 @@ For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Mana
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&why, "why", "", handoffWhyHelp)
 	cmd.Flags().BoolVar(&screenshot, "screenshot", false, screenshotHelp)
 	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	return cmd
@@ -76,7 +77,7 @@ For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Mana
 
 func newAgentReplyCmd() *cobra.Command {
 	var more, done, screenshot bool
-	var kind, words, command, approvalID, requestID string
+	var kind, words, command, approvalID, why, requestID string
 	cmd := &cobra.Command{
 		Use:   "reply <id> <text>",
 		Short: "Reply to a message (m12) in its thread, to the thread's other boss; prints the reply's id",
@@ -103,7 +104,7 @@ For an OpenBot thread, use --json --request-id <id> and optionally --more. --don
 				return err
 			}
 			c := tmux.New()
-			err = sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, text, screenshot, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
+			err = sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, why, text, screenshot, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				msg, err = s.Reply(from, args[0], text, !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
 						return "", err
@@ -127,6 +128,7 @@ For an OpenBot thread, use --json --request-id <id> and optionally --more. --don
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&why, "why", "", handoffWhyHelp)
 	cmd.Flags().BoolVar(&screenshot, "screenshot", false, screenshotHelp)
 	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	return cmd
@@ -190,7 +192,7 @@ func send(out io.Writer, c *tmux.Client, post func(s inbox.Messages, from string
 // reached the boss's inbox is recorded, else the pick the gate claimed goes back. gate gives the text to store: a
 // hand-on of work with the boss's list state appended. thread: a new thread, refused when it repeats the manager's
 // recent send (handOn.resent); a reply answers its own message, the manager's once in a thread it didn't start.
-func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, approvalID, text string, screenshot, thread bool, post func(s inbox.Messages, from string, now time.Time, gate func(boss string) (string, error)) (inbox.Msg, inbox.Boss, error)) error {
+func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, approvalID, why, text string, screenshot, thread bool, post func(s inbox.Messages, from string, now time.Time, gate func(boss string) (string, error)) (inbox.Msg, inbox.Boss, error)) error {
 	// Before the gate claims a pick or anything is stored
 	if !screenshot || strings.TrimSpace(text) != "" {
 		if err := inbox.CheckText(text); err != nil {
@@ -201,7 +203,7 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 	var block string
 	var at time.Time // the message's and its hand-on record's: the resend check looks for a message from then on
 	gate := func(boss string) (full string, err error) {
-		if g, err = gateHandOnWithApproval(c, kind, words, command, approvalID, boss, text, screenshot); err != nil {
+		if g, err = gateHandOnFull(c, kind, words, command, approvalID, why, boss, text, screenshot); err != nil {
 			return "", err
 		}
 		if thread {
@@ -216,10 +218,12 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 		at = now
 		return post(s, from, now, gate)
 	}, func(to string) string { return g.receipt(to) })
+	derr := g.done(queued, at)
 	if queued {
 		printBlock(out, block)
+		g.printNotice(out)
 	}
-	return errors.Join(err, g.done(queued, at))
+	return errors.Join(err, derr)
 }
 
 func newAgentMessagesCmd() *cobra.Command {

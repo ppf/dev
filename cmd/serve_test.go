@@ -31,6 +31,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
@@ -926,8 +927,14 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 			return []serve.LiveDialog{{Session: "boss-dev", Tool: "Bash", ReadOnly: true, GotoCmd: "dev goto boss-dev"}}, nil
 		}
 		cfg.ManagerLimits = func() ([]selector.PoolLimits, error) { return (&selector.QuotaSnapshot{}).Limits(0, now), nil }
-		cfg.ManagerSend = func(clientMsgID, text string) (serve.ManagerSendResult, error) {
+		cfg.ManagerSend = func(clientMsgID, text string, _ *openbot.Device) (serve.ManagerSendResult, error) {
 			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
+		}
+		cfg.ManagerStopHandoff = func(id string, _ *openbot.Device) (serve.ManagerStopResult, error) {
+			return serve.ManagerStopResult{OK: true, ID: id, Message: "stopped"}, nil
+		}
+		cfg.ManagerSetPolicy = func(requireCards bool, _ *openbot.Device) (serve.ManagerHandOnPolicy, error) {
+			return serve.ManagerHandOnPolicy{RequireCards: requireCards}, nil
 		}
 		auth := &serve.Auth{Dir: dir, BindKind: kind, Now: func() time.Time { return now }}
 		return auth, httptest.NewServer(serve.Handler(cfg))
@@ -1051,6 +1058,40 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	}
 	if code := postSend(`{"client_msg_id":"c2","text":"ok"}`); code != http.StatusAccepted {
 		t.Errorf("uncertain /v1/manager/send = %d, want 202", code)
+	}
+
+	// /v1/manager/handoffs/stop and /v1/manager/handoffs/policy require manager scope + X-Dev-Page: 1.
+	postMgr := func(path, tok, pageHdr, body string) int {
+		req, _ := http.NewRequest(http.MethodPost, srvLoop.URL+path, strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if pageHdr != "" {
+			req.Header.Set("X-Dev-Page", pageHdr)
+		}
+		resp, err := srvLoop.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, ep := range []struct{ path, body string }{
+		{"/v1/manager/handoffs/stop", `{"id":"H1"}`},
+		{"/v1/manager/handoffs/policy", `{"require_cards":true}`},
+	} {
+		if code := postMgr(ep.path, "", "1", ep.body); code != http.StatusUnauthorized {
+			t.Errorf("%s unauthenticated = %d, want 401", ep.path, code)
+		}
+		if code := postMgr(ep.path, boardTok, "1", ep.body); code != http.StatusForbidden {
+			t.Errorf("%s board-only = %d, want 403", ep.path, code)
+		}
+		if code := postMgr(ep.path, mgrTok, "", ep.body); code != http.StatusForbidden {
+			t.Errorf("%s missing X-Dev-Page = %d, want 403", ep.path, code)
+		}
+		if code := postMgr(ep.path, mgrTok, "1", ep.body); code != http.StatusOK {
+			t.Errorf("%s manager scope = %d, want 200", ep.path, code)
+		}
 	}
 
 	_, dlgTok := pairWithScopes(t, srvLoop, "dev-dlg", []string{serve.ScopeDialogs})
@@ -1260,8 +1301,10 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 	clk := control.RealClock
 
+	dev := &openbot.Device{ID: "pair-phone", Label: "Phone"}
+
 	// Unsent draft must return 409 without calling promptFn.
-	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello")
+	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello", dev)
 	var ref serve.Refused
 	if !errors.As(err, &ref) || ref.Code != http.StatusConflict {
 		t.Fatalf("unsent draft err = %v, want 409 Refused", err)
@@ -1270,9 +1313,9 @@ func TestPageManagerSendSafety(t *testing.T) {
 		t.Fatalf("promptFn called %d times on unsent draft", calls)
 	}
 
-	// Blank input box dispatches and records idempotent result.
+	// Blank input box dispatches and records idempotent result with authenticated device provenance.
 	capture = rule + "❯\u00a0\n" + rule
-	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status")
+	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev)
 	if err != nil {
 		t.Fatalf("blank input send: %v", err)
 	}
@@ -1281,7 +1324,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 
 	// Reusing the same clientMsgID must return stored result without re-sending.
-	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status")
+	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev)
 	if err != nil {
 		t.Fatalf("duplicate clientMsgID: %v", err)
 	}
@@ -1297,22 +1340,55 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if err := bossclear.Begin(bossclear.Boss{Pane: bossclear.Pane{Session: sidebar.Manager}}, 0, clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status"); err != nil || res3 != res {
+	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev); err != nil || res3 != res {
 		t.Errorf("retry while cleared = %+v, %v", res3, err)
 	}
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello"); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", dev); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
 		t.Errorf("new message while cleared = %v, calls=%d, want 423", err, calls)
 	}
 	_ = lock.Close()
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello"); err != nil || calls != 2 {
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", dev); err != nil || calls != 2 {
 		t.Errorf("sent again after the clear = %v, calls=%d", err, calls)
+	}
+
+	// Stop safety (m1910): ordinary sentences with "stop"/"anuluj"/"cofnij" are sent as normal chat messages and NEVER stop an active handoff;
+	// explicit "/stop" or "/stop H1" stops it directly without calling promptFn!
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", Line: "run tests", Go: "run tests", Source: inbox.SourcePage, At: clk.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range []string{"stop", "anuluj", "cofnij", "Don't stop the build", "Nie anuluj zadania"} {
+		beforeCalls := calls
+		if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-safe-"+string(rune('a'+i)), msg, dev); err != nil {
+			t.Fatalf("ordinary sentence %q failed: %v", msg, err)
+		}
+		if calls != beforeCalls+1 {
+			t.Fatalf("ordinary sentence %q did not dispatch to manager pane", msg)
+		}
+	}
+	hs, _ := store.RecentNoCard(5)
+	if len(hs) != 1 || hs[0].FalseStart {
+		t.Fatalf("ordinary sentences stopped handoff: %+v", hs)
+	}
+	beforeCalls := calls
+	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, dev)
+	if err != nil || stopRes.State != "stopped" || calls != beforeCalls {
+		t.Fatalf("/stop via /manager send = %+v, %v, calls=%d (before %d)", stopRes, err, calls, beforeCalls)
+	}
+	hs, _ = store.RecentNoCard(5)
+	if len(hs) != 1 || !hs[0].FalseStart {
+		t.Fatalf("handoff not marked false_start after /stop: %+v", hs)
 	}
 
 	// Offline manager returns 404.
 	offline := func(*tmux.Client, string) (control.Agent, error) {
 		return control.Agent{}, errors.New("not running")
 	}
-	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello")
+	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello", dev)
 	if !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
 		t.Fatalf("offline err = %v, want 404 Refused", err)
 	}

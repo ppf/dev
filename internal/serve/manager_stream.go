@@ -48,6 +48,41 @@ type LiveDialog struct {
 	GotoCmd         string             `json:"goto_cmd"`
 }
 
+// ManagerHandoff is a recent no-card handoff shown on /manager with a one-click "Zatrzymaj" action.
+type ManagerHandoff struct {
+	ID         string `json:"id"`
+	Boss       string `json:"boss"`
+	Line       string `json:"line"`
+	Source     string `json:"source,omitempty"`
+	At         int64  `json:"at"`
+	FalseStart bool   `json:"false_start,omitempty"`
+	StoppedAt  int64  `json:"stopped_at,omitempty"`
+	StoppedBy  string `json:"stopped_by,omitempty"`
+}
+
+// ManagerHandOnPolicy summarizes selective card-skipping status and false-start counters for /manager.
+type ManagerHandOnPolicy struct {
+	RequireCards      bool   `json:"require_cards"`
+	Reason            string `json:"reason,omitempty"`
+	WindowTotal       int    `json:"window_total"`
+	WindowFalseStarts int    `json:"window_false_starts"`
+	ConsecutiveFalse  int    `json:"consecutive_false_starts"`
+	Last7dTotal       int    `json:"last_7d_total"`
+	Last7dFalseStarts int    `json:"last_7d_false_starts"`
+}
+
+// ManagerStopResult is returned by POST /v1/manager/handoffs/stop.
+type ManagerStopResult struct {
+	OK             bool                `json:"ok"`
+	ID             string              `json:"id"`
+	Boss           string              `json:"boss"`
+	AlreadyStopped bool                `json:"already_stopped,omitempty"`
+	Interrupted    []string            `json:"interrupted,omitempty"`
+	AutoFallback   bool                `json:"auto_fallback,omitempty"`
+	Policy         ManagerHandOnPolicy `json:"policy"`
+	Message        string              `json:"message"`
+}
+
 // ManagerState summarizes the live manager session and open user decisions.
 type ManagerState struct {
 	Running       bool   `json:"running"`
@@ -66,6 +101,10 @@ type ManagerState struct {
 	Clear *bossclear.Status `json:"clear,omitempty"`
 	// ClearError is why Clear can't be read
 	ClearError string `json:"clear_error,omitempty"`
+	// RecentHandoffs are recent no-card handoffs (newest first) for the one-click "Zatrzymaj" UI.
+	RecentHandoffs []ManagerHandoff `json:"recent_handoffs,omitempty"`
+	// HandOnPolicy is the selective card-skipping policy and false-start counter summary.
+	HandOnPolicy *ManagerHandOnPolicy `json:"hand_on_policy,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -106,8 +145,9 @@ type ManagerFeed struct {
 // ManagerSendResult reports delivery status for POST /v1/manager/send.
 type ManagerSendResult struct {
 	ClientMsgID string `json:"client_msg_id"`
-	State       string `json:"state"` // queued | dispatched | uncertain
+	State       string `json:"state"` // queued | dispatched | uncertain | stopped | policy_updated
 	Via         string `json:"via"`
+	Message     string `json:"message,omitempty"`
 }
 
 const maxFeedReadBytes = 2 << 20
@@ -255,6 +295,23 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 		} else {
 			_, _ = fmt.Fprintf(h, "%s:missing|", s.SessionID)
 		}
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// StreamVersionWithHandoffs folds recent no-card handoffs and hand-on policy into a base StreamVersion so SSE
+// invalidates immediately when a handoff is created, stopped, or policy toggles.
+func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *ManagerHandOnPolicy) string {
+	if len(handoffs) == 0 && policy == nil {
+		return base
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s|", base)
+	if policy != nil {
+		_, _ = fmt.Fprintf(h, "p:%v:%s:%d:%d:%d|", policy.RequireCards, policy.Reason, policy.WindowTotal, policy.WindowFalseStarts, policy.ConsecutiveFalse)
+	}
+	for _, x := range handoffs {
+		_, _ = fmt.Fprintf(h, "h:%s:%v:%d|", x.ID, x.FalseStart, x.StoppedAt)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

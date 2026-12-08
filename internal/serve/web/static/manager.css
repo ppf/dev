@@ -793,6 +793,49 @@ code, pre { font-family: var(--f-mono); }
 .banner.warn { background: var(--wait-wash); color: var(--wait); border-color: color-mix(in srgb, var(--wait) 30%, transparent); }
 .banner.err { background: var(--hot-wash); color: var(--hot); border-color: color-mix(in srgb, var(--hot) 35%, transparent); }
 
+.handoffs-bar {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--edge);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.handoffs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink2);
+}
+.handoffs-title { font-weight: 600; }
+.handoffs-title.warn { color: var(--wait); }
+.handoff-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: var(--sidebar);
+  border: 1px solid var(--edge);
+  font-size: 13px;
+}
+.handoff-row.stopped { opacity: .72; }
+.handoff-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.handoff-line { color: var(--ink); overflow-wrap: anywhere; }
+.handoff-meta { font-size: 11.5px; color: var(--meta); }
+.btn.danger {
+  border-color: color-mix(in srgb, var(--hot) 45%, var(--edge));
+  background: var(--hot-wash);
+  color: var(--hot);
+  font-weight: 600;
+}
+.btn.danger:hover:not(:disabled) { background: var(--hot); color: var(--hot-ink); }
+
 .clear-panel {
   border-radius: 10px;
   padding: 12px 14px;

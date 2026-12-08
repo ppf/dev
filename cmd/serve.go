@@ -32,6 +32,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
@@ -382,33 +383,35 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	dialogsFn := managerDialogs(tmux.New())
 	clearing := newManagerClear(tmux.New())
 	return serve.Config{
-		Version:          selfreload.Version(),
-		Now:              time.Now,
-		Lists:            listsFn,
-		ManagerRuns:      func() bool { return running(tmux.New(), sidebar.Manager) },
-		Groups:           sidebar.ProjectGroups,
-		Answer:           pageAnswer,
-		HasManagerScope:  func(r *http.Request) bool { return auth.HasScope(r, serve.ScopeManager, false) },
-		ManagerAnswer:    pageManagerAnswer,
-		Done:             pageDone(stderr),
-		Start:            pageStart(stderr),
-		Doing:            pageDoing(stderr),
-		Reopen:           pageReopen(stderr),
-		Overrule:         pageOverrule(stderr),
-		ManagerState:     managerStateFn(tmux.New(), listsFn, dialogsFn),
-		ManagerFeed:      managerFeedFn(tmux.New()),
-		ManagerDialogs:   dialogsFn,
-		ManagerSend:      pageManagerSend,
-		ManagerLimits:    (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
-		ManagerClear:     func() error { return clearing.start(0) },
-		ClearCheck:       clearing.check,
-		ClearPick:        clearing.pick,
-		Guard:            guard,
-		ManagerGuard:     mgrGuard,
-		DialogsGuard:     dialogsGuard,
-		ManagerSendGuard: mgrGuard,
-		Pair:             http.HandlerFunc(auth.Pair),
-		Page:             web.Handler(),
+		Version:            selfreload.Version(),
+		Now:                time.Now,
+		Lists:              listsFn,
+		ManagerRuns:        func() bool { return running(tmux.New(), sidebar.Manager) },
+		Groups:             sidebar.ProjectGroups,
+		Answer:             pageAnswer,
+		HasManagerScope:    func(r *http.Request) bool { return auth.HasScope(r, serve.ScopeManager, false) },
+		ManagerAnswer:      pageManagerAnswer,
+		Done:               pageDone(stderr),
+		Start:              pageStart(stderr),
+		Doing:              pageDoing(stderr),
+		Reopen:             pageReopen(stderr),
+		Overrule:           pageOverrule(stderr),
+		ManagerState:       managerStateFn(tmux.New(), listsFn, dialogsFn),
+		ManagerFeed:        managerFeedFn(tmux.New()),
+		ManagerDialogs:     dialogsFn,
+		ManagerSend:        pageManagerSend,
+		ManagerStopHandoff: pageManagerStopHandoff,
+		ManagerSetPolicy:   pageManagerSetPolicy,
+		ManagerLimits:      (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
+		ManagerClear:       func() error { return clearing.start(0) },
+		ClearCheck:         clearing.check,
+		ClearPick:          clearing.pick,
+		Guard:              guard,
+		ManagerGuard:       mgrGuard,
+		DialogsGuard:       dialogsGuard,
+		ManagerSendGuard:   mgrGuard,
+		Pair:               http.HandlerFunc(auth.Pair),
+		Page:               web.Handler(),
 	}
 }
 
@@ -624,8 +627,34 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 			// The rest of the state holds, and the next clear writes it anew
 			st.ClearError = homeScrubber()(err.Error())
 		}
+		if sock, serr := inbox.Socket(c); serr == nil {
+			if store, oerr := inbox.OpenHandoffs(sock); oerr == nil {
+				now := time.Now()
+				if stats, herr := store.Stats(now); herr == nil {
+					pol := toServePolicy(stats)
+					st.HandOnPolicy = &pol
+				}
+				if recent, rerr := store.RecentNoCard(6); rerr == nil && len(recent) > 0 {
+					scrub := homeScrubber()
+					st.RecentHandoffs = make([]serve.ManagerHandoff, 0, len(recent))
+					for _, h := range recent {
+						st.RecentHandoffs = append(st.RecentHandoffs, serve.ManagerHandoff{
+							ID:         h.ID,
+							Boss:       h.Boss,
+							Line:       scrub(h.Line),
+							Source:     h.Source,
+							At:         h.At,
+							FalseStart: h.FalseStart,
+							StoppedAt:  h.StoppedAt,
+							StoppedBy:  h.StoppedBy,
+						})
+					}
+				}
+			}
+		}
 		sessions := managerSessions(c)
-		st.StreamVersion = serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Context, st.Clear)
+		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Context, st.Clear)
+		st.StreamVersion = serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
 		return st, nil
 	}
 }

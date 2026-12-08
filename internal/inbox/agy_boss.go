@@ -105,6 +105,27 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 		if aerr := b.Box.Arrived(e.Prompt, time.Now()); aerr != nil {
 			errs = append(errs, aerr)
 		}
+		// Explicit manager commands only: /stop or /stop <id> (never plain "stop"/"anuluj"/"cofnij" in sentences, m1910),
+		// and exact "wracamy do kart" to switch back to mandatory hand-on cards.
+		if b.Name == Manager {
+			if stopID, isStop := ParseStopCommand(e.Prompt); isStop {
+				if sock, serr := serverSocket(c); serr == nil {
+					if res, err := StopHandoff(c, sock, stopID, "/stop", time.Now()); err != nil {
+						parts = append(parts, "[dev stop] "+err.Error())
+					} else {
+						parts = append(parts, "[dev stop] "+res.Message)
+					}
+				}
+			} else if strings.EqualFold(strings.TrimSpace(e.Prompt), "wracamy do kart") {
+				if sock, serr := serverSocket(c); serr == nil {
+					if store, oerr := OpenHandoffs(sock); oerr == nil {
+						if _, perr := store.SetRequireCards(true, "manual (chat)", "chat", time.Now()); perr == nil {
+							parts = append(parts, "[dev] Przywrócono obowiązkowe karty hand-on dla wszystkich zleceń.")
+						}
+					}
+				}
+			}
+		}
 	}
 	if derr := drainPending(c, pane); derr != nil {
 		errs = append(errs, derr)

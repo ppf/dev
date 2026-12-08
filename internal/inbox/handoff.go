@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,19 +55,34 @@ const (
 
 // Handoff is one thing the manager sent a boss (Kind one of Kinds), or a hand-on question that sent nothing (Kind
 // Dropped, Corrected or Refused, Line its question's or the brief's first line). At is unix seconds. Go is a TypedGo's
-// or Command's quoted words. Sum is a send's TextSum, for Handoffs.Reserve. Session is the boss's tmux session then
-// (its id and creation time), as a boss restarted under its name never got the text. Pending marks a reserved send not
-// yet known to have gone (Sent).
+// or Command's quoted words. ID is the unique identifier ("H1", "H2", ...) assigned to each no-card work send so it can
+// be stopped with /stop <id> or the /manager UI button. Source records the provenance channel ("typed", "page", or
+// "suggestion"). Sum is a send's TextSum, for Handoffs.Reserve. Session is the boss's tmux session then (its id and
+// creation time), as a boss restarted under its name never got the text. Pending marks a reserved send not yet known to
+// have gone (Sent). FalseStart, StoppedAt and StoppedBy record user-stopped false starts for the auto-fallback counter.
 type Handoff struct {
-	Kind string `json:"kind"`
-	At   int64  `json:"at"`
-	Boss string `json:"boss,omitempty"`
-	Line string `json:"line"`
-	Go   string `json:"go,omitempty"`
-	Sum  string `json:"sum,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Kind      string `json:"kind"`
+	At        int64  `json:"at"`
+	Boss      string `json:"boss,omitempty"`
+	Line      string `json:"line"`
+	Go        string `json:"go,omitempty"`
+	Source    string `json:"source,omitempty"`
+	MsgUUID   string `json:"msg_uuid,omitempty"`
+	PageMsgID string `json:"page_msg_id,omitempty"`
+	Why       string `json:"why,omitempty"`
+	Sum       string `json:"sum,omitempty"`
 
-	Session string `json:"session,omitempty"`
-	Pending bool   `json:"pending,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Pending    bool   `json:"pending,omitempty"`
+	FalseStart bool   `json:"false_start,omitempty"`
+	StoppedAt  int64  `json:"stopped_at,omitempty"`
+	StoppedBy  string `json:"stopped_by,omitempty"`
+}
+
+// IsNoCardWork reports whether h is a work handoff that skipped the approval card (--go or --command).
+func (h Handoff) IsNoCardWork() bool {
+	return h.Kind == TypedGo || h.Kind == Command
 }
 
 // ResendWindow is how long Handoffs.Reserve refuses the same text to the same boss.
@@ -93,18 +109,50 @@ func OpenHandoffs(socket string) (Handoffs, error) {
 	return Handoffs{path: filepath.Join(dir, "handoffs", config.ServerKey(socket)+".json")}, nil
 }
 
-// Add records h.
+// Add records h, assigning a unique H<n> ID to no-card work handoffs.
 func (s Handoffs) Add(h Handoff) error {
+	_, err := s.AddRecord(h)
+	return err
+}
+
+// AddRecord records h, assigns a sequential H<n> ID for no-card work handoffs if empty, and returns the stored Handoff.
+func (s Handoffs) AddRecord(h Handoff) (Handoff, error) {
 	lock, err := lockPath(s.path)
 	if err != nil {
-		return err
+		return Handoff{}, err
 	}
 	defer func() { _ = lock.Close() }()
 	all, err := s.read()
 	if err != nil {
-		return err
+		return Handoff{}, err
 	}
-	return writeJSON(s.path, append(all, h))
+	if h.IsNoCardWork() && h.ID == "" {
+		h.ID = fmt.Sprintf("H%d", maxHandoffNum(all)+1)
+	}
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+func maxHandoffNum(all []Handoff) int {
+	maxN := 0
+	for _, h := range all {
+		if n := parseHandoffNum(h.ID); n > maxN {
+			maxN = n
+		}
+	}
+	return maxN
+}
+
+func parseHandoffNum(id string) int {
+	s := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(id)), "#")
+	s = strings.TrimPrefix(s, "H")
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // Reserve records h as Pending, a send about to go, unless the manager sent boss h.Boss the same text (h.Sum) within
@@ -215,17 +263,25 @@ func (s Handoffs) read() ([]Handoff, error) {
 	return all, nil
 }
 
-// Tally counts hand-offs by approval type, ungated kind and unanswered outcome.
+// Tally counts hand-offs by approval type, ungated kind, unanswered outcome, and (when present) false starts.
 func Tally(hs []Handoff) string {
 	n := map[string]int{}
+	falseStarts := 0
 	for _, h := range hs {
 		n[h.Kind]++
+		if h.FalseStart {
+			falseStarts++
+		}
 	}
 	ungated := make([]string, 0, len(Kinds)-1)
 	for _, k := range Kinds[1:] {
 		ungated = append(ungated, fmt.Sprintf("%s %d", k, n[k]))
 	}
-	return fmt.Sprintf("gated %d · %s %d · %s %d · %s %d · ungated: %s · %s %d · %s %d · %s %d", n[KindWork], TypedGo, n[TypedGo], Command, n[Command], Screenshot, n[Screenshot], strings.Join(ungated, ", "), Dropped, n[Dropped], Corrected, n[Corrected], Refused, n[Refused])
+	base := fmt.Sprintf("gated %d · %s %d · %s %d · %s %d · ungated: %s · %s %d · %s %d · %s %d", n[KindWork], TypedGo, n[TypedGo], Command, n[Command], Screenshot, n[Screenshot], strings.Join(ungated, ", "), Dropped, n[Dropped], Corrected, n[Corrected], Refused, n[Refused])
+	if falseStarts > 0 {
+		base += fmt.Sprintf(" · false starts %d", falseStarts)
+	}
+	return base
 }
 
 // IsPicked reports whether answer is option, in any case, also marked " (Recommended)".

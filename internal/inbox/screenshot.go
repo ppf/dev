@@ -33,7 +33,7 @@ func LatestScreenshot(path, socket, conversation string) (Go, []Picture, error) 
 	refuse := func(reason string) (Go, []Picture, error) {
 		return Go{}, nil, errors.New("--screenshot: " + reason + askAgain)
 	}
-	if why := typedRefusal(last, text); why != "" {
+	if why := typedRefusal(last, text, false); why != "" {
 		return refuse(why)
 	}
 	if conversation == "" || last.SessionID != conversation {

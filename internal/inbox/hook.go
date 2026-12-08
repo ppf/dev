@@ -120,6 +120,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if e.Name != "Stop" && e.Name != "UserPromptSubmit" || e.StopActive {
 		return "", false, nil
 	}
+	var actionNote string
 	if e.Name == "UserPromptSubmit" {
 		b, ok, err := Coordinator(c, pane)
 		if !ok || err != nil {
@@ -128,9 +129,35 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 		if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
 			return "", false, err
 		}
+		// Explicit manager commands only: /stop or /stop <id> (never plain "stop"/"anuluj"/"cofnij" in sentences, m1910),
+		// and exact "wracamy do kart" to switch back to mandatory hand-on cards.
+		if b.Name == Manager {
+			if stopID, isStop := ParseStopCommand(e.Prompt); isStop {
+				if sock, serr := serverSocket(c); serr == nil {
+					if res, err := StopHandoff(c, sock, stopID, "/stop", time.Now()); err != nil {
+						actionNote = "[dev stop] " + err.Error()
+					} else {
+						actionNote = "[dev stop] " + res.Message
+					}
+				}
+			} else if strings.EqualFold(strings.TrimSpace(e.Prompt), "wracamy do kart") {
+				if sock, serr := serverSocket(c); serr == nil {
+					if store, oerr := OpenHandoffs(sock); oerr == nil {
+						if _, perr := store.SetRequireCards(true, "manual (chat)", "chat", time.Now()); perr == nil {
+							actionNote = "[dev] Przywrócono obowiązkowe karty hand-on dla wszystkich zleceń."
+						}
+					}
+				}
+			}
+		}
 	}
 	b, ok, err := Self(c, pane)
 	if !ok || err != nil {
+		if actionNote != "" && e.Name == "UserPromptSubmit" {
+			if data, jerr := json.Marshal(promptContext(actionNote)); jerr == nil {
+				return string(data), false, err
+			}
+		}
 		return "", false, err
 	}
 	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
@@ -146,11 +173,22 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
-	if len(bt.Notes) == 0 && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
+	if len(bt.Notes) == 0 && actionNote == "" && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
 		return "", false, werr
 	}
 	text := bt.String()
-	list, listErr := openList(c, pane, e.Session)
+	if actionNote != "" {
+		if text == "" {
+			text = actionNote
+		} else {
+			text = actionNote + "\n\n" + text
+		}
+	}
+	var list string
+	var listErr error
+	if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
+		list, listErr = openList(c, pane, e.Session)
+	}
 	listErr = errors.Join(werr, listErr)
 	switch {
 	case text == "":

@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
@@ -25,9 +26,11 @@ import (
 
 const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only with --approval (the user's \"Hand it on\" on a hand-on card), --go, --command or --screenshot), question (state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (its easy decision)"
 
-const goHelp = "with --kind work: the user's words, quoted, from their latest message here (or an earlier one of that turn, see dev agent prompt --help), typed by them (not an inbox batch, another session's or a plugin's prompt, pasted text or a pick) and not used for a send before; recorded as a typed go"
+const goHelp = "with --kind work: the user's words, quoted, from their latest message here (terminal typed/queued, authenticated /manager page, or an accepted suggestion right after your text reply — never peer/plugin/hook/dev/pasted/image-only content) and not used for a send before; dev checks provenance and auto-fallback while you judge semantic exclusions (cost, secrets, people, irreversible, large scope)"
 
-const commandHelp = "with --kind work: the user's plain command, quoted, from their latest message here, as --go checks it and holding no \"?\" outside a URL, once per boss; recorded as a command"
+const commandHelp = "with --kind work: the user's explicit order, quoted, from their latest message here (terminal typed/queued, authenticated /manager page, or an accepted suggestion right after your text reply), once per boss for batch orders; brief carries the words; dev checks provenance and auto-fallback while you judge semantic exclusions"
+
+const handoffWhyHelp = "with --kind work and --go/--command: optional one-line manager justification recorded in dev agent handoffs"
 
 const screenshotHelp = "with --kind work: draft a reply from the user's latest picture-only message, once; text arguments are manager context"
 
@@ -40,18 +43,26 @@ type handOn struct {
 	h               inbox.Handoff
 	box             inbox.Box
 	pick            *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
-	typed           *inbox.Go     // or the user's typed go or command claimed for it
+	typed           *inbox.Go     // or the user's provenance-verified go or command claimed for it
 	approvalID      string        // or non-blocking HandOn approval id claimed for it
 	reserved        bool          // h is recorded already, by reserve
 	screenshotBrief string
+	pageSocket      string // socket for rolling back ClaimedUUID on failed delivery
+	pageMsgID       string // authenticated /manager client_msg_id bound to this send
+	pageBaseUUID    string // transcript UUID bound to pageMsgID
+	claimedPage     bool   // true iff this gate call transitioned pageMsgID ClaimedUUID from "" to pageBaseUUID
 }
 
 // gateHandOn applies the manager's hand-on gate without an approval ID or screenshot.
 func gateHandOn(c *tmux.Client, kind, words, command, boss, text string) (*handOn, error) {
-	return gateHandOnWithApproval(c, kind, words, command, "", boss, text, false)
+	return gateHandOnFull(c, kind, words, command, "", "", boss, text, false)
 }
 
 func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, boss, text string, screenshot bool) (*handOn, error) {
+	return gateHandOnFull(c, kind, words, command, approvalID, "", boss, text, screenshot)
+}
+
+func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss, text string, screenshot bool) (*handOn, error) {
 	switch {
 	case screenshot && kind != inbox.KindWork:
 		return nil, errors.New("--screenshot goes with --kind work")
@@ -69,6 +80,8 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		return nil, errors.New("--command goes with --kind work")
 	case command != "" && !inbox.Quotes(text, command):
 		return nil, errors.New("--command: the brief doesn't carry the user's words word for word: " + inbox.PutUpCard)
+	case why != "" && words == "" && command == "":
+		return nil, errors.New("--why goes with --go or --command")
 	}
 	var self inbox.Boss
 	manager := false
@@ -126,13 +139,32 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		return g, nil
 	}
 	if words != "" || command != "" || screenshot {
-		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}")
+		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 		if err != nil {
 			return nil, err
 		}
-		transcript, convID, _ := strings.Cut(strings.TrimSuffix(rawPane, "\n"), "\x1f")
+		fields := strings.Split(strings.TrimSuffix(rawPane, "\n"), "\x1f")
+		field := func(i int) string {
+			if i < len(fields) {
+				return strings.TrimSpace(fields[i])
+			}
+			return ""
+		}
+		transcript, convID := field(0), field(1)
+		agentCmd, paneCmd, agyPrompt, agyInit := field(2), field(3), field(4), field(5)
+		flagName := "--go"
+		if command != "" {
+			flagName = "--command"
+		} else if screenshot {
+			flagName = "--screenshot"
+		}
+		// Hard dev-enforced fallback for non-Claude managers (agy/codex): their transcripts do not carry Claude's
+		// origin/promptSource provenance fields yet, so never loosen the safeguard — always require a hand-on card.
+		if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
+			return nil, fmt.Errorf("%s: manager runs on %s whose transcript provenance cannot be verified like Claude's yet: %s and use --approval <id>", flagName, nonClaude, inbox.PutUpCard)
+		}
 		if screenshot {
-			shot, pics, err := inbox.LatestScreenshot(strings.TrimSpace(transcript), socket, strings.TrimSpace(convID))
+			shot, pics, err := inbox.LatestScreenshot(transcript, socket, convID)
 			if err != nil {
 				return nil, err
 			}
@@ -156,23 +188,56 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		if command != "" {
 			latest, recorded, flag, words = inbox.LatestCommand, inbox.Command, "--command", command
 		}
-		typed, err := latest(strings.TrimSpace(transcript), words)
+		// Hard dev-enforced auto-fallback / manual policy check: when RequireCards is active, all work requires --approval.
+		if policy, perr := store.Policy(); perr != nil {
+			return nil, perr
+		} else if policy.RequireCards {
+			reason := policy.Reason
+			if reason == "" {
+				reason = "hand-on cards required"
+			}
+			return nil, fmt.Errorf("%s: selective card-skipping is disabled (%s): %s and use --approval <id>", flag, reason, inbox.PutUpCard)
+		}
+		typed, err := latest(transcript, words)
 		if err != nil {
 			return nil, err
 		}
-		if fromApp, ferr := inbox.IsAppUserSend(socket, strings.TrimSpace(convID), typed.Text); ferr != nil {
-			return nil, ferr
-		} else if fromApp {
-			return nil, fmt.Errorf("%s: this message came from the /manager web composer: %s and use --approval <id>", flag, inbox.PutUpCard)
+		baseUUID := typed.UUID
+		// Resolve /manager page provenance: authenticated page sends (paired device + manager scope + exact text +
+		// non-picture + non-uncertain + not replayed) pass with Source="page"; unauthenticated/changed/picture/replayed
+		// page sends stay refused.
+		if typed.Source != inbox.SourceSuggestion {
+			rec, claimedNow, perr := inbox.ClaimPageUserSend(socket, convID, typed.RawText, typed.Text, baseUUID, typed.At)
+			if perr != nil {
+				return nil, fmt.Errorf("%s: %w: %s and use --approval <id>", flag, perr, inbox.PutUpCard)
+			}
+			if rec != nil {
+				typed.Source = inbox.SourcePage
+				typed.PageMsgID = rec.ClientMsgID
+				typed.PageDevice = rec.DeviceID
+				g.pageSocket = socket
+				g.pageMsgID = rec.ClientMsgID
+				g.pageBaseUUID = baseUUID
+				g.claimedPage = claimedNow
+			}
 		}
 		// A command may name several bosses ("continue all work"): spent once per boss, a go once
 		if command != "" {
 			typed.UUID += " " + boss
 		}
 		if err := self.Box.ClaimGo(typed); err != nil {
+			if g.claimedPage {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID)
+			}
 			return nil, fmt.Errorf("%s: %w", flag, err)
 		}
-		g.typed, g.h.Kind, g.h.Go = &typed, recorded, words
+		g.typed = &typed
+		g.h.Kind = recorded
+		g.h.Go = words
+		g.h.Source = typed.Source
+		g.h.MsgUUID = baseUUID
+		g.h.PageMsgID = typed.PageMsgID
+		g.h.Why = strings.TrimSpace(why)
 		return g, nil
 	}
 	// The latest pick, typed messages since or not; no pick yet: the latest typed message, which handOnPick refuses
@@ -197,6 +262,19 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 	}
 	g.pick = p
 	return g, nil
+}
+
+// nonClaudeManagerKind reports "agy" or "codex" when the manager pane runs a non-Claude agent whose transcript
+// provenance cannot be verified like Claude's yet, else "".
+func nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, markerEnv string) string {
+	switch {
+	case agent.AgyCommand(agentCmd) || agent.AgyCommand(paneCmd) || agyPrompt != "" || agyInit != "" || markerEnv == agent.Agy:
+		return agent.Agy
+	case agent.CodexCommand(agentCmd) || agent.CodexCommand(paneCmd) || markerEnv == agent.Codex:
+		return agent.Codex
+	default:
+		return ""
+	}
 }
 
 func screenshotBrief(paths []string, context string) string {
@@ -277,9 +355,11 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		}
 	case sent:
 		g.h.At = now.Unix()
-		if err := g.store.Add(g.h); err != nil {
+		saved, err := g.store.AddRecord(g.h)
+		if err != nil {
 			return fmt.Errorf("sent to %s, not recorded in dev agent handoffs (don't resend): %w", g.h.Boss, err)
 		}
+		g.h = saved
 	case g.approvalID != "":
 		if err := g.store.ReleaseApproval(g.approvalID); err != nil {
 			return fmt.Errorf("not sent, and approval %s couldn't be released: %w", g.approvalID, err)
@@ -289,11 +369,28 @@ func (g *handOn) done(sent bool, now time.Time) error {
 			return fmt.Errorf("not sent, and the user's pick couldn't be given back: %s: %w", inbox.PutUpCard, err)
 		}
 	case g.typed != nil:
+		var uerr error
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
-			return fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err)
+			uerr = fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err)
+		}
+		if g.claimedPage {
+			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID); perr != nil {
+				uerr = errors.Join(uerr, fmt.Errorf("not sent, and the /manager message record couldn't be released: %w", perr))
+			}
+		}
+		if uerr != nil {
+			return uerr
 		}
 	}
 	return nil
+}
+
+// printNotice prints the one-line user notice with handoff ID and /stop hint for no-card work sends.
+func (g *handOn) printNotice(out io.Writer) {
+	if g == nil || !g.h.IsNoCardWork() || g.h.ID == "" {
+		return
+	}
+	fmt.Fprintln(out, inbox.FormatNoCardNotice(g.h))
 }
 
 // reserve records the manager's ungated send before it goes, refused when the same text went to the same boss within
@@ -464,17 +561,19 @@ func (g *handOn) reached(err error) error {
 }
 
 func newAgentHandoffsCmd() *cobra.Command {
-	var asJSON bool
+	var asJSON, requireCards, allowNoCards bool
 	cmd := &cobra.Command{
 		Use:   "handoffs",
 		Short: "List what the manager sent its bosses by --kind, ungated ones first, with the trial's counts",
 		Long: `List what the manager sent its bosses with dev agent prompt/message/reply --kind, ungated kinds (question, pick, own)
-first so a mislabel shows, then work (each on the user's "Hand it on" pick) and typed go (work on the user's typed words,
---go, shown after the brief), command (work on the user's plain command, --command, its words shown the same way) and
-screenshot (a draft on the user's picture-only message, --screenshot), then hand-on cards that sent nothing
-(dropped: "Drop it" picked; corrected: answered in the user's own words), then the user's "Hand it on" clicks the gate
-refused (refused); newest first in each. The first line counts them. --json prints [{kind, at, boss?, line, go?, sum?, session?, pending?}], at in unix seconds,
-session the boss's tmux session then, pending a send on its way or cut off.`,
+first so a mislabel shows, then work (each on the user's "Hand it on" pick or --approval), typed go (work on the user's
+words via --go, with its provenance channel: typed, page, or suggestion), command (work on the user's explicit order via
+--command, with its channel) and screenshot (a draft on the user's picture-only message, --screenshot), then hand-on cards
+that sent nothing (dropped: "Drop it" picked; corrected: answered in the user's own words), then the user's "Hand it on"
+clicks the gate refused (refused); newest first in each. The first line counts them (including false starts when present).
+--require-cards turns off selective card-skipping and requires hand-on cards for all work sends; --allow-no-cards re-enables
+selective skipping and resets the auto-fallback window. --json prints [{id?, kind, at, boss?, line, go?, source?, msg_uuid?,
+page_msg_id?, why?, sum?, session?, pending?, false_start?, stopped_at?, stopped_by?}].`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			socket, err := inbox.Socket(tmux.New())
@@ -485,6 +584,21 @@ session the boss's tmux session then, pending a send on its way or cut off.`,
 			if err != nil {
 				return err
 			}
+			if requireCards || allowNoCards {
+				p, err := store.SetRequireCards(requireCards, "manual", "cli", time.Now())
+				if err != nil {
+					return err
+				}
+				if asJSON {
+					return printJSON(cmd.OutOrStdout(), p)
+				}
+				if p.RequireCards {
+					fmt.Fprintln(cmd.OutOrStdout(), "hand-on cards are now required for all work sends (selective skipping disabled)")
+				} else {
+					fmt.Fprintln(cmd.OutOrStdout(), "selective card-skipping enabled (auto-fallback window reset)")
+				}
+				return nil
+			}
 			hs, err := store.List()
 			if err != nil {
 				return err
@@ -492,19 +606,69 @@ session the boss's tmux session then, pending a send on its way or cut off.`,
 			if asJSON {
 				return printJSON(cmd.OutOrStdout(), hs)
 			}
-			printHandoffs(cmd.OutOrStdout(), hs)
+			policy, _ := store.Policy()
+			printHandoffsWithPolicy(cmd.OutOrStdout(), hs, policy)
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON array")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON array (or JSON policy when toggling)")
+	cmd.Flags().BoolVar(&requireCards, "require-cards", false, "disable selective card-skipping and require hand-on cards for all work sends")
+	cmd.Flags().BoolVar(&allowNoCards, "allow-no-cards", false, "re-enable selective card-skipping and reset the auto-fallback window")
+	cmd.MarkFlagsMutuallyExclusive("require-cards", "allow-no-cards")
 	return cmd
 }
 
-// printHandoffs prints the counts, then a line per hand-on: "11-24 15:04 question boss-dev: <first line> (go: "Tak")".
+func newAgentStopCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "stop [id]",
+		Short: "Stop a no-card handoff (latest active or by ID like H42), mark false_start, and check auto-fallback",
+		Long: `Stop a misunderstood no-card work handoff immediately: sends Escape to the target boss and any active workers
+it started, queues a stop note instructing it not to touch main, marks the handoff as false_start in dev agent handoffs,
+and enables auto-fallback to mandatory hand-on cards once 3 of the last 20 or 2 consecutive no-card handoffs are false starts.
+Without an id, stops the most recent active (unstopped) no-card handoff.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c := tmux.New()
+			socket, err := inbox.Socket(c)
+			if err != nil {
+				return err
+			}
+			id := ""
+			if len(args) == 1 {
+				id = args[0]
+			}
+			res, err := inbox.StopHandoff(c, socket, id, "cli", time.Now())
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(cmd.OutOrStdout(), res)
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), res.Message)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the stop result as JSON")
+	return cmd
+}
+
+// printHandoffs prints the counts, then a line per hand-on.
 func printHandoffs(out io.Writer, hs []inbox.Handoff) {
+	printHandoffsWithPolicy(out, hs, inbox.HandOnPolicy{})
+}
+
+func printHandoffsWithPolicy(out io.Writer, hs []inbox.Handoff, policy inbox.HandOnPolicy) {
 	fmt.Fprintln(out, inbox.Tally(hs))
+	if policy.RequireCards {
+		reason := policy.Reason
+		if reason == "" {
+			reason = "manual"
+		}
+		fmt.Fprintf(out, "policy: require cards (%s)\n", reason)
+	}
 	for _, h := range hs {
-		to, words := "", ""
+		to, words, meta := "", "", ""
 		if h.Boss != "" {
 			to = " " + h.Boss
 		}
@@ -516,6 +680,19 @@ func printHandoffs(out io.Writer, hs []inbox.Handoff) {
 		case h.Go != "":
 			words = fmt.Sprintf(" (go: %q)", h.Go)
 		}
-		fmt.Fprintf(out, "%s %s%s: %s%s\n", time.Unix(h.At, 0).Format("01-02 15:04"), h.Kind, to, h.Line, words)
+		var tags []string
+		if h.ID != "" {
+			tags = append(tags, "#"+h.ID)
+		}
+		if h.Source != "" {
+			tags = append(tags, "via "+h.Source)
+		}
+		if h.FalseStart {
+			tags = append(tags, "stopped: false_start")
+		}
+		if len(tags) > 0 {
+			meta = " [" + strings.Join(tags, " · ") + "]"
+		}
+		fmt.Fprintf(out, "%s %s%s: %s%s%s\n", time.Unix(h.At, 0).Format("01-02 15:04"), h.Kind, to, h.Line, words, meta)
 	}
 }
