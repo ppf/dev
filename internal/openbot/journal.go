@@ -163,7 +163,8 @@ func StageAfter(project string, box *Outbox, after uint64, events []Event) {
 func (j *Journal) Recover(boxes ...*Outbox) error {
 	// An older dev may have rewritten the list without its outbox checkpoint.
 	unbased := len(boxes) > 0 && boxes[0] == nil
-	missingMessages := len(boxes) == 2 && boxes[1] == nil
+	// The same for the message store, also when an outage send has since started a new outbox.
+	missingMessages := len(boxes) == 2 && (boxes[1] == nil || boxes[1].Ack == 0 && len(boxes[1].Pending) == 0)
 	f, err := os.OpenFile(j.path, os.O_RDWR, 0)
 	if err != nil {
 		return err

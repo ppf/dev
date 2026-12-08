@@ -525,6 +525,32 @@ func TestOpenBotMessageOutageSurvivesLegacyListWrite(t *testing.T) {
 	}
 }
 
+func TestOpenBotMessageOutageAfterLegacyStoreWrite(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	_, err := list.Add(todo.Item{Text: "First?", Options: []string{"Yes", "No"}}, now)
+	mustBotTest(t, err)
+	_, _, err = m.SendBot(list, false, BotMessageInput{RequestID: "before", Text: "Before outage"}, now, nil)
+	mustBotTest(t, err)
+	f, err := m.read()
+	mustBotTest(t, err)
+	mustBotTest(t, writeJSON(m.path, map[string]any{"next": f.Next, "messages": f.Messages}))
+	stateDir, err := config.StateDir()
+	mustBotTest(t, err)
+	journal := filepath.Join(stateDir, "openbot", "trial", "events.jsonl")
+	good, err := os.ReadFile(journal)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(journal, []byte("corrupt\n"), 0o600))
+	_, _, err = m.SendBot(list, false, BotMessageInput{RequestID: "during", Text: "During outage"}, now, nil)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(journal, good, 0o600))
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 3 || len(page.Events) != 3 || page.Events[0].Type != "ask" ||
+		!strings.Contains(string(page.Events[1].Data), "Before outage") || !strings.Contains(string(page.Events[2].Data), "During outage") {
+		t.Fatalf("recovered journal: %+v", page)
+	}
+}
+
 func TestOpenBotThreadLimitsAndProject(t *testing.T) {
 	m, list, boss, now := botMessageFixture(t)
 	recipient := func() (Boss, error) { return boss, nil }

@@ -179,7 +179,7 @@ Each send returns one JSON receipt with the message ID, thread ID, journal seque
 
 If the journal is unavailable, the boss can still send. The receipt says `pending` and omits the journal sequence. `dev bot events` reports the outage and publishes the pending messages on recovery. Retries return the original receipt.
 
-A write by an older dev can discard a pending inbox delivery, so a receipt rebuilt from the journal reports `unknown` unless the boss inbox confirms delivery.
+A write by an older dev can discard a pending inbox delivery, so a receipt rebuilt from the journal reports `unknown` unless the boss inbox confirms delivery. A boss message still `pending` can be lost the same way.
 
 A boss resting while its workers work (its own turn over: no dialog, ask, planned wait or rate-limit resume) keeps its own state (`idle`, or `waiting` for Claude's idle reminder: it takes prompts and notes; `prompt --wait`, `wait`, `clear` and close read that), but `list` says `working · 2 workers` in its place and `list`/`get --json` add `"workers_working": 2` (its whole subtree; bosses under it count only when no worker works). The sidebar, the previews card and dialog and the desktop board's BOSSES block show it with a half dot `◐`; a to do item on such a boss (on its starter's list) gets status `working` with `workers_working`, which the boss board's TO DO, `dev todo board`, the item popup and `dev serve`'s page show as `working · 2 workers`.
 
