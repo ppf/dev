@@ -25,26 +25,28 @@ const (
 // Finished is a ticked item that left its list (List.Finished): Assignee whose it was when ticked, by its stored shape,
 // never running; DoneAt when, unix seconds; DoneBy who ticked it (Item.DoneBy).
 type Finished struct {
-	ID       int      `json:"id"`
-	Text     string   `json:"text"`
-	Link     string   `json:"link,omitempty"`
-	Answer   string   `json:"answer,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	Context  []string `json:"context,omitempty"`
-	Details  string   `json:"details,omitempty"`
-	Result   string   `json:"result,omitempty"`
-	DoneBy   string   `json:"done_by,omitempty"`
-	On       string   `json:"on,omitempty"`
-	Assignee Assignee `json:"assignee"`
-	DoneAt   int64    `json:"done_at"`
-	Quiet    bool     `json:"quiet,omitempty"`
-	Decided  *Decided `json:"decided,omitempty"`
+	ID          int      `json:"id"`
+	Text        string   `json:"text"`
+	Link        string   `json:"link,omitempty"`
+	Answer      string   `json:"answer,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Context     []string `json:"context,omitempty"`
+	Details     string   `json:"details,omitempty"`
+	Result      string   `json:"result,omitempty"`
+	DoneBy      string   `json:"done_by,omitempty"`
+	On          string   `json:"on,omitempty"`
+	Assignee    Assignee `json:"assignee"`
+	DoneAt      int64    `json:"done_at"`
+	Quiet       bool     `json:"quiet,omitempty"`
+	Decided     *Decided `json:"decided,omitempty"`
+	From        int      `json:"from,omitempty"`
+	UpdatedFrom int      `json:"updated_from,omitempty"`
 }
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
 func (f Finished) Shown() Shown {
 	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
-		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
+		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided, From: f.From, UpdatedFrom: f.UpdatedFrom,
 		Placement: Placement{Column: sidebar.ColumnDone, Assignee: f.Assignee}}
 }
 
@@ -136,7 +138,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided})
+		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, From: it.From, UpdatedFrom: it.UpdatedFrom})
 	}
 	return out
 }

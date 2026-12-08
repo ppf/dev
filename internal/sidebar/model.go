@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -63,6 +64,7 @@ type paneRow struct {
 	Transcript   string `tmux:"@agent_transcript"`
 	InboxOff     string `tmux:"@dev_boss_inbox"` // inbox.OptOff, "off" when a boss hears nothing
 	Outside      string `tmux:"@dev_started_outside"`
+	Progress     string `tmux:"@dev_progress"` // progress.Opt: JSON self-reported progress
 }
 
 // agentPane returns the fields agent.Detect reads.
@@ -353,6 +355,7 @@ func liveSession(name string, rs []paneRow) (sess Session, a agent.Agent, i int,
 	sess.Agent, sess.State = a.Label, a.State
 	sess.Deciding = agent.Deciding(a.State, rs[i].WaitingFor)
 	sess.Wait = wait.FromOptions(rs[i].WaitUntil, rs[i].WaitReason)
+	sess.Progress = progress.Decode(rs[i].Progress)
 	sess.Resume, sess.Note, sess.Transcript = rs[i].ResumeAt != "", rs[i].Note, rs[i].Transcript
 	return sess, a, i, true
 }

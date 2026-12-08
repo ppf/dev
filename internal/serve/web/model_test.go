@@ -305,3 +305,29 @@ for (const c of `+string(cases)+`) {
 }
 if (JSON.stringify(SECTION_LABELS) !== '`+string(labels)+`') console.log('SECTION_LABELS: ' + JSON.stringify(SECTION_LABELS) + ', want todo.SectionLabels');`)
 }
+
+func TestProgressAndTopics(t *testing.T) {
+	runModel(t, `
+const now = 1700001000 * 1000, t = 1700001000;
+const say = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) console.log(name + ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); };
+say('no progress', progressOf({ id: 1 }, now), null);
+const fresh = progressOf({ id: 1, now: 'Edit a.md', progress: { done: ['a'], now: 'drafting', next: ['b'], count: '4 filed', of: [4, 12], at: t - 300 } }, now);
+say('fresh pct/now/stale', [fresh.pct, fresh.now, fresh.stale, fresh.count], [33, 'drafting', false, '4 filed']);
+const stale = progressOf({ id: 1, now: 'Edit a.md', progress: { now: 'old', of: [4, 12], at: t - 900 } }, now);
+say('stale fallback', [stale.pct, stale.now, stale.stale], [33, 'Edit a.md', true]);
+
+const list = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 727, text: 'Batch' },
+    { id: 731, text: 'Firewall', from: 727 },
+    { id: 723, text: 'Invoice', updated_from: 727 },
+    { id: 735, text: 'Other' },
+  ],
+  finished: [
+    { id: 732, text: 'VPN', from: 727, done_at: t - 10 },
+  ],
+};
+say('topicsOf', topicsOf(list, 727).map(x => [x.it.id, x.done, x.updated]), [[731, false, false], [723, false, true], [732, true, false]]);
+`)
+}

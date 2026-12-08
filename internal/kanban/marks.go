@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/wait"
 )
 
 type chip struct{ text, colour string }
@@ -77,6 +78,15 @@ func marksOf(c card, now time.Time) marks {
 	if it.PartOf != 0 {
 		m.chips = append(m.chips, chip{"⇄ #" + strconv.Itoa(it.PartOf), sidebar.Gold})
 	}
+	if it.UpdatedFrom != 0 {
+		label := "updated"
+		if it.Added != 0 {
+			label += " " + wait.Clock(time.Unix(it.Added, 0), now)
+		}
+		m.chips = append(m.chips, chip{label + " · from #" + strconv.Itoa(it.UpdatedFrom), sidebar.Gold})
+	} else if it.From != 0 {
+		m.chips = append(m.chips, chip{"from #" + strconv.Itoa(it.From), sidebar.Muted})
+	}
 	m.line = it.Now
 	switch {
 	case it.Asking:
@@ -84,6 +94,17 @@ func marksOf(c card, now time.Time) marks {
 		m.line = "asked in manager now"
 	case it.WaitsOn != nil && !c.closed:
 		m.line, m.lineColour = "waits on your answer to #"+strconv.Itoa(it.WaitsOn.ID), sidebar.Red
+	case it.Progress != nil:
+		fallback := it.Now
+		if it.Doing != nil && fallback == "" {
+			fallback = it.Doing.Text
+		}
+		if s := it.Progress.Short(fallback, now); s != "" {
+			m.line = s
+		}
+		if it.Progress.At != 0 {
+			m.chips = append(m.chips, chip{"said " + sidebar.AgeSpan(now.Sub(time.Unix(it.Progress.At, 0))) + " ago", sidebar.Muted})
+		}
 	case it.Doing != nil:
 		m.line = it.Doing.Text
 	case it.Parked:

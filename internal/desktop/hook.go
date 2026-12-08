@@ -15,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/wait"
 )
 
@@ -35,6 +36,8 @@ type Hook struct {
 	ResetAt     int64 `json:"resetAt,omitempty"`
 	// Wait is its planned wait (dev agent wait-until), until a prompt (not a background task's end).
 	Wait wait.Wait `json:"wait,omitzero"`
+	// Progress is its self-reported progress (dev agent progress), board-only state.
+	Progress *progress.Progress `json:"progress,omitempty"`
 }
 
 // staleHooks is how long a hook file goes unwritten before a session's start removes it: its session
@@ -123,6 +126,26 @@ func SetWait(dir, id string, w wait.Wait) error {
 		return errors.New("this session has no planned wait")
 	}
 	return err
+}
+
+// SetProgress records the self-reported progress of session id (dev agent progress in a desktop app session),
+// replacing any earlier progress; nil clears it. Board-only state: no inbox note or notification.
+func SetProgress(dir, id string, p *progress.Progress) error {
+	path := filepath.Join(dir, id+".json")
+	if _, err := os.Stat(path); err != nil {
+		return fmt.Errorf("session %s has no hook file (are its dev state hooks installed?): %w", id, err)
+	}
+	if p != nil {
+		cp := *p
+		if err := progress.Clean(&cp); err != nil {
+			return err
+		}
+		p = &cp
+	}
+	return update(path, func(h *Hook) bool {
+		h.Progress = p
+		return false
+	})
 }
 
 // RecordQuestion records what the dialog a `dev question` hook reports asks in its session's hook file. A

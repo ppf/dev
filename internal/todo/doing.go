@@ -5,6 +5,8 @@ import (
 	"slices"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ppf/dev/internal/progress"
 )
 
 // MaxDoing is the longest doing line, in characters: one row under a card.
@@ -27,6 +29,12 @@ func (s Store) SetDoing(id int, text string, user bool, seen *Seen, d *Doing, no
 		if n := utf8.RuneCountInString(d.Text); n > MaxDoing {
 			return it, Refused{fmt.Errorf("doing line is %d characters, at most %d", n, MaxDoing)}
 		}
+		if p := d.Progress(); p != nil {
+			if err := progress.Clean(p); err != nil {
+				return it, Refused{err}
+			}
+			d.Done, d.Next, d.Count, d.Of = p.Done, p.Next, p.Count, p.Of
+		}
 	}
 	err := s.update(now, refusing(func(f *file) error {
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
@@ -43,7 +51,7 @@ func (s Store) SetDoing(id int, text string, user bool, seen *Seen, d *Doing, no
 			return fmt.Errorf("item %d is a question: answer it with dev todo answer", id)
 		case !user && !OnBoss(p.On, p.Session):
 			return fmt.Errorf("item %d isn't your own (--on boss): only the boss's own items are marked doing by the boss", id)
-		case seen != nil && (!equal(p.Doing, seen.Doing) || !equal(p.Started, seen.Started)):
+		case seen != nil && (!sameDoing(p.Doing, seen.Doing) || !equal(p.Started, seen.Started)):
 			return fmt.Errorf("item %d changed since it was read: look at the list again", id)
 		case d == nil && p.Doing == nil:
 			return fmt.Errorf("item %d isn't marked doing", id)
@@ -63,6 +71,16 @@ func (s Store) SetDoing(id int, text string, user bool, seen *Seen, d *Doing, no
 // equal reports a and b both nil, or pointing at equal values.
 func equal[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
 
+// sameDoing reports a and b both nil or holding the same doing state.
+func sameDoing(a, b *Doing) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	ofEq := a.Of == nil && b.Of == nil || a.Of != nil && b.Of != nil && *a.Of == *b.Of
+	return a.Text == b.Text && a.At == b.At && a.Count == b.Count && ofEq &&
+		slices.Equal(a.Done, b.Done) && slices.Equal(a.Next, b.Next)
+}
+
 // checkPartOf refuses linking item id (0: one being added) to partner: itself, no open item, or one already linked.
 func (f *file) checkPartOf(id, partner int) error {
 	if partner == 0 {
@@ -81,6 +99,22 @@ func (f *file) checkPartOf(id, partner int) error {
 		if (it.ID == partner && it.PartOf != 0) || it.PartOf == partner || (id != 0 && it.PartOf == id) {
 			return fmt.Errorf("--part-of %d: already linked to another item", partner)
 		}
+	}
+	return nil
+}
+
+// checkFrom refuses linking item id (0: one being added) to batch item from: negative, itself, or no open item.
+// Unlike PartOf, many topic items may share the same From.
+func (f *file) checkFrom(id, from int) error {
+	switch {
+	case from == 0:
+		return nil
+	case from < 0:
+		return fmt.Errorf("--from %d: invalid item number", from)
+	case from == id:
+		return fmt.Errorf("--from %d: an item isn't from itself", from)
+	case !f.open(from):
+		return fmt.Errorf("--from %d: no open item %d", from, from)
 	}
 	return nil
 }

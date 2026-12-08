@@ -392,3 +392,32 @@ html.embedded #top h1, html.embedded .mgr-link { display: none; }
 html.embedded .tally .on { background: var(--hot); color: var(--hot-ink); }
 html.embedded #view { padding-left: 18px; padding-right: 18px; }
 html.embedded .col { border: 1px solid var(--edge); }
+
+/* progress bar and structured steps on cards and live sheet blocks */
+.bar { height: 4px; background: var(--edge); border-radius: 2px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--s-prog); }
+.c-prog { font-size: var(--fs-body); color: var(--ink2); }
+.c-prog b { font-weight: 600; color: var(--ink); }
+.c-said { font-size: var(--fs-meta); color: var(--meta); }
+.live .count { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 6px 0; border-top: 1px solid var(--edge); border-bottom: 1px solid var(--edge); font-size: var(--fs-body); color: var(--meta); }
+.live .count b { font-weight: 600; color: var(--ink); font-size: 15px; }
+.live .steps { display: grid; grid-template-columns: 3.6em minmax(0, 1fr); gap: 5px 8px; align-items: baseline; }
+.live .steps > b { font-weight: 600; font-size: var(--fs-meta); color: var(--meta); }
+.live .steps ul { margin: 0; padding-left: 16px; }
+.live .steps li { margin: 1px 0; }
+.live .steps .done li { color: var(--meta); }
+.live .steps .now-txt { color: var(--ink); }
+.live .upd { margin: 0; font-size: var(--fs-meta); color: var(--meta); }
+
+/* per-topic marks and batch sheet topic list */
+.card.updated { background: var(--act-wash); }
+.parent { font-size: var(--fs-meta); color: var(--meta); }
+.parent b { color: var(--ink2); font-weight: 600; }
+.tag-upd { font-size: var(--fs-meta); font-weight: 500; color: var(--act); }
+.topics-box { display: flex; flex-direction: column; gap: 6px; }
+.topics-box h3 { margin: 0; font-size: var(--fs-body); font-weight: 600; color: var(--meta); }
+.topics { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; font-size: var(--fs-body); align-items: baseline; }
+.topics .n { color: var(--meta); }
+.topics a { color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }
+.topics a:hover { text-decoration: underline; color: var(--act); }
+.topics .w { text-align: right; font-size: var(--fs-meta); white-space: nowrap; }

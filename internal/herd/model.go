@@ -20,6 +20,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -70,6 +71,7 @@ type row struct {
 	Conversation string `tmux:"@agent_session"`
 	InboxOff     string `tmux:"@dev_boss_inbox"`      // inbox.OptOff
 	Outside      string `tmux:"@dev_started_outside"` // OptStartedOutside
+	Progress     string `tmux:"@dev_progress"`        // progress.Opt
 }
 
 // tile is one worker session's preview.
@@ -606,6 +608,7 @@ func buildSnapshot(rows []row, clients []sidebar.Client, pane, host string, look
 			full.Deciding, full.Note, full.Resume = agent.Deciding(a.State, r.WaitingFor), r.Note, r.ResumeAt != ""
 			full.Question = r.Question
 			full.Wait = wait.FromOptions(r.WaitUntil, r.WaitReason)
+			full.Progress = progress.Decode(r.Progress)
 		}
 		s.all = append(s.all, full)
 		if !ok || !mine && !deep {
@@ -620,7 +623,7 @@ func buildSnapshot(rows []row, clients []sidebar.Client, pane, host string, look
 			continue
 		}
 		sess := sidebar.Session{Name: name, Group: sidebar.Group(name, rs[0].Project), Agent: a.Label, State: a.State,
-			Branch: look.Branch(a.Pane.Path), Title: sidebar.PaneTitle(a.Label, a.Pane.Title, name, host), Wait: t.sess.Wait}
+			Branch: look.Branch(a.Pane.Path), Title: sidebar.PaneTitle(a.Label, a.Pane.Title, name, host), Wait: t.sess.Wait, Progress: full.Progress}
 		if a.CostOK && !sidebar.CostHidden(rs[0].CostOpt) {
 			sess.Cost = sidebar.FormatCost(a.Cost)
 		}

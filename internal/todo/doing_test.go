@@ -44,7 +44,7 @@ func TestSetDoing(t *testing.T) {
 		}
 	}
 	it, err := s.SetDoing(1, "mine", true, nil, d("  sending\tthe cert "), now)
-	if err != nil || it.Doing == nil || *it.Doing != (Doing{Text: "sending the cert", At: now.Unix()}) {
+	if err != nil || !sameDoing(it.Doing, &Doing{Text: "sending the cert", At: now.Unix()}) {
 		t.Fatalf("user SetDoing = %+v, %v", it.Doing, err)
 	}
 	if _, err := s.SetDoing(2, "", false, nil, d(""), now); err != nil {

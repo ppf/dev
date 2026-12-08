@@ -507,10 +507,16 @@ func span(d time.Duration) string {
 	return inbox.Span(d)
 }
 
-// statusText is statusText, or what a Waiting card's planned wait says: "until 16:30 · Codex limit resets".
+// statusText is statusText, or what a Waiting card's planned wait or a Working card's progress says.
 func (m Model) statusText(t tile, sec section) string {
 	if sec == waitingSection && t.sess.Wait.Held() {
 		return t.sess.Wait.Text(m.clk.Now())
+	}
+	if sec == workingSection && t.sess.Progress != nil {
+		fallback := strings.Join(strings.Fields(cmp.Or(t.tail.ToolDescription, t.tail.Tool)), " ")
+		if s := t.sess.Progress.Short(fallback, m.clk.Now()); s != "" {
+			return s
+		}
 	}
 	return statusText(t, sec)
 }

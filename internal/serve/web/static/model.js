@@ -247,3 +247,42 @@ function sectionLabel(p) {
   }
   return ['', p];
 }
+
+// PROGRESS_STALE mirrors progress.StaleAfter (10 min): after that, now falls back to the worker's last tool call.
+const PROGRESS_STALE = 600;
+
+// progressOf returns structured progress for card/sheet rendering, or null when none.
+function progressOf(it, now = Date.now()) {
+  const p = it.progress;
+  if (!p) return null;
+  const stale = !!p.at && (now / 1000 - p.at) >= PROGRESS_STALE;
+  const of = p.of && p.of.length === 2 && p.of[1] > 0 ? p.of : null;
+  const pct = of ? Math.round(100 * Math.min(of[0], of[1]) / of[1]) : null;
+  const nowText = (stale && it.now) ? it.now : (p.now || it.now || '');
+  return {
+    done: p.done || [],
+    now: nowText,
+    next: p.next || [],
+    count: p.count || '',
+    of,
+    pct,
+    at: p.at || 0,
+    stale,
+  };
+}
+
+// topicsOf returns open and finished items on list linked to batch item id via from or updated_from.
+function topicsOf(list, id) {
+  const out = [];
+  for (const it of list?.items || []) {
+    if (it.id !== id && !it.done && (it.from === id || it.updated_from === id)) {
+      out.push({ it, done: false, updated: it.updated_from === id });
+    }
+  }
+  for (const it of list?.finished || []) {
+    if (it.id !== id && (it.from === id || it.updated_from === id)) {
+      out.push({ it, done: true, updated: it.updated_from === id });
+    }
+  }
+  return out;
+}
