@@ -32,7 +32,8 @@ func newTodoShowCmd(boss *string) *cobra.Command {
 		Short: "Show item n of a dev boss's list in a popup, as the user: answer it, tick, start, mark it in progress, reopen it, open its link, go to its boss or worker",
 		Long: `Show item n on the list of dev boss session <boss> in a tmux popup sized to it, centred on the client: its text,
 context, options or actions, status, link and list. An ask is answered with 1-9, j/k and ⏎, or m in your own words
-(as dev todo answer); your own item is started (s, as dev todo start) or ticked (d, as dev todo done), your own To do
+(as dev todo answer); a hand-on ask shows its whole brief, scrolled with space, pgdn and pgup, and takes "Hand it on"
+once its end was on screen; your own item is started (s, as dev todo start) or ticked (d, as dev todo done), your own To do
 card marked in progress with a line of what you do now (i, as dev todo doing; esc cancels) or, with a doing line,
 stopped (i again), your own ticked one reopened (r, as dev todo reopen), or, decided for you, overruled with one of
 the other options by its number (as dev todo overrule); o opens
@@ -40,7 +41,7 @@ its link, w goes to the worker it's on, g to its boss; esc closes. The boards' a
 Item n is the open one, else the newest ticked in the last day, as Done shows it. --question refuses it unless item n
 still reads that text (item numbers restart once a list empties). --print prints it instead, no popup, as it does when
 stdin or stdout isn't a terminal and --client is not given: its line as
-dev todo has it (number, mark, text, on whom when not you, answer), an open one's context and details, as the manager
+dev todo has it (number, mark, text, on whom when not you, answer), an open one's context, details and hand-on brief, as the manager
 checks one item, or a worker reads one on its boss's list (it changes nothing there).`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 2 {
@@ -84,7 +85,7 @@ checks one item, or a worker reads one on its boss's list (it changes nothing th
 			if os.Getenv(showGuard) == "" {
 				return showPopup(c, client, m, name, id, it.Text)
 			}
-			p, err := tea.NewProgram(showModel{m: m}, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+			p, err := runTodoView(showModel{m: m})
 			if err != nil {
 				return err
 			}
@@ -106,11 +107,11 @@ checks one item, or a worker reads one on its boss's list (it changes nothing th
 func showPrints(clientGiven bool) bool { return !clientGiven && !hasTerminal() }
 
 // printShown prints it at now as dev todo show --print does: its line (todoLine, with boss closed), an open one's
-// context and details, indented.
+// context, details and hand-on brief, indented.
 func printShown(out io.Writer, it todo.Shown, closed bool, now time.Time) {
 	line := todoLine(it, now)
 	if closed {
-		// Its boss can't take an answer: dev todo answer refuses one
+		// An answer waits for its next start
 		line += "\tboss closed"
 	}
 	fmt.Fprintln(out, line)
@@ -123,6 +124,17 @@ func printShown(out io.Writer, it todo.Shown, closed bool, now time.Time) {
 		for _, l := range strings.Split(it.Details, "\n") {
 			fmt.Fprintln(out, strings.TrimRight("    "+l, " "))
 		}
+	}
+	if it.HandOn != nil && !it.Done {
+		printBrief(out, it.HandOn)
+	}
+}
+
+// printBrief prints the whole brief a hand-on ask sends, indented.
+func printBrief(out io.Writer, h *todo.HandOnSpec) {
+	fmt.Fprintf(out, "    brief to %s (revision %d):\n", h.TargetBoss, cmp.Or(h.Revision, 1))
+	for _, l := range strings.Split(h.Shown(), "\n") {
+		fmt.Fprintln(out, strings.TrimRight("    | "+l, " "))
 	}
 }
 
@@ -165,7 +177,13 @@ func showItem(c *tmux.Client, stderr io.Writer, name string, id int, question st
 // browser, and a switch of client.
 func showActions(c *tmux.Client, client string) itemview.Actions {
 	return itemview.Actions{
-		Answer:   sidebar.AnswerNeed,
+		Answer: sidebar.AnswerNeed,
+		HandOn: func(boss string, id int, question, answer string, expect todo.HandOnExpect) (string, error) {
+			return sidebar.AnswerHandOn(boss, id, question, answer, expect.Revision, expect.BriefSHA256, expect.Options)
+		},
+		Reload: func(boss string, id int) (itemview.Item, error) {
+			return showItem(c, io.Discard, boss, id, "")
+		},
 		Tick:     sidebar.TickNeed(sidebar.WhereBoard),
 		Start:    sidebar.StartNeed,
 		Reopen:   sidebar.ReopenNeed,
@@ -183,6 +201,16 @@ func showActions(c *tmux.Client, client string) itemview.Actions {
 			return err
 		},
 	}
+}
+
+func runTodoView(m tea.Model) (tea.Model, error) {
+	var p *tea.Program
+	out := itemview.FrameOutput{File: os.Stdout, Drawn: func(msg tea.Msg) {
+		// The renderer holds its lock while writing. Let the event loop receive after the write returns.
+		go p.Send(msg)
+	}}
+	p = tea.NewProgram(m, tea.WithOutput(out), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	return p.Run()
 }
 
 // showPopup re-runs dev todo show for item id in a borderless popup on client (the view draws its own), as wide and
@@ -232,6 +260,7 @@ func (s showModel) Init() tea.Cmd { return nil }
 func (s showModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if size, ok := msg.(tea.WindowSizeMsg); ok {
 		s.w, s.h = size.Width, size.Height
+		s.m = s.m.Resize(s.w, s.h)
 		return s, nil
 	}
 	var cmd tea.Cmd

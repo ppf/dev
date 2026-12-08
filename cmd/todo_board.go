@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/kanban"
@@ -63,7 +62,7 @@ sidebar's TO DO open it with b.`,
 				whose = args[0] + " and its workers"
 			}
 			m := kanban.New(whose, func() kanban.Loaded { return kanbanLists(c, args) }, showActions(c, client))
-			_, err := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
+			_, err := runTodoView(m)
 			return err
 		},
 	}

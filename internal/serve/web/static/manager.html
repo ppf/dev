@@ -83,10 +83,15 @@
     </header>
 
     <details id="limits" class="limits" hidden>
-      <summary><span class="sr-only">Left of the usage limits: </span><span id="limits-line" class="limits-line"></span></summary>
-      <table class="limits-table">
-        <thead><tr><th scope="col"><span class="sr-only">Pool</span></th><th scope="col">5 hours</th><th scope="col">Week</th></tr></thead>
-        <tbody id="limits-rows"></tbody>
+      <summary>
+        <span class="limits-closed sr-only">Left of the usage limits: </span>
+        <span id="limits-line" class="limits-closed limits-line"></span>
+        <span class="limits-head"><b>Limits</b><span id="limits-read"></span></span>
+        <svg class="limits-chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
+      </summary>
+      <table id="limits-table" class="limits-table" role="table" aria-label="Left of the usage limits">
+        <thead role="rowgroup"><tr role="row"><th role="columnheader"><span class="sr-only">Pool</span></th><th role="columnheader">5 hours</th><th role="columnheader">Week</th></tr></thead>
+        <tbody id="limits-rows" role="rowgroup"></tbody>
       </table>
     </details>
 

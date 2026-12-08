@@ -39,7 +39,7 @@ const Command = "command"
 // Screenshot is a KindWork send on a picture-only message, recorded separately.
 const Screenshot = "screenshot"
 
-// The outcomes of the manager's hand-on question that send nothing, seen in its AskUserQuestion pick.
+// The outcomes of the manager's hand-on question that send nothing, seen in its AskUserQuestion pick or a hand-on card's answer.
 const (
 	Dropped   = "dropped"   // the user picked DropIt
 	Corrected = "corrected" // the user typed under Other or picked another option

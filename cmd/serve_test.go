@@ -1146,7 +1146,7 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", &todo.HandOnExpect{Revision: 1, BriefSHA256: "wrong"}, nil); !errors.Is(err, todo.ErrHandOnSnapshot) {
 		t.Fatalf("answerPageWith #2 wrong sha = %v, want ErrHandOnSnapshot", err)
 	}
-	// No approval to issue: the ask is open again
+	// No approval to issue: the answer is refused and the card stays open.
 	dir, err := config.StateDir()
 	if err != nil {
 		t.Fatal(err)
@@ -1155,8 +1155,17 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	if err := errors.Join(os.MkdirAll(filepath.Dir(approvals), 0o700), os.WriteFile(approvals, []byte("{"), 0o600)); err != nil {
 		t.Fatal(err)
 	}
-	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err == nil || !strings.Contains(err.Error(), "#2 not answered, it is open again: issuing its hand-on approval: ") {
+	if err := answerPageWith(c, sidebar.Manager, 2, "Hand on to boss-dev? Sound.\n\nShip M2b release", "Hand it on", "", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err == nil || !strings.Contains(err.Error(), "issuing hand-on approval for #2: ") {
 		t.Fatalf("answerPageWith #2 with no approval to issue = %v", err)
+	}
+	list, err := s.Read(now.Add(2 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(list.Items, func(item todo.Shown) bool {
+		return item.ID == 2 && !item.Done && item.HandOn != nil && item.HandOn.ApprovalID == ""
+	}) {
+		t.Fatal("card changed after approval issuance failed")
 	}
 	if err := os.Remove(approvals); err != nil {
 		t.Fatal(err)
@@ -1201,6 +1210,24 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	}
 	if appr.TargetBoss != "boss-dev" {
 		t.Errorf("claimed approval target = %q", appr.TargetBoss)
+	}
+
+	// Dropped or corrected on the page, a card counts as a pick in the manager's dialog does; handed on, when it is sent
+	for i, answer := range []string{"Drop it", "only for main"} {
+		live = true
+		question := "Hand on again? " + answer
+		id, err := s.Add(todo.Item{Text: question, Options: []string{"Hand it on", "Drop it"}, HandOn: &todo.HandOnSpec{TargetBoss: "boss-dev", Brief: brief, BriefSHA256: inbox.ExactSum(brief), Revision: 1}}, now.Add(time.Duration(i+2)*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = false
+		if err := answerPageWith(c, sidebar.Manager, id, question, answer, "", &todo.HandOnExpect{Revision: 1, BriefSHA256: inbox.ExactSum(brief)}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counted, err := store.List()
+	if err != nil || len(counted) != 2 || counted[0].Kind != inbox.Corrected || counted[1].Kind != inbox.Dropped {
+		t.Errorf("handoffs = %+v (%v), want one corrected, one dropped, newest first", counted, err)
 	}
 }
 

@@ -74,7 +74,7 @@ func TestTodoAnswerViaManager(t *testing.T) {
 	refused("before any prompt", claude(pane["manager"]), "hasn't prompted the manager yet")
 	prompt("what's waiting?")
 	// Only a pick answers an item: a typed message can't be tied to one
-	refused("a typed message, no pick", claude(pane["manager"]), "a typed message, not a pick: ask the item as a one-click question")
+	refused("a typed message, no pick", claude(pane["manager"]), "a typed message, not a pick: the item's card stays open")
 	ask("boss-a #1: Merge #148?", `,"answers":{"boss-a #1: Merge #148?":"Merge"}`)
 	time.Sleep(1100 * time.Millisecond)
 	if _, stderr, err := dev(claude(pane["boss-a"]), "", "todo", "ask", "Merge #148?", "--option", "Merge (Recommended)", "--option", "Wait"); err != nil {
@@ -199,7 +199,7 @@ func TestTodoAnswerViaManager(t *testing.T) {
 	s.T("kill-session", "-t", "=boss-a")
 	pending := filepath.Join(state, "dev", "inbox", "pending-boss-a-"+config.ServerKey(s.T("display", "-p", "#{socket_path}"))+".json")
 	writeFile(t, pending, "{")
-	if _, stderr, err := answer("4", "Now", "Release?"); err == nil || !strings.Contains(stderr, "#4 not answered, it is open again, ask the user again: ") {
+	if _, stderr, err := answer("4", "Now", "Release?"); err == nil || !strings.Contains(stderr, "#4 not answered, it is open again, its card waits for the user: ") {
 		t.Errorf("❌ an answer that can't be kept: %v %q", err, stderr)
 	}
 	if err := os.Remove(pending); err != nil {

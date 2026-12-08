@@ -1176,3 +1176,37 @@ func TestCountNeedYouOnce(t *testing.T) {
 		t.Errorf("unknown column's group %d", g)
 	}
 }
+
+// 1-9 on an open row answer a closed boss's ask too; on a hand-on ask, closed or not, they open its popup.
+func TestNeedsAnswerClosedAndHandOn(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		for _, handOn := range []bool{false, true} {
+			var calls, opened []answerCall
+			m := needsModel(&calls)
+			m.snap.sessions = nil
+			it := NeedItem{ID: 3, Text: "Ship it?", Options: []string{"Hand it on", "Drop it"}, Status: StatusDecide, Column: ColumnTodo, Assignee: you, NeedsYou: true}
+			if handOn {
+				it.HandOn = &struct{}{}
+			}
+			m.needs = []NeedList{{Boss: "boss-kite", Closed: closed, Items: []NeedItem{it}}}
+			m.openItem = func(_, boss string, id int, text string) error {
+				opened = append(opened, answerCall{boss, id, text, ""})
+				return nil
+			}
+			m, _ = key(m, "n")
+			m, _ = key(m, "enter")
+			m, cmd := key(m, "1")
+			if cmd == nil {
+				t.Fatalf("closed %v, hand-on %v: 1 did nothing", closed, handOn)
+			}
+			cmd()
+			wantCalls, wantOpened := []answerCall{{"boss-kite", 3, "Ship it?", "Hand it on"}}, []answerCall(nil)
+			if handOn {
+				wantCalls, wantOpened = nil, []answerCall{{"boss-kite", 3, "Ship it?", ""}}
+			}
+			if !slices.Equal(calls, wantCalls) || !slices.Equal(opened, wantOpened) || m.answering == handOn {
+				t.Errorf("closed %v, hand-on %v: answered %v opened %v answering %v", closed, handOn, calls, opened, m.answering)
+			}
+		}
+	}
+}

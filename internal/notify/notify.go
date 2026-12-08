@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -28,13 +27,13 @@ const OptNotifiedSince = "@dev_notify_since"
 // @agent_since with the dialog still open, and a newer decision has its own timer.
 const OptHeld = "@dev_notify_held"
 
-// AnswerLimit is how long a held back prompt or failure waits for the boss above before its own session notifies.
+// AnswerLimit is how long a held back prompt or failure, or a new card, waits for the boss above before its own session notifies.
 const AnswerLimit = 3 * time.Minute
 
 // UnansweredCmd is the hidden dev command a held back notification's timer runs.
 const UnansweredCmd = "notify-unanswered"
 
-// ErrInView is a fallback notification not sent as the user looks at its pane: it is due once they look away.
+// ErrInView is a fallback or card notification not sent as the user looks at its pane: it is due once they look away.
 var ErrInView = errors.New("notify: the pane is in view")
 
 // Held is a notification held back for the boss above, as its timer gives it back.
@@ -55,11 +54,13 @@ type event struct {
 	ToolInput json.RawMessage `json:"tool_input"`
 }
 
-// note is a notification's text, without its title (the session name).
+// note is a notification's text; Title and Group, when empty, are the session's name and the pane.
 type note struct {
 	Subtitle string
 	Message  string
 	Sound    bool
+	Title    string
+	Group    string
 }
 
 const maxText = 100
@@ -108,6 +109,17 @@ type paneView struct {
 	ServerPID    string `tmux:"pid"`
 	Prompts      string `tmux:"@agent_prompts"`
 	Conversation string `tmux:"@agent_session"`
+}
+
+// off reports @dev_notify off; another value than on or off is an error.
+func (p paneView) off() (bool, error) {
+	switch p.Notify {
+	case "", "on":
+		return false, nil
+	case "off":
+		return true, nil
+	}
+	return false, fmt.Errorf("notify: @dev_notify is %q, want on or off", p.Notify)
 }
 
 type parentPane struct {
@@ -211,12 +223,8 @@ func Later(c *tmux.Client, h Held, d time.Duration, bundleID string) error {
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
-	job := tmux.ShellJoin("PATH="+os.Getenv("PATH"), "__CFBundleIdentifier="+bundleID, exe, UnansweredCmd,
+	return runLater(c, h.Pane, d, "PATH="+os.Getenv("PATH"), "__CFBundleIdentifier="+bundleID, exe, UnansweredCmd,
 		"--prompts="+h.Prompts, "--session="+h.Session, "--failed="+h.Failed, h.Pane, h.Since)
-	// run-shell expands formats, and would open the job's output over the pane
-	_, err = c.Run("run-shell", "-b", "-d", strconv.Itoa(int(d/time.Second)), "-t", h.Pane,
-		"env TMUX=#{q:socket_path},#{pid},0 "+strings.ReplaceAll(job, "#", "##")+" >/dev/null 2>&1 || :")
-	return err
 }
 
 // Run notifies for the Claude, Codex or agy hook event in input; bundleID is the click's fallback for @dev_notify_activate.
@@ -322,12 +330,8 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 		return nil, "", false, err
 	}
 	p := panes[0]
-	switch p.Notify {
-	case "", "on":
-	case "off":
-		return nil, "", false, nil
-	default:
-		return nil, "", false, fmt.Errorf("notify: @dev_notify is %q, want on or off", p.Notify)
+	if off, err := p.off(); off || err != nil {
+		return nil, "", false, err
 	}
 	// Held before the view check: the user may look away from an open prompt
 	if held != nil && held(p) {
@@ -339,7 +343,7 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 		}
 		return nil, "", false, nil
 	}
-	args = []string{"-title", clean(p.Session), "-subtitle", n.Subtitle, "-message", n.Message, "-group", "dev-" + p.ServerPID + "-" + pane,
+	args = []string{"-title", clean(cmp.Or(n.Title, p.Session)), "-subtitle", n.Subtitle, "-message", n.Message, "-group", "dev-" + p.ServerPID + "-" + cmp.Or(n.Group, pane),
 		"-execute", tmux.ShellJoin(tmuxBin, "-S", p.Socket, "switch-client", "-t", pane)}
 	if app := cmp.Or(p.Activate, bundleID); app != "" {
 		args = append(args, "-activate", app)

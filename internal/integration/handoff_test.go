@@ -250,7 +250,7 @@ func TestManagerHandOnGate(t *testing.T) {
 		return strings.Contains(string(log), "Odśwież cache CI")
 	})
 	say("human", "typed", "a może zrobimy cache CI?")
-	refused("an idea asked as a command", "holds a question, not a plain command: ask with the hand-on question", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrobimy cache CI", "Zrobimy cache CI.")
+	refused("an idea asked as a command", "holds a question, not a plain command: put up a hand-on card", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrobimy cache CI", "Zrobimy cache CI.")
 	say("human", "typed", "czy to głupi pomysł? zrób PR z cache CI")
 	refused("a command beside a question", "holds a question, not a plain command", "agent", "prompt", "boss-a", "--kind", "work", "--command", "zrób PR z cache CI", cbrief)
 	say("human", "typed", "zrób PR z cache CI")

@@ -806,7 +806,7 @@ func TestPromptSettleRule(t *testing.T) {
 			"The first brief you hand a boss (not a follow-up) says, in place of a worker's",
 			"Settle, don't ask, a boss's ask that is cheap, reversible and inside what the user already agreed (a picked contract, an earlier pick, a standing rule), when you see no trade-off the boss missed: `dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager`, plus --why '<one line>' when its boss didn't mark it obvious (\"obvious: <why>\" in dev todo --all). " + lists,
 			`Say each in your reply to the user in one line: "<boss> #<n>: took <option> over <other>; overrule on the board".`,
-			"dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on question; permission prompts and dialogs, and the hand-on gate, stay as they are.",
+			"dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are.",
 			"dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 		}},
 	} {
@@ -863,32 +863,27 @@ func TestPromptAskRules(t *testing.T) {
 			"after a pick to send it, nothing is sent, pasted or relayed to a worker in that turn: run sleep 60 in the background, end the turn, then send (or prompt its worker) once later notes and the user's words hold nothing against it.",
 			"never write a current time by hand there; other clock times (briefs, records) come from date, never estimated (a past event: its source)", "you send every open boss dev agent message <boss> --fyi with them (a worker can't)", "done-when includes gh release view v<X> (or its host's release page)",
 			"Each brief carries the standing rules, items already on your list it touches, shared hot files, the build or test recipe and where results go (never a tracked file)"}},
-		{"managerPrompt", managerPrompt, []string{bossBriefAsk, "to them yourself with AskUserQuestion", "Up to 4 asks per call, in order, one per question (2 while any boss or its workers work: relay notes first)",
-			"only independent ones (no pick changes another's options or whether it is needed; else one per call)",
-			"a hand-on question stays alone in its call, as does an item offering \"Hand it on\"", "Relay every pick of a call before the next call",
-			"Right before the dialog mark every item it asks:",
-			"right before each call with `dev todo show --print <boss> <n> --question \"<item text>\"` (one call; refused when gone or reading otherwise) and leave it out when ☑ (closed: answered or withdrawn), boss's own or boss closed", `name the item's number, mark and who it waits on as dev had them when the note went, "#<n> ☐ on you: …": relay a waits on you as written, its state as of then, re-checked before you ask it; an ask answered drops its question`, "--question \"<item text>\" --via manager", "one left unanswered, or \"Leave it open\", leaves the item open",
+		{"managerPrompt", managerPrompt, []string{bossBriefAsk,
+			`name the item's number, mark and who it waits on as dev had them when the note went, "#<n> ☐ on you: …": name a waits on you as written, its state as of then; an ask answered is settled, its boss has the answer`, "--question \"<item text>\" --via manager",
 			"on start and after a /clear, read `dev todo --all` and dev agent list before acting",
-			"the dev todo show --print check right before each question prints them",
-			"Each question starts \"<project> #<n>: \" and holds the item text word for word", "each option's detail (after \" | \") in its description", `the item's context as "- " lines`,
-			"Plain to do items (not asks) aren't questions", "only the user's own pick (typed under Other too) answers it", "a message they typed here answers no item",
-			"their latest pick also with typed messages after it (relay it, don't ask again; words that withdraw or change it need a fresh pick)", "dev refuses any other Claude's keys until it is answered", "with --kind work (their latest pick counts also with typed messages after it; words that withdraw or change it mean ask again)",
-			"answer a permission prompt or dialog without the user's pick", "do anything destructive",
+			"Plain to do items (not asks) aren't questions",
+			"dev refuses any other Claude's keys until it is answered",
+			"a recommended option you chose or a suggestion text: only the user answers it, on its card", "answer a permission prompt or dialog without the user's pick", "do anything destructive",
 			"project research and project decisions stay with that project's boss", "answer with dev agent message manager",
 			"for you the source is the boss", `is not opened again`, "plus \"contract first\"; don't scope it yourself", "Checks a plugin or hook asks for: run those that read only dev's own state",
-			"Before handing on the user's own new idea or request", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, ask the hand-on question", "Ask it only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste", "holding the assessment and the brief you would send",
-			"one AskUserQuestion of your own", "Drop it or skipped, it isn't handed on", "you decide nothing for a project but the asks you settle (below)", "when you see no trade-off the boss missed", "dev todo answer <boss> <n> \"<recommended option>\" --recommended --question", "you decide yourself and report in one line",
+			"Before handing on the user's own new idea or request", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card", "Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste",
+			"you decide nothing for a project but the asks you settle (below)", "when you see no trade-off the boss missed", "dev todo answer <boss> <n> \"<recommended option>\" --recommended --question", "you decide yourself and report in one line",
 			"follows your assessment of that very work in your previous reply and names or plainly answers it (\"Tak ruszaj\" to \"start it today?\")",
-			"--kind work --go '<their words, quoted>'", "words about something else, a conditional or a question are no go: ask with the hand-on question",
-			"refused without that pick, a typed go or a plain command", "(not a pick, an answer, a dev command or a plain command)",
+			"--kind work --go '<their words, quoted>'", "Words about something else, a conditional or a question are no go: put up a hand-on card",
+			"refused without an approval, a typed go or a plain command", "(not a pick, an answer, a dev command or a plain command)",
 			"A plain command goes at once: the user's latest typed message plainly tells you to do project work, you have no objection and it makes no list item clash or go stale: hand it on in that turn, no question",
 			"--kind work --command '<their words>' (brief: their words verbatim, nothing added)",
 			"Handed on to boss-<project> as you said (\"<their words>\"); no objection.",
 			"dev checks as for --go, plus no \"?\".",
 			"At once: \"start nocworx morning routine\", \"zrób PR z poprawką testu\", \"dodaj do listy boss-dev: X\"; a short order too, \"Musimy kontynuować wszystkie prace.\": one --command per boss it names",
-			"Asked: \"a może dodamy X\", \"jeśli CI przejdzie, wydaj\", \"czy to głupi pomysł?\", objections, additions; unsure: ask.",
-			"you decide nothing for a project", "text typed under Other is a correction: revise and ask again", "Not gated: relaying the user's pick on an item", "your own easy decisions (simple or obvious; new work never is one)", "the brief you would send (the assessment and its cons in it)", "send-keys that worker directly", "your own task --on boss (the word itself", "one a person owes --waiting-for <who>",
-			"brief's first line stands word for word on a line of its own", "or dev agent message --kind question", `reads "per boss-<project>" or "per <list> at HH:MM", the time from date run in that turn, never your guess (also a time stamped on what the user said, in a brief or note)`, "prompt, message or reply you send a boss carries --kind: work (new work, refused without that pick, a typed go or a plain command), question", "dev agent handoffs", "run dev agent skill dev-agents-manager (your section of the dev-agents skill",
+			"Not at once: \"a może dodamy X\", \"jeśli CI przejdzie, wydaj\", \"czy to głupi pomysł?\", objections, additions; unsure: a hand-on card.",
+			"you decide nothing for a project", "your own easy decisions (simple or obvious; new work never is one)", "the brief you would send (the assessment and its cons in it)", "send-keys that worker directly", "your own task --on boss (the word itself", "one a person owes --waiting-for <who>",
+			"or dev agent message --kind question", `reads "per boss-<project>" or "per <list> at HH:MM", the time from date run in that turn, never your guess (also a time stamped on what the user said, in a brief or note)`, "prompt, message or reply you send a boss carries --kind: work (new work, refused without an approval, a typed go or a plain command), question", "dev agent handoffs", "run dev agent skill dev-agents-manager (your section of the dev-agents skill",
 			"With an advisor tool in your session, call your advisor only before you assess the user's new idea or request", "before you show the user a text meant for other people, and when you are unsure", "when a boss's report contradicts what its list or dev's state shows", "before you show the user a text meant for other people", "when you are unsure whether something is yours to settle or the user's", "never on closing or clearing a boss, a plain command handed on, relays, state polls or list updates", `A subagent prompt you write says "Do not call the advisor."`, "A plain hand-on needs no /claude-api skill.", "start that reply with [advisor]", "When the user points out an error of yours or a relay you got wrong", "~/.local/state/dev/design/trial/tally.log", "manager user-caught <what>", "manager bad-relay <what>", "No advisor tool: skip this",
 			`after a compaction, read the re-injected list and notes before answering, and first do what its "[dev] Owed from before the compaction" lines name`}},
 	} {
@@ -1112,7 +1107,6 @@ func TestPromptSessionRules(t *testing.T) {
 	closeRule2 := ": refused when the boss worked since or its close would lose something) and report it in one line; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, with "
 	manager := []string{
 		"send anything outside dev (a send to people waits for the user's explicit send)",
-		"A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, the line under its question's first \"earlier pick: <pick>\", and relay the new pick.",
 		"sent back with",
 		"or on your own when it has an open item whose text names today and you did not close that boss today (say so in one line; none: only when asked)",
 		closeNote, closeRule, closeRule2,
@@ -1125,7 +1119,6 @@ func TestPromptSessionRules(t *testing.T) {
 	}
 	skillManager := []string{
 		"a send to people waits for the user's explicit send",
-		"A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more, the line under its question's first `earlier pick: <pick>`, and relay the new pick.",
 		"a short order too, \"Musimy kontynuować wszystkie prace.\": one `--command` per boss it names",
 		"sent back with",
 		"or on your own when it has an open item whose text names today and you did not close that boss today (say so in one line; none: only when asked)",
@@ -1182,17 +1175,20 @@ func TestSharedRules(t *testing.T) {
 		`Never keep an idle worker for a possible follow-up`,
 	}
 	manager := []string{
+		cardRule,
+		relayRule,
+		`The card: write the brief you would send (the assessment and its cons in it) to a new file, named by its full path, then dev todo ask 'Hand on to boss-<project>: <what>?' --hand-on boss-<project> --brief-file <file> --context <file> (dev adds "Hand it on" / "Drop it"), name it in one line and go on. On its "you answered #<n>" note with Hand it on [approval:<id> …], send that file unchanged: dev agent prompt boss-<project> --kind work --approval <id> < <file> (not when that work already went; words they typed since withdraw or change it: a new card); Drop it: it isn't handed on, say so; their own words are a correction: revise, a new card (one still open: --replaces <n>).`,
+		`Close its open card (dev todo done <n>) only after the send reaches the boss. A refused send leaves it open.`,
+		`A prompt the user sent from the /manager web page carries via page and is refused for --go and --command: work it names always gets a hand-on card.`,
 		`every line of yours (an addition, "contract first", context, anything they didn't say) goes below them under its own heading`,
 		`On every --kind work send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no "no conflict" line of your own`,
-		`For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers; an idea already clear on scope, what and where may skip the questions. Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, ask the hand-on question. Ask it only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste; the user's own request with none of these goes on without it, as a plain command (below).`,
+		`For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers; an idea already clear on scope, what and where may skip the questions. Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card. Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste; the user's own request with none of these goes on without it, as a plain command (below).`,
 		`A typed go counts too: when the user's latest message, typed by them, follows your assessment of that very work in your previous reply and names or plainly answers it ("Tak ruszaj" to "start it today?")`,
-		`Not gated: relaying the user's pick on an item, a question to a boss about state or a fact (starts no work), your own easy decisions (simple or obvious; new work never is one), the user's dev commands ("start boss X").`,
+		`Not gated: a question to a boss about state or a fact (starts no work), your own easy decisions (simple or obvious; new work never is one), the user's dev commands ("start boss X").`,
 		`On a "may be closed" note, close that boss yourself with the command it names (dev agent close boss-<project> --if-free <stretch>: refused when the boss worked since or its close would lose something) and report it in one line; never force a refusal (say why in one line).`,
-		`dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on question; permission prompts and dialogs, and the hand-on gate, stay as they are. dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.`,
-		`A pick dev refuses because its boss changed the item since you asked it stays on the item as its earlier pick: ask the item once more`,
+		`dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are. dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.`,
 		`Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste. Yours to settle, beyond the Settle line, each reported in one line: a boss's ask to merge a docs-only PR (every file docs, as its ask names them) in the user's own repo, never a team's (nocworx or another employer's); a boss's ask to merge a ppf/dev PR once its reviews are clean and its CI is green, by the evidence its ask or worker's note names (none named: ask the boss, not the user); a boss's ask to retry a dev release's install or reload the panels after it; and cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with dev agent close <worker> --boss boss-<project> (dev refuses uncommitted changes or commits in no PR: leave those to its boss).`,
-		`The same reminder reaches the user once: a "waits on you" you relayed and that is still open isn't relayed again, only when its words change.`,
-		`"Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" in the pick. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. Your own questions go on your list (dev todo ask --boss manager), not into a blocking popup, whenever your inbox holds items, in the user's language; a hand-on question is no list item (it opens its dialog once the inbox is drained); a question unanswered 10 minutes is not asked again: it stays on the list.`,
+		`"Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" on its card. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent.`,
 		`don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs).`,
 		`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself.`,
 		`(you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered.`,
@@ -1227,6 +1223,41 @@ func TestSharedRules(t *testing.T) {
 			if strings.Contains(plain(text), gone) {
 				t.Errorf("%s still carries the worker rule %q", name, gone)
 			}
+		}
+	}
+}
+
+// Prompt file and skill section alike: the only dialog is a relayed one, starting with the prefix dev todo tally counts.
+func TestManagerAsksThroughCards(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := writePrompt(Manager, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	managerPart, err := skill.Text("dev-agents-manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := strings.NewReplacer("**", "", "`", "")
+	for name, text := range map[string]string{"the manager's start prompt": string(prompt), "skill manager section": managerPart} {
+		text = plain.Replace(text)
+		for _, want := range []string{cardRule, relayRule, `with "Permission: `, "--hand-on boss-<project> --brief-file <file>", "--kind work --approval <id> < <file>"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("❌ %s: missing %q", name, want)
+			}
+		}
+		for _, old := range []string{"hand-on question", "dev todo asking", "under Other", "AskUserQuestion of your own", "yourself with AskUserQuestion", "once, with AskUserQuestion", "opens its dialog", "Leave it open", "asks per call", "pick of a call", "ask the item once more"} {
+			if strings.Contains(text, old) {
+				t.Errorf("❌ %s: still has %q", name, old)
+			}
+		}
+		// bossBriefAsk, quoted in the prompt, names it for the boss
+		if n := strings.Count(strings.ReplaceAll(text, bossBriefAsk, ""), "AskUserQuestion"); n != 2 {
+			t.Errorf("❌ %s: names AskUserQuestion %d times, want 2: the card rule and the relay", name, n)
 		}
 	}
 }

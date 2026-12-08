@@ -100,7 +100,7 @@ type Item struct {
 	Dropped   []string    `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
 	WasAsked  []int64     `json:"was_asked,omitempty"`  // when each question in Was was put, 0 (or none) from an older dev
 	Was       []string    `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
-	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed: ask it again, showing it
+	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed
 	Obvious   string      `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
 	Decided   *Decided    `json:"decided,omitempty"`    // an ask settled for the user with its recommended option (Settle, Decide)
 	Ends      string      `json:"ends,omitempty"`       // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)
@@ -121,6 +121,32 @@ type HandOnSpec struct {
 	BriefSHA256 string `json:"brief_sha256"`
 	Revision    int    `json:"revision"`
 	ApprovalID  string `json:"approval_id,omitempty"`
+}
+
+// Shown is the brief for a terminal: characters that would act on it or hide text stand as their code.
+func (h HandOnSpec) Shown() string {
+	var b strings.Builder
+	var prev, next rune
+	joins := false // prev is an emoji, or its colour
+	brief := []rune(h.Brief)
+	for i, r := range brief {
+		if next = 0; i+1 < len(brief) {
+			next = brief[i+1]
+		}
+		// The joiner of two emoji, an emoji's colour and a keycap's hide nothing
+		colour := r == '\ufe0f' && (unicode.Is(unicode.So, prev) || prev > unicode.MaxASCII && unicode.Is(unicode.Sm, prev) || strings.ContainsRune("‼⁉ℹ", prev))
+		keycap := r == '\ufe0f' && next == '\u20e3' && strings.ContainsRune("0123456789#*", prev)
+		emoji := colour || keycap || r == '\u200d' && joins && unicode.Is(unicode.So, next)
+		switch {
+		case r != '\n' && !emoji && (r == '\u2800' || unicode.IsControl(r) ||
+			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)):
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		default:
+			b.WriteRune(r)
+		}
+		prev, joins = r, colour || unicode.Is(unicode.So, r) || r >= 0x1f3fb && r <= 0x1f3ff
+	}
+	return b.String()
 }
 
 // Doing is what an item's doer said it does now, and since when, unix seconds.
@@ -258,7 +284,7 @@ type Rewritten struct {
 }
 
 func (r Rewritten) Error() string {
-	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: ask it again once, the line under its question's first \"earlier pick: %s\"", r.ID, r.Now, r.Asked, r.Pick, r.Pick)
+	return fmt.Sprintf("item %d changed while the user was asked: it reads %q now, not %q. Their pick %q isn't its answer; it's kept on the item as its earlier pick: its card stays open, tell the user it changed", r.ID, r.Now, r.Asked, r.Pick)
 }
 
 // NoFor is a replace's For that unlinks the ask from its item (dev todo ask --replaces <n> --for 0).
@@ -270,6 +296,8 @@ type WaitsOn struct {
 	Text    string   `json:"text"`
 	Options []string `json:"options"`
 	Choices []Choice `json:"choices"`
+	// HandOn is a hand-on ask's brief, for the terminal's item view: the page reads it from the ask itself
+	HandOn *HandOnSpec `json:"-"`
 }
 
 // MarkGone marks the open items whose Session isn't among workers, read only when one has a Session.
@@ -818,7 +846,7 @@ func (s Store) Read(now time.Time) (List, error) {
 			sh.Choices = append(sh.Choices, Split(o))
 		}
 		if a := f.askFor(it.ID); it.Done == 0 && len(it.Options) == 0 && a != nil {
-			sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options}
+			sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options, HandOn: a.HandOn}
 			for _, o := range a.Options {
 				sh.WaitsOn.Choices = append(sh.WaitsOn.Choices, Split(o))
 			}
@@ -1380,16 +1408,20 @@ func (s Store) Answer(id int, question, arg string, before int64, now time.Time)
 	return s.AnswerPick(id, question, arg, "", "", before, now)
 }
 
-// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected.
+// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected, and to the options shown
+// with it (nil: not checked, as from the page).
 type HandOnExpect struct {
 	Revision    int
 	BriefSHA256 string
+	Options     []string
 }
 
 // Hand-on approval errors returned under AnswerPickChecked's lock.
 var (
-	ErrHandOnScope    = errors.New("hand-on items require manager scope and snapshot verification")
+	ErrHandOnScope    = errors.New("a hand-on card is answered where its whole brief shows: the manager page (a device with the manager right), its popup (dev todo show) or dev todo answer in a shell (--hand-on-rev and --hand-on-sha only together)")
+	ErrHandOnRelay    = errors.New("a hand-on card isn't relayed: leave it open, the user answers it where its whole brief shows (the manager page, its popup, or dev todo answer in a shell) and the answer comes to its boss's inbox")
 	ErrHandOnSnapshot = errors.New("hand-on brief changed since shown; refresh and review before approving")
+	ErrHandOnOptions  = errors.New("the hand-on card's options changed since shown: look at it again")
 )
 
 // AnswerPick is Answer refusing an answer other than picked, the user's pick for it, when given; via is where (Item.Via).
@@ -1399,8 +1431,13 @@ func (s Store) AnswerPick(id int, question, arg, picked, via string, before int6
 
 // AnswerPickChecked is AnswerPick verifying optional HandOnExpect under the store lock.
 func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, before int64, expect *HandOnExpect, now time.Time) (Item, error) {
+	return s.AnswerPickWithApproval(id, question, arg, picked, via, before, expect, now, nil)
+}
+
+// AnswerPickWithApproval issues the hand-on approval while the list is locked. The issuer returns an empty id for other picks.
+func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string, before int64, expect *HandOnExpect, now time.Time, issue func(Item) (string, error)) (Item, error) {
 	var it Item
-	var unread error
+	var storageErr error
 	var rewritten *Rewritten
 	err := s.update(now, refusing(func(f *file) error {
 		if via == ViaManager {
@@ -1413,7 +1450,7 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			was, err := s.answeredItem(f, id, question, now)
 			switch {
 			case err != nil:
-				unread = err
+				storageErr = err
 				return err
 			case was == nil:
 				return fmt.Errorf("no open item %d", id)
@@ -1427,7 +1464,7 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			was, err := s.answeredItem(f, id, question, now)
 			switch {
 			case err != nil:
-				unread = err
+				storageErr = err
 				return err
 			case was != nil && (before == 0 || before <= was.Done):
 				return answeredAlready(*was, cmp.Or(picked, arg), before)
@@ -1449,10 +1486,16 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
 		case before != 0 && cmp.Or(p.Asked, p.Added) >= before:
 			return fmt.Errorf("item %d is newer than the user's latest prompt: the user hasn't seen it", id)
-		case p.HandOn != nil && via != ViaManager && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
+		case p.HandOn != nil && via == ViaManager:
+			return ErrHandOnRelay
+		case p.HandOn != nil && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
 			return ErrHandOnScope
+		case p.HandOn == nil && expect != nil && len(expect.Options) > 0:
+			return ErrHandOnSnapshot
 		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):
 			return ErrHandOnSnapshot
+		case p.HandOn != nil && expect.Options != nil && !slices.Equal(expect.Options, p.Options):
+			return ErrHandOnOptions
 		}
 		for _, a := range []string{arg, picked} {
 			if err := p.droppedPick(a); err != nil {
@@ -1474,6 +1517,14 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 		}
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via, p.Earlier = answer, via, nil
+		if p.HandOn != nil && issue != nil && !s.trial {
+			approvalID, err := issue(*p)
+			if err != nil {
+				storageErr = err
+				return err
+			}
+			p.HandOn.ApprovalID = approvalID
+		}
 		if via == ViaManager {
 			f.answerQuote = picked
 		}
@@ -1481,31 +1532,13 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 		it = *p
 		return nil
 	}))
-	if unread != nil {
-		// A failed read of the finished items is no refusal
-		return it, unread
+	if storageErr != nil {
+		return it, storageErr
 	}
 	if err == nil && rewritten != nil {
 		return it, Refused{*rewritten}
 	}
 	return it, err
-}
-
-// SetApprovalID records the issued hand-on approval id on answered item id (ignoring errors if already pruned).
-func (s Store) SetApprovalID(id int, approvalID string, now time.Time) error {
-	if approvalID == "" {
-		return nil
-	}
-	return s.update(now, func(f *file) error {
-		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id })
-		if i < 0 || f.Items[i].HandOn == nil {
-			return nil
-		}
-		h := *f.Items[i].HandOn
-		h.ApprovalID = approvalID
-		f.Items[i].HandOn = &h
-		return nil
-	})
 }
 
 // sawEarlier reports a pick made at before as one of an earlier question of it; one an older dev kept has no time and counts.

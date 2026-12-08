@@ -60,7 +60,7 @@ func TestCompactOwed(t *testing.T) {
 	})
 	owed := "[dev] Owed from before the compaction:\n" +
 		`- The user picked "Yes" on "dev #3: Ship v1 today?", not relayed yet: relay it with dev todo answer --via manager.` + "\n" +
-		`- boss-app #2 "Which DB?" is marked asked in manager now, with no pick since: re-check it (dev todo show --print) and ask it again with AskUserQuestion if still open.` + "\n"
+		`- boss-app #2 "Which DB?" is marked asked in manager now, with no pick since: its card is there: name it to the user if it is still open (dev todo show --print).` + "\n"
 	list, notes := strings.Index(got, "Your open to do list"), strings.Index(got, "CSV only (why: parser)")
 	if !strings.HasPrefix(got, owed) || list < 0 || notes < list || !strings.Contains(got, "1. Ship v1") {
 		t.Errorf("manager = %q, want the owed lines, then the list, then the notes", got)
@@ -99,7 +99,7 @@ func TestOwedLines(t *testing.T) {
 		{"hand-on corrected", []agent.Pick{{Question: hand, Answer: "JSON too", Labels: labels}}, false, "", `corrected the hand-on question "Hand on to boss-app: CSV export" with "JSON too"`},
 		{"dropped", []agent.Pick{{Question: hand, Answer: DropIt, Labels: labels}}, false, "", ""},
 		{"several", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes"}, {Question: "web #4: Tag?", Answer: "No"}}, false, "", `on "app #1: Ship?"` + ", not relayed yet: relay it with dev todo answer --via manager.\n" + `- The user picked "No" on "web #4: Tag?"`},
-		{"typed since", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes", Labels: []string{"Yes", LeaveOpen}}}, false, "no, wait", "- The user typed after that pick: \"no, wait\": if it withdraws or changes the pick, ask again instead."},
+		{"typed since", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes", Labels: []string{"Yes", LeaveOpen}}}, false, "no, wait", "- The user typed after that pick: \"no, wait\": if it withdraws or changes the pick, don't act on it: an item's card stays open, for a hand-on " + PutUpCard + "."},
 		{"hand-on beside others", []agent.Pick{{Question: "app #1: Ship?", Answer: "Yes"}, {Question: hand, Answer: HandItOn, Labels: labels}}, false, "", "held a hand-on question beside others"},
 	} {
 		b := Box{path: t.TempDir() + "/inbox.json"}
@@ -150,5 +150,44 @@ func TestCompactOwedUnread(t *testing.T) {
 	}
 	if !strings.Contains(out, `[dev] dev couldn't tell what you still owe from before the compaction (`) || !strings.Contains(out, "1. Ship v1") {
 		t.Errorf("out = %q, want the unknown owed line and the list", out)
+	}
+}
+
+// An approval not sent yet is owed with its whole brief and what the user typed since; an approvals file that can't be
+// read still leaves the pick's line.
+func TestCompactOwedApproval(t *testing.T) {
+	now := time.Now()
+	c := namedTmux(t, Manager, "1")
+	b, _, err := Coordinator(c, "%1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, err := Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenHandoffs(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.IssueApproval("boss-app", "CSV export\nAdmins only.", 5, 1, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Box.Picked([]agent.Pick{{Question: "dev #3: Ship?", Answer: "Yes", Labels: []string{"Yes", "No"}}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Box.Arrived("no, wait", now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := compactOwed(c, "%1", now)
+	if err != nil || !strings.Contains(got, `handing "CSV export" on to boss-app (card #5)`) || !strings.Contains(got, `"CSV export\nAdmins only.". The user typed since: "no, wait".`) {
+		t.Errorf("❌ owed = %q, %v", got, err)
+	}
+	if err := os.WriteFile(store.approvalsPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"compact","session_id":"c1"}`), noHint)
+	if err == nil || !strings.Contains(out, "not relayed yet") || !strings.Contains(out, "hand-on cards answered but not in dev agent handoffs") {
+		t.Errorf("❌ approvals unreadable: %q, %v; want the pick's line and the warning", out, err)
 	}
 }

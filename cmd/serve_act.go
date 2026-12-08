@@ -44,11 +44,7 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer, reaso
 		return refused(err)
 	}
 	note := inbox.AnswerPage(a.item.ID, a.item.Text, a.item.Answer)
-	if err := issueHandOnIfNeeded(c, a.store, a.item, todo.ViaPage, &note); err != nil {
-		err = a.takeBack(fmt.Errorf("issuing its hand-on approval: %w", err))
-		log.Printf("dev serve: %v", err)
-		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
-	}
+	addHandOnApproval(a.item, &note)
 	fate, err := a.send(c, note)
 	switch {
 	case !fate.Queued:
@@ -56,6 +52,9 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer, reaso
 		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
 	case err != nil:
 		log.Printf("dev serve: #%d %s: %v", id, fate.Despite(boss), err)
+	}
+	if err := recordCard(c, a.item); err != nil {
+		log.Printf("dev serve: #%d not counted in dev agent handoffs: %v", id, err)
 	}
 	if a.pane != "" {
 		tellAbove(c, a.pane, a.item, note, func(s string) { log.Printf("dev serve: %s", s) })
