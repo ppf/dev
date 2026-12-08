@@ -5,6 +5,7 @@ const QUIET_MS = 40000;
 const TIMEOUT_MS = 6000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
+const LIMITS_OLD_MS = 15 * 60000; // a figure older than this says so
 const MSG_PLACEHOLDER = 'Ask Manager anything, give instructions, or reply…';
 
 const ui = {
@@ -37,6 +38,7 @@ const ui = {
   limits: null, // per pool, as dev limits --json; null: not read yet, refused or failed
   limitsFailed: false,
   limitsTimer: 0,
+  limitRows: [], // the table's, kept over a redraw with their focus and open details
   clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
 };
 
@@ -229,78 +231,148 @@ function limitClock(iso) {
 function limitAge(iso) {
   const min = Math.floor((Date.now() - new Date(iso)) / 60000);
   if (min < 1) return 'just now';
-  if (min < 60) return `${min}m`;
-  return min < 48 * 60 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`;
+  if (min < 60) return `${min}m ago`;
+  return min < 48 * 60 ? `${Math.floor(min / 60)}h ago` : `${Math.floor(min / 1440)}d ago`;
 }
+const limitOld = iso => Date.now() - new Date(iso) > LIMITS_OLD_MS;
+// A figure is a window's, or a pool's being out: {source, at}
+const limitOldest = figures => figures.filter(f => f.at).sort((a, b) => new Date(a.at) - new Date(b.at))[0];
+// Claude's at is when the figure last changed, however often it was read since
+const limitVerb = f => ({ 'claude-statusline': 'changed', 'selector.jsonl:rate_limit': 'hit' })[f.source] || 'read';
+const limitRead = f => f?.at && limitOld(f.at) ? `${limitVerb(f)} ${limitAge(f.at)}` : '';
 
 const limitSources = {
   'claude-statusline': 'status line',
-  'codex-live': 'codex',
-  'codex-rollout': 'codex session file',
+  'codex-live': 'Codex',
+  'codex-rollout': 'Codex session file',
   'agy-usage': 'agy usage',
   'selector.jsonl:rate_limit': 'limit hit',
 };
 const limitFrom = (source, at) => `${limitSources[source] || source}, ${limitAge(at)}`;
+const limitHas = l => l.remaining_pct != null;
+// Rounded down: neither 0% with some left nor the threshold itself on a low one
+const limitPct = l => (l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%') + (l.state === 'low' ? ' low' : '');
+const limitTone = l => ({ out: 'hot', low: 'wait' })[l.state] || '';
+const limitOut = until => 'out' + (until ? ' until ' + limitClock(until) : ', reset unknown');
 
-// limitCell is a window's [text, line below, tone].
-function limitCell(l) {
-  const left = l.remaining_pct;
-  // Rounded down: neither 0% with some left nor the threshold itself on a low one
-  const pct = left > 0 && left < 1 ? '<1%' : Math.floor(left) + '%';
-  switch (l.state) {
-    case 'unknown': return ['unknown', '', ''];
-    case 'not_reported': return ['not reported', 'by Claude now', ''];
-    case 'reset': return ['reset', `at ${limitClock(l.reset_at)}, no figure since`, ''];
-    case 'out': return ['out', l.reset_at ? 'until ' + limitClock(l.reset_at) : 'reset unknown', 'hot'];
-    case 'low': return [pct + ' low', l.reset_at ? 'resets ' + limitClock(l.reset_at) : '', 'wait'];
-  }
-  return [pct, l.reset_at ? 'resets ' + limitClock(l.reset_at) : 'not running', ''];
-}
+const limitOutFigure = p => ({ source: p.out_source, at: p.out_at });
 
-const limitOut = p => 'out' + (p.out_until ? ' until ' + limitClock(p.out_until) : ', reset unknown');
-
-// limitShort is a pool's [text, tone] on the closed line: out, else its tighter window.
+// limitShort is a pool's [text, tone, figure] on the closed line: out, else its tighter window.
 function limitShort(p) {
-  if (p.out) return [limitOut(p), 'hot'];
-  const known = [p.five_hour, p.week].filter(l => l.remaining_pct != null).sort((a, b) => a.remaining_pct - b.remaining_pct);
-  if (!known.length) return [[p.five_hour, p.week].some(l => l.state === 'reset') ? 'reset' : 'unknown', ''];
-  const [text, , tone] = limitCell(known[0]);
-  return [text, tone];
+  if (p.out) return [limitOut(p.out_until), 'hot', limitOutFigure(p)];
+  const [l] = [p.five_hour, p.week].filter(limitHas).sort((a, b) => a.remaining_pct - b.remaining_pct);
+  if (!l) return ['no data', ''];
+  return [limitPct(l) + (l.state === 'low' ? ', ' : ' ') + (l === p.week ? 'week' : '5h'), limitTone(l), l];
 }
 
-function limitNotes(p) {
-  const [five, week] = [p.five_hour, p.week].map(l => l.at && l.source ? limitFrom(l.source, l.at) : '');
-  const notes = [];
-  if (five && week && five !== week) notes.push(['5 hours: ' + five], ['week: ' + week]);
-  else if (five || week) notes.push([five || week]);
-  // Else the window that is out says it
-  if (p.out && p.five_hour.state !== 'out' && p.week.state !== 'out') {
-    notes.push([limitOut(p) + (p.out_at ? ` (${limitFrom(p.out_source, p.out_at)})` : ''), 'hot']);
+function limitCell(label, l) {
+  let body;
+  if (l.state === 'out') body = el('span', { class: 'limits-say hot' }, limitOut(l.reset_at));
+  else if (!limitHas(l)) body = el('span', { class: 'limits-say limits-quiet' }, l.state === 'reset' ? 'no data since the reset, ' + limitClock(l.reset_at) : 'no data');
+  else {
+    const left = el('i');
+    left.style.width = l.remaining_pct + '%'; // the page's CSP refuses a style attribute
+    body = [
+      el('span', { class: ('limits-bar ' + limitTone(l)).trim(), 'aria-hidden': 'true' }, left),
+      el('span', { class: limitTone(l) }, limitPct(l)),
+      el('span', { class: 'limits-quiet' }, l.reset_at ? 'resets ' + limitClock(l.reset_at) : l.state === 'ok' ? 'not running' : ''),
+    ];
   }
-  if (p.error) notes.push(['⚠ ' + p.error, 'wait']);
-  return notes;
+  return el('div', { class: 'limits-win' }, el('span', { class: 'limits-label' }, label), body);
 }
+
+function limitWhy(l, other, others) {
+  if (l.state === 'not_reported') return 'not reported by Claude now';
+  if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
+  if (!l.at || !l.source) return 'no source gave a figure';
+  return (l.state === 'unknown' ? 'last reading too old, ' : '') + limitFrom(l.source, l.at);
+}
+
+// limitOutside: no window says that the pool is out.
+const limitOutside = p => p.out && p.five_hour.state !== 'out' && p.week.state !== 'out';
+
+// limitDetails is a pool's [text, tone] lines.
+function limitDetails(p) {
+  const five = limitWhy(p.five_hour, p.week, 'week is'), week = limitWhy(p.week, p.five_hour, '5 hours are');
+  const lines = five === week ? [[five.replace(/^(?!agy)./, c => c.toUpperCase())]] : [['5 hours: ' + five], ['Week: ' + week]];
+  if (limitOutside(p) && p.out_at) lines.push(['Out: ' + limitFrom(p.out_source, p.out_at)]);
+  if (p.error) lines.push(['⚠ ' + p.error, 'wait']);
+  return lines;
+}
+
+const limitTipOpen = tip => tip.matches(':popover-open');
+const hideLimitTip = tip => { if (limitTipOpen(tip)) tip.hidePopover(); };
+const hideLimitTips = () => ui.limitRows.forEach(row => hideLimitTip(row.tip));
+
+// limitRow is a pool's row: its name opens the details, in the top layer as the panel scrolls and would cut them off.
+function limitRow(name) {
+  const tip = el('div', { class: 'limits-tip', popover: 'auto' });
+  let leaving = 0, tapped = false;
+  const show = () => {
+    clearTimeout(leaving);
+    if (limitTipOpen(tip)) return;
+    tip.showPopover();
+    const at = button.getBoundingClientRect(), size = tip.getBoundingClientRect();
+    const below = at.bottom + 6;
+    tip.style.left = Math.max(8, Math.min(at.left, innerWidth - size.width - 8)) + 'px';
+    tip.style.top = (below + size.height > innerHeight - 8 ? Math.max(8, at.top - 6 - size.height) : below) + 'px';
+  };
+  const hide = () => hideLimitTip(tip);
+  // A second press closes them, but for the mouse, whose pointing opened them. A tap has closed them by its click
+  const down = ev => { tapped = ev.pointerType !== 'mouse' && limitTipOpen(tip); };
+  const click = ev => { if (ev.detail === 0 ? limitTipOpen(tip) : tapped) hide(); else show(); };
+  const enter = ev => { if (ev.pointerType === 'mouse') show(); };
+  // Time to move onto the details
+  const leave = ev => { if (ev.pointerType === 'mouse') leaving = setTimeout(hide, 120); };
+  const blur = ev => { if (ev.relatedTarget) hide(); }; // they would cover the next name; null: a press on them
+  const button = el('button', { type: 'button', 'aria-expanded': 'false', onclick: click, onpointerdown: down, onpointerenter: enter, onpointerleave: leave, onblur: blur }, name);
+  tip.addEventListener('pointerenter', enter);
+  tip.addEventListener('pointerleave', leave);
+  tip.addEventListener('toggle', ev => button.setAttribute('aria-expanded', String(ev.newState === 'open')));
+  const notes = el('span'), five = el('td', { role: 'cell' }), week = el('td', { role: 'cell' });
+  const tr = el('tr', { role: 'row' }, el('th', { class: 'limits-pool', role: 'rowheader' }, button, tip, notes), five, week);
+  return { name, tip, notes, five, week, tr };
+}
+
+const limitWarn = p => p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error));
 
 function renderLimits() {
   byId('limits').hidden = !ui.paired || (!ui.limits && !ui.limitsFailed);
+  byId('limits-table').hidden = ui.limitsFailed;
+  byId('limits-read').className = ui.limitsFailed ? 'wait' : '';
   if (ui.limitsFailed) {
     byId('limits-line').replaceChildren(el('span', { class: 'wait' }, 'Usage limits can’t be read now'));
+    byId('limits-read').textContent = 'can’t be read now';
     byId('limits-rows').replaceChildren();
+    ui.limitRows = [];
     return;
   }
   const pools = ui.limits || [];
-  const sub = (text, tone) => text ? el('span', { class: ('limits-sub ' + (tone || '')).trim() }, text) : null;
   byId('limits-line').replaceChildren(...pools.map(p => {
-    const [text, tone] = limitShort(p);
-    return el('span', null, p.name + ' ', el('b', { class: tone }, text),
-      p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error)));
+    const [text, tone, figure] = limitShort(p), read = limitRead(figure);
+    return el('span', null, p.name + ' ', el('b', { class: tone }, text), read && ', ' + read, limitWarn(p));
   }));
-  byId('limits-rows').replaceChildren(...pools.map(p => el('tr', null,
-    el('th', { scope: 'row' }, p.name, limitNotes(p).map(n => sub(...n))),
-    [p.five_hour, p.week].map(l => {
-      const [text, below, tone] = limitCell(l);
-      return el('td', null, el('span', { class: tone }, text), sub(below));
-    }))));
+  if (ui.limitRows.map(r => r.name).join('\n') !== pools.map(p => p.name).join('\n')) {
+    ui.limitRows = pools.map(p => limitRow(p.name));
+    byId('limits-rows').replaceChildren(...ui.limitRows.map(r => r.tr));
+  }
+  const fresh = [];
+  pools.forEach((p, i) => {
+    const row = ui.limitRows[i], figures = [p.five_hour, p.week].filter(limitHas);
+    if (limitOutside(p)) figures.push(limitOutFigure(p));
+    fresh.push(...figures.filter(f => limitVerb(f) === 'read' && !limitOld(f.at)));
+    const read = limitRead(limitOldest(figures));
+    row.notes.replaceChildren(...[
+      limitWarn(p),
+      read && el('span', { class: 'limits-age' }, read),
+      limitOutside(p) && el('span', { class: 'limits-age hot' }, limitOut(p.out_until)),
+    ].filter(Boolean));
+    row.tip.replaceChildren(...limitDetails(p).map(([text, tone]) => el('span', { class: tone || '' }, text)));
+    row.five.replaceChildren(limitCell('5 hours', p.five_hour));
+    row.week.replaceChildren(limitCell('Week', p.week));
+  });
+  const oldest = limitOldest(fresh);
+  byId('limits-read').textContent = oldest ? 'read ' + limitAge(oldest.at) : '';
 }
 
 // fetchLimits has its own timer: the events don't tell of limits, and only a page in view may have the Mac ask for them.
@@ -1016,6 +1088,11 @@ async function submitPair(ev) {
   fetchLimits(LIMITS_SOON_MS);
   connectSSE();
 }
+
+// The details stay where they opened
+byId('limits').addEventListener('scroll', hideLimitTips);
+byId('limits').addEventListener('toggle', hideLimitTips);
+addEventListener('resize', hideLimitTips);
 
 const narrow = matchMedia('(max-width: 860px)');
 byId('sidebar-open').addEventListener('click', () => {

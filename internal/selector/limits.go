@@ -27,6 +27,7 @@ type Window struct {
 	ResetAt      *time.Time `json:"reset_at,omitempty"` // nil: the window isn't running
 	At           time.Time  `json:"at"`                 // when it was read; Claude's: when it last changed
 	Source       string     `json:"source"`
+	Disabled     bool       `json:"disabled,omitempty"` // agy's word for a window it gives no figure of
 }
 
 // window sets q's window of the given length, when it is one shown.
@@ -172,6 +173,7 @@ const (
 	LimitUnknown = "unknown" // no source gave one, or only one of a window not running, too long ago
 	// LimitNotReported: Claude gave the other window without this one: ever, or since this one's reset
 	LimitNotReported = "not_reported"
+	LimitDisabled    = "disabled" // agy has it disabled and gives no figure, as while the week is out
 )
 
 // Limit is one window of a pool as the command and the page show it.
@@ -258,6 +260,10 @@ func (w *Window) limit(length time.Duration, minPct float64, now time.Time) Limi
 	}
 	if w.ResetAt == nil && now.Sub(w.At) >= length {
 		l.State = LimitUnknown // it says nothing of today's window
+		return l
+	}
+	if w.Disabled {
+		l.State = LimitDisabled
 		return l
 	}
 	l.RemainingPct = &w.RemainingPct

@@ -30,7 +30,7 @@ by a Claude limit hit in the last 15 minutes.
 Codex and agy are asked when their last figures are over 5 minutes old or a session hit a limit since (Codex also when
 they are low); a limit hit counts itself when they don't answer. A window no source gave is unknown, one
 whose reset passed says when, and one Claude Code leaves out while it gives the other is "not reported by Claude now" (a
-figure it gave before stays until its reset).`,
+figure it gave before stays until its reset). One agy has disabled has no figure either.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			r, err := limitsReader()
@@ -82,6 +82,8 @@ func limitText(l selector.Limit, now time.Time) string {
 		return "unknown"
 	case selector.LimitNotReported:
 		return "not reported by Claude now"
+	case selector.LimitDisabled:
+		return "no figure, disabled by agy"
 	case selector.LimitReset:
 		return "reset at " + wait.Clock(*l.ResetAt, now) + ", no figure since"
 	}

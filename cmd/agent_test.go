@@ -575,6 +575,60 @@ agents = ["agy"]
 	}
 }
 
+// A 5-hour window agy has disabled says nothing: the pick goes by the week, as without that line, and doesn't warn.
+func TestAgentPickDisabledAgyWindow(t *testing.T) {
+	stubs := t.TempDir()
+	t.Setenv("PATH", stubs)
+	withConfig(t, `[[project]]
+name = "pilot"
+path = "/pilot"
+agents = ["agy"]
+`)
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	pick := func(t *testing.T, week, fiveHour string) (out, stderr string) {
+		t.Helper()
+		usage := "Claude and GPT models\tWeekly Limit Remaining\t80%\t" + reset + "\nClaude and GPT models\tFive Hour Limit Remaining\t90%\t" + reset + "\n" +
+			"Gemini Models\tWeekly Limit Remaining\t" + week + "\t" + reset + "\n" + fiveHour
+		if err := os.WriteFile(filepath.Join(stubs, "agy"), []byte("#!/bin/sh\n/bin/cat <<'EOF'\n"+usage+"EOF\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out, stderr
+	}
+	const disabled = "Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
+	for week, skipped := range map[string]bool{"0%": true, "9%": true, "50%": false, "100%": false} {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		want, warned := pick(t, week, "")
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		got, stderr := pick(t, week, disabled)
+		if got != want || strings.Contains(got, "skipped: agy gemini-4-neon-medium") != skipped {
+			t.Errorf("week %s, 5 hours disabled: pick %q; want %q, Gemini skipped %v", week, got, want, skipped)
+		}
+		if stderr != "" || !strings.Contains(warned, "agy quota not fully read") {
+			t.Errorf("week %s: warned %q on a disabled window, %q on none; want only the second", week, stderr, warned)
+		}
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if _, stderr := pick(t, "50%", "Gemini Models\tFive Hour Limit Remaining\tpaused\t\n"); !strings.Contains(stderr, "agy quota not fully read") {
+		t.Errorf("a word dev doesn't know: warned %q", stderr)
+	}
+	t.Run("rereads quota on the next pick", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		for _, tc := range []struct{ week, model string }{
+			{"50%", "agy gemini-4-neon-medium"},
+			{"0%", "claude sonnet medium"},
+		} {
+			got, stderr := pick(t, tc.week, disabled)
+			if !strings.HasPrefix(got, "scoped-code: "+tc.model+" (") || stderr != "" {
+				t.Errorf("week %s: pick %q, stderr %q; want %s without a warning", tc.week, got, stderr, tc.model)
+			}
+		}
+	})
+}
+
 func TestAgentKind(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
