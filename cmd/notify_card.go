@@ -131,6 +131,6 @@ func notifyAsk(boss string, stderr io.Writer, s todo.Store, id int, now time.Tim
 	}
 	card := notify.Card{Boss: boss, ID: id, Text: it.Text, Created: cmp.Or(it.Created, it.Added)}
 	if err := notify.NewCard(c, pane, card, os.Getenv("__CFBundleIdentifier")); err != nil {
-		fmt.Fprintln(stderr, "⚠ dev todo: the user got no notification of it yet: "+err.Error())
+		fmt.Fprintln(stderr, "⚠ dev todo: the user may get no notification of it: "+err.Error())
 	}
 }

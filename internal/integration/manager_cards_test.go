@@ -496,6 +496,24 @@ func TestCardNotNotified(t *testing.T) {
 	}
 }
 
+// A first send that fails is reported at the ask, and the timer tries again.
+func TestCardSendFails(t *testing.T) {
+	r := newCardRig(t, "")
+	r.fastTimers()
+	stub := filepath.Join(r.bin, "terminal-notifier")
+	good, err := os.ReadFile(stub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, stub, "#!/nowhere\n")
+	_, stderr, err := r.dev("manager", "", "todo", "ask", "Take over?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
+	writeFile(t, stub, string(good))
+	if err != nil || !strings.Contains(stderr, "may get no notification of it: ") {
+		t.Errorf("❌ ask: %v %q", err, stderr)
+	}
+	check(t, "the timer's note", arg(r.notes(t, 1)[0], "-message"), "Take over?")
+}
+
 // tmux itself runs the timer of a card under the manager, also once that closed.
 func TestCardTimerRuns(t *testing.T) {
 	r := newCardRig(t, "")

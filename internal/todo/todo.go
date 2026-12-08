@@ -127,9 +127,11 @@ type HandOnSpec struct {
 func (h HandOnSpec) Shown() string {
 	var b strings.Builder
 	var prev rune
+	joins := false // prev is an emoji, or its colour
 	for _, r := range h.Brief {
 		// The joiner of an emoji, and its colour, hide nothing
-		emoji := unicode.In(prev, unicode.So, unicode.Sk) && (r == '\ufe0f' || r == '\u200d') || prev == '\ufe0f' && r == '\u200d'
+		colour := r == '\ufe0f' && (unicode.In(prev, unicode.So, unicode.Sm, unicode.Nd) || strings.ContainsRune("#*‼⁉ℹ", prev))
+		emoji := colour || r == '\u200d' && joins
 		switch {
 		case r == '\t':
 			b.WriteString("    ")
@@ -139,7 +141,7 @@ func (h HandOnSpec) Shown() string {
 		default:
 			b.WriteRune(r)
 		}
-		prev = r
+		prev, joins = r, colour || unicode.Is(unicode.So, r) || r >= 0x1f3fb && r <= 0x1f3ff
 	}
 	return b.String()
 }
