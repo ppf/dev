@@ -7,15 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ppf/dev/internal/memory"
 )
@@ -28,6 +28,14 @@ const (
 	// MaxChars is the maximum length of a rule file in Unicode characters (runes).
 	MaxChars = 3000
 )
+
+// ErrSecret is matched with errors.Is when a rule fails the secret check.
+var ErrSecret = errors.New("rule contains a secret")
+
+type secretError struct{ msg string }
+
+func (e secretError) Error() string        { return e.msg }
+func (e secretError) Is(target error) bool { return target == ErrSecret }
 
 // Types is the single list of allowed frontmatter `type` values.
 // More kinds may be added later; internal/todo.Types is updated separately.
@@ -62,7 +70,7 @@ type Parsed struct {
 	Text     string    `json:"text"`
 }
 
-// ValidateScope checks that scope is "_all" or a safe single project name.
+// ValidateScope checks that scope is "_all" or a safe single project name without whitespace or control characters.
 func ValidateScope(scope string) error {
 	if scope == "" {
 		return errors.New("empty scope")
@@ -126,7 +134,7 @@ func SHA256Hex(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Parse validates raw rule bytes against the R1 format, length, and secret rules.
+// Parse validates raw rule bytes against the R1 format, length, control-character, and secret rules.
 // The SHA256 digest is computed on the exact raw bytes before any line-ending normalization.
 func Parse(raw []byte) (Parsed, error) {
 	if !utf8.Valid(raw) {
@@ -137,6 +145,9 @@ func Parse(raw []byte) (Parsed, error) {
 	}
 	text := string(raw)
 	if err := checkRuleSecrets(text); err != nil {
+		return Parsed{}, err
+	}
+	if err := checkControlChars(text); err != nil {
 		return Parsed{}, err
 	}
 
@@ -169,7 +180,40 @@ func checkRuleSecrets(text string) error {
 	}
 	msg := strings.Replace(err.Error(), "memory entry would contain", "rule contains", 1)
 	msg = strings.Replace(msg, "memory entry", "rule", 1)
-	return errors.New(msg)
+	return secretError{msg: msg}
+}
+
+// IsUnsafeControl reports whether r is a terminal/bidi control character that can conceal or alter display.
+func IsUnsafeControl(r rune) bool {
+	if r == '\n' || r == '\t' {
+		return false
+	}
+	if unicode.IsControl(r) {
+		return true
+	}
+	switch r {
+	case '\u061C', '\u200E', '\u200F':
+		return true
+	}
+	return (r >= '\u202A' && r <= '\u202E') || (r >= '\u2066' && r <= '\u2069')
+}
+
+func checkControlChars(text string) error {
+	for i := 0; i < len(text); {
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if r == '\r' {
+			if i+size < len(text) && text[i+size] == '\n' {
+				i += size
+				continue
+			}
+			return errors.New("rule file contains bare carriage return (\\r)")
+		}
+		if IsUnsafeControl(r) {
+			return fmt.Errorf("rule file contains disallowed control character U+%04X", r)
+		}
+		i += size
+	}
+	return nil
 }
 
 func parseFrontmatter(lines []string) (ruleType, pick string, bodyStart int, err error) {
@@ -239,10 +283,11 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 	if idx >= len(lines) {
 		return "", "", nil, errors.New("missing rule heading '# <name>'")
 	}
-	if !strings.HasPrefix(lines[idx], "# ") {
+	level, headingTitle, isHeading := parseATXHeading(lines[idx])
+	if !isHeading || level != 1 {
 		return "", "", nil, errors.New("expected rule heading '# <name>' immediately after frontmatter")
 	}
-	name = strings.TrimSpace(strings.TrimPrefix(lines[idx], "# "))
+	name = headingTitle
 	if name == "" {
 		return "", "", nil, errors.New("rule name in '# <name>' cannot be empty")
 	}
@@ -251,28 +296,45 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 	var summaryLines []string
 	var rawSections []Section
 	inSection := false
+	var fenceChar byte
+	var fenceCount int
+
+	appendLine := func(line string) {
+		if !inSection {
+			summaryLines = append(summaryLines, line)
+			return
+		}
+		cur := &rawSections[len(rawSections)-1]
+		if cur.Body == "" {
+			cur.Body = line
+		} else {
+			cur.Body += "\n" + line
+		}
+	}
 
 	for ; idx < len(lines); idx++ {
 		line := lines[idx]
-		if strings.HasPrefix(line, "# ") {
-			return "", "", nil, errors.New("multiple '# ' headings are not allowed")
+		if fenceChar != 0 {
+			appendLine(line)
+			if isFenceClose(line, fenceChar, fenceCount) {
+				fenceChar, fenceCount = 0, 0
+			}
+			continue
 		}
-		if strings.HasPrefix(line, "## ") {
-			title := strings.TrimSpace(strings.TrimPrefix(line, "## "))
+		if ch, n, ok := parseFenceOpen(line); ok {
+			fenceChar, fenceCount = ch, n
+			appendLine(line)
+			continue
+		}
+		if lvl, title, ok := parseATXHeading(line); ok {
+			if lvl == 1 {
+				return "", "", nil, errors.New("multiple '# ' headings are not allowed")
+			}
 			rawSections = append(rawSections, Section{Title: title})
 			inSection = true
 			continue
 		}
-		if !inSection {
-			summaryLines = append(summaryLines, line)
-		} else {
-			cur := &rawSections[len(rawSections)-1]
-			if cur.Body == "" {
-				cur.Body = line
-			} else {
-				cur.Body += "\n" + line
-			}
-		}
+		appendLine(line)
 	}
 
 	summary = strings.TrimSpace(strings.Join(summaryLines, "\n"))
@@ -309,51 +371,84 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 	return name, summary, rawSections, nil
 }
 
-// readRegularFile safely reads a rule file under root/scope/filename, refusing symlinks,
-// non-regular files, path escapes out of root, and oversized files.
-func readRegularFile(root, scope, filename string) ([]byte, error) {
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve rules directory: %w", err)
+func trimLeadingSpaces(s string, max int) (string, int) {
+	i := 0
+	for i < len(s) && s[i] == ' ' && i <= max {
+		i++
 	}
-	scopeDir := filepath.Join(root, scope)
-	scopeInfo, err := os.Lstat(scopeDir)
-	if err != nil {
-		return nil, err
-	}
-	if scopeInfo.Mode()&fs.ModeSymlink != 0 {
-		return nil, fmt.Errorf("scope %q is a symlink, not a directory inside %s", scope, root)
-	}
-	if !scopeInfo.IsDir() {
-		return nil, fmt.Errorf("scope %q is not a directory", scope)
-	}
-	resolvedScope, err := filepath.EvalSymlinks(scopeDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve scope directory: %w", err)
-	}
-	if !isWithin(resolvedRoot, resolvedScope) {
-		return nil, fmt.Errorf("scope %q resolves outside %s", scope, root)
-	}
+	return s[i:], i
+}
 
-	path := filepath.Join(scopeDir, filename)
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
+// parseFenceOpen detects a CommonMark fenced code block opener (0-3 spaces, 3+ backticks or tildes).
+func parseFenceOpen(line string) (char byte, count int, ok bool) {
+	trimmed, indent := trimLeadingSpaces(line, 3)
+	if indent > 3 || len(trimmed) < 3 {
+		return 0, 0, false
 	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		return nil, errors.New("rule file must be a regular file, not a symlink")
+	ch := trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, false
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("rule file must be a regular file")
+	n := 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
 	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.ContainsRune(trimmed[n:], '`') {
+		return 0, 0, false
+	}
+	return ch, n, true
+}
 
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+// isFenceClose detects a CommonMark fenced code block closer matching (char, minCount).
+func isFenceClose(line string, char byte, minCount int) bool {
+	trimmed, indent := trimLeadingSpaces(line, 3)
+	if indent > 3 || len(trimmed) < minCount {
+		return false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == char {
+		n++
+	}
+	if n < minCount {
+		return false
+	}
+	return strings.Trim(trimmed[n:], " \t") == ""
+}
+
+// parseATXHeading detects CommonMark ATX H1 or H2 headings (0-3 leading spaces).
+func parseATXHeading(line string) (level int, title string, ok bool) {
+	trimmed, indent := trimLeadingSpaces(line, 3)
+	if indent > 3 || !strings.HasPrefix(trimmed, "#") {
+		return 0, "", false
+	}
+	n := 0
+	for n < len(trimmed) && trimmed[n] == '#' {
+		n++
+	}
+	if n != 1 && n != 2 {
+		return 0, "", false
+	}
+	rest := trimmed[n:]
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return 0, "", false
+	}
+	return n, strings.TrimSpace(rest), true
+}
+
+// readRegularFileAt opens filename directly through a verified scope directory handle,
+// refusing symlinks, non-regular files, and oversized files without TOCTOU races.
+func readRegularFileAt(scopeFD int, filename string) ([]byte, error) {
+	fd, err := unix.Openat(scopeFD, filename, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) {
+		if errors.Is(err, unix.ELOOP) {
 			return nil, errors.New("rule file must be a regular file, not a symlink")
 		}
 		return nil, err
 	}
+	f := os.NewFile(uintptr(fd), filename)
 	defer func() { _ = f.Close() }()
 
 	st, err := f.Stat()
@@ -374,12 +469,4 @@ func readRegularFile(root, scope, filename string) ([]byte, error) {
 		return nil, fmt.Errorf("rule file exceeds maximum length of %d characters", MaxChars)
 	}
 	return data, nil
-}
-
-func isWithin(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }

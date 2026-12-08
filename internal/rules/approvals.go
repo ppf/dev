@@ -13,8 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ppf/dev/internal/config"
 )
@@ -144,9 +145,7 @@ func (s *Store) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *Store) lockPath() string {
-	return filepath.Join(filepath.Dir(s.ApprovalsPath), "approvals.lock")
-}
+const approvalsLockName = "approvals.lock"
 
 type ruleKey struct {
 	scope  string
@@ -273,8 +272,8 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 	}
 
 	var rec Record
-	err := s.withWriteLock(func() error {
-		records, err := readApprovalsUnlocked(s.ApprovalsPath)
+	err := s.withWriteLock(func(dirFD int, base string) error {
+		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
 		if err != nil {
 			return err
 		}
@@ -314,7 +313,7 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 			Text:   target.Text,
 			Via:    via,
 		}
-		return appendRecordLocked(s.ApprovalsPath, rec)
+		return appendRecordAt(dirFD, base, rec)
 	})
 	return rec, err
 }
@@ -336,8 +335,8 @@ func (s *Store) Withdraw(scope string, number int, expectedSHA256, via string) (
 	}
 
 	var rec Record
-	err := s.withWriteLock(func() error {
-		records, err := readApprovalsUnlocked(s.ApprovalsPath)
+	err := s.withWriteLock(func(dirFD int, base string) error {
+		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
 		if err != nil {
 			return err
 		}
@@ -360,23 +359,65 @@ func (s *Store) Withdraw(scope string, number int, expectedSHA256, via string) (
 			Text:   h.last.Text,
 			Via:    via,
 		}
-		return appendRecordLocked(s.ApprovalsPath, rec)
+		return appendRecordAt(dirFD, base, rec)
 	})
 	return rec, err
 }
 
+// openRealDir opens path as a real directory (never following a symlink at path itself).
+// Returns (-1, nil) when path does not exist.
+func openRealDir(path string) (int, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err == nil {
+		return fd, nil
+	}
+	if errors.Is(err, unix.ENOENT) {
+		return -1, nil
+	}
+	if info, lerr := os.Lstat(path); lerr == nil {
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return -1, fmt.Errorf("%s must be a real directory, not a symlink", path)
+		}
+		if !info.IsDir() {
+			return -1, fmt.Errorf("%s is not a directory", path)
+		}
+	}
+	if errors.Is(err, unix.ELOOP) {
+		return -1, fmt.Errorf("%s must be a real directory, not a symlink", path)
+	}
+	return -1, err
+}
+
+func readDirFromFD(fd int, name string) ([]os.DirEntry, error) {
+	dupFD, err := unix.FcntlInt(uintptr(fd), unix.F_DUPFD_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(dupFD), name)
+	defer func() { _ = f.Close() }()
+	entries, err := f.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return cmp.Compare(a.Name(), b.Name())
+	})
+	return entries, nil
+}
+
 func scanRules(root string) ([]Rule, error) {
-	entries, err := os.ReadDir(root)
-	if errors.Is(err, fs.ErrNotExist) {
+	rootFD, err := openRealDir(root)
+	if err != nil {
+		return nil, fmt.Errorf("read rules directory: %w", err)
+	}
+	if rootFD < 0 {
 		return nil, nil
 	}
+	defer func() { _ = unix.Close(rootFD) }()
+
+	entries, err := readDirFromFD(rootFD, root)
 	if err != nil {
 		return nil, fmt.Errorf("read rules directory %s: %w", root, err)
-	}
-
-	resolvedRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve rules directory %s: %w", root, err)
 	}
 
 	var out []Rule
@@ -386,12 +427,32 @@ func scanRules(root string) ([]Rule, error) {
 			continue
 		}
 		entryPath := filepath.Join(root, name)
-		info, err := os.Lstat(entryPath)
-		if err != nil {
+		var st unix.Stat_t
+		if err := unix.Fstatat(rootFD, name, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 			return nil, fmt.Errorf("stat %s: %w", entryPath, err)
 		}
-		// Top-level .md files have no scope directory.
-		if !info.IsDir() && info.Mode()&fs.ModeSymlink == 0 {
+		kind := uint32(st.Mode) & unix.S_IFMT
+		if kind == unix.S_IFLNK {
+			// Refuse symlinks at the scope boundary without enumerating or following their targets.
+			if strings.HasSuffix(name, ".md") {
+				n, _ := ParseNumber(name)
+				out = append(out, Rule{
+					Number: n,
+					Path:   entryPath,
+					State:  StateInvalid,
+					Reason: "rule file must be a regular file inside a scope directory, not a symlink",
+				})
+			} else {
+				out = append(out, Rule{
+					Scope:  name,
+					Path:   entryPath,
+					State:  StateInvalid,
+					Reason: fmt.Sprintf("scope %q must be a real directory, not a symlink", name),
+				})
+			}
+			continue
+		}
+		if kind != unix.S_IFDIR {
 			if strings.HasSuffix(name, ".md") {
 				n, _ := ParseNumber(name)
 				out = append(out, Rule{
@@ -404,46 +465,24 @@ func scanRules(root string) ([]Rule, error) {
 			continue
 		}
 
-		if info.Mode()&fs.ModeSymlink != 0 {
-			// Check whether the symlink points to a directory with .md files; never follow links out of the folder.
-			resolved, rerr := filepath.EvalSymlinks(entryPath)
-			outside := rerr != nil || !isWithin(resolvedRoot, resolved)
-			if st, serr := os.Stat(entryPath); serr == nil && st.IsDir() {
-				if sub, derr := os.ReadDir(entryPath); derr == nil {
-					for _, f := range sub {
-						if strings.HasPrefix(f.Name(), ".") || !strings.HasSuffix(f.Name(), ".md") {
-							continue
-						}
-						n, _ := ParseNumber(f.Name())
-						reason := fmt.Sprintf("scope %q is a symlink, not a directory inside %s", name, root)
-						if outside {
-							reason = fmt.Sprintf("scope %q is a symlink outside %s", name, root)
-						}
-						out = append(out, Rule{
-							Number: n,
-							Scope:  name,
-							Path:   filepath.Join(entryPath, f.Name()),
-							State:  StateInvalid,
-							Reason: reason,
-						})
-					}
-				}
-			} else if strings.HasSuffix(name, ".md") {
-				n, _ := ParseNumber(name)
+		scopeFD, err := unix.Openat(rootFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			if errors.Is(err, unix.ELOOP) || errors.Is(err, unix.ENOTDIR) {
 				out = append(out, Rule{
-					Number: n,
+					Scope:  name,
 					Path:   entryPath,
 					State:  StateInvalid,
-					Reason: "rule file must be a regular file inside a scope directory, not a symlink",
+					Reason: fmt.Sprintf("scope %q must be a real directory, not a symlink", name),
 				})
+				continue
 			}
-			continue
+			return nil, fmt.Errorf("open scope directory %s: %w", entryPath, err)
 		}
-
 		scopeErr := ValidateScope(name)
-		files, err := os.ReadDir(entryPath)
-		if err != nil {
-			return nil, fmt.Errorf("read scope directory %s: %w", entryPath, err)
+		files, derr := readDirFromFD(scopeFD, entryPath)
+		if derr != nil {
+			_ = unix.Close(scopeFD)
+			return nil, fmt.Errorf("read scope directory %s: %w", entryPath, derr)
 		}
 		for _, f := range files {
 			fname := f.Name()
@@ -471,7 +510,7 @@ func scanRules(root string) ([]Rule, error) {
 				out = append(out, r)
 				continue
 			}
-			raw, readErr := readRegularFile(root, name, fname)
+			raw, readErr := readRegularFileAt(scopeFD, fname)
 			if readErr != nil {
 				r.State = StateInvalid
 				r.Reason = readErr.Error()
@@ -479,20 +518,25 @@ func scanRules(root string) ([]Rule, error) {
 				continue
 			}
 			r.SHA256 = SHA256Hex(raw)
-			r.Text = string(raw)
 			parsed, parseErr := Parse(raw)
 			if parseErr != nil {
 				r.State = StateInvalid
 				r.Reason = parseErr.Error()
+				// Withhold raw text whenever the secret checker rejected the file.
+				if !errors.Is(parseErr, ErrSecret) {
+					r.Text = string(raw)
+				}
 				out = append(out, r)
 				continue
 			}
+			r.Text = parsed.Text
 			r.Name = parsed.Name
 			r.Type = parsed.Type
 			r.Pick = parsed.Pick
 			r.Summary = parsed.Summary
 			out = append(out, r)
 		}
+		_ = unix.Close(scopeFD)
 	}
 
 	// A duplicate number across any scopes makes every file with that number invalid.
@@ -589,35 +633,61 @@ func sortRules(list []Rule) {
 }
 
 func (s *Store) readApprovals() ([]Record, error) {
-	// Acquire a shared lock when the lock file exists, without creating directories on read.
-	if lock, err := os.Open(s.lockPath()); err == nil {
-		defer func() { _ = lock.Close() }()
-		if ferr := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); ferr != nil {
+	dir := filepath.Dir(s.ApprovalsPath)
+	base := filepath.Base(s.ApprovalsPath)
+	dirFD, err := openRealDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
+	}
+	if dirFD < 0 {
+		return nil, nil
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+
+	// Acquire a shared lock on approvals.lock through the same verified directory handle when it exists.
+	lockFD, err := unix.Openat(dirFD, approvalsLockName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err == nil {
+		lockFile := os.NewFile(uintptr(lockFD), approvalsLockName)
+		defer func() { _ = lockFile.Close() }()
+		st, serr := lockFile.Stat()
+		if serr != nil || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: approvals lock is not a regular file", ErrApprovals)
+		}
+		if ferr := unix.Flock(int(lockFile.Fd()), unix.LOCK_SH); ferr != nil {
 			return nil, fmt.Errorf("%w: lock approvals: %v", ErrApprovals, ferr)
 		}
-		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
-	} else if !errors.Is(err, fs.ErrNotExist) {
+		defer func() { _ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN) }()
+	} else if !errors.Is(err, unix.ENOENT) {
+		if errors.Is(err, unix.ELOOP) {
+			return nil, fmt.Errorf("%w: approvals lock must be a regular file, not a symlink", ErrApprovals)
+		}
 		return nil, fmt.Errorf("%w: open approvals lock: %v", ErrApprovals, err)
 	}
-	return readApprovalsUnlocked(s.ApprovalsPath)
+
+	return readApprovalsAt(dirFD, base, s.ApprovalsPath)
 }
 
-func readApprovalsUnlocked(path string) ([]Record, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
+func readApprovalsAt(dirFD int, base, displayPath string) ([]Record, error) {
+	fd, err := unix.Openat(dirFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
 		return nil, nil
 	}
 	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return nil, fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, displayPath)
+		}
 		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s is not a regular file", ErrApprovals, path)
-	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f := os.NewFile(uintptr(fd), displayPath)
+	defer func() { _ = f.Close() }()
+
+	st, err := f.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
 	}
-	defer func() { _ = f.Close() }()
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrApprovals, displayPath)
+	}
 
 	data, err := io.ReadAll(f)
 	if err != nil {
@@ -627,10 +697,11 @@ func readApprovalsUnlocked(path string) ([]Record, error) {
 		return nil, nil
 	}
 	if data[len(data)-1] != '\n' {
-		return nil, fmt.Errorf("%w: %s has an incomplete trailing line", ErrApprovals, path)
+		return nil, fmt.Errorf("%w: %s has an incomplete trailing line", ErrApprovals, displayPath)
 	}
 
 	var records []Record
+	outstanding := make(map[ruleKey]string) // key -> currently approved sha256
 	rest := data
 	lineNum := 0
 	for len(rest) > 0 {
@@ -638,20 +709,37 @@ func readApprovalsUnlocked(path string) ([]Record, error) {
 		line, after, _ := bytes.Cut(rest, []byte{'\n'})
 		rest = after
 		if len(bytes.TrimSpace(line)) == 0 {
-			return nil, fmt.Errorf("%w: %s:%d: empty line", ErrApprovals, path, lineNum)
+			return nil, fmt.Errorf("%w: %s:%d: empty line", ErrApprovals, displayPath, lineNum)
 		}
 		var rec Record
 		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rec); err != nil {
-			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, path, lineNum, err)
+			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
 		}
 		var trailing any
 		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return nil, fmt.Errorf("%w: %s:%d: trailing data after JSON object", ErrApprovals, path, lineNum)
+			return nil, fmt.Errorf("%w: %s:%d: trailing data after JSON object", ErrApprovals, displayPath, lineNum)
 		}
 		if err := validateRecord(rec); err != nil {
-			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, path, lineNum, err)
+			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
+		}
+
+		// Verify replay consistency: every withdrawal must match a preceding, outstanding approval
+		// for the exact same scope, number, and sha256.
+		key := ruleKey{scope: rec.Scope, number: rec.Number}
+		switch rec.Action {
+		case ActionApprove:
+			outstanding[key] = rec.SHA256
+		case ActionWithdraw:
+			wantSHA, ok := outstanding[key]
+			if !ok {
+				return nil, fmt.Errorf("%w: %s:%d: withdrawal for %s/#%d has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Scope, rec.Number)
+			}
+			if rec.SHA256 != wantSHA {
+				return nil, fmt.Errorf("%w: %s:%d: withdrawal sha256 for %s/#%d does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Scope, rec.Number)
+			}
+			delete(outstanding, key)
 		}
 		records = append(records, rec)
 	}
@@ -674,26 +762,14 @@ func validateRecord(rec Record) error {
 	if strings.TrimSpace(rec.Via) == "" {
 		return errors.New("missing via")
 	}
-	switch rec.Action {
-	case ActionApprove:
-		if !isValidSHA256Hex(rec.SHA256) {
-			return fmt.Errorf("invalid sha256 %q", rec.SHA256)
-		}
-		if rec.Text == "" {
-			return errors.New("missing approved text")
-		}
-		if SHA256Hex([]byte(rec.Text)) != rec.SHA256 {
-			return errors.New("sha256 does not match text")
-		}
-	case ActionWithdraw:
-		if rec.SHA256 != "" || rec.Text != "" {
-			if !isValidSHA256Hex(rec.SHA256) {
-				return fmt.Errorf("invalid sha256 %q", rec.SHA256)
-			}
-			if SHA256Hex([]byte(rec.Text)) != rec.SHA256 {
-				return errors.New("sha256 does not match text")
-			}
-		}
+	if !isValidSHA256Hex(rec.SHA256) {
+		return fmt.Errorf("invalid sha256 %q", rec.SHA256)
+	}
+	if rec.Text == "" {
+		return errors.New("missing rule text")
+	}
+	if SHA256Hex([]byte(rec.Text)) != rec.SHA256 {
+		return errors.New("sha256 does not match text")
 	}
 	return nil
 }
@@ -712,36 +788,81 @@ func isValidSHA256Hex(s string) bool {
 	return err == nil
 }
 
-func (s *Store) withWriteLock(fn func() error) error {
+func (s *Store) withWriteLock(fn func(dirFD int, base string) error) error {
 	dir := filepath.Dir(s.ApprovalsPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create approvals directory: %w", err)
+	base := filepath.Base(s.ApprovalsPath)
+
+	info, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+			return fmt.Errorf("create approvals parent directory: %w", err)
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("create approvals directory: %w", err)
+		}
+	case err != nil:
+		return fmt.Errorf("%w: %v", ErrApprovals, err)
+	case info.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("%w: %s must be a real directory, not a symlink", ErrApprovals, dir)
+	case !info.IsDir():
+		return fmt.Errorf("%w: %s is not a directory", ErrApprovals, dir)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+
+	dirFD, err := openRealDir(dir)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrApprovals, err)
+	}
+	if dirFD < 0 {
+		return fmt.Errorf("%w: %s disappeared", ErrApprovals, dir)
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+
+	if err := unix.Fchmod(dirFD, 0o700); err != nil {
 		return fmt.Errorf("chmod approvals directory: %w", err)
 	}
-	lock, err := os.OpenFile(s.lockPath(), os.O_CREATE|os.O_RDWR, 0o600)
+
+	lockFile, err := openOrCreateRegularAt(dirFD, approvalsLockName, unix.O_RDWR, 0o600)
 	if err != nil {
-		return fmt.Errorf("open approvals lock: %w", err)
+		if errors.Is(err, unix.ELOOP) {
+			return fmt.Errorf("%w: approvals lock must be a regular file, not a symlink", ErrApprovals)
+		}
+		return fmt.Errorf("%w: open approvals lock: %v", ErrApprovals, err)
 	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+	defer func() { _ = lockFile.Close() }()
+	st, err := lockFile.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return fmt.Errorf("%w: approvals lock is not a regular file", ErrApprovals)
+	}
+	if err := lockFile.Chmod(0o600); err != nil {
+		return fmt.Errorf("chmod approvals lock: %w", err)
+	}
+	if err := unix.Flock(int(lockFile.Fd()), unix.LOCK_EX); err != nil {
 		return fmt.Errorf("lock approvals: %w", err)
 	}
-	defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN) }()
-	return fn()
+	defer func() { _ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN) }()
+
+	return fn(dirFD, base)
 }
 
-func appendRecordLocked(path string, rec Record) error {
+func appendRecordAt(dirFD int, base string, rec Record) error {
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return err
 	}
 	line = append(line, '\n')
 
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	f, err := openOrCreateRegularAt(dirFD, base, unix.O_WRONLY|unix.O_APPEND, 0o600)
 	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, base)
+		}
 		return err
+	}
+	st, serr := f.Stat()
+	if serr != nil || !st.Mode().IsRegular() {
+		_ = f.Close()
+		return fmt.Errorf("%w: %s is not a regular file", ErrApprovals, base)
 	}
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
@@ -755,14 +876,29 @@ func appendRecordLocked(path string, rec Record) error {
 	if err := errors.Join(werr, cerr); err != nil {
 		return err
 	}
-	return syncDir(filepath.Dir(path))
+	return unix.Fsync(dirFD)
 }
 
-func syncDir(path string) error {
-	dir, err := os.Open(path)
-	if err != nil {
-		return err
+// openOrCreateRegularAt opens or atomically creates name inside dirFD without following symlinks.
+// Splitting open-existing from O_CREAT|O_EXCL avoids Darwin's concurrent O_CREAT|O_NOFOLLOW ENOENT race.
+func openOrCreateRegularAt(dirFD int, name string, flags int, mode uint32) (*os.File, error) {
+	var fd int
+	var err error
+	for range 4 {
+		fd, err = unix.Openat(dirFD, name, flags|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if err == nil {
+			return os.NewFile(uintptr(fd), name), nil
+		}
+		if !errors.Is(err, unix.ENOENT) {
+			return nil, err
+		}
+		fd, err = unix.Openat(dirFD, name, flags|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, mode)
+		if err == nil {
+			return os.NewFile(uintptr(fd), name), nil
+		}
+		if !errors.Is(err, unix.EEXIST) {
+			return nil, err
+		}
 	}
-	defer func() { _ = dir.Close() }()
-	return dir.Sync()
+	return nil, err
 }

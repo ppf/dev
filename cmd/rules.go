@@ -20,6 +20,38 @@ import (
 const rulesLimitHelp = `Limit: everything runs under one user account. This stops mistakes and accidental edits,
 not a program that modifies the approvals file or strips its agent markers on purpose.`
 
+// sanitizeTerminal renders terminal/bidi control characters visibly so untrusted bytes
+// can never overwrite lines or inject escape sequences in rule previews or listings.
+func sanitizeTerminal(s string) string {
+	var b strings.Builder
+	changed := false
+	for i, r := range s {
+		if !rules.IsUnsafeControl(r) {
+			if changed {
+				b.WriteRune(r)
+			}
+			continue
+		}
+		if !changed {
+			b.Grow(len(s) + 16)
+			b.WriteString(s[:i])
+			changed = true
+		}
+		switch {
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r < 0x100:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		default:
+			fmt.Fprintf(&b, `\u%04X`, r)
+		}
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
 func newRulesCmd() *cobra.Command {
 	var project string
 	var asJSON bool
@@ -84,12 +116,12 @@ that project's rules and _all. Agents may read rules; only the user may approve 
 				if r.ApprovedAt != nil {
 					approved = r.ApprovedAt.Local().Format("2006-01-02 15:04")
 				}
-				name := cmp.Or(r.Name, filepath.Base(r.Path), "-")
+				name := sanitizeTerminal(cmp.Or(r.Name, filepath.Base(r.Path), "-"))
 				if r.State == rules.StateInvalid && r.Reason != "" {
-					name += " (" + r.Reason + ")"
+					name += " (" + sanitizeTerminal(r.Reason) + ")"
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
-					num, cmp.Or(r.Scope, "-"), r.State, cmp.Or(r.Type, "-"), approved, name)
+					num, sanitizeTerminal(cmp.Or(r.Scope, "-")), r.State, sanitizeTerminal(cmp.Or(r.Type, "-")), approved, name)
 			}
 			return tw.Flush()
 		},
@@ -168,34 +200,34 @@ the difference from the last approved copy. Agents may run this command.
 }
 
 func printRuleDetail(out io.Writer, r rules.Rule) {
-	fmt.Fprintf(out, "Rule #%d (%s)\n", r.Number, cmp.Or(r.Scope, "-"))
+	fmt.Fprintf(out, "Rule #%d (%s)\n", r.Number, sanitizeTerminal(cmp.Or(r.Scope, "-")))
 	if r.State == rules.StateInvalid && r.Reason != "" {
-		fmt.Fprintf(out, "State: %s (%s)\n", r.State, r.Reason)
+		fmt.Fprintf(out, "State: %s (%s)\n", r.State, sanitizeTerminal(r.Reason))
 	} else {
 		fmt.Fprintf(out, "State: %s\n", r.State)
 	}
 	if r.Type != "" {
-		fmt.Fprintf(out, "Type: %s\n", r.Type)
+		fmt.Fprintf(out, "Type: %s\n", sanitizeTerminal(r.Type))
 	}
 	if r.ApprovedAt != nil {
-		fmt.Fprintf(out, "Approved: %s (via %s)\n", r.ApprovedAt.Local().Format("2006-01-02 15:04"), r.ApprovedVia)
+		fmt.Fprintf(out, "Approved: %s (via %s)\n", r.ApprovedAt.Local().Format("2006-01-02 15:04"), sanitizeTerminal(r.ApprovedVia))
 	}
 	if r.WithdrawnAt != nil {
-		fmt.Fprintf(out, "Withdrawn: %s (via %s)\n", r.WithdrawnAt.Local().Format("2006-01-02 15:04"), r.WithdrawnVia)
+		fmt.Fprintf(out, "Withdrawn: %s (via %s)\n", r.WithdrawnAt.Local().Format("2006-01-02 15:04"), sanitizeTerminal(r.WithdrawnVia))
 	}
 
 	switch {
 	case r.State == rules.StateChanged:
 		fmt.Fprintln(out, "\n--- Diff from approved copy ---")
-		fmt.Fprint(out, rules.Diff(r.ApprovedText, r.Text))
+		fmt.Fprint(out, sanitizeTerminal(rules.Diff(r.ApprovedText, r.Text)))
 		fmt.Fprintln(out, "\n--- Current text ---")
-		writeBlock(out, r.Text)
+		writeBlock(out, sanitizeTerminal(r.Text))
 	case r.State == rules.StateDeleted:
 		fmt.Fprintln(out, "\n--- Last approved text (file deleted on disk) ---")
-		writeBlock(out, r.ApprovedText)
+		writeBlock(out, sanitizeTerminal(r.ApprovedText))
 	case r.Text != "":
 		fmt.Fprintln(out)
-		writeBlock(out, r.Text)
+		writeBlock(out, sanitizeTerminal(r.Text))
 	}
 }
 
@@ -260,19 +292,19 @@ a terminal.
 			}
 			out := cmd.OutOrStdout()
 			if r.State == rules.StateActive {
-				fmt.Fprintf(out, "Rule #%d (%s) is already active.\n", r.Number, r.Scope)
+				fmt.Fprintf(out, "Rule #%d (%s) is already active.\n", r.Number, sanitizeTerminal(r.Scope))
 				return nil
 			}
 
-			fmt.Fprintf(out, "Rule #%d (%s) — %s [%s]\n", r.Number, r.Scope, r.Name, r.Type)
+			fmt.Fprintf(out, "Rule #%d (%s) — %s [%s]\n", r.Number, sanitizeTerminal(r.Scope), sanitizeTerminal(r.Name), sanitizeTerminal(r.Type))
 			if r.ApprovedText != "" && r.ApprovedText != r.Text {
 				fmt.Fprintln(out, "\nChanges from last approved copy:")
-				fmt.Fprint(out, rules.Diff(r.ApprovedText, r.Text))
+				fmt.Fprint(out, sanitizeTerminal(rules.Diff(r.ApprovedText, r.Text)))
 			} else {
 				fmt.Fprintln(out)
-				writeBlock(out, r.Text)
+				writeBlock(out, sanitizeTerminal(r.Text))
 			}
-			fmt.Fprintf(out, "\nType \"yes\" to approve rule #%d (%s): ", r.Number, r.Scope)
+			fmt.Fprintf(out, "\nType \"yes\" to approve rule #%d (%s): ", r.Number, sanitizeTerminal(r.Scope))
 
 			line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 			if err != nil && !errors.Is(err, io.EOF) {
@@ -285,7 +317,7 @@ a terminal.
 			if _, err := store.Approve(r.Scope, r.Number, r.SHA256, "cli"); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "Approved rule #%d (%s).\n", r.Number, r.Scope)
+			fmt.Fprintf(out, "Approved rule #%d (%s).\n", r.Number, sanitizeTerminal(r.Scope))
 			return nil
 		},
 	}
@@ -355,7 +387,7 @@ inactive until approved again. Refused inside an agent session.
 			if _, err := store.Withdraw(target.Scope, target.Number, target.ApprovedSHA256, "cli"); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for rule #%d (%s).\n", target.Number, target.Scope)
+			fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for rule #%d (%s).\n", target.Number, sanitizeTerminal(target.Scope))
 			return nil
 		},
 	}

@@ -119,6 +119,29 @@ func TestParseBrokenEachWay(t *testing.T) {
 	swapped = strings.Replace(swapped, "## "+Sections[1], "## "+Sections[0], 1)
 	swapped = strings.Replace(swapped, "## __TMP__", "## "+Sections[1], 1)
 
+	// CRLF rule is valid and hashes exact bytes.
+	crlf := strings.ReplaceAll(valid, "\n", "\r\n")
+	if p, err := Parse([]byte(crlf)); err != nil {
+		t.Fatalf("CRLF rule should parse, got: %v", err)
+	} else if p.SHA256 != SHA256Hex([]byte(crlf)) || p.SHA256 == SHA256Hex([]byte(valid)) {
+		t.Fatalf("CRLF SHA256 should match exact CRLF bytes")
+	}
+
+	// Code fence inside a valid section containing fake headings is allowed.
+	withFenceInSection := makeValidRule("work_order", PickRecommended, "Z blokiem kodu", "Zdanie.", map[string]string{
+		Sections[3]: "Przykład:\n```md\n# ignorowany tytuł\n## " + Sections[0] + "\n```",
+	})
+	if _, err := Parse([]byte(withFenceInSection)); err != nil {
+		t.Fatalf("code fence inside section body should parse, got: %v", err)
+	}
+
+	// Wrap all 8 H2 sections inside backtick and tilde code fences after the summary.
+	bodyStart := strings.Index(valid, "\n## "+Sections[0])
+	fencedBacktick := valid[:bodyStart] + "\n```md" + valid[bodyStart:] + "\n```\n"
+	fencedTilde := valid[:bodyStart] + "\n~~~md" + valid[bodyStart:] + "\n~~~\n"
+	indentedDup := valid + "\n  ## " + Sections[0] + "\nDuplikat z wcięciem.\n"
+	fourSpaceHeading := strings.Replace(valid, "## "+Sections[0], "    ## "+Sections[0], 1)
+
 	tests := []struct {
 		name    string
 		raw     []byte
@@ -127,6 +150,16 @@ func TestParseBrokenEachWay(t *testing.T) {
 		{"invalid UTF-8", []byte{0xff, 0xfe, 0xfd}, "valid UTF-8"},
 		{"over 3000 chars", []byte(overMax), "maximum is 3000"},
 		{"contains secret", []byte(secretRule), "rule contains a GitHub token"},
+		{"bare CR in body", []byte(makeValidRule("work_order", PickRecommended, "CR", "Zdanie.", map[string]string{Sections[0]: "ukryty\rwidoczny"})), "bare carriage return"},
+		{"ESC sequence in name", []byte(makeValidRule("work_order", PickRecommended, "Nazwa\x1b[2K", "Zdanie.", nil)), "disallowed control character"},
+		{"ESC sequence in body", []byte(makeValidRule("work_order", PickRecommended, "Nazwa", "Zdanie.", map[string]string{Sections[0]: "tekst \x1b[31mczerwony"})), "disallowed control character"},
+		{"C1 CSI control", []byte(makeValidRule("work_order", PickRecommended, "Nazwa", "Zdanie.", map[string]string{Sections[0]: "tekst \u009b2K"})), "disallowed control character"},
+		{"NUL control", []byte(makeValidRule("work_order", PickRecommended, "Nazwa", "Zdanie.", map[string]string{Sections[0]: "a\x00b"})), "disallowed control character"},
+		{"bidi override", []byte(makeValidRule("work_order", PickRecommended, "Nazwa", "Zdanie.", map[string]string{Sections[0]: "tekst \u202eodwrócony"})), "disallowed control character"},
+		{"headings inside backtick code fence", []byte(fencedBacktick), "missing section"},
+		{"headings inside tilde code fence", []byte(fencedTilde), "missing section"},
+		{"indented duplicate H2", []byte(indentedDup), "duplicate section"},
+		{"four-space indented H2 is code block", []byte(fourSpaceHeading), "missing section"},
 		{"missing frontmatter", []byte("# Nazwa\nZdanie.\n"), "missing frontmatter"},
 		{"unterminated frontmatter", []byte("---\ntype: work_order\npick: recommended\n# Nazwa\n"), "unterminated frontmatter"},
 		{"malformed frontmatter line", []byte("---\ntype work_order\npick: recommended\n---\n# Nazwa\n"), "expected 'key: value'"},
@@ -238,11 +271,14 @@ func TestPathScopeNumberAndSymlinkChecks(t *testing.T) {
 		}
 	})
 
-	t.Run("symlink scope dir outside folder rejected", func(t *testing.T) {
+	t.Run("symlink scope dir outside folder rejected without enumerating target", func(t *testing.T) {
 		store := newTestStore(t)
 		outsideDir := t.TempDir()
 		valid := makeValidRule("local_check", PickRecommended, "LinkDir", "Zdanie.", nil)
 		if err := os.WriteFile(filepath.Join(outsideDir, "1.md"), []byte(valid), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outsideDir, "2.md"), []byte(valid), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.MkdirAll(store.Dir, 0o755); err != nil {
@@ -255,8 +291,27 @@ func TestPathScopeNumberAndSymlinkChecks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(list) != 1 || list[0].State != StateInvalid || !strings.Contains(list[0].Reason, "symlink") {
-			t.Fatalf("got %+v, want invalid symlink scope", list)
+		if len(list) != 1 || list[0].State != StateInvalid || list[0].Number != 0 || list[0].Text != "" || !strings.Contains(list[0].Reason, "symlink") {
+			t.Fatalf("got %+v, want single invalid symlink scope without enumerated files", list)
+		}
+	})
+
+	t.Run("symlink decisions root rejected", func(t *testing.T) {
+		base := t.TempDir()
+		realRoot := filepath.Join(base, "real-decisions")
+		valid := makeValidRule("local_check", PickRecommended, "RootLink", "Zdanie.", nil)
+		writeRuleFile(t, realRoot, AllScope, "1.md", valid)
+
+		symlinkRoot := filepath.Join(base, "decisions")
+		if err := os.Symlink(realRoot, symlinkRoot); err != nil {
+			t.Fatal(err)
+		}
+		store := NewStore(symlinkRoot, filepath.Join(base, "state", "rules", "approvals.jsonl"))
+		if list, err := store.Load(); err == nil || !strings.Contains(err.Error(), "symlink") || len(list) != 0 {
+			t.Fatalf("Load on symlinked root = (%+v, %v), want symlink error", list, err)
+		}
+		if _, err := store.Approve(AllScope, 1, SHA256Hex([]byte(valid)), "cli"); err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("Approve on symlinked root: err = %v, want symlink error", err)
 		}
 	})
 
@@ -378,11 +433,26 @@ func TestStateLifecycleAndTransitions(t *testing.T) {
 		t.Fatalf("changed rule missing approved/current text")
 	}
 
-	// 4. changed -> active (putting exact approved bytes back)
+	// 4. changed -> approve v2 -> active with v2 -> restore v1 -> changed -> restore v2 -> active
+	if _, err := store.Approve(AllScope, 1, r.SHA256, "cli"); err != nil {
+		t.Fatalf("Approve v2: %v", err)
+	}
+	r = mustOne(StateActive)
+	if r.ApprovedSHA256 != SHA256Hex([]byte(v2)) || r.ApprovedText != v2 {
+		t.Fatalf("approved v2 mismatch: sha=%s", r.ApprovedSHA256)
+	}
 	if err := os.WriteFile(rulePath, []byte(v1), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mustOne(StateActive)
+	r = mustOne(StateChanged)
+	if r.ApprovedText != v2 || r.Text != v1 {
+		t.Fatalf("restoring v1 after approving v2 should show changed against v2")
+	}
+	// Putting exact approved bytes (v2) back makes it active again.
+	if err := os.WriteFile(rulePath, []byte(v2), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r = mustOne(StateActive)
 
 	// 5. active -> withdrawn
 	if _, err := store.Withdraw(AllScope, 1, r.ApprovedSHA256, "cli"); err != nil {
@@ -412,7 +482,7 @@ func TestStateLifecycleAndTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	r = mustOne(StateDeleted)
-	if r.Name != "Kolejność" || r.Type != "work_order" || r.ApprovedText != v1 {
+	if r.Name != "Kolejność" || r.Type != "work_order" || r.ApprovedText != v2 {
 		t.Fatalf("deleted rule metadata wrong: %+v", r)
 	}
 
@@ -742,5 +812,236 @@ func TestPausedIsNotUsable(t *testing.T) {
 	r := Rule{State: StatePaused}
 	if r.Usable() {
 		t.Fatal("paused rule must not be usable")
+	}
+}
+
+func TestDamagedWithdrawalFailsClosed(t *testing.T) {
+	v1 := makeValidRule("local_check", PickRecommended, "Reguła 1", "Zdanie.", nil)
+	v2 := makeValidRule("local_check", PickRecommended, "Reguła 1 zmiana", "Zdanie.", nil)
+
+	t.Run("withdrawal damaged to unused number does not leave rule active", func(t *testing.T) {
+		store := newTestStore(t)
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Withdraw(AllScope, 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(store.ApprovalsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 lines, got %d", len(lines))
+		}
+		// Corrupt the withdrawal row's number from 1 to unused 2.
+		lines[1] = strings.Replace(lines[1], `"number":1`, `"number":2`, 1)
+		if err := os.WriteFile(store.ApprovalsPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		list, err := store.Load()
+		if !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load err = %v, want ErrApprovals", err)
+		}
+		for _, r := range list {
+			if r.State == StateActive || r.Usable() {
+				t.Fatalf("rule must not be active after damaged withdrawal: %+v", r)
+			}
+		}
+	})
+
+	t.Run("double withdrawal fails closed", func(t *testing.T) {
+		store := newTestStore(t)
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Withdraw(AllScope, 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(store.ApprovalsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		lines = append(lines, lines[1])
+		if err := os.WriteFile(store.ApprovalsPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("double withdrawal err = %v, want ErrApprovals", err)
+		}
+	})
+
+	t.Run("withdrawal hash mismatch against outstanding approval fails closed", func(t *testing.T) {
+		store := newTestStore(t)
+		p := writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(v2), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Approve(AllScope, 1, SHA256Hex([]byte(v2)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		// Append a withdrawal referencing v1 instead of the currently outstanding v2.
+		raw, err := os.ReadFile(store.ApprovalsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		badWithdraw := strings.Replace(lines[0], `"action":"approve"`, `"action":"withdraw"`, 1)
+		if err := os.WriteFile(store.ApprovalsPath, []byte(string(raw)+badWithdraw+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("mismatched withdrawal err = %v, want ErrApprovals", err)
+		}
+	})
+
+	t.Run("withdrawal missing text or sha256 fails closed", func(t *testing.T) {
+		store := newTestStore(t)
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		if _, err := store.Approve(AllScope, 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(store.ApprovalsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		emptyWithdraw := `{"at":"2026-12-08T18:10:00Z","action":"withdraw","scope":"_all","number":1,"sha256":"","text":"","via":"cli"}` + "\n"
+		if err := os.WriteFile(store.ApprovalsPath, append(raw, []byte(emptyWithdraw)...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("empty withdrawal err = %v, want ErrApprovals", err)
+		}
+	})
+}
+
+func TestSymlinkedApprovalsDirLockAndJournalRefused(t *testing.T) {
+	v1 := makeValidRule("local_check", PickRecommended, "Reguła", "Zdanie.", nil)
+	sha := SHA256Hex([]byte(v1))
+
+	t.Run("symlinked approvals directory is neither read, written, nor chmodded", func(t *testing.T) {
+		base := t.TempDir()
+		backupDir := filepath.Join(base, "backup-rules")
+		rulesDir := filepath.Join(base, "decisions")
+		writeRuleFile(t, rulesDir, AllScope, "1.md", v1)
+
+		// Seed a real approval in backupDir, then set backupDir to 0755 to verify Approve does not chmod it.
+		backupStore := NewStore(rulesDir, filepath.Join(backupDir, "approvals.jsonl"))
+		if _, err := backupStore.Approve(AllScope, 1, sha, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(backupDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		origLog, err := os.ReadFile(filepath.Join(backupDir, "approvals.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Point <state>/rules symlink to backupDir.
+		stateParent := filepath.Join(base, "state")
+		if err := os.MkdirAll(stateParent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkRulesDir := filepath.Join(stateParent, "rules")
+		if err := os.Symlink(backupDir, linkRulesDir); err != nil {
+			t.Fatal(err)
+		}
+
+		store := NewStore(rulesDir, filepath.Join(linkRulesDir, "approvals.jsonl"))
+		list, err := store.Load()
+		if !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load on symlinked approvals dir: err = %v, want ErrApprovals", err)
+		}
+		for _, r := range list {
+			if r.State == StateActive || r.Usable() {
+				t.Fatalf("rule must not be active through symlinked approvals dir: %+v", r)
+			}
+		}
+		if _, err := store.Approve(AllScope, 1, sha, "cli"); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Approve on symlinked approvals dir: err = %v, want ErrApprovals", err)
+		}
+
+		// Verify backupDir permissions and log contents were untouched.
+		info, err := os.Stat(backupDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o755 {
+			t.Errorf("backupDir perm changed to %o, want 0755 untouched", perm)
+		}
+		afterLog, err := os.ReadFile(filepath.Join(backupDir, "approvals.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterLog) != string(origLog) {
+			t.Errorf("backup approvals.jsonl was modified")
+		}
+	})
+
+	t.Run("symlinked approvals.lock and approvals.jsonl refused", func(t *testing.T) {
+		store := newTestStore(t)
+		writeRuleFile(t, store.Dir, AllScope, "1.md", v1)
+		stateDir := filepath.Dir(store.ApprovalsPath)
+		if err := os.MkdirAll(stateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "other")
+		if err := os.WriteFile(target, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		lockPath := filepath.Join(stateDir, approvalsLockName)
+		if err := os.Symlink(target, lockPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load with symlink lock: err = %v, want ErrApprovals", err)
+		}
+		if _, err := store.Approve(AllScope, 1, sha, "cli"); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Approve with symlink lock: err = %v, want ErrApprovals", err)
+		}
+		if err := os.Remove(lockPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, store.ApprovalsPath); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load with symlink jsonl: err = %v, want ErrApprovals", err)
+		}
+		if _, err := store.Approve(AllScope, 1, sha, "cli"); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Approve with symlink jsonl: err = %v, want ErrApprovals", err)
+		}
+	})
+}
+
+func TestSecretRuleWithholdsTextOnLoad(t *testing.T) {
+	store := newTestStore(t)
+	token := "ghp_0123456789abcde" + "fghij0123456789abcd"
+	bad := makeValidRule("work_order", PickRecommended, "Sekret", "Zdanie.", map[string]string{
+		Sections[0]: "token " + token,
+	})
+	writeRuleFile(t, store.Dir, AllScope, "1.md", bad)
+
+	list, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("len = %d, want 1", len(list))
+	}
+	r := list[0]
+	if r.State != StateInvalid || !strings.Contains(r.Reason, "rule contains a GitHub token") {
+		t.Fatalf("got state=%q reason=%q", r.State, r.Reason)
+	}
+	if r.Text != "" || strings.Contains(r.Reason, token) {
+		t.Fatalf("secret leaked in Rule fields: text=%q reason=%q", r.Text, r.Reason)
 	}
 }

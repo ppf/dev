@@ -157,8 +157,39 @@ func TestRulesCLILifecycle(t *testing.T) {
 		t.Errorf("approve changed should show diff:\n%s", out)
 	}
 
-	// 4. Putting exact approved bytes back makes it active again.
+	// 4. Approve v2 from changed -> active with v2 stored; restoring v1 then becomes changed.
+	out, _, err = execute(t, "yes\n", "rules", "approve", "1")
+	if err != nil {
+		t.Fatalf("approve changed v2: %v", err)
+	}
+	if !strings.Contains(out, "+Warunek zmieniony.") || !strings.Contains(out, "Approved rule #1 (_all).") {
+		t.Errorf("approve v2 output:\n%s", out)
+	}
+	jsonShow, _, err := execute(t, "", "rules", "show", "1", "--json")
+	if err != nil {
+		t.Fatalf("show --json after v2 approve: %v", err)
+	}
+	var detail struct {
+		State          rules.State `json:"state"`
+		ApprovedSHA256 string      `json:"approved_sha256"`
+		ApprovedText   string      `json:"approved_text"`
+	}
+	if err := json.Unmarshal([]byte(jsonShow), &detail); err != nil {
+		t.Fatalf("unmarshal show --json: %v", err)
+	}
+	if detail.State != rules.StateActive || detail.ApprovedSHA256 != rules.SHA256Hex([]byte(v2)) || detail.ApprovedText != v2 {
+		t.Fatalf("stored v2 mismatch: %+v", detail)
+	}
 	if err := os.WriteFile(p1, []byte(v1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = execute(t, "", "rules", "show", "1")
+	if err != nil || !strings.Contains(out, "State: changed") {
+		t.Fatalf("restoring v1 after v2 approval should be changed: %q, %v", out, err)
+	}
+
+	// Putting exact approved bytes (v2) back makes it active again.
+	if err := os.WriteFile(p1, []byte(v2), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out, _, err = execute(t, "", "rules", "show", "1")
@@ -308,5 +339,44 @@ func TestRulesHelpStatesLimitAndReservedName(t *testing.T) {
 	withConfig(t, "[[project]]\nname = \"rules\"\npath = \"/x\"\n")
 	if _, _, err := execute(t, "", "list"); err == nil || !strings.Contains(err.Error(), "clashes with a subcommand") {
 		t.Errorf("project named rules: err = %v, want subcommand clash", err)
+	}
+}
+
+func TestRulesShowWithholdsSecret(t *testing.T) {
+	rulesDir, _ := setupRulesEnv(t)
+	token := "ghp_0123456789abcde" + "fghij0123456789abcd"
+	writeTestRule(t, rulesDir, "_all", "1.md", sampleRule("work_order", "Sekret", "Zdanie.", "Hasło "+token))
+
+	for _, args := range [][]string{{"rules", "show", "1"}, {"rules", "show", "1", "--json"}} {
+		out, errOut, err := execute(t, "", args...)
+		if err != nil {
+			t.Fatalf("dev %v: %v", args, err)
+		}
+		if !strings.Contains(out, "invalid") || !strings.Contains(out, "rule contains a GitHub token") {
+			t.Errorf("dev %v missing secret error:\n%s", args, out)
+		}
+		if strings.Contains(out, token) || strings.Contains(errOut, token) {
+			t.Errorf("dev %v leaked secret token in output", args)
+		}
+	}
+}
+
+func TestRulesTerminalControlCharsRejectedAndEscaped(t *testing.T) {
+	rulesDir, _ := setupRulesEnv(t)
+	withTerminal(t, true)
+	writeTestRule(t, rulesDir, "_all", "1.md", sampleRule("work_order", "Nazwa\x1b[2K", "Zdanie.", "ukryty\rwidoczny"))
+
+	if _, _, err := execute(t, "yes\n", "rules", "approve", "1"); err == nil || !strings.Contains(err.Error(), "invalid") {
+		t.Fatalf("approve control-char rule: err = %v, want invalid", err)
+	}
+	out, _, err := execute(t, "", "rules", "show", "1")
+	if err != nil {
+		t.Fatalf("show control-char rule: %v", err)
+	}
+	if strings.ContainsRune(out, '\x1b') || strings.ContainsRune(out, '\r') {
+		t.Fatalf("show emitted raw control characters:\n%q", out)
+	}
+	if !strings.Contains(out, `\x1b`) || !strings.Contains(out, `\r`) {
+		t.Fatalf("show did not render control characters visibly:\n%s", out)
 	}
 }
