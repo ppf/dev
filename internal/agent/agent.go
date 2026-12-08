@@ -571,6 +571,71 @@ func AgyLastReply(path string) (string, error) {
 // agyTail is how much of an agy transcript's end AgyLastReply reads.
 const agyTail = 1 << 20
 
+// AgyLastModel reads the model of the latest PLANNER_RESPONSE in agy's transcript (path), or "" if unavailable.
+func AgyLastModel(path string) string {
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i] == "" {
+			continue
+		}
+		var step struct {
+			Source string `json:"source"`
+			Type   string `json:"type"`
+			Model  string `json:"model"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &step) == nil && step.Source == "MODEL" && step.Type == "PLANNER_RESPONSE" && strings.TrimSpace(step.Model) != "" {
+			return strings.TrimSpace(step.Model)
+		}
+	}
+	return ""
+}
+
+// ClaudeLastModel reads the model of the latest assistant entry in Claude's JSONL transcript (path), or "" if unavailable.
+func ClaudeLastModel(path string) string {
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i] == "" {
+			continue
+		}
+		var entry struct {
+			Type    string `json:"type"`
+			Message struct {
+				Model string `json:"model"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) == nil && entry.Type == "assistant" && strings.TrimSpace(entry.Message.Model) != "" {
+			return strings.TrimSpace(entry.Message.Model)
+		}
+	}
+	return ""
+}
+
+func tailJSONLLines(path string, maxBytes int64) []string {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return nil
+	}
+	from := max(int64(0), info.Size()-maxBytes)
+	at := max(int64(0), from-1)
+	data := make([]byte, info.Size()-at)
+	if _, err := f.ReadAt(data, at); err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(data[from-at:])), "\n")
+	if from > 0 && data[0] != '\n' && len(lines) > 0 {
+		lines = lines[1:]
+	}
+	return lines
+}
+
 // AgyPermission records a working agy pane as waiting on the permission prompt its screen shows (agy fires no
 // hook for one; screen.AgyPermission reads its tool, what it asks to run and its title) and q, that question, unless
 // a hook moved it since: since, prompts and active are the @agent_since, @agent_prompts and @agent_active read with

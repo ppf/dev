@@ -901,6 +901,57 @@ func (b Box) Take() (Batch, error) {
 	return bt, err
 }
 
+// takeUndelivered atomically removes queued and unacknowledged in-flight notes from b while keeping
+// session-scoped provenance (Prompt, Pick, Asking, GoSpent, Prompts) untouched.
+func (b Box) takeUndelivered() (notes []Note, inFlight *flight, err error) {
+	lock, err := b.lock()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	s, err := b.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	hasFlight := s.InFlight != nil && len(s.InFlight.Notes) > 0
+	if len(s.Notes) == 0 && !hasFlight {
+		return nil, nil, nil
+	}
+	notes = slices.Clone(s.Notes)
+	if hasFlight {
+		f := *s.InFlight
+		f.Notes = slices.Clone(f.Notes)
+		inFlight = &f
+	}
+	s.Notes, s.InFlight, s.Dropped, s.DroppedIn, s.PasteNext = nil, nil, 0, "", false
+	if s.BotQueued != 0 || s.holdsNote(isRelay) {
+		return notes, inFlight, writeDurableJSON(b.path, s)
+	}
+	return notes, inFlight, writeJSON(b.path, s)
+}
+
+// restoreUndelivered puts notes and an optional inFlight batch back ahead of any notes added since.
+func (b Box) restoreUndelivered(notes []Note, inFlight *flight) error {
+	if len(notes) == 0 && (inFlight == nil || len(inFlight.Notes) == 0) {
+		return nil
+	}
+	return b.update(func(s *state) error {
+		if inFlight != nil && len(inFlight.Notes) > 0 {
+			if s.InFlight == nil {
+				f := *inFlight
+				f.Notes = slices.Clone(f.Notes)
+				s.InFlight = &f
+			} else {
+				s.Notes = append(slices.Clone(inFlight.Notes), s.Notes...)
+			}
+		}
+		if len(notes) > 0 {
+			s.Notes = append(slices.Clone(notes), s.Notes...)
+		}
+		return nil
+	})
+}
+
 func (s *state) take() Batch {
 	bt := Batch{Notes: s.Notes, Dropped: s.Dropped, DroppedIn: s.DroppedIn, lost: s.PasteNext}
 	s.Notes, s.Dropped, s.DroppedIn, s.PasteNext = nil, 0, "", false

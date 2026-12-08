@@ -38,7 +38,7 @@ func TestAgyBoss(t *testing.T) {
 	check(t, "disallowed agy project", status+" "+errOut, "1 ❌ project q doesn't allow agy (its agents entry in projects.toml allows claude)\n")
 	_, errOut, status = runDev(env, "", "boss", "--agent", "agy")
 	check(t, "manager requires agy hooks", status+" "+errOut,
-		"1 ❌ agy runs no dev state --agy hooks (PreInvocation and Stop): an agy manager gets no rules, memory, or inbox without them\n")
+		"1 ❌ agy runs no dev state --agy hooks for PreInvocation, Stop, PreToolUse: an agy manager gets no rules, memory, inbox, or dialog relay without PreInvocation, Stop, and PreToolUse\n")
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "agy", "--model", "bogus", "--no-serve", "--timeout", "30s")
 	check(t, "unknown agy model", status+" "+errOut,
 		"1 ❌ unknown --model \"bogus\" for agy, want one agy models lists: gemini-3.8-flash-low, gemini-3.8-flash-high\n")
@@ -152,14 +152,23 @@ func TestAgyManager(t *testing.T) {
 	agyStub(t, stubs)
 	cfg := tempDir(t)
 	mgrDir := filepath.Join(cfg, "dev", "manager")
+	// PreInvocation + Stop without PreToolUse must be refused because ask_question relay needs PreToolUse.
 	writeFile(t, filepath.Join(mgrDir, ".agents/hooks.json"),
 		`{"dev":{"PreInvocation":[{"type":"command","command":"dev state --agy working"}],"Stop":[{"type":"command","command":"dev state --agy idle"}]}}`)
 	writeFile(t, filepath.Join(mgrDir, "CLAUDE.md"), "# Manager Personal Rules\nMARKER_SINGLE_SOURCE_RULES\n")
 	writeFile(t, filepath.Join(cfg, "dev", "memory", "manager", "topic.md"), "---\ndescription: test manager memory\n---\nMARKER_MANAGER_MEM\n")
 	env := slices.Clip(append(d.scriptEnv("XDG_CONFIG_HOME="+cfg), "TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT="))
 
+	_, errOut, status := runDev(env, "", "boss", "--agent", "agy", "--no-serve")
+	check(t, "agy manager refuses missing PreToolUse hook", status+" "+errOut,
+		"1 ❌ agy runs no dev state --agy hooks for PreToolUse: an agy manager gets no rules, memory, inbox, or dialog relay without PreInvocation, Stop, and PreToolUse\n")
+
+	// Installing PreToolUse satisfies all manager hook requirements.
+	writeFile(t, filepath.Join(mgrDir, ".agents/hooks.json"),
+		`{"dev":{"PreInvocation":[{"type":"command","command":"dev state --agy working"}],"Stop":[{"type":"command","command":"dev state --agy idle"}],"PreToolUse":[{"type":"command","command":"dev state --agy working"}]}}`)
+
 	// First start leaves trust dialog; user confirms; second start reports ready.
-	_, errOut, status := runDev(env, "", "boss", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
+	_, errOut, status = runDev(env, "", "boss", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
 	check(t, "first agy manager leaves trust dialog", status+" "+strconv.FormatBool(strings.Contains(errOut, "asks whether to trust "+mgrDir)), "1 true")
 	check(t, "manager agent option", d.T("show-option", "-qv", "-t", "=manager:", "@dev_boss_agent"), "agy")
 	check(t, "manager model option", d.T("show-option", "-qv", "-t", "=manager:", "@dev_model"), "gemini-3.8-flash-high")

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -225,7 +226,137 @@ func pendingPath(socket, boss string) (string, error) {
 
 // AddPendingNote queues n for boss, closed, to get at its next start.
 func AddPendingNote(socket, boss string, n Note) error {
+	_, err := addPendingNotes(socket, boss, []Note{n}, false)
+	return err
+}
+
+func stripPendingMark(key string) string {
+	base, _, _ := strings.Cut(key, pendingMark)
+	return base
+}
+
+// addPendingNotes adds notes to closed boss's pending queue (appending, or prepending ahead of notes queued
+// while closed) and returns the unique pending keys assigned to each note.
+func addPendingNotes(socket, boss string, notes []Note, prepend bool) ([]string, error) {
+	if len(notes) == 0 {
+		return nil, nil
+	}
 	p, err := pendingPath(socket, boss)
+	if err != nil {
+		return nil, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readPending(p)
+	if err != nil {
+		return nil, err
+	}
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	tagged := make([]Note, len(notes))
+	keys := make([]string, len(notes))
+	for i, n := range notes {
+		// Unique per note even within the same nanosecond, so Box.drainPending recognises each one.
+		n.Key = stripPendingMark(n.Key) + pendingMark + stamp + "-" + strconv.Itoa(i)
+		tagged[i] = n
+		keys[i] = n.Key
+	}
+	var next []Note
+	if prepend {
+		next = append(tagged, all...)
+	} else {
+		next = append(all, tagged...)
+	}
+	if err := writeJSON(p, next); err != nil {
+		return nil, err
+	}
+	return keys, nil
+}
+
+// removePendingKeys removes notes whose Key is in keys from boss's pending queue and returns the removed notes.
+func removePendingKeys(socket, boss string, keys []string) ([]Note, error) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	var removed []Note
+	err := changePending(socket, boss, func(all []Note) ([]Note, error) {
+		var kept []Note
+		for _, n := range all {
+			if slices.Contains(keys, n.Key) {
+				removed = append(removed, n)
+			} else {
+				kept = append(kept, n)
+			}
+		}
+		return kept, nil
+	})
+	return removed, err
+}
+
+func combinedUndelivered(inFlight *flight, notes []Note) []Note {
+	var out []Note
+	if inFlight != nil && len(inFlight.Notes) > 0 {
+		out = append(out, inFlight.Notes...)
+	}
+	out = append(out, notes...)
+	return out
+}
+
+// managerSessionPath tracks the last live manager tmux session (<id>-<created>) on the tmux server at socket.
+// Uses a .session suffix so *.json globs over the inbox directory ignore it.
+func managerSessionPath(socket string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "manager-session-"+config.ServerKey(socket)+".session"), nil
+}
+
+// carryManagerClosing moves any undelivered notes from the closing manager's session-keyed inbox into
+// the name-keyed pending queue so the replacement manager (Claude or agy) drains them on start.
+// Prompt provenance and spent-pick state stay scoped to the closing session's inbox.
+func carryManagerClosing(c *tmux.Client) (undo func() error, err error) {
+	v, err := view(c, tmux.SessionTarget(Manager))
+	if err != nil || v.Herd == "" || v.Socket == "" || v.ID == "" || v.Created == "" {
+		return nil, err
+	}
+	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	if err != nil {
+		return nil, err
+	}
+	origNotes, origInFlight, err := box.takeUndelivered()
+	if err != nil {
+		return nil, err
+	}
+	carried := combinedUndelivered(origInFlight, origNotes)
+	if len(carried) == 0 {
+		return nil, nil
+	}
+	keys, err := addPendingNotes(v.Socket, Manager, carried, false)
+	if err != nil {
+		return nil, errors.Join(err, box.restoreUndelivered(origNotes, origInFlight))
+	}
+	return func() error {
+		removed, rerr := removePendingKeys(v.Socket, Manager, keys)
+		if len(removed) == 0 {
+			return rerr
+		}
+		if len(removed) == len(carried) {
+			return errors.Join(rerr, box.restoreUndelivered(origNotes, origInFlight))
+		}
+		return errors.Join(rerr, box.restoreUndelivered(removed, nil))
+	}, nil
+}
+
+// carryPriorManager migrates any undelivered notes left in a previous manager session's inbox (e.g. after a raw
+// tmux kill-session or crash that bypassed BossClosing) ahead of notes queued while closed, then records current.
+func carryPriorManager(socket, current string) error {
+	if socket == "" || current == "" {
+		return nil
+	}
+	p, err := managerSessionPath(socket)
 	if err != nil {
 		return err
 	}
@@ -234,13 +365,34 @@ func AddPendingNote(socket, boss string, n Note) error {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
-	all, err := readPending(p)
-	if err != nil {
+	raw, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// Its own, so a drain knows it again (Box.drainPending)
-	n.Key += pendingMark + strconv.FormatInt(time.Now().UnixNano(), 10)
-	return writeJSON(p, append(all, n))
+	prev := strings.TrimSpace(string(raw))
+	if prev == current {
+		return nil
+	}
+	if prev != "" {
+		prevBox, err := Open(socket, prev)
+		if err != nil {
+			return err
+		}
+		origNotes, origInFlight, err := prevBox.takeUndelivered()
+		if err != nil {
+			return err
+		}
+		if carried := combinedUndelivered(origInFlight, origNotes); len(carried) > 0 {
+			if _, err := addPendingNotes(socket, Manager, carried, true); err != nil {
+				return errors.Join(err, prevBox.restoreUndelivered(origNotes, origInFlight))
+			}
+		}
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(current+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
 }
 
 // pendingMark comes before the time in a pending note's key; an older dev's has none.

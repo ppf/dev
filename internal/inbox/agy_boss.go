@@ -194,7 +194,7 @@ func agyBossStop(c *tmux.Client, pane string, e agyBossEvent) (string, bool, err
 	if !ok || err != nil {
 		return "", false, err
 	}
-	werr := b.withdrawStale(c, time.Now())
+	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
 	if _, _, held, cerr := clearing(c, pane); held || cerr != nil {
 		return "", false, errors.Join(werr, cerr)
 	}
@@ -272,8 +272,8 @@ func readManagerClaudeMD(compacted bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	text := strings.TrimSpace(string(data))
-	if text == "" {
+	raw := string(data)
+	if strings.TrimSpace(raw) == "" {
 		return "", nil
 	}
 	if !compacted {
@@ -284,7 +284,7 @@ func readManagerClaudeMD(compacted bool) (string, error) {
 			}
 		}
 	}
-	return "[dev] Manager rules from " + claudePath + ":\n" + text, nil
+	return "[dev] Manager rules from " + claudePath + ":\n" + raw, nil
 }
 
 // IsAgyManagerPane reports whether pane belongs to an agy-backed manager session.

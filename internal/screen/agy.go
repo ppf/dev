@@ -54,6 +54,48 @@ func AgyIdle(capture string) bool {
 	return ok
 }
 
+// AgyModel reads the active model (and effort, when shown) from agy's bottom footer line
+// (e.g. "? for shortcuts ... auto · Gemini 3.8 Flash · low" -> "Gemini 3.8 Flash · low"); "" when absent.
+func AgyModel(capture string) string {
+	plain := plainScreen(capture)
+	if len(plain) == 0 {
+		return ""
+	}
+	footer := plain[len(plain)-1]
+	hasBox := len(plain) > 1 && (isRule(plain[len(plain)-2]) || strings.Contains(plain[len(plain)-2], "↑/↓"))
+	rest := footer
+	hasLeft := false
+	for _, prefix := range []string{"? for shortcuts", "esc to cancel"} {
+		if trimmed, ok := strings.CutPrefix(footer, prefix); ok {
+			rest, hasLeft = strings.TrimSpace(trimmed), true
+			break
+		}
+	}
+	if !hasBox && !hasLeft {
+		return ""
+	}
+	// If another left-side hint remained before 2+ spaces, keep only the right-side status segment.
+	if i := strings.LastIndex(rest, "  "); i >= 0 {
+		rest = strings.TrimSpace(rest[i:])
+	}
+	parts := strings.Split(rest, " · ")
+	if len(parts) < 2 {
+		return ""
+	}
+	// First segment is agy's approval/plan mode (e.g. auto, accept-edits, plan, ask, default).
+	mode := strings.TrimSpace(parts[0])
+	if mode == "" || strings.ContainsAny(mode, " \t") {
+		return ""
+	}
+	var out []string
+	for _, p := range parts[1:] {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, " · ")
+}
+
 // AgyInputEmpty reports whether agy's input box in capture (capture-pane -p -e) is idle and empty (holding nothing
 // but optional gray/dim placeholder text, never a user draft or paste chip).
 func AgyInputEmpty(capture string) bool {

@@ -360,12 +360,18 @@ func checkManagerStart(kind string) error {
 	if err != nil {
 		return err
 	}
-	hooked, err := agyHooked(dir)
+	found, err := agyHookEvents(dir)
 	if err != nil {
 		return err
 	}
-	if !hooked {
-		return errors.New("agy runs no dev state --agy hooks (PreInvocation and Stop): an agy manager gets no rules, memory, or inbox without them")
+	var missing []string
+	for _, ev := range []string{"PreInvocation", "Stop", "PreToolUse"} {
+		if !found[ev] {
+			missing = append(missing, ev)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("agy runs no dev state --agy hooks for %s: an agy manager gets no rules, memory, inbox, or dialog relay without PreInvocation, Stop, and PreToolUse", strings.Join(missing, ", "))
 	}
 	return nil
 }

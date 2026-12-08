@@ -32,6 +32,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
@@ -584,7 +585,7 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 		st := serve.ManagerState{State: "offline"}
 		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
 			st.Running = true
-			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_boss_agent}\x1f#{@dev_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}\x1f#{"+agent.OptContext+"}")
+			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_boss_agent}\x1f#{@dev_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}\x1f#{"+agent.OptContext+"}\x1f#{@agent_transcript}")
 			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
 			if len(parts) > 0 {
 				st.Agent = strings.TrimSpace(parts[0])
@@ -592,8 +593,9 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 			if st.Agent == "" {
 				st.Agent = strings.ToLower(cmp.Or(a.Label, agent.Claude))
 			}
+			launchModel := ""
 			if len(parts) > 1 {
-				st.Model = strings.TrimSpace(parts[1])
+				launchModel = strings.TrimSpace(parts[1])
 			}
 			if len(parts) > 2 && strings.TrimSpace(parts[2]) != "" {
 				st.State = strings.TrimSpace(parts[2])
@@ -611,6 +613,11 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 					st.Context = &n
 				}
 			}
+			transcript := ""
+			if len(parts) > 6 {
+				transcript = strings.TrimSpace(parts[6])
+			}
+			st.Model = activeManagerModel(c, a.Pane, st.Agent, transcript, launchModel)
 		}
 		if raw, err := listsFn(); err == nil {
 			var lists []struct {
@@ -653,6 +660,27 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 		st.StreamVersion = serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Context, st.Clear)
 		return st, nil
 	}
+}
+
+// activeManagerModel resolves the active model for the manager pane, preferring live runtime state
+// (agy screen footer / transcript, Claude transcript) over the launch-time @dev_model fallback.
+func activeManagerModel(c *tmux.Client, pane, kind, transcript, launchModel string) string {
+	switch kind {
+	case agent.Agy:
+		if capture, err := c.Run("capture-pane", "-p", "-t", pane); err == nil {
+			if m := screen.AgyModel(capture); m != "" {
+				return m
+			}
+		}
+		if m := agent.AgyLastModel(transcript); m != "" {
+			return m
+		}
+	case agent.Claude:
+		if m := agent.ClaudeLastModel(transcript); m != "" {
+			return m
+		}
+	}
+	return launchModel
 }
 
 func managerFeedFn(c *tmux.Client) func(cursor string, limit int) (serve.ManagerFeed, error) {

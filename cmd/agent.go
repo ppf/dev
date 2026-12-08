@@ -727,15 +727,15 @@ func checkAgyModel(model string, timeout time.Duration) error {
 	return nil
 }
 
-// agyHooked reports agy's global hooks file or the workspace's at dir running dev state --agy at a turn's start
-// (PreInvocation) and end (Stop), enabled: else no turn would count, and prompt --wait would stall. dev only reads
-// them; one it can't read or parse is err, the other still read.
-func agyHooked(dir string) (hooked bool, err error) {
+// agyHookEvents returns the set of agy hook events (PreInvocation, Stop, PreToolUse, ...) that run an enabled
+// dev state --agy hook in dir's .agents/hooks.json or ~/.gemini/config/hooks.json; unreadable or malformed files
+// are returned in err while the other file is still read.
+func agyHookEvents(dir string) (found map[string]bool, err error) {
 	files := []string{filepath.Join(dir, ".agents", "hooks.json")}
 	if home, herr := os.UserHomeDir(); herr == nil {
 		files = append(files, filepath.Join(home, ".gemini", "config", "hooks.json"))
 	}
-	found := map[string]bool{}
+	found = map[string]bool{}
 	for _, f := range files {
 		raw, rerr := os.ReadFile(f)
 		if errors.Is(rerr, fs.ErrNotExist) {
@@ -749,6 +749,14 @@ func agyHooked(dir string) (hooked bool, err error) {
 			found[event] = true
 		}
 	}
+	return found, err
+}
+
+// agyHooked reports agy's global hooks file or the workspace's at dir running dev state --agy at a turn's start
+// (PreInvocation) and end (Stop), enabled: else no turn would count, and prompt --wait would stall. dev only reads
+// them; one it can't read or parse is err, the other still read.
+func agyHooked(dir string) (hooked bool, err error) {
+	found, err := agyHookEvents(dir)
 	return found["PreInvocation"] && found["Stop"], err
 }
 
