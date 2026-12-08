@@ -20,6 +20,7 @@ const ui = {
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
   drawn: 0, // how many of messages the feed already shows
+  unreadBelow: false,
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
@@ -797,9 +798,33 @@ function mergeFeedMessages(msgs, replace = false) {
   }
 }
 
+const SCROLL_BOTTOM_THRESHOLD = 80;
+
+function isNearBottom(lane = byId('scroll-lane')) {
+  return lane.scrollHeight - lane.scrollTop - lane.clientHeight < SCROLL_BOTTOM_THRESHOLD;
+}
+
+function updateScrollBottomBtn() {
+  const btn = byId('scroll-bottom-btn');
+  if (!btn) return;
+  const near = isNearBottom();
+  if (near) ui.unreadBelow = false;
+  btn.hidden = near;
+  const dot = byId('scroll-bottom-dot');
+  if (dot) dot.hidden = !ui.unreadBelow;
+  btn.setAttribute('aria-label', ui.unreadBelow ? 'Jump to new messages' : 'Scroll to bottom');
+}
+
+function scrollToBottomNow() {
+  const lane = byId('scroll-lane');
+  lane.scrollTop = lane.scrollHeight;
+  ui.unreadBelow = false;
+  updateScrollBottomBtn();
+}
+
 function renderFeed(scrollToBottom = false) {
   const lane = byId('scroll-lane');
-  const nearBottom = scrollToBottom || (lane.scrollHeight - lane.scrollTop - lane.clientHeight < 80);
+  const nearBottom = scrollToBottom || isNearBottom(lane);
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -809,8 +834,11 @@ function renderFeed(scrollToBottom = false) {
       !ui.paired ? 'Pair this device to read the Manager stream.'
         : ui.managerState?.state === 'working' ? 'The Manager is working. Its messages show here.'
           : 'No Manager transcript messages in this session yet.'));
+    updateScrollBottomBtn();
     return;
   }
+
+  const prevDrawn = ui.drawn;
 
   // Messages already shown stay: a redraw would lose a selection and a table's scroll position
   for (const m of ui.messages.slice(ui.drawn)) {
@@ -855,7 +883,13 @@ function renderFeed(scrollToBottom = false) {
   }
 
   ui.drawn = ui.messages.length;
-  if (nearBottom) lane.scrollTop = lane.scrollHeight;
+  if (nearBottom) {
+    lane.scrollTop = lane.scrollHeight;
+    ui.unreadBelow = false;
+  } else if (ui.messages.length > prevDrawn) {
+    ui.unreadBelow = true;
+  }
+  updateScrollBottomBtn();
 }
 
 async function fetchState() {
@@ -1066,7 +1100,7 @@ async function sendMessage(ev) {
     input.value = '';
     byId('send-status').textContent = res.data?.state ? `Delivery: ${res.data.state}` : 'Sent';
     await refreshAll(false);
-    byId('scroll-lane').scrollTop = byId('scroll-lane').scrollHeight;
+    scrollToBottomNow();
   } catch {
     setSendBanner('No reply from your Mac. Check Manager stream before retrying.');
     byId('send-status').textContent = '';
@@ -1138,6 +1172,8 @@ byId('nav-view-board').addEventListener('click', () => setView('board'));
 byId('composer').addEventListener('submit', sendMessage);
 byId('clear-btn').addEventListener('click', openClear);
 byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
+byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
+byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
   byId('pair-card').hidden = !byId('pair-card').hidden;
