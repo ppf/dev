@@ -81,7 +81,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 			t.Fatalf("%s: %d %s", route, resp.StatusCode, data)
 		}
 	}
-	post("v1/answer", `{"boss":"boss-trial","id":2,"question":"Run checks?","option":"Run"}`)
+	post("v1/answer", `{"boss":"boss-trial","id":2,"question":"Run checks?","option":"Run","reason":"Checks first"}`)
 	s.T("new-session", "-d", "-s", "trial-worker", claude, "600")
 	s.T("set-option", "-t", "=trial-worker:", "@dev_started_by", "boss-trial")
 	worker := s.T("display", "-p", "-t", "=trial-worker:", "#{pane_id}")
@@ -115,7 +115,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	}
 	if rows[0].Via != "baseline" || rows[1].Actor != "boss:boss-trial" || rows[2].Actor != "boss:boss-trial" ||
 		rows[1].AskKey == "" || rows[1].AskKey != rows[2].AskKey ||
-		rows[2].Rev != 2 || rows[3].Rev != 2 || rows[3].Via != "page" || rows[3].Device == nil ||
+		rows[2].Rev != 2 || rows[3].Rev != 2 || rows[3].Via != "page" || rows[3].Device == nil || !strings.Contains(string(rows[3].Data), `"reason":"Checks first"`) ||
 		!strings.HasPrefix(rows[3].Device.Label, "test (127.0.0.1:") || string(rows[4].Data) != `{"text":"Record completed task","result":"Checked"}` ||
 		rows[4].Actor != "boss:boss-trial" {
 		t.Fatalf("unexpected journal provenance: %+v", rows)
@@ -153,6 +153,10 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 		t.Helper()
 		out, err := exec.Command("grep", "-rlF", text, filepath.Join(state, "dev", "inbox")).Output()
 		return err == nil && len(out) != 0
+	}
+	toldUp := func(id int, text string) bool {
+		t.Helper()
+		return told(fmt.Sprintf(`#%d ☑ answered: \"%s\"`, id, text))
 	}
 	refused := func(pane, want string, args ...string) {
 		t.Helper()
@@ -196,12 +200,13 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	boss("todo", "ask", "Answer on manager page?", "--type", "other", "--option", "Yes", "--option", "No")
 	managerPage := clearPage{t: t, state: state, url: url}
 	browser = managerPage.paired(serve.ScopeBoard, serve.ScopeManager)
-	post("v1/manager/answer", `{"boss":"boss-trial","id":8,"question":"Answer on manager page?","option":"Yes"}`)
+	post("v1/manager/answer", `{"boss":"boss-trial","id":8,"question":"Answer on manager page?","option":"Yes","reason":"From the phone"}`)
 	rows, next = read("--after", "9")
 	if len(rows) != 6 || next != 15 || rows[1].Type != "answer" || rows[1].Actor != "user" ||
 		!strings.Contains(string(rows[1].Data), `"reason":"As agreed"`) || !strings.Contains(string(rows[0].Data), `"decision_type":"work_order"`) ||
 		rows[3].Type != "answer" || rows[3].Actor != "user" || rows[3].Rev != 1 ||
-		rows[5].Type != "answer" || rows[5].Via != "page" || rows[5].Device == nil {
+		rows[5].Type != "answer" || rows[5].Via != "page" || rows[5].Device == nil ||
+		!strings.Contains(string(rows[5].Data), `"reason":"From the phone"`) {
 		t.Fatalf("asks the manager is kept out of: %+v, next %d", rows, next)
 	}
 	boss("todo", "add", "Page tick", "--no-details")
@@ -220,6 +225,11 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 		t.Fatal("the manager was told of an ask that goes to OpenBot, or not of another project's")
 	}
 	call(manager, "1", "", "todo", "answer", "boss-other", "1", "Yes", "--via", "manager", "--recommended", "--question", "Another project?")
+	call(foreign, "1", "", "todo", "ask", "Tell the manager?", "--option", "Yes", "--option", "No")
+	user("todo", "answer", "boss-other", "2", "Yes", "--question", "Tell the manager?")
+	if !toldUp(2, "Tell the manager?") || toldUp(7, "Relay the pick?") {
+		t.Fatal("the manager was told of the user's answer to an ask that goes to OpenBot, or not of another project's")
+	}
 	if rows, next = read("--after", "15"); len(rows) != 0 || next != 15 {
 		t.Fatalf("a page, manager or other boss tick leaked into the journal: %+v", rows)
 	}

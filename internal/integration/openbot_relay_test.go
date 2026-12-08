@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/openbot"
 )
@@ -116,5 +117,78 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 	if out := call(trial, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working"); strings.Contains(out, "Run it later") {
 		t.Fatalf("the note came twice: %s", out)
 	}
-	t.Log("private tmux: two projects' relays, retries, stale asks, a closed boss told once after the switch-off")
+
+	setBot(true)
+	off := ask(other, "other", "Inbox off?")
+	s.T("set-option", "-t", "=boss-other:", "@dev_boss_inbox", "off")
+	if out := call("", "", "1", "", 3, relay("other", off, "Inbox words")...); !strings.Contains(out, "its inbox off") || !strings.Contains(out, `"committed":false`) {
+		t.Fatalf("relay to a boss with its inbox off: %s", out)
+	}
+	s.T("set-option", "-u", "-t", "=boss-other:", "@dev_boss_inbox")
+	receipt := call("", "", "1", "", 0, relay("other", off, "Inbox words")...)
+	if !strings.Contains(receipt, `"delivery":"queued"`) {
+		t.Fatalf("relay with the inbox on again: %s", receipt)
+	}
+	heard := func() int {
+		t.Helper()
+		out := call(other, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working")
+		return strings.Count(out, "Inbox words") + told("boss-other", "Inbox words")
+	}
+	if n := heard(); n != 1 {
+		t.Fatalf("the boss heard the relay %d times with its inbox on again", n)
+	}
+
+	// An old dev's write drops what it doesn't know, first from the list, then from the inbox too
+	forget := func(files, key string) {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(state, "dev", files))
+		if err != nil {
+			t.Fatal(err)
+		}
+		dropped := false
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var file map[string]json.RawMessage
+			if err := json.Unmarshal(data, &file); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if file[key] == nil {
+				continue
+			}
+			delete(file, key)
+			if data, err = json.Marshal(file); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, path, string(data))
+			dropped = true
+		}
+		if !dropped {
+			t.Fatalf("no %s in %v", key, paths)
+		}
+	}
+	forget("todo/*boss-other.json", "openbot")
+	check(t, "the inbox still knows the relay", call("", "", "1", "", 0, relay("other", off, "Inbox words")...), receipt)
+	forget("inbox/*.json", "relayed")
+	check(t, "neither knows the relay", call("", "", "1", "", 0, relay("other", off, "Inbox words")...),
+		strings.Replace(receipt, "queued", "unknown", 1))
+	if heard() != 0 {
+		t.Fatal("a second note after an old dev's write")
+	}
+
+	// The manager's refused relay leaves the user's pick unspent
+	ask(trial, "trial", "Unspent?")
+	asked := time.Now().Unix()
+	waitFor(t, "dialog after the ask", func() bool { return time.Now().Unix() > asked })
+	setBot(false)
+	call(manager, "1", "", "", 0, "todo", "asking", "boss-trial", "4", "--question", "Unspent?")
+	call(manager, "1", "", `{"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"boss-trial #4: Unspent?"}],"answers":{"boss-trial #4: Unspent?":"Wait"}}}`, 0, "state", "working")
+	viaManager := []string{"todo", "answer", "boss-trial", "4", "Wait", "--via", "manager", "--question", "Unspent?"}
+	setBot(true)
+	call(manager, "1", "", "", 1, viaManager...)
+	setBot(false)
+	call(manager, "1", "", "", 0, viaManager...)
+	t.Log("private tmux: two projects' relays, retries, stale asks, a closed boss told once after the switch-off, inbox off, an old dev's write, an unspent pick")
 }
