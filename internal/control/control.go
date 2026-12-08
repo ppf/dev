@@ -644,6 +644,9 @@ func checkAgyBox(c *tmux.Client, pane string, st Status) error {
 	if err != nil {
 		return err
 	}
+	if _, _, _, ok := screen.AgyPermission(capture); ok {
+		return errors.New("agy is showing a permission dialog: read it and answer with send-keys")
+	}
 	if !screen.AgyBox(capture) {
 		return errors.New("agy's screen shows no input box: a dialog may be open; read it and answer with send-keys")
 	}

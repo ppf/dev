@@ -180,14 +180,14 @@ func (q Question) Ask() string {
 		}
 		return s
 	}
-	if d := cmp.Or(q.Command, q.File, q.URL); d != "" {
+	if d := cmp.Or(q.Command, q.File, q.URL, q.Description); d != "" {
 		return "allow " + q.Tool + ": " + d
 	}
 	return "allow " + q.Tool
 }
 
-// Shows reports whether screen shows q's dialog: its first question, else a permission's "Do you want" with
-// its file name, command or URL, else its tool's name (up to maxNeedle), ignoring how the screen wraps it.
+// Shows reports whether screen shows q's dialog: its first question, else a permission's "Do you want" (Claude)
+// or dialog title (agy) with its file name, command, URL, or title (up to maxNeedle), ignoring how the screen wraps it.
 func (q Question) Shows(screen string) bool {
 	var s string
 	switch {
@@ -196,11 +196,14 @@ func (q Question) Shows(screen string) bool {
 	case q.File != "":
 		s = filepath.Base(q.File)
 	default:
-		s = cmp.Or(q.Command, q.URL, q.Tool)
+		s = cmp.Or(q.Command, q.URL, q.Description, q.Tool)
 	}
 	screen = squeeze(screen)
 	if q.Tool != AskUserQuestion && !strings.Contains(screen, "Doyouwant") {
-		return false
+		if q.Description == "" || !strings.Contains(screen, squeeze(strings.TrimSuffix(q.Description, "…"))) ||
+			(!strings.HasSuffix(q.Description, "?") && !strings.Contains(screen, "esctocancel") && !strings.Contains(screen, "↑/↓Navigate")) {
+			return false
+		}
 	}
 	r := []rune(squeeze(strings.TrimSuffix(s, "…")))
 	return len(r) > 0 && strings.Contains(screen, string(r[:min(len(r), maxNeedle)]))

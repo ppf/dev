@@ -991,6 +991,27 @@ func TestPromptAgyDialogBeforeEnter(t *testing.T) {
 	}
 }
 
+func TestPromptRefusesAgyFileAccessDialog(t *testing.T) {
+	fileAccess := "File access\n──────────────────────────────────────\n\nRead:\n/Users/storm/PhpstormProjects/ppf/dev/.claude/worktrees/serve-test-mode/.git\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	generalMenu := "Approve this action?\n> 1. Yes, continue\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	working := Status{Command: "agy", State: "working", StateCmd: "agy", Prompts: "1", Since: "50", Active: "50"}
+	for _, tt := range []struct {
+		name   string
+		screen string
+	}{
+		{"file access dialog", fileAccess},
+		{"general numbered menu", generalMenu},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := &promptRig{statuses: []Status{working}, screens: []string{tt.screen, tt.screen}}
+			_, err := Prompt(r.client(), fakeClock(), "%1", "keep going")
+			if err == nil || !NotSent(err) || r.pasted != "" {
+				t.Errorf("Prompt = %v (NotSent %v), pasted %q; want refused before paste", err, NotSent(err), r.pasted)
+			}
+		})
+	}
+}
+
 func TestReadCheckedCodexRateLimit(t *testing.T) {
 	working := Status{Command: "codex", State: "working", StateCmd: "codex", Prompts: "3", Since: "50", Active: "50"}
 	withoutDialog := "■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.\n\n› Ask Codex to do anything\n\n  5h 0% left · weekly 84% left\n"

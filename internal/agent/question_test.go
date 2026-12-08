@@ -119,6 +119,23 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: AskUserQuestion, Questions: []Ask{{Question: " "}}}); q.Shows("Which color?") {
 		t.Error("blank question shown")
 	}
+	// Agy permission dialogs (File access, Command, generic menu) match their screen via Description.
+	fileScreen := "File access\n──────────────────────────────────────\n\nRead:\n/Users/storm/repo/.git\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/Users/storm/repo/.git", Description: "Allow access to this file?"}); !q.Shows(fileScreen) {
+		t.Error("agy File access question not shown on its screen")
+	}
+	cmdScreen := "Command\n────────────────────\n\nRequesting permission for:\n   echo hi\n\nRun this command?\n> 1. Yes, run command\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); !q.Shows(cmdScreen) {
+		t.Error("agy Command question not shown on its screen")
+	}
+	menuScreen := "Choose an action:\n> 1. Allow once\n  2. Deny\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "dialog", Description: "Choose an action:"}); !q.Shows(menuScreen) || q.Ask() != "allow dialog: Choose an action:" {
+		t.Errorf("agy generic menu: Shows=%v Ask=%q", q.Shows(menuScreen), q.Ask())
+	}
+	// Claude Bash description without "Do you want" or agy footer must not match.
+	if q := (Question{Tool: "Bash", Command: "rm -rf build", Description: "Delete build/"}); q.Shows("Delete build/\nrm -rf build\n❯ 1. Red") {
+		t.Error("Claude description matched without Do you want")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway
