@@ -1,0 +1,377 @@
+package channels
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+)
+
+func clearAgentEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv(agent.MarkerEnv, "")
+	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+}
+
+func writeProjectsTOML(t *testing.T, dir, content string) string {
+	t.Helper()
+	p := filepath.Join(dir, "projects.toml")
+	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestApprovalLifecycleAndCheckMinutesStability(t *testing.T) {
+	clearAgentEnv(t)
+	tmp := t.TempDir()
+
+	v1 := `
+[[project]]
+name = "vitay"
+path = "/vitay"
+drafts = "własna skrzynka"
+check_minutes = 30
+
+[[project.channel]]
+name = "orlen-mail"
+type = "mail"
+account = "Sii"
+sources = ["INBOX"]
+sender_domains = ["orlen.pl"]
+never_accounts = ["ORLEN"]
+check = "maile z domeny orlen.pl"
+never = "skrzynka ORLEN"
+`
+	cfgPath := writeProjectsTOML(t, tmp, v1)
+	approvalsPath := filepath.Join(tmp, "state", "channels", "approvals.jsonl")
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	store := NewStore(cfgPath, approvalsPath, nil)
+	store.Now = func() time.Time { return now }
+
+	// 1. Starts OFF (waiting).
+	e, err := store.Find("vitay", "orlen-mail")
+	if err != nil {
+		t.Fatalf("Find initial: %v", err)
+	}
+	if e.State != StateWaiting || e.Usable() || e.CheckMinutes != 30 {
+		t.Fatalf("initial entry = %+v", e)
+	}
+
+	// 2. Approve -> active, permissions 0700 dir / 0600 file.
+	rec, err := store.Approve("vitay", "orlen-mail", e.SHA256, "cli")
+	if err != nil {
+		t.Fatalf("Approve: %v", err)
+	}
+	if rec.Action != ActionApprove || rec.SHA256 != e.SHA256 {
+		t.Fatalf("Approve record = %+v", rec)
+	}
+	if info, err := os.Stat(filepath.Dir(approvalsPath)); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("dir mode = %v, %v; want 0700", info.Mode().Perm(), err)
+	}
+	if info, err := os.Stat(approvalsPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("file mode = %v, %v; want 0600", info.Mode().Perm(), err)
+	}
+
+	e, err = store.Find("vitay", "orlen-mail")
+	if err != nil || e.State != StateActive || !e.Usable() {
+		t.Fatalf("after approve: %+v, %v", e, err)
+	}
+	// Duplicate approve is rejected.
+	if _, err := store.Approve("vitay", "orlen-mail", e.SHA256, "cli"); !errors.Is(err, ErrAlreadyApproved) {
+		t.Fatalf("duplicate approve err = %v, want ErrAlreadyApproved", err)
+	}
+
+	// 3. Changing check_minutes and drafts does NOT invalidate approval.
+	v1Tuned := strings.Replace(v1, "check_minutes = 30", "check_minutes = 15", 1)
+	v1Tuned = strings.Replace(v1Tuned, `drafts = "własna skrzynka"`, `drafts = "inne miejsce"`, 1)
+	writeProjectsTOML(t, tmp, v1Tuned)
+	e, err = store.Find("vitay", "orlen-mail")
+	if err != nil {
+		t.Fatalf("Find after check_minutes change: %v", err)
+	}
+	if e.State != StateActive || !e.Usable() || e.CheckMinutes != 15 {
+		t.Fatalf("check_minutes change invalidated channel: state=%s check_minutes=%d", e.State, e.CheckMinutes)
+	}
+
+	// 4. Changing any channel scope/filter field MUST invalidate approval -> changed.
+	v2 := strings.Replace(v1Tuned, `sender_domains = ["orlen.pl"]`, `sender_domains = ["orlen.pl", "extra.pl"]`, 1)
+	writeProjectsTOML(t, tmp, v2)
+	e, err = store.Find("vitay", "orlen-mail")
+	if err != nil {
+		t.Fatalf("Find after scope change: %v", err)
+	}
+	if e.State != StateChanged || e.Usable() {
+		t.Fatalf("after scope change: state=%s usable=%v, want changed/false", e.State, e.Usable())
+	}
+	diff := DiffSnapshots(e.ApprovedSnapshot, e.Snapshot)
+	if !strings.Contains(diff, `"extra.pl"`) {
+		t.Errorf("DiffSnapshots missing change:\n%s", diff)
+	}
+
+	// Approving with stale hash fails with ErrChanged.
+	if _, err := store.Approve("vitay", "orlen-mail", e.ApprovedSHA256, "cli"); !errors.Is(err, ErrChanged) {
+		t.Fatalf("approve with stale hash err = %v, want ErrChanged", err)
+	}
+
+	// Re-approving with new hash restores active.
+	now = now.Add(time.Minute)
+	if _, err := store.Approve("vitay", "orlen-mail", e.SHA256, "cli"); err != nil {
+		t.Fatalf("re-approve: %v", err)
+	}
+	e, err = store.Find("vitay", "orlen-mail")
+	if err != nil || e.State != StateActive || !e.Usable() {
+		t.Fatalf("after re-approve: %+v, %v", e, err)
+	}
+
+	// 5. Withdraw -> withdrawn (not usable).
+	now = now.Add(time.Minute)
+	if _, err := store.Withdraw("vitay", "orlen-mail", e.ApprovedSHA256, "cli"); err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	e, err = store.Find("vitay", "orlen-mail")
+	if err != nil || e.State != StateWithdrawn || e.Usable() {
+		t.Fatalf("after withdraw: %+v, %v", e, err)
+	}
+	// Second withdraw fails with ErrNotApproved.
+	if _, err := store.Withdraw("vitay", "orlen-mail", "", "cli"); !errors.Is(err, ErrNotApproved) {
+		t.Fatalf("second withdraw err = %v, want ErrNotApproved", err)
+	}
+}
+
+func TestApprovalProjectBindingInvalidatesMovedChannel(t *testing.T) {
+	clearAgentEnv(t)
+	tmp := t.TempDir()
+	tomlA := `
+[[project]]
+name = "alpha"
+path = "/a"
+[[project.channel]]
+name = "ch1"
+type = "fake"
+sender_domains = ["example.com"]
+`
+	cfgPath := writeProjectsTOML(t, tmp, tomlA)
+	store := NewStore(cfgPath, filepath.Join(tmp, "channels", "approvals.jsonl"), nil)
+
+	eA, err := store.Find("alpha", "ch1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve("alpha", "ch1", eA.SHA256, "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Identical channel block under a different project must NOT inherit approval and must have a different hash.
+	tomlB := strings.Replace(tomlA, `name = "alpha"`, `name = "beta"`, 1)
+	writeProjectsTOML(t, tmp, tomlB)
+	eB, err := store.Find("beta", "ch1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eB.State != StateWaiting || eB.Usable() {
+		t.Fatalf("moved channel state = %s, want waiting", eB.State)
+	}
+	if eB.SHA256 == eA.SHA256 {
+		t.Fatalf("canonical hash did not bind project name: %s", eB.SHA256)
+	}
+}
+
+func TestApprovalRefusedInAgent(t *testing.T) {
+	clearAgentEnv(t)
+	tmp := t.TempDir()
+	cfgPath := writeProjectsTOML(t, tmp, `
+[[project]]
+name = "alpha"
+path = "/a"
+[[project.channel]]
+name = "ch1"
+type = "fake"
+`)
+	store := NewStore(cfgPath, filepath.Join(tmp, "channels", "approvals.jsonl"), nil)
+	e, err := store.Find("alpha", "ch1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Approve("alpha", "ch1", e.SHA256, "cli"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, env := range []struct{ k, v string }{
+		{"CLAUDECODE", "1"},
+		{agent.MarkerEnv, agent.Codex},
+		{agent.MarkerEnv, agent.Agy},
+		{"OPENBOT_AGENT_PROCESS", "1"},
+	} {
+		t.Run(env.k+"="+env.v, func(t *testing.T) {
+			clearAgentEnv(t)
+			t.Setenv(env.k, env.v)
+			if _, err := store.Approve("alpha", "ch1", e.SHA256, "cli"); !errors.Is(err, ErrAgentRefused) {
+				t.Errorf("Approve in agent err = %v, want ErrAgentRefused", err)
+			}
+			if _, err := store.Withdraw("alpha", "ch1", e.SHA256, "cli"); !errors.Is(err, ErrAgentRefused) {
+				t.Errorf("Withdraw in agent err = %v, want ErrAgentRefused", err)
+			}
+		})
+	}
+}
+
+func TestApprovalFailClosedOnDamagedLogAndSymlinks(t *testing.T) {
+	clearAgentEnv(t)
+	tmp := t.TempDir()
+	cfgPath := writeProjectsTOML(t, tmp, `
+[[project]]
+name = "alpha"
+path = "/a"
+[[project.channel]]
+name = "ch1"
+type = "fake"
+`)
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, approvalsPath string)
+	}{
+		{
+			name: "invalid json",
+			setup: func(t *testing.T, p string) {
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("not-json\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "incomplete trailing line",
+			setup: func(t *testing.T, p string) {
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(`{"at":"2026-12-08T18:00:00Z"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "orphan withdrawal",
+			setup: func(t *testing.T, p string) {
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				snap := `{"project":"alpha","name":"ch1","type":"fake"}`
+				sha := SHA256Hex([]byte(snap))
+				line := `{"at":"2026-12-08T18:00:00Z","action":"withdraw","project":"alpha","channel":"ch1","sha256":"` + sha + `","snapshot":` + `"` + strings.ReplaceAll(snap, `"`, `\"`) + `","via":"cli"}` + "\n"
+				if err := os.WriteFile(p, []byte(line), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink approvals file",
+			setup: func(t *testing.T, p string) {
+				if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(filepath.Dir(p), "real.jsonl")
+				if err := os.WriteFile(target, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, p); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink channels dir",
+			setup: func(t *testing.T, p string) {
+				realDir := filepath.Join(t.TempDir(), "real")
+				if err := os.MkdirAll(realDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(filepath.Dir(p)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(realDir, filepath.Dir(p)); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			approvalsPath := filepath.Join(t.TempDir(), "channels", "approvals.jsonl")
+			tc.setup(t, approvalsPath)
+			store := NewStore(cfgPath, approvalsPath, nil)
+			entries, err := store.Load()
+			if !errors.Is(err, ErrApprovals) {
+				t.Fatalf("Load err = %v, want ErrApprovals", err)
+			}
+			for _, e := range entries {
+				if e.State != StateInvalid || e.Usable() {
+					t.Fatalf("fail-closed violated: entry = %+v", e)
+				}
+			}
+		})
+	}
+}
+
+func TestApprovalConcurrentWrites(t *testing.T) {
+	clearAgentEnv(t)
+	tmp := t.TempDir()
+	cfgPath := writeProjectsTOML(t, tmp, `
+[[project]]
+name = "alpha"
+path = "/a"
+[[project.channel]]
+name = "ch1"
+type = "fake"
+[[project.channel]]
+name = "ch2"
+type = "fake"
+[[project.channel]]
+name = "ch3"
+type = "fake"
+`)
+	store := NewStore(cfgPath, filepath.Join(tmp, "channels", "approvals.jsonl"), nil)
+	entries, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, len(entries))
+	for _, e := range entries {
+		wg.Add(1)
+		go func(ent Entry) {
+			defer wg.Done()
+			_, err := store.Approve(ent.Project, ent.Channel.Name, ent.SHA256, "cli")
+			errs <- err
+		}(e)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent approve failed: %v", err)
+		}
+	}
+
+	after, err := store.Load()
+	if err != nil {
+		t.Fatalf("Load after concurrent writes: %v", err)
+	}
+	for _, e := range after {
+		if e.State != StateActive {
+			t.Errorf("channel %s state = %s, want active", e.Channel.Name, e.State)
+		}
+	}
+}
