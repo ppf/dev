@@ -109,6 +109,10 @@ type Note struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
 	Item string `json:"item,omitempty"`
+	// Box is the inbox file a pending note went to (Boss.keep); in the pending file only.
+	Box string `json:"box,omitempty"`
+	// Gone marks a note in flight taken back since (state.drop): it doesn't go again.
+	Gone bool `json:"gone,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -528,6 +532,7 @@ type Batch struct {
 	Dropped   int
 	DroppedIn string // "" when an older dev dropped them, keeping none
 	lost      bool   // taken with PasteNext set: a Restore sets it again
+	id        string // of a batch with a pending note, kept in Held or InFlight until the coordinator got it
 }
 
 // String is the batch as the coordinator gets it; "" for none.
@@ -589,6 +594,8 @@ type state struct {
 	DroppedIn string             `json:"dropped_in,omitempty"` // the file with them (keepDropped)
 	LastPaste int64              `json:"last_paste,omitempty"`
 	InFlight  *flight            `json:"in_flight,omitempty"`
+	// Held is the batch with a pending note a hook took, until dev printed it (HookPrinted)
+	Held *flight `json:"held,omitempty"`
 	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
 	// next batch is pasted
 	PasteNext bool `json:"paste_next,omitempty"`
@@ -604,11 +611,11 @@ type state struct {
 	GoSpent []string `json:"go_spent,omitempty"`
 	// Told is the gist and time of the last note of a kind about an item of a list (toldKey): Tell dedupes on it
 	Told map[string]Told `json:"told,omitempty"`
-	// Seq numbers the batches queued to Codex (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
+	// Seq numbers the batches queued to Codex, and those held or pasted with a pending note (flight.ID); Seen holds the latest maxSeen ids a Codex coordinator got,
 	// or may get late from a batch given up on
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
-	// Drained is the keys of the pending notes the latest drain took (drainPending)
+	// Drained is the keys of the pending notes put here that still were in their file at the latest one (Boss.keep)
 	Drained   []string `json:"drained,omitempty"`
 	BotQueued int      `json:"bot_queued,omitempty"`
 	// Relayed is the ids of the user's answers through OpenBot it got (DeliverRelays)
@@ -687,7 +694,7 @@ func (p Prompt) Ask(i int) Prompt {
 		Question: q.Question, Answer: q.Answer, Typed: q.Typed, Spent: q.Spent}
 }
 
-// flight is a batch sent over Claude's messaging socket, or queued to Codex, at At (unix seconds).
+// flight is a batch sent over Claude's messaging socket, queued to Codex, pasted or held by a hook, at At (unix seconds).
 type flight struct {
 	Notes     []Note `json:"notes"`
 	Dropped   int    `json:"dropped,omitempty"`
@@ -699,6 +706,8 @@ type flight struct {
 	Text   string `json:"text,omitempty"`
 	Sends  int    `json:"sends,omitempty"`
 	Resend bool   `json:"resend,omitempty"`
+	// PID is the process of the hook that holds it (state.Held)
+	PID int `json:"pid,omitempty"`
 }
 
 func (f *flight) batch() Batch {
@@ -891,11 +900,11 @@ func (s *state) add(n Note, now time.Time) bool {
 	return true
 }
 
-// Take removes and returns the pending batch.
+// Take removes and returns the pending batch, for a hook: one with a pending note stays in Held until HookPrinted.
 func (b Box) Take() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		bt = s.take()
+		bt = s.hold(time.Now())
 		return nil
 	})
 	return bt, err
@@ -912,7 +921,7 @@ func (b Box) TakeAwake() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
 		if s.awake() {
-			bt = s.take()
+			bt = s.hold(time.Now())
 		}
 		return nil
 	})
@@ -965,24 +974,39 @@ func (s *state) due(now time.Time, hold bool) bool {
 const pasteGap = 10 * time.Second
 
 // TakeForPaste is Take, but at most once per pasteGap and only when due (Due with hold); it records now as the last
-// paste. Put the batch back with Restore if the paste fails.
+// paste. Put the batch back with Restore if the paste fails. One with a pending note is in flight until Pasted, and waits
+// while another is.
 func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
 		if !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
+		sure := slices.ContainsFunc(s.Notes, sure)
+		if sure && s.InFlight != nil {
+			return nil
+		}
 		bt = s.take()
 		s.LastPaste = now.Unix()
+		if sure {
+			bt.id = s.nextID("p")
+			s.InFlight = bt.flight(now)
+		}
 		return nil
 	})
 	return bt, err
 }
 
-// Restore puts an undelivered batch back in front of the notes queued since.
+// Restore puts an undelivered batch back in front of the notes queued since; not one the coordinator showed meanwhile.
 func (b Box) Restore(bt Batch) error {
 	return b.update(func(s *state) error {
-		s.restore(bt)
+		if bt.id == "" {
+			s.restore(bt)
+		} else if f := s.release(bt.id); f != nil {
+			back := f.batch()
+			back.lost = bt.lost
+			s.restore(back)
+		}
 		s.LastPaste = 0
 		return nil
 	})
@@ -991,7 +1015,7 @@ func (b Box) Restore(bt Batch) error {
 func (s *state) restore(bt Batch) {
 	// A doing note queued since is newer than the one restored
 	back := slices.DeleteFunc(slices.Clone(bt.Notes), func(n Note) bool {
-		return n.Kind == UserOn && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Kind == UserOn && q.Key == n.Key })
+		return n.Gone || n.Kind == UserOn && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Kind == UserOn && q.Key == n.Key })
 	})
 	s.Notes = append(back, s.Notes...)
 	s.Dropped += bt.Dropped
@@ -1319,7 +1343,8 @@ func (b Box) Unanswered(worker string) (bool, error) {
 }
 
 // Pending reports whether notes other than quiet ones wait, or a sent batch waits to be shown.
-// Quiet ones hold no clear or close (bossclear): a clear keeps them for the next turn, a close drops them.
+// Quiet ones hold no clear or close (bossclear): a clear keeps them for the next turn, a close drops them but messages,
+// which its next session gets (Boss.keep).
 func (b Box) Pending() (bool, error) {
 	lock, err := b.lock()
 	if err != nil {
@@ -1327,11 +1352,11 @@ func (b Box) Pending() (bool, error) {
 	}
 	defer func() { _ = lock.Close() }()
 	s, err := b.read()
-	return s.awake() || s.InFlight != nil, err
+	return s.awake() || s.InFlight != nil || s.Held != nil, err
 }
 
-// Sent reports a batch sent to the coordinator, not shown yet.
+// Sent reports a batch on its way to the coordinator, not shown or printed yet.
 func (b Box) Sent() (bool, error) {
 	s, err := b.locked()
-	return s.InFlight != nil, err
+	return s.InFlight != nil || s.Held != nil, err
 }

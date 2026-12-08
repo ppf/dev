@@ -66,12 +66,21 @@ func TestApprovalLifecycle(t *testing.T) {
 	}
 }
 
+// takePrinted is a hook's Take whose output dev printed (HookPrinted).
+func takePrinted(b Box) (Batch, error) {
+	bt, err := b.Take()
+	return bt, errors.Join(err, b.got(bt.id))
+}
+
 func drained(sock, boss string) (notes []Note, err error) {
-	err = DrainPending(sock, boss, func(ns []Note) error {
-		notes = ns
+	p, err := pendingPath(sock, boss)
+	if err != nil {
+		return nil, err
+	}
+	return notes, changePending(p, func(all []Note) []Note {
+		notes = all
 		return nil
-	})
-	return notes, err
+	}, nil)
 }
 
 func TestPendingNotes(t *testing.T) {
@@ -103,18 +112,6 @@ func TestPendingNotes(t *testing.T) {
 	again, err := drained(sock, Manager)
 	if err != nil || len(again) != 0 {
 		t.Fatalf("second drain = %+v, %v; want empty", again, err)
-	}
-
-	// Failure inside deliver retains the pending file until delivery succeeds.
-	if err := AddPendingNote(sock, Manager, n1); err != nil {
-		t.Fatal(err)
-	}
-	if err := DrainPending(sock, Manager, func([]Note) error { return errors.New("boom") }); err == nil {
-		t.Fatal("expected error from DrainPending")
-	}
-	retained, err := drained(sock, Manager)
-	if err != nil || len(retained) != 1 || retained[0].Text != n1.Text {
-		t.Fatalf("retained = %+v, %v", retained, err)
 	}
 }
 
@@ -175,7 +172,7 @@ func TestHookDrainsPendingManagerNotesOnStartupAndResumeWithoutAgentCmd(t *testi
 	if _, _, err := BossHookFor(c, "%1", "claude", start, noHint); err != nil {
 		t.Fatalf("SessionStart startup err = %v", err)
 	}
-	bt1, err := box.Take()
+	bt1, err := takePrinted(box)
 	if err != nil || len(bt1.Notes) != 1 || bt1.Notes[0].Text != n1.Text {
 		t.Fatalf("startup drained box notes = %+v, %v", bt1.Notes, err)
 	}
@@ -244,10 +241,10 @@ func TestDrainPendingOnce(t *testing.T) {
 	now := time.Unix(1000, 0)
 	took := func(what, want string) {
 		t.Helper()
-		if err := box.drainPending(sock, boss, now); err != nil {
+		if err := (Boss{Name: boss, Box: box, socket: sock}).pull(now); err != nil {
 			t.Fatal(err)
 		}
-		bt, err := box.Take()
+		bt, err := takePrinted(box)
 		var got []string
 		for _, n := range bt.Notes {
 			got = append(got, n.Text)
@@ -264,7 +261,7 @@ func TestDrainPendingOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An older dev wrote the inbox since the first drain, leaving out Drained: still queued, it isn't taken again
-	if err := box.drainPending(sock, boss, now); err != nil {
+	if err := (Boss{Name: boss, Box: box, socket: sock}).pull(now); err != nil {
 		t.Fatal(err)
 	}
 	if err := errors.Join(os.WriteFile(path, stays, 0o600), box.update(func(s *state) error {

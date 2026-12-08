@@ -221,6 +221,7 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 			s.InFlight = nil
 		case g.Sends < maxSends:
 			g.Resend = true
+			s.withdrawFlight(func(n Note) bool { return n.Gone })
 		default:
 			s.abandon(g)
 			s.restore(g.batch())

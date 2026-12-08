@@ -133,7 +133,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if !ok || err != nil {
 		return "", false, err
 	}
-	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
+	werr := errors.Join(drainPending(c, pane), b.Box.unhold(), b.withdrawStale(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
 		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)
@@ -200,9 +200,8 @@ func openList(c *tmux.Client, pane, conversation string) (string, error) {
 	return s.Remind(l, ticked, conversation, now)
 }
 
-// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed, and the answers through
-// OpenBot its list still holds, into its inbox; they
-// stay queued while that is off.
+// drainPending brings the pending notes of the boss whose coordinator pane is, and the answers through OpenBot its list
+// still holds, into its inbox; they stay where they are while that is off.
 func drainPending(c *tmux.Client, pane string) error {
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
 	if err != nil || strings.TrimSpace(role) != "coordinator" {
@@ -217,33 +216,8 @@ func drainPending(c *tmux.Client, pane string) error {
 		return err
 	}
 	now := time.Now()
-	return errors.Join(box.drainPending(v.Socket, v.Name, now), Boss{v.Name, box}.recoverRelays(v.Socket, now))
-}
-
-// drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
-// whose file couldn't be removed then, isn't taken again.
-func (b Box) drainPending(socket, boss string, now time.Time) error {
-	return DrainPending(socket, boss, func(notes []Note) error {
-		return b.update(func(s *state) error {
-			had := func(key string) bool {
-				// Queued or in flight: an older dev writing the inbox since left out Drained
-				is := func(n Note) bool { return n.Key == key }
-				return slices.Contains(s.Drained, key) || slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
-			}
-			var drained []string
-			for _, n := range notes {
-				if strings.Contains(n.Key, pendingMark) {
-					drained = append(drained, n.Key)
-					if had(n.Key) {
-						continue
-					}
-				}
-				s.add(n, now)
-			}
-			s.Drained = drained
-			return nil
-		})
-	})
+	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
+	return errors.Join(b.pull(now), b.recoverRelays(v.Socket, now))
 }
 
 // startListFor is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after

@@ -95,7 +95,7 @@ func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, questio
 }
 
 // withdrawSettled drops a queued settled note of item id, text from boss name's inbox, as the user reopened it; none for
-// a boss not running: its inbox went with its session.
+// a boss not running: what it hasn't got is pending (withdrawPending).
 func withdrawSettled(c *tmux.Client, warn io.Writer, name string, id int, text string) {
 	if !running(c, name) {
 		return

@@ -502,17 +502,30 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
-// Place queues n in b's inbox and delivers it.
+// Place queues n in b's inbox and delivers it. An answer or a message is kept for b's next session too, until this one got
+// it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	now := clk.Now()
+	keep := n.Kind == Answered || n.Kind == Message
+	if keep {
+		n.Key = pendingKey(n.Key)
+	}
 	// As the inbox stores it, to find it there again
 	n.At, n.full = now.Unix(), ""
 	f := Fate{Queued: true}
-	if err := b.Box.update(func(s *state) error {
-		s.add(n, now)
+	after := func(s *state) {
 		if slices.Contains(s.dropped, n) {
 			f.Dropped = b.Box.droppedPath()
 		}
+	}
+	if keep {
+		kept, _, err := b.keep(now, func(all []Note) []Note { return append(all, n) }, after)
+		if err != nil {
+			return Fate{Queued: kept, Waits: "kept until its inbox takes it"}, err
+		}
+	} else if err := b.Box.update(func(s *state) error {
+		s.add(n, now)
+		after(s)
 		return nil
 	}); err != nil {
 		return Fate{}, err
@@ -600,23 +613,41 @@ func (b Box) WithdrawSettled(id int, text string) error {
 // withdrawSettled drops the newest queued AnswerSettled note of item id, text: an older one with both (numbers restart)
 // is another item's.
 func (s *state) withdrawSettled(id int, text string) {
-	for i := len(s.Notes) - 1; i >= 0; i-- {
-		if q := s.Notes[i]; q.Kind == Answered && strings.HasPrefix(q.Text, settledPrefix(id, text)) {
-			s.Notes = slices.Delete(s.Notes, i, i+1)
-			return
+	if i := newestAnswer(s.Notes, settledPrefix(id, text)); i >= 0 {
+		s.Notes = slices.Delete(s.Notes, i, i+1)
+	}
+}
+
+// newestAnswer is the index of the last Answered note whose text starts with prefix, -1 for none.
+func newestAnswer(notes []Note, prefix string) int {
+	for i, n := range slices.Backward(notes) {
+		if n.Kind == Answered && strings.HasPrefix(n.Text, prefix) {
+			return i
 		}
 	}
+	return -1
 }
 
 // SendOverruled is Send of n, the user's overrule of item id, text, queued in the same write that withdraws the
 // newest AnswerSettled note of it still queued: the boss never gets the settle without the overrule.
 func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, text string) (queued bool, err error) {
-	if err := b.Box.update(func(s *state) error {
-		s.withdrawSettled(id, text)
-		s.add(n, clk.Now())
-		return nil
+	n.Key = pendingKey(n.Key)
+	var settled string
+	if kept, _, err := b.keep(clk.Now(), func(all []Note) []Note {
+		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+			settled = all[i].Key
+			all = slices.Delete(all, i, i+1)
+		}
+		return append(all, n)
+	}, func(s *state) {
+		if settled == "" {
+			// An older dev's is in the inbox only
+			s.withdrawSettled(id, text)
+			return
+		}
+		s.drop(settled)
 	}); err != nil {
-		return false, err
+		return kept, err
 	}
 	_, err = b.flush(c, clk)
 	return true, err
@@ -766,18 +797,25 @@ func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, er
 func (b Box) withdraw(gone func(Note) bool) error {
 	return b.update(func(s *state) error {
 		s.Notes = slices.DeleteFunc(s.Notes, gone)
-		if f := s.InFlight; f != nil && f.Resend && slices.ContainsFunc(f.Notes, gone) {
-			f.Notes = slices.DeleteFunc(f.Notes, gone)
-			if !slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
-				s.abandon(f)
-				s.restore(f.batch())
-				s.InFlight = nil
-			} else {
-				f.Text = codexText(f.batch(), f.ID)
-			}
-		}
+		s.withdrawFlight(gone)
 		return nil
 	})
+}
+
+// withdrawFlight is withdraw's part on the Codex batch about to be queued again.
+func (s *state) withdrawFlight(gone func(Note) bool) {
+	f := s.InFlight
+	if f == nil || !f.Resend || !slices.ContainsFunc(f.Notes, gone) {
+		return
+	}
+	f.Notes = slices.DeleteFunc(f.Notes, gone)
+	if slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
+		f.Text = codexText(f.batch(), f.ID)
+		return
+	}
+	s.abandon(f)
+	s.restore(f.batch())
+	s.InFlight = nil
 }
 
 // askOptions starts an ask's options in its WaitsOnYou note.

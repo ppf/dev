@@ -65,7 +65,8 @@ func (s *state) hasRelay(id string) bool {
 }
 
 func (s *state) holdsNote(is func(Note) bool) bool {
-	return slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+	return slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is) ||
+		s.Held != nil && slices.ContainsFunc(s.Held.Notes, is)
 }
 
 // isRelay reports a note of DeliverRelays: its list drops it once it is here, so the inbox is synced while it holds one.

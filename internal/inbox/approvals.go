@@ -9,14 +9,9 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-
-	"github.com/ppf/dev/internal/config"
-	"github.com/ppf/dev/internal/todo"
 )
 
 // ApprovalTTL is how long an issued hand-on brief approval remains valid before expiring.
@@ -189,111 +184,4 @@ func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 		return Approval{}, false, nil
 	}
 	return all[i], true, nil
-}
-
-// pendingPath is the file of the notes waiting for closed boss's next start on the tmux server at socket.
-func pendingPath(socket, boss string) (string, error) {
-	dir, err := config.StateDir()
-	if err != nil {
-		return "", err
-	}
-	// Both keyed as their own: two names or sockets that read alike in a file name stay two
-	return filepath.Join(dir, "inbox", "pending-"+todo.SessionKey(boss)+"-"+config.ServerKey(socket)+".json"), nil
-}
-
-// AddPendingNote queues n for boss, closed, to get at its next start.
-func AddPendingNote(socket, boss string, n Note) error {
-	p, err := pendingPath(socket, boss)
-	if err != nil {
-		return err
-	}
-	lock, err := lockPath(p)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-	all, err := readPending(p)
-	if err != nil {
-		return err
-	}
-	// Its own, so a drain knows it again (Box.drainPending)
-	n.Key += pendingMark + strconv.FormatInt(time.Now().UnixNano(), 10)
-	return writeJSON(p, append(all, n))
-}
-
-// pendingMark comes before the time in a pending note's key; an older dev's has none.
-const pendingMark = "\x00pending "
-
-func readPending(path string) ([]Note, error) {
-	all := []Note{}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && len(data) == 0 {
-		return all, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(data, &all); err != nil {
-		return nil, fmt.Errorf("pending notes %s: %w", path, err)
-	}
-	return all, nil
-}
-
-// WithdrawPending drops the newest answer to item id, text, still waiting for closed boss's next start, if any.
-func WithdrawPending(socket, boss string, id int, text string) error {
-	return changePending(socket, boss, func(all []Note) ([]Note, error) {
-		for i, n := range slices.Backward(all) {
-			if n.Kind == Answered && strings.HasPrefix(n.Text, answerPrefix(id, text)) {
-				return slices.Delete(all, i, i+1), nil
-			}
-		}
-		return all, nil
-	})
-}
-
-// DrainPending passes the notes queued for boss while it was closed (AddPendingNote) to deliver, under their lock, and
-// removes them only when that succeeds.
-func DrainPending(socket, boss string, deliver func([]Note) error) error {
-	return changePending(socket, boss, func(all []Note) ([]Note, error) {
-		if len(all) == 0 {
-			return nil, nil
-		}
-		return nil, deliver(all)
-	})
-}
-
-// changePending writes what f leaves of the notes pending for boss, under their lock; none left removes the file.
-func changePending(socket, boss string, f func([]Note) ([]Note, error)) error {
-	p, err := pendingPath(socket, boss)
-	if err != nil {
-		return err
-	}
-	// Before the lock: most calls find none, and leave no lock file
-	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	lock, err := lockPath(p)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-	all, err := readPending(p)
-	if err != nil {
-		return err
-	}
-	had := len(all)
-	left, err := f(all)
-	if err != nil {
-		return err
-	}
-	switch {
-	case len(left) > 0 && len(left) == had:
-		return nil
-	case len(left) > 0:
-		return writeJSON(p, left)
-	}
-	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
 }

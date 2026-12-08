@@ -30,6 +30,8 @@ func view(c *tmux.Client, target string) (sessionView, error) {
 type Boss struct {
 	Name string
 	Box  Box
+	// socket is its tmux server's, for its pending notes
+	socket string
 }
 
 // boss is the boss in v, ok=false when v isn't one or its inbox is off.
@@ -38,7 +40,7 @@ func (v sessionView) boss() (Boss, bool, error) {
 		return Boss{}, false, nil
 	}
 	box, err := Open(v.Socket, v.ID+"-"+v.Created)
-	return Boss{Name: v.Name, Box: box}, err == nil, err
+	return Boss{Name: v.Name, Box: box, socket: v.Socket}, err == nil, err
 }
 
 // workerView is a worker pane as BossOf reads it.
@@ -176,9 +178,20 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if resting(st.Trusted(), st.WaitingFor) {
 		rest = time.Unix(unix(st.Since), 0)
 	}
+	unheld, err := b.Box.expireHeld(clk.Now(), rest)
+	if err != nil {
+		return false, nil, err
+	}
+	pasted, err := b.Box.pasting()
+	if err != nil {
+		return false, nil, err
+	}
 	var expired bool
 	var lost string
-	if a.Label == "Codex" {
+	if pasted {
+		expired, err = b.Box.Expire(clk.Now(), rest)
+		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
+	} else if a.Label == "Codex" {
 		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
 	} else {
@@ -193,7 +206,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		return false, nil, err
 	}
 	var expiredErr error
-	if expired || resend {
+	if expired || resend || unheld {
 		// Its notes go again: what the user was on may have ticked since
 		lookup = b.withdrawStale(c, clk.Now())
 	}
@@ -229,6 +242,8 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	}
 	if !ok || err != nil {
 		err = errors.Join(err, b.Box.Restore(bt))
+	} else if bt.id != "" {
+		err = b.Box.got(bt.id)
 	}
 	return false, lookup, errors.Join(sendErr, err)
 }
