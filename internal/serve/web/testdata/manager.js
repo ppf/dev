@@ -226,7 +226,6 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   checkEqual('beside the name', [0, 1, 3, 7, 10].map(i => row(i).notes), [[], ['read 2h ago'], [' ⚠agy usage failed', 'out, reset unknown'], ['out until ' + clock(soon)], [' ⚠why', 'read 3h ago']]);
   checkEqual('out beside the name is marked', row(7).noteTones, ['limits-age hot']);
 
-  // The details: by a press or the mouse, kept over a redraw, and within the screen
   const { button, tip } = row(0), expanded = () => button.attrs['aria-expanded'];
   Object.assign(button.rect, { left: 300, top: 700, bottom: 720 });
   Object.assign(tip.rect, { width: 200, height: 50 });

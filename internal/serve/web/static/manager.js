@@ -276,7 +276,6 @@ function limitCell(label, l) {
   return el('div', { class: 'limits-win' }, el('span', { class: 'limits-label' }, label), body);
 }
 
-// limitWhy is where a window's figure comes from, or why there is none.
 function limitWhy(l, other, others) {
   if (l.state === 'not_reported') return 'not reported by Claude now';
   if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
@@ -296,9 +295,8 @@ function limitDetails(p) {
 }
 
 const limitTipOpen = tip => tip.matches(':popover-open');
-function hideLimitTips() {
-  for (const { tip } of ui.limitRows) if (limitTipOpen(tip)) tip.hidePopover();
-}
+const hideLimitTip = tip => { if (limitTipOpen(tip)) tip.hidePopover(); };
+const hideLimitTips = () => ui.limitRows.forEach(row => hideLimitTip(row.tip));
 
 // limitRow is a pool's row: its name opens the details, in the top layer as the panel scrolls and would cut them off.
 function limitRow(name) {
@@ -313,7 +311,7 @@ function limitRow(name) {
     tip.style.left = Math.max(8, Math.min(at.left, innerWidth - size.width - 8)) + 'px';
     tip.style.top = (below + size.height > innerHeight - 8 ? Math.max(8, at.top - 6 - size.height) : below) + 'px';
   };
-  const hide = () => { if (limitTipOpen(tip)) tip.hidePopover(); };
+  const hide = () => hideLimitTip(tip);
   const enter = ev => { if (ev.pointerType === 'mouse') show(); };
   // Time to move onto the details
   const leave = ev => { if (ev.pointerType === 'mouse') leaving = setTimeout(hide, 120); };
@@ -323,7 +321,8 @@ function limitRow(name) {
   tip.addEventListener('pointerleave', leave);
   tip.addEventListener('toggle', ev => button.setAttribute('aria-expanded', String(ev.newState === 'open')));
   const notes = el('span'), five = el('td', { role: 'cell' }), week = el('td', { role: 'cell' });
-  return { name, tip, notes, five, week, tr: el('tr', { role: 'row' }, el('th', { class: 'limits-pool', role: 'rowheader' }, button, tip, notes), five, week) };
+  const tr = el('tr', { role: 'row' }, el('th', { class: 'limits-pool', role: 'rowheader' }, button, tip, notes), five, week);
+  return { name, tip, notes, five, week, tr };
 }
 
 const limitWarn = p => p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error));
