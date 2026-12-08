@@ -841,20 +841,15 @@ func agyStateHookCoverage(raw []byte, tool string) (events []string, preToolUseC
 	return events, preToolUseCovers, nil
 }
 
-// agyMatcherCovers reports whether an agy PreToolUse matcher string covers tool (empty or "*" matches all,
-// otherwise exact match, glob match, or anchored regex match).
+// agyMatcherCovers reports whether an agy PreToolUse matcher string covers tool:
+// empty or "*" matches all tools, otherwise Antigravity evaluates matcher as a full tool-name regex.
 func agyMatcherCovers(matcher, tool string) bool {
 	m := strings.TrimSpace(matcher)
-	if m == "" || m == "*" || m == tool {
+	if m == "" || m == "*" {
 		return true
 	}
-	if ok, err := filepath.Match(m, tool); err == nil && ok {
-		return true
-	}
-	if re, err := regexp.Compile("^(?:" + m + ")$"); err == nil && re.MatchString(tool) {
-		return true
-	}
-	return false
+	re, err := regexp.Compile("^(?:" + m + ")$")
+	return err == nil && re.MatchString(tool)
 }
 
 // worktreeMissing reports that project's worktree wt isn't on disk, so the start that follows makes it; false

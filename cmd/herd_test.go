@@ -73,10 +73,12 @@ func TestBossManagerAgentFlags(t *testing.T) {
 		t.Errorf("boss --agent agy without PreToolUse: err = %v, want missing PreToolUse", err)
 	}
 
-	// PreToolUse matched only to run_command misses ask_question and must be refused.
+	// PreToolUse matched only to run_command or shell-glob ask_* (regex asks for ask + zero-or-more _)
+	// misses ask_question and must be refused.
 	for _, narrow := range []string{
 		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"run_command","hooks":[{"command":"dev state --agy working"}]}]}}`,
 		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"run_command","command":"dev state --agy working"}]}}`,
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"ask_*","hooks":[{"command":"dev state --agy working"}]}]}}`,
 	} {
 		if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(narrow), 0o600); err != nil {
 			t.Fatal(err)
@@ -87,12 +89,12 @@ func TestBossManagerAgentFlags(t *testing.T) {
 		}
 	}
 
-	// PreToolUse covering ask_question (unmatched, wildcard, regex union, exact) reaches tmux cleanly.
+	// PreToolUse covering ask_question (unmatched, "*", regex union, regex "ask_.*") reaches tmux cleanly.
 	for _, valid := range []string{
 		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"command":"dev state --agy working"}]}}`,
 		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"*","hooks":[{"command":"dev state --agy working"}]}]}}`,
 		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"run_command|ask_question","hooks":[{"command":"dev state --agy working"}]}]}}`,
-		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"ask_*","hooks":[{"command":"dev state --agy working"}]}]}}`,
+		`{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}],"PreToolUse":[{"matcher":"ask_.*","hooks":[{"command":"dev state --agy working"}]}]}}`,
 	} {
 		if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(valid), 0o600); err != nil {
 			t.Fatal(err)
