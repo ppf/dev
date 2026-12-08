@@ -1063,7 +1063,7 @@ func TestOpenExistingBossRefusesStart(t *testing.T) {
 		}
 		return "1\n", nil
 	})
-	err := Open(c, "p", "/p", "", agent.Start{Model: "opus", Effort: "low"})
+	err := Open(c, "p", "/p", "", "", agent.Start{Model: "opus", Effort: "low"})
 	if want := "session boss-p was started with --effort medium, not low: --model and --effort only apply to a new session"; err == nil || err.Error() != want {
 		t.Errorf("Open = %v, want %q", err, want)
 	}
@@ -1305,47 +1305,33 @@ func TestBossEffort(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("TMUX", "/tmp/fake,1,0")
-	if err := os.MkdirAll(filepath.Join(cfg, "dev"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	toml := `
-[[project]]
-name = "def"
-path = "/def"
-
-[[project]]
-name = "hi"
-path = "/hi"
-boss_effort = "high"
-`
-	if err := os.WriteFile(filepath.Join(cfg, "dev", "projects.toml"), []byte(toml), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, tt := range []struct {
-		name, project, kind string
-		start, want         agent.Start
+		name, kind, bossEffort string
+		start, want            agent.Start
 	}{
-		{"claude default", "def", "", agent.Start{}, agent.Start{Effort: "medium"}},
-		{"claude boss_effort", "hi", agent.Claude, agent.Start{}, agent.Start{Effort: "high"}},
-		{"--effort beats boss_effort", "hi", "", agent.Start{Effort: "low"}, agent.Start{Effort: "low"}},
-		{"codex untouched", "hi", agent.Codex, agent.Start{}, agent.Start{}},
-		{"agy untouched", "hi", agent.Agy, agent.Start{}, agent.Start{}},
+		{"claude default", "", "", agent.Start{}, agent.Start{Effort: "medium"}},
+		{"claude boss_effort", agent.Claude, "high", agent.Start{}, agent.Start{Effort: "high"}},
+		{"--effort beats boss_effort", "", "high", agent.Start{Effort: "low"}, agent.Start{Effort: "low"}},
+		{"codex untouched", agent.Codex, "high", agent.Start{}, agent.Start{}},
+		{"agy untouched", agent.Agy, "high", agent.Start{}, agent.Start{}},
 	} {
-		got, err := bossStart(tt.project, tt.kind, tt.start)
-		if err != nil || got != tt.want {
-			t.Errorf("%s: bossStart = %+v, %v; want %+v", tt.name, got, err, tt.want)
+		if got := bossStart(tt.kind, tt.bossEffort, tt.start); got != tt.want {
+			t.Errorf("%s: bossStart = %+v, want %+v", tt.name, got, tt.want)
 		}
 	}
 
-	// New Claude boss passes --effort medium (and boss_effort = "high") to coordinatorCmd and sets @dev_effort.
+	// Launch entry points pass --effort medium by default, boss_effort = "high", and --effort low over boss_effort = "high".
 	for _, tt := range []struct {
-		project, wantEffort string
-		attach              bool
+		name, project, bossEffort, wantEffort string
+		start                                 agent.Start
+		attach                                bool
 	}{
-		{"def", "medium", false},
-		{"hi", "high", false},
-		{"def", "medium", true},
+		{"default background", "def", "", "medium", agent.Start{}, false},
+		{"boss_effort background", "hi", "high", "high", agent.Start{}, false},
+		{"flag beats boss_effort", "hi", "high", "low", agent.Start{Effort: "low"}, false},
+		{"default attach", "def", "", "medium", agent.Start{}, true},
+		{"flag beats boss_effort attach", "hi", "high", "low", agent.Start{Effort: "low"}, true},
 	} {
 		var ran []string
 		c := tmux.NewFake(func(args []string) (string, error) {
@@ -1370,30 +1356,39 @@ boss_effort = "high"
 		})
 		var err error
 		if tt.attach {
-			err = Open(c, tt.project, "/"+tt.project, "", agent.Start{})
+			err = Open(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
 		} else {
-			_, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", agent.Start{})
+			_, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
 		}
 		if err != nil {
-			t.Fatalf("%s (attach=%v): %v", tt.project, tt.attach, err)
+			t.Fatalf("%s: %v", tt.name, err)
 		}
 		joined := strings.Join(ran, "\n")
 		if !strings.Contains(joined, "'--effort' '"+tt.wantEffort+"'") {
-			t.Errorf("%s (attach=%v): missing --effort %s in:\n%s", tt.project, tt.attach, tt.wantEffort, joined)
+			t.Errorf("%s: missing --effort %s in:\n%s", tt.name, tt.wantEffort, joined)
 		}
 		if !strings.Contains(joined, "set-option -t =boss-"+tt.project+": @dev_effort "+tt.wantEffort) {
-			t.Errorf("%s (attach=%v): missing @dev_effort %s in:\n%s", tt.project, tt.attach, tt.wantEffort, joined)
+			t.Errorf("%s: missing @dev_effort %s in:\n%s", tt.name, tt.wantEffort, joined)
 		}
 	}
 
-	// Attaching an existing boss started without --effort works without error.
+	// Attaching an existing boss without --effort does not re-read projects.toml even if it is mid-edit/broken.
+	if err := os.MkdirAll(filepath.Join(cfg, "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "dev", "projects.toml"), []byte("[[project]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	c := tmux.NewFake(func(args []string) (string, error) {
 		if args[0] == "show-option" {
 			return "1\n", nil
 		}
 		return "", nil
 	})
-	if _, created, err := OpenBackground(c, "hi", "/hi", "", agent.Start{}); err != nil || created {
+	if _, created, err := OpenBackground(c, "hi", "/hi", "", "high", agent.Start{}); err != nil || created {
 		t.Errorf("existing boss OpenBackground = created=%v, err=%v; want false, nil", created, err)
+	}
+	if err := Open(c, "hi", "/hi", "", "high", agent.Start{}); err != nil {
+		t.Errorf("existing boss Open = %v; want nil", err)
 	}
 }

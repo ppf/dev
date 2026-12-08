@@ -252,12 +252,22 @@ func Load(path string, reserved []string) ([]Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var f file
+	var f struct {
+		Project []struct {
+			Project
+			BossEffort *string `toml:"boss_effort"`
+		} `toml:"project"`
+	}
 	if _, err := toml.Decode(string(data), &f); err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
+	if len(f.Project) == 0 {
+		return nil, nil
+	}
+	projects := make([]Project, 0, len(f.Project))
 	seen := make(map[string]bool, len(f.Project))
-	for i, p := range f.Project {
+	for i, raw := range f.Project {
+		p := raw.Project
 		if p.Name == "" {
 			return nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
 		}
@@ -267,14 +277,18 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Path == "" {
 			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
 		}
-		if p.BossEffort != "" && !slices.Contains(agent.Efforts, p.BossEffort) {
-			return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, p.BossEffort, strings.Join(agent.Efforts, ", "))
+		if raw.BossEffort != nil {
+			if !slices.Contains(agent.Efforts, *raw.BossEffort) {
+				return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, *raw.BossEffort, strings.Join(agent.Efforts, ", "))
+			}
+			p.BossEffort = *raw.BossEffort
 		}
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
+		projects = append(projects, p)
 	}
-	return f.Project, nil
+	return projects, nil
 }
 
 // checkName rejects a name already seen or reserved, then records it as seen.
@@ -329,19 +343,6 @@ func Find(projects []Project, name string) (Project, bool) {
 		}
 	}
 	return Project{}, false
-}
-
-// BossEffort is project's boss_effort in projects.toml at path, "" when unset or with no file.
-func BossEffort(path, project string) (string, error) {
-	ps, err := Load(path, nil)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	p, _ := Find(ps, project)
-	return p.BossEffort, nil
 }
 
 // Dir returns Path with a leading ~ or ~/ expanded to $HOME.

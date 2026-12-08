@@ -164,7 +164,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
-				if err := openBackground(cmd, c, p.Name, dir, kind, start, timeout, adopt); err != nil {
+				if err := openBackground(cmd, c, p.Name, dir, kind, p.BossEffort, start, timeout, adopt); err != nil {
 					return err
 				}
 				if !adopt {
@@ -180,7 +180,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				return err
 			}
 			autoServe(cmd.ErrOrStderr(), noServe)
-			return herd.Open(c, p.Name, dir, kind, start)
+			return herd.Open(c, p.Name, dir, kind, p.BossEffort, start)
 		},
 	}
 	cmd.Flags().BoolVar(&previews, "previews", false, "run the previews pane (inside the boss session)")
@@ -191,13 +191,16 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&kind, "agent", "", "agent a project's new boss's coordinator runs: claude (default), codex or agy")
 	addStartFlags(cmd, &start, "boss's coordinator")
+	if f := cmd.Flags().Lookup("effort"); f != nil {
+		f.Usage = "effort a new boss's coordinator starts with: " + strings.Join(agent.Efforts, ", ") + " (Codex also ultra); default: project's boss_effort in projects.toml, else medium (manager: medium; Codex/agy: agent settings)"
+	}
 	return cmd
 }
 
 // openBackground is dev boss <project> --background: the boss exists detached, started by the boss session this
 // runs in, and is printed once its Claude registered, or its Codex shows its input box (codexBossReady); adopt only
 // makes an open one the manager's (herd.TakeOver).
-func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind string, start agent.Start, timeout time.Duration, adopt bool) error {
+func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start, timeout time.Duration, adopt bool) error {
 	pane := os.Getenv("TMUX_PANE")
 	if adopt {
 		if !herd.IsManagerPane(c, pane) {
@@ -211,7 +214,7 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 		return nil
 	}
 	began := time.Now()
-	session, created, err := herd.OpenBackground(c, project, dir, kind, start)
+	session, created, err := herd.OpenBackground(c, project, dir, kind, bossEffort, start)
 	if err != nil {
 		return err
 	}

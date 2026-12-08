@@ -354,38 +354,26 @@ func managerStart(start agent.Start) agent.Start {
 	return start
 }
 
-// bossStart is start with a new Claude project boss's default effort (the project's boss_effort in projects.toml,
+// bossStart is start with a new Claude project boss's default effort (bossEffort from projects.toml,
 // else "medium") where start leaves it unset; Codex and agy bosses are left unchanged.
-func bossStart(project, kind string, start agent.Start) (agent.Start, error) {
+func bossStart(kind, bossEffort string, start agent.Start) agent.Start {
 	if kind == agent.Codex || kind == agent.Agy || start.Effort != "" {
-		return start, nil
+		return start
 	}
-	path, err := config.DefaultPath()
-	if err != nil {
-		return agent.Start{}, err
+	if bossEffort == "" {
+		bossEffort = "medium"
 	}
-	effort, err := config.BossEffort(path, project)
-	if err != nil {
-		return agent.Start{}, err
-	}
-	if effort == "" {
-		effort = "medium"
-	}
-	start.Effort = effort
-	return start, nil
+	start.Effort = bossEffort
+	return start
 }
 
 // Open attaches to project's boss session, creating it in dir when missing: the sidebar (unless sidebars
 // are hidden), the coordinator (kind: agent.Codex, else Claude) with start's model and effort (default medium for a
-// new Claude boss unless boss_effort in projects.toml says otherwise), then the previews. A
+// new Claude boss unless bossEffort says otherwise), then the previews. A
 // session of that name that isn't a boss is refused, and so is a start or kind other than the one a boss that exists
 // was started with.
-func Open(c *tmux.Client, project, dir, kind string, start agent.Start) error {
-	fresh, err := bossStart(project, kind, start)
-	if err != nil {
-		return err
-	}
-	return openBoss(c, SessionName(project), project, dir, kind, start, fresh)
+func Open(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start) error {
+	return openBoss(c, SessionName(project), project, dir, kind, start, bossStart(kind, bossEffort, start))
 }
 
 // OpenManager is Open for the Manager in dir, a new one on opus · medium unless start says otherwise.
@@ -410,13 +398,9 @@ func openBoss(c *tmux.Client, session, project, dir, kind string, start, fresh a
 
 // OpenBackground makes project's boss session without attaching or switching any client, and returns its name.
 // An existing boss is only checked against kind and start; created reports a new one.
-func OpenBackground(c *tmux.Client, project, dir, kind string, start agent.Start) (session string, created bool, err error) {
-	fresh, err := bossStart(project, kind, start)
-	if err != nil {
-		return "", false, err
-	}
+func OpenBackground(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start) (session string, created bool, err error) {
 	session = SessionName(project)
-	created, err = openDetached(c, session, project, dir, kind, start, fresh)
+	created, err = openDetached(c, session, project, dir, kind, start, bossStart(kind, bossEffort, start))
 	return session, created, err
 }
 
