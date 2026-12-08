@@ -35,7 +35,22 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 		t.Fatalf("window not running: claude = %+v, err = %v; want agy's own 5%% with no reset", cl, err)
 	}
 
+	const fiveHour = "100%\t1970-01-01T00:00:00Z"
+	_, cl, err = ParseAgyUsage(strings.Replace(raw, fiveHour, "disabled\t", 1))
+	if err != nil || cl.RemainingPct != 50 || cl.FiveHour == nil || !cl.FiveHour.Disabled {
+		t.Errorf("5 hours disabled: claude = %+v, err = %v; want the week's 50%%", cl, err)
+	}
+	_, cl, err = ParseAgyUsage(strings.Replace(raw, "50%\t2026-12-13T11:34:00Z", "disabled\t", 1))
+	if err != nil || !cl.Known || cl.RemainingPct != 100 || cl.ResetAt != nil || !cl.Week.Disabled {
+		t.Errorf("week disabled: claude = %+v, err = %v; want the 5 hours' 100%%", cl, err)
+	}
+	_, cl, err = ParseAgyUsage(strings.NewReplacer(fiveHour, "disabled\t", "50%\t2026-12-13T11:34:00Z", "disabled\t").Replace(raw))
+	if err == nil || !strings.Contains(err.Error(), "agy-claude") || cl.Known {
+		t.Errorf("both disabled: claude = %+v, err = %v; want no figure and an error", cl, err)
+	}
+
 	for _, bad := range []struct{ old, new, pool string }{
+		{fiveHour, "paused\t", "agy-claude"},
 		{"80%", "80", "agy-gemini"},
 		{"80%", "101%", "agy-gemini"},
 		{"80%", "-1%", "agy-gemini"},
