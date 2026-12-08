@@ -33,7 +33,7 @@ func newRootCmd() *cobra.Command {
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if agent.InOpenBot() && !inBotCommand(cmd) {
-				if cmd.Parent() == cmd.Root() && (cmd.Name() == "state" || cmd.Name() == "statusline") {
+				if openBotNoopHook(cmd) {
 					cmd.RunE = func(*cobra.Command, []string) error { return nil }
 					return nil
 				}
@@ -50,8 +50,8 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		if _, read := botReadRules[cmd.CommandPath()]; read && agent.InOpenBot() {
-			return botExit{3, errOpenBotAccess}
+		if agent.InOpenBot() && !inBotCommand(cmd) && !openBotNoopHook(cmd) {
+			return botExit{3, fmt.Errorf("%w (%w)", errOpenBotAccess, err)}
 		}
 		return err
 	})
@@ -70,6 +70,10 @@ func newRootCmd() *cobra.Command {
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
 		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd())
 	return root
+}
+
+func openBotNoopHook(cmd *cobra.Command) bool {
+	return cmd.Parent() == cmd.Root() && (cmd.Name() == "state" || cmd.Name() == "statusline")
 }
 
 func inBotCommand(cmd *cobra.Command) bool {

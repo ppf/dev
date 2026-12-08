@@ -16,6 +16,7 @@ import (
 
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func TestOpenBotPrivateReads(t *testing.T) {
@@ -40,6 +41,7 @@ bot = false
 		return strings.Contains(s.T("capture-pane", "-p", "-t", pane), "Example pane text")
 	})
 	s.T("set-option", "-p", "-t", pane, "@agent_cmd", s.T("display", "-p", "-t", pane, "#{pane_current_command}"))
+	plainPane := s.T("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "plain", "-c", dir, "bash", script, "Non-agent pane text", filepath.Join(dir, "plain-input.log"))
 
 	call := func(t *testing.T, mark, from string, code int, want string, args ...string) string {
 		t.Helper()
@@ -68,6 +70,13 @@ bot = false
 		t.Fatal(err)
 	}
 	now := time.Now()
+	desktop, err := todo.Desktop("local_alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := desktop.Set([]string{"Desktop example"}, now); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct {
 		from, to, text string
 		days           int
@@ -99,10 +108,18 @@ bot = false
 		}
 	}
 	assertState(t)
-	for _, from := range []string{"", pane, "%999999"} {
-		messages := call(t, "1", from, 0, "Other thread", "agent", "messages", "--json")
+	for _, row := range []struct {
+		from string
+		args []string
+	}{
+		{"", []string{"agent", "messages", "--json"}},
+		{pane, []string{"agent", "messages", "--json"}},
+		{"%999999", []string{"agent", "messages", "--json"}},
+		{pane, []string{"agent", "messages"}},
+	} {
+		messages := call(t, "1", row.from, 0, "Other thread", row.args...)
 		if !strings.Contains(messages, "Boss thread") || strings.Contains(messages, "Expired example") {
-			t.Fatalf("marked message read from pane %q: %s", from, messages)
+			t.Fatalf("dev %v from pane %q: %s", row.args, row.from, messages)
 		}
 		assertState(t)
 	}
@@ -117,10 +134,29 @@ bot = false
 		{[]string{"todo", "--boss=boss-alpha", "--json"}, "Example task"},
 		{[]string{"todo", "list", "--all", "--json"}, "Example task"},
 		{[]string{"todo", "--boss=boss-alpha", "list", "--json"}, "Example task"},
+		{[]string{"todo", "--all"}, "Example task"},
+		{[]string{"todo", "--boss=boss-alpha"}, "Example task"},
+		{[]string{"todo", "list", "--all"}, "Example task"},
+		{[]string{"todo", "list", "--boss=boss-alpha"}, "Example task"},
 		{[]string{"todo", "show", "boss-alpha", "1", "--print", "--question=Example task"}, "Example task"},
 	} {
 		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
 			call(t, "1", pane, 0, row.want, row.args...)
+			assertState(t)
+		})
+	}
+	for _, row := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"todo", "show", "local_alpha", "1", "--print"}, "local_alpha has no to do list"},
+		{[]string{"agent", "get", plainPane, "--json"}, "is not an agent pane"},
+		{[]string{"agent", "read", plainPane, "--lines=8"}, "is not an agent pane"},
+	} {
+		t.Run(strings.Join(row.args, " "), func(t *testing.T) {
+			if out := call(t, "1", pane, 1, row.want, row.args...); out != "" {
+				t.Errorf("unexpected stdout: %q", out)
+			}
 			assertState(t)
 		})
 	}

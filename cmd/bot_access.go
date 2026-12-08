@@ -11,7 +11,7 @@ import (
 	"github.com/ppf/dev/internal/openbot"
 )
 
-var errOpenBotAccess = errors.New("OpenBot callers may only use dev bot and these reads: agent list, agent get, agent read, agent messages, limits, todo, todo list, todo show")
+var errOpenBotAccess = errors.New("OpenBot callers may only use dev bot and these reads: agent list, agent get, agent read, agent messages, limits, todo and todo list with --all or --boss boss-…, todo show --print")
 
 type botReadRule struct {
 	flags []string

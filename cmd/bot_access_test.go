@@ -10,7 +10,59 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/selfreload"
 )
+
+func TestOpenBotFlagErrors(t *testing.T) {
+	for _, row := range []struct {
+		args string
+		want string
+	}{
+		{"agent list --bad", "unknown flag: --bad"},
+		{"todo --bad", "unknown flag: --bad"},
+		{"limits --bad", "unknown flag: --bad"},
+		{"agent read x --lines=abc", `invalid argument "abc" for "--lines" flag: strconv.ParseInt: parsing "abc": invalid syntax`},
+		{"list --bad", "unknown flag: --bad"},
+		{"todo add --bogus", "unknown flag: --bogus"},
+	} {
+		t.Run(row.args, func(t *testing.T) {
+			for _, mark := range []string{"", "1"} {
+				t.Setenv(agent.OpenBotMarkerEnv, mark)
+				want, code := row.want, 1
+				if mark != "" {
+					want, code = errOpenBotAccess.Error()+" ("+want+")", 3
+				}
+				out, stderr, err := execute(t, "", strings.Fields(row.args)...)
+				if err == nil || exitCode(err) != code || err.Error() != want || out != "" || stderr != "" {
+					t.Errorf("marker %q: stdout %q, stderr %q, error %v, want exit %d and %q", mark, out, stderr, err, code, want)
+				}
+			}
+		})
+	}
+}
+
+func TestOpenBotVersionAndHelp(t *testing.T) {
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	for _, row := range []struct {
+		args string
+		want string
+	}{
+		{"--version", selfreload.Version() + "\n"},
+		{"bot --help", "Usage:"},
+		{"bot projects --help", "Usage:"},
+		{"bot status --help", "Usage:"},
+		{"bot events --help", "Usage:"},
+		{"bot message --help", "Usage:"},
+		{"bot reply --help", "Usage:"},
+	} {
+		t.Run(row.args, func(t *testing.T) {
+			out, stderr, err := execute(t, "", strings.Fields(row.args)...)
+			if err != nil || !strings.Contains(out, row.want) || stderr != "" {
+				t.Errorf("stdout %q, stderr %q, error %v, want %q on stdout", out, stderr, err, row.want)
+			}
+		})
+	}
+}
 
 func TestOpenBotCommandTree(t *testing.T) {
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
@@ -107,6 +159,8 @@ func TestOpenBotReadFlags(t *testing.T) {
 		"todo --json --all=false",
 		"todo --json --boss=",
 		"todo --json --boss=local_alpha",
+		"todo --json --boss=manager",
+		"todo --json --boss=alpha",
 		"todo --json --all --boss=boss-alpha",
 		"todo --json --all --boss=",
 		"todo list",
