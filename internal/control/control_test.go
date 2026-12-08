@@ -1005,8 +1005,8 @@ func TestPromptRefusesAgyFileAccessDialog(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &promptRig{statuses: []Status{working}, screens: []string{tt.screen, tt.screen}}
 			_, err := Prompt(r.client(), fakeClock(), "%1", "keep going")
-			if err == nil || !NotSent(err) || r.pasted != "" {
-				t.Errorf("Prompt = %v (NotSent %v), pasted %q; want refused before paste", err, NotSent(err), r.pasted)
+			if err == nil || !NotSent(err) || !strings.Contains(err.Error(), "permission dialog") || r.pasted != "" {
+				t.Errorf("Prompt = %v (NotSent %v), pasted %q; want permission dialog refusal before paste", err, NotSent(err), r.pasted)
 			}
 		})
 	}

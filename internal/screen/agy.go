@@ -199,14 +199,26 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 				body = append(body, l)
 			}
 		}
-		switch {
-		case len(body) > 0 && body[0] == "Requesting permission for:":
-			what = strings.Join(body[1:], " ")
-		case len(body) >= 2 && isAgyBodyLabel(body[0]):
-			bodyLabel = strings.TrimSuffix(body[0], ":")
-			what = joinAgyBody(header, body[1:])
-		case len(body) > 0:
-			what = joinAgyBody(header, body)
+		bodyLabel, what = parseAgyBody(header, body)
+	} else {
+		// Clipped dialog (header/rule scrolled offscreen): still parse an explicit permission body above the title.
+		for k := titleStart - 1; k >= 0 && k >= titleStart-agyDialogLines; k-- {
+			if strings.HasPrefix(plain[k], "> ") || strings.HasPrefix(plain[k], "● ") {
+				break
+			}
+			if plain[k] == "Requesting permission for:" || isAgyBodyLabel(plain[k]) {
+				var body []string
+				for _, l := range plain[k:titleStart] {
+					if l != "" {
+						body = append(body, l)
+					}
+				}
+				if plain[k] == "Requesting permission for:" || (len(body) >= 2 && (strings.HasPrefix(body[1], "/") || strings.HasPrefix(body[1], "~/"))) {
+					bodyLabel, what = parseAgyBody("", body)
+					searchFrom = k - 1
+				}
+				break
+			}
 		}
 	}
 	// Tool name from "● Tool(...)" above the dialog
@@ -269,11 +281,20 @@ func agyOptions(plain []string) (first, last int, ok bool) {
 			}
 			continue
 		}
-		if strings.HasSuffix(l, "?") {
-			break
-		}
 	}
 	return 0, 0, false
+}
+
+func parseAgyBody(header string, body []string) (bodyLabel, what string) {
+	switch {
+	case len(body) > 0 && body[0] == "Requesting permission for:":
+		return "", strings.Join(body[1:], " ")
+	case len(body) >= 2 && isAgyBodyLabel(body[0]):
+		return strings.TrimSuffix(body[0], ":"), joinAgyBody(header, body[1:])
+	case len(body) > 0:
+		return "", joinAgyBody(header, body)
+	}
+	return "", ""
 }
 
 func isAgyOption(l string) bool {

@@ -136,6 +136,16 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: "Bash", Command: "rm -rf build", Description: "Delete build/"}); q.Shows("Delete build/\nrm -rf build\n❯ 1. Red") {
 		t.Error("Claude description matched without Do you want")
 	}
+	// Styled wrapped agy File access capture (capture-pane -p -e): ANSI escapes stripped before matching.
+	styledFile := "\x1b[1mFile access\x1b[0m\n\x1b[90m────────────────────\x1b[39m\n\n\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/report-\x1b[39m\n\x1b[37mwith-a-long-name.txt\x1b[39m\n\n\x1b[1mAllow access to\x1b[0m\n\x1b[1mthis file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/report-with-a-long-name.txt", Description: "Allow access to this file?"}); !q.Shows(styledFile) {
+		t.Error("styled wrapped agy File access question not shown on its screen")
+	}
+	// Stale retained permission with a "?" description must not attach to a different active menu.
+	staleMenu := "The earlier approval was Deploy now? for echo hi\n\nChoose a profile:\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Deploy now?"}); q.Shows(staleMenu) {
+		t.Error("stale retained permission matched a different active menu")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway
