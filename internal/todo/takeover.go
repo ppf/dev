@@ -517,6 +517,7 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	}
 	moved := src
 	moved.Items = slices.Clone(src.Items)
+	from.stampRecordedItems(moved.Items)
 	for i := range moved.Items {
 		if moved.Items[i].Done == 0 {
 			moved.Items[i].OpenBot = nil
@@ -540,6 +541,7 @@ func (s Store) copyDone(from Store, items []Item, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	from.stampRecordedItems(theirs)
 	return s.keepDone(slices.Concat(items, theirs), now)
 }
 
@@ -586,7 +588,9 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 		ids[it.ID] = next
 		next++
 	}
-	for _, it := range src.Items {
+	srcItems := slices.Clone(src.Items)
+	from.stampRecordedItems(srcItems)
+	for _, it := range srcItems {
 		old := it.ID
 		it.ID, it.PartOf, it.For = ids[it.ID], ids[it.PartOf], ids[it.For]
 		if it.Done == 0 {

@@ -182,9 +182,25 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 		run(oldBin, "", "todo", "overrule", "boss-trial", "9", "Wait", "--question", "Launch now?")
 		run(devBin, bossPane, "todo", "add", "After old-binary overrule", "--no-details")
 
+		// Real v0.123.0 overrule with a reused item number and two identical-question settlements.
+		run(devBin, bossPane, "todo", "clear")
+		run(devBin, bossPane, "todo", "ask", "Repeat check?", "--type", "local_check",
+			"--option", "Run (Recommended)", "--option", "Skip", "--decided", "first")
+		run(devBin, bossPane, "todo", "ask", "Repeat check?", "--type", "local_check",
+			"--option", "Run (Recommended)", "--option", "Skip", "--decided", "second")
+		// Clear moves both #1 and #2 into done/ so the next item reuses #1.
+		run(devBin, bossPane, "todo", "clear")
+		run(devBin, bossPane, "todo", "add", "Occupies slot 1", "--no-details")
+		// Real v0.123.0 overrules original #1; since #1 is occupied, v0.123.0 assigns replacement #2!
+		run(oldBin, "", "todo", "overrule", "boss-trial", "1", "Skip", "--question", "Repeat check?")
+		run(devBin, bossPane, "todo", "add", "After renumbered overrule", "--no-details")
+
 		rows := readJournalFile(t, filepath.Join(state, "dev", "openbot", "trial", "events.jsonl"))
 		settleCount, oldAnsCount, oldOverruleCount := 0, 0, 0
 		launchSettleCount, launchOverruleCount, launchAnswerCount := 0, 0, 0
+		var repeatSettleSeqs []uint64
+		var repeatSettleKeys []string
+		repeatOverruleCount := 0
 		var oldDecSeq, launchDecSeq uint64
 		var launchKey string
 		for _, r := range rows {
@@ -217,6 +233,19 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 					t.Fatalf("v0.123.0 overrule did not link original Launch now? settle #%d: %+v %s", launchDecSeq, r, data)
 				}
 			}
+			if r.Type == "settle" && strings.Contains(data, `"question":"Repeat check?"`) {
+				repeatSettleSeqs = append(repeatSettleSeqs, r.Seq)
+				repeatSettleKeys = append(repeatSettleKeys, r.AskKey)
+			}
+			if r.Type == "overrule" && strings.Contains(data, `"question":"Repeat check?"`) {
+				repeatOverruleCount++
+				if len(repeatSettleSeqs) != 2 || r.AskKey != repeatSettleKeys[0] ||
+					!strings.Contains(data, fmt.Sprintf(`"decision_seq":%d`, repeatSettleSeqs[0])) ||
+					!strings.Contains(data, `"former_item":1`) {
+					t.Fatalf("renumbered v0.123.0 overrule linked to wrong Repeat check? settle (want seq %d key %s): %+v %s",
+						repeatSettleSeqs[0], repeatSettleKeys[0], r, data)
+				}
+			}
 		}
 		if settleCount != 1 || oldAnsCount != 1 || oldOverruleCount != 1 {
 			t.Fatalf("v0.123.0 interop counts: settle=%d answer=%d overrule=%d (want 1, 1, 1); rows=%+v",
@@ -226,6 +255,9 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 			t.Fatalf("v0.123.0 overrule counts: settle=%d overrule=%d answer=%d (want 1, 1, 0); rows=%+v",
 				launchSettleCount, launchOverruleCount, launchAnswerCount, rows)
 		}
-		t.Logf("private tmux + v0.123.0 interop (including old-binary overrule) verified: %d trial rows, %d manager rows, zero lost or doubled", len(rows), len(mgrRows))
+		if len(repeatSettleSeqs) != 2 || repeatOverruleCount != 1 {
+			t.Fatalf("v0.123.0 renumbered overrule counts: settles=%d overrule=%d (want 2, 1)", len(repeatSettleSeqs), repeatOverruleCount)
+		}
+		t.Logf("private tmux + v0.123.0 interop (including old-binary and renumbered overrule) verified: %d trial rows, %d manager rows, zero lost or doubled", len(rows), len(mgrRows))
 	}
 }

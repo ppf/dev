@@ -111,14 +111,21 @@ func splitURLTrailing(s string) (urlPart, suffix string) {
 }
 
 func sanitizeFragment(frag string) (string, bool) {
-	decoded, err := url.QueryUnescape(frag)
+	decoded, err := url.PathUnescape(frag)
 	if err != nil {
 		decoded = frag
 	}
+	qDecoded, err := url.QueryUnescape(frag)
+	if err != nil {
+		qDecoded = decoded
+	}
 	// Check standalone fragments (no '&'/';', and any '=' is trailing Base64 padding) before query-pair splitting.
-	_, afterEq, hasEq := strings.Cut(frag, "=")
-	standalone := !strings.ContainsAny(frag, "&;") && (!hasEq || strings.Trim(afterEq, "=") == "")
-	if standalone && (looksLikeURLToken(frag) || looksLikeURLToken(decoded)) {
+	_, afterEqRaw, hasEqRaw := strings.Cut(frag, "=")
+	_, afterEqDec, hasEqDec := strings.Cut(decoded, "=")
+	standalone := !strings.ContainsAny(frag, "&;") && !strings.ContainsAny(decoded, "&;") &&
+		(!hasEqRaw || strings.Trim(afterEqRaw, "=") == "") &&
+		(!hasEqDec || strings.Trim(afterEqDec, "=") == "")
+	if standalone && (looksLikeURLToken(frag) || looksLikeURLToken(decoded) || looksLikeURLToken(qDecoded)) {
 		return "", true
 	}
 	if strings.ContainsAny(frag, "=;") {
@@ -126,7 +133,12 @@ func sanitizeFragment(frag string) (string, bool) {
 			return cleaned, true
 		}
 	}
-	if looksLikeURLToken(frag) || looksLikeURLToken(decoded) ||
+	if decoded != frag && strings.ContainsAny(decoded, "=;") {
+		if cleaned, changed := sanitizeQueryPairs(decoded); changed {
+			return cleaned, true
+		}
+	}
+	if looksLikeURLToken(frag) || looksLikeURLToken(decoded) || looksLikeURLToken(qDecoded) ||
 		redactBareTokens(frag) != frag || redactBareTokens(decoded) != decoded {
 		return "", true
 	}
@@ -207,6 +219,11 @@ func isSecretPair(pair string) bool {
 		decodedPair, err := url.QueryUnescape(pair)
 		if err != nil {
 			decodedPair = pair
+		}
+		if dk, dv, dHasEq := strings.Cut(decodedPair, "="); dHasEq && strings.Trim(dv, "=") != "" {
+			if isSecretParamName(dk) || looksLikeURLToken(dv) {
+				return true
+			}
 		}
 		if looksLikeURLToken(pair) || looksLikeURLToken(decodedPair) {
 			return true

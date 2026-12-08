@@ -523,6 +523,9 @@ func TestOpenBotBaselineKeepsDecidingBossAfterDisabledTakeOver(t *testing.T) {
 	}
 	// Simulate an unrecorded source list (e.g., written by v0.123.0 before R2) taken over by s.
 	legacyOverwrite(t, old)
+	if err := os.RemoveAll(botDir(old)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.TakeOver(old, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -800,13 +803,26 @@ func TestRecordTokenStripping(t *testing.T) {
 			}
 		}
 	}
-	// Also verify query-like fragments keep non-secret keys while dropping secret ones.
-	fragSnap := snapshot(Item{
-		Text: "Frag?", Options: []string{"Yes", "No"},
-		Link: "https://example.org/pr/2?view=full#p=" + ghp + "&tab=files",
-	}, "open")
-	if strings.Contains(fragSnap.Link, ghp) || !strings.Contains(fragSnap.Link, "#tab=files") {
-		t.Errorf("query fragment link: %q", fragSnap.Link)
+	// Also verify query-like fragments (raw and percent-encoded) keep non-secret keys while dropping secret ones.
+	for name, link := range map[string]struct {
+		raw, secret, keep string
+	}{
+		"raw query fragment":     {"https://example.org/pr/2?view=full#p=" + ghp + "&tab=files", ghp, "#tab=files"},
+		"encoded bare fragment":  {"https://example.org/pr/3?view=full#access_token%3Denc_secret_1", "enc_secret_1", "view=full"},
+		"encoded multi fragment": {"https://example.org/pr/4#tab%3Dfiles%26access_token%3Denc_secret_2", "enc_secret_2", "#tab=files"},
+		"mixed encoded fragment": {"https://example.org/pr/5#tab=files&access_token%3Denc_secret_3", "enc_secret_3", "#tab=files"},
+	} {
+		s := snapshot(Item{
+			Text: "Frag?", Options: []string{"Yes", "No"},
+			Link:    link.raw,
+			Context: []string{"Link " + link.raw + " ok"},
+			Details: "See " + link.raw + " here",
+		}, "open")
+		for field, got := range map[string]string{"Link": s.Link, "Context": s.Context[0], "Details": s.Details} {
+			if strings.Contains(got, link.secret) || !strings.Contains(got, link.keep) {
+				t.Errorf("%s %s = %q (must drop %q, keep %q)", name, field, got, link.secret, link.keep)
+			}
+		}
 	}
 	for _, keep := range []struct{ field, got, want string }{
 		{"Link view", snap.Link, "view=full"},

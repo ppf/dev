@@ -1330,8 +1330,15 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 	}
 	known := c.lookupJournalIdentities(wantItems)
 	var tally []Event
+	var stillDecided map[string]bool
 	if needTally {
 		tally = c.s.readStoreTally()
+		stillDecided = make(map[string]bool)
+		for _, item := range items {
+			if item.Decided != nil {
+				stillDecided[legacyDecision(item)] = true
+			}
+		}
 	}
 	claimed := make(map[uint64]bool)
 	for _, it := range need {
@@ -1345,7 +1352,7 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 		}
 		if it.Decided != nil {
 			c.settle(&it, it.Obvious, true)
-		} else if origRow, origData, ok := c.findLegacyOverrule(it, tally, claimed); ok {
+		} else if origRow, origData, ok := c.findLegacyOverrule(it, tally, stillDecided, claimed); ok {
 			claimed[origRow.Seq] = true
 			c.overruleBaseline(&it, origRow, origData)
 		} else {
@@ -1355,6 +1362,56 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 			c.box.Legacy = make(map[string]askRef)
 		}
 		c.box.Legacy[key] = *it.OpenBot
+	}
+}
+
+// stampRecordedItems restores OpenBot.Project on ticked asks of s whose identity is already
+// recorded in s's own journal (e.g. after an older dev stripped openbot metadata from the list).
+func (s Store) stampRecordedItems(items []Item) {
+	project, ok := s.recordProject()
+	if !ok || !openbot.ValidProjectName(project) {
+		return
+	}
+	wantItems := make(map[int]bool)
+	for _, it := range items {
+		if it.Done != 0 && !it.Quiet && len(it.Options) != 0 && (it.Decided != nil || it.Answer != "") && it.OpenBot == nil {
+			wantItems[it.ID] = true
+		}
+	}
+	if len(wantItems) == 0 {
+		return
+	}
+	dir := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot", project)
+	stored, err := os.ReadFile(filepath.Join(dir, "source"))
+	if err != nil || string(stored) != filepath.Base(s.path) {
+		return
+	}
+	f, err := os.Open(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	known := make(map[string]askRef)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	for sc.Scan() {
+		var row openbot.Event
+		if json.Unmarshal(sc.Bytes(), &row) != nil || !wantItems[row.Item] {
+			continue
+		}
+		if key, ref, ok := eventIdentity(row, 0); ok {
+			ref.Project = project
+			known[key] = ref
+		}
+	}
+	for i := range items {
+		it := &items[i]
+		if it.Done == 0 || it.OpenBot != nil {
+			continue
+		}
+		if ref, ok := known[legacyDecision(*it)]; ok {
+			it.OpenBot = &ref
+		}
 	}
 }
 
@@ -1395,7 +1452,7 @@ func (s Store) readStoreTally() []Event {
 // findLegacyOverrule reconciles an unrecorded ticked ask written by an older dev (v0.123.0)
 // against tally.jsonl and prior recorded settlements so an old-binary overrule is recorded as
 // an overrule linked to its original settlement rather than an ordinary answer.
-func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, claimed map[uint64]bool) (openbot.Event, decisionData, bool) {
+func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, stillDecided map[string]bool, claimed map[uint64]bool) (openbot.Event, decisionData, bool) {
 	if it.Decided != nil || it.Answer == "" || len(tally) == 0 {
 		return openbot.Event{}, decisionData{}, false
 	}
@@ -1461,6 +1518,13 @@ func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, claimed map[
 		if s.row.Seq == 0 || overruled[s.row.Seq] || claimed[s.row.Seq] {
 			continue
 		}
+		// Overrule removes the original decision from the list and done/, so any decision still present wasn't overruled.
+		if s.data.ItemDone != 0 {
+			settleKey := fmt.Sprintf("%d:%d:%d:%s", s.row.Item, s.data.ItemDone, s.data.ItemAdded, s.data.Snapshot.Question)
+			if stillDecided[settleKey] {
+				continue
+			}
+		}
 		if s.data.Pick == pick {
 			continue
 		}
@@ -1473,9 +1537,11 @@ func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, claimed map[
 		if tallyOf != "" && !matchesTallyOf(tallyOf, s.data, c.s.boss) {
 			continue
 		}
+		exactCreated := it.Created != 0 && s.data.ItemAdded == it.Created
+		bestExactCreated := found && it.Created != 0 && bestData.ItemAdded == it.Created
 		if !found ||
-			(s.row.Item == it.ID && best.Item != it.ID) ||
-			((s.row.Item == it.ID) == (best.Item == it.ID) && s.row.Seq > best.Seq) {
+			(exactCreated && !bestExactCreated) ||
+			(exactCreated == bestExactCreated && s.row.Seq > best.Seq) {
 			best, bestData, found = s.row, s.data, true
 		}
 	}
