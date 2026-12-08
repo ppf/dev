@@ -220,6 +220,9 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 		if perr == nil && g != nil {
 			g.h.Delivery = "message"
 			g.h.MessageID = msg.ID
+			if g.h.IsNoCardWork() && g.h.ID != "" {
+				msg.HandoffID = g.h.ID
+			}
 		}
 		return msg, b, perr
 	}, func(to string) string { return g.receipt(to) })

@@ -323,8 +323,59 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				return errors.Join(err, g.done(false, time.Now()))
 			}
 			if !wait {
+				// For no-card work handoffs, avoid uncancellable queued direct prompts on a Working boss: route
+				// through the boss's cancellable inbox queue carrying H<n> so /stop <id> can remove it cleanly
+				// before delivery without interrupting the boss's unrelated active turn.
+				if g != nil && g.h.IsNoCardWork() && g.h.ID != "" {
+					st, serr := control.ReadChecked(c, a.Pane)
+					if serr == nil && st.Trusted() == agent.Working {
+						b, berr := inbox.Recipient(c, a.Session)
+						if berr != nil {
+							return errors.Join(fmt.Errorf("cannot queue no-card handoff onto working %s without an inbox: %w (wait until it settles or use --approval <id>)", a.Session, berr), g.done(false, time.Now()))
+						}
+						noteKey := "handoff:" + g.h.ID
+						noteText := fmt.Sprintf("handoff %s from %s: %s", g.h.ID, inbox.Manager, text)
+						fate, perr := b.Place(c, control.RealClock, inbox.Note{
+							Key:       noteKey,
+							HandoffID: g.h.ID,
+							Kind:      inbox.Message,
+							Worker:    inbox.Manager,
+							Text:      noteText,
+						})
+						if !fate.Queued {
+							return errors.Join(fmt.Errorf("handoff %s not queued to %s: %w", g.h.ID, a.Session, perr), g.done(false, time.Now()))
+						}
+						g.h.Delivery = "message"
+						g.h.MessageID = noteKey
+						derr := g.done(true, time.Now())
+						fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; handoff #%s waits in its inbox (cancellable with /stop %s)\n", a.Session, g.h.ID, g.h.ID)
+						printBlock(cmd.OutOrStdout(), block)
+						if perr == nil {
+							fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+							g.printNotice(cmd.OutOrStdout())
+						}
+						return errors.Join(perr, derr)
+					}
+					if serr == nil {
+						curP := 0
+						if pStr := strings.TrimSpace(st.Prompts); pStr != "" {
+							if n, perr := strconv.Atoi(pStr); perr == nil {
+								curP = n
+							}
+						}
+						g.h.BossPrompts = &curP
+						g.h.BossConv = strings.TrimSpace(st.Session)
+						inbox.MarkBossActiveHandoff(c, a.Pane, g.h.ID, curP+1)
+					}
+				}
 				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)
 				sent := !control.NotSent(err)
+				if g != nil && g.h.IsNoCardWork() && (!sent || queued) {
+					inbox.ClearBossActiveHandoff(c, a.Pane)
+					if queued {
+						g.h.Delivery = "prompt_queued"
+					}
+				}
 				derr := g.done(sent, time.Now())
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
@@ -338,6 +389,19 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				}
 				return errors.Join(g.reached(err), derr)
 			}
+			if g != nil && g.h.IsNoCardWork() && g.h.ID != "" {
+				if st, serr := control.ReadChecked(c, a.Pane); serr == nil {
+					curP := 0
+					if pStr := strings.TrimSpace(st.Prompts); pStr != "" {
+						if n, perr := strconv.Atoi(pStr); perr == nil {
+							curP = n
+						}
+					}
+					g.h.BossPrompts = &curP
+					g.h.BossConv = strings.TrimSpace(st.Session)
+					inbox.MarkBossActiveHandoff(c, a.Pane, g.h.ID, curP+1)
+				}
+			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
 			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() {
@@ -345,6 +409,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				gerr = g.done(true, time.Now())
 			})
 			if control.NotSent(err) {
+				if g != nil && g.h.IsNoCardWork() {
+					inbox.ClearBossActiveHandoff(c, a.Pane)
+				}
 				gerr = g.done(false, time.Now())
 			}
 			// A gated hand-on keeps its error (it says the brief reached the pane), and so does a timeout before the prompt
@@ -1068,9 +1135,18 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	return finishNonClaudeReady(cmd, c, a, false, false, again, timeLeft(timeout, began))
 }
 
-// marker marks a new session as the worker of pane's coordinator (or --boss's).
+// marker marks a new session as the worker of pane's coordinator (or --boss's), and carries the starting boss's
+// active no-card handoff ID onto the worker session so /stop <id> interrupts only workers assigned by that handoff.
 func marker(c *tmux.Client, pane, boss string) func(string) error {
-	return func(session string) error { return herd.MarkStartedBy(c, session, pane, outsideBoss(boss)) }
+	return func(session string) error {
+		if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
+			return err
+		}
+		if hid := inbox.ActiveHandoffID(c, pane); hid != "" {
+			_, _ = c.Run("set-option", "-t", tmux.SessionTarget(session), inbox.OptWorkerHandoff, hid)
+		}
+		return nil
+	}
 }
 
 // checkRuns refuses a running session's agent a unless it is agentCmd.

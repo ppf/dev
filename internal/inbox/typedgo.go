@@ -35,17 +35,27 @@ const (
 //
 // Semantic exclusions (cost, access/secrets, sending to people, hard-to-reverse steps, large/multi-message scope like
 // #194, and non-orders like conditions/prohibitions/quotes/consent challenges) are judged by the manager via its rules.
+// HumanRowSummary summarizes an earlier human user row in the transcript so ClaimPageUserSend can distinguish
+// previously consumed /manager web sends from unaccounted-for pending web sends without falling through.
+type HumanRowSummary struct {
+	UUID       string
+	Offset     int64
+	TextSHA256 string
+	HasImage   bool
+}
+
 type Go struct {
-	UUID            string    // transcript UUID (or "<uuid> <boss>" when claimed per-boss for --command)
-	Text            string    // user's own words, pasted blocks and image markers removed
-	RawText         string    // raw message text as written in the transcript (for exact page UserSendRecord matching)
-	Source          string    // SourceTyped, SourcePage, or SourceSuggestion
-	At              time.Time // transcript row timestamp (zero when absent/unparseable)
-	HasImage        bool      // true when the message includes an image block, [Image #N] marker, or image companion row
-	Offset          int64     // byte offset of this row in the transcript file (-1 if unknown)
-	PrevHumanOffset int64     // byte offset of the immediately preceding human user row (-1 if none)
-	PageMsgID       string    // authenticated /manager client_msg_id when Source == SourcePage
-	PageDevice      string    // paired device identifier when Source == SourcePage
+	UUID            string            // transcript UUID (or "<uuid> <boss>" when claimed per-boss for --command)
+	Text            string            // user's own words, pasted blocks and image markers removed
+	RawText         string            // raw message text as written in the transcript (for exact page UserSendRecord matching)
+	Source          string            // SourceTyped, SourcePage, or SourceSuggestion
+	At              time.Time         // transcript row timestamp (zero when absent/unparseable)
+	HasImage        bool              // true when the message includes an image block, [Image #N] marker, or image companion row
+	Offset          int64             // byte offset of this row in the transcript file (-1 if unknown)
+	PrevHumanOffset int64             // byte offset of the immediately preceding human user row (-1 if none)
+	PriorHumans     []HumanRowSummary // earlier human user rows in this transcript before Offset
+	PageMsgID       string            // authenticated /manager client_msg_id when Source == SourcePage
+	PageDevice      string            // paired device identifier when Source == SourcePage
 }
 
 // entry is the part of a Claude Code transcript line the provenance gate reads: Origin and PromptSource mark a prompt's
@@ -276,7 +286,7 @@ func latestTyped(path, words string, command bool) (Go, error) {
 	if fold(words) == "" {
 		return Go{}, errors.New(flag + ": no words quoted" + askAgain)
 	}
-	turn, base, err := readTurn(path, flag)
+	turn, base, allHumans, err := readTurn(path, flag)
 	if err != nil {
 		return Go{}, err
 	}
@@ -287,6 +297,11 @@ func latestTyped(path, words string, command bool) (Go, error) {
 		allowSuggestion := i == len(turn)-1
 		g, why, missing := judgeTyped(turn[i], words, allowSuggestion)
 		if why == "" {
+			for _, h := range allHumans {
+				if h.Offset < g.Offset {
+					g.PriorHumans = append(g.PriorHumans, h)
+				}
+			}
 			return g, nil
 		}
 		if first == nil {
@@ -302,21 +317,22 @@ func latestTyped(path, words string, command bool) (Go, error) {
 	return Go{}, first
 }
 
-// readTurn is the latest turn's messages in the transcript at path, flag's name in its refusals, and the index of the
-// oldest one a go may come from.
-func readTurn(path, flag string) ([]entry, int, error) {
+// readTurn is the latest turn's messages in the transcript at path, flag's name in its refusals, the index of the
+// oldest one a go may come from, and summaries of all human rows seen in the transcript.
+func readTurn(path, flag string) ([]entry, int, []HumanRowSummary, error) {
 	if path == "" {
-		return nil, 0, errors.New(flag + ": the manager's transcript is unknown" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": the manager's transcript is unknown" + askAgain)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, 0, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
+		return nil, 0, nil, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
 	}
 	defer func() { _ = f.Close() }()
 	// Latest turn's opener plus the user's mid-turn messages (others' withdraw none of the user's words); base is the
 	// oldest one a go may come from, past a question asked or a line dev can't read. prevManagerText tracks whether the
 	// immediately preceding main-session event was the manager's own assistant text reply (required for suggestion_accepted).
 	var turn []entry
+	var allHumans []HumanRowSummary
 	var broken error
 	asked := false
 	base := 0
@@ -333,7 +349,7 @@ func readTurn(path, flag string) ([]entry, int, error) {
 			break
 		}
 		if err != nil {
-			return nil, 0, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
+			return nil, 0, nil, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
 		}
 		curOffset += int64(len(line))
 		if bytes.Contains(line, []byte(`"type":"USER_INPUT"`)) || bytes.Contains(line, []byte(`"type":"PLANNER_RESPONSE"`)) {
@@ -349,12 +365,21 @@ func readTurn(path, flag string) ([]entry, int, error) {
 				e.prevHumanOffset = lastHumanOffset
 				if e.Origin != nil && e.Origin.Kind == "human" && !e.HookText {
 					lastHumanOffset = lineStart
+					allHumans = append(allHumans, HumanRowSummary{
+						UUID:       e.UUID,
+						Offset:     lineStart,
+						TextSHA256: ExactSum(CanonicalUserText(e.text())),
+						HasImage:   e.hasImage(),
+					})
 				}
 				turn, asked, broken, base, prevManagerText = []entry{e}, false, nil, 0, false
 			} else if e.Type == "user" && !e.IsSidechain {
 				// Tool result or companion row inside an ongoing turn: not a fresh manager proposal.
 				if e.IsMeta && len(turn) > 0 && bytes.Contains(line, []byte(`[Image:`)) {
 					turn[len(turn)-1].companionImage = true
+					if len(allHumans) > 0 && allHumans[len(allHumans)-1].Offset == turn[len(turn)-1].offset {
+						allHumans[len(allHumans)-1].HasImage = true
+					}
 				}
 				prevManagerText = false
 			}
@@ -374,6 +399,12 @@ func readTurn(path, flag string) ([]entry, int, error) {
 					e.offset = lineStart
 					e.prevHumanOffset = lastHumanOffset
 					lastHumanOffset = lineStart
+					allHumans = append(allHumans, HumanRowSummary{
+						UUID:       e.UUID,
+						Offset:     lineStart,
+						TextSHA256: ExactSum(CanonicalUserText(e.text())),
+						HasImage:   e.hasImage(),
+					})
 					turn, asked, broken = append(turn, e), false, nil
 				}
 			}
@@ -391,21 +422,21 @@ func readTurn(path, flag string) ([]entry, int, error) {
 		}
 	}
 	if broken != nil {
-		return nil, 0, fmt.Errorf("%s: a message in the manager's transcript can't be read: %w%s", flag, broken, askAgain)
+		return nil, 0, nil, fmt.Errorf("%s: a message in the manager's transcript can't be read: %w%s", flag, broken, askAgain)
 	}
 	if len(turn) == 0 {
 		if agyTranscript {
-			return nil, 0, errors.New(flag + ": agy transcript provenance cannot be verified like Claude's yet" + askAgain)
+			return nil, 0, nil, errors.New(flag + ": agy transcript provenance cannot be verified like Claude's yet" + askAgain)
 		}
-		return nil, 0, errors.New(flag + ": the user has said nothing here yet" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": the user has said nothing here yet" + askAgain)
 	}
 	if asked {
-		return nil, 0, errors.New(flag + ": a question was asked after the user's latest message" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": a question was asked after the user's latest message" + askAgain)
 	}
 	if base == len(turn) {
-		return nil, 0, errors.New(flag + ": a line dev can't read came after the user's latest message" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": a line dev can't read came after the user's latest message" + askAgain)
 	}
-	return turn, base, nil
+	return turn, base, allHumans, nil
 }
 
 // judgeTyped evaluates last under dev's provenance gate: why it is refused, "" when it passes; missing reports a

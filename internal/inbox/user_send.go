@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,7 +56,7 @@ type UserSendRecord struct {
 	ManagerScope   bool     `json:"manager_scope,omitempty"`
 	BeforeOffset   *int64   `json:"before_offset,omitempty"`
 	ClaimedUUID    string   `json:"claimed_uuid,omitempty"`
-	ClaimKeys      []string `json:"claim_keys,omitempty"`
+	ClaimTokens    []string `json:"claim_tokens,omitempty"` // unique per-attempt reservation tokens owning ClaimedUUID
 }
 
 // CanonicalUserText explicitly canonicalizes line endings (CRLF/CR -> LF) and removes trailing newlines before hashing
@@ -95,6 +97,14 @@ func readUserSends(path string) ([]UserSendRecord, error) {
 		return nil, fmt.Errorf("user sends %s: %w", path, err)
 	}
 	return all, nil
+}
+
+func newClaimToken() (string, error) {
+	var b [12]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
 // BeginUserSend atomically records clientMsgID as queued under flock, returning (existing, false, nil) if already recorded.
@@ -205,61 +215,101 @@ type PageMatchInput struct {
 	RawText         string
 	CleanedText     string
 	BaseUUID        string
-	ClaimKey        string // BaseUUID for --go, BaseUUID+" "+boss for --command
 	MsgAt           time.Time
 	HasImage        bool
-	Offset          int64 // byte offset of this row in the transcript (-1 if unknown)
-	PrevHumanOffset int64 // byte offset of the immediately preceding human row (-1 if none)
+	Offset          int64             // byte offset of this row in the transcript (-1 if unknown)
+	PrevHumanOffset int64             // byte offset of the immediately preceding human row (-1 if none)
+	PriorHumans     []HumanRowSummary // earlier human rows in the transcript before Offset
 }
 
-// ClaimPageUserSend resolves whether a transcript row originated from an authenticated /manager web composer send.
+// ClaimPageUserSend resolves whether a transcript row originated from an authenticated /manager web composer send and
+// returns a unique per-attempt claimToken that owns the reservation.
 //
 // Fail-closed design:
-//  0. If the transcript row carries an image block/marker and any web picture send exists in this conversation (or with
-//     missing conversation ID), refuse immediately so captioned web images never fall through to terminal provenance.
-//  1. If a record is already bound to BaseUUID, ONLY that record is used (a newer identical send cannot shadow it),
-//     and ClaimKey is added to its ClaimKeys slice.
-//  2. If any page record has BeforeOffset strictly between PrevHumanOffset and Offset (bound independently of text),
-//     the row MUST match an eligible exact canonical digest among those records or fail closed (never falls through).
-//  3. Otherwise, any digest-matching record in this conversation (or with missing conversation ID) must pass all checks
-//     (exact canonical digest, via=="page", !Picture, ManagerScope && DeviceID != "", conversation match, dispatched|queued,
-//     within PageSendMaxSkew, unclaimed) or fail closed — stale/changed/unscoped/replayed page records never fall through.
-func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, error) {
+//   - Earlier human rows (PriorHumans) account for previously delivered non-picture page sends in FIFO order so earlier
+//     conversational web messages don't wedge later terminal commands, while also supporting multiple asynchronous web
+//     sends that sampled the same BeforeOffset before Claude wrote the first row.
+//   - Pass 0: if the row carries an image block/marker and any web picture record exists (same/empty conversation or
+//     within the delivery window), refuse immediately so captioned web images never fall through to terminal provenance.
+//   - Pass 1: if any record is already bound to BaseUUID, ONLY that record is used (a newer identical send cannot shadow
+//     it), and a brand-new unique claimToken is appended to ClaimTokens so a failed duplicate retry can NEVER release a
+//     previous caller's binding.
+//   - Pass 2: consider EVERY unclaimed, unaccounted web send record that was not submitted strictly after in.Offset
+//     (never silently discarding records from a different conversation or with missing BeforeOffset). Any matching or
+//     in-window unaccounted web send MUST unambiguously match an eligible exact canonical record or fail closed — it
+//     NEVER falls through to terminal provenance.
+//   - Pass 3: already-claimed matching records refuse as replay rather than falling through.
+//   - Pass 4: only when zero unaccounted web sends and zero matching/replayed records exist does it return (nil, "", nil)
+//     for genuine terminal provenance.
+func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, string, error) {
 	p, err := userSendsPath(socket)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	lock, err := lockPath(p)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = lock.Close() }()
 	all, err := readUserSends(p)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	exactCanon := ExactSum(CanonicalUserText(in.RawText))
 	collapsedRaw, normRaw := TextSum(in.RawText), NormalizeUserText(in.RawText)
 	collapsedClean, normClean := TextSum(in.CleanedText), NormalizeUserText(in.CleanedText)
-	claimKey := in.ClaimKey
-	if claimKey == "" {
-		claimKey = in.BaseUUID
+	maxSkew := int64(PageSendMaxSkew / time.Second)
+
+	// Account for earlier unclaimed non-picture page sends that already appeared in PriorHumans (FIFO order).
+	accounted := make([]bool, len(all))
+	for _, row := range in.PriorHumans {
+		for i, r := range all {
+			if accounted[i] || r.ClaimedUUID != "" || r.Picture {
+				continue
+			}
+			if r.BeforeOffset != nil && *r.BeforeOffset > row.Offset {
+				continue
+			}
+			if r.Via != "page" || !r.ManagerScope || strings.TrimSpace(r.DeviceID) == "" {
+				continue
+			}
+			if in.ConversationID == "" || r.ConversationID != in.ConversationID {
+				continue
+			}
+			if r.State != UserSendDispatched && r.State != UserSendQueued {
+				continue
+			}
+			if r.TextSHA256 != "" && r.TextSHA256 == row.TextSHA256 {
+				accounted[i] = true
+				break
+			}
+		}
 	}
 
-	// Pass 0: fail closed on captioned or uncaptioned web images in the same conversation (or unbound conversation).
+	withinSkew := func(r UserSendRecord) bool {
+		if in.MsgAt.IsZero() || r.At <= 0 {
+			return true
+		}
+		diff := in.MsgAt.Unix() - r.At
+		return diff >= -60 && diff <= maxSkew
+	}
+
+	// Pass 0: fail closed on captioned or uncaptioned web images when any web picture send exists in this conversation,
+	// with missing conversation, or within the delivery window.
 	if in.HasImage {
 		for _, r := range slices.Backward(all) {
 			if !r.Picture {
 				continue
 			}
-			if in.ConversationID == "" || r.ConversationID == "" || r.ConversationID == in.ConversationID {
-				return nil, errors.New("a web image/picture was sent from /manager in this conversation and stays on a hand-on approval card")
+			if in.ConversationID == "" || r.ConversationID == "" || r.ConversationID == in.ConversationID || withinSkew(r) {
+				return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
 			}
 		}
 	}
 
-	// Pass 1: strict UUID binding — a transcript UUID already bound to a record never switches to another record.
+	// Pass 1: strict UUID binding — a transcript UUID already bound to a record never switches to another record,
+	// and each attempt gets its own unique claimToken.
 	if in.BaseUUID != "" {
 		for i := range all {
 			if all[i].ClaimedUUID != in.BaseUUID {
@@ -268,71 +318,32 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, error
 			r := all[i]
 			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
 			if why := pageRecordRefusal(r, in, exactMatch, false); why != "" {
-				return nil, errors.New(why)
+				return nil, "", errors.New(why)
 			}
-			if !slices.Contains(all[i].ClaimKeys, claimKey) {
-				all[i].ClaimKeys = append(all[i].ClaimKeys, claimKey)
-				if err := writeJSON(p, all); err != nil {
-					return nil, err
-				}
+			tok, err := newClaimToken()
+			if err != nil {
+				return nil, "", err
+			}
+			all[i].ClaimTokens = append(all[i].ClaimTokens, tok)
+			if err := writeJSON(p, all); err != nil {
+				return nil, "", err
 			}
 			rec := all[i]
-			return &rec, nil
+			return &rec, tok, nil
 		}
 	}
 
-	// Pass 2: offset-bound page sends (independent of text) — records dispatched after the previous human turn and at/before
-	// this transcript row bind directly to this row and never fall through to terminal provenance.
-	if in.Offset >= 0 {
-		var boundIdx []int
-		for i := range all {
-			r := all[i]
-			if r.BeforeOffset == nil {
-				continue
-			}
-			if in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
-				continue
-			}
-			if *r.BeforeOffset > in.PrevHumanOffset && *r.BeforeOffset <= in.Offset {
-				boundIdx = append(boundIdx, i)
-			}
-		}
-		if len(boundIdx) > 0 {
-			var eligible []int
-			refusal := ""
-			for _, i := range boundIdx {
-				r := all[i]
-				exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
-				if why := pageRecordRefusal(r, in, exactMatch, true); why == "" {
-					eligible = append(eligible, i)
-				} else if refusal == "" {
-					refusal = why
-				}
-			}
-			if len(eligible) == 0 {
-				if refusal == "" {
-					refusal = "this /manager page message could not be verified"
-				}
-				return nil, errors.New(refusal)
-			}
-			// Pick the earliest unclaimed offset-bound record matching this exact text (FIFO order for queued sends).
-			idx := eligible[0]
-			all[idx].ClaimedUUID = in.BaseUUID
-			all[idx].ClaimKeys = []string{claimKey}
-			if err := writeJSON(p, all); err != nil {
-				return nil, err
-			}
-			rec := all[idx]
-			return &rec, nil
-		}
-	}
-
-	// Pass 3: digest-matched records (legacy records without BeforeOffset, or replay/stale/unscoped protection).
-	// Never falls through to terminal provenance when a matching page record exists in this conversation.
+	// Pass 2: evaluate ALL unclaimed, unaccounted web sends that were not submitted strictly after in.Offset.
+	// Never discard different-conversation or missing-offset records silently.
+	var eligibleOffset, eligibleOther []int
+	candidateCount := 0
+	looseCandidate := false
 	refusal := ""
-	for i := len(all) - 1; i >= 0; i-- {
-		r := all[i]
-		if in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
+	for i, r := range all {
+		if r.ClaimedUUID != "" || accounted[i] {
+			continue
+		}
+		if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
 			continue
 		}
 		exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
@@ -340,47 +351,78 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, error
 			r.TextSum == collapsedRaw || r.TextSum == collapsedClean ||
 			(normRaw != "" && r.NormSum == normRaw) ||
 			(normClean != "" && r.NormSum == normClean)
-		if !looseMatch {
+		inWin := withinSkew(r)
+		if !looseMatch && !inWin {
 			continue
 		}
-		// If this record has a BeforeOffset strictly at or before PrevHumanOffset, it belonged to an earlier turn:
-		// never authorize a later turn with it — refuse as replay/stale instead of falling through.
-		if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset <= in.PrevHumanOffset {
-			if refusal == "" {
-				if r.ClaimedUUID != "" {
-					refusal = "this /manager message was already used for a send (replay refused)"
-				} else {
-					refusal = "this /manager message belonged to an earlier turn (replay refused)"
-				}
-			}
-			continue
+		candidateCount++
+		if looseMatch {
+			looseCandidate = true
 		}
 		if why := pageRecordRefusal(r, in, exactMatch, true); why == "" {
-			all[i].ClaimedUUID = in.BaseUUID
-			all[i].ClaimKeys = []string{claimKey}
-			if err := writeJSON(p, all); err != nil {
-				return nil, err
+			if r.BeforeOffset != nil && in.Offset >= 0 {
+				eligibleOffset = append(eligibleOffset, i)
+			} else {
+				eligibleOther = append(eligibleOther, i)
 			}
-			rec := all[i]
-			return &rec, nil
-		} else if refusal == "" {
+		} else if refusal == "" || looseMatch {
 			refusal = why
 		}
 	}
-	if refusal != "" {
-		return nil, errors.New(refusal)
+	if len(eligibleOffset) > 0 || len(eligibleOther) > 0 {
+		idx := -1
+		if len(eligibleOffset) > 0 {
+			idx = eligibleOffset[0]
+		} else {
+			idx = eligibleOther[0]
+		}
+		tok, err := newClaimToken()
+		if err != nil {
+			return nil, "", err
+		}
+		all[idx].ClaimedUUID = in.BaseUUID
+		all[idx].ClaimTokens = []string{tok}
+		if err := writeJSON(p, all); err != nil {
+			return nil, "", err
+		}
+		rec := all[idx]
+		return &rec, tok, nil
 	}
-	return nil, nil
+
+	// Pass 3: already-claimed matching records refuse as replay (prefer this specific message when no unclaimed record
+	// matched the digest, while still failing closed on any unaccounted candidate below).
+	if !looseCandidate {
+		for i := len(all) - 1; i >= 0; i-- {
+			r := all[i]
+			if r.ClaimedUUID == "" || r.ClaimedUUID == in.BaseUUID {
+				continue
+			}
+			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
+			looseMatch := exactMatch ||
+				r.TextSum == collapsedRaw || r.TextSum == collapsedClean ||
+				(normRaw != "" && r.NormSum == normRaw) ||
+				(normClean != "" && r.NormSum == normClean)
+			if looseMatch {
+				return nil, "", errors.New("this /manager message was already used for a send (replay refused)")
+			}
+		}
+	}
+	if candidateCount > 0 {
+		if refusal == "" {
+			refusal = "an unaccounted /manager page message could not be unambiguously matched to this turn"
+		}
+		return nil, "", errors.New(refusal)
+	}
+
+	return nil, "", nil
 }
 
 func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSkew bool) string {
 	switch {
-	case !exactMatch:
-		return "this /manager message text changed since it was sent"
-	case r.Via != "page":
-		return fmt.Sprintf("this web message came via %q, not /manager page", r.Via)
 	case r.Picture:
 		return "this /manager message carries a web image/picture and stays on a hand-on approval card"
+	case r.Via != "page":
+		return fmt.Sprintf("this web message came via %q, not /manager page", r.Via)
 	case !r.ManagerScope || strings.TrimSpace(r.DeviceID) == "":
 		return "this /manager message has no paired device with manager scope"
 	case in.ConversationID == "" || r.ConversationID != in.ConversationID:
@@ -389,6 +431,8 @@ func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSke
 		return fmt.Sprintf("this /manager message delivery state is %q, not dispatched or queued", r.State)
 	case r.ClaimedUUID != "" && r.ClaimedUUID != in.BaseUUID:
 		return "this /manager message was already used for a send (replay refused)"
+	case !exactMatch:
+		return "this /manager message text changed or does not match an unaccounted web send"
 	}
 	if checkSkew && !in.MsgAt.IsZero() && r.At > 0 {
 		diff := in.MsgAt.Unix() - r.At
@@ -400,15 +444,12 @@ func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSke
 	return ""
 }
 
-// UnclaimPageUserSend removes claimKey from clientMsgID when delivery failed before reaching its boss.
-// ClaimedUUID is cleared ONLY when no other in-flight or completed claim keys remain on the binding (so a failed
-// concurrent batch send never reopens a page authorization already used by another boss).
-func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimKey string) error {
-	if strings.TrimSpace(clientMsgID) == "" {
+// UnclaimPageUserSend releases ONLY this attempt's unique claimToken from clientMsgID when delivery or ClaimGo failed.
+// ClaimedUUID is cleared ONLY when claimToken was present and no other callers' tokens remain on the binding, so a
+// failed duplicate attempt or failed concurrent batch send can NEVER reopen a spent page authorization.
+func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimToken string) error {
+	if strings.TrimSpace(clientMsgID) == "" || strings.TrimSpace(claimToken) == "" {
 		return nil
-	}
-	if claimKey == "" {
-		claimKey = baseUUID
 	}
 	p, err := userSendsPath(socket)
 	if err != nil {
@@ -429,8 +470,12 @@ func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimKey string) error {
 	if i < 0 {
 		return nil
 	}
-	all[i].ClaimKeys = slices.DeleteFunc(all[i].ClaimKeys, func(k string) bool { return k == claimKey })
-	if len(all[i].ClaimKeys) == 0 {
+	before := len(all[i].ClaimTokens)
+	all[i].ClaimTokens = slices.DeleteFunc(all[i].ClaimTokens, func(t string) bool { return t == claimToken })
+	if len(all[i].ClaimTokens) == before {
+		return nil
+	}
+	if len(all[i].ClaimTokens) == 0 {
 		all[i].ClaimedUUID = ""
 	}
 	return writeJSON(p, all)

@@ -639,14 +639,15 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 					st.RecentHandoffs = make([]serve.ManagerHandoff, 0, len(recent))
 					for _, h := range recent {
 						st.RecentHandoffs = append(st.RecentHandoffs, serve.ManagerHandoff{
-							ID:         h.ID,
-							Boss:       h.Boss,
-							Line:       scrub(h.Line),
-							Source:     h.Source,
-							At:         h.At,
-							FalseStart: h.FalseStart,
-							StoppedAt:  h.StoppedAt,
-							StoppedBy:  h.StoppedBy,
+							ID:          h.ID,
+							Boss:        h.Boss,
+							Line:        scrub(h.Line),
+							Source:      h.Source,
+							At:          h.At,
+							FalseStart:  h.FalseStart,
+							CancelState: h.CancelState,
+							StoppedAt:   h.StoppedAt,
+							StoppedBy:   h.StoppedBy,
 						})
 					}
 				}

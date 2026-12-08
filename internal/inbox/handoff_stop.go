@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,8 +25,16 @@ const (
 	FalseStartWindowThreshold = 3
 	FalseStartConsecutiveMax  = 2
 	FalseStart7dWindow        = 7 * 24 * time.Hour
+)
 
-	stopRequestPruneAge = 7 * 24 * time.Hour
+// Tmux options carrying the no-card handoff ID through active boss turns and child worker assignments.
+const (
+	// OptActiveHandoff is a boss pane option holding "<HandoffID>:<expectedPrompt>" (e.g. "H42:6") while that exact
+	// prompt turn executes the no-card handoff.
+	OptActiveHandoff = "@dev_active_handoff"
+	// OptWorkerHandoff is a child worker session option holding "<HandoffID>" (e.g. "H42") when the worker was started
+	// by a boss whose active turn was executing that handoff.
+	OptWorkerHandoff = "@dev_handoff_id"
 )
 
 // Cancellation lifecycle states tracked on Handoff.CancelState and StopResult.CancelState.
@@ -41,18 +48,20 @@ const (
 // ErrStopConflict is returned when a request_id is reused for a different explicit handoff ID.
 var ErrStopConflict = errors.New("stop request_id already used for a different handoff")
 
-// ErrStopDelivery is wrapped around live cancellation failures (RemoveNote, Escape, or stop note delivery)
-// when CancelState remains "requested" so callers can surface the error and retry safely.
-var ErrStopDelivery = errors.New("handoff stop recorded as false_start, but live cancellation failed")
+// ErrStopDelivery is wrapped around live cancellation or final-state persistence failures when CancelState remains
+// "requested" so callers can surface the error and retry safely.
+var ErrStopDelivery = errors.New("handoff stop recorded as false_start, but cancellation did not finish")
 
 // Test seams for live tmux cancellation.
 var (
-	stopSendKeys   = control.SendKeys
-	stopResolve    = control.Resolve
-	stopList       = control.List
-	stopStartedBy  = control.StartedBy
-	stopReadStatus = control.ReadStatus
-	stopRecipient  = Recipient
+	stopSendKeys          = control.SendKeys
+	stopResolve           = control.Resolve
+	stopList              = control.List
+	stopStartedBy         = control.StartedBy
+	stopReadStatus        = control.ReadStatus
+	stopRecipient         = Recipient
+	stopReadActiveHandoff = ReadBossActiveHandoff
+	stopReadWorkerHandoff = ReadWorkerHandoff
 )
 
 // HandOnPolicy is the server's persisted card-requirement state (manual or auto-fallback).
@@ -86,13 +95,6 @@ type StopResult struct {
 	AutoFallback    bool         `json:"auto_fallback,omitempty"`
 	Policy          HandOnPolicy `json:"policy"`
 	Message         string       `json:"message"`
-}
-
-type stopRequestRecord struct {
-	RequestID string `json:"request_id"`
-	TargetID  string `json:"target_id"`
-	By        string `json:"by,omitempty"`
-	At        int64  `json:"at"`
 }
 
 var stopCmdRe = regexp.MustCompile(`(?i)^/stop(?:\s+#?h?(\d+))?$`)
@@ -139,12 +141,109 @@ func FormatNoCardNotice(h Handoff) string {
 	return fmt.Sprintf("[przekazano #%s → %s: %s · zatrzymaj: /stop %s lub przycisk „Zatrzymaj”]", h.ID, h.Boss, h.Line, h.ID)
 }
 
-func (s Handoffs) policyPath() string {
-	return strings.TrimSuffix(s.path, ".json") + ".policy.json"
+// BatchHandoffID returns the latest non-empty HandoffID carried by bt's notes, or "".
+func BatchHandoffID(bt Batch) string {
+	for i := len(bt.Notes) - 1; i >= 0; i-- {
+		if id := strings.TrimSpace(bt.Notes[i].HandoffID); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
-func (s Handoffs) stopsPath() string {
-	return strings.TrimSuffix(s.path, ".json") + ".stops.json"
+// MarkBossActiveHandoff stamps OptActiveHandoff on a boss pane for expectedPrompt so live stops and child worker
+// starts can attribute work strictly to handoffID on that exact turn.
+func MarkBossActiveHandoff(c *tmux.Client, pane, handoffID string, expectedPrompt int) {
+	if c == nil || pane == "" || handoffID == "" || expectedPrompt <= 0 {
+		return
+	}
+	_, _ = c.Run("set-option", "-p", "-t", pane, OptActiveHandoff, fmt.Sprintf("%s:%d", handoffID, expectedPrompt))
+}
+
+// ClearBossActiveHandoff unsets OptActiveHandoff on pane when the handoff turn finishes or fails before delivery.
+func ClearBossActiveHandoff(c *tmux.Client, pane string) {
+	if c == nil || pane == "" {
+		return
+	}
+	if _, _, ok := ReadBossActiveHandoff(c, pane); !ok {
+		return
+	}
+	_, _ = c.Run("set-option", "-pu", "-t", pane, OptActiveHandoff)
+}
+
+// ReadBossActiveHandoff parses OptActiveHandoff ("<HandoffID>:<expectedPrompt>") from pane.
+func ReadBossActiveHandoff(c *tmux.Client, pane string) (id string, expectedPrompt int, ok bool) {
+	if c == nil || pane == "" {
+		return "", 0, false
+	}
+	raw, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptActiveHandoff+"}")
+	if err != nil {
+		return "", 0, false
+	}
+	return parseActiveHandoff(raw)
+}
+
+func parseActiveHandoff(raw string) (id string, expectedPrompt int, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", 0, false
+	}
+	left, right, found := strings.Cut(s, ":")
+	if !found {
+		return "", 0, false
+	}
+	id = NormalizeHandoffID(left)
+	n, err := strconv.Atoi(strings.TrimSpace(right))
+	if id == "" || err != nil || n <= 0 {
+		return "", 0, false
+	}
+	return id, n, true
+}
+
+// ActiveHandoffID returns the handoff ID currently executing on pane ONLY when OptActiveHandoff matches pane's exact
+// live @agent_prompts turn number; otherwise "" so child workers started on unrelated turns never inherit a handoff ID.
+func ActiveHandoffID(c *tmux.Client, pane string) string {
+	id, expected, ok := ReadBossActiveHandoff(c, pane)
+	if !ok {
+		return ""
+	}
+	cur, pok := readPanePrompts(c, pane)
+	if !pok || cur != expected {
+		return ""
+	}
+	return id
+}
+
+// ReadWorkerHandoff reads the explicit OptWorkerHandoff ("H<n>") stamped on a child worker's tmux session.
+func ReadWorkerHandoff(c *tmux.Client, session string) string {
+	if c == nil || session == "" {
+		return ""
+	}
+	raw, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{"+OptWorkerHandoff+"}")
+	if err != nil {
+		return ""
+	}
+	return NormalizeHandoffID(raw)
+}
+
+func readPanePrompts(c *tmux.Client, pane string) (int, bool) {
+	if c == nil || pane == "" {
+		return 0, false
+	}
+	raw, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_prompts}")
+	if err != nil {
+		return 0, false
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, true // fresh pane before its first prompt has 0 prompts
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil
+}
+
+func (s Handoffs) policyPath() string {
+	return strings.TrimSuffix(s.path, ".json") + ".policy.json"
 }
 
 func (s Handoffs) readPolicy() (HandOnPolicy, error) {
@@ -160,21 +259,6 @@ func (s Handoffs) readPolicy() (HandOnPolicy, error) {
 		return p, fmt.Errorf("handoffs policy %s: %w", s.policyPath(), err)
 	}
 	return p, nil
-}
-
-func (s Handoffs) readStopRequests() ([]stopRequestRecord, error) {
-	all := []stopRequestRecord{}
-	data, err := os.ReadFile(s.stopsPath())
-	if errors.Is(err, fs.ErrNotExist) {
-		return all, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(data, &all); err != nil {
-		return nil, fmt.Errorf("handoffs stops %s: %w", s.stopsPath(), err)
-	}
-	return all, nil
 }
 
 // Policy returns the effective hand-on card policy, deriving auto-fallback from the durable handoffs record even if
@@ -261,7 +345,7 @@ func computeFalseStartStats(all []Handoff, p HandOnPolicy, now time.Time) FalseS
 	cutoff7d := now.Add(-FalseStart7dWindow).Unix()
 	var sinceEpoch []Handoff
 	for _, h := range all {
-		if !h.IsNoCardWork() {
+		if !h.IsNoCardWork() || h.Pending {
 			continue
 		}
 		if h.At >= cutoff7d {
@@ -320,7 +404,7 @@ func deriveEffectivePolicy(all []Handoff, p HandOnPolicy, now time.Time) (HandOn
 	return p, stats, tripped
 }
 
-// RecentNoCard returns up to limit most recent no-card work handoffs, newest first.
+// RecentNoCard returns up to limit most recent delivered no-card work handoffs, newest first.
 func (s Handoffs) RecentNoCard(limit int) ([]Handoff, error) {
 	lock, err := lockPath(s.path)
 	if err != nil {
@@ -333,7 +417,7 @@ func (s Handoffs) RecentNoCard(limit int) ([]Handoff, error) {
 	}
 	var out []Handoff
 	for i := len(all) - 1; i >= 0; i-- {
-		if !all[i].IsNoCardWork() {
+		if !all[i].IsNoCardWork() || all[i].Pending {
 			continue
 		}
 		out = append(out, all[i])
@@ -352,9 +436,9 @@ func (s Handoffs) MarkFalseStart(id, by string, now time.Time) (h Handoff, alrea
 	return h, alreadyStopped, autoFallback, policy, err
 }
 
-// beginStop atomically resolves the target handoff (honoring requestID idempotency when non-empty), records
-// FalseStart=true + CancelState=CancelRequested in handoffs.json, persists requestID -> targetID in stops.json,
-// and derives/best-effort persists auto-fallback policy.
+// beginStop atomically resolves the target handoff (honoring requestID idempotency via StopRequestID persisted in the
+// SAME atomic handoffs.json write — never split across two files), records FalseStart=true + CancelState=CancelRequested
+// + StopRequestID in handoffs.json, and derives/best-effort persists auto-fallback policy.
 func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Handoff, all []Handoff, alreadyDone bool, autoFallback bool, policy HandOnPolicy, err error) {
 	requestID = strings.TrimSpace(requestID)
 	wantID := ""
@@ -375,11 +459,6 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 		return Handoff{}, nil, false, false, HandOnPolicy{}, err
 	}
 	defer func() { _ = pLock.Close() }()
-	sLock, err := lockPath(s.stopsPath())
-	if err != nil {
-		return Handoff{}, nil, false, false, HandOnPolicy{}, err
-	}
-	defer func() { _ = sLock.Close() }()
 
 	all, err = s.read()
 	if err != nil {
@@ -387,42 +466,40 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 	}
 	persistedPolicy, err := s.readPolicy()
 	if err != nil {
-		// Policy cache corruption/unreadable should not block stopping; fall back to zero policy and derive from handoffs.
 		persistedPolicy = HandOnPolicy{}
 	}
-	stops, err := s.readStopRequests()
-	if err != nil {
-		return Handoff{}, nil, false, false, HandOnPolicy{}, err
-	}
 
-	// Idempotent request lookup: if this requestID already resolved a target, always reuse that exact targetID.
-	existingReq := false
-	if requestID != "" {
-		if ri := slices.IndexFunc(stops, func(r stopRequestRecord) bool { return r.RequestID == requestID }); ri >= 0 {
-			existingReq = true
-			recordedID := stops[ri].TargetID
-			if wantID != "" && !strings.EqualFold(wantID, recordedID) {
-				return Handoff{}, nil, false, false, persistedPolicy, fmt.Errorf("%w (%s vs %s)", ErrStopConflict, recordedID, wantID)
-			}
-			wantID = recordedID
-		}
-	}
-
+	// Atomic single-file idempotency lookup: StopRequestID is stored right on the target Handoff inside handoffs.json,
+	// so a partial write can NEVER save FalseStart without also saving the retry target mapping.
 	idx := -1
-	for i := len(all) - 1; i >= 0; i-- {
-		if !all[i].IsNoCardWork() {
-			continue
-		}
-		if wantID != "" {
-			if strings.EqualFold(all[i].ID, wantID) {
+	if requestID != "" {
+		for i := len(all) - 1; i >= 0; i-- {
+			if all[i].StopRequestID == requestID {
+				if wantID != "" && !strings.EqualFold(wantID, all[i].ID) {
+					return Handoff{}, nil, false, false, persistedPolicy, fmt.Errorf("%w (%s vs %s)", ErrStopConflict, all[i].ID, wantID)
+				}
 				idx = i
 				break
 			}
-			continue
 		}
-		if !all[i].FalseStart || all[i].CancelState == CancelRequested {
-			idx = i
-			break
+	}
+
+	if idx < 0 {
+		for i := len(all) - 1; i >= 0; i-- {
+			if !all[i].IsNoCardWork() || all[i].Pending {
+				continue
+			}
+			if wantID != "" {
+				if strings.EqualFold(all[i].ID, wantID) {
+					idx = i
+					break
+				}
+				continue
+			}
+			if !all[i].FalseStart || all[i].CancelState == CancelRequested {
+				idx = i
+				break
+			}
 		}
 	}
 	if idx < 0 {
@@ -433,38 +510,31 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 		return Handoff{}, nil, false, false, eff, errors.New("no active no-card handoff to stop")
 	}
 
-	wasAlreadyFalse := all[idx].FalseStart
-	if wasAlreadyFalse && all[idx].CancelState != CancelRequested {
+	// Completed or inactive stops are idempotent; requested and unverified stops can be retried explicitly by ID
+	// (or by bare /stop when still CancelRequested).
+	if all[idx].FalseStart && all[idx].CancelState != CancelRequested && (wantID == "" || all[idx].CancelState != CancelUnverified) {
 		eff, _, _ := deriveEffectivePolicy(all, persistedPolicy, now)
 		return all[idx], all, true, false, eff, nil
 	}
 
-	if !wasAlreadyFalse {
+	needWrite := false
+	if !all[idx].FalseStart {
 		all[idx].FalseStart = true
 		all[idx].CancelState = CancelRequested
 		all[idx].StoppedAt = now.Unix()
 		all[idx].StoppedBy = by
+		needWrite = true
+	} else if all[idx].CancelState == CancelUnverified {
+		all[idx].CancelState = CancelRequested
+		needWrite = true
+	}
+	if requestID != "" && all[idx].StopRequestID == "" {
+		all[idx].StopRequestID = requestID
+		needWrite = true
+	}
+	if needWrite {
 		if err := writeJSON(s.path, all); err != nil {
 			return Handoff{}, nil, false, false, persistedPolicy, err
-		}
-	}
-
-	if requestID != "" && !existingReq {
-		cutoff := now.Add(-stopRequestPruneAge).Unix()
-		kept := make([]stopRequestRecord, 0, len(stops)+1)
-		for _, r := range stops {
-			if r.At >= cutoff {
-				kept = append(kept, r)
-			}
-		}
-		kept = append(kept, stopRequestRecord{
-			RequestID: requestID,
-			TargetID:  all[idx].ID,
-			By:        by,
-			At:        now.Unix(),
-		})
-		if err := writeJSON(s.stopsPath(), kept); err != nil {
-			return all[idx], all, false, false, persistedPolicy, err
 		}
 	}
 
@@ -492,12 +562,12 @@ func (s Handoffs) setCancelState(id, state string) (Handoff, error) {
 		if all[i].IsNoCardWork() && strings.EqualFold(all[i].ID, id) {
 			all[i].CancelState = state
 			if err := writeJSON(s.path, all); err != nil {
-				return all[i], err
+				return Handoff{}, err
 			}
 			return all[i], nil
 		}
 	}
-	return Handoff{}, nil
+	return Handoff{}, fmt.Errorf("handoff #%s not found while recording cancel state %s", id, state)
 }
 
 // StopHandoff stops a misunderstood no-card handoff without an external idempotency request ID.
@@ -506,22 +576,22 @@ func StopHandoff(c *tmux.Client, socket, id, by string, now time.Time) (StopResu
 }
 
 // StopHandoffWithRequestID stops a misunderstood no-card handoff safely and idempotently:
-//  1. Resolves the target (honoring requestID so retrying bare /stop never stops a second handoff), records
-//     FalseStart=true with CancelState="requested", and derives auto-fallback durably from handoffs.json.
-//  2. If the handoff was delivered as a queued inbox message and is still pending in that session's inbox,
-//     removes the queued note directly (CancelState="confirmed", no Escape needed).
-//  3. Otherwise verifies live tmux session, conversation, turn, and worker attribution (failing closed on missing
-//     or unreadable session/state) before sending Escape and queuing a stop note. Unrelated newer work, idle bosses,
-//     pre-existing workers, and unknown-state workers are never interrupted.
-//  4. Transitions CancelState to "confirmed", "inactive", or "unverified" once finished; if Escape/note/remove fails,
-//     leaves CancelState="requested" and returns an error wrapping ErrStopDelivery so retries can complete cancellation
-//     without double-counting false starts.
+//  1. Atomically resolves the target and persists FalseStart=true, CancelState="requested", and StopRequestID together
+//     in handoffs.json so a partial write can never lose the retry target, and derives auto-fallback durably.
+//  2. If the handoff is still queued in that boss session's inbox (MessageID or HandoffID), removes the pending note
+//     directly before delivery (CancelState="confirmed", no Escape needed).
+//  3. Otherwise verifies live tmux session, conversation, explicit @dev_active_handoff == "H<n>:<expectedPrompt>" with
+//     exact @agent_prompts == expectedPrompt, and explicit @dev_handoff_id == H<n> on working child workers before
+//     sending Escape and queuing a stop note. Unrelated turns, unchanged prompt counts, and untagged workers are never
+//     interrupted.
+//  4. Persists the final CancelState ("confirmed", "inactive", or "unverified"); if either live cancellation or saving
+//     the final CancelState fails, keeps CancelState="requested" and returns an error wrapping ErrStopDelivery.
 func StopHandoffWithRequestID(c *tmux.Client, socket, requestID, id, by string, now time.Time) (StopResult, error) {
 	store, err := OpenHandoffs(socket)
 	if err != nil {
 		return StopResult{}, err
 	}
-	h, all, alreadyDone, fallback, policy, err := store.beginStop(requestID, id, by, now)
+	h, _, alreadyDone, fallback, policy, err := store.beginStop(requestID, id, by, now)
 	if err != nil {
 		return StopResult{}, err
 	}
@@ -540,44 +610,51 @@ func StopHandoffWithRequestID(c *tmux.Client, socket, requestID, id, by string, 
 		return res, nil
 	}
 
-	cancelState, cancelledQueued, interrupted, noteSent, cancelErr := cancelLiveHandoff(c, socket, all, h, now)
+	cancelState, cancelledQueued, interrupted, noteSent, cancelErr := cancelLiveHandoff(c, socket, h, now)
 	res.CancelledQueued = cancelledQueued
 	res.Interrupted = interrupted
 	res.NoteSent = noteSent
 	if cancelErr != nil {
 		res.CancelState = CancelRequested
+		res.Handoff.CancelState = CancelRequested
 		res.Message = fmt.Sprintf("Zarejestrowano zatrzymanie #%s (%s), ale przerwanie nie powiodło się — ponów /stop %s.", h.ID, h.Boss, h.ID)
 		return res, fmt.Errorf("%w: %w", ErrStopDelivery, cancelErr)
 	}
 
-	res.CancelState = cancelState
-	if updated, uerr := store.setCancelState(h.ID, cancelState); uerr == nil && updated.ID != "" {
-		res.Handoff = updated
-	} else {
-		res.Handoff.CancelState = cancelState
+	updated, uerr := store.setCancelState(h.ID, cancelState)
+	if uerr != nil {
+		res.CancelState = CancelRequested
+		res.Handoff.CancelState = CancelRequested
+		res.Message = fmt.Sprintf("Przerwano #%s (%s), ale zapis stanu anulowania nie powiódł się — ponów /stop %s.", h.ID, h.Boss, h.ID)
+		return res, fmt.Errorf("%w: saving cancel state %s: %w", ErrStopDelivery, cancelState, uerr)
 	}
-
+	res.Handoff = updated
+	res.CancelState = cancelState
 	res.Message = formatStopMessage(res)
 	return res, nil
 }
 
-func cancelLiveHandoff(c *tmux.Client, socket string, all []Handoff, h Handoff, now time.Time) (cancelState string, cancelledQueued bool, interrupted []string, noteSent bool, err error) {
-	// Step 1: If this was a queued inbox message, remove the pending note directly before delivery.
-	if h.Delivery == "message" && h.MessageID != "" && h.Session != "" {
+func cancelLiveHandoff(c *tmux.Client, socket string, h Handoff, now time.Time) (cancelState string, cancelledQueued bool, interrupted []string, noteSent bool, err error) {
+	// Step 1: If this handoff is still pending in the boss session's inbox queue, remove it directly before delivery.
+	if h.Session != "" && (h.MessageID != "" || h.Delivery == "message") {
 		box, oerr := Open(socket, h.Session)
 		if oerr != nil {
 			return CancelRequested, false, nil, false, fmt.Errorf("opening inbox for queued handoff #%s: %w", h.ID, oerr)
 		}
-		removed, rerr := box.RemoveNote(h.MessageID)
+		key := h.MessageID
+		if key == "" {
+			key = h.ID
+		}
+		removed, rerr := box.RemoveNote(key)
 		if rerr != nil {
-			return CancelRequested, false, nil, false, fmt.Errorf("removing queued message %s: %w", h.MessageID, rerr)
+			return CancelRequested, false, nil, false, fmt.Errorf("removing queued handoff %s: %w", key, rerr)
 		}
 		if removed {
 			return CancelConfirmed, true, nil, false, nil
 		}
 	}
 
-	// Step 2: Fail closed unless we have a tmux client, boss name, and recorded session ID to verify identity.
+	// Step 2: Fail closed unless we have a tmux client, boss name, and recorded session ID to verify live identity.
 	if c == nil || h.Boss == "" || h.Session == "" {
 		return CancelUnverified, false, nil, false, nil
 	}
@@ -607,37 +684,19 @@ func cancelLiveHandoff(c *tmux.Client, socket string, all []Handoff, h Handoff, 
 		return CancelInactive, false, nil, false, nil
 	}
 
-	newerAt := newerHandoffTime(all, h)
 	bossState := st.Trusted()
 	curPrompts, promptsOK := parseIntField(st.Prompts)
-	sinceSec, sinceOK := parseInt64Field(st.Since)
+	activeID, expectedPrompt, activeOK := stopReadActiveHandoff(c, bossAgent.Pane)
 
-	bossMovedPast := h.BossPrompts != nil && promptsOK && curPrompts > *h.BossPrompts+1
+	// Strict boss active-turn match: requires explicit @dev_active_handoff == "<h.ID>:<expectedPrompt>" AND exact
+	// @agent_prompts == expectedPrompt while the boss is actively Working. An unchanged prompt count or later turn
+	// NEVER qualifies.
+	bossActiveOnH := bossState == agent.Working &&
+		activeOK && strings.EqualFold(activeID, h.ID) &&
+		promptsOK && curPrompts == expectedPrompt
 
-	// Determine whether the boss itself is confirmed to be actively working on THIS handoff.
-	bossActiveOnH := false
-	if bossState == agent.Working && newerAt == 0 && !bossMovedPast {
-		switch {
-		case h.BossPrompts != nil:
-			if promptsOK {
-				// If prompt count hasn't incremented yet and the current working stretch started well before h.At,
-				// the boss is still on an unrelated earlier turn; do not interrupt it.
-				if curPrompts > *h.BossPrompts || !sinceOK || sinceSec == 0 || sinceSec >= h.At-5 {
-					bossActiveOnH = true
-				}
-			}
-		default:
-			// Legacy handoff without BossPrompts: only interrupt if @agent_since proves the turn started at/after h.At.
-			if sinceOK && sinceSec >= h.At-5 {
-				bossActiveOnH = true
-			}
-		}
-	}
-
-	// Find active child workers strictly attributable to this handoff:
-	// - state MUST be Working (never unknown "" or idle/waiting),
-	// - NOT in h.ExistingWorkers (never pre-existing workers),
-	// - session created at/after h.At-2 (and strictly before any newer handoff to the same boss).
+	// Strict child-worker match: ONLY Working child workers explicitly stamped with @dev_handoff_id == h.ID.
+	// Never infers worker ownership from parent session or creation timestamp.
 	var targetWorkers []control.Agent
 	if agents, lerr := stopList(c); lerr == nil {
 		if kids, kerr := stopStartedBy(c, agents, bossAgent.Pane); kerr == nil {
@@ -645,30 +704,26 @@ func cancelLiveHandoff(c *tmux.Client, socket string, all []Handoff, h Handoff, 
 				if w.Pane == bossAgent.Pane || w.State != agent.Working {
 					continue
 				}
-				if slices.Contains(h.ExistingWorkers, w.Session) {
-					continue
+				if strings.EqualFold(stopReadWorkerHandoff(c, w.Session), h.ID) {
+					targetWorkers = append(targetWorkers, w)
 				}
-				createdRaw, cerr := c.Run("display-message", "-p", "-t", tmux.SessionTarget(w.Session), "#{session_created}")
-				if cerr != nil {
-					continue
-				}
-				createdSec, ok := parseInt64Field(createdRaw)
-				if !ok || createdSec < h.At-2 {
-					continue
-				}
-				if newerAt > 0 && createdSec >= newerAt {
-					continue
-				}
-				targetWorkers = append(targetWorkers, w)
 			}
 		}
 	}
 
 	if !bossActiveOnH && len(targetWorkers) == 0 {
-		if bossState == agent.Idle || bossState == agent.Waiting || bossMovedPast {
+		switch {
+		case bossState == agent.Idle || bossState == agent.Waiting:
 			return CancelInactive, false, nil, false, nil
+		case activeOK && !strings.EqualFold(activeID, h.ID):
+			return CancelInactive, false, nil, false, nil
+		case activeOK && promptsOK && curPrompts > expectedPrompt:
+			return CancelInactive, false, nil, false, nil
+		case h.BossPrompts != nil && promptsOK && curPrompts > *h.BossPrompts+1:
+			return CancelInactive, false, nil, false, nil
+		default:
+			return CancelUnverified, false, nil, false, nil
 		}
-		return CancelUnverified, false, nil, false, nil
 	}
 
 	var errs []error
@@ -684,6 +739,7 @@ func cancelLiveHandoff(c *tmux.Client, socket string, all []Handoff, h Handoff, 
 			errs = append(errs, fmt.Errorf("interrupting %s: %w", h.Boss, kerr))
 		} else {
 			interrupted = append(interrupted, h.Boss)
+			ClearBossActiveHandoff(c, bossAgent.Pane)
 		}
 	}
 
@@ -735,29 +791,6 @@ func formatStopMessage(res StopResult) string {
 	return msg
 }
 
-func newerHandoffTime(all []Handoff, h Handoff) int64 {
-	found := false
-	for _, x := range all {
-		if !found {
-			if x.ID != "" && h.ID != "" && strings.EqualFold(x.ID, h.ID) {
-				found = true
-			}
-			continue
-		}
-		if x.Boss != h.Boss {
-			continue
-		}
-		if x.Session != "" && h.Session != "" && x.Session != h.Session {
-			continue
-		}
-		if x.Kind == Dropped || x.Kind == Corrected || x.Kind == Refused {
-			continue
-		}
-		return x.At
-	}
-	return 0
-}
-
 func isMissingSessionErr(err error) bool {
 	if err == nil {
 		return false
@@ -774,14 +807,5 @@ func parseIntField(s string) (int, bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(s)
-	return n, err == nil
-}
-
-func parseInt64Field(s string) (int64, bool) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(s, 10, 64)
 	return n, err == nil
 }

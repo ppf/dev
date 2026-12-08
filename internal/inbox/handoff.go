@@ -74,7 +74,7 @@ type Handoff struct {
 	Sum       string `json:"sum,omitempty"`
 
 	Session         string   `json:"session,omitempty"`
-	Delivery        string   `json:"delivery,omitempty"` // "prompt" or "message"
+	Delivery        string   `json:"delivery,omitempty"` // "prompt" | "message" | "prompt_queued"
 	MessageID       string   `json:"message_id,omitempty"`
 	BossPrompts     *int     `json:"boss_prompts,omitempty"`
 	BossConv        string   `json:"boss_conv,omitempty"`
@@ -82,6 +82,7 @@ type Handoff struct {
 	Pending         bool     `json:"pending,omitempty"`
 	FalseStart      bool     `json:"false_start,omitempty"`
 	CancelState     string   `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
+	StopRequestID   string   `json:"stop_request_id,omitempty"`
 	StoppedAt       int64    `json:"stopped_at,omitempty"`
 	StoppedBy       string   `json:"stopped_by,omitempty"`
 }
@@ -187,15 +188,47 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 	return h, true, writeJSON(s.path, append(all, h))
 }
 
-// Sent marks h, as Reserve gave it, as gone: no longer Pending.
+// ReserveNoCard allocates a sequential H<n> ID for a no-card work handoff before delivery, storing it as Pending
+// until Sent confirms delivery (or Drop removes it if nothing reached the boss).
+func (s Handoffs) ReserveNoCard(h Handoff) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	if h.IsNoCardWork() && h.ID == "" {
+		h.ID = fmt.Sprintf("H%d", maxHandoffNum(all)+1)
+	}
+	h.Pending = true
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// Sent marks h, as Reserve or ReserveNoCard gave it, as gone: no longer Pending.
 func (s Handoffs) Sent(h Handoff) error {
 	return s.change(h, func(all []Handoff, i int) []Handoff {
 		all[i].Pending = false
+		if h.At > 0 {
+			all[i].At = h.At
+		}
 		if h.Delivery != "" {
 			all[i].Delivery = h.Delivery
 		}
 		if h.MessageID != "" {
 			all[i].MessageID = h.MessageID
+		}
+		if h.BossPrompts != nil {
+			v := *h.BossPrompts
+			all[i].BossPrompts = &v
+		}
+		if h.BossConv != "" {
+			all[i].BossConv = h.BossConv
 		}
 		return all
 	})

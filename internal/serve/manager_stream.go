@@ -50,14 +50,15 @@ type LiveDialog struct {
 
 // ManagerHandoff is a recent no-card handoff shown on /manager with a one-click "Zatrzymaj" action.
 type ManagerHandoff struct {
-	ID         string `json:"id"`
-	Boss       string `json:"boss"`
-	Line       string `json:"line"`
-	Source     string `json:"source,omitempty"`
-	At         int64  `json:"at"`
-	FalseStart bool   `json:"false_start,omitempty"`
-	StoppedAt  int64  `json:"stopped_at,omitempty"`
-	StoppedBy  string `json:"stopped_by,omitempty"`
+	ID          string `json:"id"`
+	Boss        string `json:"boss"`
+	Line        string `json:"line"`
+	Source      string `json:"source,omitempty"`
+	At          int64  `json:"at"`
+	FalseStart  bool   `json:"false_start,omitempty"`
+	CancelState string `json:"cancel_state,omitempty"`
+	StoppedAt   int64  `json:"stopped_at,omitempty"`
+	StoppedBy   string `json:"stopped_by,omitempty"`
 }
 
 // ManagerHandOnPolicy summarizes selective card-skipping status and false-start counters for /manager.
@@ -313,7 +314,7 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 		_, _ = fmt.Fprintf(h, "p:%v:%s:%d:%d:%d|", policy.RequireCards, policy.Reason, policy.WindowTotal, policy.WindowFalseStarts, policy.ConsecutiveFalse)
 	}
 	for _, x := range handoffs {
-		_, _ = fmt.Fprintf(h, "h:%s:%v:%d|", x.ID, x.FalseStart, x.StoppedAt)
+		_, _ = fmt.Fprintf(h, "h:%s:%v:%s:%d|", x.ID, x.FalseStart, x.CancelState, x.StoppedAt)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

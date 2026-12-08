@@ -109,6 +109,8 @@ type Note struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
 	Item string `json:"item,omitempty"`
+	// HandoffID carries the no-card handoff ID ("H<n>") through queued inbox delivery to the boss's active turn.
+	HandoffID string `json:"handoff_id,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -841,7 +843,7 @@ func (b Box) Add(n Note, now time.Time) (added bool, err error) {
 	return added, err
 }
 
-// RemoveNote removes any still-pending note with Key == key from the inbox before delivery.
+// RemoveNote removes any still-pending note with Key == key (or HandoffID == key) from the inbox before delivery.
 // removed is true only when at least one pending note was removed; already-delivered or in-flight notes are untouched.
 func (b Box) RemoveNote(key string) (removed bool, err error) {
 	if strings.TrimSpace(key) == "" {
@@ -849,7 +851,9 @@ func (b Box) RemoveNote(key string) (removed bool, err error) {
 	}
 	err = b.update(func(s *state) error {
 		n := len(s.Notes)
-		s.Notes = slices.DeleteFunc(s.Notes, func(q Note) bool { return q.Key == key })
+		s.Notes = slices.DeleteFunc(s.Notes, func(q Note) bool {
+			return q.Key == key || (q.HandoffID != "" && strings.EqualFold(q.HandoffID, key))
+		})
 		removed = len(s.Notes) < n
 		return nil
 	})

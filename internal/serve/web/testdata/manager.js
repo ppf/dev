@@ -468,6 +468,21 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   reqBtn?.on.click();
   await settle();
   check('clicking Wymagaj kart enables require_cards and switches button label', ctx.policyPosts.join(',') === 'true' && textOf(bar).includes('Karty hand-on wymagane') && !!findBtn(bar, 'Włącz tryb selektywny'));
+  // Finding #5: incomplete ('requested') and 'unverified' false starts MUST NOT display "Zatrzymano" and MUST keep a retry button!
+  ctx.recentHandoffs = [
+    { id: 'H10', boss: 'boss-dev', line: 'pending cancel', source: 'page', at: 1700000100, false_start: true, cancel_state: 'requested' },
+    { id: 'H11', boss: 'boss-dev', line: 'unverified cancel', source: 'typed', at: 1700000110, false_start: true, cancel_state: 'unverified' },
+    { id: 'H12', boss: 'boss-dev', line: 'confirmed cancel', source: 'page', at: 1700000120, false_start: true, cancel_state: 'confirmed' },
+  ];
+  await run('refreshAll(false)');
+  const hRows = (bar.children || []).filter(c => String(c.attrs?.class || c.className || '').includes('handoff-row'));
+  check('requested cancel keeps retry button and avoids complete label',
+    hRows[0] && textOf(hRows[0]).includes('Przerwanie nieukończone') && !textOf(hRows[0]).includes('Zatrzymano') && !!findBtn(hRows[0], 'Ponów zatrzymanie'));
+  check('unverified cancel keeps retry button and avoids complete label',
+    hRows[1] && textOf(hRows[1]).includes('Niezweryfikowane') && !textOf(hRows[1]).includes('Zatrzymano') && !!findBtn(hRows[1], 'Ponów zatrzymanie'));
+  check('confirmed cancel shows Zatrzymano without retry button',
+    hRows[2] && textOf(hRows[2]).includes('Zatrzymano') && !findBtn(hRows[2], 'Ponów zatrzymanie'));
+
   ctx.recentHandoffs = [];
   ctx.handOnPolicy = { require_cards: false };
   await run('refreshAll(false)');

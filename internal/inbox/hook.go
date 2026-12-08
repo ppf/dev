@@ -173,6 +173,33 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
+	// Track active no-card handoff on this boss pane across turn boundaries:
+	// - Stop with no pending notes ends the turn -> clear @dev_active_handoff.
+	// - Stop blocking on a batch carrying a handoff -> stamp @dev_active_handoff at curPrompts.
+	// - UserPromptSubmit carrying a handoff -> stamp @dev_active_handoff at curPrompts+1 (Record bumps @agent_prompts next).
+	// - UserPromptSubmit for an unrelated prompt (not an inbox batch and not matching expectedPrompt) -> clear stale @dev_active_handoff.
+	switch e.Name {
+	case "Stop":
+		if hid := BatchHandoffID(bt); len(bt.Notes) > 0 && hid != "" {
+			if curP, pok := readPanePrompts(c, pane); pok {
+				MarkBossActiveHandoff(c, pane, hid, curP)
+			}
+		} else if len(bt.Notes) == 0 {
+			ClearBossActiveHandoff(c, pane)
+		}
+	case "UserPromptSubmit":
+		if hid := BatchHandoffID(bt); hid != "" {
+			if curP, pok := readPanePrompts(c, pane); pok {
+				MarkBossActiveHandoff(c, pane, hid, curP+1)
+			}
+		} else if !strings.Contains(e.Prompt, Header) {
+			if _, exp, ok := ReadBossActiveHandoff(c, pane); ok {
+				if curP, pok := readPanePrompts(c, pane); !pok || exp != curP+1 {
+					ClearBossActiveHandoff(c, pane)
+				}
+			}
+		}
+	}
 	if len(bt.Notes) == 0 && actionNote == "" && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
 		return "", false, werr
 	}

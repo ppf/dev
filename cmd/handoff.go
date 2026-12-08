@@ -47,10 +47,10 @@ type handOn struct {
 	approvalID      string        // or non-blocking HandOn approval id claimed for it
 	reserved        bool          // h is recorded already, by reserve
 	screenshotBrief string
-	pageSocket      string // socket for rolling back page claimKey on failed delivery
+	pageSocket      string // socket for rolling back page reservation on failed delivery
 	pageMsgID       string // authenticated /manager client_msg_id bound to this send
 	pageBaseUUID    string // transcript UUID bound to pageMsgID
-	pageClaimKey    string // per-send claim key (baseUUID for --go, baseUUID+" "+boss for --command)
+	pageClaimToken  string // unique per-attempt reservation token owning this attempt's ClaimedUUID hold
 }
 
 // gateHandOn applies the manager's hand-on gate without an approval ID or screenshot.
@@ -211,18 +211,19 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		}
 		// Resolve /manager page provenance: authenticated page sends (paired device + manager scope + exact canonical
 		// text + non-picture + non-uncertain + offset/UUID bound + not replayed) pass with Source="page"; unverified,
-		// changed, captioned/uncaptioned web pictures, or replayed page sends fail closed and never fall through.
+		// changed, captioned/uncaptioned web pictures, unaccounted web sends, or replayed page sends fail closed and
+		// never fall through to terminal provenance.
 		if typed.Source != inbox.SourceSuggestion {
-			rec, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
+			rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
 				ConversationID:  convID,
 				RawText:         typed.RawText,
 				CleanedText:     typed.Text,
 				BaseUUID:        baseUUID,
-				ClaimKey:        claimKey,
 				MsgAt:           typed.At,
 				HasImage:        typed.HasImage,
 				Offset:          typed.Offset,
 				PrevHumanOffset: typed.PrevHumanOffset,
+				PriorHumans:     typed.PriorHumans,
 			})
 			if perr != nil {
 				return nil, fmt.Errorf("%s: %w: %s and use --approval <id>", flag, perr, inbox.PutUpCard)
@@ -234,13 +235,13 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 				g.pageSocket = socket
 				g.pageMsgID = rec.ClientMsgID
 				g.pageBaseUUID = baseUUID
-				g.pageClaimKey = claimKey
+				g.pageClaimToken = tok
 			}
 		}
 		typed.UUID = claimKey
 		if err := self.Box.ClaimGo(typed); err != nil {
-			if g.pageMsgID != "" {
-				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimKey)
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
 			}
 			return nil, fmt.Errorf("%s: %w", flag, err)
 		}
@@ -251,7 +252,20 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		g.h.MsgUUID = baseUUID
 		g.h.PageMsgID = typed.PageMsgID
 		g.h.Why = strings.TrimSpace(why)
+		g.h.At = time.Now().Unix()
 		captureBossAssignment(c, boss, &g.h)
+		// Allocate H<n> before delivery (Pending=true) so the handoff ID is carried through delivery, active turn,
+		// and child worker assignments; Sent finalizes it or Drop removes it if nothing reaches the boss.
+		saved, rerr := store.ReserveNoCard(g.h)
+		if rerr != nil {
+			_ = self.Box.UnclaimGo(typed)
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, rerr
+		}
+		g.h = saved
+		g.reserved = true
 		return g, nil
 	}
 	// The latest pick, typed messages since or not; no pick yet: the latest typed message, which handOnPick refuses
@@ -380,50 +394,54 @@ func handOnTo(line, boss string) bool {
 	return regexp.MustCompile(`^hand on to ` + regexp.QuoteMeta(boss) + `([^a-z0-9_-]|$)`).MatchString(line)
 }
 
-// done records the send, or gives back its claimed pick when nothing reached the boss.
+// done records the send, or gives back its claimed pick/go/page reservation when nothing reached the boss.
 func (g *handOn) done(sent bool, now time.Time) error {
-	switch {
-	case g == nil:
+	if g == nil {
 		return nil
-	case g.reserved && sent:
-		if err := g.store.Sent(g.h); err != nil {
-			return fmt.Errorf("sent to %s, its record in dev agent handoffs still says it is being sent (don't resend): %w", g.h.Boss, err)
-		}
-		g.h.Pending = false
-	case g.reserved:
-		if err := g.store.Drop(g.h); err != nil {
-			return fmt.Errorf("not sent (nothing reached %s), and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", g.h.Boss, inbox.Span(inbox.ResendWindow), err)
-		}
-	case sent:
+	}
+	if sent {
 		g.h.At = now.Unix()
+		if g.reserved {
+			if err := g.store.Sent(g.h); err != nil {
+				return fmt.Errorf("sent to %s, its record in dev agent handoffs still says it is being sent (don't resend): %w", g.h.Boss, err)
+			}
+			g.h.Pending = false
+			return nil
+		}
 		saved, err := g.store.AddRecord(g.h)
 		if err != nil {
 			return fmt.Errorf("sent to %s, not recorded in dev agent handoffs (don't resend): %w", g.h.Boss, err)
 		}
 		g.h = saved
-	case g.approvalID != "":
-		if err := g.store.ReleaseApproval(g.approvalID); err != nil {
-			return fmt.Errorf("not sent, and approval %s couldn't be released: %w", g.approvalID, err)
-		}
-	case g.pick != nil:
-		if err := g.box.Unclaim(*g.pick, -1); err != nil {
-			return fmt.Errorf("not sent, and the user's pick couldn't be given back: %s: %w", inbox.PutUpCard, err)
-		}
-	case g.typed != nil:
-		var uerr error
-		if err := g.box.UnclaimGo(*g.typed); err != nil {
-			uerr = fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err)
-		}
-		if g.pageMsgID != "" {
-			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimKey); perr != nil {
-				uerr = errors.Join(uerr, fmt.Errorf("not sent, and the /manager message record couldn't be released: %w", perr))
-			}
-		}
-		if uerr != nil {
-			return uerr
+		return nil
+	}
+	var errs []error
+	if g.reserved {
+		if err := g.store.Drop(g.h); err != nil {
+			errs = append(errs, fmt.Errorf("not sent (nothing reached %s), and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", g.h.Boss, inbox.Span(inbox.ResendWindow), err))
 		}
 	}
-	return nil
+	if g.approvalID != "" {
+		if err := g.store.ReleaseApproval(g.approvalID); err != nil {
+			errs = append(errs, fmt.Errorf("not sent, and approval %s couldn't be released: %w", g.approvalID, err))
+		}
+	}
+	if g.pick != nil {
+		if err := g.box.Unclaim(*g.pick, -1); err != nil {
+			errs = append(errs, fmt.Errorf("not sent, and the user's pick couldn't be given back: %s: %w", inbox.PutUpCard, err))
+		}
+	}
+	if g.typed != nil {
+		if err := g.box.UnclaimGo(*g.typed); err != nil {
+			errs = append(errs, fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err))
+		}
+		if g.pageMsgID != "" && g.pageClaimToken != "" {
+			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken); perr != nil {
+				errs = append(errs, fmt.Errorf("not sent, and the /manager message record couldn't be released: %w", perr))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // printNotice prints the one-line user notice with handoff ID and /stop hint for no-card work sends.
@@ -725,7 +743,11 @@ func printHandoffsWithPolicy(out io.Writer, hs []inbox.Handoff, policy inbox.Han
 			tags = append(tags, "via "+h.Source)
 		}
 		if h.FalseStart {
-			tags = append(tags, "stopped: false_start")
+			if h.CancelState != "" && h.CancelState != inbox.CancelConfirmed {
+				tags = append(tags, "stopped: false_start ("+h.CancelState+")")
+			} else {
+				tags = append(tags, "stopped: false_start")
+			}
 		}
 		if len(tags) > 0 {
 			meta = " [" + strings.Join(tags, " · ") + "]"

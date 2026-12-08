@@ -811,15 +811,31 @@ function renderHandoffs() {
   for (const h of recent) {
     const busy = ui.pendingStop.has(h.id);
     const meta = [h.source ? `via ${h.source}` : '', formatTime(h.at)].filter(Boolean).join(' · ');
-    const action = h.false_start
-      ? el('span', { class: 'tag hot' }, 'Zatrzymano')
-      : el('button', {
+    const cs = h.cancel_state || '';
+    const isComplete = h.false_start && (cs === '' || cs === 'confirmed' || cs === 'inactive');
+    let action;
+    if (isComplete) {
+      action = el('span', { class: 'tag hot' }, cs === 'inactive' ? 'Zatrzymano (nieaktywne)' : 'Zatrzymano');
+    } else if (h.false_start) {
+      const label = cs === 'unverified' ? 'Niezweryfikowane' : 'Przerwanie nieukończone';
+      action = el('span', { class: 'handoff-actions' },
+        el('span', { class: 'tag wait' }, label),
+        el('button', {
+          type: 'button',
+          class: 'btn small danger',
+          disabled: busy,
+          onclick: () => stopHandoff(h.id),
+        }, busy ? 'Zatrzymywanie…' : 'Ponów zatrzymanie')
+      );
+    } else {
+      action = el('button', {
         type: 'button',
         class: 'btn small danger',
         disabled: busy,
         onclick: () => stopHandoff(h.id),
       }, busy ? 'Zatrzymywanie…' : 'Zatrzymaj');
-    bar.append(el('div', { class: 'handoff-row' + (h.false_start ? ' stopped' : '') },
+    }
+    bar.append(el('div', { class: 'handoff-row' + (isComplete ? ' stopped' : '') },
       el('div', { class: 'handoff-main' },
         el('span', { class: 'tag' }, `#${h.id}`),
         el('strong', null, `→ ${h.boss}`),

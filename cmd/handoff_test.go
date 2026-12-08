@@ -399,6 +399,37 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 		t.Fatalf("web picture send err = %v, want picture refusal", err)
 	}
 
+	// Finding #2 end-to-end: duplicate --command for the SAME boss on a spent page message fails ClaimGo AND MUST NOT
+	// release the spent page UUID binding (so a replay on a new transcript UUID u-cmd-replay is STILL refused!).
+	const cmdText = "run all checks"
+	cmdLine := `{"type":"user","uuid":"u-cmd","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + cmdText + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(cmdLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "web-cmd-1", "s1", cmdText, todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "web-cmd-1", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	gCmd, err := gateHandOnWithApproval(c, inbox.KindWork, "", cmdText, "", "boss-dev", cmdText, false)
+	if err != nil {
+		t.Fatalf("first page --command failed: %v", err)
+	}
+	if err := gCmd.done(true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", cmdText, "", "boss-dev", cmdText, false); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("duplicate --command same boss err = %v, want used for a send already", err)
+	}
+	replayLine := `{"type":"user","uuid":"u-cmd-replay","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + cmdText + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(replayLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", cmdText, "", "boss-other", cmdText, false); err == nil || !strings.Contains(err.Error(), "replay refused") {
+		t.Fatalf("replay after refused duplicate err = %v, want replay refused", err)
+	}
+
 	// Accepted suggestion immediately following manager text reply passes with Source="suggestion".
 	suggLines := `{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"Should I hand this to boss-dev?"}]}}` + "\n" +
 		`{"type":"user","uuid":"u-sugg","promptSource":"suggestion_accepted","origin":{"kind":"human"},"message":{"content":"Yes, hand it to boss-dev"}}` + "\n"
