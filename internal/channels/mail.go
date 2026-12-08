@@ -54,16 +54,12 @@ func execCommandRunner(ctx context.Context, name string, args ...string) ([]byte
 }
 
 // FallbackMessageID computes the deterministic, privacy-preserving fallback identifier used when a
-// matching email lacks an RFC 5322 Message-ID header. No raw subject or sender appears in the output.
-func FallbackMessageID(account, sender string, receivedAt time.Time, subject string) string {
+// matching email lacks an RFC 5322 Message-ID header. It hashes the immutable raw RFC 822 message
+// source with the normalized account name so distinct messages sharing sender/timestamp/subject do
+// not collide and no raw message content ever leaves Mail.app.
+func FallbackMessageID(account, rawSource string) string {
 	acc := strings.ToLower(strings.TrimSpace(account))
-	addr := ExtractEmailAddress(sender)
-	unixSec := ""
-	if !receivedAt.IsZero() {
-		unixSec = strconv.FormatInt(receivedAt.UTC().Unix(), 10)
-	}
-	preimage := acc + "\x00" + addr + "\x00" + unixSec + "\x00" + subject
-	return "fallback:sha256:" + SHA256Hex([]byte(preimage))
+	return "fallback:sha256:" + SHA256Hex([]byte("source\x00"+acc+"\x00"+rawSource))
 }
 
 type mailQueryPayload struct {
@@ -432,23 +428,29 @@ const mailQueryJXA = `function run(argv) {
           continue;
         }
         let recv = "";
-        let unixSec = "";
         try {
           const dt = msg.dateReceived();
           if (dt && typeof dt.toISOString === "function") {
             recv = dt.toISOString();
-            unixSec = String(Math.floor(dt.getTime() / 1000));
           }
         } catch (_) {}
         let mid = String(msg.messageId() || "").trim();
+        let isFallback = false;
         if (!mid) {
-          let subj = "";
+          let rawSource = "";
           try {
-            subj = String(msg.subject() || "");
+            rawSource = String(msg.source() || "");
           } catch (_) {}
-          mid = "fallback:sha256:" + sha256Hex(targetAccount + "\u0000" + senderAddr + "\u0000" + unixSec + "\u0000" + subj);
+          if (!rawSource) {
+            return JSON.stringify({error: "unsupported_message_id"});
+          }
+          mid = "fallback:sha256:" + sha256Hex("source\u0000" + targetAccount + "\u0000" + rawSource);
+          isFallback = true;
         }
         if (seen[mid]) {
+          if (isFallback) {
+            return JSON.stringify({error: "unsupported_message_id"});
+          }
           continue;
         }
         seen[mid] = true;

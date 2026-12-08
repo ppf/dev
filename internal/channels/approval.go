@@ -383,7 +383,21 @@ func (s *Store) Withdraw(project, channel, expectedSHA256, via string) (Record, 
 		base := filepath.Base(s.ApprovalsPath)
 		records, raw, err := readApprovalsWithRawAt(dirFD, base, s.ApprovalsPath)
 		if err != nil {
-			return err
+			// If a prior withdrawal was synced to approvals.jsonl right before a crash (before
+			// approvals.jsonl.head was replaced), safely seal the head forward so withdrawal
+			// is never locked out while preserving fail-closed semantics for approvals.
+			sealed, sealedRaw, recoveredRec, ok, serr := trySealInterruptedWithdrawalAt(dirFD, base, s.ApprovalsPath, project, channel, expectedSHA256)
+			if serr != nil {
+				return serr
+			}
+			if !ok {
+				return err
+			}
+			if recoveredRec != nil {
+				rec = *recoveredRec
+				return nil
+			}
+			records, raw = sealed, sealedRaw
 		}
 		history := buildApprovalHistory(records)
 		key := channelKey{project: project, channel: channel}
@@ -590,13 +604,24 @@ func readApprovalsWithRawAt(dirFD int, base, displayPath string) ([]Record, []by
 		return nil, nil, err
 	}
 	if int64(len(data)) != head.Size || SHA256Hex(data) != head.SHA256 {
-		return nil, nil, fmt.Errorf("%w: %s does not match committed head %s (log may be truncated or altered)", ErrApprovals, displayPath, headDisplay)
+		return nil, nil, fmt.Errorf("%w: %s does not match committed head %s (log may be truncated or interrupted; run \"dev channels recover\" to repair)", ErrApprovals, displayPath, headDisplay)
 	}
+	records, err := parseApprovalsRecords(data, displayPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(records) != head.Count {
+		return nil, nil, fmt.Errorf("%w: %s record count %d does not match committed head %d", ErrApprovals, displayPath, len(records), head.Count)
+	}
+	return records, data, nil
+}
+
+func parseApprovalsRecords(data []byte, displayPath string) ([]Record, error) {
 	if len(data) == 0 {
-		return nil, nil, fmt.Errorf("%w: %s is empty while committed head expects %d record(s)", ErrApprovals, displayPath, head.Count)
+		return nil, fmt.Errorf("%w: %s is empty", ErrApprovals, displayPath)
 	}
 	if data[len(data)-1] != '\n' {
-		return nil, nil, fmt.Errorf("%w: %s has an incomplete trailing line", ErrApprovals, displayPath)
+		return nil, fmt.Errorf("%w: %s has an incomplete trailing line", ErrApprovals, displayPath)
 	}
 
 	var records []Record
@@ -608,20 +633,20 @@ func readApprovalsWithRawAt(dirFD int, base, displayPath string) ([]Record, []by
 		line, after, _ := bytes.Cut(rest, []byte{'\n'})
 		rest = after
 		if len(bytes.TrimSpace(line)) == 0 {
-			return nil, nil, fmt.Errorf("%w: %s:%d: empty line", ErrApprovals, displayPath, lineNum)
+			return nil, fmt.Errorf("%w: %s:%d: empty line", ErrApprovals, displayPath, lineNum)
 		}
 		var rec Record
 		dec := json.NewDecoder(bytes.NewReader(line))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&rec); err != nil {
-			return nil, nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
+			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
 		}
 		var trailing any
 		if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
-			return nil, nil, fmt.Errorf("%w: %s:%d: trailing data after JSON object", ErrApprovals, displayPath, lineNum)
+			return nil, fmt.Errorf("%w: %s:%d: trailing data after JSON object", ErrApprovals, displayPath, lineNum)
 		}
 		if err := validateRecord(rec); err != nil {
-			return nil, nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
+			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
 		}
 
 		// Replay consistency: every withdrawal must match a preceding, outstanding approval
@@ -633,19 +658,239 @@ func readApprovalsWithRawAt(dirFD int, base, displayPath string) ([]Record, []by
 		case ActionWithdraw:
 			wantSHA, ok := outstanding[key]
 			if !ok {
-				return nil, nil, fmt.Errorf("%w: %s:%d: withdrawal for %s/%s has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
+				return nil, fmt.Errorf("%w: %s:%d: withdrawal for %s/%s has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
 			}
 			if rec.SHA256 != wantSHA {
-				return nil, nil, fmt.Errorf("%w: %s:%d: withdrawal sha256 for %s/%s does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
+				return nil, fmt.Errorf("%w: %s:%d: withdrawal sha256 for %s/%s does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Project, rec.Channel)
 			}
 			delete(outstanding, key)
 		}
 		records = append(records, rec)
 	}
-	if len(records) != head.Count {
-		return nil, nil, fmt.Errorf("%w: %s record count %d does not match committed head %d", ErrApprovals, displayPath, len(records), head.Count)
+	return records, nil
+}
+
+// RecoverAction describes how Store.Recover repaired an inconsistent approval journal.
+type RecoverAction string
+
+const (
+	RecoverNone              RecoverAction = "none"
+	RecoverSealedWithdrawals RecoverAction = "sealed_withdrawals"
+	RecoverWithdrewPending   RecoverAction = "withdrew_pending"
+	RecoverArchivedDamaged   RecoverAction = "archived_damaged"
+)
+
+// RecoverResult summarizes the outcome of Store.Recover.
+type RecoverResult struct {
+	Action    RecoverAction `json:"action"`
+	Withdrawn int           `json:"withdrawn,omitempty"`
+	Archived  []string      `json:"archived,omitempty"`
+}
+
+// Recover repairs an interrupted, pre-head, or damaged approval journal under the exclusive lock
+// without ever reactivating a withdrawn channel or activating an uncommitted approval:
+//   - Interrupted withdrawal (valid committed prefix + trailing withdrawals): seals .head forward.
+//   - Interrupted approval (valid committed prefix + trailing approvals): appends compensating
+//     withdrawals for uncommitted approvals and seals .head.
+//   - Pre-fix journal without .head: preserves all history/withdrawals, appends withdrawals for
+//     every unverified outstanding approval, and seals .head.
+//   - Truncated or corrupt journal: archives the damaged file(s) so all channels start waiting (off).
+//
+// Refused inside agent sessions.
+func (s *Store) Recover(via string) (RecoverResult, error) {
+	if agent.InAgent() {
+		return RecoverResult{}, ErrAgentRefused
 	}
-	return records, data, nil
+	if strings.TrimSpace(via) == "" {
+		return RecoverResult{}, fmt.Errorf("%w: recovery source (via) is required", ErrInvalid)
+	}
+
+	var res RecoverResult
+	err := withDirLock(filepath.Dir(s.ApprovalsPath), approvalsLockName, unix.LOCK_EX, ErrApprovals, func(dirFD int) error {
+		base := filepath.Base(s.ApprovalsPath)
+		headBase := headFileName(base)
+		headDisplay := headFileName(s.ApprovalsPath)
+
+		if _, _, err := readApprovalsWithRawAt(dirFD, base, s.ApprovalsPath); err == nil {
+			res = RecoverResult{Action: RecoverNone}
+			return nil
+		}
+
+		data, logExists, logErr := readRegularAt(dirFD, base, s.ApprovalsPath)
+		if logErr != nil {
+			return logErr
+		}
+		headData, headExists, headErr := readRegularAt(dirFD, headBase, headDisplay)
+		if headErr != nil {
+			return headErr
+		}
+
+		// Case 1: Interrupted write (valid committed prefix matching head, followed by valid complete records).
+		if logExists && headExists {
+			if head, herr := parseApprovalsHead(headData, headDisplay); herr == nil &&
+				int64(len(data)) > head.Size &&
+				SHA256Hex(data[:head.Size]) == head.SHA256 {
+				if records, perr := parseApprovalsRecords(data, s.ApprovalsPath); perr == nil && len(records) > head.Count {
+					// Collect channels whose uncommitted tail ended in ActionApprove.
+					tailHistory := buildApprovalHistory(records[head.Count:])
+					var pending []Record
+					for _, h := range tailHistory {
+						if h.last.Action == ActionApprove {
+							pending = append(pending, h.last)
+						}
+					}
+					if len(pending) == 0 {
+						if err := writeHeadAt(dirFD, headBase, approvalsHead{
+							Count:  len(records),
+							Size:   int64(len(data)),
+							SHA256: SHA256Hex(data),
+						}); err != nil {
+							return err
+						}
+						res = RecoverResult{Action: RecoverSealedWithdrawals}
+						return nil
+					}
+					if err := s.appendCompensatingWithdrawalsAt(dirFD, base, data, len(records), pending, via); err != nil {
+						return err
+					}
+					res = RecoverResult{Action: RecoverWithdrewPending, Withdrawn: len(pending)}
+					return nil
+				}
+			}
+		}
+
+		// Case 2: Pre-fix valid journal without a head marker. Preserve all history and withdrawals,
+		// withdraw any unverified outstanding approvals so nothing activates silently, and seal .head.
+		if logExists && !headExists && len(data) > 0 {
+			if records, perr := parseApprovalsRecords(data, s.ApprovalsPath); perr == nil {
+				history := buildApprovalHistory(records)
+				var pending []Record
+				for _, h := range history {
+					if h.last.Action == ActionApprove {
+						pending = append(pending, h.last)
+					}
+				}
+				if len(pending) == 0 {
+					if err := writeHeadAt(dirFD, headBase, approvalsHead{
+						Count:  len(records),
+						Size:   int64(len(data)),
+						SHA256: SHA256Hex(data),
+					}); err != nil {
+						return err
+					}
+					res = RecoverResult{Action: RecoverSealedWithdrawals}
+					return nil
+				}
+				if err := s.appendCompensatingWithdrawalsAt(dirFD, base, data, len(records), pending, via); err != nil {
+					return err
+				}
+				res = RecoverResult{Action: RecoverWithdrewPending, Withdrawn: len(pending)}
+				return nil
+			}
+		}
+
+		// Case 3: Truncated, mismatched, or corrupt journal. Archive damaged files so no withdrawn
+		// channel can ever be reactivated; all channels return to waiting (off).
+		ts := s.now().Format("20060102T150405.000000000Z")
+		var archived []string
+		for _, target := range []struct {
+			name   string
+			exists bool
+		}{
+			{base, logExists},
+			{headBase, headExists},
+		} {
+			if !target.exists {
+				continue
+			}
+			dst := fmt.Sprintf("%s.damaged.%s", target.name, ts)
+			if err := unix.Renameat(dirFD, target.name, dirFD, dst); err != nil {
+				return fmt.Errorf("archive damaged %s: %w", target.name, err)
+			}
+			archived = append(archived, filepath.Join(filepath.Dir(s.ApprovalsPath), dst))
+		}
+		if err := unix.Fsync(dirFD); err != nil {
+			return err
+		}
+		res = RecoverResult{Action: RecoverArchivedDamaged, Archived: archived}
+		return nil
+	})
+	return res, err
+}
+
+func (s *Store) appendCompensatingWithdrawalsAt(dirFD int, base string, curRaw []byte, curCount int, pending []Record, via string) error {
+	slices.SortFunc(pending, func(a, b Record) int {
+		if c := cmp.Compare(a.Project, b.Project); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Channel, b.Channel)
+	})
+	raw := curRaw
+	count := curCount
+	for _, p := range pending {
+		wrec := Record{
+			At:       s.now(),
+			Action:   ActionWithdraw,
+			Project:  p.Project,
+			Channel:  p.Channel,
+			SHA256:   p.SHA256,
+			Snapshot: p.Snapshot,
+			Via:      via,
+		}
+		nextRaw, err := appendRecordOnlyAt(dirFD, base, raw, wrec)
+		if err != nil {
+			return err
+		}
+		raw = nextRaw
+		count++
+	}
+	return writeHeadAt(dirFD, headFileName(base), approvalsHead{
+		Count:  count,
+		Size:   int64(len(raw)),
+		SHA256: SHA256Hex(raw),
+	})
+}
+
+func trySealInterruptedWithdrawalAt(dirFD int, base, displayPath, project, channel, expectedSHA256 string) (records []Record, raw []byte, alreadyWithdrawn *Record, ok bool, err error) {
+	headBase := headFileName(base)
+	headDisplay := headFileName(displayPath)
+
+	data, logExists, logErr := readRegularAt(dirFD, base, displayPath)
+	if logErr != nil || !logExists {
+		return nil, nil, nil, false, nil
+	}
+	headData, headExists, headErr := readRegularAt(dirFD, headBase, headDisplay)
+	if headErr != nil || !headExists {
+		return nil, nil, nil, false, nil
+	}
+	head, herr := parseApprovalsHead(headData, headDisplay)
+	if herr != nil || int64(len(data)) <= head.Size || SHA256Hex(data[:head.Size]) != head.SHA256 {
+		return nil, nil, nil, false, nil
+	}
+	parsed, perr := parseApprovalsRecords(data, displayPath)
+	if perr != nil || len(parsed) <= head.Count {
+		return nil, nil, nil, false, nil
+	}
+	// Only seal automatically if every uncommitted trailing record is a withdrawal (never an approval).
+	var matched *Record
+	for i := head.Count; i < len(parsed); i++ {
+		if parsed[i].Action != ActionWithdraw {
+			return nil, nil, nil, false, nil
+		}
+		if parsed[i].Project == project && parsed[i].Channel == channel &&
+			(expectedSHA256 == "" || parsed[i].SHA256 == expectedSHA256) {
+			cp := parsed[i]
+			matched = &cp
+		}
+	}
+	if err := writeHeadAt(dirFD, headBase, approvalsHead{
+		Count:  len(parsed),
+		Size:   int64(len(data)),
+		SHA256: SHA256Hex(data),
+	}); err != nil {
+		return nil, nil, nil, false, err
+	}
+	return parsed, data, matched, true, nil
 }
 
 func validateRecord(rec Record) error {
@@ -704,29 +949,42 @@ func isValidSHA256Hex(s string) bool {
 }
 
 func appendRecordAt(dirFD int, base string, priorRaw []byte, priorCount int, rec Record) error {
+	nextRaw, err := appendRecordOnlyAt(dirFD, base, priorRaw, rec)
+	if err != nil {
+		return err
+	}
+	head := approvalsHead{
+		Count:  priorCount + 1,
+		Size:   int64(len(nextRaw)),
+		SHA256: SHA256Hex(nextRaw),
+	}
+	return writeHeadAt(dirFD, headFileName(base), head)
+}
+
+func appendRecordOnlyAt(dirFD int, base string, priorRaw []byte, rec Record) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(rec); err != nil {
-		return err
+		return nil, err
 	}
 	line := buf.Bytes()
 
 	f, err := openOrCreateRegularAt(dirFD, base, unix.O_WRONLY|unix.O_APPEND, 0o600)
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) {
-			return fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, base)
+			return nil, fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, base)
 		}
-		return err
+		return nil, err
 	}
 	st, serr := f.Stat()
 	if serr != nil || !st.Mode().IsRegular() {
 		_ = f.Close()
-		return fmt.Errorf("%w: %s is not a regular file", ErrApprovals, base)
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrApprovals, base)
 	}
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return err
+		return nil, err
 	}
 	_, werr := f.Write(line)
 	if werr == nil {
@@ -734,21 +992,16 @@ func appendRecordAt(dirFD int, base string, priorRaw []byte, priorCount int, rec
 	}
 	cerr := f.Close()
 	if err := errors.Join(werr, cerr); err != nil {
-		return err
+		return nil, err
 	}
 	if err := unix.Fsync(dirFD); err != nil {
-		return err
+		return nil, err
 	}
 
 	nextRaw := make([]byte, 0, len(priorRaw)+len(line))
 	nextRaw = append(nextRaw, priorRaw...)
 	nextRaw = append(nextRaw, line...)
-	head := approvalsHead{
-		Count:  priorCount + 1,
-		Size:   int64(len(nextRaw)),
-		SHA256: SHA256Hex(nextRaw),
-	}
-	return writeHeadAt(dirFD, headFileName(base), head)
+	return nextRaw, nil
 }
 
 func writeHeadAt(dirFD int, headBase string, h approvalsHead) error {

@@ -29,6 +29,7 @@ const (
 	StatusAccountDenied   = "account_denied"
 	StatusTimeout         = "timeout"
 	StatusInvalidResponse = "invalid_response"
+	StatusUnsupported     = "unsupported_message_id"
 	StatusError           = "error"
 
 	stateLockName = "state.lock"
@@ -39,7 +40,7 @@ const (
 func NormalizeStatus(status string) string {
 	switch status {
 	case StatusOK, StatusMailClosed, StatusPermDenied, StatusAccountErr,
-		StatusAccountDenied, StatusTimeout, StatusInvalidResponse, StatusError:
+		StatusAccountDenied, StatusTimeout, StatusInvalidResponse, StatusUnsupported, StatusError:
 		return status
 	default:
 		return StatusError
@@ -63,6 +64,8 @@ func StatusSummary(status string) string {
 		return "channel poll timed out"
 	case StatusInvalidResponse:
 		return "invalid response from channel driver"
+	case StatusUnsupported:
+		return "matching message has no unique Message-ID"
 	default:
 		return "channel poll failed"
 	}

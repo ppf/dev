@@ -453,3 +453,198 @@ sender_domains = ["orlen.pl"]
 		t.Fatalf("Load with missing log + existing head err = %v, want ErrApprovals", err)
 	}
 }
+
+func TestApprovalInterruptedWriteAndRecovery(t *testing.T) {
+	clearAgentEnv(t)
+	cfgBody := `
+[[project]]
+name = "vitay"
+path = "/vitay"
+[[project.channel]]
+name = "ch-a"
+type = "fake"
+[[project.channel]]
+name = "ch-b"
+type = "fake"
+`
+
+	t.Run("interrupted withdrawal fails closed on read, recovers on Withdraw or Recover without losing withdrawal", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := writeProjectsTOML(t, tmp, cfgBody)
+		approvalsPath := filepath.Join(tmp, "channels", "approvals.jsonl")
+		headPath := approvalsPath + ".head"
+		store := NewStore(cfgPath, approvalsPath, nil)
+
+		eA, err := store.Find("vitay", "ch-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		headBeforeWithdraw, err := os.ReadFile(headPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Withdraw("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate crash right after syncing the withdraw record, before updating approvals.jsonl.head.
+		if err := os.WriteFile(headPath, headBeforeWithdraw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Read and Approve remain strictly fail-closed.
+		entries, err := store.Load()
+		if !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load after interrupted withdraw err = %v, want ErrApprovals", err)
+		}
+		for _, e := range entries {
+			if e.Usable() || e.State != StateInvalid {
+				t.Fatalf("expected invalid/unusable entry during mismatch, got %+v", e)
+			}
+		}
+		if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Approve during interrupted withdraw err = %v, want ErrApprovals", err)
+		}
+
+		// Re-running Withdraw seals .head forward and preserves the withdrawal.
+		if _, err := store.Withdraw("vitay", "ch-a", "", "cli"); err != nil {
+			t.Fatalf("Withdraw after interrupted withdraw: %v", err)
+		}
+		after, err := store.Find("vitay", "ch-a")
+		if err != nil || after.State != StateWithdrawn || after.Usable() {
+			t.Fatalf("after Withdraw recovery: %+v, %v; want withdrawn", after, err)
+		}
+		// Journal is now unlocked for future approvals.
+		if _, err := store.Approve("vitay", "ch-a", after.SHA256, "cli"); err != nil {
+			t.Fatalf("future Approve after recovery failed: %v", err)
+		}
+	})
+
+	t.Run("interrupted approval fails closed on read and Recover withdraws uncommitted approval while preserving committed state", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := writeProjectsTOML(t, tmp, cfgBody)
+		approvalsPath := filepath.Join(tmp, "channels", "approvals.jsonl")
+		headPath := approvalsPath + ".head"
+		store := NewStore(cfgPath, approvalsPath, nil)
+
+		eA, _ := store.Find("vitay", "ch-a")
+		eB, _ := store.Find("vitay", "ch-b")
+		if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		headAfterA, err := os.ReadFile(headPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Approve("vitay", "ch-b", eB.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate crash right after appending ch-b approval, before updating .head.
+		if err := os.WriteFile(headPath, headAfterA, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("Load after interrupted approve err = %v, want ErrApprovals", err)
+		}
+		res, err := store.Recover("cli-recover")
+		if err != nil {
+			t.Fatalf("Recover: %v", err)
+		}
+		if res.Action != RecoverWithdrewPending || res.Withdrawn != 1 {
+			t.Fatalf("Recover result = %+v, want withdrew_pending(1)", res)
+		}
+		afterA, err := store.Find("vitay", "ch-a")
+		if err != nil || afterA.State != StateActive {
+			t.Fatalf("committed ch-a state = %+v, %v; want active", afterA, err)
+		}
+		afterB, err := store.Find("vitay", "ch-b")
+		if err != nil || afterB.State != StateWithdrawn || afterB.Usable() {
+			t.Fatalf("uncommitted ch-b state = %+v, %v; want withdrawn", afterB, err)
+		}
+	})
+
+	t.Run("pre-fix journal without head fails closed on read and Recover withdraws unverified approvals", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := writeProjectsTOML(t, tmp, cfgBody)
+		approvalsPath := filepath.Join(tmp, "channels", "approvals.jsonl")
+		headPath := approvalsPath + ".head"
+		store := NewStore(cfgPath, approvalsPath, nil)
+
+		eA, _ := store.Find("vitay", "ch-a")
+		eB, _ := store.Find("vitay", "ch-b")
+		if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Approve("vitay", "ch-b", eB.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Withdraw("vitay", "ch-b", eB.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		// Remove .head to simulate a pre-fix journal.
+		if err := os.Remove(headPath); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := store.Load(); !errors.Is(err, ErrApprovals) {
+			t.Fatalf("pre-fix log without head must fail closed: %v", err)
+		}
+		res, err := store.Recover("cli-recover")
+		if err != nil {
+			t.Fatalf("Recover pre-fix journal: %v", err)
+		}
+		if res.Action != RecoverWithdrewPending || res.Withdrawn != 1 {
+			t.Fatalf("Recover pre-fix result = %+v, want withdrew_pending(1)", res)
+		}
+		afterA, err := store.Find("vitay", "ch-a")
+		if err != nil || afterA.State != StateWithdrawn || afterA.Usable() {
+			t.Fatalf("pre-fix ch-a should be withdrawn after recover: %+v, %v", afterA, err)
+		}
+		afterB, err := store.Find("vitay", "ch-b")
+		if err != nil || afterB.State != StateWithdrawn || afterB.Usable() {
+			t.Fatalf("pre-fix ch-b withdrawal must be preserved: %+v, %v", afterB, err)
+		}
+	})
+
+	t.Run("truncated withdrawal archived by Recover without reactivating channel", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfgPath := writeProjectsTOML(t, tmp, cfgBody)
+		approvalsPath := filepath.Join(tmp, "channels", "approvals.jsonl")
+		store := NewStore(cfgPath, approvalsPath, nil)
+
+		eA, _ := store.Find("vitay", "ch-a")
+		if _, err := store.Approve("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Withdraw("vitay", "ch-a", eA.SHA256, "cli"); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(approvalsPath)
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if err := os.WriteFile(approvalsPath, []byte(lines[0]+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Agent cannot call Recover.
+		t.Setenv("CLAUDECODE", "1")
+		if _, err := store.Recover("cli-recover"); !errors.Is(err, ErrAgentRefused) {
+			t.Fatalf("agent Recover err = %v, want ErrAgentRefused", err)
+		}
+		t.Setenv("CLAUDECODE", "")
+
+		res, err := store.Recover("cli-recover")
+		if err != nil {
+			t.Fatalf("Recover truncated log: %v", err)
+		}
+		if res.Action != RecoverArchivedDamaged || len(res.Archived) != 2 {
+			t.Fatalf("Recover truncated result = %+v, want archived_damaged(2)", res)
+		}
+		afterA, err := store.Find("vitay", "ch-a")
+		if err != nil || afterA.State != StateWaiting || afterA.Usable() {
+			t.Fatalf("truncated withdrawal must leave ch-a waiting (never active): %+v, %v", afterA, err)
+		}
+	})
+}

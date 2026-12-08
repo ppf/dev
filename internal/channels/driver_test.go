@@ -55,18 +55,22 @@ func TestExtractEmailAddressAndMatchSender(t *testing.T) {
 }
 
 func TestFallbackMessageIDDeterministicAndPrivate(t *testing.T) {
-	at := time.Unix(1765216800, 0).UTC()
-	id1 := FallbackMessageID("Sii", "Jan <Jan@ORLEN.PL>", at, "Faktura żółć")
-	id2 := FallbackMessageID("sii", "jan@orlen.pl", at, "Faktura żółć")
-	if id1 != id2 {
-		t.Fatalf("FallbackMessageID not normalized/deterministic: %q vs %q", id1, id2)
+	src1 := "From: Jan <Jan@ORLEN.PL>\r\nSubject: Faktura żółć\r\n\r\nTreść 1"
+	src2 := "From: Jan <Jan@ORLEN.PL>\r\nSubject: Faktura żółć\r\n\r\nTreść 2"
+	id1a := FallbackMessageID("Sii", src1)
+	id1b := FallbackMessageID("sii", src1)
+	id2 := FallbackMessageID("Sii", src2)
+	if id1a != id1b {
+		t.Fatalf("FallbackMessageID not normalized/deterministic: %q vs %q", id1a, id1b)
 	}
-	want := "fallback:sha256:46aa8c206732a0a785b2cbdb1c94f6f2f7af819907ab3e633332412bdefc252f"
-	if id1 != want {
-		t.Fatalf("FallbackMessageID = %q, want %q", id1, want)
+	if id1a == id2 {
+		t.Fatalf("distinct message sources collapsed to the same fallback ID: %q", id1a)
 	}
-	if strings.Contains(id1, "Faktura") || strings.Contains(id1, "orlen.pl") {
-		t.Fatalf("FallbackMessageID leaked raw metadata: %q", id1)
+	if !strings.HasPrefix(id1a, "fallback:sha256:") || len(id1a) != len("fallback:sha256:")+64 {
+		t.Fatalf("unexpected FallbackMessageID format: %q", id1a)
+	}
+	if strings.Contains(id1a, "Faktura") || strings.Contains(id1a, "orlen.pl") || strings.Contains(id1a, "Treść") {
+		t.Fatalf("FallbackMessageID leaked raw metadata: %q", id1a)
 	}
 }
 
@@ -134,7 +138,7 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 		var gotScript string
 		var gotPayload mailQueryPayload
 		callIdx := 0
-		fallbackID := FallbackMessageID("Sii", "jan@orlen.pl", time.Unix(1765216800, 0).UTC(), "No header")
+		fallbackID := FallbackMessageID("Sii", "From: jan@orlen.pl\r\nSubject: No header\r\n\r\nBody")
 		d := &MailDriver{
 			Run: func(_ context.Context, name string, args ...string) ([]byte, []byte, error) {
 				callIdx++
@@ -249,6 +253,7 @@ func TestMailDriverGuardsAndQueryWithFakeRunner(t *testing.T) {
 		}{
 			{"permission denied -1743", "", "execution error: Not authorized to send Apple events to Mail. (-1743) " + secretSubject, errors.New("exit status 1"), StatusPermDenied},
 			{"account unavailable json", `{"error":"account_unavailable"}`, "", nil, StatusAccountErr},
+			{"unsupported message id json", `{"error":"unsupported_message_id"}`, "", nil, StatusUnsupported},
 			{"mail closed json", `{"error":"mail_closed"}`, "", nil, StatusMailClosed},
 			{"malformed json with sensitive stdout", secretSubject, "", nil, StatusInvalidResponse},
 			{"unclassified stderr with sensitive text", "", "osascript crash: " + secretSubject, errors.New("exit status 1"), StatusError},
@@ -362,4 +367,226 @@ cursor_style = "opaque"
 	if _, err := reg.Poll(context.Background(), entry); err == nil || !strings.Contains(err.Error(), "must be active") {
 		t.Fatalf("polling withdrawn channel err = %v, want refusal", err)
 	}
+}
+
+// TestMailQueryJXAExecution executes the real mailQueryJXA script inside Node.js against a pure-JS
+// mock of ObjC / NSRunningApplication / Application(pid) — never invoking osascript or real Mail.app.
+func TestMailQueryJXAExecution(t *testing.T) {
+	nodeBin, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed; skipping direct JXA execution test")
+	}
+
+	runJXA := func(t *testing.T, fixtureJS string, ch config.Channel, pid int) ([]Message, error) {
+		t.Helper()
+		d := &MailDriver{
+			Run: func(ctx context.Context, name string, args ...string) ([]byte, []byte, error) {
+				if name == "pgrep" {
+					return []byte(strconv.Itoa(pid) + "\n"), nil, nil
+				}
+				if name != "osascript" || len(args) != 6 {
+					t.Fatalf("unexpected command: %s %v", name, args)
+				}
+				script := args[3]
+				payload := args[5]
+				harness := fixtureJS + "\n" + script + "\nprocess.stdout.write(String(run([process.argv[1]])));\n"
+				cmd := exec.CommandContext(ctx, nodeBin, "-e", harness, payload)
+				out, runErr := cmd.CombinedOutput()
+				if runErr != nil {
+					return nil, out, runErr
+				}
+				return out, nil, nil
+			},
+		}
+		return d.Poll(context.Background(), ch)
+	}
+
+	baseCh := config.Channel{
+		Name:          "orlen-mail",
+		Type:          "mail",
+		Account:       "Sii",
+		Sources:       []string{"INBOX"},
+		SenderDomains: []string{"orlen.pl"},
+		NeverAccounts: []string{"ORLEN"},
+		NeverSenders:  []string{"blocked@orlen.pl"},
+	}
+
+	t.Run("two distinct headerless messages with same sender second and subject do not collapse", func(t *testing.T) {
+		src1 := "From: Jan <jan@orlen.pl>\r\nSubject: Alert\r\n\r\nBody one"
+		src2 := "From: Jan <jan@orlen.pl>\r\nSubject: Alert\r\n\r\nBody two"
+		fixture := `
+const ObjC = { import: () => {}, unwrap: (v) => v };
+const $ = {
+  NSRunningApplication: {
+    runningApplicationWithProcessIdentifier: (pid) => ({
+      isNil: () => false,
+      terminated: false,
+      bundleIdentifier: { isNil: () => false, toString: () => "com.apple.mail", valueOf: () => "com.apple.mail" }
+    })
+  }
+};
+ObjC.unwrap = (v) => v.toString();
+const sameDate = new Date("2026-12-08T18:00:00.000Z");
+let orlenTouched = false;
+function Application(pid) {
+  if (typeof pid !== "number") throw new Error("Application must be addressed by numeric PID");
+  return {
+    accounts: () => [
+      {
+        name: () => "ORLEN",
+        enabled: () => { orlenTouched = true; return true; },
+        mailboxes: () => { orlenTouched = true; return []; }
+      },
+      {
+        name: () => "Sii",
+        enabled: () => true,
+        mailboxes: () => [{
+          name: () => "INBOX",
+          messages: () => [
+            { sender: () => "Jan <jan@orlen.pl>", messageId: () => "", dateReceived: () => sameDate, source: () => ` + strconv.Quote(src1) + ` },
+            { sender: () => "Jan <jan@orlen.pl>", messageId: () => "", dateReceived: () => sameDate, source: () => ` + strconv.Quote(src2) + ` },
+            { sender: () => "blocked@orlen.pl", messageId: () => "<blocked@orlen.pl>", dateReceived: () => sameDate, source: () => "blocked" },
+            { sender: () => "Jan <jan@orlen.pl>", messageId: () => "<rfc-1@orlen.pl>", dateReceived: () => sameDate, source: () => "rfc" }
+          ]
+        }]
+      }
+    ]
+  };
+}
+`
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		want := []string{
+			FallbackMessageID("Sii", src1),
+			FallbackMessageID("Sii", src2),
+			"<rfc-1@orlen.pl>",
+		}
+		got := make([]string, len(msgs))
+		for i, m := range msgs {
+			got[i] = m.ID
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("JXA returned IDs = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("headerless message with missing source surfaces unsupported_message_id", func(t *testing.T) {
+		fixture := `
+const ObjC = { import: () => {}, unwrap: (v) => v.toString() };
+const $ = {
+  NSRunningApplication: {
+    runningApplicationWithProcessIdentifier: () => ({
+      isNil: () => false,
+      terminated: false,
+      bundleIdentifier: { isNil: () => false, toString: () => "com.apple.mail" }
+    })
+  }
+};
+function Application() {
+  return {
+    accounts: () => [{
+      name: () => "Sii",
+      enabled: () => true,
+      mailboxes: () => [{
+        name: () => "INBOX",
+        messages: () => [
+          { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => "" }
+        ]
+      }]
+    }]
+  };
+}
+`
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusUnsupported {
+			t.Fatalf("missing source status = %q (err=%v), want %q", StatusOfError(err), err, StatusUnsupported)
+		}
+	})
+
+	t.Run("identical colliding headerless sources surface unsupported_message_id instead of dropping", func(t *testing.T) {
+		dupSrc := "From: jan@orlen.pl\r\nSubject: Identical\r\n\r\nSame bytes"
+		fixture := `
+const ObjC = { import: () => {}, unwrap: (v) => v.toString() };
+const $ = {
+  NSRunningApplication: {
+    runningApplicationWithProcessIdentifier: () => ({
+      isNil: () => false,
+      terminated: false,
+      bundleIdentifier: { isNil: () => false, toString: () => "com.apple.mail" }
+    })
+  }
+};
+function Application() {
+  return {
+    accounts: () => [{
+      name: () => "Sii",
+      enabled: () => true,
+      mailboxes: () => [{
+        name: () => "INBOX",
+        messages: () => [
+          { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => ` + strconv.Quote(dupSrc) + ` },
+          { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => ` + strconv.Quote(dupSrc) + ` }
+        ]
+      }]
+    }]
+  };
+}
+`
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusUnsupported {
+			t.Fatalf("colliding fallback status = %q (err=%v), want %q", StatusOfError(err), err, StatusUnsupported)
+		}
+	})
+
+	t.Run("exit between NSRunningApplication validation and first Apple Event maps to mail_closed", func(t *testing.T) {
+		fixture := `
+const ObjC = { import: () => {}, unwrap: (v) => v.toString() };
+const $ = {
+  NSRunningApplication: {
+    runningApplicationWithProcessIdentifier: () => ({
+      isNil: () => false,
+      terminated: false,
+      bundleIdentifier: { isNil: () => false, toString: () => "com.apple.mail" }
+    })
+  }
+};
+function Application(pid) {
+  return {
+    accounts: () => {
+      const err = new Error("Application isn't running.");
+      err.errorNumber = -600;
+      throw err;
+    }
+  };
+}
+`
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusMailClosed {
+			t.Fatalf("exit race status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
+		}
+	})
+
+	t.Run("reused PID with non-Mail bundleIdentifier fails as mail_closed before Application call", func(t *testing.T) {
+		fixture := `
+const ObjC = { import: () => {}, unwrap: (v) => v.toString() };
+const $ = {
+  NSRunningApplication: {
+    runningApplicationWithProcessIdentifier: () => ({
+      isNil: () => false,
+      terminated: false,
+      bundleIdentifier: { isNil: () => false, toString: () => "com.apple.TextEdit" }
+    })
+  }
+};
+function Application() {
+  throw new Error("Application must not be called for non-Mail PID");
+}
+`
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusMailClosed {
+			t.Fatalf("reused PID status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
+		}
+	})
 }

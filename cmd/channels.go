@@ -182,6 +182,7 @@ only the user may approve (enable) or withdraw (disable) a channel.
 		newChannelsShowCmd(),
 		newChannelsApproveCmd(),
 		newChannelsWithdrawCmd(),
+		newChannelsRecoverCmd(),
 	)
 	return cmd
 }
@@ -461,6 +462,49 @@ channel stays inactive until approved again. Refused inside an agent session.
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for channel %s/%s.\n", sanitizeTerminal(project), sanitizeTerminal(chName))
+			return nil
+		},
+	}
+}
+
+func newChannelsRecoverCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "recover",
+		Short: "Recover an interrupted, pre-head, or damaged approvals log (user only)",
+		Long: `Repair an inconsistent channel approvals log without ever reactivating a withdrawn channel
+or activating an uncommitted approval:
+  - Interrupted withdrawal: seals the committed head marker so the withdrawal is preserved.
+  - Interrupted approval or pre-head log: appends compensating withdrawals for any unverified
+    approvals and seals the committed head marker.
+  - Truncated or corrupt log: archives the damaged file(s) so all channels return to waiting.
+
+Refused inside an agent session.
+
+` + channelsLimitHelp,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if agent.InAgent() {
+				return errors.New("refused in an agent's session: only the user recovers the channel approvals log")
+			}
+			store, err := loadChannelStore(cmd)
+			if err != nil {
+				return err
+			}
+			res, err := store.Recover("cli-recover")
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			switch res.Action {
+			case channels.RecoverNone:
+				fmt.Fprintln(out, "Channel approvals log is already consistent.")
+			case channels.RecoverSealedWithdrawals:
+				fmt.Fprintln(out, "Recovered channel approvals log: sealed committed head (withdrawals preserved).")
+			case channels.RecoverWithdrewPending:
+				fmt.Fprintf(out, "Recovered channel approvals log: withdrew %d unverified approval(s) and sealed committed head.\n", res.Withdrawn)
+			case channels.RecoverArchivedDamaged:
+				fmt.Fprintf(out, "Recovered channel approvals log: archived %d damaged file(s); all channels are now waiting.\n", len(res.Archived))
+			}
 			return nil
 		},
 	}

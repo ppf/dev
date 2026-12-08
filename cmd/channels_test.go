@@ -365,3 +365,53 @@ sender_domains = ["orlen.pl"]
 		t.Fatalf("channel should be withdrawn after config repair, got:\n%s", showOut)
 	}
 }
+
+func TestChannelsRecoverCLIAndAgentGuard(t *testing.T) {
+	_, stateDir := setupChannelsEnv(t, `
+[[project]]
+name = "vitay"
+path = "/vitay"
+[[project.channel]]
+name = "orlen-mail"
+type = "mail"
+account = "Sii"
+sender_domains = ["orlen.pl"]
+`)
+	withTerminal(t, true)
+
+	if _, _, err := execute(t, "yes\n", "channels", "approve", "vitay", "orlen-mail"); err != nil {
+		t.Fatal(err)
+	}
+	headPath := filepath.Join(stateDir, "channels", "approvals.jsonl.head")
+	headBefore, err := os.ReadFile(headPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := execute(t, "", "channels", "withdraw", "vitay", "orlen-mail"); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate crash before head update.
+	if err := os.WriteFile(headPath, headBefore, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent cannot run recover.
+	t.Setenv("CLAUDECODE", "1")
+	if _, _, err := execute(t, "", "channels", "recover"); err == nil || !strings.Contains(err.Error(), "agent's session") {
+		t.Fatalf("agent recover err = %v, want agent refusal", err)
+	}
+	t.Setenv("CLAUDECODE", "")
+
+	// User runs recover -> seals interrupted withdrawal, preserving withdrawn state.
+	out, _, err := execute(t, "", "channels", "recover")
+	if err != nil {
+		t.Fatalf("dev channels recover: %v", err)
+	}
+	if !strings.Contains(out, "withdrawals preserved") {
+		t.Errorf("recover output = %q", out)
+	}
+	showOut, _, err := execute(t, "", "channels", "show", "vitay", "orlen-mail")
+	if err != nil || !strings.Contains(showOut, "State: withdrawn") {
+		t.Fatalf("after recover show = %q, %v; want withdrawn", showOut, err)
+	}
+}
