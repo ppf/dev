@@ -123,6 +123,32 @@ type HandOnSpec struct {
 	ApprovalID  string `json:"approval_id,omitempty"`
 }
 
+// Shown is the brief for a terminal: characters that would act on it or hide text stand as their code.
+func (h HandOnSpec) Shown() string {
+	var b strings.Builder
+	var prev, next rune
+	joins := false // prev is an emoji, or its colour
+	brief := []rune(h.Brief)
+	for i, r := range brief {
+		if next = 0; i+1 < len(brief) {
+			next = brief[i+1]
+		}
+		// The joiner of two emoji, an emoji's colour and a keycap's hide nothing
+		colour := r == '\ufe0f' && (unicode.Is(unicode.So, prev) || prev > unicode.MaxASCII && unicode.Is(unicode.Sm, prev) || strings.ContainsRune("‼⁉ℹ", prev))
+		keycap := r == '\ufe0f' && next == '\u20e3' && strings.ContainsRune("0123456789#*", prev)
+		emoji := colour || keycap || r == '\u200d' && joins && unicode.Is(unicode.So, next)
+		switch {
+		case r != '\n' && !emoji && (r == '\u2800' || unicode.IsControl(r) ||
+			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)):
+			fmt.Fprintf(&b, "<U+%04X>", r)
+		default:
+			b.WriteRune(r)
+		}
+		prev, joins = r, colour || unicode.Is(unicode.So, r) || r >= 0x1f3fb && r <= 0x1f3ff
+	}
+	return b.String()
+}
+
 // Doing is what an item's doer said it does now, and since when, unix seconds.
 type Doing struct {
 	Text string `json:"text"`
@@ -270,6 +296,8 @@ type WaitsOn struct {
 	Text    string   `json:"text"`
 	Options []string `json:"options"`
 	Choices []Choice `json:"choices"`
+	// HandOn is a hand-on ask's brief, for the terminal's item view: the page reads it from the ask itself
+	HandOn *HandOnSpec `json:"-"`
 }
 
 // MarkGone marks the open items whose Session isn't among workers, read only when one has a Session.
@@ -818,7 +846,7 @@ func (s Store) Read(now time.Time) (List, error) {
 			sh.Choices = append(sh.Choices, Split(o))
 		}
 		if a := f.askFor(it.ID); it.Done == 0 && len(it.Options) == 0 && a != nil {
-			sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options}
+			sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options, HandOn: a.HandOn}
 			for _, o := range a.Options {
 				sh.WaitsOn.Choices = append(sh.WaitsOn.Choices, Split(o))
 			}
@@ -1380,16 +1408,20 @@ func (s Store) Answer(id int, question, arg string, before int64, now time.Time)
 	return s.AnswerPick(id, question, arg, "", "", before, now)
 }
 
-// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected.
+// HandOnExpect pins an answer to the exact revision and brief SHA-256 the user inspected, and to the options shown
+// with it (nil: not checked, as from the page).
 type HandOnExpect struct {
 	Revision    int
 	BriefSHA256 string
+	Options     []string
 }
 
 // Hand-on approval errors returned under AnswerPickChecked's lock.
 var (
-	ErrHandOnScope    = errors.New("hand-on items require manager scope and snapshot verification")
+	ErrHandOnScope    = errors.New("a hand-on card is answered where its whole brief shows: the manager page (a device with the manager right), its popup (dev todo show) or dev todo answer in a shell (--hand-on-rev and --hand-on-sha only together)")
+	ErrHandOnRelay    = errors.New("a hand-on card isn't relayed: leave it open, the user answers it where its whole brief shows (the manager page, its popup, or dev todo answer in a shell) and the answer comes to its boss's inbox")
 	ErrHandOnSnapshot = errors.New("hand-on brief changed since shown; refresh and review before approving")
+	ErrHandOnOptions  = errors.New("the hand-on card's options changed since shown: look at it again")
 )
 
 // AnswerPick is Answer refusing an answer other than picked, the user's pick for it, when given; via is where (Item.Via).
@@ -1449,10 +1481,16 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
 		case before != 0 && cmp.Or(p.Asked, p.Added) >= before:
 			return fmt.Errorf("item %d is newer than the user's latest prompt: the user hasn't seen it", id)
-		case p.HandOn != nil && via != ViaManager && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
+		case p.HandOn != nil && via == ViaManager:
+			return ErrHandOnRelay
+		case p.HandOn != nil && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
 			return ErrHandOnScope
+		case p.HandOn == nil && expect != nil && len(expect.Options) > 0:
+			return ErrHandOnSnapshot
 		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):
 			return ErrHandOnSnapshot
+		case p.HandOn != nil && expect.Options != nil && !slices.Equal(expect.Options, p.Options):
+			return ErrHandOnOptions
 		}
 		for _, a := range []string{arg, picked} {
 			if err := p.droppedPick(a); err != nil {

@@ -573,6 +573,7 @@ with a new question warn too.`,
 			if !it.Quiet {
 				hintSimilar(s, cmd.ErrOrStderr(), id, "asked", now)
 				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, it.Options, true)
+				notifyAsk(*boss, cmd.ErrOrStderr(), s, id, now)
 			}
 			baseline(s, cmd.ErrOrStderr())
 			return printCount(cmd.OutOrStdout(), s, "asked "+strconv.Itoa(id)+" · ", now)
@@ -683,6 +684,7 @@ const whyHelp = "why you picked it, kept in the OpenBot journal of a project wit
 func newTodoAnswerCmd(boss *string) *cobra.Command {
 	var question, via, why, handOnSHA string
 	var handOnRev int
+	var handOnOptions []string
 	var recommended bool
 	cmd := &cobra.Command{
 		Use:   "answer <boss> <n> <option|text>",
@@ -691,7 +693,8 @@ func newTodoAnswerCmd(boss *string) *cobra.Command {
 words. It ticks the item and the boss's inbox gets "you answered #<n> \"<question>\": <answer>", which the boss
 takes as the user's answer. Refused in an agent's session, so no Claude answers for the user,
 and for a desktop app boss, which has no dev inbox: answer it in its chat. --question refuses the answer unless item n
-still reads that text (item numbers restart once a list empties). --via manager is the manager relaying what the user
+still reads that text (item numbers restart once a list empties). A hand-on card's whole brief prints first, and "Hand
+it on" asks for your yes in a terminal. --via manager is the manager relaying what the user
 told it, only from their pick in the manager's AskUserQuestion: only in the manager's coordinator pane, for an item
 older than that pick; the dialog's question that starts "<project> #<n>: " and contains --question (one of up to 4,
 each relayed once; one left unanswered or "Leave it open" leaves its item open; none beside a hand-on question, which
@@ -778,10 +781,15 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			}
 			var expect *todo.HandOnExpect
 			where := ""
-			if said != nil {
+			switch {
+			case said != nil:
 				where = todo.ViaManager
-			} else {
-				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
+			case handOnRev != 0 || handOnSHA != "" || handOnOptions != nil:
+				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA, Options: handOnOptions}
+			default:
+				if expect, err = showBrief(c, cmd.InOrStdin(), cmd.OutOrStdout(), name, id, question, args[2]); err != nil {
+					return err
+				}
 			}
 			a, err := answerTick(c, name, id, question, args[2], reason, where, before, claim, expect, nil)
 			var already todo.Answered
@@ -809,6 +817,9 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				// Answered all the same: a board shows a failed exit as an answer to give again
 				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), err)
 			}
+			if err := recordCard(c, it); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d not counted in dev agent handoffs: %v\n", id, err)
+			}
 			if said == nil && a.pane != "" {
 				tellAbove(c, a.pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })
 			}
@@ -829,8 +840,10 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	cmd.Flags().StringVar(&via, "via", "", "manager: the manager relaying the user's pick in its AskUserQuestion (only in its coordinator pane)")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
 	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
-	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "expected revision when answering a hand-on card from CLI")
-	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "expected brief SHA-256 when answering a hand-on card from CLI")
+	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "the revision of the hand-on card's brief you were shown, as the popup sends it with --hand-on-sha (give both; with neither, the brief prints here)")
+	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "the SHA-256 of that brief")
+	cmd.Flags().StringArrayVar(&handOnOptions, "hand-on-option", nil, "each option shown with the brief, in order")
+	_ = cmd.Flags().MarkHidden("hand-on-option")
 	return cmd
 }
 
