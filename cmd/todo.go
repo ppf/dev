@@ -684,6 +684,7 @@ const whyHelp = "why you picked it, kept in the OpenBot journal of a project wit
 func newTodoAnswerCmd(boss *string) *cobra.Command {
 	var question, via, why, handOnSHA string
 	var handOnRev int
+	var handOnOptions []string
 	var recommended bool
 	cmd := &cobra.Command{
 		Use:   "answer <boss> <n> <option|text>",
@@ -783,8 +784,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			switch {
 			case said != nil:
 				where = todo.ViaManager
-			case handOnRev != 0 || handOnSHA != "":
-				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
+			case handOnRev != 0 || handOnSHA != "" || handOnOptions != nil:
+				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA, Options: handOnOptions}
 			default:
 				if expect, err = showBrief(c, cmd.InOrStdin(), cmd.OutOrStdout(), name, id, question, args[2]); err != nil {
 					return err
@@ -841,6 +842,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
 	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "the revision of the hand-on card's brief you were shown, as the popup sends it with --hand-on-sha (give both; with neither, the brief prints here)")
 	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "the SHA-256 of that brief")
+	cmd.Flags().StringArrayVar(&handOnOptions, "hand-on-option", nil, "each option shown with the brief, in order")
+	_ = cmd.Flags().MarkHidden("hand-on-option")
 	return cmd
 }
 

@@ -3,9 +3,7 @@ package itemview
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"strings"
-	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
@@ -42,7 +40,7 @@ func (m Model) body(h *todo.HandOnSpec, in int) []string {
 	}
 	title := ansi.Truncate("brief to "+h.TargetBoss, max(1, in-4), "…")
 	out = append(out, "", sidebar.Faint+"─ "+reset+bold+title+reset+" "+sidebar.Faint+strings.Repeat("─", max(0, in-3-ansi.StringWidth(title)))+reset)
-	return append(out, plainLines(h.Shown(), in)...)
+	return append(out, strings.Split(ansi.Hardwrap(h.Shown(), in, true), "\n")...)
 }
 
 // position is the row under a body cut to s.
@@ -51,25 +49,23 @@ func (s span) position(in int) string {
 }
 
 // Resize tells the view the box it is drawn in, which says how much of a brief the user has seen.
-func (m Model) Resize(w, h int, now time.Time) Model {
+func (m Model) Resize(w, h int) Model {
 	if min(w, Width) != min(m.w, Width) {
 		// Wrapped anew: the rows seen are others now
 		m.scroll, m.read = 0, 0
+		m.layout = briefLayouts.Add(1)
 	}
 	m.w, m.h = w, h
-	return m.look(now)
+	return m
 }
 
-// look counts the body's rows on screen as read, when no row before them was skipped.
-func (m Model) look(now time.Time) Model {
-	if m.handOn() == nil || m.h == 0 {
-		return m
-	}
-	_, _, s := m.render(m.w, m.h, now)
-	if s.from <= m.read {
+// readFrame credits a frame written to the terminal, when no earlier row was skipped.
+func (m Model) readFrame(f briefFrame) Model {
+	s := f.span
+	if f.layout == m.layout && s.from <= m.read {
 		m.read = max(m.read, s.to)
+		m.allRead = m.allRead || s.all > 0 && m.read >= s.all
 	}
-	m.allRead = m.allRead || s.all > 0 && m.read >= s.all
 	return m
 }
 
@@ -94,17 +90,28 @@ func (m Model) answer(id int, question, answer string) (Model, tea.Cmd) {
 	}
 	_, _, options, _ := m.question()
 	picked, err := todo.Pick(options, answer)
-	if err == nil && inbox.IsPicked(picked, inbox.HandItOn) && !m.allRead {
+	if err != nil {
+		m.msg = err.Error()
+		return m, nil
+	}
+	if inbox.IsPicked(picked, inbox.HandItOn) && !m.allRead {
 		m.msg = "Read the whole brief first: space shows more"
 		if _, _, s := m.render(m.w, m.h, timeNow()); s.from == s.to {
 			m.msg = "No room to show the brief: make the terminal taller"
 		}
 		return m, nil
 	}
-	if err == nil && !slices.Contains(options, answer) {
-		answer = picked // A typed number, as the options read here
+	m.busy = "answering"
+	return m, func() tea.Msg {
+		out, err := m.acts.HandOn(boss, id, question, answer, todo.HandOnExpect{
+			Revision: cmp.Or(h.Revision, 1), BriefSHA256: inbox.ExactSum(h.Brief), Options: options,
+		})
+		result := doneMsg{out: out, err: err}
+		if err != nil && m.acts.Reload != nil {
+			if it, err := m.acts.Reload(boss, m.it.ID); err == nil {
+				result.fresh = &it
+			}
+		}
+		return result
 	}
-	return m.run("answering", func() (string, error) {
-		return m.acts.HandOn(boss, id, question, answer, cmp.Or(h.Revision, 1), inbox.ExactSum(h.Brief))
-	})
 }

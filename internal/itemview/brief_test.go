@@ -2,10 +2,12 @@ package itemview
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ppf/dev/internal/inbox"
@@ -24,11 +26,29 @@ func handOnCard(n int) (Item, func() []string, Actions) {
 		HandOn:  &todo.HandOnSpec{TargetBoss: "boss-dev", Brief: brief, BriefSHA256: inbox.ExactSum(brief), Revision: 3}}}
 	return it, func() []string { return calls }, Actions{
 		Answer: func(string, int, string, string) (string, error) { calls = append(calls, "plain"); return "", nil },
-		HandOn: func(boss string, id int, q, a string, rev int, sha string) (string, error) {
-			calls = append(calls, fmt.Sprintf("%s #%d %s %d %v", boss, id, todo.Split(a).Label, rev, sha == inbox.ExactSum(brief)))
+		HandOn: func(boss string, id int, q, a string, expect todo.HandOnExpect) (string, error) {
+			picked, err := todo.Pick(expect.Options, a)
+			if err != nil {
+				return "", err
+			}
+			calls = append(calls, fmt.Sprintf("%s #%d %s %d %v", boss, id, picked, expect.Revision, expect.BriefSHA256 == inbox.ExactSum(brief)))
 			return "ok", nil
 		},
 	}
+}
+
+func drawBrief(t *testing.T, m Model) Model {
+	t.Helper()
+	f, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	out := FrameOutput{File: f, Drawn: func(msg tea.Msg) { m, _ = m.Update(msg) }}
+	if _, err := out.Write([]byte(m.View(m.w, m.h, now))); err != nil {
+		t.Fatal(err)
+	}
+	return m
 }
 
 // A brief that fits is read at once; the answer carries its revision and hash, also to a closed manager.
@@ -36,7 +56,7 @@ func TestHandOnFits(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		it, calls, acts := handOnCard(3)
 		it.Closed = closed
-		m := New(it, acts, false).Resize(Width, 40, now)
+		m := drawBrief(t, New(it, acts, false).Resize(Width, 40))
 		if v := ansi.Strip(m.View(Width, 40, now)); !strings.Contains(v, "brief to boss-dev") || !strings.Contains(v, "brief line 3.") || strings.Contains(v, "pgdn") {
 			t.Errorf("view:\n%s", v)
 		}
@@ -50,7 +70,7 @@ func TestHandOnFits(t *testing.T) {
 func TestHandOnScrolls(t *testing.T) {
 	const h = 20
 	it, calls, acts := handOnCard(60)
-	m := New(it, acts, false).Resize(Width, h, now)
+	m := New(it, acts, false).Resize(Width, h)
 	for _, ks := range [][]string{{"1"}, {"enter"}, {"m", "hand it on", "enter"}, {"m", "1", "enter"}} {
 		if got := press(m, ks...); got.Done || len(calls()) != 0 || !strings.Contains(got.msg, "Read the whole brief") {
 			t.Fatalf("%v unread: done %v calls %v msg %q", ks, got.Done, calls(), got.msg)
@@ -59,6 +79,7 @@ func TestHandOnScrolls(t *testing.T) {
 	seen := map[string]bool{}
 	for range 30 {
 		v := ansi.Strip(m.View(Width, h, now))
+		m = drawBrief(t, m)
 		if n := strings.Count(v, "\n") + 1; n > h {
 			t.Fatalf("%d rows in a box of %d", n, h)
 		}
@@ -83,17 +104,17 @@ func TestHandOnScrolls(t *testing.T) {
 // Dropping or correcting needs no reading; a narrower box starts the reading anew, one with no room says so.
 func TestHandOnOther(t *testing.T) {
 	it, calls, acts := handOnCard(60)
-	m := New(it, acts, false).Resize(Width, 20, now)
+	m := New(it, acts, false).Resize(Width, 20)
 	press(m, "2")
 	press(m, "m", "smaller", "enter")
 	press(m, "m", "2", "enter") // a typed number goes out as the option it names here
 	if want := []string{"manager #7 Drop it 3 true", "manager #7 smaller 3 true", "manager #7 Drop it 3 true"}; !slices.Equal(calls(), want) {
 		t.Errorf("calls %v, want %v", calls(), want)
 	}
-	if n := press(m, " ", " ").Resize(50, 20, now); n.scroll != 0 || n.allRead {
+	if n := press(m, " ", " ").Resize(50, 20); n.scroll != 0 || n.allRead {
 		t.Errorf("narrower: scroll %d, allRead %v", n.scroll, n.allRead)
 	}
-	if short := press(New(it, acts, false).Resize(Width, 8, now), "1"); short.Done || !strings.Contains(short.msg, "taller") {
+	if short := press(New(it, acts, false).Resize(Width, 8), "1"); short.Done || !strings.Contains(short.msg, "taller") {
 		t.Errorf("too short: done %v msg %q", short.Done, short.msg)
 	}
 	if unsized := press(New(it, acts, false), "1"); unsized.Done {
@@ -105,7 +126,7 @@ func TestHandOnOther(t *testing.T) {
 func TestHandOnWaitsOn(t *testing.T) {
 	card, calls, acts := handOnCard(3)
 	it := Item{Boss: "manager", Shown: todo.Shown{ID: 8, Text: "Cache CI", WaitsOn: &todo.WaitsOn{ID: 7, Text: card.Text, Options: card.Options, HandOn: card.HandOn}}}
-	m := New(it, acts, false).Resize(Width, 40, now)
+	m := drawBrief(t, New(it, acts, false).Resize(Width, 40))
 	if v := ansi.Strip(m.View(Width, 40, now)); !strings.Contains(v, "brief line 3.") {
 		t.Errorf("view:\n%s", v)
 	}
@@ -130,7 +151,7 @@ func TestBriefShown(t *testing.T) {
 		}
 	}
 	h := todo.HandOnSpec{Brief: "a\x1b[2Kb\r\n\tc\u202ed 👨\u200d👩"}
-	if got, want := h.Shown(), "a<U+001B>[2Kb<U+000D>\n    c<U+202E>d 👨\u200d👩"; got != want {
+	if got, want := h.Shown(), "a<U+001B>[2Kb<U+000D>\n<U+0009>c<U+202E>d 👨\u200d👩"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
@@ -139,7 +160,7 @@ func TestBriefShown(t *testing.T) {
 func TestHandOnWholeLine(t *testing.T) {
 	it, _, acts := handOnCard(1)
 	it.HandOn.Brief = strings.Repeat("word ", 60) + "keep\x1b[2Kgone"
-	m := New(it, acts, false).Resize(Width, 40, now)
+	m := drawBrief(t, New(it, acts, false).Resize(Width, 40))
 	if v := m.View(Width, 40, now); !m.allRead || !strings.Contains(ansi.Strip(v), "keep<U+001B>[2Kgone") || strings.Contains(v, "\x1b[2K") {
 		t.Errorf("all read %v:\n%s", m.allRead, ansi.Strip(v))
 	}
@@ -148,14 +169,46 @@ func TestHandOnWholeLine(t *testing.T) {
 // A width changed while a message takes rows: paging on skips none, and the brief's end still counts as read.
 func TestHandOnResizedUnderMessage(t *testing.T) {
 	it, calls, acts := handOnCard(60)
-	m := press(New(it, acts, false).Resize(Width, 20, now), "1").Resize(60, 20, now)
+	m := press(New(it, acts, false).Resize(Width, 20), "1").Resize(60, 20)
 	if m.msg == "" {
 		t.Fatal("no message on screen")
 	}
 	for range 30 {
-		m = press(m, " ")
+		m = press(drawBrief(t, m), " ")
 	}
 	if m = press(m, "1"); len(calls()) != 1 {
 		t.Errorf("read to the end, not handed on: %q", m.msg)
+	}
+}
+func TestHandOnCountsWrittenFrames(t *testing.T) {
+	it, calls, acts := handOnCard(60)
+	m := drawBrief(t, New(it, acts, false).Resize(Width, 20))
+	for range 30 {
+		m = press(m, " ")
+		_ = m.View(Width, 20, now) // Prepared, then replaced in the renderer's buffer.
+	}
+	if got := press(m, "1"); got.Done || len(calls()) != 0 {
+		t.Fatalf("approved without writing the pages: %v", calls())
+	}
+	if got := press(m.Resize(Width, 100).Resize(Width, 20), "1"); got.Done {
+		t.Fatal("approved after an unrendered height change")
+	}
+	for range 30 {
+		m = press(drawBrief(t, m), " ")
+	}
+	if got := press(drawBrief(t, m), "1"); !got.Done || len(calls()) != 1 {
+		t.Fatalf("a written brief could not be approved: %v", calls())
+	}
+}
+
+func TestHandOnKeepsIndentation(t *testing.T) {
+	it, _, acts := handOnCard(1)
+	it.HandOn.Brief = "        a\n            b\n\tc"
+	m := New(it, acts, false).Resize(20, 40)
+	view := ansi.Strip(m.View(20, 40, now))
+	for _, line := range []string{"│         a", "│             b", "│ <U+0009>c"} {
+		if !strings.Contains(view, line) {
+			t.Errorf("missing %q in:\n%s", line, view)
+		}
 	}
 }
