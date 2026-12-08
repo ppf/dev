@@ -1226,8 +1226,7 @@ func TestSharedRules(t *testing.T) {
 	}
 }
 
-// The manager asks through cards: in the prompt file it starts with and in the skill's section, the only dialog is a
-// relayed one, its question starting with the prefix dev todo tally counts.
+// Prompt file and skill section alike: the only dialog is a relayed one, starting with the prefix dev todo tally counts.
 func TestManagerAsksThroughCards(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	path, err := writePrompt(Manager, "")
@@ -1238,8 +1237,10 @@ func TestManagerAsksThroughCards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, managerPart, _ := strings.Cut(skill.DevAgents, "\n## Manager\n")
-	managerPart, _, _ = strings.Cut(managerPart, "\n## ")
+	managerPart, err := skill.Text("dev-agents-manager")
+	if err != nil {
+		t.Fatal(err)
+	}
 	plain := strings.NewReplacer("**", "", "`", "")
 	for name, text := range map[string]string{"the manager's start prompt": string(prompt), "skill manager section": managerPart} {
 		text = plain.Replace(text)

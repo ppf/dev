@@ -247,7 +247,6 @@ func TestAskRules(t *testing.T) {
 		"- **dev offers it:** once per idle stretch", "Run it yourself then, in the background, without asking the user, and tell them in one line; if it refuses, never force it: say why in one line",
 		"or 2 minutes at a context of 40% or more (not again for 30 minutes after an offer)",
 		"prints the neutral `working: still at it after <timeout>; wait again or read it` on stdout, not an error): when the line says `working`", "who picks `Clear it` on a web page paired for the manager (`dev serve`), which runs the clear, or runs `dev agent clear manager` in a plain shell",
-
 		// Claude Code's dim suggestion is never the user's draft
 		"a row ending `[suggestion]` is Claude Code's own dim suggestion", "`input.suggestion` true in `dev agent get boss-<project> --json`",
 		// Codex workers take --model and --effort
