@@ -38,9 +38,11 @@ project's main checkout that drives the other sessions with the dev-agents skill
 the workers it started. Without a project it opens or attaches the manager (session "manager", in
 ~/.config/dev/manager), a boss whose workers are bosses, on opus and medium effort unless --model or
 --effort say otherwise; with no terminal (stdin or stdout not one) it starts the manager detached when
-missing, waits until its Claude registered, and prints how to reach it. --model and --effort start a new
-boss's coordinator with them (with a boss that exists they are an error unless they equal what it was started
-with); it keeps them when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
+missing, waits until its Claude registered, and prints how to reach it. A new Claude project boss starts
+on medium effort unless --effort or the project's boss_effort in projects.toml says otherwise; its model
+still comes from its project's settings. --model and --effort start a new boss's coordinator with them
+(with a boss that exists they are an error unless they equal what it was started with); it keeps them
+when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
 entry in projects.toml allows codex (the manager runs on Claude only): its rules as developer_instructions, the
 workspace-write sandbox with the repository's git directories, dev's state and tmux's socket writable, its inbox through
 codex queue and dev state --codex hooks; with a boss that exists --agent is an error unless it runs that agent.

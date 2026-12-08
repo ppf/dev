@@ -1297,3 +1297,102 @@ func TestHandOnBriefRules(t *testing.T) {
 		}
 	}
 }
+
+// A new Claude project boss starts on medium effort by default, overridden by boss_effort in projects.toml and --effort
+// in that order; Codex and agy bosses get nothing new, and attaching an existing boss without --effort still works.
+func TestBossEffort(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(cfg, "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	toml := `
+[[project]]
+name = "def"
+path = "/def"
+
+[[project]]
+name = "hi"
+path = "/hi"
+boss_effort = "high"
+`
+	if err := os.WriteFile(filepath.Join(cfg, "dev", "projects.toml"), []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name, project, kind string
+		start, want         agent.Start
+	}{
+		{"claude default", "def", "", agent.Start{}, agent.Start{Effort: "medium"}},
+		{"claude boss_effort", "hi", agent.Claude, agent.Start{}, agent.Start{Effort: "high"}},
+		{"--effort beats boss_effort", "hi", "", agent.Start{Effort: "low"}, agent.Start{Effort: "low"}},
+		{"codex untouched", "hi", agent.Codex, agent.Start{}, agent.Start{}},
+		{"agy untouched", "hi", agent.Agy, agent.Start{}, agent.Start{}},
+	} {
+		got, err := bossStart(tt.project, tt.kind, tt.start)
+		if err != nil || got != tt.want {
+			t.Errorf("%s: bossStart = %+v, %v; want %+v", tt.name, got, err, tt.want)
+		}
+	}
+
+	// New Claude boss passes --effort medium (and boss_effort = "high") to coordinatorCmd and sets @dev_effort.
+	for _, tt := range []struct {
+		project, wantEffort string
+		attach              bool
+	}{
+		{"def", "medium", false},
+		{"hi", "high", false},
+		{"def", "medium", true},
+	} {
+		var ran []string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			ran = append(ran, strings.Join(args, " "))
+			switch args[0] {
+			case "has-session":
+				return "", errors.New("not found")
+			case "start-server":
+				return "/bin/zsh\n", nil
+			case "new-session":
+				return "%1\n", nil
+			case "split-window":
+				return "%2\n", nil
+			case "list-clients":
+				return "80x24\n", nil
+			case "show-option":
+				if slices.Contains(args, "-gqv") {
+					return "1\n", nil
+				}
+			}
+			return "", nil
+		})
+		var err error
+		if tt.attach {
+			err = Open(c, tt.project, "/"+tt.project, "", agent.Start{})
+		} else {
+			_, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", agent.Start{})
+		}
+		if err != nil {
+			t.Fatalf("%s (attach=%v): %v", tt.project, tt.attach, err)
+		}
+		joined := strings.Join(ran, "\n")
+		if !strings.Contains(joined, "'--effort' '"+tt.wantEffort+"'") {
+			t.Errorf("%s (attach=%v): missing --effort %s in:\n%s", tt.project, tt.attach, tt.wantEffort, joined)
+		}
+		if !strings.Contains(joined, "set-option -t =boss-"+tt.project+": @dev_effort "+tt.wantEffort) {
+			t.Errorf("%s (attach=%v): missing @dev_effort %s in:\n%s", tt.project, tt.attach, tt.wantEffort, joined)
+		}
+	}
+
+	// Attaching an existing boss started without --effort works without error.
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "show-option" {
+			return "1\n", nil
+		}
+		return "", nil
+	})
+	if _, created, err := OpenBackground(c, "hi", "/hi", "", agent.Start{}); err != nil || created {
+		t.Errorf("existing boss OpenBackground = created=%v, err=%v; want false, nil", created, err)
+	}
+}

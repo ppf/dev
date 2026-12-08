@@ -14,6 +14,8 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/ppf/dev/internal/agent"
 )
 
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
@@ -67,6 +69,8 @@ type Project struct {
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
 	ShareMemory bool `toml:"share_memory,omitempty"`
 	Bot         bool `toml:"bot,omitempty"`
+	// BossEffort overrides the default medium effort for a new Claude boss of this project.
+	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
 }
@@ -263,6 +267,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Path == "" {
 			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
 		}
+		if p.BossEffort != "" && !slices.Contains(agent.Efforts, p.BossEffort) {
+			return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, p.BossEffort, strings.Join(agent.Efforts, ", "))
+		}
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
@@ -322,6 +329,19 @@ func Find(projects []Project, name string) (Project, bool) {
 		}
 	}
 	return Project{}, false
+}
+
+// BossEffort is project's boss_effort in projects.toml at path, "" when unset or with no file.
+func BossEffort(path, project string) (string, error) {
+	ps, err := Load(path, nil)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	p, _ := Find(ps, project)
+	return p.BossEffort, nil
 }
 
 // Dir returns Path with a leading ~ or ~/ expanded to $HOME.

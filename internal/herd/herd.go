@@ -230,7 +230,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`boss-<project> #<n>" note for a closed boss's item is that ask: reopen it; its start list asks it to start #<n>, ` +
 	`so don't prompt it to; a "the user ticked boss-<project> #<n>" note for a closed boss's item is their word that it is done, ticked already: ` +
 	`take it as theirs, unverified), never with --model or ` +
-	`--effort (a boss runs on its project's settings); projects are ` + "`dev list`" + `. A boss that was already open is ` +
+	`--effort (a Claude boss runs on its project's model and boss_effort, default medium); projects are ` + "`dev list`" + `. A boss that was already open is ` +
 	`only printed and stays the user's (not in your --mine list, its news doesn't reach you): say so when you name it. When ` +
 	`the user asks you to take one over, adopt it with ` + "`dev boss <project> --background --adopt`" + ` (only a boss ` +
 	`with no parent), then read ` + "`dev todo --boss boss-<project>`" + ` for what it had before. Hand a boss work with ` +
@@ -354,12 +354,38 @@ func managerStart(start agent.Start) agent.Start {
 	return start
 }
 
+// bossStart is start with a new Claude project boss's default effort (the project's boss_effort in projects.toml,
+// else "medium") where start leaves it unset; Codex and agy bosses are left unchanged.
+func bossStart(project, kind string, start agent.Start) (agent.Start, error) {
+	if kind == agent.Codex || kind == agent.Agy || start.Effort != "" {
+		return start, nil
+	}
+	path, err := config.DefaultPath()
+	if err != nil {
+		return agent.Start{}, err
+	}
+	effort, err := config.BossEffort(path, project)
+	if err != nil {
+		return agent.Start{}, err
+	}
+	if effort == "" {
+		effort = "medium"
+	}
+	start.Effort = effort
+	return start, nil
+}
+
 // Open attaches to project's boss session, creating it in dir when missing: the sidebar (unless sidebars
-// are hidden), the coordinator (kind: agent.Codex, else Claude) with start's model and effort, then the previews. A
+// are hidden), the coordinator (kind: agent.Codex, else Claude) with start's model and effort (default medium for a
+// new Claude boss unless boss_effort in projects.toml says otherwise), then the previews. A
 // session of that name that isn't a boss is refused, and so is a start or kind other than the one a boss that exists
 // was started with.
 func Open(c *tmux.Client, project, dir, kind string, start agent.Start) error {
-	return openBoss(c, SessionName(project), project, dir, kind, start, start)
+	fresh, err := bossStart(project, kind, start)
+	if err != nil {
+		return err
+	}
+	return openBoss(c, SessionName(project), project, dir, kind, start, fresh)
 }
 
 // OpenManager is Open for the Manager in dir, a new one on opus · medium unless start says otherwise.
@@ -385,8 +411,12 @@ func openBoss(c *tmux.Client, session, project, dir, kind string, start, fresh a
 // OpenBackground makes project's boss session without attaching or switching any client, and returns its name.
 // An existing boss is only checked against kind and start; created reports a new one.
 func OpenBackground(c *tmux.Client, project, dir, kind string, start agent.Start) (session string, created bool, err error) {
+	fresh, err := bossStart(project, kind, start)
+	if err != nil {
+		return "", false, err
+	}
 	session = SessionName(project)
-	created, err = openDetached(c, session, project, dir, kind, start, start)
+	created, err = openDetached(c, session, project, dir, kind, start, fresh)
 	return session, created, err
 }
 

@@ -365,3 +365,39 @@ codex = ["gpt-6.2-sol"]
 		}
 	}
 }
+
+func TestBossEffort(t *testing.T) {
+	p := write(t, "projects.toml", `
+[[project]]
+name = "a"
+path = "/a"
+boss_effort = "high"
+
+[[project]]
+name = "b"
+path = "/b"
+`)
+	ps, err := Load(p, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if ps[0].BossEffort != "high" || ps[1].BossEffort != "" {
+		t.Fatalf("BossEffort = %q, %q; want high, empty", ps[0].BossEffort, ps[1].BossEffort)
+	}
+	for _, tt := range []struct {
+		proj, want string
+	}{{"a", "high"}, {"b", ""}, {"missing", ""}} {
+		if got, err := BossEffort(p, tt.proj); err != nil || got != tt.want {
+			t.Errorf("BossEffort(%q) = %q, %v; want %q", tt.proj, got, err, tt.want)
+		}
+	}
+	if got, err := BossEffort(filepath.Join(t.TempDir(), "nope.toml"), "a"); err != nil || got != "" {
+		t.Errorf("missing file: %q, %v; want empty", got, err)
+	}
+	for _, bad := range []string{"ultra", "bogus"} {
+		badPath := write(t, "bad-"+bad+".toml", "[[project]]\nname = \"a\"\npath = \"/a\"\nboss_effort = "+`"`+bad+`"`+"\n")
+		if _, err := Load(badPath, nil); err == nil || !strings.Contains(err.Error(), "unknown boss_effort") {
+			t.Errorf("Load(boss_effort=%q) = %v, want unknown boss_effort", bad, err)
+		}
+	}
+}
