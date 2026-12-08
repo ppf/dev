@@ -200,24 +200,24 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 			}
 		}
 		bodyLabel, what = parseAgyBody(header, body)
-	} else {
-		// Clipped dialog (header/rule scrolled offscreen): still parse an explicit permission body above the title.
-		for k := titleStart - 1; k >= 0 && k >= titleStart-agyDialogLines; k-- {
-			if strings.HasPrefix(plain[k], "> ") || strings.HasPrefix(plain[k], "● ") {
-				break
-			}
-			if plain[k] == "Requesting permission for:" || isAgyBodyLabel(plain[k]) {
-				var body []string
-				for _, l := range plain[k:titleStart] {
-					if l != "" {
-						body = append(body, l)
-					}
-				}
-				if plain[k] == "Requesting permission for:" || (len(body) >= 2 && (strings.HasPrefix(body[1], "/") || strings.HasPrefix(body[1], "~/"))) {
-					bodyLabel, what = parseAgyBody("", body)
-					searchFrom = k - 1
-				}
-				break
+	} else if strings.HasSuffix(title, "?") {
+		// Clipped dialog (header/rule scrolled offscreen): only bind the single contiguous paragraph
+		// immediately above the question title, and only if it starts with an explicit permission marker.
+		end := titleStart - 1
+		for end >= 0 && plain[end] == "" {
+			end--
+		}
+		start := end
+		for start >= 0 && plain[start] != "" && !isRule(plain[start]) && !strings.HasPrefix(plain[start], "> ") && !strings.HasPrefix(plain[start], "● ") {
+			start--
+		}
+		start++
+		if start <= end {
+			body := plain[start : end+1]
+			if (body[0] == "Requesting permission for:" && len(body) >= 2) ||
+				(isAgyBodyLabel(body[0]) && len(body) >= 2 && (strings.HasPrefix(body[1], "/") || strings.HasPrefix(body[1], "~/"))) {
+				bodyLabel, what = parseAgyBody("", body)
+				searchFrom = start - 1
 			}
 		}
 	}

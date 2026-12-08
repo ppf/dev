@@ -208,21 +208,20 @@ func (q Question) Shows(screen string) bool {
 	}
 	needle := string(r[:min(len(r), maxNeedle)])
 	sq := squeeze(screen)
-	if q.Tool == AskUserQuestion || strings.Contains(sq, "Doyouwant") {
+	if q.Tool == AskUserQuestion {
 		return strings.Contains(sq, needle)
 	}
-	if q.Description == "" {
-		return false
+	if title, body, ok := agyDialogParts(screen); ok {
+		if q.Description == "" {
+			return false
+		}
+		desc := []rune(squeeze(strings.TrimSuffix(q.Description, "…")))
+		if len(desc) == 0 || !strings.Contains(squeeze(title), string(desc[:min(len(desc), maxNeedle)])) {
+			return false
+		}
+		return strings.Contains(squeeze(body+"\n"+title), needle)
 	}
-	title, body, ok := agyDialogParts(screen)
-	if !ok {
-		return false
-	}
-	desc := []rune(squeeze(strings.TrimSuffix(q.Description, "…")))
-	if len(desc) == 0 || !strings.Contains(squeeze(title), string(desc[:min(len(desc), maxNeedle)])) {
-		return false
-	}
-	return strings.Contains(squeeze(body+"\n"+title), needle)
+	return strings.Contains(sq, "Doyouwant") && strings.Contains(sq, needle)
 }
 
 // agyDialogParts extracts the active agy numbered-option dialog's title and body from the bottom of an
@@ -287,18 +286,33 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 		return "", "", false
 	}
 	titleStart := i + 1
-	bodyStart := max(0, titleStart-40)
-	for r := titleStart - 1; r >= bodyStart; r-- {
-		if agyRule(plain[r]) {
-			bodyStart = r + 1
+	ruleIdx := -1
+	for r := titleStart - 1; r >= 0 && r >= titleStart-40; r-- {
+		if strings.HasPrefix(plain[r], "> ") || strings.HasPrefix(plain[r], "● ") {
 			break
 		}
-		if strings.HasPrefix(plain[r], "> ") || strings.HasPrefix(plain[r], "● ") {
-			bodyStart = r + 1
+		if agyRule(plain[r]) {
+			ruleIdx = r
 			break
 		}
 	}
-	return strings.Join(titleLines, " "), strings.Join(plain[bodyStart:titleStart], "\n"), true
+	if ruleIdx >= 0 {
+		return strings.Join(titleLines, " "), strings.Join(plain[ruleIdx+1:titleStart], "\n"), true
+	}
+	// Clipped dialog (no top rule): bound body to the single contiguous non-empty paragraph directly above title.
+	end := titleStart - 1
+	for end >= 0 && plain[end] == "" {
+		end--
+	}
+	start := end
+	for start >= 0 && plain[start] != "" && !agyRule(plain[start]) && !strings.HasPrefix(plain[start], "> ") && !strings.HasPrefix(plain[start], "● ") {
+		start--
+	}
+	start++
+	if start > end {
+		return strings.Join(titleLines, " "), "", true
+	}
+	return strings.Join(titleLines, " "), strings.Join(plain[start:end+1], "\n"), true
 }
 
 func agyRule(l string) bool { return len([]rune(l)) >= 10 && strings.Trim(l, "─") == "" }

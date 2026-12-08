@@ -146,6 +146,19 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Deploy now?"}); q.Shows(staleMenu) {
 		t.Error("stale retained permission matched a different active menu")
 	}
+	// Earlier "Do you want" + command text must not bypass agy active-dialog scoping.
+	staleDoYouWant := "Earlier: Do you want to run echo hi?\n\nChoose a profile:\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(staleDoYouWant) {
+		t.Error("earlier Do you want text attached stale command to active agy menu")
+	}
+	// Clipped agy Command dialog for echo bye must not inherit echo hi from earlier output.
+	clippedBye := "Earlier output: Requesting permission for: echo hi\n\nRequesting permission for:\n   echo bye\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(clippedBye) {
+		t.Error("clipped dialog inherited earlier command echo hi")
+	}
+	if q := (Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"}); !q.Shows(clippedBye) {
+		t.Error("clipped dialog did not match its own command echo bye")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway

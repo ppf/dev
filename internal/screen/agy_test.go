@@ -261,6 +261,17 @@ func TestAgyPermission(t *testing.T) {
 			"  ↑/↓ Navigate",
 			"esc to cancel",
 		}, "||Overwrite existing file?|true"},
+		{"earlier permission marker does not attach to unrelated profile menu", []string{
+			"Requesting permission for:",
+			"   echo hi",
+			"",
+			"Choose a profile:",
+			"> 1. Staging",
+			"  2. Production",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "||Choose a profile:|true"},
 		{"general numbered menu non-question title", []string{
 			"Tool permission",
 			rule,
