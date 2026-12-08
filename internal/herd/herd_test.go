@@ -935,6 +935,7 @@ func TestWritePrompt(t *testing.T) {
 	dir := filepath.Join(state, "rel", "dev", "prompts")
 	for _, tt := range []struct{ session, kind, want string }{
 		{Manager, "", managerPrompt}, {"boss-p", agent.Claude, coordinatorPrompt}, {"boss-p", agent.Codex, coordinatorPrompt + "\n\n" + codexRules},
+		{"boss-p", agent.Agy, coordinatorPrompt + "\n\n" + agyRules},
 	} {
 		session, want := tt.session, tt.want
 		path, err := writePrompt(session, tt.kind)
@@ -949,9 +950,19 @@ func TestWritePrompt(t *testing.T) {
 		}
 	}
 	// Counted by name, not by place: a boss-<hash> sorts before or after boss-codex- by its hash
-	for pattern, want := range map[string]int{"*": 3, "boss-*.md": 2, "boss-codex-*.md": 1, "manager-*.md": 1} {
+	for pattern, want := range map[string]int{"*": 4, "boss-*.md": 3, "boss-codex-*.md": 1, "boss-agy-*.md": 1, "manager-*.md": 1} {
 		if files, _ := filepath.Glob(filepath.Join(dir, pattern)); len(files) != want {
 			t.Errorf("prompts %s: %q, want %d", pattern, files, want)
+		}
+	}
+}
+
+// A boss with no AskUserQuestion sends the user to the pane of a permission prompt, never to its list.
+func TestRelayInPane(t *testing.T) {
+	want := "put the question with dev todo ask, except relays: never put a permission prompt or menu on the list, send the user to the pane that shows it (dev goto); "
+	for name, rules := range map[string]string{"codex": codexRules, "agy": agyRules} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("%s rules are missing %q", name, want)
 		}
 	}
 }
@@ -1089,6 +1100,8 @@ func TestCoordinatorArgvProofEnv(t *testing.T) {
 // R2, R3, S1-S3 (26.11 and 27.11 analyses): each rule is in the prompt and in the skill, in step.
 func TestPromptSessionRules(t *testing.T) {
 	boss := []string{
+		skill.OpenBotAskRule,
+		skill.DialogRule,
 		`gets an answer in that turn, or "unknown, checking by HH:MM"`,
 		"no part is asked again later",
 		"before you close or are cleared, list the questions you left unanswered in your state note",

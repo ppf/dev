@@ -143,8 +143,8 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`it, say so with --replaces <n> --on me (with --details when it has none). A "the user ticked #<n>" note is their word ` +
 	`that item <n> is done, not a check: verify where it matters; dev ticked it already, so don't tick it again; "the user reopened #<n>" says it is open again. An item you do yourself or park is --on boss (dev todo doing <n> '<what now>' shows it ` +
 	`in progress, --stop ends that), one a person owes --waiting-for <who>, never a free-text owner. Every item the user does or a person owes gets --details when you add or ask it (dev todo add refuses one the user does without, --replaces keeping the old ones; --no-details only for one that needs none): what it is and why, where it stands, what done looks like; for a waiting item also who it waits on, what was asked, when and where, from sources you checked, unknowns named as unknown, nothing made up; not an item on a worker (--on <worker>) or a --quiet test item. Permission prompts and dialogs stay as they are: relay them through ` +
-	`your AskUserQuestion, each with its context and your recommended answer, independent ones batched into one call; ` +
-	`a worker's "needs a decision" note ending "leave it to the manager" is the manager's (it asks the user and answers ` +
+	`your AskUserQuestion, each with its context and your recommended answer, independent ones batched into one call. ` + skill.DialogRule + ` ` +
+	`A worker's "needs a decision" note ending "leave it to the manager" is the manager's (it asks the user and answers ` +
 	`the worker): don't relay it or send keys (dev agent send-keys refuses you until it is answered), nor on its stuck note. The user's own rules for the project win over these lines, both ways, but never let you ` +
 	`answer a permission prompt. A user's remark about facts or how they read them (what a system can do, what a requirement means) is a claim to check against the project's sources before applying it, not an instruction; their decisions are followed. ` +
 	`Anything written for others (PR bodies, comment replies, task comments, messages) follows ` +
@@ -156,7 +156,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`project, only ones really worth doing and grounded in what you saw coordinating (repeated worker friction, flaky ` +
 	`tests, recurring review findings, missing tooling, rough UX the user hit): one line each with why and a rough size. ` +
 	`Start one only on the user's yes, even when it looks clear and safe, and don't propose again one they declined. ` +
-	"\n\n" + skill.OpenBotMessageRule + "\n\n" +
+	"\n\n" + skill.OpenBotMessageRule + "\n\n" + skill.OpenBotAskRule + "\n\n" +
 	`Put decisions, what the user told you and open risks in one-line dev todo notes (dev todo note decided|said|risk, see --help; state: your standing state off the board, one per list, a new one replaces it) in the same turn: ` +
 	`they come back after a /clear or a resume, as your list does. ` +
 	`Keep your state note current as you go, not at the end: ` + "`dev todo note state \"<what is half-way>; next: <step>\" --why \"<why>\"`" + `, replaced when either changes. ` +
@@ -192,7 +192,7 @@ const settleLists = `Settle: rebuild a local dev server, which test key a demo c
 const bossBriefAsk = "Never use AskUserQuestion for your own decisions and never end your turn on a question as text: put " +
 	"each decision for the user on your list with dev todo ask and its options, your pick first, and keep working. A " +
 	"skill's AskUserQuestion step becomes a dev todo ask. Relaying your workers' permission prompts and dialogs stays " +
-	"as your rules say."
+	"as your rules say. " + skill.DialogRule
 
 // lastSessionFile is where a boss's last-session file is by default (inbox.LastSessionPath), as the prompts name it.
 const lastSessionFile = "~/.config/dev/manager/bosses/<boss>.md"
