@@ -65,6 +65,7 @@ const ctx = {
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p === '/v1/manager/send' && opts.method === 'POST') { ctx.sent.push(JSON.parse(opts.body)); return res(200, { ok: true, state: 'sent' }); }
+    if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
   },
@@ -492,5 +493,32 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   lane.scrollTop = 600;
   lane.on.scroll();
   check('scrolling back to bottom hides button and clears dot', sbBtn.hidden === true && sbDot.hidden === true);
+
+  // 40px above bottom: still shows arrow, does not snap on incoming, shows badge
+  lane.scrollTop = 560;
+  lane.on.scroll();
+  check('40px above bottom shows arrow without dot', sbBtn.hidden === false && sbDot.hidden === true);
+  run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: '40px incoming' }]); renderFeed(false);`);
+  check('40px above bottom: incoming does not snap down and shows dot', lane.scrollTop === 560 && sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Board switch while scrolled up preserves scroll and unread badge
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  run(`setView('board')`);
+  lane.scrollHeight = 0; lane.clientHeight = 0; lane.scrollTop = 0;
+  run(`mergeFeedMessages([{ id: 'sb-board', role: 'manager', text: 'while on board' }]); renderFeed(false);`);
+  lane.scrollHeight = 1000; lane.clientHeight = 400;
+  run(`setView('chat')`);
+  check('returning from board preserves scroll position and unread dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Loading older history while scrolled up does not trigger unread dot
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.olderMessages = [{ id: 'old-1', role: 'manager', text: 'earlier' }, { id: 'sb-40', role: 'manager', text: '40px incoming' }];
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history while scrolled up does not set unread dot', sbBtn.hidden === false && sbDot.hidden === true);
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

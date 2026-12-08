@@ -21,6 +21,9 @@ const ui = {
   messages: [],
   drawn: 0, // how many of messages the feed already shows
   unreadBelow: false,
+  followBottom: true,
+  savedScrollTop: null,
+  pendingScrollBottom: false,
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
@@ -160,10 +163,16 @@ function renderSidebarNav(qs) {
 }
 
 function setView(nextView) {
+  const wasBoard = ui.view === 'board';
   ui.view = nextView === 'board' ? 'board' : 'chat';
   const showBoard = ui.view === 'board';
+  const lane = byId('scroll-lane');
+  if (!wasBoard && showBoard) {
+    ui.followBottom = isNearBottom(lane);
+    ui.savedScrollTop = lane.scrollTop;
+  }
   byId('board-pane').hidden = !showBoard;
-  byId('scroll-lane').hidden = showBoard;
+  lane.hidden = showBoard;
   byId('composer-dock').hidden = showBoard;
 
   const toggle = byId('board-toggle');
@@ -177,6 +186,15 @@ function setView(nextView) {
   if (showBoard && !ui.boardLoaded) {
     byId('board-frame').src = '/?embed=1';
     ui.boardLoaded = true;
+  }
+  if (wasBoard && !showBoard) {
+    if (ui.pendingScrollBottom) {
+      ui.pendingScrollBottom = false;
+      scrollToBottomNow();
+    } else {
+      if (ui.savedScrollTop != null) lane.scrollTop = ui.savedScrollTop;
+      updateScrollBottomBtn();
+    }
   }
 }
 
@@ -798,16 +816,18 @@ function mergeFeedMessages(msgs, replace = false) {
   }
 }
 
-const SCROLL_BOTTOM_THRESHOLD = 80;
+const SCROLL_BOTTOM_TOLERANCE = 4;
 
 function isNearBottom(lane = byId('scroll-lane')) {
-  return lane.scrollHeight - lane.scrollTop - lane.clientHeight < SCROLL_BOTTOM_THRESHOLD;
+  return lane.scrollHeight - lane.scrollTop - lane.clientHeight <= SCROLL_BOTTOM_TOLERANCE;
 }
 
 function updateScrollBottomBtn() {
+  const lane = byId('scroll-lane');
   const btn = byId('scroll-bottom-btn');
-  if (!btn) return;
-  const near = isNearBottom();
+  if (!btn || lane.hidden) return;
+  const near = isNearBottom(lane);
+  ui.followBottom = near;
   if (near) ui.unreadBelow = false;
   btn.hidden = near;
   const dot = byId('scroll-bottom-dot');
@@ -818,13 +838,15 @@ function updateScrollBottomBtn() {
 function scrollToBottomNow() {
   const lane = byId('scroll-lane');
   lane.scrollTop = lane.scrollHeight;
+  ui.followBottom = true;
+  ui.pendingScrollBottom = false;
   ui.unreadBelow = false;
   updateScrollBottomBtn();
 }
 
-function renderFeed(scrollToBottom = false) {
+function renderFeed(scrollToBottom = false, markUnread = true) {
   const lane = byId('scroll-lane');
-  const nearBottom = scrollToBottom || isNearBottom(lane);
+  const nearBottom = scrollToBottom || (lane.hidden ? ui.followBottom : isNearBottom(lane));
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -884,9 +906,14 @@ function renderFeed(scrollToBottom = false) {
 
   ui.drawn = ui.messages.length;
   if (nearBottom) {
-    lane.scrollTop = lane.scrollHeight;
+    if (lane.hidden) {
+      ui.pendingScrollBottom = true;
+    } else {
+      lane.scrollTop = lane.scrollHeight;
+    }
+    ui.followBottom = true;
     ui.unreadBelow = false;
-  } else if (ui.messages.length > prevDrawn) {
+  } else if (markUnread && ui.messages.length > prevDrawn) {
     ui.unreadBelow = true;
   }
   updateScrollBottomBtn();
@@ -1185,7 +1212,7 @@ byId('load-older').addEventListener('click', async () => {
     ui.cursor = res.data.next_cursor || ui.cursor;
     ui.sessionID = res.data.session_id || ui.sessionID;
     mergeFeedMessages(res.data.messages, true);
-    renderFeed(false);
+    renderFeed(false, false);
   }
 });
 document.addEventListener('visibilitychange', () => {
