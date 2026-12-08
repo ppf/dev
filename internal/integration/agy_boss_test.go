@@ -37,7 +37,8 @@ func TestAgyBoss(t *testing.T) {
 	_, errOut, status := runDev(env, "", "boss", "q", "--background", "--agent", "agy", "--no-serve")
 	check(t, "disallowed agy project", status+" "+errOut, "1 ❌ project q doesn't allow agy (its agents entry in projects.toml allows claude)\n")
 	_, errOut, status = runDev(env, "", "boss", "--agent", "agy")
-	check(t, "manager rejects --agent agy", status+" "+errOut, "1 ❌ the manager runs on Claude only: --agent agy needs a project\n")
+	check(t, "manager requires agy hooks", status+" "+errOut,
+		"1 ❌ agy runs no dev state --agy hooks (PreInvocation and Stop): an agy manager gets no rules, memory, or inbox without them\n")
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "agy", "--model", "bogus", "--no-serve", "--timeout", "30s")
 	check(t, "unknown agy model", status+" "+errOut,
 		"1 ❌ unknown --model \"bogus\" for agy, want one agy models lists: gemini-3.8-flash-low, gemini-3.8-flash-high\n")
@@ -141,4 +142,81 @@ func TestAgyBoss(t *testing.T) {
 	stop2, _ := hook("idle", `{"hookEventName":"Stop","conversationId":"conv-agy-boss","continuationActive":false,"terminationReason":"NO_TOOL_CALL","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
 	check(t, "Stop empty after drain", stop2, "")
 	check(t, "boss settles idle once drained", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+}
+
+// TestAgyManager verifies dev boss --agent agy: hook requirement, single-manager guard,
+// single-source CLAUDE.md + manager memory injection on PreInvocation, and Stop inbox drain.
+func TestAgyManager(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	stubs := filepath.SplitList(d.path)[0]
+	agyStub(t, stubs)
+	cfg := tempDir(t)
+	mgrDir := filepath.Join(cfg, "dev", "manager")
+	writeFile(t, filepath.Join(mgrDir, ".agents/hooks.json"),
+		`{"dev":{"PreInvocation":[{"type":"command","command":"dev state --agy working"}],"Stop":[{"type":"command","command":"dev state --agy idle"}]}}`)
+	writeFile(t, filepath.Join(mgrDir, "CLAUDE.md"), "# Manager Personal Rules\nMARKER_SINGLE_SOURCE_RULES\n")
+	writeFile(t, filepath.Join(cfg, "dev", "memory", "manager", "topic.md"), "---\ndescription: test manager memory\n---\nMARKER_MANAGER_MEM\n")
+	env := slices.Clip(append(d.scriptEnv("XDG_CONFIG_HOME="+cfg), "TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT="))
+
+	// First start leaves trust dialog; user confirms; second start reports ready.
+	_, errOut, status := runDev(env, "", "boss", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
+	check(t, "first agy manager leaves trust dialog", status+" "+strconv.FormatBool(strings.Contains(errOut, "asks whether to trust "+mgrDir)), "1 true")
+	check(t, "manager agent option", d.T("show-option", "-qv", "-t", "=manager:", "@dev_boss_agent"), "agy")
+	check(t, "manager model option", d.T("show-option", "-qv", "-t", "=manager:", "@dev_model"), "gemini-3.8-flash-high")
+
+	pane := ""
+	for _, l := range strings.Split(d.T("list-panes", "-t", "=manager:1", "-F", "#{pane_id}\t#{@dev_boss_pane}"), "\n") {
+		if f := strings.Split(l, "\t"); len(f) == 2 && f[1] == "coordinator" {
+			pane = f[0]
+		}
+	}
+	if pane == "" {
+		t.Fatal("no manager coordinator pane")
+	}
+	d.T("send-keys", "-t", pane, "Enter")
+	waitFor(t, "manager trust accepted", func() bool {
+		raw, _ := os.ReadFile(d.stubLog)
+		return strings.Contains(string(raw), "trusted "+mgrDir+"\n")
+	})
+	waitFor(t, "manager input box", func() bool { return strings.Contains(d.T("capture-pane", "-p", "-t", pane), "? for shortcuts") })
+	_, errOut, status = runDev(env, "", "boss", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--no-serve", "--timeout", "30s")
+	check(t, "agy manager start after trust", status+" "+errOut, "0 ")
+
+	// Never two managers at once: switching agent while running is refused.
+	_, errOut, status = runDev(env, "", "boss", "--agent", "claude", "--no-serve")
+	check(t, "claude refused while agy manager runs", status+" "+errOut, "1 ❌ boss manager runs agy, not claude: --agent only applies to a new boss\n")
+
+	// PreInvocation #0 injects manager rules, CLAUDE.md, and manager memory.
+	transcript := filepath.Join(t.TempDir(), "mgr.jsonl")
+	writeFile(t, transcript, `{"source":"MODEL","type":"PLANNER_RESPONSE","content":"ready"}`+"\n")
+	hEnv := append(slices.Clone(env), "TMUX_PANE="+pane)
+	pre0, eOut, st := runDev(hEnv, `{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-agy-mgr","lastUserInput":"hi","transcriptPath":"`+transcript+`","cwd":"`+mgrDir+`"}`, "state", "--agy", "working")
+	if st != "0" {
+		t.Fatalf("PreInvocation #0 exit %s: %s", st, eOut)
+	}
+	var preOut struct {
+		InjectSteps []struct {
+			SystemMessage struct {
+				SystemMessage string `json:"systemMessage"`
+			} `json:"systemMessage"`
+		} `json:"injectSteps"`
+	}
+	if err := json.Unmarshal([]byte(pre0), &preOut); err != nil || len(preOut.InjectSteps) != 1 {
+		t.Fatalf("PreInvocation #0 unexpected: %q (%v)", pre0, err)
+	}
+	msg := preOut.InjectSteps[0].SystemMessage.SystemMessage
+	check(t, "injects agy manager rules", strconv.FormatBool(strings.Contains(msg, "You run on agy (Antigravity CLI)")), "true")
+	check(t, "injects single-source CLAUDE.md", strconv.FormatBool(strings.Contains(msg, "MARKER_SINGLE_SOURCE_RULES")), "true")
+	check(t, "injects manager memory", strconv.FormatBool(strings.Contains(msg, "topic: test manager memory")), "true")
+
+	// --go is refused for agy manager (requires hand-on card + --approval).
+	d.T("new-session", "-d", "-s", "boss-demo", sleeper(t, "claude"), "600")
+	d.T("set-option", "-t", "=boss-demo:", "@dev_herd", "1")
+	demoPane := d.T("display", "-t", "=boss-demo:", "-p", "#{pane_id}")
+	waitFor(t, "boss-demo running", func() bool { return d.T("display", "-t", demoPane, "-p", "#{pane_current_command}") == "claude" })
+	d.T("set-option", "-p", "-t", demoPane, "@dev_boss_pane", "coordinator")
+	runDev(append(slices.Clone(env), "TMUX_PANE="+demoPane), `{"hook_event_name":"SessionStart","session_id":"demo-s1","source":"startup"}`, "state", "idle")
+	_, errOut, status = runDev(hEnv, "", "agent", "prompt", "boss-demo", "--kind", "work", "--go", "do thing", "do thing")
+	check(t, "--go refused on agy manager", status+" "+errOut,
+		"1 ❌ --go: unavailable on agy (Claude transcript provenance doesn't apply): "+inbox.PutUpCard+" and use --approval <id>\n")
 }
