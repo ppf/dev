@@ -285,10 +285,11 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 	if len(titleLines) == 0 {
 		return "", "", false
 	}
+	title = strings.Join(titleLines, " ")
 	titleStart := i + 1
 	ruleIdx := -1
 	for r := titleStart - 1; r >= 0 && r >= titleStart-40; r-- {
-		if strings.HasPrefix(plain[r], "> ") || strings.HasPrefix(plain[r], "● ") {
+		if agyDialogStop(plain[r]) {
 			break
 		}
 		if agyRule(plain[r]) {
@@ -297,22 +298,67 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 		}
 	}
 	if ruleIdx >= 0 {
-		return strings.Join(titleLines, " "), strings.Join(plain[ruleIdx+1:titleStart], "\n"), true
+		return title, strings.Join(plain[ruleIdx+1:titleStart], "\n"), true
 	}
-	// Clipped dialog (no top rule): bound body to the single contiguous non-empty paragraph directly above title.
+	return title, agyClippedBody(plain, titleStart, title), true
+}
+
+func agyDialogStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿") ||
+		strings.HasPrefix(l, "esc to cancel") ||
+		strings.Contains(l, "↑/↓ Navigate")
+}
+
+func agyBodyLabel(l string) bool {
+	return len(l) > 1 && strings.HasSuffix(l, ":") && !strings.ContainsAny(l, " \t")
+}
+
+// agyClippedBody returns the active clipped agy dialog's body when its header and top rule scrolled
+// offscreen, bounded by the nearest explicit permission marker matching title.
+func agyClippedBody(plain []string, titleStart int, title string) string {
 	end := titleStart - 1
 	for end >= 0 && plain[end] == "" {
 		end--
 	}
-	start := end
-	for start >= 0 && plain[start] != "" && !agyRule(plain[start]) && !strings.HasPrefix(plain[start], "> ") && !strings.HasPrefix(plain[start], "● ") {
-		start--
+	if end < 0 {
+		return ""
 	}
-	start++
-	if start > end {
-		return strings.Join(titleLines, " "), "", true
+	lo := max(0, titleStart-40)
+	lowTitle := strings.ToLower(title)
+	switch {
+	case lowTitle == "run this command?":
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "Requesting permission for:" {
+				var body []string
+				for _, b := range plain[m+1 : end+1] {
+					if b != "" {
+						body = append(body, b)
+					}
+				}
+				return strings.Join(body, "\n")
+			}
+			if agyRule(l) || agyDialogStop(l) {
+				break
+			}
+		}
+	case strings.HasPrefix(lowTitle, "allow access to ") && strings.HasSuffix(lowTitle, "?"):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "" || agyRule(l) || agyDialogStop(l) {
+				break
+			}
+			if agyBodyLabel(l) {
+				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+					return strings.Join(plain[m+1:end+1], "\n")
+				}
+				return ""
+			}
+		}
 	}
-	return strings.Join(titleLines, " "), strings.Join(plain[start:end+1], "\n"), true
+	return ""
 }
 
 func agyRule(l string) bool { return len([]rune(l)) >= 10 && strings.Trim(l, "─") == "" }

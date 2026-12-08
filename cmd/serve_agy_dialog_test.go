@@ -19,6 +19,9 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 	styledFile := "\x1b[1mFile access\x1b[0m\n\x1b[90m────────────────────\x1b[39m\n\n\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/report-\x1b[39m\n\x1b[37mwith-a-long-name.txt\x1b[39m\n\n\x1b[1mAllow access to\x1b[0m\n\x1b[1mthis file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
 	staleDoYouWant := "Earlier: Do you want to run echo hi?\n\nChoose a profile:\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
 	clippedBye := "Earlier output: Requesting permission for: echo hi\n\nRequesting permission for:\n   echo bye\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	adjacentBye := "Requesting permission for:\n   echo hi\nRequesting permission for:\n   echo bye\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	clippedBlankLine := "Requesting permission for:\n   echo one\n\n   echo two\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	unrelatedQuestion := "Requesting permission for:\n   echo hi\n\nWhich profile should I use?\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
 
 	tests := []struct {
 		name        string
@@ -50,6 +53,30 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 			q:           agent.Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"},
 			capture:     clippedBye,
 			wantCommand: "echo bye",
+		},
+		{
+			name:        "adjacent permission blocks without blank line drop stale echo hi",
+			q:           agent.Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"},
+			capture:     adjacentBye,
+			wantCommand: "",
+		},
+		{
+			name:        "adjacent permission blocks without blank line keep active echo bye",
+			q:           agent.Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"},
+			capture:     adjacentBye,
+			wantCommand: "echo bye",
+		},
+		{
+			name:        "clipped command with internal blank line keeps full command",
+			q:           agent.Question{Tool: "Bash", Command: "echo one echo two", Description: "Run this command?"},
+			capture:     clippedBlankLine,
+			wantCommand: "echo one echo two",
+		},
+		{
+			name:        "earlier permission marker above unrelated question menu drops stale command",
+			q:           agent.Question{Tool: "Bash", Command: "echo hi", Description: "Which profile should I use?"},
+			capture:     unrelatedQuestion,
+			wantCommand: "",
 		},
 	}
 

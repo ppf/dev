@@ -159,6 +159,35 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"}); !q.Shows(clippedBye) {
 		t.Error("clipped dialog did not match its own command echo bye")
 	}
+	// Adjacent permission blocks without a blank line between them must still isolate the active echo bye dialog.
+	adjacentBye := "Requesting permission for:\n   echo hi\nRequesting permission for:\n   echo bye\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(adjacentBye) {
+		t.Error("adjacent clipped dialog inherited earlier command echo hi")
+	}
+	if q := (Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"}); !q.Shows(adjacentBye) {
+		t.Error("adjacent clipped dialog did not match its own command echo bye")
+	}
+	// Clipped command body containing an internal blank line still matches both lines and excludes earlier blocks.
+	clippedBlankLine := "Requesting permission for:\n   echo hi\nRequesting permission for:\n   echo one\n\n   echo two\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(clippedBlankLine) {
+		t.Error("clipped multi-line dialog inherited earlier command echo hi")
+	}
+	if q := (Question{Tool: "Bash", Command: "echo one echo two", Description: "Run this command?"}); !q.Shows(clippedBlankLine) {
+		t.Error("clipped multi-line dialog with blank line did not match both lines")
+	}
+	// Earlier permission marker above an unrelated question menu must not attach stale command metadata.
+	unrelatedQuestion := "Requesting permission for:\n   echo hi\n\nWhich profile should I use?\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Which profile should I use?"}); q.Shows(unrelatedQuestion) {
+		t.Error("earlier permission marker attached stale command to unrelated question menu")
+	}
+	// Adjacent clipped File access blocks without a blank line isolate only the active path.
+	adjacentFile := "Read:\n/tmp/old.txt\nRead:\n/tmp/new.txt\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/tmp/old.txt", Description: "Allow access to this file?"}); q.Shows(adjacentFile) {
+		t.Error("adjacent clipped file dialog inherited earlier old.txt")
+	}
+	if q := (Question{Tool: "Read", File: "/tmp/new.txt", Description: "Allow access to this file?"}); !q.Shows(adjacentFile) {
+		t.Error("adjacent clipped file dialog did not match its own new.txt")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway

@@ -165,10 +165,10 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	if title == "" || isAgyQuestionTitle(title) {
 		return "", "", "", false
 	}
-	// Top rule above the dialog body (stopping before any previous turn's prompt or tool line)
+	// Top rule above the dialog body (stopping before any previous turn or dialog)
 	ruleIdx := -1
 	for r := titleStart - 1; r >= 0 && r >= titleStart-agyDialogLines; r-- {
-		if strings.HasPrefix(plain[r], "> ") || strings.HasPrefix(plain[r], "● ") {
+		if isAgyDialogStop(plain[r]) {
 			break
 		}
 		if isRule(plain[r]) {
@@ -200,26 +200,9 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 			}
 		}
 		bodyLabel, what = parseAgyBody(header, body)
-	} else if strings.HasSuffix(title, "?") {
-		// Clipped dialog (header/rule scrolled offscreen): only bind the single contiguous paragraph
-		// immediately above the question title, and only if it starts with an explicit permission marker.
-		end := titleStart - 1
-		for end >= 0 && plain[end] == "" {
-			end--
-		}
-		start := end
-		for start >= 0 && plain[start] != "" && !isRule(plain[start]) && !strings.HasPrefix(plain[start], "> ") && !strings.HasPrefix(plain[start], "● ") {
-			start--
-		}
-		start++
-		if start <= end {
-			body := plain[start : end+1]
-			if (body[0] == "Requesting permission for:" && len(body) >= 2) ||
-				(isAgyBodyLabel(body[0]) && len(body) >= 2 && (strings.HasPrefix(body[1], "/") || strings.HasPrefix(body[1], "~/"))) {
-				bodyLabel, what = parseAgyBody("", body)
-				searchFrom = start - 1
-			}
-		}
+	} else if body, start, ok := clippedAgyBody(plain, titleStart, title); ok {
+		bodyLabel, what = parseAgyBody("", body)
+		searchFrom = start - 1
 	}
 	// Tool name from "● Tool(...)" above the dialog
 	for k := searchFrom; k >= 0 && k >= searchFrom-agyDialogLines && !strings.HasPrefix(plain[k], ">"); k-- {
@@ -313,6 +296,71 @@ func isAgyQuestionTitle(title string) bool {
 // isAgyBodyLabel reports a single-word label ending in ":" inside an agy permission dialog ("Read:", "Write:").
 func isAgyBodyLabel(l string) bool {
 	return len(l) > 1 && strings.HasSuffix(l, ":") && !strings.ContainsAny(l, " \t")
+}
+
+// isAgyDialogStop reports a line that stops an upward scan for the current dialog's rule or clipped body.
+func isAgyDialogStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿") ||
+		strings.HasPrefix(l, "esc to cancel") ||
+		strings.Contains(l, "↑/↓ Navigate")
+}
+
+func isAgyCommandTitle(title string) bool {
+	return strings.EqualFold(title, "Run this command?")
+}
+
+func isAgyFileTitle(title string) bool {
+	low := strings.ToLower(title)
+	return strings.HasPrefix(low, "allow access to ") && strings.HasSuffix(low, "?")
+}
+
+// clippedAgyBody extracts the body of a clipped agy permission dialog whose header and top rule scrolled
+// offscreen, binding only to the nearest explicit permission marker matching the active dialog's title.
+func clippedAgyBody(plain []string, titleStart int, title string) (body []string, start int, ok bool) {
+	end := titleStart - 1
+	for end >= 0 && plain[end] == "" {
+		end--
+	}
+	if end < 0 {
+		return nil, 0, false
+	}
+	lo := max(0, titleStart-agyDialogLines)
+	switch {
+	case isAgyCommandTitle(title):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "Requesting permission for:" {
+				for _, b := range plain[m : end+1] {
+					if b != "" {
+						body = append(body, b)
+					}
+				}
+				if len(body) >= 2 {
+					return body, m, true
+				}
+				return nil, 0, false
+			}
+			if isRule(l) || isAgyDialogStop(l) {
+				break
+			}
+		}
+	case isAgyFileTitle(title):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "" || isRule(l) || isAgyDialogStop(l) {
+				break
+			}
+			if isAgyBodyLabel(l) {
+				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+					return plain[m : end+1], m, true
+				}
+				return nil, 0, false
+			}
+		}
+	}
+	return nil, 0, false
 }
 
 // joinAgyBody joins wrapped body lines: without spaces for file paths (as in "File access"), with spaces otherwise.
