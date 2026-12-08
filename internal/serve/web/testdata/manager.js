@@ -44,9 +44,9 @@ const ctx = {
   },
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
-  matchMedia: () => ({ matches: false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
-  clear: undefined, reasons: [], posts: 0, lists: [],
+  clear: undefined, reasons: [], posts: 0, lists: [], sent: [], coarse: false,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
+  matchMedia: q => ({ matches: q === '(pointer: coarse)' ? ctx.coarse : false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
     if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
@@ -64,6 +64,7 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/send' && opts.method === 'POST') { ctx.sent.push(JSON.parse(opts.body)); return res(200, { ok: true, state: 'sent' }); }
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
   },
@@ -437,5 +438,34 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
   for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
+
+  // Composer Enter / Shift+Enter / IME / coarse-pointer behavior
+  const fireKey = async (opts) => {
+    let prevented = false;
+    els['msg-input'].on.keydown({ key: 'Enter', preventDefault() { prevented = true; }, ...opts });
+    await settle();
+    return prevented;
+  };
+  ctx.sent = [];
+  ctx.coarse = false;
+  els['send-btn'].disabled = false;
+  els['msg-input'].value = '  hello manager  ';
+  check('desktop Enter prevents default and sends', (await fireKey({})) === true && ctx.sent.length === 1 && ctx.sent[0].text === 'hello manager' && els['msg-input'].value === '');
+  els['msg-input'].value = '   ';
+  check('desktop Enter on empty prevents default and does not send', (await fireKey({})) === true && ctx.sent.length === 1);
+  els['msg-input'].value = 'blocked';
+  els['send-btn'].disabled = true;
+  check('desktop Enter while send disabled prevents default and does not send', (await fireKey({})) === true && ctx.sent.length === 1);
+  els['send-btn'].disabled = false;
+  check('Shift+Enter does not prevent default or send', (await fireKey({ shiftKey: true })) === false && ctx.sent.length === 1);
+  for (const mod of ['ctrlKey', 'altKey', 'metaKey']) {
+    check(mod + '+Enter does not prevent default or send', (await fireKey({ [mod]: true })) === false && ctx.sent.length === 1);
+  }
+  check('IME isComposing Enter does not prevent default or send', (await fireKey({ isComposing: true })) === false && ctx.sent.length === 1);
+  check('IME keyCode 229 Enter does not prevent default or send', (await fireKey({ keyCode: 229 })) === false && ctx.sent.length === 1);
+  ctx.coarse = true;
+  check('coarse pointer Enter does not prevent default or send', (await fireKey({})) === false && ctx.sent.length === 1);
+  ctx.coarse = false;
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

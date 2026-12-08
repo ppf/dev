@@ -1009,6 +1009,21 @@ function setSendBanner(msg) {
   b.textContent = msg || '';
 }
 
+function isCoarsePointer() {
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+}
+
+function onMsgInputKeydown(ev) {
+  if (ev.key !== 'Enter') return;
+  if (ev.isComposing || ev.keyCode === 229) return;
+  if (ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (isCoarsePointer()) return;
+  ev.preventDefault();
+  if (!byId('send-btn').disabled && byId('msg-input').value.trim()) {
+    sendMessage(ev);
+  }
+}
+
 async function sendMessage(ev) {
   ev?.preventDefault();
   if (ui.sending || clearing()) return;
@@ -1122,9 +1137,7 @@ byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
 byId('clear-btn').addEventListener('click', openClear);
-byId('msg-input').addEventListener('keydown', ev => {
-  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) sendMessage(ev);
-});
+byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
   byId('pair-card').hidden = !byId('pair-card').hidden;
