@@ -222,10 +222,11 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 	s.T("set-option", "-t", "=boss-other:", "@dev_started_by", "boss-trial")
 	above := ask(other, "other", "Tell above?")
 	for range 2 {
-		call("", "", "1", "", 0, relay("other", above, "Above words")...)
+		call("", "", "1", "", 0, relay("other", above, strings.Repeat("Long words ", 30))...)
 	}
-	heardAbove := call(trial, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working")
-	if n := strings.Count(heardAbove, "Above words") + told("boss-trial", "Above words"); n != 1 {
+	const aboveNote = `☑ answered: "Tell above?": Run`
+	heardAbove := strings.ReplaceAll(call(trial, "1", "", `{"hook_event_name":"UserPromptSubmit","prompt":"more"}`, 0, "state", "working"), `\"`, `"`)
+	if n := strings.Count(heardAbove, aboveNote) + told("boss-trial", aboveNote); n != 1 {
 		t.Fatalf("the boss above heard of the answer %d times: %s", n, heardAbove)
 	}
 

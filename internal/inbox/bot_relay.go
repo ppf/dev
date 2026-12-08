@@ -57,10 +57,15 @@ func (b Box) HasRelay(id string) (bool, error) {
 }
 
 func (s *state) hasRelay(id string) bool {
-	is := func(n Note) bool { return n.Key == relayKey(id) }
-	return slices.Contains(s.Relayed, id) || slices.ContainsFunc(s.Notes, is) ||
-		s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+	return slices.Contains(s.Relayed, id) || s.holdsNote(func(n Note) bool { return n.Key == relayKey(id) })
 }
+
+func (s *state) holdsNote(is func(Note) bool) bool {
+	return slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+}
+
+// isRelay reports a note of DeliverRelays: its list drops it once it is here, so the inbox is synced while it holds one.
+func isRelay(n Note) bool { return strings.HasPrefix(n.Key, relayKey("")) }
 
 // recoverRelays is DeliverRelays for the boss's own list on the server at socket; none for the manager.
 func (b Boss) recoverRelays(socket string, now time.Time) error {

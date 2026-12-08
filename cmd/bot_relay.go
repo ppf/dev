@@ -110,6 +110,11 @@ func runBotRelay(cmd *cobra.Command, project string, in todo.Relay) error {
 			}
 		}
 	case r.Waits && !closed:
+		if r.Item.ID != 0 {
+			// Without the quote: a long one would cut off the answer
+			note := inbox.Answer(r.Item.ID, r.Item.Text, r.Item.Answer)
+			tellAbove(c, tmux.SessionTarget(list.Boss()), r.Item, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev bot: "+s) })
+		}
 		queueErr := liveErr
 		if queueErr == nil {
 			queueErr = live.DeliverRelays(list, now)
@@ -119,10 +124,6 @@ func runBotRelay(cmd *cobra.Command, project string, in todo.Relay) error {
 		}
 		if deliveryErr := inbox.Deliver(c, control.RealClock, live); deliveryErr != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), "OpenBot inbox delivery:", deliveryErr)
-		}
-		if r.Item.ID != 0 {
-			note := inbox.AnswerBot(r.Item.ID, r.Item.Text, r.Item.Answer, in.Quote)
-			tellAbove(c, tmux.SessionTarget(live.Name), r.Item, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev bot: "+s) })
 		}
 	}
 	if err != nil {

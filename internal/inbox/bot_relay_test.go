@@ -270,6 +270,27 @@ func TestOpenBotRelayUncertainCommit(t *testing.T) {
 	}
 }
 
+// The inbox is synced while it holds a relayed answer, and not for good after.
+func TestOpenBotRelaySyncsItsInbox(t *testing.T) {
+	r := newRelayTest(t)
+	_, _, err := r.relay(r.list, r.ask(r.list, "Synced inbox?"))
+	mustBotTest(t, err)
+	mustBotTest(t, r.boss.DeliverRelays(r.list, r.now))
+	s, err := r.boss.Box.read()
+	mustBotTest(t, err)
+	if !s.holdsNote(isRelay) {
+		t.Fatalf("the relayed note doesn't count: %+v", s.Notes)
+	}
+	s.Notes, s.InFlight = nil, &flight{Notes: s.Notes}
+	if !s.holdsNote(isRelay) {
+		t.Fatal("the relayed note in flight doesn't count")
+	}
+	s.InFlight = nil
+	if s.holdsNote(isRelay) || len(s.Relayed) != 1 {
+		t.Fatal("a delivered relay still counts, or is forgotten")
+	}
+}
+
 func TestOpenBotRelayAgainAfterReopen(t *testing.T) {
 	r := newRelayTest(t)
 	in := r.ask(r.list, "Twice?")
