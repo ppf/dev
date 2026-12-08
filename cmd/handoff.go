@@ -286,11 +286,11 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		}
 	case g.pick != nil:
 		if err := g.box.Unclaim(*g.pick, -1); err != nil {
-			return fmt.Errorf("not sent, and the user's pick couldn't be given back: ask them again: %w", err)
+			return fmt.Errorf("not sent, and the user's pick couldn't be given back: %s: %w", inbox.PutUpCard, err)
 		}
 	case g.typed != nil:
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
-			return fmt.Errorf("not sent, and the user's message couldn't be given back: ask them again: %w", err)
+			return fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err)
 		}
 	}
 	return nil
@@ -457,10 +457,10 @@ func (g *handOn) reached(err error) error {
 		return err
 	case g.reserved:
 		return fmt.Errorf("%w (the text reached %s's pane: recorded, a resend within %s is refused: read the pane with dev agent read %s; text left in its input box gets Enter there, never a resend)", err, g.h.Boss, inbox.Span(inbox.ResendWindow), g.h.Boss)
-	case g.pick == nil && g.typed == nil:
+	case g.pick == nil && g.typed == nil && g.approvalID == "":
 		return err
 	}
-	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's pick, go, command or screenshot is used; read the pane)", err, g.h.Boss)
+	return fmt.Errorf("%w (the brief reached %s's pane: recorded in dev agent handoffs, the user's approval, pick, go, command or screenshot is used; read the pane)", err, g.h.Boss)
 }
 
 func newAgentHandoffsCmd() *cobra.Command {
@@ -511,6 +511,8 @@ func printHandoffs(out io.Writer, hs []inbox.Handoff) {
 		switch {
 		case h.Kind == inbox.Command:
 			words = fmt.Sprintf(" (command: %q)", h.Go)
+		case strings.HasPrefix(h.Go, "approval:"):
+			words = " (" + h.Go + ")"
 		case h.Go != "":
 			words = fmt.Sprintf(" (go: %q)", h.Go)
 		}

@@ -17,14 +17,45 @@ const LeaveOpen = "Leave it open"
 // itemQuestion matches an item's question in the manager's dialog: its first line "<project> #<n>: <item text>".
 var itemQuestion = regexp.MustCompile(`^\S+ #\d+: `)
 
-// compactOwed is owedLines of the coordinator in pane, "" for none.
+// compactOwed is owedLines of the coordinator in pane, with the manager's owedApprovals, "" for none.
 func compactOwed(c *tmux.Client, pane string, now time.Time) (string, error) {
 	b, ok, err := Coordinator(c, pane)
 	if !ok || err != nil {
 		return "", err
 	}
-	return owedLines(b.Box, now)
+	owed, err := owedLines(b.Box, now)
+	if b.Name != Manager {
+		return owed, err
+	}
+	lines, aerr := owedApprovals(c, now)
+	if owed == "" && lines != "" {
+		owed = owedHead
+	}
+	return owed + lines, errors.Join(err, aerr)
 }
+
+// owedApprovals is a line, each after a newline, for every brief the user approved on a hand-on card that wasn't sent yet.
+func owedApprovals(c *tmux.Client, now time.Time) (string, error) {
+	socket, err := Socket(c)
+	if err != nil {
+		return "", err
+	}
+	store, err := OpenHandoffs(socket)
+	if err != nil {
+		return "", err
+	}
+	all, err := store.readApprovals()
+	var lines strings.Builder
+	for _, a := range all {
+		if a.ConsumedAt == 0 && now.Unix() < a.ExpiresAt {
+			fmt.Fprintf(&lines, "\n- The user approved handing %q on to %s (card #%d), not sent on that approval yet: unless that work already went or they withdrew it, send its brief file unchanged with --kind work --approval %s.", FirstLine(a.Brief), a.TargetBoss, a.AskID, a.ID)
+		}
+	}
+	return lines.String(), err
+}
+
+// owedHead starts what a coordinator still owes after a compaction.
+const owedHead = "[dev] Owed from before the compaction:"
 
 // owedLines is what the coordinator of inbox b still owes that a compaction's summary may lose, one line each: the user's
 // pick not yet relayed on an item or a hand-on question (each question of several on its own), with what they typed
@@ -60,7 +91,7 @@ func owedLines(b Box, now time.Time) (string, error) {
 	if len(lines) == 0 {
 		return "", err
 	}
-	return "[dev] Owed from before the compaction:\n" + strings.Join(lines, "\n"), err
+	return owedHead + "\n" + strings.Join(lines, "\n"), err
 }
 
 // owedPick is the line for a, one question of the user's pick, when it is owed: unspent, answered, on an item (other

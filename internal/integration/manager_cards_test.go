@@ -610,6 +610,13 @@ func TestHandOnCardFromFile(t *testing.T) {
 		_, stderr, err := r.dev("manager", handOnBrief+"\n", "agent", "prompt", "boss-dev", "--kind", "work", "--approval", id)
 		return stderr, err
 	}
+	owed := func() bool {
+		out, _, _ := r.dev("manager", `{"hook_event_name":"SessionStart","source":"compact","session_id":"c1"}`, "state", "idle")
+		return strings.Contains(out, "on to boss-dev (card #1), not sent on that approval yet") && strings.Contains(out, "--approval "+id)
+	}
+	if !owed() {
+		t.Error("❌ a compaction loses the approval not sent yet")
+	}
 	if stderr, err := send(); err != nil {
 		t.Fatalf("❌ the approved brief: %v %s", err, stderr)
 	}
@@ -617,6 +624,12 @@ func TestHandOnCardFromFile(t *testing.T) {
 		data, _ := os.ReadFile(filepath.Join(r.tmp, "boss-dev.log"))
 		return strings.Contains(string(data), "Only the modules.")
 	})
+	if owed() {
+		t.Error("❌ still owed once sent")
+	}
+	if out := r.must("", "agent", "handoffs"); !strings.Contains(out, "(approval:"+id+")") {
+		t.Errorf("❌ the send isn't listed by its approval: %s", out)
+	}
 	if stderr, err := send(); err == nil || !strings.Contains(stderr, "already used") {
 		t.Errorf("❌ sent twice on one approval: %v %q", err, stderr)
 	}

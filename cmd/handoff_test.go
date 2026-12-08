@@ -222,6 +222,9 @@ func TestReservedSend(t *testing.T) {
 	if err := g.reached(errors.New("Enter not pressed")); !strings.Contains(err.Error(), "a resend within "+inbox.Span(inbox.ResendWindow)+" is refused: read the pane with dev agent read boss-a") {
 		t.Errorf("reached = %v", err)
 	}
+	if err := (&handOn{h: g.h, approvalID: "a1"}).reached(failed); !strings.Contains(err.Error(), "the brief reached boss-a's pane") {
+		t.Errorf("reached on an approval = %v", err)
+	}
 	if err := store.Drop(g.h); err != nil {
 		t.Fatal(err)
 	}
