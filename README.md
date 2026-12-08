@@ -442,6 +442,21 @@ For a phone, run `dev serve` by hand (beside the autostarted one: each `dev serv
 - While it runs you can't write to the manager from the page, change its list or answer dev's offer (the clear's end settles it), nor, until the new conversation started, answer another ask or change a closed boss's item: it would stop the clear, or the handoff or proof would miss it.
 - `GET /v1/manager/clear` is the reasons and the context share, `POST /v1/manager/clear` starts it; its status is `clear` in `/v1/manager/state`.
 
+### Test mode (web checks without pairing)
+
+`dev serve --test` runs an isolated test server for checking `/` and `/manager` in a browser without pairing: loopback only (random port by default, never port `8417`), fresh scratch directory for state/config/home, its own private tmux server with stand-in `manager` and `boss-test` sessions (`@dev_notify off`, no real Claude/Codex/`agy`, no notifications, no self-reload, not recorded for `dev serve pair`, the sidebar or `dev boss`). Cross-origin requests stay refused, and the page shows a `TEST SERVER` banner.
+
+```bash
+# Start (prints the loopback URL and the exact env prefix for dev todo)
+dev serve --test
+
+# Add test cards using the printed env: line
+env TMUX=... TMUX_PANE= TMUX_TMPDIR= XDG_STATE_HOME=... XDG_CONFIG_HOME=... HOME=... DEV_PROOF=1 \
+  dev todo --boss boss-test ask "Ship now?" --option "Ship (Recommended)" --option "Hold"
+
+# Stop with Ctrl-C or SIGTERM: ends only its private tmux server and removes only its scratch directory
+```
+
 ### Not covered: a program that means it
 
 No ready command or flag of dev answers, starts, reopens, overrules or ticks as you from an agent's session, and no board takes a request without a paired device. That stops an agent's slip. Everything on this Mac runs as your user, so it does not stop a program that sets out to act as you. Such a program can:
