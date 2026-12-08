@@ -3,11 +3,15 @@ package inbox
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -25,6 +29,7 @@ type agyBossEvent struct {
 	Invocation   *int            `json:"invocationNum"`
 	Prompt       string          `json:"lastUserInput"`
 	Conversation string          `json:"conversationId"`
+	Transcript   string          `json:"transcriptPath"`
 	Err          json.RawMessage `json:"error"`
 	Termination  string          `json:"terminationReason"`
 }
@@ -64,13 +69,19 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 	firstInv := e.Invocation != nil && *e.Invocation == 0
 
 	if e.Conversation != "" {
+		compactions, cerr := agyCompactions(e.Transcript)
+		if cerr != nil {
+			errs = append(errs, cerr)
+		}
 		meta, merr := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyInit+"}\t#{"+OptAgyPrompt+"}")
 		if merr != nil {
 			errs = append(errs, merr)
 		} else {
 			initID, promptPath, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\t")
-			if initID != e.Conversation {
-				resumedInit := initID == agyResumedPrefix+e.Conversation
+			prevConv, seenCompactions, resumedPrefix := parseAgyInit(initID)
+			resumedInit := resumedPrefix && prevConv == e.Conversation
+			compacted := !resumedPrefix && prevConv == e.Conversation && compactions > seenCompactions
+			if prevConv != e.Conversation || resumedInit || compacted {
 				var promptErr error
 				if !resumedInit && promptPath != "" {
 					if rules, rerr := os.ReadFile(promptPath); rerr != nil {
@@ -79,8 +90,18 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 						parts = append(parts, s)
 					}
 				}
+				if b.Name == Manager && !resumedInit {
+					if extra, merr := readManagerClaudeMD(compacted); merr != nil {
+						promptErr = errors.Join(promptErr, merr)
+					} else if extra != "" {
+						parts = append(parts, extra)
+					}
+				}
 				source := "startup"
-				if initID != "" {
+				switch {
+				case compacted:
+					source = "compact"
+				case initID != "":
 					source = "resume"
 				}
 				if rawStart, serr := startListFor(c, pane, source, e.Conversation, agent.Agy, !resumedInit, hint); serr != nil {
@@ -93,7 +114,7 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 				}
 				if promptErr != nil {
 					errs = append(errs, promptErr)
-				} else if _, uerr := c.Run("set-option", "-p", "-t", pane, OptAgyInit, e.Conversation); uerr != nil {
+				} else if _, uerr := c.Run("set-option", "-p", "-t", pane, OptAgyInit, formatAgyInit(e.Conversation, compactions)); uerr != nil {
 					// Mark initialized even on soft startListFor errors so subsequent invocations do not repeat startup.
 					errs = append(errs, uerr)
 				}
@@ -215,6 +236,73 @@ func extractStartContext(raw string) string {
 		return raw
 	}
 	return out.HookSpecificOutput.AdditionalContext
+}
+
+func parseAgyInit(raw string) (conv string, compactions int, resumed bool) {
+	raw = strings.TrimSpace(raw)
+	if rest, ok := strings.CutPrefix(raw, agyResumedPrefix); ok {
+		resumed = true
+		raw = rest
+	}
+	id, count, _ := strings.Cut(raw, " ")
+	n, _ := strconv.Atoi(count)
+	return id, n, resumed
+}
+
+func formatAgyInit(conv string, compactions int) string {
+	if compactions <= 0 {
+		return conv
+	}
+	return conv + " " + strconv.Itoa(compactions)
+}
+
+// readManagerClaudeMD reads ~/.config/dev/manager/CLAUDE.md verbatim from the single source on disk.
+// On initial startup (compacted == false), if AGENTS.md in ManagerDir already resolves to the exact same file,
+// it skips duplication because agy natively loads workspace AGENTS.md.
+func readManagerClaudeMD(compacted bool) (string, error) {
+	dir, err := config.ManagerDir()
+	if err != nil {
+		return "", err
+	}
+	claudePath := filepath.Join(dir, "CLAUDE.md")
+	data, err := os.ReadFile(claudePath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(string(data))
+	if text == "" {
+		return "", nil
+	}
+	if !compacted {
+		agentsPath := filepath.Join(dir, "AGENTS.md")
+		if ra, ea := filepath.EvalSymlinks(agentsPath); ea == nil {
+			if rc, ec := filepath.EvalSymlinks(claudePath); ec == nil && ra == rc {
+				return "", nil
+			}
+		}
+	}
+	return "[dev] Manager rules from " + claudePath + ":\n" + text, nil
+}
+
+// IsAgyManagerPane reports whether pane belongs to an agy-backed manager session.
+func IsAgyManagerPane(c *tmux.Client, pane string) bool {
+	if pane == "" {
+		return false
+	}
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}")
+	if err != nil {
+		return false
+	}
+	parts := strings.Split(strings.TrimSuffix(out, "\n"), "\t")
+	if len(parts) < 3 || strings.TrimSpace(parts[0]) != Manager {
+		return false
+	}
+	bossAgent := strings.TrimSpace(parts[1])
+	cmd := strings.TrimSpace(parts[2])
+	return bossAgent == agent.Agy || agent.AgyCommand(cmd) || os.Getenv(agent.MarkerEnv) == agent.Agy
 }
 
 func agyAborted(rawErr json.RawMessage, termination string) bool {

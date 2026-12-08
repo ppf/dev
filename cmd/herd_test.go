@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ppf/dev/internal/tmux"
@@ -33,5 +34,40 @@ func TestBossProject(t *testing.T) {
 	}
 	if _, _, err := execute(t, "", "boss", "nope"); err == nil || err.Error() != "project nope not found" {
 		t.Errorf("boss nope: err = %v, want project nope not found", err)
+	}
+}
+
+func TestBossManagerAgentFlags(t *testing.T) {
+	withConfig(t, projectsTOML)
+	orig := hasTerminal
+	t.Cleanup(func() { hasTerminal = orig })
+	hasTerminal = func() bool { return false }
+
+	if help := newHerdCmd().Long; strings.Contains(help, "the manager runs on Claude only") {
+		t.Errorf("boss --help still claims manager runs on Claude only")
+	}
+
+	if _, _, err := execute(t, "", "boss", "--agent", "codex"); err == nil || !strings.Contains(err.Error(), "the manager runs on Claude or agy") {
+		t.Errorf("boss --agent codex: err = %v, want Claude-or-agy refusal", err)
+	}
+
+	// Without agy hooks, --agent agy is refused before starting tmux.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, _, err := execute(t, "", "boss", "--agent", "agy"); err == nil || !strings.Contains(err.Error(), "PreInvocation and Stop") {
+		t.Errorf("boss --agent agy without hooks: err = %v, want hook refusal", err)
+	}
+
+	// With agy hooks configured, --agent agy reaches tmux cleanly.
+	hooksDir := filepath.Join(home, ".gemini", "config")
+	if err := os.MkdirAll(hooksDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooksJSON := `{"dev":{"PreInvocation":[{"command":"dev state --agy working"}],"Stop":[{"command":"dev state --agy idle"}]}}`
+	if err := os.WriteFile(filepath.Join(hooksDir, "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := execute(t, "", "boss", "--agent", "agy"); !errors.Is(err, tmux.ErrNoSocket) {
+		t.Errorf("boss --agent agy with hooks: err = %v, want ErrNoSocket", err)
 	}
 }

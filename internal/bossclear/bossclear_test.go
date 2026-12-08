@@ -29,6 +29,7 @@ func TestCheck(t *testing.T) {
 		{"idle boss, idle worker", nil, []Pane{idleWorker}, false, ""},
 		{"boss resting at Claude's idle reminder", func(b *Boss) { b.State, b.WaitingFor = agent.Waiting, agent.IdlePrompt }, nil, false, ""},
 		{"not a boss", func(b *Boss) { b.IsBoss = false }, nil, false, "boss-app isn't a boss (dev boss)"},
+		{"agy boss refused", func(b *Boss) { b.Agent = "Agy" }, nil, true, "dev agent clear only supports Claude bosses"},
 		{"no session recorded", func(b *Boss) { b.Conversation = "" }, nil, false, "hook records no session"},
 		{"boss working", func(b *Boss) { b.State = agent.Working }, nil, false, "not cleared: is working"},
 		{"boss without hook state", func(b *Boss) { b.State = "" }, nil, false, "has no hook state, so it may be working"},

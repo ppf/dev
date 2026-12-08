@@ -126,6 +126,16 @@ func gateHandOnWithApproval(c *tmux.Client, kind, words, command, approvalID, bo
 		return g, nil
 	}
 	if words != "" || command != "" || screenshot {
+		if inbox.IsAgyManagerPane(c, pane) {
+			flag := "--go"
+			switch {
+			case command != "":
+				flag = "--command"
+			case screenshot:
+				flag = "--screenshot"
+			}
+			return nil, fmt.Errorf("%s: unavailable on agy (Claude transcript provenance doesn't apply): %s and use --approval <id>", flag, inbox.PutUpCard)
+		}
 		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}")
 		if err != nil {
 			return nil, err
