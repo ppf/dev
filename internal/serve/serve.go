@@ -482,13 +482,13 @@ func (cfg Config) managerSetPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		RequireCards bool `json:"require_cards"`
+		RequireCards *bool `json:"require_cards"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.RequireCards == nil {
 		writeError(w, http.StatusBadRequest, `send {"require_cards":true|false}`)
 		return
 	}
-	pol, err := cfg.ManagerSetPolicy(req.RequireCards, pairedDevice(r))
+	pol, err := cfg.ManagerSetPolicy(*req.RequireCards, pairedDevice(r))
 	if err != nil {
 		var ref Refused
 		if errorAsRefused(err, &ref) {

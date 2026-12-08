@@ -841,6 +841,21 @@ func (b Box) Add(n Note, now time.Time) (added bool, err error) {
 	return added, err
 }
 
+// RemoveNote removes any still-pending note with Key == key from the inbox before delivery.
+// removed is true only when at least one pending note was removed; already-delivered or in-flight notes are untouched.
+func (b Box) RemoveNote(key string) (removed bool, err error) {
+	if strings.TrimSpace(key) == "" {
+		return false, nil
+	}
+	err = b.update(func(s *state) error {
+		n := len(s.Notes)
+		s.Notes = slices.DeleteFunc(s.Notes, func(q Note) bool { return q.Key == key })
+		removed = len(s.Notes) < n
+		return nil
+	})
+	return removed, err
+}
+
 // health is worker's entry, added when missing.
 func (s *state) health(worker string) *health {
 	h, ok := s.Workers[worker]

@@ -47,10 +47,10 @@ type handOn struct {
 	approvalID      string        // or non-blocking HandOn approval id claimed for it
 	reserved        bool          // h is recorded already, by reserve
 	screenshotBrief string
-	pageSocket      string // socket for rolling back ClaimedUUID on failed delivery
+	pageSocket      string // socket for rolling back page claimKey on failed delivery
 	pageMsgID       string // authenticated /manager client_msg_id bound to this send
 	pageBaseUUID    string // transcript UUID bound to pageMsgID
-	claimedPage     bool   // true iff this gate call transitioned pageMsgID ClaimedUUID from "" to pageBaseUUID
+	pageClaimKey    string // per-send claim key (baseUUID for --go, baseUUID+" "+boss for --command)
 }
 
 // gateHandOn applies the manager's hand-on gate without an approval ID or screenshot.
@@ -163,6 +163,17 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
 			return nil, fmt.Errorf("%s: manager runs on %s whose transcript provenance cannot be verified like Claude's yet: %s and use --approval <id>", flagName, nonClaude, inbox.PutUpCard)
 		}
+		// Hard dev-enforced auto-fallback / manual policy check: when RequireCards is active, ALL no-card work sends
+		// (--go, --command, and --screenshot) require an explicit hand-on approval card (--approval <id>).
+		if policy, _, perr := store.EffectivePolicy(time.Now()); perr != nil {
+			return nil, perr
+		} else if policy.RequireCards {
+			reason := policy.Reason
+			if reason == "" {
+				reason = "hand-on cards required"
+			}
+			return nil, fmt.Errorf("%s: selective card-skipping is disabled (%s): %s and use --approval <id>", flagName, reason, inbox.PutUpCard)
+		}
 		if screenshot {
 			shot, pics, err := inbox.LatestScreenshot(transcript, socket, convID)
 			if err != nil {
@@ -188,26 +199,31 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		if command != "" {
 			latest, recorded, flag, words = inbox.LatestCommand, inbox.Command, "--command", command
 		}
-		// Hard dev-enforced auto-fallback / manual policy check: when RequireCards is active, all work requires --approval.
-		if policy, perr := store.Policy(); perr != nil {
-			return nil, perr
-		} else if policy.RequireCards {
-			reason := policy.Reason
-			if reason == "" {
-				reason = "hand-on cards required"
-			}
-			return nil, fmt.Errorf("%s: selective card-skipping is disabled (%s): %s and use --approval <id>", flag, reason, inbox.PutUpCard)
-		}
 		typed, err := latest(transcript, words)
 		if err != nil {
 			return nil, err
 		}
 		baseUUID := typed.UUID
-		// Resolve /manager page provenance: authenticated page sends (paired device + manager scope + exact text +
-		// non-picture + non-uncertain + not replayed) pass with Source="page"; unauthenticated/changed/picture/replayed
-		// page sends stay refused.
+		// A command may name several bosses ("continue all work"): spent once per boss, a go once.
+		claimKey := baseUUID
+		if command != "" {
+			claimKey = baseUUID + " " + boss
+		}
+		// Resolve /manager page provenance: authenticated page sends (paired device + manager scope + exact canonical
+		// text + non-picture + non-uncertain + offset/UUID bound + not replayed) pass with Source="page"; unverified,
+		// changed, captioned/uncaptioned web pictures, or replayed page sends fail closed and never fall through.
 		if typed.Source != inbox.SourceSuggestion {
-			rec, claimedNow, perr := inbox.ClaimPageUserSend(socket, convID, typed.RawText, typed.Text, baseUUID, typed.At)
+			rec, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
+				ConversationID:  convID,
+				RawText:         typed.RawText,
+				CleanedText:     typed.Text,
+				BaseUUID:        baseUUID,
+				ClaimKey:        claimKey,
+				MsgAt:           typed.At,
+				HasImage:        typed.HasImage,
+				Offset:          typed.Offset,
+				PrevHumanOffset: typed.PrevHumanOffset,
+			})
 			if perr != nil {
 				return nil, fmt.Errorf("%s: %w: %s and use --approval <id>", flag, perr, inbox.PutUpCard)
 			}
@@ -218,16 +234,13 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 				g.pageSocket = socket
 				g.pageMsgID = rec.ClientMsgID
 				g.pageBaseUUID = baseUUID
-				g.claimedPage = claimedNow
+				g.pageClaimKey = claimKey
 			}
 		}
-		// A command may name several bosses ("continue all work"): spent once per boss, a go once
-		if command != "" {
-			typed.UUID += " " + boss
-		}
+		typed.UUID = claimKey
 		if err := self.Box.ClaimGo(typed); err != nil {
-			if g.claimedPage {
-				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID)
+			if g.pageMsgID != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimKey)
 			}
 			return nil, fmt.Errorf("%s: %w", flag, err)
 		}
@@ -238,6 +251,7 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		g.h.MsgUUID = baseUUID
 		g.h.PageMsgID = typed.PageMsgID
 		g.h.Why = strings.TrimSpace(why)
+		captureBossAssignment(c, boss, &g.h)
 		return g, nil
 	}
 	// The latest pick, typed messages since or not; no pick yet: the latest typed message, which handOnPick refuses
@@ -262,6 +276,33 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 	}
 	g.pick = p
 	return g, nil
+}
+
+// captureBossAssignment records the target boss's baseline prompt count, conversation ID, and pre-existing child
+// workers before a no-card handoff goes out so /stop only interrupts confirmed work started by this handoff.
+func captureBossAssignment(c *tmux.Client, boss string, h *inbox.Handoff) {
+	if c == nil || boss == "" || h == nil {
+		return
+	}
+	bossAgent, err := control.Resolve(c, boss)
+	if err != nil {
+		return
+	}
+	if st, serr := control.ReadStatus(c, bossAgent.Pane); serr == nil {
+		if n, perr := strconv.Atoi(strings.TrimSpace(st.Prompts)); perr == nil {
+			h.BossPrompts = &n
+		}
+		h.BossConv = strings.TrimSpace(st.Session)
+	}
+	if agents, lerr := control.List(c); lerr == nil {
+		if kids, kerr := control.StartedBy(c, agents, bossAgent.Pane); kerr == nil {
+			for _, w := range kids {
+				if w.Pane != bossAgent.Pane && w.Session != "" {
+					h.ExistingWorkers = append(h.ExistingWorkers, w.Session)
+				}
+			}
+		}
+	}
 }
 
 // nonClaudeManagerKind reports "agy" or "codex" when the manager pane runs a non-Claude agent whose transcript
@@ -373,8 +414,8 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
 			uerr = fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err)
 		}
-		if g.claimedPage {
-			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID); perr != nil {
+		if g.pageMsgID != "" {
+			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimKey); perr != nil {
 				uerr = errors.Join(uerr, fmt.Errorf("not sent, and the /manager message record couldn't be released: %w", perr))
 			}
 		}
@@ -606,7 +647,7 @@ page_msg_id?, why?, sum?, session?, pending?, false_start?, stopped_at?, stopped
 			if asJSON {
 				return printJSON(cmd.OutOrStdout(), hs)
 			}
-			policy, _ := store.Policy()
+			policy, _, _ := store.EffectivePolicy(time.Now())
 			printHandoffsWithPolicy(cmd.OutOrStdout(), hs, policy)
 			return nil
 		},

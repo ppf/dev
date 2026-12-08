@@ -1093,6 +1093,12 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 			t.Errorf("%s manager scope = %d, want 200", ep.path, code)
 		}
 	}
+	// Should-Fix 2: missing or null require_cards must return 400 Bad Request, never default to false!
+	for _, badBody := range []string{`{}`, `{"require_cards":null}`} {
+		if code := postMgr("/v1/manager/handoffs/policy", mgrTok, "1", badBody); code != http.StatusBadRequest {
+			t.Errorf("/v1/manager/handoffs/policy with %s = %d, want 400", badBody, code)
+		}
+	}
 
 	_, dlgTok := pairWithScopes(t, srvLoop, "dev-dlg", []string{serve.ScopeDialogs})
 	if code := getWith(t, srvLoop, "/v1/board", dlgTok, nil); code != http.StatusForbidden {
@@ -1361,6 +1367,10 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h2, err := store.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", Line: "second task", Go: "second", Source: inbox.SourcePage, At: clk.Now().Add(time.Second).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, msg := range []string{"stop", "anuluj", "cofnij", "Don't stop the build", "Nie anuluj zadania"} {
 		beforeCalls := calls
 		if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-safe-"+string(rune('a'+i)), msg, dev); err != nil {
@@ -1371,17 +1381,30 @@ func TestPageManagerSendSafety(t *testing.T) {
 		}
 	}
 	hs, _ := store.RecentNoCard(5)
-	if len(hs) != 1 || hs[0].FalseStart {
+	if len(hs) != 2 || hs[0].FalseStart || hs[1].FalseStart {
 		t.Fatalf("ordinary sentences stopped handoff: %+v", hs)
 	}
+	// Blocker 4: bare "/stop" retried with the SAME client_msg_id must stop ONLY h2 (latest) and NEVER touch h1!
 	beforeCalls := calls
-	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, dev)
+	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
 	if err != nil || stopRes.State != "stopped" || calls != beforeCalls {
-		t.Fatalf("/stop via /manager send = %+v, %v, calls=%d (before %d)", stopRes, err, calls, beforeCalls)
+		t.Fatalf("bare /stop via /manager send = %+v, %v, calls=%d (before %d)", stopRes, err, calls, beforeCalls)
+	}
+	stopRetry, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
+	if err != nil || stopRetry.State != "stopped" || calls != beforeCalls {
+		t.Fatalf("retried bare /stop via /manager send = %+v, %v", stopRetry, err)
 	}
 	hs, _ = store.RecentNoCard(5)
-	if len(hs) != 1 || !hs[0].FalseStart {
-		t.Fatalf("handoff not marked false_start after /stop: %+v", hs)
+	if len(hs) != 2 || hs[0].ID != h2.ID || !hs[0].FalseStart || hs[1].ID != h.ID || hs[1].FalseStart {
+		t.Fatalf("retried bare /stop must stop only %s and leave %s active: %+v", h2.ID, h.ID, hs)
+	}
+	stopRes1, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, dev)
+	if err != nil || stopRes1.State != "stopped" || calls != beforeCalls {
+		t.Fatalf("/stop %s via /manager send = %+v, %v", h.ID, stopRes1, err)
+	}
+	hs, _ = store.RecentNoCard(5)
+	if len(hs) != 2 || !hs[0].FalseStart || !hs[1].FalseStart {
+		t.Fatalf("explicit /stop %s did not mark false_start: %+v", h.ID, hs)
 	}
 
 	// Offline manager returns 404.

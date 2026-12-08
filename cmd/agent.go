@@ -309,6 +309,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err != nil {
 				return err
 			}
+			if g != nil {
+				g.h.Delivery = "prompt"
+			}
 			if noBrief {
 				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
 			}

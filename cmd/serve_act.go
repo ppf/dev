@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -201,8 +203,11 @@ func pageManagerSendWith(
 		if err != nil {
 			return serve.ManagerSendResult{}, err
 		}
-		res, err := inbox.StopHandoff(c, socket, stopID, "/stop", clk.Now())
+		res, err := inbox.StopHandoffWithRequestID(c, socket, clientMsgID, stopID, "/stop", clk.Now())
 		if err != nil {
+			if errors.Is(err, inbox.ErrStopDelivery) {
+				return serve.ManagerSendResult{}, err
+			}
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 		}
 		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: "stopped", Via: todo.ViaPage, Message: res.Message}, nil
@@ -230,14 +235,27 @@ func pageManagerSendWith(
 	if err != nil {
 		return serve.ManagerSendResult{}, err
 	}
-	convRaw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}")
+	paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
+	convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
 	convID := strings.TrimSpace(convRaw)
+	transcriptPath := strings.TrimSpace(transcriptRaw)
 
 	// Device provenance: POST /v1/manager/send is guarded by ScopeManager, so a paired device with a non-empty PairID
 	// gets ManagerScope=true; legacy sessions without PairID stay refused for no-card hand-on.
+	// BeforeOffset records the transcript byte offset right before delivery so the gate binds this web send to the
+	// resulting transcript row independently of text (even when Claude rewrites a pasted picture path into an image block).
 	var pageDev inbox.PageDevice
 	if device != nil && strings.TrimSpace(device.ID) != "" {
 		pageDev = inbox.PageDevice{ID: device.ID, Label: device.Label, ManagerScope: true}
+	}
+	if transcriptPath != "" {
+		if info, serr := os.Stat(transcriptPath); serr == nil {
+			off := info.Size()
+			pageDev.BeforeOffset = &off
+		} else if errors.Is(serr, fs.ErrNotExist) {
+			zero := int64(0)
+			pageDev.BeforeOffset = &zero
+		}
 	}
 	rec, created, err := inbox.BeginUserSendWithDevice(socket, clientMsgID, convID, text, todo.ViaPage, pageDev, clk.Now())
 	if err != nil {
@@ -308,6 +326,9 @@ func pageManagerStopHandoffWith(c *tmux.Client, nowFn func() time.Time, id strin
 	now := nowFn()
 	res, err := inbox.StopHandoff(c, socket, id, "page", now)
 	if err != nil {
+		if errors.Is(err, inbox.ErrStopDelivery) {
+			return serve.ManagerStopResult{}, err
+		}
 		return serve.ManagerStopResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 	}
 	store, err := inbox.OpenHandoffs(socket)
@@ -316,14 +337,16 @@ func pageManagerStopHandoffWith(c *tmux.Client, nowFn func() time.Time, id strin
 	}
 	stats, _ := store.Stats(now)
 	return serve.ManagerStopResult{
-		OK:             true,
-		ID:             res.Handoff.ID,
-		Boss:           res.Handoff.Boss,
-		AlreadyStopped: res.AlreadyStopped,
-		Interrupted:    res.Interrupted,
-		AutoFallback:   res.AutoFallback,
-		Policy:         toServePolicy(stats),
-		Message:        res.Message,
+		OK:              true,
+		ID:              res.Handoff.ID,
+		Boss:            res.Handoff.Boss,
+		AlreadyStopped:  res.AlreadyStopped,
+		CancelState:     res.CancelState,
+		CancelledQueued: res.CancelledQueued,
+		Interrupted:     res.Interrupted,
+		AutoFallback:    res.AutoFallback,
+		Policy:          toServePolicy(stats),
+		Message:         res.Message,
 	}, nil
 }
 

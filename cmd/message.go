@@ -216,7 +216,12 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 	}
 	queued, err := send(out, c, func(s inbox.Messages, from string, now time.Time) (inbox.Msg, inbox.Boss, error) {
 		at = now
-		return post(s, from, now, gate)
+		msg, b, perr := post(s, from, now, gate)
+		if perr == nil && g != nil {
+			g.h.Delivery = "message"
+			g.h.MessageID = msg.ID
+		}
+		return msg, b, perr
 	}, func(to string) string { return g.receipt(to) })
 	derr := g.done(queued, at)
 	if queued {

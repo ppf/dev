@@ -73,11 +73,17 @@ type Handoff struct {
 	Why       string `json:"why,omitempty"`
 	Sum       string `json:"sum,omitempty"`
 
-	Session    string `json:"session,omitempty"`
-	Pending    bool   `json:"pending,omitempty"`
-	FalseStart bool   `json:"false_start,omitempty"`
-	StoppedAt  int64  `json:"stopped_at,omitempty"`
-	StoppedBy  string `json:"stopped_by,omitempty"`
+	Session         string   `json:"session,omitempty"`
+	Delivery        string   `json:"delivery,omitempty"` // "prompt" or "message"
+	MessageID       string   `json:"message_id,omitempty"`
+	BossPrompts     *int     `json:"boss_prompts,omitempty"`
+	BossConv        string   `json:"boss_conv,omitempty"`
+	ExistingWorkers []string `json:"existing_workers,omitempty"`
+	Pending         bool     `json:"pending,omitempty"`
+	FalseStart      bool     `json:"false_start,omitempty"`
+	CancelState     string   `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
+	StoppedAt       int64    `json:"stopped_at,omitempty"`
+	StoppedBy       string   `json:"stopped_by,omitempty"`
 }
 
 // IsNoCardWork reports whether h is a work handoff that skipped the approval card (--go or --command).
@@ -185,6 +191,12 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 func (s Handoffs) Sent(h Handoff) error {
 	return s.change(h, func(all []Handoff, i int) []Handoff {
 		all[i].Pending = false
+		if h.Delivery != "" {
+			all[i].Delivery = h.Delivery
+		}
+		if h.MessageID != "" {
+			all[i].MessageID = h.MessageID
+		}
 		return all
 	})
 }
@@ -207,16 +219,33 @@ func (s Handoffs) change(h Handoff, f func(all []Handoff, i int) []Handoff) erro
 		return err
 	}
 	i := slices.IndexFunc(all, func(x Handoff) bool {
-		if x.Session == "" {
-			x.Session = h.Session
-		}
-		x.Pending = h.Pending
-		return x == h
+		return handoffMatches(x, h)
 	})
 	if i < 0 {
 		return nil
 	}
 	return writeJSON(s.path, f(all, i))
+}
+
+func handoffMatches(x, h Handoff) bool {
+	if h.ID != "" && x.ID != "" {
+		return x.ID == h.ID
+	}
+	if x.Session == "" {
+		x.Session = h.Session
+	}
+	return x.ID == h.ID &&
+		x.Kind == h.Kind &&
+		x.At == h.At &&
+		x.Boss == h.Boss &&
+		x.Line == h.Line &&
+		x.Go == h.Go &&
+		x.Source == h.Source &&
+		x.MsgUUID == h.MsgUUID &&
+		x.PageMsgID == h.PageMsgID &&
+		x.Why == h.Why &&
+		x.Sum == h.Sum &&
+		x.Session == h.Session
 }
 
 // List is every hand-on: ungated kinds first, then work kinds, then Dropped, Corrected and Refused, newest

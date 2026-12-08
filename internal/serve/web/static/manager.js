@@ -787,7 +787,7 @@ function renderHandoffs() {
   const st = ui.managerState;
   const recent = st?.recent_handoffs || [];
   const policy = st?.hand_on_policy || null;
-  const show = ui.paired && (recent.length > 0 || !!policy?.require_cards);
+  const show = ui.paired && (recent.length > 0 || policy != null);
   bar.hidden = !show;
   bar.replaceChildren();
   if (!show) return;

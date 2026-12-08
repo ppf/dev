@@ -36,13 +36,16 @@ const (
 // Semantic exclusions (cost, access/secrets, sending to people, hard-to-reverse steps, large/multi-message scope like
 // #194, and non-orders like conditions/prohibitions/quotes/consent challenges) are judged by the manager via its rules.
 type Go struct {
-	UUID       string    // transcript UUID (or "<uuid> <boss>" when claimed per-boss for --command)
-	Text       string    // user's own words, pasted blocks and image markers removed
-	RawText    string    // raw message text as written in the transcript (for exact page UserSendRecord matching)
-	Source     string    // SourceTyped, SourcePage, or SourceSuggestion
-	At         time.Time // transcript row timestamp (zero when absent/unparseable)
-	PageMsgID  string    // authenticated /manager client_msg_id when Source == SourcePage
-	PageDevice string    // paired device identifier when Source == SourcePage
+	UUID            string    // transcript UUID (or "<uuid> <boss>" when claimed per-boss for --command)
+	Text            string    // user's own words, pasted blocks and image markers removed
+	RawText         string    // raw message text as written in the transcript (for exact page UserSendRecord matching)
+	Source          string    // SourceTyped, SourcePage, or SourceSuggestion
+	At              time.Time // transcript row timestamp (zero when absent/unparseable)
+	HasImage        bool      // true when the message includes an image block, [Image #N] marker, or image companion row
+	Offset          int64     // byte offset of this row in the transcript file (-1 if unknown)
+	PrevHumanOffset int64     // byte offset of the immediately preceding human user row (-1 if none)
+	PageMsgID       string    // authenticated /manager client_msg_id when Source == SourcePage
+	PageDevice      string    // paired device identifier when Source == SourcePage
 }
 
 // entry is the part of a Claude Code transcript line the provenance gate reads: Origin and PromptSource mark a prompt's
@@ -68,6 +71,9 @@ type entry struct {
 	// afterManagerText is set by readTurn when this user message immediately followed a main-session assistant text
 	// reply with no intervening peer/hook/plugin/task/pick/tool/AskUserQuestion row.
 	afterManagerText bool
+	offset           int64
+	prevHumanOffset  int64
+	companionImage   bool
 }
 
 func (e entry) at() time.Time {
@@ -121,6 +127,24 @@ func (e entry) text() string {
 		}
 	}
 	return strings.Join(parts, "\n")
+}
+
+// hasImage reports whether e carries an image content block, an [Image #N] marker, or a companion image row.
+func (e entry) hasImage() bool {
+	if e.companionImage || imageMarker.MatchString(e.text()) {
+		return true
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+	}
+	if json.Unmarshal(e.Message.Content, &blocks) == nil {
+		for _, b := range blocks {
+			if b.Type == "image" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var (
@@ -298,8 +322,11 @@ func readTurn(path, flag string) ([]entry, int, error) {
 	base := 0
 	prevManagerText := false
 	agyTranscript := false
+	var curOffset int64
+	lastHumanOffset := int64(-1)
 	r := bufio.NewReader(f)
 	for {
+		lineStart := curOffset
 		line, err := r.ReadBytes('\n')
 		// A last line without its newline is still being written
 		if errors.Is(err, io.EOF) {
@@ -308,6 +335,7 @@ func readTurn(path, flag string) ([]entry, int, error) {
 		if err != nil {
 			return nil, 0, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
 		}
+		curOffset += int64(len(line))
 		if bytes.Contains(line, []byte(`"type":"USER_INPUT"`)) || bytes.Contains(line, []byte(`"type":"PLANNER_RESPONSE"`)) {
 			agyTranscript = true
 		}
@@ -317,9 +345,17 @@ func readTurn(path, flag string) ([]entry, int, error) {
 				broken, base, prevManagerText = uerr, len(turn), false
 			} else if e.message() {
 				e.afterManagerText = prevManagerText
+				e.offset = lineStart
+				e.prevHumanOffset = lastHumanOffset
+				if e.Origin != nil && e.Origin.Kind == "human" && !e.HookText {
+					lastHumanOffset = lineStart
+				}
 				turn, asked, broken, base, prevManagerText = []entry{e}, false, nil, 0, false
 			} else if e.Type == "user" && !e.IsSidechain {
 				// Tool result or companion row inside an ongoing turn: not a fresh manager proposal.
+				if e.IsMeta && len(turn) > 0 && bytes.Contains(line, []byte(`[Image:`)) {
+					turn[len(turn)-1].companionImage = true
+				}
 				prevManagerText = false
 			}
 		}
@@ -328,7 +364,16 @@ func readTurn(path, flag string) ([]entry, int, error) {
 				broken, base, prevManagerText = merr, len(turn), false
 			} else if queued {
 				prevManagerText = false
+				// Any subsequent queued interruption invalidates an accepted suggestion already saved in turn.
+				for i := range turn {
+					if turn[i].PromptSource == "suggestion_accepted" {
+						turn[i].afterManagerText = false
+					}
+				}
 				if human {
+					e.offset = lineStart
+					e.prevHumanOffset = lastHumanOffset
+					lastHumanOffset = lineStart
 					turn, asked, broken = append(turn, e), false, nil
 				}
 			}
@@ -384,25 +429,32 @@ func judgeTyped(last entry, words string, allowSuggestion bool) (g Go, why strin
 			src = SourceSuggestion
 		}
 		return Go{
-			UUID:    last.UUID,
-			Text:    strings.ReplaceAll(typed, "\x00", " "),
-			RawText: text,
-			Source:  src,
-			At:      last.at(),
+			UUID:            last.UUID,
+			Text:            strings.ReplaceAll(typed, "\x00", " "),
+			RawText:         text,
+			Source:          src,
+			At:              last.at(),
+			HasImage:        last.hasImage(),
+			Offset:          last.offset,
+			PrevHumanOffset: last.prevHumanOffset,
 		}, "", false
 	}
 	return Go{}, why, missing
 }
 
 // typedRefusal is why last fails dev's human-provenance gate, "" when it passes.
+// Source-independent hard exclusions (UUID, pick, HookText, devPrompt, origin) are always enforced BEFORE
+// selecting between typed/queued and suggestion_accepted channels.
 func typedRefusal(last entry, text string, allowSuggestion bool) (why string) {
 	switch {
 	case last.UUID == "":
 		why = "the user's latest message has no uuid dev can claim"
 	case last.pick():
 		why = "the user's latest words here are a pick, not a typed message"
-	case last.HookText && last.Origin == nil:
+	case last.HookText:
 		why = "the latest message here is a hook's text (an inbox batch), not the user's"
+	case devPrompt(text):
+		why = "the latest message here is one dev typed, not the user's"
 	case last.Origin == nil:
 		why = "the latest message here is of a kind dev doesn't know"
 	case last.Origin.Kind == "peer":
@@ -420,8 +472,6 @@ func typedRefusal(last entry, text string, allowSuggestion bool) (why string) {
 		}
 	case last.PromptSource != "typed" && last.PromptSource != "queued":
 		why = fmt.Sprintf("the user's latest message came as %q, not typed", last.PromptSource)
-	case devPrompt(text):
-		why = "the latest message here is one dev typed, not the user's"
 	}
 	return why
 }

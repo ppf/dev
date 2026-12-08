@@ -416,7 +416,24 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Auto-fallback / manual RequireCards refuses --go and --command while --approval still passes.
+	// Blocker 1: captioned web image (web composer recorded picture path, Claude rewrote it to an image block leaving
+	// only caption text in transcript) MUST fail closed and never fall through to SourceTyped!
+	devPic := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "page-pic-1", "conv-1", "zrób PR /tmp/screen.png", todo.ViaPage, devPic, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "page-pic-1", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	captionedImgLine := `{"type":"user","uuid":"u-cap-img","promptSource":"typed","origin":{"kind":"human"},"message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}},{"type":"text","text":"zrób PR"}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(captionedImgLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("captioned web image err = %v, want picture refusal", err)
+	}
+
+	// Auto-fallback / manual RequireCards refuses --go, --command, AND --screenshot (Should-Fix 1), while --approval still passes.
 	if _, err := store.SetRequireCards(true, "auto-fallback: 2 consecutive false starts", "auto", now); err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +442,13 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "selective card-skipping is disabled") {
-		t.Fatalf("during require_cards err = %v, want disabled refusal", err)
+		t.Fatalf("during require_cards --go err = %v, want disabled refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "selective card-skipping is disabled") {
+		t.Fatalf("during require_cards --command err = %v, want disabled refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), "selective card-skipping is disabled") {
+		t.Fatalf("during require_cards --screenshot err = %v, want disabled refusal", err)
 	}
 	appr2, err := store.IssueApproval("boss-dev", brief, 8, 1, todo.ViaPage, now)
 	if err != nil {

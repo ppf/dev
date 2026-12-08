@@ -73,14 +73,16 @@ type ManagerHandOnPolicy struct {
 
 // ManagerStopResult is returned by POST /v1/manager/handoffs/stop.
 type ManagerStopResult struct {
-	OK             bool                `json:"ok"`
-	ID             string              `json:"id"`
-	Boss           string              `json:"boss"`
-	AlreadyStopped bool                `json:"already_stopped,omitempty"`
-	Interrupted    []string            `json:"interrupted,omitempty"`
-	AutoFallback   bool                `json:"auto_fallback,omitempty"`
-	Policy         ManagerHandOnPolicy `json:"policy"`
-	Message        string              `json:"message"`
+	OK              bool                `json:"ok"`
+	ID              string              `json:"id"`
+	Boss            string              `json:"boss"`
+	AlreadyStopped  bool                `json:"already_stopped,omitempty"`
+	CancelState     string              `json:"cancel_state,omitempty"`
+	CancelledQueued bool                `json:"cancelled_queued,omitempty"`
+	Interrupted     []string            `json:"interrupted,omitempty"`
+	AutoFallback    bool                `json:"auto_fallback,omitempty"`
+	Policy          ManagerHandOnPolicy `json:"policy"`
+	Message         string              `json:"message"`
 }
 
 // ManagerState summarizes the live manager session and open user decisions.

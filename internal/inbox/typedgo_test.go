@@ -80,6 +80,11 @@ func TestLatestGo(t *testing.T) {
 		{name: "accepted suggestion after AskUserQuestion", words: "Tak ruszaj", lines: []string{lineReply, lineAsk, lineSuggested}, want: "did not immediately follow a manager message"},
 		{name: "accepted suggestion after dismissed AskUserQuestion", words: "Tak ruszaj", lines: []string{lineReply, lineAsk, lineTool, lineSuggested}, want: "did not immediately follow a manager message"},
 		{name: "accepted suggestion after assistant tool_use only", words: "Tak ruszaj", lines: []string{lineReply, lineGrep, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion with devPrompt refused (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, `{"type":"user","uuid":"sd1","origin":{"kind":"human"},"promptSource":"suggestion_accepted","message":{"content":"[dev agent clear] Tak ruszaj"}}`}, want: "one dev typed"},
+		{name: "accepted suggestion with hookText and human origin refused (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, `{"type":"user","uuid":"sh1","origin":{"kind":"human"},"hookText":true,"promptSource":"suggestion_accepted","message":{"content":"Tak ruszaj"}}`}, want: "a hook's text"},
+		{name: "typed with hookText and human origin refused (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, `{"type":"user","uuid":"th1","origin":{"kind":"human"},"hookText":true,"promptSource":"typed","message":{"content":"Tak ruszaj"}}`}, want: "a hook's text"},
+		{name: "accepted suggestion invalidated by later mid-turn peer (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested, lineMidTurnPeer}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion invalidated by later mid-turn task (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested, lineMidTurnTask}, want: "did not immediately follow a manager message"},
 		{name: "accepted suggestion with wrong words", words: "start release", lines: []string{lineReply, lineSuggested}, want: `"start release" is not in the user's latest message`},
 		{name: "accepted suggestion not reached by walk-back", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested, midTurnLine("ok")}, want: `"Tak ruszaj" is not in the user's latest message`},
 		{name: "agy transcript falls back to hand-on card", words: "Tak ruszaj", lines: []string{`{"source":"MODEL","type":"PLANNER_RESPONSE","content":"Start it?"}`, `{"source":"USER","type":"USER_INPUT","content":"Tak ruszaj"}`}, want: "agy transcript provenance cannot be verified"},
@@ -118,6 +123,25 @@ func TestLatestGo(t *testing.T) {
 	}
 	if g, err := LatestGo(partial, "Tak"); err != nil || g.UUID != "u1" {
 		t.Errorf("❌ a last line still being written: %+v, %v", g, err)
+	}
+	// Verify HasImage and byte offsets are captured for captioned image rows and consecutive human turns (Blocker 1).
+	imgLine := `{"type":"user","uuid":"u-img","origin":{"kind":"human"},"promptSource":"typed","message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}},{"type":"text","text":"zrób PR z tego"}]}}`
+	gImg, err := LatestGo(transcript(t, lineTyped, imgLine), "zrób PR")
+	if err != nil {
+		t.Fatalf("captioned image LatestGo: %v", err)
+	}
+	if !gImg.HasImage {
+		t.Errorf("gImg.HasImage = false, want true")
+	}
+	if gImg.PrevHumanOffset != 0 || gImg.Offset <= gImg.PrevHumanOffset {
+		t.Errorf("offsets = (prev=%d, cur=%d), want prev=0 and cur>0", gImg.PrevHumanOffset, gImg.Offset)
+	}
+	gComp, err := LatestGo(transcript(t, lineReply, lineTyped, lineImage), "Tak")
+	if err != nil {
+		t.Fatalf("companion image LatestGo: %v", err)
+	}
+	if !gComp.HasImage {
+		t.Errorf("gComp.HasImage = false for companion image row, want true")
 	}
 	if _, err := LatestGo("", "Tak"); err == nil || !strings.Contains(err.Error(), "transcript is unknown") {
 		t.Errorf("❌ no transcript: %v", err)
