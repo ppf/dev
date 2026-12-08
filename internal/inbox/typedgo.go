@@ -152,7 +152,7 @@ func devPrompt(text string) bool {
 }
 
 // withdraws matches, in plain text, words that may take back an order, in a newer message the walk back to it would pass.
-var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczeka[jc]|wstrzyma[jc]|anuluj|cofnij|zostaw|nie rob|nie wysylaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
+var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczeka[jc]|wstrzyma(c|j\pL*)|odpusc|forget it|scrap|anuluj|cofnij|zostaw|nie rob|nie wysylaj|nie przekazuj|jednak nie|nie teraz|wait|hold|cancel|don't|do not|never mind|drop it)([^\pL]|$)`)
 
 // askAgain ends every refusal of a typed go.
 const askAgain = `: ask with the hand-on question ("Hand it on" / "Drop it")`
