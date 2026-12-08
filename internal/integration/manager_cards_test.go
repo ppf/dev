@@ -431,8 +431,7 @@ func TestCardNotifiesOnce(t *testing.T) {
 	check(t, "with the manager closed", arg(r.notes(t, 4)[3], "-message"), "Merge #3?")
 }
 
-// A card's timer also reads the list of a boss with its inbox off; with the pane it was put from gone, the click goes to
-// the boss's pane now, else the manager's, and with neither it still notifies.
+// A card's timer notifies also with the boss's inbox off; a gone pane's click goes to the boss's pane now, else the manager's.
 func TestCardTimerPane(t *testing.T) {
 	r := newCardRig(t, "")
 	r.s.T("set-option", "-t", "=boss-dev:", "@dev_boss_inbox", "off")
@@ -556,7 +555,7 @@ func TestManagerDialogsCounted(t *testing.T) {
 	dialog("manager", "PreToolUse", "dev #1: Merge?", "kite #2: Deploy?")
 	dialog("manager", "PermissionRequest", "dev #1: Merge?", "kite #2: Deploy?")
 	dialog("manager", "PreToolUse", "Hand on to boss-dev?")
-	dialog("manager", "PreToolUse", "Prompt of dev-w1: run rm?")
+	dialog("manager", "PreToolUse", "Permission: dev-w1 wants to run rm?")
 	dialog("manager", "PreToolUse", "Take over the running bosses?")
 	dialog("boss-dev", "PreToolUse", "Which one?")
 	var got struct {

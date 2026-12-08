@@ -69,7 +69,7 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 				case len(it.Options) == 0:
 					return fmt.Errorf("%s #%d is no ask", name, id)
 				case it.HandOn != nil:
-					return fmt.Errorf("%s #%d: %w", name, id, todo.ErrHandOnScope)
+					return fmt.Errorf("%s #%d: %w", name, id, todo.ErrHandOnRelay)
 				case it.Closed:
 					return fmt.Errorf("%s is closed: its #%d isn't asked here (the user can answer it in a shell: dev todo answer)", name, id)
 				case !todo.Own(it.On, it.Session, name):

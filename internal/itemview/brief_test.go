@@ -116,6 +116,14 @@ func TestHandOnWaitsOn(t *testing.T) {
 
 // What would act on the terminal or hide text shows as its code; the hash stays the original's.
 func TestBriefShown(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\U000e0100\ufe0e\u3164\u2800b":       "a<U+E0100><U+FE0E><U+3164><U+2800>b",
+		"x\u200dy\u2764\ufe0f\u200d\U0001f525": "x<U+200D>y\u2764\ufe0f\u200d\U0001f525",
+	} {
+		if got := (todo.HandOnSpec{Brief: in}).Shown(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
 	h := todo.HandOnSpec{Brief: "a\x1b[2Kb\r\n\tc\u202ed 👨\u200d👩"}
 	if got, want := h.Shown(), "a<U+001B>[2Kb<U+000D>\n    c<U+202E>d 👨\u200d👩"; got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -129,5 +137,20 @@ func TestHandOnWholeLine(t *testing.T) {
 	m := New(it, acts, false).Resize(Width, 40, now)
 	if v := m.View(Width, 40, now); !m.allRead || !strings.Contains(ansi.Strip(v), "keep<U+001B>[2Kgone") || strings.Contains(v, "\x1b[2K") {
 		t.Errorf("all read %v:\n%s", m.allRead, ansi.Strip(v))
+	}
+}
+
+// A width changed while a message takes rows: paging on skips none, and the brief's end still counts as read.
+func TestHandOnResizedUnderMessage(t *testing.T) {
+	it, calls, acts := handOnCard(60)
+	m := press(New(it, acts, false).Resize(Width, 20, now), "1").Resize(60, 20, now)
+	if m.msg == "" {
+		t.Fatal("no message on screen")
+	}
+	for range 30 {
+		m = press(m, " ")
+	}
+	if m = press(m, "1"); len(calls()) != 1 {
+		t.Errorf("read to the end, not handed on: %q", m.msg)
 	}
 }

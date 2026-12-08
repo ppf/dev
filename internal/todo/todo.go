@@ -126,16 +126,20 @@ type HandOnSpec struct {
 // Shown is the brief for a terminal: characters that would act on it or hide text stand as their code.
 func (h HandOnSpec) Shown() string {
 	var b strings.Builder
+	var prev rune
 	for _, r := range h.Brief {
+		// The joiner of an emoji, and its colour, hide nothing
+		emoji := unicode.In(prev, unicode.So, unicode.Sk) && (r == '\ufe0f' || r == '\u200d') || prev == '\ufe0f' && r == '\u200d'
 		switch {
 		case r == '\t':
 			b.WriteString("    ")
-		// The joiner of an emoji, and its colour, hide nothing
-		case r != '\n' && r != '\u200d' && (unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)):
+		case r != '\n' && !emoji && (r == '\u2800' || unicode.IsControl(r) ||
+			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)):
 			fmt.Fprintf(&b, "<U+%04X>", r)
 		default:
 			b.WriteRune(r)
 		}
+		prev = r
 	}
 	return b.String()
 }
@@ -1409,7 +1413,8 @@ type HandOnExpect struct {
 
 // Hand-on approval errors returned under AnswerPickChecked's lock.
 var (
-	ErrHandOnScope    = errors.New("a hand-on card isn't relayed: leave it open, the user answers it where its whole brief shows (the manager page, its popup, or dev todo answer in a shell) and the answer comes to its boss's inbox")
+	ErrHandOnScope    = errors.New("a hand-on card is answered where its whole brief shows: the manager page (a device with the manager right), its popup (dev todo show) or dev todo answer in a shell (--hand-on-rev and --hand-on-sha only together)")
+	ErrHandOnRelay    = errors.New("a hand-on card isn't relayed: leave it open, the user answers it where its whole brief shows (the manager page, its popup, or dev todo answer in a shell) and the answer comes to its boss's inbox")
 	ErrHandOnSnapshot = errors.New("hand-on brief changed since shown; refresh and review before approving")
 	ErrHandOnOptions  = errors.New("the hand-on card's options changed since shown: look at it again")
 )
@@ -1471,6 +1476,8 @@ func (s Store) AnswerPickChecked(id int, question, arg, picked, via string, befo
 			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
 		case before != 0 && cmp.Or(p.Asked, p.Added) >= before:
 			return fmt.Errorf("item %d is newer than the user's latest prompt: the user hasn't seen it", id)
+		case p.HandOn != nil && via == ViaManager:
+			return ErrHandOnRelay
 		case p.HandOn != nil && (expect == nil || expect.Revision <= 0 || expect.BriefSHA256 == ""):
 			return ErrHandOnScope
 		case p.HandOn != nil && expect != nil && (expect.Revision != cmp.Or(p.HandOn.Revision, 1) || expect.BriefSHA256 != p.HandOn.BriefSHA256):

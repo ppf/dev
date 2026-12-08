@@ -190,7 +190,7 @@ func pickOptions(p *pick) []string {
 	return out
 }
 
-// answerable reports a row whose options 1-9 send: a list ask (a hand-on one opens its popup), a dialog on screen, a question on the board.
+// answerable reports a row whose options 1-9 send: a list ask, a dialog on screen, a question on the board.
 func (m Model) answerable(r needRow) bool {
 	switch r.Kind {
 	case sidebar.NeedListAsk:

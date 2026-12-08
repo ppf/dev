@@ -16,15 +16,15 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// PromptOf starts the manager's question relaying a permission prompt or dialog: "Prompt of <session>: …".
-const PromptOf = "Prompt of "
+// PermissionRelay starts a question relaying a permission prompt or dialog, as the dev-agents skill says.
+const PermissionRelay = "Permission: "
 
 // Dialogs counts the manager's own question dialogs (AskUserQuestion) and the questions in them by kind.
 type Dialogs struct {
 	Dialogs int `json:"dialogs"`
 	Relayed int `json:"relayed_asks"` // an item of a list
 	HandOn  int `json:"hand_on"`
-	Prompts int `json:"prompts"` // PromptOf
+	Prompts int `json:"prompts"` // PermissionRelay
 	Own     int `json:"own"`     // any other
 }
 
@@ -56,7 +56,7 @@ func countDialog(qs []agent.Ask) Dialogs {
 		}
 		line := FirstLine(q.Question)
 		switch {
-		case strings.HasPrefix(line, PromptOf):
+		case strings.HasPrefix(line, PermissionRelay):
 			d.Prompts++
 		case itemQuestion.MatchString(line):
 			d.Relayed++

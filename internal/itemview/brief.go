@@ -78,6 +78,10 @@ func (m Model) page(dir int) Model {
 	_, _, s := m.render(m.w, m.h, timeNow())
 	n := s.to - s.from
 	m.scroll = max(0, min(s.from+dir*max(1, n-1), s.all-n))
+	if dir > 0 {
+		// A message gone since gave the body rows: none is skipped
+		m.scroll = min(m.scroll, m.read)
+	}
 	return m
 }
 
