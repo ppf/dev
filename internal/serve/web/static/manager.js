@@ -1214,7 +1214,7 @@ byId('load-older').addEventListener('click', async () => {
     const prevTailID = ui.messages.at(-1)?.id || '';
     mergeFeedMessages(res.data.messages, true);
     const tailIdx = prevTailID ? ui.messages.findIndex(m => m.id === prevTailID) : -1;
-    const hasNewTail = prevTailID ? (tailIdx >= 0 && tailIdx < ui.messages.length - 1) : ui.messages.length > 0;
+    const hasNewTail = ui.messages.length > 0 && (!prevTailID || tailIdx !== ui.messages.length - 1);
     renderFeed(false, hasNewTail);
   }
 });
