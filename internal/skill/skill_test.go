@@ -20,6 +20,12 @@ func TestOpenBotAskRuleNamesEveryType(t *testing.T) {
 			t.Errorf("the OpenBot ask rule is missing the type %s", kind)
 		}
 	}
+	if want := `the quoted text after the brackets is the answer (inside either, \" is a quote mark, \\ one backslash, \n a line break and \t a tab)`; !strings.Contains(OpenBotAskRule, want) {
+		t.Errorf("the OpenBot ask rule doesn't say how to read a relayed answer: %s", want)
+	}
+	if !strings.Contains(DevAgents, OpenBotAskRule) {
+		t.Error("dev-agents is missing the OpenBot ask rule")
+	}
 }
 
 func TestOpenBotMessageRule(t *testing.T) {

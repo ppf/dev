@@ -130,6 +130,9 @@ func TestOpenBotRelayNoteFields(t *testing.T) {
 	if got, want := note("Zażółć, \"tak\"\nteraz", "Run"), `you answered #1 "Which?" via OpenBot ("Zażółć, \"tak\"\nteraz"): "Run"`; got != want {
 		t.Fatalf("note %s, want %s", got, want)
 	}
+	if got, want := note("a\tb\n👩\u200d💻", "\\d+\u00a0x"), `("a\tb\n`+"👩\u200d💻"+`"): "\\d+`+"\u00a0x"+`"`; !strings.HasSuffix(got, want) {
+		t.Fatalf("note %s, want it to end %s", got, want)
+	}
 	seen := map[string][2]string{}
 	parts := []string{"Alpha", "Beta", `"`, `"): "`, `"): `, "): ", "(", `\`, `\n`, "\n"}
 	var texts []string

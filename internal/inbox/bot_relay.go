@@ -12,11 +12,14 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
+// noteEscapes are the ones skill.OpenBotAskRule names; strconv.Quote would also rewrite a no-break space or a joined emoji.
+var noteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`)
+
 // AnswerBot is Answer passed on by OpenBot: the user's words and the answer each as a quoted, escaped string, so
 // neither reads as part of the other.
 func AnswerBot(id int, text, answer, quote string) Note {
 	n := Answer(id, text, answer)
-	n.Text = fmt.Sprintf("%s via OpenBot (%q): %q", answerPrefix(id, text), quote, answer)
+	n.Text = fmt.Sprintf(`%s via OpenBot ("%s"): "%s"`, answerPrefix(id, text), noteEscapes.Replace(quote), noteEscapes.Replace(answer))
 	return n
 }
 
