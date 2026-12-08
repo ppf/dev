@@ -34,6 +34,7 @@ func newAgentMessageCmd() *cobra.Command {
 		Long: `Send another boss session (boss-<project>, or manager once it runs) a message: its inbox gets
 "message m12 from boss-a: <text>"; a <text> of - is read from stdin. --fyi: it takes no reply, and waits for the boss's next turn instead of waking it.
 From the manager --kind is needed, as for dev agent prompt.
+For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Manager hand-on flags, including --kind, are refused.
 ` + messageLong,
 		Args: agentMessageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -83,6 +84,7 @@ thread reply in it. A reply closes the thread (no reply after it) unless --more 
 interim answer or a question back. An answer sent with --more as "unknown, checking by HH:MM", asking nothing, waits for the
 other boss's next turn instead of waking it. --done, the old way to close, is still accepted. From the manager --kind is needed,
 as for dev agent prompt.
+For an OpenBot thread, use --json --request-id <id> and optionally --more. --done and manager hand-on flags, including --kind, are refused.
 ` + messageLong,
 		Args: agentMessageArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {

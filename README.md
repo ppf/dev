@@ -46,7 +46,7 @@ If `dev` is a zsh alias rather than the binary on `PATH`, also `setopt completea
 
 ### OpenBot journal
 
-Set `bot = true` in a project's `[[project]]` entry to record asks, decisions and the boss coordinator's explicit work ticks. The default is off, and `vitay` is always off. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
+Set `bot = true` in a project's `[[project]]` entry to record asks, decisions, the boss coordinator's explicit work ticks, and OpenBot messages with their text and any verbatim quotes. The default is off, and `vitay` is always off. The first read or list change after enabling captures existing open asks. Recent decisions are included at first enrolment only. The journal keeps its sequence when you turn the setting off and on. While a project is enabled, `dev todo take-over` shows why transfers involving its lists are unavailable and refuses them.
 
 ```bash
 dev bot status <project>
@@ -177,7 +177,7 @@ dev bot events <project> --after <seq>
 
 Each send returns one JSON receipt with the message ID, thread ID, journal sequence and delivery state (`queued` in the boss's inbox or `journaled` for OpenBot). Reuse the same request ID and input after a failed send or a lost receipt. Changing the input under the same ID is refused. Use `-` for stdin, `--fyi` for a new text message that takes no reply, or `--more` on a reply to keep the thread open. A thread holds up to six messages and expires after seven days without a message. `--quote` carries your exact words as a proposal. The boss puts a **Start?** ask on its list and starts only when you pick **Start**.
 
-If the journal is unavailable, the boss can still send. The receipt says `pending` and omits the journal sequence if one has yet to be assigned. `dev bot events` reports the outage and publishes the pending messages on recovery. Retries return the original receipt.
+If the journal is unavailable, the boss can still send. The receipt says `pending` and omits the journal sequence. `dev bot events` reports the outage and publishes the pending messages on recovery. Retries return the original receipt.
 
 A write by an older dev can discard a pending inbox delivery, so a receipt rebuilt from the journal reports `unknown` unless the boss inbox confirms delivery.
 
