@@ -521,6 +521,8 @@ func TestOpenBotBaselineKeepsDecidingBossAfterDisabledTakeOver(t *testing.T) {
 	if _, err := old.Decide(Item{Text: "Check first?", Options: []string{"Yes (Recommended)", "No"}}, "A quick check", now); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate an unrecorded source list (e.g., written by v0.123.0 before R2) taken over by s.
+	legacyOverwrite(t, old)
 	if _, err := s.TakeOver(old, now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -775,34 +777,47 @@ func TestRecordTokenStripping(t *testing.T) {
 	jwt := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
 	ghp := "ghp_1234567890abcdef1234567890abcdef1234"
 	opaque := "aB3dE6gH9jK2mN5pQ8rS1tU4vW7xY0zA"
+	paddedB64 := "AbCdEf1234567890GhIjKlMnOpQr=="
 	it := Item{
 		Text:    "Check links?",
 		Options: []string{"Yes (Recommended)", "No"},
-		Link:    "https://user:pass@example.org/pr/1?view=full&sha=4d3dad4279d6a49fb4e6fa5731c11889655a137a&x=" + opaque + "&custom_token=abc&sig=xyz#p=" + ghp + "&tab=files",
+		Link:    "https://user:pass@example.org/pr/1?view=full&sha=4d3dad4279d6a49fb4e6fa5731c11889655a137a&x=" + opaque + "&custom_token=abc&sig=xyz&access_token=semi;val#" + paddedB64,
 		Context: []string{
-			"See https://example.org/doc?a=" + jwt + "&issue_key=DEV-123#issuecomment-42 for notes.",
+			"See https://example.org/doc?a=" + jwt + "&issue_key=DEV-123;access_token=semi_ctx#issuecomment-42 for notes.",
+			"Uppercase HTTPS://example.org/upper?access_token=upper_secret&view=full#" + paddedB64 + " end.",
 			"Direct token " + ghp + " and Bearer AbCdEf1234567890XyZ kept text",
 		},
-		Details: "Check https://example.org/run#" + jwt + " and https://example.org/ok?page=2&my_secret=123#section-1.",
+		Details: "Check https://example.org/run#" + jwt + " and HTTPS://example.org/ok?page=2&access_token=bad%ZZ;extra=1&my_secret=123#section-1 and https://example.org/b64#" + paddedB64 + ".",
 	}
 	snap := snapshot(it, "open")
-	for _, secret := range []string{"user:pass", opaque, "custom_token", "sig=xyz", ghp, jwt, "my_secret=123", "AbCdEf1234567890XyZ"} {
+	for _, secret := range []string{
+		"user:pass", opaque, "custom_token", "sig=xyz", "semi;val", "semi_ctx",
+		"upper_secret", "bad%ZZ", paddedB64, ghp, jwt, "my_secret=123", "AbCdEf1234567890XyZ",
+	} {
 		for field, val := range map[string]string{"Link": snap.Link, "Context": strings.Join(snap.Context, "\n"), "Details": snap.Details} {
 			if strings.Contains(val, secret) {
 				t.Errorf("%s leaked secret %q: %s", field, secret, val)
 			}
 		}
 	}
+	// Also verify query-like fragments keep non-secret keys while dropping secret ones.
+	fragSnap := snapshot(Item{
+		Text: "Frag?", Options: []string{"Yes", "No"},
+		Link: "https://example.org/pr/2?view=full#p=" + ghp + "&tab=files",
+	}, "open")
+	if strings.Contains(fragSnap.Link, ghp) || !strings.Contains(fragSnap.Link, "#tab=files") {
+		t.Errorf("query fragment link: %q", fragSnap.Link)
+	}
 	for _, keep := range []struct{ field, got, want string }{
 		{"Link view", snap.Link, "view=full"},
 		{"Link sha", snap.Link, "sha=4d3dad4279d6a49fb4e6fa5731c11889655a137a"},
-		{"Link benign frag", snap.Link, "#tab=files"},
 		{"Context issue_key", snap.Context[0], "issue_key=DEV-123"},
 		{"Context benign frag", snap.Context[0], "#issuecomment-42"},
 		{"Context prose", snap.Context[0], "for notes."},
-		{"Context kept text", snap.Context[1], "kept text"},
+		{"Context upper view", snap.Context[1], "view=full"},
+		{"Context kept text", snap.Context[2], "kept text"},
 		{"Details benign param", snap.Details, "page=2"},
-		{"Details benign frag", snap.Details, "#section-1."},
+		{"Details benign frag", snap.Details, "#section-1"},
 	} {
 		if !strings.Contains(keep.got, keep.want) {
 			t.Errorf("%s lost %q in %q", keep.field, keep.want, keep.got)

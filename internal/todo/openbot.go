@@ -1,8 +1,11 @@
 package todo
 
 import (
+	"bufio"
 	"cmp"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -618,11 +621,9 @@ func (s Store) recoverJournal(j *openbot.Journal, f *file, botLeads bool) error 
 func (s Store) numberListRows(j *openbot.Journal, f *file) error {
 	next := *f.OpenBot
 	next.Asks = maps.Clone(next.Asks)
-	rows := slices.Clone(next.Unnumbered)
-	for i := range rows {
-		if err := rebaseDecision(&rows[i], j.Tail(), true); err != nil {
-			return err
-		}
+	rows, err := reconcilePendingRows(j, slices.Clone(next.Unnumbered), true)
+	if err != nil {
+		return err
 	}
 	j.Acknowledge(&next.Outbox)
 	next.Unnumbered = nil
@@ -662,14 +663,13 @@ func (s Store) basePending(j *openbot.Journal, f *file, messages *openbot.Outbox
 	j.Acknowledge(&next.Outbox)
 	next.remember(j.Events(0, int(j.Tail())), 0)
 	previous := maps.Clone(next.Asks)
-	pending := slices.Clone(old.Pending)
+	pending, err := reconcilePendingRows(j, slices.Clone(old.Pending), false)
+	if err != nil {
+		return err
+	}
 	present := make(map[string]bool)
-	for i := range pending {
-		row := &pending[i]
+	for _, row := range pending {
 		present[row.AskKey] = true
-		if err := rebaseDecision(row, j.Tail(), false); err != nil {
-			return err
-		}
 	}
 	project, _ := s.recordProject()
 	next.stage(project, j.Tail(), pending)
@@ -688,20 +688,88 @@ func (s Store) basePending(j *openbot.Journal, f *file, messages *openbot.Outbox
 	return nil
 }
 
-func rebaseDecision(row *openbot.Event, offset uint64, onlyDeferred bool) error {
-	if row.Type != "overrule" {
-		return nil
+// reconcilePendingRows drops baseline rows staged during an outage whose identity is already in j,
+// and remaps pending overrules to either the original settlement in j or their post-compaction seq.
+func reconcilePendingRows(j *openbot.Journal, rows []openbot.Event, onlyDeferred bool) ([]openbot.Event, error) {
+	if len(rows) == 0 {
+		return nil, nil
 	}
-	var data overruleData
-	if err := json.Unmarshal(row.Data, &data); err != nil {
-		return err
+	wantItems := make(map[int]bool)
+	for _, r := range rows {
+		if r.Type == "settle" || r.Type == "answer" {
+			wantItems[r.Item] = true
+		}
 	}
-	if !onlyDeferred || data.DecisionDeferred {
-		data.DecisionSeq += offset
-		data.DecisionDeferred = false
-		row.Data, _ = json.Marshal(data)
+	existing := make(map[string]askRef)
+	if len(wantItems) != 0 {
+		for _, r := range j.Events(0, int(j.Tail())) {
+			if !wantItems[r.Item] {
+				continue
+			}
+			if key, ref, ok := eventIdentity(r, 0); ok {
+				existing[key] = ref
+			}
+		}
 	}
-	return nil
+	remappedToExisting := make(map[uint64]askRef)
+	oldToNewSeq := make(map[uint64]uint64)
+	kept := make([]openbot.Event, 0, len(rows))
+	for i, row := range rows {
+		srcSeq := row.Seq
+		if onlyDeferred {
+			srcSeq = uint64(i + 1)
+		}
+		if row.Type == "settle" {
+			var data decisionData
+			if json.Unmarshal(row.Data, &data) == nil && data.Baseline {
+				if key, _, ok := eventIdentity(row, 0); ok {
+					if ref, exists := existing[key]; exists && ref.Decision != 0 {
+						remappedToExisting[srcSeq] = ref
+						continue
+					}
+				}
+			}
+		} else if row.Type == "answer" {
+			var data answerData
+			if json.Unmarshal(row.Data, &data) == nil && data.Baseline {
+				if key, _, ok := eventIdentity(row, 0); ok {
+					if _, exists := existing[key]; exists {
+						continue
+					}
+				}
+			}
+		}
+		newSeq := j.Tail() + uint64(len(kept)) + 1
+		if srcSeq != 0 {
+			oldToNewSeq[srcSeq] = newSeq
+		}
+		if row.Type == "overrule" {
+			var data overruleData
+			if err := json.Unmarshal(row.Data, &data); err != nil {
+				return nil, err
+			}
+			if !onlyDeferred || data.DecisionDeferred {
+				switch {
+				case remappedToExisting[data.DecisionSeq].Decision != 0:
+					ref := remappedToExisting[data.DecisionSeq]
+					data.DecisionSeq = ref.Decision
+					data.DecisionDeferred = false
+					row.AskKey, row.Rev = ref.Key, ref.Rev
+					row.Data, _ = json.Marshal(data)
+				case oldToNewSeq[data.DecisionSeq] != 0:
+					data.DecisionSeq = oldToNewSeq[data.DecisionSeq]
+					data.DecisionDeferred = false
+					row.Data, _ = json.Marshal(data)
+				default:
+					data.DecisionSeq += j.Tail()
+					data.DecisionDeferred = false
+					row.Data, _ = json.Marshal(data)
+				}
+			}
+		}
+		kept = append(kept, row)
+	}
+	return kept, nil
 }
 
 var ErrUnknownBotProject = errors.New("unknown OpenBot project")
@@ -1198,9 +1266,14 @@ func (s Store) recentTickedAsks(f file, botLeads bool) ([]Item, error) {
 		}
 		s.logJournal("done file unreadable; skipping archived catch-up", err)
 	}
+	project, _ := s.recordProject()
 	all := append(slices.Clone(f.Items), archived...)
 	all = slices.DeleteFunc(all, func(it Item) bool {
-		return it.Done == 0 || it.Quiet || len(it.Options) == 0 || (it.Decided == nil && it.Answer == "")
+		if it.Done == 0 || it.Quiet || len(it.Options) == 0 || (it.Decided == nil && it.Answer == "") {
+			return true
+		}
+		// Preserve source attribution: ticked asks already recorded under another project stay in that project's journal.
+		return it.OpenBot != nil && it.OpenBot.Project != "" && it.OpenBot.Project != project
 	})
 	slices.SortFunc(all, func(a, b Item) int {
 		return cmp.Or(cmp.Compare(a.Done, b.Done), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Added, b.Added), strings.Compare(a.Text, b.Text))
@@ -1240,6 +1313,7 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 	}
 	var need []Item
 	wantItems := make(map[int]bool)
+	needTally := false
 	for _, it := range items {
 		key := legacyDecision(it)
 		if _, ok := c.box.Legacy[key]; ok {
@@ -1247,11 +1321,19 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 		}
 		need = append(need, it)
 		wantItems[it.ID] = true
+		if it.Decided == nil && it.Answer != "" {
+			needTally = true
+		}
 	}
 	if len(need) == 0 {
 		return
 	}
 	known := c.lookupJournalIdentities(wantItems)
+	var tally []Event
+	if needTally {
+		tally = c.s.readStoreTally()
+	}
+	claimed := make(map[uint64]bool)
 	for _, it := range need {
 		key := legacyDecision(it)
 		if ref, ok := known[key]; ok {
@@ -1263,6 +1345,9 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 		}
 		if it.Decided != nil {
 			c.settle(&it, it.Obvious, true)
+		} else if origRow, origData, ok := c.findLegacyOverrule(it, tally, claimed); ok {
+			claimed[origRow.Seq] = true
+			c.overruleBaseline(&it, origRow, origData)
 		} else {
 			c.answerBaseline(&it)
 		}
@@ -1271,6 +1356,142 @@ func (c *journalCapture) seedTickedAsks(items []Item) {
 		}
 		c.box.Legacy[key] = *it.OpenBot
 	}
+}
+
+func (c *journalCapture) overruleBaseline(it *Item, origRow openbot.Event, origData decisionData) {
+	ref := askRef{Key: origRow.AskKey, Rev: origRow.Rev, Decision: origRow.Seq, Project: c.project}
+	it.OpenBot = &ref
+	c.add("overrule", "user", cmp.Or(it.Via, "baseline"), *it, time.Unix(it.Done, 0), overruleData{
+		DecisionSeq: origRow.Seq,
+		FormerItem:  origRow.Item,
+		Was:         origData.Pick,
+		Pick:        journalPick(*it, it.Answer),
+		Reason:      nil,
+		ItemAdded:   it.Added,
+		ItemDone:    it.Done,
+		Question:    it.Text,
+		Baseline:    true,
+	})
+}
+
+func (s Store) readStoreTally() []Event {
+	path := filepath.Join(filepath.Dir(s.path), "tally.jsonl")
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	var events []Event
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var e Event
+		if json.Unmarshal(sc.Bytes(), &e) == nil {
+			events = append(events, e)
+		}
+	}
+	return events
+}
+
+// findLegacyOverrule reconciles an unrecorded ticked ask written by an older dev (v0.123.0)
+// against tally.jsonl and prior recorded settlements so an old-binary overrule is recorded as
+// an overrule linked to its original settlement rather than an ordinary answer.
+func (c *journalCapture) findLegacyOverrule(it Item, tally []Event, claimed map[uint64]bool) (openbot.Event, decisionData, bool) {
+	if it.Decided != nil || it.Answer == "" || len(tally) == 0 {
+		return openbot.Event{}, decisionData{}, false
+	}
+	boss := cmp.Or(c.s.boss, c.s.name)
+	sum := sha256.Sum256([]byte(it.Text))
+	hash := hex.EncodeToString(sum[:6])
+	var tallyOf string
+	matchedTally := false
+	for _, e := range tally {
+		if e.Kind == TallyOverruled && e.Boss == boss && e.ID == it.ID && e.At == it.Done && e.Hash == hash {
+			matchedTally = true
+			tallyOf = e.Of
+			break
+		}
+	}
+	if !matchedTally {
+		return openbot.Event{}, decisionData{}, false
+	}
+	overruled := make(map[uint64]bool)
+	var settles []struct {
+		row  openbot.Event
+		data decisionData
+	}
+	collect := func(rows []openbot.Event, baseSeq uint64) {
+		for i, row := range rows {
+			seq := row.Seq
+			if seq == 0 && baseSeq != 0 {
+				seq = baseSeq + uint64(i)
+			}
+			switch row.Type {
+			case "overrule":
+				var ov overruleData
+				if json.Unmarshal(row.Data, &ov) == nil && ov.DecisionSeq != 0 {
+					overruled[ov.DecisionSeq] = true
+				}
+			case "settle":
+				var d decisionData
+				if json.Unmarshal(row.Data, &d) == nil && d.Snapshot.Question == it.Text {
+					r := row
+					r.Seq = seq
+					settles = append(settles, struct {
+						row  openbot.Event
+						data decisionData
+					}{r, d})
+				}
+			}
+		}
+	}
+	if c.journal != nil {
+		collect(c.journal.Events(0, int(c.journal.Tail())), 0)
+	}
+	if c.box != nil {
+		collect(c.box.Pending, 0)
+		collect(c.box.Unnumbered, 0)
+	}
+	collect(c.rows, c.sequenceBase()+1)
+
+	pick := journalPick(it, it.Answer)
+	var best openbot.Event
+	var bestData decisionData
+	found := false
+	for _, s := range settles {
+		if s.row.Seq == 0 || overruled[s.row.Seq] || claimed[s.row.Seq] {
+			continue
+		}
+		if s.data.Pick == pick {
+			continue
+		}
+		if s.data.ItemDone != 0 && (s.data.ItemDone > it.Done || it.Done-s.data.ItemDone >= int64(KeptFor/time.Second)) {
+			continue
+		}
+		if it.Created != 0 && s.data.ItemAdded != 0 && s.data.ItemAdded < it.Created {
+			continue
+		}
+		if tallyOf != "" && !matchesTallyOf(tallyOf, s.data, c.s.boss) {
+			continue
+		}
+		if !found ||
+			(s.row.Item == it.ID && best.Item != it.ID) ||
+			((s.row.Item == it.ID) == (best.Item == it.ID) && s.row.Seq > best.Seq) {
+			best, bestData, found = s.row, s.data, true
+		}
+	}
+	return best, bestData, found
+}
+
+func matchesTallyOf(of string, d decisionData, boss string) bool {
+	switch of {
+	case TallyBoss:
+		return d.Kind == "decide" && boss != sidebar.Manager
+	case TallyManagerMarked:
+		return d.Kind == "settle" && d.Snapshot.Obvious != ""
+	case TallyManagerUnmarked:
+		return (d.Kind == "settle" && d.Snapshot.Obvious == "") || (d.Kind == "decide" && boss == sidebar.Manager)
+	}
+	return true
 }
 
 func (c *journalCapture) changes(before file, after *file) error {
@@ -1324,6 +1545,11 @@ func (c *journalCapture) changes(before file, after *file) error {
 				ItemAdded:  it.Added,
 				ItemDone:   it.Done,
 			})
+			if it.OpenBot != nil {
+				ref := *it.OpenBot
+				ref.Project = c.project
+				it.OpenBot = &ref
+			}
 		case wasOpen && !isOpen:
 			if it.DoneBy == DoneByDev || it.DoneBy == DoneByUntil || it.DoneBy == DoneByPR {
 				it.OpenBot = c.withdraw(old, "dev", "cli", it.Result)
@@ -1432,7 +1658,9 @@ func (c *journalCapture) reopen(it *Item, orig Item, via string) {
 		}
 		c.box.Legacy[legacyDecision(orig)] = *orig.OpenBot
 	}
-	it.OpenBot = orig.OpenBot
+	ref := *orig.OpenBot
+	ref.Project = c.project
+	it.OpenBot = &ref
 	c.add("overrule", "user", cmp.Or(it.Via, via), *it, c.now,
 		overruleData{
 			DecisionSeq:      seq,
@@ -1475,5 +1703,6 @@ type overruleData struct {
 	ItemAdded        int64   `json:"item_added,omitempty"`
 	ItemDone         int64   `json:"item_done,omitempty"`
 	Question         string  `json:"question,omitempty"`
+	Baseline         bool    `json:"baseline,omitempty"`
 	DecisionDeferred bool    `json:"decision_deferred,omitempty"`
 }

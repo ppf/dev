@@ -176,9 +176,17 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 		// Another new binary write must not double anything.
 		run(devBin, bossPane, "todo", "add", "After overrule", "--no-details")
 
+		// New binary records a decision, then REAL v0.123.0 overrules it, then new binary writes a work item.
+		run(devBin, bossPane, "todo", "ask", "Launch now?", "--type", "local_check",
+			"--option", "Launch (Recommended)", "--option", "Wait", "--decided", "ready")
+		run(oldBin, "", "todo", "overrule", "boss-trial", "9", "Wait", "--question", "Launch now?")
+		run(devBin, bossPane, "todo", "add", "After old-binary overrule", "--no-details")
+
 		rows := readJournalFile(t, filepath.Join(state, "dev", "openbot", "trial", "events.jsonl"))
 		settleCount, oldAnsCount, oldOverruleCount := 0, 0, 0
-		var oldDecSeq uint64
+		launchSettleCount, launchOverruleCount, launchAnswerCount := 0, 0, 0
+		var oldDecSeq, launchDecSeq uint64
+		var launchKey string
 		for _, r := range rows {
 			data := string(r.Data)
 			if r.Type == "settle" && strings.Contains(data, `"question":"Old binary decide?"`) {
@@ -194,11 +202,30 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 					t.Fatalf("overrule of old binary decision pointed to wrong seq (want %d): %s", oldDecSeq, data)
 				}
 			}
+			if r.Type == "settle" && strings.Contains(data, `"question":"Launch now?"`) {
+				launchSettleCount++
+				launchDecSeq = r.Seq
+				launchKey = r.AskKey
+			}
+			if r.Type == "answer" && strings.Contains(data, `"question":"Launch now?"`) {
+				launchAnswerCount++
+			}
+			if r.Type == "overrule" && strings.Contains(data, `"question":"Launch now?"`) {
+				launchOverruleCount++
+				if r.AskKey != launchKey || !strings.Contains(data, fmt.Sprintf(`"decision_seq":%d`, launchDecSeq)) ||
+					!strings.Contains(data, `"was":"Launch"`) || !strings.Contains(data, `"pick":"Wait"`) {
+					t.Fatalf("v0.123.0 overrule did not link original Launch now? settle #%d: %+v %s", launchDecSeq, r, data)
+				}
+			}
 		}
 		if settleCount != 1 || oldAnsCount != 1 || oldOverruleCount != 1 {
 			t.Fatalf("v0.123.0 interop counts: settle=%d answer=%d overrule=%d (want 1, 1, 1); rows=%+v",
 				settleCount, oldAnsCount, oldOverruleCount, rows)
 		}
-		t.Logf("private tmux + v0.123.0 interop verified: %d trial rows, %d manager rows, zero lost or doubled", len(rows), len(mgrRows))
+		if launchSettleCount != 1 || launchOverruleCount != 1 || launchAnswerCount != 0 {
+			t.Fatalf("v0.123.0 overrule counts: settle=%d overrule=%d answer=%d (want 1, 1, 0); rows=%+v",
+				launchSettleCount, launchOverruleCount, launchAnswerCount, rows)
+		}
+		t.Logf("private tmux + v0.123.0 interop (including old-binary overrule) verified: %d trial rows, %d manager rows, zero lost or doubled", len(rows), len(mgrRows))
 	}
 }

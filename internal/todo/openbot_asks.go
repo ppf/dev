@@ -91,10 +91,13 @@ func (s Store) checkType(f *file, it Item, added bool) error {
 			return err
 		}
 		actor, err := s.caller()
-		if err == nil && actor != "" && actor != own {
-			err = Refused{errors.New("only the list's own boss gives its asks a --type")}
+		if err != nil {
+			return Refused{fmt.Errorf("only the list's own boss gives its asks a --type: %w", err)}
 		}
-		return err
+		if actor != "" && actor != own {
+			return Refused{errors.New("only the list's own boss gives its asks a --type")}
+		}
+		return nil
 	}
 	if !added || it.Quiet || len(it.Options) == 0 {
 		return nil

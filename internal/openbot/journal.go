@@ -93,7 +93,8 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	if !ValidProjectName(project) {
 		return fmt.Errorf("invalid OpenBot project name %q", project)
 	}
-	dir = filepath.Join(dir, "openbot", project)
+	openbotRoot := filepath.Join(dir, "openbot")
+	dir = filepath.Join(openbotRoot, project)
 	if !create {
 		if _, err := os.Stat(filepath.Join(dir, "source")); errors.Is(err, fs.ErrNotExist) {
 			return ErrNoSource
@@ -102,11 +103,20 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if err := tightenDir(openbotRoot); err != nil {
+		return err
+	}
+	if err := tightenDir(dir); err != nil {
+		return err
+	}
 	lock, err := os.OpenFile(filepath.Join(dir, "events.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
+	if err := tightenFile(lock); err != nil {
+		return err
+	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
@@ -120,6 +130,10 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 			return ErrAlias
 		}
 		return ErrSource
+	case err == nil:
+		if err := tightenPath(binding, 0o600); err != nil {
+			return err
+		}
 	case initialized && errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("OpenBot source binding is missing: %w", err)
 	case !create && errors.Is(err, fs.ErrNotExist):
@@ -166,6 +180,9 @@ func initialize(path string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	if err := tightenFile(f); err != nil {
+		return err
+	}
 	st, err := f.Stat()
 	if err != nil {
 		return err
@@ -174,6 +191,32 @@ func initialize(path string) error {
 		return errors.New("OpenBot has an unbound nonempty journal")
 	}
 	return f.Sync()
+}
+
+func tightenDir(path string) error {
+	return tightenPath(path, 0o700)
+}
+
+func tightenPath(path string, mode fs.FileMode) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(path, mode)
+	}
+	return nil
+}
+
+func tightenFile(f *os.File) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return f.Chmod(0o600)
+	}
+	return nil
 }
 
 func (j *Journal) Tail() uint64 { return uint64(len(j.events)) }
@@ -225,6 +268,9 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	if err := tightenFile(f); err != nil {
+		return err
+	}
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return err

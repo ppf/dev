@@ -712,15 +712,26 @@ func TestOpenBotLiveSettleOccursAfterItsAsk(t *testing.T) {
 }
 
 func TestRecordBotOffNeverBlocksOnFaults(t *testing.T) {
-	t.Run("agent without pane records unknown", func(t *testing.T) {
+	t.Run("agent without pane records unknown for untyped and refuses typed explicitly", func(t *testing.T) {
 		s, enable := botProjectFixture(t, "trial")
 		enable(false)
 		now := time.Now()
 		noPane := s.WithJournalCaller(func() (string, error) { return "", errors.New("the agent has no tmux pane") })
-		if _, err := noPane.Add(Item{Text: "No pane?", Options: []string{"Yes", "No"}}, now); err != nil {
-			t.Fatalf("bot off refused agent without pane: %v", err)
+		if _, err := noPane.Add(Item{Text: "No pane?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
+			t.Fatalf("bot off refused untyped ask without pane: %v", err)
 		}
-		rows := readOffRows(t, s, now, "ask")
+		if _, err := noPane.Decide(Item{Text: "No pane decide?", Options: []string{"Yes (Recommended)", "No"}}, "ok", now); err != nil {
+			t.Fatalf("bot off refused untyped decide without pane: %v", err)
+		}
+		// Typed asks keep explicit type-ownership refusal when caller cannot be verified as the list's own boss.
+		typed := Item{Text: "Typed no pane?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}
+		if _, err := noPane.Add(typed, now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "only the list's own boss") {
+			t.Fatalf("typed ask without pane: want Refused type ownership, got %v", err)
+		}
+		if _, err := noPane.Decide(typed, "ok", now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "only the list's own boss") {
+			t.Fatalf("typed decide without pane: want Refused type ownership, got %v", err)
+		}
+		rows := readOffRows(t, s, now, "ask", "settle")
 		if rows[0].Actor != "unknown" {
 			t.Fatalf("actor = %q, want unknown", rows[0].Actor)
 		}
@@ -925,30 +936,182 @@ func TestRecordCatchUpBesideLegacyWriter(t *testing.T) {
 }
 
 func TestRecordTakeOverBotOff(t *testing.T) {
+	for _, inDone := range []bool{false, true} {
+		name := "settlement on list"
+		if inDone {
+			name = "settlement in done"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, enable := botProjectFixture(t, "trial")
+			enable(false)
+			old, err := BotStore("earlier", "/tmp/test-socket")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+			if _, err := old.Add(Item{Text: "Still open?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := old.Decide(Item{Text: "Earlier decision?", Options: []string{"Yes (Recommended)", "No"}}, "done", now.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if inDone {
+				// Advance past doneShown so the settlement moves to old's done/ file before takeover.
+				if _, err := old.Add(Item{Text: "Later work"}, now.Add(doneShown+2*time.Second)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			takeAt := now.Add(doneShown + 3*time.Second)
+			if _, err := s.TakeOver(old, takeAt); err != nil {
+				t.Fatalf("bot-off takeover: %v", err)
+			}
+			// Earlier rows stay intact in the old project's journal.
+			readOffRows(t, old, takeAt.Add(time.Second), "ask", "settle")
+			// Open asks go on under the new project's journal without copying already-recorded settlements.
+			if _, err := s.AnswerPick(1, "Still open?", "Yes", "", ViaPage, 0, takeAt.Add(2*time.Second)); err != nil {
+				t.Fatalf("answer taken-over ask: %v", err)
+			}
+			rows := readOffRows(t, s, takeAt.Add(3*time.Second), "ask", "answer")
+			if rows[0].Project != "trial" || rows[0].Rev != 1 || rows[1].AskKey != rows[0].AskKey {
+				t.Fatalf("taken-over open ask in new project: %+v", rows)
+			}
+		})
+	}
+}
+
+func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 	s, enable := botProjectFixture(t, "trial")
 	enable(false)
-	old, err := BotStore("earlier", "/tmp/test-socket")
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	id, err := s.Decide(Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}}, "ready", now)
 	if err != nil {
 		t.Fatal(err)
 	}
+	origRows := readOffRows(t, s, now, "settle")
+
+	// Simulate v0.123.0 overruling the decision: clears Decided and OpenBot, writes replacement item + tally entry.
+	overruleAt := now.Add(10 * time.Second)
+	f, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.OpenBot = nil
+	f.Items = []Item{{
+		ID: id, Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"},
+		Added: overruleAt.Unix(), Created: now.Unix(), Done: overruleAt.Unix(),
+		DoneBy: DoneByYou, Answer: "No",
+	}}
+	raw, err := json.Marshal(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var tallyFile file
+	tallyFile.note(s, f.Items[0], TallyOverruled, TallyBoss, overruleAt)
+	if err := appendEvents(tallyFile.events); err != nil {
+		t.Fatal(err)
+	}
+
+	// New dev write triggers catch-up: must record an overrule linked to settle #1, not an ordinary answer.
+	if _, err := s.Add(Item{Text: "Follow-up work"}, overruleAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	rows := readOffRows(t, s, overruleAt.Add(2*time.Second), "settle", "overrule")
+	if rows[1].AskKey != origRows[0].AskKey || rows[1].Rev != origRows[0].Rev || !rows[1].At.Equal(overruleAt) {
+		t.Fatalf("legacy overrule provenance: %+v (orig %+v)", rows[1], origRows[0])
+	}
+	var ov overruleData
+	if err := json.Unmarshal(rows[1].Data, &ov); err != nil {
+		t.Fatal(err)
+	}
+	if ov.DecisionSeq != 1 || ov.FormerItem != id || ov.Was != "Yes" || ov.Pick != "No" || !ov.Baseline {
+		t.Fatalf("legacy overrule payload: %+v", ov)
+	}
+	// Repeating reads/writes must not duplicate.
+	readOffRows(t, s, overruleAt.Add(3*time.Second), "settle", "overrule")
+}
+
+func TestRecordOutageOverruleAfterLegacyOverwriteDoesNotDuplicateSettle(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	s, enable := botProjectFixture(t, "trial")
+	enable(false)
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	if _, err := old.Add(Item{Text: "Still open?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
+
+	id, err := s.Decide(Item{Text: "Ship it?", Options: []string{"Yes (Recommended)", "No"}}, "agreed", now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.Decide(Item{Text: "Earlier decision?", Options: []string{"Yes (Recommended)", "No"}}, "done", now.Add(time.Second)); err != nil {
+	orig := readOffRows(t, s, now, "settle")[0]
+
+	// Legacy overwrite drops both list and item openbot refs, then journal becomes read-only (0400).
+	legacyOverwrite(t, s)
+	path := botLog(s)
+	if err := os.Chmod(path, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.TakeOver(old, now.Add(2*time.Second)); err != nil {
-		t.Fatalf("bot-off takeover: %v", err)
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+
+	// Overrule during outage still succeeds on the list.
+	if _, _, err := s.Overrule(id, "Ship it?", "No", "", now.Add(time.Second)); err != nil {
+		t.Fatalf("overrule during outage: %v", err)
 	}
-	// Earlier rows stay intact in the old project's journal.
-	readOffRows(t, old, now.Add(3*time.Second), "ask", "settle")
-	// Open asks go on under the new project's journal.
-	if _, err := s.AnswerPick(1, "Still open?", "Yes", "", ViaPage, 0, now.Add(4*time.Second)); err != nil {
-		t.Fatalf("answer taken-over ask: %v", err)
+	// Restore journal permissions and recover: must NOT duplicate settle #1.
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	rows := readOffRows(t, s, now.Add(5*time.Second), "ask", "settle", "answer")
-	if rows[0].Project != "trial" || rows[0].Rev != 1 || rows[2].AskKey != rows[0].AskKey {
-		t.Fatalf("taken-over open ask in new project: %+v", rows)
+	rows := readOffRows(t, s, now.Add(2*time.Second), "settle", "overrule")
+	var ov overruleData
+	if err := json.Unmarshal(rows[1].Data, &ov); err != nil {
+		t.Fatal(err)
+	}
+	if ov.DecisionSeq != 1 || rows[1].AskKey != orig.AskKey || rows[1].Rev != orig.Rev {
+		t.Fatalf("recovered overrule did not link original settle #1: %+v / %+v", rows[1], ov)
+	}
+}
+
+func TestRecordTightensPreexistingJournalModes(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(false)
+	dir := botDir(s)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logPath := botLog(s)
+	if err := os.WriteFile(logPath, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(logPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Item{Text: "Mode check?", Options: []string{"Yes", "No"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		want fs.FileMode
+	}{
+		{filepath.Dir(dir), 0o700},
+		{dir, 0o700},
+		{logPath, 0o600},
+		{filepath.Join(dir, "source"), 0o600},
+	} {
+		st, err := os.Stat(tc.path)
+		if err != nil {
+			t.Fatalf("stat %s: %v", tc.path, err)
+		}
+		if got := st.Mode().Perm(); got != tc.want {
+			t.Errorf("%s mode = %04o, want %04o", tc.path, got, tc.want)
+		}
 	}
 }

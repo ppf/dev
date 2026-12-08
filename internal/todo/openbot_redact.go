@@ -7,8 +7,8 @@ import (
 )
 
 var (
-	// urlInText matches http/https URLs inside prose; trailing punctuation is trimmed separately.
-	urlInText = regexp.MustCompile(`https?://[^\s<>"]+`)
+	// urlInText matches http/https URLs (case-insensitively) inside prose; trailing punctuation is trimmed separately.
+	urlInText = regexp.MustCompile(`(?i)https?://[^\s<>"]+`)
 
 	// bareTokenPatterns match clear literal tokens in URLs or prose.
 	bareTokenPatterns = []*regexp.Regexp{
@@ -44,21 +44,17 @@ func sanitizeLink(raw string) string {
 		changed = true
 	}
 	if u.RawQuery != "" {
-		query := u.Query()
-		qChanged := false
-		for key, vals := range query {
-			if isSecretParamName(key) || anyTokenValue(vals) {
-				query.Del(key)
-				qChanged = true
-			}
-		}
-		if qChanged {
-			u.RawQuery = query.Encode()
+		if cleaned, qChanged := sanitizeQueryPairs(u.RawQuery); qChanged {
+			u.RawQuery = cleaned
 			changed = true
 		}
 	}
-	if u.Fragment != "" {
-		if frag, fChanged := sanitizeFragment(u.Fragment); fChanged {
+	if u.Fragment != "" || u.RawFragment != "" {
+		rawFrag := u.RawFragment
+		if rawFrag == "" {
+			rawFrag = u.Fragment
+		}
+		if frag, fChanged := sanitizeFragment(rawFrag); fChanged {
 			u.Fragment = frag
 			u.RawFragment = ""
 			changed = true
@@ -115,29 +111,108 @@ func splitURLTrailing(s string) (urlPart, suffix string) {
 }
 
 func sanitizeFragment(frag string) (string, bool) {
-	if strings.Contains(frag, "=") {
-		q, err := url.ParseQuery(frag)
-		if err == nil && len(q) > 0 {
-			changed := false
-			for key, vals := range q {
-				if isSecretParamName(key) || anyTokenValue(vals) {
-					q.Del(key)
-					changed = true
-				}
-			}
-			if changed {
-				return q.Encode(), true
-			}
-			return frag, false
-		}
+	decoded, err := url.QueryUnescape(frag)
+	if err != nil {
+		decoded = frag
 	}
-	if looksLikeURLToken(frag) {
+	// Check standalone fragments (no '&'/';', and any '=' is trailing Base64 padding) before query-pair splitting.
+	_, afterEq, hasEq := strings.Cut(frag, "=")
+	standalone := !strings.ContainsAny(frag, "&;") && (!hasEq || strings.Trim(afterEq, "=") == "")
+	if standalone && (looksLikeURLToken(frag) || looksLikeURLToken(decoded)) {
 		return "", true
 	}
-	if redacted := redactBareTokens(frag); redacted != frag {
+	if strings.ContainsAny(frag, "=;") {
+		if cleaned, changed := sanitizeQueryPairs(frag); changed {
+			return cleaned, true
+		}
+	}
+	if looksLikeURLToken(frag) || looksLikeURLToken(decoded) ||
+		redactBareTokens(frag) != frag || redactBareTokens(decoded) != decoded {
 		return "", true
 	}
 	return frag, false
+}
+
+// sanitizeQueryPairs strips credential-bearing query or fragment parameters without dropping
+// or failing open on raw semicolons or invalid percent-escapes.
+func sanitizeQueryPairs(raw string) (string, bool) {
+	parts := strings.Split(raw, "&")
+	kept := make([]string, 0, len(parts))
+	changed := false
+	for _, part := range parts {
+		if part == "" {
+			kept = append(kept, part)
+			continue
+		}
+		if isSecretPair(part) {
+			changed = true
+			continue
+		}
+		if strings.Contains(part, ";") {
+			subParts := strings.Split(part, ";")
+			subKept := make([]string, 0, len(subParts))
+			subChanged := false
+			for _, sub := range subParts {
+				if isSecretPair(sub) {
+					subChanged = true
+					continue
+				}
+				if redacted := redactBareTokens(sub); redacted != sub {
+					subChanged = true
+					sub = redacted
+				}
+				subKept = append(subKept, sub)
+			}
+			if subChanged {
+				changed = true
+				if len(subKept) > 0 {
+					kept = append(kept, strings.Join(subKept, ";"))
+				}
+				continue
+			}
+		}
+		if redacted := redactBareTokens(part); redacted != part {
+			changed = true
+			part = redacted
+		}
+		kept = append(kept, part)
+	}
+	if !changed {
+		return raw, false
+	}
+	return strings.Join(kept, "&"), true
+}
+
+func isSecretPair(pair string) bool {
+	if pair == "" {
+		return false
+	}
+	rawKey, rawVal, hasEq := strings.Cut(pair, "=")
+	key, err := url.QueryUnescape(rawKey)
+	if err != nil {
+		key = rawKey
+	}
+	val, err := url.QueryUnescape(rawVal)
+	if err != nil {
+		val = rawVal
+	}
+	if isSecretParamName(rawKey) || isSecretParamName(key) {
+		return true
+	}
+	if hasEq && (looksLikeURLToken(rawVal) || looksLikeURLToken(val)) {
+		return true
+	}
+	// Bare param or Base64 token with trailing '=' padding (no real value after '=').
+	if !hasEq || strings.Trim(rawVal, "=") == "" {
+		decodedPair, err := url.QueryUnescape(pair)
+		if err != nil {
+			decodedPair = pair
+		}
+		if looksLikeURLToken(pair) || looksLikeURLToken(decodedPair) {
+			return true
+		}
+	}
+	return false
 }
 
 func isSecretParamName(name string) bool {
@@ -165,15 +240,6 @@ func isSecretParamName(name string) bool {
 		}
 	}
 	return hasKey && hasKeyQualifier
-}
-
-func anyTokenValue(vals []string) bool {
-	for _, v := range vals {
-		if looksLikeURLToken(v) {
-			return true
-		}
-	}
-	return false
 }
 
 func looksLikeURLToken(v string) bool {
