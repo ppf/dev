@@ -296,16 +296,17 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 	var summaryLines []string
 	var rawSections []Section
 	inSection := false
-	var listIndents []int
+	var listStack []listFrame
+	inParagraph := false
 	var fenceChar byte
 	var fenceCount int
 	var fenceContainerIndent int
 
 	currentListIndent := func() int {
-		if len(listIndents) == 0 {
+		if len(listStack) == 0 {
 			return 0
 		}
-		return listIndents[len(listIndents)-1]
+		return listStack[len(listStack)-1].contentIndent
 	}
 
 	appendLine := func(line string) {
@@ -324,19 +325,25 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 	for ; idx < len(lines); idx++ {
 		line := lines[idx]
 		if strings.TrimSpace(line) == "" {
+			inParagraph = false
 			appendLine(line)
 			continue
 		}
 
 		indent := leadingColumns(line)
-		for len(listIndents) > 0 && indent < listIndents[len(listIndents)-1] {
-			listIndents = listIndents[:len(listIndents)-1]
+		var closedList listFrame
+		hasClosedList := false
+		for len(listStack) > 0 && indent < listStack[len(listStack)-1].contentIndent {
+			closedList = listStack[len(listStack)-1]
+			hasClosedList = true
+			listStack = listStack[:len(listStack)-1]
 			if fenceChar != 0 && fenceContainerIndent > currentListIndent() {
 				fenceChar, fenceCount, fenceContainerIndent = 0, 0, 0
 			}
 		}
 
 		if fenceChar != 0 {
+			inParagraph = false
 			appendLine(line)
 			inner := stripColumns(line, fenceContainerIndent)
 			if isFenceClose(inner, fenceChar, fenceCount) {
@@ -346,27 +353,51 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 		}
 
 		// Handle list items (including nested lists and fences opened on the list marker line).
+		// Per CommonMark, only a bullet marker or an ordered marker starting with 1 (non-empty)
+		// can interrupt a paragraph unless continuing the ordered/bullet list just closed at this level.
 		containerIndent := currentListIndent()
 		inner := stripColumns(line, containerIndent)
-		if rest, contentCols, ok := parseListMarker(inner); ok {
-			listIndents = append(listIndents, containerIndent+contentCols)
-			for {
-				if nextRest, nextCols, nested := parseListMarker(rest); nested {
-					listIndents = append(listIndents, currentListIndent()+nextCols)
-					rest = nextRest
-					continue
+		if m, ok := parseListMarker(inner); ok {
+			canStart := !inParagraph ||
+				(hasClosedList && closedList.ordered == m.ordered && closedList.delim == m.delim) ||
+				(!m.empty && (!m.ordered || m.startNum == 1))
+			if canStart {
+				listStack = append(listStack, listFrame{
+					contentIndent: containerIndent + m.contentCols,
+					ordered:       m.ordered,
+					delim:         m.delim,
+				})
+				rest := m.rest
+				inParagraph = false
+				for {
+					if nm, nested := parseListMarker(rest); nested {
+						listStack = append(listStack, listFrame{
+							contentIndent: currentListIndent() + nm.contentCols,
+							ordered:       nm.ordered,
+							delim:         nm.delim,
+						})
+						rest = nm.rest
+						continue
+					}
+					if ch, n, opened := parseFenceOpen(rest); opened {
+						fenceChar, fenceCount, fenceContainerIndent = ch, n, currentListIndent()
+					} else if strings.TrimSpace(rest) != "" {
+						if _, _, isH := parseATXHeading(rest); !isH {
+							if tr, ind := trimLeadingSpaces(rest, 3); ind > 3 || len(tr) == 0 || !isThematicBreak(tr) {
+								inParagraph = true
+							}
+						}
+					}
+					break
 				}
-				if ch, n, opened := parseFenceOpen(rest); opened {
-					fenceChar, fenceCount, fenceContainerIndent = ch, n, currentListIndent()
-				}
-				break
+				appendLine(line)
+				continue
 			}
-			appendLine(line)
-			continue
 		}
 
 		if ch, n, ok := parseFenceOpen(inner); ok {
 			fenceChar, fenceCount, fenceContainerIndent = ch, n, containerIndent
+			inParagraph = false
 			appendLine(line)
 			continue
 		}
@@ -378,6 +409,7 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 				}
 				rawSections = append(rawSections, Section{Title: title})
 				inSection = true
+				inParagraph = false
 				continue
 			}
 		} else if lvl, title, ok := parseATXHeading(inner); ok {
@@ -387,6 +419,13 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 			return "", "", nil, fmt.Errorf("heading %q is not allowed inside a list", title)
 		}
 
+		if !inParagraph && leadingColumns(inner) >= 4 {
+			// Indented code block does not open a paragraph.
+		} else if tr, ind := trimLeadingSpaces(inner, 3); ind <= 3 && len(tr) > 0 && isThematicBreak(tr) {
+			inParagraph = false
+		} else {
+			inParagraph = true
+		}
 		appendLine(line)
 	}
 
@@ -474,19 +513,36 @@ func stripColumns(line string, cols int) string {
 	return line[i:]
 }
 
+type listMarker struct {
+	rest        string
+	contentCols int
+	ordered     bool
+	delim       byte
+	startNum    int
+	empty       bool
+}
+
+type listFrame struct {
+	contentIndent int
+	ordered       bool
+	delim         byte
+}
+
 // parseListMarker detects a CommonMark bullet or ordered list item marker (0-3 leading spaces).
-// Returns the line content after the marker+padding, the item's content column indent, and true if matched.
-func parseListMarker(line string) (rest string, contentCols int, ok bool) {
+// Returns marker metadata, content after the marker+padding, the item's content column indent, and true if matched.
+func parseListMarker(line string) (listMarker, bool) {
 	trimmed, indent := trimLeadingSpaces(line, 3)
 	if indent > 3 || len(trimmed) == 0 {
-		return "", 0, false
+		return listMarker{}, false
 	}
 	markerLen := 0
+	var m listMarker
 	switch trimmed[0] {
 	case '-', '+', '*':
 		if isThematicBreak(trimmed) {
-			return "", 0, false
+			return listMarker{}, false
 		}
+		m.delim = trimmed[0]
 		markerLen = 1
 	default:
 		digits := 0
@@ -494,20 +550,31 @@ func parseListMarker(line string) (rest string, contentCols int, ok bool) {
 			digits++
 		}
 		if digits == 0 || digits >= len(trimmed) || (trimmed[digits] != '.' && trimmed[digits] != ')') {
-			return "", 0, false
+			return listMarker{}, false
 		}
+		n, err := strconv.Atoi(trimmed[:digits])
+		if err != nil {
+			return listMarker{}, false
+		}
+		m.ordered = true
+		m.delim = trimmed[digits]
+		m.startNum = n
 		markerLen = digits + 1
 	}
 
 	after := trimmed[markerLen:]
 	if after == "" {
-		return "", indent + markerLen + 1, true
+		m.contentCols = indent + markerLen + 1
+		m.empty = true
+		return m, true
 	}
 	if after[0] != ' ' && after[0] != '\t' {
-		return "", 0, false
+		return listMarker{}, false
 	}
 	if strings.Trim(after, " \t") == "" {
-		return "", indent + markerLen + 1, true
+		m.contentCols = indent + markerLen + 1
+		m.empty = true
+		return m, true
 	}
 
 	col := indent + markerLen
@@ -523,13 +590,18 @@ func parseListMarker(line string) (rest string, contentCols int, ok bool) {
 	}
 	spCols := col - startCol
 	if spCols >= 5 {
+		m.contentCols = indent + markerLen + 1
 		if after[0] == '\t' {
 			tabW := 4 - (startCol % 4)
-			return strings.Repeat(" ", tabW-1) + after[1:], indent + markerLen + 1, true
+			m.rest = strings.Repeat(" ", tabW-1) + after[1:]
+			return m, true
 		}
-		return after[1:], indent + markerLen + 1, true
+		m.rest = after[1:]
+		return m, true
 	}
-	return after[i:], indent + markerLen + spCols, true
+	m.rest = after[i:]
+	m.contentCols = indent + markerLen + spCols
+	return m, true
 }
 
 func isThematicBreak(trimmed string) bool {

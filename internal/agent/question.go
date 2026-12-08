@@ -303,16 +303,36 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 	return title, agyClippedBody(plain, titleStart, title), true
 }
 
-func agyDialogStop(l string) bool {
+func agyFooterLine(l string) bool {
+	return l == "esc to cancel" ||
+		strings.HasPrefix(l, "esc to cancel ") ||
+		l == "↑/↓ Navigate" ||
+		strings.HasPrefix(l, "↑/↓ Navigate ")
+}
+
+func agyTurnStop(l string) bool {
 	return strings.HasPrefix(l, "> ") ||
 		strings.HasPrefix(l, "● ") ||
-		strings.HasPrefix(l, "⎿") ||
-		strings.HasPrefix(l, "esc to cancel") ||
-		strings.Contains(l, "↑/↓ Navigate")
+		strings.HasPrefix(l, "⎿")
+}
+
+func agyDialogStop(l string) bool {
+	return agyTurnStop(l) || agyFooterLine(l)
 }
 
 func agyBodyLabel(l string) bool {
-	return len(l) > 1 && strings.HasSuffix(l, ":") && !strings.ContainsAny(l, " \t")
+	if len(l) < 2 || !strings.HasSuffix(l, ":") {
+		return false
+	}
+	for i, r := range l[:len(l)-1] {
+		if i == 0 && !unicode.IsLetter(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 // agyClippedBody returns the active clipped agy dialog's body when its header and top rule scrolled
@@ -340,7 +360,7 @@ func agyClippedBody(plain []string, titleStart int, title string) string {
 				}
 				return strings.Join(body, "\n")
 			}
-			if agyRule(l) || agyDialogStop(l) {
+			if agyRule(l) || agyTurnStop(l) {
 				break
 			}
 		}
@@ -350,11 +370,8 @@ func agyClippedBody(plain []string, titleStart int, title string) string {
 			if l == "" || agyRule(l) || agyDialogStop(l) {
 				break
 			}
-			if agyBodyLabel(l) {
-				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
-					return strings.Join(plain[m+1:end+1], "\n")
-				}
-				return ""
+			if agyBodyLabel(l) && m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+				return strings.Join(plain[m+1:end+1], "\n")
 			}
 		}
 	}

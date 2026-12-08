@@ -3,6 +3,7 @@ package screen
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // agyBelowBox is how many lines agy draws under its input box: its footer ("? for shortcuts", mode, model, effort).
@@ -295,16 +296,36 @@ func isAgyQuestionTitle(title string) bool {
 
 // isAgyBodyLabel reports a single-word label ending in ":" inside an agy permission dialog ("Read:", "Write:").
 func isAgyBodyLabel(l string) bool {
-	return len(l) > 1 && strings.HasSuffix(l, ":") && !strings.ContainsAny(l, " \t")
+	if len(l) < 2 || !strings.HasSuffix(l, ":") {
+		return false
+	}
+	for i, r := range l[:len(l)-1] {
+		if i == 0 && !unicode.IsLetter(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func isAgyFooterLine(l string) bool {
+	return l == "esc to cancel" ||
+		strings.HasPrefix(l, "esc to cancel ") ||
+		l == "↑/↓ Navigate" ||
+		strings.HasPrefix(l, "↑/↓ Navigate ")
+}
+
+func isAgyTurnStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿")
 }
 
 // isAgyDialogStop reports a line that stops an upward scan for the current dialog's rule or clipped body.
 func isAgyDialogStop(l string) bool {
-	return strings.HasPrefix(l, "> ") ||
-		strings.HasPrefix(l, "● ") ||
-		strings.HasPrefix(l, "⎿") ||
-		strings.HasPrefix(l, "esc to cancel") ||
-		strings.Contains(l, "↑/↓ Navigate")
+	return isAgyTurnStop(l) || isAgyFooterLine(l)
 }
 
 func isAgyCommandTitle(title string) bool {
@@ -342,7 +363,7 @@ func clippedAgyBody(plain []string, titleStart int, title string) (body []string
 				}
 				return nil, 0, false
 			}
-			if isRule(l) || isAgyDialogStop(l) {
+			if isRule(l) || isAgyTurnStop(l) {
 				break
 			}
 		}
@@ -352,11 +373,8 @@ func clippedAgyBody(plain []string, titleStart int, title string) (body []string
 			if l == "" || isRule(l) || isAgyDialogStop(l) {
 				break
 			}
-			if isAgyBodyLabel(l) {
-				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
-					return plain[m : end+1], m, true
-				}
-				return nil, 0, false
+			if isAgyBodyLabel(l) && m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+				return plain[m : end+1], m, true
 			}
 		}
 	}

@@ -188,6 +188,20 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: "Read", File: "/tmp/new.txt", Description: "Allow access to this file?"}); !q.Shows(adjacentFile) {
 		t.Error("adjacent clipped file dialog did not match its own new.txt")
 	}
+	// Clipped command body containing navigation/footer text must stay intact.
+	clippedNav := "Requesting permission for:\n   echo '↑/↓ Navigate'\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "command", Command: "echo '↑/↓ Navigate'", Description: "Run this command?"}); !q.Shows(clippedNav) {
+		t.Error("clipped command containing ↑/↓ Navigate not shown")
+	}
+	clippedEsc := "Requesting permission for:\n   echo 'esc to cancel'\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "command", Command: "echo 'esc to cancel'", Description: "Run this command?"}); !q.Shows(clippedEsc) {
+		t.Error("clipped command containing esc to cancel not shown")
+	}
+	// Clipped ANSI-styled wrapped file path ending in a colon must not be treated as a new body label.
+	clippedColonPath := "\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/\x1b[39m\n\x1b[37mreport:\x1b[39m\n\n\x1b[1mAllow access to this file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/report:", Description: "Allow access to this file?"}); !q.Shows(clippedColonPath) {
+		t.Error("clipped styled file path ending in colon not shown")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway

@@ -157,6 +157,10 @@ func TestParseBrokenEachWay(t *testing.T) {
 			name: "nested list with 4-space indented closed fence",
 			body: "- poziom 1:\n  - poziom 2:\n    ```\n    ## udawany nagłówek\n    ```",
 		},
+		{
+			name: "sibling ordered item 2. after 1. keeps list-scoped fence",
+			body: "1. pierwszy krok\n2. drugi krok:\n   ```\n   ## udawany nagłówek\n   ```",
+		},
 	}
 	for _, tc := range listFenceCases {
 		raw := makeValidRule("work_order", PickRecommended, "Lista z kodem", "Zdanie.", map[string]string{
@@ -165,6 +169,38 @@ func TestParseBrokenEachWay(t *testing.T) {
 		if _, err := Parse([]byte(raw)); err != nil {
 			t.Fatalf("%s should parse, got: %v", tc.name, err)
 		}
+	}
+
+	// CommonMark paragraph continuation: an ordered marker != 1 (e.g. "2. ", "3) ", "0. ") or an empty
+	// list marker directly after paragraph text does not start a list, so a following required H2 with
+	// up to 3 leading spaces parses at top level cleanly.
+	paraContCases := []struct {
+		name string
+		body string
+	}{
+		{"2. after paragraph text", "Wiersz akapitu.\n2. dalszy ciąg akapitu."},
+		{"3) after paragraph text", "Wiersz akapitu.\n3) dalszy ciąg akapitu."},
+		{"0. after paragraph text", "Wiersz akapitu.\n0. dalszy ciąg akapitu."},
+		{"empty 1. after paragraph text", "Wiersz akapitu.\n1."},
+	}
+	for _, tc := range paraContCases {
+		raw := makeValidRule("work_order", PickRecommended, "Ciąg akapitu", "Zdanie.", map[string]string{
+			Sections[0]: tc.body,
+		})
+		raw = strings.Replace(raw, "\n\n## "+Sections[1]+"\n", "\n   ## "+Sections[1]+"\n", 1)
+		if _, err := Parse([]byte(raw)); err != nil {
+			t.Fatalf("%s should parse with 3-space indented next H2, got: %v", tc.name, err)
+		}
+	}
+
+	// Contrast: "2. " after a blank line DOES start an ordered list, so a 3-space indented H2 directly
+	// under it is inside the list and rejected.
+	orderedAfterBlank := makeValidRule("work_order", PickRecommended, "Lista od 2", "Zdanie.", map[string]string{
+		Sections[0]: "Wiersz akapitu.\n\n2. prawdziwy punkt listy.",
+	})
+	orderedAfterBlank = strings.Replace(orderedAfterBlank, "\n\n## "+Sections[1]+"\n", "\n   ## "+Sections[1]+"\n", 1)
+	if _, err := Parse([]byte(orderedAfterBlank)); err == nil || !strings.Contains(err.Error(), "not allowed inside a list") {
+		t.Fatalf("2. after blank line + 3-space H2: err = %v, want heading inside list error", err)
 	}
 
 	// Wrap all 8 H2 sections inside backtick and tilde code fences after the summary.
