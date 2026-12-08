@@ -65,10 +65,15 @@ func TestOpenBotMarker(t *testing.T) {
 		if err != nil || out != "" || stderr != "" {
 			t.Errorf("marked hook %v: stdout %q, stderr %q, error %v", args, out, stderr, err)
 		}
+		out, stderr, err = execute(t, "", args[0], "--bogus")
+		if err == nil || exitCode(err) != 1 || err.Error() != "unknown flag: --bogus" || out != "" || stderr != "" {
+			t.Errorf("marked hook %s --bogus: stdout %q, stderr %q, error %v, want exit 1 and unknown flag", args[0], out, stderr, err)
+		}
 	}
 }
 
 func TestOpenBotCLIWire(t *testing.T) {
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
@@ -83,6 +88,8 @@ bot = true
 		contains string
 	}{
 		{[]string{"--bad"}, 2, `"committed":false`},
+		{[]string{"projects", "extra"}, 2, `"committed":false`},
+		{[]string{"projects", "--unknown"}, 2, `"committed":false`},
 		{[]string{"status", "notes"}, 0, `"bot":false`},
 		{[]string{"status", "vitay"}, 0, `"bot":false`},
 		{[]string{"status", "missing"}, 3, `"committed":false`},

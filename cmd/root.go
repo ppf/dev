@@ -33,20 +33,28 @@ func newRootCmd() *cobra.Command {
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			if agent.InOpenBot() && !inBotCommand(cmd) {
-				if cmd.Parent() == cmd.Root() && (cmd.Name() == "state" || cmd.Name() == "statusline") {
+				if openBotNoopHook(cmd) {
 					cmd.RunE = func(*cobra.Command, []string) error { return nil }
 					return nil
 				}
-				err := errors.New("OpenBot callers may only use dev bot")
+				if openBotReadAllowed(cmd) {
+					return nil
+				}
 				if cmd.Parent() != nil && cmd.Parent().Name() == "agent" &&
 					(cmd.Name() == "message" || cmd.Name() == "reply") && agentBotForm(cmd, args) {
-					return botFailure(cmd, 3, err)
+					return botFailure(cmd, 3, errOpenBotAccess)
 				}
-				return botExit{3, err}
+				return botExit{3, errOpenBotAccess}
 			}
 			return nil
 		},
 	}
+	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		if agent.InOpenBot() && !inBotCommand(cmd) && !openBotNoopHook(cmd) {
+			return botExit{3, fmt.Errorf("%w (%w)", errOpenBotAccess, err)}
+		}
+		return err
+	})
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(args) == 0 {
@@ -62,6 +70,10 @@ func newRootCmd() *cobra.Command {
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
 		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd())
 	return root
+}
+
+func openBotNoopHook(cmd *cobra.Command) bool {
+	return cmd.Parent() == cmd.Root() && (cmd.Name() == "state" || cmd.Name() == "statusline")
 }
 
 func inBotCommand(cmd *cobra.Command) bool {

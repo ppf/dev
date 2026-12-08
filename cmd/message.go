@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -233,7 +234,11 @@ at in unix seconds.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := tmux.New()
-			viewer, socket, err := inbox.Viewer(c, os.Getenv("TMUX_PANE"))
+			pane := ""
+			if !agent.InOpenBot() {
+				pane = os.Getenv("TMUX_PANE")
+			}
+			viewer, socket, err := inbox.Viewer(c, pane)
 			if err != nil {
 				return err
 			}
