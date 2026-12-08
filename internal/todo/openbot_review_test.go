@@ -231,6 +231,101 @@ func TestOpenBotTornSecondBatchRow(t *testing.T) {
 	}
 }
 
+func TestOpenBotTornRowAfterLegacyOverwrite(t *testing.T) {
+	for _, acknowledged := range []bool{false, true} {
+		s, enable := botProjectFixture(t, "trial")
+		enable(true)
+		now := time.Now()
+		writer := s
+		add := func(text string) {
+			t.Helper()
+			if _, err := writer.Add(Item{Text: text, Options: []string{"Yes", "No"}}, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+		add("First?")
+		first := readBotRows(t, s, now, "ask")[0]
+		if !acknowledged {
+			writer.journalHooks = &journalHooks{fault: func(phase string) error {
+				if phase == "ack" {
+					return errors.New("injected acknowledgement fault")
+				}
+				return nil
+			}}
+		}
+		add("Second?")
+		data, err := os.ReadFile(botLog(s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(botLog(s), data[:len(data)-10], 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if acknowledged {
+			if _, err := s.BotRead(0, 500, now); err == nil {
+				t.Fatal("a torn acknowledged row was cut")
+			}
+			continue
+		}
+		legacyOverwrite(t, s)
+		rows := readBotRows(t, s, now, "ask", "ask", "ask", "ask_changed")
+		if rows[0].AskKey != first.AskKey || rows[3].AskKey != first.AskKey || rows[1].Item != 1 || rows[2].Item != 2 {
+			t.Fatalf("recovered rows: %+v", rows)
+		}
+		readBotRows(t, s, now, "ask", "ask", "ask", "ask_changed")
+	}
+}
+
+func TestOpenBotComparesListAfterBindingIsRestored(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	if _, err := s.Add(Item{Text: "Answered meanwhile?", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	old := readBotRows(t, s, now, "ask")[0]
+	binding := filepath.Join(filepath.Dir(botLog(s)), "source")
+	right, err := os.ReadFile(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binding, []byte("other-server.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerPick(1, "Answered meanwhile?", "Yes", "", ViaPage, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Item{Text: "New meanwhile?", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binding, right, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rows := readBotRows(t, s, now, "ask", "ask", "ask_changed")
+	if rows[1].Item != 2 || rows[2].AskKey != old.AskKey || !strings.Contains(string(rows[2].Data), `"state":"withdrawn"`) {
+		t.Fatalf("list was not compared again: %+v", rows)
+	}
+}
+
+func TestOpenBotDoesNotSeedDecisionsAgain(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	if _, err := s.Decide(Item{Text: "Once?", Options: []string{"Yes (Recommended)", "No"}}, "Agreed", now); err != nil {
+		t.Fatal(err)
+	}
+	readBotRows(t, s, now, "settle")
+	enable(false)
+	if _, err := s.BotRead(0, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	enable(true)
+	if _, err := s.Add(Item{Text: "Ordinary work"}, now); err != nil {
+		t.Fatal(err)
+	}
+	readBotRows(t, s, now, "settle")
+}
+
 func TestOpenBotPendingSurvivesDisabledTakeOverAndFreshList(t *testing.T) {
 	s, enable := botProjectFixture(t, "trial")
 	enable(true)

@@ -314,7 +314,7 @@ func (s Store) writeJournal(f file) error {
 	if !entered && err != nil {
 		s.logJournal("journal unavailable", err)
 		if errors.Is(err, openbot.ErrSource) {
-			return s.writeList(f, f.OpenBot != nil)
+			return s.writeBotOff(f)
 		}
 		return write(nil)
 	}

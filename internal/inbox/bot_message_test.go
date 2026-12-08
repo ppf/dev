@@ -320,6 +320,38 @@ func TestOpenBotRecoversLegacyMessageStore(t *testing.T) {
 	}
 }
 
+func TestOpenBotTornMessageAfterLegacyStoreWrite(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	_, err := list.Add(todo.Item{Text: "First?", Options: []string{"Yes", "No"}}, now)
+	mustBotTest(t, err)
+	// The list acknowledges its own row only, as if dev died in the next append.
+	_, err = list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	_, _, err = m.SendBot(list, false, BotMessageInput{RequestID: "torn", Text: "Cut in the middle"}, now, nil)
+	mustBotTest(t, err)
+	stateDir, err := config.StateDir()
+	mustBotTest(t, err)
+	journal := filepath.Join(stateDir, "openbot", "trial", "events.jsonl")
+	data, err := os.ReadFile(journal)
+	mustBotTest(t, err)
+	mustBotTest(t, os.WriteFile(journal, data[:len(data)-10], 0o600))
+	f, err := m.read()
+	mustBotTest(t, err)
+	mustBotTest(t, writeJSON(m.path, map[string]any{"next": f.Next, "messages": f.Messages}))
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 1 || page.Events[0].Type != "ask" {
+		t.Fatalf("recovered journal: %+v", page)
+	}
+	_, _, err = m.SendBot(list, false, BotMessageInput{RequestID: "next", Text: "After the repair"}, now, nil)
+	mustBotTest(t, err)
+	page, err = list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 2 || !strings.Contains(string(page.Events[1].Data), "After the repair") {
+		t.Fatalf("journal after the repair: %+v", page)
+	}
+}
+
 func TestOpenBotRecoveryAfterBossRestart(t *testing.T) {
 	m, list, old, now := botMessageFixture(t)
 	obstruction := old.Box.path + ".tmp"

@@ -384,6 +384,25 @@ func TestOpenBotRejectsCorruptJournal(t *testing.T) {
 			case "middle":
 				data = []byte(strings.Replace(string(data), "First?", "False?", 1))
 			case "unmatched torn tail":
+				// With no message outbox this could be a message an older dev dropped.
+				f, err := s.read()
+				if err != nil {
+					t.Fatal(err)
+				}
+				messages, _, err := s.messageOutbox()
+				if err != nil {
+					t.Fatal(err)
+				}
+				store, err := json.Marshal(map[string]any{"openbot": map[string]any{"trial": f.OpenBot.Outbox}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(filepath.Dir(messages), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(messages, store, 0o600); err != nil {
+					t.Fatal(err)
+				}
 				data = append(data, '{')
 			}
 			if change != "missing" {

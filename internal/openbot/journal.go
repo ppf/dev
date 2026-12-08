@@ -205,7 +205,7 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		}
 	}
 	j.events = nil
-	adopted := false
+	changed := false
 	var offset int64
 	digest := sha256.New()
 	for len(data) != 0 {
@@ -213,15 +213,18 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		seq := j.Tail() + 1
 		if !complete {
 			want := pending[seq]
-			if seq <= ack || want == nil {
+			// An older dev can also drop the pending row a torn append belongs to.
+			dropped := want == nil && (unbased || missingMessages)
+			if seq <= ack || want == nil && !dropped {
 				return fmt.Errorf("OpenBot unexpected incomplete row %d", seq)
 			}
-			if !bytes.HasPrefix(want, line) {
+			if !dropped && !bytes.HasPrefix(want, line) {
 				return fmt.Errorf("OpenBot corrupt incomplete row %d", seq)
 			}
 			if err := f.Truncate(offset); err != nil {
 				return err
 			}
+			changed = true
 			break
 		}
 		var event Event
@@ -235,7 +238,7 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 			if !missingMessages || !validMessageEvent(event) {
 				return fmt.Errorf("OpenBot row %d has no committed source operation", seq)
 			}
-			adopted = true
+			changed = true
 		}
 		j.events = append(j.events, event)
 		offset += int64(len(line)) + 1
@@ -269,7 +272,7 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		}
 	}
 	j.digest = hex.EncodeToString(digest.Sum(nil))
-	if len(pending) != 0 || adopted {
+	if len(pending) != 0 || changed {
 		return f.Sync()
 	}
 	return nil
