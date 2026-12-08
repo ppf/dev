@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,9 @@ func TestOpenBotMessagesAndRetries(t *testing.T) {
 		row := page.Events[i]
 		var data openbot.MessageData
 		mustBotTest(t, json.Unmarshal(row.Data, &data))
+		if wantReply := map[int]string{2: "m1", 4: "m3"}[i]; data.ReplyTo != wantReply || data.Done != (wantReply != "") {
+			t.Fatalf("reply fields in row %d: %+v", i, data)
+		}
 		wire, err := json.Marshal(row)
 		mustBotTest(t, err)
 		if row.Type != "message" || row.Actor != want.actor || row.Via != want.via || row.Project != "trial" ||
@@ -186,6 +190,91 @@ func TestOpenBotBatchScopesMessageHints(t *testing.T) {
 	mixed := (Batch{Notes: []Note{bot, peer}}).String()
 	if !strings.Contains(mixed, messageHint) || !strings.Contains(mixed, "follow the OpenBot rule and replies require --json --request-id") {
 		t.Fatalf("mixed hint: %s", mixed)
+	}
+}
+
+func TestOpenBotRejectsLegacyThreadWritesAndClosedRecipient(t *testing.T) {
+	m, list, boss, now := botMessageFixture(t)
+	in := BotMessageInput{RequestID: "once", Text: "Check the draft"}
+	mustSend := func() (Boss, error) { return boss, nil }
+	first, _, err := m.SendBot(list, true, in, now, mustSend)
+	mustBotTest(t, err)
+	if _, err := m.Reply(boss.Name, first.ID, "Done", true, now, nil); !errors.Is(err, ErrBotMessageFlags) {
+		t.Fatalf("legacy reply: %v", err)
+	}
+	if _, err := m.Post(boss.Name, OpenBotPeer, "Done", false, now); !errors.Is(err, ErrBotMessageFlags) {
+		t.Fatalf("legacy message: %v", err)
+	}
+	in.RequestID = "closed"
+	r, committed, err := m.SendBot(list, true, in, now, func() (Boss, error) { return Boss{}, ErrNoRecipient })
+	if !errors.Is(err, ErrNoRecipient) || r.ID != "" || committed == nil || *committed {
+		t.Fatalf("closed boss: %+v, %v, %v", r, committed, err)
+	}
+	f, err := m.read()
+	mustBotTest(t, err)
+	if len(f.Messages) != 1 {
+		t.Fatalf("refusals changed the store: %+v", f.Messages)
+	}
+}
+
+func TestOpenBotFullInboxKeepsAcceptedNotes(t *testing.T) {
+	m, list, boss, now := botMessageFixture(t)
+	recipient := func() (Boss, error) { return boss, nil }
+	for i := range maxNotes {
+		_, _, err := m.SendBot(list, true, BotMessageInput{RequestID: fmt.Sprint(i), Text: "Note", FYI: i%2 == 0}, now, recipient)
+		mustBotTest(t, err)
+	}
+	_, err := boss.Box.Add(Note{Worker: "worker", Kind: Finished, Text: "Done", Key: "done"}, now)
+	mustBotTest(t, err)
+	in := BotMessageInput{RequestID: "extra", Text: "Later"}
+	first, committed, err := m.SendBot(list, true, in, now, recipient)
+	if err == nil || !strings.Contains(err.Error(), "inbox is full") || committed == nil || !*committed {
+		t.Fatalf("full inbox: %+v, %v, %v", first, committed, err)
+	}
+	batch, err := boss.Box.Take()
+	mustBotTest(t, err)
+	if len(batch.Notes) != maxNotes || !slices.ContainsFunc(batch.Notes, func(n Note) bool { return n.Key == "m1" }) {
+		t.Fatalf("inbox lost a bot note: %+v", batch.Notes)
+	}
+	for i := range 2 {
+		r, _, err := m.SendBot(list, true, in, now, recipient)
+		mustBotTest(t, err)
+		if r.ID != first.ID || r.Delivery != "queued" {
+			t.Fatalf("retry after drain: %+v", r)
+		}
+		batch, err = boss.Box.Take()
+		mustBotTest(t, err)
+		if len(batch.Notes) != 1-i {
+			t.Fatalf("retry %d: %+v", i, batch.Notes)
+		}
+	}
+}
+
+func TestOpenBotBossMessageWriteAndAppendFailures(t *testing.T) {
+	m, list, _, now := botMessageFixture(t)
+	in := BotMessageInput{RequestID: "once", Text: "For info", FYI: true}
+	temp := m.path + ".tmp"
+	mustBotTest(t, os.MkdirAll(temp, 0o700))
+	r, committed, err := m.SendBot(list, false, in, now, nil)
+	if err == nil || r.ID != "" || committed == nil || *committed {
+		t.Fatalf("store write: %+v, %v, %v", r, committed, err)
+	}
+	mustBotTest(t, os.Remove(temp))
+	m.botAppend = func(*openbot.Journal, *openbot.Outbox) error { return errors.New("append failed") }
+	r, committed, err = m.SendBot(list, false, in, now, nil)
+	mustBotTest(t, err)
+	if r != (BotMessageReceipt{ID: "m1", Thread: "m1", Delivery: "pending"}) || committed == nil || !*committed {
+		t.Fatalf("append failure: %+v, %v", r, committed)
+	}
+	page, err := list.BotRead(0, 100, now)
+	mustBotTest(t, err)
+	if page.Tail != 1 || !strings.Contains(string(page.Events[0].Data), `"fyi":true`) {
+		t.Fatalf("FYI journal: %+v", page)
+	}
+	again, _, err := m.SendBot(list, false, in, now, nil)
+	mustBotTest(t, err)
+	if again != r {
+		t.Fatalf("replay after append failure: %+v, want %+v", again, r)
 	}
 }
 

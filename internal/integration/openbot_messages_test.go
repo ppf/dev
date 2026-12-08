@@ -84,6 +84,8 @@ func TestOpenBotPrivateMessages(t *testing.T) {
 	}
 	refused(call("", "1", "", 3, "bot", "reply", "other", "m1", "--text", "wrong boss", "--request-id", "wrong"), "outside this project's")
 	bossReply := []string{"agent", "reply", "m1", "The checks passed", "--json", "--request-id", "reply-1"}
+	refused(call(boss, "", "", 2, bossReply[:4]...), "require --json and --request-id")
+	refused(call(boss, "", "", 2, bossReply[:5]...), "require --json and --request-id")
 	replied := call(boss, "", "", 0, bossReply...)
 	receipt(replied, inbox.BotMessageReceipt{ID: "m2", Thread: "m1", Seq: 2, Delivery: "journaled"})
 	check(t, "same reply after close", call(boss, "", "", 0, bossReply...), replied)
