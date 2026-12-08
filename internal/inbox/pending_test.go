@@ -529,6 +529,13 @@ func TestFullInboxKeepsMessages(t *testing.T) {
 	for i := range maxNotes + 3 {
 		r.keep(Msg{ID: "m" + strconv.Itoa(i), From: Manager, Text: "x", FYI: i%2 == 0}.note())
 	}
+	// A worker's note still gets in and wakes the boss
+	if _, err := r.boss.Box.Add(Note{Worker: "w", Kind: Failed, Text: "it broke", Key: "1"}, r.now); err != nil {
+		t.Fatal(err)
+	}
+	if s := r.state(); s.Dropped != 0 || !slices.ContainsFunc(s.Notes, func(n Note) bool { return n.Kind == Failed }) {
+		t.Errorf("a worker's note dropped for the messages: %d", s.Dropped)
+	}
 	r.restart()
 	r.must(r.boss.pull(r.now))
 	if s := r.state(); len(s.Notes) != maxNotes+3 || s.Dropped != 0 || !strings.HasPrefix(s.Notes[0].Key, "m0\x00") {

@@ -880,7 +880,14 @@ func (s *state) add(n Note, now time.Time) bool {
 	// The oldest go first, pending notes (kept until received), answers (also to a boss below), starts, ticks (by itself, or the user's) and decisions handed over never: an answered or ticked item is off the
 	// list, a started one waits on its note, a handed decision has no one else asking. The user's doing goes last of the
 	// rest: the boss's list still says the user is on it (a closed boss's, once reopened)
-	for over := len(s.Notes) - maxNotes; over > 0; over-- {
+	over := -maxNotes
+	for _, n := range s.Notes {
+		// Pending ones don't count: never dropped, they would push out the rest
+		if !sure(n) {
+			over++
+		}
+	}
+	for ; over > 0; over-- {
 		i := slices.IndexFunc(s.Notes, func(n Note) bool {
 			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == "" && !botNote(n) && !sure(n)
 		})
