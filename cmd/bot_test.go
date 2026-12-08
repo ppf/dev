@@ -139,7 +139,7 @@ func TestOpenBotReadBeforeNamedList(t *testing.T) {
 		return out.String(), 0
 	}
 	list, state, setBot := relayCLI(t)
-	for _, closed := range []string{"no server running on /x", "can't find session: =boss-trial:"} {
+	for _, closed := range []string{"no server running on /x", "can't find session: =boss-trial:", "can't find window: b:"} {
 		for limit, want := range map[int]string{0: `{"bot":true,"boss":"boss-trial","tail":0}`, 100: `{"events":[],"next_after":0}`} {
 			if out, code := read(failing(closed), limit); code != 0 || out != want+"\n" {
 				t.Errorf("%s, limit %d: exit %d, %s", closed, limit, code, out)

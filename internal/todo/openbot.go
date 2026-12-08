@@ -586,7 +586,8 @@ func (s Store) MigrateBotList(c *tmux.Client) (Store, error) {
 	}
 	target := tmux.SessionTarget(s.Boss())
 	if _, err := c.Run("has-session", "-t", target); err != nil {
-		if tmux.IsNoServer(err) || strings.Contains(err.Error(), "can't find session") {
+		// tmux reads a colon in the name as a window's
+		if tmux.IsNoServer(err) || strings.Contains(err.Error(), "can't find session") || strings.Contains(err.Error(), "can't find window") {
 			return s, nil
 		}
 		return s, err
