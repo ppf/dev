@@ -71,6 +71,13 @@ type Msg struct {
 	UserQuote string `json:"user_quote,omitempty"`
 }
 
+func (m Msg) DisplayText() string {
+	if m.UserQuote != "" {
+		return strconv.Quote(m.UserQuote)
+	}
+	return m.Text
+}
+
 // Line is m as its recipient's inbox gets it: "m12 from boss-a (thread m9, reply to m11): text".
 func (m Msg) Line() string {
 	var tags []string
@@ -88,7 +95,7 @@ func (m Msg) Line() string {
 		head += " (" + strings.Join(tags, ", ") + ")"
 	}
 	if m.UserQuote != "" {
-		return head + ": proposed work for approval; user quote: " + strconv.Quote(m.UserQuote)
+		return head + ": proposed work for approval; user quote: " + m.DisplayText()
 	}
 	return head + ": " + strings.Join(strings.Fields(m.Text), " ")
 }
@@ -98,6 +105,17 @@ type Thread struct {
 	ID       string `json:"id"`
 	State    string `json:"state"`
 	Messages []Msg  `json:"messages"`
+}
+
+func (t Thread) BotReplyCommand() string {
+	if len(t.Messages) == 0 || t.State != ThreadOpen {
+		return ""
+	}
+	first := t.Messages[0]
+	if first.From != OpenBotPeer && first.To != OpenBotPeer {
+		return ""
+	}
+	return `dev agent reply ` + t.ID + ` "<text>" --json --request-id <id>`
 }
 
 // Last is the thread's latest message.
