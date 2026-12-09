@@ -97,8 +97,77 @@ func TestLatestScreenshot(t *testing.T) {
 	if _, _, err := BeginUserSend(socket, "words", session, "status?", "page", time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	if _, _, err := BeginUserSend(socket, "prose-png", session, "Is report.png ready?", "page", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := LatestScreenshot(transcript(t, row), socket, session); err != nil {
-		t.Fatalf("after a web message without a picture: %v", err)
+		t.Fatalf("after a web message without a picture (including prose naming report.png): %v", err)
+	}
+
+	// Finding 1 regression: 8-day-old web picture + new web send rejected for draft still refuses LatestScreenshot.
+	const agedConv = "aged-web-pic-conv"
+	eightDaysAgo := time.Now().Add(-8 * 24 * time.Hour)
+	if _, _, err := BeginUserSend(socket, "aged-pic", agedConv, "/tmp/old-shot.png", "page", eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSend(socket, "rejected-later", agedConv, "status?", "page", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(socket, "rejected-later", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LatestScreenshot(transcript(t, strings.ReplaceAll(row, session, agedConv)), socket, agedConv); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("LatestScreenshot after 8d prune + rejected send = %v, want web composer refusal", err)
+	}
+}
+
+func TestSaveWebPicturesAndPruneScreenshots(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	now := time.Now()
+	pics := []Picture{NewPicture(".png", []byte("png-bytes")), NewPicture(".webp", []byte("webp-bytes"))}
+
+	// Write a PR #409 terminal screenshot and a #651 web upload, age both past 7 days, plus one fresh web upload.
+	termOld, err := SavePictures(Go{UUID: "term-old"}, pics[:1], now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	webOld, err := SaveWebPictures("old-client-msg", pics, now)
+	if err != nil || len(webOld) != 2 {
+		t.Fatalf("SaveWebPictures = %v, %v", webOld, err)
+	}
+	if !strings.HasPrefix(filepath.Base(webOld[0]), "web-") || !strings.HasSuffix(webOld[0], "-1.png") {
+		t.Fatalf("unexpected web filename %q", webOld[0])
+	}
+	info, err := os.Stat(webOld[0])
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("web file mode = %v, %v; want 0600", info, err)
+	}
+	dirInfo, err := os.Stat(filepath.Dir(webOld[0]))
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("screenshots dir mode = %v, %v; want 0700", dirInfo, err)
+	}
+
+	webFresh, err := SaveWebPictures("fresh-client-msg", pics[:1], now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	past := now.Add(-keepThreads - time.Hour)
+	for _, p := range append(termOld, webOld...) {
+		if err := os.Chtimes(p, past, past); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := PruneScreenshots(now); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range append(termOld, webOld...) {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("expired screenshot %s still exists: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(webFresh[0]); err != nil {
+		t.Errorf("fresh web screenshot removed: %v", err)
 	}
 }
 

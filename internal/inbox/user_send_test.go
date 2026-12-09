@@ -62,3 +62,105 @@ func TestUserSendLaneIdempotencyAndProvenance(t *testing.T) {
 		t.Fatalf("IsAppUserSend after remove = %v, %v; want false", removed, err)
 	}
 }
+
+func TestWebPictureProvenanceAndReview645Findings(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := "/tmp/tmux-100/pic-prov"
+	now := time.Unix(1700000000, 0)
+	dev := PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true}
+
+	// Finding 2: ordinary prose naming an image file or HTTP URL must NOT set Picture=true.
+	for i, prose := range []string{
+		"Is report.png ready?",
+		"Rename assets/logo.webp to assets/logo-v2.webp",
+		"See https://example.com/screen.png for reference",
+	} {
+		rec, created, err := BeginUserSendWithDevice(sock, "prose-"+string(rune('a'+i)), "conv-prose", prose, "page", dev, now)
+		if err != nil || !created {
+			t.Fatalf("prose %q: %+v, %v, %v", prose, rec, created, err)
+		}
+		if rec.Picture {
+			t.Fatalf("prose %q unexpectedly marked Picture=true", prose)
+		}
+		if err := FinishUserSend(sock, rec.ClientMsgID, UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := sentPicture(sock, "conv-prose"); err != nil || got {
+		t.Fatalf("sentPicture(conv-prose) = %v, %v; want false", got, err)
+	}
+
+	// Real image paths (including quoted, escaped spaces, ~/, file://, multi-path, apostrophe in prose) DO set Picture=true.
+	for i, pathMsg := range []string{
+		`'/tmp/invented\ chat.png'`,
+		"~/Desktop/chat.JPG",
+		"file:///tmp/chat.jpeg",
+		"/tmp/a.webp /tmp/b.png",
+		"don't touch /tmp/my\\ shot.png",
+		"draft reply for /tmp/chat.png",
+	} {
+		conv := "conv-path-" + string(rune('a'+i))
+		rec, _, err := BeginUserSendWithDevice(sock, "path-"+string(rune('a'+i)), conv, pathMsg, "page", dev, now)
+		if err != nil {
+			t.Fatalf("path %q: %v", pathMsg, err)
+		}
+		if !rec.Picture {
+			t.Fatalf("path %q did not set Picture=true", pathMsg)
+		}
+	}
+
+	// Uploaded images (with or without text) ALWAYS set Picture=true, and idempotency covers image hashes.
+	imgHashes := []string{"aaaa", "bbbb"}
+	rec, created, err := BeginUserSendFull(sock, "up-1", "conv-up", "Fix this", "Fix this\n\n/s/web-1.png\n/s/web-2.png", imgHashes, "page", dev, now)
+	if err != nil || !created || !rec.Picture || len(rec.ImageHashes) != 2 {
+		t.Fatalf("BeginUserSendFull = %+v, %v, %v", rec, created, err)
+	}
+	// Idempotent retry with identical text + image hashes returns existing record.
+	again, created2, err := BeginUserSendFull(sock, "up-1", "conv-up", "Fix this", "Fix this\n\n/s/web-1.png\n/s/web-2.png", imgHashes, "page", dev, now.Add(time.Second))
+	if err != nil || created2 || again.ClientMsgID != "up-1" {
+		t.Fatalf("idempotent image retry = %+v, %v, %v", again, created2, err)
+	}
+	// Reusing client_msg_id with different image bytes conflicts.
+	if _, _, err := BeginUserSendFull(sock, "up-1", "conv-up", "Fix this", "Fix this\n\n/s/web-1.png", []string{"cccc"}, "page", dev, now.Add(time.Second)); err != ErrUserSendConflict {
+		t.Fatalf("different image bytes err = %v, want ErrUserSendConflict", err)
+	}
+	// Finalizing records durable conversation provenance.
+	if err := FinishUserSend(sock, "up-1", UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Rejected web picture send BEFORE paste does NOT falsely taint a clean conversation.
+	if _, _, err := BeginUserSendFull(sock, "rej-clean", "conv-clean", "", "/s/web-x-1.png", []string{"dddd"}, "page", dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sock, "rej-clean", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sentPicture(sock, "conv-clean"); err != nil || got {
+		t.Fatalf("clean conv after rolled-back picture send: sentPicture = %v, %v; want false", got, err)
+	}
+
+	// Finding 1: an >7-day-old web picture survives a later rejected web send that prunes user-sends.
+	eightDaysAgo := now.Add(-8 * 24 * time.Hour)
+	if _, _, err := BeginUserSendFull(sock, "old-pic", "conv-old", "", "/s/web-old-1.png", []string{"eeee"}, "page", dev, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	// Even without calling FinishUserSend on old-pic, a new send 8 days later that prunes old-pic and then gets rolled back
+	// MUST preserve conv-old's web-picture mark!
+	if _, _, err := BeginUserSendWithDevice(sock, "later-draft", "conv-old", "status?", "page", dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sock, "later-draft", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := sentPicture(sock, "conv-old"); err != nil || !got {
+		t.Fatalf("sentPicture(conv-old) after 8d prune + rejected send = %v, %v; want true", got, err)
+	}
+	// ClaimPageUserSend Pass 0 also fails closed on HasImage=true for conv-old.
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-old", RawText: "run tests", CleanedText: "run tests",
+		BaseUUID: "u-old", MsgAt: now.Add(time.Minute), HasImage: true, Offset: 100, PrevHumanOffset: -1,
+	}); err == nil {
+		t.Fatal("ClaimPageUserSend accepted HasImage on conv-old after 8d prune")
+	}
+}

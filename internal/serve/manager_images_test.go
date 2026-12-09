@@ -1,0 +1,342 @@
+package serve
+
+import (
+	"bytes"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ppf/dev/internal/openbot"
+)
+
+func makeTestPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{R: 31, G: 91, B: 216, A: 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestJPEG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestGIF(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{color.Black, color.White})
+	var buf bytes.Buffer
+	if err := gif.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestWebPVP8L(w, h int) []byte {
+	// Minimal valid lossless WebP (VP8L) header: RIFF + size + WEBP + VP8L + chunkSize + 0x2f + packed dims
+	payload := make([]byte, 8)
+	payload[0] = 0x2f
+	bits := uint32((w-1)&0x3fff) | (uint32((h-1)&0x3fff) << 14)
+	binary.LittleEndian.PutUint32(payload[1:5], bits)
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4+8+len(payload)))
+	buf.WriteString("WEBP")
+	buf.WriteString("VP8L")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(payload)))
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func makeTestWebPVP8X(w, h int) []byte {
+	payload := make([]byte, 10)
+	// bytes 4..6 = w-1, bytes 7..9 = h-1
+	wm := uint32(w - 1)
+	hm := uint32(h - 1)
+	payload[4], payload[5], payload[6] = byte(wm), byte(wm>>8), byte(wm>>16)
+	payload[7], payload[8], payload[9] = byte(hm), byte(hm>>8), byte(hm>>16)
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4+8+len(payload)))
+	buf.WriteString("WEBP")
+	buf.WriteString("VP8X")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(payload)))
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func TestValidateManagerImage(t *testing.T) {
+	cases := []struct {
+		name    string
+		data    []byte
+		wantExt string
+		wantErr string
+	}{
+		{"valid png", makeTestPNG(t, 4, 4), ".png", ""},
+		{"valid jpeg", makeTestJPEG(t, 4, 4), ".jpg", ""},
+		{"valid gif", makeTestGIF(t, 4, 4), ".gif", ""},
+		{"valid webp vp8l", makeTestWebPVP8L(16, 12), ".webp", ""},
+		{"valid webp vp8x", makeTestWebPVP8X(32, 24), ".webp", ""},
+		{"empty", nil, "", "empty"},
+		{"heic ftyp", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0}, "", "HEIC/HEIF"},
+		{"heif mif1", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'm', 'i', 'f', '1', 0, 0, 0, 0}, "", "HEIC/HEIF"},
+		{"svg disguised as png", []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`), "", "unsupported"},
+		{"html payload", []byte(`<html><body>hi</body></html>`), "", "unsupported"},
+		{"corrupt png", []byte("\x89PNG\r\n\x1a\nnot-a-real-ihdr"), "", "corrupt"},
+		{"corrupt jpeg", []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x02}, "", "corrupt"},
+		{"corrupt webp", []byte("RIFF\x10\x00\x00\x00WEBPBAD!12345678"), "", "corrupt"},
+		{"over 5MB", append(makeTestPNG(t, 2, 2), bytes.Repeat([]byte{0}, MaxManagerImageBytes)...), "", "5 MB"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateManagerImage(tc.data)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("ValidateManagerImage = (%+v, %v), want error containing %q", got, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil || got.Ext != tc.wantExt || len(got.SHA256) != 64 {
+				t.Fatalf("ValidateManagerImage = (%+v, %v), want ext %q", got, err, tc.wantExt)
+			}
+		})
+	}
+}
+
+func TestManagerSendMultipartAndGuard(t *testing.T) {
+	pngBytes := makeTestPNG(t, 4, 4)
+	jpgBytes := makeTestJPEG(t, 4, 4)
+	webpBytes := makeTestWebPVP8L(8, 8)
+	gifBytes := makeTestGIF(t, 4, 4)
+
+	var gotID, gotText string
+	var gotImages []ManagerImage
+	reset := func() { gotID, gotText, gotImages = "", "", nil }
+
+	var allowSend = true
+	cfg := Config{
+		Guard: func(next http.Handler) http.Handler { return next },
+		ManagerSendGuard: func(next http.Handler) http.Handler {
+			return SameOrigin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !allowSend {
+					writeError(w, http.StatusForbidden, "manager scope required")
+					return
+				}
+				next.ServeHTTP(w, r)
+			}))
+		},
+		Pair: http.NotFoundHandler(),
+		ManagerSend: func(clientMsgID, text string, images []ManagerImage, _ *openbot.Device) (ManagerSendResult, error) {
+			gotID, gotText, gotImages = clientMsgID, text, images
+			return ManagerSendResult{ClientMsgID: clientMsgID, State: "dispatched", Via: "page"}, nil
+		},
+	}
+	h := Handler(cfg)
+
+	postMultipart := func(id, text string, files []struct {
+		name string
+		data []byte
+	}, headers map[string]string) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		if id != "" {
+			_ = mw.WriteField("client_msg_id", id)
+		}
+		if text != "" {
+			_ = mw.WriteField("text", text)
+		}
+		for _, f := range files {
+			fw, _ := mw.CreateFormFile("images", f.name)
+			_, _ = fw.Write(f.data)
+		}
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9999/v1/manager/send", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		req.Header.Set("X-Dev-Page", "1")
+		for k, v := range headers {
+			if v == "" {
+				req.Header.Del(k)
+			} else {
+				req.Header.Set(k, v)
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1 picture without text succeeds, ext derived from content not filename.
+	reset()
+	rec := postMultipart("m-pic-only", "", []struct {
+		name string
+		data []byte
+	}{{"evil.svg", pngBytes}}, nil)
+	if rec.Code != http.StatusOK || gotID != "m-pic-only" || gotText != "" || len(gotImages) != 1 || gotImages[0].Ext != ".png" {
+		t.Fatalf("1 pic no text = %d %s (id=%q text=%q imgs=%d)", rec.Code, rec.Body.String(), gotID, gotText, len(gotImages))
+	}
+
+	// 4 pictures (PNG, JPEG, GIF, WebP) with text succeeds.
+	reset()
+	rec = postMultipart("m-4pics", "Check all four", []struct {
+		name string
+		data []byte
+	}{
+		{"a.png", pngBytes},
+		{"b.jpg", jpgBytes},
+		{"c.gif", gifBytes},
+		{"d.webp", webpBytes},
+	}, nil)
+	if rec.Code != http.StatusOK || gotText != "Check all four" || len(gotImages) != 4 ||
+		gotImages[0].Ext != ".png" || gotImages[1].Ext != ".jpg" || gotImages[2].Ext != ".gif" || gotImages[3].Ext != ".webp" {
+		t.Fatalf("4 pics + text = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5 pictures rejected with 400.
+	rec = postMultipart("m-5pics", "too many", []struct {
+		name string
+		data []byte
+	}{
+		{"1.png", pngBytes}, {"2.png", pngBytes}, {"3.png", pngBytes}, {"4.png", pngBytes}, {"5.png", pngBytes},
+	}, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "at most 4") {
+		t.Fatalf("5 pics = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// Spoofed wrong type rejected with 400.
+	rec = postMultipart("m-bad-type", "hi", []struct {
+		name string
+		data []byte
+	}{{"photo.png", []byte("<svg></svg>")}}, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("spoofed svg = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// HEIC rejected with clear HEIC error.
+	rec = postMultipart("m-heic", "", []struct {
+		name string
+		data []byte
+	}{{"IMG_1.HEIC", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0}}}, nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "HEIC") {
+		t.Fatalf("heic = %d %s, want 400 HEIC", rec.Code, rec.Body.String())
+	}
+
+	// >5 MB image rejected with 413.
+	big := append(makeTestPNG(t, 2, 2), bytes.Repeat([]byte{0x41}, MaxManagerImageBytes)...)
+	rec = postMultipart("m-big", "", []struct {
+		name string
+		data []byte
+	}{{"huge.png", big}}, nil)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf(">5MB image = %d %s, want 413", rec.Code, rec.Body.String())
+	}
+
+	// Empty text + 0 images rejected with 400.
+	rec = postMultipart("m-empty", "   ", nil, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty multipart = %d %s, want 400", rec.Code, rec.Body.String())
+	}
+
+	// Missing X-Dev-Page rejected with 403.
+	rec = postMultipart("m-nohdr", "", []struct {
+		name string
+		data []byte
+	}{{"a.png", pngBytes}}, map[string]string{"X-Dev-Page": ""})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing X-Dev-Page = %d, want 403", rec.Code)
+	}
+
+	// Cross-origin rejected with 403.
+	rec = postMultipart("m-xsite", "", []struct {
+		name string
+		data []byte
+	}{{"a.png", pngBytes}}, map[string]string{"Sec-Fetch-Site": "cross-site"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site = %d, want 403", rec.Code)
+	}
+
+	// Missing manager scope rejected with 403.
+	allowSend = false
+	rec = postMultipart("m-noscope", "", []struct {
+		name string
+		data []byte
+	}{{"a.png", pngBytes}}, nil)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("missing manager scope = %d, want 403", rec.Code)
+	}
+	allowSend = true
+
+	// Existing JSON text-only path still works.
+	reset()
+	jreq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9999/v1/manager/send", strings.NewReader(`{"client_msg_id":"j1","text":"hello json"}`))
+	jreq.Header.Set("Content-Type", "application/json")
+	jreq.Header.Set("X-Dev-Page", "1")
+	jrec := httptest.NewRecorder()
+	h.ServeHTTP(jrec, jreq)
+	if jrec.Code != http.StatusOK || gotID != "j1" || gotText != "hello json" || len(gotImages) != 0 {
+		t.Fatalf("json send = %d %s (id=%q text=%q imgs=%d)", jrec.Code, jrec.Body.String(), gotID, gotText, len(gotImages))
+	}
+}
+
+func TestReadManagerFeedImageMarkers(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	home := "/Users/alice"
+	tr := filepath.Join(t.TempDir(), "mgr.jsonl")
+	customShot := filepath.Join(stateDir, "dev", "screenshots", "web-0123456789abcdef-1.png")
+
+	lines := strings.Join([]string{
+		// Bare inline image block with NO text block (previously dropped!).
+		`{"type":"user","uuid":"u-bare-img","timestamp":"2026-12-09T10:00:00Z","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}`,
+		// Inline image block + Claude's [Image #1] text block (must emit single [image], not doubled).
+		`{"type":"user","uuid":"u-marked-img","timestamp":"2026-12-09T10:01:00Z","message":{"content":[{"type":"text","text":"[Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}`,
+		// Text + dev screenshot path under homeDir.
+		`{"type":"user","uuid":"u-path-home","timestamp":"2026-12-09T10:02:00Z","message":{"content":"Check padding\n\n/Users/alice/.local/state/dev/screenshots/web-abcdef0123456789-1.png"}}`,
+		// 2 screenshot paths wrapped in <pasted_content> (including custom XDG_STATE_HOME path).
+		`{"type":"user","uuid":"u-pasted","timestamp":"2026-12-09T10:03:00Z","message":{"content":"Compare these\n\n<pasted_content>` + customShot + `\n/Users/alice/.local/state/dev/screenshots/web-abcdef0123456789-2.webp</pasted_content>"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tr, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	feed, err := ReadManagerFeed([]ManagerSession{{SessionID: "s1", Agent: "claude", TranscriptPath: tr}}, "s1:0", 20, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(feed.Messages) != 4 {
+		t.Fatalf("got %d messages, want 4: %+v", len(feed.Messages), feed.Messages)
+	}
+	want := []string{
+		"[image]",
+		"[image]",
+		"Check padding\n\n[image]",
+		"Compare these\n\n[image] [image]",
+	}
+	for i, w := range want {
+		if feed.Messages[i].Text != w {
+			t.Errorf("msg[%d] = %q, want %q", i, feed.Messages[i].Text, w)
+		}
+		if strings.Contains(feed.Messages[i].Text, "screenshots/web-") || strings.Contains(feed.Messages[i].Text, "<pasted_content") {
+			t.Errorf("msg[%d] leaked path or wrapper: %q", i, feed.Messages[i].Text)
+		}
+	}
+	_ = io.Discard
+}

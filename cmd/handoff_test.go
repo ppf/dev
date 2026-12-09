@@ -633,3 +633,76 @@ func TestGateHandOnAgyManagerRefusesTranscriptFlagsAllowsApproval(t *testing.T) 
 		t.Fatalf("--approval on agy manager = %+v, %v", g, err)
 	}
 }
+
+func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TMUX_PANE", "%1")
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "tmux.sock")
+	transcript := filepath.Join(dir, "mgr.jsonl")
+	const convID = "conv-web-pic-765"
+	now := time.Now()
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", "manager", "1", "", sock), nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
+			return sock + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{session_id}-#{session_created}"):
+			return "$2-200\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{@agent_transcript}"):
+			return transcript + "\x1f" + convID + "\x1fclaude\x1fclaude\x1f\x1f\n", nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("manager", "1", "%1", dir, "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		default:
+			return "", nil
+		}
+	})
+
+	dev := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true}
+
+	// Pick #765: web message with uploaded picture + text ALWAYS keeps the approval card
+	// (refused by --go, --command, and --screenshot, even when Claude keeps path in text instead of image block).
+	const userWords = "Fix the button spacing in manager.css"
+	const delivered = userWords + "\n\n/Users/storm/.local/state/dev/screenshots/web-deadbeef-1.png"
+	if _, _, err := inbox.BeginUserSendFull(sock, "pic-with-text", convID, userWords, delivered, []string{"imgsha1"}, todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "pic-with-text", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	pathLine := `{"type":"user","uuid":"u-web-path","sessionId":"` + convID + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + strings.ReplaceAll(delivered, "\n", `\n`) + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(pathLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, userWords, "", "", "boss-dev", userWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--go on web picture+text err = %v, want picture refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", userWords, "", "boss-dev", userWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--command on web picture+text err = %v, want picture refusal", err)
+	}
+
+	// Picture-only web upload (Claude turns lone path into inline image block) refused by --screenshot too.
+	imgOnlyLine := `{"type":"user","uuid":"u-web-only","sessionId":"` + convID + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"[Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg=="}}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(imgOnlyLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "context", true); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("--screenshot on web picture err = %v, want web composer refusal", err)
+	}
+
+	// Approval card (--approval <id>) still succeeds!
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appr, err := store.IssueApproval("boss-dev", userWords, 42, 1, todo.ViaPage, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", userWords, false); err != nil || g == nil || g.approvalID != appr.ID {
+		t.Fatalf("--approval on web picture = %+v, %v", g, err)
+	}
+}

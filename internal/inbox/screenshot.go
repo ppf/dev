@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,10 +13,15 @@ import (
 	"github.com/ppf/dev/internal/config"
 )
 
-// Picture is one picture of a message, as the transcript holds it.
+// Picture is one picture of a message, as the transcript or a web upload holds it.
 type Picture struct {
 	ext  string
 	data []byte
+}
+
+// NewPicture constructs a Picture from a validated canonical extension (.png, .jpg, .gif, .webp) and bytes.
+func NewPicture(ext string, data []byte) Picture {
+	return Picture{ext: ext, data: data}
 }
 
 // pictureExts are the media types Claude Code attaches.
@@ -88,25 +94,95 @@ func pictures(content json.RawMessage) ([]Picture, error) {
 	return pics, nil
 }
 
-// SavePictures writes g's pictures to files the boss can open and returns their paths: a pasted picture has no file of
-// its own, and macOS deletes a dragged screenshot's. Files older than keepThreads go.
-func SavePictures(g Go, pics []Picture, now time.Time) ([]string, error) {
+// ScreenshotsDir returns dev's screenshots folder ($XDG_STATE_HOME/dev/screenshots).
+func ScreenshotsDir() (string, error) {
 	state, err := config.StateDir()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	dir := filepath.Join(state, "screenshots")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	old, err := os.ReadDir(dir)
+	return filepath.Join(state, "screenshots"), nil
+}
+
+// PruneScreenshots removes files older than keepThreads (7 days) from dev's screenshots folder,
+// covering both PR #409 terminal screenshots and #651 web composer uploads.
+func PruneScreenshots(now time.Time) error {
+	dir, err := ScreenshotsDir()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	for _, f := range old {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, f := range entries {
+		if f.IsDir() {
+			continue
+		}
 		if info, err := f.Info(); err == nil && now.Sub(info.ModTime()) > keepThreads {
 			_ = os.Remove(filepath.Join(dir, f.Name()))
 		}
+	}
+	return nil
+}
+
+// WebPicturePaths returns the deterministic dev-owned paths for a /manager web upload without writing files yet.
+func WebPicturePaths(clientMsgID string, exts []string) ([]string, error) {
+	dir, err := ScreenshotsDir()
+	if err != nil {
+		return nil, err
+	}
+	sum := TextSum(clientMsgID)
+	paths := make([]string, len(exts))
+	for i, ext := range exts {
+		paths[i] = filepath.Join(dir, fmt.Sprintf("web-%s-%d%s", sum, i+1, ext))
+	}
+	return paths, nil
+}
+
+// SaveWebPictures writes validated /manager web images into dev's screenshots folder (0700 dir, 0600 files)
+// under deterministic dev-owned names (web-<TextSum(clientMsgID)>-<n><ext>) and prunes >7-day-old files.
+func SaveWebPictures(clientMsgID string, pics []Picture, now time.Time) ([]string, error) {
+	if len(pics) == 0 {
+		return nil, nil
+	}
+	dir, err := ScreenshotsDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	_ = PruneScreenshots(now)
+	sum := TextSum(clientMsgID)
+	paths := make([]string, 0, len(pics))
+	for i, p := range pics {
+		path := filepath.Join(dir, fmt.Sprintf("web-%s-%d%s", sum, i+1, p.ext))
+		if err := os.WriteFile(path, p.data, 0o600); err != nil {
+			for _, written := range paths {
+				_ = os.Remove(written)
+			}
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, nil
+}
+
+// SavePictures writes g's pictures to files the boss can open and returns their paths: a pasted picture has no file of
+// its own, and macOS deletes a dragged screenshot's. Files older than keepThreads go.
+func SavePictures(g Go, pics []Picture, now time.Time) ([]string, error) {
+	dir, err := ScreenshotsDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := PruneScreenshots(now); err != nil {
+		return nil, err
 	}
 	var paths []string
 	for i, p := range pics {

@@ -508,8 +508,8 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerState:   managerStateFn(c, listsFn, dialogsFn),
 		ManagerFeed:    managerFeedFn(c),
 		ManagerDialogs: dialogsFn,
-		ManagerSend: func(clientMsgID, text string, device *openbot.Device) (serve.ManagerSendResult, error) {
-			return pageManagerSendWith(c, control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, device)
+		ManagerSend: func(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
+			return pageManagerSendWith(c, control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
 		},
 		ManagerLimits: testPageLimits(time.Now),
 		ManagerClear:  func() error { return errTestNoAgent },
