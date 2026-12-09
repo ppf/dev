@@ -322,9 +322,6 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if err != nil {
 		return err
 	}
-	if todo.BotOn(name) {
-		return todo.ErrBotAsk
-	}
 	socket, err := inbox.Socket(c)
 	if err != nil {
 		return err
@@ -347,6 +344,9 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	}
 	if err != nil {
 		return err
+	}
+	if a.store.BotOn() {
+		return todo.ErrBotAsk
 	}
 	hstore, err := inbox.OpenHandoffs(socket)
 	if err != nil {
