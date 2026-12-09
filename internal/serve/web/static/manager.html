@@ -50,13 +50,31 @@
       </div>
     </div>
 
-    <div class="sb-section sb-decisions-wrap">
-      <div class="sb-label-row">
-        <span class="sb-label">Decisions</span>
-        <span id="decisions-pill" class="sb-count" hidden>0 decisions</span>
+    <div class="sb-scroll">
+      <div class="sb-section sb-open-wrap">
+        <div class="sb-label-row">
+          <span class="sb-label">Open questions</span>
+          <span id="decisions-pill" class="sb-count" hidden>0 decisions</span>
+        </div>
+        <nav id="nav-decisions" class="nav-decisions" aria-label="Open questions"></nav>
+        <p id="nav-empty" class="sb-quiet" hidden>All clear</p>
       </div>
-      <nav id="nav-decisions" class="nav-decisions" aria-label="Open decisions"></nav>
-      <p id="nav-empty" class="sb-quiet" hidden>All clear</p>
+
+      <section id="decisions-inbox" class="sb-section decisions-inbox" aria-label="Skrzynka decyzji" hidden>
+        <div class="sb-label-row">
+          <span class="sb-label">Skrzynka decyzji</span>
+          <span id="decisions-inbox-count" class="sb-count" hidden></span>
+        </div>
+        <div class="decisions-filters" role="tablist" aria-label="Filtr skrzynki decyzji">
+          <button id="decisions-filter-unrated" class="decisions-filter-btn is-active" type="button" role="tab" aria-selected="true">Do oceny</button>
+          <button id="decisions-filter-all" class="decisions-filter-btn" type="button" role="tab" aria-selected="false">Wszystkie</button>
+        </div>
+        <div id="decisions-policy" class="decisions-policy" hidden></div>
+        <p id="decisions-inbox-banner" class="banner err" role="alert" hidden></p>
+        <div id="decisions-inbox-list" class="decisions-inbox-list"></div>
+        <p id="decisions-inbox-empty" class="sb-quiet" hidden></p>
+        <button id="decisions-show-all" class="btn small subtle decisions-show-all" type="button" hidden></button>
+      </section>
     </div>
 
     <div class="sb-foot">
@@ -78,6 +96,7 @@
         <span class="crumb-path"><span class="crumb-root">dev / </span><strong>Manager</strong></span>
       </div>
       <div class="crumb-right">
+        <button id="decisions-inbox-chip" class="crumb-chip decisions-chip" type="button" hidden>Skrzynka</button>
         <button id="inbox-count-chip" class="crumb-chip" type="button" hidden>0 open</button>
         <button id="board-toggle" class="crumb-toggle" type="button" aria-pressed="false">Board</button>
         <a class="crumb-board" href="/" title="Open full Board page">↗</a>
@@ -125,8 +144,6 @@
         <section class="stream-wrap" aria-label="Manager Conversation">
           <div id="feed" class="feed" role="log" aria-live="polite"></div>
         </section>
-
-        <section id="handoffs-bar" class="handoffs-bar" aria-label="Recent no-card handoffs" hidden></section>
 
         <section id="inbox-pane" class="inbox-wrap" aria-label="Universal Question Inbox">
           <p id="inbox-banner" class="banner" hidden></p>

@@ -76,19 +76,39 @@ type Handoff struct {
 	Why       string `json:"why,omitempty"`
 	Sum       string `json:"sum,omitempty"`
 
-	Session         string   `json:"session,omitempty"`
-	Delivery        string   `json:"delivery,omitempty"` // "prompt" | "message" | "prompt_queued"
-	MessageID       string   `json:"message_id,omitempty"`
-	BossPrompts     *int     `json:"boss_prompts,omitempty"`
-	BossConv        string   `json:"boss_conv,omitempty"`
-	ExistingWorkers []string `json:"existing_workers,omitempty"`
-	Pending         bool     `json:"pending,omitempty"`
-	FalseStart      bool     `json:"false_start,omitempty"`
-	CancelState     string   `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
-	StopRequestID   string   `json:"stop_request_id,omitempty"`
-	StopRequestIDs  []string `json:"stop_request_ids,omitempty"`
-	StoppedAt       int64    `json:"stopped_at,omitempty"`
-	StoppedBy       string   `json:"stopped_by,omitempty"`
+	Session         string          `json:"session,omitempty"`
+	Delivery        string          `json:"delivery,omitempty"` // "prompt" | "message" | "prompt_queued"
+	MessageID       string          `json:"message_id,omitempty"`
+	BossPrompts     *int            `json:"boss_prompts,omitempty"`
+	BossConv        string          `json:"boss_conv,omitempty"`
+	ExistingWorkers []string        `json:"existing_workers,omitempty"`
+	Pending         bool            `json:"pending,omitempty"`
+	FalseStart      bool            `json:"false_start,omitempty"`
+	CancelState     string          `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
+	StopRequestID   string          `json:"stop_request_id,omitempty"`
+	StopRequestIDs  []string        `json:"stop_request_ids,omitempty"`
+	StoppedAt       int64           `json:"stopped_at,omitempty"`
+	StoppedBy       string          `json:"stopped_by,omitempty"`
+	Rating          *HandoffRating  `json:"rating,omitempty"`
+	Ratings         []HandoffRating `json:"ratings,omitempty"`
+}
+
+// Decision rating verdicts and limits matching R2 (#705) semantics.
+const (
+	RatingAgree     = "agree"
+	RatingDisagree  = "disagree"
+	MaxRatingWhyNot = 500
+)
+
+// HandoffRating records the user's explicit rating of a manager no-card handoff decision.
+// Its fields mirror R2 (#705) rating rows so Etap 2 can present handoffs and R2 decisions in one inbox.
+type HandoffRating struct {
+	Verdict string `json:"verdict"`           // "agree" | "disagree"
+	WhyNot  string `json:"why_not,omitempty"` // optional reason for "disagree" (<= 500 runes)
+	Actor   string `json:"actor"`             // "user" (user-only)
+	Via     string `json:"via"`               // "page" | "cli"
+	At      int64  `json:"at"`                // unix seconds
+	Device  string `json:"device,omitempty"`  // paired device label when rated via page
 }
 
 // IsNoCardWork reports whether h is a work handoff that skipped the approval card (--go or --command).

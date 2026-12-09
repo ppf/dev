@@ -50,17 +50,36 @@ type LiveDialog struct {
 	GotoCmd         string             `json:"goto_cmd"`
 }
 
-// ManagerHandoff is a recent no-card handoff shown on /manager with a one-click "Zatrzymaj" action.
+// ManagerHandoffRating mirrors R2 (#705) decision rating fields for the /manager Decisions inbox.
+type ManagerHandoffRating struct {
+	Verdict string `json:"verdict"`
+	WhyNot  string `json:"why_not,omitempty"`
+	Actor   string `json:"actor"`
+	Via     string `json:"via"`
+	At      int64  `json:"at"`
+}
+
+// ManagerHandoff is a no-card handoff shown in the /manager Decisions inbox.
 type ManagerHandoff struct {
-	ID          string `json:"id"`
-	Boss        string `json:"boss"`
-	Line        string `json:"line"`
-	Source      string `json:"source,omitempty"`
-	At          int64  `json:"at"`
-	FalseStart  bool   `json:"false_start,omitempty"`
-	CancelState string `json:"cancel_state,omitempty"`
-	StoppedAt   int64  `json:"stopped_at,omitempty"`
-	StoppedBy   string `json:"stopped_by,omitempty"`
+	ID          string                `json:"id"`
+	Boss        string                `json:"boss"`
+	Line        string                `json:"line"`
+	Source      string                `json:"source,omitempty"`
+	At          int64                 `json:"at"`
+	Stoppable   bool                  `json:"stoppable,omitempty"`
+	FalseStart  bool                  `json:"false_start,omitempty"`
+	CancelState string                `json:"cancel_state,omitempty"`
+	StoppedAt   int64                 `json:"stopped_at,omitempty"`
+	StoppedBy   string                `json:"stopped_by,omitempty"`
+	Rating      *ManagerHandoffRating `json:"rating,omitempty"`
+}
+
+// ManagerRateResult is returned by POST /v1/manager/handoffs/rate.
+type ManagerRateResult struct {
+	OK      bool                  `json:"ok"`
+	ID      string                `json:"id"`
+	Rating  *ManagerHandoffRating `json:"rating,omitempty"`
+	Message string                `json:"message,omitempty"`
 }
 
 // ManagerHandOnPolicy summarizes selective card-skipping status and false-start counters for /manager.
@@ -108,6 +127,10 @@ type ManagerState struct {
 	ClearError string `json:"clear_error,omitempty"`
 	// RecentHandoffs are recent no-card handoffs (newest first) for the one-click "Zatrzymaj" UI.
 	RecentHandoffs []ManagerHandoff `json:"recent_handoffs,omitempty"`
+	// RecentHandoffsTotal is the total number of delivered no-card handoffs available in history.
+	RecentHandoffsTotal int `json:"recent_handoffs_total,omitempty"`
+	// HandoffsHasMore is true when older no-card handoffs exist beyond RecentHandoffs.
+	HandoffsHasMore bool `json:"handoffs_has_more,omitempty"`
 	// HandOnPolicy is the selective card-skipping policy and false-start counter summary.
 	HandOnPolicy *ManagerHandOnPolicy `json:"hand_on_policy,omitempty"`
 	// TestMode marks an isolated dev serve --test process.
@@ -324,8 +347,8 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-// StreamVersionWithHandoffs folds recent no-card handoffs and hand-on policy into a base StreamVersion so SSE
-// invalidates immediately when a handoff is created, stopped, or policy toggles.
+// StreamVersionWithHandoffs folds recent no-card handoffs (including liveness and ratings) and hand-on policy into
+// a base StreamVersion so SSE invalidates immediately when a handoff is created, completes, is stopped, is rated, or policy toggles.
 func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *ManagerHandOnPolicy) string {
 	if len(handoffs) == 0 && policy == nil {
 		return base
@@ -336,7 +359,11 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 		_, _ = fmt.Fprintf(h, "p:%v:%s:%d:%d:%d|", policy.RequireCards, policy.Reason, policy.WindowTotal, policy.WindowFalseStarts, policy.ConsecutiveFalse)
 	}
 	for _, x := range handoffs {
-		_, _ = fmt.Fprintf(h, "h:%s:%v:%s:%d|", x.ID, x.FalseStart, x.CancelState, x.StoppedAt)
+		rv, ra, rw := "", int64(0), ""
+		if x.Rating != nil {
+			rv, ra, rw = x.Rating.Verdict, x.Rating.At, x.Rating.WhyNot
+		}
+		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

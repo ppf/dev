@@ -922,6 +922,29 @@ func (b Box) RemoveNote(key string) (removed bool, err error) {
 	return removed, err
 }
 
+// HasPendingNote reports whether a still-pending note with Key == key (or HandoffID == key) is queued in the inbox,
+// without mutating the inbox or creating lock files when the inbox file does not exist.
+func (b Box) HasPendingNote(key string) (bool, error) {
+	if strings.TrimSpace(key) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := b.lock()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	s, err := b.read()
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(s.Notes, func(q Note) bool {
+		return q.Key == key || (q.HandoffID != "" && strings.EqualFold(q.HandoffID, key))
+	}), nil
+}
+
 // health is worker's entry, added when missing.
 func (s *state) health(worker string) *health {
 	h, ok := s.Workers[worker]

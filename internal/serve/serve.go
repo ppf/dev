@@ -48,14 +48,16 @@ type Config struct {
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
-	HasManagerScope    func(*http.Request) bool
-	ManagerAnswer      func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
-	ManagerState       func() (ManagerState, error)
-	ManagerFeed        func(cursor string, limit int) (ManagerFeed, error)
-	ManagerDialogs     func() ([]LiveDialog, error)
-	ManagerSend        func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
-	ManagerStopHandoff func(id string, device *openbot.Device) (ManagerStopResult, error)
-	ManagerSetPolicy   func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
+	HasManagerScope       func(*http.Request) bool
+	ManagerAnswer         func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
+	ManagerState          func() (ManagerState, error)
+	ManagerStateWithLimit func(handoffsLimit int) (ManagerState, error)
+	ManagerFeed           func(cursor string, limit int) (ManagerFeed, error)
+	ManagerDialogs        func() ([]LiveDialog, error)
+	ManagerSend           func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
+	ManagerStopHandoff    func(id string, device *openbot.Device) (ManagerStopResult, error)
+	ManagerRateHandoff    func(id, verdict, whyNot string, device *openbot.Device) (ManagerRateResult, error)
+	ManagerSetPolicy      func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -73,6 +75,8 @@ type Config struct {
 	DialogsGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
+	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate (paired browser cookie session only); defaults to ManagerSendGuard when nil.
+	ManagerRateGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
 	Pair http.Handler
 	// Page answers "/" and the paths below it the routes above don't take; nil answers a placeholder line at "/".
@@ -102,6 +106,10 @@ func Handler(cfg Config) http.Handler {
 	if sendGuard == nil {
 		sendGuard = mgrGuard
 	}
+	rateGuard := cfg.ManagerRateGuard
+	if rateGuard == nil {
+		rateGuard = sendGuard
+	}
 	cfg.ManagerSendGuard = sendGuard // before a route below copies cfg
 
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
@@ -113,6 +121,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
 	mux.Handle("POST /v1/manager/handoffs/stop", sendGuard(fromPage(http.HandlerFunc(cfg.managerStopHandoff))))
+	mux.Handle("POST /v1/manager/handoffs/rate", rateGuard(fromPage(http.HandlerFunc(cfg.managerRateHandoff))))
 	mux.Handle("POST /v1/manager/handoffs/policy", sendGuard(fromPage(http.HandlerFunc(cfg.managerSetPolicy))))
 	mux.Handle("GET /v1/manager/clear", sendGuard(http.HandlerFunc(cfg.clearCheck)))
 	mux.Handle("POST /v1/manager/clear", sendGuard(fromPage(http.HandlerFunc(cfg.managerClear))))
@@ -123,7 +132,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair", "/v1/manager/send", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair", "/v1/manager/send", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -338,12 +347,28 @@ func (cfg Config) managerVersion() string {
 	return st.StreamVersion
 }
 
-func (cfg Config) managerState(w http.ResponseWriter, _ *http.Request) {
-	if cfg.ManagerState == nil {
+func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerState == nil && cfg.ManagerStateWithLimit == nil {
 		writeError(w, http.StatusNotImplemented, "manager state is not configured")
 		return
 	}
-	st, err := cfg.ManagerState()
+	var (
+		st  ManagerState
+		err error
+	)
+	if cfg.ManagerStateWithLimit != nil {
+		limit := 100
+		if raw := strings.TrimSpace(r.URL.Query().Get("handoffs_limit")); raw != "" {
+			if strings.EqualFold(raw, "all") || raw == "0" {
+				limit = 0
+			} else if n, perr := strconv.Atoi(raw); perr == nil && n > 0 {
+				limit = n
+			}
+		}
+		st, err = cfg.ManagerStateWithLimit(limit)
+	} else {
+		st, err = cfg.ManagerState()
+	}
 	if err != nil {
 		log.Printf("dev serve: manager state: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not read manager state")
@@ -458,6 +483,40 @@ func (cfg Config) managerStopHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("dev serve: manager handoff stop: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not stop handoff")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) managerRateHandoff(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerRateHandoff == nil {
+		writeError(w, http.StatusNotImplemented, "manager handoff rating is not configured")
+		return
+	}
+	var req struct {
+		ID      string `json:"id"`
+		Verdict string `json:"verdict"`
+		WhyNot  string `json:"why_not"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, `send {"id":"H42","verdict":"agree"}`)
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	verdict := strings.TrimSpace(req.Verdict)
+	if id == "" || verdict == "" {
+		writeError(w, http.StatusBadRequest, `send {"id":"H42","verdict":"agree"}`)
+		return
+	}
+	res, err := cfg.ManagerRateHandoff(id, verdict, strings.TrimSpace(req.WhyNot), pairedDevice(r))
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager handoff rate: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not rate handoff")
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
