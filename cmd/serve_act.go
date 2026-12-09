@@ -422,7 +422,7 @@ func pageManagerStopHandoffWith(c *tmux.Client, nowFn func() time.Time, id strin
 	}, nil
 }
 
-// pageManagerRateHandoff handles POST /v1/manager/handoffs/rate (UI "Dobrze" positive rating button).
+// pageManagerRateHandoff handles POST /v1/manager/handoffs/rate (UI "Zgadzam się" / "Nie zgadzam się" rating buttons).
 func pageManagerRateHandoff(id, verdict, whyNot string, device *openbot.Device) (serve.ManagerRateResult, error) {
 	return pageManagerRateHandoffWith(tmux.New(), time.Now, id, verdict, whyNot, device)
 }
@@ -459,7 +459,7 @@ func pageManagerRateHandoffWith(c *tmux.Client, nowFn func() time.Time, id, verd
 			return serve.ManagerRateResult{}, err
 		}
 	}
-	msg := fmt.Sprintf("Oceniono #%s jako „Dobrze”.", h.ID)
+	msg := fmt.Sprintf("Zapisano ocenę „Zgadzam się” dla #%s.", h.ID)
 	if h.Rating != nil && h.Rating.Verdict == inbox.RatingDisagree {
 		msg = fmt.Sprintf("Zapisano ocenę „Nie zgadzam się” dla #%s.", h.ID)
 	}

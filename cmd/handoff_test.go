@@ -382,18 +382,24 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 	if err := inbox.FinishUserSend(sock, "web-auth-1", inbox.UserSendDispatched, false); err != nil {
 		t.Fatal(err)
 	}
-	gPage, err := gateHandOnFull(c, inbox.KindWork, pageCmd, "", "", "explicit user order", "boss-dev", "Please "+pageCmd, false)
+	pageBrief := "Please " + pageCmd + "\n\nKeep the PR small and run tests."
+	gPage, err := gateHandOnFull(c, inbox.KindWork, pageCmd, "", "", "explicit user order", "boss-dev", pageBrief, false)
 	if err != nil {
 		t.Fatalf("authenticated /manager --go failed: %v", err)
 	}
-	if gPage.h.Source != inbox.SourcePage || gPage.h.PageMsgID != "web-auth-1" || gPage.h.Why != "explicit user order" {
-		t.Fatalf("gPage.h = %+v, want source=page page_msg_id=web-auth-1 why=explicit user order", gPage.h)
+	if gPage.h.Source != inbox.SourcePage || gPage.h.PageMsgID != "web-auth-1" || gPage.h.Why != "explicit user order" || gPage.h.Brief != pageBrief {
+		t.Fatalf("gPage.h = %+v, want source=page page_msg_id=web-auth-1 why=explicit user order brief=%q", gPage.h, pageBrief)
 	}
 	if err := gPage.done(true, now); err != nil {
 		t.Fatal(err)
 	}
 	if gPage.h.ID != "H1" {
 		t.Fatalf("gPage.h.ID = %q, want H1", gPage.h.ID)
+	}
+	if hStore, err := inbox.OpenHandoffs(sock); err != nil {
+		t.Fatal(err)
+	} else if got, err := hStore.RecentNoCard(5); err != nil || len(got) == 0 || got[0].Brief != pageBrief {
+		t.Fatalf("persisted handoff brief = %+v, err=%v; want %q", got, err, pageBrief)
 	}
 	// Replay on a new UUID with the same text is refused.
 	line2Replay := `{"type":"user","uuid":"u2-replay","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + pageCmd + `"}}` + "\n"
@@ -808,4 +814,165 @@ func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
 		t.Fatalf("fresh text-only /manager send repeating old picture caption = %+v, %v; want SourcePage fresh-text-repeat", gFreshPage, err)
 	}
 	_ = gFreshPage.done(false, now.Add(time.Minute+time.Second))
+}
+
+func TestWithListStatePersistsAssembledBrief(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("TMUX_PANE", "%1")
+	sock := filepath.Join(tmp, "tmux.sock")
+	transcript := filepath.Join(tmp, "mgr.jsonl")
+	const goWords = "fix the handoff brief"
+	line := `{"type":"user","uuid":"u-list-1","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + goWords + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			target := ""
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "-t" {
+					target = args[i+1]
+				}
+			}
+			fmtStr := args[len(args)-1]
+			switch {
+			case strings.Contains(fmtStr, "@agent_transcript"):
+				return transcript + "\x1fs1", nil
+			case strings.Contains(fmtStr, "#{pane_id}\t"):
+				if target == "%2" || strings.HasPrefix(target, "=boss-dev") || target == "boss-dev" {
+					return "%2\t1", nil
+				}
+				return "%1\t1", nil
+			case strings.Contains(fmtStr, tmux.Sep):
+				isBoss := target == "%2" || strings.HasPrefix(target, "=boss-dev") || target == "boss-dev"
+				set := map[string]string{
+					"#{session_id}":      "$1",
+					"#{session_created}": "1700000000",
+					"#{session_name}":    "manager",
+					"#{@dev_herd}":       "1",
+					"#{@dev_started_by}": "",
+					"#{socket_path}":     sock,
+				}
+				if isBoss {
+					set["#{session_id}"] = "$2"
+					set["#{session_created}"] = "1700000001"
+					set["#{session_name}"] = "boss-dev"
+				}
+				var row []string
+				for _, f := range strings.Split(fmtStr, tmux.Sep) {
+					row = append(row, set[f])
+				}
+				return tmux.FormatRow(row[:len(row)-1]...), nil
+			case strings.Contains(fmtStr, "session_id"):
+				if target == "%2" || strings.HasPrefix(target, "=boss-dev") || target == "boss-dev" {
+					return "$2-1700000001", nil
+				}
+				return "$1-1700000000", nil
+			default:
+				return sock, nil
+			}
+		case "list-panes":
+			fmtStr := args[len(args)-1]
+			formatRow := func(set map[string]string) string {
+				var row []string
+				for _, f := range strings.Split(fmtStr, tmux.Sep) {
+					row = append(row, set[f])
+				}
+				return tmux.FormatRow(row[:len(row)-1]...)
+			}
+			mgr := map[string]string{
+				"#{pane_id}":              "%1",
+				"#{session_name}":         "manager",
+				"#{session_id}":           "$1",
+				"#{window_index}":         "1",
+				"#{pane_current_command}": "claude",
+				"#{@agent_cmd}":           "claude",
+				"#{@agent_state}":         "idle",
+				"#{@dev_herd}":            "1",
+			}
+			boss := map[string]string{
+				"#{pane_id}":              "%2",
+				"#{session_name}":         "boss-dev",
+				"#{session_id}":           "$2",
+				"#{window_index}":         "1",
+				"#{pane_current_command}": "claude",
+				"#{@agent_cmd}":           "claude",
+				"#{@agent_state}":         "idle",
+				"#{@dev_herd}":            "1",
+			}
+			target := ""
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "-t" {
+					target = args[i+1]
+				}
+			}
+			if strings.HasPrefix(target, "=boss-dev") || target == "boss-dev" {
+				return formatRow(boss), nil
+			}
+			return formatRow(mgr) + formatRow(boss), nil
+		case "list-sessions":
+			return "", nil
+		}
+		return "", nil
+	})
+
+	oldTodo, oldClosed := todoTmux, closedTmux
+	todoTmux = func() *tmux.Client { return c }
+	closedTmux = func() *tmux.Client { return c }
+	t.Cleanup(func() {
+		todoTmux = oldTodo
+		closedTmux = oldClosed
+	})
+
+	// Seed boss-dev's todo list with an open ask so listBlock is non-empty.
+	bossList, err := todo.ForPane(c, "%2")
+	if err != nil {
+		t.Fatalf("todo.ForPane(boss-dev): %v", err)
+	}
+	now := time.Now()
+	if _, err := bossList.Add(todo.Item{Text: "Confirm PR #449 scope", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	baseBrief := "Please " + goWords + "\n\nAdd unit tests for the full brief."
+	g, err := gateHandOnFull(c, inbox.KindWork, goWords, "", "", "explicit user go", "boss-dev", baseBrief, false)
+	if err != nil {
+		t.Fatalf("gateHandOnFull: %v", err)
+	}
+	wantSum := inbox.TextSum(baseBrief)
+	if g.h.Sum != wantSum {
+		t.Fatalf("g.h.Sum = %q, want %q", g.h.Sum, wantSum)
+	}
+	full, block, err := withListState(io.Discard, g, baseBrief, inbox.CheckText)
+	if err != nil {
+		t.Fatalf("withListState: %v", err)
+	}
+	if block == "" || !strings.Contains(block, herd.ListStateHeading) || !strings.Contains(block, "Confirm PR #449 scope") {
+		t.Fatalf("unexpected list block: %q", block)
+	}
+	if err := g.done(true, now); err != nil {
+		t.Fatalf("g.done: %v", err)
+	}
+
+	hStore, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent, err := hStore.RecentNoCard(5)
+	if err != nil || len(recent) != 1 {
+		t.Fatalf("RecentNoCard(5) = %+v, %v; want 1 record", recent, err)
+	}
+	got := recent[0]
+	if got.ID != g.h.ID {
+		t.Fatalf("got.ID = %q, want %q", got.ID, g.h.ID)
+	}
+	if got.Brief != strings.TrimSpace(full) {
+		t.Fatalf("persisted Brief mismatch:\ngot:\n%s\nwant:\n%s", got.Brief, strings.TrimSpace(full))
+	}
+	if got.Sum != wantSum {
+		t.Fatalf("persisted Sum = %q, want %q", got.Sum, wantSum)
+	}
 }

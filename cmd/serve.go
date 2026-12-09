@@ -699,9 +699,14 @@ func managerStateWithLimitFn(c *tmux.Client, listsFn func() (json.RawMessage, er
 						normID := inbox.NormalizeHandoffID(h.ID)
 						st.RecentHandoffs = append(st.RecentHandoffs, serve.ManagerHandoff{
 							ID:          normID,
+							Kind:        h.Kind,
 							Boss:        h.Boss,
 							Line:        scrub(h.Line),
+							Brief:       scrub(h.Brief),
+							Go:          scrub(h.Go),
+							Why:         scrub(h.Why),
 							Source:      h.Source,
+							Delivery:    h.Delivery,
 							At:          h.At,
 							Stoppable:   normID != "" && stoppable[normID],
 							FalseStart:  h.FalseStart,
