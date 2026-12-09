@@ -241,11 +241,16 @@ func showPopup(c *tmux.Client, client string, m itemview.Model, boss string, id 
 	return popup(c, client, strconv.Itoa(w), strconv.Itoa(h), showGuard, command)
 }
 
-// popup runs command in a borderless popup on client, w by h (cells or a percentage), guard set in its environment.
+// popup runs command in a borderless popup on client, w by h (cells or a percentage), guard set in its environment
+// and inherited agent markers cleared so the popup subprocess acts as the user even when the tmux server carries them.
 func popup(c *tmux.Client, client, w, h, guard, command string) error {
 	// Terminal's colours, as the views are made for: tmux 3.8's popup-style is mid grey on a light-theme client
 	_, err := c.Run("display-popup", "-c", client, "-E", "-B", "-s", "bg=terminal,fg=terminal", "-w", w, "-h", h,
-		"-e", guard+"=1", "--", command)
+		"-e", guard+"=1",
+		"-e", "CLAUDECODE=",
+		"-e", agent.MarkerEnv+"=",
+		"-e", agent.OpenBotMarkerEnv+"=",
+		"--", command)
 	// display-popup exits with the view's status, and the view, or the error that stopped it (Execute waits for a key),
 	// showed in the popup
 	if e, ok := errors.AsType[*tmux.Error](err); ok && e.Stderr == "" {

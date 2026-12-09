@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/itemview"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -125,5 +127,29 @@ func TestTodoBoardRefusedInAgent(t *testing.T) {
 func TestShowDesktopBoss(t *testing.T) {
 	if _, _, err := execute(t, "", "todo", "show", "--boss", "local_x", "1"); err == nil || strings.Contains(err.Error(), "--print local_x") || !strings.Contains(err.Error(), "usage: dev todo show <boss> <n>") {
 		t.Errorf("show --boss local_x 1: %v, want the usage", err)
+	}
+}
+
+// popup sets the guard variable and clears all inherited agent markers so tmux server/session env cannot
+// trigger the OpenBot or agent gates inside the popup subprocess.
+func TestPopupClearsAgentMarkers(t *testing.T) {
+	var got []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		got = append([]string(nil), args...)
+		return "", nil
+	})
+	if err := popup(c, "/dev/ttys001", "80", "20", showGuard, "'/bin/dev' 'todo' 'show'"); err != nil {
+		t.Fatalf("❌ popup: %v", err)
+	}
+	want := []string{
+		"display-popup", "-c", "/dev/ttys001", "-E", "-B", "-s", "bg=terminal,fg=terminal", "-w", "80", "-h", "20",
+		"-e", showGuard + "=1",
+		"-e", "CLAUDECODE=",
+		"-e", agent.MarkerEnv + "=",
+		"-e", agent.OpenBotMarkerEnv + "=",
+		"--", "'/bin/dev' 'todo' 'show'",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("❌ popup args = %q, want %q", got, want)
 	}
 }
