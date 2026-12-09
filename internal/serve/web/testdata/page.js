@@ -872,6 +872,30 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('state.sheetSig = ""; sheet(route())');
   const tickedLegacyFromHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
   check('old topic From link still points to old batch after newer #1 ticks: ' + tickedLegacyFromHref, tickedLegacyFromHref === '#/done/boss-a/1/' + (tNow - 200));
+
+  // Ticking and archiving a newer legacy batch #1 keeps its own open topic on the newer batch, not the older #1
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a',
+    items: [
+      { id: 2, text: 'Replacement open topic', status: 'yours', column: 'todo', assignee: { kind: 'you' }, from: 1, created: ${tNow - 125}, added: ${tNow - 125} },
+    ],
+    finished: [
+      { id: 1, text: 'Replacement batch', done_at: ${tNow - 100}, assignee: { kind: 'you' } },
+      { id: 3, text: 'Old topic', done_at: ${tNow - 190}, assignee: { kind: 'you' }, from: 1 },
+      { id: 1, text: 'Old batch', done_at: ${tNow - 200}, assignee: { kind: 'you' } },
+    ]
+  }] }; state.filter = { project: '', who: [], needs: false }`);
+  ctx.location.hash = '#/item/boss-a/2';
+  run('state.sheetSig = ""; sheet(route())');
+  const replTopicFromHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
+  check('replacement open topic From link points to archived replacement batch: ' + replTopicFromHref, replTopicFromHref === '#/done/boss-a/1/' + (tNow - 100));
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 100);
+  run('state.sheetSig = ""; sheet(route())');
+  const replTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
+  check('archived replacement batch sheet lists only its own open topic: ' + replTopicsTxt, replTopicsTxt.includes('Replacement open topic') && !replTopicsTxt.includes('Old topic'));
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 200);
+  run('state.sheetSig = ""; sheet(route())');
+  const oldBatchTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
+  check('old batch sheet lists only Old topic, not Replacement open topic: ' + oldBatchTopicsTxt, oldBatchTopicsTxt.includes('Old topic') && !oldBatchTopicsTxt.includes('Replacement open topic'));
   ctx.location.hash = '#/';
   run('sheet(route())');
 

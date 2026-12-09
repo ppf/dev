@@ -361,5 +361,36 @@ const legacyBothTicked = {
 say('ticked reused legacy batch #1 does not inherit old topic', topicsOf(legacyBothTicked, legacyBothTicked.finished[0]), []);
 say('old finished legacy batch #1 keeps old topic after newer batch ticks', topicsOf(legacyBothTicked, legacyBothTicked.finished[2]).map(x => x.it.id), [2]);
 say('old topic resolves From to old batch #1 even after newer #1 ticks', resolveBatch(legacyBothTicked, 1, '', legacyBothTicked.finished[1], true, false)?.it.text, 'Old unkeyed batch #1');
+
+// Ticking a newer legacy batch #1 (both just-ticked and archived) keeps its own open topic on the newer batch, not the older #1
+const legacyReplJustTicked = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 1, text: 'Replacement batch #1', done: true, created: 160, added: 160 },
+    { id: 2, text: 'Replacement open topic', from: 1, created: 175, added: 175 },
+  ],
+  finished: [
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+    { id: 3, text: 'Old topic', from: 1, done_at: 110 },
+  ],
+};
+say('just-ticked replacement batch keeps its own open topic', topicsOf(legacyReplJustTicked, legacyReplJustTicked.items[0]).map(x => x.it.id), [2]);
+say('old batch does not steal open topic of just-ticked replacement', topicsOf(legacyReplJustTicked, legacyReplJustTicked.finished[0]).map(x => x.it.id), [3]);
+say('open topic resolves From to just-ticked replacement', resolveBatch(legacyReplJustTicked, 1, '', legacyReplJustTicked.items[1], false, false)?.it.text, 'Replacement batch #1');
+
+const legacyReplArchived = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 2, text: 'Replacement open topic', from: 1, created: 175, added: 175 },
+  ],
+  finished: [
+    { id: 1, text: 'Replacement batch #1', done_at: 200 },
+    { id: 3, text: 'Old topic', from: 1, done_at: 110 },
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+  ],
+};
+say('archived replacement batch keeps its own open topic', topicsOf(legacyReplArchived, legacyReplArchived.finished[0]).map(x => x.it.id), [2]);
+say('old batch keeps only old topic after replacement archives', topicsOf(legacyReplArchived, legacyReplArchived.finished[2]).map(x => x.it.id), [3]);
+say('open topic resolves From to archived replacement, not old batch', resolveBatch(legacyReplArchived, 1, '', legacyReplArchived.items[0], false, false)?.it.text, 'Replacement batch #1');
 `)
 }

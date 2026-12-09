@@ -286,14 +286,15 @@ function resolveBatch(list, refId, refKey, child = null, childDone = false, isUp
   }
   const open = openItems.find(t => t !== child && t.id === refId && !t.key);
   const fins = doneItems.filter(t => t !== child && t.id === refId && !t.key);
-  const childTime = child ? (isUpdate ? (child.updated_at || child.added || child.done_at || 0) : (child.created || child.added || child.done_at || 0)) : 0;
+  const linkTime = child ? (isUpdate ? (child.updated_at || child.added || 0) : (child.created || child.added || 0)) : 0;
   const childEnd = child?.done_at || 0;
+  const childTime = linkTime || childEnd;
   const openBirth = open ? (open.created || open.added || 0) : 0;
   const openValid = !!open &&
-    !(openBirth > 0 && childTime > 0 && openBirth > childTime) &&
+    !(openBirth > 0 && linkTime > 0 && openBirth > linkTime) &&
     !(openBirth > 0 && childEnd > 0 && openBirth > childEnd) &&
     !(childDone && fins.length > 0 && openBirth === 0);
-  const fin = pickFinished(fins, childTime, childEnd);
+  const fin = pickFinished(fins, linkTime, childEnd);
   if (childDone) {
     if (openValid && (fins.length === 0 || (openBirth > 0 && childTime >= openBirth))) return { it: open, done: false };
     if (fin) return { it: fin, done: true };
@@ -306,18 +307,25 @@ function resolveBatch(list, refId, refKey, child = null, childDone = false, isUp
 }
 
 // pickFinished selects the matching legacy finished batch among fins (which may contain an older batch and a
-// newer batch that reused the same ID and was later ticked): prefers the latest batch ticked at or before the
-// topic's time, falling back to the earliest batch (a topic ticked before its batch closed).
-function pickFinished(fins, childTime, childEnd) {
+// newer batch that reused the same ID and was later ticked). When linkTime (created/added or updated_at) is known,
+// the parent batch had to be open at linkTime (birth <= linkTime <= done_at); otherwise (an archived finished topic
+// with only done_at), prefers the latest valid batch ticked at or before childEnd, else the earliest valid batch.
+function pickFinished(fins, linkTime, childEnd) {
   if (!fins.length) return null;
-  const chron = [...fins].sort((a, b) => (a.done_at || 0) - (b.done_at || 0));
-  const t = childTime || childEnd;
-  if (!t) return chron[0];
-  let best = null;
-  for (const b of chron) {
+  const chron = [...fins].sort((a, b) => (a.done_at || Infinity) - (b.done_at || Infinity));
+  const valid = chron.filter(b => {
     const birth = b.created || b.added || 0;
-    if (birth > 0 && ((childTime > 0 && birth > childTime) || (childEnd > 0 && birth > childEnd))) continue;
-    if ((b.done_at || 0) <= t) best = b;
+    return !(birth > 0 && ((linkTime > 0 && birth > linkTime) || (childEnd > 0 && birth > childEnd)));
+  });
+  if (!valid.length) return null;
+  if (linkTime > 0) {
+    const live = valid.find(b => (b.done_at || Infinity) >= linkTime);
+    return live || valid[valid.length - 1];
+  }
+  if (!childEnd) return valid[0];
+  let best = null;
+  for (const b of valid) {
+    if ((b.done_at || Infinity) <= childEnd) best = b;
     else if (!best) best = b;
   }
   return best;
