@@ -947,7 +947,7 @@ func TestWithdrawSettled(t *testing.T) {
 	// Rule-settled note is also withdrawn when reopened/overruled.
 	rb := testBox(t)
 	rn := AnswerSettledByRule(7, "Confirm draft?", "Save draft", 3)
-	if want := `#7 "Confirm draft?" settled by the manager (rule #3) with your recommended option: Save draft`; rn.Text != want {
+	if want := `#7 "Confirm draft?" settled by the manager with your recommended option: Save draft (rule #3)`; rn.Text != want {
 		t.Errorf("AnswerSettledByRule = %q, want %q", rn.Text, want)
 	}
 	if _, err := rb.Add(rn, time.Time{}); err != nil {

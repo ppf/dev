@@ -61,13 +61,21 @@ func TestTodoAskObvious(t *testing.T) {
 			t.Errorf("dev %s: %v, want %q", strings.Join(args, " "), err, tt.want)
 		}
 	}
-	if got := run(t, "", "todo", "ask", "Re-run CI?", "--option", "Re-run (Recommended)", "--option", "Look first", "--obvious", "known flake", "--details", "x"); got != "asked 1 · to do 1\n" {
+	if got := run(t, "", "todo", "ask", "Re-run CI?", "--type", "local_check", "--option", "Re-run (Recommended)", "--option", "Look first", "--obvious", "known flake", "--details", "x"); got != "asked 1 · to do 1\n" {
 		t.Errorf("ask --obvious = %q", got)
 	}
-	run(t, "", "todo", "ask", "Bump the dep?", "--option", "Bump (Recommended)", "--option", "Hold", "--details", "x")
+	if _, _, err := execute(t, "", "todo", "ask", "Untyped obvious?", "--option", "A (Recommended)", "--option", "B", "--obvious", "easy", "--details", "x"); err == nil || !strings.Contains(err.Error(), "--obvious needs --type") {
+		t.Errorf("ask --obvious without --type = %v, want --obvious needs --type", err)
+	}
+	run(t, "", "todo", "ask", "Bump the dep?", "--type", "work_order", "--option", "Bump (Recommended)", "--option", "Hold", "--details", "x")
 	if got := run(t, "", "todo", "ask", "--replaces", "2", "--obvious", "patch release"); got != "replaced 2 · to do 2\n" {
 		t.Errorf("ask --replaces --obvious = %q", got)
 	}
+	run(t, "", "todo", "ask", "Untyped open?", "--option", "A (Recommended)", "--option", "B", "--details", "x")
+	if _, _, err := execute(t, "", "todo", "ask", "--replaces", "3", "--obvious", "easy"); err == nil || !strings.Contains(err.Error(), "--obvious needs --type") {
+		t.Errorf("ask --replaces --obvious on untyped = %v, want --obvious needs --type", err)
+	}
+	run(t, "", "todo", "done", "3")
 	if got := run(t, "", "todo"); !strings.Contains(got, "\tobvious: patch release") {
 		t.Errorf("dev todo = %q, want the mark on an existing ask", got)
 	}
@@ -75,7 +83,7 @@ func TestTodoAskObvious(t *testing.T) {
 	if got := run(t, "", "todo"); !strings.Contains(got, "\tobvious: known flake") {
 		t.Errorf("dev todo = %q, want the mark", got)
 	}
-	if got := run(t, "", "todo", "ask", "Parser first?", "--option", "Parser first (Recommended)", "--option", "Export first", "--type", "work_order", "--decided", "the export needs it"); got != "decided 3 · to do 1\n" {
+	if got := run(t, "", "todo", "ask", "Parser first?", "--option", "Parser first (Recommended)", "--option", "Export first", "--type", "work_order", "--decided", "the export needs it"); got != "decided 4 · to do 1\n" {
 		t.Errorf("ask --decided = %q", got)
 	}
 	// --decided without --type is refused, and communication/preferences types are refused on --decided and --obvious.
@@ -90,7 +98,7 @@ func TestTodoAskObvious(t *testing.T) {
 			t.Errorf("ask --obvious --type %s = %v, want refusal", restricted, err)
 		}
 	}
-	if got := run(t, "", "todo"); !strings.Contains(got, "3\t☑\tParser first?\tdecided for you: boss, Parser first over Export first at ") {
+	if got := run(t, "", "todo"); !strings.Contains(got, "4\t☑\tParser first?\tdecided for you: boss, Parser first over Export first at ") {
 		t.Errorf("dev todo = %q, want the decided line", got)
 	}
 	if got := run(t, "", "todo", "--json"); !strings.Contains(got, `"obvious": "known flake"`) || !strings.Contains(got, `"by": "boss"`) {

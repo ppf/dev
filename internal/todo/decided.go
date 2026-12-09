@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -122,81 +123,92 @@ func (s Store) SettleWithRule(id int, question, pick, why string, ruleNum int, h
 		}
 		return other
 	}
-	err := s.update(now, refusing(func(f *file) error {
-		if err := s.keepManagerOut(f); err != nil {
-			return err
-		}
-		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id })
-		if i < 0 {
-			return answered(f, fmt.Errorf("no open item %d", id))
-		}
-		p := &f.Items[i]
-		switch {
-		case p.Text != question:
-			return answered(f, fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, question))
-		case p.Done != 0 && p.Answer != "":
-			return Answered{Item: *p}
-		case p.Done != 0:
-			return fmt.Errorf("no open item %d", id)
-		case len(p.Options) == 0:
-			return fmt.Errorf("item %d is no question (dev todo ask)", id)
-		case !Own(p.On, p.Session, s.boss):
-			return fmt.Errorf("item %d is on %s, not the user's to answer", id, p.On)
-		case handOn(*p):
-			return fmt.Errorf("item %d is a hand-on question: the user answers it", id)
-		case recommended(p.Options) != 1:
-			return fmt.Errorf("item %d has no one recommended option: the user answers it", id)
-		}
-
-		var ruleRef *RuleRef
-		var reason string
-		marked := p.Obvious != ""
-		if ruleNum != 0 {
-			if why != "" && utf8.RuneCountInString(why) > MaxResult {
-				return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
+	run := func() error {
+		return s.update(now, refusing(func(f *file) error {
+			if err := s.keepManagerOut(f); err != nil {
+				return err
 			}
-			r, err := s.validateRuleForSettle(f, *p, ruleNum, now)
+			i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id })
+			if i < 0 {
+				return answered(f, fmt.Errorf("no open item %d", id))
+			}
+			p := &f.Items[i]
+			switch {
+			case p.Text != question:
+				return answered(f, fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, question))
+			case p.Done != 0 && p.Answer != "":
+				return Answered{Item: *p}
+			case p.Done != 0:
+				return fmt.Errorf("no open item %d", id)
+			case len(p.Options) == 0:
+				return fmt.Errorf("item %d is no question (dev todo ask)", id)
+			case !Own(p.On, p.Session, s.boss):
+				return fmt.Errorf("item %d is on %s, not the user's to answer", id, p.On)
+			case handOn(*p):
+				return fmt.Errorf("item %d is a hand-on question: the user answers it", id)
+			case recommended(p.Options) != 1:
+				return fmt.Errorf("item %d has no one recommended option: the user answers it", id)
+			}
+
+			var ruleRef *RuleRef
+			var reason string
+			marked := p.Obvious != ""
+			if ruleNum != 0 {
+				if why != "" && utf8.RuneCountInString(why) > MaxResult {
+					return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
+				}
+				r, err := s.validateRuleForSettle(f, *p, ruleNum, now)
+				if err != nil {
+					return err
+				}
+				ruleRef = &RuleRef{ID: r.Number, SHA256: r.SHA256}
+				reason = cmp.Or(why, p.Obvious, truncateRunes(fmt.Sprintf("rule #%d: %s", r.Number, r.Name), MaxResult))
+				f.requireJournal = true
+			} else {
+				switch {
+				case IsManagerOnlyType(p.Type):
+					return fmt.Errorf("item %d has --type %s: cannot be settled without an approved active rule (--rule <n>); leave it to the user", id, p.Type)
+				case p.Type == "" && strings.HasPrefix(s.boss, "boss-"):
+					return fmt.Errorf("item %d has no --type: cannot settle without a technical --type (local_check, work_order, other); leave it to the user", id)
+				case p.Obvious != "" && why != "":
+					return fmt.Errorf("item %d is marked obvious by its boss (%s): leave out --why", id, p.Obvious)
+				case p.Obvious != "":
+					reason = p.Obvious
+				case len(p.Options) < 2:
+					return fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", id)
+				case why == "":
+					return fmt.Errorf("item %d isn't marked obvious by its boss (dev todo ask --obvious): settle it with --why '<one line>' only when it is cheap, reversible and inside what the user agreed, else the user answers it", id)
+				case utf8.RuneCountInString(why) > MaxResult:
+					return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
+				default:
+					reason = why
+				}
+			}
+
+			want, err := Pick(p.Options, pick)
 			if err != nil {
 				return err
 			}
-			ruleRef = &RuleRef{ID: r.Number, SHA256: r.SHA256}
-			reason = cmp.Or(why, p.Obvious, truncateRunes(fmt.Sprintf("rule #%d: %s", r.Number, r.Name), MaxResult))
-		} else {
-			switch {
-			case IsManagerOnlyType(p.Type):
-				return fmt.Errorf("item %d has --type %s: cannot be settled without an approved active rule (--rule <n>); leave it to the user", id, p.Type)
-			case p.Obvious != "" && why != "":
-				return fmt.Errorf("item %d is marked obvious by its boss (%s): leave out --why", id, p.Obvious)
-			case p.Obvious != "":
-				reason = p.Obvious
-			case len(p.Options) < 2:
-				return fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", id)
-			case why == "":
-				return fmt.Errorf("item %d isn't marked obvious by its boss (dev todo ask --obvious): settle it with --why '<one line>' only when it is cheap, reversible and inside what the user agreed, else the user answers it", id)
-			case utf8.RuneCountInString(why) > MaxResult:
-				return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
-			default:
-				reason = why
+			if i := slices.IndexFunc(p.Options, func(o string) bool { return Split(o).Recommended }); i >= 0 && answerOf(p.Options, p.Options[i]) != want {
+				return fmt.Errorf("item %d's recommended option is %q now, not %q: look at the list again", id, answerOf(p.Options, p.Options[i]), want)
 			}
-		}
-
-		want, err := Pick(p.Options, pick)
-		if err != nil {
-			return err
-		}
-		if i := slices.IndexFunc(p.Options, func(o string) bool { return Split(o).Recommended }); i >= 0 && answerOf(p.Options, p.Options[i]) != want {
-			return fmt.Errorf("item %d's recommended option is %q now, not %q: look at the list again", id, answerOf(p.Options, p.Options[i]), want)
-		}
-		if err := p.decide(DecidedManager, DecidedManager, reason, now.Unix()); err != nil {
-			return err
-		}
-		p.Decided.Unmarked = !marked
-		p.Decided.Rule = ruleRef
-		f.note(s, *p, p.Decided.kind(), "", now)
-		p.Via = ViaManager
-		it = *p
-		return nil
-	}))
+			if err := p.decide(DecidedManager, DecidedManager, reason, now.Unix()); err != nil {
+				return err
+			}
+			p.Decided.Unmarked = !marked
+			p.Decided.Rule = ruleRef
+			f.note(s, *p, p.Decided.kind(), "", now)
+			p.Via = ViaManager
+			it = *p
+			return nil
+		}))
+	}
+	var err error
+	if ruleNum != 0 {
+		err = s.withRuleSettleLock(run)
+	} else {
+		err = run()
+	}
 	if unread != nil {
 		// A failed read of the finished items is no refusal
 		return it, unread

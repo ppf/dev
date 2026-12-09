@@ -51,7 +51,7 @@ func managerChanges(s Store, now time.Time) map[string]func() error {
 
 func TestOpenBotKeepsManagerOut(t *testing.T) {
 	now := time.Now()
-	q := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}}
+	q := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}
 	for name := range managerChanges(Store{}, now) {
 		t.Run(name, func(t *testing.T) {
 			s, enable := botProjectFixture(t, "trial")
@@ -134,7 +134,7 @@ func TestOpenBotTwoProjectsKeepTheirOwnAsks(t *testing.T) {
 	}
 	keys := map[string]bool{}
 	for name, s := range stores {
-		if _, err := s.Add(Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
+		if _, err := s.Add(Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}, now); err != nil {
 			t.Fatal(err)
 		}
 		_, err := s.Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now)

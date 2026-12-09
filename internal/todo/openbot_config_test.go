@@ -174,7 +174,7 @@ func TestRecordTrap2UnreadableConfigDoesNotLockManagerOut(t *testing.T) {
 			s, enable := botProjectFixture(t, "trial")
 			enable(false)
 			now := time.Now()
-			ask := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}}
+			ask := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}
 			if _, err := as(s, "boss:boss-trial").Add(ask, now); err != nil {
 				t.Fatal(err)
 			}

@@ -528,7 +528,7 @@ with a new question warn too.`,
 				}
 				if !it.Quiet && s.Boss() != todo.ViaManager {
 					if it.Type == "" {
-						return errors.New("--decided needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as an open ask)")
+						return errors.New("--decided needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
 					}
 					if todo.IsManagerOnlyType(it.Type) {
 						return fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)
@@ -562,6 +562,18 @@ with a new question warn too.`,
 			}
 			if replace {
 				prev := shownItem(s, replaces, now)
+				if markObvious && it.Obvious != todo.NotObvious && !it.Quiet && s.Boss() != todo.ViaManager {
+					effType := it.Type
+					if effType == "" && prev != nil {
+						effType = prev.Type
+					}
+					if effType == "" {
+						return errors.New("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
+					}
+					if todo.IsManagerOnlyType(effType) {
+						return fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", effType, replaces)
+					}
+				}
 				renamed, err := s.ReplaceAsk(replaces, it, now)
 				if err != nil {
 					return err
@@ -574,6 +586,14 @@ with a new question warn too.`,
 				}
 				baseline(s, cmd.ErrOrStderr())
 				return printCount(cmd.OutOrStdout(), s, "replaced "+strconv.Itoa(replaces)+" · ", now)
+			}
+			if markObvious && it.Obvious != todo.NotObvious && !it.Quiet && s.Boss() != todo.ViaManager {
+				if it.Type == "" {
+					return errors.New("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
+				}
+				if todo.IsManagerOnlyType(it.Type) {
+					return fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)
+				}
 			}
 			id, err := s.Add(it, now)
 			if err != nil {
@@ -717,11 +737,13 @@ item the user answered meanwhile elsewhere sends nothing, saying who answered wh
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
 skipping the manager when OpenBot is enabled for the project.
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
-its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
-reversible and inside what the user agreed), never a hand-on card. The answer names that option as the manager
+its boss marked obvious (dev todo ask --obvious with a technical --type), an unmarked technical ask with --why '<one line>'
+(why it is cheap, reversible and inside what the user agreed), or a rule-authorized ask (such as --type draft) with --rule <n>
+naming an active approved rule in ~/.config/dev/decisions/ (dev enforces active state, scope, type, and the 5/day draft cap),
+never a hand-on card. The answer names that option as the manager
 checked it, refused once it is no longer the recommended one; only from the manager's coordinator pane, never the
 manager's own, a permission prompt or a dialog. The item records it as decided for the user by the manager, with the
-mark's why or --why, and the boss's note says so: "you answered #<n> \"<question>\" settled by the manager with your recommended option: <answer>".`,
+mark's why, --why or rule name, and the boss's note says so: "you answered #<n> \"<question>\" settled by the manager with your recommended option: <answer>".`,
 		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]

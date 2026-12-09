@@ -194,6 +194,8 @@ type file struct {
 	pruned  time.Time
 	// events are the tally events of the change: write appends them to the log before it writes the list
 	events []Event
+	// requireJournal refuses the write instead of falling back to writeBotOff when a rule settle cannot be journaled.
+	requireJournal bool
 }
 
 // List is a list as its boards show it, for dev todo --json: items waiting on the user first, then those
@@ -1045,8 +1047,16 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if err := CheckObvious(it.Obvious, it.Options); err != nil {
 			return err
 		}
-		if it.Obvious != "" && IsManagerOnlyType(it.Type) {
-			return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)}
+		if it.Obvious != "" {
+			if IsManagerOnlyType(it.Type) {
+				return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", it.Type, id)}
+			}
+			if it.Type == "" && !it.Quiet && s.boss != ViaManager {
+				own := "boss:" + s.boss
+				if actor, err := s.caller(); err == nil && actor == own {
+					return fmt.Errorf("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain ask)")
+				}
+			}
 		}
 		// Its doer goes on unless another one takes it or it becomes an ask
 		if it.On == old.On && sameSession(it.Session, old.Session) && !(len(old.Options) == 0 && len(it.Options) > 0) {

@@ -28,6 +28,36 @@ type RuleRef struct {
 	SHA256 string `json:"sha256"`
 }
 
+// withRuleSettleLock serializes rule-based settles across all boss lists so the daily cap cannot race.
+// Lock order: draft-rule.lock -> list.lock -> events.lock.
+func (s Store) withRuleSettleLock(fn func() error) error {
+	openbotRoot := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot")
+	if err := os.MkdirAll(openbotRoot, 0o700); err != nil {
+		return fmt.Errorf("cannot prepare rule settle lock: %w", err)
+	}
+	lockPath := filepath.Join(openbotRoot, "draft-rule.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("cannot open rule settle lock: %w", err)
+	}
+	defer func() { _ = lockFile.Close() }()
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("cannot lock rule settle: %w", err)
+	}
+	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	return fn()
+}
+
+// checkJournalWritable verifies the project's events.jsonl can be opened for appending before committing a rule settle.
+func checkJournalWritable(stateDir, project string) error {
+	eventsPath := filepath.Join(stateDir, "openbot", project, "events.jsonl")
+	f, err := os.OpenFile(eventsPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return fmt.Errorf("journal %s is not writable: %w", eventsPath, err)
+	}
+	return f.Close()
+}
+
 func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time) (rules.Rule, error) {
 	if ruleNum < 1 {
 		return rules.Rule{}, fmt.Errorf("--rule %d: rule number must be 1 or more", ruleNum)

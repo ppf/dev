@@ -602,7 +602,7 @@ func TestRecordBotOffAllTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Manager settles a boss's ask (Trap 1: must NOT be refused with ErrBotAsk when bot is off).
-	mID, err := s.Add(Item{Text: "Lint first?", Options: []string{"Lint (Recommended)", "Skip"}, Obvious: "routine"}, now.Add(6*time.Second))
+	mID, err := s.Add(Item{Text: "Lint first?", Options: []string{"Lint (Recommended)", "Skip"}, Type: "local_check", Obvious: "routine"}, now.Add(6*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +718,7 @@ func TestRecordManagerOwnList(t *testing.T) {
 
 func TestRecordTrap1ManagerChangesAllowedWithBotOff(t *testing.T) {
 	now := time.Now()
-	q := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}}
+	q := Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}
 	for name := range managerChanges(Store{}, now) {
 		if name == "relay rewritten" {
 			continue

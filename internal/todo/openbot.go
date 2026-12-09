@@ -361,6 +361,9 @@ func (f file) botOn(p config.Project, configErr error) bool {
 func (s Store) writeJournal(f file) error {
 	project, ok := s.recordProject()
 	if !ok {
+		if f.requireJournal {
+			return errors.New("cannot settle by rule: this list cannot record a decision journal")
+		}
 		return s.writeList(f, false)
 	}
 	var botLeads bool
@@ -386,10 +389,16 @@ func (s Store) writeJournal(f file) error {
 	}
 	if !botLeads {
 		if !openbot.ValidProjectName(project) {
+			if f.requireJournal {
+				return fmt.Errorf("cannot settle by rule: invalid project name %q for decision journal", project)
+			}
 			s.logJournal("invalid project name; not recorded", fmt.Errorf("%q", project))
 			return s.writeBotOff(f)
 		}
 		if alias != "" {
+			if f.requireJournal {
+				return fmt.Errorf("cannot settle by rule: project %q shares journal directory with %q", project, alias)
+			}
 			s.logJournal("project shares journal directory; not recorded", fmt.Errorf("%q and %q", project, alias))
 			return s.writeBotOff(f)
 		}
@@ -429,12 +438,23 @@ func (s Store) writeJournal(f file) error {
 	err = s.withJournal(project, old, true, func(j *openbot.Journal) error {
 		entered = true
 		if err := s.recoverJournal(j, &old, botLeads); err != nil {
+			if f.requireJournal {
+				return fmt.Errorf("cannot settle by rule: decision journal unavailable: %w", err)
+			}
 			s.logJournal("journal recovery pending", err)
 			return write(nil)
+		}
+		if f.requireJournal {
+			if err := checkJournalWritable(filepath.Dir(filepath.Dir(s.path)), project); err != nil {
+				return fmt.Errorf("cannot settle by rule: %w", err)
+			}
 		}
 		return write(j)
 	})
 	if !entered && err != nil {
+		if f.requireJournal {
+			return fmt.Errorf("cannot settle by rule: decision journal unavailable: %w", err)
+		}
 		s.logJournal("journal unavailable", err)
 		if (errors.Is(err, openbot.ErrSource) || errors.Is(err, openbot.ErrAlias)) && (!botLeads || configErr == nil) {
 			return s.writeBotOff(f)

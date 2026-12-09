@@ -118,10 +118,15 @@ func (s Store) checkType(f *file, it Item, added, decided bool) error {
 	if !added || it.Quiet || len(it.Options) == 0 {
 		return nil
 	}
-	if decided && s.boss != ViaManager {
+	needsType := decided || (it.Obvious != "" && it.Obvious != NotObvious)
+	if needsType && s.boss != ViaManager {
 		actor, err := s.caller()
 		if err == nil && actor == own {
-			return fmt.Errorf("--decided needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as an open ask)")
+			flag := "--decided"
+			if !decided {
+				flag = "--obvious"
+			}
+			return fmt.Errorf("%s needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)", flag)
 		}
 		if err != nil && s.botOn(f) {
 			return err

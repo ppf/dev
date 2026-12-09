@@ -114,7 +114,7 @@ func TestDraftTypeAndManagerOnlyRestrictions(t *testing.T) {
 	if _, err := own.ReplaceAsk(draftID, Item{Obvious: "trivial"}, now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "--obvious cannot be used") {
 		t.Fatalf("ReplaceAsk adding --obvious to draft: got %v, want Refused", err)
 	}
-	obvID, err := own.Add(Item{Text: "Obvious ask?", Options: opts, Obvious: "known"}, now)
+	obvID, err := own.Add(Item{Text: "Obvious ask?", Options: opts, Type: "local_check", Obvious: "known"}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,5 +341,151 @@ func TestSettleWithRuleDailyDraftCap(t *testing.T) {
 	}
 	if _, err := s1.SettleWithRule(id7, "Corrupt check?", "Save draft", "", 3, noHandOn, day2.Add(2*time.Minute)); err == nil || !strings.Contains(err.Error(), "cannot verify daily draft rule limit") {
 		t.Fatalf("corrupt journal check: got %v, want fail-closed error", err)
+	}
+}
+
+func TestSettleWithRuleFailsClosedWhenJournalSkipped(t *testing.T) {
+	noHandOn := func(Item) bool { return false }
+	opts := []string{"Save draft | put in drafts (Recommended)", "Ask user | escalate"}
+	now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.Local)
+
+	t.Run("project alias refuses rule settle and keeps item open", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "alpha")
+		enable(false)
+		// Configure a case-colliding alias ("alpha" and "Alpha") in projects.toml.
+		cfgDir := os.Getenv("XDG_CONFIG_HOME")
+		cfgPath := filepath.Join(cfgDir, "dev", "projects.toml")
+		if err := os.WriteFile(cfgPath, []byte(
+			"[[project]]\nname = 'alpha'\npath = '/tmp/alpha'\n"+
+				"[[project]]\nname = 'Alpha'\npath = '/tmp/Alpha'\n",
+		), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		rs, rulesDir := setupRulesStore(t)
+		s = s.WithRulesStore(rs)
+		writeAndApproveRule(t, rs, rulesDir, "_all", "3.md", sampleDraftRuleText("draft"), true)
+
+		own := s.WithJournalActor("boss:boss-alpha", "cli")
+		id, err := own.Add(Item{Text: "Alias draft?", Options: opts, Type: "draft"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SettleWithRule(id, "Alias draft?", "Save draft", "", 3, noHandOn, now.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "shares journal directory") {
+			t.Fatalf("SettleWithRule with project alias: got %v, want shares journal directory refusal", err)
+		}
+		l, err := s.Read(now.Add(2 * time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(l.Items) != 1 || l.Items[0].Done {
+			t.Fatalf("item must remain open after refused rule settle: %+v", l.Items)
+		}
+	})
+
+	t.Run("other tmux server ErrSource refuses rule settle and keeps item open", func(t *testing.T) {
+		s1, enable := botProjectFixture(t, "alpha")
+		enable(false)
+		rs, rulesDir := setupRulesStore(t)
+		writeAndApproveRule(t, rs, rulesDir, "_all", "3.md", sampleDraftRuleText("draft"), true)
+
+		// Server 1 binds openbot/alpha/source by writing an item.
+		if _, err := s1.WithJournalActor("boss:boss-alpha", "cli").Add(Item{Text: "Server 1 ask?", Options: opts, Type: "draft"}, now); err != nil {
+			t.Fatal(err)
+		}
+
+		// Server 2's list for the same project hits openbot.ErrSource.
+		s2, err := BotStore("alpha", "/tmp/other-socket")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s2 = s2.WithRulesStore(rs)
+		id2, err := s2.WithJournalActor("boss:boss-alpha", "cli").Add(Item{Text: "Server 2 draft?", Options: opts, Type: "draft"}, now.Add(time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s2.SettleWithRule(id2, "Server 2 draft?", "Save draft", "", 3, noHandOn, now.Add(2*time.Minute)); err == nil || !strings.Contains(err.Error(), "decision journal unavailable") {
+			t.Fatalf("SettleWithRule with ErrSource: got %v, want decision journal unavailable refusal", err)
+		}
+		l, err := s2.Read(now.Add(3 * time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(l.Items) != 1 || l.Items[0].Done {
+			t.Fatalf("item must remain open after ErrSource refusal: %+v", l.Items)
+		}
+	})
+
+	t.Run("read-only events.jsonl refuses rule settle before committing list", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "alpha")
+		enable(false)
+		rs, rulesDir := setupRulesStore(t)
+		s = s.WithRulesStore(rs)
+		writeAndApproveRule(t, rs, rulesDir, "_all", "3.md", sampleDraftRuleText("draft"), true)
+
+		own := s.WithJournalActor("boss:boss-alpha", "cli")
+		id, err := own.Add(Item{Text: "Read-only draft?", Options: opts, Type: "draft"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventsPath := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot", "alpha", "events.jsonl")
+		if err := os.Chmod(eventsPath, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(eventsPath, 0o600) })
+
+		if _, err := s.SettleWithRule(id, "Read-only draft?", "Save draft", "", 3, noHandOn, now.Add(time.Minute)); err == nil || (!strings.Contains(err.Error(), "not writable") && !strings.Contains(err.Error(), "permission denied")) {
+			t.Fatalf("SettleWithRule with read-only journal: got %v, want write/permission refusal", err)
+		}
+		l, err := s.Read(now.Add(2 * time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(l.Items) != 1 || l.Items[0].Done {
+			t.Fatalf("item must remain open after read-only journal refusal: %+v", l.Items)
+		}
+	})
+}
+
+func TestObviousAndManagerSettleRequireTechnicalTypeOnBossLists(t *testing.T) {
+	s, enable := botProjectFixture(t, "alpha")
+	enable(false)
+	own := s.WithJournalActor("boss:boss-alpha", "cli")
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
+	opts := []string{"Run (Recommended)", "Skip"}
+	noHandOn := func(Item) bool { return false }
+
+	// Boss --obvious without --type is refused on bot=false projects.
+	if _, err := own.Add(Item{Text: "Untyped obvious?", Options: opts, Obvious: "easy"}, now); err == nil || !strings.Contains(err.Error(), "--obvious needs --type") {
+		t.Fatalf("Add --obvious without --type: got %v, want --obvious needs --type", err)
+	}
+	// ReplaceAsk adding --obvious to an untyped ask is refused.
+	untypedID, err := own.Add(Item{Text: "Untyped ask?", Options: opts}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := own.ReplaceAsk(untypedID, Item{Obvious: "easy"}, now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "--obvious needs --type") {
+		t.Fatalf("ReplaceAsk --obvious on untyped ask: got %v, want --obvious needs --type", err)
+	}
+	// Manager Settle without --rule on an untyped boss ask is refused (closes --why bypass).
+	if _, err := s.Settle(untypedID, "Untyped ask?", "Run", "cheap", noHandOn, now.Add(2*time.Second)); err == nil || !strings.Contains(err.Error(), "has no --type") {
+		t.Fatalf("Settle untyped ask with --why: got %v, want has no --type refusal", err)
+	}
+	// Even a legacy untyped ask with Obvious already set cannot be settled without a technical --type.
+	legacyID, err := s.Add(Item{Text: "Legacy obvious?", Options: opts, Obvious: "old"}, now.Add(3*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Settle(legacyID, "Legacy obvious?", "Run", "", noHandOn, now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "has no --type") {
+		t.Fatalf("Settle legacy untyped obvious ask: got %v, want has no --type refusal", err)
+	}
+
+	// With a technical --type, both --obvious and manager Settle succeed.
+	typedID, err := own.Add(Item{Text: "Typed obvious?", Options: opts, Type: "local_check", Obvious: "known flake"}, now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("Add --obvious with technical type: %v", err)
+	}
+	if _, err := s.Settle(typedID, "Typed obvious?", "Run", "", noHandOn, now.Add(6*time.Second)); err != nil {
+		t.Fatalf("Settle typed obvious ask: %v", err)
 	}
 }
