@@ -306,7 +306,7 @@ func TestAgentStartAgy(t *testing.T) {
 	}
 	wt := filepath.Join(repo, ".claude/worktrees/w1")
 	check(t, "agy worker", a["session"]+" "+a["agent"]+" "+a["state"]+" "+a["model"]+" "+a["effort"]+" "+a["started_by"], "repo-w1 Agy idle gemini-3.8-flash-low high boot")
-	check(t, "started with its model and effort", strconv.FormatBool(strings.Contains(log(), "agy --model gemini-3.8-flash-low --effort high\n")), "true")
+	check(t, "started with its model and effort", strconv.FormatBool(strings.Contains(log(), "agy --model gemini-3.8-flash-low --effort high ") && strings.Contains(log(), "--settings ")), "true")
 	check(t, "its trust dialog confirmed", strconv.FormatBool(strings.Contains(log(), "trusted "+wt+"\n")), "true")
 
 	out, errOut, status = devAgent(env, "", "prompt", "repo-w1", "--wait", "say ok", "--timeout", "30s")
