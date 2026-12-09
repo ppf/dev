@@ -381,7 +381,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 						deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", msg.UUID, name, was.ID)
 						a.item = was
 						note := inbox.AnswerChatDelivery(was.ID, was.Text, was.Answer, retryQuote, retrySource, deliveryID)
-						fate, _, sendErr := inbox.DeliverOnce(socket, name, deliveryID, func() (inbox.Fate, error) {
+						fate, _, sendErr := inbox.DeliverOnce(socket, name, a.boss.Box.Session(), deliveryID, func() (inbox.Fate, error) {
 							return a.send(c, note)
 						})
 						switch {
@@ -643,7 +643,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	} else {
 		deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", baseUUID, name, it.ID)
 		note := inbox.AnswerChatDelivery(it.ID, it.Text, it.Answer, verifiedQuote, msg.Source, deliveryID)
-		fate, _, sendErr := inbox.DeliverOnce(socket, name, deliveryID, func() (inbox.Fate, error) {
+		fate, _, sendErr := inbox.DeliverOnce(socket, name, a.boss.Box.Session(), deliveryID, func() (inbox.Fate, error) {
 			return a.send(c, note)
 		})
 		switch {

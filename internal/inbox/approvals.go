@@ -433,14 +433,28 @@ func carryPriorManager(socket, current string) error {
 	return os.Rename(tmp, p)
 }
 
+const (
+	deliveryPending   = "pending"
+	deliveryDelivered = "delivered"
+)
+
+type deliveryRecord struct {
+	ID            string `json:"id"`
+	State         string `json:"state"`                    // "pending" | "delivered"
+	TargetSession string `json:"target_session,omitempty"` // "" means closed-boss pending queue
+}
+
 // DeliverOnce serializes and deduplicates delivery of deliveryID to boss across all boss sessions (running, restarted,
-// or closed/pending) on socket using write-ahead reservation under the boss-wide delivery lock:
-//   - If deliveryID is already persisted, send is skipped and (Fate{Queued: true}, true, nil) is returned.
-//   - Otherwise deliveryID is durably written to the boss-wide ledger BEFORE send runs; if the ledger cannot be written,
-//     send is never called. If send fails (!fate.Queued), the reservation is rolled back so retries can try again.
-//   - Once fate.Queued is true, deliveryID is already durable on disk so even if handoff writes fail and a retry resolves
-//     a different boss session, no duplicate note can ever be queued.
-func DeliverOnce(socket, boss, deliveryID string, send func() (Fate, error)) (fate Fate, already bool, err error) {
+// or closed/pending) on socket using a two-phase boss-wide ledger ("pending" -> "delivered"):
+//   - If deliveryID is already "delivered", send is skipped and (Fate{Queued: true}, true, nil) is returned.
+//   - If a leftover "pending" record exists (from a crash, failed rollback, or failed promotion), DeliverOnce inspects
+//     the recorded target session's inbox / pending queue before deciding:
+//   - proven present -> promotes to "delivered" and returns (Fate{Queued: true}, true, nil) without duplicating;
+//   - proven absent -> re-attempts delivery on targetSession (no silent loss);
+//   - unreadable or uncertain -> fails closed with an explicit error.
+//   - Otherwise records "pending" before calling send; on fate.Queued promotes to "delivered", and on !fate.Queued
+//     rolls back the "pending" record.
+func DeliverOnce(socket, boss, targetSession, deliveryID string, send func() (Fate, error)) (fate Fate, already bool, err error) {
 	if strings.TrimSpace(deliveryID) == "" {
 		fate, err = send()
 		return fate, false, err
@@ -458,14 +472,32 @@ func DeliverOnce(socket, boss, deliveryID string, send func() (Fate, error)) (fa
 	if err != nil {
 		return Fate{}, false, err
 	}
-	if slices.Contains(all, deliveryID) {
-		return Fate{Queued: true}, true, nil
+	idx := slices.IndexFunc(all, func(r deliveryRecord) bool { return r.ID == deliveryID })
+	if idx >= 0 {
+		rec := all[idx]
+		if rec.State == deliveryDelivered {
+			return Fate{Queued: true}, true, nil
+		}
+		// Leftover "pending" reservation: verify positively against the recorded target before deciding.
+		present, verr := verifyPendingDelivery(socket, boss, rec.TargetSession, targetSession, deliveryID)
+		if verr != nil {
+			return Fate{}, false, fmt.Errorf("delivery %s to %s is uncertain after an interrupted attempt: %w", deliveryID, boss, verr)
+		}
+		if present {
+			all[idx].State = deliveryDelivered
+			if werr := writeJSON(p, all); werr != nil {
+				return Fate{Queued: true}, true, fmt.Errorf("finalizing delivery %s: %w", deliveryID, werr)
+			}
+			return Fate{Queued: true}, true, nil
+		}
+		// Proven NOT queued on the previous attempt: remove stale reservation so this retry can reserve & send cleanly.
+		all = slices.Delete(all, idx, idx+1)
 	}
-	next := append(slices.Clone(all), deliveryID)
-	if len(next) > maxBossDeliveries {
-		next = next[len(next)-maxBossDeliveries:]
+	pending := append(slices.Clone(all), deliveryRecord{ID: deliveryID, State: deliveryPending, TargetSession: targetSession})
+	if len(pending) > maxBossDeliveries {
+		pending = pending[len(pending)-maxBossDeliveries:]
 	}
-	if werr := writeJSON(p, next); werr != nil {
+	if werr := writeJSON(p, pending); werr != nil {
 		return Fate{}, false, fmt.Errorf("reserving delivery %s: %w", deliveryID, werr)
 	}
 	fate, err = send()
@@ -475,7 +507,70 @@ func DeliverOnce(socket, boss, deliveryID string, send func() (Fate, error)) (fa
 		}
 		return fate, false, err
 	}
+	delivered := slices.Clone(pending)
+	delivered[len(delivered)-1].State = deliveryDelivered
+	if werr := writeJSON(p, delivered); werr != nil {
+		return fate, false, errors.Join(err, fmt.Errorf("recording delivery %s: %w", deliveryID, werr))
+	}
 	return fate, false, err
+}
+
+func verifyPendingDelivery(socket, boss, prevTarget, curTarget, deliveryID string) (bool, error) {
+	if prevTarget != "" {
+		box, err := Open(socket, prevTarget)
+		if err != nil {
+			return false, err
+		}
+		return box.HasDelivery(deliveryID)
+	}
+	// Previous attempt targeted closed boss's pending queue.
+	inPending, err := hasPendingDelivery(socket, boss, deliveryID)
+	if err != nil {
+		return false, err
+	}
+	if inPending {
+		return true, nil
+	}
+	if curTarget == "" {
+		// Boss is still closed and pending queue does not contain deliveryID: proven absent.
+		return false, nil
+	}
+	// Boss is now running: check whether curTarget drained deliveryID; if not, fail closed because an
+	// intermediate boss session could have drained pending and exited.
+	box, err := Open(socket, curTarget)
+	if err != nil {
+		return false, err
+	}
+	inCur, err := box.HasDelivery(deliveryID)
+	if err != nil {
+		return false, err
+	}
+	if inCur {
+		return true, nil
+	}
+	return false, fmt.Errorf("closed-boss pending queue no longer holds %s and %s has no record of draining it", deliveryID, curTarget)
+}
+
+func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
+	p, err := pendingPath(socket, boss)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readPending(p)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(all, func(n Note) bool { return n.DeliveryID == deliveryID }), nil
 }
 
 const maxBossDeliveries = 2000
@@ -488,8 +583,8 @@ func deliveriesPath(socket, boss string) (string, error) {
 	return filepath.Join(dir, "inbox", "deliveries-"+todo.SessionKey(boss)+"-"+config.ServerKey(socket)+".json"), nil
 }
 
-func readDeliveries(path string) ([]string, error) {
-	var all []string
+func readDeliveries(path string) ([]deliveryRecord, error) {
+	var all []deliveryRecord
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return all, nil
@@ -500,8 +595,22 @@ func readDeliveries(path string) ([]string, error) {
 	if len(data) == 0 {
 		return all, nil
 	}
-	if err := json.Unmarshal(data, &all); err != nil {
+	if err := json.Unmarshal(data, &all); err == nil {
+		for i := range all {
+			if all[i].State == "" {
+				all[i].State = deliveryDelivered
+			}
+		}
+		return all, nil
+	}
+	// Backwards-compatibility with flat []string ledger format written by an earlier revision.
+	var legacy []string
+	if err := json.Unmarshal(data, &legacy); err != nil {
 		return nil, fmt.Errorf("deliveries %s: %w", path, err)
+	}
+	all = make([]deliveryRecord, len(legacy))
+	for i, id := range legacy {
+		all[i] = deliveryRecord{ID: id, State: deliveryDelivered}
 	}
 	return all, nil
 }

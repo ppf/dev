@@ -752,6 +752,30 @@ func Open(socket, session string) (Box, error) {
 	return Box{path: filepath.Join(dir, "inbox", name+".json"), session: session}, nil
 }
 
+// Session returns the tmux session key (<id>-<created>) owning b, or "" for non-session boxes.
+func (b Box) Session() string { return b.session }
+
+// HasDelivery reports whether deliveryID was already accepted into b (recorded in Delivered, Notes, or InFlight).
+func (b Box) HasDelivery(deliveryID string) (bool, error) {
+	if strings.TrimSpace(deliveryID) == "" {
+		return false, nil
+	}
+	s, err := b.locked()
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(s.Delivered, deliveryID) {
+		return true, nil
+	}
+	if slices.ContainsFunc(s.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
+		return true, nil
+	}
+	if s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
+		return true, nil
+	}
+	return false, nil
+}
+
 // OpenScreenshotClaims keeps image claims through manager and tmux restarts.
 func OpenScreenshotClaims() (Box, error) {
 	dir, err := config.StateDir()
