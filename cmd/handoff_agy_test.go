@@ -6,10 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -111,20 +114,27 @@ func newAgyManagerFakeTmux(sock, transcript, convID, agentCmd, bossAgent string)
 	})
 }
 
-func recordAgyPageSend(t *testing.T, sock, clientMsgID, convID, text string, beforeOffset int64, at time.Time) {
+func recordAgyPageSend(t *testing.T, sock, clientMsgID, convID, text string, beforeOffset int64, at time.Time) string {
 	t.Helper()
+	nonce, err := inbox.NewPageNonce()
+	if err != nil {
+		t.Fatalf("NewPageNonce: %v", err)
+	}
 	dev := inbox.PageDevice{
 		ID:           "dev-phone-1",
 		Label:        "iPhone",
 		ManagerScope: true,
 		BeforeOffset: &beforeOffset,
+		PageNonce:    nonce,
 	}
-	if _, _, err := inbox.BeginUserSendWithDevice(sock, clientMsgID, convID, text, todo.ViaPage, dev, at); err != nil {
-		t.Fatalf("BeginUserSendWithDevice(%s): %v", clientMsgID, err)
+	delivered := inbox.AppendAgyPageMarker(text, nonce)
+	if _, _, err := inbox.BeginUserSendFull(sock, clientMsgID, convID, text, delivered, nil, todo.ViaPage, dev, at); err != nil {
+		t.Fatalf("BeginUserSendFull(%s): %v", clientMsgID, err)
 	}
 	if err := inbox.FinishUserSend(sock, clientMsgID, inbox.UserSendDispatched, false); err != nil {
 		t.Fatalf("FinishUserSend(%s): %v", clientMsgID, err)
 	}
+	return nonce
 }
 
 func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
@@ -139,8 +149,8 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 
 	// 1. Earlier conversational /manager message (PriorHumans FIFO accounting).
 	msg1 := "Cześć, jaki jest status?"
-	recordAgyPageSend(t, sock, "web-agy-1", convID, msg1, 0, now.Add(-2*time.Minute))
-	row0 := agyTestUserRow(t, 0, now.Add(-2*time.Minute+2*time.Second), msg1, nil)
+	nonce1 := recordAgyPageSend(t, sock, "web-agy-1", convID, msg1, 0, now.Add(-2*time.Minute))
+	row0 := agyTestUserRow(t, 0, now.Add(-2*time.Minute+2*time.Second), inbox.AppendAgyPageMarker(msg1, nonce1), nil)
 	row1 := agyTestSystemSDKRow(t, 1, "[dev] Standing rules")
 	row2 := agyTestPlannerRow(t, 2, "run_command")
 
@@ -148,8 +158,8 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	off2 := int64(len(row0) + len(row1) + len(row2))
 	msg2CRLF := "Dokończ to proszę,\r\nżółć i gęślą jaźń — kontynuuj pracę na boss-dev!\r\n"
 	msg2LF := "Dokończ to proszę,\nżółć i gęślą jaźń — kontynuuj pracę na boss-dev!"
-	recordAgyPageSend(t, sock, "web-agy-2", convID, msg2CRLF, off2, now.Add(-10*time.Second))
-	row3 := agyTestUserRow(t, 5, now.Add(-8*time.Second), msg2LF, nil)
+	nonce2 := recordAgyPageSend(t, sock, "web-agy-2", convID, msg2CRLF, off2, now.Add(-10*time.Second))
+	row3 := agyTestUserRow(t, 5, now.Add(-8*time.Second), inbox.AppendAgyPageMarker(msg2LF, nonce2), nil)
 	row4 := agyTestSystemSDKRow(t, 6, "hook after user input")
 
 	if err := os.WriteFile(transcript, []byte(row0+row1+row2+row3+row4), 0o600); err != nil {
@@ -196,8 +206,8 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	}
 	off3 := int64(len(curBytes))
 	msg3 := "Kontynuuj prace na obu bossach"
-	recordAgyPageSend(t, sock, "web-agy-3", convID, msg3, off3, now)
-	row5 := agyTestUserRow(t, 9, now.Add(time.Second), msg3, nil)
+	nonce3 := recordAgyPageSend(t, sock, "web-agy-3", convID, msg3, off3, now)
+	row5 := agyTestUserRow(t, 9, now.Add(time.Second), inbox.AppendAgyPageMarker(msg3, nonce3), nil)
 	if err := os.WriteFile(transcript, append(curBytes, []byte(row5)...), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -433,8 +443,8 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		sock := filepath.Join(tmp, "tmux.sock")
 		transcript := filepath.Join(tmp, "transcript_full.jsonl")
 		const convID = "conv-rollback"
-		recordAgyPageSend(t, sock, "web-rb-1", convID, "dokończ to", 0, now)
-		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, now, "dokończ to", nil)), 0o600); err != nil {
+		nonce := recordAgyPageSend(t, sock, "web-rb-1", convID, "dokończ to", 0, now)
+		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, now, inbox.AppendAgyPageMarker("dokończ to", nonce), nil)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
@@ -461,6 +471,188 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		// After committed send, another attempt is refused and does not reopen the spent claim.
 		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false); err == nil {
 			t.Fatal("third attempt after committed send succeeded, want replay refusal")
+		}
+	})
+
+	t.Run("identical terminal submission in same delivery window cannot steal SourcePage (High #1)", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		t.Setenv("TMUX_PANE", "%1")
+		sock := filepath.Join(tmp, "tmux.sock")
+		transcript := filepath.Join(tmp, "transcript_full.jsonl")
+		const convID = "conv-term-race"
+
+		// /manager records an authenticated send at BeforeOffset=0 with a per-delivery nonce.
+		nonce := recordAgyPageSend(t, sock, "web-race-1", convID, "dokończ to", 0, now)
+
+		// Before the page row is written, an identical terminal submission arrives at offset 0 (no nonce).
+		termRow := agyTestUserRow(t, 0, now.Add(time.Second), "dokończ to", nil)
+		if err := os.WriteFile(transcript, []byte(termRow), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
+
+		// Terminal row MUST be refused (never receives SourcePage) and MUST NOT claim web-race-1.
+		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "dokończ to", false); err == nil || !strings.Contains(err.Error(), "not correlated") {
+			t.Fatalf("identical terminal row during page delivery = %v, want correlation refusal", err)
+		}
+
+		// Now the actual /manager page row arrives with the matching per-delivery nonce; it succeeds.
+		pageRow := agyTestUserRow(t, 2, now.Add(2*time.Second), inbox.AppendAgyPageMarker("dokończ to", nonce), nil)
+		if err := os.WriteFile(transcript, []byte(termRow+pageRow), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "dokończ to", false)
+		if err != nil {
+			t.Fatalf("actual /manager row after terminal race = %v, want nil", err)
+		}
+		if g.h.Source != inbox.SourcePage || g.h.MsgUUID != convID+":step:2" || g.h.PageMsgID != "web-race-1" {
+			t.Fatalf("g.h = %+v", g.h)
+		}
+	})
+
+	t.Run("pageManagerSendWith embeds correlation nonce on Agy and skips slash commands (High #1)", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		t.Setenv("TMUX_PANE", "%1")
+		sock := filepath.Join(tmp, "tmux.sock")
+		transcript := filepath.Join(tmp, "transcript_full.jsonl")
+		const convID = "conv-serve-agy"
+		if err := os.WriteFile(transcript, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				switch {
+				case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
+					return convID + "\x1f" + transcript + "\n", nil
+				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
+					return "manager\tagy\tagy\n", nil
+				case strings.Contains(fmtStr, "@agent_transcript"):
+					return strings.Join([]string{transcript, convID, "agy", "agy", "/tmp/manager-agy.md", convID}, "\x1f") + "\n", nil
+				case strings.Contains(fmtStr, "@dev_boss_inbox"):
+					return tmux.FormatRow("$1", "1700000000", "manager", "1", "", sock), nil
+				case strings.Contains(fmtStr, "#{session_id}-#{session_created}"):
+					return "$2-1700000001\n", nil
+				default:
+					return sock + "\n", nil
+				}
+			case "capture-pane":
+				return "────────────────────────────────────────\n>\n────────────────────────────────────────\n? for shortcuts\n", nil
+			case "list-panes":
+				set := map[string]string{
+					"#{pane_id}":              "%1",
+					"#{session_name}":         "manager",
+					"#{session_id}":           "$1",
+					"#{window_index}":         "1",
+					"#{pane_current_command}": "agy",
+					"#{@agent_cmd}":           "agy",
+					"#{@agent_state}":         "idle",
+					"#{@dev_herd}":            "1",
+				}
+				var row []string
+				for _, f := range strings.Split(args[len(args)-1], tmux.Sep) {
+					row = append(row, set[f])
+				}
+				return tmux.FormatRow(row[:len(row)-1]...), nil
+			}
+			return "", nil
+		})
+		resolve := func(*tmux.Client, string) (control.Agent, error) {
+			return control.Agent{Pane: "%1", Label: "Agy"}, nil
+		}
+		var delivered []string
+		prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
+			delivered = append(delivered, text)
+			return false, nil
+		}
+		dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}
+
+		// 1. Normal order gets per-delivery correlation marker and passes gateHandOnFull.
+		if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-e2e-1", "Dokończ to proszę", nil, dev); err != nil {
+			t.Fatalf("pageManagerSendWith: %v", err)
+		}
+		if len(delivered) != 1 {
+			t.Fatalf("delivered = %v", delivered)
+		}
+		clean, nonce := inbox.StripAgyPageMarker(delivered[0])
+		if clean != "Dokończ to proszę" || len(nonce) != 32 {
+			t.Fatalf("delivered[0] = %q -> (%q, %q), want clean text + 32-hex nonce", delivered[0], clean, nonce)
+		}
+		// Write the exact delivered text into transcript_full.jsonl as agy would.
+		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, time.Now(), delivered[0], nil)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "e2e", "boss-dev", "Dokończ pracę.", false)
+		if err != nil {
+			t.Fatalf("e2e gateHandOnFull = %v, want nil", err)
+		}
+		if g.h.Source != inbox.SourcePage || g.h.PageMsgID != "web-e2e-1" {
+			t.Fatalf("g.h = %+v", g.h)
+		}
+
+		// 2. Slash command (/clear) does NOT get a correlation marker.
+		if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-e2e-slash", "/clear", nil, dev); err != nil {
+			t.Fatalf("pageManagerSendWith(/clear): %v", err)
+		}
+		if len(delivered) != 2 || delivered[1] != "/clear" {
+			t.Fatalf("slash command delivered = %q, want exact /clear", delivered[1])
+		}
+	})
+
+	t.Run("concurrent --go and --command on same turn allow strictly one delivery (Medium #5)", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		t.Setenv("TMUX_PANE", "%1")
+		sock := filepath.Join(tmp, "tmux.sock")
+		transcript := filepath.Join(tmp, "transcript_full.jsonl")
+		const convID = "conv-concurrent"
+		nonce := recordAgyPageSend(t, sock, "web-conc-1", convID, "Dokończ pracę na bossach", 0, now)
+		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, now, inbox.AppendAgyPageMarker("Dokończ pracę na bossach", nonce), nil)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var gGo, gCmd *handOn
+		var errGo, errCmd error
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			gGo, errGo = gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "go", "boss-a", "brief a", false)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			gCmd, errCmd = gateHandOnFull(c, inbox.KindWork, "", "Dokończ pracę", "", "cmd", "boss-b", "brief b", false)
+		}()
+		close(start)
+		wg.Wait()
+
+		wins := 0
+		if errGo == nil && gGo != nil {
+			wins++
+			if err := gGo.done(true, now); err != nil {
+				t.Fatalf("gGo.done: %v", err)
+			}
+		}
+		if errCmd == nil && gCmd != nil {
+			wins++
+			if err := gCmd.done(true, now); err != nil {
+				t.Fatalf("gCmd.done: %v", err)
+			}
+		}
+		if wins != 1 {
+			t.Fatalf("concurrent --go and --command wins = %d (errGo=%v, errCmd=%v), want strictly 1", wins, errGo, errCmd)
+		}
+		// Winner's handoff is persisted; another attempt on the same turn is refused.
+		if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "", "boss-c", "brief c", false); err == nil {
+			t.Fatal("subsequent --go after concurrent race succeeded, want replay refusal")
 		}
 	})
 }

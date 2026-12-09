@@ -2,9 +2,11 @@ package inbox
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -338,6 +340,85 @@ func TestLatestAgyGoFailClosedCases(t *testing.T) {
 			words: "dokończ to",
 			want:  "is not in the user's latest message",
 		},
+		{
+			name:   "missing created_at refused (High #2)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "", "dokończ to", meta, nil))
+			},
+			words: "dokończ to",
+			want:  "no valid created_at timestamp",
+		},
+		{
+			name:   "invalid created_at refused (High #2)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "not-a-timestamp", "dokończ to", meta, nil))
+			},
+			words: "dokończ to",
+			want:  "no valid created_at timestamp",
+		},
+		{
+			name:   "incomplete transcript tail without newline refused (Medium #3)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				p := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+				// Valid earlier turn followed by a truncated newer row without trailing newline.
+				data := agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", meta, nil) + "\n" +
+					`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"ask_question"}]`
+				if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			},
+			words: "dokończ to",
+			want:  "ends in an incomplete row",
+		},
+		{
+			name:   "unknown trailing tag in request suffix refused (Medium #4)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", "\n<UNKNOWN_TAG>\nfoo\n</UNKNOWN_TAG>", nil))
+			},
+			words: "dokończ to",
+			want:  "unexpected agy transcript framing",
+		},
+		{
+			name:   "incomplete ADDITIONAL_METADATA block refused (Medium #4)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", "\n<ADDITIONAL_METADATA>\nunclosed", nil))
+			},
+			words: "dokończ to",
+			want:  "unexpected agy transcript framing",
+		},
+		{
+			name:   "incomplete USER_SETTINGS_CHANGE block refused (Medium #4)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", meta+"\n<USER_SETTINGS_CHANGE>\nunclosed", nil))
+			},
+			words: "dokończ to",
+			want:  "unexpected agy transcript framing",
+		},
+		{
+			name:   "trailing garbage after ADDITIONAL_METADATA refused (Medium #4)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", meta+" extra", nil))
+			},
+			words: "dokończ to",
+			want:  "unexpected agy transcript framing",
+		},
+		{
+			name:   "stray whitespace after closing USER_REQUEST refused (Medium #4)",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", "\n   ", nil))
+			},
+			words: "dokończ to",
+			want:  "unexpected agy transcript framing",
+		},
 	}
 
 	for _, tc := range tests {
@@ -348,5 +429,197 @@ func TestLatestAgyGoFailClosedCases(t *testing.T) {
 				t.Fatalf("LatestAgyGo = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAgyIncompleteTailAllowsFreshAttemptOnceComplete(t *testing.T) {
+	meta := "\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+	p := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	row0 := agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", meta, nil)
+	row1 := agyPlannerLine(t, 1, "read_file")
+
+	// Truncated tail without trailing newline fails closed.
+	if err := os.WriteFile(p, []byte(row0+"\n"+row1[:len(row1)-2]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LatestAgyGo(p, "conv-tail", "dokończ to"); err == nil || !strings.Contains(err.Error(), "incomplete row") {
+		t.Fatalf("truncated tail = %v, want incomplete row error", err)
+	}
+
+	// Once row1 finishes writing with newline, fresh attempt succeeds.
+	if err := os.WriteFile(p, []byte(row0+"\n"+row1+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g, err := LatestAgyGo(p, "conv-tail", "dokończ to")
+	if err != nil {
+		t.Fatalf("completed transcript = %v, want nil", err)
+	}
+	if g.UUID != "conv-tail:step:0" {
+		t.Errorf("UUID = %q, want conv-tail:step:0", g.UUID)
+	}
+}
+
+func TestAgyPageMarkerRoundTripAndStrictBounds(t *testing.T) {
+	nonce, err := NewPageNonce()
+	if err != nil {
+		t.Fatalf("NewPageNonce: %v", err)
+	}
+	if len(nonce) != 32 {
+		t.Fatalf("len(nonce) = %d, want 32", len(nonce))
+	}
+	orig := "Dokończ to proszę,\nżółć i gęślą jaźń"
+	marked := AppendAgyPageMarker(orig+"\r\n", nonce)
+	clean, gotNonce := StripAgyPageMarker(marked)
+	if clean != orig || gotNonce != nonce {
+		t.Fatalf("StripAgyPageMarker = (%q, %q), want (%q, %q)", clean, gotNonce, orig, nonce)
+	}
+	// Malformed nonce is not stripped.
+	bad := orig + "\n<!-- dev-page:not-hex-nonce -->"
+	if c, n := StripAgyPageMarker(bad); c != bad || n != "" {
+		t.Fatalf("malformed marker = (%q, %q), want unchanged", c, n)
+	}
+
+	// High #2: ClaimPageUserSend with RequirePageCorrelation enforces offset, timestamp, skew, and nonce
+	// on BOTH initial claim AND already-bound UUID (Pass 1).
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	now := time.Unix(1700000000, 0)
+	sock := "/tmp/tmux-agy-strict/sock"
+
+	// 1. Offset-less record refused when RequirePageCorrelation=true (never uses eligibleOther).
+	devNoOff := PageDevice{ID: "dev-1", ManagerScope: true, PageNonce: nonce}
+	if _, _, err := BeginUserSendWithDevice(sock+"-nooff", "m-nooff", "conv-1", "dokończ to", "page", devNoOff, now); err != nil {
+		t.Fatal(err)
+	}
+	_ = FinishUserSend(sock+"-nooff", "m-nooff", UserSendDispatched, false)
+	if _, _, err := ClaimPageUserSend(sock+"-nooff", PageMatchInput{
+		ConversationID: "conv-1", RawText: "dokończ to", CleanedText: "dokończ to",
+		BaseUUID: "conv-1:step:0", MsgAt: now.Add(time.Second), Offset: 0, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	}); err == nil || !strings.Contains(err.Error(), "offset evidence") {
+		t.Fatalf("offset-less agy claim = %v, want offset evidence refusal", err)
+	}
+
+	// 2. Valid initial claim binds UUID; subsequent claims on the SAME UUID (Pass 1) still check offset, skew, and nonce.
+	off100 := int64(100)
+	devValid := PageDevice{ID: "dev-1", ManagerScope: true, BeforeOffset: &off100, PageNonce: nonce}
+	if _, _, err := BeginUserSendWithDevice(sock, "m-1", "conv-1", "kontynuuj prace", "page", devValid, now); err != nil {
+		t.Fatal(err)
+	}
+	_ = FinishUserSend(sock, "m-1", UserSendDispatched, false)
+
+	// Missing MsgAt refused on initial claim.
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: time.Time{}, Offset: 100, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	}); err == nil || !strings.Contains(err.Error(), "timestamp evidence") {
+		t.Fatalf("zero MsgAt initial claim = %v, want timestamp evidence refusal", err)
+	}
+
+	// Valid initial claim succeeds.
+	rec1, tok1, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: now.Add(2 * time.Second), Offset: 150, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	})
+	if err != nil || rec1 == nil || tok1 == "" {
+		t.Fatalf("valid initial agy claim = (%+v, %q, %v)", rec1, tok1, err)
+	}
+
+	// Already-bound UUID (Pass 1) MUST refuse: out-of-range offset, zero timestamp, out-of-skew timestamp, wrong/missing nonce.
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: now.Add(3 * time.Second), Offset: 50, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	}); err == nil || !strings.Contains(err.Error(), "recorded after this transcript turn") {
+		t.Fatalf("bound UUID with offset < BeforeOffset = %v, want refusal", err)
+	}
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: time.Time{}, Offset: 150, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	}); err == nil || !strings.Contains(err.Error(), "timestamp evidence") {
+		t.Fatalf("bound UUID with zero MsgAt = %v, want refusal", err)
+	}
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: now.Add(PageSendMaxSkew + time.Minute), Offset: 150, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	}); err == nil || !strings.Contains(err.Error(), "outside the allowed delivery window") {
+		t.Fatalf("bound UUID outside skew = %v, want refusal", err)
+	}
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: now.Add(3 * time.Second), Offset: 150, PrevHumanOffset: -1,
+		PageNonce: "", RequirePageCorrelation: true,
+	}); err == nil || !strings.Contains(err.Error(), "not correlated") {
+		t.Fatalf("bound UUID missing nonce = %v, want refusal", err)
+	}
+	// Valid second claim on same bound UUID (consecutive --command destination) succeeds with a distinct token.
+	rec2, tok2, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "kontynuuj prace", CleanedText: "kontynuuj prace",
+		BaseUUID: "conv-1:step:5", MsgAt: now.Add(4 * time.Second), Offset: 150, PrevHumanOffset: -1,
+		PageNonce: nonce, RequirePageCorrelation: true,
+	})
+	if err != nil || rec2 == nil || tok2 == "" || tok2 == tok1 {
+		t.Fatalf("valid second bound agy claim = (%+v, %q, %v)", rec2, tok2, err)
+	}
+}
+
+func TestReserveNoCardAtomicMixedModeConflict(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	store, err := OpenHandoffs("/tmp/tmux-atomic/sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sequential: --command allows distinct bosses, refuses same boss and refuses mixed --go.
+	if _, err := store.ReserveNoCard(Handoff{Kind: Command, Boss: "boss-a", MsgUUID: "u-cmd", At: 100}); err != nil {
+		t.Fatalf("first command boss-a: %v", err)
+	}
+	if _, err := store.ReserveNoCard(Handoff{Kind: Command, Boss: "boss-b", MsgUUID: "u-cmd", At: 101}); err != nil {
+		t.Fatalf("second command distinct boss-b: %v", err)
+	}
+	if _, err := store.ReserveNoCard(Handoff{Kind: Command, Boss: "boss-a", MsgUUID: "u-cmd", At: 102}); !errors.Is(err, ErrMessageSpent) {
+		t.Fatalf("duplicate command same boss-a = %v, want ErrMessageSpent", err)
+	}
+	if _, err := store.ReserveNoCard(Handoff{Kind: TypedGo, Boss: "boss-c", MsgUUID: "u-cmd", At: 103}); !errors.Is(err, ErrMessageSpent) {
+		t.Fatalf("mixed --go after --command = %v, want ErrMessageSpent", err)
+	}
+
+	// Concurrent race: --go and --command racing on the exact same MsgUUID; strictly one may win.
+	for round := 0; round < 10; round++ {
+		msgUUID := "u-race-" + string(rune('a'+round))
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		results := make([]error, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, results[0] = store.ReserveNoCard(Handoff{Kind: TypedGo, Boss: "boss-go", MsgUUID: msgUUID, At: 200})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, results[1] = store.ReserveNoCard(Handoff{Kind: Command, Boss: "boss-cmd", MsgUUID: msgUUID, At: 200})
+		}()
+		close(start)
+		wg.Wait()
+
+		wins := 0
+		spentErrs := 0
+		for _, r := range results {
+			if r == nil {
+				wins++
+			} else if errors.Is(r, ErrMessageSpent) {
+				spentErrs++
+			} else {
+				t.Fatalf("round %d unexpected error: %v", round, r)
+			}
+		}
+		if wins != 1 || spentErrs != 1 {
+			t.Fatalf("round %d: wins=%d spentErrs=%d (results=%v), want 1 win and 1 ErrMessageSpent", round, wins, spentErrs, results)
+		}
 	}
 }

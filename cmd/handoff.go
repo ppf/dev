@@ -238,15 +238,17 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		// never fall through to terminal provenance. On agy, ONLY Source="page" is permitted (zero fallback to SourceTyped).
 		if isAgy || typed.Source != inbox.SourceSuggestion {
 			rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
-				ConversationID:  convID,
-				RawText:         typed.RawText,
-				CleanedText:     typed.Text,
-				BaseUUID:        baseUUID,
-				MsgAt:           typed.At,
-				HasImage:        typed.HasImage,
-				Offset:          typed.Offset,
-				PrevHumanOffset: typed.PrevHumanOffset,
-				PriorHumans:     typed.PriorHumans,
+				ConversationID:         convID,
+				RawText:                typed.RawText,
+				CleanedText:            typed.Text,
+				BaseUUID:               baseUUID,
+				MsgAt:                  typed.At,
+				HasImage:               typed.HasImage,
+				Offset:                 typed.Offset,
+				PrevHumanOffset:        typed.PrevHumanOffset,
+				PriorHumans:            typed.PriorHumans,
+				PageNonce:              typed.PageNonce,
+				RequirePageCorrelation: isAgy,
 			})
 			if perr != nil {
 				return nil, fmt.Errorf("%s: %w: %s and use --approval <id>", flag, perr, inbox.PutUpCard)
@@ -329,6 +331,9 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			}
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			if errors.Is(rerr, inbox.ErrMessageSpent) {
+				return nil, fmt.Errorf("%s: %s: %s", flag, rerr.Error(), inbox.PutUpCard)
 			}
 			return nil, rerr
 		}

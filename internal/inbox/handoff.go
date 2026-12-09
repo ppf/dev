@@ -213,8 +213,13 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 	return h, true, writeJSON(s.path, append(all, h))
 }
 
+// ErrMessageSpent is returned by ReserveNoCard when another handoff already spent the same transcript message
+// (e.g. concurrent --go and --command, or duplicate --command to the same boss).
+var ErrMessageSpent = errors.New("the user's latest message was used for a send already")
+
 // ReserveNoCard allocates a sequential H<n> ID for a no-card work handoff before delivery, storing it as Pending
 // until Sent confirms delivery (or Drop removes it if nothing reached the boss).
+// Enforces mixed-mode (--go / --command / ChatAnswer) and same-boss replay conflict checks atomically under lock.
 func (s Handoffs) ReserveNoCard(h Handoff) (Handoff, error) {
 	lock, err := lockPath(s.path)
 	if err != nil {
@@ -224,6 +229,11 @@ func (s Handoffs) ReserveNoCard(h Handoff) (Handoff, error) {
 	all, err := s.read()
 	if err != nil {
 		return Handoff{}, err
+	}
+	if h.MsgUUID != "" && (h.Kind == TypedGo || h.Kind == Command) {
+		if hasSpentMessageLocked(all, h.MsgUUID, h.Boss, h.Kind == Command) {
+			return Handoff{}, ErrMessageSpent
+		}
 	}
 	if h.IsNoCardWork() && h.ID == "" {
 		h.ID = fmt.Sprintf("H%d", maxHandoffNum(all)+1)
@@ -307,20 +317,28 @@ func (s Handoffs) HasSpentMessage(msgUUID, boss string, perBoss bool) (bool, err
 	if err != nil {
 		return false, err
 	}
+	return hasSpentMessageLocked(all, msgUUID, boss, perBoss), nil
+}
+
+func hasSpentMessageLocked(all []Handoff, msgUUID, boss string, perBoss bool) bool {
+	msgUUID = strings.TrimSpace(msgUUID)
+	if msgUUID == "" {
+		return false
+	}
 	for _, h := range all {
 		if h.MsgUUID != msgUUID {
 			continue
 		}
 		switch h.Kind {
 		case TypedGo, ChatAnswer:
-			return true, nil
+			return true
 		case Command:
 			if !perBoss || h.Boss == boss {
-				return true, nil
+				return true
 			}
 		}
 	}
-	return false, nil
+	return false
 }
 
 // FindPendingChatAnswer locates an undelivered (Pending) chat-answer handoff for the same boss, card line, and message

@@ -3,6 +3,8 @@ package inbox
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +17,63 @@ import (
 const (
 	agyUserReqOpen  = "<USER_REQUEST>\n"
 	agyUserReqClose = "\n</USER_REQUEST>"
+
+	agyPageMarkerPrefix = "\n<!-- dev-page:"
+	agyPageMarkerSuffix = " -->"
+	agyPageNonceBytes   = 16
+	agyPageNonceHexLen  = agyPageNonceBytes * 2
 )
+
+// NewPageNonce generates a fresh 128-bit cryptographic correlation nonce (32 lowercase hex chars)
+// embedded in /manager deliveries to agy so only the exact delivered turn can claim SourcePage.
+func NewPageNonce() (string, error) {
+	var b [agyPageNonceBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// AppendAgyPageMarker appends a per-delivery correlation marker to text delivered from /manager to agy.
+func AppendAgyPageMarker(text, nonce string) string {
+	nonce = strings.TrimSpace(nonce)
+	if !isValidPageNonce(nonce) {
+		return text
+	}
+	return strings.TrimRight(text, "\r\n") + agyPageMarkerPrefix + nonce + agyPageMarkerSuffix
+}
+
+// StripAgyPageMarker extracts an optional trailing per-delivery correlation marker from an agy USER_REQUEST body,
+// returning the clean user text and the 32-hex nonce (or the original string and "" if absent/malformed).
+func StripAgyPageMarker(s string) (string, string) {
+	trimmed := strings.TrimRight(s, "\r\n")
+	markerLen := len(agyPageMarkerPrefix) + agyPageNonceHexLen + len(agyPageMarkerSuffix)
+	if len(trimmed) < markerLen || !strings.HasSuffix(trimmed, agyPageMarkerSuffix) {
+		return s, ""
+	}
+	start := len(trimmed) - markerLen
+	if !strings.HasPrefix(trimmed[start:], agyPageMarkerPrefix) {
+		return s, ""
+	}
+	nonce := trimmed[start+len(agyPageMarkerPrefix) : len(trimmed)-len(agyPageMarkerSuffix)]
+	if !isValidPageNonce(nonce) {
+		return s, ""
+	}
+	return trimmed[:start], nonce
+}
+
+func isValidPageNonce(s string) bool {
+	if len(s) != agyPageNonceHexLen {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 
 // agyRow is the subset of an Antigravity (agy) transcript_full.jsonl line needed for fail-closed provenance.
 type agyRow struct {
@@ -54,6 +112,8 @@ func hasAgyMedia(raw json.RawMessage) bool {
 
 // unwrapAgyUserRequest extracts the exact user text from agy's outer <USER_REQUEST>\n...\n</USER_REQUEST> framing
 // without arbitrary whitespace trimming (so CanonicalUserText/TextSHA256 matches /manager's UserSendRecord).
+// It preserves literal closing tags inside the user body and strictly validates that any trailing suffix consists
+// solely of complete recognized <ADDITIONAL_METADATA> / <USER_SETTINGS_CHANGE> blocks.
 // Returns ok=false if the framing is absent or malformed.
 func unwrapAgyUserRequest(content string) (string, bool) {
 	if !strings.HasPrefix(content, agyUserReqOpen) {
@@ -65,16 +125,52 @@ func unwrapAgyUserRequest(content string) (string, bool) {
 		return "", false
 	}
 	after := rest[idx+len(agyUserReqClose):]
-	if after != "" && strings.TrimSpace(after) != "" && !strings.HasPrefix(after, "\n<") {
+	if !validAgyRequestSuffix(after) {
 		return "", false
 	}
 	return rest[:idx], true
+}
+
+func validAgyRequestSuffix(after string) bool {
+	s := after
+	for s != "" {
+		if strings.HasPrefix(s, "\n") {
+			s = s[1:]
+			if s == "" {
+				return false
+			}
+		}
+		var closeTag string
+		switch {
+		case strings.HasPrefix(s, "<ADDITIONAL_METADATA>"):
+			s = s[len("<ADDITIONAL_METADATA>"):]
+			closeTag = "</ADDITIONAL_METADATA>"
+		case strings.HasPrefix(s, "<USER_SETTINGS_CHANGE>"):
+			s = s[len("<USER_SETTINGS_CHANGE>"):]
+			closeTag = "</USER_SETTINGS_CHANGE>"
+		default:
+			return false
+		}
+		end := strings.Index(s, closeTag)
+		if end < 0 {
+			return false
+		}
+		inner := s[:end]
+		if strings.Contains(inner, "</USER_REQUEST>") ||
+			strings.Contains(inner, "<ADDITIONAL_METADATA>") ||
+			strings.Contains(inner, "<USER_SETTINGS_CHANGE>") {
+			return false
+		}
+		s = s[end+len(closeTag):]
+	}
+	return true
 }
 
 type agyTurnEntry struct {
 	row             agyRow
 	uuid            string
 	rawText         string
+	pageNonce       string
 	rawOK           bool
 	hasImage        bool
 	at              time.Time
@@ -145,8 +241,11 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 	for {
 		lineStart := curOffset
 		line, err := r.ReadBytes('\n')
-		// A last line without its newline is still being written.
+		// Fail closed if the transcript ends in a nonblank incomplete row (truncated/in-flight write).
 		if errors.Is(err, io.EOF) {
+			if len(bytes.TrimSpace(line)) > 0 {
+				return agyTurnEntry{}, nil, errors.New(flag + ": the manager's transcript ends in an incomplete row" + tail)
+			}
 			break
 		}
 		if err != nil {
@@ -173,6 +272,10 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 			}
 		case "USER_INPUT":
 			rawText, rawOK := unwrapAgyUserRequest(row.Content)
+			var pageNonce string
+			if rawOK {
+				rawText, pageNonce = StripAgyPageMarker(rawText)
+			}
 			hasImg := hasAgyMedia(row.Media) ||
 				(rawOK && (strings.Contains(rawText, "[image]") || imageMarker.MatchString(rawText) || ContainsImagePath(rawText)))
 			at := row.at()
@@ -184,6 +287,7 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 				row:             row,
 				uuid:            uuid,
 				rawText:         rawText,
+				pageNonce:       pageNonce,
 				rawOK:           rawOK,
 				hasImage:        hasImg,
 				at:              at,
@@ -198,6 +302,7 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 					At:         at,
 					TextSHA256: ExactSum(CanonicalUserText(rawText)),
 					HasImage:   hasImg,
+					PageNonce:  pageNonce,
 				})
 			}
 			// Each new USER_INPUT starts a fresh turn (no walk-back across turns on agy).
@@ -222,6 +327,10 @@ func judgeAgy(last agyTurnEntry, words string) (Go, string) {
 		return Go{}, "the user's latest message has no step_index dev can claim"
 	case !last.rawOK:
 		return Go{}, "the user's latest message has unexpected agy transcript framing"
+	case last.at.IsZero():
+		return Go{}, "the user's latest message has no valid created_at timestamp"
+	case last.offset < 0:
+		return Go{}, "the user's latest message has no valid transcript offset"
 	case devPrompt(last.rawText):
 		return Go{}, "the latest message here is one dev typed, not the user's"
 	case last.hasImage:
@@ -246,5 +355,6 @@ func judgeAgy(last agyTurnEntry, words string) (Go, string) {
 		HasImage:        last.hasImage,
 		Offset:          last.offset,
 		PrevHumanOffset: last.prevHumanOffset,
+		PageNonce:       last.pageNonce,
 	}, ""
 }

@@ -280,7 +280,7 @@ func TestReadManagerFeedAgyAndMixedSessions(t *testing.T) {
 		`{"type":"assistant","uuid":"ca1","timestamp":"2026-12-08T10:00:05Z","message":{"content":[{"type":"text","text":"All clear on Claude."}]}}`,
 	}, "\n") + "\n"
 	agyLines := strings.Join([]string{
-		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T11:00:00Z","content":"<USER_REQUEST>\nCheck /Users/alice/dev now\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nCurrent time: 11:00\n</ADDITIONAL_METADATA>"}`,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T11:00:00Z","content":"<USER_REQUEST>\nCheck /Users/alice/dev now\n<!-- dev-page:0123456789abcdef0123456789abcdef -->\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nCurrent time: 11:00\n</ADDITIONAL_METADATA>"}`,
 		`{"step_index":1,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-08T11:00:00Z","content":"SECRET_SYSTEM_PROMPT_RULES"}`,
 		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T11:00:02Z","thinking":"internal thought","tool_calls":[{"name":"run_command"}]}`,
 		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T11:00:03Z","content":"RAW_TOOL_STDOUT_SECRET"}`,
@@ -306,7 +306,7 @@ func TestReadManagerFeedAgyAndMixedSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := jsonMarshalString(feed)
-	for _, leaked := range []string{"SECRET_SYSTEM_PROMPT_RULES", "RAW_TOOL_STDOUT_SECRET", "internal thought", "/Users/alice", "<USER_REQUEST>", "<ADDITIONAL_METADATA>"} {
+	for _, leaked := range []string{"SECRET_SYSTEM_PROMPT_RULES", "RAW_TOOL_STDOUT_SECRET", "internal thought", "/Users/alice", "<USER_REQUEST>", "<ADDITIONAL_METADATA>", "dev-page:", "0123456789abcdef"} {
 		if strings.Contains(raw, leaked) {
 			t.Fatalf("agy feed leaked %q: %s", leaked, raw)
 		}

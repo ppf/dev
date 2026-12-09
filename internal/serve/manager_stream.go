@@ -493,13 +493,15 @@ func cleanAgyUserInput(raw string) string {
 	s := strings.TrimSpace(raw)
 	if start := strings.Index(s, "<USER_REQUEST>"); start >= 0 {
 		rest := s[start+len("<USER_REQUEST>"):]
-		if end := strings.Index(rest, "</USER_REQUEST>"); end >= 0 {
-			return strings.TrimSpace(rest[:end])
+		if end := strings.LastIndex(rest, "</USER_REQUEST>"); end >= 0 {
+			body, _ := inbox.StripAgyPageMarker(rest[:end])
+			return strings.TrimSpace(body)
 		}
 	}
 	s = agyMetaRe.ReplaceAllString(s, "")
 	s = agySettingsRe.ReplaceAllString(s, "")
-	return strings.TrimSpace(s)
+	body, _ := inbox.StripAgyPageMarker(s)
+	return strings.TrimSpace(body)
 }
 
 // parseAgyRows reads manager stream messages from agy transcript_full.jsonl lines starting at fromOff.

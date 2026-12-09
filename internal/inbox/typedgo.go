@@ -43,6 +43,7 @@ type HumanRowSummary struct {
 	At         time.Time
 	TextSHA256 string
 	HasImage   bool
+	PageNonce  string
 }
 
 type Go struct {
@@ -57,6 +58,7 @@ type Go struct {
 	PriorHumans     []HumanRowSummary // earlier human user rows in this transcript before Offset
 	PageMsgID       string            // authenticated /manager client_msg_id when Source == SourcePage
 	PageDevice      string            // paired device identifier when Source == SourcePage
+	PageNonce       string            // per-delivery correlation nonce embedded by /manager for agy turns
 }
 
 // entry is the part of a Claude Code transcript line the provenance gate reads: Origin and PromptSource mark a prompt's
