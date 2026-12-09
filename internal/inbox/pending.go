@@ -63,10 +63,9 @@ func pendingPairHash(socket, boss string) string {
 }
 
 var (
-	tmuxBoxSuffix          = regexp.MustCompile(`^_[0-9]+-[0-9]+\.json$`)
-	tmuxBoxSessionRe       = regexp.MustCompile(`^_([0-9]+)-([0-9]+)\.json$`)
-	handOnApprovalSuffixRe = regexp.MustCompile(` \[approval:[^ \]]+ target:[^ \]]+ sha:[^ \]]+\]$`)
-	settledRuleSuffixRe    = regexp.MustCompile(` \(rule #\d+\)$`)
+	tmuxBoxSuffix       = regexp.MustCompile(`^_[0-9]+-[0-9]+\.json$`)
+	tmuxBoxSessionRe    = regexp.MustCompile(`^_([0-9]+)-([0-9]+)\.json$`)
+	settledRuleSuffixRe = regexp.MustCompile(` \(rule #\d+\)$`)
 )
 
 func boxSessionInstance(boxName, socket string) (created, id int64, ok bool) {
@@ -156,11 +155,23 @@ func noteTailForItem(noteText string, id int, question string) (string, bool) {
 	if strings.HasPrefix(rest, ": ") ||
 		strings.HasPrefix(rest, " on the web page: ") ||
 		strings.HasPrefix(rest, " via "+Manager+" (") ||
+		strings.HasPrefix(rest, " via OpenBot (") ||
 		strings.HasPrefix(rest, " settled by the "+Manager+" with your recommended option: ") ||
 		strings.HasPrefix(rest, " overruled by the user (") {
 		return rest, true
 	}
 	return "", false
+}
+
+func handOnApprovalSuffix(it todo.Item) string {
+	if it.HandOn == nil || it.HandOn.ApprovalID == "" {
+		return ""
+	}
+	sha := it.HandOn.BriefSHA256
+	if len(sha) > 12 {
+		sha = sha[:12]
+	}
+	return fmt.Sprintf(" [approval:%s target:%s sha:%s]", it.HandOn.ApprovalID, it.HandOn.TargetBoss, sha)
 }
 
 // noteMatchesItem reports whether an Answered note's text matches ticked todo item it on id, question, and recorded answer.
@@ -172,7 +183,9 @@ func noteMatchesItem(noteText string, it todo.Item) bool {
 	if !ok {
 		return false
 	}
-	rest = handOnApprovalSuffixRe.ReplaceAllString(rest, "")
+	if suffix := handOnApprovalSuffix(it); suffix != "" {
+		rest = strings.TrimSuffix(rest, suffix)
+	}
 	switch {
 	case strings.HasPrefix(rest, ": "):
 		return rest[len(": "):] == it.Answer
@@ -184,6 +197,8 @@ func noteMatchesItem(noteText string, it todo.Item) bool {
 		return ans == it.Answer
 	case strings.HasPrefix(rest, " via "+Manager+" ("):
 		return strings.HasSuffix(rest, `"): `+it.Answer)
+	case strings.HasPrefix(rest, " via OpenBot ("):
+		return strings.HasSuffix(rest, fmt.Sprintf(`"): "%s"`, noteEscapes.Replace(it.Answer)))
 	case strings.HasPrefix(rest, " overruled by the user ("):
 		return strings.HasSuffix(rest, `): `+it.Answer)
 	}

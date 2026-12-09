@@ -1237,3 +1237,128 @@ func TestHeldBatchBlocksTransportTakes(t *testing.T) {
 		t.Fatalf("TakeForSend after A restored = %+v (%v), want A before worker note", btAB.Notes, err)
 	}
 }
+
+func TestCollidingBossesPreserveLiteralApprovalShapedAnswer(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	sock1, name1 := "/tmp/deploy-tmp/sock", "boss-app"
+	sock2, name2 := "/tmp/sock", "boss-app-tmp_deploy"
+
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	box1, err := Open(sock1, "$1-100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	box2, err := Open(sock2, "$1-200")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1 := Boss{Name: name1, Box: box1, socket: sock1}
+	b2 := Boss{Name: name2, Box: box2, socket: sock2}
+	inboxDir := filepath.Dir(box1.path)
+	if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	devStateDir := filepath.Join(stateDir, "dev")
+	todoDir := filepath.Join(devStateDir, "todo")
+	if err := os.MkdirAll(todoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if legacyPendingIn(inboxDir, sock1, name1) != legacyPendingIn(inboxDir, sock2, name2) {
+		t.Fatal("test setup error: expected legacy paths to collide")
+	}
+
+	todo1Path := filepath.Join(todoDir, config.ServerKey(sock1)+"-"+todo.SessionKey(name1)+".json")
+	todo2Path := filepath.Join(todoDir, config.ServerKey(sock2)+"-"+todo.SessionKey(name2)+".json")
+	if err := writeJSON(todo1Path, map[string]any{
+		"items": []todo.Item{{ID: 1, Text: "Ship?", Answer: "Yes [approval:a target:b sha:c]", Done: now.Unix()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(todo2Path, map[string]any{
+		"items": []todo.Item{{ID: 1, Text: "Ship?", Answer: "Yes", Done: now.Unix()}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	legacy := legacyPendingIn(inboxDir, sock1, name1)
+	n := Answer(1, "Ship?", "Yes [approval:a target:b sha:c]")
+	n.Key = pendingKey(n.Key)
+	if err := writeJSON(legacy, []Note{n}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Live validation must keep Boss 1's current legacy answer rather than marking it withdrawn.
+	if pendingAnswerWithdrawn(devStateDir, sock1, name1, n, now) {
+		t.Fatal("pendingAnswerWithdrawn marked Boss 1's current literal approval-shaped answer withdrawn")
+	}
+
+	// Boss 2 (recorded answer "Yes") must NOT adopt Boss 1's legacy note.
+	if err := b2.pull(now); err != nil {
+		t.Fatalf("b2.pull: %v", err)
+	}
+	if s2, err := b2.Box.locked(); err != nil || len(s2.Notes) != 0 {
+		t.Fatalf("boss2 stole boss1's literal approval-shaped answer: %+v (%v)", s2.Notes, err)
+	}
+	if !havePending(legacy) {
+		t.Fatal("boss2 removed legacy file belonging to boss1")
+	}
+
+	// Boss 1 uniquely matches its literal answer and adopts it.
+	if err := b1.pull(now); err != nil {
+		t.Fatalf("b1.pull: %v", err)
+	}
+	if s1, err := b1.Box.locked(); err != nil || len(s1.Notes) != 1 || s1.Notes[0].Text != n.Text {
+		t.Fatalf("boss1 notes = %+v (%v), want %q", s1.Notes, err, n.Text)
+	}
+	if havePending(legacy) {
+		t.Fatal("legacy file still present after unique owner adopted its note")
+	}
+
+	// Actual hand-on card with matching approval metadata still matches its approval suffix,
+	// while a plain item with the same Answer ("Hand it on") does not.
+	handOn := todo.Item{
+		ID:     2,
+		Text:   "Hand on?",
+		Done:   now.Unix(),
+		Answer: "Hand it on",
+		HandOn: &todo.HandOnSpec{ApprovalID: "appr1", TargetBoss: "boss-dev", BriefSHA256: "0123456789abcdef"},
+	}
+	handOnNote := `#2 "Hand on?": Hand it on [approval:appr1 target:boss-dev sha:0123456789ab]`
+	if !noteMatchesItem(handOnNote, handOn) {
+		t.Fatal("noteMatchesItem rejected hand-on note with matching approval metadata")
+	}
+	plain := todo.Item{ID: 2, Text: "Hand on?", Done: now.Unix(), Answer: "Hand it on"}
+	if noteMatchesItem(handOnNote, plain) {
+		t.Fatal("noteMatchesItem matched hand-on approval note against plain item without matching HandOn metadata")
+	}
+}
+
+func TestWithdrawAnswerItemDropsOpenBotWhilePreservingTaggedReplacement(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+
+	// Queue an untagged AnswerBot note (e.g. from DeliverRelays) and a newer revision-tagged replacement.
+	origBot := AnswerBot(1, "Ship?", "Yes", "yes ship it")
+	if _, err := r.boss.Box.Add(origBot, r.now); err != nil {
+		t.Fatal(err)
+	}
+	repl := Answer(1, "Ship?", "No")
+	repl.Key = "answer 1 repl"
+	repl.AnswerRev = AnswerRev(todo.Item{ID: 1, Text: "Ship?", Added: 200, Done: 210, Answer: "No"})
+	if _, err := r.boss.Box.Add(repl, r.now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	origItem := todo.Item{ID: 1, Text: "Ship?", Added: 100, Done: 110, Answer: "Yes"}
+	if err := r.boss.Box.WithdrawAnswerItem(origItem); err != nil {
+		t.Fatalf("WithdrawAnswerItem: %v", err)
+	}
+
+	s := r.state()
+	if len(s.Notes) != 1 {
+		t.Fatalf("Notes after WithdrawAnswerItem = %+v, want 1 replacement note", s.Notes)
+	}
+	if s.Notes[0].AnswerRev != repl.AnswerRev || !strings.Contains(s.Notes[0].Text, ": No") {
+		t.Fatalf("remaining note = %+v, want tagged replacement %+v", s.Notes[0], repl)
+	}
+}
