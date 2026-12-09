@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/itemview"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
@@ -47,9 +48,18 @@ func TestShowClick(t *testing.T) {
 }
 
 // Outside a terminal and with no --client dev todo show prints at once instead of waiting on a popup; --client keeps it.
+// Inside an agent's session (outside its popup) it always prints, even in a PTY or with --client.
 func TestShowPrints(t *testing.T) {
 	orig := hasTerminal
 	t.Cleanup(func() { hasTerminal = orig })
+	clearAgent := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("CLAUDECODE", "")
+		t.Setenv(agent.MarkerEnv, "")
+		t.Setenv(agent.OpenBotMarkerEnv, "")
+		t.Setenv(showGuard, "")
+	}
+	clearAgent(t)
 	for _, tt := range []struct {
 		terminal bool
 		given    bool
@@ -59,6 +69,55 @@ func TestShowPrints(t *testing.T) {
 		if got := showPrints(tt.given); got != tt.want {
 			t.Errorf("❌ terminal %v, --client given %v: prints %v, want %v", tt.terminal, tt.given, got, tt.want)
 		}
+	}
+	for _, mark := range []struct{ key, val string }{
+		{"CLAUDECODE", "1"},
+		{agent.MarkerEnv, agent.Agy},
+		{agent.MarkerEnv, agent.Codex},
+		{agent.OpenBotMarkerEnv, "1"},
+	} {
+		t.Run(mark.key+"="+mark.val, func(t *testing.T) {
+			clearAgent(t)
+			t.Setenv(mark.key, mark.val)
+			for _, terminal := range []bool{false, true} {
+				hasTerminal = func() bool { return terminal }
+				for _, given := range []bool{false, true} {
+					if !showPrints(given) {
+						t.Errorf("❌ %s=%s terminal=%v --client=%v: got false, want true", mark.key, mark.val, terminal, given)
+					}
+				}
+			}
+			// Inside its own popup (showGuard set), inherited agent env vars do not force print mode.
+			t.Setenv(showGuard, "1")
+			hasTerminal = func() bool { return true }
+			if showPrints(false) {
+				t.Errorf("❌ %s=%s inside popup: got true, want false", mark.key, mark.val)
+			}
+		})
+	}
+}
+
+// dev todo board refuses to open a popup from an agent's session (even in a PTY or with --client).
+func TestTodoBoardRefusedInAgent(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", t.TempDir())
+	t.Setenv(boardGuard, "")
+	for _, mark := range []struct{ key, val string }{
+		{"CLAUDECODE", "1"},
+		{agent.MarkerEnv, agent.Agy},
+		{agent.MarkerEnv, agent.Codex},
+	} {
+		t.Run(mark.key+"="+mark.val, func(t *testing.T) {
+			t.Setenv("CLAUDECODE", "")
+			t.Setenv(agent.MarkerEnv, "")
+			t.Setenv(agent.OpenBotMarkerEnv, "")
+			t.Setenv(mark.key, mark.val)
+			for _, args := range [][]string{{"todo", "board"}, {"todo", "board", "--client", "/dev/tty1"}} {
+				if _, _, err := execute(t, "", args...); err == nil || !strings.Contains(err.Error(), "refused in an agent's session") {
+					t.Errorf("❌ %s=%s dev %s: err = %v, want refused in an agent's session", mark.key, mark.val, strings.Join(args, " "), err)
+				}
+			}
+		})
 	}
 }
 

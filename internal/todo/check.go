@@ -524,7 +524,7 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 			if it.stale(now) && !Own(it.On, it.Session, s.boss) && age >= every && now.Sub(time.Unix(fc.Told[toldUnchanged], 0)) >= every && !(waiting && fc.Told[toldUnchanged] != 0) {
 				why := (&sidebar.Check{Kind: sidebar.CheckUnchanged, Since: it.Added, Waiting: waiting}).Long(now)
 				if !waiting && s.boss != "" {
-					why = fmt.Sprintf("unchanged %s: dev todo show %s %d", sidebar.AgeSpan(age), tmux.ShellJoin(s.boss), it.ID)
+					why = fmt.Sprintf("unchanged %s: dev todo show --print %s %d", sidebar.AgeSpan(age), tmux.ShellJoin(s.boss), it.ID)
 				}
 				tell(toldUnchanged, why)
 			}

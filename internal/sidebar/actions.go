@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/picker"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
@@ -61,7 +62,17 @@ func OpenBoard(client string, bosses []string) error {
 	return runDev(append([]string{"todo", "board", "--client", client, "--"}, bosses...)...)
 }
 
-// runDev runs this dev with args, failing with what it printed to stderr.
+// userEnv removes the agent markers that agent.InAgent checks so UI-triggered dev commands act as the user even when
+// the tmux server inherited an agent's environment.
+func userEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, "CLAUDECODE=") ||
+			strings.HasPrefix(kv, agent.MarkerEnv+"=") ||
+			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=")
+	})
+}
+
+// runDev runs this dev with args as the user, failing with what it printed to stderr.
 func runDev(args ...string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -69,6 +80,7 @@ func runDev(args ...string) error {
 	}
 	var stderr strings.Builder
 	cmd := exec.Command(exe, args...)
+	cmd.Env = userEnv(os.Environ())
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return errors.New(cmp.Or(strings.TrimSpace(stderr.String()), err.Error()))

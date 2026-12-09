@@ -421,13 +421,13 @@ func TestNudgesWaitingOnUserPick(t *testing.T) {
 		}
 		return out
 	}
-	if got, want := nudges(t, s, t0.Add(2*day), "fix"), []string{"#3 \"Plain item\" (on fix): unchanged 2d: dev todo show 'boss-a' 3"}; !slices.Equal(got, want) {
+	if got, want := nudges(t, s, t0.Add(2*day), "fix"), []string{"#3 \"Plain item\" (on fix): unchanged 2d: dev todo show --print 'boss-a' 3"}; !slices.Equal(got, want) {
 		t.Errorf("2d: %q, want %q", got, want)
 	}
 	if got := first(6 * day); len(got) != 0 {
 		t.Errorf("6d: %q, want none for #1", got)
 	}
-	if got, want := first(7*day), []string{"#1 \"Ship the cache fix\" (on fix): unchanged 7d: dev todo show 'boss-a' 1"}; !slices.Equal(got, want) {
+	if got, want := first(7*day), []string{"#1 \"Ship the cache fix\" (on fix): unchanged 7d: dev todo show --print 'boss-a' 1"}; !slices.Equal(got, want) {
 		t.Errorf("7d: %q, want %q", got, want)
 	}
 	if got := first(10 * day); len(got) != 0 {

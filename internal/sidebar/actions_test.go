@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -475,5 +476,24 @@ func TestActionRename(t *testing.T) {
 	w := &actWorld{}
 	if err := rename(w.client(), "", ""); err != nil || len(w.calls) != 0 {
 		t.Errorf("no target: err %v, calls %q", err, w.calls)
+	}
+}
+
+func TestUserEnv(t *testing.T) {
+	in := []string{
+		"PATH=/usr/bin",
+		"CLAUDECODE=1",
+		agent.MarkerEnv + "=agy",
+		agent.OpenBotMarkerEnv + "=1",
+		"TMUX=/tmp/tmux-1/default,1,0",
+	}
+	inCopy := slices.Clone(in)
+	got := userEnv(in)
+	want := []string{"PATH=/usr/bin", "TMUX=/tmp/tmux-1/default,1,0"}
+	if !slices.Equal(got, want) {
+		t.Errorf("userEnv = %v, want %v", got, want)
+	}
+	if !slices.Equal(in, inCopy) {
+		t.Errorf("userEnv mutated input: got %v, want %v", in, inCopy)
 	}
 }

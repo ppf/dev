@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/kanban"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -37,6 +38,9 @@ sidebar's TO DO open it with b.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if *boss != "" {
 				return errors.New("the bosses are board's arguments: leave out --boss")
+			}
+			if os.Getenv(boardGuard) == "" && agent.InAgent() {
+				return errors.New("refused in an agent's session: only the user opens the board (use dev todo --all to read the lists)")
 			}
 			c := tmux.New()
 			if err := knownBosses(c, args); err != nil {
