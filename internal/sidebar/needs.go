@@ -335,9 +335,7 @@ func runTodo(timeout time.Duration, args ...string) (stdout, warning string, err
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, append([]string{"todo"}, args...)...)
-	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
-		return strings.HasPrefix(kv, "CLAUDECODE=") || strings.HasPrefix(kv, agent.MarkerEnv+"=")
-	})
+	cmd.Env = userEnv(os.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

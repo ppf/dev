@@ -219,3 +219,56 @@ func TestTodoPopupColours(t *testing.T) {
 		}
 	}
 }
+
+// Even when the tmux server environment carries OPENBOT_AGENT_PROCESS=1 (and other agent markers),
+// user-launched item and board popups clear those markers in the popup subprocess and render cleanly,
+// while direct commands run with OPENBOT_AGENT_PROCESS=1 remain refused by the OpenBot access gate.
+func TestTodoPopupClearsServerAgentMarkers(t *testing.T) {
+	in := newServer(t, "set -g escape-time 0\nset -g @dev_notify off\n",
+		"XDG_STATE_HOME="+filepath.Join(t.TempDir(), "state"))
+	dev := askingBoss(t, in)
+	in.T("set-environment", "-g", "OPENBOT_AGENT_PROCESS", "1")
+	in.T("set-environment", "-g", "CLAUDECODE", "1")
+	in.T("set-environment", "-g", "DEV_AGENT", "agy")
+	out := newServer(t, "")
+	out.T("new-session", "-d", "-s", "out", "-x", "160", "-y", "40")
+	out.T("send-keys", "-t", "out", "TMUX= tmux -L "+in.socket+" attach -t boss-a", "Enter")
+	var client string
+	waitFor(t, "the client attached", func() bool { client, _ = in.Try("list-clients", "-F", "#{client_name}"); return client != "" })
+
+	// Direct commands from an OpenBot process must still be refused.
+	for _, argv := range [][]string{
+		{"todo", "show", "--client", client, "boss-a", "1"},
+		{"todo", "board", "--client", client},
+	} {
+		_, err := dev([]string{"TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=1"}, argv...)
+		if err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "OpenBot") {
+			t.Errorf("❌ direct OpenBot %v: err = %v, want OpenBot access refusal", argv, err)
+		}
+	}
+
+	// Clean user-launched popups render even though the tmux server has OPENBOT_AGENT_PROCESS=1 set.
+	user := []string{"TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS="}
+	for _, c := range []struct {
+		argv []string
+		mark string
+	}{
+		{[]string{"todo", "show", "--client", client, "boss-a", "1"}, "a #1 · To do"},
+		{[]string{"todo", "board", "--client", client}, "TO DO board"},
+	} {
+		done := make(chan error, 1)
+		go func() { _, err := dev(user, c.argv...); done <- err }()
+		waitFor(t, c.argv[1]+" popup drawn with server markers", func() bool {
+			return strings.Contains(out.T("capture-pane", "-p", "-t", "out"), c.mark)
+		})
+		out.T("send-keys", "-t", "out", "Escape")
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("❌ %s: %v", c.argv[1], err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("❌ %s popup still open after esc", c.argv[1])
+		}
+	}
+}
