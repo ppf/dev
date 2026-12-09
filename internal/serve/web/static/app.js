@@ -29,7 +29,7 @@ const state = {
   lane: 'todo', // the phone's column in view
   allWho: false, // every assignee chip shown, past WHO_SHOWN
   scroll: {}, // column key → its cards' scroll, kept across redraws
-  filter: { project: '', who: [], needs: false }, // model.js matches
+  filter: { project: '', who: [], needs: false, origin: '' }, // model.js matches
   note: '', errors: {}, // item key → the server's last refusal
   pending: {}, // item key → an answer or tick on its way
   moves: {}, // item key → {to, act, after} a card dropped on column to, shown there until the board read after its call (seq > after)
@@ -529,7 +529,7 @@ function openCard(x) {
     el('div', { class: 'foot' },
       m.band && !said(m.band[1]) && el('span', { class: 'tag ' + TAGS[m.band[1]] }, m.band[0]),
       m.chips.filter(([, tone]) => !said(tone)).map(([text, tone]) => el('span', { class: 'tag' + (tone ? ' ' + TAGS[tone] : '') }, text)),
-      it.quiet && el('span', { class: 'tag test' }, 'TEST'),
+      it.quiet && el('span', { class: 'tag test' }, 'TEST'), originTag(it),
       !answerable(list, it) && it.options?.length > 0 && el('span', { class: 'tag' }, it.options.length + ' options'),
       it.until && due(it.until, it.overdue), prChip(it),
       startBtn, assignee(x)));
@@ -547,14 +547,17 @@ function cardProgress(prog) {
   return parts.length ? el('div', { class: 'c-prog' }, parts) : null;
 }
 
+// originTag is the badge of a card someone other than the usual made (a bot): on every card, open or done, and its sheet.
+const originTag = it => originOf(it) && el('span', { class: 'tag origin' }, originOf(it));
+
 // doneRow is a finished card on one line: its text opens its sheet, read-only.
 function doneRow(x) {
   const { list, it } = x, who = whoOf(x);
-  const named = whereText(list, x.group) + ' #' + it.id + (it.quiet ? ', test' : '') + ', ' + (who === ME ? 'you' : who) + (it.done_at ? ', ' + age(it.done_at) + ' ago' : '') + ': ' + it.text;
+  const named = whereText(list, x.group) + ' #' + it.id + (it.quiet ? ', test' : '') + (originOf(it) ? ', ' + originOf(it) : '') + ', ' + (who === ME ? 'you' : who) + (it.done_at ? ', ' + age(it.done_at) + ' ago' : '') + ': ' + it.text;
   // Focusable, so a card ticked from the keyboard keeps focus
   return el('article', { class: 'card done' + (it.decided || it.done_by === 'dev' ? ' has-dec' : '') + (x.moving ? ' moving' : ''), title: named, 'aria-label': named, tabindex: '-1', 'data-f': 'done:' + itemHash(list.boss, it.id) },
     movingBand(x), el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), where(list, x.group), el('span', { class: 'num' }, '#' + it.id),
-    el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), prChip(it),
+    el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), originTag(it), prChip(it),
     it.done_at && el('span', { class: 'age' }, age(it.done_at)), avatar(who, kindOf(x), true, 'sm'),
     it.decided && el('span', { class: 'tag wait dec' }, 'decided for you: ' + it.decided.by),
     it.done_by === 'dev' && el('span', { class: 'tag wait dec' }, it.result));
@@ -562,7 +565,7 @@ function doneRow(x) {
 
 // filters are the Project chips (a menu on the phone; projectsOf's choices: a group's chip then its projects' without a
 // dot, the lot set apart by rules) and the Assignee avatars; those toggle, several at once, ME first.
-function filters(projects, ws, kinds) {
+function filters(projects, ws, kinds, origins) {
   const f = state.filter;
   const setProject = v => { f.project = v; refilter(); };
   const own = c => c.key === groupKey(c.group);
@@ -580,7 +583,13 @@ function filters(projects, ws, kinds) {
     : el('label', { class: 'pselect' }, el('select', { 'aria-label': 'Project', 'data-f': 'project', onchange: e => setProject(e.currentTarget.value), onblur: unpick },
       el('option', { value: '', selected: f.project === '' }, 'All projects'), options));
   const shown = state.allWho ? ws : ws.filter(([who], i) => i < WHO_SHOWN || f.who.includes(who)); // a pressed chip stays shown
-  return el('div', { class: 'filters' }, projectFilter,
+  const setOrigin = v => { f.origin = v; refilter(); };
+  // Shown only while a card has an origin: the usual board has none. Hidden, not left out: redraw swaps the strip's
+  // parts by position
+  const originFilter = origins.length === 0 ? el('div', { class: 'filter', hidden: true }) : el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Origin'), el('div', { class: 'seg origin', role: 'group', 'aria-label': 'Origin' },
+    el('button', { type: 'button', 'data-f': 'origin:', 'aria-pressed': String(f.origin === ''), onclick: () => setOrigin('') }, 'All'),
+    origins.map(o => el('button', { type: 'button', 'data-f': 'origin:' + o, 'aria-pressed': String(f.origin === o), onclick: () => setOrigin(f.origin === o ? '' : o) }, o))));
+  return el('div', { class: 'filters' }, projectFilter, originFilter,
     el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Assignee'), el('div', { class: 'avs', role: 'group', 'aria-label': 'Assignee' },
       shown.map(([who, n]) => {
         const name = who === ME ? 'Me' : who;
@@ -763,6 +772,9 @@ function board() {
   const raw = cards(state.board), all = raw.map(shownAt);
   const projects = projectsOf(all);
   if (!projects.some(c => c.key === state.filter.project)) state.filter.project = '';
+  // An origin whose cards are gone has no chip left to unpress
+  const origins = originsOf(all);
+  if (!origins.includes(state.filter.origin)) state.filter.origin = '';
   // A pressed assignee whose cards are gone has no chip left to unpress
   const ws = whos(all, state.filter.project);
   state.filter.who = state.filter.who.filter(w => ws.some(([k]) => k === w));
@@ -775,7 +787,7 @@ function board() {
   const onWay = x => !!state.moves[key(x.list.boss, x.it.id)] && !!x.list.items?.includes(x.it);
   // (a move can change its assignee, not its project)
   const ls = lanes(raw.filter(x => matches(x, state.filter) || onWay(x) && inProject(x, state.filter.project)).map(shownAt)).map(l => ({ ...l, hidden: total.get(l.key) - l.xs.length }));
-  const out = [...listErrors(), filters(projects, ws, kinds), ...(wide.matches ? [columns(ls)] : swipe(ls))];
+  const out = [...listErrors(), filters(projects, ws, kinds, origins), ...(wide.matches ? [columns(ls)] : swipe(ls))];
   if (!all.some(x => !x.done)) out.push(el('p', { class: 'quiet' }, 'No open items.'));
   return out;
 }
@@ -993,7 +1005,7 @@ function doneSheet(boss, id, at, batchKey = '') {
   const { list, it } = x, k = doneKey(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), el('span', { class: 'st s-done' }, 'Done'), close)];
+  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), el('span', { class: 'st s-done' }, 'Done'), originTag(it), close)];
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));
   if (rest) out.push(el('p', { class: 'sh-body', id: !title && 'sheet-text' }, rest));
   const ticked = [it.done_at && when(it.done_at), it.done_by && 'by ' + byOf(it)].filter(Boolean).join(' · ');
@@ -1055,7 +1067,7 @@ function item(boss, id, at, batchKey = '') {
   const showStatus = it.start_late || !['yours', 'boss closed'].includes(it.status);
   const same = showStatus && !it.start_late && itemStatusWord(it) === col.toLowerCase();
   const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'),
-    !same && el('span', null, col + (showStatus ? ' ·' : '')), showStatus && statusWord(it), close)];
+    !same && el('span', null, col + (showStatus ? ' ·' : '')), showStatus && statusWord(it), originTag(it), close)];
   if (needsYou(x)) out.push(flag(it));
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));

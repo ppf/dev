@@ -949,6 +949,9 @@ func (m Model) facts(in int, now time.Time) []string {
 		facts = append(facts, [2]string{"status", sidebar.StatusColours[it.Status] + status + reset})
 	}
 	facts = append(facts, [2]string{"link", cmp.Or(it.Link, "—")}, [2]string{"list", list})
+	if b := it.Origin.Badge(); b != "" {
+		facts = append(facts, [2]string{"origin", b})
+	}
 	if stamp := cmp.Or(it.Created, it.Added); stamp != 0 {
 		added := time.Unix(stamp, 0)
 		facts = append(facts, [2]string{"added", clock(added, now) + " (" + sidebar.AgeSpan(now.Sub(added)) + " ago)"})

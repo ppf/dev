@@ -1177,3 +1177,57 @@ func TestUncheckedDraftChip(t *testing.T) {
 		t.Errorf("marksOf missing unchecked draft chip: %+v", m.chips)
 	}
 }
+
+// A bot-made card says its origin on the board, open and in Done.
+func TestColumnsOrigin(t *testing.T) {
+	ls := fixture(2)
+	bot := &todo.Origin{Kind: "bot", Name: "Planista"}
+	boss := todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-alpha"}}
+	ls[0].Items = append(ls[0].Items, todo.Shown{ID: 60, Text: "Open bot", Origin: bot, Placement: boss})
+	ls[0].Finished = append(ls[0].Finished, todo.Finished{ID: 61, Text: "Done bot", Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}, DoneAt: 100, Origin: bot})
+	m, _ := board(t, ls, 200, 55)
+	cols := m.columns()
+	for _, want := range []struct{ col, id int }{{0, 60}, {4, 61}} {
+		i := slices.IndexFunc(cols[want.col], func(c card) bool { return c.it.ID == want.id })
+		if i < 0 {
+			t.Fatalf("❌ #%d not in column %d", want.id, want.col)
+		}
+		if out := ansi.Strip(strings.Join(cardLines(cols[want.col][i], false, 22, time.Now()), "\n")); !strings.Contains(out, "bot · Planista") {
+			t.Errorf("❌ #%d has no origin badge at 22 columns:\n%s", want.id, out)
+		}
+	}
+	// Waiting on a person: both the person and the origin badge stay visible at narrow widths (22 and 24 columns),
+	// selected and unselected, and in order on one line when wide.
+	wait := card{boss: "boss-alpha", it: todo.Shown{ID: 62, Text: "Wait", Origin: bot, Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
+	waitBoss := card{boss: "boss-alpha", it: todo.Shown{ID: 63, Text: "Wait boss", Origin: bot, Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-alpha"}}}}
+	for _, tc := range []struct {
+		name string
+		c    card
+	}{{"you", wait}, {"boss", waitBoss}} {
+		for _, cw := range []int{22, 24} {
+			for _, sel := range []bool{false, true} {
+				lines := cardLines(tc.c, sel, cw, time.Now())
+				for i, l := range lines {
+					if w := ansi.StringWidth(l); w > cw {
+						t.Errorf("❌ %s cw=%d sel=%v line %d width %d > %d: %q", tc.name, cw, sel, i, w, cw, ansi.Strip(l))
+					}
+				}
+				out := ansi.Strip(strings.Join(lines, "\n"))
+				if !strings.Contains(out, "waiting for Carl") {
+					t.Errorf("❌ %s cw=%d sel=%v lost waiting person:\n%s", tc.name, cw, sel, out)
+				}
+				if !strings.Contains(out, "bot · Planista") {
+					t.Errorf("❌ %s cw=%d sel=%v lost origin badge:\n%s", tc.name, cw, sel, out)
+				}
+			}
+		}
+	}
+	// Waiting card with a doing line still keeps its origin badge at narrow widths
+	waitDoing := card{boss: "boss-alpha", it: todo.Shown{ID: 64, Text: "Wait doing", Origin: bot, Now: "pinged Carl", Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-alpha"}}}}
+	if out := ansi.Strip(strings.Join(cardLines(waitDoing, false, 22, time.Now()), "\n")); !strings.Contains(out, "bot · Planista") || !strings.Contains(out, "▸ pinged Carl") {
+		t.Errorf("❌ narrow waiting card with doing line lost badge or doing:\n%s", out)
+	}
+	if out := ansi.Strip(strings.Join(cardLines(wait, false, 80, time.Now()), "\n")); !strings.Contains(out, "waiting for Carl · @you · bot · Planista") {
+		t.Errorf("❌ wide waiting card: want person, then badge:\n%s", out)
+	}
+}

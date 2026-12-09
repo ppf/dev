@@ -782,3 +782,18 @@ func TestDraftUncheckedAndRuleDecided(t *testing.T) {
 		t.Errorf("rule-decided draft view missing rule number:\n%s", v)
 	}
 }
+
+// A bot-made item says its origin among the facts, open and ticked.
+func TestFactsOrigin(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		it := Item{Boss: "boss-dev", Shown: todo.Shown{ID: 4, Text: "Plan", Done: done, Origin: &todo.Origin{Kind: "bot", Name: "Planista"},
+			Placement: todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-dev"}}}}
+		if v := ansi.Strip(New(it, Actions{}, false).View(Width, 40, now)); !strings.Contains(v, "origin  bot · Planista") {
+			t.Errorf("done %v: origin missing:\n%s", done, v)
+		}
+	}
+	plain := Item{Boss: "boss-dev", Shown: todo.Shown{ID: 5, Text: "Plain", Placement: todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
+	if v := ansi.Strip(New(plain, Actions{}, false).View(Width, 40, now)); strings.Contains(v, "origin") {
+		t.Errorf("origin row without an origin:\n%s", v)
+	}
+}

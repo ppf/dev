@@ -83,14 +83,16 @@ a { color: var(--act); }
 
 /* filters */
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 14px 0 4px; }
-.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.filter { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; max-width: 100%; }
+.filter[hidden] { display: none; }
 .flabel { font-size: var(--fs-meta); font-weight: 600; color: var(--meta); }
-.seg { display: flex; flex-wrap: wrap; min-width: 0; gap: 2px; padding: 3px; background: var(--well); border-radius: 10px; }
+.seg { display: flex; flex-wrap: wrap; min-width: 0; max-width: 100%; gap: 2px; padding: 3px; background: var(--well); border-radius: 10px; }
 .seg button { border: 0; background: none; color: var(--ink2); border-radius: var(--r-ctl); padding: 5px 11px; font-size: 13px; display: flex; align-items: center; gap: 7px; }
 .seg button[aria-pressed="true"] { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: var(--shadow); }
 .seg .gsep { align-self: stretch; width: 1px; margin: 5px 3px; background: var(--edge-strong); }
 .seg button.sp { color: var(--meta); padding-left: 8px; padding-right: 8px; }
 .seg button.sp[aria-pressed="true"] { color: var(--ink); }
+.seg.origin button { max-width: 100%; overflow-wrap: anywhere; text-align: left; }
 .pdot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; background: var(--hl); }
 @media (prefers-color-scheme: dark) { .pdot { background: var(--hd); } }
 .avs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -170,6 +172,7 @@ a { color: var(--act); }
 .tag.ok { background: var(--done-wash); color: var(--s-done); }
 .tag.act { background: var(--act-wash); color: var(--s-prog); }
 .tag.link::before { content: "↗"; }
+.tag.origin { flex: 0 1 auto; min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; } /* who made it, wraps within its container */
 /* the assignee: name and avatar at the foot's end, a session not running dashed */
 .asg { position: relative; z-index: 1; cursor: default; margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; font-size: var(--fs-meta); font-weight: 600; color: var(--ink2); white-space: nowrap; }
 .asg > span:first-child { overflow: hidden; text-overflow: ellipsis; }
@@ -243,7 +246,9 @@ html.dragging, html.dragging * { cursor: grabbing !important; user-select: none;
   .filters { flex-wrap: nowrap; gap: 8px; padding: 12px 0 0; overflow-x: auto; scrollbar-width: none; }
   .filters::-webkit-scrollbar { display: none; }
   .filters .flabel { display: none; }
-  .filter { flex-wrap: nowrap; }
+  .filter { flex: none; flex-wrap: nowrap; max-width: none; }
+  .seg.origin { flex: none; flex-wrap: nowrap; max-width: none; }
+  .seg.origin button { flex: none; white-space: nowrap; max-width: none; }
   .avs { flex-wrap: nowrap; }
   .avbtn { min-height: 44px; flex: none; }
   .avmore { min-height: 44px; min-width: 44px; }
