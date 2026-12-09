@@ -797,3 +797,39 @@ func TestFactsOrigin(t *testing.T) {
 		t.Errorf("origin row without an origin:\n%s", v)
 	}
 }
+
+// A card a bot closed says which bot and its whole reason, ticked by it, and reopens with r whoever's list it is on (a
+// desktop app boss's too) under a day after the close; never an overrule, nor past the day.
+func TestBotClosed(t *testing.T) {
+	timeNow = func() time.Time { return now }
+	t.Cleanup(func() { timeNow = time.Now })
+	reason := "stale since the v0.93.0 release replaced it; " + strings.Repeat("checked against the merged PR list ", 4) + "end"
+	worker := todo.Placement{Column: sidebar.ColumnDone, Assignee: todo.Assignee{Kind: sidebar.AssigneeWorker, Name: "dev-x"}}
+	for _, boss := range []string{"boss-dev", "local_abc"} {
+		it := Item{Boss: boss, DoneAt: now.Add(-time.Hour).Unix(), Shown: todo.Shown{ID: 4, Text: "Old task", On: "dev-x", Done: true, DoneBy: "bot:Czyściciel",
+			Result: reason, ClosedBy: &todo.Origin{Kind: "bot", Name: "Czyściciel"}, Placement: worker}}
+		r := &recorder{}
+		m := New(it, r.actions(), false)
+		v := ansi.Strip(m.View(Width, 60, now))
+		for _, want := range []string{"closed by bot · Czyściciel", "by bot · Czyściciel", "r  Reopen", "end"} {
+			if !strings.Contains(v, want) {
+				t.Errorf("%s: %q missing:\n%s", boss, want, v)
+			}
+		}
+		if strings.Contains(v, "bot:Czyściciel") {
+			t.Errorf("%s: raw done_by shown:\n%s", boss, v)
+		}
+		if press(m, "r"); !slices.Equal(r.calls, []string{"reopen " + boss + " Old task"}) {
+			t.Errorf("%s: r calls %v", boss, r.calls)
+		}
+		it.DoneAt = now.Add(-todo.KeptFor).Unix()
+		if New(it, Actions{}, false).canReopen(now) {
+			t.Errorf("%s: reopens a day after the close", boss)
+		}
+	}
+	asked := Item{Boss: "boss-dev", Shown: todo.Shown{ID: 5, Text: "Ask", Done: true, Options: []string{"A", "B"}, ClosedBy: &todo.Origin{Name: "Czyściciel"},
+		Decided: &todo.Decided{By: "manager", Pick: "A", Over: []string{"B"}}, Placement: todo.Placement{Column: sidebar.ColumnDone, Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
+	if m := New(asked, Actions{}, false); m.canOverrule(now) || !m.canReopen(now) {
+		t.Errorf("bot-closed ask: overrule %v, reopen %v", m.canOverrule(now), m.canReopen(now))
+	}
+}

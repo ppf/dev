@@ -353,6 +353,7 @@ type Shown struct {
 	UncheckedByManager bool    `json:"unchecked_by_manager,omitempty"`
 	Origin             *Origin `json:"origin,omitempty"`
 	ClosedBy           *Origin `json:"closed_by,omitempty"`
+	Reopenable         bool    `json:"reopenable,omitempty"` // dev serve's board only: Reopenable
 	Placement
 }
 

@@ -130,6 +130,7 @@
             "why": "flaky, see ~/ci.log",
             "at": 1700000000
           },
+          "reopenable": true,
           "column": "done",
           "assignee": {
             "kind": "you"
@@ -239,7 +240,8 @@
           "assignee": {
             "kind": "you"
           },
-          "done_at": 1699999940
+          "done_at": 1699999940,
+          "reopenable": true
         }
       ]
     },

@@ -158,6 +158,8 @@ say('originOf: kind defaults to bot', originOf(made[2].it), 'bot · Zwiadowca');
 say('originOf: none for the usual', originOf(card('3d own').it), '');
 say('originsOf: each once, sorted', originsOf([...all, ...made]), ['bot · Planista', 'bot · Zwiadowca']);
 say('originsOf: none on the usual board', originsOf(all), []);
+say('closedByOf: the closing bot', closedByOf({ closed_by: { kind: 'bot', name: 'Czyściciel' } }), 'bot · Czyściciel');
+say('closedByOf: none', closedByOf({}), '');
 say('origin filter: open and done', [...all, ...made].filter(x => matches(x, { project: '', who: [], needs: false, origin: 'bot · Planista' })).map(x => x.it.text), ['bot open', 'bot done']);
 say('origin filter off: all', names({ origin: '' }).length, ROWS.length);
 say('origin filter: the done card lands in Done', lanes(made.slice(0, 2))[4].xs.map(x => x.it.text), ['bot done']);
@@ -260,6 +262,7 @@ const review = c(live, { status: 'check', column: 'review', assignee: you, needs
 const waiting = c(live, { status: 'waiting', on: 'Carl', column: 'waiting', assignee: boss, waiting_for: 'Carl' });
 const done = c(live, { column: 'done', assignee: you }, true);
 const desk = c({ boss: 'local_1' }, { status: 'yours', column: 'todo', assignee: you });
+const botDone = (list, reopenable = true) => c(list, { on: 'dev-x', column: 'done', done_at: Date.now() / 1000 - 60, reopenable, closed_by: { kind: 'bot', name: 'Czyściciel' }, assignee: { kind: 'worker', name: 'dev-x' } }, true);
 const mgr = c({ boss: 'manager' }, { status: 'idle', on: 'boss', column: 'todo', assignee: { kind: 'boss', name: 'manager' } });
 const v = (x, to, runs = true) => JSON.stringify(verdict(x, columnOf(x), to, runs));
 const got = [
@@ -286,6 +289,11 @@ const got = [
   ['5 own Done → In progress', v(done, 'progress'), 'reopen it to To do'],
   ['5 a session\'s Done → To do', v(c(live, { on: 'dev-x', column: 'done', assignee: { kind: 'worker', name: 'dev-x' } }, true), 'todo'), 'only your own card reopens'],
   ['5 a desktop app list\'s Done', v(c({ boss: 'local_1' }, { column: 'done', assignee: you }, true), 'todo'), "a desktop app boss's card: change it in its chat"],
+  ['5 a bot\'s close on a session\'s card → To do: reopen', v(botDone(live), 'todo'), 'reopen'],
+  ['5 a bot\'s close on a desktop app list → To do: reopen', v(botDone({ boss: 'local_1' }), 'todo'), 'reopen'],
+  ['5 a bot\'s close → In progress', v(botDone(live), 'progress'), 'reopen it to To do'],
+  ['5 a bot\'s close the server no longer reopens', v(botDone(live, false), 'todo'), "a bot's close reopens within a day of it"],
+  ['5 a bot\'s close whose day ran out on an open page', v(c(live, { ...botDone(live).it, done_at: Date.now() / 1000 - 86400 }, true), 'todo'), "a bot's close reopens within a day of it"],
   ['6 the same column: nothing', v(yours, 'todo'), 'null'],
   ['a desktop app list', v(desk, 'progress'), "a desktop app boss's card: change it in its chat"],
   ['a desktop app list → Done', v(desk, 'done'), "a desktop app boss's card: change it in its chat"],

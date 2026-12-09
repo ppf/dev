@@ -549,18 +549,20 @@ function cardProgress(prog) {
 
 // originTag is the badge of a card someone other than the usual made (a bot): on every card, open or done, and its sheet.
 const originTag = it => originOf(it) && el('span', { class: 'tag origin' }, originOf(it));
+// closedTag is the badge of a card a bot ticked (dev bot todo done): on its Done row and sheet.
+const closedTag = it => closedByOf(it) && el('span', { class: 'tag origin' }, 'closed by ' + closedByOf(it));
 
 // doneRow is a finished card on one line: its text opens its sheet, read-only.
 function doneRow(x) {
   const { list, it } = x, who = whoOf(x);
-  const named = whereText(list, x.group) + ' #' + it.id + (it.quiet ? ', test' : '') + (originOf(it) ? ', ' + originOf(it) : '') + ', ' + (who === ME ? 'you' : who) + (it.done_at ? ', ' + age(it.done_at) + ' ago' : '') + ': ' + it.text;
+  const named = whereText(list, x.group) + ' #' + it.id + (it.quiet ? ', test' : '') + (originOf(it) ? ', ' + originOf(it) : '') + (closedByOf(it) ? ', closed by ' + closedByOf(it) : '') + ', ' + (who === ME ? 'you' : who) + (it.done_at ? ', ' + age(it.done_at) + ' ago' : '') + ': ' + it.text;
   // Focusable, so a card ticked from the keyboard keeps focus
-  return el('article', { class: 'card done' + (it.decided || it.done_by === 'dev' ? ' has-dec' : '') + (x.moving ? ' moving' : ''), title: named, 'aria-label': named, tabindex: '-1', 'data-f': 'done:' + itemHash(list.boss, it.id) },
+  return el('article', { class: 'card done' + (it.decided || it.done_by === 'dev' || closedByOf(it) && it.result ? ' has-dec' : '') + (x.moving ? ' moving' : ''), title: named, 'aria-label': named, tabindex: '-1', 'data-f': 'done:' + itemHash(list.boss, it.id) },
     movingBand(x), el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), where(list, x.group), el('span', { class: 'num' }, '#' + it.id),
-    el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), originTag(it), prChip(it),
+    el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), originTag(it), closedTag(it), prChip(it),
     it.done_at && el('span', { class: 'age' }, age(it.done_at)), avatar(who, kindOf(x), true, 'sm'),
     it.decided && el('span', { class: 'tag wait dec' }, 'decided for you: ' + it.decided.by),
-    it.done_by === 'dev' && el('span', { class: 'tag wait dec' }, it.result));
+    (it.done_by === 'dev' || closedByOf(it)) && it.result && el('span', { class: 'tag wait dec' }, it.result));
 }
 
 // filters are the Project chips (a menu on the phone; projectsOf's choices: a group's chip then its projects' without a
@@ -985,16 +987,16 @@ function liveBlock(x) {
     !boss && (it.link || check) && el('div', { class: 'lv-foot' }, prChip(it), check));
 }
 
-// BY is who ticked an item (done_by) as the sheet says it; a boss by its name
+// BY is who ticked an item (done_by) as the sheet says it; a boss by its name, a bot by its badge
 const BY = { you: 'you', until: 'itself, at its time', 'done-on': "itself, at its PR's move", dev: 'dev' };
-const byOf = it => BY[it.done_by] || it.done_by;
+const byOf = it => closedByOf(it) || BY[it.done_by] || it.done_by;
 
-// overrulable is a ticked ask decided for the user that todo.Overrule takes: its boss running to be told, ticked under a
-// day ago (still on the list: no done_at), as Reopen finds it.
-const overrulable = ({ list, it }) => !!it.decided?.over?.length && !list.closed && (!it.done_at || Date.now() / 1000 - it.done_at < DAY);
+// overrulable is a ticked ask decided for the user that todo.Overrule takes, never a bot's close: its boss running to
+// be told, ticked under a day ago (still on the list: no done_at), as Reopen finds it.
+const overrulable = ({ list, it }) => !closedByOf(it) && !!it.decided?.over?.length && !list.closed && (!it.done_at || Date.now() / 1000 - it.done_at < DAY);
 
-// doneSheet is finished item id of boss's list ticked at at (0: its newest), read-only; Reopen only for the user's own,
-// Overrule's options in its place on an ask decided for them.
+// doneSheet is finished item id of boss's list ticked at at (0: its newest), read-only; Reopen only for the user's own
+// or a bot's close the server still reopens (reopenable), Overrule's options in its place on an ask decided for them.
 function doneSheet(boss, id, at, batchKey = '') {
   const x = findDone(boss, id, at, batchKey);
   const close = el('button', { class: 'close', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, '×');
@@ -1005,13 +1007,14 @@ function doneSheet(boss, id, at, batchKey = '') {
   const { list, it } = x, k = doneKey(boss, id);
   state.shown = { k, text: it.text };
   const [title, rest] = lead(it.text);
-  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), el('span', { class: 'st s-done' }, 'Done'), originTag(it), close)];
+  const out = [el('div', { class: 'sh-head' }, where(list, groupOf(state.board, list)), el('span', null, '#' + it.id + ' ·'), el('span', { class: 'st s-done' }, 'Done'), originTag(it), closedTag(it), close)];
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));
   if (rest) out.push(el('p', { class: 'sh-body', id: !title && 'sheet-text' }, rest));
   const ticked = [it.done_at && when(it.done_at), it.done_by && 'by ' + byOf(it)].filter(Boolean).join(' · ');
   if (it.result) {
-    out.push(el('section', { class: 'live result', 'aria-label': 'What was done' },
-      el('div', { class: 'lv-top' }, el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), el('span', { class: 'lv-who' }, 'What was done'), ticked && el('span', { class: 'lv-since' }, ticked)),
+    const label = closedByOf(it) ? 'Why it was closed' : 'What was done';
+    out.push(el('section', { class: 'live result', 'aria-label': label },
+      el('div', { class: 'lv-top' }, el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), el('span', { class: 'lv-who' }, label), ticked && el('span', { class: 'lv-since' }, ticked)),
       el('p', { class: 'res' }, it.result)));
   }
   const d = it.decided;
@@ -1037,7 +1040,7 @@ function doneSheet(boss, id, at, batchKey = '') {
     })), el('p', { class: 'hint' }, 'One tap: reopens #' + it.id + ' with this pick and tells ' + list.boss + '.'));
   } else if (v?.act === 'reopen') {
     out.push(el('div', { class: 'acts' }, el('button', { class: 'btn', type: 'button', disabled: !state.reachable || state.pending[k],
-      onclick: e => { e.currentTarget.disabled = true; reopen(list, it); } }, 'Reopen')), el('p', { class: 'hint' }, 'Reopen puts it back in To do, without its answer.'));
+      onclick: e => { e.currentTarget.disabled = true; reopen(list, it); } }, 'Reopen')), el('p', { class: 'hint' }, closedByOf(it) ? 'Reopen undoes ' + closedByOf(it) + "'s close: back in To do." : 'Reopen puts it back in To do, without its answer.'));
   } else if (v?.why) out.push(el('p', { class: 'hint' }, 'Not reopened from the page: ' + v.why + '.'));
   const rows = [];
   if (ticked) rows.push(['Ticked', ticked]);

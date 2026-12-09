@@ -873,6 +873,13 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 	case c.done && it.Decided != nil:
 		// A ticked card has no doing line: who decided it for the user takes it
 		doing = sidebar.Gold + ansi.Truncate("decided for you: "+it.Decided.By, cw, "…") + reset
+	case c.done && it.ClosedBy.Badge() != "":
+		// Ticked by a bot (dev bot todo done): which one, then its reason
+		line := "closed by " + it.ClosedBy.Badge()
+		if it.Result != "" {
+			line += ": " + it.Result
+		}
+		doing = sidebar.Gold + ansi.Truncate(line, cw, "…") + reset
 	case c.done && it.DoneBy == todo.DoneByDev:
 		// Closed or withdrawn by dev's rule, which its Result names
 		doing = sidebar.Gold + ansi.Truncate(it.Result, cw, "…") + reset

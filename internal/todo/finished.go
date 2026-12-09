@@ -48,6 +48,16 @@ type Finished struct {
 	UpdatedAt      int64    `json:"updated_at,omitempty"`
 	Origin         *Origin  `json:"origin,omitempty"`
 	ClosedBy       *Origin  `json:"closed_by,omitempty"`
+	Reopenable     bool     `json:"reopenable,omitempty"` // dev serve's board only: Reopenable
+}
+
+// Reopenable is whether the user's Reopen takes a ticked item of boss's list at now: a bot's close on any list under a
+// day after its tick at doneAt (0: still on the list), else the user's own (Own), never a desktop app boss's.
+func Reopenable(boss string, own bool, closedBy *Origin, doneAt int64, now time.Time) bool {
+	if closedBy != nil {
+		return doneAt == 0 || now.Sub(time.Unix(doneAt, 0)) < KeptFor
+	}
+	return own && !strings.HasPrefix(boss, "local_")
 }
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
