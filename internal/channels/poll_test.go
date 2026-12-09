@@ -115,7 +115,7 @@ func TestPollDeliversOnceAndRepeatCheckDoesNothing(t *testing.T) {
 		t.Fatalf("delivered = %+v, want one batch of m1", r.delivered)
 	}
 	cs := r.state()
-	if !cs.IsSeen("<m1@orlen.pl>") || len(cs.QueuedIDs) != 0 || cs.DailyUsed(r.now) != 1 {
+	if !cs.IsSeen("<m1@orlen.pl>") || cs.QueuedCount() != 0 || cs.DailyUsed(r.now) != 1 {
 		t.Fatalf("state = %+v", cs)
 	}
 }
@@ -161,7 +161,7 @@ func TestPollDailyLimitQueuesAndDrains(t *testing.T) {
 	if len(r.warnings) != 1 || !strings.Contains(r.warnings[0], "daily limit") {
 		t.Fatalf("warnings = %q, want one daily limit warning", r.warnings)
 	}
-	if q := r.state().QueuedIDs; len(q) != 2 {
+	if q := r.state().QueuedCount(); q != 2 {
 		t.Fatalf("queued = %v, want the 2 over the limit", q)
 	}
 	r.now = r.now.Add(24 * time.Hour)
@@ -171,7 +171,7 @@ func TestPollDailyLimitQueuesAndDrains(t *testing.T) {
 	if len(r.delivered) != DailyLimit+1 || !reflect.DeepEqual(last.IDs, []string{"<mg@orlen.pl>", "<mh@orlen.pl>", "<mz@orlen.pl>"}) {
 		t.Fatalf("next day's batch = %v, want the queued two and the new one", last.IDs)
 	}
-	if q := r.state().QueuedIDs; len(q) != 0 {
+	if q := r.state().QueuedCount(); q != 0 {
 		t.Fatalf("queued after drain = %v", q)
 	}
 }
@@ -224,7 +224,7 @@ func TestPollDeliveryFailureKeepsIDs(t *testing.T) {
 	r.run(true)
 	r.run(true)
 	cs := r.state()
-	if cs.IsSeen("<m1@orlen.pl>") || !reflect.DeepEqual(cs.QueuedIDs, []string{"<m1@orlen.pl>"}) || cs.DailyUsed(r.now) != 0 {
+	if cs.IsSeen("<m1@orlen.pl>") || cs.QueuedCount() != 1 || cs.DailyUsed(r.now) != 0 {
 		t.Fatalf("state after failed deliveries = %+v", cs)
 	}
 	if len(r.warnings) != 1 {
@@ -331,8 +331,8 @@ func TestLaunchAgentPlistAndInstall(t *testing.T) {
 func TestPollWithdrawnMeanwhileDeliversNothing(t *testing.T) {
 	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
 	r.poller.Reload = func() ([]Entry, error) { return []Entry{activeEntry(StateWithdrawn)}, nil }
-	if res := r.run(true); res[0].Outcome != OutcomeInactive || len(r.delivered) != 0 || len(r.state().QueuedIDs) != 0 {
-		t.Fatalf("withdrawn meanwhile: %+v, delivered %d, queued %v", res, len(r.delivered), r.state().QueuedIDs)
+	if res := r.run(true); res[0].Outcome != OutcomeInactive || len(r.delivered) != 0 || r.state().QueuedCount() != 0 {
+		t.Fatalf("withdrawn meanwhile: %+v, delivered %d, queued %d", res, len(r.delivered), r.state().QueuedCount())
 	}
 	r.poller.Reload = func() ([]Entry, error) { return []Entry{activeEntry(StateActive)}, nil }
 	if res := r.run(true); res[0].Outcome != OutcomeDelivered {
@@ -350,7 +350,166 @@ func TestPollWithdrawnDuringStartKeepsIDs(t *testing.T) {
 		}
 		return ErrInactive
 	}
-	if res := r.run(true); res[0].Outcome != OutcomeInactive || len(r.warnings) != 0 || len(r.state().QueuedIDs) != 1 {
-		t.Fatalf("%+v, warnings %q, queued %v", res, r.warnings, r.state().QueuedIDs)
+	if res := r.run(true); res[0].Outcome != OutcomeInactive || len(r.warnings) != 0 || r.state().QueuedCount() != 1 {
+		t.Fatalf("%+v, warnings %q, queued %d", res, r.warnings, r.state().QueuedCount())
+	}
+}
+
+// reloads answers the poller's re-reads of the approval: active for the first n, then withdrawn.
+func reloads(r *pollRig, e Entry, n int) *int {
+	calls := 0
+	r.poller.Reload = func() ([]Entry, error) {
+		calls++
+		if calls > n {
+			w := e
+			w.State = StateWithdrawn
+			return []Entry{w}, nil
+		}
+		return []Entry{e}, nil
+	}
+	return &calls
+}
+
+// The approval is read again before each source read and before anything is queued: a channel withdrawn before its
+// turn, during the debounce or during its read makes no further read and queues nothing, also past the daily limit.
+func TestPollRereadsApprovalBeforeEachReadAndQueue(t *testing.T) {
+	e := activeEntry(StateActive)
+	e.SHA256 = "a"
+	for _, tt := range []struct {
+		name   string
+		active int
+		polls  int
+		full   bool
+	}{
+		{"withdrawn before its turn", 0, 0, false},
+		{"withdrawn during the debounce", 1, 1, false},
+		{"withdrawn during the read", 2, 2, false},
+		{"withdrawn during the read, daily limit reached", 1, 1, true},
+	} {
+		r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}}, scriptAnswer{ids: []string{"<m2@orlen.pl>"}})
+		r.poller.Debounce = 20 * time.Second
+		r.poller.Sleep = func(time.Duration) {}
+		if tt.full {
+			r.poller.Debounce = 0
+			if err := r.poller.State.Update(func(sf *StateFile) error {
+				cs := sf.Ensure(e.Project, e.Channel.Name)
+				cs.DailyDate, cs.DailyCount = dayKey(r.now), DailyLimit
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reloads(r, e, tt.active)
+		res := r.run(true, e)
+		if res[0].Outcome != OutcomeInactive || r.driver.polls != tt.polls || r.state().QueuedCount() != 0 || len(r.delivered) != 0 || len(r.warnings) != 0 {
+			t.Errorf("%s: %+v, %d reads (want %d), %d queued, %d delivered, warnings %q", tt.name, res, r.driver.polls, tt.polls,
+				r.state().QueuedCount(), len(r.delivered), r.warnings)
+		}
+	}
+}
+
+// IDs queued under one approval never go out under another: a narrower reapproval delivers only what its own read
+// finds, and the old backlog waits under its approval.
+func TestPollReapprovalDeliversNoOldScopeIDs(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<old@orlen.pl>"}})
+	old := activeEntry(StateActive)
+	old.SHA256 = "a"
+	r.low = true
+	if res := r.run(true, old); res[0].Outcome != OutcomeQuotaLow {
+		t.Fatalf("held: %+v", res)
+	}
+	r.low = false
+	narrow := old
+	narrow.SHA256 = "b"
+	r.driver.answers = []scriptAnswer{{}}
+	if res := r.run(true, narrow); res[0].Outcome != OutcomeNoNew || len(r.delivered) != 0 {
+		t.Fatalf("narrower approval: %+v, delivered %+v", res, r.delivered)
+	}
+	if q := r.state().Queued; !reflect.DeepEqual(q, map[string][]string{"a": {"<old@orlen.pl>"}}) {
+		t.Fatalf("queued = %v, want the old backlog under its approval", q)
+	}
+	r.driver.answers = []scriptAnswer{{ids: []string{"<new@orlen.pl>"}}}
+	r.run(true, narrow)
+	if len(r.delivered) != 1 || !reflect.DeepEqual(r.delivered[0].IDs, []string{"<new@orlen.pl>"}) {
+		t.Fatalf("delivered = %+v, want only the new approval's", r.delivered)
+	}
+	// Found again by the new approval's own read: delivered under it
+	r.driver.answers = []scriptAnswer{{ids: []string{"<old@orlen.pl>"}}}
+	r.run(true, narrow)
+	if len(r.delivered) != 2 || !reflect.DeepEqual(r.delivered[1].IDs, []string{"<old@orlen.pl>"}) || r.state().QueuedCount() != 0 {
+		t.Fatalf("delivered = %+v, queued %v", r.delivered, r.state().Queued)
+	}
+}
+
+// A batch its boss's inbox took but whose record failed is sent again as the same batch (same delivery ID and file),
+// counted once; IDs found meanwhile go in a batch of their own.
+func TestPollRetrySendsTheSameBatch(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	taken := map[string]int{}
+	r.deliverer = func(d Delivery) error {
+		taken[d.ID]++
+		if len(taken) == 1 && taken[d.ID] == 1 {
+			// The inbox took it; the state can't be written for its record
+			path := r.poller.State.Path
+			if err := errors.Join(os.Rename(path, path+".away"), os.Mkdir(path, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return nil
+	}
+	if _, err := r.poller.Run(context.Background(), []Entry{activeEntry(StateActive)}, true); err == nil {
+		t.Fatal("the record of the delivery didn't fail")
+	}
+	if path := r.poller.State.Path; errors.Join(os.Remove(path), os.Rename(path+".away", path)) != nil {
+		t.Fatal("state not restored")
+	}
+	r.driver.answers = []scriptAnswer{{ids: []string{"<m1@orlen.pl>", "<m2@orlen.pl>"}}}
+	r.run(true)
+	if len(r.delivered) != 2 || r.delivered[0].ID != r.delivered[1].ID || r.delivered[0].File != r.delivered[1].File ||
+		!reflect.DeepEqual(r.delivered[1].IDs, []string{"<m1@orlen.pl>"}) {
+		t.Fatalf("retry = %+v, want the same batch again", r.delivered)
+	}
+	if cs := r.state(); cs.DailyUsed(r.now) != 1 || !cs.IsSeen("<m1@orlen.pl>") || !reflect.DeepEqual(cs.Queued[""], []string{"<m2@orlen.pl>"}) {
+		t.Fatalf("state = %+v", cs)
+	}
+	r.driver.answers = []scriptAnswer{{}}
+	r.run(true)
+	if len(r.delivered) != 3 || r.delivered[2].ID == r.delivered[0].ID || !reflect.DeepEqual(r.delivered[2].IDs, []string{"<m2@orlen.pl>"}) {
+		t.Fatalf("next = %+v, want a new batch of m2", r.delivered)
+	}
+}
+
+// A batch's file stays while its note waits for the boss, however long, and goes keepDeliveries after the boss got it.
+func TestPollKeepsFileUntilReceived(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}}, scriptAnswer{})
+	waiting := true
+	r.poller.Waiting = func(project, id string) (bool, error) {
+		if project != "vitay" || id != r.delivered[0].ID {
+			t.Errorf("asked for %s %s", project, id)
+		}
+		return waiting, nil
+	}
+	r.run(true)
+	file := r.delivered[0].File
+	exists := func() bool { _, err := os.Stat(file); return err == nil }
+	r.now = r.now.Add(2 * keepDeliveries)
+	r.run(false)
+	if !exists() {
+		t.Fatal("a waiting batch's file was removed")
+	}
+	waiting = false
+	r.run(false)
+	if !exists() || r.state().Batches[0].Received == nil {
+		t.Fatalf("got: file %v, batch %+v", exists(), r.state().Batches[0])
+	}
+	r.now = r.now.Add(keepDeliveries - time.Hour)
+	r.run(false)
+	if !exists() {
+		t.Fatal("removed before keepDeliveries from its receipt")
+	}
+	r.now = r.now.Add(2 * time.Hour)
+	r.run(false)
+	if exists() || len(r.state().Batches) != 0 {
+		t.Fatalf("after keepDeliveries: file %v, batches %+v", exists(), r.state().Batches)
 	}
 }

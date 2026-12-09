@@ -619,6 +619,11 @@ func markDeliveriesDoneLocked(p string, all []deliveryRecord, ids []string) erro
 	return writeJSON(p, next)
 }
 
+// HasPendingDelivery reports the note with deliveryID still among boss's pending notes: its coordinator hasn't got it.
+func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
+	return hasPendingDelivery(socket, boss, deliveryID)
+}
+
 func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 	p, err := pendingPath(socket, boss)
 	if err != nil {

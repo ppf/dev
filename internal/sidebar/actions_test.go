@@ -438,7 +438,7 @@ func TestActionKillSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := killSession(c, tt.sessions[len(tt.sessions)-1], order); err != nil {
+			if err := killSession(c, tt.sessions[len(tt.sessions)-1], order, nil); err != nil {
 				t.Fatal(err)
 			}
 			want := append([]string{"list-sessions -F …"}, tt.want...)

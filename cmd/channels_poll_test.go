@@ -24,8 +24,8 @@ func TestChannelNoteCarriesNoIDs(t *testing.T) {
 	}
 }
 
-// A closed boss is started and marked a channel's; an open one is neither started nor marked.
-func TestDeliverToBossStartsAndMarksOnlyAClosedBoss(t *testing.T) {
+// A closed boss is started, an open one isn't; neither is marked here: dev boss --channel marks only a boss it made.
+func TestDeliverToBossStartsOnlyAClosedBoss(t *testing.T) {
 	for _, open := range []bool{false, true} {
 		var calls [][]string
 		c := tmux.NewFake(func(args []string) (string, error) {
@@ -47,9 +47,31 @@ func TestDeliverToBossStartsAndMarksOnlyAClosedBoss(t *testing.T) {
 			t.Errorf("open=%v: fake tmux has no boss to queue for, want an error", open)
 		}
 		marked := slices.ContainsFunc(calls, func(a []string) bool { return a[0] == "set-option" && slices.Contains(a, control.OptChannelBoss) })
-		if wantStart := !open; (started == 1) != wantStart || marked != wantStart {
+		if wantStart := !open; (started == 1) != wantStart || marked {
 			t.Errorf("open=%v: started %d, marked %v", open, started, marked)
 		}
+	}
+}
+
+// A boss dev boss --channel made is marked with its own session's id and creation, with no manager running.
+func TestMarkChannelBoss(t *testing.T) {
+	var sets [][]string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", errors.New("can't find session: manager")
+		case "display-message":
+			return "$4-1700\n", nil
+		case "set-option":
+			sets = append(sets, args)
+		}
+		return "", nil
+	})
+	if err := markChannelBoss(c, "boss-vitay"); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"set-option", "-t", tmux.SessionTarget("boss-vitay"), control.OptChannelBoss, "$4-1700"}}; !slices.EqualFunc(sets, want, slices.Equal) {
+		t.Fatalf("set %v, want %v", sets, want)
 	}
 }
 

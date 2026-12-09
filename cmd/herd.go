@@ -25,7 +25,7 @@ import (
 )
 
 func newHerdCmd() *cobra.Command {
-	var previews, background, adopt, noServe bool
+	var previews, background, adopt, noServe, channel bool
 	var kind string
 	var timeout time.Duration
 	var start agent.Start
@@ -170,7 +170,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
-				if err := openBackground(cmd, c, p.Name, dir, kind, p.BossEffort, start, timeout, adopt); err != nil {
+				if err := openBackground(cmd, c, p.Name, dir, kind, p.BossEffort, start, timeout, adopt, channel); err != nil {
 					return err
 				}
 				if !adopt {
@@ -193,6 +193,8 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	_ = cmd.Flags().MarkHidden("previews")
 	cmd.Flags().BoolVar(&background, "background", false, "create the boss detached and wait until its Claude registered")
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "with --background in the manager's pane: make an existing boss no live session started the manager's")
+	cmd.Flags().BoolVar(&channel, "channel", false, "with --background, run by dev channels poll: mark a boss this makes a channel's")
+	_ = cmd.Flags().MarkHidden("channel")
 	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't start dev serve (also DEV_NO_SERVE=1)")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&kind, "agent", "", "agent a new boss's (or the manager's) coordinator runs: claude (default), codex (project boss only) or agy")
@@ -205,8 +207,8 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 
 // openBackground is dev boss <project> --background: the boss exists detached, started by the boss session this
 // runs in, and is printed once its Claude registered, or its Codex shows its input box (codexBossReady); adopt only
-// makes an open one the manager's (herd.TakeOver).
-func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start, timeout time.Duration, adopt bool) error {
+// makes an open one the manager's (herd.TakeOver); channel marks one it made for dev channels poll (markChannelBoss).
+func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start, timeout time.Duration, adopt, channel bool) error {
 	pane := os.Getenv("TMUX_PANE")
 	if adopt {
 		if !herd.IsManagerPane(c, pane) {
@@ -225,7 +227,12 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, boss
 		return err
 	}
 	if created {
-		if pane != "" && herd.IsBossPane(c, pane) {
+		// Before the wait: a start that times out still leaves it marked
+		if channel {
+			if err := markChannelBoss(c, session); err != nil {
+				return err
+			}
+		} else if pane != "" && herd.IsBossPane(c, pane) {
 			if err := herd.MarkStartedBy(c, session, pane, false); err != nil {
 				return err
 			}

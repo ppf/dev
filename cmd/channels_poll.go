@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +69,17 @@ The launchd agent (dev channels install) runs this every minute.`,
 				Dir:      filepath.Dir(stateStore.Path),
 				Debounce: channels.DefaultDebounce,
 				Reload:   store.Load,
+				Waiting: func(project, deliveryID string) (bool, error) {
+					socket, err := inbox.Socket(c)
+					if tmux.IsNoServer(err) {
+						// No server, no socket to find its pending notes by: the file stays
+						return true, nil
+					}
+					if err != nil {
+						return true, err
+					}
+					return inbox.HasPendingDelivery(socket, herd.SessionName(project), deliveryID)
+				},
 				QuotaLow: claudeQuotaLow,
 				Deliver: func(ctx context.Context, d channels.Delivery) error {
 					return deliverToBoss(c, d, func(project string) error { return startChannelBoss(ctx, project) })
@@ -111,37 +121,30 @@ func printPollResults(out io.Writer, results []channels.Result, now time.Time) e
 	return tw.Flush()
 }
 
-// deliverToBoss puts d's note in its project boss's inbox, starting the boss with start when closed; a boss this
-// started is the manager's when the manager runs, else marked a channel's (control.OptChannelBoss), for it to close
-// itself when it rests with no manager.
+// deliverToBoss puts d's note in its project boss's inbox once, whatever the tries (inbox.DeliverOnce), starting the
+// boss with start when closed; d.Still is checked again when the note is queued.
 func deliverToBoss(c *tmux.Client, d channels.Delivery, start func(project string) error) error {
 	session := herd.SessionName(d.Project)
 	if !running(c, session) {
 		if err := start(d.Project); err != nil {
 			return err
 		}
-		// The manager's at once while it runs: it sees the boss's asks and approves what it proposes
-		// (unknown: a channel's, so it is never left nobody's)
-		live, liveErr := bossclear.ManagerLive(c)
-		opt, value := control.OptChannelBoss, "1"
-		if live {
-			opt, value = herd.OptStartedBy, herd.Manager
-		}
-		if _, err := c.Run("set-option", "-t", tmux.SessionTarget(session), opt, value); err != nil || liveErr != nil {
-			return errors.Join(liveErr, err)
-		}
-		// The start took minutes: a channel withdrawn or changed meanwhile hands nothing on
-		if d.Still != nil {
-			if still, err := d.Still(); !still || err != nil {
-				return cmp.Or(err, channels.ErrInactive)
-			}
-		}
 	}
 	b, err := inbox.Recipient(c, session)
 	if err != nil {
 		return err
 	}
-	f, err := b.Place(c, control.RealClock, channelNote(d))
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	f, _, err := inbox.DeliverOnce(socket, session, b.Box.Session(), d.ID, func() (inbox.Fate, error) {
+		f, err := b.PlaceIf(c, control.RealClock, channelNote(d), d.Still)
+		if errors.Is(err, inbox.ErrSuperseded) {
+			err = channels.ErrInactive
+		}
+		return f, err
+	})
 	if !f.Queued {
 		return errors.Join(fmt.Errorf("not queued for %s", session), err)
 	}
@@ -151,11 +154,28 @@ func deliverToBoss(c *tmux.Client, d channels.Delivery, start func(project strin
 // channelNote is d as its boss's inbox note: the channel's name and where its IDs are, never the IDs themselves,
 // which the sender wrote.
 func channelNote(d channels.Delivery) inbox.Note {
-	return inbox.Note{Kind: inbox.Channel, Key: "channel " + d.File,
+	return inbox.Note{Kind: inbox.Channel, Key: "channel " + d.File, DeliveryID: d.ID,
 		Text: fmt.Sprintf("%s/%s: %d new message(s), IDs in %s", d.Project, d.Channel, len(d.IDs), d.File)}
 }
 
-// startChannelBoss runs dev boss <project> --background as no session's: outside tmux, so it is nobody's boss.
+// markChannelBoss marks boss session, just made by dev boss --background --channel, the manager's while the manager
+// runs (it sees the boss's asks and approves what it proposes), else a channel's (control.ChannelMark), for it to close
+// itself when it rests with no manager; unknown: a channel's, so it is never left nobody's.
+func markChannelBoss(c *tmux.Client, session string) error {
+	live, liveErr := bossclear.ManagerLive(c)
+	if live {
+		_, err := c.Run("set-option", "-t", tmux.SessionTarget(session), herd.OptStartedBy, herd.Manager)
+		return errors.Join(liveErr, err)
+	}
+	mark, err := control.ChannelMark(c, session)
+	if err == nil {
+		_, err = c.Run("set-option", "-t", tmux.SessionTarget(session), control.OptChannelBoss, mark)
+	}
+	return errors.Join(liveErr, err)
+}
+
+// startChannelBoss runs dev boss <project> --background --channel as no session's: outside tmux, so it is nobody's
+// boss; only a boss it makes is marked (markChannelBoss), never one the user opened meanwhile.
 func startChannelBoss(ctx context.Context, project string) error {
 	exe, err := os.Executable()
 	if err != nil {
@@ -163,7 +183,7 @@ func startChannelBoss(ctx context.Context, project string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, bossStartTimeout+30*time.Second)
 	defer cancel()
-	run := exec.CommandContext(ctx, exe, "boss", project, "--background", "--no-serve", "--timeout", bossStartTimeout.String())
+	run := exec.CommandContext(ctx, exe, "boss", project, "--background", "--channel", "--no-serve", "--timeout", bossStartTimeout.String())
 	run.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		return strings.HasPrefix(kv, "TMUX=") || strings.HasPrefix(kv, "TMUX_PANE=")
 	})

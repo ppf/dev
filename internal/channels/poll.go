@@ -3,11 +3,15 @@ package channels
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -21,7 +25,7 @@ const (
 	DefaultPollTimeout = time.Minute
 	// DefaultDebounce is how long a poll that found new messages waits to take ones sent right after into the same batch.
 	DefaultDebounce = 20 * time.Second
-	// keepDeliveries is how long a delivered batch's IDs file stays for its boss to read.
+	// keepDeliveries is how long a batch's IDs file stays after its boss got the batch.
 	keepDeliveries = 30 * 24 * time.Hour
 
 	pollLockName = "poll.lock"
@@ -33,8 +37,10 @@ var ErrInactive = errors.New("channel no longer active")
 // ErrPollRunning is Run's refusal while another poll holds the poll lock.
 var ErrPollRunning = errors.New("another dev channels poll is running")
 
-// Delivery is one batch for a project's boss: the channel's name and its new message IDs, kept in File.
+// Delivery is one batch for a project's boss: the channel's name and its new message IDs, kept in File; ID is the
+// same for every try of the batch, for the inbox to take it once.
 type Delivery struct {
+	ID      string
 	Project string
 	Channel string
 	IDs     []string
@@ -82,8 +88,11 @@ type Poller struct {
 	QuotaLow func(ctx context.Context) bool
 	// Deliver hands d to the project's boss (starting it when closed); nil only once its inbox kept the note.
 	Deliver func(ctx context.Context, d Delivery) error
-	// Reload reads the channels again just before a delivery (nil: not read again).
+	// Reload reads the channels again before each source read, queueing and delivery (nil: not read again).
 	Reload func() ([]Entry, error)
+	// Waiting reports a delivered batch's note (by its delivery ID) still waiting for project's boss to get it; nil: a
+	// batch's file is never removed.
+	Waiting func(project, deliveryID string) (bool, error)
 	// Warn tells the user once; text holds no message data.
 	Warn func(project, channel, text string)
 }
@@ -129,6 +138,19 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		r.Outcome = OutcomeInactive
 		return r, nil
 	}
+	// Not the poll's failure: an unreadable inbox only keeps the files a while longer
+	sweepErr := p.sweep(e)
+	r, err := p.check(ctx, e, force, r)
+	return r, errors.Join(err, sweepErr)
+}
+
+// inactive is r of a channel withdrawn or changed since its entry was read.
+func inactive(r Result, err error) (Result, error) {
+	r.Outcome = OutcomeInactive
+	return r, err
+}
+
+func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Result, error) {
 	sf, err := p.State.Load()
 	if err != nil {
 		return r, err
@@ -137,10 +159,16 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		r.Outcome = OutcomeNotDue
 		return r, nil
 	}
-
+	// Before each source read, queueing and delivery: an earlier channel's delivery and the debounce take a while
+	if still, err := p.stillActive(e); !still || err != nil {
+		return inactive(r, err)
+	}
 	ids, err := p.poll(ctx, e)
 	if err == nil && p.Debounce > 0 && len(sf.Get(e.Project, e.Channel.Name).FilterUnseen(ids)) > 0 {
 		p.sleep(p.Debounce)
+		if still, err := p.stillActive(e); !still || err != nil {
+			return inactive(r, err)
+		}
 		// A failed second look keeps what the first found
 		if more, merr := p.poll(ctx, e); merr == nil {
 			ids = append(ids, more...)
@@ -157,25 +185,32 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		}
 		return r, nil
 	}
+	if still, err := p.stillActive(e); !still || err != nil {
+		return inactive(r, err)
+	}
 
-	var pending []string
+	// Queued under this approval first: a delivery that fails or dies half way loses nothing, and a later approval
+	// doesn't hand them on
 	canToday := false
 	if err := p.update(e, func(cs *ChannelState) {
 		cs.RecordSuccess(p.now())
-		pending = cs.PendingIDs(ids)
+		cs.Queue(e.SHA256, ids)
+		r.Count = len(cs.PendingIDs(e.SHA256, nil))
+		if b := cs.OpenBatch(e.SHA256); b != nil {
+			r.Count += len(b.IDs)
+		}
 		canToday = cs.CanDeliverToday(p.now())
 	}); err != nil {
 		return r, err
 	}
-	r.Count = len(pending)
 	switch {
-	case len(pending) == 0:
+	case r.Count == 0:
 		r.Outcome = OutcomeNoNew
 		return r, nil
 	case !canToday:
 		r.Outcome = OutcomeDailyLimit
 		var warn bool
-		if err := p.update(e, func(cs *ChannelState) { warn = cs.RecordDailyCapHit(pending, p.now()) }); err != nil {
+		if err := p.update(e, func(cs *ChannelState) { warn = cs.RecordDailyCapHit(p.now()) }); err != nil {
 			return r, err
 		}
 		if warn {
@@ -186,7 +221,6 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		r.Outcome = OutcomeQuotaLow
 		var warn bool
 		if err := p.update(e, func(cs *ChannelState) {
-			cs.Queue(pending)
 			today := dayKey(p.now())
 			warn = cs.QuotaWarnedOn != today
 			cs.QuotaWarnedOn = today
@@ -199,23 +233,19 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		return r, nil
 	}
 
-	// The debounce takes a while: a channel withdrawn or changed meanwhile hands nothing on
 	if still, err := p.stillActive(e); !still || err != nil {
-		r.Outcome = OutcomeInactive
+		return inactive(r, err)
+	}
+	b, err := p.batch(e)
+	if err != nil {
 		return r, err
 	}
-	// Queued first: a delivery that fails or dies half way loses nothing
-	if err := p.update(e, func(cs *ChannelState) { cs.Queue(pending) }); err != nil {
-		return r, err
-	}
-	d := Delivery{Project: e.Project, Channel: e.Channel.Name, IDs: pending, Still: func() (bool, error) { return p.stillActive(e) }}
-	d.File, err = p.writeIDs(d)
-	if err == nil {
-		err = p.Deliver(ctx, d)
-	}
+	r.Count = len(b.IDs)
+	d := Delivery{ID: deliveryID(e, b), Project: e.Project, Channel: e.Channel.Name, IDs: b.IDs, File: b.File,
+		Still: func() (bool, error) { return p.stillActive(e) }}
+	err = p.Deliver(ctx, d)
 	if errors.Is(err, ErrInactive) {
-		r.Outcome = OutcomeInactive
-		return r, nil
+		return inactive(r, nil)
 	}
 	if err != nil {
 		r.Outcome = OutcomeUndeliver
@@ -233,9 +263,85 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 	}
 	r.Outcome = OutcomeDelivered
 	return r, p.update(e, func(cs *ChannelState) {
-		cs.MarkDelivered(pending, p.now())
+		cs.BatchDelivered(b.ID, p.now())
 		cs.DeliveryError = ""
 	})
+}
+
+// batch is e's open batch under its approval, or a new one of the IDs queued under it, its file written: a retry
+// sends the batch a failed or interrupted delivery left, with the same ID and file.
+func (p *Poller) batch(e Entry) (Batch, error) {
+	var b *Batch
+	now := p.now()
+	if err := p.update(e, func(cs *ChannelState) {
+		if b = cs.OpenBatch(e.SHA256); b != nil {
+			return
+		}
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		id := strconv.FormatInt(now.UnixNano(), 10) + "-" + hex.EncodeToString(rnd[:])
+		b = cs.StartBatch(e.SHA256, id, filepath.Join(p.Dir, "deliveries", e.Project, e.Channel.Name, id+".json"), now)
+	}); err != nil {
+		return Batch{}, err
+	}
+	if b == nil {
+		return Batch{}, fmt.Errorf("no IDs queued for %s/%s", e.Project, e.Channel.Name)
+	}
+	return *b, writeBatch(e, *b)
+}
+
+// deliveryID is batch b's delivery ID in its boss's inbox.
+func deliveryID(e Entry, b Batch) string {
+	return "channel " + e.Project + "/" + e.Channel.Name + " " + b.ID
+}
+
+// sweep records e's delivered batches whose boss got them since, and removes the files of those got over
+// keepDeliveries ago; a file whose note may still be waiting stays.
+func (p *Poller) sweep(e Entry) error {
+	if p.Waiting == nil {
+		return nil
+	}
+	sf, err := p.State.Load()
+	if err != nil {
+		return err
+	}
+	cs := sf.Get(e.Project, e.Channel.Name)
+	if cs == nil {
+		return nil
+	}
+	now := p.now()
+	got, gone := map[string]bool{}, map[string]bool{}
+	var errs []error
+	for _, b := range cs.Batches {
+		switch {
+		case b.Delivered == nil:
+		case b.Received == nil:
+			waiting, err := p.Waiting(e.Project, deliveryID(e, *b))
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			got[b.ID] = !waiting
+		case now.Sub(*b.Received) > keepDeliveries:
+			if err := os.Remove(b.File); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+				continue
+			}
+			gone[b.ID] = true
+		}
+	}
+	if len(got) == 0 && len(gone) == 0 {
+		return errors.Join(errs...)
+	}
+	utc := now.UTC()
+	return errors.Join(append(errs, p.update(e, func(cs *ChannelState) {
+		cs.Batches = slices.DeleteFunc(cs.Batches, func(b *Batch) bool { return gone[b.ID] })
+		for _, b := range cs.Batches {
+			if got[b.ID] && b.Received == nil {
+				b.Received = &utc
+			}
+		}
+	}))...)
 }
 
 // stillActive reports e active now, its approved configuration unchanged; true with no Reload.
@@ -283,35 +389,31 @@ func (p *Poller) warn(e Entry, text string) {
 	}
 }
 
-// writeIDs keeps d's IDs in <Dir>/deliveries/<project>/<channel>/<unix nanos>-<random>.json (0600) for the boss to read, and
-// removes that channel's files older than keepDeliveries.
-func (p *Poller) writeIDs(d Delivery) (string, error) {
-	dir := filepath.Join(p.Dir, "deliveries", d.Project, d.Channel)
+// writeBatch keeps b's IDs in its file (0600, in a 0700 directory) for the boss to read; a retry writes the same.
+func writeBatch(e Entry, b Batch) error {
+	dir := filepath.Dir(b.File)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	now := p.now()
-	if old, err := os.ReadDir(dir); err == nil {
-		for _, f := range old {
-			if info, err := f.Info(); err == nil && info.Mode().IsRegular() && now.Sub(info.ModTime()) > keepDeliveries {
-				_ = os.Remove(filepath.Join(dir, f.Name()))
-			}
-		}
+		return err
 	}
 	data, err := json.MarshalIndent(struct {
 		Project string    `json:"project"`
 		Channel string    `json:"channel"`
 		At      time.Time `json:"at"`
 		IDs     []string  `json:"ids"`
-	}{d.Project, d.Channel, now.UTC(), d.IDs}, "", "  ")
+	}{e.Project, e.Channel.Name, b.At, b.IDs}, "", "  ")
 	if err != nil {
-		return "", err
+		return err
 	}
-	f, err := os.CreateTemp(dir, strconv.FormatInt(now.UnixNano(), 10)+"-*.json")
+	f, err := os.CreateTemp(dir, ".batch-*")
 	if err != nil {
-		return "", err
+		return err
 	}
-	path := f.Name()
 	_, werr := f.Write(append(data, '\n'))
-	return path, errors.Join(werr, f.Sync(), f.Close())
+	if err := errors.Join(werr, f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	if err := os.Rename(f.Name(), b.File); err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return nil
 }

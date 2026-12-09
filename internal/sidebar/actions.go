@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -152,7 +153,7 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		if e.log {
 			logClose(c, client, record)
 		}
-		return killSession(c, target, order)
+		return killSession(c, target, order, e.Guard)
 	}
 	if isLast(order, target) {
 		// No session left: nothing to switch to or select
@@ -227,8 +228,9 @@ const lastSave = `p=$$; (while kill -0 $p; do sleep 0.2; done; tmux set-option -
 
 // killSession closes session for good: `dev resurrect snapshot` saves once it is gone, so the next restore
 // leaves it out. With exit-empty on (tmux's default), the last session's kill turns it off to hold the server up for
-// that save, which records no sessions; lastSave turns it back on and the server exits.
-func killSession(c *tmux.Client, session string, order []string) error {
+// that save, which records no sessions; lastSave turns it back on and the server exits. With guard, the kill is
+// guard's (Guard).
+func killSession(c *tmux.Client, session string, order []string, guard *Guard) error {
 	save, err := selfCommand("resurrect", "snapshot")
 	if err != nil {
 		return err
@@ -246,7 +248,14 @@ func killSession(c *tmux.Client, session string, order []string) error {
 		}
 	}
 	// One command: the save is queued even when the kill takes this process with it (the sidebar's session)
-	args := append([]string{"kill-session", "-t", tmux.SessionTarget(session), ";"}, hold...)
+	kill := []string{"kill-session", "-t", tmux.SessionTarget(session)}
+	if guard != nil {
+		if !regexp.MustCompile(`^\$[0-9]+$`).MatchString(guard.Session) {
+			return fmt.Errorf("guarded kill of %s: %q is no tmux session id", session, guard.Session)
+		}
+		kill = []string{"if-shell", "-F", "-t", guard.Pane, guard.If, "kill-session -t '" + guard.Session + "'"}
+	}
+	args := append(append(kill, ";"), hold...)
 	// run-shell expands formats: a # in a path stays literal as ##
 	_, err = c.Run(append(args, "run-shell", "-b", strings.ReplaceAll(save, "#", "##"))...)
 	return err

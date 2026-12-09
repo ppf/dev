@@ -92,10 +92,16 @@ func channelFake(managerOpen bool, sets *[][]string) *tmux.Client {
 	})
 }
 
-// A boss a channel started is made the manager's while the manager runs; any other boss is left alone.
+// channelRow is a boss dev channels poll made: its mark is its own session's, never attached.
+func channelRow() offerRow {
+	return offerRow{Session: "boss-vitay", ChannelBoss: "$4-1700", SessionID: "$4", Created: "1700", Attached: "0", Transcript: "/t.jsonl"}
+}
+
+// A boss a channel made is made the manager's while the manager runs; any other boss is left alone, and one a
+// client attached to, if only for a while, is the user's.
 func TestChannelBossAdoptedByLiveManager(t *testing.T) {
 	clk := control.Clock{Now: time.Now}
-	row := offerRow{Session: "boss-vitay", ChannelBoss: "1", Attached: "0", Transcript: "/t.jsonl"}
+	row := channelRow()
 	for _, tt := range []struct {
 		name  string
 		row   offerRow
@@ -104,6 +110,7 @@ func TestChannelBossAdoptedByLiveManager(t *testing.T) {
 		{"channel boss", row, true},
 		{"not a channel's", offerRow{Session: "boss-vitay", Attached: "0"}, false},
 		{"started by a session since", func() offerRow { r := row; r.StartedBy = "boss-x"; return r }(), false},
+		{"attached and detached since", func() offerRow { r := row; r.LastAttached = "1800"; return r }(), false},
 	} {
 		var sets [][]string
 		if err := channelBoss(channelFake(true, &sets), clk, tt.row, "idle", IdleLimit); err != nil {
@@ -118,30 +125,33 @@ func TestChannelBossAdoptedByLiveManager(t *testing.T) {
 	}
 }
 
-// With no manager, a channel's boss isn't closed before IdleLimit, while the user is attached, or when not idle.
+// With no manager, a channel's boss isn't closed before IdleLimit or when not idle; one a client is or ever was
+// attached to, or whose mark is another session's (a restored one), is the user's: its mark goes.
 func TestChannelBossNotClosedTooEarly(t *testing.T) {
 	clk := control.Clock{Now: time.Now}
-	base := offerRow{Session: "boss-vitay", ChannelBoss: "1", Attached: "0", Transcript: "/t.jsonl"}
-	attached := base
-	attached.Attached = "1"
+	base := channelRow()
+	with := func(edit func(r *offerRow)) offerRow { r := base; edit(&r); return r }
 	for _, tt := range []struct {
-		name string
-		row  offerRow
-		st   string
-		idle time.Duration
+		name   string
+		row    offerRow
+		st     string
+		idle   time.Duration
+		unmark bool
 	}{
-		{"rested too little", base, "idle", IdleLimit - time.Minute},
-		{"user attached", attached, "idle", IdleLimit},
-		{"waiting on a question", base, "waiting", IdleLimit},
+		{"rested too little", base, "idle", IdleLimit - time.Minute, false},
+		{"waiting on a question", base, "waiting", IdleLimit, false},
+		{"user attached", with(func(r *offerRow) { r.Attached, r.LastAttached = "1", "1800" }), "idle", IdleLimit, true},
+		{"attached and detached before the rest ended", with(func(r *offerRow) { r.LastAttached = "1800" }), "idle", IdleLimit, true},
+		{"another session's mark", with(func(r *offerRow) { r.SessionID = "$9" }), "idle", IdleLimit, true},
+		{"an older dev's mark", with(func(r *offerRow) { r.ChannelBoss = "1" }), "idle", IdleLimit, true},
 	} {
 		var sets [][]string
 		c := channelFake(false, &sets)
 		if err := channelBoss(c, clk, tt.row, tt.st, tt.idle); err != nil {
 			t.Errorf("%s: %v", tt.name, err)
 		}
-		// Attached: the user's now, no longer a channel's
 		unmarked := slices.EqualFunc(sets, [][]string{{"set-option", "-u", "-t", tmux.SessionTarget("boss-vitay"), control.OptChannelBoss}}, slices.Equal)
-		if want := tt.row.Attached == "1"; unmarked != want || !want && len(sets) != 0 {
+		if unmarked != tt.unmark || !tt.unmark && len(sets) != 0 {
 			t.Errorf("%s: set %v", tt.name, sets)
 		}
 	}

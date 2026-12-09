@@ -581,8 +581,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			if errors.Is(err, ErrSuperseded) {
 				return Fate{}, err
 			}
-			// An answer's sender tells the boss itself; a message sent again would come twice
-			return Fate{Queued: kept && (n.Kind == Message || n.Kind == Channel), Waits: keptForNext}, errors.Join(unread, err)
+			// An answer's sender tells the boss itself; a message sent again would come twice. One with a delivery ID
+			// isn't kept when the inbox can't be read: its sender tries again
+			return Fate{Queued: kept && n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel), Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if err := b.Box.update(func(s *state) error {
 		if check != nil {

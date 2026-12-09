@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -83,19 +84,23 @@ type StateFile struct {
 // ChannelState stores privacy-preserving poll state for a single (project, channel).
 // Only message IDs, counts, timestamps, and availability status codes are recorded.
 type ChannelState struct {
-	SeenIDs           map[string]time.Time `json:"seen_ids,omitempty"`
-	QueuedIDs         []string             `json:"queued_ids,omitempty"`
-	DailyDate         string               `json:"daily_date,omitempty"`
-	DailyCount        int                  `json:"daily_count,omitempty"`
-	DailyCapWarnedOn  string               `json:"daily_cap_warned_on,omitempty"`
-	QuotaWarnedOn     string               `json:"quota_warned_on,omitempty"`
-	DeliveryError     string               `json:"delivery_error,omitempty"`
-	LastCheckedAt     *time.Time           `json:"last_checked_at,omitempty"`
-	LastDeliveredAt   *time.Time           `json:"last_delivered_at,omitempty"`
-	LastStatus        string               `json:"last_status,omitempty"`
-	LastError         string               `json:"last_error,omitempty"`
-	WarnedStatus      string               `json:"warned_status,omitempty"`
-	ConsecutiveErrors int                  `json:"consecutive_errors,omitempty"`
+	SeenIDs map[string]time.Time `json:"seen_ids,omitempty"`
+	// Queued holds IDs waiting for a batch, by the approval (SHA256) they were found under: only the channel's current
+	// approval's are handed on, the others wait for theirs
+	Queued map[string][]string `json:"queued,omitempty"`
+	// Batches are the batches made for the boss: open until its inbox took one, kept until its file can go (Poller)
+	Batches           []*Batch   `json:"batches,omitempty"`
+	DailyDate         string     `json:"daily_date,omitempty"`
+	DailyCount        int        `json:"daily_count,omitempty"`
+	DailyCapWarnedOn  string     `json:"daily_cap_warned_on,omitempty"`
+	QuotaWarnedOn     string     `json:"quota_warned_on,omitempty"`
+	DeliveryError     string     `json:"delivery_error,omitempty"`
+	LastCheckedAt     *time.Time `json:"last_checked_at,omitempty"`
+	LastDeliveredAt   *time.Time `json:"last_delivered_at,omitempty"`
+	LastStatus        string     `json:"last_status,omitempty"`
+	LastError         string     `json:"last_error,omitempty"`
+	WarnedStatus      string     `json:"warned_status,omitempty"`
+	ConsecutiveErrors int        `json:"consecutive_errors,omitempty"`
 }
 
 // NewStateFile returns an empty, initialized StateFile.
@@ -160,45 +165,125 @@ func (cs *ChannelState) FilterUnseen(ids []string) []string {
 	return out
 }
 
-// PendingIDs returns the deduplicated union of previously queued unseen IDs and newly discovered unseen IDs,
-// preserving order without marking any ID as delivered yet.
-func (cs *ChannelState) PendingIDs(discovered []string) []string {
-	seenBatch := make(map[string]bool, len(cs.QueuedIDs)+len(discovered))
+// Batch is one hand-over of IDs to the project's boss, its ID the inbox's delivery ID: a retry sends the same batch.
+type Batch struct {
+	ID string `json:"id"`
+	// SHA256 is the approval its IDs were found under
+	SHA256 string    `json:"sha256"`
+	IDs    []string  `json:"ids"`
+	File   string    `json:"file"`
+	At     time.Time `json:"at"`
+	// Delivered is when the boss's inbox took it; Received when the boss got it (its note left the inbox)
+	Delivered *time.Time `json:"delivered_at,omitempty"`
+	Received  *time.Time `json:"received_at,omitempty"`
+}
+
+// OpenBatch is the batch made under approval sha its boss's inbox hasn't taken yet, nil for none.
+func (cs *ChannelState) OpenBatch(sha string) *Batch {
+	if cs == nil {
+		return nil
+	}
+	for _, b := range cs.Batches {
+		if b.SHA256 == sha && b.Delivered == nil {
+			return b
+		}
+	}
+	return nil
+}
+
+// inOpenBatch reports id in a batch not yet delivered, under any approval.
+func (cs *ChannelState) inOpenBatch(id string) bool {
+	return slices.ContainsFunc(cs.Batches, func(b *Batch) bool { return b.Delivered == nil && slices.Contains(b.IDs, id) })
+}
+
+// PendingIDs returns the deduplicated union of the IDs queued under approval sha and newly discovered unseen IDs
+// that are in no open batch, preserving order without marking any ID as delivered yet.
+func (cs *ChannelState) PendingIDs(sha string, discovered []string) []string {
+	var queued []string
+	if cs != nil {
+		queued = cs.Queued[sha]
+	}
+	seenBatch := make(map[string]bool, len(queued)+len(discovered))
 	var out []string
-	add := func(id string) {
+	for _, id := range slices.Concat(queued, discovered) {
 		id = strings.TrimSpace(id)
-		if id == "" || seenBatch[id] || cs.IsSeen(id) {
-			return
+		if id == "" || seenBatch[id] || cs.IsSeen(id) || cs != nil && cs.inOpenBatch(id) {
+			continue
 		}
 		seenBatch[id] = true
 		out = append(out, id)
 	}
-	for _, id := range cs.QueuedIDs {
-		add(id)
-	}
-	for _, id := range discovered {
-		add(id)
-	}
 	return out
 }
 
-// Queue appends any unseen, not-yet-queued IDs to QueuedIDs and returns the newly added IDs.
-func (cs *ChannelState) Queue(ids []string) []string {
-	existing := make(map[string]bool, len(cs.QueuedIDs))
-	for _, id := range cs.QueuedIDs {
-		existing[id] = true
-	}
+// Queue queues ids found under approval sha (unseen, in no open batch), moving one queued under another approval to
+// sha's, and returns the newly added IDs.
+func (cs *ChannelState) Queue(sha string, ids []string) []string {
 	var added []string
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
-		if id == "" || existing[id] || cs.IsSeen(id) {
+		if id == "" || cs.IsSeen(id) || cs.inOpenBatch(id) || slices.Contains(cs.Queued[sha], id) {
 			continue
 		}
-		existing[id] = true
-		cs.QueuedIDs = append(cs.QueuedIDs, id)
+		cs.unqueue(id)
+		if cs.Queued == nil {
+			cs.Queued = make(map[string][]string)
+		}
+		cs.Queued[sha] = append(cs.Queued[sha], id)
 		added = append(added, id)
 	}
 	return added
+}
+
+// unqueue removes id from every approval's queue.
+func (cs *ChannelState) unqueue(id string) {
+	for sha, q := range cs.Queued {
+		if q = slices.DeleteFunc(q, func(x string) bool { return x == id }); len(q) == 0 {
+			delete(cs.Queued, sha)
+		} else {
+			cs.Queued[sha] = q
+		}
+	}
+}
+
+// StartBatch makes the IDs queued under approval sha batch id, kept in file, at now; nil when none are queued.
+func (cs *ChannelState) StartBatch(sha, id, file string, now time.Time) *Batch {
+	ids := cs.PendingIDs(sha, nil)
+	if len(ids) == 0 {
+		return nil
+	}
+	b := &Batch{ID: id, SHA256: sha, IDs: ids, File: file, At: now.UTC()}
+	cs.Batches = append(cs.Batches, b)
+	delete(cs.Queued, sha)
+	return b
+}
+
+// BatchDelivered records batch id taken by its boss's inbox at now, its IDs delivered (MarkDelivered).
+func (cs *ChannelState) BatchDelivered(id string, now time.Time) {
+	i := slices.IndexFunc(cs.Batches, func(b *Batch) bool { return b.ID == id })
+	if i < 0 || cs.Batches[i].Delivered != nil {
+		return
+	}
+	utc := now.UTC()
+	cs.Batches[i].Delivered = &utc
+	cs.MarkDelivered(cs.Batches[i].IDs, now)
+}
+
+// QueuedCount is how many IDs wait: queued under any approval or in an open batch.
+func (cs *ChannelState) QueuedCount() int {
+	if cs == nil {
+		return 0
+	}
+	n := 0
+	for _, q := range cs.Queued {
+		n += len(q)
+	}
+	for _, b := range cs.Batches {
+		if b.Delivered == nil {
+			n += len(b.IDs)
+		}
+	}
+	return n
 }
 
 // Due reports whether checkMinutes have elapsed since LastCheckedAt (or the channel was never checked).
@@ -238,10 +323,9 @@ func (cs *ChannelState) CanDeliverToday(now time.Time) bool {
 	return cs.DailyRemaining(now) > 0
 }
 
-// RecordDailyCapHit queues deferred message IDs when DailyLimit has been reached for today.
+// RecordDailyCapHit records DailyLimit reached for today, the IDs left queued.
 // Returns shouldWarn=true at most once per calendar day so the user gets a single warning.
-func (cs *ChannelState) RecordDailyCapHit(ids []string, now time.Time) (shouldWarn bool) {
-	cs.Queue(ids)
+func (cs *ChannelState) RecordDailyCapHit(now time.Time) (shouldWarn bool) {
 	today := dayKey(now)
 	if cs.DailyDate != today {
 		cs.DailyDate = today
@@ -255,7 +339,7 @@ func (cs *ChannelState) RecordDailyCapHit(ids []string, now time.Time) (shouldWa
 }
 
 // MarkDelivered records confirmed delivery of ids: promotes them into SeenIDs, removes them from
-// QueuedIDs, and increments today's DailyCount by 1 (one batch delivery). Seen IDs are kept durably
+// every queue, and increments today's DailyCount by 1 (one batch delivery). Seen IDs are kept durably
 // so drivers that rescan full mailboxes never requeue previously delivered messages.
 // Must only be called AFTER the recipient confirms delivery.
 func (cs *ChannelState) MarkDelivered(ids []string, now time.Time) {
@@ -272,18 +356,8 @@ func (cs *ChannelState) MarkDelivered(ids []string, now time.Time) {
 		cs.SeenIDs[id] = utc
 		delivered[id] = true
 	}
-	if len(delivered) > 0 && len(cs.QueuedIDs) > 0 {
-		kept := cs.QueuedIDs[:0]
-		for _, id := range cs.QueuedIDs {
-			if !delivered[id] {
-				kept = append(kept, id)
-			}
-		}
-		if len(kept) == 0 {
-			cs.QueuedIDs = nil
-		} else {
-			cs.QueuedIDs = kept
-		}
+	for id := range delivered {
+		cs.unqueue(id)
 	}
 
 	today := dayKey(now)

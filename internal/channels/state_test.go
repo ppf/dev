@@ -16,7 +16,7 @@ func TestChannelStateOnceOnlyAndDailyLimit(t *testing.T) {
 	day1 := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 
 	// Unseen IDs are pending until MarkDelivered is called.
-	if got := cs.PendingIDs([]string{"<m1@orlen.pl>", "<m1@orlen.pl>", "<m2@orlen.pl>"}); !reflect.DeepEqual(got, []string{"<m1@orlen.pl>", "<m2@orlen.pl>"}) {
+	if got := cs.PendingIDs("a", []string{"<m1@orlen.pl>", "<m1@orlen.pl>", "<m2@orlen.pl>"}); !reflect.DeepEqual(got, []string{"<m1@orlen.pl>", "<m2@orlen.pl>"}) {
 		t.Fatalf("PendingIDs = %v", got)
 	}
 	if cs.IsSeen("<m1@orlen.pl>") {
@@ -41,14 +41,16 @@ func TestChannelStateOnceOnlyAndDailyLimit(t *testing.T) {
 	}
 
 	// 7th and 8th messages hit daily cap: queued without loss, warning emitted ONCE per day.
-	if warn := cs.RecordDailyCapHit([]string{"<m7@orlen.pl>"}, day1.Add(time.Hour)); !warn {
+	cs.Queue("a", []string{"<m7@orlen.pl>"})
+	if warn := cs.RecordDailyCapHit(day1.Add(time.Hour)); !warn {
 		t.Fatal("first daily cap hit should emit warning")
 	}
-	if warn := cs.RecordDailyCapHit([]string{"<m7@orlen.pl>", "<m8@orlen.pl>"}, day1.Add(2*time.Hour)); warn {
+	cs.Queue("a", []string{"<m7@orlen.pl>", "<m8@orlen.pl>"})
+	if warn := cs.RecordDailyCapHit(day1.Add(2 * time.Hour)); warn {
 		t.Fatal("second daily cap hit same day should suppress warning")
 	}
-	if !reflect.DeepEqual(cs.QueuedIDs, []string{"<m7@orlen.pl>", "<m8@orlen.pl>"}) {
-		t.Fatalf("QueuedIDs = %v", cs.QueuedIDs)
+	if !reflect.DeepEqual(cs.Queued["a"], []string{"<m7@orlen.pl>", "<m8@orlen.pl>"}) {
+		t.Fatalf("Queued = %v", cs.Queued)
 	}
 
 	// Next day: daily limit resets, queued IDs drain together with newly discovered IDs.
@@ -56,14 +58,14 @@ func TestChannelStateOnceOnlyAndDailyLimit(t *testing.T) {
 	if !cs.CanDeliverToday(day2) || cs.DailyRemaining(day2) != DailyLimit {
 		t.Fatalf("day2 remaining = %d, want %d", cs.DailyRemaining(day2), DailyLimit)
 	}
-	batch := cs.PendingIDs([]string{"<m9@orlen.pl>"})
+	batch := cs.PendingIDs("a", []string{"<m9@orlen.pl>"})
 	wantBatch := []string{"<m7@orlen.pl>", "<m8@orlen.pl>", "<m9@orlen.pl>"}
 	if !reflect.DeepEqual(batch, wantBatch) {
 		t.Fatalf("day2 PendingIDs = %v, want %v", batch, wantBatch)
 	}
 	cs.MarkDelivered(batch, day2)
-	if len(cs.QueuedIDs) != 0 {
-		t.Fatalf("QueuedIDs not drained: %v", cs.QueuedIDs)
+	if cs.QueuedCount() != 0 {
+		t.Fatalf("queue not drained: %v", cs.Queued)
 	}
 	if cs.DailyUsed(day2) != 1 {
 		t.Fatalf("day2 DailyUsed = %d, want 1", cs.DailyUsed(day2))
@@ -101,7 +103,7 @@ func TestChannelStateDurableDedupNoPrematureEviction(t *testing.T) {
 		t.Fatalf("Load 5001 IDs: %v", err)
 	}
 	cs := loaded.Get("vitay", "orlen-mail")
-	if got := cs.PendingIDs(ids); len(got) != 0 {
+	if got := cs.PendingIDs("a", ids); len(got) != 0 {
 		t.Fatalf("requeued %d IDs immediately after 5001-ID batch delivery", len(got))
 	}
 	if got := cs.FilterUnseen(ids); len(got) != 0 {
@@ -111,7 +113,7 @@ func TestChannelStateDurableDedupNoPrematureEviction(t *testing.T) {
 	// A year later, previously delivered IDs are still retained until explicitly pruned.
 	t1 := t0.Add(365 * 24 * time.Hour)
 	cs.MarkDelivered([]string{"<newer@orlen.pl>"}, t1)
-	if !cs.IsSeen(ids[0]) || len(cs.PendingIDs([]string{ids[0]})) != 0 {
+	if !cs.IsSeen(ids[0]) || len(cs.PendingIDs("a", []string{ids[0]})) != 0 {
 		t.Fatal("older delivered ID was evicted and rediscovered")
 	}
 
