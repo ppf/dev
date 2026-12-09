@@ -1095,4 +1095,22 @@ func TestAgyWorktreeSettings(t *testing.T) {
 	if _, err := agyWorktreeSettings(badFile, wtDir, gitDirs); err == nil {
 		t.Errorf("malformed settings.json returned nil error, want error")
 	}
+
+	// Empty, whitespace-only, and null settings.json: fail closed rather than using defaults.
+	for _, tc := range []struct {
+		name    string
+		content string
+	}{
+		{"empty", ""},
+		{"whitespace", "  \n\t "},
+		{"null", "null"},
+	} {
+		f := filepath.Join(base, tc.name+".json")
+		if err := os.WriteFile(f, []byte(tc.content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := agyWorktreeSettings(f, wtDir, gitDirs); err == nil || got != nil {
+			t.Errorf("%s settings.json: got (%v, %v), want (nil, non-nil error)", tc.name, got, err)
+		}
+	}
 }

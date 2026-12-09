@@ -925,10 +925,13 @@ func agyWorktreeSettings(settingsPath, dir string, gitDirs []string) ([]string, 
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("agent: reading agy settings %s: %w", settingsPath, err)
 	}
-	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+	if err == nil {
 		var root map[string]any
 		if err := json.Unmarshal(raw, &root); err != nil {
 			return nil, fmt.Errorf("agent: parsing agy settings %s: %w", settingsPath, err)
+		}
+		if root == nil {
+			return nil, fmt.Errorf("agent: agy settings %s: root is not an object", settingsPath)
 		}
 		if p, ok := root["permissions"]; ok && p != nil {
 			pm, ok := p.(map[string]any)
