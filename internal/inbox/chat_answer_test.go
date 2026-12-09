@@ -926,26 +926,29 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	}); err != nil || rec != nil {
 		t.Fatalf("fresh terminal text after floor got (%+v, %v), want (nil, nil)", rec, err)
 	}
-	// Fresh genuine terminal screenshot 8 days later in conv-1 is NOT blocked by the expired web picture,
-	// while the OLD web screenshot (t0+2s) and a timestamp-less row STILL fail closed on the pruned picture floor!
-	if hasPic, err := sentPictureAt(sock, "conv-1", later.Add(time.Hour), -1); err != nil || hasPic {
-		t.Fatalf("sentPictureAt fresh terminal after pruning = (%v, %v), want (false, nil)", hasPic, err)
-	}
-	if hasPic, err := sentPictureAt(sock, "conv-1", t0.Add(2*time.Second), -1); err != nil || !hasPic {
-		t.Fatalf("sentPictureAt old web screenshot after pruning = (%v, %v), want (true, nil)", hasPic, err)
-	}
+	// Under #651/#652/#765 durable web-picture provenance, conv-1 stays tombstoned for pictures after pruning,
+	// while a clean conversation (conv-clean) is NOT affected by conv-1's expired web picture!
 	if hasPic, err := sentPicture(sock, "conv-1"); err != nil || !hasPic {
-		t.Fatalf("sentPicture without timestamp after pruning = (%v, %v), want (true, nil)", hasPic, err)
+		t.Fatalf("sentPicture(conv-1) after pruning expired web picture = (%v, %v), want (true, nil)", hasPic, err)
+	}
+	if hasPic, err := sentPicture(sock, "conv-clean"); err != nil || hasPic {
+		t.Fatalf("sentPicture(conv-clean) after conv-1 web picture = (%v, %v), want (false, nil)", hasPic, err)
+	}
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "terminal shot", CleanedText: "terminal shot", BaseUUID: "u-fresh-pic", MsgAt: later.Add(time.Hour), HasImage: true,
+	}); err == nil {
+		t.Fatal("ClaimPageUserSend allowed HasImage on web-picture tombstoned conv-1")
 	}
 	if rec, _, err := ClaimPageUserSend(sock, PageMatchInput{
-		ConversationID: "conv-1", RawText: "terminal shot", CleanedText: "terminal shot", BaseUUID: "u-fresh-pic", MsgAt: later.Add(time.Hour), HasImage: true,
+		ConversationID: "conv-clean", RawText: "terminal shot", CleanedText: "terminal shot", BaseUUID: "u-clean-pic", MsgAt: later.Add(time.Hour), HasImage: true,
 	}); err != nil || rec != nil {
-		t.Fatalf("fresh terminal image after expired web picture got (%+v, %v), want (nil, nil)", rec, err)
+		t.Fatalf("fresh terminal image in clean conv got (%+v, %v), want (nil, nil)", rec, err)
 	}
 
-	// Review-3 Finding 5: BEFORE any newer web send triggers pruning, an old unclaimed web record (>7d) MUST NOT
-	// reject identical fresh terminal text, and an old web picture record MUST NOT reject a fresh terminal screenshot
-	// (nor fail open for the old web screenshot once pruned).
+	// Review-3 Finding 5 + #651 durable picture provenance:
+	// BEFORE any newer web send triggers pruning, an old unclaimed web record (>7d) MUST NOT reject identical fresh
+	// plain-text terminal input, and an old web picture in conv-u MUST NOT block screenshots in clean conversations
+	// while conv-u itself remains fail-closed for pictures both before and after pruning.
 	sockUnpruned := "/tmp/test-unpruned-stale-sock"
 	if _, _, err := BeginUserSendWithDevice(sockUnpruned, "old-unclaimed", "conv-u", "#5 Merge", "page", dev, t0); err != nil {
 		t.Fatal(err)
@@ -972,7 +975,7 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	}); err != nil || rec != nil {
 		t.Fatalf("old unclaimed web send in conv-u blocked fresh terminal text in conv-other: rec=%+v err=%v", rec, err)
 	}
-	// 3. Fresh terminal screenshot BEFORE pruning PASSES LatestScreenshot (timestamp well after old web picture).
+	// 3. Fresh terminal screenshot in clean conversation conv-other PASSES LatestScreenshot, while conv-u stays refused.
 	picRow := func(conv string, at time.Time) string {
 		m := map[string]any{
 			"type": "user", "uuid": "u-shot", "sessionId": conv, "origin": map[string]string{"kind": "human"}, "promptSource": "typed",
@@ -987,10 +990,10 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 		b, _ := json.Marshal(m)
 		return string(b)
 	}
-	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-u", later.Add(time.Hour))), sockUnpruned, "conv-u"); err != nil || len(pics) != 1 {
-		t.Fatalf("fresh terminal screenshot before pruning failed: pics=%d err=%v", len(pics), err)
+	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-other", later.Add(time.Hour))), sockUnpruned, "conv-other"); err != nil || len(pics) != 1 {
+		t.Fatalf("fresh terminal screenshot in clean conv failed: pics=%d err=%v", len(pics), err)
 	}
-	// 4. Now trigger pruning via a newer web send; the OLD web screenshot (t0+5s) MUST STILL FAIL CLOSED via floor.Picture!
+	// 4. Now trigger pruning via a newer web send; conv-u's OLD web screenshot MUST STILL FAIL CLOSED!
 	if _, _, err := BeginUserSendWithDevice(sockUnpruned, "prune-trigger", "conv-z", "hello", "page", dev, later); err != nil {
 		t.Fatal(err)
 	}
@@ -1000,11 +1003,7 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	if _, _, err := LatestScreenshot(transcript(t, picRow("conv-u", time.Time{})), sockUnpruned, "conv-u"); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
 		t.Fatalf("timestamp-less screenshot after pruned web picture failed open: err=%v, want web composer refusal", err)
 	}
-	// 5. Fresh terminal screenshot AFTER pruning still PASSES.
-	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-u", later.Add(time.Hour))), sockUnpruned, "conv-u"); err != nil || len(pics) != 1 {
-		t.Fatalf("fresh terminal screenshot after pruning failed: pics=%d err=%v", len(pics), err)
-	}
-	// 6. Pruned text-only web send does NOT block a timestamp-less terminal screenshot in its conversation.
+	// 5. Pruned text-only web send does NOT block a timestamp-less terminal screenshot in its conversation.
 	sockTextOnly := "/tmp/test-text-only-floor-sock"
 	if _, _, err := BeginUserSendWithDevice(sockTextOnly, "text-old", "conv-t", "just words", "page", dev, t0); err != nil {
 		t.Fatal(err)
@@ -1015,23 +1014,23 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-t", time.Time{})), sockTextOnly, "conv-t"); err != nil || len(pics) != 1 {
 		t.Fatalf("pruned text-only web send wrongly blocked terminal screenshot: pics=%d err=%v", len(pics), err)
 	}
-	// 7. Review-4 Finding 3: a failed provenance-floor read (e.g. I/O or directory/permission error returning 0 bytes)
-	// MUST FAIL CLOSED for BOTH LatestScreenshot and ClaimPageUserSend (never treat read error as empty floor!).
-	fpUnpruned, err := userSendsFloorPath(sockUnpruned)
+	// 6. Review-4 Finding 3: a failed provenance-floor read (e.g. I/O or directory/permission error returning 0 bytes)
+	// MUST FAIL CLOSED for BOTH LatestScreenshot (on a clean conversation with no web-picture tombstone) and ClaimPageUserSend!
+	fpTextOnly, err := userSendsFloorPath(sockTextOnly)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(fpUnpruned); err != nil {
+	if err := os.Remove(fpTextOnly); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(fpUnpruned, 0o700); err != nil {
+	if err := os.MkdirAll(fpTextOnly, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LatestScreenshot(transcript(t, picRow("conv-u", t0.Add(5*time.Second))), sockUnpruned, "conv-u"); err == nil {
+	if _, _, err := LatestScreenshot(transcript(t, picRow("conv-t", t0.Add(5*time.Second))), sockTextOnly, "conv-t"); err == nil {
 		t.Fatal("LatestScreenshot failed open on unreadable floor file")
 	}
-	if _, _, err := ClaimPageUserSend(sockUnpruned, PageMatchInput{
-		ConversationID: "conv-u", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-err-floor", MsgAt: later.Add(time.Hour),
+	if _, _, err := ClaimPageUserSend(sockTextOnly, PageMatchInput{
+		ConversationID: "conv-t", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-err-floor", MsgAt: later.Add(time.Hour),
 	}); err == nil {
 		t.Fatal("ClaimPageUserSend failed open on unreadable floor file")
 	}

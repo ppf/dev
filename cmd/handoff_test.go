@@ -633,3 +633,158 @@ func TestGateHandOnAgyManagerRefusesTranscriptFlagsAllowsApproval(t *testing.T) 
 		t.Fatalf("--approval on agy manager = %+v, %v", g, err)
 	}
 }
+
+func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TMUX_PANE", "%1")
+	dir := t.TempDir()
+	sock := filepath.Join(dir, "tmux.sock")
+	transcript := filepath.Join(dir, "mgr.jsonl")
+	const convID = "conv-web-pic-765"
+	now := time.Now()
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", "manager", "1", "", sock), nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
+			return sock + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{session_id}-#{session_created}"):
+			return "$2-200\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{@agent_transcript}"):
+			return transcript + "\x1f" + convID + "\x1fclaude\x1fclaude\x1f\x1f\n", nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("manager", "1", "%1", dir, "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		default:
+			return "", nil
+		}
+	})
+
+	dev := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true}
+
+	// Pick #765: web message with uploaded picture + text ALWAYS keeps the approval card
+	// (refused by --go, --command, and --screenshot, even when Claude keeps path in text instead of image block).
+	const userWords = "Fix the button spacing in manager.css"
+	const delivered = userWords + "\n\n/Users/storm/.local/state/dev/screenshots/web-deadbeef-1.png"
+	if _, _, err := inbox.BeginUserSendFull(sock, "pic-with-text", convID, userWords, delivered, []string{"imgsha1"}, todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "pic-with-text", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	pathLine := `{"type":"user","uuid":"u-web-path","sessionId":"` + convID + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + strings.ReplaceAll(delivered, "\n", `\n`) + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(pathLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, userWords, "", "", "boss-dev", userWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--go on web picture+text err = %v, want picture refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", userWords, "", "boss-dev", userWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--command on web picture+text err = %v, want picture refusal", err)
+	}
+
+	// Picture-only web upload (Claude turns lone path into inline image block) refused by --screenshot too.
+	imgOnlyLine := `{"type":"user","uuid":"u-web-only","sessionId":"` + convID + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"[Image #1]"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg=="}}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(imgOnlyLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "context", true); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("--screenshot on web picture err = %v, want web composer refusal", err)
+	}
+
+	// Approval card (--approval <id>) still succeeds!
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appr, err := store.IssueApproval("boss-dev", userWords, 42, 1, todo.ViaPage, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", userWords, false); err != nil || g == nil || g.approvalID != appr.ID {
+		t.Fatalf("--approval on web picture = %+v, %v", g, err)
+	}
+
+	// Blocker 1 regression (review-441): after the 7-day retry-log prune (triggered by a later send
+	// that is then rejected for a draft), a path-form captioned web picture (HasImage=false in transcript)
+	// MUST STILL be refused by BOTH --go and --command and never fall through to terminal provenance!
+	const agedConv = "conv-web-pic-aged-765"
+	sockAged := filepath.Join(dir, "tmux-aged.sock")
+	agedTranscript := filepath.Join(dir, "mgr-aged.jsonl")
+	const agedWords = "Align the footer buttons"
+	const agedDelivered = agedWords + "\n\n/Users/storm/.local/state/dev/screenshots/web-0123456789abcdef0123456789abcdef-1.png"
+	eightDaysAgo := now.Add(-8 * 24 * time.Hour)
+	if _, _, err := inbox.BeginUserSendFull(sockAged, "aged-cap-pic", agedConv, agedWords, agedDelivered, []string{"agedsha"}, todo.ViaPage, dev, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sockAged, "aged-cap-pic", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger 7-day prune with a newer send that gets rolled back (refused for tmux draft).
+	if _, _, err := inbox.BeginUserSendWithDevice(sockAged, "later-refused", agedConv, "status?", todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sockAged, "later-refused", "", true); err != nil {
+		t.Fatal(err)
+	}
+	agedLine := `{"type":"user","uuid":"u-aged-path","sessionId":"` + agedConv + `","timestamp":"` + eightDaysAgo.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + strings.ReplaceAll(agedDelivered, "\n", `\n`) + `"}}` + "\n"
+	if err := os.WriteFile(agedTranscript, []byte(agedLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cAged := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", "manager", "1", "", sockAged), nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
+			return sockAged + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{session_id}-#{session_created}"):
+			return "$2-200\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{@agent_transcript}"):
+			return agedTranscript + "\x1f" + agedConv + "\x1fclaude\x1fclaude\x1f\x1f\n", nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("manager", "1", "%1", dir, "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		default:
+			return "", nil
+		}
+	})
+	if _, err := gateHandOnWithApproval(cAged, inbox.KindWork, agedWords, "", "", "boss-dev", agedWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--go on pruned path-form captioned web picture err = %v, want picture refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(cAged, inbox.KindWork, "", agedWords, "", "boss-dev", agedWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--command on pruned path-form captioned web picture err = %v, want picture refusal", err)
+	}
+	// A fresh genuine plain-text terminal command repeating the EXACT same caption words
+	// (no image, no path) still works as SourceTyped after the 7-day prune!
+	termLine := `{"type":"user","uuid":"u-fresh-term-repeat","sessionId":"` + agedConv + `","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + agedWords + `"}}` + "\n"
+	if err := os.WriteFile(agedTranscript, []byte(agedLine+termLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gTerm, err := gateHandOnWithApproval(cAged, inbox.KindWork, agedWords, "", "", "boss-dev", agedWords, false)
+	if err != nil || gTerm == nil || gTerm.h.Source != inbox.SourceTyped {
+		t.Fatalf("fresh terminal command repeating old picture caption = %+v, %v; want SourceTyped", gTerm, err)
+	}
+	_ = gTerm.done(false, now)
+
+	// A fresh authenticated text-only /manager page send repeating the EXACT same caption words
+	// (no image, no path) also works as SourcePage after the 7-day prune!
+	pageTranscript := agedLine + termLine
+	beforeOff := int64(len(pageTranscript))
+	devFresh := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true, BeforeOffset: &beforeOff}
+	if _, _, err := inbox.BeginUserSendWithDevice(sockAged, "fresh-text-repeat", agedConv, agedWords, todo.ViaPage, devFresh, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sockAged, "fresh-text-repeat", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	pageLine := `{"type":"user","uuid":"u-fresh-page-repeat","sessionId":"` + agedConv + `","timestamp":"` + now.Add(time.Minute+time.Second).UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + agedWords + `"}}` + "\n"
+	if err := os.WriteFile(agedTranscript, []byte(pageTranscript+pageLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gFreshPage, err := gateHandOnWithApproval(cAged, inbox.KindWork, agedWords, "", "", "boss-dev", agedWords, false)
+	if err != nil || gFreshPage == nil || gFreshPage.h.Source != inbox.SourcePage || gFreshPage.h.PageMsgID != "fresh-text-repeat" {
+		t.Fatalf("fresh text-only /manager send repeating old picture caption = %+v, %v; want SourcePage fresh-text-repeat", gFreshPage, err)
+	}
+	_ = gFreshPage.done(false, now.Add(time.Minute+time.Second))
+}

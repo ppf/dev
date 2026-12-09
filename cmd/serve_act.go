@@ -196,12 +196,13 @@ func refused(err error) error {
 
 var managerSendMu sync.Mutex
 
-// pageManagerSend dispatches an authenticated prompt from /manager directly to the running manager pane (never batched
-// into [dev boss inbox]), idempotently keyed by clientMsgID and rejecting if tmux has an unsent typed draft.
-// Explicit "/stop" or "/stop <id>" commands execute StopHandoff directly (m1910: plain "stop"/"anuluj"/"cofnij" in
-// ordinary sentences never trigger a stop).
-func pageManagerSend(clientMsgID, text string, device *openbot.Device) (serve.ManagerSendResult, error) {
-	return pageManagerSendWith(tmux.New(), control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, device)
+// pageManagerSend dispatches an authenticated prompt (with optional validated images) from /manager directly to the
+// running manager pane (never batched into [dev boss inbox]), idempotently keyed by clientMsgID and rejecting if tmux
+// has an unsent typed draft. Upload reading and image validation happen before acquiring managerSendMu.
+// Explicit "/stop" or "/stop <id>" commands (when no images are attached) execute StopHandoff directly (m1910: plain
+// "stop"/"anuluj"/"cofnij" in ordinary sentences never trigger a stop).
+func pageManagerSend(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
+	return pageManagerSendWith(tmux.New(), control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
 }
 
 func pageManagerSendWith(
@@ -210,48 +211,51 @@ func pageManagerSendWith(
 	resolveFn func(*tmux.Client, string) (control.Agent, error),
 	promptFn func(*tmux.Client, control.Clock, string, string) (bool, error),
 	clientMsgID, text string,
+	images []serve.ManagerImage,
 	device *openbot.Device,
 ) (serve.ManagerSendResult, error) {
 	managerSendMu.Lock()
 	defer managerSendMu.Unlock()
 
-	if stopID, isStop := inbox.ParseStopCommand(text); isStop {
-		socket, err := inbox.Socket(c)
-		if err != nil {
-			return serve.ManagerSendResult{}, err
-		}
-		res, err := inbox.StopHandoffWithRequestID(c, socket, clientMsgID, stopID, "/stop", clk.Now())
-		if err != nil {
-			if errors.Is(err, inbox.ErrStopDelivery) {
+	if len(images) == 0 {
+		if stopID, isStop := inbox.ParseStopCommand(text); isStop {
+			socket, err := inbox.Socket(c)
+			if err != nil {
 				return serve.ManagerSendResult{}, err
 			}
-			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
+			res, err := inbox.StopHandoffWithRequestID(c, socket, clientMsgID, stopID, "/stop", clk.Now())
+			if err != nil {
+				if errors.Is(err, inbox.ErrStopDelivery) {
+					return serve.ManagerSendResult{}, err
+				}
+				return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
+			}
+			state := "stopped"
+			if res.CancelState == inbox.CancelUnverified {
+				state = "stop_unverified"
+			}
+			return serve.ManagerSendResult{
+				ClientMsgID: clientMsgID,
+				State:       state,
+				CancelState: res.CancelState,
+				Via:         todo.ViaPage,
+				Message:     res.Message,
+			}, nil
 		}
-		state := "stopped"
-		if res.CancelState == inbox.CancelUnverified {
-			state = "stop_unverified"
+		if strings.EqualFold(strings.TrimSpace(text), "wracamy do kart") {
+			socket, err := inbox.Socket(c)
+			if err != nil {
+				return serve.ManagerSendResult{}, err
+			}
+			store, err := inbox.OpenHandoffs(socket)
+			if err != nil {
+				return serve.ManagerSendResult{}, err
+			}
+			if _, err := store.SetRequireCards(true, "manual (page)", "page", clk.Now()); err != nil {
+				return serve.ManagerSendResult{}, err
+			}
+			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: "policy_updated", Via: todo.ViaPage, Message: "Przywrócono obowiązkowe karty hand-on dla wszystkich zleceń."}, nil
 		}
-		return serve.ManagerSendResult{
-			ClientMsgID: clientMsgID,
-			State:       state,
-			CancelState: res.CancelState,
-			Via:         todo.ViaPage,
-			Message:     res.Message,
-		}, nil
-	}
-	if strings.EqualFold(strings.TrimSpace(text), "wracamy do kart") {
-		socket, err := inbox.Socket(c)
-		if err != nil {
-			return serve.ManagerSendResult{}, err
-		}
-		store, err := inbox.OpenHandoffs(socket)
-		if err != nil {
-			return serve.ManagerSendResult{}, err
-		}
-		if _, err := store.SetRequireCards(true, "manual (page)", "page", clk.Now()); err != nil {
-			return serve.ManagerSendResult{}, err
-		}
-		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: "policy_updated", Via: todo.ViaPage, Message: "Przywrócono obowiązkowe karty hand-on dla wszystkich zleceń."}, nil
 	}
 
 	a, err := resolveFn(c, sidebar.Manager)
@@ -284,7 +288,32 @@ func pageManagerSendWith(
 			pageDev.BeforeOffset = &zero
 		}
 	}
-	rec, created, err := inbox.BeginUserSendWithDevice(socket, clientMsgID, convID, text, todo.ViaPage, pageDev, clk.Now())
+
+	deliveredText := text
+	var imageHashes []string
+	var pics []inbox.Picture
+	if len(images) > 0 {
+		exts := make([]string, len(images))
+		imageHashes = make([]string, len(images))
+		pics = make([]inbox.Picture, len(images))
+		for i, img := range images {
+			exts[i] = img.Ext
+			imageHashes[i] = img.SHA256
+			pics[i] = inbox.NewPicture(img.Ext, img.Data)
+		}
+		targetPaths, perr := inbox.WebPicturePaths(clientMsgID, exts)
+		if perr != nil {
+			return serve.ManagerSendResult{}, perr
+		}
+		joinedPaths := strings.Join(targetPaths, "\n")
+		if strings.TrimSpace(text) == "" {
+			deliveredText = joinedPaths
+		} else {
+			deliveredText = text + "\n\n" + joinedPaths
+		}
+	}
+
+	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, deliveredText, imageHashes, todo.ViaPage, pageDev, clk.Now())
 	if err != nil {
 		if errors.Is(err, inbox.ErrUserSendConflict) {
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
@@ -321,12 +350,26 @@ func pageManagerSendWith(
 		}
 	}
 
-	queued, err := promptFn(c, clk, a.Pane, text)
+	var savedPics *inbox.SavedWebPictures
+	if len(pics) > 0 {
+		savedPics, err = inbox.SaveWebPictures(clientMsgID, pics, clk.Now())
+		if err != nil {
+			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
+			return serve.ManagerSendResult{}, err
+		}
+		defer savedPics.Keep()
+	}
+
+	queued, err := promptFn(c, clk, a.Pane, deliveredText)
 	if err != nil {
 		if control.NotSent(err) {
+			if savedPics != nil {
+				savedPics.Remove()
+			}
 			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 		}
+		// Uncertain delivery (paste succeeded, Enter/ack failed): keep savedPics on disk because Claude may have them.
 		_ = inbox.FinishUserSend(socket, clientMsgID, inbox.UserSendUncertain, false)
 		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
 	}

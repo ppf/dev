@@ -879,6 +879,7 @@ func TestPromptAskRules(t *testing.T) {
 			"--kind work --command '<their words, quoted>'",
 			"Three user sources count: terminal typed/queued messages (including mid-turn), authenticated /manager web page messages (via page, paired device with manager scope, exact text, non-picture), and an accepted Claude Code suggestion (suggestion_accepted) ONLY when it directly accepts your concrete proposal in your immediately preceding reply (dev checks placement, you judge concreteness).",
 			"Hard exclusions enforced by dev in code:",
+			"any /manager message carrying a picture with or without text per #652/#765 which always stays on a hand-on approval card",
 			"Semantic exclusions judged and enforced by you (ALWAYS keep on a hand-on card):",
 			"Stop safety: stopping a misunderstood handoff uses only explicit /stop, /stop <id>, dev agent stop [id], or the /manager \"Zatrzymaj\" button",
 			"refused without an approval, --go, --command or --screenshot", "(not a pick, an answer, a dev command or a plain command)",
