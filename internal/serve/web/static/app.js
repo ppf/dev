@@ -113,17 +113,19 @@ function find(boss, id) {
   return it ? { list: l, it } : null;
 }
 
-// findDone is boss's finished item id ticked at at (unix seconds), or for at 0 its newest: ids restart, and an item
-// ticked moments ago has no time yet.
-function findDone(boss, id, at) {
+// findDone is boss's finished item id ticked at at (unix seconds), narrowed by stable key when present,
+// or for at 0 its newest: ids restart, and an item ticked moments ago has no time yet.
+function findDone(boss, id, at, batchKey = '') {
   const l = (state.board?.lists || []).find(l => l.boss === boss);
   const xs = [...(l?.items || []).filter(it => it.done), ...(l?.finished || [])].filter(it => it.id === id);
-  const it = at ? xs.find(it => it.done_at === at) : xs[0];
+  const it = batchKey
+    ? xs.find(it => it.key === batchKey && (!at || it.done_at === at))
+    : (at ? xs.find(it => it.done_at === at) : xs[0]);
   return it ? { list: l, it, done: true } : null;
 }
 
-// doneHash is a finished item's sheet
-const doneHash = (boss, it) => '#/done/' + encodeURIComponent(boss) + '/' + it.id + (it.done_at ? '/' + it.done_at : '');
+// doneHash is a finished item's sheet; keyed batch items include their stable key so identical (id, done_at) never collide.
+const doneHash = (boss, it) => '#/done/' + encodeURIComponent(boss) + '/' + it.id + (it.done_at ? '/' + it.done_at : (it.key ? '/0' : '')) + (it.key ? '/' + encodeURIComponent(it.key) : '');
 
 // call returns the answer's status, ETag and JSON body (null when it isn't JSON), the body read within the timeout;
 // it throws when the Mac doesn't answer in time.
@@ -794,17 +796,11 @@ function whoRows(x) {
 // linkRow is a facts row for an item's link: a web one opens in a new tab
 const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
 
-// itemRef links to open or finished item on list (matched by stable key when given so reused numbers never mislink), else plain "#id".
-function itemRef(list, id, refKey = '') {
-  const open = refKey
-    ? (list.items || []).find(t => t.key === refKey && !t.done)
-    : (list.items || []).find(t => t.id === id && !t.done);
-  if (open) return el('a', { href: itemHash(list.boss, open.id) }, '#' + open.id);
-  const fin = refKey
-    ? (list.finished || []).find(t => t.key === refKey)
-    : (list.finished || []).find(t => t.id === id);
-  if (fin) return el('a', { href: doneHash(list.boss, fin) }, '#' + fin.id);
-  return '#' + id;
+// itemRef links to the resolved open or finished batch item on list, else plain "#id".
+function itemRef(list, id, refKey = '', child = null, childDone = false, isUpdate = false) {
+  const target = resolveBatch(list, id, refKey, child, childDone, isUpdate);
+  if (!target) return '#' + id;
+  return el('a', { href: target.done ? doneHash(list.boss, target.it) : itemHash(list.boss, target.it.id) }, '#' + target.it.id);
 }
 
 // topicsBlock lists the topics created or updated from batch item it.
@@ -833,10 +829,10 @@ function facts(x, live = false, session = false) {
   if (it.check && it.check.kind !== 'boss closed' && !session) rows.push(['Check', it.check.kind + (it.check.pr ? ' · PR #' + it.check.pr : '')]);
   if (it.now && !live) rows.push(['Now', it.now]);
   if (waitsOn(list, it)) rows.push(['Waits on', '#' + it.waits_on.id]);
-  if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key)]);
+  if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key, it, false, false)]);
   if (it.updated_from) {
     const updAt = it.updated_at || it.added;
-    rows.push(['Updated', [updAt ? when(updAt) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key),
+    rows.push(['Updated', [updAt ? when(updAt) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key, it, false, true),
       it.created && updAt > it.created ? ' (was added ' + when(it.created) + ')' : '']]);
   } else if (it.created && it.added > it.created) {
     rows.push(['Updated', when(it.added)]);
@@ -987,8 +983,8 @@ const overrulable = ({ list, it }) => !!it.decided?.over?.length && !list.closed
 
 // doneSheet is finished item id of boss's list ticked at at (0: its newest), read-only; Reopen only for the user's own,
 // Overrule's options in its place on an ask decided for them.
-function doneSheet(boss, id, at) {
-  const x = findDone(boss, id, at);
+function doneSheet(boss, id, at, batchKey = '') {
+  const x = findDone(boss, id, at, batchKey);
   const close = el('button', { class: 'close', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, '×');
   if (!x) {
     state.shown = null;
@@ -1034,8 +1030,8 @@ function doneSheet(boss, id, at) {
   const rows = [];
   if (ticked) rows.push(['Ticked', ticked]);
   if (whoOf(x) !== ME) rows.push(['Was on', whoOf(x)]);
-  if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key)]);
-  if (it.updated_from) rows.push(['Updated', [it.updated_at ? when(it.updated_at) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key)]]);
+  if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key, it, true, false)]);
+  if (it.updated_from) rows.push(['Updated', [it.updated_at ? when(it.updated_at) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key, it, true, true)]]);
   rows.push(['List', list.boss + (list.closed ? ' (closed)' : '')]);
   if (it.link) rows.push(linkRow(it.link));
   out.push(el('dl', { class: 'facts' }, rows.map(([k, v]) => el('div', null, el('dt', null, k), el('dd', null, v)))),
@@ -1043,8 +1039,8 @@ function doneSheet(boss, id, at) {
   return out;
 }
 
-function item(boss, id, at) {
-  if (at !== undefined) return doneSheet(boss, id, at);
+function item(boss, id, at, batchKey = '') {
+  if (at !== undefined) return doneSheet(boss, id, at, batchKey);
   const x = find(boss, id);
   const close = el('button', { class: 'close', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, '×');
   if (!x) {
@@ -1118,11 +1114,13 @@ function route() {
       return { name: 'item', boss: decodeURIComponent(m[1]), id: Number(m[2]) };
     } catch {}
   }
-  // A finished item: at is when it was ticked, 0 for one ticked moments ago
-  const d = location.hash.match(/^#\/done\/([^/]+)\/(\d+)(?:\/(\d+))?$/);
+  // A finished item: at is when it was ticked, 0 for one ticked moments ago, optional stable key for keyed batches
+  const d = location.hash.match(/^#\/done\/([^/]+)\/(\d+)(?:\/(\d+)(?:\/([^/]+))?)?$/);
   if (d) {
     try {
-      return { name: 'item', boss: decodeURIComponent(d[1]), id: Number(d[2]), at: Number(d[3] || 0) };
+      const r = { name: 'item', boss: decodeURIComponent(d[1]), id: Number(d[2]), at: Number(d[3] || 0) };
+      if (d[4]) r.key = decodeURIComponent(d[4]);
+      return r;
     } catch {}
   }
   if (location.hash === '#/pair') return { name: 'pair' };
@@ -1133,7 +1131,7 @@ function route() {
 function sheet(r) {
   const s = document.getElementById('sheet'), on = r.name === 'item' && !!state.board;
   // Redraw only when what it shows changed, so a poll keeps a pick, typed words and focus.
-  const x = on && (r.at === undefined ? find(r.boss, r.id) : findDone(r.boss, r.id, r.at));
+  const x = on && (r.at === undefined ? find(r.boss, r.id) : findDone(r.boss, r.id, r.at, r.key));
   const k = on && (r.at === undefined ? key : doneKey)(r.boss, r.id);
   // An item waiting on an ask redraws with the ask: its form edits the ask's pick
   const ask = x && !x.done && x.it.waits_on ? find(r.boss, x.it.waits_on.id) : null;
@@ -1143,7 +1141,7 @@ function sheet(r) {
   if (on && sig !== state.sheetSig) {
     if (location.hash !== state.opener) s.scrollTop = 0; // another item's sheet starts at its top
     state.opener = location.hash;
-    s.replaceChildren(...item(r.boss, r.id, r.at));
+    s.replaceChildren(...item(r.boss, r.id, r.at, r.key));
     state.sheetProgStale = stale;
   } else if (on && stale !== null && stale !== state.sheetProgStale) {
     // Refresh only the live progress block on expiry so any typed answer or focus in the sheet stays intact

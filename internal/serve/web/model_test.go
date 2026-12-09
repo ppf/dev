@@ -332,5 +332,20 @@ const list = {
 say('topicsOf new batch ignores old reused-id topic', topicsOf(list, list.items[0]).map(x => [x.it.id, x.done, x.updated]), [[731, false, false], [723, false, true]]);
 say('topicsOf old finished batch gets only old topic', topicsOf(list, list.finished[0]).map(x => [x.it.id, x.done, x.updated]), [[732, true, false]]);
 say('topicsOf keyless new batch with reused id gets none of keyed old topics', topicsOf(list, { id: 727, text: 'Brand new' }), []);
+
+// Legacy number-only provenance (no keys) with reused item number #1
+const legacy = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 1, text: 'New unkeyed #1' },
+  ],
+  finished: [
+    { id: 1, text: 'Old unkeyed batch #1', done_at: t - 100 },
+    { id: 2, text: 'Old unkeyed topic', from: 1, done_at: t - 90 },
+  ],
+};
+say('legacy new unkeyed #1 does not list old finished topic', topicsOf(legacy, legacy.items[0]), []);
+say('legacy old finished batch #1 lists old finished topic', topicsOf(legacy, legacy.finished[0]).map(x => x.it.id), [2]);
+say('legacy old finished topic resolves From to old finished batch, not new #1', resolveBatch(legacy, 1, '', legacy.finished[1], true, false)?.it.text, 'Old unkeyed batch #1');
 `)
 }

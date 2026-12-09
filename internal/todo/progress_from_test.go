@@ -334,3 +334,71 @@ func TestDoingStructuredNowFlag(t *testing.T) {
 		t.Errorf("explicit --now doing Progress() = %+v", p)
 	}
 }
+
+// Empty-destination takeover must not leave two finished keyed batches colliding on the same ID and tick second.
+func TestTakeOverEmptyDestSameIDAndTickSecond(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dst := deskStore(t, "local_dstempty")
+	src := deskStore(t, "local_srcfull1")
+	t0 := time.Unix(1700000000, 0)
+	tTick := t0.Add(time.Second)
+	tLater := t0.Add(time.Minute)
+
+	// Destination has a finished keyed batch #1 (and finished topic #2), then becomes empty (0 open items, 0 notes)
+	if _, err := dst.Add(Item{Text: "Dst batch", On: Boss}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dst.Add(Item{Text: "Dst topic", Details: "d", From: 1}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := dst.Done([]int{1, 2}, tTick); err != nil {
+		t.Fatal(err)
+	}
+
+	// Source has a distinct finished keyed batch #1 ticked at the EXACT SAME second tTick, plus open topic #2 from it
+	if _, err := src.Add(Item{Text: "Src batch", On: Boss}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Add(Item{Text: "Src open topic", Details: "d", From: 1}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Done([]int{1}, tTick); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger pruning of src's ticked batch #1 into src's done file (while src topic #2 stays open)
+	if _, err := src.Add(Item{Text: "Src extra", On: Boss}, tLater); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := dst.TakeOver(src, tLater.Add(time.Second)); err != nil {
+		t.Fatalf("empty-dest TakeOver: %v", err)
+	}
+	l, err := dst.Read(tLater.Add(2 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dstBatch, srcBatch Finished
+	for _, f := range l.Finished {
+		switch f.Text {
+		case "Dst batch":
+			dstBatch = f
+		case "Src batch":
+			srcBatch = f
+		}
+	}
+	var srcTopic Shown
+	for _, it := range l.Items {
+		if it.Text == "Src open topic" {
+			srcTopic = it
+		}
+	}
+	if dstBatch.Key == "" || srcBatch.Key == "" || dstBatch.Key == srcBatch.Key {
+		t.Fatalf("want distinct batch keys: dst=%+v src=%+v", dstBatch, srcBatch)
+	}
+	if dstBatch.ID == srcBatch.ID {
+		t.Errorf("empty-dest takeover left both finished batches with ID %d", dstBatch.ID)
+	}
+	if srcTopic.From != srcBatch.ID || srcTopic.FromKey != srcBatch.Key {
+		t.Errorf("moved topic = from %d (%s), want src batch %d (%s)", srcTopic.From, srcTopic.FromKey, srcBatch.ID, srcBatch.Key)
+	}
+}

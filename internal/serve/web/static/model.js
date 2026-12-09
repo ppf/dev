@@ -271,25 +271,56 @@ function progressOf(it, now = Date.now()) {
   };
 }
 
-// topicsOf returns open and finished items on list linked to batch item (item object or legacy numeric id)
-// via from/from_key or updated_from/updated_from_key. When keys are present, matching uses the stable batch key
-// so reused item numbers never attach topics to the wrong batch.
+// resolveBatch resolves a topic's batch reference (refId, refKey) on list to {it, done} or null.
+// Keyed references match strictly by key. Legacy number-only references never bind to a keyed batch
+// or to a newer open batch whose number was reused after the referenced batch finished.
+function resolveBatch(list, refId, refKey, child = null, childDone = false, isUpdate = false) {
+  if (!refId && !refKey) return null;
+  const openItems = (list?.items || []).filter(t => !t.done);
+  const doneItems = [...(list?.items || []).filter(t => t.done), ...(list?.finished || [])];
+  if (refKey) {
+    const open = openItems.find(t => t !== child && t.key === refKey);
+    if (open) return { it: open, done: false };
+    const fin = doneItems.find(t => t !== child && t.key === refKey);
+    return fin ? { it: fin, done: true } : null;
+  }
+  const open = openItems.find(t => t !== child && t.id === refId && !t.key);
+  const fins = doneItems.filter(t => t !== child && t.id === refId && !t.key);
+  const childTime = child ? (isUpdate ? (child.updated_at || child.added || child.done_at || 0) : (child.created || child.added || child.done_at || 0)) : 0;
+  const childEnd = child?.done_at || 0;
+  const openBirth = open ? (open.created || open.added || 0) : 0;
+  const openValid = !!open &&
+    !(openBirth > 0 && childTime > 0 && openBirth > childTime) &&
+    !(openBirth > 0 && childEnd > 0 && openBirth > childEnd) &&
+    !(childDone && fins.length > 0 && openBirth === 0);
+  if (childDone) {
+    if (openValid && (fins.length === 0 || (openBirth > 0 && childTime >= openBirth))) return { it: open, done: false };
+    if (fins.length > 0) return { it: fins[0], done: true };
+    if (openValid) return { it: open, done: false };
+    return null;
+  }
+  if (openValid) return { it: open, done: false };
+  if (fins.length > 0) return { it: fins[0], done: true };
+  return null;
+}
+
+// topicsOf returns open and finished items on list linked to batch item via from/updated_from.
 function topicsOf(list, batch) {
-  const id = typeof batch === 'object' && batch !== null ? batch.id : batch;
-  const key = typeof batch === 'object' && batch !== null ? (batch.key || '') : '';
-  const matchFrom = t => t.from_key ? (!!key && t.from_key === key) : (!key && t.from === id);
-  const matchUpd = t => t.updated_from_key ? (!!key && t.updated_from_key === key) : (!key && t.updated_from === id);
+  const target = typeof batch === 'object' && batch !== null
+    ? batch
+    : (list?.items || []).find(t => !t.done && t.id === batch) || (list?.finished || []).find(t => t.id === batch);
+  if (!target) return [];
   const out = [];
   for (const it of list?.items || []) {
-    if (it === batch || it.done) continue;
-    if (!key && it.id === id) continue;
-    const f = matchFrom(it), u = matchUpd(it);
+    if (it === target || it.done) continue;
+    const f = !!it.from && resolveBatch(list, it.from, it.from_key || '', it, false, false)?.it === target;
+    const u = !!it.updated_from && resolveBatch(list, it.updated_from, it.updated_from_key || '', it, false, true)?.it === target;
     if (f || u) out.push({ it, done: false, updated: u });
   }
   for (const it of list?.finished || []) {
-    if (it === batch) continue;
-    if (!key && it.id === id) continue;
-    const f = matchFrom(it), u = matchUpd(it);
+    if (it === target) continue;
+    const f = !!it.from && resolveBatch(list, it.from, it.from_key || '', it, true, false)?.it === target;
+    const u = !!it.updated_from && resolveBatch(list, it.updated_from, it.updated_from_key || '', it, true, true)?.it === target;
     if (f || u) out.push({ it, done: true, updated: u });
   }
   return out;

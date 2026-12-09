@@ -511,11 +511,73 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	if err := s.writeChecks(facts); err != nil {
 		return err
 	}
-	// Its ticked items, both lists' finished ones: kept beside s
-	if err := s.copyDone(from, slices.Concat(dst.dropped, dst.Items), now); err != nil {
+	srcDone, err := from.readDone(true)
+	if err != nil {
+		return err
+	}
+	dstDone, err := s.readDone(false)
+	if err != nil {
 		return err
 	}
 	moved := src
+	moved.Items = slices.Clone(src.Items)
+	// Avoid two finished keyed batches colliding on the same ID (or tick second) in dst's done file.
+	dstUsed := map[int]bool{}
+	usedIDs := map[int]bool{}
+	next := max(moved.Next, 1)
+	for _, it := range slices.Concat(dstDone, dst.dropped, dst.Items) {
+		dstUsed[it.ID] = true
+		usedIDs[it.ID] = true
+		next = max(next, it.ID+1)
+	}
+	for _, it := range moved.Items {
+		usedIDs[it.ID] = true
+		next = max(next, it.ID+1)
+	}
+	remapped := map[string]int{}
+	for i := range moved.Items {
+		if moved.Items[i].Done != 0 && moved.Items[i].Key != "" && dstUsed[moved.Items[i].ID] {
+			for usedIDs[next] {
+				next++
+			}
+			moved.Items[i].ID = next
+			usedIDs[next] = true
+			remapped[moved.Items[i].Key] = next
+			next++
+		}
+	}
+	for i := range srcDone {
+		if srcDone[i].Key != "" && usedIDs[srcDone[i].ID] {
+			for usedIDs[next] {
+				next++
+			}
+			srcDone[i].ID = next
+			usedIDs[next] = true
+			remapped[srcDone[i].Key] = next
+			next++
+		} else if srcDone[i].Key != "" {
+			usedIDs[srcDone[i].ID] = true
+		}
+	}
+	if len(remapped) > 0 {
+		moved.Next = max(moved.Next, next)
+		remap := func(items []Item) {
+			for i := range items {
+				if nid, ok := remapped[items[i].FromKey]; ok {
+					items[i].From = nid
+				}
+				if nid, ok := remapped[items[i].UpdatedFromKey]; ok {
+					items[i].UpdatedFrom = nid
+				}
+			}
+		}
+		remap(moved.Items)
+		remap(srcDone)
+	}
+	// Its ticked items, both lists' finished ones: kept beside s
+	if err := s.keepDone(slices.Concat(dst.dropped, dst.Items, srcDone), now); err != nil {
+		return err
+	}
 	moved.Boss, moved.Updated = s.boss, now.Unix()
 	moved.takenStamp = takenStamp{TakenFrom: from.key(), TakenAt: now.Unix()}
 	moved.Ticked = slices.Concat(dst.Ticked, src.Ticked)

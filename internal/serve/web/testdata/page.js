@@ -804,15 +804,54 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const newTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
   check('new batch sheet lists only new topic: ' + newTopicsTxt, newTopicsTxt.includes('New topic') && !newTopicsTxt.includes('Old topic'));
   // Old finished batch #1 sheet shows ONLY Old topic, not New topic
-  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 120);
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 120) + '/k-old';
   run('state.sheetSig = ""; sheet(route())');
   const oldTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
   check('old finished batch sheet lists only old topic: ' + oldTopicsTxt, oldTopicsTxt.includes('Old topic') && !oldTopicsTxt.includes('New topic'));
-  // Old finished topic #2 From link points to finished old batch #/done/boss-a/1/<done_at>, NOT open #/item/boss-a/1
+  // Old finished topic #2 From link points to finished old batch #/done/boss-a/1/<done_at>/k-old, NOT open #/item/boss-a/1
   ctx.location.hash = '#/done/boss-a/2/' + (tNow - 100);
   run('state.sheetSig = ""; sheet(route())');
   const fromLink = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0];
-  check('old topic From link points to finished old batch: ' + fromLink?.attrs?.href, fromLink?.attrs?.href === '#/done/boss-a/1/' + (tNow - 120));
+  check('old topic From link points to finished old batch with key: ' + fromLink?.attrs?.href, fromLink?.attrs?.href === '#/done/boss-a/1/' + (tNow - 120) + '/k-old');
+
+  // Two finished batches with identical (id, done_at) and distinct keys resolve to the exact batch via key in Done URL
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a',
+    items: [
+      { id: 2, text: 'Moved topic', status: 'yours', column: 'todo', assignee: { kind: 'you' }, from: 1, from_key: 'k-src' },
+    ],
+    finished: [
+      { id: 1, key: 'k-dst', text: 'Destination batch', done_at: ${tNow - 50}, assignee: { kind: 'you' } },
+      { id: 1, key: 'k-src', text: 'Source batch', done_at: ${tNow - 50}, assignee: { kind: 'you' } },
+    ]
+  }] }; state.filter = { project: '', who: [], needs: false }`);
+  ctx.location.hash = '#/item/boss-a/2';
+  run('state.sheetSig = ""; sheet(route())');
+  const movedFromHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
+  check('moved topic From link carries k-src: ' + movedFromHref, movedFromHref === '#/done/boss-a/1/' + (tNow - 50) + '/k-src');
+  ctx.location.hash = movedFromHref;
+  run('state.sheetSig = ""; sheet(route())');
+  check('following moved topic From link opens Source batch, not Destination batch: ' + textOf(els.sheet), textOf(els.sheet).includes('Source batch') && !textOf(els.sheet).includes('Destination batch'));
+
+  // Legacy number-only provenance (no keys) on reused ID #1: new unkeyed #1 does not inherit old topic, and old topic From links to finished old #1
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a',
+    items: [
+      { id: 1, text: 'New unkeyed batch', status: 'yours', column: 'todo', assignee: { kind: 'you' } },
+    ],
+    finished: [
+      { id: 1, text: 'Old unkeyed batch', done_at: ${tNow - 200}, assignee: { kind: 'you' } },
+      { id: 2, text: 'Old unkeyed topic', done_at: ${tNow - 190}, assignee: { kind: 'you' }, from: 1 },
+    ]
+  }] }; state.filter = { project: '', who: [], needs: false }`);
+  ctx.location.hash = '#/item/boss-a/1';
+  run('state.sheetSig = ""; sheet(route())');
+  check('legacy new unkeyed #1 sheet has no topics-box', walk(els.sheet, c => c.className === 'topics-box').length === 0);
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 200);
+  run('state.sheetSig = ""; sheet(route())');
+  check('legacy finished batch #1 sheet lists Old unkeyed topic', textOf(walk(els.sheet, c => c.className === 'topics-box')[0]).includes('Old unkeyed topic'));
+  ctx.location.hash = '#/done/boss-a/2/' + (tNow - 190);
+  run('state.sheetSig = ""; sheet(route())');
+  const legacyFromHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
+  check('legacy finished topic From link points to finished old batch: ' + legacyFromHref, legacyFromHref === '#/done/boss-a/1/' + (tNow - 200));
   ctx.location.hash = '#/';
   run('sheet(route())');
 
