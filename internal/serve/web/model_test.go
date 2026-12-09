@@ -305,3 +305,128 @@ for (const c of `+string(cases)+`) {
 }
 if (JSON.stringify(SECTION_LABELS) !== '`+string(labels)+`') console.log('SECTION_LABELS: ' + JSON.stringify(SECTION_LABELS) + ', want todo.SectionLabels');`)
 }
+
+func TestProgressAndTopics(t *testing.T) {
+	runModel(t, `
+const now = 1700001000 * 1000, t = 1700001000;
+const say = (name, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) console.log(name + ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); };
+say('no progress', progressOf({ id: 1 }, now), null);
+const fresh = progressOf({ id: 1, now: 'Edit a.md', progress: { done: ['a'], now: 'drafting', next: ['b'], count: '4 filed', of: [4, 12], at: t - 300 } }, now);
+say('fresh pct/now/stale', [fresh.pct, fresh.now, fresh.stale, fresh.count], [33, 'drafting', false, '4 filed']);
+const stale = progressOf({ id: 1, now: 'Edit a.md', progress: { now: 'old', of: [4, 12], at: t - 900 } }, now);
+say('stale fallback', [stale.pct, stale.now, stale.stale], [33, 'Edit a.md', true]);
+
+const list = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 727, key: 'k-new', text: 'New Batch' },
+    { id: 731, text: 'Firewall', from: 727, from_key: 'k-new' },
+    { id: 723, text: 'Invoice', updated_from: 727, updated_from_key: 'k-new' },
+    { id: 735, text: 'Other' },
+  ],
+  finished: [
+    { id: 727, key: 'k-old', text: 'Old Batch', done_at: t - 20 },
+    { id: 732, text: 'Old VPN', from: 727, from_key: 'k-old', done_at: t - 10 },
+  ],
+};
+say('topicsOf new batch ignores old reused-id topic', topicsOf(list, list.items[0]).map(x => [x.it.id, x.done, x.updated]), [[731, false, false], [723, false, true]]);
+say('topicsOf old finished batch gets only old topic', topicsOf(list, list.finished[0]).map(x => [x.it.id, x.done, x.updated]), [[732, true, false]]);
+say('topicsOf keyless new batch with reused id gets none of keyed old topics', topicsOf(list, { id: 727, text: 'Brand new' }), []);
+
+// Legacy number-only provenance (no keys) with reused item number #1
+const legacy = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 1, text: 'New unkeyed #1' },
+  ],
+  finished: [
+    { id: 1, text: 'Old unkeyed batch #1', done_at: t - 100 },
+    { id: 2, text: 'Old unkeyed topic', from: 1, done_at: t - 90 },
+  ],
+};
+say('legacy new unkeyed #1 does not list old finished topic', topicsOf(legacy, legacy.items[0]), []);
+say('legacy old finished batch #1 lists old finished topic', topicsOf(legacy, legacy.finished[0]).map(x => x.it.id), [2]);
+say('legacy old finished topic resolves From to old finished batch, not new #1', resolveBatch(legacy, 1, '', legacy.finished[1], true, false)?.it.text, 'Old unkeyed batch #1');
+
+// Once the reused legacy batch #1 is itself ticked (newest first in finished), old topic still stays on old batch #1
+const legacyBothTicked = {
+  boss: 'boss-vitay',
+  items: [],
+  finished: [
+    { id: 1, text: 'Newer ticked batch #1', done_at: t - 50 },
+    { id: 2, text: 'Old unkeyed topic', from: 1, done_at: t - 90 },
+    { id: 1, text: 'Old unkeyed batch #1', done_at: t - 100 },
+  ],
+};
+say('ticked reused legacy batch #1 does not inherit old topic', topicsOf(legacyBothTicked, legacyBothTicked.finished[0]), []);
+say('old finished legacy batch #1 keeps old topic after newer batch ticks', topicsOf(legacyBothTicked, legacyBothTicked.finished[2]).map(x => x.it.id), [2]);
+say('old topic resolves From to old batch #1 even after newer #1 ticks', resolveBatch(legacyBothTicked, 1, '', legacyBothTicked.finished[1], true, false)?.it.text, 'Old unkeyed batch #1');
+
+// Ticking a newer legacy batch #1 (both just-ticked and archived) keeps its own open topic on the newer batch, not the older #1
+const legacyReplJustTicked = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 1, text: 'Replacement batch #1', done: true, created: 160, added: 160 },
+    { id: 2, text: 'Replacement open topic', from: 1, created: 175, added: 175 },
+  ],
+  finished: [
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+    { id: 3, text: 'Old topic', from: 1, done_at: 110 },
+  ],
+};
+say('just-ticked replacement batch keeps its own open topic', topicsOf(legacyReplJustTicked, legacyReplJustTicked.items[0]).map(x => x.it.id), [2]);
+say('old batch does not steal open topic of just-ticked replacement', topicsOf(legacyReplJustTicked, legacyReplJustTicked.finished[0]).map(x => x.it.id), [3]);
+say('open topic resolves From to just-ticked replacement', resolveBatch(legacyReplJustTicked, 1, '', legacyReplJustTicked.items[1], false, false)?.it.text, 'Replacement batch #1');
+
+const legacyReplArchived = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 2, text: 'Replacement open topic', from: 1, created: 175, added: 175 },
+  ],
+  finished: [
+    { id: 1, text: 'Replacement batch #1', done_at: 200 },
+    { id: 3, text: 'Old topic', from: 1, done_at: 110 },
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+  ],
+};
+say('archived replacement batch keeps its own open topic', topicsOf(legacyReplArchived, legacyReplArchived.finished[0]).map(x => x.it.id), [2]);
+say('old batch keeps only old topic after replacement archives', topicsOf(legacyReplArchived, legacyReplArchived.finished[2]).map(x => x.it.id), [3]);
+say('open topic resolves From to archived replacement, not old batch', resolveBatch(legacyReplArchived, 1, '', legacyReplArchived.items[0], false, false)?.it.text, 'Replacement batch #1');
+
+// Reopened legacy topic updated from old batch #1 (added advanced to 175 on reopen, no updated_at):
+// stays on old batch #1 when replacement #1 is just ticked or archived, while an explicit updated_at=175 stays on replacement.
+const reopenedLegacyTicked = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 1, text: 'Replacement batch #1', done: true, created: 160, added: 160 },
+    { id: 2, text: 'Reopened legacy topic', updated_from: 1, created: 80, added: 175 },
+    { id: 3, text: 'Explicitly updated topic', updated_from: 1, updated_at: 175, created: 80, added: 190 },
+  ],
+  finished: [
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+  ],
+};
+say('reopened legacy updated_from stays on old batch when replacement just ticked', resolveBatch(reopenedLegacyTicked, 1, '', reopenedLegacyTicked.items[1], false, true)?.it.text, 'Old batch #1');
+say('explicit updated_at=175 stays on just-ticked replacement', resolveBatch(reopenedLegacyTicked, 1, '', reopenedLegacyTicked.items[2], false, true)?.it.text, 'Replacement batch #1');
+say('old batch lists reopened legacy topic, not explicitly updated one', topicsOf(reopenedLegacyTicked, reopenedLegacyTicked.finished[0]).map(x => x.it.id), [2]);
+say('just-ticked replacement lists only explicitly updated topic', topicsOf(reopenedLegacyTicked, reopenedLegacyTicked.items[0]).map(x => x.it.id), [3]);
+
+const reopenedLegacyArchived = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 2, text: 'Reopened legacy topic', updated_from: 1, created: 80, added: 175 },
+    { id: 3, text: 'Late reopened legacy topic', updated_from: 1, created: 80, added: 250 },
+    { id: 4, text: 'Explicitly updated topic', updated_from: 1, updated_at: 175, created: 80, added: 250 },
+  ],
+  finished: [
+    { id: 1, text: 'Replacement batch #1', done_at: 200 },
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+  ],
+};
+say('reopened legacy updated_from stays on old batch after replacement archives', resolveBatch(reopenedLegacyArchived, 1, '', reopenedLegacyArchived.items[0], false, true)?.it.text, 'Old batch #1');
+say('late-reopened legacy updated_from (added > replacement done_at) stays on old batch', resolveBatch(reopenedLegacyArchived, 1, '', reopenedLegacyArchived.items[1], false, true)?.it.text, 'Old batch #1');
+say('explicit updated_at=175 stays on archived replacement even after later reopen/edit', resolveBatch(reopenedLegacyArchived, 1, '', reopenedLegacyArchived.items[2], false, true)?.it.text, 'Replacement batch #1');
+say('archived replacement lists only explicitly updated topic', topicsOf(reopenedLegacyArchived, reopenedLegacyArchived.finished[0]).map(x => x.it.id), [4]);
+say('old batch keeps reopened legacy topics after replacement archives', topicsOf(reopenedLegacyArchived, reopenedLegacyArchived.finished[1]).map(x => x.it.id), [2, 3]);
+`)
+}

@@ -136,7 +136,7 @@ func TestReadPRStateDoing(t *testing.T) {
 	if l, err = s.Read(now); err != nil {
 		t.Fatal(err)
 	}
-	if a, b := l.Items[0], l.Items[1]; a.PRState != PROpen || b.PRState != "" || a.Doing == nil || *a.Doing != (Doing{Text: "on it", At: 5}) || a.PartOf != 2 || b.PartOf != 1 {
+	if a, b := l.Items[0], l.Items[1]; a.PRState != PROpen || b.PRState != "" || !sameDoing(a.Doing, &Doing{Text: "on it", At: 5}) || a.PartOf != 2 || b.PartOf != 1 {
 		t.Errorf("read: a %q %+v part of %d, b %q; want open, its doing, 2 (from b's side), none", a.PRState, a.Doing, a.PartOf, b.PRState)
 	}
 }
