@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Transcript lines as Claude Code writes them, by sender.
@@ -67,7 +68,26 @@ func TestLatestGo(t *testing.T) {
 		{name: "task's end since", words: "Tak", lines: []string{lineTyped, lineTask}, want: "a task-notification, not the user's"},
 		{name: "hook's batch since", words: "Tak", lines: []string{lineTyped, lineHook}, want: "a hook's text (an inbox batch)"},
 		{name: "pick since", words: "Tak", lines: []string{lineTyped, linePick}, want: "a pick, not a typed message"},
-		{name: "accepted suggestion", words: "Tak", lines: []string{linePick, lineSuggested}, want: `came as "suggestion_accepted", not typed`},
+		{name: "accepted suggestion after pick", words: "Tak", lines: []string{linePick, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after manager reply", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested}, uuid: "s1"},
+		{name: "accepted suggestion after manager reply to inbox batch", words: "Tak ruszaj", lines: []string{linePeer, lineReply, lineSuggested}, uuid: "s1"},
+		{name: "accepted suggestion at start", words: "Tak ruszaj", lines: []string{lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after inbox batch", words: "Tak ruszaj", lines: []string{lineReply, linePeer, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after mid-turn peer", words: "Tak ruszaj", lines: []string{lineReply, lineMidTurnPeer, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after mid-turn task", words: "Tak ruszaj", lines: []string{lineReply, lineMidTurnTask, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after hook", words: "Tak ruszaj", lines: []string{lineReply, lineHook, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after plugin", words: "Tak ruszaj", lines: []string{lineReply, linePlugin, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after AskUserQuestion", words: "Tak ruszaj", lines: []string{lineReply, lineAsk, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after dismissed AskUserQuestion", words: "Tak ruszaj", lines: []string{lineReply, lineAsk, lineTool, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion after assistant tool_use only", words: "Tak ruszaj", lines: []string{lineReply, lineGrep, lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion with devPrompt refused (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, `{"type":"user","uuid":"sd1","origin":{"kind":"human"},"promptSource":"suggestion_accepted","message":{"content":"[dev agent clear] Tak ruszaj"}}`}, want: "one dev typed"},
+		{name: "accepted suggestion with hookText and human origin refused (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, `{"type":"user","uuid":"sh1","origin":{"kind":"human"},"hookText":true,"promptSource":"suggestion_accepted","message":{"content":"Tak ruszaj"}}`}, want: "a hook's text"},
+		{name: "typed with hookText and human origin refused (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, `{"type":"user","uuid":"th1","origin":{"kind":"human"},"hookText":true,"promptSource":"typed","message":{"content":"Tak ruszaj"}}`}, want: "a hook's text"},
+		{name: "accepted suggestion invalidated by later mid-turn peer (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested, lineMidTurnPeer}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion invalidated by later mid-turn task (Blocker 6)", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested, lineMidTurnTask}, want: "did not immediately follow a manager message"},
+		{name: "accepted suggestion with wrong words", words: "start release", lines: []string{lineReply, lineSuggested}, want: `"start release" is not in the user's latest message`},
+		{name: "accepted suggestion not reached by walk-back", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested, midTurnLine("ok")}, want: `"Tak ruszaj" is not in the user's latest message`},
+		{name: "agy transcript falls back to hand-on card", words: "Tak ruszaj", lines: []string{`{"source":"MODEL","type":"PLANNER_RESPONSE","content":"Start it?"}`, `{"source":"USER","type":"USER_INPUT","content":"Tak ruszaj"}`}, want: "agy transcript provenance cannot be verified"},
 		{name: "pasted", words: "Tak", lines: []string{lineTyped, linePasted}, want: "pasted text, not typed"},
 		{name: "dev typed", words: "Tak", lines: []string{lineTyped, lineDev}, want: "one dev typed"},
 		{name: "outage retry", words: "continue", lines: []string{lineTyped, lineOutage}, want: "one dev typed"},
@@ -82,7 +102,10 @@ func TestLatestGo(t *testing.T) {
 		{name: "a tool's text naming AskUserQuestion", words: "Tak", lines: []string{lineTyped, lineGrep}, uuid: "u1"},
 		{name: "words across an image", words: "Tak", lines: []string{lineSplit}, want: `"Tak" is not in the user's latest message`},
 		{name: "a tool's input holding a user type", words: "Tak", lines: []string{lineTyped, lineNested}, uuid: "u1"},
-		{name: "a question", words: "Tak", lines: []string{lineQuestion}, want: "is a question, not a go"},
+		// Under #759 provenance gate, messages with questions beside an order pass dev (manager judges semantics).
+		{name: "order with trailing question (#195)", words: "Wpisać wyjątek dla linków", lines: []string{cmdLine("Wpisać wyjątek dla linków do zasad managera w samym dev - ale wtedy w Claude md będzie du9likat ? Mamy w innych sprawach też takie duplikaty ?")}, uuid: "c1"},
+		{name: "order with leading questions (#189)", words: "możemy zrównoleglić prace", lines: []string{cmdLine("ale to inne prace nie mogą być robione równolegle? Czy to musi być po kolei coś robione? Teraz mamy więcej użycia agentów Google, więc możemy zrównoleglić prace, które się da zrównoleglić.")}, uuid: "c1"},
+		{name: "message ending in question mark passes provenance", words: "Tak", lines: []string{lineQuestion}, uuid: "q2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, err := LatestGo(transcript(t, tc.lines...), tc.words)
@@ -100,6 +123,25 @@ func TestLatestGo(t *testing.T) {
 	}
 	if g, err := LatestGo(partial, "Tak"); err != nil || g.UUID != "u1" {
 		t.Errorf("❌ a last line still being written: %+v, %v", g, err)
+	}
+	// Verify HasImage and byte offsets are captured for captioned image rows and consecutive human turns (Blocker 1).
+	imgLine := `{"type":"user","uuid":"u-img","origin":{"kind":"human"},"promptSource":"typed","message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}},{"type":"text","text":"zrób PR z tego"}]}}`
+	gImg, err := LatestGo(transcript(t, lineTyped, imgLine), "zrób PR")
+	if err != nil {
+		t.Fatalf("captioned image LatestGo: %v", err)
+	}
+	if !gImg.HasImage {
+		t.Errorf("gImg.HasImage = false, want true")
+	}
+	if gImg.PrevHumanOffset != 0 || gImg.Offset <= gImg.PrevHumanOffset {
+		t.Errorf("offsets = (prev=%d, cur=%d), want prev=0 and cur>0", gImg.PrevHumanOffset, gImg.Offset)
+	}
+	gComp, err := LatestGo(transcript(t, lineReply, lineTyped, lineImage), "Tak")
+	if err != nil {
+		t.Fatalf("companion image LatestGo: %v", err)
+	}
+	if !gComp.HasImage {
+		t.Errorf("gComp.HasImage = false for companion image row, want true")
 	}
 	if _, err := LatestGo("", "Tak"); err == nil || !strings.Contains(err.Error(), "transcript is unknown") {
 		t.Errorf("❌ no transcript: %v", err)
@@ -153,34 +195,34 @@ func midTurnLine(text string) string {
 	return `{"isSidechain":false,"attachment":{"type":"queued_command","prompt":` + string(b) + `,"commandMode":"prompt","origin":{"kind":"human"}},"type":"attachment","uuid":"m9"}`
 }
 
-// A plain command passes as a typed go does, and is refused also when a sentence of it ends in "?".
+// Provenance gate for --command: accepts explicit orders (even with questions beside them, #189/#195) and accepted
+// suggestions after a manager reply, while enforcing provenance, paste hygiene, and walk-back withdrawals.
 func TestLatestCommand(t *testing.T) {
 	for _, tc := range []struct {
-		name, words, want, uuid string
-		lines                   []string
+		name, words, want, uuid, source string
+		lines                           []string
 	}{
-		{name: "a command", words: "start nocworx morning routine", lines: []string{lineReply, cmdLine("Start nocworx morning routine")}},
-		{name: "a command with a link's query", words: "zrób PR", lines: []string{cmdLine("zrób PR wg https://x.dev/a?b=1 teraz")}},
-		{name: "a command beside a paste", words: "zrób PR", lines: []string{cmdLine("zrób PR <pasted_content id=\"a\">\nczy?\n</pasted_content id=\"a\">")}},
-		{name: "an idea asked", words: "dodamy X", lines: []string{cmdLine("a może dodamy X?")}, want: "holds a question, not a plain command"},
-		{name: "a question mid-message", words: "zrób PR", lines: []string{cmdLine("czy to głupi pomysł? zrób PR")}, want: "holds a question, not a plain command"},
-		{name: "a question before a paste", words: "zrób PR", lines: []string{cmdLine("zrób PR, ok?<pasted_content id=\"a\">\nlog\n</pasted_content id=\"a\"> i dalej")}, want: "holds a question"},
-		{name: "a question run into the next sentence", words: "zrób PR", lines: []string{cmdLine("ok?zrób PR")}, want: "holds a question"},
-		{name: "a link's encoded query", words: "zrób PR", lines: []string{cmdLine("zrób PR wg https://x.dev/?%71=1")}},
-		{name: "a question in brackets", words: "zrób PR", lines: []string{cmdLine("zrób PR (ok?) teraz")}, want: "holds a question"},
-		{name: "a question in quotes", words: "zrób PR", lines: []string{cmdLine(`zrób PR "czy?" teraz`)}, want: "holds a question"},
-		{name: "a question with ?!", words: "zrób PR", lines: []string{cmdLine("zrób PR?! teraz")}, want: "holds a question"},
-		{name: "a full-width question mark", words: "zrób PR", lines: []string{cmdLine("zrób PR？")}, want: "holds a question"},
+		{name: "a command", words: "start nocworx morning routine", lines: []string{lineReply, cmdLine("Start nocworx morning routine")}, source: SourceTyped},
+		{name: "a command with a link's query", words: "zrób PR", lines: []string{cmdLine("zrób PR wg https://x.dev/a?b=1 teraz")}, source: SourceTyped},
+		{name: "a command beside a paste", words: "zrób PR", lines: []string{cmdLine("zrób PR <pasted_content id=\"a\">\nczy?\n</pasted_content id=\"a\">")}, source: SourceTyped},
+		{name: "order with question before (#189)", words: "zrób PR", lines: []string{cmdLine("czy to głupi pomysł? zrób PR")}, source: SourceTyped},
+		{name: "order with question after (#195)", words: "zrób PR", lines: []string{cmdLine("zrób PR, czy mamy duplikaty?")}, source: SourceTyped},
+		{name: "accepted suggestion after manager reply", words: "Tak ruszaj", lines: []string{lineReply, lineSuggested}, uuid: "s1", source: SourceSuggestion},
+		{name: "accepted suggestion without manager reply", words: "Tak ruszaj", lines: []string{lineSuggested}, want: "did not immediately follow a manager message"},
+		{name: "agy transcript falls back to hand-on card", words: "zrób PR", lines: []string{`{"source":"USER","type":"USER_INPUT","content":"zrób PR"}`}, want: "agy transcript provenance cannot be verified"},
 		{name: "words not in the message", words: "start the release", lines: []string{cmdLine("zrób PR")}, want: `"start the release" is not in the user's latest message`},
 		{name: "an inbox batch since", words: "zrób PR", lines: []string{cmdLine("zrób PR"), linePeer}, want: "another session's"},
 		{name: "a plugin since", words: "zrób PR", lines: []string{cmdLine("zrób PR"), linePlugin}, want: "a plugin's prompt"},
-		{name: "an accepted suggestion", words: "Tak ruszaj", lines: []string{lineSuggested}, want: `came as "suggestion_accepted"`},
 		{name: "only pasted", words: "Tak ruszaj", lines: []string{linePasted}, want: "pasted text, not typed"},
-		{name: "a command typed mid-turn", words: "Musimy kontynuować wszystkie prace.", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}, uuid: "m1"},
-		{name: "a peer's batch mid-turn stays unseen", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, lineMidTurnTask}},
+		{name: "a command typed mid-turn", words: "Musimy kontynuować wszystkie prace.", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}, uuid: "m1", source: SourceTyped},
+		{name: "a peer's batch mid-turn stays unseen", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, lineMidTurnTask}, source: SourceTyped},
 		{name: "a pick after a mid-turn command", words: "Musimy", lines: []string{lineMidTurn, linePick}, want: "a pick, not a typed message"},
-		{name: "another message typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}},
-		{name: "a question typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("a może jednak nie?")}, want: "holds a question"},
+		{name: "another message typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTool, lineMidTurn}, source: SourceTyped},
+		{name: "a withdrawal typed later in the turn (jednak nie)", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("a może jednak nie?")}, want: "may withdraw it"},
+		{name: "review-424 scratch that mid-turn", words: "archive the old notes", lines: []string{cmdLine("Archive the old notes"), midTurnLine("Where are they stored?"), midTurnLine("Scratch that")}, want: "may withdraw it"},
+		{name: "review-424 wait em-dash scratch that mid-turn", words: "archive the old notes", lines: []string{cmdLine("Archive the old notes"), midTurnLine("Wait—scratch that.")}, want: "may withdraw it"},
+		{name: "review-424 consent challenge PL mid-turn", words: "Zarchiwizuj notatki", lines: []string{cmdLine("Zarchiwizuj notatki"), midTurnLine("Gdzie ja na to pozwoliłem?")}, want: "may withdraw it"},
+		{name: "review-424 consent challenge EN mid-turn", words: "archive the old notes", lines: []string{cmdLine("Archive the old notes"), midTurnLine("When did I approve that?")}, want: "may withdraw it"},
 		{name: "a later turn's message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineTyped}, want: `"zrób PR" is not in the user's latest message`},
 		{name: "a question then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineAsk, midTurnLine("ok")}, want: `"zrób PR" is not in the user's latest message`},
 		{name: "a dismissed question then a mid-turn message", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineAsk, lineTool, midTurnLine("ok")}, want: `"zrób PR" is not in`},
@@ -190,22 +232,31 @@ func TestLatestCommand(t *testing.T) {
 		{name: "a withdrawal typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("Nie, stop.")}, want: "may withdraw it"},
 		{name: "a hold typed later in the turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), midTurnLine("jednak nie, poczekaj z tym")}, want: "may withdraw it"},
 		{name: "a mid-turn message of a kind dev doesn't know", words: "zrób PR", lines: []string{cmdLine("zrób PR"), `{"type":"attachment","uuid":"z1","attachment":{"type":"queued_command","prompt":"ls","commandMode":"bash","origin":{"kind":"human"}}}`}, want: "can't be read"},
-		{name: "a peer's batch between", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, midTurnLine("ok")}},
-		{name: "a mid-turn message as blocks", words: "zrób PR", lines: []string{`{"type":"attachment","uuid":"c1","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"zrób PR"}],"commandMode":"prompt","origin":{"kind":"human"}}}`}},
+		{name: "a peer's batch between", words: "zrób PR", lines: []string{cmdLine("zrób PR"), lineMidTurnPeer, midTurnLine("ok")}, source: SourceTyped},
+		{name: "a mid-turn message as blocks", words: "zrób PR", lines: []string{`{"type":"attachment","uuid":"c1","attachment":{"type":"queued_command","prompt":[{"type":"text","text":"zrób PR"}],"commandMode":"prompt","origin":{"kind":"human"}}}`}, source: SourceTyped},
 		{name: "an inbox batch's turn", words: "zrób PR", lines: []string{cmdLine("zrób PR"), linePeer, lineMidTurn}, want: `"zrób PR" is not in the user's latest message`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, err := LatestCommand(transcript(t, tc.lines...), tc.words)
 			switch {
-			case tc.want == "" && (err != nil || g.UUID != cmp.Or(tc.uuid, "c1")):
-				t.Errorf("❌ LatestCommand = %+v, %v; want %s", g, err, cmp.Or(tc.uuid, "c1"))
+			case tc.want == "" && (err != nil || g.UUID != cmp.Or(tc.uuid, "c1") || (tc.source != "" && g.Source != tc.source)):
+				t.Errorf("❌ LatestCommand = %+v, %v; want uuid=%s source=%s", g, err, cmp.Or(tc.uuid, "c1"), tc.source)
 			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.HasPrefix(err.Error(), "--command: ") || !strings.HasSuffix(err.Error(), askAgain)):
 				t.Errorf("❌ LatestCommand = %+v, %v; want %q", g, err, tc.want)
 			}
 		})
 	}
-	// --go keeps its check: a question mark mid-message is no question there
-	if _, err := LatestGo(transcript(t, cmdLine("czy to głupi pomysł? zrób PR")), "zrób PR"); err != nil {
-		t.Errorf("❌ LatestGo on a question mid-message: %v", err)
+	// Linear-time performance test from review-424.md (32 KB punctuation-heavy line must not go quadratic).
+	longLine := "Archive the old notes. " + strings.Repeat("Dr. ", 8192) + "Smith"
+	p := transcript(t, cmdLine(longLine))
+	start := time.Now()
+	if g, err := LatestCommand(p, "Archive the old notes"); err != nil || g.UUID != "c1" {
+		t.Fatalf("32KB line LatestCommand = %+v, %v", g, err)
+	}
+	if g, err := LatestGo(p, "Archive the old notes"); err != nil || g.UUID != "c1" {
+		t.Fatalf("32KB line LatestGo = %+v, %v", g, err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("32KB punctuation-heavy line took %v, want linear time (<500ms)", elapsed)
 	}
 }

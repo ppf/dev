@@ -111,8 +111,21 @@ type Note struct {
 	Item string `json:"item,omitempty"`
 	// Box is the inbox file a pending note went to (Boss.keep); in the pending file only.
 	Box string `json:"box,omitempty"`
+	// Socket and Boss record the exact tmux server and boss owning a pending note; in the pending file only.
+	Socket string `json:"socket,omitempty"`
+	Boss   string `json:"boss,omitempty"`
 	// Gone marks a note in flight taken back since (state.drop): it doesn't go again.
 	Gone bool `json:"gone,omitempty"`
+	// HandoffID carries the no-card handoff ID ("H<n>") through queued inbox delivery to the boss's active turn.
+	HandoffID string `json:"handoff_id,omitempty"`
+	// TransferID uniquely identifies a note placed in or carried through the pending queue
+	// without mutating Key (so semantic parsers such as doingKey still match).
+	TransferID string `json:"transfer_id,omitempty"`
+	// DeliveryID deduplicates idempotent retries (e.g. chat-answer delivery) across concurrent calls.
+	DeliveryID string `json:"delivery_id,omitempty"`
+	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
+	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
+	SkipSession string `json:"skip_session,omitempty"`
 	// full is a Finished note's worker message as sent, for spill; never stored.
 	full string
 }
@@ -620,6 +633,8 @@ type state struct {
 	BotQueued int      `json:"bot_queued,omitempty"`
 	// Relayed is the ids of the user's answers through OpenBot it got (DeliverRelays)
 	Relayed []string `json:"relayed,omitempty"`
+	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
+	Delivered []string `json:"delivered,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -730,8 +745,12 @@ type health struct {
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
 }
 
-// Box is one boss's inbox file.
-type Box struct{ path string }
+// Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
+type Box struct {
+	path    string
+	socket  string
+	session string
+}
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -743,7 +762,37 @@ func Open(socket, session string) (Box, error) {
 		return Box{}, err
 	}
 	name := strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_")
-	return Box{path: filepath.Join(dir, "inbox", name+".json")}, nil
+	return Box{path: filepath.Join(dir, "inbox", name+".json"), socket: socket, session: session}, nil
+}
+
+// Session returns the tmux session key (<id>-<created>) owning b, or "" for non-session boxes.
+func (b Box) Session() string { return b.session }
+
+// Base returns the basename of b's inbox file on disk.
+func (b Box) Base() string { return filepath.Base(b.path) }
+
+// HasDelivery reports whether deliveryID was already accepted into b (recorded in Delivered, Notes, or InFlight).
+func (b Box) HasDelivery(deliveryID string) (bool, error) {
+	if strings.TrimSpace(deliveryID) == "" {
+		return false, nil
+	}
+	s, err := b.locked()
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(s.Delivered, deliveryID) {
+		return true, nil
+	}
+	if slices.ContainsFunc(s.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
+		return true, nil
+	}
+	if s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
+		return true, nil
+	}
+	if s.Held != nil && slices.ContainsFunc(s.Held.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
+		return true, nil
+	}
+	return false, nil
 }
 
 // OpenScreenshotClaims keeps image claims through manager and tmux restarts.
@@ -753,6 +802,30 @@ func OpenScreenshotClaims() (Box, error) {
 		return Box{}, err
 	}
 	return Box{path: filepath.Join(dir, "inbox", "screenshot-claims.json")}, nil
+}
+
+// OpenMessageClaims keeps one-shot message claims (--go, --command, --chat) across manager and tmux session
+// recreations (never trimmed), keyed by stable conversation/message identity.
+func OpenMessageClaims() (Box, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return Box{}, err
+	}
+	return Box{path: filepath.Join(dir, "inbox", "message-claims.json")}, nil
+}
+
+// DurableClaimKey builds the stable conversation-scoped key for OpenMessageClaims while preserving "<msg> <boss>"
+// per-boss command syntax.
+func DurableClaimKey(convID, claimKey string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return claimKey
+	}
+	msg, boss, perBoss := strings.Cut(claimKey, " ")
+	if perBoss {
+		return convID + ":" + msg + " " + boss
+	}
+	return convID + ":" + msg
 }
 
 // lock takes the inbox's exclusive lock; close the file to release it.
@@ -850,6 +923,23 @@ func (b Box) Add(n Note, now time.Time) (added bool, err error) {
 	return added, err
 }
 
+// RemoveNote removes any still-pending note with Key == key (or HandoffID == key) from the inbox before delivery.
+// removed is true only when at least one pending note was removed; already-delivered or in-flight notes are untouched.
+func (b Box) RemoveNote(key string) (removed bool, err error) {
+	if strings.TrimSpace(key) == "" {
+		return false, nil
+	}
+	err = b.update(func(s *state) error {
+		n := len(s.Notes)
+		s.Notes = slices.DeleteFunc(s.Notes, func(q Note) bool {
+			return q.Key == key || (q.HandoffID != "" && strings.EqualFold(q.HandoffID, key))
+		})
+		removed = len(s.Notes) < n
+		return nil
+	})
+	return removed, err
+}
+
 // health is worker's entry, added when missing.
 func (s *state) health(worker string) *health {
 	h, ok := s.Workers[worker]
@@ -860,9 +950,21 @@ func (s *state) health(worker string) *health {
 	return h
 }
 
+// maxDelivered is how many idempotent DeliveryIDs an inbox remembers.
+const maxDelivered = 500
+
 // add is Add on s, n queued at now.
 func (s *state) add(n Note, now time.Time) bool {
 	n.At = now.Unix()
+	if n.DeliveryID != "" {
+		if slices.Contains(s.Delivered, n.DeliveryID) || slices.ContainsFunc(s.Notes, func(q Note) bool { return q.DeliveryID == n.DeliveryID }) {
+			return false
+		}
+		s.Delivered = append(s.Delivered, n.DeliveryID)
+		if len(s.Delivered) > maxDelivered {
+			s.Delivered = s.Delivered[len(s.Delivered)-maxDelivered:]
+		}
+	}
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear or close offer's (once per stretch by itself, bossclear.Offer)
 	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt {
@@ -915,6 +1017,78 @@ func (b Box) Take() (Batch, error) {
 		return nil
 	})
 	return bt, err
+}
+
+// takeUndelivered atomically removes queued and unacknowledged in-flight notes from b while keeping
+// session-scoped provenance (Prompt, Pick, Asking, GoSpent, Prompts) untouched.
+func (b Box) takeUndelivered() (notes []Note, inFlight *flight, err error) {
+	lock, err := b.lock()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	s, err := b.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	hasFlight := s.InFlight != nil && len(s.InFlight.Notes) > 0
+	hasHeld := s.Held != nil && len(s.Held.Notes) > 0
+	if len(s.Notes) == 0 && !hasFlight && !hasHeld {
+		return nil, nil, nil
+	}
+	notes = slices.Clone(s.Notes)
+	if hasHeld {
+		notes = append(slices.Clone(s.Held.Notes), notes...)
+	}
+	if hasFlight {
+		f := *s.InFlight
+		f.Notes = slices.Clone(f.Notes)
+		inFlight = &f
+	}
+	takenKeys := map[string]bool{}
+	for _, n := range notes {
+		takenKeys[n.Key] = true
+		if n.TransferID != "" {
+			takenKeys[n.TransferID] = true
+		}
+	}
+	if inFlight != nil {
+		for _, n := range inFlight.Notes {
+			takenKeys[n.Key] = true
+			if n.TransferID != "" {
+				takenKeys[n.TransferID] = true
+			}
+		}
+	}
+	// Remove taken notes from Drained so sure-delivery doesn't misread this cleared box as having received them.
+	s.Drained = slices.DeleteFunc(s.Drained, func(k string) bool { return takenKeys[k] })
+	s.Notes, s.InFlight, s.Held, s.Dropped, s.DroppedIn, s.PasteNext = nil, nil, nil, 0, "", false
+	if s.BotQueued != 0 || s.holdsNote(isRelay) {
+		return notes, inFlight, writeDurableJSON(b.path, s)
+	}
+	return notes, inFlight, writeJSON(b.path, s)
+}
+
+// restoreUndelivered puts notes and an optional inFlight batch back ahead of any notes added since.
+func (b Box) restoreUndelivered(notes []Note, inFlight *flight) error {
+	if len(notes) == 0 && (inFlight == nil || len(inFlight.Notes) == 0) {
+		return nil
+	}
+	return b.update(func(s *state) error {
+		if inFlight != nil && len(inFlight.Notes) > 0 {
+			if s.InFlight == nil {
+				f := *inFlight
+				f.Notes = slices.Clone(f.Notes)
+				s.InFlight = &f
+			} else {
+				s.Notes = append(slices.Clone(inFlight.Notes), s.Notes...)
+			}
+		}
+		if len(notes) > 0 {
+			s.Notes = append(slices.Clone(notes), s.Notes...)
+		}
+		return nil
+	})
 }
 
 func (s *state) take() Batch {
@@ -986,7 +1160,7 @@ const pasteGap = 10 * time.Second
 func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		pending := slices.ContainsFunc(s.Notes, sure)
@@ -1040,7 +1214,7 @@ const flightTimeout = 5 * time.Minute
 // a lost batch (PasteNext).
 func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || !s.due(now, hold) {
+		if s.InFlight != nil || s.Held != nil || !s.due(now, hold) {
 			return nil
 		}
 		if s.PasteNext {
@@ -1137,13 +1311,13 @@ func (b Box) claim(p Prompt, i int, latest func(*state) *Prompt, since string) e
 		case !q.is(p):
 			return errors.New(since)
 		case !q.has(i) && i < 0:
-			return errors.New("the user's pick was of several questions: ask one on its own")
+			return errors.New("the user's pick was of several questions: this one needs its own card answered")
 		case !q.has(i):
 			return fmt.Errorf("the user's pick has no question %d: look again", i+1)
 		case i >= 0 && q.Asks[i].Spent:
-			return errors.New("the user's pick on this question was used already: ask them this one")
+			return errors.New("the user's pick on this question was used already: this one needs its own card answered")
 		case i < 0 && q.Spent:
-			return errors.New("the user's latest pick was used already: ask them this one")
+			return errors.New("the user's latest pick was used already: this one needs its own card answered")
 		}
 		s.spend(p, i, true)
 		return nil
@@ -1216,26 +1390,65 @@ const maxGoSpent = 1000
 
 // ClaimGo spends g, the user's typed go or command: refused once spent.
 func (b Box) ClaimGo(g Go) error {
-	return b.claimGo(g, maxGoSpent)
+	return b.claimGo(g, maxGoSpent, "the user's latest message was used for a send already"+askAgain)
+}
+
+// ClaimGoForever spends g in a durable cross-restart claim store (never trimmed).
+func (b Box) ClaimGoForever(g Go) error {
+	return b.claimGo(g, 0, "the user's latest message was used for a send already"+askAgain)
+}
+
+// ClaimChatAnswer spends g, the user's chat message closing an open card: refused once spent by any send or card answer.
+func (b Box) ClaimChatAnswer(g Go) error {
+	return b.claimGo(g, maxGoSpent, "the user's latest message was already used: the card stays open")
+}
+
+// ClaimChatAnswerForever spends g in a durable cross-restart claim store (never trimmed).
+func (b Box) ClaimChatAnswerForever(g Go) error {
+	return b.claimGo(g, 0, "the user's latest message was already used: the card stays open")
 }
 
 // ClaimScreenshot spends g, a picture-only message, for good: its claims are never trimmed.
 func (b Box) ClaimScreenshot(g Go) error {
-	return b.claimGo(g, 0)
+	return b.claimGo(g, 0, "the user's latest message was used for a send already"+askAgain)
 }
 
-func (b Box) claimGo(g Go, limit int) error {
-	// A command is claimed per boss ("<uuid> <boss>"), a go once ("<uuid>"): neither after the other on one message
+func (b Box) claimGo(g Go, limit int, usedMsg string) error {
+	// A command is claimed per boss ("<uuid> <boss>"), a go/chat-answer once ("<uuid>"): neither after the other on one message
 	msg, _, perBoss := strings.Cut(g.UUID, " ")
 	return b.update(func(s *state) error {
 		if slices.ContainsFunc(s.GoSpent, func(id string) bool {
 			return id == g.UUID || perBoss && id == msg || !perBoss && strings.HasPrefix(id, msg+" ")
 		}) {
-			return errors.New("the user's latest message was used for a send already" + askAgain)
+			return errors.New(usedMsg)
 		}
 		s.GoSpent = append(s.GoSpent, g.UUID)
 		if limit > 0 && len(s.GoSpent) > limit {
 			s.GoSpent = s.GoSpent[len(s.GoSpent)-limit:]
+		}
+		return nil
+	})
+}
+
+// GoSpentCopy returns a copy of GoSpent entries recorded in b (used when migrating a recreated manager session).
+func (b Box) GoSpentCopy() ([]string, error) {
+	s, err := b.locked()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.GoSpent), nil
+}
+
+// ImportClaims copies prior GoSpent claim keys into b (never trimmed), idempotently preserving pre-upgrade claims.
+func (b Box) ImportClaims(keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return b.update(func(s *state) error {
+		for _, k := range keys {
+			if k != "" && !slices.Contains(s.GoSpent, k) {
+				s.GoSpent = append(s.GoSpent, k)
+			}
 		}
 		return nil
 	})

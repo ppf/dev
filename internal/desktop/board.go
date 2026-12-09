@@ -20,6 +20,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/wait"
 )
 
@@ -141,6 +142,8 @@ type Worker struct {
 	Recap string `json:"recap"`
 	// Wait is its planned wait (dev agent wait-until); omitted when none.
 	Wait *wait.Wait `json:"wait,omitempty"`
+	// Progress is its self-reported progress (dev agent progress); omitted when none.
+	Progress *progress.Progress `json:"progress,omitempty"`
 }
 
 type record struct {
@@ -563,6 +566,9 @@ func worker(p Paths, r record, lives []live, windows map[string]int, canPrune bo
 	w.Notes = notes(w, cli, h, seen, now)
 	if h.Wait.Held() {
 		w.Wait = &h.Wait
+	}
+	if h.Progress != nil && !h.Progress.Empty() {
+		w.Progress = h.Progress
 	}
 	// Asked before its idle stretch began: that turn is over (a question asked since that read is the next poll's)
 	endedSince := w.State != StateBusy && asked.AskedAt < l.StatusUpdatedAt

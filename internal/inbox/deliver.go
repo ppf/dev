@@ -39,7 +39,16 @@ func (v sessionView) boss() (Boss, bool, error) {
 	if v.Herd == "" || v.Off == "off" {
 		return Boss{}, false, nil
 	}
-	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	sessionKey := ""
+	if v.ID != "" && v.Created != "" {
+		sessionKey = v.ID + "-" + v.Created
+	}
+	if v.Name == Manager && v.Socket != "" && sessionKey != "" {
+		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
+			return Boss{}, false, err
+		}
+	}
+	box, err := Open(v.Socket, sessionKey)
 	return Boss{Name: v.Name, Box: box, socket: v.Socket}, err == nil, err
 }
 
@@ -140,11 +149,38 @@ func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	return errors.Join(err, lookup, werr)
 }
 
+// sameSession reports whether pane still belongs to the exact tmux session instance owning b.Box.
+// A non-session box (b.Box.session == "") is unconstrained.
+func sameSession(c *tmux.Client, pane string, b Boss) (bool, error) {
+	if b.Box.session == "" {
+		return true, nil
+	}
+	v, err := view(c, pane)
+	if err != nil {
+		if strings.Contains(err.Error(), "can't find pane") || strings.Contains(err.Error(), "can't find session") {
+			return false, nil
+		}
+		return false, err
+	}
+	if v.ID == "" || v.Created == "" || v.ID+"-"+v.Created != b.Box.session {
+		return false, nil
+	}
+	if b.socket != "" && v.Socket != "" && v.Socket != b.socket {
+		return false, nil
+	}
+	return true, nil
+}
+
 // deliver is Deliver without withdrawStale; collecting reports a resting coordinator whose notes wait for more
 // (collectWindow), or are all quiet; lookup is a failed WithdrawTicked of a batch that goes again, no failed delivery.
 func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup, err error) {
 	a, err := control.Resolve(c, b.Name)
 	if err != nil {
+		return false, nil, err
+	}
+	// Bind delivery to the exact session instance that owns b.Box: if the boss was replaced, let the
+	// replacement's pull deliver its single copy from pending instead of flushing the old session's box.
+	if same, err := sameSession(c, a.Pane, b); !same || err != nil {
 		return false, nil, err
 	}
 	if held, err := resumeAhead(c, a.Pane, clk.Now()); held || err != nil {
@@ -244,10 +280,19 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	}
 	// The user may have started typing while the inbox was locked
 	ok, err := ready()
+	hids := BatchHandoffIDs(bt)
 	if ok && err == nil {
+		if len(hids) > 0 {
+			if curP, pok := readPanePrompts(c, a.Pane); pok {
+				MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
+			}
+		}
 		_, err = control.Prompt(c, clk, a.Pane, bt.String())
 	}
 	if !ok || err != nil {
+		if len(hids) > 0 {
+			ClearBossActiveHandoff(c, a.Pane)
+		}
 		err = errors.Join(err, b.Box.Restore(bt))
 	} else if bt.id != "" {
 		err = b.Box.got(bt.id)

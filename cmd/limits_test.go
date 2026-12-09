@@ -29,6 +29,8 @@ func TestPrintLimits(t *testing.T) {
 			Week: selector.Limit{State: selector.LimitOut, RemainingPct: pct(0), At: ago(0), Source: "agy-usage"}},
 		{Name: "Other", Out: true, OutAt: *ago(2 * time.Minute), OutSource: "selector.jsonl:rate_limit", FiveHour: selector.Limit{State: selector.LimitUnknown},
 			Week: selector.Limit{State: selector.LimitLow, RemainingPct: pct(0.4), At: ago(0), Source: "agy-usage"}},
+		{Name: "Off", FiveHour: selector.Limit{State: selector.LimitDisabled, At: ago(0), Source: "agy-usage"},
+			Week: selector.Limit{State: selector.LimitOK, RemainingPct: pct(50), At: ago(0), Source: "agy-usage"}},
 	}, now); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +39,7 @@ func TestPrintLimits(t *testing.T) {
 		"Codex|5h 0% left (out), resets 12:17|week 9% left (low)|5h: limit hit 1h ago; week: codex 3d ago; ⚠ no answer",
 		"Gemini|5h reset at 08:17, no figure since|week 0% left (out)|agy usage just now",
 		"Other|5h unknown|week <1% left (low)|agy usage just now; out, reset unknown (limit hit 2m ago)",
+		"Off|5h no figure, disabled by agy|week 50% left|agy usage just now",
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) != len(want) {

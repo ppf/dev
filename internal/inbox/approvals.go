@@ -9,9 +9,15 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // ApprovalTTL is how long an issued hand-on brief approval remains valid before expiring.
@@ -129,11 +135,11 @@ func (s Handoffs) ClaimApproval(id, targetBoss, brief string, now time.Time) (Ap
 	case a.ConsumedAt > 0:
 		return Approval{}, fmt.Errorf("--approval %s: already used", id)
 	case now.Unix() >= a.ExpiresAt:
-		return Approval{}, fmt.Errorf("--approval %s: expired: ask the user again", id)
+		return Approval{}, fmt.Errorf("--approval %s: expired: %s again", id, PutUpCard)
 	case !strings.EqualFold(a.TargetBoss, targetBoss):
 		return Approval{}, fmt.Errorf("--approval %s: approved for %s, not %s", id, a.TargetBoss, targetBoss)
 	case ExactSum(brief) != a.BriefSHA256:
-		return Approval{}, fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): revise and ask again", id, a.AskID, a.Revision)
+		return Approval{}, fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): send that brief unchanged, or %s with the new one", id, a.AskID, a.Revision, PutUpCard)
 	}
 	a.ConsumedAt = now.Unix()
 	all[i] = a
@@ -167,6 +173,28 @@ func (s Handoffs) ReleaseApproval(id string) error {
 	return writeJSON(p, all)
 }
 
+// RevokeApproval removes the exact approval of a withdrawn answer, even if a send has already claimed it.
+func (s Handoffs) RevokeApproval(id string) error {
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	n := len(all)
+	all = slices.DeleteFunc(all, func(a Approval) bool {
+		return a.ID == id
+	})
+	if len(all) == n {
+		return nil
+	}
+	return writeJSON(p, all)
+}
+
 // GetApproval returns an approval record by id without claiming it.
 func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 	p := s.approvalsPath()
@@ -184,4 +212,579 @@ func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 		return Approval{}, false, nil
 	}
 	return all[i], true, nil
+}
+func stripPendingMark(key string) string {
+	base, _, _ := strings.Cut(key, pendingMark)
+	return base
+}
+
+// addPendingNotes adds notes to closed boss's pending queue, keeping each note's semantic Key intact
+// and recording a unique TransferID (and optional SkipSession so a closing session cannot reclaim them).
+// When prepend is true, notes are placed ahead of closed-time notes (after any already carrying skipSession).
+func addPendingNotes(socket, boss string, notes []Note, prepend bool, skipSession string) ([]string, error) {
+	if len(notes) == 0 {
+		return nil, nil
+	}
+	p, err := pendingPath(socket, boss)
+	if err != nil {
+		return nil, err
+	}
+	if err := adoptLegacyPending(filepath.Dir(p), socket, boss, ""); err != nil {
+		return nil, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readPending(p)
+	if err != nil {
+		return nil, err
+	}
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	tagged := make([]Note, 0, len(notes))
+	ids := make([]string, 0, len(notes))
+	updated := false
+	for i, n := range notes {
+		if n.DeliveryID != "" && slices.ContainsFunc(all, func(q Note) bool { return q.DeliveryID == n.DeliveryID }) {
+			continue
+		}
+		tid := stamp + "-" + strconv.Itoa(i)
+		if sure(n) {
+			if idx := slices.IndexFunc(all, func(q Note) bool { return q.Key == n.Key }); idx >= 0 {
+				all[idx].Box = ""
+				all[idx].Socket = socket
+				all[idx].Boss = boss
+				all[idx].TransferID = tid
+				all[idx].SkipSession = skipSession
+				ids = append(ids, tid)
+				updated = true
+				continue
+			}
+		} else {
+			n.Key = stripPendingMark(n.Key)
+		}
+		// Unique per note even within the same nanosecond, separate from semantic Key.
+		n.TransferID = tid
+		n.SkipSession = skipSession
+		n.Box = ""
+		n.Socket = socket
+		n.Boss = boss
+		tagged = append(tagged, n)
+		ids = append(ids, n.TransferID)
+	}
+	if len(tagged) == 0 && !updated {
+		return nil, nil
+	}
+	var next []Note
+	if prepend && len(tagged) > 0 {
+		// Insert after any notes already carried for the same closing session, ahead of closed-time notes.
+		at := 0
+		if skipSession != "" {
+			for at < len(all) && all[at].SkipSession == skipSession {
+				at++
+			}
+		}
+		next = make([]Note, 0, len(all)+len(tagged))
+		next = append(next, all[:at]...)
+		next = append(next, tagged...)
+		next = append(next, all[at:]...)
+	} else {
+		next = append(all, tagged...)
+	}
+	if err := writeJSON(p, next); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+// removePendingTransfers removes notes whose TransferID is in ids from boss's pending queue and returns them.
+func removePendingTransfers(socket, boss string, ids []string) ([]Note, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var removed []Note
+	err := changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
+		var kept []Note
+		for _, n := range all {
+			if n.TransferID != "" && slices.Contains(ids, n.TransferID) {
+				if sure(n) {
+					n.TransferID = ""
+					n.SkipSession = ""
+					kept = append(kept, n)
+				}
+				n.TransferID = ""
+				n.SkipSession = ""
+				n.Box = ""
+				n.Socket = ""
+				n.Boss = ""
+				removed = append(removed, n)
+			} else {
+				kept = append(kept, n)
+			}
+		}
+		return kept, nil
+	})
+	return removed, err
+}
+
+func combinedUndelivered(inFlight *flight, notes []Note) []Note {
+	var out []Note
+	if inFlight != nil && len(inFlight.Notes) > 0 {
+		out = append(out, inFlight.Notes...)
+	}
+	out = append(out, notes...)
+	return out
+}
+
+// managerSessionPath tracks the last live manager tmux session (<id>-<created>) on the tmux server at socket.
+// Uses a .session suffix so *.json globs over the inbox directory ignore it.
+func managerSessionPath(socket string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "manager-session-"+config.ServerKey(socket)+".session"), nil
+}
+
+// carryManagerClosing moves any undelivered notes from the closing manager's session-keyed inbox into
+// the name-keyed pending queue, tagged with SkipSession so the closing session cannot drain them back
+// before tmux kills it. Prompt provenance and spent-pick state stay scoped to the closing session's inbox.
+func carryManagerClosing(c *tmux.Client) (undo func() error, err error) {
+	v, err := view(c, tmux.SessionTarget(Manager))
+	if err != nil || v.Herd == "" || v.Socket == "" || v.ID == "" || v.Created == "" {
+		return nil, err
+	}
+	closingKey := v.ID + "-" + v.Created
+	box, err := Open(v.Socket, closingKey)
+	if err != nil {
+		return nil, err
+	}
+	origNotes, origInFlight, err := box.takeUndelivered()
+	if err != nil {
+		return nil, err
+	}
+	carried := combinedUndelivered(origInFlight, origNotes)
+	if len(carried) == 0 {
+		return nil, nil
+	}
+	ids, err := addPendingNotes(v.Socket, Manager, carried, false, closingKey)
+	if err != nil {
+		return nil, errors.Join(err, box.restoreUndelivered(origNotes, origInFlight))
+	}
+	return func() error {
+		removed, rerr := removePendingTransfers(v.Socket, Manager, ids)
+		if len(removed) == 0 {
+			return rerr
+		}
+		if len(removed) == len(carried) {
+			return errors.Join(rerr, box.restoreUndelivered(origNotes, origInFlight))
+		}
+		return errors.Join(rerr, box.restoreUndelivered(removed, nil))
+	}, nil
+}
+
+// carryPriorManager migrates any undelivered notes left in a previous manager session's inbox (e.g. after a raw
+// tmux kill-session or crash that bypassed BossClosing) ahead of notes queued while closed, then records current.
+func carryPriorManager(socket, current string) error {
+	if socket == "" || current == "" {
+		return nil
+	}
+	p, err := managerSessionPath(socket)
+	if err != nil {
+		return err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	raw, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	prev := strings.TrimSpace(string(raw))
+	if prev == current {
+		return nil
+	}
+	if prev != "" {
+		prevBox, err := Open(socket, prev)
+		if err != nil {
+			return err
+		}
+		// Migrate pre-upgrade session-scoped GoSpent claims into the durable cross-restart store BEFORE moving notes or
+		// advancing the manager-session pointer: if claim import fails, stay fail-closed and retryable so legacy claims
+		// held only in the old inbox can never be replayed once writes recover.
+		spent, err := prevBox.GoSpentCopy()
+		if err != nil {
+			return fmt.Errorf("reading prior manager claims from %s: %w", prev, err)
+		}
+		if len(spent) > 0 {
+			claims, err := OpenMessageClaims()
+			if err != nil {
+				return fmt.Errorf("opening durable message claims: %w", err)
+			}
+			if err := claims.ImportClaims(spent); err != nil {
+				return fmt.Errorf("importing prior manager claims from %s: %w", prev, err)
+			}
+		}
+		origNotes, origInFlight, err := prevBox.takeUndelivered()
+		if err != nil {
+			return err
+		}
+		if carried := combinedUndelivered(origInFlight, origNotes); len(carried) > 0 {
+			if _, err := addPendingNotes(socket, Manager, carried, true, prev); err != nil {
+				return errors.Join(err, prevBox.restoreUndelivered(origNotes, origInFlight))
+			}
+		}
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(current+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+const (
+	deliveryPending   = "pending"
+	deliveryDelivered = "delivered"
+)
+
+type deliveryRecord struct {
+	ID            string `json:"id"`
+	State         string `json:"state"`                    // "pending" | "delivered"
+	TargetSession string `json:"target_session,omitempty"` // "" means closed-boss pending queue
+}
+
+// DeliverOnce serializes and deduplicates delivery of deliveryID to boss across all boss sessions (running, restarted,
+// or closed/pending) on socket under the boss-wide delivery lock:
+//   - If deliveryID is already "delivered", send is skipped and (Fate{Queued: true}, true, nil) is returned.
+//   - For a closed boss (targetSession == ""), the closed-boss pending queue itself is the durable source of truth:
+//     if pending already holds deliveryID (from an earlier attempt whose ledger write failed), DeliverOnce promotes the
+//     ledger to "delivered" and skips send; otherwise it calls send WITHOUT writing a blocking "pending" reservation
+//     first (so a failed queue write or crash before writing never blocks retries), and records "delivered" after
+//     fate.Queued is true. drainPendingFor promotes the ledger BEFORE removing pending notes (under the same lock
+//     order: deliveries -> pending), so a drained note can never be requeued after boss exit.
+//   - For a running boss (targetSession != ""), DeliverOnce uses a two-phase "pending" -> "delivered" record keyed to
+//     targetSession so retries verify targetSession's inbox positively (no silent loss on failed rollback, no duplicate
+//     on failed promotion across boss restarts, fail-closed if targetSession is unreadable).
+func DeliverOnce(socket, boss, targetSession, deliveryID string, send func() (Fate, error)) (fate Fate, already bool, err error) {
+	if strings.TrimSpace(deliveryID) == "" {
+		fate, err = send()
+		return fate, false, err
+	}
+	p, err := deliveriesPath(socket, boss)
+	if err != nil {
+		return Fate{}, false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return Fate{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readDeliveries(p)
+	if err != nil {
+		return Fate{}, false, err
+	}
+	idx := slices.IndexFunc(all, func(r deliveryRecord) bool { return r.ID == deliveryID })
+	if idx >= 0 {
+		rec := all[idx]
+		if rec.State == deliveryDelivered {
+			return Fate{Queued: true}, true, nil
+		}
+		// Leftover "pending" reservation: verify positively against the recorded target before deciding.
+		present, verr := verifyPendingDelivery(socket, boss, rec.TargetSession, targetSession, deliveryID)
+		if verr != nil {
+			return Fate{}, false, fmt.Errorf("delivery %s to %s is uncertain after an interrupted attempt: %w", deliveryID, boss, verr)
+		}
+		if present {
+			all[idx].State = deliveryDelivered
+			if werr := writeJSON(p, all); werr != nil {
+				return Fate{Queued: true}, true, fmt.Errorf("finalizing delivery %s: %w", deliveryID, werr)
+			}
+			return Fate{Queued: true}, true, nil
+		}
+		// Proven NOT queued on the previous attempt: remove stale reservation so this retry can send cleanly.
+		all = slices.Delete(all, idx, idx+1)
+	}
+	// Check the closed-boss pending queue BEFORE ANY new send (closed OR live target): if an earlier closed-boss
+	// attempt queued deliveryID into pending but failed to write the ledger, promote the ledger and return already=true
+	// without queuing a second copy into a live boss inbox (drainPendingFor delivers the single pending copy).
+	inPending, perr := hasPendingDelivery(socket, boss, deliveryID)
+	if perr != nil {
+		return Fate{}, false, fmt.Errorf("checking pending queue for %s: %w", deliveryID, perr)
+	}
+	if inPending {
+		if werr := markDeliveriesDoneLocked(p, all, []string{deliveryID}); werr != nil {
+			return Fate{Queued: true}, true, fmt.Errorf("finalizing delivery %s: %w", deliveryID, werr)
+		}
+		return Fate{Queued: true}, true, nil
+	}
+	if targetSession == "" {
+		// Closed-boss delivery: call send without writing a blocking pre-send reservation (the pending queue itself
+		// is the durable source of truth), then record "delivered" once fate.Queued is true.
+		fate, err = send()
+		if !fate.Queued {
+			return fate, false, err
+		}
+		if werr := markDeliveriesDoneLocked(p, all, []string{deliveryID}); werr != nil {
+			return fate, false, errors.Join(err, fmt.Errorf("recording delivery %s: %w", deliveryID, werr))
+		}
+		return fate, false, err
+	}
+	pending := append(slices.Clone(all), deliveryRecord{ID: deliveryID, State: deliveryPending, TargetSession: targetSession})
+	if len(pending) > maxBossDeliveries {
+		pending = pending[len(pending)-maxBossDeliveries:]
+	}
+	if werr := writeJSON(p, pending); werr != nil {
+		return Fate{}, false, fmt.Errorf("reserving delivery %s: %w", deliveryID, werr)
+	}
+	fate, err = send()
+	if !fate.Queued {
+		if rerr := writeJSON(p, all); rerr != nil {
+			return fate, false, errors.Join(err, fmt.Errorf("rolling back delivery %s: %w", deliveryID, rerr))
+		}
+		return fate, false, err
+	}
+	delivered := slices.Clone(pending)
+	delivered[len(delivered)-1].State = deliveryDelivered
+	if werr := writeJSON(p, delivered); werr != nil {
+		return fate, false, errors.Join(err, fmt.Errorf("recording delivery %s: %w", deliveryID, werr))
+	}
+	return fate, false, err
+}
+
+func verifyPendingDelivery(socket, boss, prevTarget, curTarget, deliveryID string) (bool, error) {
+	if prevTarget != "" {
+		box, err := Open(socket, prevTarget)
+		if err != nil {
+			return false, err
+		}
+		return box.HasDelivery(deliveryID)
+	}
+	// Previous attempt targeted closed boss's pending queue.
+	inPending, err := hasPendingDelivery(socket, boss, deliveryID)
+	if err != nil {
+		return false, err
+	}
+	if inPending {
+		return true, nil
+	}
+	if curTarget != "" {
+		// Boss is now running: check whether curTarget drained deliveryID.
+		box, err := Open(socket, curTarget)
+		if err != nil {
+			return false, err
+		}
+		inCur, err := box.HasDelivery(deliveryID)
+		if err != nil {
+			return false, err
+		}
+		if inCur {
+			return true, nil
+		}
+	}
+	// Never treat an empty/absent pending queue as proof the send never happened: an intervening boss session may
+	// have started, drained the pending queue, and exited before this retry ran.
+	return false, fmt.Errorf("closed-boss pending queue no longer holds %s; cannot prove an intervening %s session did not drain it", deliveryID, boss)
+}
+
+// markDeliveriesDoneLocked records ids as "delivered" in p while the caller already holds p's exclusive lock.
+func markDeliveriesDoneLocked(p string, all []deliveryRecord, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	next := slices.Clone(all)
+	changed := false
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if i := slices.IndexFunc(next, func(r deliveryRecord) bool { return r.ID == id }); i >= 0 {
+			if next[i].State != deliveryDelivered {
+				next[i].State = deliveryDelivered
+				changed = true
+			}
+		} else {
+			next = append(next, deliveryRecord{ID: id, State: deliveryDelivered})
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if len(next) > maxBossDeliveries {
+		next = next[len(next)-maxBossDeliveries:]
+	}
+	return writeJSON(p, next)
+}
+
+func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
+	p, err := pendingPath(socket, boss)
+	if err != nil {
+		return false, err
+	}
+	if err := adoptLegacyPending(filepath.Dir(p), socket, boss, ""); err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readPending(p)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(all, func(n Note) bool { return n.DeliveryID == deliveryID }), nil
+}
+
+const maxBossDeliveries = 2000
+
+func deliveriesPath(socket, boss string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "deliveries-"+todo.SessionKey(boss)+"-"+config.ServerKey(socket)+".json"), nil
+}
+
+func readDeliveries(path string) ([]deliveryRecord, error) {
+	var all []deliveryRecord
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return all, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return all, nil
+	}
+	if err := json.Unmarshal(data, &all); err == nil {
+		for i := range all {
+			if all[i].State == "" {
+				all[i].State = deliveryDelivered
+			}
+		}
+		return all, nil
+	}
+	// Backwards-compatibility with flat []string ledger format written by an earlier revision.
+	var legacy []string
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return nil, fmt.Errorf("deliveries %s: %w", path, err)
+	}
+	all = make([]deliveryRecord, len(legacy))
+	for i, id := range legacy {
+		all[i] = deliveryRecord{ID: id, State: deliveryDelivered}
+	}
+	return all, nil
+}
+
+// DrainPending passes the notes queued for boss while it was closed (AddPendingNote) to deliver, under their lock, and
+// removes them only when that succeeds.
+func DrainPending(socket, boss string, deliver func([]Note) error) error {
+	return drainPendingFor(socket, boss, "", deliver)
+}
+
+// drainPendingFor drains notes eligible for session (skipping notes reserved for a replacement via SkipSession == session)
+// and leaves any held notes intact in the pending file. Any drained notes carrying a DeliveryID are promoted to
+// "delivered" in the boss-wide deliveries ledger BEFORE the pending file is removed (under strict lock order:
+// deliveries -> legacy -> pending -> box), so a failed promotion keeps the pending file intact for the next drain and a
+// completed drain can never be requeued if the boss later exits.
+func drainPendingFor(socket, boss, session string, deliver func([]Note) error) error {
+	pp, err := pendingPath(socket, boss)
+	if err != nil {
+		return err
+	}
+	lp := legacyPendingIn(filepath.Dir(pp), socket, boss)
+	if !havePending(pp) && !havePending(lp) {
+		return nil
+	}
+	dp, err := deliveriesPath(socket, boss)
+	if err != nil {
+		return err
+	}
+	dLock, err := lockPath(dp)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dLock.Close() }()
+	if err := adoptLegacyPending(filepath.Dir(pp), socket, boss, ""); err != nil {
+		return err
+	}
+	return changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
+		if len(all) == 0 {
+			return nil, nil
+		}
+		var eligible, held []Note
+		var deliveredIDs []string
+		for _, n := range all {
+			if session != "" && n.SkipSession == session {
+				held = append(held, n)
+			} else {
+				eligible = append(eligible, n)
+				if n.DeliveryID != "" {
+					deliveredIDs = append(deliveredIDs, n.DeliveryID)
+				}
+			}
+		}
+		if len(eligible) == 0 {
+			return held, nil
+		}
+		if len(deliveredIDs) > 0 {
+			recs, err := readDeliveries(dp)
+			if err != nil {
+				return all, err
+			}
+			if err := markDeliveriesDoneLocked(dp, recs, deliveredIDs); err != nil {
+				return all, err
+			}
+		}
+		if err := deliver(eligible); err != nil {
+			return all, err
+		}
+		return held, nil
+	})
+}
+
+// changePendingNotes writes what f leaves of the notes pending for boss, under their lock; none left removes the file.
+func changePendingNotes(socket, boss string, f func([]Note) ([]Note, error)) error {
+	p, err := pendingPath(socket, boss)
+	if err != nil {
+		return err
+	}
+	// Before the lock: most calls find none, and leave no lock file
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readPending(p)
+	if err != nil {
+		return err
+	}
+	had := len(all)
+	left, err := f(all)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(left) > 0 && len(left) == had && slices.Equal(all, left):
+		return nil
+	case len(left) > 0:
+		return writeJSON(p, left)
+	}
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }

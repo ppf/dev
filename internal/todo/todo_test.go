@@ -1506,8 +1506,8 @@ func TestChangedAskKeepsEarlierPick(t *testing.T) {
 	}
 	for range 2 {
 		_, err := s.AnswerPick(q, "Teams to Ernest, this text?", "This text", "This text", ViaManager, before, fixed)
-		if !errors.As(err, new(Rewritten)) || !strings.Contains(err.Error(), `earlier pick: This text`) || !strings.Contains(err.Error(), "ask it again once") {
-			t.Fatalf("❌ a pick of the earlier question: %v, want refused, asked again with the earlier pick", err)
+		if !errors.As(err, new(Rewritten)) || !strings.Contains(err.Error(), `Their pick "This text" isn't its answer; it's kept on the item as its earlier pick: its card stays open`) {
+			t.Fatalf("❌ a pick of the earlier question: %v, want refused, kept as the earlier pick", err)
 		}
 	}
 	l, err := s.Read(fixed)

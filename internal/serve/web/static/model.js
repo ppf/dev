@@ -101,6 +101,7 @@ function marks(x, now = Date.now()) {
   else if (m.red && !m.band?.[0].includes('needs you') && !it.start_late) m.chips.push(['needs you', 'red']);
   if (it.waiting_for) m.chips.push(['waiting for ' + it.waiting_for + (list.closed ? ' · no one follows up' : ''), 'amber']);
   if (list.closed) m.chips.push(['boss closed', '']);
+  if (it.unchecked_by_manager) m.chips.push(['niesprawdzony przez managera', 'amber']);
   if (it.part_of) m.chips.push(['⇄ with #' + it.part_of, 'blue']);
   // The manager's question about it is up: the user answers there or here
   m.line = it.asking ? ASKING : it.doing?.text || it.now || '';
@@ -246,4 +247,114 @@ function sectionLabel(p) {
     return [l, rest.replace(/^ */, '').replace(/^\n/, '')];
   }
   return ['', p];
+}
+
+// PROGRESS_STALE mirrors progress.StaleAfter (10 min): after that, now falls back to the worker's last tool call.
+const PROGRESS_STALE = 600;
+
+// progressOf returns structured progress for card/sheet rendering, or null when none.
+function progressOf(it, now = Date.now()) {
+  const p = it.progress;
+  if (!p) return null;
+  const stale = !!p.at && (now / 1000 - p.at) >= PROGRESS_STALE;
+  const of = p.of && p.of.length === 2 && p.of[1] > 0 ? p.of : null;
+  const pct = of ? Math.round(100 * Math.min(of[0], of[1]) / of[1]) : null;
+  const nowText = (stale && it.now) ? it.now : (p.now || it.now || '');
+  return {
+    done: p.done || [],
+    now: nowText,
+    next: p.next || [],
+    count: p.count || '',
+    of,
+    pct,
+    at: p.at || 0,
+    stale,
+  };
+}
+
+// resolveBatch resolves a topic's batch reference (refId, refKey) on list to {it, done} or null.
+// Keyed references match strictly by key. Legacy number-only references never bind to a keyed batch
+// or to a newer open batch whose number was reused after the referenced batch finished.
+function resolveBatch(list, refId, refKey, child = null, childDone = false, isUpdate = false) {
+  if (!refId && !refKey) return null;
+  const openItems = (list?.items || []).filter(t => !t.done);
+  const doneItems = [...(list?.items || []).filter(t => t.done), ...(list?.finished || [])];
+  if (refKey) {
+    const open = openItems.find(t => t !== child && t.key === refKey);
+    if (open) return { it: open, done: false };
+    const fin = doneItems.find(t => t !== child && t.key === refKey);
+    return fin ? { it: fin, done: true } : null;
+  }
+  const open = openItems.find(t => t !== child && t.id === refId && !t.key);
+  const fins = doneItems.filter(t => t !== child && t.id === refId && !t.key);
+  // For From: created (or added on an unedited legacy item) is the exact link time.
+  // For UpdatedFrom: only updated_at is an exact link time; mutable added (e.g. after reopen or edit) is ignored.
+  const exactLinkTime = child ? (isUpdate ? (child.updated_at || 0) : (child.created || child.added || 0)) : 0;
+  const minTime = isUpdate ? (child?.created || 0) : 0;
+  const childEnd = child?.done_at || 0;
+  const openBirth = open ? (open.created || open.added || 0) : 0;
+  const openValid = !!open &&
+    !(openBirth > 0 && exactLinkTime > 0 && openBirth > exactLinkTime) &&
+    !(openBirth > 0 && childEnd > 0 && openBirth > childEnd) &&
+    !((childDone || (isUpdate && !exactLinkTime)) && fins.length > 0 && openBirth === 0);
+  const fin = pickFinished(fins, exactLinkTime, minTime, childEnd);
+  if (childDone || (isUpdate && !exactLinkTime)) {
+    if (openValid && (!fin || (!isUpdate && openBirth > 0 && (exactLinkTime || childEnd) >= openBirth))) return { it: open, done: false };
+    if (fin) return { it: fin, done: true };
+    if (openValid) return { it: open, done: false };
+    return null;
+  }
+  if (openValid) return { it: open, done: false };
+  if (fin) return { it: fin, done: true };
+  return null;
+}
+
+// pickFinished selects the matching legacy finished batch among fins (which may contain an older batch and a
+// newer batch that reused the same ID and was later ticked). When exactLinkTime (From's created/added or
+// UpdatedFrom's updated_at) is known, the parent batch had to be open then (birth <= exactLinkTime <= done_at);
+// otherwise (archived finished topic or reopened legacy UpdatedFrom without updated_at), filters out batches
+// closed before minTime or born after childEnd, preferring the latest valid batch closed by childEnd (or earliest if open).
+function pickFinished(fins, exactLinkTime, minTime, childEnd) {
+  if (!fins.length) return null;
+  const chron = [...fins].sort((a, b) => (a.done_at || Infinity) - (b.done_at || Infinity));
+  const valid = chron.filter(b => {
+    const birth = b.created || b.added || 0;
+    const end = b.done_at || Infinity;
+    if (minTime > 0 && end < minTime) return false;
+    return !(birth > 0 && ((exactLinkTime > 0 && birth > exactLinkTime) || (childEnd > 0 && birth > childEnd)));
+  });
+  if (!valid.length) return null;
+  if (exactLinkTime > 0) {
+    const live = valid.find(b => (b.done_at || Infinity) >= exactLinkTime);
+    return live || valid[valid.length - 1];
+  }
+  if (!childEnd) return valid[0];
+  let best = null;
+  for (const b of valid) {
+    if ((b.done_at || Infinity) <= childEnd) best = b;
+    else if (!best) best = b;
+  }
+  return best;
+}
+
+// topicsOf returns open and finished items on list linked to batch item via from/updated_from.
+function topicsOf(list, batch) {
+  const target = typeof batch === 'object' && batch !== null
+    ? batch
+    : (list?.items || []).find(t => !t.done && t.id === batch) || (list?.finished || []).find(t => t.id === batch);
+  if (!target) return [];
+  const out = [];
+  for (const it of list?.items || []) {
+    if (it === target || it.done) continue;
+    const f = !!it.from && resolveBatch(list, it.from, it.from_key || '', it, false, false)?.it === target;
+    const u = !!it.updated_from && resolveBatch(list, it.updated_from, it.updated_from_key || '', it, false, true)?.it === target;
+    if (f || u) out.push({ it, done: false, updated: u });
+  }
+  for (const it of list?.finished || []) {
+    if (it === target) continue;
+    const f = !!it.from && resolveBatch(list, it.from, it.from_key || '', it, true, false)?.it === target;
+    const u = !!it.updated_from && resolveBatch(list, it.updated_from, it.updated_from_key || '', it, true, true)?.it === target;
+    if (f || u) out.push({ it, done: true, updated: u });
+  }
+  return out;
 }

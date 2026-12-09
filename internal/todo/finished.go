@@ -25,26 +25,34 @@ const (
 // Finished is a ticked item that left its list (List.Finished): Assignee whose it was when ticked, by its stored shape,
 // never running; DoneAt when, unix seconds; DoneBy who ticked it (Item.DoneBy).
 type Finished struct {
-	ID       int      `json:"id"`
-	Text     string   `json:"text"`
-	Link     string   `json:"link,omitempty"`
-	Answer   string   `json:"answer,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	Context  []string `json:"context,omitempty"`
-	Details  string   `json:"details,omitempty"`
-	Result   string   `json:"result,omitempty"`
-	DoneBy   string   `json:"done_by,omitempty"`
-	On       string   `json:"on,omitempty"`
-	Assignee Assignee `json:"assignee"`
-	DoneAt   int64    `json:"done_at"`
-	Quiet    bool     `json:"quiet,omitempty"`
-	Decided  *Decided `json:"decided,omitempty"`
+	ID             int      `json:"id"`
+	Text           string   `json:"text"`
+	Link           string   `json:"link,omitempty"`
+	Answer         string   `json:"answer,omitempty"`
+	ViaChannel     string   `json:"via_channel,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	Context        []string `json:"context,omitempty"`
+	Details        string   `json:"details,omitempty"`
+	Result         string   `json:"result,omitempty"`
+	DoneBy         string   `json:"done_by,omitempty"`
+	On             string   `json:"on,omitempty"`
+	Assignee       Assignee `json:"assignee"`
+	DoneAt         int64    `json:"done_at"`
+	Quiet          bool     `json:"quiet,omitempty"`
+	Decided        *Decided `json:"decided,omitempty"`
+	Key            string   `json:"key,omitempty"`
+	From           int      `json:"from,omitempty"`
+	FromKey        string   `json:"from_key,omitempty"`
+	UpdatedFrom    int      `json:"updated_from,omitempty"`
+	UpdatedFromKey string   `json:"updated_from_key,omitempty"`
+	UpdatedAt      int64    `json:"updated_at,omitempty"`
 }
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
 func (f Finished) Shown() Shown {
-	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
+	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
 		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
+		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt,
 		Placement: Placement{Column: sidebar.ColumnDone, Assignee: f.Assignee}}
 }
 
@@ -136,7 +144,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided})
+		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt})
 	}
 	return out
 }
@@ -147,7 +155,62 @@ func shownFinished(items []Item, boss string) []Finished {
 // the answer, its doer, start and other half. It returns the item as reopened. The list is written before the
 // finished items, so a failure between keeps it twice, never none.
 func (s Store) Reopen(id int, text string, now time.Time) (Item, error) {
-	return s.reopen(id, text, nil, now)
+	return s.ReopenWith(id, text, now, nil)
+}
+
+// ReopenWith calls reopened with the original item after writing the open item, under the same list lock.
+func (s Store) ReopenWith(id int, text string, now time.Time, reopened func(Item)) (Item, error) {
+	return s.reopen(id, text, nil, nil, reopened, now)
+}
+
+// ReopenAnswer rolls back the answer that failed to reach its recipient, while that answer is still current.
+func (s Store) ReopenAnswer(answered Item, now time.Time, reopened func(Item)) (Item, error) {
+	return s.reopen(answered.ID, answered.Text, &answered, nil, reopened, now)
+}
+
+// AnswerCurrent reports whether answered is still the current ticked answer on s (neither reopened nor overruled since).
+func (s Store) AnswerCurrent(answered Item, now time.Time) (bool, error) {
+	var current bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		if err := s.refuseMoved(f); err != nil {
+			return err
+		}
+		kept, err := s.readDone(false)
+		if err != nil {
+			return err
+		}
+		matches := func(x Item) bool {
+			if !sameItem(x, answered) || x.Answer != answered.Answer {
+				return false
+			}
+			if (x.Decided == nil) != (answered.Decided == nil) {
+				return false
+			}
+			if x.Decided != nil && (x.Decided.By != answered.Decided.By || x.Decided.Pick != answered.Decided.Pick) {
+				return false
+			}
+			return true
+		}
+		if slices.ContainsFunc(f.Items, matches) {
+			current = true
+			return nil
+		}
+		if !slices.ContainsFunc(kept, matches) {
+			return nil
+		}
+		// Guard against StillDone: Reopen/Overrule wrote the newer item into f.Items before saveDone failed.
+		origCreated := cmp.Or(answered.Created, answered.Added)
+		superseded := slices.ContainsFunc(f.Items, func(y Item) bool {
+			return y.Text == answered.Text && y.Added > answered.Added && (y.ID == answered.ID || cmp.Or(y.Created, y.Added) == origCreated)
+		})
+		current = !superseded
+		return nil
+	})
+	return current, err
 }
 
 // Overrule reopens the user's ticked item id, an ask decided for them (Decided), while it reads text, and answers it
@@ -156,7 +219,7 @@ func (s Store) Reopen(id int, text string, now time.Time) (Item, error) {
 // Refused, changing nothing, for an item Reopen refuses (not the user's, ticked over a day ago), one not decided for the
 // user, or a pick not among the others. A StillDone error says it is answered all the same.
 func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item, was Decided, err error) {
-	it, err = s.reopen(id, text, func(p *Item, orig Item) (string, error) {
+	it, err = s.reopen(id, text, nil, func(p *Item, orig Item) (string, error) {
 		if orig.Decided == nil {
 			return "", Refused{fmt.Errorf("item %d wasn't decided for the user: reopen it to answer it again", id)}
 		}
@@ -177,7 +240,7 @@ func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item,
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via = answerOf(p.Options, was.Over[i]), via
 		return was.kind(), nil
-	}, now)
+	}, nil, now)
 	return it, was, err
 }
 
@@ -198,7 +261,7 @@ func quoted(ss []string) []string {
 
 // reopen is Reopen, running then (when not nil) on the reopened item before it is written: its refusal writes nothing,
 // the tally kind of the decision it returns is noted as an overruled event.
-func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overruled string, err error), now time.Time) (Item, error) {
+func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, orig Item) (overruled string, err error), reopened func(Item), now time.Time) (Item, error) {
 	var it Item
 	err := s.locked(func() error {
 		f, err := s.read()
@@ -230,6 +293,9 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		if !Own(it.On, it.Session, s.boss) {
 			return Refused{fmt.Errorf("item %d was on %s, not the user's to reopen", id, it.On)}
 		}
+		if answered != nil && !sameItem(it, *answered) {
+			return Refused{fmt.Errorf("item %d's answer changed before it could be taken back", id)}
+		}
 		orig := it
 		f.reopened = &orig
 		f.dropped = slices.DeleteFunc(f.dropped, func(x Item) bool { return sameItem(x, orig) })
@@ -237,8 +303,19 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		if slices.ContainsFunc(f.Items, func(x Item) bool { return x.ID == it.ID }) {
 			it.ID = max(f.Next, 1)
 		}
+		// If a batch item reopens under a new ID, point open topics referencing its Key at the new ID
+		if it.Key != "" && it.ID != orig.ID {
+			for i := range f.Items {
+				if f.Items[i].FromKey == it.Key {
+					f.Items[i].From = it.ID
+				}
+				if f.Items[i].UpdatedFromKey == it.Key {
+					f.Items[i].UpdatedFrom = it.ID
+				}
+			}
+		}
 		// A new revision resets its checks.
-		it.Done, it.DoneOn, it.Answer, it.Via, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", nil, nil, 0, max(now.Unix(), it.Added+1)
+		it.Done, it.DoneOn, it.Answer, it.Via, it.ViaChannel, it.ChatDelivery, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", "", nil, nil, nil, 0, max(now.Unix(), it.Added+1)
 		if it.HandOn != nil && it.HandOn.ApprovalID != "" {
 			// The approval of the answer taken back
 			h := *it.HandOn
@@ -283,6 +360,9 @@ func (s Store) reopen(id int, text string, then func(p *Item, orig Item) (overru
 		f.journalTime = now
 		if err := s.write(f); err != nil {
 			return err
+		}
+		if reopened != nil {
+			reopened(orig)
 		}
 		if !slices.ContainsFunc(kept, func(x Item) bool { return sameItem(x, orig) }) {
 			return nil

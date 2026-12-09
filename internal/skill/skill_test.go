@@ -23,6 +23,9 @@ func TestOpenBotAskRuleNamesEveryType(t *testing.T) {
 	if want := `the quoted text after the brackets is the answer (inside either, \" is a quote mark, \\ one backslash, \n a line break and \t a tab)`; !strings.Contains(OpenBotAskRule, want) {
 		t.Errorf("the OpenBot ask rule doesn't say how to read a relayed answer: %s", want)
 	}
+	if want := "In a project with OpenBot on (its own bot in projects.toml, else bot_all)"; !strings.HasPrefix(OpenBotAskRule, want) {
+		t.Errorf("the OpenBot ask rule doesn't say where the switch is: %s", want)
+	}
 	if !strings.Contains(DevAgents, OpenBotAskRule) {
 		t.Error("dev-agents is missing the OpenBot ask rule")
 	}
@@ -206,50 +209,34 @@ func TestAskRules(t *testing.T) {
 		"A brief to a boss (the manager's) says instead",
 		"A brief you hand a boss carries the boss line",
 		"Relayed worker permission prompts and dialogs (a worker's own AskUserQuestion dialog too) go through your AskUserQuestion",
-		// The manager puts asks to the user itself; the shared boss rule stays dev todo ask
-		"Unlike a boss (this overrides \"Never wait on a decision\" above), you put what waits on the user to them yourself with AskUserQuestion",
-		"**Up to 4 asks per call, in order, one per question,** only independent ones: no pick changes another's options or whether it is needed (else one per call)",
-		"A hand-on question stays alone in its call, as does an item offering \"Hand it on\": dev relays nothing from a call mixing one with other questions.",
-		"Re-check each item right before each call with `dev todo show --print <boss> <n> --question \"<item text>\"`",
-		"**Relay every pick of a call before the next call** (a new call's picks replace any not relayed)",
-		"left unanswered in a call of several, or \"Leave it open\": the item stays open",
+		// The manager opens a dialog only to relay one
 		"name the item's number, mark and who it waits on as dev had them when the note went (`boss-<project> waits on you: #<n> ☐ on you: …`)",
 		"only the items changed since you last got it, under a count line",
 		"your start list again after a compaction (a `dev boss` coordinator), the full list at least once an hour (a rewind or a reused item number",
 		"--question \"<item text>\" --via manager",
-		"Never a boss's note, a recommended option you chose or a suggestion text.",
-		"a message the user typed here answers no item (dev refuses it): ask that item as a question",
-		"their latest pick counts also with typed messages after it (relay it, don't ask again; words that withdraw or change it need a fresh pick)",
-		"with `--kind work` (their latest pick counts also with typed messages after it; words that withdraw or change it mean ask again)",
+		"`dev todo answer <boss> <n> \"<option|text>\" --via manager --question \"<item text>\" --chat \"<their words>\"`",
 		"don't relay it or `send-keys` (dev refuses your keys to that worker until it is answered)",
 		"(dev refuses any other Claude's keys to it until it is answered)",
 		"1500 characters per message (longer: write it to a file and send its path)",
 		"`dev todo add` refuses an item the user does (no `--on` or `--on me`, no `--waiting-for`) without `--details`, unless `--no-details`",
 		"`--replaces` keeps the old item's details, so it refuses only when there were none",
-		"**Each question** starts `<project> #<n>: ` and holds the item text word for word",
-		"each option's detail (after ` | `) in its `description`",
-		"the item's context as `- ` lines (the `dev todo show --print` check right before each question prints them)",
 		"and you did not close that boss today",
 		"Start a routine turn-end message that only repeats what you already told the user with a bare `fyi:` at the very start; never on a question, a blocker, a result or your last turn.",
-		"**Assess the user's ideas before handing them on.**", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, ask the hand-on question", "Ask it only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste", "holding the assessment and the brief you would send",
-		"one AskUserQuestion of your own", "Drop it or skipped, it isn't handed on", "you decide yourself and report in one line",
-		"follows your assessment of that very work in your previous reply and names or plainly answers it (\"Tak ruszaj\" to \"start it today?\")",
-		"`--kind work --go '<their words, quoted>'`", "words about something else, a conditional or a question are no go: ask with the hand-on question",
-		"refused without that pick, a typed go or a plain command", "(not a pick, an answer, a dev command or a plain command)",
-		"**A plain command is handed on at once:** when the user's latest message, typed by them, tells you to do a piece of project work as a plain command",
+		"**Assess the user's ideas before handing them on.**", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card", "Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste",
+		"you decide yourself and report in one line",
+		"**Selective card-skipping (`--go` / `--command`):** hand-on cards stay the default for larger or multi-message scope (like #194) and all semantic exclusions",
+		"`--kind work --go '<their words, quoted>'`", "Close an open card (`dev todo done <n>`) only after the send reaches the boss; a refused send leaves it open.",
 		"`--kind work --command '<their words, quoted>'`",
-		"dev checks as for `--go`, and that the message holds no `?` outside a URL; `dev agent handoffs` counts it as a `command`; refused: ask with the hand-on question",
-		"Handed on at once: \"start nocworx morning routine\", \"zrób PR z poprawką testu\", \"dodaj do listy boss-dev: X\"",
-		"Still asked with the hand-on question: an idea (\"a może dodamy X\"), a conditional (\"jeśli CI przejdzie, wydaj\"), a question (\"czy to głupi pomysł?\")",
-		"also anything you would object to, that conflicts with or makes stale an item on a boss's list, an addition to work handed on and every addition of your own; unsure whether it is a command or an idea: ask.",
-		"the brief carries their words word for word and adds no work they did not name",
-		"Handed on to boss-<project> as you said (\"<their words>\"); no objection.",
-		"you have no objection and it conflicts with nothing on the bosses' lists and makes nothing there stale, hand it on in that turn with no question",
+		"**Three user sources count:** terminal `typed`/`queued` messages (including mid-turn), authenticated `/manager` web page messages (`via page`, paired device with manager scope, exact text, non-picture), and an accepted Claude Code suggestion (`suggestion_accepted`) ONLY when it directly accepts your concrete proposal in your immediately preceding reply (dev checks placement, you judge concreteness).",
+		"**Hard exclusions enforced by `dev` in code:**",
+		"**Semantic exclusions judged and enforced by the manager (ALWAYS keep on a hand-on card):**",
+		"**Stop safety:** stopping a misunderstood handoff requires explicit `/stop`, `/stop <id>`, `dev agent stop [id]`, or the `/manager` \"Zatrzymaj\" button",
+		"refused without an approval, `--go`, `--command` or `--screenshot`", "(not a pick, an answer, a dev command or a plain command)",
 		"you decide nothing for a project",
-		"text typed under Other is a correction: revise and ask again", "Not gated: relaying the user's pick on an item", "your own easy decisions (simple or obvious; new work never is one)", "the brief you would send (the assessment and its cons in it)",
-		"brief's first line stands word for word on a line of its own", "`message` or `reply` you send a boss carries `--kind`: `work` (new work, refused without that pick, a typed go or a plain command)", "prompt the boss (`--kind own`) with the missing fact", "`dev agent message --kind question` while it works", "`dev agent handoffs`", "--kind question \"…; answer with dev agent message manager\"",
+		"your own easy decisions (simple or obvious; new work never is one)", "the brief you would send (the assessment and its cons in it)",
+		"`message` or `reply` you send a boss carries `--kind`: `work` (new work, refused without an approval, `--go`, `--command` or `--screenshot`)", "prompt the boss (`--kind own`) with the missing fact", "`dev agent message --kind question` while it works", "`dev agent handoffs`", "--kind question \"…; answer with dev agent message manager\"",
 		"ending `the manager asks the user: leave it to the manager` is the manager's",
-		"**A worker's permission prompt or dialog under a boss of yours**",
+		"\n- **A boss's permission prompt or dialog** (`needs a decision`) you relay with AskUserQuestion", "Never answer one on your own, nor an item but one you settle (above).", "(a dialog holds every inbox note until it closes: relay the notes you have first)", "web images/pictures and unauthenticated/changed/replayed page sends stay refused and require a hand-on card.", "whether to adopt them, unless one is open or was answered", "**A worker's permission prompt or dialog under a boss of yours**",
 		"only the answer after the colon is theirs",
 		// The boss may mark an ask obvious; the manager settles a boss's ask, marked or not
 		"gets `--obvious '<why>'` on its `dev todo ask` (exactly one option recommended)",
@@ -258,17 +245,14 @@ func TestAskRules(t *testing.T) {
 		// The clear's own prompts are dev's fixed text, not the manager's sends
 		"`dev agent clear`'s own prompts aren't in `dev agent handoffs`",
 		"- **dev offers it:** once per idle stretch", "Run it yourself then, in the background, without asking the user, and tell them in one line; if it refuses, never force it: say why in one line",
-		"or 2 minutes at a context of 40% or more with none of its asks up in your question dialog (not again for 30 minutes after an offer)",
+		"or 2 minutes at a context of 40% or more (not again for 30 minutes after an offer)",
 		"prints the neutral `working: still at it after <timeout>; wait again or read it` on stdout, not an error): when the line says `working`", "who picks `Clear it` on a web page paired for the manager (`dev serve`), which runs the clear, or runs `dev agent clear manager` in a plain shell",
-		"- **Mark the call's items asked, right before the dialog:** one `dev todo asking <boss> <n> [<boss> <n>]... --question \"<item text>\" [--question \"<item text>\"]...` naming every item the call asks",
 		// Claude Code's dim suggestion is never the user's draft
 		"a row ending `[suggestion]` is Claude Code's own dim suggestion", "`input.suggestion` true in `dev agent get boss-<project> --json`",
 		// Codex workers take --model and --effort
 		"`--agent codex --model <slug> --effort <effort>`, the slug one `codex debug models` lists",
 		// An agy worker's decisions, relayed with the keys its lists take
 		"agy's lists take the option's digit alone", "`esc` cancels a permission prompt or skips a question",
-		// Short dialogs
-		"(else one per call). At most 2 while any boss or its workers work: a dialog holds every inbox note until it closes, so relay the notes you have first and keep it short.",
 		"(also for a time you stamp on the user's words, in a brief or a note)",
 		"(a go to send a text to a person waits first: see A saved draft, below)",
 		"After a pick to send a text to a person (not one to drop or revise it), or a work prompt from the manager that tells you to send one, neither you",
@@ -312,9 +296,11 @@ func TestTodoNoteRule(t *testing.T) {
 func TestSettleRule(t *testing.T) {
 	for name, text := range byName {
 		for _, want := range []string{
-			"- **Settle, don't ask, what is cheap, reversible and inside what the user already agreed** (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --decided '<why it is easy>'` (ticked, under Done as \"decided for you\" with Overrule), never only as a line in your pane, and report it in one line (a worker's question with one clear answer needs only the report above). Permission prompts and dialogs, and the manager's hand-on gate where there is one, stay as they are.",
-			"  - **Settle:** rebuild a local dev server, which test key a demo container uses, a workspace or a single file for tests, keep a draft for tomorrow, add the missing test in this PR, order of agreed work.",
-			"  - **Ask:** a merge into someone else's repo, a force-push, a send to a person, a settings or secrets change, new scope, taste (looks, wording to people), real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.",
+			"- **Settle, don't ask, what is cheap, reversible and inside what the user already agreed** (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --type <local_check|work_order|other> --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --decided '<why it is easy>'` (ticked, under Done as \"decided for you\" with Overrule), never only as a line in your pane, and report it in one line (a worker's question with one clear answer needs only the report above). Permission prompts and dialogs, and the manager's hand-on gate where there is one, stay as they are.",
+			"  - **Settle:** rebuild a local dev server, which test key a demo container uses, a workspace or a single file for tests, add the missing test in this PR, order of agreed work.",
+			"  - **Ask:** a merge into someone else's repo, a force-push, a send to a person, drafts (`--type draft`, manager confirms by approved rule), people and preferences (`--type people` or `taste`), a settings or secrets change, new scope, real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.",
+			"- **Drafts, communication and preferences:** never use `--decided` or `--obvious` for `--type draft`, `people` or `taste`",
+			"load `dev agent skill draft-reply` for the full workflow",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -329,7 +315,7 @@ func TestSettleRule(t *testing.T) {
 	for _, want := range []string{
 		"- **Settle, don't ask, a boss's ask that is cheap, reversible and inside what the user already agreed,** on the Settle and Ask lines of [Boss inbox](#boss-inbox), when you see no trade-off the boss missed: `dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager`, plus `--why '<one line>'` when its boss didn't mark it obvious",
 		"Say each in your reply to the user in one line: `<boss> #<n>: took <option> over <other>; overrule on the board`.",
-		"dev refuses it with no single recommended option, once answered or changed, unmarked without `--why`, and for a hand-on question; permission prompts and dialogs, and the hand-on gate, stay as they are.",
+		"dev refuses it with no single recommended option, once answered or changed, unmarked without `--why`, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are.",
 		"The manager may settle an unmarked ask too, when it is on the Settle side above.",
 		"`dev todo tally` counts per list over 7 days (`--days`) the asks answered by the user, settled by a boss and by you, and overruled (not `dev agent handoffs`, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 	} {
@@ -471,6 +457,8 @@ func TestWorkerRules(t *testing.T) {
 		"Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):\n\n> " + networkRule + "\n",
 		"Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say \"Do not call the advisor.\"):\n\n> " + advisorRule + "\n",
 		"\nA brief for work with reviews says: " + review + "\n",
+		"For important texts (request, agreement, date, document; not thanks/confirmations/live): check if we have it first, then load `dev agent skill second-reader` for a fresh Claude review before showing the user.",
+		"commit, push and open the PR unasked only when repo, push and PR targets are verified personal",
 	} {
 		if !strings.Contains(DesktopBoss, want) {
 			t.Errorf("desktop-boss/SKILL.md differs from the worker rules: missing %q", want)
@@ -480,9 +468,27 @@ func TestWorkerRules(t *testing.T) {
 	if strings.Contains(other, "dvisor") || strings.Replace(claude, advisorRule+"\n\n", "", 1) != other {
 		t.Errorf("only a Claude worker gets the advisor rule:\n%s", other)
 	}
-	for _, want := range []string{workerHead, networkRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
+	for _, want := range []string{workerHead, networkRule, commitPRRule, secondReaderRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
 		if strings.Count(claude, want) != 1 {
 			t.Errorf("WorkerRules: want %q once", want)
+		}
+	}
+	sr, err := Text("second-reader")
+	if err != nil {
+		t.Fatalf("Text(second-reader): %v", err)
+	}
+	for _, want := range []string{"new Claude", "Prompt template", "1. Is this request needed?", "Author's reasoning or conclusions", "Stricter project rules win."} {
+		if !strings.Contains(sr, want) {
+			t.Errorf("second-reader skill: missing %q", want)
+		}
+	}
+	dr, err := Text("draft-reply")
+	if err != nil {
+		t.Fatalf("Text(draft-reply): %v", err)
+	}
+	for _, want := range []string{"Only the user sends messages to other people.", "dev todo ask --type draft", "second-reader", "project's drafts place", "Stricter project rules win."} {
+		if !strings.Contains(dr, want) {
+			t.Errorf("draft-reply skill: missing %q", want)
 		}
 	}
 }

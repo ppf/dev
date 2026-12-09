@@ -6,12 +6,20 @@ function node() {
   const n = {
     children: [], dataset: {}, hidden: false, disabled: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
     className: '', textContent: '', value: '', attrs: {}, on: {},
-    classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); } },
+    classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
     setAttribute(k, v) { n.attrs[k] = v; },
+    removeAttribute(k) { delete n.attrs[k]; },
     addEventListener(k, f) { n.on[k] = f; },
     append(...k) { for (const c of k) n.children.push(c); },
     replaceChildren(...k) { n.children = k; },
-    focus() {}, scrollIntoView() {},
+    focus() {}, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
+    toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
+    style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
+    getBoundingClientRect: () => n.rect,
+    matches: sel => sel === ':popover-open' && n.open,
+    showPopover() { n.open = true; n.on.toggle?.({ newState: 'open' }); },
+    hidePopover() { n.open = false; n.on.toggle?.({ newState: 'closed' }); },
   };
   return n;
 }
@@ -26,7 +34,12 @@ const els = {};
 let code = 'wrong'; // what /v1/pair makes of it: 'wrong', 'down', 'default' or 'all' scopes
 let dialogsStatus = 403, dialogsBody = { error: 'session lacks "dialogs" scope: re-pair with dev serve pair --scope all' };
 const ctx = {
-  console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, URL, AbortController,
+  console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, URL, AbortController, Uint8Array,
+  FormData: class {
+    constructor() { this.entries = []; }
+    append(k, v, name) { this.entries.push([k, v, name]); }
+  },
+  createImageBitmap: async file => ({ width: file.width || 800, height: file.height || 600, closed: false, close() { this.closed = true; } }),
   encodeURIComponent, clearTimeout,
   // The limits' timers are only noted, and fired by hand
   setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms), setInterval: () => 0,
@@ -39,11 +52,24 @@ const ctx = {
   },
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
-  matchMedia: () => ({ matches: false }),
-  clear: undefined, reasons: [], posts: 0, lists: [],
+  clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
+  recentHandoffs: [], handOnPolicy: null, stopPosts: [], policyPosts: [],
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
+  matchMedia: q => ({ matches: q === '(pointer: coarse)' ? ctx.coarse : false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
-    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
+    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: ctx.recentHandoffs, hand_on_policy: ctx.handOnPolicy });
+    if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.stopPosts.push(body.id);
+      ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, false_start: true } : h);
+      return res(200, { ok: true, id: body.id, message: `Zatrzymano #${body.id}.` });
+    }
+    if (p === '/v1/manager/handoffs/policy' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.policyPosts.push(body.require_cards);
+      ctx.handOnPolicy = { require_cards: !!body.require_cards, reason: body.require_cards ? 'manual' : '' };
+      return res(200, ctx.handOnPolicy);
+    }
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
     if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
     if (p === '/v1/pair') {
@@ -59,6 +85,21 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/send' && opts.method === 'POST') {
+      if (ctx.sendStatus && ctx.sendStatus !== 200) {
+        if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
+          ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
+        }
+        return res(ctx.sendStatus, ctx.sendBody || { error: 'send blocked' });
+      }
+      if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
+        ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
+        return res(200, { ok: true, state: 'dispatched' });
+      }
+      ctx.sent.push(JSON.parse(opts.body));
+      return res(200, { ok: true, state: 'sent' });
+    }
+    if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
   },
@@ -173,24 +214,113 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     { name: 'Past', out: false, five_hour: win('reset', undefined, soon), week: none },
     { name: 'Blocked', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0), week: win('ok', 54, far) },
     { name: 'Other', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: none, week: win('ok', 54, far) },
-    { name: 'Own', out: true, out_until: far, five_hour: win('out', 0, soon), week: win('out', 0, far) },
+    { name: 'Own', out: true, out_until: far, out_at: at(-3.5), five_hour: win('disabled'), week: win('out', 0, far) },
+    { name: 'Off', out: false, five_hour: win('disabled'), week: win('ok', 54, far) },
+    { name: 'Old', out: false, five_hour: win('low', 8, soon, 'codex-rollout', 200), week: win('ok', 54, far, 'codex-rollout', 200), error: 'why' },
+    { name: 'Still', out: false, five_hour: win('unknown', undefined, undefined, 'agy-usage', 400), week: win('ok', 45, far, 'claude-statusline', 40) },
+    { name: 'Hit long ago', out: true, out_until: soon, out_at: at(-200), out_source: 'selector.jsonl:rate_limit', five_hour: none, week: none },
+    { name: 'Idle', out: false, five_hour: none, week: win('ok', 45, far, 'claude-statusline', 14.4) },
+    { name: 'Edge', out: false, five_hour: win('ok', 42, soon, 'codex-live', 12), week: none },
   ];
   await run('fetchLimits()');
   const line = els['limits-line'].children.map(textOf), rows = els['limits-rows'].children;
-  const cells = i => rows[i].children.map(c => c.children.map(textOf).join('|'));
-  const tones = i => rows[i].children.slice(1).map(c => c.children[0].className);
   const checkEqual = (name, got, want) => check(`${name}: ${JSON.stringify(got)}`, JSON.stringify(got) === JSON.stringify(want));
-  check('limits shown', els.limits.hidden === false);
-  checkEqual('limits line', line, ['Claude 45%', 'Codex out until ' + clock(soon), 'Gemini <1% low', 'Hit out, reset unknown ⚠agy usage failed', 'None unknown', 'Past reset', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far)]);
-  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot', 'hot']);
-  checkEqual('not reported', cells(0), ['Claude|status line, 3m', 'not reported|by Claude now', '45%|resets ' + clock(far)]);
-  checkEqual('out, two ages', cells(1), ['Codex|5 hours: codex, 3m|week: codex, 2h', 'out|until ' + clock(soon), '54%|resets ' + clock(far)]);
-  checkEqual('not running, low', cells(2), ['Gemini|agy usage, 3m', '100%|not running', '<1% low|resets ' + clock(far)]);
-  checkEqual('a hit no window shows, an error', cells(3), ['Hit|agy usage, 3m|out, reset unknown (limit hit, just now)|⚠ agy usage failed', `reset|at ${clock(soon)}, no figure since`, '20%|resets ' + clock(far)]);
-  checkEqual('unknown', cells(4), ['None', 'unknown', 'unknown']);
-  checkEqual('tones', [tones(0), tones(1), tones(2)], [['', ''], ['hot', ''], ['', 'wait']]);
-  checkEqual('an out window without a reset', cells(6)[1], 'out|reset unknown');
-  checkEqual('out by no window, until when', cells(7)[0], `Other|agy usage, 3m|out until ${clock(soon)} (codex, 3m)`);
+  const row = i => {
+    const [pool, ...tds] = rows[i].children, [button, tip, notes] = pool.children;
+    const wins = tds.map(td => td.children[0].children.slice(1));
+    return {
+      button, tip, notes: notes.children.map(textOf), noteTones: notes.children.map(c => c.className), tips: tip.children.map(textOf),
+      cells: wins.map(w => w.map(textOf).filter(Boolean).join('|')), bars: wins.map(w => w[0].children[0]?.style?.width || ''), tones: wins.map(w => w.at(w.length > 1 ? 1 : 0).className),
+    };
+  };
+  check('limits shown', els.limits.hidden === false && els['limits-table'].hidden === false);
+  checkEqual('limits line', line, ['Claude 45% week', 'Codex out until ' + clock(soon), 'Gemini <1% low, week', 'Hit out, reset unknown ⚠agy usage failed', 'None no data', 'Past no data', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far), 'Off 54% week', 'Old 8% low, 5h, read 3h ago ⚠why', 'Still 45% week, changed 40m ago', 'Hit long ago out until ' + clock(soon) + ', hit 3h ago', 'Idle 45% week', 'Edge 42% 5h']);
+  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', '', '', 'hot', 'hot', 'hot', '', 'wait', '', 'hot', '', '']);
+  checkEqual("the head: the oldest reading that is not old, not Claude's last change", els['limits-read'].textContent, 'read 12m ago');
+  const resets = iso => 'resets ' + clock(iso);
+  checkEqual('cells', [0, 1, 2, 3, 4, 6, 8, 9].map(i => row(i).cells), [
+    ['no data', '45%|' + resets(far)],
+    ['out until ' + clock(soon), '54%|' + resets(far)],
+    ['100%|not running', '<1% low|' + resets(far)],
+    ['no data since the reset, ' + clock(soon), '20%|' + resets(far)],
+    ['no data', 'no data'],
+    ['out, reset unknown', '54%|' + resets(far)],
+    ['no data', 'out until ' + clock(far)],
+    ['no data', '54%|' + resets(far)],
+  ]);
+  checkEqual('bars', [0, 1, 2].map(i => row(i).bars), [['', '45.9%'], ['', '54%'], ['100%', '0.4%']]);
+  checkEqual('tones', [1, 2].map(i => row(i).tones), [['limits-say hot', ''], ['', 'wait']]);
+  checkEqual('details', [0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11].map(i => row(i).tips), [
+    ['5 hours: not reported by Claude now', 'Week: status line, 3m ago'],
+    ['5 hours: Codex, 3m ago', 'Week: Codex, 2h ago'],
+    ['agy usage, 3m ago'],
+    ['agy usage, 3m ago', 'Out: limit hit, just now', '⚠ agy usage failed'],
+    ['No source gave a figure'],
+    ['5 hours: agy usage, 3m ago', 'Week: no source gave a figure'],
+    ['5 hours: no source gave a figure', 'Week: agy usage, 3m ago', 'Out: Codex, 3m ago'],
+    ['5 hours: agy gives no figure while the week is out', 'Week: agy usage, 3m ago'],
+    ['5 hours: agy gives no figure, it has this limit disabled', 'Week: agy usage, 3m ago'],
+    ['Codex session file, 3h ago', '⚠ why'],
+    ['5 hours: last reading too old, agy usage, 6h ago', 'Week: status line, 40m ago'],
+  ]);
+  checkEqual('beside the name', [0, 1, 3, 7, 10, 11, 12].map(i => row(i).notes), [[], ['read 2h ago'], [' ⚠agy usage failed', 'out, reset unknown'], ['out until ' + clock(soon)], [' ⚠why', 'read 3h ago'], ['changed 40m ago'], ['hit 3h ago', 'out until ' + clock(soon)]]);
+  checkEqual('out beside the name is marked', row(7).noteTones, ['limits-age hot']);
+
+  const { button, tip } = row(0), expanded = () => button.attrs['aria-expanded'];
+  Object.assign(button.rect, { left: 300, top: 700, bottom: 720 });
+  Object.assign(tip.rect, { width: 200, height: 50 });
+  check('the details are closed at first', !tip.open && expanded() === 'false');
+  button.on.pointerenter({ pointerType: 'touch' });
+  check('a touch opens them by its click only', !tip.open);
+  button.on.click({ detail: 0 });
+  check('a press opens the details', tip.open && expanded() === 'true');
+  checkEqual('moved in from the right edge, below the name', [tip.style.left, tip.style.top], ['182px', '726px']);
+  ctx.limits[0].week.remaining_pct = 30;
+  ctx.limits[0].error = 'x';
+  await run('fetchLimits()');
+  check('a redraw keeps the name and its open details', row(0).button === button && row(0).tip === tip && tip.open && row(0).cells[1].startsWith('30%'));
+  check('with a new error', row(0).notes.join() === ' ⚠x' && row(0).tips.at(-1) === '⚠ x');
+  delete ctx.limits[0].error;
+  await run('fetchLimits()');
+  check('which goes with its end', !row(0).notes.length && row(0).tips.length === 2);
+  button.on.click({ detail: 0 });
+  check('the key again closes them', !tip.open);
+  const tap = () => { button.on.pointerdown({ pointerType: 'touch' }); tip.open && tip.hidePopover(); button.on.click({ detail: 1 }); }; // the browser's light dismiss
+  tap();
+  check('a tap opens them', tip.open);
+  tap();
+  check('a second tap closes them', !tip.open);
+  tap();
+  button.on.pointerdown({ pointerType: 'touch' });
+  tip.hidePopover();
+  button.on.click({ detail: 0 });
+  check('after a touch that became a scroll, the key opens them', tip.open);
+  tip.hidePopover();
+  button.on.pointerenter({ pointerType: 'mouse' });
+  button.on.pointerdown({ pointerType: 'mouse' });
+  tip.hidePopover();
+  button.on.click({ detail: 1 });
+  check('a click leaves what pointing opened', tip.open);
+  button.on.blur({ relatedTarget: null });
+  check('a press on them keeps them', tip.open);
+  button.on.blur({ relatedTarget: {} });
+  check('focus moving on closes them', !tip.open);
+  button.on.click({ detail: 0 });
+  els.limits.on.scroll();
+  check('scrolling closes them', !tip.open && expanded() === 'false');
+  button.on.click({ detail: 0 });
+  els.limits.on.toggle();
+  check('so does closing the panel', !tip.open);
+  button.rect.bottom = 760;
+  button.on.pointerenter({ pointerType: 'mouse' });
+  check('pointing opens them, above a name at the bottom', tip.open && tip.style.top === '644px');
+  button.on.pointerleave({ pointerType: 'mouse' });
+  tip.on.pointerenter({ pointerType: 'mouse' });
+  await new Promise(r => setTimeout(r, 150));
+  check('the mouse may move onto them', tip.open);
+  tip.on.pointerleave({ pointerType: 'mouse' });
+  await new Promise(r => setTimeout(r, 150));
+  check('and closes them by leaving', !tip.open);
   const noon = new Date();
   noon.setHours(12, 5, 0, 0);
   checkEqual("today's clock", clock(noon.toISOString()), '12:05');
@@ -204,16 +334,16 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const pools = ctx.limits;
   ctx.limits = 'down';
   await run('fetchLimits()');
-  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 9);
+  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 15);
   ctx.limits = 500;
   await run('fetchLimits()');
-  check('a failed read is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])) && els['limits-rows'].children.length === 0);
+  check('a failed read is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])) && els['limits-rows'].children.length === 0 && els['limits-table'].hidden === true && /can’t be read/.test(els['limits-read'].textContent));
   ctx.limits = 'down';
   await run('fetchLimits()');
   check('offline with no figures is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])));
   ctx.limits = pools;
   await run('fetchLimits()');
-  check('figures come back after a failure', els['limits-rows'].children.length === 9 && !/can’t be read/.test(textOf(els['limits-line'])));
+  check('figures come back after a failure', els['limits-rows'].children.length === 15 && !/can’t be read/.test(textOf(els['limits-line']) + els['limits-read'].textContent) && els['limits-table'].hidden === false);
   ctx.limits = 403;
   await run('fetchLimits()');
   check('refused, the figures go', els.limits.hidden === true);
@@ -342,6 +472,299 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('ui.paired = true; ui.board = null; renderInbox()');
   check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
-  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'handoffs-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
+
+  // Recent no-card handoffs bar: "Zatrzymaj" button and manual/auto-fallback card-policy toggle.
+  ctx.recentHandoffs = [{ id: 'H42', boss: 'boss-dev', line: 'zrównoleglenie prac', source: 'page', at: 1700000000, false_start: false }];
+  ctx.handOnPolicy = { require_cards: false };
+  await run('refreshAll(false)');
+  const bar = els['handoffs-bar'];
+  const findBtn = (n, label) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).map(c => findBtn(c, label)).find(Boolean);
+  check('handoffs bar shows recent no-card handoff with #H42 and via page', bar.hidden === false && textOf(bar).includes('#H42') && textOf(bar).includes('via page'));
+  const stopBtn = findBtn(bar, 'Zatrzymaj');
+  check('handoffs bar has Zatrzymaj button', !!stopBtn);
+  stopBtn?.on.click();
+  await settle();
+  check('clicking Zatrzymaj posts stop and marks stopped', ctx.stopPosts.join(',') === 'H42' && textOf(bar).includes('Zatrzymano') && els['send-status'].textContent.includes('#H42'));
+  const reqBtn = findBtn(bar, 'Wymagaj kart');
+  check('handoffs bar has Wymagaj kart toggle', !!reqBtn);
+  reqBtn?.on.click();
+  await settle();
+  check('clicking Wymagaj kart enables require_cards and switches button label', ctx.policyPosts.join(',') === 'true' && textOf(bar).includes('Karty hand-on wymagane') && !!findBtn(bar, 'Włącz tryb selektywny'));
+  // Finding #5: incomplete ('requested') and 'unverified' false starts MUST NOT display "Zatrzymano" and MUST keep a retry button!
+  ctx.recentHandoffs = [
+    { id: 'H10', boss: 'boss-dev', line: 'pending cancel', source: 'page', at: 1700000100, false_start: true, cancel_state: 'requested' },
+    { id: 'H11', boss: 'boss-dev', line: 'unverified cancel', source: 'typed', at: 1700000110, false_start: true, cancel_state: 'unverified' },
+    { id: 'H12', boss: 'boss-dev', line: 'confirmed cancel', source: 'page', at: 1700000120, false_start: true, cancel_state: 'confirmed' },
+  ];
+  await run('refreshAll(false)');
+  const hRows = (bar.children || []).filter(c => String(c.attrs?.class || c.className || '').includes('handoff-row'));
+  check('requested cancel keeps retry button and avoids complete label',
+    hRows[0] && textOf(hRows[0]).includes('Przerwanie nieukończone') && !textOf(hRows[0]).includes('Zatrzymano') && !!findBtn(hRows[0], 'Ponów zatrzymanie'));
+  check('unverified cancel keeps retry button and avoids complete label',
+    hRows[1] && textOf(hRows[1]).includes('Niezweryfikowane') && !textOf(hRows[1]).includes('Zatrzymano') && !!findBtn(hRows[1], 'Ponów zatrzymanie'));
+  check('confirmed cancel shows Zatrzymano without retry button',
+    hRows[2] && textOf(hRows[2]).includes('Zatrzymano') && !findBtn(hRows[2], 'Ponów zatrzymanie'));
+
+  ctx.recentHandoffs = [];
+  ctx.handOnPolicy = { require_cards: false };
+  await run('refreshAll(false)');
+  check('handoffs bar stays visible up front when paired and policy present so user can toggle Wymagaj kart', bar.hidden === false && !!findBtn(bar, 'Wymagaj kart'));
+  ctx.handOnPolicy = null;
+  await run('refreshAll(false)');
+  check('handoffs bar hides when no recent handoffs and no policy', bar.hidden === true);
+
+  // Composer Enter / Shift+Enter / IME / coarse-pointer behavior
+  const fireKey = async (opts) => {
+    let prevented = false;
+    els['msg-input'].on.keydown({ key: 'Enter', preventDefault() { prevented = true; }, ...opts });
+    await settle();
+    return prevented;
+  };
+  ctx.sent = [];
+  ctx.coarse = false;
+  els['send-btn'].disabled = false;
+  els['msg-input'].value = '  hello manager  ';
+  check('desktop Enter prevents default and sends', (await fireKey({})) === true && ctx.sent.length === 1 && ctx.sent[0].text === 'hello manager' && els['msg-input'].value === '');
+  els['msg-input'].value = '   ';
+  check('desktop Enter on empty prevents default and does not send', (await fireKey({})) === true && ctx.sent.length === 1);
+  els['msg-input'].value = 'blocked';
+  els['send-btn'].disabled = true;
+  check('desktop Enter while send disabled prevents default and does not send', (await fireKey({})) === true && ctx.sent.length === 1);
+  els['send-btn'].disabled = false;
+  check('Shift+Enter does not prevent default or send', (await fireKey({ shiftKey: true })) === false && ctx.sent.length === 1);
+  for (const mod of ['ctrlKey', 'altKey', 'metaKey']) {
+    check(mod + '+Enter does not prevent default or send', (await fireKey({ [mod]: true })) === false && ctx.sent.length === 1);
+  }
+  check('IME isComposing Enter does not prevent default or send', (await fireKey({ isComposing: true })) === false && ctx.sent.length === 1);
+  check('IME keyCode 229 Enter does not prevent default or send', (await fireKey({ keyCode: 229 })) === false && ctx.sent.length === 1);
+  ctx.coarse = true;
+  check('coarse pointer Enter does not prevent default or send', (await fireKey({})) === false && ctx.sent.length === 1);
+  ctx.coarse = false;
+
+  // Scroll-to-bottom button & new-message indicator
+  check('scroll-bottom-btn is hidden in initial HTML', /id="scroll-bottom-btn"[^>]* hidden/.test(html));
+  const lane = els['scroll-lane'];
+  const sbBtn = els['scroll-bottom-btn'];
+  const sbDot = els['scroll-bottom-dot'];
+  lane.scrollHeight = 1000;
+  lane.clientHeight = 400;
+  lane.scrollTop = 600;
+  lane.on.scroll();
+  check('at bottom: scroll-bottom-btn is hidden', sbBtn.hidden === true && sbDot.hidden === true);
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  check('scrolled up: scroll-bottom-btn visible without dot', sbBtn.hidden === false && sbDot.hidden === true);
+  run(`mergeFeedMessages([{ id: 'sb-1', role: 'manager', text: 'incoming' }]); renderFeed(false);`);
+  check('incoming while scrolled up: does not force-scroll and shows dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false && sbBtn.attrs['aria-label'] === 'Jump to new messages');
+  sbBtn.on.click();
+  check('clicking scroll-bottom-btn jumps to bottom and clears dot', lane.scrollTop === 1000 && sbBtn.hidden === true && sbDot.hidden === true);
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  run(`mergeFeedMessages([{ id: 'sb-2', role: 'manager', text: 'incoming 2' }]); renderFeed(false);`);
+  check('second incoming while scrolled up shows dot', sbDot.hidden === false);
+  lane.scrollTop = 600;
+  lane.on.scroll();
+  check('scrolling back to bottom hides button and clears dot', sbBtn.hidden === true && sbDot.hidden === true);
+
+  // 40px above bottom: still shows arrow, does not snap on incoming, shows badge
+  lane.scrollTop = 560;
+  lane.on.scroll();
+  check('40px above bottom shows arrow without dot', sbBtn.hidden === false && sbDot.hidden === true);
+  run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: '40px incoming' }]); renderFeed(false);`);
+  check('40px above bottom: incoming does not snap down and shows dot', lane.scrollTop === 560 && sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Board switch while scrolled up preserves scroll and unread badge
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  run(`setView('board')`);
+  lane.scrollHeight = 0; lane.clientHeight = 0; lane.scrollTop = 0;
+  run(`mergeFeedMessages([{ id: 'sb-board', role: 'manager', text: 'while on board' }]); renderFeed(false);`);
+  lane.scrollHeight = 1000; lane.clientHeight = 400;
+  run(`setView('chat')`);
+  check('returning from board preserves scroll position and unread dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Loading older history while scrolled up does not trigger unread dot
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.olderMessages = [{ id: 'old-1', role: 'manager', text: 'earlier' }, { id: 'sb-40', role: 'manager', text: '40px incoming' }, { id: 'sb-board', role: 'manager', text: 'while on board' }];
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history while scrolled up does not set unread dot', sbBtn.hidden === false && sbDot.hidden === true);
+  ctx.olderMessages = [{ id: 'old-0', role: 'manager', text: 'oldest' }, { id: 'old-1', role: 'manager', text: 'earlier' }, { id: 'sb-40', role: 'manager', text: '40px incoming' }, { id: 'sb-board', role: 'manager', text: 'while on board' }, { id: 'sb-new', role: 'manager', text: 'new reply' }];
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history that also includes a new reply sets unread dot', sbBtn.hidden === false && sbDot.hidden === false);
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.olderMessages = Array.from({ length: 200 }, (_, i) => ({ id: `displaced-${i}`, role: 'manager', text: `msg ${i}` }));
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history with no overlap (200+ new messages) sets unread dot', sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Fix #3 (review-436-fixes3): live handoff panel growth reconciles scroll position and scroll-bottom arrow!
+  let baseH = 1000;
+  let clampedTop = 600;
+  Object.defineProperty(lane, 'scrollHeight', {
+    configurable: true,
+    get() { return baseH + (bar.hidden ? 0 : (bar.children || []).length * 48); },
+  });
+  Object.defineProperty(lane, 'scrollTop', {
+    configurable: true,
+    get() { return clampedTop; },
+    set(v) { clampedTop = Math.max(0, Math.min(v, Math.max(0, lane.scrollHeight - lane.clientHeight))); },
+  });
+  lane.clientHeight = 400;
+  lane.scrollTop = lane.scrollHeight;
+  lane.on.scroll();
+  check('at bottom before handoff bar grows: arrow hidden', sbBtn.hidden === true);
+  ctx.handOnPolicy = { require_cards: false };
+  ctx.recentHandoffs = [{ id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false }];
+  await run('refreshAll(false)');
+  check('handoff row added while at bottom keeps reader at bottom with arrow hidden', lane.scrollTop === lane.scrollHeight - lane.clientHeight && sbBtn.hidden === true);
+  // When reader is scrolled up above the bottom and a new handoff row grows the lane, arrow stays visible (not hidden).
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.recentHandoffs = [
+    { id: 'H51', boss: 'boss-dev', line: 'second row', source: 'page', at: 1700000210, false_start: false },
+    { id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false },
+  ];
+  await run('refreshAll(false)');
+  check('handoff row added while scrolled up preserves scroll position and shows arrow', lane.scrollTop === 200 && sbBtn.hidden === false);
+  // Even if scrollHeight grew without a scroll event leaving reader above bottom, renderHandoffs reconciles arrow visible.
+  sbBtn.hidden = true;
+  baseH = 1200;
+  run('renderHandoffs()');
+  check('renderHandoffs reconciles stale hidden arrow when reader is above bottom', sbBtn.hidden === false);
+
+  // Pictures in /manager composer (#651): paste, drag-drop, attach picker, canvas previews, resize (>2576px),
+  // errors preserving text+thumbnails, send with/without text, retry client_msg_id reuse, and [image] history badges.
+  const mkFile = (name, type, size, w = 800, h = 600) => ({ name, type, size, width: w, height: h });
+  const strip = els['attach-strip'];
+  const banner = els['send-banner'];
+  const bannerText = els['send-banner-text'];
+  const composer = els['composer'];
+  els['msg-input'].value = '';
+  run('ui.attachments = []; renderAttachments(); renderComposerState();');
+
+  // 1. Attach via paste (⌘V)
+  let pastePrevented = false;
+  els['msg-input'].on.paste({
+    preventDefault() { pastePrevented = true; },
+    clipboardData: { items: [{ kind: 'file', getAsFile: () => mkFile('clip.png', 'image/png', 100 * 1024) }] },
+  });
+  await settle();
+  check('paste adds image thumbnail on canvas and updates count 1/4',
+    pastePrevented && strip.hidden === false && strip.children.length === 1 &&
+    strip.children[0].children[0].tag === 'canvas' && strip.children[0].children[0].drawn?.length === 1 &&
+    els['attach-count'].hidden === false && els['attach-count'].textContent === '1/4' &&
+    els['send-btn'].disabled === false);
+
+  // 2. Attach via drag-and-drop (with large >2576px photo triggering client-side resize)
+  let dropPrevented = false;
+  composer.on.dragenter({ preventDefault() {}, dataTransfer: { types: ['Files'] } });
+  check('dragenter highlights composer card', composer.classList.contains('is-dragover'));
+  composer.on.drop({
+    preventDefault() { dropPrevented = true; },
+    dataTransfer: { types: ['Files'], files: [mkFile('iphone.jpg', 'image/jpeg', 6 * 1024 * 1024, 4032, 3024)] },
+  });
+  await settle();
+  check('drop clears highlight, resizes >2576px photo and shows ↓2576 badge',
+    dropPrevented && !composer.classList.contains('is-dragover') && strip.children.length === 2 &&
+    textOf(strip.children[1]).includes('↓2576') && els['attach-count'].textContent === '2/4');
+
+  // 3. Attach via file picker button
+  els['attach-btn'].on.click();
+  check('attach button opens hidden file input', els['file-input'].clicked === 1);
+  els['file-input'].on.change({ target: { files: [mkFile('shot.webp', 'image/webp', 200 * 1024)], value: 'C:\\shot.webp' } });
+  await settle();
+  check('file picker adds third image', strip.children.length === 3 && els['attach-count'].textContent === '3/4');
+
+  // 4. Errors (HEIC, wrong type, >5MB non-resizable GIF, >4 count) keep text + thumbnails intact!
+  els['msg-input'].value = 'Keep my draft';
+  await run('handleAttachFiles([{ name: "IMG_1.HEIC", type: "image/heic", size: 1000 }])');
+  check('HEIC error keeps text and 3 thumbnails', !banner.hidden && /HEIC/.test(bannerText.textContent) && els['msg-input'].value === 'Keep my draft' && strip.children.length === 3);
+  await run('handleAttachFiles([{ name: "bad.svg", type: "image/svg+xml", size: 1000 }])');
+  check('wrong type error keeps text and 3 thumbnails', !banner.hidden && /unsupported/i.test(bannerText.textContent) && strip.children.length === 3);
+  await run('handleAttachFiles([{ name: "huge.gif", type: "image/gif", size: 6 * 1024 * 1024, width: 400, height: 400 }])');
+  check('>5MB GIF error keeps text and 3 thumbnails', !banner.hidden && /max 5 MB/.test(bannerText.textContent) && strip.children.length === 3);
+  await run('handleAttachFiles([{ name: "four.png", type: "image/png", size: 50000 }, { name: "five.png", type: "image/png", size: 50000 }])');
+  check('>4 images error keeps 4 attachments and draft', !banner.hidden && /At most 4/.test(bannerText.textContent) && strip.children.length === 4 && els['attach-btn'].disabled === true);
+
+  // 5. Remove button (×) removes one tile and re-enables attach button
+  const rmBtn = strip.children[0].children.find(c => c.className === 'attach-remove');
+  rmBtn.on.click();
+  check('removing thumbnail drops count to 3/4 and re-enables attach button', strip.children.length === 3 && els['attach-count'].textContent === '3/4' && els['attach-btn'].disabled === false);
+
+  // 6. Send failure (409 draft) keeps text + thumbnails; retry reuses SAME client_msg_id!
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 409;
+  ctx.sendBody = { error: 'manager terminal has an unsent draft' };
+  await run('sendMessage({ preventDefault() {} })');
+  const firstPendingID = run('ui.pendingMsgID');
+  check('409 draft preserves text, 3 attachments, and pendingMsgID',
+    els['msg-input'].value === 'Keep my draft' && strip.children.length === 3 &&
+    firstPendingID.length > 0 && /unsent draft/.test(bannerText.textContent) && ctx.sentMultipart.length === 1);
+
+  // Blocker 3 (review-441): HTTP 202 uncertain delivery MUST preserve draft text, 3 thumbnails, and retry ID!
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 202;
+  ctx.sendBody = { client_msg_id: firstPendingID, state: 'uncertain', via: 'page' };
+  await run('sendMessage({ preventDefault() {} })');
+  check('202 uncertain preserves text, 3 attachments, retry ID, and shows warning banner',
+    els['msg-input'].value === 'Keep my draft' && strip.children.length === 3 &&
+    run('ui.pendingMsgID') === firstPendingID &&
+    !banner.hidden && /uncertain/i.test(bannerText.textContent) &&
+    els['send-status'].textContent === 'Delivery: uncertain');
+
+  // Retry after uncertain/draft succeeds with the EXACT same client_msg_id and multipart FormData (no Content-Type header override)
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 200;
+  await run('sendMessage({ preventDefault() {} })');
+  const mp = ctx.sentMultipart[0];
+  const mpID = mp?.entries.find(([k]) => k === 'client_msg_id')?.[1];
+  const mpText = mp?.entries.find(([k]) => k === 'text')?.[1];
+  const mpImgs = mp?.entries.filter(([k]) => k === 'images') || [];
+  check('retry reuses client_msg_id, sends multipart text + 3 images, then clears box',
+    mpID === firstPendingID && mpText === 'Keep my draft' && mpImgs.length === 3 &&
+    mp.headers['X-Dev-Page'] === '1' && !mp.headers['Content-Type'] &&
+    els['msg-input'].value === '' && strip.children.length === 0 && strip.hidden === true);
+
+  // Should-fix 3 (review-441): overlapping async attachment calls MUST serialize (never exceed 4) and keep Send disabled until done!
+  const origDecode = ctx.createImageBitmap;
+  ctx.createImageBitmap = file => new Promise(resolve => setTimeout(() => resolve({ width: file.width || 800, height: file.height || 600, close() {} }), 25));
+  await run('handleAttachFiles([{ name: "q1.png", type: "image/png", size: 1000 }, { name: "q2.png", type: "image/png", size: 1000 }, { name: "q3.png", type: "image/png", size: 1000 }])');
+  const pA = run('handleAttachFiles([{ name: "q4.png", type: "image/png", size: 1000 }])');
+  const pB = run('handleAttachFiles([{ name: "q5.png", type: "image/png", size: 1000 }])');
+  const disabledDuringAttach = els['send-btn'].disabled === true && els['attach-btn'].disabled === true;
+  await Promise.all([pA, pB]);
+  ctx.createImageBitmap = origDecode;
+  check('overlapping attach operations serialize to max 4, show error banner, and disable send while preparing',
+    disabledDuringAttach && strip.children.length === 4 && els['attach-count'].textContent === '4/4' &&
+    !banner.hidden && /At most 4/.test(bannerText.textContent) && els['send-btn'].disabled === false);
+  run('ui.attachments = []; renderAttachments(); renderComposerState();');
+
+  // 7. Image-only send (no text!) works via Enter on desktop
+  ctx.sentMultipart = [];
+  await run('handleAttachFiles([{ name: "only.png", type: "image/png", size: 2048 }])');
+  els['msg-input'].value = '';
+  check('image-only enables send button', els['send-btn'].disabled === false);
+  await fireKey({});
+  check('desktop Enter sends image-only multipart without text field',
+    ctx.sentMultipart.length === 1 &&
+    !ctx.sentMultipart[0].entries.some(([k]) => k === 'text') &&
+    ctx.sentMultipart[0].entries.filter(([k]) => k === 'images').length === 1);
+
+  // 8. Chat history renders [image] markers with .msg-img-marker while keeping text plain text
+  run(`mergeFeedMessages([{ id: 'u-img-hist', role: 'user', text: '**raw**\\n\\n[image] [image]', timestamp: 1700000300 }], true); renderFeed(false);`);
+  const histPill = els['feed'].children[0]?.children[0];
+  const markerCount = (histPill?.children || []).filter(c => c?.className === 'msg-img-marker').length;
+  check('chat history renders [image] badges without markdown formatting user text',
+    markerCount === 2 && !hasTag(histPill, 'strong') && textOf(histPill).includes('**raw**'));
+
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

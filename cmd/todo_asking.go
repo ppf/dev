@@ -20,8 +20,8 @@ func newTodoAskingCmd(boss *string) *cobra.Command {
 	var questions []string
 	cmd := &cobra.Command{
 		Use:   "asking <boss> <n> [<boss> <n>]...",
-		Short: "Mark the asks of the manager's next dialog as asked in the manager now, right before it (manager only)",
-		Long: `Run by the manager right before its AskUserQuestion about ask n of boss <boss>'s list, one call naming every ask of
+		Short: "Mark asks as asked in the manager now (only for a manager started before its questions were cards)",
+		Long: `Today's manager doesn't need it: an ask is its own card. Run by one started before that, right before its AskUserQuestion about ask n of boss <boss>'s list, one call naming every ask of
 the dialog (up to 4 pairs): the terminal board and the web board (the phone page) show "asked in manager now" on each,
 so the user answers there or here, knowing. A mark goes once its item closes or its text changes, and all of them at
 the manager's next pick of any question (its PostToolUse hook), another asking, a /clear or restart of the manager, or
@@ -49,6 +49,10 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 			if err != nil {
 				return err
 			}
+			socket, err := inbox.Socket(c)
+			if err != nil {
+				return err
+			}
 			now := time.Now().Unix()
 			var marks []inbox.Asking
 			for k := 0; k < len(args); k += 2 {
@@ -57,7 +61,7 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 				if err != nil {
 					return fmt.Errorf("item number %q: %w", args[k+1], err)
 				}
-				if todo.BotOn(name) {
+				if todo.BotOn(name, socket) {
 					return fmt.Errorf("%s #%d isn't asked here: %w", name, id, todo.ErrBotAsk)
 				}
 				it, err := showItem(c, cmd.ErrOrStderr(), name, id, questions[k/2])
@@ -68,6 +72,8 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 					return fmt.Errorf("%s #%d is closed already: don't ask it", name, id)
 				case len(it.Options) == 0:
 					return fmt.Errorf("%s #%d is no ask", name, id)
+				case it.HandOn != nil:
+					return fmt.Errorf("%s #%d: %w", name, id, todo.ErrHandOnRelay)
 				case it.Closed:
 					return fmt.Errorf("%s is closed: its #%d isn't asked here (the user can answer it in a shell: dev todo answer)", name, id)
 				case !todo.Own(it.On, it.Session, name):

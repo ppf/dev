@@ -54,7 +54,7 @@ func TestPrintTally(t *testing.T) {
 	must(err)
 	_, err = a.Add(todo.Item{Text: "Open?", Options: opts}, now)
 	must(err)
-	id, err = b.Add(todo.Item{Text: "Marked?", Options: opts, Obvious: "known"}, now)
+	id, err = b.Add(todo.Item{Text: "Marked?", Options: opts, Type: "local_check", Obvious: "known"}, now)
 	must(err)
 	_, err = b.Settle(id, "Marked?", "1", "", func(todo.Item) bool { return false }, now)
 	must(err)
@@ -109,8 +109,8 @@ func TestPrintTally(t *testing.T) {
 	if row := strings.Fields(text[strings.Index(text, "boss-b"):]); strings.Join(row[:9], " ") != "boss-b 0 0 1 0 0 0 0 0" {
 		t.Errorf("boss-b row = %v", row[:9])
 	}
-	if lines := strings.Split(strings.TrimSpace(text), "\n"); !strings.HasPrefix(lines[len(lines)-1], "total") {
-		t.Errorf("last line is not the total:\n%s", text)
+	if lines := strings.Split(strings.TrimSpace(text), "\n"); !strings.HasPrefix(lines[len(lines)-2], "total") || !strings.HasPrefix(lines[len(lines)-1], "manager's own dialogs") {
+		t.Errorf("the last lines are not the total and the dialogs:\n%s", text)
 	}
 }
 

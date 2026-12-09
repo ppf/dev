@@ -64,9 +64,12 @@ func needItems(items []todo.Shown) []sidebar.NeedItem {
 		out[i] = sidebar.NeedItem{ID: it.ID, Text: it.Text, On: it.On, Done: it.Done, Options: it.Options, Context: it.Context, Added: it.Added,
 			Check: it.Check, Until: it.Until, Overdue: it.Overdue, Status: it.Status, StatusOn: it.StatusOn, WorkersWorking: it.WorkersWorking, StartLate: it.StartLate, Quiet: it.Quiet,
 			Column: it.Column, Assignee: sidebar.NeedAssignee{Kind: it.Assignee.Kind, Name: it.Assignee.Name}, WaitingFor: it.WaitingFor,
-			NeedsYou: it.NeedsYou, PartOf: it.PartOf}
+			NeedsYou: it.NeedsYou, PartOf: it.PartOf, Now: it.Now, Progress: it.Progress}
 		if it.Started != nil {
 			out[i].Started = &sidebar.NeedStarted{At: it.Started.At, To: it.Started.To}
+		}
+		if it.HandOn != nil {
+			out[i].HandOn = &struct{}{}
 		}
 		if it.Doing != nil {
 			out[i].Doing = &sidebar.NeedDoing{Text: it.Doing.Text}
@@ -189,9 +192,6 @@ func pickOptions(p *pick) []string {
 
 // answerable reports a row whose options 1-9 send: a list ask, a dialog on screen, a question on the board.
 func (m Model) answerable(r needRow) bool {
-	if r.Closed {
-		return false
-	}
 	switch r.Kind {
 	case sidebar.NeedListAsk:
 		return true
@@ -302,7 +302,7 @@ func (m Model) handleNeedKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if r.Closed && key != "d" && key != "s" {
+		if r.Closed && key != "d" && key != "s" && !(r.Kind == sidebar.NeedListAsk && key >= "1" && key <= "9") {
 			m.msg = info(r.ClosedHint())
 			return m, nil
 		}
@@ -406,7 +406,7 @@ func (m *Model) openPicker(t tile) {
 	m.syncPick()
 }
 
-// answerNeed answers r with its option n (k the key): a list ask through dev todo answer, a question as a typed
+// answerNeed answers r with its option n (k the key): a list ask through dev todo answer (a hand-on one in its popup), a question as a typed
 // reply, a dialog through its picker, which checks the screen still shows it before each key.
 func (m Model) answerNeed(r needRow, n int, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch {
@@ -419,6 +419,11 @@ func (m Model) answerNeed(r needRow, n int, k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case m.answering != "" && r.Kind != sidebar.NeedAsk:
 		m.msg = info("⏳ answering " + m.answering + "…: pick again once it's done")
 		return m, nil
+	}
+	if r.HandOn {
+		// Its popup shows the whole brief, and answers
+		open, client := m.openItem, m.snap.client
+		return m, m.action(func() error { return open(client, r.Boss, r.ID, r.Text) })
 	}
 	next, cmd := m.sendNeed(r, n, k)
 	if cmd != nil {

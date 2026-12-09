@@ -3,6 +3,7 @@ package kanban
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +51,10 @@ func (f *fakeActs) acts() itemview.Actions {
 		Answer: func(boss string, id int, _, answer string) (string, error) {
 			f.answered = append(f.answered, fmt.Sprintf("%s#%d=%s", boss, id, answer))
 			return "answered " + boss, nil
+		},
+		HandOn: func(boss string, id int, _, answer string, expect todo.HandOnExpect) (string, error) {
+			f.answered = append(f.answered, fmt.Sprintf("%s#%d=%s rev %d", boss, id, todo.Split(answer).Label, expect.Revision))
+			return "handed on", nil
 		},
 		Tick: func(boss string, id int, _ string) (string, error) {
 			f.ticked = append(f.ticked, fmt.Sprintf("%s#%d", boss, id))
@@ -1099,5 +1104,76 @@ func TestProjectGroupsOrderAndGone(t *testing.T) {
 	m = load(t, m, Loaded{Lists: lists})
 	if m.project != "" {
 		t.Errorf("❌ group gone: filter %q, want all", m.project)
+	}
+}
+
+// A hand-on card opened from the board is handed on once its whole brief was on screen, also after a resize.
+func TestItemViewHandOn(t *testing.T) {
+	fout, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fout.Close() }()
+	for _, c := range []struct {
+		lines  int
+		size   *tea.WindowSizeMsg
+		unread bool
+	}{{3, nil, false}, {60, nil, true}, {60, &tea.WindowSizeMsg{Width: 120, Height: 100}, false}} {
+		lists := fixture(2)
+		lists[0].Items[0].Options = []string{"Hand it on (Recommended)", "Drop it"}
+		lists[0].Items[0].HandOn = &todo.HandOnSpec{TargetBoss: "boss-beta", Brief: strings.Repeat("a line\n", c.lines) + "the end", Revision: 2}
+		m, f := board(t, lists, 120, 40)
+		m = keys(t, m, "enter")
+		if c.size != nil {
+			m = step(t, m, *c.size)
+		}
+		draw := func() {
+			out := itemview.FrameOutput{File: fout, Drawn: func(msg tea.Msg) { m = step(t, m, msg) }}
+			if _, err := out.Write([]byte(m.View())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		draw()
+		if c.unread {
+			if m = keys(t, m, "1"); len(f.answered) != 0 || !strings.Contains(plain(m), "Read the whole brief first") {
+				t.Fatalf("❌ unread: answered %v\n%s", f.answered, plain(m))
+			}
+			for range 3 {
+				m = keys(t, m, " ")
+				draw()
+			}
+		}
+		if !strings.Contains(plain(m), "the end") {
+			t.Fatalf("❌ the brief's end not shown:\n%s", plain(m))
+		}
+		_, cmd := run(t, m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+		if cmd == nil {
+			t.Fatalf("❌ %d lines: 1 did nothing\n%s", c.lines, plain(m))
+		}
+		if cmd(); len(f.answered) != 1 || f.answered[0] != "boss-alpha#1=Hand it on rev 2" {
+			t.Errorf("❌ %d lines: answered %v", c.lines, f.answered)
+		}
+	}
+}
+
+func TestUncheckedDraftChip(t *testing.T) {
+	c := card{
+		it: todo.Shown{
+			ID:                 1,
+			Text:               "Confirm draft?",
+			Type:               "draft",
+			UncheckedByManager: true,
+			Options:            []string{"Save (Recommended)", "Ask"},
+		},
+	}
+	m := marksOf(c, time.Now())
+	found := false
+	for _, ch := range m.chips {
+		if ch.text == "niesprawdzony przez managera" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("marksOf missing unchecked draft chip: %+v", m.chips)
 	}
 }

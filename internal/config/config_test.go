@@ -10,6 +10,107 @@ import (
 	"testing"
 )
 
+func TestBotSwitch(t *testing.T) {
+	for _, top := range []struct {
+		key string
+		on  bool
+	}{{}, {"bot_all = false\n", false}, {"bot_all = true\n", true}} {
+		path := write(t, "projects.toml", top.key+`[[project]]
+name = "default"
+path = "/tmp/default"
+[[project]]
+name = "on"
+path = "/tmp/on"
+bot = true
+[[project]]
+name = "off"
+path = "/tmp/off"
+bot = false
+`)
+		projects, err := Load(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]bool{"default": top.on, "on": true, "off": false, "absent": false} {
+			p, _ := Find(projects, name)
+			if p.BotEnabled() != want {
+				t.Errorf("%q, %s: BotEnabled = %t, want %t", top.key, name, p.BotEnabled(), want)
+			}
+		}
+	}
+	for _, top := range []string{"", "bot_all = false\n", "bot_all = true\n"} {
+		for section, want := range map[string]string{
+			"[[project]]\nname = 'sample'\npath = '/tmp/sample'\n": "project.bot_all",
+			"[selector]\n": "selector.bot_all",
+		} {
+			path := write(t, "projects.toml", top+section+"bot_all = true\n")
+			if _, err := Load(path, nil); err == nil || !strings.Contains(err.Error(), want+" is misplaced") {
+				t.Errorf("%s: Load = %v", want, err)
+			}
+		}
+	}
+}
+
+func TestBotNamesThatDifferOnlyByCase(t *testing.T) {
+	for _, tc := range []struct {
+		top, first, second string
+		refused            bool
+	}{
+		{},
+		{first: "bot = false\n"},
+		{top: "bot_all = true\n", first: "bot = false\n", second: "bot = false\n"},
+		{first: "bot = true\n", refused: true},
+		{second: "bot = true\n", refused: true},
+		{top: "bot_all = true\n", refused: true},
+		{top: "bot_all = true\n", second: "bot = false\n", refused: true},
+	} {
+		path := write(t, "projects.toml", tc.top+"[[project]]\nname = 'Sample'\npath = '/tmp/first'\n"+tc.first+
+			"[[project]]\nname = 'sample'\npath = '/tmp/second'\n"+tc.second)
+		projects, err := Load(path, nil)
+		if tc.refused != (err != nil && strings.Contains(err.Error(), `"Sample" and "sample" differ only by case`)) || !tc.refused && len(projects) != 2 {
+			t.Errorf("%+v: Load = %v, %v", tc, projects, err)
+		}
+		if _, err := Groups(path); err != nil {
+			t.Errorf("%+v: Groups = %v", tc, err)
+		}
+	}
+	conf := write(t, "projects.conf", "Sample|/tmp/first|\nsample|/tmp/second|\n")
+	if n, err := Import(conf, filepath.Join(t.TempDir(), "projects.toml"), nil); n != 2 || err != nil {
+		t.Errorf("Import = %d, %v", n, err)
+	}
+}
+
+func TestBotNameTheJournalCannotTake(t *testing.T) {
+	for _, entry := range []string{
+		"[[project]]\nname = 'group/one'\npath = '/tmp/one'\n",
+		"[[project]]\nname = \"bad\\u0000name\"\npath = '/tmp/one'\n",
+	} {
+		projects, err := Load(write(t, "projects.toml", "bot_all = true\n"+entry+"[[project]]\nname = 'two'\npath = '/tmp/two'\n"), nil)
+		if err != nil || len(projects) != 2 || projects[0].BotEnabled() || !projects[1].BotEnabled() {
+			t.Errorf("bot_all (%s): %+v, %v", entry, projects, err)
+		}
+		if _, err := Load(write(t, "projects.toml", entry+"bot = true\n"), nil); err == nil || !strings.Contains(err.Error(), "can't take this name") {
+			t.Errorf("its own bot = true (%s): %v", entry, err)
+		}
+		if _, err := Load(write(t, "projects.toml", entry+"bot = false\n"), nil); err != nil {
+			t.Errorf("its own bot = false (%s): %v", entry, err)
+		}
+	}
+}
+
+func TestBotNamesUnicodeEquivalent(t *testing.T) {
+	composed := "caf\u00e9"
+	decomposed := "cafe\u0301"
+	body := "[[project]]\nname = '" + composed + "'\npath = '/tmp/first'\n" +
+		"[[project]]\nname = '" + decomposed + "'\npath = '/tmp/second'\n"
+	if projects, err := Load(write(t, "projects.toml", body), nil); err != nil || len(projects) != 2 {
+		t.Fatalf("bot off Unicode pair must still load: %+v, %v", projects, err)
+	}
+	if _, err := Load(write(t, "projects.toml", "bot_all = true\n"+body), nil); err == nil || !strings.Contains(err.Error(), "share the same journal directory") {
+		t.Fatalf("bot on Unicode pair: %v", err)
+	}
+}
+
 func write(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
@@ -362,6 +463,270 @@ codex = ["gpt-6.2-sol"]
 	} {
 		if _, err := Selector(write(t, "bad.toml", content)); err == nil {
 			t.Errorf("%s: expected error", name)
+		}
+	}
+}
+
+func TestProjectChannelsConfig(t *testing.T) {
+	valid := `
+[[project]]
+name = "vitay"
+path = "~/PhpstormProjects/vitay"
+drafts = "własna skrzynka użytkownika, sposób w zasadach projektu"
+check_minutes = 15
+
+[[project.channel]]
+name = "orlen-mail"
+type = "mail"
+account = "Sii"
+sources = ["INBOX"]
+sender_domains = ["orlen.pl"]
+never_accounts = ["ORLEN"]
+check = "maile z domeny orlen.pl na koncie Sii"
+never = "inne maile, skrzynka ORLEN"
+
+[[project.channel]]
+name = "team-slack"
+type = "slack"
+account = "acme"
+keychain_item = "dev-slack-vitay"
+sources = ["#alerts", "#ops"]
+never_domains = ["spam.example"]
+check = "alerts in Slack"
+[project.channel.options]
+workspace_id = "T12345"
+poll_mode = "mentions"
+
+[[project]]
+name = "beta"
+path = "/beta"
+
+[[project.channel]]
+name = "default-mail"
+type = "mail"
+account = "Work"
+`
+	ps, err := Load(write(t, "projects.toml", valid), nil)
+	if err != nil {
+		t.Fatalf("Load valid channels: %v", err)
+	}
+	if len(ps) != 2 {
+		t.Fatalf("len(projects) = %d, want 2", len(ps))
+	}
+	vitay := ps[0]
+	if vitay.Drafts != "własna skrzynka użytkownika, sposób w zasadach projektu" {
+		t.Errorf("Drafts = %q", vitay.Drafts)
+	}
+	if vitay.CheckMinutes == nil || *vitay.CheckMinutes != 15 || vitay.EffectiveCheckMinutes() != 15 {
+		t.Errorf("CheckMinutes = %v, Effective = %d", vitay.CheckMinutes, vitay.EffectiveCheckMinutes())
+	}
+	if len(vitay.Channels) != 2 {
+		t.Fatalf("len(vitay.Channels) = %d, want 2", len(vitay.Channels))
+	}
+	if got := vitay.Channels[0]; got.Name != "orlen-mail" || got.Type != "mail" || got.Account != "Sii" ||
+		!reflect.DeepEqual(got.Sources, []string{"INBOX"}) ||
+		!reflect.DeepEqual(got.SenderDomains, []string{"orlen.pl"}) ||
+		!reflect.DeepEqual(got.NeverAccounts, []string{"ORLEN"}) {
+		t.Errorf("channel[0] = %+v", got)
+	}
+	if got := vitay.Channels[1]; got.Name != "team-slack" || got.Type != "slack" || got.KeychainItem != "dev-slack-vitay" ||
+		!reflect.DeepEqual(got.Options, map[string]string{"workspace_id": "T12345", "poll_mode": "mentions"}) {
+		t.Errorf("channel[1] = %+v", got)
+	}
+
+	beta := ps[1]
+	if beta.CheckMinutes != nil || beta.EffectiveCheckMinutes() != DefaultCheckMinutes {
+		t.Errorf("beta CheckMinutes = %v, Effective = %d, want %d", beta.CheckMinutes, beta.EffectiveCheckMinutes(), DefaultCheckMinutes)
+	}
+	if got := beta.Channels[0].EffectiveSources(); !reflect.DeepEqual(got, []string{"INBOX"}) {
+		t.Errorf("mail default EffectiveSources = %v, want [INBOX]", got)
+	}
+}
+
+func TestProjectChannelsValidation(t *testing.T) {
+	ghToken := "ghp_0123456789abcde" + "fghij0123456789abcd"
+	slackToken := "xoxb-123456" + "7890-abcdef"
+
+	cases := []struct {
+		name    string
+		toml    string
+		wantErr string
+	}{
+		{
+			name:    "check_minutes zero",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\ncheck_minutes = 0\n",
+			wantErr: "check_minutes 0 must be at least 1",
+		},
+		{
+			name:    "check_minutes negative",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\ncheck_minutes = -5\n",
+			wantErr: "check_minutes -5 must be at least 1",
+		},
+		{
+			name:    "missing channel name",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\ntype = \"fake\"\n",
+			wantErr: "channel #1 has no name",
+		},
+		{
+			name:    "duplicate channel name",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"c\"\ntype = \"fake\"\n[[project.channel]]\nname = \"c\"\ntype = \"fake\"\n",
+			wantErr: `duplicate channel "c"`,
+		},
+		{
+			name:    "invalid channel name slash",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"a/b\"\ntype = \"fake\"\n",
+			wantErr: "invalid name",
+		},
+		{
+			name:    "invalid channel name colon",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"a:b\"\ntype = \"fake\"\n",
+			wantErr: "invalid name",
+		},
+		{
+			name:    "missing channel type",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"c\"\n",
+			wantErr: "has no type",
+		},
+		{
+			name:    "mail missing account",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\n",
+			wantErr: "mail channel requires account",
+		},
+		{
+			name:    "mail account in never_accounts case insensitive",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"orlen\"\nnever_accounts = [\"ORLEN\"]\n",
+			wantErr: "listed in never_accounts",
+		},
+		{
+			name:    "unknown channel key typo",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"Sii\"\nnever_account = [\"ORLEN\"]\n",
+			wantErr: "unknown [[project.channel]] key",
+		},
+		{
+			name:    "literal token in keychain_item",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\nkeychain_item = \"" + slackToken + "\"\n",
+			wantErr: "Slack token",
+		},
+		{
+			name:    "literal token in options value",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\nendpoint = \"" + ghToken + "\"\n",
+			wantErr: "GitHub token",
+		},
+		{
+			name:    "password key=value in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\npassword = \"mySuperSecretValue123\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short 5-char password in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\npassword = \"ab12!\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short 1-char token in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nbot_token = \"x\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "camelCase apiKey in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\napiKey = \"12345\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "camelCase clientSecret in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nclientSecret = \"abc\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short db_pass in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\ndb_pass = \"pw1\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "Polish haslo in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nhaslo = \"12345\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "secret in check summary",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\ncheck = \"use " + ghToken + "\"\n",
+			wantErr: "GitHub token",
+		},
+		{
+			name:    "at sign in sender_domains",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"Sii\"\nsender_domains = [\"user@orlen.pl\"]\n",
+			wantErr: "must be a domain",
+		},
+		{
+			name:    "control character in account",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"Sii\\u001b[2K\"\n",
+			wantErr: "disallowed control character",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(write(t, "projects.toml", tc.toml), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want containing %q", err, tc.wantErr)
+			}
+			// Never echo literal secrets in error messages.
+			for _, leaked := range []string{ghToken, slackToken, "mySuperSecretValue123", "ab12!", "12345", "pw1"} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Fatalf("error leaked secret %q: %v", leaked, err)
+				}
+			}
+		})
+	}
+
+	// Non-credential option keys containing substrings like "pass" (bypass, compass) remain allowed.
+	nonCredToml := `
+[[project]]
+name = "a"
+path = "/a"
+[[project.channel]]
+name = "s"
+type = "fake"
+[project.channel.options]
+bypass_cache = "true"
+compass_mode = "north"
+`
+	if _, err := Load(write(t, "noncred.toml", nonCredToml), nil); err != nil {
+		t.Fatalf("non-credential options unexpectedly rejected: %v", err)
+	}
+}
+
+func TestBossEffort(t *testing.T) {
+	p := write(t, "projects.toml", `
+[[project]]
+name = "a"
+path = "/a"
+boss_effort = "high"
+
+[[project]]
+name = "b"
+path = "/b"
+`)
+	ps, err := Load(p, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if ps[0].BossEffort != "high" || ps[1].BossEffort != "" {
+		t.Fatalf("BossEffort = %q, %q; want high, empty", ps[0].BossEffort, ps[1].BossEffort)
+	}
+	for _, bad := range []string{"", "ultra", "bogus"} {
+		badPath := write(t, "bad-"+bad+".toml", "[[project]]\nname = \"a\"\npath = \"/a\"\nboss_effort = "+`"`+bad+`"`+"\n")
+		if _, err := Load(badPath, nil); err == nil || !strings.Contains(err.Error(), "unknown boss_effort") {
+			t.Errorf("Load(boss_effort=%q) = %v, want unknown boss_effort", bad, err)
+		}
+	}
+	for name, top := range map[string]string{
+		"bad manager_autocompact": `manager_autocompact = "300k"`,
+		"bad selector":            `selector = false`,
+	} {
+		badPath := write(t, name+".toml", top+"\n[[project]]\nname = \"a\"\npath = \"/a\"\n")
+		if _, err := Load(badPath, nil); err == nil {
+			t.Errorf("Load(%s): expected error", name)
 		}
 	}
 }

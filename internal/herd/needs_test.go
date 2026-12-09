@@ -526,7 +526,7 @@ func TestNeedsClick(t *testing.T) {
 // The refresh reads the sidebar's request off its own pane and clears it.
 func TestRefreshNeedsFocus(t *testing.T) {
 	r := tmux.FormatRow
-	rows := r("herd", "$1", "1", "1", "1", "%2", "/h", "", "dev", "", "", "", "", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "1", "", "", "", "", "")
+	rows := r("herd", "$1", "1", "1", "1", "%2", "/h", "", "dev", "", "", "", "", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "1", "", "", "", "", "", "")
 	var ran []string
 	c := tmux.NewFake(func(args []string) (string, error) {
 		ran = append(ran, strings.Join(args, " "))
@@ -1162,6 +1162,45 @@ func TestNeedItemsOverdue(t *testing.T) {
 	for _, r := range rows {
 		if r.Age(now) != "overdue 2h" {
 			t.Errorf("#%d age %q", r.ID, r.Age(now))
+		}
+	}
+}
+
+// 1-9 on the board answer a closed boss's ask too; on a hand-on ask, closed or not, they open its popup.
+func TestNeedsAnswerClosedAndHandOn(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		for _, handOn := range []bool{false, true} {
+			var answered []listAnswer
+			var opened []string
+			m := needsBoard(t, &answered)
+			boss := "boss-noc"
+			if closed {
+				boss = "boss-kite"
+			}
+			it := todo.Shown{ID: 3, Text: "Ship it?", Options: []string{"Hand it on", "Drop it"}, Status: sidebar.StatusDecide, NeedsYou: true}
+			if handOn {
+				it.HandOn = &todo.HandOnSpec{TargetBoss: "boss-dev", Brief: "b"}
+			}
+			m.snap.asks = append(slices.Clone(managerAsks), todo.BossList{Boss: boss, Closed: closed, List: todo.List{Items: []todo.Shown{it}}})
+			m.snap.rollUp()
+			m.openItem = func(_, boss string, id int, text string) error {
+				opened = append(opened, boss+" "+strconv.Itoa(id)+" "+text)
+				return nil
+			}
+			i := slices.IndexFunc(m.needRows(), func(r needRow) bool { return r.Boss == boss && r.Text == "Ship it?" })
+			m.needMode, m.needIdx, m.needKey = true, i, m.needRows()[i].sig
+			got, cmd := keys(m, "1")
+			if cmd == nil {
+				t.Fatalf("closed %v, hand-on %v: 1 did nothing: %q", closed, handOn, got.msg.text)
+			}
+			cmd()
+			wantAnswered, wantOpened := []listAnswer{{boss, 3, "Ship it?", "Hand it on"}}, []string(nil)
+			if handOn {
+				wantAnswered, wantOpened = nil, []string{boss + " 3 Ship it?"}
+			}
+			if !slices.Equal(answered, wantAnswered) || !slices.Equal(opened, wantOpened) {
+				t.Errorf("closed %v, hand-on %v: answered %v opened %v", closed, handOn, answered, opened)
+			}
 		}
 	}
 }

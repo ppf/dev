@@ -449,8 +449,14 @@ func (m Model) needLines(r needRow, labelW, w int, selected bool) (lines []strin
 		right = ""
 	}
 	text := sidebar.Tag(r.Quiet, strings.Join(strings.Fields(r.Text), " "))
-	if r.Doing != "" {
-		text += "  " + sidebar.Gold + "▸ " + strings.Join(strings.Fields(r.Doing), " ") + reset
+	doing := r.Doing
+	if r.Progress != nil {
+		if s := r.Progress.Short(cmp.Or(r.Now, r.Doing), now); s != "" {
+			doing = s
+		}
+	}
+	if doing != "" {
+		text += "  " + sidebar.Gold + "▸ " + strings.Join(strings.Fields(doing), " ") + reset
 	}
 	if selected {
 		parts := strings.Split(ansi.Wrap(text, room, ""), "\n")

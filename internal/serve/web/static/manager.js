@@ -3,9 +3,15 @@
 const POLL_MS = 5000;
 const QUIET_MS = 40000;
 const TIMEOUT_MS = 6000;
+const SEND_IMAGES_TIMEOUT_MS = 60000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
-const MSG_PLACEHOLDER = 'Ask Manager anything, give instructions, or reply…';
+const LIMITS_OLD_MS = 15 * 60000; // a figure older than this says so
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_LONG_SIDE = 2576;
+const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 
 const ui = {
   paired: true,
@@ -19,14 +25,23 @@ const ui = {
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
   drawn: 0, // how many of messages the feed already shows
+  unreadBelow: false,
+  followBottom: true,
+  savedScrollTop: null,
+  pendingScrollBottom: false,
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
   sessionID: '',
   pendingAnswer: new Set(),
+  pendingStop: new Set(),
+  policyBusy: false,
   customDrafts: {},
   pendingMsgID: '',
-  pendingMsgText: '',
+  pendingMsgKey: '',
+  attachments: [], // { id, name, type, blob, sizeBytes, resized, bitmap }
+  nextAttachID: 1,
+  attachPending: 0,
   sending: false,
   sseOpen: false,
   lastManagerTick: '',
@@ -37,6 +52,7 @@ const ui = {
   limits: null, // per pool, as dev limits --json; null: not read yet, refused or failed
   limitsFailed: false,
   limitsTimer: 0,
+  limitRows: [], // the table's, kept over a redraw with their focus and open details
   clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
 };
 
@@ -75,6 +91,27 @@ async function api(method, path, body) {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: ctl.signal,
+    });
+    const txt = await res.text();
+    let data = null;
+    try { data = JSON.parse(txt); } catch {}
+    return { status: res.status, ok: res.ok, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function apiFormData(method, path, formData, timeoutMs = SEND_IMAGES_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { 'X-Dev-Page': '1' },
+      body: formData,
       cache: 'no-store',
       credentials: 'same-origin',
       signal: ctl.signal,
@@ -157,10 +194,16 @@ function renderSidebarNav(qs) {
 }
 
 function setView(nextView) {
+  const wasBoard = ui.view === 'board';
   ui.view = nextView === 'board' ? 'board' : 'chat';
   const showBoard = ui.view === 'board';
+  const lane = byId('scroll-lane');
+  if (!wasBoard && showBoard) {
+    ui.followBottom = isNearBottom(lane);
+    ui.savedScrollTop = lane.scrollTop;
+  }
   byId('board-pane').hidden = !showBoard;
-  byId('scroll-lane').hidden = showBoard;
+  lane.hidden = showBoard;
   byId('composer-dock').hidden = showBoard;
 
   const toggle = byId('board-toggle');
@@ -175,6 +218,15 @@ function setView(nextView) {
     byId('board-frame').src = '/?embed=1';
     ui.boardLoaded = true;
   }
+  if (wasBoard && !showBoard) {
+    if (ui.pendingScrollBottom) {
+      ui.pendingScrollBottom = false;
+      scrollToBottomNow();
+    } else {
+      if (ui.savedScrollTop != null) lane.scrollTop = ui.savedScrollTop;
+      updateScrollBottomBtn();
+    }
+  }
 }
 
 function jumpToCard(id) {
@@ -186,6 +238,12 @@ function jumpToCard(id) {
 
 function renderHeader() {
   const st = ui.managerState;
+  const isTest = !!(st?.test_mode || ui.board?.test_mode);
+  const tb = byId('test-banner');
+  if (tb) tb.hidden = !isTest;
+  const badge = byId('test-badge');
+  if (badge) badge.hidden = !isTest;
+  document.title = isTest ? '[TEST] Manager — dev' : 'Manager — dev';
   const pill = byId('state-pill');
   const mode = st?.running ? (st.state || 'idle') : 'offline';
   pill.textContent = mode.replace(/_/g, ' ');
@@ -215,6 +273,7 @@ function renderHeader() {
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
+  renderHandoffs();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
   renderSidebarNav(qs);
@@ -229,78 +288,148 @@ function limitClock(iso) {
 function limitAge(iso) {
   const min = Math.floor((Date.now() - new Date(iso)) / 60000);
   if (min < 1) return 'just now';
-  if (min < 60) return `${min}m`;
-  return min < 48 * 60 ? `${Math.floor(min / 60)}h` : `${Math.floor(min / 1440)}d`;
+  if (min < 60) return `${min}m ago`;
+  return min < 48 * 60 ? `${Math.floor(min / 60)}h ago` : `${Math.floor(min / 1440)}d ago`;
 }
+const limitOld = iso => Date.now() - new Date(iso) > LIMITS_OLD_MS;
+// A figure is a window's, or a pool's being out: {source, at}
+const limitOldest = figures => figures.filter(f => f.at).sort((a, b) => new Date(a.at) - new Date(b.at))[0];
+// Claude's at is when the figure last changed, however often it was read since
+const limitVerb = f => ({ 'claude-statusline': 'changed', 'selector.jsonl:rate_limit': 'hit' })[f.source] || 'read';
+const limitRead = f => f?.at && limitOld(f.at) ? `${limitVerb(f)} ${limitAge(f.at)}` : '';
 
 const limitSources = {
   'claude-statusline': 'status line',
-  'codex-live': 'codex',
-  'codex-rollout': 'codex session file',
+  'codex-live': 'Codex',
+  'codex-rollout': 'Codex session file',
   'agy-usage': 'agy usage',
   'selector.jsonl:rate_limit': 'limit hit',
 };
 const limitFrom = (source, at) => `${limitSources[source] || source}, ${limitAge(at)}`;
+const limitHas = l => l.remaining_pct != null;
+// Rounded down: neither 0% with some left nor the threshold itself on a low one
+const limitPct = l => (l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%') + (l.state === 'low' ? ' low' : '');
+const limitTone = l => ({ out: 'hot', low: 'wait' })[l.state] || '';
+const limitOut = until => 'out' + (until ? ' until ' + limitClock(until) : ', reset unknown');
 
-// limitCell is a window's [text, line below, tone].
-function limitCell(l) {
-  const left = l.remaining_pct;
-  // Rounded down: neither 0% with some left nor the threshold itself on a low one
-  const pct = left > 0 && left < 1 ? '<1%' : Math.floor(left) + '%';
-  switch (l.state) {
-    case 'unknown': return ['unknown', '', ''];
-    case 'not_reported': return ['not reported', 'by Claude now', ''];
-    case 'reset': return ['reset', `at ${limitClock(l.reset_at)}, no figure since`, ''];
-    case 'out': return ['out', l.reset_at ? 'until ' + limitClock(l.reset_at) : 'reset unknown', 'hot'];
-    case 'low': return [pct + ' low', l.reset_at ? 'resets ' + limitClock(l.reset_at) : '', 'wait'];
-  }
-  return [pct, l.reset_at ? 'resets ' + limitClock(l.reset_at) : 'not running', ''];
-}
+const limitOutFigure = p => ({ source: p.out_source, at: p.out_at });
 
-const limitOut = p => 'out' + (p.out_until ? ' until ' + limitClock(p.out_until) : ', reset unknown');
-
-// limitShort is a pool's [text, tone] on the closed line: out, else its tighter window.
+// limitShort is a pool's [text, tone, figure] on the closed line: out, else its tighter window.
 function limitShort(p) {
-  if (p.out) return [limitOut(p), 'hot'];
-  const known = [p.five_hour, p.week].filter(l => l.remaining_pct != null).sort((a, b) => a.remaining_pct - b.remaining_pct);
-  if (!known.length) return [[p.five_hour, p.week].some(l => l.state === 'reset') ? 'reset' : 'unknown', ''];
-  const [text, , tone] = limitCell(known[0]);
-  return [text, tone];
+  if (p.out) return [limitOut(p.out_until), 'hot', limitOutFigure(p)];
+  const [l] = [p.five_hour, p.week].filter(limitHas).sort((a, b) => a.remaining_pct - b.remaining_pct);
+  if (!l) return ['no data', ''];
+  return [limitPct(l) + (l.state === 'low' ? ', ' : ' ') + (l === p.week ? 'week' : '5h'), limitTone(l), l];
 }
 
-function limitNotes(p) {
-  const [five, week] = [p.five_hour, p.week].map(l => l.at && l.source ? limitFrom(l.source, l.at) : '');
-  const notes = [];
-  if (five && week && five !== week) notes.push(['5 hours: ' + five], ['week: ' + week]);
-  else if (five || week) notes.push([five || week]);
-  // Else the window that is out says it
-  if (p.out && p.five_hour.state !== 'out' && p.week.state !== 'out') {
-    notes.push([limitOut(p) + (p.out_at ? ` (${limitFrom(p.out_source, p.out_at)})` : ''), 'hot']);
+function limitCell(label, l) {
+  let body;
+  if (l.state === 'out') body = el('span', { class: 'limits-say hot' }, limitOut(l.reset_at));
+  else if (!limitHas(l)) body = el('span', { class: 'limits-say limits-quiet' }, l.state === 'reset' ? 'no data since the reset, ' + limitClock(l.reset_at) : 'no data');
+  else {
+    const left = el('i');
+    left.style.width = l.remaining_pct + '%'; // the page's CSP refuses a style attribute
+    body = [
+      el('span', { class: ('limits-bar ' + limitTone(l)).trim(), 'aria-hidden': 'true' }, left),
+      el('span', { class: limitTone(l) }, limitPct(l)),
+      el('span', { class: 'limits-quiet' }, l.reset_at ? 'resets ' + limitClock(l.reset_at) : l.state === 'ok' ? 'not running' : ''),
+    ];
   }
-  if (p.error) notes.push(['⚠ ' + p.error, 'wait']);
-  return notes;
+  return el('div', { class: 'limits-win' }, el('span', { class: 'limits-label' }, label), body);
 }
+
+function limitWhy(l, other, others) {
+  if (l.state === 'not_reported') return 'not reported by Claude now';
+  if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
+  if (!l.at || !l.source) return 'no source gave a figure';
+  return (l.state === 'unknown' ? 'last reading too old, ' : '') + limitFrom(l.source, l.at);
+}
+
+// limitOutside: no window says that the pool is out.
+const limitOutside = p => p.out && p.five_hour.state !== 'out' && p.week.state !== 'out';
+
+// limitDetails is a pool's [text, tone] lines.
+function limitDetails(p) {
+  const five = limitWhy(p.five_hour, p.week, 'week is'), week = limitWhy(p.week, p.five_hour, '5 hours are');
+  const lines = five === week ? [[five.replace(/^(?!agy)./, c => c.toUpperCase())]] : [['5 hours: ' + five], ['Week: ' + week]];
+  if (limitOutside(p) && p.out_at) lines.push(['Out: ' + limitFrom(p.out_source, p.out_at)]);
+  if (p.error) lines.push(['⚠ ' + p.error, 'wait']);
+  return lines;
+}
+
+const limitTipOpen = tip => tip.matches(':popover-open');
+const hideLimitTip = tip => { if (limitTipOpen(tip)) tip.hidePopover(); };
+const hideLimitTips = () => ui.limitRows.forEach(row => hideLimitTip(row.tip));
+
+// limitRow is a pool's row: its name opens the details, in the top layer as the panel scrolls and would cut them off.
+function limitRow(name) {
+  const tip = el('div', { class: 'limits-tip', popover: 'auto' });
+  let leaving = 0, tapped = false;
+  const show = () => {
+    clearTimeout(leaving);
+    if (limitTipOpen(tip)) return;
+    tip.showPopover();
+    const at = button.getBoundingClientRect(), size = tip.getBoundingClientRect();
+    const below = at.bottom + 6;
+    tip.style.left = Math.max(8, Math.min(at.left, innerWidth - size.width - 8)) + 'px';
+    tip.style.top = (below + size.height > innerHeight - 8 ? Math.max(8, at.top - 6 - size.height) : below) + 'px';
+  };
+  const hide = () => hideLimitTip(tip);
+  // A second press closes them, but for the mouse, whose pointing opened them. A tap has closed them by its click
+  const down = ev => { tapped = ev.pointerType !== 'mouse' && limitTipOpen(tip); };
+  const click = ev => { if (ev.detail === 0 ? limitTipOpen(tip) : tapped) hide(); else show(); };
+  const enter = ev => { if (ev.pointerType === 'mouse') show(); };
+  // Time to move onto the details
+  const leave = ev => { if (ev.pointerType === 'mouse') leaving = setTimeout(hide, 120); };
+  const blur = ev => { if (ev.relatedTarget) hide(); }; // they would cover the next name; null: a press on them
+  const button = el('button', { type: 'button', 'aria-expanded': 'false', onclick: click, onpointerdown: down, onpointerenter: enter, onpointerleave: leave, onblur: blur }, name);
+  tip.addEventListener('pointerenter', enter);
+  tip.addEventListener('pointerleave', leave);
+  tip.addEventListener('toggle', ev => button.setAttribute('aria-expanded', String(ev.newState === 'open')));
+  const notes = el('span'), five = el('td', { role: 'cell' }), week = el('td', { role: 'cell' });
+  const tr = el('tr', { role: 'row' }, el('th', { class: 'limits-pool', role: 'rowheader' }, button, tip, notes), five, week);
+  return { name, tip, notes, five, week, tr };
+}
+
+const limitWarn = p => p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error));
 
 function renderLimits() {
   byId('limits').hidden = !ui.paired || (!ui.limits && !ui.limitsFailed);
+  byId('limits-table').hidden = ui.limitsFailed;
+  byId('limits-read').className = ui.limitsFailed ? 'wait' : '';
   if (ui.limitsFailed) {
     byId('limits-line').replaceChildren(el('span', { class: 'wait' }, 'Usage limits can’t be read now'));
+    byId('limits-read').textContent = 'can’t be read now';
     byId('limits-rows').replaceChildren();
+    ui.limitRows = [];
     return;
   }
   const pools = ui.limits || [];
-  const sub = (text, tone) => text ? el('span', { class: ('limits-sub ' + (tone || '')).trim() }, text) : null;
   byId('limits-line').replaceChildren(...pools.map(p => {
-    const [text, tone] = limitShort(p);
-    return el('span', null, p.name + ' ', el('b', { class: tone }, text),
-      p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error)));
+    const [text, tone, figure] = limitShort(p), read = limitRead(figure);
+    return el('span', null, p.name + ' ', el('b', { class: tone }, text), read && ', ' + read, limitWarn(p));
   }));
-  byId('limits-rows').replaceChildren(...pools.map(p => el('tr', null,
-    el('th', { scope: 'row' }, p.name, limitNotes(p).map(n => sub(...n))),
-    [p.five_hour, p.week].map(l => {
-      const [text, below, tone] = limitCell(l);
-      return el('td', null, el('span', { class: tone }, text), sub(below));
-    }))));
+  if (ui.limitRows.map(r => r.name).join('\n') !== pools.map(p => p.name).join('\n')) {
+    ui.limitRows = pools.map(p => limitRow(p.name));
+    byId('limits-rows').replaceChildren(...ui.limitRows.map(r => r.tr));
+  }
+  const fresh = [];
+  pools.forEach((p, i) => {
+    const row = ui.limitRows[i], figures = [p.five_hour, p.week].filter(limitHas);
+    if (limitOutside(p)) figures.push(limitOutFigure(p));
+    fresh.push(...figures.filter(f => limitVerb(f) === 'read' && !limitOld(f.at)));
+    const read = limitRead(limitOldest(figures));
+    row.notes.replaceChildren(...[
+      limitWarn(p),
+      read && el('span', { class: 'limits-age' }, read),
+      limitOutside(p) && el('span', { class: 'limits-age hot' }, limitOut(p.out_until)),
+    ].filter(Boolean));
+    row.tip.replaceChildren(...limitDetails(p).map(([text, tone]) => el('span', { class: tone || '' }, text)));
+    row.five.replaceChildren(limitCell('5 hours', p.five_hour));
+    row.week.replaceChildren(limitCell('Week', p.week));
+  });
+  const oldest = limitOldest(fresh);
+  byId('limits-read').textContent = oldest ? 'read ' + limitAge(oldest.at) : '';
 }
 
 // fetchLimits has its own timer: the events don't tell of limits, and only a page in view may have the Mac ask for them.
@@ -528,6 +657,7 @@ function clearView() {
   const fill = button('Put the proof prompt in the box', () => {
     const input = byId('msg-input');
     input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + s.prompt : s.prompt;
+    renderComposerState();
     input.focus();
   }, false, gone);
   if (s.step === 'proof') {
@@ -561,7 +691,7 @@ function renderClear() {
   const input = byId('msg-input');
   input.disabled = !!run;
   input.placeholder = run ? 'You can write again when the clear ends' : MSG_PLACEHOLDER;
-  byId('send-btn').disabled = !!run || ui.sending;
+  renderComposerState();
 
   const v = ui.paired ? clearView() : null; // also how a clear ended that the manager didn't outlive
   // Redrawn only on a change: a button keeps its focus, a reader isn't told twice
@@ -706,6 +836,136 @@ function renderQuestions() {
   }
 }
 
+function renderHandoffs() {
+  const bar = byId('handoffs-bar');
+  if (!bar) return;
+  const lane = byId('scroll-lane');
+  const wasAtBottom = !!lane && !lane.hidden && isNearBottom(lane);
+  const st = ui.managerState;
+  const recent = st?.recent_handoffs || [];
+  const policy = st?.hand_on_policy || null;
+  const show = ui.paired && (recent.length > 0 || policy != null);
+  bar.hidden = !show;
+  bar.replaceChildren();
+  if (!show) {
+    updateScrollBottomBtn();
+    return;
+  }
+
+  const req = !!policy?.require_cards;
+  const headText = req
+    ? `Karty hand-on wymagane${policy?.reason ? ' · ' + policy.reason : ''}`
+    : 'Przekazania bez karty';
+  const toggleBtn = el('button', {
+    type: 'button',
+    class: 'btn small subtle',
+    disabled: ui.policyBusy,
+    onclick: () => setHandOnPolicy(!req),
+  }, req ? 'Włącz tryb selektywny' : 'Wymagaj kart');
+
+  bar.append(el('div', { class: 'handoffs-head' },
+    el('span', { class: 'handoffs-title' + (req ? ' warn' : '') }, headText),
+    toggleBtn
+  ));
+
+  for (const h of recent) {
+    const busy = ui.pendingStop.has(h.id);
+    const meta = [h.source ? `via ${h.source}` : '', formatTime(h.at)].filter(Boolean).join(' · ');
+    const cs = h.cancel_state || '';
+    const isComplete = h.false_start && (cs === '' || cs === 'confirmed' || cs === 'inactive');
+    let action;
+    if (isComplete) {
+      action = el('span', { class: 'tag hot' }, cs === 'inactive' ? 'Zatrzymano (nieaktywne)' : 'Zatrzymano');
+    } else if (h.false_start) {
+      const label = cs === 'unverified' ? 'Niezweryfikowane' : 'Przerwanie nieukończone';
+      action = el('span', { class: 'handoff-actions' },
+        el('span', { class: 'tag wait' }, label),
+        el('button', {
+          type: 'button',
+          class: 'btn small danger',
+          disabled: busy,
+          onclick: () => stopHandoff(h.id),
+        }, busy ? 'Zatrzymywanie…' : 'Ponów zatrzymanie')
+      );
+    } else {
+      action = el('button', {
+        type: 'button',
+        class: 'btn small danger',
+        disabled: busy,
+        onclick: () => stopHandoff(h.id),
+      }, busy ? 'Zatrzymywanie…' : 'Zatrzymaj');
+    }
+    bar.append(el('div', { class: 'handoff-row' + (isComplete ? ' stopped' : '') },
+      el('div', { class: 'handoff-main' },
+        el('span', { class: 'tag' }, `#${h.id}`),
+        el('strong', null, `→ ${h.boss}`),
+        el('span', { class: 'handoff-line' }, h.line),
+        meta && el('span', { class: 'handoff-meta' }, meta)
+      ),
+      action
+    ));
+  }
+  if (wasAtBottom) {
+    lane.scrollTop = lane.scrollHeight;
+  } else if (lane && lane.hidden && ui.followBottom) {
+    ui.pendingScrollBottom = true;
+  }
+  updateScrollBottomBtn();
+}
+
+async function stopHandoff(id) {
+  if (!id || ui.pendingStop.has(id)) return;
+  ui.pendingStop.add(id);
+  setSendBanner('');
+  renderHandoffs();
+  try {
+    const res = await api('POST', '/v1/manager/handoffs/stop', { id });
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to stop handoffs.');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Could not stop #${id} (${res.status}).`);
+      return;
+    }
+    if (res.data?.message) byId('send-status').textContent = res.data.message;
+    await refreshAll(false);
+  } catch {
+    setSendBanner('No reply from your Mac while stopping handoff.');
+  } finally {
+    ui.pendingStop.delete(id);
+    renderHandoffs();
+  }
+}
+
+async function setHandOnPolicy(requireCards) {
+  if (ui.policyBusy) return;
+  ui.policyBusy = true;
+  setSendBanner('');
+  renderHandoffs();
+  try {
+    const res = await api('POST', '/v1/manager/handoffs/policy', { require_cards: !!requireCards });
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to change hand-on policy.');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Could not update card policy (${res.status}).`);
+      return;
+    }
+    await refreshAll(false);
+  } catch {
+    setSendBanner('No reply from your Mac while updating card policy.');
+  } finally {
+    ui.policyBusy = false;
+    renderHandoffs();
+  }
+}
+
 function renderInbox() {
   renderDialogs();
   renderQuestions();
@@ -725,9 +985,37 @@ function mergeFeedMessages(msgs, replace = false) {
   }
 }
 
-function renderFeed(scrollToBottom = false) {
+const SCROLL_BOTTOM_TOLERANCE = 4;
+
+function isNearBottom(lane = byId('scroll-lane')) {
+  return lane.scrollHeight - lane.scrollTop - lane.clientHeight <= SCROLL_BOTTOM_TOLERANCE;
+}
+
+function updateScrollBottomBtn() {
   const lane = byId('scroll-lane');
-  const nearBottom = scrollToBottom || (lane.scrollHeight - lane.scrollTop - lane.clientHeight < 80);
+  const btn = byId('scroll-bottom-btn');
+  if (!btn || lane.hidden) return;
+  const near = isNearBottom(lane);
+  ui.followBottom = near;
+  if (near) ui.unreadBelow = false;
+  btn.hidden = near;
+  const dot = byId('scroll-bottom-dot');
+  if (dot) dot.hidden = !ui.unreadBelow;
+  btn.setAttribute('aria-label', ui.unreadBelow ? 'Jump to new messages' : 'Scroll to bottom');
+}
+
+function scrollToBottomNow() {
+  const lane = byId('scroll-lane');
+  lane.scrollTop = lane.scrollHeight;
+  ui.followBottom = true;
+  ui.pendingScrollBottom = false;
+  ui.unreadBelow = false;
+  updateScrollBottomBtn();
+}
+
+function renderFeed(scrollToBottom = false, markUnread = true) {
+  const lane = byId('scroll-lane');
+  const nearBottom = scrollToBottom || (lane.hidden ? ui.followBottom : isNearBottom(lane));
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -737,8 +1025,11 @@ function renderFeed(scrollToBottom = false) {
       !ui.paired ? 'Pair this device to read the Manager stream.'
         : ui.managerState?.state === 'working' ? 'The Manager is working. Its messages show here.'
           : 'No Manager transcript messages in this session yet.'));
+    updateScrollBottomBtn();
     return;
   }
+
+  const prevDrawn = ui.drawn;
 
   // Messages already shown stay: a redraw would lose a selection and a table's scroll position
   for (const m of ui.messages.slice(ui.drawn)) {
@@ -756,7 +1047,7 @@ function renderFeed(scrollToBottom = false) {
     if (m.role === 'user') {
       const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : ''].filter(Boolean).join(' · ');
       feed.append(el('div', { class: 'msg-row user' },
-        el('div', { class: 'msg-user-pill' }, m.text),
+        el('div', { class: 'msg-user-pill' }, renderUserPillContent(m.text)),
         meta && el('div', { class: 'msg-foot' }, meta)
       ));
       continue;
@@ -783,7 +1074,18 @@ function renderFeed(scrollToBottom = false) {
   }
 
   ui.drawn = ui.messages.length;
-  if (nearBottom) lane.scrollTop = lane.scrollHeight;
+  if (nearBottom) {
+    if (lane.hidden) {
+      ui.pendingScrollBottom = true;
+    } else {
+      lane.scrollTop = lane.scrollHeight;
+    }
+    ui.followBottom = true;
+    ui.unreadBelow = false;
+  } else if (markUnread && ui.messages.length > prevDrawn) {
+    ui.unreadBelow = true;
+  }
+  updateScrollBottomBtn();
 }
 
 async function fetchState() {
@@ -931,61 +1233,351 @@ function connectSSE() {
   };
 }
 
-function setSendBanner(msg) {
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+
+function makeImageMarkerEl() {
+  const span = el('span', { class: 'msg-img-marker' });
+  const tpl = byId('img-marker-svg');
+  if (tpl?.cloneNode) {
+    const icon = tpl.cloneNode(true);
+    icon.removeAttribute?.('id');
+    icon.removeAttribute?.('hidden');
+    icon.hidden = false;
+    span.append(icon);
+  }
+  span.append('[image]');
+  return span;
+}
+
+function renderUserPillContent(text) {
+  const raw = String(text || '');
+  if (!raw.includes('[image]')) return raw;
+  const parts = raw.split(/(\[image\])/);
+  const out = [];
+  for (const part of parts) {
+    if (!part) continue;
+    if (part === '[image]') out.push(makeImageMarkerEl());
+    else out.push(part);
+  }
+  return out;
+}
+
+function setSendBanner(msg, tone = 'warn') {
   const b = byId('send-banner');
+  const t = byId('send-banner-text');
   b.hidden = !msg;
-  b.textContent = msg || '';
+  if (!msg) {
+    if (t) t.textContent = '';
+    else b.textContent = '';
+    return;
+  }
+  b.className = 'banner' + (tone ? ' ' + tone : '');
+  if (t) t.textContent = msg;
+  else b.textContent = msg;
+}
+
+function releaseAttachments(list) {
+  for (const item of (list || [])) {
+    try { item.bitmap?.close?.(); } catch {}
+  }
+}
+
+function renderAttachments() {
+  const strip = byId('attach-strip');
+  if (!strip) return;
+  strip.replaceChildren();
+  strip.hidden = ui.attachments.length === 0;
+  const busy = !!clearing() || ui.sending;
+  for (const item of ui.attachments) {
+    const tile = el('div', {
+      class: 'attach-tile',
+      title: `${item.name} · ${fmtBytes(item.sizeBytes)}${item.resized ? ' (resized to 2576px)' : ''}`,
+    });
+    const cv = el('canvas');
+    cv.width = 128;
+    cv.height = 128;
+    const ctx = cv.getContext?.('2d');
+    if (ctx && item.bitmap) {
+      const s = Math.min(item.bitmap.width, item.bitmap.height);
+      const sx = (item.bitmap.width - s) / 2;
+      const sy = (item.bitmap.height - s) / 2;
+      ctx.drawImage(item.bitmap, sx, sy, s, s, 0, 0, 128, 128);
+    }
+    tile.append(cv);
+    tile.append(el('span', { class: 'attach-badge' }, item.resized ? '↓2576' : fmtBytes(item.sizeBytes)));
+    const rm = el('button', {
+      type: 'button',
+      class: 'attach-remove',
+      disabled: busy,
+      'aria-label': `Remove ${item.name}`,
+      onclick: () => {
+        if (clearing() || ui.sending) return;
+        const removed = ui.attachments.filter(a => a.id === item.id);
+        ui.attachments = ui.attachments.filter(a => a.id !== item.id);
+        releaseAttachments(removed);
+        setSendBanner('');
+        renderAttachments();
+        renderComposerState();
+      },
+    }, '×');
+    tile.append(rm);
+    strip.append(tile);
+  }
+}
+
+function renderComposerState() {
+  const input = byId('msg-input');
+  const sendBtn = byId('send-btn');
+  const attachBtn = byId('attach-btn');
+  const attachCount = byId('attach-count');
+  const run = !!clearing();
+  const busyAttach = ui.attachPending > 0;
+  const n = ui.attachments.length;
+  if (attachBtn) {
+    attachBtn.classList.toggle('has-files', n > 0);
+    attachBtn.disabled = run || ui.sending || busyAttach || n >= MAX_IMAGES;
+  }
+  if (attachCount) {
+    attachCount.hidden = n === 0;
+    attachCount.textContent = `${n}/${MAX_IMAGES}`;
+  }
+  const hasContent = (input?.value || '').trim().length > 0 || n > 0;
+  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || !hasContent;
+}
+
+async function detectImageMime(file) {
+  const lower = (file?.name || '').toLowerCase();
+  if (file?.type === 'image/heic' || file?.type === 'image/heif' || lower.endsWith('.heic') || lower.endsWith('.heif')) {
+    return 'image/heic';
+  }
+  if (ALLOWED_IMAGE_MIME.has(file?.type)) return file.type;
+  if (file?.slice) {
+    try {
+      const buf = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+      if (buf.length >= 12 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+        const brand = String.fromCharCode(buf[8], buf[9], buf[10], buf[11]);
+        if (/^(hei[cxms]|hev[cxms]|m[is]f1)$/.test(brand)) return 'image/heic';
+      }
+      if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+      if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+      if (buf.length >= 6 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+      if (buf.length >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+          buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return 'image/webp';
+    } catch {}
+  }
+  if (!file?.type) {
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+  }
+  return file?.type || '';
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise(resolve => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(blob => resolve(blob), type, quality);
+    } else {
+      resolve(null);
+    }
+  });
+}
+
+async function prepareImageFile(file, mime) {
+  let bitmap = null;
+  if (typeof createImageBitmap === 'function') {
+    bitmap = await createImageBitmap(file);
+  }
+  let blob = file;
+  let outType = mime;
+  let resized = false;
+  if (bitmap && mime !== 'image/gif' && Math.max(bitmap.width, bitmap.height) > MAX_IMAGE_LONG_SIDE) {
+    const scale = MAX_IMAGE_LONG_SIDE / Math.max(bitmap.width, bitmap.height);
+    const tw = Math.max(1, Math.round(bitmap.width * scale));
+    const th = Math.max(1, Math.round(bitmap.height * scale));
+    const off = document.createElement('canvas');
+    off.width = tw;
+    off.height = th;
+    const octx = off.getContext?.('2d');
+    if (octx) {
+      octx.drawImage(bitmap, 0, 0, tw, th);
+      const quality = mime === 'image/png' ? undefined : 0.88;
+      let scaled = await canvasToBlob(off, mime, quality);
+      if (scaled && scaled.size > MAX_IMAGE_BYTES && mime === 'image/png') {
+        const jpg = await canvasToBlob(off, 'image/jpeg', 0.88);
+        if (jpg && jpg.size < scaled.size) scaled = jpg;
+      }
+      if (scaled) {
+        blob = scaled;
+        outType = scaled.type || mime;
+        resized = true;
+      }
+    }
+  }
+  const sizeBytes = typeof blob.size === 'number' ? blob.size : 0;
+  if (sizeBytes > MAX_IMAGE_BYTES) {
+    try { bitmap?.close?.(); } catch {}
+    const err = new Error('size');
+    err.sizeBytes = sizeBytes;
+    throw err;
+  }
+  return {
+    id: ui.nextAttachID++,
+    name: file.name || ('image.' + (outType.split('/')[1] || 'png').replace('jpeg', 'jpg')),
+    type: outType,
+    blob,
+    sizeBytes,
+    resized,
+    bitmap,
+  };
+}
+
+let attachQueue = Promise.resolve();
+
+function handleAttachFiles(fileList) {
+  if (clearing() || ui.sending) return Promise.resolve();
+  const files = Array.from(fileList || []);
+  if (!files.length) return Promise.resolve();
+  ui.attachPending++;
+  renderComposerState();
+  const run = async () => {
+    if (clearing() || ui.sending) return;
+    let lastErr = '';
+    let added = 0;
+    for (const f of files) {
+      const name = f?.name || 'Image';
+      const mime = await detectImageMime(f);
+      if (mime === 'image/heic') {
+        lastErr = `${name}: HEIC images aren’t supported by Claude. Convert to JPEG or PNG — your text and attached images are kept.`;
+        continue;
+      }
+      if (!ALLOWED_IMAGE_MIME.has(mime)) {
+        lastErr = `${name}: unsupported file type (${mime || 'unknown'}). Use PNG, JPEG, GIF, or WebP — your text and attached images are kept.`;
+        continue;
+      }
+      if (ui.attachments.length >= MAX_IMAGES) {
+        lastErr = `At most ${MAX_IMAGES} images per message — remove one before adding another. Nothing was lost.`;
+        break;
+      }
+      try {
+        const item = await prepareImageFile(f, mime);
+        ui.attachments.push(item);
+        added++;
+      } catch (err) {
+        if (err?.message === 'size') {
+          lastErr = `${name} is ${fmtBytes(err.sizeBytes)} (max 5 MB per image) — your text and attached images are kept.`;
+        } else {
+          lastErr = `${name}: could not decode image — your text and attached images are kept.`;
+        }
+      }
+    }
+    if (lastErr) setSendBanner(lastErr, 'err');
+    else if (added > 0) setSendBanner('');
+    renderAttachments();
+  };
+  const next = attachQueue.then(run, run).finally(() => {
+    ui.attachPending = Math.max(0, ui.attachPending - 1);
+    renderComposerState();
+  });
+  attachQueue = next;
+  return next;
+}
+
+function isCoarsePointer() {
+  return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+}
+
+function onMsgInputKeydown(ev) {
+  if (ev.key !== 'Enter') return;
+  if (ev.isComposing || ev.keyCode === 229) return;
+  if (ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (isCoarsePointer()) return;
+  ev.preventDefault();
+  if (!byId('send-btn').disabled && (byId('msg-input').value.trim() || ui.attachments.length > 0)) {
+    sendMessage(ev);
+  }
 }
 
 async function sendMessage(ev) {
   ev?.preventDefault();
-  if (ui.sending || clearing()) return;
+  if (ui.sending || ui.attachPending > 0 || clearing()) return;
   const input = byId('msg-input');
   const text = input.value.trim();
-  if (!text) return;
+  const hasImages = ui.attachments.length > 0;
+  if (!text && !hasImages) return;
 
   ui.sending = true;
-  byId('send-btn').disabled = true;
+  renderAttachments();
+  renderComposerState();
   setSendBanner('');
-  byId('send-status').textContent = 'Sending…';
-  if (!ui.pendingMsgID || ui.pendingMsgText !== text) {
+  byId('send-status').textContent = hasImages ? 'Uploading…' : 'Sending…';
+  const msgKey = hasImages
+    ? 'm:' + text + '|' + ui.attachments.map(a => a.id).join(',')
+    : 't:' + text;
+  if (!ui.pendingMsgID || ui.pendingMsgKey !== msgKey) {
     ui.pendingMsgID = makeMsgId();
-    ui.pendingMsgText = text;
+    ui.pendingMsgKey = msgKey;
   }
   try {
-    const res = await api('POST', '/v1/manager/send', {
-      client_msg_id: ui.pendingMsgID,
-      text,
-    });
+    let res;
+    if (hasImages) {
+      const fd = new FormData();
+      fd.append('client_msg_id', ui.pendingMsgID);
+      if (text) fd.append('text', text);
+      for (const a of ui.attachments) {
+        fd.append('images', a.blob, a.name || 'image');
+      }
+      res = await apiFormData('POST', '/v1/manager/send', fd, SEND_IMAGES_TIMEOUT_MS);
+    } else {
+      res = await api('POST', '/v1/manager/send', {
+        client_msg_id: ui.pendingMsgID,
+        text,
+      });
+    }
     if (res.status === 401 || res.status === 403) {
       ui.paired = false;
       renderHeader();
-      setSendBanner(res.data?.error || 'Session not authorized for sending to Manager.');
+      setSendBanner(res.data?.error || 'Session not authorized for sending to Manager.', 'err');
       byId('send-status').textContent = '';
       return;
     }
     if (res.status === 409) {
-      setSendBanner(res.data?.error || 'Manager terminal has an unsent draft. Finish or clear it in tmux before sending.');
+      setSendBanner(res.data?.error || 'Manager terminal has an unsent draft. Finish or clear it in tmux before sending.', 'warn');
       byId('send-status').textContent = 'Blocked — draft preserved';
       return;
     }
     if (!res.ok) {
-      setSendBanner(res.data?.error || `Delivery failed (${res.status}).`);
+      setSendBanner(res.data?.error || `Delivery failed (${res.status}).`, 'err');
       byId('send-status').textContent = '';
       return;
     }
+    if (res.status === 202 || res.data?.state === 'uncertain') {
+      setSendBanner('Delivery is uncertain — check the Manager stream before retrying. Your text and images are kept.', 'warn');
+      byId('send-status').textContent = 'Delivery: uncertain';
+      await refreshAll(false);
+      return;
+    }
     ui.pendingMsgID = '';
-    ui.pendingMsgText = '';
+    ui.pendingMsgKey = '';
     input.value = '';
-    byId('send-status').textContent = res.data?.state ? `Delivery: ${res.data.state}` : 'Sent';
+    if (hasImages) {
+      releaseAttachments(ui.attachments);
+      ui.attachments = [];
+    }
+    byId('send-status').textContent = res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent');
     await refreshAll(false);
-    byId('scroll-lane').scrollTop = byId('scroll-lane').scrollHeight;
+    scrollToBottomNow();
   } catch {
-    setSendBanner('No reply from your Mac. Check Manager stream before retrying.');
+    setSendBanner('No reply from your Mac. Check Manager stream before retrying.', 'warn');
     byId('send-status').textContent = '';
   } finally {
     ui.sending = false;
-    byId('send-btn').disabled = !!clearing();
+    renderAttachments();
+    renderComposerState();
   }
 }
 
@@ -1017,6 +1609,11 @@ async function submitPair(ev) {
   connectSSE();
 }
 
+// The details stay where they opened
+byId('limits').addEventListener('scroll', hideLimitTips);
+byId('limits').addEventListener('toggle', hideLimitTips);
+addEventListener('resize', hideLimitTips);
+
 const narrow = matchMedia('(max-width: 860px)');
 byId('sidebar-open').addEventListener('click', () => {
   const shell = byId('shell');
@@ -1045,9 +1642,56 @@ byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
 byId('clear-btn').addEventListener('click', openClear);
-byId('msg-input').addEventListener('keydown', ev => {
-  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) sendMessage(ev);
+byId('msg-input').addEventListener('input', renderComposerState);
+byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
+byId('msg-input').addEventListener('paste', ev => {
+  const items = Array.from(ev.clipboardData?.items || []);
+  let files = items.filter(i => i.kind === 'file').map(i => i.getAsFile?.()).filter(Boolean);
+  if (!files.length && ev.clipboardData?.files?.length) {
+    files = Array.from(ev.clipboardData.files);
+  }
+  if (files.length) {
+    ev.preventDefault();
+    handleAttachFiles(files);
+  }
 });
+byId('attach-btn').addEventListener('click', () => byId('file-input').click());
+byId('file-input').addEventListener('change', ev => {
+  handleAttachFiles(ev.target.files);
+  ev.target.value = '';
+});
+byId('banner-close').addEventListener('click', () => setSendBanner(''));
+
+let composerDragDepth = 0;
+const composerCard = byId('composer');
+const hasDragFiles = ev => {
+  const types = Array.from(ev.dataTransfer?.types || []);
+  return types.length === 0 || types.includes('Files');
+};
+composerCard.addEventListener('dragenter', ev => {
+  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  ev.preventDefault();
+  composerDragDepth++;
+  composerCard.classList.add('is-dragover');
+});
+composerCard.addEventListener('dragover', ev => {
+  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  ev.preventDefault();
+});
+composerCard.addEventListener('dragleave', () => {
+  composerDragDepth = Math.max(0, composerDragDepth - 1);
+  if (composerDragDepth === 0) composerCard.classList.remove('is-dragover');
+});
+composerCard.addEventListener('drop', ev => {
+  if (!hasDragFiles(ev)) return;
+  ev.preventDefault();
+  composerDragDepth = 0;
+  composerCard.classList.remove('is-dragover');
+  if (clearing() || ui.sending) return;
+  handleAttachFiles(ev.dataTransfer?.files);
+});
+byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
+byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
   byId('pair-card').hidden = !byId('pair-card').hidden;
@@ -1058,8 +1702,11 @@ byId('load-older').addEventListener('click', async () => {
     ui.hasMore = false;
     ui.cursor = res.data.next_cursor || ui.cursor;
     ui.sessionID = res.data.session_id || ui.sessionID;
+    const prevTailID = ui.messages.at(-1)?.id || '';
     mergeFeedMessages(res.data.messages, true);
-    renderFeed(false);
+    const tailIdx = prevTailID ? ui.messages.findIndex(m => m.id === prevTailID) : -1;
+    const hasNewTail = ui.messages.length > 0 && (!prevTailID || tailIdx !== ui.messages.length - 1);
+    renderFeed(false, hasNewTail);
   }
 });
 document.addEventListener('visibilitychange', () => {

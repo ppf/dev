@@ -11,8 +11,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 type Event struct {
@@ -32,6 +35,7 @@ type Event struct {
 type Device struct {
 	ID    string `json:"id,omitempty"`
 	Label string `json:"label,omitempty"`
+	Test  bool   `json:"test,omitempty"`
 }
 
 // Outbox is committed with its source snapshot. Reserved sequences identify pending
@@ -51,11 +55,38 @@ type Journal struct {
 }
 
 var ErrSource = errors.New("OpenBot project is enrolled on a different tmux server")
+var ErrAlias = errors.New("journal directory is bound to another project on this tmux server")
 var ErrNoSource = errors.New("no OpenBot list on this tmux server")
 
 // ValidProjectName reports whether project can be used as a journal directory name.
 func ValidProjectName(project string) bool {
-	return project != "." && project != ".." && filepath.IsLocal(project) && filepath.Base(project) == project
+	return project != "." && project != ".." && !strings.ContainsRune(project, 0) &&
+		filepath.IsLocal(project) && filepath.Base(project) == project
+}
+
+// SameProjectDir reports whether two project names can resolve to the same journal directory
+// (case-insensitive or canonically equivalent Unicode).
+func SameProjectDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return strings.EqualFold(norm.NFD.String(a), norm.NFD.String(b))
+}
+
+func sameServerSource(stored, source string) bool {
+	a, okA := sourceServerPrefix(stored)
+	b, okB := sourceServerPrefix(source)
+	return okA && okB && a == b
+}
+
+func sourceServerPrefix(source string) (string, bool) {
+	if p, ok := strings.CutSuffix(source, "-manager.json"); ok && p != "" {
+		return p, true
+	}
+	if i := strings.LastIndex(source, "-boss-"); i > 0 {
+		return source[:i], true
+	}
+	return "", false
 }
 
 // WithJournal serializes a project's journal. The caller holds its source lock.
@@ -63,7 +94,8 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	if !ValidProjectName(project) {
 		return fmt.Errorf("invalid OpenBot project name %q", project)
 	}
-	dir = filepath.Join(dir, "openbot", project)
+	openbotRoot := filepath.Join(dir, "openbot")
+	dir = filepath.Join(openbotRoot, project)
 	if !create {
 		if _, err := os.Stat(filepath.Join(dir, "source")); errors.Is(err, fs.ErrNotExist) {
 			return ErrNoSource
@@ -72,11 +104,20 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	if err := tightenDir(openbotRoot); err != nil {
+		return err
+	}
+	if err := tightenDir(dir); err != nil {
+		return err
+	}
 	lock, err := os.OpenFile(filepath.Join(dir, "events.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Close() }()
+	if err := tightenFile(lock); err != nil {
+		return err
+	}
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		return err
 	}
@@ -86,7 +127,14 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	stored, err := os.ReadFile(binding)
 	switch {
 	case err == nil && string(stored) != source:
+		if sameServerSource(string(stored), source) {
+			return ErrAlias
+		}
 		return ErrSource
+	case err == nil:
+		if err := tightenPath(binding, 0o600); err != nil {
+			return err
+		}
 	case initialized && errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("OpenBot source binding is missing: %w", err)
 	case !create && errors.Is(err, fs.ErrNotExist):
@@ -110,6 +158,22 @@ func WithJournal(dir, project, source string, initialized, create bool, run func
 	return run(j)
 }
 
+// HasJournal reports whether project has a source binding or journal rows without creating journal files.
+func HasJournal(dir, project string) (bool, error) {
+	if !ValidProjectName(project) {
+		return false, fmt.Errorf("invalid OpenBot project name %q", project)
+	}
+	dir = filepath.Join(dir, "openbot", project)
+	if _, err := os.Stat(filepath.Join(dir, "source")); !errors.Is(err, fs.ErrNotExist) {
+		return err == nil, err
+	}
+	st, err := os.Stat(filepath.Join(dir, "events.jsonl"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && st.Size() != 0, err
+}
+
 // initialize admits an empty, unbound journal left by interrupted enrolment.
 func initialize(path string) error {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
@@ -117,6 +181,9 @@ func initialize(path string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	if err := tightenFile(f); err != nil {
+		return err
+	}
 	st, err := f.Stat()
 	if err != nil {
 		return err
@@ -125,6 +192,32 @@ func initialize(path string) error {
 		return errors.New("OpenBot has an unbound nonempty journal")
 	}
 	return f.Sync()
+}
+
+func tightenDir(path string) error {
+	return tightenPath(path, 0o700)
+}
+
+func tightenPath(path string, mode fs.FileMode) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return os.Chmod(path, mode)
+	}
+	return nil
+}
+
+func tightenFile(f *os.File) error {
+	st, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		return f.Chmod(0o600)
+	}
+	return nil
 }
 
 func (j *Journal) Tail() uint64 { return uint64(len(j.events)) }
@@ -176,6 +269,9 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
+	if err := tightenFile(f); err != nil {
+		return err
+	}
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return err

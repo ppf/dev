@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -25,8 +26,9 @@ func newTodoTallyCmd(boss *string) *cobra.Command {
   manager marked / manager unmarked: asks the manager settled, its boss's marked obvious / unmarked, for a --why
   overruled boss / manager marked / manager unmarked: settled asks the user overruled, of each kind
   open: asks open now, whenever put (needs a running tmux server, tmux bosses' lists only: a desktop app boss's events count, its open asks don't)
-and a total line. An overruled ask counts as overruled and, as it was, settled, never as answered. The counts come from an append-only log,
-one line per event (time, list, item number and text hash, kind, and for an overrule the kind overruled), kept under the dev state directory in todo/tally.jsonl;
+and a total line, then the manager's own question dialogs (AskUserQuestion) and their questions by kind: relayed asks,
+hand-on questions, relayed permission prompts and dialogs, its own. An overruled ask counts as overruled and, as it was, settled, never as answered. The asks' counts come from an append-only log,
+one line per event (time, list, item number and text hash, kind, and for an overrule the kind overruled), kept under the dev state directory in todo/tally.jsonl (the dialogs' from handoffs/dialogs.jsonl, with its own start);
 it starts at the release that ships it, so a window reaching further back counts only from its first line, which the
 output names. The log is per dev state directory, not per tmux server. A test item (--quiet) is left out. The manager's hand-on tally is another count: dev agent handoffs.`,
 		Args: cobra.NoArgs,
@@ -41,7 +43,7 @@ output names. The log is per dev state directory, not per tmux server. A test it
 		},
 	}
 	cmd.Flags().IntVar(&days, "days", 7, "how many days back to count")
-	cmd.Flags().BoolVar(&asJSON, "json", false, "print {days, since, recorded_since, lists: [{boss, answered, boss_settled, manager_marked, manager_unmarked, overruled_boss, overruled_manager_marked, overruled_manager_unmarked, open}], total} (unix seconds; recorded_since 0 before the first event)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print {days, since, recorded_since, lists: [{boss, answered, boss_settled, manager_marked, manager_unmarked, overruled_boss, overruled_manager_marked, overruled_manager_unmarked, open}], total, manager_dialogs: {dialogs, relayed_asks, hand_on, prompts, own}, manager_dialogs_since} (unix seconds; recorded_since 0 before the first event)")
 	return cmd
 }
 
@@ -51,6 +53,9 @@ type tallyOut struct {
 	RecordedSince int64            `json:"recorded_since"`
 	Lists         []todo.ListCount `json:"lists"`
 	Total         todo.Count       `json:"total"`
+	// Dialogs are the manager's own question dialogs in the window, DialogsSince the first one recorded
+	Dialogs      inbox.Dialogs `json:"manager_dialogs"`
+	DialogsSince int64         `json:"manager_dialogs_since"`
 }
 
 // printTally prints the tally of the last days days at now; a list that can't be read is reported on stderr, its open
@@ -85,6 +90,9 @@ func printTally(out, stderr io.Writer, c *tmux.Client, days int, asJSON bool, no
 			t.RecordedSince = e.At
 		}
 	}
+	if t.Dialogs, t.DialogsSince, err = inbox.DialogsSince(since); err != nil {
+		return err
+	}
 	if asJSON {
 		return printJSON(out, t)
 	}
@@ -102,5 +110,18 @@ func printTally(out, stderr io.Writer, c *tmux.Client, days int, asJSON bool, no
 	for _, r := range append(rows, todo.ListCount{Boss: "total", Count: total}) {
 		fmt.Fprintf(w, "%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n", r.Boss, r.Answered, r.BossSettled, r.ManagerMarked, r.ManagerUnmarked, r.OverruledBoss, r.OverruledMarked, r.OverruledUnmark, r.Open)
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	d := t.Dialogs
+	counted := ""
+	switch {
+	case t.DialogsSince == 0:
+		counted = " (none recorded yet)"
+	case t.DialogsSince > since:
+		counted = " (counted from " + time.Unix(t.DialogsSince, 0).Format("2006-01-02 15:04") + ")"
+	}
+	_, err = fmt.Fprintf(out, "manager's own dialogs%s: %d with %d questions: relayed asks %d, hand-on %d, permission prompts and dialogs %d, own %d\n",
+		counted, d.Dialogs, d.Questions(), d.Relayed, d.HandOn, d.Prompts, d.Own)
+	return err
 }

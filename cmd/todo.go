@@ -62,6 +62,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 			if err != nil {
 				return err
 			}
+			markUncheckedDraftItems(l.Items, managerRunningCheck(tmux.New()))
 			out := cmd.OutOrStdout()
 			if closed {
 				l.MarkBossClosed()
@@ -90,7 +91,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&asJSON, "json", false, `print a JSON object: items (id, text, on, session {id, name} when on is a worker, link, done, until, overdue (past --until on an item the user does, or an ask), options ("<label> | <detail> (Recommended)" as given), choices (each option as {label, detail, recommended}), context (its lines) and answer for an ask, added (revision time), created (original added time), done_on, check {kind, pr, since} when it may be out of date, started {at, to} and start_late (10 minutes on) once dev todo start asked for it, status: decide, yours, starting, working, blocked, asks, waiting, idle, parked, gone, check or boss closed, none when ticked, or on someone when the workers can't be read, status_on: its worker or person, or the boss a start went to, workers_working: with working on a boss resting while its workers work, how many work, quiet for a test item (--quiet), no_details for the user's own item marked --no-details, now: what its worker does now, when known (a desktop app worker's status text; dev serve's board also reads a tmux worker's tool call or wait), pr_state: its GitHub PR's open, merged or closed at the last lookup, column: todo, progress, waiting, review or done, assignee {kind: you, boss or worker, name, running}, waiting_for: the person it waits for, needs_you when it needs the user, parked for the boss's own that no one has taken up, doing {text, at}: who does it says what they do now, part_of: the id of its other half, for: an ask's item that waits on it (dev todo ask --for), waits_on {id, text, options, choices}: the open ask an item waits on, obvious: why its boss marked an open ask obvious, decided {by: manager or boss, pick, over, why, at}: an ask settled for the user with its recommended option, earlier {question, pick, at}: an open ask's pick of its earlier question, relayed after it changed (ask it again showing it), asking: the manager has its question up now (dev todo asking), finished items too), updated (unix seconds), stale; with --all an array of them, each with its boss, closed for a closed boss's, and error for a list it couldn't read (stale, no items)`)
+	cmd.Flags().BoolVar(&asJSON, "json", false, `print a JSON object: items (id, text, on, session {id, name} when on is a worker, link, done, until, overdue (past --until on an item the user does, or an ask), options ("<label> | <detail> (Recommended)" as given), choices (each option as {label, detail, recommended}), context (its lines) and answer for an ask, added (revision time), created (original added time), done_on, check {kind, pr, since} when it may be out of date, started {at, to} and start_late (10 minutes on) once dev todo start asked for it, status: decide, yours, starting, working, blocked, asks, waiting, idle, parked, gone, check or boss closed, none when ticked, or on someone when the workers can't be read, status_on: its worker or person, or the boss a start went to, workers_working: with working on a boss resting while its workers work, how many work, quiet for a test item (--quiet), no_details for the user's own item marked --no-details, now: what its worker does now, when known (a desktop app worker's status text; dev serve's board also reads a tmux worker's tool call or wait), progress {done, now, next, count, of, at}: worker's or doer's self-reported progress (dev agent progress, dev todo doing), pr_state: its GitHub PR's open, merged or closed at the last lookup, column: todo, progress, waiting, review or done, assignee {kind: you, boss or worker, name, running}, waiting_for: the person it waits for, needs_you when it needs the user, parked for the boss's own that no one has taken up, doing {text, at, done, next, count, of}: who does it says what they do now, part_of: the id of its other half, from: the batch item this topic came out of (dev todo add --from), updated_from: the batch item whose --replaces --from last updated it, for: an ask's item that waits on it (dev todo ask --for), waits_on {id, text, options, choices}: the open ask an item waits on, obvious: why its boss marked an open ask obvious, decided {by: manager or boss, pick, over, why, at}: an ask settled for the user with its recommended option, earlier {question, pick, at}: an open ask's pick of its earlier question, relayed after it changed (its card stays open), asking: the manager has its question up now (dev todo asking), finished items too), updated (unix seconds), stale; with --all an array of them, each with its boss, closed for a closed boss's, and error for a list it couldn't read (stale, no items)`)
 	cmd.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, the bosses with none left out: rows start with the boss")
 	cmd.PersistentFlags().StringVar(&boss, "boss", "", "the boss session whose list it is: a session name, or a desktop app session's local_… id; the list, add, done and check take a closed boss too")
 	list := &cobra.Command{Use: "list", Short: "Print the list: the same as dev todo", Long: "Print the list, as dev todo does without a subcommand: see dev todo --help for --json's fields and --boss.", Args: cobra.NoArgs, RunE: cmd.RunE}
@@ -397,6 +398,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 	cmd.Flags().BoolVar(&it.NoDetails, "no-details", false, "an item the user does that needs no details, kept on it (never marked or counted as missing them) while the user does it without details (--details, --on or --waiting-for drop it); a waiting item still warns: without it or that mark, one the user does with none (none given, none kept by --replaces) is refused")
 	cmd.Flags().BoolVar(&it.Quiet, "quiet", false, quietHelp)
 	cmd.Flags().IntVar(&it.PartOf, "part-of", 0, "the other half of a task split between two assignees: open item n, not linked yet; both show the link until one leaves the list")
+	cmd.Flags().IntVar(&it.From, "from", 0, "the batch item this topic came out of (many-to-one; with --replaces, marks it updated from that batch)")
 	return cmd
 }
 
@@ -525,7 +527,16 @@ with a new question warn too.`,
 				if err != nil {
 					return err
 				}
-				id, err := s.Decide(it, decided, now)
+				if !it.Quiet && s.Boss() != todo.ViaManager {
+					if it.Type == "" {
+						return errors.New("--decided needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
+					}
+					if todo.IsManagerOnlyType(it.Type) {
+						return fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)
+					}
+				}
+				agentKind, model := deciderMeta(tmux.New(), os.Getenv("TMUX_PANE"))
+				id, err := s.WithJournalDecider(agentKind, model).Decide(it, decided, now)
 				if err != nil {
 					return err
 				}
@@ -552,6 +563,18 @@ with a new question warn too.`,
 			}
 			if replace {
 				prev := shownItem(s, replaces, now)
+				if markObvious && it.Obvious != todo.NotObvious && !it.Quiet && s.Boss() != todo.ViaManager {
+					effType := it.Type
+					if effType == "" && prev != nil {
+						effType = prev.Type
+					}
+					if effType == "" {
+						return errors.New("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
+					}
+					if todo.IsManagerOnlyType(effType) {
+						return fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", effType, replaces)
+					}
+				}
 				renamed, err := s.ReplaceAsk(replaces, it, now)
 				if err != nil {
 					return err
@@ -565,6 +588,14 @@ with a new question warn too.`,
 				baseline(s, cmd.ErrOrStderr())
 				return printCount(cmd.OutOrStdout(), s, "replaced "+strconv.Itoa(replaces)+" · ", now)
 			}
+			if markObvious && it.Obvious != todo.NotObvious && !it.Quiet && s.Boss() != todo.ViaManager {
+				if it.Type == "" {
+					return errors.New("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
+				}
+				if todo.IsManagerOnlyType(it.Type) {
+					return fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)
+				}
+			}
 			id, err := s.Add(it, now)
 			if err != nil {
 				return err
@@ -573,6 +604,7 @@ with a new question warn too.`,
 			if !it.Quiet {
 				hintSimilar(s, cmd.ErrOrStderr(), id, "asked", now)
 				waitsOnYou(*boss, cmd.ErrOrStderr(), id, it.Text, it.Options, true)
+				notifyAsk(*boss, cmd.ErrOrStderr(), s, id, now)
 			}
 			baseline(s, cmd.ErrOrStderr())
 			return printCount(cmd.OutOrStdout(), s, "asked "+strconv.Itoa(id)+" · ", now)
@@ -681,8 +713,9 @@ const quietHelp = "a test item: a TEST tag on the boards, left out of their tall
 const whyHelp = "why you picked it, kept in the OpenBot journal of a project with bot on"
 
 func newTodoAnswerCmd(boss *string) *cobra.Command {
-	var question, via, why, handOnSHA string
-	var handOnRev int
+	var question, via, why, handOnSHA, chat string
+	var handOnRev, ruleNum int
+	var handOnOptions []string
 	var recommended bool
 	cmd := &cobra.Command{
 		Use:   "answer <boss> <n> <option|text>",
@@ -691,24 +724,37 @@ func newTodoAnswerCmd(boss *string) *cobra.Command {
 words. It ticks the item and the boss's inbox gets "you answered #<n> \"<question>\": <answer>", which the boss
 takes as the user's answer. Refused in an agent's session, so no Claude answers for the user,
 and for a desktop app boss, which has no dev inbox: answer it in its chat. --question refuses the answer unless item n
-still reads that text (item numbers restart once a list empties). --via manager is the manager relaying what the user
-told it, only from their pick in the manager's AskUserQuestion: only in the manager's coordinator pane, for an item
+still reads that text (item numbers restart once a list empties). A hand-on card's whole brief prints first, and "Hand
+it on" asks for your yes in a terminal. --via manager without --recommended or --chat is for a
+manager started before its questions were cards, relaying the user's pick in its AskUserQuestion: only in the manager's coordinator pane, for an item
 older than that pick; the dialog's question that starts "<project> #<n>: " and contains --question (one of up to 4,
 each relayed once; one left unanswered or "Leave it open" leaves its item open; none beside a hand-on question, which
 stays alone in its dialog), the answer must be the option picked there (or what they typed under Other), and the note
 quotes it: "you answered #<n> \"<question>\" via manager (\"<question> picked <pick>\"): <answer>"; the command prints the
 receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)" while it waits there (don't relay it again). The pick is the
-user's latest dialog, typed messages after it or not; a typed message is never the answer: ask the item as a question
-instead. An
+user's latest dialog, typed messages after it or not; without --chat, a typed message does not answer a card.
+--chat '<their words>' --via manager closes an open card (a boss's or the manager's own) from the user's latest message
+in the manager chat: requires --question and a non-numeric option label or verbatim custom words; dev verifies human
+provenance (terminal typed/queued, authenticated /manager page without images, or accepted suggestion right after a
+manager reply — refused on agy/codex and on peer/plugin/hook/dev/pasted/quoted/image messages), the exact card number
+(plus project/boss name when two lists share that number), unambiguous match to one option or verbatim custom words (never
+bare "tak"/"yes"/"ok" on non-yes/no cards, conditions, prohibitions, withdrawals, consent challenges, or questions), that
+the card is strictly older than the verified submission and unchanged since opened/edited, and durable one-shot use per
+message across session restarts (recorded as typed/page/suggestion in card history and dev agent handoffs). Refused for
+untyped cards (requires affirmative --type: local_check, work_order, new_scope, taste, or people with explicit
+imperative "send"/"wyślij" in the verified answer), hand-on cards, manager clear offers, permission prompts, OpenBot
+projects, and other/money/access_secrets/irreversible asks. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
-but not the manager in a project with bot = true.
+skipping the manager when OpenBot is enabled for the project.
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
-its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
-reversible and inside what the user agreed), never a hand-on question. The answer names that option as the manager
+its boss marked obvious (dev todo ask --obvious with a technical --type), an unmarked technical ask with --why '<one line>'
+(why it is cheap, reversible and inside what the user agreed), or a rule-authorized ask (such as --type draft) with --rule <n>
+naming an active approved rule in ~/.config/dev/decisions/ (dev enforces active state, scope, type, and the 5/day draft cap),
+never a hand-on card. The answer names that option as the manager
 checked it, refused once it is no longer the recommended one; only from the manager's coordinator pane, never the
 manager's own, a permission prompt or a dialog. The item records it as decided for the user by the manager, with the
-mark's why or --why, and the boss's note says so: "you answered #<n> \"<question>\" settled by the manager with your recommended option: <answer>".`,
+mark's why, --why or rule name, and the boss's note says so: "you answered #<n> \"<question>\" settled by the manager with your recommended option: <answer>".`,
 		Args: cobra.RangeArgs(2, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := args[0]
@@ -721,8 +767,18 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			switch {
 			case via != "" && via != inbox.Manager:
 				return fmt.Errorf("--via %s: only --via %s", via, inbox.Manager)
+			case cmd.Flags().Changed("rule") && !recommended:
+				return errors.New("--rule goes with --recommended --via manager")
+			case cmd.Flags().Changed("rule") && ruleNum < 1:
+				return fmt.Errorf("--rule %d: rule number must be 1 or more", ruleNum)
 			case recommended && via == "":
 				return errors.New("--recommended is the manager settling a boss's ask: needs --via manager")
+			case chat != "" && via == "":
+				return errors.New("--chat closes a card from the user's message in manager chat: needs --via manager")
+			case chat != "" && recommended:
+				return errors.New("--chat and --recommended cannot be combined")
+			case chat != "" && (handOnRev != 0 || handOnSHA != "" || handOnOptions != nil):
+				return errors.New("--chat cannot answer a hand-on card")
 			case reason != "" && via != "":
 				return errors.New("--why with --via manager is why the manager settles an unmarked ask: only with --recommended")
 			case len(args) == 2 && recommended:
@@ -731,6 +787,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				return errors.New("no answer: give an option's number or label, or your own words")
 			case recommended && question == "":
 				return errors.New("--recommended needs --question with the item's text")
+			case chat != "" && question == "":
+				return errors.New("--chat needs --question with the item's text")
 			case recommended && name == inbox.Manager:
 				return errors.New("--recommended settles a boss's ask, never the manager's own: those are the user's")
 			case agent.InAgent() && via == "":
@@ -749,7 +807,13 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				if _, err := strconv.Atoi(args[2]); err == nil {
 					return errors.New("--recommended: name the recommended option by its label, not its number (options may move)")
 				}
-				return settleAsk(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], why)
+				return settleAsk(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], why, ruleNum)
+			}
+			if chat != "" {
+				if _, err := strconv.Atoi(strings.TrimSpace(args[2])); err == nil {
+					return errors.New("--chat: name the chosen option's label or the user's custom words, not an option number")
+				}
+				return answerFromChat(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], chat)
 			}
 			var said *inbox.Prompt // the pick's question naming the item, of a dialog's one or several
 			var before int64
@@ -778,10 +842,15 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			}
 			var expect *todo.HandOnExpect
 			where := ""
-			if said != nil {
+			switch {
+			case said != nil:
 				where = todo.ViaManager
-			} else {
-				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA}
+			case handOnRev != 0 || handOnSHA != "" || handOnOptions != nil:
+				expect = &todo.HandOnExpect{Revision: handOnRev, BriefSHA256: handOnSHA, Options: handOnOptions}
+			default:
+				if expect, err = showBrief(c, cmd.InOrStdin(), cmd.OutOrStdout(), name, id, question, args[2]); err != nil {
+					return err
+				}
 			}
 			a, err := answerTick(c, name, id, question, args[2], reason, where, before, claim, expect, nil)
 			var already todo.Answered
@@ -798,9 +867,7 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			if said != nil {
 				note = inbox.AnswerVia(it.ID, it.Text, it.Answer, said.Text)
 			}
-			if err := issueHandOnIfNeeded(c, a.store, it, where, &note); err != nil {
-				return a.takeBack(fmt.Errorf("issuing its hand-on approval: %w", err))
-			}
+			addHandOnApproval(it, &note)
 			fate, err := a.send(c, note)
 			switch {
 			case !fate.Queued:
@@ -808,6 +875,9 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 			case err != nil:
 				// Answered all the same: a board shows a failed exit as an answer to give again
 				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), err)
+			}
+			if err := recordCard(c, it); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: #%d not counted in dev agent handoffs: %v\n", id, err)
 			}
 			if said == nil && a.pane != "" {
 				tellAbove(c, a.pane, it, note, func(s string) { fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+s) })
@@ -826,11 +896,15 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise")
 	oldBoardFlag(cmd)
-	cmd.Flags().StringVar(&via, "via", "", "manager: the manager relaying the user's pick in its AskUserQuestion (only in its coordinator pane)")
-	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
+	cmd.Flags().StringVar(&via, "via", "", "manager: closing a card from manager chat (--chat), settling an ask (--recommended), or relaying a pick (only in the manager's coordinator pane)")
+	cmd.Flags().StringVar(&chat, "chat", "", "with --via manager and --question: the user's quoted words from their latest chat message (typed, authenticated /manager page, or accepted suggestion) that name this card number and one option or custom answer")
+	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why, or --rule <n> for an active approved rule)")
+	cmd.Flags().IntVar(&ruleNum, "rule", 0, "with --recommended --via manager: number of the active approved rule in ~/.config/dev/decisions/ authorizing this settlement (required for --type draft)")
 	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
-	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "expected revision when answering a hand-on card from CLI")
-	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "expected brief SHA-256 when answering a hand-on card from CLI")
+	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "the revision of the hand-on card's brief you were shown, as the popup sends it with --hand-on-sha (give both; with neither, the brief prints here)")
+	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "the SHA-256 of that brief")
+	cmd.Flags().StringArrayVar(&handOnOptions, "hand-on-option", nil, "each option shown with the brief, in order")
+	_ = cmd.Flags().MarkHidden("hand-on-option")
 	return cmd
 }
 
@@ -864,7 +938,7 @@ func managerPrompt(c *tmux.Client) (inbox.Boss, *inbox.Prompt, error) {
 }
 
 // asChanged ends a refused pick naming another question: the item's may have changed since the dialog asked it.
-const asChanged = "; if its boss changed the question since: give --question as the dialog asked it, so the item keeps the pick to ask again"
+const asChanged = "; if its boss changed the question since: give --question as the dialog asked it, so the item keeps it as its earlier pick"
 
 // pickFor refuses the user's latest pick to the manager unless one of its questions asks item id of boss, question,
 // answered other than "Leave it open"; i is that question of several (Prompt.Asks), -1 for a pick of one. A question
@@ -872,13 +946,13 @@ const asChanged = "; if its boss changed the question since: give --question as 
 func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias bool) (i int, err error) {
 	switch {
 	case !pick.Pick:
-		return -1, errors.New("--via manager: the user's latest words here are a typed message, not a pick: ask the item as a one-click question (AskUserQuestion; they can still type under Other)")
+		return -1, errors.New("--via manager: the user's latest words here are a typed message, not a pick: the item's card stays open, the user answers it there")
 	case question == "":
 		return -1, errors.New("--via manager from a pick needs --question with the item's text")
 	case pick.HandOnMixed:
-		return -1, errors.New("--via manager: the user's dialog held a hand-on question beside others: a hand-on question stays alone in its dialog: ask the items again, without it")
+		return -1, errors.New("--via manager: the user's dialog held a hand-on question beside others: a hand-on question stays alone in its dialog: the items' cards stay open, the user answers them there")
 	case len(pick.Asks) == 0 && pick.Question == "":
-		return -1, errors.New("--via manager: the user's pick held no question: ask the item again")
+		return -1, errors.New("--via manager: the user's pick held no question: the item's card stays open")
 	}
 	project := strings.TrimPrefix(boss, "boss-")
 	item := fmt.Sprintf(" #%d: ", id)
@@ -900,7 +974,7 @@ func pickFor(pick *inbox.Prompt, boss string, id int, question string, alias boo
 				continue
 			}
 			if i >= 0 {
-				return -1, fmt.Errorf("--via manager: the user's dialog asked %s #%d twice: ask it again on its own", boss, id)
+				return -1, fmt.Errorf("--via manager: the user's dialog asked %s #%d twice: its card stays open", boss, id)
 			}
 			i = j
 		}
@@ -1257,6 +1331,7 @@ type bossList struct {
 	Error  string `json:"error,omitempty"`
 	Closed bool   `json:"closed,omitempty"`
 	todo.List
+	store todo.Store
 }
 
 // printAll prints each dev boss session's list with items on c's server, by session name; none without a server.
@@ -1292,7 +1367,7 @@ func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
 	}
 	on := make([]bool, len(lists))
 	for i, bl := range lists {
-		on[i] = todo.BotOn(bl.Boss)
+		on[i] = bl.store.BotOn()
 	}
 	if !slices.Contains(on, true) {
 		return lists, nil
@@ -1347,7 +1422,7 @@ func todoAll(c *tmux.Client, stderr io.Writer, now time.Time, asJSON, withNow, f
 	}
 	lists := []bossList{}
 	for _, l := range all {
-		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List}
+		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List, store: l.Store}
 		switch {
 		case l.Err != nil:
 			bl.Error = "list not read: " + l.Err.Error()
@@ -1364,7 +1439,29 @@ func todoAll(c *tmux.Client, stderr io.Writer, now time.Time, asJSON, withNow, f
 		setStatuses(c, lists, now, withNow, stderr)
 	}
 	markAsking(c, lists, now, stderr)
+	markUncheckedDrafts(c, lists)
 	return lists, nil
+}
+
+// managerRunningCheck reports whether the manager tmux session is currently running; tests swap it.
+var managerRunningCheck = func(c *tmux.Client) bool { return running(c, inbox.Manager) }
+
+func markUncheckedDrafts(c *tmux.Client, lists []bossList) {
+	mgrUp := managerRunningCheck(c)
+	for i := range lists {
+		markUncheckedDraftItems(lists[i].Items, mgrUp)
+	}
+}
+
+func markUncheckedDraftItems(items []todo.Shown, managerRunning bool) {
+	if managerRunning {
+		return
+	}
+	for i := range items {
+		if !items[i].Done && len(items[i].Options) > 0 && items[i].Type == "draft" {
+			items[i].UncheckedByManager = true
+		}
+	}
 }
 
 // markAsking marks each open ask whose question the manager has up now (inbox.ManagerAsking), still reading what it
@@ -1500,6 +1597,22 @@ func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.St
 		return s, false, err
 	}
 	return todoJournalCaller(gone), true, nil
+}
+
+func deciderMeta(c *tmux.Client, pane string) (agentKind, model string) {
+	if pane == "" {
+		return "", ""
+	}
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+herd.OptAgent+"}\t#{"+agent.OptModel+"}")
+	if err != nil {
+		return "", ""
+	}
+	kind, mod, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = agent.Claude
+	}
+	return kind, strings.TrimSpace(mod)
 }
 
 func todoJournalCaller(s todo.Store) todo.Store {
@@ -1699,12 +1812,19 @@ func todoLine(it todo.Shown, now time.Time) string {
 	case it.DoneBy == todo.DoneByDev:
 		parts = append(parts, it.Result)
 	case it.Answer != "":
-		parts = append(parts, "answered: "+it.Answer)
+		ans := "answered: " + it.Answer
+		if it.ViaChannel != "" {
+			ans += " (via " + it.ViaChannel + ")"
+		}
+		parts = append(parts, ans)
 	case len(it.Options) > 0:
 		parts = append(parts, "options: "+strings.Join(it.Options, " · "))
 	}
 	if it.Obvious != "" && !it.Done {
 		parts = append(parts, "obvious: "+it.Obvious)
+	}
+	if it.UncheckedByManager && !it.Done {
+		parts = append(parts, "niesprawdzony przez managera")
 	}
 	if it.Earlier != nil {
 		parts = append(parts, fmt.Sprintf("earlier pick: %s (to %q)", it.Earlier.Pick, it.Earlier.Question))
@@ -1717,7 +1837,11 @@ func todoLine(it todo.Shown, now time.Time) string {
 
 // decidedLine is an ask decided for the user as text: "decided for you: manager, Merge over Wait · Hold at 14:32".
 func decidedLine(d todo.Decided) string {
-	line := "decided for you: " + d.By + ", " + todo.Split(d.Pick).Label
+	by := d.By
+	if d.Rule != nil {
+		by += fmt.Sprintf(" (rule #%d)", d.Rule.ID)
+	}
+	line := "decided for you: " + by + ", " + todo.Split(d.Pick).Label
 	if len(d.Over) > 0 {
 		line += " over " + strings.Join(d.OverLabels(), " · ")
 	}

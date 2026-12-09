@@ -120,6 +120,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if e.Name != "Stop" && e.Name != "UserPromptSubmit" || e.StopActive {
 		return "", false, nil
 	}
+	var actionNote string
 	if e.Name == "UserPromptSubmit" {
 		b, ok, err := Coordinator(c, pane)
 		if !ok || err != nil {
@@ -128,9 +129,35 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 		if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
 			return "", false, err
 		}
+		// Explicit manager commands only: /stop or /stop <id> (never plain "stop"/"anuluj"/"cofnij" in sentences, m1910),
+		// and exact "wracamy do kart" to switch back to mandatory hand-on cards.
+		if b.Name == Manager {
+			if stopID, isStop := ParseStopCommand(e.Prompt); isStop {
+				if sock, serr := serverSocket(c); serr == nil {
+					if res, err := StopHandoff(c, sock, stopID, "/stop", time.Now()); err != nil {
+						actionNote = "[dev stop] " + err.Error()
+					} else {
+						actionNote = "[dev stop] " + res.Message
+					}
+				}
+			} else if strings.EqualFold(strings.TrimSpace(e.Prompt), "wracamy do kart") {
+				if sock, serr := serverSocket(c); serr == nil {
+					if store, oerr := OpenHandoffs(sock); oerr == nil {
+						if _, perr := store.SetRequireCards(true, "manual (chat)", "chat", time.Now()); perr == nil {
+							actionNote = "[dev] Przywrócono obowiązkowe karty hand-on dla wszystkich zleceń."
+						}
+					}
+				}
+			}
+		}
 	}
 	b, ok, err := Self(c, pane)
 	if !ok || err != nil {
+		if actionNote != "" && e.Name == "UserPromptSubmit" {
+			if data, jerr := json.Marshal(promptContext(actionNote)); jerr == nil {
+				return string(data), false, err
+			}
+		}
 		return "", false, err
 	}
 	werr := errors.Join(drainPending(c, pane), b.backAndCheck(c, time.Now()))
@@ -146,11 +173,49 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
-	if len(bt.Notes) == 0 && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
+	// Track active no-card handoff on this boss pane across turn boundaries:
+	// - Stop with no pending notes ends the turn -> clear @dev_active_handoff.
+	// - Stop blocking on a batch carrying a handoff -> stamp @dev_active_handoff at curPrompts.
+	// - UserPromptSubmit carrying a handoff -> stamp @dev_active_handoff at curPrompts+1 (Record bumps @agent_prompts next).
+	// - UserPromptSubmit for an unrelated prompt (not an inbox batch and not matching expectedPrompt) -> clear stale @dev_active_handoff.
+	switch e.Name {
+	case "Stop":
+		if hids := BatchHandoffIDs(bt); len(bt.Notes) > 0 && len(hids) > 0 {
+			if curP, pok := readPanePrompts(c, pane); pok {
+				MarkBossActiveHandoffs(c, pane, hids, curP)
+			}
+		} else if len(bt.Notes) == 0 {
+			ClearBossActiveHandoff(c, pane)
+		}
+	case "UserPromptSubmit":
+		if hids := BatchHandoffIDs(bt); len(hids) > 0 {
+			if curP, pok := readPanePrompts(c, pane); pok {
+				MarkBossActiveHandoffs(c, pane, hids, curP+1)
+			}
+		} else if !strings.Contains(e.Prompt, Header) {
+			if _, exp, ok := ReadBossActiveHandoffs(c, pane); ok {
+				if curP, pok := readPanePrompts(c, pane); !pok || exp != curP+1 {
+					ClearBossActiveHandoff(c, pane)
+				}
+			}
+		}
+	}
+	if len(bt.Notes) == 0 && actionNote == "" && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
 		return "", false, werr
 	}
 	text := bt.String()
-	list, listErr := openList(c, pane, e.Session)
+	if actionNote != "" {
+		if text == "" {
+			text = actionNote
+		} else {
+			text = actionNote + "\n\n" + text
+		}
+	}
+	var list string
+	var listErr error
+	if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
+		list, listErr = openList(c, pane, e.Session)
+	}
 	listErr = errors.Join(werr, listErr)
 	switch {
 	case text == "":
@@ -211,13 +276,55 @@ func drainPending(c *tmux.Client, pane string) error {
 	if err != nil || v.Herd == "" || v.Socket == "" || v.Off == "off" {
 		return err
 	}
-	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	sessionKey := v.ID + "-" + v.Created
+	box, err := Open(v.Socket, sessionKey)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
+	var carryErr error
+	if v.Name == Manager && v.ID != "" && v.Created != "" {
+		carryErr = carryPriorManager(v.Socket, sessionKey)
+	}
 	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
-	return errors.Join(b.pull(now), b.recoverRelays(v.Socket, now))
+	return errors.Join(carryErr, b.pull(now), b.recoverRelays(v.Socket, now))
+}
+
+// drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
+// whose file couldn't be removed then, isn't taken again. Notes reserved for a replacement session (SkipSession == b.session)
+// stay in the pending file.
+func (b Box) drainPending(socket, boss string, now time.Time) error {
+	return drainPendingFor(socket, boss, b.session, func(notes []Note) error {
+		return b.update(func(s *state) error {
+			had := func(id string) bool {
+				// Queued or in flight: an older dev writing the inbox since left out Drained
+				is := func(n Note) bool { return n.TransferID == id || n.Key == id }
+				return slices.Contains(s.Drained, id) || slices.ContainsFunc(s.Notes, is) ||
+					s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is) ||
+					s.Held != nil && slices.ContainsFunc(s.Held.Notes, is)
+			}
+			var drained []string
+			for _, n := range notes {
+				id := n.TransferID
+				if id == "" && strings.Contains(n.Key, pendingMark) {
+					// Legacy pending file written before TransferID existed: dedupe on the marked key,
+					// then restore the clean semantic key before adding to the inbox.
+					id = n.Key
+					n.Key = stripPendingMark(n.Key)
+				}
+				if id != "" {
+					drained = append(drained, id)
+					if had(id) {
+						continue
+					}
+				}
+				n.SkipSession, n.Box, n.Socket, n.Boss = "", "", "", ""
+				s.add(n, now)
+			}
+			s.Drained = drained
+			return nil
+		})
+	})
 }
 
 // startListFor is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
@@ -245,8 +352,8 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 	var oerr error
 	if source == "compact" {
 		if owed, oerr = compactOwed(c, pane, time.Now()); oerr != nil {
-			owed = "[dev] dev couldn't tell what you still owe from before the compaction (" + oerr.Error() + "): re-check the " +
-				"user's last picks and the items you marked asked (dev todo --all) before acting."
+			owed = strings.TrimSpace(owed + "\n[dev] dev couldn't tell what you still owe from before the compaction (" + oerr.Error() + "): re-check the " +
+				"user's last picks, the items you marked asked (dev todo --all) and the hand-on cards answered but not in dev agent handoffs before acting.")
 		}
 	}
 	var handoff string
@@ -817,6 +924,9 @@ func asked(c *tmux.Client, question, pane string) (string, error) {
 	if err != nil || !q.Shows(screen.ClaudeDialog(out)) {
 		return "", err
 	}
+	if _, _, _, agy := screen.AgyPermission(out); agy && q.Command == "" && q.File == "" && q.URL == "" {
+		return clean(agyPermissionMessage(q)), nil
+	}
 	return clean(q.Ask()), nil
 }
 
@@ -857,7 +967,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
-	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session) {
+	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
 	}
 	now, gist := clk.Now(), todo.Gist(text, options)
@@ -909,7 +1019,7 @@ func AnsweredUp(c *tmux.Client, clk control.Clock, pane string, it todo.Item, an
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
-	if b.Name == Manager && todo.BotOn(w.Session) {
+	if b.Name == Manager && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
 	}
 	// The answered item itself: a list set since may give its number to another

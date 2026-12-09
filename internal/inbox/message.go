@@ -69,6 +69,7 @@ type Msg struct {
 	FYI       bool   `json:"fyi,omitempty"`
 	Done      bool   `json:"done,omitempty"`
 	UserQuote string `json:"user_quote,omitempty"`
+	HandoffID string `json:"handoff_id,omitempty"`
 }
 
 func (m Msg) DisplayText() string {
@@ -454,6 +455,27 @@ func Recipient(c *tmux.Client, name string) (Boss, error) {
 	return b, err
 }
 
+// BossBox returns the inbox of running boss session name (even if its inbox is off), ok=false when name isn't a
+// running boss session.
+func BossBox(c *tmux.Client, name string) (Box, bool, error) {
+	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(name)); err != nil {
+		if strings.Contains(err.Error(), "can't find session") {
+			return Box{}, false, nil
+		}
+		return Box{}, false, err
+	}
+	v, err := view(c, tmux.SessionTarget(name))
+	if err != nil {
+		return Box{}, false, err
+	}
+	if v.Herd == "" {
+		return Box{}, false, nil
+	}
+	v.Off = ""
+	b, ok, err := v.boss()
+	return b.Box, ok, err
+}
+
 // Deliver is Boss.Place of msg, a fyi or interim answer quietly (Note.Quiet).
 func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) {
 	return b.Place(c, clk, msg.note())
@@ -463,7 +485,7 @@ func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) 
 func (msg Msg) note() Note {
 	asks := strings.Contains(inURL.ReplaceAllString(msg.Text, ""), "?")
 	quiet := msg.FYI || msg.ReplyTo != "" && !msg.Done && !asks && interim.MatchString(msg.Text)
-	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet}
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet, HandoffID: msg.HandoffID}
 }
 
 // interim matches an interim answer (a reply keeping its thread open, asking nothing) as the skill words it: "unknown, checking by HH:MM".
@@ -507,6 +529,12 @@ func (f Fate) Despite(boss string) string {
 // Place queues n in b's inbox and delivers it. An answer or a message is kept for b's next session too, until this one got
 // it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
+	return b.PlaceIf(c, clk, n, nil)
+}
+
+// PlaceIf is Place, verifying check (when non-nil) under the pending file lock before writing n to pending or b's inbox.
+// When check returns false without error, nothing is queued and ErrSuperseded is returned.
+func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (bool, error)) (Fate, error) {
 	now := clk.Now()
 	keep := n.Kind == Answered || n.Kind == Message
 	if keep {
@@ -524,12 +552,24 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	if keep {
 		var kept bool
 		var err error
-		kept, unread, err = b.keep(now, func(all []Note) []Note { return append(all, n) }, after)
+		kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
 		if err != nil {
+			if errors.Is(err, ErrSuperseded) {
+				return Fate{}, err
+			}
 			// An answer's sender tells the boss itself; a message sent again would come twice
 			return Fate{Queued: kept && n.Kind == Message, Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if err := b.Box.update(func(s *state) error {
+		if check != nil {
+			ok, cerr := check()
+			if cerr != nil {
+				return cerr
+			}
+			if !ok {
+				return ErrSuperseded
+			}
+		}
 		s.add(n, now)
 		after(s)
 		return nil
@@ -542,7 +582,7 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
-		case collecting && s.InFlight == nil:
+		case collecting && s.InFlight == nil && s.Held == nil:
 			f.Waits = "goes out within a minute"
 		default:
 			f.Waits = "in its inbox, not read yet"
@@ -580,6 +620,20 @@ func AnswerVia(id int, text, answer, words string) Note {
 	return n
 }
 
+// AnswerChat is Answer closed by the Manager from the user's verified chat message, naming its provenance channel.
+func AnswerChat(id int, text, answer, words, source string) Note {
+	n := Answer(id, text, answer)
+	n.Text = fmt.Sprintf(`#%d "%s" via %s (%s, "%s"): %s`, id, text, Manager, source, clip(words), answer)
+	return n
+}
+
+// AnswerChatDelivery is AnswerChat tagged with a deterministic DeliveryID so concurrent retries never duplicate the note.
+func AnswerChatDelivery(id int, text, answer, words, source, deliveryID string) Note {
+	n := AnswerChat(id, text, answer, words, source)
+	n.DeliveryID = deliveryID
+	return n
+}
+
 // ErrNotBoss is Recipient's refusal of a session that is no dev boss.
 var ErrNotBoss = errors.New("is not a boss session (dev boss)")
 
@@ -587,6 +641,17 @@ var ErrNotBoss = errors.New("is not a boss session (dev boss)")
 func AnswerSettled(id int, text, answer string) Note {
 	n := Answer(id, text, answer)
 	n.Text = settledPrefix(id, text) + answer
+	return n
+}
+
+// AnswerSettledByRule is AnswerSettled citing the approved rule number after the answer,
+// keeping settledPrefix intact for prompt matching and WithdrawSettled.
+func AnswerSettledByRule(id int, text, answer string, ruleID int) Note {
+	if ruleID <= 0 {
+		return AnswerSettled(id, text, answer)
+	}
+	n := Answer(id, text, answer)
+	n.Text = fmt.Sprintf(`%s%s (rule #%d)`, settledPrefix(id, text), answer, ruleID)
 	return n
 }
 
@@ -616,11 +681,39 @@ func (b Box) WithdrawSettled(id int, text string) error {
 	})
 }
 
-// withdrawSettled drops the newest queued AnswerSettled note of item id, text: an older one with both (numbers restart)
+// WithdrawAnswer drops the newest Answered note (ordinary or settled) of item id, text still waiting in b
+// (queued, held by a hook, or in flight so it doesn't go again): none waiting is no error.
+func (b Box) WithdrawAnswer(id int, text string) error {
+	return b.update(func(s *state) error {
+		s.withdrawAnswer(answerPrefix(id, text))
+		return nil
+	})
+}
+
+// withdrawSettled drops the newest AnswerSettled note of item id, text: an older one with both (numbers restart)
 // is another item's.
 func (s *state) withdrawSettled(id int, text string) {
-	if i := newestAnswer(s.Notes, settledPrefix(id, text)); i >= 0 {
+	s.withdrawAnswer(settledPrefix(id, text))
+}
+
+// withdrawAnswer drops the newest Answered note matching prefix still in Notes, Held, or InFlight.
+func (s *state) withdrawAnswer(prefix string) {
+	if i := newestAnswer(s.Notes, prefix); i >= 0 {
 		s.Notes = slices.Delete(s.Notes, i, i+1)
+		return
+	}
+	if s.Held != nil {
+		if i := newestAnswer(s.Held.Notes, prefix); i >= 0 {
+			s.Held.Notes = slices.Delete(s.Held.Notes, i, i+1)
+			return
+		}
+	}
+	if s.InFlight != nil {
+		if i := newestAnswer(s.InFlight.Notes, prefix); i >= 0 {
+			key := s.InFlight.Notes[i].Key
+			s.InFlight.Notes[i].Gone = true
+			s.withdrawFlight(func(n Note) bool { return n.Key == key && n.Kind == Answered && strings.HasPrefix(n.Text, prefix) })
+		}
 	}
 }
 
@@ -637,9 +730,14 @@ func newestAnswer(notes []Note, prefix string) int {
 // SendOverruled is Send of n, the user's overrule of item id, text, queued in the same write that withdraws the
 // newest AnswerSettled note of it still queued: the boss never gets the settle without the overrule.
 func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, text string) (queued bool, err error) {
+	return b.SendOverruledIf(c, clk, n, id, text, nil)
+}
+
+// SendOverruledIf is SendOverruled, verifying check (when non-nil) under the pending file lock before writing.
+func (b Boss) SendOverruledIf(c *tmux.Client, clk control.Clock, n Note, id int, text string, check func() (bool, error)) (queued bool, err error) {
 	n.Key = pendingKey(n.Key)
 	var settled string
-	_, unread, err := b.keep(clk.Now(), func(all []Note) []Note {
+	_, unread, err := b.keepChecked(clk.Now(), check, func(all []Note) []Note {
 		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
 			settled = all[i].Key
 			all = slices.Delete(all, i, i+1)
@@ -652,7 +750,7 @@ func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, t
 			return
 		}
 		s.drop(settled)
-	})
+	}, true)
 	if err != nil {
 		return false, errors.Join(unread, err)
 	}
@@ -859,7 +957,7 @@ func (b Box) withdrawBotAsks() error {
 			return false
 		}
 		if _, ok := on[n.Worker]; !ok {
-			on[n.Worker] = todo.BotOn(n.Worker)
+			on[n.Worker] = todo.BotOn(n.Worker, b.socket)
 		}
 		return on[n.Worker]
 	}

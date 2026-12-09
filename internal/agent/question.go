@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -180,15 +182,18 @@ func (q Question) Ask() string {
 		}
 		return s
 	}
-	if d := cmp.Or(q.Command, q.File, q.URL); d != "" {
+	if d := cmp.Or(q.Command, q.File, q.URL, q.Description); d != "" {
 		return "allow " + q.Tool + ": " + d
 	}
 	return "allow " + q.Tool
 }
 
-// Shows reports whether screen shows q's dialog: its first question, else a permission's "Do you want" with
-// its file name, command or URL, else its tool's name (up to maxNeedle), ignoring how the screen wraps it.
+// Shows reports whether screen shows q's dialog: its first question, else a permission's "Do you want" (Claude)
+// or active agy dialog title and body with its file name, command, URL, or title (up to maxNeedle), ignoring how
+// the screen wraps or styles it.
 func (q Question) Shows(screen string) bool {
+	rawScreen := screen
+	screen = ansi.Strip(screen)
 	var s string
 	switch {
 	case q.Tool == AskUserQuestion && len(q.Questions) > 0:
@@ -196,14 +201,259 @@ func (q Question) Shows(screen string) bool {
 	case q.File != "":
 		s = filepath.Base(q.File)
 	default:
-		s = cmp.Or(q.Command, q.URL, q.Tool)
-	}
-	screen = squeeze(screen)
-	if q.Tool != AskUserQuestion && !strings.Contains(screen, "Doyouwant") {
-		return false
+		s = cmp.Or(q.Command, q.URL, q.Description, q.Tool)
 	}
 	r := []rune(squeeze(strings.TrimSuffix(s, "…")))
-	return len(r) > 0 && strings.Contains(screen, string(r[:min(len(r), maxNeedle)]))
+	if len(r) == 0 {
+		return false
+	}
+	needle := string(r[:min(len(r), maxNeedle)])
+	sq := squeeze(screen)
+	if q.Tool == AskUserQuestion {
+		return strings.Contains(sq, needle)
+	}
+	if title, body, ok := agyDialogParts(rawScreen); ok {
+		if q.Description == "" {
+			return false
+		}
+		desc := []rune(squeeze(strings.TrimSuffix(q.Description, "…")))
+		if len(desc) == 0 || !strings.Contains(squeeze(title), string(desc[:min(len(desc), maxNeedle)])) {
+			return false
+		}
+		return strings.Contains(squeeze(body+"\n"+title), needle)
+	}
+	return strings.Contains(sq, "Doyouwant") && strings.Contains(sq, needle)
+}
+
+// agyDialogParts extracts the active agy numbered-option dialog's title and body from the bottom of a
+// screen capture (with or without ANSI escapes); ok=false when no agy dialog is open.
+func agyDialogParts(screen string) (title, body string, ok bool) {
+	raw := strings.Split(screen, "\n")
+	plain := make([]string, len(raw))
+	for i, l := range raw {
+		plain[i] = strings.TrimSpace(ansi.Strip(l))
+	}
+	for len(plain) > 0 && plain[len(plain)-1] == "" {
+		plain = plain[:len(plain)-1]
+	}
+	if len(plain) == 0 {
+		return "", "", false
+	}
+	hasFooter := strings.HasPrefix(plain[len(plain)-1], "esc to cancel")
+	for i := len(plain) - 1; !hasFooter && i >= 0 && i >= len(plain)-3; i-- {
+		hasFooter = strings.Contains(plain[i], "↑/↓ Navigate")
+	}
+	if !hasFooter {
+		return "", "", false
+	}
+	lastOpt := -1
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-6; i-- {
+		if agyNumbered(plain[i]) {
+			lastOpt = i
+			break
+		}
+	}
+	if lastOpt < 0 {
+		return "", "", false
+	}
+	firstOpt, hasCursor := -1, false
+	for i := lastOpt; i >= 0 && i >= lastOpt-40; i-- {
+		l := plain[i]
+		if l == "" || agyRule(l) {
+			break
+		}
+		if agyNumbered(l) {
+			if strings.HasPrefix(l, "> ") {
+				hasCursor = true
+			}
+			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+				firstOpt = i
+				break
+			}
+		}
+	}
+	if firstOpt < 0 || !hasCursor {
+		return "", "", false
+	}
+	i := firstOpt - 1
+	for i >= 0 && plain[i] == "" {
+		i--
+	}
+	var titleLines []string
+	for ; i >= 0 && len(titleLines) < 4 && plain[i] != "" && !agyRule(plain[i]); i-- {
+		titleLines = append([]string{plain[i]}, titleLines...)
+	}
+	if len(titleLines) == 0 {
+		return "", "", false
+	}
+	title = strings.Join(titleLines, " ")
+	titleStart := i + 1
+	ruleIdx := -1
+	for r := titleStart - 1; r >= 0 && r >= titleStart-40; r-- {
+		if agyDialogStop(plain[r]) {
+			break
+		}
+		if agyRule(plain[r]) {
+			ruleIdx = r
+			break
+		}
+	}
+	if ruleIdx >= 0 {
+		return title, strings.Join(plain[ruleIdx+1:titleStart], "\n"), true
+	}
+	return title, agyClippedBody(raw, plain, titleStart, title), true
+}
+
+func agyFooterLine(l string) bool {
+	return l == "esc to cancel" ||
+		strings.HasPrefix(l, "esc to cancel ") ||
+		l == "↑/↓ Navigate" ||
+		strings.HasPrefix(l, "↑/↓ Navigate ")
+}
+
+func agyTurnStop(l string) bool {
+	return strings.HasPrefix(l, "> ") ||
+		strings.HasPrefix(l, "● ") ||
+		strings.HasPrefix(l, "⎿")
+}
+
+func agyDialogStop(l string) bool {
+	return agyTurnStop(l) || agyFooterLine(l)
+}
+
+func agyBodyLabel(l string) bool {
+	if len(l) < 2 || !strings.HasSuffix(l, ":") {
+		return false
+	}
+	for i, r := range l[:len(l)-1] {
+		if i == 0 && !unicode.IsUpper(r) {
+			return false
+		}
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func agyLeadingSGR(s string) string {
+	s = strings.TrimLeft(s, " \t")
+	i := 0
+	for strings.HasPrefix(s[i:], "\x1b[") {
+		end := strings.IndexByte(s[i+2:], 'm')
+		if end < 0 {
+			break
+		}
+		i += 2 + end + 1
+	}
+	return s[:i]
+}
+
+func agyBoldSGR(sgr string) bool {
+	for len(sgr) > 0 {
+		if !strings.HasPrefix(sgr, "\x1b[") {
+			return false
+		}
+		end := strings.IndexByte(sgr[2:], 'm')
+		if end < 0 {
+			return false
+		}
+		params := strings.Split(sgr[2:2+end], ";")
+		for i := 0; i < len(params); i++ {
+			switch params[i] {
+			case "1":
+				return true
+			case "38", "48":
+				if i+1 < len(params) {
+					switch params[i+1] {
+					case "5":
+						i += 2
+					case "2":
+						i += 4
+					}
+				}
+			}
+		}
+		sgr = sgr[2+end+1:]
+	}
+	return false
+}
+
+func agyFileOpLabel(l string) bool {
+	switch l {
+	case "Read:", "Write:", "Edit:", "Delete:", "Create:", "Update:",
+		"Modify:", "Remove:", "List:", "Access:", "Move:", "Copy:",
+		"Rename:", "Append:", "Search:", "File:", "Path:":
+		return true
+	}
+	return false
+}
+
+func agyStyledPathContinuation(raw []string, m int) bool {
+	if m <= 0 || m >= len(raw) {
+		return false
+	}
+	cur := agyLeadingSGR(raw[m])
+	return cur != "" && !agyBoldSGR(cur) && cur == agyLeadingSGR(raw[m-1])
+}
+
+// agyClippedBody returns the active clipped agy dialog's body when its header and top rule scrolled
+// offscreen, bounded by the nearest explicit permission marker matching title.
+func agyClippedBody(raw, plain []string, titleStart int, title string) string {
+	end := titleStart - 1
+	for end >= 0 && plain[end] == "" {
+		end--
+	}
+	if end < 0 {
+		return ""
+	}
+	lo := max(0, titleStart-40)
+	lowTitle := strings.ToLower(title)
+	switch {
+	case lowTitle == "run this command?":
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "Requesting permission for:" {
+				var body []string
+				for _, b := range plain[m+1 : end+1] {
+					if b != "" {
+						body = append(body, b)
+					}
+				}
+				return strings.Join(body, "\n")
+			}
+			if agyRule(l) || agyTurnStop(l) {
+				break
+			}
+		}
+	case strings.HasPrefix(lowTitle, "allow access to ") && strings.HasSuffix(lowTitle, "?"):
+		for m := end; m >= lo; m-- {
+			l := plain[m]
+			if l == "" || agyRule(l) || agyDialogStop(l) {
+				break
+			}
+			if agyBodyLabel(l) {
+				if m > lo && agyStyledPathContinuation(raw, m) {
+					continue
+				}
+				if m < end && (strings.HasPrefix(plain[m+1], "/") || strings.HasPrefix(plain[m+1], "~/")) {
+					return strings.Join(plain[m+1:end+1], "\n")
+				}
+				if agyFileOpLabel(l) || (m < len(raw) && agyBoldSGR(agyLeadingSGR(raw[m]))) {
+					return ""
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func agyRule(l string) bool { return len([]rune(l)) >= 10 && strings.Trim(l, "─") == "" }
+
+func agyNumbered(l string) bool {
+	s := strings.TrimPrefix(l, "> ")
+	digits := strings.TrimLeftFunc(s, unicode.IsDigit)
+	return len(digits) < len(s) && strings.HasPrefix(digits, ".")
 }
 
 // maxNeedle bounds how much of a question or command must show: a long one may be cut on screen.

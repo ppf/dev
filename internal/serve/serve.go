@@ -24,8 +24,9 @@ import (
 
 // Config is what the server reads the board from.
 type Config struct {
-	Version string
-	Now     func() time.Time
+	Version  string
+	TestMode bool
+	Now      func() time.Time
 	// Lists is the JSON dev todo --all --json prints: an array of lists, each with its items' status.
 	Lists func() (json.RawMessage, error)
 	// ManagerRuns is whether the manager's session is open: it takes a closed boss's starts. nil: it isn't.
@@ -47,12 +48,14 @@ type Config struct {
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
-	HasManagerScope func(*http.Request) bool
-	ManagerAnswer   func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
-	ManagerState    func() (ManagerState, error)
-	ManagerFeed     func(cursor string, limit int) (ManagerFeed, error)
-	ManagerDialogs  func() ([]LiveDialog, error)
-	ManagerSend     func(clientMsgID, text string) (ManagerSendResult, error)
+	HasManagerScope    func(*http.Request) bool
+	ManagerAnswer      func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
+	ManagerState       func() (ManagerState, error)
+	ManagerFeed        func(cursor string, limit int) (ManagerFeed, error)
+	ManagerDialogs     func() ([]LiveDialog, error)
+	ManagerSend        func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
+	ManagerStopHandoff func(id string, device *openbot.Device) (ManagerStopResult, error)
+	ManagerSetPolicy   func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -80,6 +83,11 @@ type Config struct {
 func Handler(cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		if cfg.TestMode {
+			// Omit "ok": true so older dev binaries reading a stale address record never treat a test listener as live.
+			writeJSON(w, http.StatusOK, map[string]any{"test_mode": true, "version": cfg.Version})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "version": cfg.Version})
 	})
 	mgrGuard := cfg.ManagerGuard
@@ -104,6 +112,8 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
+	mux.Handle("POST /v1/manager/handoffs/stop", sendGuard(fromPage(http.HandlerFunc(cfg.managerStopHandoff))))
+	mux.Handle("POST /v1/manager/handoffs/policy", sendGuard(fromPage(http.HandlerFunc(cfg.managerSetPolicy))))
 	mux.Handle("GET /v1/manager/clear", sendGuard(http.HandlerFunc(cfg.clearCheck)))
 	mux.Handle("POST /v1/manager/clear", sendGuard(fromPage(http.HandlerFunc(cfg.managerClear))))
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
@@ -113,7 +123,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair", "/v1/manager/send"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair", "/v1/manager/send", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -171,6 +181,7 @@ type counts struct {
 // board is everything but generated, which the ETag leaves out so an unchanged board answers 304.
 type board struct {
 	Version  string   `json:"version"`
+	TestMode bool     `json:"test_mode,omitempty"`
 	Statuses []string `json:"statuses"`
 	Counts   counts   `json:"counts"`
 	// ManagerRuns: Start on a closed boss's item needs it
@@ -269,7 +280,7 @@ func (cfg Config) read() (board, string, error) {
 			groupsErr = "project groups not read: " + err.Error()
 		}
 	}
-	b := board{Version: cfg.Version, Statuses: todo.Statuses, Lists: lists, ManagerRuns: cfg.ManagerRuns != nil && cfg.ManagerRuns(),
+	b := board{Version: cfg.Version, TestMode: cfg.TestMode, Statuses: todo.Statuses, Lists: lists, ManagerRuns: cfg.ManagerRuns != nil && cfg.ManagerRuns(),
 		ProjectColours: map[string]sidebar.ProjectColour{}, ProjectGroups: map[string]string{}, GroupsError: groupsErr}
 	for _, l := range statuses {
 		p := sidebar.BoardProject(l.Boss)
@@ -338,6 +349,7 @@ func (cfg Config) managerState(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read manager state")
 		return
 	}
+	st.TestMode = cfg.TestMode
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -402,33 +414,12 @@ func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "manager send is not configured")
 		return
 	}
-	var req struct {
-		ClientMsgID string `json:"client_msg_id"`
-		Text        string `json:"text"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, `send {"client_msg_id":"...","text":"..."}`)
+	clientMsgID, text, images, badStatus, badMsg := parseManagerSendRequest(w, r)
+	if badStatus != 0 {
+		writeError(w, badStatus, badMsg)
 		return
 	}
-	if strings.TrimSpace(req.ClientMsgID) == "" || len(req.ClientMsgID) > 128 {
-		writeError(w, http.StatusBadRequest, "client_msg_id is required (1..128 chars)")
-		return
-	}
-	if strings.TrimSpace(req.Text) == "" {
-		writeError(w, http.StatusBadRequest, "text cannot be empty")
-		return
-	}
-	if len(req.Text) > 16<<10 {
-		writeError(w, http.StatusBadRequest, "text exceeds 16 KB limit")
-		return
-	}
-	for i := 0; i < len(req.Text); i++ {
-		if c := req.Text[i]; c < 0x20 && c != '\n' && c != '\r' && c != '\t' {
-			writeError(w, http.StatusBadRequest, "text contains unsupported control characters")
-			return
-		}
-	}
-	res, err := cfg.ManagerSend(strings.TrimSpace(req.ClientMsgID), req.Text)
+	res, err := cfg.ManagerSend(clientMsgID, text, images, pairedDevice(r))
 	if err != nil {
 		var ref Refused
 		if ok := errorAsRefused(err, &ref); ok {
@@ -444,6 +435,58 @@ func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, res)
+}
+
+func (cfg Config) managerStopHandoff(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerStopHandoff == nil {
+		writeError(w, http.StatusNotImplemented, "manager handoff stop is not configured")
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, `send {"id":"H42"} or {}`)
+		return
+	}
+	res, err := cfg.ManagerStopHandoff(strings.TrimSpace(req.ID), pairedDevice(r))
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager handoff stop: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not stop handoff")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) managerSetPolicy(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerSetPolicy == nil {
+		writeError(w, http.StatusNotImplemented, "manager hand-on policy is not configured")
+		return
+	}
+	var req struct {
+		RequireCards *bool `json:"require_cards"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.RequireCards == nil {
+		writeError(w, http.StatusBadRequest, `send {"require_cards":true|false}`)
+		return
+	}
+	pol, err := cfg.ManagerSetPolicy(*req.RequireCards, pairedDevice(r))
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager hand-on policy: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not update hand-on policy")
+		return
+	}
+	writeJSON(w, http.StatusOK, pol)
 }
 
 func (cfg Config) clearCheck(w http.ResponseWriter, _ *http.Request) {

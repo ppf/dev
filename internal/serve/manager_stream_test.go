@@ -269,6 +269,82 @@ func TestReadManagerFeedNewSessions(t *testing.T) {
 	}
 }
 
+func TestReadManagerFeedAgyAndMixedSessions(t *testing.T) {
+	dir := t.TempDir()
+	home := "/Users/alice"
+	claudeFile := filepath.Join(dir, "claude-1.jsonl")
+	agyFile := filepath.Join(dir, "transcript_full.jsonl")
+
+	claudeLines := strings.Join([]string{
+		`{"type":"user","uuid":"cu1","timestamp":"2026-12-08T10:00:00Z","message":{"content":"Status on Claude?"}}`,
+		`{"type":"assistant","uuid":"ca1","timestamp":"2026-12-08T10:00:05Z","message":{"content":[{"type":"text","text":"All clear on Claude."}]}}`,
+	}, "\n") + "\n"
+	agyLines := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T11:00:00Z","content":"<USER_REQUEST>\nCheck /Users/alice/dev now\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nCurrent time: 11:00\n</ADDITIONAL_METADATA>"}`,
+		`{"step_index":1,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-08T11:00:00Z","content":"SECRET_SYSTEM_PROMPT_RULES"}`,
+		`{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T11:00:02Z","thinking":"internal thought","tool_calls":[{"name":"run_command"}]}`,
+		`{"step_index":3,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-08T11:00:03Z","content":"RAW_TOOL_STDOUT_SECRET"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T11:00:05Z","content":"Checked /Users/alice/dev — green.","tool_calls":[{"name":"read_file"},{"name":"run_command"}]}`,
+		`{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-08T11:01:00Z","content":"[dev boss inbox]\nboss-dev finished: PR #99 ready"}`,
+		`{"step_index":6,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-08T11:02:00Z","content":"# Compacted"}`,
+	}, "\n") + "\n"
+
+	if err := os.WriteFile(claudeFile, []byte(claudeLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(agyFile, []byte(agyLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := []ManagerSession{
+		{SessionID: "c1", Agent: "claude", TranscriptPath: claudeFile, ArchivedAt: 1700000000},
+		{SessionID: "a1", Agent: "agy", TranscriptPath: agyFile},
+	}
+
+	feed, err := ReadManagerFeed(sessions, "c1:0", 50, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := jsonMarshalString(feed)
+	for _, leaked := range []string{"SECRET_SYSTEM_PROMPT_RULES", "RAW_TOOL_STDOUT_SECRET", "internal thought", "/Users/alice", "<USER_REQUEST>", "<ADDITIONAL_METADATA>"} {
+		if strings.Contains(raw, leaked) {
+			t.Fatalf("agy feed leaked %q: %s", leaked, raw)
+		}
+	}
+	// Expect: cu1, ca1, divider:a1, a1:step:0 (user), a1:step:4 (manager, 2 tool calls), a1:step:5 (inbox_pill), a1:step:6 (compacted divider)
+	if len(feed.Messages) != 7 {
+		t.Fatalf("got %d messages, want 7: %+v", len(feed.Messages), feed.Messages)
+	}
+	if feed.Messages[3].Role != "user" || feed.Messages[3].Text != "Check ~/dev now" {
+		t.Errorf("agy user msg = %+v", feed.Messages[3])
+	}
+	if feed.Messages[4].Role != "manager" || feed.Messages[4].Text != "Checked ~/dev — green." || feed.Messages[4].ToolSummary != "2 tool calls" {
+		t.Errorf("agy manager msg = %+v", feed.Messages[4])
+	}
+	if feed.Messages[5].Kind != "inbox_pill" || !strings.Contains(feed.Messages[5].Text, "boss-dev finished") {
+		t.Errorf("agy inbox pill = %+v", feed.Messages[5])
+	}
+	if feed.Messages[6].Kind != "divider" || feed.Messages[6].Text != "— Context compacted —" {
+		t.Errorf("agy checkpoint divider = %+v", feed.Messages[6])
+	}
+
+	// Delta append on agy transcript emits only the new reply.
+	f, err := os.OpenFile(agyFile, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"step_index":7,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-08T11:03:00Z","content":"Delta reply."}` + "\n")
+	_ = f.Close()
+
+	delta, err := ReadManagerFeed(sessions, feed.NextCursor, 50, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delta.Messages) != 1 || delta.Messages[0].Role != "manager" || delta.Messages[0].Text != "Delta reply." {
+		t.Fatalf("agy delta = %+v", delta)
+	}
+}
+
 func jsonMarshalString(v any) (string, error) {
 	b, err := json.Marshal(v)
 	return string(b), err

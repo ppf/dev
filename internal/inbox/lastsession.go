@@ -124,8 +124,13 @@ func EndBossSession(c *tmux.Client, s todo.Store, boss, how string, from, only i
 }
 
 // BossClosing writes the last-session file of boss session, made at created (unix seconds), before the kill closing
-// it (sidebar.BossEnding); undo, for a kill that fails, marks its session not written again.
+// it (sidebar.BossEnding); undo, for a kill that fails, marks its session not written again. For the manager (which
+// has no last-session file), it moves any undelivered inbox notes into the name-keyed pending queue so the
+// replacement manager receives them on start.
 func BossClosing(c *tmux.Client, session string, created int64) (undo func() error, err error) {
+	if session == Manager {
+		return carryManagerClosing(c)
+	}
 	s, err := todo.ForPane(c, tmux.SessionTarget(session))
 	if err != nil {
 		return nil, err

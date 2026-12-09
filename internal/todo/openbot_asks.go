@@ -7,9 +7,18 @@ import (
 	"strings"
 )
 
-// Types are the decision types of an ask (dev todo ask --type). OpenBot may come to settle the first two; the others
-// are always the user's.
-var Types = []string{"local_check", "work_order", "people", "money", "access_secrets", "irreversible", "new_scope", "taste", "permission", "other"}
+// Types are the decision types of an ask (dev todo ask --type).
+var Types = []string{"local_check", "work_order", "draft", "people", "money", "access_secrets", "irreversible", "new_scope", "taste", "permission", "other"}
+
+// ManagerOnlyTypes are the communication and preference decision types that a project boss may never settle
+// itself (--decided) or mark --obvious; they go to the manager as open asks and can only be settled via an
+// approved active rule (or answered by the user).
+var ManagerOnlyTypes = []string{"draft", "people", "taste"}
+
+// IsManagerOnlyType reports whether kind is a communication or preference type reserved for the manager/user.
+func IsManagerOnlyType(kind string) bool {
+	return slices.Contains(ManagerOnlyTypes, kind)
+}
 
 // CheckType refuses a type that isn't one of Types.
 func CheckType(kind string) error {
@@ -20,35 +29,51 @@ func CheckType(kind string) error {
 }
 
 // ErrBotAsk refuses the manager a change to an ask of a project whose asks go to OpenBot.
-var ErrBotAsk = errors.New("this project's asks go to OpenBot (bot = true in projects.toml), not through the manager: leave it to the user, who answers there, on a board or in a shell")
+var ErrBotAsk = errors.New("this project's asks go to OpenBot, not through the manager: leave it to the user, who answers there, on a board or in a shell")
 
-// BotOn reports whether the asks of boss's project go to OpenBot. A switch that can't be read counts as off here: the
-// write of an answer checks it again (botOn).
-func BotOn(boss string) bool {
-	on, _ := Store{boss: boss}.botOn(&file{})
-	return on
+// BotOn reports whether the asks of boss's project go to OpenBot on this server.
+func BotOn(boss, socket string) bool {
+	project, ok := strings.CutPrefix(boss, "boss-")
+	if !ok {
+		return false
+	}
+	s, err := BotStore(project, socket)
+	if err != nil {
+		return false
+	}
+	return s.BotOn()
 }
 
-// botOn reads the project's switch, f being the list as read under its lock, or empty (BotOn). One that can't be read fails only a list enrolled already.
-func (s Store) botOn(f *file) (bool, error) {
+// BotOn reports whether this list's asks go to OpenBot.
+func (s Store) BotOn() bool {
 	project, ok := strings.CutPrefix(s.boss, "boss-")
 	if !ok {
-		return false, nil
+		return false
 	}
 	p, _, err := projectSwitch(project)
-	if err != nil && f.OpenBot != nil && f.OpenBot.Enabled {
-		return false, err
+	if err == nil {
+		return p.BotEnabled()
 	}
-	return p.BotEnabled(), nil
+	f, err := s.read()
+	return err == nil && f.botEnrolled()
+}
+
+// botOn uses the list's last enrolment if the switch cannot be read. Its caller holds the list lock.
+func (s Store) botOn(f *file) bool {
+	project, ok := strings.CutPrefix(s.boss, "boss-")
+	if !ok {
+		return false
+	}
+	p, _, err := projectSwitch(project)
+	return f.botOn(p, err)
 }
 
 // keepManagerOut refuses the manager's answer or settlement on f while its project's asks go to OpenBot.
 func (s Store) keepManagerOut(f *file) error {
-	on, err := s.botOn(f)
-	if on {
+	if s.botOn(f) {
 		return ErrBotAsk
 	}
-	return err
+	return nil
 }
 
 // caller is who changes the list, "" when the store wasn't told.
@@ -63,9 +88,10 @@ func (s Store) caller() (string, error) {
 	return actor, nil
 }
 
-// checkType refuses it a type from anyone but the list's own boss, and that boss a new ask with none while its
-// project's asks go to OpenBot.
-func (s Store) checkType(f *file, it Item, added bool) error {
+// checkType refuses it a type from anyone but the list's own boss, refuses --decided and --obvious on
+// ManagerOnlyTypes (communication and preferences), requires --type on a boss's --decided in every project,
+// and requires --type on any new ask while its project's asks go to OpenBot.
+func (s Store) checkType(f *file, it Item, added, decided bool) error {
 	own := "boss:" + s.boss
 	if s.boss == ViaManager {
 		own = ViaManager
@@ -75,16 +101,42 @@ func (s Store) checkType(f *file, it Item, added bool) error {
 			return err
 		}
 		actor, err := s.caller()
-		if err == nil && actor != "" && actor != own {
-			err = Refused{errors.New("only the list's own boss gives its asks a --type")}
+		if err != nil {
+			return Refused{fmt.Errorf("only the list's own boss gives its asks a --type: %w", err)}
 		}
-		return err
+		if actor != "" && actor != own {
+			return Refused{errors.New("only the list's own boss gives its asks a --type")}
+		}
+		if decided && s.boss != ViaManager && IsManagerOnlyType(it.Type) {
+			return Refused{fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)}
+		}
+		if it.Obvious != "" && it.Obvious != NotObvious && IsManagerOnlyType(it.Type) {
+			return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)}
+		}
+		return nil
 	}
 	if !added || it.Quiet || len(it.Options) == 0 {
 		return nil
 	}
-	if on, err := s.botOn(f); !on || err != nil {
-		return err
+	needsType := decided || (it.Obvious != "" && it.Obvious != NotObvious)
+	if needsType && s.boss != ViaManager {
+		actor, err := s.caller()
+		if err == nil && actor == own {
+			flag := "--decided"
+			if !decided {
+				flag = "--obvious"
+			}
+			return fmt.Errorf("%s needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)", flag)
+		}
+		if err != nil && s.botOn(f) {
+			return err
+		}
+		if !s.botOn(f) {
+			return nil
+		}
+	}
+	if !s.botOn(f) {
+		return nil
 	}
 	actor, err := s.caller()
 	if err == nil && actor == own {

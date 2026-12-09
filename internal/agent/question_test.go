@@ -119,6 +119,102 @@ func TestQuestionAsk(t *testing.T) {
 	if q := (Question{Tool: AskUserQuestion, Questions: []Ask{{Question: " "}}}); q.Shows("Which color?") {
 		t.Error("blank question shown")
 	}
+	// Agy permission dialogs (File access, Command, generic menu) match their screen via Description.
+	fileScreen := "File access\n──────────────────────────────────────\n\nRead:\n/Users/storm/repo/.git\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/Users/storm/repo/.git", Description: "Allow access to this file?"}); !q.Shows(fileScreen) {
+		t.Error("agy File access question not shown on its screen")
+	}
+	cmdScreen := "Command\n────────────────────\n\nRequesting permission for:\n   echo hi\n\nRun this command?\n> 1. Yes, run command\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); !q.Shows(cmdScreen) {
+		t.Error("agy Command question not shown on its screen")
+	}
+	menuScreen := "Choose an action:\n> 1. Allow once\n  2. Deny\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "dialog", Description: "Choose an action:"}); !q.Shows(menuScreen) || q.Ask() != "allow dialog: Choose an action:" {
+		t.Errorf("agy generic menu: Shows=%v Ask=%q", q.Shows(menuScreen), q.Ask())
+	}
+	// Claude Bash description without "Do you want" or agy footer must not match.
+	if q := (Question{Tool: "Bash", Command: "rm -rf build", Description: "Delete build/"}); q.Shows("Delete build/\nrm -rf build\n❯ 1. Red") {
+		t.Error("Claude description matched without Do you want")
+	}
+	// Styled wrapped agy File access capture (capture-pane -p -e): ANSI escapes stripped before matching.
+	styledFile := "\x1b[1mFile access\x1b[0m\n\x1b[90m────────────────────\x1b[39m\n\n\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/report-\x1b[39m\n\x1b[37mwith-a-long-name.txt\x1b[39m\n\n\x1b[1mAllow access to\x1b[0m\n\x1b[1mthis file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/report-with-a-long-name.txt", Description: "Allow access to this file?"}); !q.Shows(styledFile) {
+		t.Error("styled wrapped agy File access question not shown on its screen")
+	}
+	// Stale retained permission with a "?" description must not attach to a different active menu.
+	staleMenu := "The earlier approval was Deploy now? for echo hi\n\nChoose a profile:\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Deploy now?"}); q.Shows(staleMenu) {
+		t.Error("stale retained permission matched a different active menu")
+	}
+	// Earlier "Do you want" + command text must not bypass agy active-dialog scoping.
+	staleDoYouWant := "Earlier: Do you want to run echo hi?\n\nChoose a profile:\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(staleDoYouWant) {
+		t.Error("earlier Do you want text attached stale command to active agy menu")
+	}
+	// Clipped agy Command dialog for echo bye must not inherit echo hi from earlier output.
+	clippedBye := "Earlier output: Requesting permission for: echo hi\n\nRequesting permission for:\n   echo bye\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(clippedBye) {
+		t.Error("clipped dialog inherited earlier command echo hi")
+	}
+	if q := (Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"}); !q.Shows(clippedBye) {
+		t.Error("clipped dialog did not match its own command echo bye")
+	}
+	// Adjacent permission blocks without a blank line between them must still isolate the active echo bye dialog.
+	adjacentBye := "Requesting permission for:\n   echo hi\nRequesting permission for:\n   echo bye\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(adjacentBye) {
+		t.Error("adjacent clipped dialog inherited earlier command echo hi")
+	}
+	if q := (Question{Tool: "Bash", Command: "echo bye", Description: "Run this command?"}); !q.Shows(adjacentBye) {
+		t.Error("adjacent clipped dialog did not match its own command echo bye")
+	}
+	// Clipped command body containing an internal blank line still matches both lines and excludes earlier blocks.
+	clippedBlankLine := "Requesting permission for:\n   echo hi\nRequesting permission for:\n   echo one\n\n   echo two\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Run this command?"}); q.Shows(clippedBlankLine) {
+		t.Error("clipped multi-line dialog inherited earlier command echo hi")
+	}
+	if q := (Question{Tool: "Bash", Command: "echo one echo two", Description: "Run this command?"}); !q.Shows(clippedBlankLine) {
+		t.Error("clipped multi-line dialog with blank line did not match both lines")
+	}
+	// Earlier permission marker above an unrelated question menu must not attach stale command metadata.
+	unrelatedQuestion := "Requesting permission for:\n   echo hi\n\nWhich profile should I use?\n> 1. Staging\n  2. Production\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Bash", Command: "echo hi", Description: "Which profile should I use?"}); q.Shows(unrelatedQuestion) {
+		t.Error("earlier permission marker attached stale command to unrelated question menu")
+	}
+	// Adjacent clipped File access blocks without a blank line isolate only the active path.
+	adjacentFile := "Read:\n/tmp/old.txt\nRead:\n/tmp/new.txt\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/tmp/old.txt", Description: "Allow access to this file?"}); q.Shows(adjacentFile) {
+		t.Error("adjacent clipped file dialog inherited earlier old.txt")
+	}
+	if q := (Question{Tool: "Read", File: "/tmp/new.txt", Description: "Allow access to this file?"}); !q.Shows(adjacentFile) {
+		t.Error("adjacent clipped file dialog did not match its own new.txt")
+	}
+	// Clipped command body containing navigation/footer text must stay intact.
+	clippedNav := "Requesting permission for:\n   echo '↑/↓ Navigate'\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "command", Command: "echo '↑/↓ Navigate'", Description: "Run this command?"}); !q.Shows(clippedNav) {
+		t.Error("clipped command containing ↑/↓ Navigate not shown")
+	}
+	clippedEsc := "Requesting permission for:\n   echo 'esc to cancel'\n\nRun this command?\n> 1. Yes, run command\n  2. No, cancel\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "command", Command: "echo 'esc to cancel'", Description: "Run this command?"}); !q.Shows(clippedEsc) {
+		t.Error("clipped command containing esc to cancel not shown")
+	}
+	// Clipped ANSI-styled wrapped file path ending in a colon must not be treated as a new body label.
+	clippedColonPath := "\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/\x1b[39m\n\x1b[37mreport:\x1b[39m\n\n\x1b[1mAllow access to this file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/report:", Description: "Allow access to this file?"}); !q.Shows(clippedColonPath) {
+		t.Error("clipped styled file path ending in colon not shown")
+	}
+	clippedCapColonPath := "\x1b[1mRead:\x1b[0m\n\x1b[37m/tmp/example/\x1b[39m\n\x1b[37mReport:\x1b[39m\n\n\x1b[1mAllow access to this file?\x1b[0m\n\x1b[94m> 1. Yes, allow access\x1b[39m\n  2. No, deny access\n\n  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m\n\x1b[90mesc to cancel\x1b[39m\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/Report:", Description: "Allow access to this file?"}); !q.Shows(clippedCapColonPath) {
+		t.Error("clipped styled file path ending in capitalized colon not shown")
+	}
+	clippedPlainCapColonPath := "Read:\n/tmp/example/\nReport:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/tmp/example/Report:", Description: "Allow access to this file?"}); !q.Shows(clippedPlainCapColonPath) {
+		t.Error("clipped plain file path ending in capitalized colon not shown")
+	}
+	// An active file operation label with no visible path must not inherit an earlier stale file path.
+	activeEmptyWrite := "Read:\n/tmp/old.txt\nWrite:\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
+	if q := (Question{Tool: "Read", File: "/tmp/old.txt", Description: "Allow access to this file?"}); q.Shows(activeEmptyWrite) {
+		t.Error("clipped file dialog with empty Write: inherited stale /tmp/old.txt")
+	}
 }
 
 // Claude Code 2.1.328 draws a multi-line question with a │ gutter on each line (the golden, captured on a throwaway

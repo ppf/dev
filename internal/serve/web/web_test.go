@@ -132,7 +132,7 @@ func TestManagerRouteAndAssets(t *testing.T) {
 	if md, page := strings.Index(html, `<script src="markdown.js">`), strings.Index(html, `<script src="manager.js">`); md < 0 || page < md {
 		t.Errorf("GET /manager loads markdown.js at %d, manager.js at %d, want markdown.js first", md, page)
 	}
-	for _, wantID := range []string{`id="state-pill"`, `id="dialogs-list"`, `id="questions-list"`, `id="feed"`, `id="composer"`, `id="pair-card"`, `id="board-toggle"`, `id="board-pane"`, `id="board-frame"`, `id="limits"`, `id="limits-line"`, `id="limits-rows"`} {
+	for _, wantID := range []string{`id="state-pill"`, `id="dialogs-list"`, `id="questions-list"`, `id="feed"`, `id="composer"`, `id="attach-btn"`, `id="attach-strip"`, `id="attach-count"`, `id="file-input"`, `id="banner-close"`, `id="img-marker-svg"`, `id="pair-card"`, `id="board-toggle"`, `id="board-pane"`, `id="board-frame"`, `id="limits"`, `id="limits-line"`, `id="limits-rows"`, `id="test-banner"`, `id="test-badge"`} {
 		if !strings.Contains(html, wantID) {
 			t.Errorf("GET /manager missing %s", wantID)
 		}

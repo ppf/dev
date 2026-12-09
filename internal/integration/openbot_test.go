@@ -52,8 +52,8 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	call(pane, "1", `{"hook_event_name":"UserPromptSubmit"}`, "state", "working")
 	boss("todo", "ask", "Already on the board?", "--option", "Keep (Recommended)", "--option", "Drop")
 	check(t, "off status", user("bot", "status", "trial"), "{\"bot\":false}\n")
-	if _, err := os.Stat(filepath.Join(state, "dev", "openbot")); !os.IsNotExist(err) {
-		t.Fatalf("off project has journal state: %v", err)
+	if _, err := os.Stat(filepath.Join(state, "dev", "openbot", "trial", "events.jsonl")); err != nil {
+		t.Fatalf("off project did not record journal: %v", err)
 	}
 
 	setBot(true)
@@ -113,7 +113,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 			t.Fatalf("event %d: %+v", i+1, rows[i])
 		}
 	}
-	if rows[0].Via != "baseline" || rows[1].Actor != "boss:boss-trial" || rows[2].Actor != "boss:boss-trial" ||
+	if rows[0].Via != "cli" || rows[1].Actor != "boss:boss-trial" || rows[2].Actor != "boss:boss-trial" ||
 		rows[1].AskKey == "" || rows[1].AskKey != rows[2].AskKey ||
 		rows[2].Rev != 2 || rows[3].Rev != 2 || rows[3].Via != "page" || rows[3].Device == nil || !strings.Contains(string(rows[3].Data), `"reason":"Checks first"`) ||
 		!strings.HasPrefix(rows[3].Device.Label, "test (127.0.0.1:") || string(rows[4].Data) != `{"text":"Record completed task","result":"Checked"}` ||
@@ -225,7 +225,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	boss("todo", "add", "Other boss tick", "--no-details")
 	call(foreign, "1", "", "todo", "--boss", "boss-trial", "done", "11")
 	s.T("set-option", "-t", "=boss-other:", "@dev_started_by", "manager")
-	call(foreign, "1", "", "todo", "ask", "Another project?", "--option", "Yes (Recommended)", "--option", "No", "--obvious", "Agreed")
+	call(foreign, "1", "", "todo", "ask", "Another project?", "--type", "local_check", "--option", "Yes (Recommended)", "--option", "No", "--obvious", "Agreed")
 	if !told("Another project? (options: ") || told("Settle it? (options: ") || told("Relay the pick? (options: ") {
 		t.Fatal("the manager was told of an ask that goes to OpenBot, or not of another project's")
 	}

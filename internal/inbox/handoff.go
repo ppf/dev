@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +40,10 @@ const Command = "command"
 // Screenshot is a KindWork send on a picture-only message, recorded separately.
 const Screenshot = "screenshot"
 
-// The outcomes of the manager's hand-on question that send nothing, seen in its AskUserQuestion pick.
+// ChatAnswer is an open dev todo card closed from the user's message in manager chat (--chat), recorded with its provenance channel.
+const ChatAnswer = "chat answer"
+
+// The outcomes of the manager's hand-on question that send nothing, seen in its AskUserQuestion pick or a hand-on card's answer.
 const (
 	Dropped   = "dropped"   // the user picked DropIt
 	Corrected = "corrected" // the user typed under Other or picked another option
@@ -54,19 +58,42 @@ const (
 
 // Handoff is one thing the manager sent a boss (Kind one of Kinds), or a hand-on question that sent nothing (Kind
 // Dropped, Corrected or Refused, Line its question's or the brief's first line). At is unix seconds. Go is a TypedGo's
-// or Command's quoted words. Sum is a send's TextSum, for Handoffs.Reserve. Session is the boss's tmux session then
-// (its id and creation time), as a boss restarted under its name never got the text. Pending marks a reserved send not
-// yet known to have gone (Sent).
+// or Command's quoted words. ID is the unique identifier ("H1", "H2", ...) assigned to each no-card work send so it can
+// be stopped with /stop <id> or the /manager UI button. Source records the provenance channel ("typed", "page", or
+// "suggestion"). Sum is a send's TextSum, for Handoffs.Reserve. Session is the boss's tmux session then (its id and
+// creation time), as a boss restarted under its name never got the text. Pending marks a reserved send not yet known to
+// have gone (Sent). FalseStart, StoppedAt and StoppedBy record user-stopped false starts for the auto-fallback counter.
 type Handoff struct {
-	Kind string `json:"kind"`
-	At   int64  `json:"at"`
-	Boss string `json:"boss,omitempty"`
-	Line string `json:"line"`
-	Go   string `json:"go,omitempty"`
-	Sum  string `json:"sum,omitempty"`
+	ID        string `json:"id,omitempty"`
+	Kind      string `json:"kind"`
+	At        int64  `json:"at"`
+	Boss      string `json:"boss,omitempty"`
+	Line      string `json:"line"`
+	Go        string `json:"go,omitempty"`
+	Source    string `json:"source,omitempty"`
+	MsgUUID   string `json:"msg_uuid,omitempty"`
+	PageMsgID string `json:"page_msg_id,omitempty"`
+	Why       string `json:"why,omitempty"`
+	Sum       string `json:"sum,omitempty"`
 
-	Session string `json:"session,omitempty"`
-	Pending bool   `json:"pending,omitempty"`
+	Session         string   `json:"session,omitempty"`
+	Delivery        string   `json:"delivery,omitempty"` // "prompt" | "message" | "prompt_queued"
+	MessageID       string   `json:"message_id,omitempty"`
+	BossPrompts     *int     `json:"boss_prompts,omitempty"`
+	BossConv        string   `json:"boss_conv,omitempty"`
+	ExistingWorkers []string `json:"existing_workers,omitempty"`
+	Pending         bool     `json:"pending,omitempty"`
+	FalseStart      bool     `json:"false_start,omitempty"`
+	CancelState     string   `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
+	StopRequestID   string   `json:"stop_request_id,omitempty"`
+	StopRequestIDs  []string `json:"stop_request_ids,omitempty"`
+	StoppedAt       int64    `json:"stopped_at,omitempty"`
+	StoppedBy       string   `json:"stopped_by,omitempty"`
+}
+
+// IsNoCardWork reports whether h is a work handoff that skipped the approval card (--go or --command).
+func (h Handoff) IsNoCardWork() bool {
+	return h.Kind == TypedGo || h.Kind == Command
 }
 
 // ResendWindow is how long Handoffs.Reserve refuses the same text to the same boss.
@@ -93,18 +120,50 @@ func OpenHandoffs(socket string) (Handoffs, error) {
 	return Handoffs{path: filepath.Join(dir, "handoffs", config.ServerKey(socket)+".json")}, nil
 }
 
-// Add records h.
+// Add records h, assigning a unique H<n> ID to no-card work handoffs.
 func (s Handoffs) Add(h Handoff) error {
+	_, err := s.AddRecord(h)
+	return err
+}
+
+// AddRecord records h, assigns a sequential H<n> ID for no-card work handoffs if empty, and returns the stored Handoff.
+func (s Handoffs) AddRecord(h Handoff) (Handoff, error) {
 	lock, err := lockPath(s.path)
 	if err != nil {
-		return err
+		return Handoff{}, err
 	}
 	defer func() { _ = lock.Close() }()
 	all, err := s.read()
 	if err != nil {
-		return err
+		return Handoff{}, err
 	}
-	return writeJSON(s.path, append(all, h))
+	if h.IsNoCardWork() && h.ID == "" {
+		h.ID = fmt.Sprintf("H%d", maxHandoffNum(all)+1)
+	}
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+func maxHandoffNum(all []Handoff) int {
+	maxN := 0
+	for _, h := range all {
+		if n := parseHandoffNum(h.ID); n > maxN {
+			maxN = n
+		}
+	}
+	return maxN
+}
+
+func parseHandoffNum(id string) int {
+	s := strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(id)), "#")
+	s = strings.TrimPrefix(s, "H")
+	n, err := strconv.Atoi(s)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
 }
 
 // Reserve records h as Pending, a send about to go, unless the manager sent boss h.Boss the same text (h.Sum) within
@@ -126,17 +185,164 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 		if x.Session != "" && h.Session != "" && x.Session != h.Session {
 			continue
 		}
-		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused}, x.Kind) {
+		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused, ChatAnswer}, x.Kind) {
 			return x, false, nil
 		}
 	}
 	return h, true, writeJSON(s.path, append(all, h))
 }
 
-// Sent marks h, as Reserve gave it, as gone: no longer Pending.
+// ReserveNoCard allocates a sequential H<n> ID for a no-card work handoff before delivery, storing it as Pending
+// until Sent confirms delivery (or Drop removes it if nothing reached the boss).
+func (s Handoffs) ReserveNoCard(h Handoff) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	if h.IsNoCardWork() && h.ID == "" {
+		h.ID = fmt.Sprintf("H%d", maxHandoffNum(all)+1)
+	}
+	h.Pending = true
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// ReserveChatAnswer durably records a closed chat-answer handoff as Pending right at the commit boundary so a later
+// delivery failure leaves no audit gap and supports retrying delivery without spending another message.
+func (s Handoffs) ReserveChatAnswer(h Handoff) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	h.Kind = ChatAnswer
+	h.Pending = true
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// EnsureChatAnswer idempotently creates or updates the ChatAnswer handoff record for (Boss, Line, MsgUUID), setting
+// Pending = !delivered so concurrent retries never duplicate handoff records.
+func (s Handoffs) EnsureChatAnswer(h Handoff, delivered bool) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	h.Kind = ChatAnswer
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Kind == ChatAnswer && all[i].Boss == h.Boss && all[i].Line == h.Line && all[i].MsgUUID == h.MsgUUID {
+			if delivered {
+				all[i].Pending = false
+			}
+			if h.At > 0 && all[i].At == 0 {
+				all[i].At = h.At
+			}
+			if err := writeJSON(s.path, all); err != nil {
+				return Handoff{}, err
+			}
+			return all[i], nil
+		}
+	}
+	h.Pending = !delivered
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// HasSpentMessage reports whether msgUUID already appears in handoffs as a spent work send (TypedGo, Command) or
+// ChatAnswer — closing pre-upgrade cross-session replay when a resumed conversation enters a recreated manager session.
+// With perBoss=true (--command), a prior Command to a different boss does not block this boss, while TypedGo, ChatAnswer,
+// or a Command to the same boss does.
+func (s Handoffs) HasSpentMessage(msgUUID, boss string, perBoss bool) (bool, error) {
+	msgUUID = strings.TrimSpace(msgUUID)
+	if msgUUID == "" {
+		return false, nil
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return false, err
+	}
+	for _, h := range all {
+		if h.MsgUUID != msgUUID {
+			continue
+		}
+		switch h.Kind {
+		case TypedGo, ChatAnswer:
+			return true, nil
+		case Command:
+			if !perBoss || h.Boss == boss {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// FindPendingChatAnswer locates an undelivered (Pending) chat-answer handoff for the same boss, card line, and message
+// UUID so delivery can be retried after a transient boss inbox write failure.
+func (s Handoffs) FindPendingChatAnswer(boss, line, msgUUID string) (Handoff, bool, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		h := all[i]
+		if h.Kind == ChatAnswer && h.Pending && h.Boss == boss && h.Line == line && h.MsgUUID == msgUUID {
+			return h, true, nil
+		}
+	}
+	return Handoff{}, false, nil
+}
+
+// Sent marks h, as Reserve or ReserveNoCard gave it, as gone: no longer Pending.
 func (s Handoffs) Sent(h Handoff) error {
 	return s.change(h, func(all []Handoff, i int) []Handoff {
 		all[i].Pending = false
+		if h.At > 0 {
+			all[i].At = h.At
+		}
+		if h.Delivery != "" {
+			all[i].Delivery = h.Delivery
+		}
+		if h.MessageID != "" {
+			all[i].MessageID = h.MessageID
+		}
+		if h.BossPrompts != nil {
+			v := *h.BossPrompts
+			all[i].BossPrompts = &v
+		}
+		if h.BossConv != "" {
+			all[i].BossConv = h.BossConv
+		}
 		return all
 	})
 }
@@ -159,16 +365,33 @@ func (s Handoffs) change(h Handoff, f func(all []Handoff, i int) []Handoff) erro
 		return err
 	}
 	i := slices.IndexFunc(all, func(x Handoff) bool {
-		if x.Session == "" {
-			x.Session = h.Session
-		}
-		x.Pending = h.Pending
-		return x == h
+		return handoffMatches(x, h)
 	})
 	if i < 0 {
 		return nil
 	}
 	return writeJSON(s.path, f(all, i))
+}
+
+func handoffMatches(x, h Handoff) bool {
+	if h.ID != "" && x.ID != "" {
+		return x.ID == h.ID
+	}
+	if x.Session == "" {
+		x.Session = h.Session
+	}
+	return x.ID == h.ID &&
+		x.Kind == h.Kind &&
+		x.At == h.At &&
+		x.Boss == h.Boss &&
+		x.Line == h.Line &&
+		x.Go == h.Go &&
+		x.Source == h.Source &&
+		x.MsgUUID == h.MsgUUID &&
+		x.PageMsgID == h.PageMsgID &&
+		x.Why == h.Why &&
+		x.Sum == h.Sum &&
+		x.Session == h.Session
 }
 
 // List is every hand-on: ungated kinds first, then work kinds, then Dropped, Corrected and Refused, newest
@@ -187,7 +410,7 @@ func (s Handoffs) List() ([]Handoff, error) {
 		switch kind {
 		case KindWork, TypedGo, Command, Screenshot:
 			return 1
-		case Dropped, Corrected, Refused:
+		case Dropped, Corrected, Refused, ChatAnswer:
 			return 2
 		}
 		return 0
@@ -215,17 +438,28 @@ func (s Handoffs) read() ([]Handoff, error) {
 	return all, nil
 }
 
-// Tally counts hand-offs by approval type, ungated kind and unanswered outcome.
+// Tally counts hand-offs by approval type, ungated kind, unanswered outcome, and (when present) false starts.
 func Tally(hs []Handoff) string {
 	n := map[string]int{}
+	falseStarts := 0
 	for _, h := range hs {
 		n[h.Kind]++
+		if h.FalseStart {
+			falseStarts++
+		}
 	}
 	ungated := make([]string, 0, len(Kinds)-1)
 	for _, k := range Kinds[1:] {
 		ungated = append(ungated, fmt.Sprintf("%s %d", k, n[k]))
 	}
-	return fmt.Sprintf("gated %d · %s %d · %s %d · %s %d · ungated: %s · %s %d · %s %d · %s %d", n[KindWork], TypedGo, n[TypedGo], Command, n[Command], Screenshot, n[Screenshot], strings.Join(ungated, ", "), Dropped, n[Dropped], Corrected, n[Corrected], Refused, n[Refused])
+	base := fmt.Sprintf("gated %d · %s %d · %s %d · %s %d · ungated: %s · %s %d · %s %d · %s %d", n[KindWork], TypedGo, n[TypedGo], Command, n[Command], Screenshot, n[Screenshot], strings.Join(ungated, ", "), Dropped, n[Dropped], Corrected, n[Corrected], Refused, n[Refused])
+	if n[ChatAnswer] > 0 {
+		base += fmt.Sprintf(" · %s %d", ChatAnswer, n[ChatAnswer])
+	}
+	if falseStarts > 0 {
+		base += fmt.Sprintf(" · false starts %d", falseStarts)
+	}
+	return base
 }
 
 // IsPicked reports whether answer is option, in any case, also marked " (Recommended)".

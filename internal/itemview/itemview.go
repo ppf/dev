@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
@@ -46,6 +47,8 @@ type Item struct {
 // and doing (their output, or why not), the browser, a switch of the client to a session.
 type Actions struct {
 	Answer   func(boss string, id int, question, answer string) (string, error)
+	HandOn   func(boss string, id int, question, answer string, expect todo.HandOnExpect) (string, error)
+	Reload   func(boss string, id int) (Item, error)
 	Tick     func(boss string, id int, text string) (string, error)
 	Start    func(boss string, id int, text string) (string, error)
 	Reopen   func(boss string, id int, text string) (string, error)
@@ -77,12 +80,18 @@ type Model struct {
 	msg         string // the last action's failure, or why a key does nothing
 	Done        bool
 	Result      string
+	w, h        int  // the box (Resize), 0 before
+	scroll      int  // a hand-on card's first body row on screen
+	read        int  // its body rows on screen so far, from the first
+	allRead     bool // all of them were
+	layout      uint64
 }
 
 // doneMsg is an action's outcome.
 type doneMsg struct {
-	out string
-	err error
+	out   string
+	err   error
+	fresh *Item
 }
 
 // New is the view of it; managerRuns offers Start on a closed boss's own item, which the manager then takes.
@@ -168,9 +177,7 @@ func (m Model) list(now time.Time) []entry {
 			c := todo.Split(o)
 			out = append(out, entry{key: strconv.Itoa(i + 1), word: c.Label, detail: c.Detail, rec: c.Recommended})
 		}
-		if !m.it.Closed {
-			out = append(out, entry{key: "m", detail: "In your own words…"})
-		}
+		out = append(out, entry{key: "m", detail: "In your own words…"})
 		if m.ask() {
 			return out
 		}
@@ -231,9 +238,14 @@ func (m Model) startTo() string {
 // Update takes a key, or an action's outcome.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case briefFrame:
+		return m.readFrame(msg), nil
 	case doneMsg:
 		m.busy = ""
 		if msg.err != nil {
+			if msg.fresh != nil {
+				m = New(*msg.fresh, m.acts, m.managerRuns).Resize(m.w, m.h)
+			}
 			m.msg = "❌ " + strings.Join(strings.Fields(msg.err.Error()), " ")
 			// I'm on it's field closes: a failure may have marked it anyway (its boss not told), which esc and the
 			// board's next read show
@@ -266,8 +278,8 @@ func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 }
 
 // key runs k: j/k/↓/↑ move (wrapping), ⏎ the selected line's key, 1-9 answer, m own words, s start, i I'm on it (its
-// field) or stop, d tick, r reopen, w go to the worker, o open the link, g go to the boss, esc/q close. Keys but ctrl+c
-// wait while an action is under way, so its outcome shows.
+// field) or stop, d tick, r reopen, w go to the worker, o open the link, g go to the boss, space/pgdn/pgup scroll a
+// hand-on card's brief, esc/q close. Keys but ctrl+c wait while an action is under way, so its outcome shows.
 func (m Model) key(k string) (Model, tea.Cmd) {
 	switch {
 	case k == "ctrl+c":
@@ -290,6 +302,14 @@ func (m Model) key(k string) (Model, tea.Cmd) {
 			m.sel = ((m.sel+dir)%n + n) % n
 		}
 		return m, nil
+	case " ", "pgdown":
+		if m.handOn() != nil {
+			return m.page(1), nil
+		}
+	case "pgup":
+		if m.handOn() != nil {
+			return m.page(-1), nil
+		}
 	case "enter":
 		if len(m.entries) == 0 {
 			return m, nil
@@ -306,15 +326,15 @@ func (m Model) key(k string) (Model, tea.Cmd) {
 	case over >= 0:
 		o := m.entries[over].over
 		return m.run("overruling", func() (string, error) { return m.acts.Overrule(it.Boss, it.ID, it.Text, o) })
-	case len(k) == 1 && k >= "1" && k <= "9" && m.answers() && !it.Closed:
+	case len(k) == 1 && k >= "1" && k <= "9" && m.answers():
 		id, text, options, _ := m.question()
 		n := int(k[0] - '1')
 		if n >= len(options) {
 			m.msg = fmt.Sprintf("#%d has %d options", id, len(options))
 			return m, nil
 		}
-		return m.run("answering", func() (string, error) { return m.acts.Answer(it.Boss, id, text, options[n]) })
-	case k == "m" && m.answers() && !it.Closed, k == "i" && m.canDoing():
+		return m.answer(id, text, options[n])
+	case k == "m" && m.answers(), k == "i" && m.canDoing():
 		if k == "i" || m.fieldFor == "i" {
 			// A fresh line each time; own words wait for the next m, unless I'm on it took the field since
 			m.field = nil
@@ -375,7 +395,7 @@ func (m Model) typeKey(k tea.KeyMsg) (Model, tea.Cmd) {
 			return m, nil
 		}
 		id, question, _, _ := m.question()
-		return m.run("answering", func() (string, error) { return m.acts.Answer(it.Boss, id, question, text) })
+		return m.answer(id, question, text)
 	case tea.KeySpace:
 		m.field = append(m.field, ' ')
 	case tea.KeyRunes:
@@ -412,17 +432,21 @@ const minField = 8
 const minWidth = 20
 
 // View is the box, w columns wide (at most Width, none under minWidth), at most h rows: when cut, the text's lines
-// go first, then the facts, then the list's lines farthest from the selection; the border, title and keys stay.
+// go first, then the facts, then the list's lines farthest from the selection; the border, title and keys stay. A
+// hand-on card's body scrolls instead, its facts cut first.
 func (m Model) View(w, h int, now time.Time) string {
-	rows, _ := m.render(w, h, now)
+	rows, _, s := m.render(w, h, now)
+	if len(rows) > 0 && m.layout != 0 && s.from <= m.read && s.to > m.read {
+		rows[0] = briefFrame{m.layout, s}.mark() + rows[0]
+	}
 	return strings.Join(rows, "\n")
 }
 
-// render is View's rows and, for each, the entry it shows (-1 for none).
-func (m Model) render(w, h int, now time.Time) ([]string, []int) {
+// render is View's rows and, for each, the entry it shows (-1 for none), and the rows of a hand-on card's body on it.
+func (m Model) render(w, h int, now time.Time) ([]string, []int, span) {
 	w = min(w, Width)
 	if w < minWidth {
-		return nil, nil
+		return nil, nil, span{}
 	}
 	in := w - 4
 	it := m.it
@@ -445,6 +469,11 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 	for _, c := range it.Context {
 		context = append(context, sidebar.Muted+ansi.Truncate(c, in, "…")+reset)
 	}
+	var body []string
+	if h := m.handOn(); h != nil {
+		body, details, context, shown = m.body(h, in), nil, nil, 0
+	}
+	on := span{to: len(body), all: len(body)}
 	list, sel, first := m.listLines(in), m.sel, 0
 	facts := m.facts(in, now)
 	if m.msg != "" || m.busy != "" {
@@ -468,6 +497,10 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 			head = append(head, ansi.Truncate(sidebar.Muted+fmt.Sprintf("… %d more lines of details: open it on the page", hidden)+reset, in, "…"))
 		}
 		head = append(head, context...)
+		head = append(head, body[on.from:on.to]...)
+		if on.to-on.from < on.all {
+			head = append(head, on.position(in))
+		}
 		out := append(append([]string{""}, head...), "")
 		out = append(out, list...)
 		if len(facts) > 0 {
@@ -481,6 +514,18 @@ func (m Model) render(w, h int, now time.Time) ([]string, []int) {
 		return out, at
 	}
 	room := max(1, h-2)
+	if all, _ := lines(); len(body) > 0 && len(all) > room {
+		over := len(all) - room
+		if len(facts) > 0 {
+			over -= len(facts) + 1
+			facts = nil
+		}
+		if over > 0 {
+			n := max(0, len(body)-over-1)
+			on.from = max(0, min(m.scroll, len(body)-n))
+			on.to = on.from + n
+		}
+	}
 	// The details' cut in one step, not a line a pass: a long draft has thousands
 	if all, _ := lines(); len(all) > room && shown > 0 {
 		// Long sections are shortened first, so the ones after them keep their place
@@ -519,7 +564,7 @@ cut:
 		out = append(out, sidebar.Faint+"│"+reset+" "+padTo(l, in)+" "+sidebar.Faint+"│"+reset)
 	}
 	out = append(out, sidebar.Faint+"╰"+strings.Repeat("─", w-2)+"╯"+reset)
-	return out, append(append([]int{-1}, at[cut:]...), -1)
+	return out, append(append([]int{-1}, at[cut:]...), -1), on
 }
 
 // block is the part under the title: the session on it, the boss's own doing or parked line, or what was done on a
@@ -547,11 +592,49 @@ func (m Model) block(in int, now time.Time) []string {
 		}
 		return out
 	}
+	progressRows := func(p *progress.Progress, fallbackNow string) []string {
+		var rows []string
+		count := p.Count
+		if p.Of != nil {
+			frac := fmt.Sprintf("%d/%d", p.Of[0], p.Of[1])
+			if count != "" {
+				count = frac + " · " + count
+			} else {
+				count = frac
+			}
+		}
+		if count != "" {
+			rows = append(rows, row("count", count)...)
+		}
+		if len(p.Done) > 0 {
+			rows = append(rows, row("done", strings.Join(p.Done, "; "))...)
+		}
+		nowLine := p.Now
+		if p.Stale(now) && fallbackNow != "" {
+			nowLine = fallbackNow
+		} else if nowLine == "" {
+			nowLine = fallbackNow
+		}
+		if nowLine != "" {
+			rows = append(rows, row("now", nowLine)...)
+		}
+		if len(p.Next) > 0 {
+			rows = append(rows, row("next", strings.Join(p.Next, "; "))...)
+		}
+		if p.At != 0 {
+			rows = append(rows, row("said", sidebar.AgeSpan(now.Sub(time.Unix(p.At, 0)))+" ago")...)
+		}
+		return rows
+	}
 	end := sidebar.Faint + strings.Repeat("─", in) + reset
 	switch {
 	case it.Done && it.Decided != nil:
 		d := it.Decided
-		out := append([]string{rule("decided for you: "+d.By, sidebar.Green+ticked(it, now)+reset)}, row("picked", "★ "+todo.Split(d.Pick).Label)...)
+		by := d.By
+		if d.Rule != nil {
+			by += fmt.Sprintf(" (rule #%d)", d.Rule.ID)
+		}
+		out := append([]string{rule("decided for you: "+by, sidebar.Green+ticked(it, now)+reset)}, row("picked", "★ "+todo.Split(d.Pick).Label)...)
 		if len(d.Over) > 0 {
 			out = append(out, row("over", strings.Join(d.OverLabels(), " · "))...)
 		}
@@ -566,14 +649,22 @@ func (m Model) block(in int, now time.Time) []string {
 		return nil
 	case todo.OnBoss(it.On, it.Session) && it.Doing != nil:
 		since := "since " + clock(time.Unix(it.Doing.At, 0), now)
-		return append([]string{rule(m.assignee(), sidebar.Green+"doing"+reset+sidebar.Muted+" · "+since+reset)}, append(row("now", cmp.Or(it.Doing.Text, "on it")), end)...)
+		out := []string{rule(m.assignee(), sidebar.Green+"doing"+reset+sidebar.Muted+" · "+since+reset)}
+		if it.Progress != nil {
+			out = append(out, progressRows(it.Progress, "")...)
+		} else {
+			out = append(out, row("now", cmp.Or(it.Doing.Text, "on it"))...)
+		}
+		return append(out, end)
 	case it.Parked:
 		right := sidebar.Muted + sidebar.StatusParked + reset
 		if added := cmp.Or(it.Created, it.Added); added != 0 {
 			right += sidebar.Muted + " · added " + sidebar.AgeSpan(now.Sub(time.Unix(added, 0))) + " ago" + reset
 		}
 		return append([]string{rule(m.assignee(), right)}, append(row("now", "no one on it: "+sidebar.ParkedLine(m.assignee())), end)...)
-	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "":
+	case it.UncheckedByManager:
+		return []string{rule("draft", sidebar.Gold+"niesprawdzony przez managera"+reset), end}
+	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "" && it.Progress == nil:
 		return nil
 	}
 	word := cmp.Or(liveWords[it.Status], sidebar.ItemStatusWord(it.Status, it.WorkersWorking), "no status")
@@ -582,7 +673,9 @@ func (m Model) block(in int, now time.Time) []string {
 		right += sidebar.Muted + " · on it " + sidebar.AgeSpan(now.Sub(time.Unix(it.Added, 0))) + reset
 	}
 	out := []string{rule(it.Session.Name, right)}
-	if it.Now != "" {
+	if it.Progress != nil {
+		out = append(out, progressRows(it.Progress, it.Now)...)
+	} else if it.Now != "" {
 		out = append(out, row("now", it.Now)...)
 	}
 	if it.Note != "" {
@@ -734,7 +827,7 @@ func listItem(text string) bool {
 // (as j/k to it then ⏎), elsewhere (the border too) nothing; while a field is open, one on another line of the list leaves
 // the field (its text kept) and runs that line. None while an action is under way.
 func (m Model) Click(x, y, w, h int, now time.Time) (Model, tea.Cmd) {
-	_, at := m.render(w, h, now)
+	_, at, _ := m.render(w, h, now)
 	if x < 1 || x >= min(w, Width)-1 || y < 0 || y >= len(at) || at[y] < 0 || m.busy != "" {
 		return m, nil
 	}
@@ -860,6 +953,18 @@ func (m Model) facts(in int, now time.Time) []string {
 		added := time.Unix(stamp, 0)
 		facts = append(facts, [2]string{"added", clock(added, now) + " (" + sidebar.AgeSpan(now.Sub(added)) + " ago)"})
 	}
+	if it.From != 0 {
+		facts = append(facts, [2]string{"from", "#" + strconv.Itoa(it.From)})
+	}
+	if it.UpdatedFrom != 0 {
+		upd := "from #" + strconv.Itoa(it.UpdatedFrom)
+		if at := cmp.Or(it.UpdatedAt, it.Added); at != 0 {
+			upd = clock(time.Unix(at, 0), now) + " " + upd
+		}
+		facts = append(facts, [2]string{"updated", upd})
+	} else if it.Created != 0 && it.Added > it.Created {
+		facts = append(facts, [2]string{"updated", clock(time.Unix(it.Added, 0), now)})
+	}
 	doing := it.Now
 	if it.Doing != nil {
 		doing = it.Doing.Text
@@ -903,9 +1008,7 @@ func (m Model) keys() string {
 	case m.typing != "":
 		ks = [][2]string{{"⏎", "answer"}, {"esc", "back"}}
 	case m.ask():
-		if !m.it.Closed {
-			ks = [][2]string{{"1-" + strconv.Itoa(min(9, len(m.it.Options))), "answer"}, {"j/k ⏎", "pick"}, {"m", "own words"}}
-		}
+		ks = [][2]string{{"1-" + strconv.Itoa(min(9, len(m.it.Options))), "answer"}, {"j/k ⏎", "pick"}, {"m", "own words"}}
 	case m.answers():
 		_, _, options, _ := m.question()
 		ks = [][2]string{{"1-" + strconv.Itoa(min(9, len(options))), "answer"}, {"m", "own words"}, {"j/k ⏎", "run"}}

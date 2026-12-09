@@ -17,14 +17,49 @@ const LeaveOpen = "Leave it open"
 // itemQuestion matches an item's question in the manager's dialog: its first line "<project> #<n>: <item text>".
 var itemQuestion = regexp.MustCompile(`^\S+ #\d+: `)
 
-// compactOwed is owedLines of the coordinator in pane, "" for none.
+// compactOwed is owedLines of the coordinator in pane, with the manager's owedApprovals, "" for none.
 func compactOwed(c *tmux.Client, pane string, now time.Time) (string, error) {
 	b, ok, err := Coordinator(c, pane)
 	if !ok || err != nil {
 		return "", err
 	}
-	return owedLines(b.Box, now)
+	owed, err := owedLines(b.Box, now)
+	if b.Name != Manager {
+		return owed, err
+	}
+	lines, aerr := owedApprovals(c, b.Box, now)
+	if owed == "" && lines != "" {
+		owed = owedHead
+	}
+	return owed + lines, errors.Join(err, aerr)
 }
+
+// owedApprovals is a line, each after a newline, for every brief the user approved on a hand-on card that wasn't sent yet.
+func owedApprovals(c *tmux.Client, b Box, now time.Time) (string, error) {
+	socket, err := Socket(c)
+	if err != nil {
+		return "", err
+	}
+	store, err := OpenHandoffs(socket)
+	if err != nil {
+		return "", err
+	}
+	all, err := store.readApprovals()
+	// A message typed since may withdraw it, and the summary may have lost it
+	typed, terr := b.UserPrompt()
+	var lines strings.Builder
+	for _, a := range all {
+		if a.ConsumedAt == 0 && now.Unix() < a.ExpiresAt {
+			fmt.Fprintf(&lines, "\n- The user approved handing %q on to %s (card #%d), not sent on that approval yet: unless that work already went or they withdrew it, send its brief file unchanged with --kind work --approval %s; its path lost, write exactly this text to a file: %q.", FirstLine(a.Brief), a.TargetBoss, a.AskID, a.ID, a.Brief)
+			if typed != nil && !typed.Pick && typed.At >= a.IssuedAt {
+				fmt.Fprintf(&lines, " The user typed since: %q.", typed.Text)
+			}
+		}
+	}
+	return lines.String(), errors.Join(err, terr)
+}
+
+const owedHead = "[dev] Owed from before the compaction:"
 
 // owedLines is what the coordinator of inbox b still owes that a compaction's summary may lose, one line each: the user's
 // pick not yet relayed on an item or a hand-on question (each question of several on its own), with what they typed
@@ -36,12 +71,12 @@ func owedLines(b Box, now time.Time) (string, error) {
 	switch {
 	case perr != nil || pick == nil || !pick.Pick:
 	case pick.HandOnMixed:
-		lines = append(lines, "- The user's last dialog held a hand-on question beside others: nothing in it is relayed; ask its items again, the hand-on question on its own.")
+		lines = append(lines, "- The user's last dialog held a hand-on question beside others: nothing in it is relayed; its items' cards stay open, and for the work "+PutUpCard+".")
 	case len(pick.Asks) == 0:
-		lines = append(lines, owedPick(Asked{Question: pick.Question, Answer: pick.Answer, Typed: pick.Typed, Spent: pick.Spent})...)
+		lines = append(lines, owedPick(Asked{Question: pick.Question, Answer: pick.Answer, Typed: pick.Typed, Spent: pick.Spent}, b.socket)...)
 	default:
 		for _, a := range pick.Asks {
-			lines = append(lines, owedPick(a)...)
+			lines = append(lines, owedPick(a, b.socket)...)
 		}
 	}
 	if len(lines) > 0 {
@@ -49,23 +84,23 @@ func owedLines(b Box, now time.Time) (string, error) {
 		if typed, err := b.UserPrompt(); err != nil {
 			perr = err
 		} else if typed != nil && !typed.Pick && typed.At >= pick.At {
-			lines = append(lines, fmt.Sprintf("- The user typed after that pick: %q: if it withdraws or changes the pick, ask again instead.", typed.Text))
+			lines = append(lines, fmt.Sprintf("- The user typed after that pick: %q: if it withdraws or changes the pick, don't act on it: an item's card stays open, for a hand-on %s.", typed.Text, PutUpCard))
 		}
 	}
 	asking, aerr := b.Asking(now)
-	for _, a := range withoutBot(asking) {
-		lines = append(lines, fmt.Sprintf("- %s #%d %q is marked asked in manager now, with no pick since: re-check it (dev todo show --print) and ask it again with AskUserQuestion if still open.", a.Boss, a.ID, a.Text))
+	for _, a := range withoutBot(asking, b.socket) {
+		lines = append(lines, fmt.Sprintf("- %s #%d %q is marked asked in manager now, with no pick since: its card is there: name it to the user if it is still open (dev todo show --print).", a.Boss, a.ID, a.Text))
 	}
 	err := errors.Join(perr, aerr)
 	if len(lines) == 0 {
 		return "", err
 	}
-	return "[dev] Owed from before the compaction:\n" + strings.Join(lines, "\n"), err
+	return owedHead + "\n" + strings.Join(lines, "\n"), err
 }
 
 // owedPick is the line for a, one question of the user's pick, when it is owed: unspent, answered, on an item (other
 // than LeaveOpen, as dev todo answer takes it) or a hand-on question (other than DropIt).
-func owedPick(a Asked) []string {
+func owedPick(a Asked, socket string) []string {
 	line := FirstLine(a.Question)
 	switch {
 	case a.Spent || a.Answer == "":
@@ -74,9 +109,9 @@ func owedPick(a Asked) []string {
 		case !a.Typed && IsPicked(a.Answer, HandItOn):
 			return []string{fmt.Sprintf("- The user picked %q on this hand-on question, not sent yet: send the brief it holds with --kind work: %q", HandItOn, a.Question)}
 		case a.Typed || !IsPicked(a.Answer, DropIt):
-			return []string{fmt.Sprintf("- The user corrected the hand-on question %q with %q: revise and ask again.", line, a.Answer)}
+			return []string{fmt.Sprintf("- The user corrected the hand-on question %q with %q: revise and %s.", line, a.Answer, PutUpCard)}
 		}
-	case itemQuestion.MatchString(line) && todo.BotOn("boss-"+strings.TrimPrefix(line[:strings.Index(line, " #")], "boss-")):
+	case itemQuestion.MatchString(line) && todo.BotOn("boss-"+strings.TrimPrefix(line[:strings.Index(line, " #")], "boss-"), socket):
 		// Its asks go to OpenBot since: dev refuses the relay
 	case itemQuestion.MatchString(line) && !strings.EqualFold(a.Answer, LeaveOpen):
 		return []string{fmt.Sprintf("- The user picked %q on %q, not relayed yet: relay it with dev todo answer --via manager.", a.Answer, line)}

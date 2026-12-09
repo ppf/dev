@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 )
@@ -148,7 +147,10 @@ func TestTodoAskAnswer(t *testing.T) {
 	s.T("new-session", "-d", "-s", "other", "sleep 600")
 	s.T("kill-session", "-t", "=boss-a")
 	// Not kept for its next start: the ask is open again
-	pending := filepath.Join(tmp, "state", "dev", "inbox", "pending-boss-a-"+config.ServerKey(s.T("display", "-p", "#{socket_path}"))+".json")
+	pending, err := inbox.PendingPath(s.T("display", "-p", "#{socket_path}"), "boss-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, pending, "{")
 	if _, err := dev(user, "todo", "answer", "boss-a", "4", "1"); err == nil || !strings.Contains(string(err.(*exec.ExitError).Stderr), "#4 not answered, it is open again: not kept for boss-a's next start") {
 		t.Errorf("❌ answer that can't be kept: %v", err)

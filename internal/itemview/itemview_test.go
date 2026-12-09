@@ -224,19 +224,22 @@ func TestCut(t *testing.T) {
 	}
 }
 
-// A closed boss's ask shows its options but takes no answer: 1-9 and ⏎ say how to reopen it.
+// A closed boss's ask is answered as any other: dev todo answer keeps it for its next start. Only g and s say it is closed.
 func TestClosedAsk(t *testing.T) {
-	var r recorder
 	it := ask
 	it.Closed = true
 	for _, k := range []string{"1", "enter"} {
-		m := press(New(it, r.actions(), false), k)
-		if m.Done || len(r.calls) != 0 || !strings.Contains(m.msg, "dev boss dev reopens it") {
+		var r recorder
+		if m := press(New(it, r.actions(), false), k); !m.Done || !slices.Equal(r.calls, []string{"answer boss-dev Merge #221 now? Merge now | ships today (Recommended)"}) {
 			t.Errorf("%s: done %v calls %v msg %q", k, m.Done, r.calls, m.msg)
 		}
 	}
-	if keys := ansi.Strip(New(it, r.actions(), false).keys()); strings.Contains(keys, "answer") {
-		t.Errorf("keys %q offer an answer", keys)
+	var r recorder
+	if m := press(New(it, r.actions(), false), "g"); m.Done || len(r.calls) != 0 || !strings.Contains(m.msg, "dev boss dev reopens it") {
+		t.Errorf("g: done %v calls %v msg %q", m.Done, r.calls, m.msg)
+	}
+	if keys := ansi.Strip(New(it, r.actions(), false).keys()); !strings.Contains(keys, "1-2 answer") {
+		t.Errorf("keys %q offer no answer", keys)
 	}
 }
 
@@ -344,11 +347,11 @@ func TestClick(t *testing.T) {
 		t.Errorf("click on Merge now while typing: done %v calls %v", m.Done, r.calls)
 	}
 
-	// A closed boss's ask refuses as 1 does
+	// A closed boss's ask too
 	closed := ask
 	closed.Closed = true
 	r.calls = nil
-	if m := click(New(closed, r.actions(), false), row(t, New(closed, r.actions(), false), Width, 40, "Wait"), Width, 40); m.Done || len(r.calls) != 0 || !strings.Contains(m.msg, "reopens it") {
+	if m := click(New(closed, r.actions(), false), row(t, New(closed, r.actions(), false), Width, 40, "Wait"), Width, 40); !m.Done || !slices.Equal(r.calls, []string{"answer boss-dev Merge #221 now? Wait | after the test"}) {
 		t.Errorf("click on a closed boss's option: done %v calls %v msg %q", m.Done, r.calls, m.msg)
 	}
 
@@ -753,5 +756,29 @@ func TestWorkingWithWorkers(t *testing.T) {
 		if !strings.Contains(v, want) {
 			t.Errorf("view missing %q:\n%s", want, v)
 		}
+	}
+}
+
+func TestDraftUncheckedAndRuleDecided(t *testing.T) {
+	openDraft := ask
+	openDraft.Type = "draft"
+	openDraft.UncheckedByManager = true
+	if v := ansi.Strip(New(openDraft, Actions{}, false).View(Width, 40, now)); !strings.Contains(v, "niesprawdzony przez managera") {
+		t.Errorf("open unchecked draft view missing badge:\n%s", v)
+	}
+
+	decidedDraft := ask
+	decidedDraft.Done = true
+	decidedDraft.DoneAt = now.Unix()
+	decidedDraft.Decided = &todo.Decided{
+		By:   todo.DecidedManager,
+		Pick: "Save draft (Recommended)",
+		Over: []string{"Ask user"},
+		Why:  "rule #3: Drafty odpowiedzi do ludzi",
+		At:   now.Unix(),
+		Rule: &todo.RuleRef{ID: 3, SHA256: "deadbeef"},
+	}
+	if v := ansi.Strip(New(decidedDraft, Actions{}, false).View(Width, 40, now)); !strings.Contains(v, "decided for you: manager (rule #3)") {
+		t.Errorf("rule-decided draft view missing rule number:\n%s", v)
 	}
 }

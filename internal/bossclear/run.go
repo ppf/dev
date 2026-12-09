@@ -23,7 +23,7 @@ import (
 
 // Read reads what Check needs of boss a, but its context share (readContext), and of the workers it started.
 func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) {
-	b := Boss{IsBoss: a.Boss}
+	b := Boss{IsBoss: a.Boss, Agent: a.Label}
 	p, conversation, err := readPane(c, a, now)
 	if err != nil {
 		return b, nil, err

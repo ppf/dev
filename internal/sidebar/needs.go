@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -63,16 +64,20 @@ type NeedItem struct {
 	WorkersWorking int    `json:"workers_working,omitempty"`
 	// Started is when the user asked to start it (dev todo start), unix seconds, and whom the start went to; StartLate
 	// once no one took it up in time
-	Started   *NeedStarted `json:"started"`
-	StartLate bool         `json:"start_late"`
-	Quiet     bool         `json:"quiet"` // a test item (dev todo add --quiet): counted nowhere
+	Started            *NeedStarted `json:"started"`
+	StartLate          bool         `json:"start_late"`
+	Quiet              bool         `json:"quiet"` // a test item (dev todo add --quiet): counted nowhere
+	UncheckedByManager bool         `json:"unchecked_by_manager,omitempty"`
 	// Column, Assignee, WaitingFor and NeedsYou are its card's place on the boards (todo.Placement)
-	Column     string       `json:"column"`
-	Assignee   NeedAssignee `json:"assignee"`
-	WaitingFor string       `json:"waiting_for"`
-	NeedsYou   bool         `json:"needs_you"`
-	Doing      *NeedDoing   `json:"doing"`   // what its doer said it does now
-	PartOf     int          `json:"part_of"` // its other half's id
+	Column     string             `json:"column"`
+	Assignee   NeedAssignee       `json:"assignee"`
+	WaitingFor string             `json:"waiting_for"`
+	NeedsYou   bool               `json:"needs_you"`
+	Doing      *NeedDoing         `json:"doing"`              // what its doer said it does now
+	Now        string             `json:"now,omitempty"`      // what its worker is doing now (todo.Shown.Now)
+	Progress   *progress.Progress `json:"progress,omitempty"` // worker's or doer's self-reported progress
+	PartOf     int                `json:"part_of"`            // its other half's id
+	HandOn     *struct{}          `json:"hand_on"`            // set on a hand-on ask, whose brief its popup shows
 }
 
 // NeedStarted is when the user asked to start an item, unix seconds, and whom the start went to (todo.Started).
@@ -136,7 +141,7 @@ type NeedRow struct {
 	Session string   // where ⏎ goes: the session, or the list's boss
 	Updated int64    // a stale list's item's last change (its list's, for an older dev's item), unix seconds; 0 for the others
 	Check   *Check   // why the list item may be out of date
-	Closed  bool     // the list's boss session is closed: its row can't be answered or gone to, only ticked
+	Closed  bool     // the list's boss session is closed: its row can't be gone to, only answered or ticked
 	Until   int64    // when the list item ticks by itself or becomes overdue, unix seconds; 0 for never
 	Overdue bool     // past Until on an item the user does, or an ask
 	On      string   // whom the list item is on, as filed
@@ -147,18 +152,22 @@ type NeedRow struct {
 	// StartedAt is when the user asked to start the list item, unix seconds (0: not asked), StartedTo whom it went to;
 	// StartLate once no one took it up
 	StartedAt int64
+	Now       string
+	Progress  *progress.Progress
 	StartedTo string
 	StartLate bool
 	Quiet     bool  // a test item: Count leaves it out, its text shows after a TEST tag (Tag)
 	Added     int64 // when the list item was added, unix seconds
 	// Column, Assignee, WaitingFor and NeedsYou are the list item's card's place (NeedItem); Doing its doing text,
 	// PartOf its other half's id
-	Column     string
-	Assignee   NeedAssignee
-	WaitingFor string
-	NeedsYou   bool
-	Doing      string
-	PartOf     int
+	Column             string
+	Assignee           NeedAssignee
+	WaitingFor         string
+	NeedsYou           bool
+	Doing              string
+	PartOf             int
+	HandOn             bool // a hand-on ask: answered in its popup (OpenItem), which shows its whole brief
+	UncheckedByManager bool // open draft ask shown while the manager session is closed
 }
 
 // Tag is text after a muted TEST tag when quiet: a test item's, on every board.
@@ -358,6 +367,16 @@ func loadNeeds() ([]NeedList, error) {
 func AnswerNeed(boss string, id int, question, option string) (string, error) {
 	out, warning, err := runTodo(answerTimeout, "answer", "--question="+question, "--", boss, strconv.Itoa(id), option)
 	// A note queued for a boss that isn't resting says so on stderr
+	return strings.TrimSpace(out + " " + warning), err
+}
+
+// AnswerHandOn answers a hand-on ask against the brief and options shown in the popup.
+func AnswerHandOn(boss string, id int, question, answer string, rev int, sha string, options []string) (string, error) {
+	args := []string{"answer", "--question=" + question, "--hand-on-rev=" + strconv.Itoa(rev), "--hand-on-sha=" + sha}
+	for _, option := range options {
+		args = append(args, "--hand-on-option="+option)
+	}
+	out, warning, err := runTodo(answerTimeout, append(args, "--", boss, strconv.Itoa(id), answer)...)
 	return strings.TrimSpace(out + " " + warning), err
 }
 
@@ -582,6 +601,9 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 			row.WorkersWorking = it.WorkersWorking
 			row.StartedAt, row.StartedTo, row.StartLate, row.Quiet, row.Added = 0, "", it.StartLate, it.Quiet, it.Added
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf
+			row.Now, row.Progress = it.Now, it.Progress
+			row.HandOn = it.HandOn != nil
+			row.UncheckedByManager = it.UncheckedByManager
 			if it.Started != nil {
 				row.StartedAt, row.StartedTo = it.Started.At, it.Started.To
 			}
@@ -673,7 +695,7 @@ func (m *Model) fixNeeds() {
 }
 
 // handleNeedsKey: j/k move, ⏎ opens a row, then goes to its session, 1-9 answers an open ask, d ticks the user's card
-// (Tickable), space opens a list item in its popup (dev todo show), b goes to the board (board),
+// (Tickable), space opens a list item in its popup (dev todo show), as 1-9 do a hand-on ask, b goes to the board (board),
 // B opens the board popup, K the Mac web board, esc/q leaves.
 func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	rows := m.needRows()
@@ -683,7 +705,7 @@ func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	row := rows[m.needIdx]
 	switch s := k.String(); {
-	case row.Closed && (s == "enter" || len(s) == 1 && s >= "1" && s <= "9"):
+	case row.Closed && row.Kind != NeedListAsk && (s == "enter" || len(s) == 1 && s >= "1" && s <= "9"):
 		showMessage(m.c, m.client(), row.ClosedHint())
 		return m, nil
 	}
@@ -739,6 +761,10 @@ func (m Model) handleNeedsKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		n, _ := strconv.Atoi(s)
 		if !m.needOpen || m.answering || row.Kind != NeedListAsk || n > len(row.Options) {
 			return m, nil
+		}
+		if row.HandOn {
+			client, open := m.client(), m.openItem
+			return m, m.runAction(client, func() error { return open(client, row.Boss, row.ID, row.Text) })
 		}
 		m.answering = true
 		client, answer := m.client(), m.needsAnswer
@@ -905,7 +931,11 @@ func (m Model) needLine(r NeedRow, w int, selected bool) string {
 	} else {
 		age = ""
 	}
-	text := truncate(Tag(r.Quiet, r.Text), room)
+	rawText := r.Text
+	if r.UncheckedByManager {
+		rawText += " [niesprawdzony przez managera]"
+	}
+	text := truncate(Tag(r.Quiet, rawText), room)
 	line := " " + muted + project + reset + "  " + mark + " " + text
 	width := vis + ansi.StringWidth(text)
 	if age != "" {

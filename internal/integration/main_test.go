@@ -86,6 +86,15 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	// No test reaches the user's real notifier; one that counts notifications puts its own stub before this one
+	silent := filepath.Join(dir, "silent")
+	err = errors.Join(os.Mkdir(silent, 0o755), os.WriteFile(filepath.Join(silent, "terminal-notifier"), []byte("#!/bin/sh\n"), 0o755),
+		os.Setenv("PATH", silent+":"+os.Getenv("PATH")))
+	if err != nil {
+		os.RemoveAll(dir)
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

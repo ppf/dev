@@ -68,7 +68,7 @@ func newRootCmd() *cobra.Command {
 	}
 	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd())
 	return root
 }
 
@@ -147,7 +147,7 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 	if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	return herd.Open(c, res.Project.Name, dir, "", start)
+	return herd.Open(c, res.Project.Name, dir, "", res.Project.BossEffort, start)
 }
 
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach

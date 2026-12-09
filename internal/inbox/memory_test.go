@@ -279,7 +279,13 @@ func fakeStartedBy(base *tmux.Client, mark string, err error) *tmux.Client {
 // Only an agent dev started as a coordinator's worker gets the standing rules, once per start, clear and compaction,
 // whatever its project shares.
 func TestWorkerRules(t *testing.T) {
-	const rules, advisor, memo = "[dev] Standing rules for a worker that a boss started.", "Advisor (this overrides", "shared architecture note"
+	const (
+		rules        = "[dev] Standing rules for a worker that a boss started."
+		advisor      = "Advisor (this overrides"
+		commitPR     = "verified personal"
+		secondReader = "dev agent skill second-reader"
+		memo         = "shared architecture note"
+	)
 	for _, share := range []bool{false, true} {
 		_, _, _, sock := setupMemoryHookEnv(t, share, true)
 		for _, tt := range []struct {
@@ -312,6 +318,11 @@ func TestWorkerRules(t *testing.T) {
 			}
 			if err != nil || strings.Count(out, rules) != want {
 				t.Errorf("%s (share=%v): rules %d times, %v, want %d: %s", tt.name, share, strings.Count(out, rules), err, want, out)
+			}
+			for _, sub := range []string{commitPR, secondReader} {
+				if got := strings.Count(out, sub); got != want {
+					t.Errorf("%s (share=%v): %q %d times, want %d", tt.name, share, sub, got, want)
+				}
 			}
 			if got := strings.Contains(out, advisor); got != (tt.want && tt.kind == agent.Claude) {
 				t.Errorf("%s (share=%v): advisor rule %v", tt.name, share, got)

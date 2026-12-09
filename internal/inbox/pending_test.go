@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -565,5 +566,435 @@ func TestPlaceBrokenInbox(t *testing.T) {
 	r.must(os.WriteFile(r.path, []byte("{"), 0o600))
 	if f, err := r.boss.Place(r.c, control.RealClock, Msg{ID: "m2", From: Manager, Text: "x"}.note()); f.Queued || err == nil {
 		t.Errorf("unreadable pending file: %+v, %v", f, err)
+	}
+}
+
+// Finding #1: boss-app on /tmp/deploy-tmp/sock and boss-app-tmp_deploy on /tmp/sock share the same legacy filename,
+// but must never share a new pending file or steal each other's notes from a legacy file.
+func TestCrossServerPendingNoCollision(t *testing.T) {
+	const (
+		sock1, name1 = "/tmp/deploy-tmp/sock", "boss-app"
+		sock2, name2 = "/tmp/sock", "boss-app-tmp_deploy"
+	)
+	now := time.Unix(1700000000, 0)
+
+	t.Run("unambiguous new pending paths isolate colliding pairs", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", stateDir)
+		box1, err := Open(sock1, "$1-100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box2, err := Open(sock2, "$1-200")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1 := Boss{Name: name1, Box: box1, socket: sock1}
+		b2 := Boss{Name: name2, Box: box2, socket: sock2}
+		inboxDir := filepath.Dir(box1.path)
+		if legacyPendingIn(inboxDir, sock1, name1) != legacyPendingIn(inboxDir, sock2, name2) {
+			t.Fatal("test setup error: expected legacy paths to collide")
+		}
+		if b1.pendingPath() == b2.pendingPath() {
+			t.Fatalf("new pending paths collided: %s", b1.pendingPath())
+		}
+
+		// Corrupt boss1's inbox so the message stays in pending; boss2 must never pull it.
+		if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(box1.path, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		msg := Msg{ID: "m1", From: Manager, To: name1, Text: "for server 1 only"}.note()
+		msg.Key = pendingKey(msg.Key)
+		if kept, _, err := b1.keep(now, func(all []Note) []Note { return append(all, msg) }, nil); !kept || err == nil {
+			t.Fatalf("b1.keep on corrupt inbox = kept:%v err:%v, want kept=true err!=nil", kept, err)
+		}
+
+		if err := b2.pull(now); err != nil {
+			t.Fatalf("b2.pull: %v", err)
+		}
+		if s2, err := b2.Box.locked(); err != nil || len(s2.Notes) != 0 {
+			t.Fatalf("boss2 stole boss1's pending message: notes=%+v err=%v", s2.Notes, err)
+		}
+
+		// Repair boss1's inbox: boss1 pulls its own message cleanly.
+		if err := os.Remove(box1.path); err != nil {
+			t.Fatal(err)
+		}
+		if err := b1.pull(now); err != nil {
+			t.Fatalf("b1.pull: %v", err)
+		}
+		if s1, err := b1.Box.locked(); err != nil || len(s1.Notes) != 1 || !strings.Contains(s1.Notes[0].Text, "for server 1 only") {
+			t.Fatalf("boss1 notes = %+v (%v), want m1", s1.Notes, err)
+		}
+	})
+
+	t.Run("legacy file with Box field validates server ownership", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", stateDir)
+		box1, err := Open(sock1, "$1-100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box2, err := Open(sock2, "$1-200")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1 := Boss{Name: name1, Box: box1, socket: sock1}
+		b2 := Boss{Name: name2, Box: box2, socket: sock2}
+		inboxDir := filepath.Dir(box1.path)
+		if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		legacy := legacyPendingIn(inboxDir, sock1, name1)
+		n := Msg{ID: "m2", From: Manager, To: name1, Text: "legacy server 1"}.note()
+		n.Key = pendingKey(n.Key)
+		n.Box = filepath.Base(box1.path)
+		if err := writeJSON(legacy, []Note{n}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Boss 2 must not adopt or steal Boss 1's legacy note.
+		if err := b2.pull(now); err != nil {
+			t.Fatalf("b2.pull: %v", err)
+		}
+		if s2, err := b2.Box.locked(); err != nil || len(s2.Notes) != 0 {
+			t.Fatalf("boss2 stole legacy note with boss1 Box: %+v (%v)", s2.Notes, err)
+		}
+		if !havePending(legacy) {
+			t.Fatal("boss2 removed legacy file belonging to boss1")
+		}
+
+		// Boss 1 adopts and pulls its own legacy note.
+		if err := b1.pull(now); err != nil {
+			t.Fatalf("b1.pull: %v", err)
+		}
+		if s1, err := b1.Box.locked(); err != nil || len(s1.Notes) != 1 || !strings.Contains(s1.Notes[0].Text, "legacy server 1") {
+			t.Fatalf("boss1 legacy pull = %+v (%v), want m2", s1.Notes, err)
+		}
+		if havePending(legacy) {
+			t.Fatal("legacy file not cleaned after owner adopted all its notes")
+		}
+	})
+
+	t.Run("legacy v0.123.0 closed-boss answer validates ownership via todo list and fails closed on ambiguity", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", stateDir)
+		box1, err := Open(sock1, "$1-100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box2, err := Open(sock2, "$1-200")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1 := Boss{Name: name1, Box: box1, socket: sock1}
+		b2 := Boss{Name: name2, Box: box2, socket: sock2}
+		inboxDir := filepath.Dir(box1.path)
+		if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Seed boss1's inbox and todo list so multi-server state is present in the shared state dir.
+		if err := writeJSON(box1.path, state{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(box2.path, state{}); err != nil {
+			t.Fatal(err)
+		}
+		todoDir := filepath.Join(stateDir, "dev", "todo")
+		if err := os.MkdirAll(todoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		todo1Path := filepath.Join(todoDir, config.ServerKey(sock1)+"-"+todo.SessionKey(name1)+".json")
+		if err := writeJSON(todo1Path, map[string]any{
+			"items": []todo.Item{{ID: 1, Text: "Ship?", Answer: "Yes", Done: now.Unix()}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		legacy := legacyPendingIn(inboxDir, sock1, name1)
+		n := Answer(1, "Ship?", "Yes")
+		n.Key = pendingKey(n.Key)
+		if err := writeJSON(legacy, []Note{n}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Boss 2 has no matching todo item and another split owns state -> must NOT steal.
+		if err := b2.pull(now); err != nil {
+			t.Fatalf("b2.pull: %v", err)
+		}
+		if s2, err := b2.Box.locked(); err != nil || len(s2.Notes) != 0 {
+			t.Fatalf("boss2 stole v0.123.0 legacy answer: %+v (%v)", s2.Notes, err)
+		}
+
+		// Boss 1 matches its todo item -> adopts and receives the answer.
+		if err := b1.pull(now); err != nil {
+			t.Fatalf("b1.pull: %v", err)
+		}
+		if s1, err := b1.Box.locked(); err != nil || len(s1.Notes) != 1 || !strings.Contains(s1.Notes[0].Text, "Ship?") {
+			t.Fatalf("boss1 legacy v0.123.0 answer = %+v (%v), want Ship?", s1.Notes, err)
+		}
+	})
+}
+
+// Finding #2: A sender that queued to session A and paused before flushing must not deliver A's inbox to
+// replacement session B; B's own pull delivers its single copy.
+func TestPausedFlushDoesNotDeliverOldBoxToReplacement(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	sock := filepath.Join(dir, "sock")
+	now := time.Unix(1700000000, 0)
+
+	curID, curCreated, curPane := "$1", "100", "%1"
+	pastedTo := []string{}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow(curID, curCreated, "boss-app", "1", "", sock), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_clear_id"):
+			return "\t\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+			return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
+			return tmux.FormatRow("", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+			return tmux.FormatRow("idle", "1", "claude", "", "", "", "1700000000", "", "0"), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("boss-app", "1", curPane, dir, "t", agent.Claude, "idle", agent.Claude, "", "", "", curID, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "capture-pane":
+			return "❯ \n", nil
+		case args[0] == "send-keys" || args[0] == "paste-buffer":
+			pastedTo = append(pastedTo, strings.Join(args, " "))
+			return "", nil
+		}
+		return "", nil
+	})
+
+	// 1. Sender resolves session A ($1-100) and queues an answer into pending + A's box, then pauses before flush.
+	bossA, ok, err := Here(c, "%1")
+	if !ok || err != nil {
+		t.Fatalf("Here(A): ok=%v err=%v", ok, err)
+	}
+	n := Answer(1, "Ship?", "Yes")
+	n.Key = pendingKey(n.Key)
+	if kept, unread, err := bossA.keep(now, func(all []Note) []Note { return append(all, n) }, nil); !kept || unread != nil || err != nil {
+		t.Fatalf("bossA.keep: kept=%v unread=%v err=%v", kept, unread, err)
+	}
+
+	// 2. Close session A and start replacement session B ($2-200, pane %2) with the same name.
+	curID, curCreated, curPane = "$2", "200", "%2"
+	bossB, ok, err := Here(c, "%2")
+	if !ok || err != nil {
+		t.Fatalf("Here(B): ok=%v err=%v", ok, err)
+	}
+	if err := bossB.pull(now); err != nil {
+		t.Fatalf("bossB.pull: %v", err)
+	}
+
+	// 3. Paused sender resumes flush on bossA: must NOT flush A's box to B's pane %2.
+	if _, err := bossA.flush(c, control.RealClock); err != nil {
+		t.Fatalf("bossA.flush after restart: %v", err)
+	}
+	if len(pastedTo) != 0 {
+		t.Fatalf("paused sender flushed session A's box to replacement session B: %v", pastedTo)
+	}
+	// Session A's box must not have taken the note into flight.
+	if sA, err := bossA.Box.locked(); err != nil || sA.InFlight != nil || len(sA.Notes) != 1 {
+		t.Fatalf("session A state after skipped flush = notes:%d inflight:%v err:%v", len(sA.Notes), sA.InFlight, err)
+	}
+
+	// 4. Session B delivers its own single copy cleanly.
+	btB, err := takePrinted(bossB.Box)
+	if err != nil || len(btB.Notes) != 1 || !strings.Contains(btB.Notes[0].Text, "Ship?") {
+		t.Fatalf("session B notes = %+v (%v), want 1 copy", btB.Notes, err)
+	}
+	if err := bossB.pull(now); err != nil {
+		t.Fatalf("bossB.pull after print: %v", err)
+	}
+	if havePending(bossB.pendingPath()) {
+		t.Fatal("pending file still present after B delivered its copy")
+	}
+}
+
+// Finding #3 (inbox layer): PlaceIf and AddPendingNoteIf refuse superseded answers under the pending lock,
+// and WithdrawPendingBox always serializes against them on the same pending lock.
+func TestCheckedQueueRefusesSupersededAnswer(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	superseded := func() (bool, error) { return false, nil }
+
+	// Running boss: PlaceIf must refuse and write nothing to pending or inbox.
+	f, err := r.boss.PlaceIf(r.c, control.RealClock, Answer(1, "Ship?", "Yes"), superseded)
+	if !errors.Is(err, ErrSuperseded) || f.Queued {
+		t.Fatalf("PlaceIf(superseded) = (%+v, %v), want Queued=false ErrSuperseded", f, err)
+	}
+	if havePending(r.path) {
+		t.Fatal("PlaceIf wrote pending file despite superseded check")
+	}
+	if s := r.state(); len(s.Notes) != 0 {
+		t.Fatalf("PlaceIf wrote inbox despite superseded check: %+v", s.Notes)
+	}
+
+	// Closed boss: AddPendingNoteIf must refuse and write nothing to pending.
+	if err := AddPendingNoteIf(r.boss.socket, r.boss.Name, Answer(2, "Tag?", "No"), superseded); !errors.Is(err, ErrSuperseded) {
+		t.Fatalf("AddPendingNoteIf(superseded) = %v, want ErrSuperseded", err)
+	}
+	if havePending(r.path) {
+		t.Fatal("AddPendingNoteIf wrote pending file despite superseded check")
+	}
+
+	// Overrule: SendOverruledIf must refuse and write nothing when superseded.
+	queued, err := r.boss.SendOverruledIf(r.c, control.RealClock, AnswerOverruled(1, "Ship?", "Wait", "Yes", todo.DecidedManager), 1, "Ship?", superseded)
+	if !errors.Is(err, ErrSuperseded) || queued {
+		t.Fatalf("SendOverruledIf(superseded) = (%v, %v), want false, ErrSuperseded", queued, err)
+	}
+	if havePending(r.path) || len(r.state().Notes) != 0 {
+		t.Fatal("SendOverruledIf wrote note despite superseded check")
+	}
+}
+
+// Finding #4: After v0.123.0 deletes the pending file while an ordinary board answer is still waiting in a running
+// boss's inbox, WithdrawAnswer removes it from Notes, Held, and InFlight without touching other answers.
+func TestReopenWithdrawsBoardAnswerAfterLegacyDrain(t *testing.T) {
+	for _, where := range []string{"waiting", "held", "in_flight"} {
+		t.Run(where, func(t *testing.T) {
+			r := newSureRig(t, agent.Claude)
+			r.keep(AnswerPage(1, "Ship?", "Yes"))
+			r.keep(AnswerPage(2, "Tag?", "No"))
+
+			// Simulate v0.123.0 previews round deleting the pending file while answers sit in the boss's inbox.
+			r.oldDrain()
+			if havePending(r.path) {
+				t.Fatal("expected oldDrain to delete pending file")
+			}
+
+			switch where {
+			case "held":
+				if bt, err := r.boss.Box.Take(); err != nil || len(bt.Notes) != 2 {
+					t.Fatalf("Take: %+v, %v", bt.Notes, err)
+				}
+			case "in_flight":
+				if bt, _, err := r.boss.Box.TakeForSend(r.now, true); err != nil || len(bt.Notes) != 2 {
+					t.Fatalf("TakeForSend: %+v, %v", bt.Notes, err)
+				}
+			}
+
+			// WithdrawPendingBox sees no pending file; inbox fallback WithdrawAnswer must drop #1 "Ship?" only.
+			_, withdrawn, err := WithdrawPendingBox(r.boss.socket, r.boss.Name, 1, "Ship?")
+			if err != nil || withdrawn {
+				t.Fatalf("WithdrawPendingBox after legacy drain = withdrawn:%v err:%v, want false, nil", withdrawn, err)
+			}
+			if err := r.boss.Box.WithdrawAnswer(1, "Ship?"); err != nil {
+				t.Fatalf("WithdrawAnswer: %v", err)
+			}
+
+			switch where {
+			case "waiting":
+				out := r.hook("Stop")
+				if strings.Contains(out, "Ship?") {
+					t.Fatalf("reopened board answer still printed by hook:\n%s", out)
+				}
+				if !strings.Contains(out, "Tag?") {
+					t.Fatalf("unrelated answer #2 missing from hook:\n%s", out)
+				}
+			case "held":
+				r.kill()
+				out := r.hook("Stop")
+				if strings.Contains(out, "Ship?") {
+					t.Fatalf("reopened board answer survived in Held:\n%s", out)
+				}
+				if !strings.Contains(out, "Tag?") {
+					t.Fatalf("unrelated answer #2 missing after unhold:\n%s", out)
+				}
+			case "in_flight":
+				if expired, err := r.boss.Box.Expire(r.now.Add(flightTimeout), r.now); !expired || err != nil {
+					t.Fatalf("Expire: %v, %v", expired, err)
+				}
+				s := r.state()
+				text := Batch{Notes: s.Notes}.lines()
+				if strings.Contains(text, "Ship?") {
+					t.Fatalf("reopened board answer returned after Expire:\n%s", text)
+				}
+				if !strings.Contains(text, "Tag?") {
+					t.Fatalf("unrelated answer #2 missing after Expire:\n%s", text)
+				}
+			}
+		})
+	}
+}
+
+// Finding #5: While a live hook holds batch A, later batch B must not overtake A via socket, Codex queue,
+// paste, or another hook (even for non-pending notes) until A is printed or restored.
+func TestHeldBatchBlocksTransportTakes(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	r.keep(Answer(1, "Answer A?", "Yes"))
+
+	// Hook takes A and remains alive before printing.
+	btA, err := r.boss.Box.Take()
+	if err != nil || len(btA.Notes) != 1 || btA.id == "" {
+		t.Fatalf("hook Take(A) = %+v, %v", btA, err)
+	}
+	r.must(r.boss.Box.update(func(s *state) error {
+		s.Held.PID = os.Getppid()
+		return nil
+	}))
+
+	// Answer B and a non-pending worker note arrive while A is held.
+	r.keep(Answer(2, "Answer B?", "No"))
+	if _, err := r.boss.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "build broke", Key: "w1-fail"}, r.now); err != nil {
+		t.Fatal(err)
+	}
+
+	// All transport take paths MUST wait while A is held.
+	if bt, paste, err := r.boss.Box.TakeForSend(r.now, true); err != nil || paste || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForSend overtook held batch A: bt=%+v paste=%v err=%v", bt, paste, err)
+	}
+	if q, paste, err := r.boss.Box.TakeForCodex(r.now, true); err != nil || paste || q.Text != "" {
+		t.Fatalf("TakeForCodex overtook held batch A: q=%+v paste=%v err=%v", q, paste, err)
+	}
+	if bt, err := r.boss.Box.TakeForPaste(r.now, true); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForPaste overtook held batch A: bt=%+v err=%v", bt, err)
+	}
+	if bt, err := r.boss.Box.Take(); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("hook Take overtook held batch A: bt=%+v err=%v", bt, err)
+	}
+	if bt, err := r.boss.Box.TakeAwake(); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("hook TakeAwake overtook held batch A: bt=%+v err=%v", bt, err)
+	}
+
+	// Also verify a box holding ONLY a non-pending worker note in Notes still waits while A is held.
+	r2 := newSureRig(t, agent.Claude)
+	r2.keep(Answer(1, "Answer A?", "Yes"))
+	if _, err := r2.boss.Box.Take(); err != nil {
+		t.Fatal(err)
+	}
+	r2.must(r2.boss.Box.update(func(s *state) error {
+		s.Held.PID = os.Getppid()
+		return nil
+	}))
+	if _, err := r2.boss.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "only worker note", Key: "w1-only"}, r2.now); err != nil {
+		t.Fatal(err)
+	}
+	if bt, err := r2.boss.Box.Take(); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("hook Take of non-pending note overtook held batch A: bt=%+v err=%v", bt, err)
+	}
+
+	// Once A is printed (got), transport takes immediately release B.
+	r.must(r.boss.Box.got(btA.id))
+	btB, paste, err := r.boss.Box.TakeForSend(r.now, true)
+	if err != nil || paste || len(btB.Notes) != 2 || !strings.Contains(btB.Notes[0].Text, "Answer B?") {
+		t.Fatalf("TakeForSend after A printed = (%+v, paste=%v, err=%v), want B then worker note", btB, paste, err)
+	}
+
+	// And when A is restored (hook died), A goes back ahead of what arrived since.
+	r2.kill()
+	if back, err := r2.boss.Box.unhold(); !back || err != nil {
+		t.Fatalf("unhold: %v, %v", back, err)
+	}
+	btAB, _, err := r2.boss.Box.TakeForSend(r2.now, true)
+	if err != nil || len(btAB.Notes) != 2 || !strings.Contains(btAB.Notes[0].Text, "Answer A?") {
+		t.Fatalf("TakeForSend after A restored = %+v (%v), want A before worker note", btAB.Notes, err)
 	}
 }

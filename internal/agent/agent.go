@@ -571,13 +571,100 @@ func AgyLastReply(path string) (string, error) {
 // agyTail is how much of an agy transcript's end AgyLastReply reads.
 const agyTail = 1 << 20
 
+// AgyLastModel reads the model of the latest non-synthetic PLANNER_RESPONSE in agy's transcript (path), or "" if unavailable.
+func AgyLastModel(path string) string {
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i] == "" {
+			continue
+		}
+		var step struct {
+			Source string `json:"source"`
+			Type   string `json:"type"`
+			Model  string `json:"model"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &step) == nil && step.Source == "MODEL" && step.Type == "PLANNER_RESPONSE" {
+			if m := validModelName(step.Model); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+// ClaudeLastModel reads the model of the latest non-synthetic assistant entry in Claude's JSONL transcript (path), or "" if unavailable.
+func ClaudeLastModel(path string) string {
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i] == "" {
+			continue
+		}
+		var entry struct {
+			Type    string `json:"type"`
+			Message struct {
+				Model string `json:"model"`
+			} `json:"message"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) == nil && entry.Type == "assistant" {
+			if m := validModelName(entry.Message.Model); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+// validModelName trims raw and skips empty or synthetic placeholder tags (such as Claude's "<synthetic>").
+func validModelName(raw string) string {
+	m := strings.TrimSpace(raw)
+	if m == "" || (strings.HasPrefix(m, "<") && strings.HasSuffix(m, ">")) {
+		return ""
+	}
+	return m
+}
+
+func tailJSONLLines(path string, maxBytes int64) []string {
+	if path == "" {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return nil
+	}
+	from := max(int64(0), info.Size()-maxBytes)
+	at := max(int64(0), from-1)
+	data := make([]byte, info.Size()-at)
+	if _, err := f.ReadAt(data, at); err != nil {
+		return nil
+	}
+	lines := strings.Split(strings.TrimSpace(string(data[from-at:])), "\n")
+	if from > 0 && data[0] != '\n' && len(lines) > 0 {
+		lines = lines[1:]
+	}
+	return lines
+}
+
 // AgyPermission records a working agy pane as waiting on the permission prompt its screen shows (agy fires no
 // hook for one; screen.AgyPermission reads its tool, what it asks to run and its title) and q, that question, unless
 // a hook moved it since: since, prompts and active are the @agent_since, @agent_prompts and @agent_active read with
 // the working state (a tool call's end, once its prompt was approved, only stamps @agent_active). recorded reports the
 // pane now waits on it.
 func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, title string) (q Question, recorded bool, err error) {
-	q = Question{Tool: cmp.Or(tool, "command"), Command: cut(what), Description: cut(title)}
+	fallbackTool := "command"
+	if what == "" {
+		fallbackTool = "dialog"
+	}
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Description: cut(title)}
+	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
+		q.File = cut(what)
+	} else {
+		q.Command = cut(what)
+	}
 	data, err := json.Marshal(q)
 	if err != nil {
 		return q, false, err

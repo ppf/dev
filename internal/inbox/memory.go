@@ -57,7 +57,8 @@ func projectShareAllowed(scope string) (projectDir string, shareMemory bool) {
 		if err != nil {
 			return "", false
 		}
-		return dir, false
+		// Manager on agy is an explicit opt-in (dev boss --agent agy) and manager is reserved in projects.toml.
+		return dir, true
 	}
 	cfgPath, err := config.DefaultPath()
 	if err != nil {

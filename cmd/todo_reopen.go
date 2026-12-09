@@ -66,17 +66,20 @@ type noReopenList struct{ error }
 func (e noReopenList) Unwrap() error { return e.error }
 
 // reopenItem reopens the user's ticked item id of boss name's list, a closed boss's too, while it reads text; a queued
-// settled note of it goes, as does an answer waiting for the boss's next start, and its owner is told.
+// answer or settled note of it goes, as does an answer waiting for the boss's next start, and its owner is told.
 func reopenItem(name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, error) {
+	return reopenItemWith(tmux.New(), name, id, text, via, device, warn)
+}
+
+func reopenItemWith(c *tmux.Client, name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, error) {
 	s, closed, err := listStoreOf(name, false, true, warn)
 	if err != nil {
 		return todo.Item{}, noReopenList{err}
 	}
-	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).Reopen(id, text, time.Now())
+	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).
+		ReopenWith(id, text, time.Now(), handOnReopened(c, warn))
 	if err == nil || errors.As(err, new(todo.StillDone)) {
-		c := tmux.New()
-		withdrawSettled(c, warn, name, id, text)
-		withdrawPending(c, warn, name, id, text)
+		withdrawAnswer(c, warn, name, id, text)
 		// Started meanwhile, it may have the answer already: it is told, not the manager
 		closed = closed && !running(c, name)
 		tellReopened(c, name, closed, id, it, warn)
@@ -84,16 +87,55 @@ func reopenItem(name string, id int, text, via string, device *openbot.Device, w
 	return it, err
 }
 
-// withdrawPending drops the answer to item id, text that waits for boss name's next start, as the user reopened it.
-func withdrawPending(c *tmux.Client, warn io.Writer, name string, id int, text string) {
+func handOnReopened(c *tmux.Client, warn io.Writer) func(todo.Item) {
+	return func(it todo.Item) {
+		if err := revokeHandOn(c, it); err != nil {
+			fmt.Fprintf(warn, "⚠ dev todo: the manager may still hand #%d on: %v\n", it.ID, err)
+		}
+	}
+}
+
+func revokeHandOn(c *tmux.Client, it todo.Item) error {
+	if it.HandOn == nil || it.HandOn.ApprovalID == "" {
+		return nil
+	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	store, err := inbox.OpenHandoffs(socket)
+	if err != nil {
+		return err
+	}
+	return store.RevokeApproval(it.HandOn.ApprovalID)
+}
+
+// withdrawAnswer drops the answer to item id, text from boss name's pending notes and, when not already cleaned there
+// (e.g. after an older dev deleted the pending file in a mixed-version release), from the running boss's inbox.
+func withdrawAnswer(c *tmux.Client, warn io.Writer, name string, id int, text string) {
 	if name == "" || strings.HasPrefix(name, "local_") {
 		return
 	}
+	var goneBox string
+	var withdrawn bool
 	socket, err := inbox.Socket(c)
 	if err == nil {
-		err = inbox.WithdrawPending(socket, name, id, text)
+		goneBox, withdrawn, err = inbox.WithdrawPendingBox(socket, name, id, text)
 	}
 	if err != nil {
 		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, err)
+	}
+	box, ok, berr := inbox.BossBox(c, name)
+	if berr != nil {
+		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, berr)
+		return
+	}
+	if !ok {
+		return
+	}
+	if !withdrawn || goneBox == "" || goneBox != box.Base() {
+		if werr := box.WithdrawAnswer(id, text); werr != nil {
+			fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, werr)
+		}
 	}
 }
