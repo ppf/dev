@@ -56,6 +56,7 @@ func TestTodoAnswerChatHelpAndFlags(t *testing.T) {
 
 type chatTestEnv struct {
 	t                *testing.T
+	mu               sync.Mutex
 	sock             string
 	transcript       string
 	convID           string
@@ -63,6 +64,8 @@ type chatTestEnv struct {
 	managerBossAgent string
 	managerSessID    string
 	managerCreated   string
+	bossDevSessID    string
+	bossDevCreated   string
 	onListSessions   func()
 	client           *tmux.Client
 }
@@ -81,9 +84,16 @@ func newChatTestEnv(t *testing.T) *chatTestEnv {
 		managerAgentCmd: "claude",
 		managerSessID:   "$1",
 		managerCreated:  "1700000000",
+		bossDevSessID:   "$3",
+		bossDevCreated:  "1700000000",
 	}
+	env.client = env.clientWithBossDev("", "")
+	return env
+}
+
+func (env *chatTestEnv) clientWithBossDev(overrideID, overrideCreated string) *tmux.Client {
 	type fakeSess struct {
-		pane, id, name string
+		pane, id, name, created string
 	}
 	formatFields := func(fmtStr string, m map[string]string) string {
 		parts := strings.Split(fmtStr, tmux.Sep)
@@ -97,13 +107,22 @@ func newChatTestEnv(t *testing.T) *chatTestEnv {
 		return tmux.FormatRow(vals...)
 	}
 	sessions := func() []fakeSess {
+		env.mu.Lock()
+		defer env.mu.Unlock()
+		devID, devCreated := env.bossDevSessID, env.bossDevCreated
+		if overrideID != "" {
+			devID = overrideID
+		}
+		if overrideCreated != "" {
+			devCreated = overrideCreated
+		}
 		return []fakeSess{
-			{"%1", env.managerSessID, "manager"},
-			{"%2", "$2", "boss-vitay"},
-			{"%3", "$3", "boss-dev"},
+			{"%1", env.managerSessID, "manager", env.managerCreated},
+			{"%2", "$2", "boss-vitay", "1700000000"},
+			{"%3", devID, "boss-dev", devCreated},
 		}
 	}
-	env.client = tmux.NewFake(func(args []string) (string, error) {
+	return tmux.NewFake(func(args []string) (string, error) {
 		all := sessions()
 		switch args[0] {
 		case "has-session":
@@ -169,11 +188,10 @@ func newChatTestEnv(t *testing.T) *chatTestEnv {
 			}
 			cmdName := "claude"
 			bossAg := ""
-			created := "1700000000"
+			created := sel.created
 			if sel.name == "manager" {
 				cmdName = env.managerAgentCmd
 				bossAg = env.managerBossAgent
-				created = env.managerCreated
 			}
 			switch {
 			case fmtStr == "#{socket_path}":
@@ -204,7 +222,6 @@ func newChatTestEnv(t *testing.T) *chatTestEnv {
 			return "", nil
 		}
 	})
-	return env
 }
 
 func (e *chatTestEnv) writeTranscript(lines ...string) {
@@ -296,8 +313,9 @@ func TestAnswerFromChatEndToEnd(t *testing.T) {
 		t.Fatalf("collision err = %v, want collides across lists", err)
 	}
 
-	// 3. Authenticated /manager page message closes boss-vitay #1 and forwards ONLY the minimal verified quote (no same-clause or follow-up leak).
-	pageText := "vitay #1 ten tekst, wyślij na skrzynkę ORLEN, private same-clause context. Unrelated secret-ops budget details."
+	// 3. Authenticated /manager page message closes boss-vitay #1 and derives ONLY the minimal verified quote
+	// (ignoring bloated caller --chat prefix and never leaking follow-up sentences; same-clause extra text is refused).
+	pageText := "vitay #1 ten tekst, wyślij. Unrelated secret-ops budget details."
 	env.writeTranscript(asstRow, chatUserRow("u-page-1", msgAt, "typed", pageText))
 	dev := inbox.PageDevice{ID: "phone-1", Label: "iPhone", ManagerScope: true}
 	if _, _, err := inbox.BeginUserSendWithDevice(env.sock, "pmsg-1", env.convID, pageText, todo.ViaPage, dev, t0.Add(55*time.Second)); err != nil {
@@ -308,13 +326,13 @@ func TestAnswerFromChatEndToEnd(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	if err := answerFromChat(c, &out, &errBuf, "boss-vitay", idVitay, qVitay, "Ten tekst", "ten tekst, wyślij"); err != nil {
+	if err := answerFromChat(c, &out, &errBuf, "boss-vitay", idVitay, qVitay, "Ten tekst", "vitay #1 ten tekst, wyślij"); err != nil {
 		t.Fatalf("authenticated page chat answer failed: %v (stderr: %s)", err, errBuf.String())
 	}
 	if !strings.Contains(out.String(), "#1 answered (via page)") {
 		t.Fatalf("stdout = %q, want #1 answered (via page)", out.String())
 	}
-	// Verify boss-vitay inbox note contains ONLY "ten tekst, wyślij", NOT private same-clause or follow-up text.
+	// Verify boss-vitay inbox note contains ONLY derived "ten tekst, wyślij", NOT caller prefix or follow-up text.
 	vitayBox, err := inbox.Open(env.sock, "$2-1700000000")
 	if err != nil {
 		t.Fatal(err)
@@ -323,8 +341,8 @@ func TestAnswerFromChatEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bt.Notes) != 1 || !strings.Contains(bt.Notes[0].Text, `via manager (page, "ten tekst, wyślij"): Ten tekst`) || strings.Contains(bt.Notes[0].Text, "private same-clause") || strings.Contains(bt.Notes[0].Text, "secret-ops") {
-		t.Fatalf("boss-vitay note leaked unrelated chat text or missed minimal quote: %+v", bt.Notes)
+	if len(bt.Notes) != 1 || !strings.Contains(bt.Notes[0].Text, `via manager (page, "ten tekst, wyślij"): Ten tekst`) || strings.Contains(bt.Notes[0].Text, "vitay #1") || strings.Contains(bt.Notes[0].Text, "secret-ops") {
+		t.Fatalf("boss-vitay note leaked unrelated chat text or missed derived quote: %+v", bt.Notes)
 	}
 
 	// 4. Replay of the same page text on a brand-new transcript UUID is refused by ClaimPageUserSend.
@@ -822,4 +840,309 @@ func TestAnswerFromChatDeliveryFailureAuditAndRetry(t *testing.T) {
 	if len(hs) != 2 {
 		t.Fatalf("handoffs after ChatDelivery recovery = %+v, want 2 entries", hs)
 	}
+}
+
+// Review-3 Finding 2 regression:
+//  1. A newer page withdrawal already recorded with BeforeOffset > selected row (and no transcript row yet) MUST abort
+//     closure even though it was present before SnapshotCommitOrder ran.
+//  2. A direct transcript append landing AFTER Ready() succeeds (during the list write window) MUST be caught by
+//     AfterCommit under lock and revert the card back to open with zero boss delivery and zero handoff.
+func TestAnswerFromChatWithdrawalEdges(t *testing.T) {
+	t.Run("pre-existing page withdrawal with BeforeOffset after selected row and no transcript row yet", func(t *testing.T) {
+		env := newChatTestEnv(t)
+		c := env.client
+		devStore, err := todo.ForPane(c, "%3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-2 * time.Minute)
+		q := "Merge PR #201?"
+		id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-early", t0.Add(30*time.Second), "typed", "#1 Merge"))
+		st, err := os.Stat(env.transcript)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Record a newer page withdrawal with BeforeOffset = end of transcript (> selected row's offset) and NO transcript row yet!
+		afterOff := st.Size()
+		dev := inbox.PageDevice{ID: "phone-1", Label: "Phone", ManagerScope: true, BeforeOffset: &afterOff}
+		if _, _, err := inbox.BeginUserSendWithDevice(env.sock, "p-withdraw-queued", env.convID, "Scratch that", todo.ViaPage, dev, t0.Add(35*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		var out, errBuf bytes.Buffer
+		err = answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge")
+		if err == nil || !strings.Contains(err.Error(), "newer /manager page message") {
+			t.Fatalf("pre-existing queued page withdrawal err = %v, want newer page message refusal", err)
+		}
+		if still, ok, err := devStore.OpenItem(id, time.Now()); err != nil || !ok || still.Done != 0 {
+			t.Fatalf("card must remain open: ok=%v err=%v", ok, err)
+		}
+	})
+
+	t.Run("transcript append after Ready during list write reverted under lock", func(t *testing.T) {
+		env := newChatTestEnv(t)
+		c := env.client
+		devStore, err := todo.ForPane(c, "%3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-2 * time.Minute)
+		q := "Merge PR #202?"
+		id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-after-ready", t0.Add(30*time.Second), "typed", "#1 Merge"))
+		t.Cleanup(func() { chatAfterReadyHook = nil })
+		chatAfterReadyHook = func() {
+			env.appendTranscript(chatUserRow("u-late-withdraw", t0.Add(35*time.Second), "typed", "Scratch that"))
+		}
+		var out, errBuf bytes.Buffer
+		err = answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge")
+		if err == nil || !strings.Contains(err.Error(), "latest message changed before closing the card") {
+			t.Fatalf("post-Ready transcript append err = %v, want latest message changed refusal", err)
+		}
+		if still, ok, err := devStore.OpenItem(id, time.Now()); err != nil || !ok || still.Done != 0 {
+			t.Fatalf("card must be reverted to open under lock: ok=%v still=%+v err=%v", ok, still, err)
+		}
+		devBox, err := inbox.Open(env.sock, "$3-1700000000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bt, err := devBox.Take(); err != nil || len(bt.Notes) != 0 {
+			t.Fatalf("boss-dev must receive zero notes on reverted close: notes=%+v err=%v", bt.Notes, err)
+		}
+		hstore, err := inbox.OpenHandoffs(env.sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hs, err := hstore.List(); err != nil || len(hs) != 0 {
+			t.Fatalf("handoffs must be empty on reverted close: hs=%+v err=%v", hs, err)
+		}
+	})
+}
+
+// Review-3 Finding 3 regression: if migrating prior manager session GoSpent into message-claims.json fails,
+// carryPriorManager MUST fail closed WITHOUT advancing the manager-session pointer, so once writes recover the
+// migration retries and blocks legacy claims from replaying on both --chat and --go.
+func TestAnswerFromChatFailedLegacyClaimMigrationStaysRetryable(t *testing.T) {
+	env := newChatTestEnv(t)
+	c := env.client
+	devStore, err := todo.ForPane(c, "%3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-2 * time.Minute)
+	q := "Merge PR #203?"
+	id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Establish manager session $1-1700000000 and record a legacy GoSpent claim ONLY in $1's inbox.
+	if _, _, err := inbox.Coordinator(c, "%1"); err != nil {
+		t.Fatal(err)
+	}
+	oldBox, err := inbox.Open(env.sock, "$1-1700000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldBox.ClaimGo(inbox.Go{UUID: "u-legacy-fail"}); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate manager session ($9-1700099999), and break message-claims.json so ImportClaims fails!
+	env.managerSessID = "$9"
+	env.managerCreated = "1700099999"
+	env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-legacy-fail", t0.Add(30*time.Second), "typed", "#1 Merge"))
+
+	stateDir, err := config.StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimsPath := filepath.Join(stateDir, "inbox", "message-claims.json")
+	if err := os.WriteFile(claimsPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sessPtrPath := filepath.Join(stateDir, "inbox", "manager-session-"+config.ServerKey(env.sock)+".session")
+
+	// While ImportClaims fails, both --chat and --go MUST fail closed and NOT advance manager-session pointer!
+	var out, errBuf bytes.Buffer
+	if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err == nil {
+		t.Fatal("answerFromChat succeeded despite failed legacy claim migration")
+	}
+	if _, err := gateHandOn(c, inbox.KindWork, "Merge", "", "boss-dev", "Merge"); err == nil {
+		t.Fatal("gateHandOn succeeded despite failed legacy claim migration")
+	}
+	rawPtr, err := os.ReadFile(sessPtrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(rawPtr)); got != "$1-1700000000" {
+		t.Fatalf("manager-session pointer advanced to %q despite failed claim import, want $1-1700000000", got)
+	}
+
+	// Recover message-claims.json: next call retries migration, imports "u-legacy-fail", advances pointer, and blocks replay!
+	if err := os.Remove(claimsPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err == nil || !strings.Contains(err.Error(), "already used") {
+		t.Fatalf("after recovery --chat err = %v, want already used", err)
+	}
+	if _, err := gateHandOn(c, inbox.KindWork, "Merge", "", "boss-dev", "Merge"); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("after recovery --go err = %v, want used for a send already", err)
+	}
+	if still, ok, err := devStore.OpenItem(id, time.Now()); err != nil || !ok || still.Done != 0 {
+		t.Fatalf("card must remain open after legacy replay refusal: ok=%v err=%v", ok, err)
+	}
+}
+
+// Review-3 Finding 4 regression:
+//  1. Overlapping retries resolving DIFFERENT boss sessions ($3 vs $4) MUST queue at most ONE note across all sessions.
+//  2. When boss delivery succeeds but BOTH handoff writes fail, Item.ChatDelivery.Delivered stays false so a later retry
+//     persists the missing handoff without queuing a duplicate boss note.
+func TestAnswerFromChatCrossSessionDeliveryAndHandoffRecovery(t *testing.T) {
+	t.Run("overlapping retries across different boss sessions queue once total", func(t *testing.T) {
+		env := newChatTestEnv(t)
+		c := env.client
+		devStore, err := todo.ForPane(c, "%3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-2 * time.Minute)
+		q := "Merge PR #204?"
+		id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		orig, _, _ := devStore.OpenItem(id, time.Now())
+		if _, err := devStore.AnswerChat(id, todo.ChatAnswer{
+			Question: q, Answer: "Merge", Quote: "Merge", Channel: inbox.SourceTyped, MsgUUID: "u-cross-sess",
+			Before: t0.Add(30 * time.Second).Unix(), ExpectAdded: orig.Added, ExpectOpts: orig.Options,
+		}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-cross-sess", t0.Add(30*time.Second), "typed", "#1 Merge"))
+
+		// Build a second tmux client on the exact same server/transcript where boss-dev resolves to a DIFFERENT
+		// session ($4-1700000050 vs $3-1700000000), deterministically exercising overlapping retries across boss restarts.
+		c2 := env.clientWithBossDev("$4", "1700000050")
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		start := make(chan struct{})
+		clients := []*tmux.Client{c, c2}
+		for i := range 2 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				var rOut, rErr bytes.Buffer
+				errs[idx] = answerFromChat(clients[idx], &rOut, &rErr, "boss-dev", id, q, "Merge", "Merge")
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil {
+			t.Fatalf("cross-session concurrent retries failed: %v", errs)
+		}
+		box3, err := inbox.Open(env.sock, "$3-1700000000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box4, err := inbox.Open(env.sock, "$4-1700000050")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bt3, err := box3.Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bt4, err := box4.Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total := len(bt3.Notes) + len(bt4.Notes); total != 1 {
+			t.Fatalf("total notes across $3 (%d) and $4 (%d) = %d, want exactly 1", len(bt3.Notes), len(bt4.Notes), total)
+		}
+	})
+
+	t.Run("delivery succeeds while both handoff writes fail; retry recovers handoff without duplicate note", func(t *testing.T) {
+		env := newChatTestEnv(t)
+		c := env.client
+		devStore, err := todo.ForPane(c, "%3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-2 * time.Minute)
+		q := "Merge PR #205?"
+		id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-handoff-fail", t0.Add(30*time.Second), "typed", "#1 Merge"))
+
+		// Corrupt handoffs JSON so BOTH EnsureChatAnswer calls fail while boss-dev delivery succeeds!
+		stateDir, err := config.StateDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		handoffsPath := filepath.Join(stateDir, "handoffs", config.ServerKey(env.sock)+".json")
+		if err := os.MkdirAll(filepath.Dir(handoffsPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Keep a valid empty file first so HasSpentMessage passes, then corrupt it right before handoff writes via chatAfterReadyHook!
+		if err := os.WriteFile(handoffsPath, []byte("[]"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { chatAfterReadyHook = nil })
+		chatAfterReadyHook = func() {
+			_ = os.WriteFile(handoffsPath, []byte("{"), 0o600)
+		}
+		var out, errBuf bytes.Buffer
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
+			t.Fatalf("initial answerFromChat err = %v", err)
+		}
+		chatAfterReadyHook = nil
+
+		// Boss-dev received the note once, AND ChatDelivery.Delivered MUST stay false because handoffs failed!
+		devBox, err := inbox.Open(env.sock, "$3-1700000000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		bt, err := devBox.Take()
+		if err != nil || len(bt.Notes) != 1 {
+			t.Fatalf("boss-dev initial notes = (%+v, %v), want 1 note", bt.Notes, err)
+		}
+		was, ok, err := devStore.AnsweredItem(id, q, time.Now())
+		if err != nil || !ok || was.ChatDelivery == nil || was.ChatDelivery.Delivered {
+			t.Fatalf("ChatDelivery must remain Delivered=false after handoff failure: was=%+v ok=%v err=%v", was, ok, err)
+		}
+
+		// Fix handoffs storage and retry: missing handoff MUST be written, Delivered becomes true, ZERO duplicate note!
+		if err := os.Remove(handoffsPath); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		errBuf.Reset()
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
+			t.Fatalf("retry for missing handoff failed: %v", err)
+		}
+		hstore, err := inbox.OpenHandoffs(env.sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hs, err := hstore.List()
+		if err != nil || len(hs) != 1 || hs[0].Kind != inbox.ChatAnswer || hs[0].Pending {
+			t.Fatalf("recovered handoffs = (%+v, %v), want 1 finalized ChatAnswer", hs, err)
+		}
+		wasAfter, ok, err := devStore.AnsweredItem(id, q, time.Now())
+		if err != nil || !ok || wasAfter.ChatDelivery == nil || !wasAfter.ChatDelivery.Delivered {
+			t.Fatalf("ChatDelivery must be Delivered=true after handoff recovery: was=%+v ok=%v err=%v", wasAfter, ok, err)
+		}
+		// Boss-dev (even after session change to $4!) must NOT receive a duplicate second note!
+		if bt2, err := devBox.Take(); err != nil || len(bt2.Notes) != 0 {
+			t.Fatalf("boss-dev received duplicate note on handoff recovery: notes=%+v err=%v", bt2.Notes, err)
+		}
+	})
 }

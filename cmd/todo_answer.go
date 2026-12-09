@@ -304,6 +304,10 @@ func readClaudeManagerPane(c *tmux.Client, pane, flag string) (transcript, convI
 	return transcript, convID, nil
 }
 
+// chatAfterReadyHook is a test-only hook invoked right after Ready() succeeds before AnswerChat writes to disk,
+// allowing deterministic tests of concurrent transcript appends during the write window.
+var chatAfterReadyHook func()
+
 // answerFromChat closes open ask id on boss name's list from the user's latest provenance-verified message in manager
 // chat (--via manager --chat '<quoted words>'), enforcing every #736 guard, commit-boundary revalidation, durable
 // cross-restart claims, page submission timestamp bounds, and retryable handoff delivery.
@@ -320,6 +324,16 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if todo.BotOn(name) {
 		return todo.ErrBotAsk
 	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	// Snapshot user-sends and manager prompt count BEFORE reading the transcript so any page withdrawal or terminal
+	// prompt recorded during or after the transcript read is caught before committing card closure.
+	commitSnap, err := inbox.SnapshotCommitOrder(socket, convID, manager.Box)
+	if err != nil {
+		return err
+	}
 
 	msg, err := inbox.LatestChatAnswer(transcript, quoted)
 	if err != nil {
@@ -330,14 +344,6 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if errors.Is(err, inbox.ErrNotBoss) {
 		return fmt.Errorf("%w: --chat closes only an open ask on a boss's list, never a permission prompt or dialog", err)
 	}
-	if err != nil {
-		return err
-	}
-	socket, err := inbox.Socket(c)
-	if err != nil {
-		return err
-	}
-	commitSnap, err := inbox.SnapshotCommitOrder(socket, convID, manager.Box)
 	if err != nil {
 		return err
 	}
@@ -354,7 +360,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if !ok {
 		// Recoverable, idempotent retry when an earlier attempt closed the card (persisted in Item.ChatDelivery or a
 		// Pending handoff record) and boss delivery or handoff persistence failed, without spending another message.
-		if was, found, aerr := a.store.AnsweredItem(id, question, now); aerr == nil && found && was.Via == todo.ViaManager && was.ViaChannel != "" && name != inbox.Manager {
+		if was, found, aerr := a.store.AnsweredItem(id, question, now); aerr == nil && found && was.Via == todo.ViaManager && was.ViaChannel != "" {
 			wantAns, pickErr := todo.Pick(was.Options, answerArg)
 			expectedLine := fmt.Sprintf("#%d %s: %s", was.ID, inbox.FirstLine(was.Text), was.Answer)
 			if pickErr == nil && wantAns == was.Answer {
@@ -368,15 +374,23 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 					retryQuote, retrySource, retryPageID = pendingH.Go, pendingH.Source, pendingH.PageMsgID
 				}
 				if recoverable {
-					deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", msg.UUID, name, was.ID)
-					a.item = was
-					note := inbox.AnswerChatDelivery(was.ID, was.Text, was.Answer, retryQuote, retrySource, deliveryID)
-					fate, sendErr := a.send(c, note)
-					switch {
-					case !fate.Queued:
-						return sendErr
-					case sendErr != nil:
-						fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
+					var receipt string
+					if name == inbox.Manager {
+						receipt = "closed on " + name + "'s list"
+					} else {
+						deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", msg.UUID, name, was.ID)
+						a.item = was
+						note := inbox.AnswerChatDelivery(was.ID, was.Text, was.Answer, retryQuote, retrySource, deliveryID)
+						fate, _, sendErr := inbox.DeliverOnce(socket, name, deliveryID, func() (inbox.Fate, error) {
+							return a.send(c, note)
+						})
+						switch {
+						case !fate.Queued:
+							return sendErr
+						case sendErr != nil:
+							fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
+						}
+						receipt = fate.Receipt("received by "+name, name)
 					}
 					if _, herr := hstore.EnsureChatAnswer(inbox.Handoff{
 						Kind:      inbox.ChatAnswer,
@@ -389,11 +403,10 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 						PageMsgID: retryPageID,
 					}, true); herr != nil {
 						fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
-					}
-					if merr := a.store.MarkChatDelivered(was.ID, was.Text, msg.UUID, now); merr != nil {
+					} else if merr := a.store.MarkChatDelivered(was.ID, was.Text, msg.UUID, now); merr != nil {
 						fmt.Fprintf(stderr, "⚠ dev todo: #%d delivery mark not updated: %v\n", id, merr)
 					}
-					fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, retrySource, fate.Receipt("received by "+name, name))
+					fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, retrySource, receipt)
 					return nil
 				}
 			}
@@ -541,11 +554,13 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	}
 
 	// Serialize card closure against concurrent /manager page submissions and terminal UserPromptSubmit hooks
-	// (strict lock order: user-sends -> manager.Box -> todo store), revalidating latest input right before commit.
+	// (strict lock order: user-sends -> manager.Box -> todo store), revalidating latest input both immediately before
+	// and immediately after the list write while still holding all locks.
 	var it todo.Item
 	a.store = a.store.WithJournalActor("user", todo.ViaManager)
-	commitErr := inbox.WithCommitOrder(socket, convID, manager.Box, commitSnap, func(verifyNoNewerInput func() error) error {
-		ready := func() error {
+	bounds := inbox.CommitBounds{Offset: msg.Offset, MsgAt: msg.At, ClaimedPageMsgID: pageMsgID}
+	commitErr := inbox.WithCommitOrder(socket, convID, manager.Box, commitSnap, bounds, func(verifyNoNewerInput func() error) error {
+		checkLatest := func() error {
 			if err := verifyNoNewerInput(); err != nil {
 				return err
 			}
@@ -565,6 +580,15 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			}
 			return nil
 		}
+		ready := func() error {
+			if err := checkLatest(); err != nil {
+				return err
+			}
+			if chatAfterReadyHook != nil {
+				chatAfterReadyHook()
+			}
+			return nil
+		}
 		var aerr error
 		it, aerr = a.store.AnswerChat(id, todo.ChatAnswer{
 			Question:    question,
@@ -578,6 +602,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			ExpectOpts:  slices.Clone(orig.Options),
 			HandOn:      handOnAsk,
 			Ready:       ready,
+			AfterCommit: checkLatest,
 		}, now)
 		return aerr
 	})
@@ -609,11 +634,18 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 
 	var receipt string
 	if name == inbox.Manager {
+		if herr == nil {
+			if merr := a.store.MarkChatDelivered(it.ID, it.Text, baseUUID, now); merr != nil {
+				fmt.Fprintf(stderr, "⚠ dev todo: #%d delivery mark not updated: %v\n", id, merr)
+			}
+		}
 		receipt = "closed on " + name + "'s list"
 	} else {
 		deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", baseUUID, name, it.ID)
 		note := inbox.AnswerChatDelivery(it.ID, it.Text, it.Answer, verifiedQuote, msg.Source, deliveryID)
-		fate, sendErr := a.send(c, note)
+		fate, _, sendErr := inbox.DeliverOnce(socket, name, deliveryID, func() (inbox.Fate, error) {
+			return a.send(c, note)
+		})
 		switch {
 		case !fate.Queued:
 			if a.pane == "" && herr == nil {
@@ -623,10 +655,11 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		case sendErr != nil:
 			fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
 		}
+		// Only mark the card delivered once the handoff record is durably finalized; if handoff persistence fails,
+		// ChatDelivery.Delivered stays false so a retry can recover the missing handoff without duplicating boss delivery.
 		if _, serr := hstore.EnsureChatAnswer(hEntry, true); serr != nil {
 			fmt.Fprintf(stderr, "⚠ dev todo: #%d handoff still marked pending: %v\n", id, serr)
-		}
-		if merr := a.store.MarkChatDelivered(it.ID, it.Text, baseUUID, now); merr != nil {
+		} else if merr := a.store.MarkChatDelivered(it.ID, it.Text, baseUUID, now); merr != nil {
 			fmt.Fprintf(stderr, "⚠ dev todo: #%d delivery mark not updated: %v\n", id, merr)
 		}
 		receipt = fate.Receipt("received by "+name, name)

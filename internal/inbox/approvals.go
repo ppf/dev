@@ -400,16 +400,25 @@ func carryPriorManager(socket, current string) error {
 		if err != nil {
 			return err
 		}
+		// Migrate pre-upgrade session-scoped GoSpent claims into the durable cross-restart store BEFORE moving notes or
+		// advancing the manager-session pointer: if claim import fails, stay fail-closed and retryable so legacy claims
+		// held only in the old inbox can never be replayed once writes recover.
+		spent, err := prevBox.GoSpentCopy()
+		if err != nil {
+			return fmt.Errorf("reading prior manager claims from %s: %w", prev, err)
+		}
+		if len(spent) > 0 {
+			claims, err := OpenMessageClaims()
+			if err != nil {
+				return fmt.Errorf("opening durable message claims: %w", err)
+			}
+			if err := claims.ImportClaims(spent); err != nil {
+				return fmt.Errorf("importing prior manager claims from %s: %w", prev, err)
+			}
+		}
 		origNotes, origInFlight, err := prevBox.takeUndelivered()
 		if err != nil {
 			return err
-		}
-		// Migrate pre-upgrade session-scoped GoSpent claims into the durable cross-restart store so resumed
-		// conversations cannot replay messages spent before manager session recreation.
-		if spent, serr := prevBox.GoSpentCopy(); serr == nil && len(spent) > 0 {
-			if claims, cerr := OpenMessageClaims(); cerr == nil {
-				_ = claims.ImportClaims(spent)
-			}
 		}
 		if carried := combinedUndelivered(origInFlight, origNotes); len(carried) > 0 {
 			if _, err := addPendingNotes(socket, Manager, carried, true, prev); err != nil {
@@ -422,6 +431,70 @@ func carryPriorManager(socket, current string) error {
 		return err
 	}
 	return os.Rename(tmp, p)
+}
+
+// DeliverOnce serializes and deduplicates delivery of deliveryID to boss across all boss sessions (running, restarted,
+// or closed/pending) on socket. If deliveryID was already delivered, send is skipped and (Fate{Queued: true}, true, nil)
+// is returned. Otherwise send runs under the boss-wide delivery lock and deliveryID is persisted before unlocking once
+// fate.Queued is true.
+func DeliverOnce(socket, boss, deliveryID string, send func() (Fate, error)) (fate Fate, already bool, err error) {
+	if strings.TrimSpace(deliveryID) == "" {
+		fate, err = send()
+		return fate, false, err
+	}
+	p, err := deliveriesPath(socket, boss)
+	if err != nil {
+		return Fate{}, false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return Fate{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readDeliveries(p)
+	if err != nil {
+		return Fate{}, false, err
+	}
+	if slices.Contains(all, deliveryID) {
+		return Fate{Queued: true}, true, nil
+	}
+	fate, err = send()
+	if !fate.Queued {
+		return fate, false, err
+	}
+	all = append(all, deliveryID)
+	if len(all) > maxBossDeliveries {
+		all = all[len(all)-maxBossDeliveries:]
+	}
+	if werr := writeJSON(p, all); werr != nil {
+		return fate, false, errors.Join(err, fmt.Errorf("recording delivery %s: %w", deliveryID, werr))
+	}
+	return fate, false, err
+}
+
+const maxBossDeliveries = 2000
+
+func deliveriesPath(socket, boss string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "deliveries-"+todo.SessionKey(boss)+"-"+config.ServerKey(socket)+".json"), nil
+}
+
+func readDeliveries(path string) ([]string, error) {
+	var all []string
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) || len(data) == 0 {
+		return all, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, fmt.Errorf("deliveries %s: %w", path, err)
+	}
+	return all, nil
 }
 
 // pendingMark comes before the time in a pending note's key; an older dev's has none.

@@ -1570,6 +1570,7 @@ type ChatAnswer struct {
 	ExpectOpts  []string        // snapshot of Item.Options read when options were matched
 	HandOn      func(Item) bool // rejects hand-on cards even without Item.HandOn
 	Ready       func() error    // optional commit-boundary check run under the list lock right before ticking
+	AfterCommit func() error    // optional post-write check run under the list lock right after writing (reverts on error)
 }
 
 // ChatEligibleType reports whether an ask's --type affirmatively permits closing from manager chat.
@@ -1633,76 +1634,83 @@ func (s Store) AnsweredItem(id int, question string, now time.Time) (Item, bool,
 // OpenBot exclusion, hand-on/clear-offer/permission/type exclusions, and recording ViaChannel on the card and tally log.
 func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 	var it Item
-	var storageErr error
-	err := s.update(now, refusing(func(f *file) error {
-		if err := s.keepManagerOut(f); err != nil {
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
 			return err
 		}
+		if err := s.refuseMoved(f); err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		origFile := f
+		origFile.Items = slices.Clone(f.Items)
+		if err := s.keepManagerOut(&f); err != nil {
+			return Refused{err}
+		}
 		if in.Question == "" {
-			return errors.New("--chat needs --question with the item's text")
+			return Refused{errors.New("--chat needs --question with the item's text")}
 		}
 		if in.Before <= 0 {
-			return errors.New("--chat needs a verified message timestamp")
+			return Refused{errors.New("--chat needs a verified message timestamp")}
 		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && (it.Done == 0 || it.Answer != "") })
 		if i < 0 {
-			was, err := s.answeredItem(f, id, in.Question, now)
+			was, err := s.answeredItem(&f, id, in.Question, now)
 			switch {
 			case err != nil:
-				storageErr = err
 				return err
 			case was == nil:
-				return fmt.Errorf("no open item %d", id)
+				return Refused{fmt.Errorf("no open item %d", id)}
 			}
-			return answeredAlready(*was, in.Answer, in.Before)
+			return Refused{answeredAlready(*was, in.Answer, in.Before)}
 		}
 		p := &f.Items[i]
 		switch {
 		case p.Text != in.Question:
-			was, err := s.answeredItem(f, id, in.Question, now)
+			was, err := s.answeredItem(&f, id, in.Question, now)
 			switch {
 			case err != nil:
-				storageErr = err
 				return err
 			case was != nil:
-				return answeredAlready(*was, in.Answer, in.Before)
+				return Refused{answeredAlready(*was, in.Answer, in.Before)}
 			}
-			return fmt.Errorf("item %d changed since it was opened: it reads %q now, not %q: the card stays open", id, p.Text, in.Question)
+			return Refused{fmt.Errorf("item %d changed since it was opened: it reads %q now, not %q: the card stays open", id, p.Text, in.Question)}
 		case p.Done != 0:
-			return answeredAlready(*p, in.Answer, in.Before)
+			return Refused{answeredAlready(*p, in.Answer, in.Before)}
 		case !Own(p.On, p.Session, s.boss):
-			return fmt.Errorf("item %d is on %s, not the user's to answer", id, p.On)
+			return Refused{fmt.Errorf("item %d is on %s, not the user's to answer", id, p.On)}
 		case len(p.Options) == 0:
-			return fmt.Errorf("item %d is no question (dev todo ask): tick it with dev todo done", id)
+			return Refused{fmt.Errorf("item %d is no question (dev todo ask): tick it with dev todo done", id)}
 		case p.Added == 0:
-			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
+			return Refused{fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)}
 		case p.Added >= in.Before || (p.Asked != 0 && p.Asked >= in.Before):
-			return fmt.Errorf("item %d was opened or edited at or after the user's message: the card stays open", id)
+			return Refused{fmt.Errorf("item %d was opened or edited at or after the user's message: the card stays open", id)}
 		case in.ExpectAdded != 0 && p.Added != in.ExpectAdded:
-			return fmt.Errorf("item %d changed since it was read: the card stays open", id)
+			return Refused{fmt.Errorf("item %d changed since it was read: the card stays open", id)}
 		case in.ExpectOpts != nil && !slices.Equal(p.Options, in.ExpectOpts):
-			return fmt.Errorf("item %d's options changed since it was read: the card stays open", id)
+			return Refused{fmt.Errorf("item %d's options changed since it was read: the card stays open", id)}
 		case p.HandOn != nil || (in.HandOn != nil && in.HandOn(*p)):
-			return ErrHandOnRelay
+			return Refused{ErrHandOnRelay}
 		case p.ClearOffer:
-			return fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)
+			return Refused{fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)}
 		case p.Type == "":
-			return fmt.Errorf("item %d has no decision --type (unclassified cards stay on their card): the card stays open", id)
+			return Refused{fmt.Errorf("item %d has no decision --type (unclassified cards stay on their card): the card stays open", id)}
 		case !ChatEligibleType(p.Type):
-			return fmt.Errorf("item %d (%s) cannot be closed from chat: the card stays open", id, p.Type)
+			return Refused{fmt.Errorf("item %d (%s) cannot be closed from chat: the card stays open", id, p.Type)}
 		case strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Text)), "permission:"):
-			return fmt.Errorf("item %d is a permission prompt: the card stays open", id)
+			return Refused{fmt.Errorf("item %d is a permission prompt: the card stays open", id)}
 		}
 		if err := p.droppedPick(in.Answer); err != nil {
-			return err
+			return Refused{err}
 		}
 		answer, err := Pick(p.Options, in.Answer)
 		if err != nil {
-			return err
+			return Refused{err}
 		}
 		if in.Ready != nil {
 			if err := in.Ready(); err != nil {
-				return err
+				return Refused{err}
 			}
 		}
 		p.tick(now.Unix(), DoneByYou)
@@ -1713,17 +1721,34 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 				Quote:     in.Quote,
 				Channel:   in.Channel,
 				PageMsgID: in.PageMsgID,
-				Delivered: s.boss == ViaManager,
+				Delivered: false,
 			}
 		}
 		f.answerQuote = in.Quote
 		f.note(s, *p, TallyAnswered, "", now)
 		it = *p
+		if s.trial {
+			return nil
+		}
+		f.Updated = now.Unix()
+		f.journalTime = now
+		if err := s.write(f); err != nil {
+			return err
+		}
+		if in.AfterCommit != nil {
+			if aerr := in.AfterCommit(); aerr != nil {
+				// Revert while still holding the exclusive list lock so no reader observes the card closed.
+				origFile.events = nil
+				origFile.dropped = nil
+				origFile.journalTime = now
+				if rerr := s.write(origFile); rerr != nil {
+					return errors.Join(aerr, fmt.Errorf("reverting card #%d after concurrent input: %w", id, rerr))
+				}
+				return Refused{aerr}
+			}
+		}
 		return nil
-	}))
-	if storageErr != nil {
-		return it, storageErr
-	}
+	})
 	return it, err
 }
 

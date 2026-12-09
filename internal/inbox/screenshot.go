@@ -51,7 +51,7 @@ func LatestScreenshot(path, socket, conversation string) (Go, []Picture, error) 
 	if len(pics) == 0 || markers != 0 && markers != len(pics) {
 		return refuse("the latest message must contain real image blocks matching its image markers")
 	}
-	if web, err := sentPicture(socket, conversation); err != nil {
+	if web, err := sentPictureAt(socket, conversation, last.at(), last.offset); err != nil {
 		return Go{}, nil, err
 	} else if web {
 		return Go{}, nil, errors.New("--screenshot: a picture came from the /manager web composer in this conversation, and dev can't tell this one from it: ask with a --hand-on approval card and use --approval <id>")

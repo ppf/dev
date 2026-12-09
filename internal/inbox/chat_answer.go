@@ -358,10 +358,14 @@ var (
 		"wstrzymaj": true, "anuluj": true, "zostaw": true,
 	}
 
-	explicitSendRe     = regexp.MustCompile(`(?i)(^|[^\pL])(send|wyślij|wyslij|wyślijcie|wyslijcie)([^\pL]|$)`)
-	thirdPartySendRe   = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:will|shall|might|may|can|could|should|would|going to|to)\s+send(?:[^\pL]|$)|(?:^|[^\pL])(?:kto|on|ona|oni|one)\s+(?:wyśle|wysle|wyślą|wysla)(?:[^\pL]|$)`)
-	optionSelectLeadRe = regexp.MustCompile(`(?i)^(?:(?:tak|ok|okay|okej|yes|sure)\s*[,:]\s*)?(?:(?:wybieram|wybierz|biorę|biore|weź|wez|zrób|zrob|użyj|uzyj|poproszę|poprosze|daj|pick|choose|take|use|select|go with|opcja|option|odpowiedź|odpowiedz|answer)\s*:?\s*)?`)
-	customDirectiveRe  = regexp.MustCompile(`(?i)^(?:wpisać|wpisac|wpisz|użyj|uzyj|użyć|uzyc|zmień|zmien|zmienić|zmienic|dodaj|dodać|dodac|usuń|usun|usunąć|usunac|zostaw|zostawić|zostawic|zrób|zrob|zrobić|zrobic|wyślij|wyslij|wysłać|wyslac|napisz|napisać|napisac|popraw|poprawić|poprawic|przesuń|przesun|przenieś|przenies|utwórz|utworz|zamknij|otwórz|otworz|uruchom|wybierz|pomiń|pomin|anuluj|zastosuj|odpowiedź\s*:|odpowiedz\s*:|use|write|add|change|update|keep|move|send|fix|run|make|set|put|skip|close|open|create|apply|pick|choose|take|switch|replace|remove|rename|reply|draft|answer\s*:)(?:[^\pL]|$)`)
+	imperativeLeadRe       = regexp.MustCompile(`(?i)^(?:(?:and|i|tak|ok|okay|yes|sure|please|proszę|prosze|go\s+ahead\s+and)\s+)*`)
+	imperativeSendVerbRe   = regexp.MustCompile(`(?i)^(send|wyślij|wyslij|wyślijcie|wyslijcie)(?:$|[^\pL])`)
+	thirdPartySendRe       = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:will|shall|might|may|can|could|should|would|going to|to)\s+send(?:[^\pL]|$)|(?:^|[^\pL])(?:kto|on|ona|oni|one)\s+(?:wyśle|wysle|wyślą|wysla)(?:[^\pL]|$)`)
+	optionSelectLeadRe     = regexp.MustCompile(`(?i)^(?:(?:tak|ok|okay|okej|yes|sure)\s*[,:]\s*)?(?:(?:wybieram|wybierz|biorę|biore|weź|wez|zrób|zrob|użyj|uzyj|poproszę|poprosze|daj|pick|choose|take|use|select|go with|opcja|option|odpowiedź|odpowiedz|answer)\s*:?\s*)?`)
+	optionPoliteTailRe     = regexp.MustCompile(`(?i)^(?:(?:please|proszę|prosze|teraz|now|od\s+razu|right\s+now|right\s+away|asap|thanks|dzięki|dzieki|dziękuję|dziekuje)(?:\s*[,!.]?\s*|$))+$`)
+	peopleSendSimpleRestRe = regexp.MustCompile(`(?i)^(?:(?:it|to|go|ją|ja|je)(?:\s+|$))?(?:(?:teraz|now|od\s+razu|right\s+now|right\s+away|asap|please|proszę|prosze|thanks|dzięki|dzieki|dziękuję|dziekuje)(?:\s*[,!.]?\s*|$))*$`)
+	optionModifierPrefixRe = regexp.MustCompile(`(?i)^(?:with|using|only|instead|then|and|z|ze|przez|tylko|i)(?:$|[^\pL])`)
+	customDirectiveRe      = regexp.MustCompile(`(?i)^(?:wpisać|wpisac|wpisz|użyj|uzyj|użyć|uzyc|zmień|zmien|zmienić|zmienic|dodaj|dodać|dodac|usuń|usun|usunąć|usunac|zostaw|zostawić|zostawic|zrób|zrob|zrobić|zrobic|wyślij|wyslij|wysłać|wyslac|napisz|napisać|napisac|popraw|poprawić|poprawic|przesuń|przesun|przenieś|przenies|utwórz|utworz|zamknij|otwórz|otworz|uruchom|wybierz|pomiń|pomin|anuluj|zastosuj|odpowiedź\s*:|odpowiedz\s*:|use|write|add|change|update|keep|move|send|fix|run|make|set|put|skip|close|open|create|apply|pick|choose|take|switch|replace|remove|rename|reply|draft|answer\s*:)(?:[^\pL]|$)`)
 
 	genericAcks = map[string]bool{
 		"tak": true, "ok": true, "okej": true, "okey": true, "dobrze": true, "jasne": true,
@@ -525,11 +529,30 @@ func VerifyChatAnswer(in ChatVerifyInput) (resolved, verifiedQuote string, err e
 		if err := checkWithdrawalsAndNegation(sanitized, clauses, dirClause, matchSpan, true); err != nil {
 			return "", "", err
 		}
-		// Require the option to stand as the answer at the start of dirBody (allowing only an explicit selection opener,
-		// never an incidental mention like "#5 discuss Merge with Bob").
-		afterLead := strings.TrimSpace(optionSelectLeadRe.ReplaceAllString(strings.TrimSpace(dirBody), ""))
-		if !startsWithWholePhrase(fold(afterLead), matchSpan) {
+		// Require the option to stand as an unambiguous selection (not a prefix of commentary like
+		// "#5 Merge is a bad idea"), and derive verifiedQuote strictly from that matched selection span
+		// rather than trusting caller-selected text in --chat.
+		afterLead := strings.TrimSpace(strings.TrimRight(optionSelectLeadRe.ReplaceAllString(strings.TrimSpace(dirBody), ""), ".!"))
+		matchedSpan, rawTail, ok := splitMatchedPrefix(afterLead, matchSpan)
+		if !ok {
 			return "", "", fmt.Errorf("--chat: option %q is mentioned in context, not selected as the answer to #%d%s", wantLabel, in.CardID, chatStaysOpen)
+		}
+		cleanTail := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(rawTail), ",:"))
+		foldedTail := fold(cleanTail)
+		derivedQuote := todo.Clean(matchedSpan)
+		if foldedTail != "" {
+			switch {
+			case optionPoliteTailRe.MatchString(foldedTail):
+				// Pure politeness/immediacy suffix: keep derivedQuote strictly to the option span.
+			case in.CardType == "people":
+				sendVerb, ok := matchPeopleSendTail(cleanTail, todo.Split(in.Options[optIdx]).Detail)
+				if !ok {
+					return "", "", fmt.Errorf("--chat: option %q is followed by %q, not an unambiguous selection or imperative send for #%d%s", wantLabel, cleanTail, in.CardID, chatStaysOpen)
+				}
+				derivedQuote = todo.Clean(matchedSpan) + ", " + sendVerb
+			default:
+				return "", "", fmt.Errorf("--chat: option %q is followed by extra text %q, not an unambiguous selection for #%d%s", wantLabel, cleanTail, in.CardID, chatStaysOpen)
+			}
 		}
 		if !holds(foldedQuoted, matchSpan) && !holds(matchSpan, foldedQuoted) {
 			return "", "", fmt.Errorf("--chat: quoted words %q do not match option %q%s", in.Quoted, wantLabel, chatStaysOpen)
@@ -538,7 +561,7 @@ func VerifyChatAnswer(in ChatVerifyInput) (resolved, verifiedQuote string, err e
 		if err != nil {
 			return "", "", err
 		}
-		verifiedQuote = todo.Clean(in.Quoted)
+		verifiedQuote = derivedQuote
 	} else {
 		fa := fold(ans)
 		if !hasLetter(fa) {
@@ -556,9 +579,21 @@ func VerifyChatAnswer(in ChatVerifyInput) (resolved, verifiedQuote string, err e
 		if len(allMatchedIdx) == 1 && !holds(fa, allMatchedPhrases[0]) {
 			return "", "", fmt.Errorf("--chat: the user named option %q, not custom answer %q%s", todo.Split(in.Options[allMatchedIdx[0]]).Label, ans, chatStaysOpen)
 		}
-		// Require affirmative directive intent: either starts with a directive verb/opener or modifies a matched option.
-		hasOptionPrefix := len(dirMatchedIdx) == 1 && startsWithWholePhrase(fa, dirMatchedPhrases[0])
-		if !customDirectiveRe.MatchString(fa) && !hasOptionPrefix {
+		// Require affirmative directive intent: either starts with a directive verb/opener or explicitly modifies a
+		// matched option via a modifier connector (rejecting evaluative statements like "#5 Merge is a bad idea").
+		hasOptionModifier := false
+		if len(dirMatchedIdx) == 1 {
+			if _, tail, ok := splitMatchedPrefix(strings.TrimRight(strings.TrimSpace(dirBody), ".!"), dirMatchedPhrases[0]); ok {
+				trimmedTail := strings.TrimSpace(tail)
+				if strings.HasPrefix(trimmedTail, ",") || strings.HasPrefix(trimmedTail, ":") {
+					modRest := strings.TrimSpace(strings.TrimLeft(trimmedTail, ",:"))
+					hasOptionModifier = customDirectiveRe.MatchString(fold(modRest)) || optionModifierPrefixRe.MatchString(fold(modRest))
+				} else {
+					hasOptionModifier = optionModifierPrefixRe.MatchString(fold(trimmedTail))
+				}
+			}
+		}
+		if !customDirectiveRe.MatchString(fa) && !hasOptionModifier {
 			return "", "", fmt.Errorf("--chat: custom answer %q lacks explicit answer/directive intent for card #%d%s", ans, in.CardID, chatStaysOpen)
 		}
 		if !holds(foldedQuoted, fa) {
@@ -566,13 +601,13 @@ func VerifyChatAnswer(in ChatVerifyInput) (resolved, verifiedQuote string, err e
 		}
 		resolved = ans
 		matchSpan = fa
-		verifiedQuote = resolved
+		verifiedQuote = todo.Clean(strings.TrimRight(strings.TrimSpace(dirBody), ".!"))
 	}
 
-	// On a people card, explicit imperative send authorization MUST be present in the verified answer/quote itself
-	// (never merely mentioned elsewhere in the clause like "Bob will send the spreadsheet").
+	// On a people card, explicit imperative send authorization MUST appear in imperative position inside the derived
+	// verified span itself (rejecting non-imperative options like "We send weekly" and third-party/modal mentions).
 	if in.CardType == "people" {
-		if !explicitSendRe.MatchString(foldedQuoted) || thirdPartySendRe.MatchString(foldedQuoted) || thirdPartySendRe.MatchString(foldedBody) {
+		if !hasImperativeSend(verifiedQuote) || thirdPartySendRe.MatchString(fold(verifiedQuote)) || thirdPartySendRe.MatchString(foldedBody) {
 			return "", "", fmt.Errorf("--chat: card #%d sends to people and requires explicit imperative \"send\" or \"wyślij\" in the verified answer%s", in.CardID, chatStaysOpen)
 		}
 	}
@@ -581,6 +616,86 @@ func VerifyChatAnswer(in ChatVerifyInput) (resolved, verifiedQuote string, err e
 		return "", "", err
 	}
 	return resolved, verifiedQuote, nil
+}
+
+// splitMatchedPrefix matches foldedPhrase as a whole-word prefix at the start of raw, returning the exact original
+// slice from raw and the remaining tail.
+func splitMatchedPrefix(raw, foldedPhrase string) (matched, tail string, ok bool) {
+	s := strings.TrimLeft(raw, " \t\n\r\"'„”“")
+	fields := strings.Fields(foldedPhrase)
+	if len(fields) == 0 {
+		return "", "", false
+	}
+	parts := make([]string, len(fields))
+	for i, f := range fields {
+		parts[i] = regexp.QuoteMeta(f)
+	}
+	re := regexp.MustCompile(`(?i)^` + strings.Join(parts, `\s+`))
+	loc := re.FindStringIndex(s)
+	if loc == nil {
+		return "", "", false
+	}
+	end := loc[1]
+	if end < len(s) {
+		r, _ := utf8.DecodeRuneInString(s[end:])
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return "", "", false
+		}
+	}
+	return s[:end], s[end:], true
+}
+
+// matchPeopleSendTail verifies an imperative send suffix on a people card (e.g. "wyślij", "send it", or "wyślij na
+// skrzynkę ORLEN" matching the option's own Detail) and returns only the imperative send verb for verifiedQuote.
+func matchPeopleSendTail(cleanTail, optionDetail string) (sendVerb string, ok bool) {
+	leadLoc := imperativeLeadRe.FindStringIndex(cleanTail)
+	rest := cleanTail
+	if leadLoc != nil {
+		rest = cleanTail[leadLoc[1]:]
+	}
+	m := imperativeSendVerbRe.FindStringSubmatchIndex(rest)
+	if m == nil {
+		return "", false
+	}
+	verb := rest[m[2]:m[3]]
+	afterVerb := strings.TrimSpace(strings.TrimLeft(rest[m[3]:], ",:"))
+	if afterVerb == "" || peopleSendSimpleRestRe.MatchString(afterVerb) {
+		return verb, true
+	}
+	// Allow the tail to match the option's own Detail (or a prefix of it, optionally followed by polite words),
+	// never arbitrary trailing commentary.
+	fd := fold(optionDetail)
+	if fd != "" {
+		fRest := fold(rest)
+		if fRest == fd || startsWithWholePhrase(fd, fRest) {
+			return verb, true
+		}
+		if _, afterDetail, matched := splitMatchedPrefix(rest, fd); matched {
+			cleanAfter := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(afterDetail), ",:"))
+			if cleanAfter == "" || optionPoliteTailRe.MatchString(fold(cleanAfter)) {
+				return verb, true
+			}
+		}
+	}
+	return "", false
+}
+
+// hasImperativeSend reports whether span contains an explicit imperative "send" / "wyślij" at the start of span or
+// any comma/colon/semicolon sub-phrase (rejecting subject-preceded forms like "We send weekly" or "Bob will send").
+func hasImperativeSend(span string) bool {
+	for _, sub := range strings.FieldsFunc(span, func(r rune) bool { return r == ',' || r == ';' || r == ':' }) {
+		s := strings.TrimSpace(sub)
+		if s == "" {
+			continue
+		}
+		if leadLoc := imperativeLeadRe.FindStringIndex(s); leadLoc != nil {
+			s = s[leadLoc[1]:]
+		}
+		if imperativeSendVerbRe.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func startsWithWholePhrase(folded, phrase string) bool {

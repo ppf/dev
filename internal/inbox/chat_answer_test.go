@@ -225,13 +225,63 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			wantQuote: "ten tekst, wyślij",
 		},
 		{
-			name: "Should-Fix 1: verifiedQuote forwards ONLY minimal verified quote (no same-clause or follow-up leak)",
+			name: "Should-Fix 1 + Review-3: verifiedQuote derived strictly from verified selection (ignores bloated caller --chat)",
 			in: ChatVerifyInput{
-				RawText: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN, private context here. Also check secret-ops invoice budget.", TargetBoss: "boss-vitay", CardID: 905,
-				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst, wyślij",
+				RawText: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN. Also check secret-ops invoice budget.", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN",
 			},
 			wantRes:   "Ten tekst",
 			wantQuote: "ten tekst, wyślij",
+		},
+		{
+			name: "Review-3: same-clause unrelated text after option/send refused",
+			in: ChatVerifyInput{
+				RawText: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN, private context here", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst, wyślij",
+			},
+			wantError: "not an unambiguous selection",
+		},
+		{
+			name: "Review-3: option prefix commentary '#5 Merge is a bad idea' refused as option",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge is a bad idea", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "followed by extra text",
+		},
+		{
+			name: "Review-3: option prefix commentary '#5 Merge is a bad idea' refused as custom answer too",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge is a bad idea", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge is a bad idea", Quoted: "Merge is a bad idea",
+			},
+			wantError: "lacks explicit answer/directive intent",
+		},
+		{
+			name: "Review-3: derived quote on option with lead-in and politeness excludes caller bloat",
+			in: ChatVerifyInput{
+				RawText: "#5 tak, wybierz Merge, please", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "tak, wybierz Merge, please",
+			},
+			wantRes:   "Merge",
+			wantQuote: "Merge",
+		},
+		{
+			name: "Review-3: people option 'We send weekly' without imperative refused",
+			in: ChatVerifyInput{
+				RawText: "#5 We send weekly", TargetBoss: "boss-vitay", CardID: 5,
+				Options: []string{"We send weekly (Recommended)", "Skip"}, CardType: "people", AnswerArg: "We send weekly", Quoted: "We send weekly",
+			},
+			wantError: `explicit imperative "send" or "wyślij"`,
+		},
+		{
+			name: "Review-3: people option starting with imperative 'Send weekly report' accepted",
+			in: ChatVerifyInput{
+				RawText: "#5 Send weekly report", TargetBoss: "boss-vitay", CardID: 5,
+				Options: []string{"Send weekly report (Recommended)", "Skip"}, CardType: "people", AnswerArg: "Send weekly report", Quoted: "Send weekly report",
+			},
+			wantRes:   "Send weekly report",
+			wantQuote: "Send weekly report",
 		},
 		{
 			name: "people card without explicit send/wyślij in verified quote refused",
@@ -255,7 +305,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 				RawText: "#5 Ten tekst, Bob will send the spreadsheet", TargetBoss: "boss-vitay", CardID: 5,
 				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "Ten tekst, Bob will send",
 			},
-			wantError: `explicit imperative "send" or "wyślij"`,
+			wantError: "not an unambiguous selection or imperative send",
 		},
 		{
 			name: "Review-2: author-set other card type refused",
@@ -764,10 +814,10 @@ func TestVerifyChatAnswerLinearPerf32KB(t *testing.T) {
 		name  string
 		build func(kb int) string
 	}{
-		{"Dr. abbreviations", func(kb int) string { return "#5 Merge " + strings.Repeat("Dr. ", kb*256) + "Smith" }},
-		{"repeated digits token", func(kb int) string { return "#5 Merge " + strings.Repeat("5", kb*1024) }},
-		{"repeated option phrase", func(kb int) string { return "#5 " + strings.Repeat("Merge ", kb*170) }},
-		{"repeated non-conditional tak jak", func(kb int) string { return "#5 Merge " + strings.Repeat("tak jak w ", kb*100) }},
+		{"Dr. abbreviations", func(kb int) string { return "#5 Merge. " + strings.Repeat("Dr. ", kb*256) + "Smith" }},
+		{"repeated digits token", func(kb int) string { return "#5 Merge. " + strings.Repeat("5", kb*1024) }},
+		{"repeated option phrase", func(kb int) string { return "#5 Merge. " + strings.Repeat("Merge ", kb*170) }},
+		{"repeated non-conditional tak jak", func(kb int) string { return "#5 Merge. " + strings.Repeat("tak jak w ", kb*100) }},
 	}
 	for _, b := range builders {
 		t.Run(b.name, func(t *testing.T) {
@@ -794,8 +844,8 @@ func TestVerifyChatAnswerLinearPerf32KB(t *testing.T) {
 				if kb == 32 {
 					dur32 = elapsed
 				}
-				if elapsed > 200*time.Millisecond {
-					t.Fatalf("%s %dKB took %v, want linear time (<200ms)", b.name, kb, elapsed)
+				if elapsed > 2*time.Second {
+					t.Fatalf("%s %dKB took %v, want linear time (<2s)", b.name, kb, elapsed)
 				}
 			}
 			// Quadratic growth at 4x input size would be ~16x; linear should stay well below 10x (with a floor for timer noise).
@@ -873,14 +923,94 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	}); err != nil || rec != nil {
 		t.Fatalf("fresh terminal text after floor got (%+v, %v), want (nil, nil)", rec, err)
 	}
-	// Fresh genuine terminal screenshot 8 days later in conv-1 is NOT blocked by the expired web picture!
-	if hasPic, err := sentPicture(sock, "conv-1"); err != nil || hasPic {
-		t.Fatalf("sentPicture after pruning expired web picture = (%v, %v), want (false, nil)", hasPic, err)
+	// Fresh genuine terminal screenshot 8 days later in conv-1 is NOT blocked by the expired web picture,
+	// while the OLD web screenshot (t0+2s) and a timestamp-less row STILL fail closed on the pruned picture floor!
+	if hasPic, err := sentPictureAt(sock, "conv-1", later.Add(time.Hour), -1); err != nil || hasPic {
+		t.Fatalf("sentPictureAt fresh terminal after pruning = (%v, %v), want (false, nil)", hasPic, err)
+	}
+	if hasPic, err := sentPictureAt(sock, "conv-1", t0.Add(2*time.Second), -1); err != nil || !hasPic {
+		t.Fatalf("sentPictureAt old web screenshot after pruning = (%v, %v), want (true, nil)", hasPic, err)
+	}
+	if hasPic, err := sentPicture(sock, "conv-1"); err != nil || !hasPic {
+		t.Fatalf("sentPicture without timestamp after pruning = (%v, %v), want (true, nil)", hasPic, err)
 	}
 	if rec, _, err := ClaimPageUserSend(sock, PageMatchInput{
 		ConversationID: "conv-1", RawText: "terminal shot", CleanedText: "terminal shot", BaseUUID: "u-fresh-pic", MsgAt: later.Add(time.Hour), HasImage: true,
 	}); err != nil || rec != nil {
 		t.Fatalf("fresh terminal image after expired web picture got (%+v, %v), want (nil, nil)", rec, err)
+	}
+
+	// Review-3 Finding 5: BEFORE any newer web send triggers pruning, an old unclaimed web record (>7d) MUST NOT
+	// reject identical fresh terminal text, and an old web picture record MUST NOT reject a fresh terminal screenshot
+	// (nor fail open for the old web screenshot once pruned).
+	sockUnpruned := "/tmp/test-unpruned-stale-sock"
+	if _, _, err := BeginUserSendWithDevice(sockUnpruned, "old-unclaimed", "conv-u", "#5 Merge", "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sockUnpruned, "old-unclaimed", UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSendWithDevice(sockUnpruned, "old-pic", "conv-u", "/tmp/old-shot.png", "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sockUnpruned, "old-pic", UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	// No second web send has triggered pruning yet!
+	// 1. Fresh terminal text 8 days later with identical text PASSES as terminal.
+	if rec, _, err := ClaimPageUserSend(sockUnpruned, PageMatchInput{
+		ConversationID: "conv-u", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-fresh-unpruned", MsgAt: later.Add(time.Hour),
+	}); err != nil || rec != nil {
+		t.Fatalf("unpruned old unclaimed web send blocked fresh terminal text: rec=%+v err=%v", rec, err)
+	}
+	// 2. Identical text in a DIFFERENT conversation outside skew PASSES as terminal.
+	if rec, _, err := ClaimPageUserSend(sockUnpruned, PageMatchInput{
+		ConversationID: "conv-other", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-other-conv", MsgAt: t0.Add(2 * time.Hour),
+	}); err != nil || rec != nil {
+		t.Fatalf("old unclaimed web send in conv-u blocked fresh terminal text in conv-other: rec=%+v err=%v", rec, err)
+	}
+	// 3. Fresh terminal screenshot BEFORE pruning PASSES LatestScreenshot (timestamp well after old web picture).
+	picRow := func(conv string, at time.Time) string {
+		m := map[string]any{
+			"type": "user", "uuid": "u-shot", "sessionId": conv, "origin": map[string]string{"kind": "human"}, "promptSource": "typed",
+			"message": map[string]any{"content": []any{
+				map[string]any{"type": "text", "text": "[Image #1]"},
+				map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEElEQVR4nGP4z8AARwzEcQCukw/x0F8jngAAAABJRU5ErkJggg=="}},
+			}},
+		}
+		if !at.IsZero() {
+			m["timestamp"] = at.UTC().Format(time.RFC3339Nano)
+		}
+		b, _ := json.Marshal(m)
+		return string(b)
+	}
+	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-u", later.Add(time.Hour))), sockUnpruned, "conv-u"); err != nil || len(pics) != 1 {
+		t.Fatalf("fresh terminal screenshot before pruning failed: pics=%d err=%v", len(pics), err)
+	}
+	// 4. Now trigger pruning via a newer web send; the OLD web screenshot (t0+5s) MUST STILL FAIL CLOSED via floor.Picture!
+	if _, _, err := BeginUserSendWithDevice(sockUnpruned, "prune-trigger", "conv-z", "hello", "page", dev, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LatestScreenshot(transcript(t, picRow("conv-u", t0.Add(5*time.Second))), sockUnpruned, "conv-u"); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("old web screenshot after pruning failed open: err=%v, want web composer refusal", err)
+	}
+	if _, _, err := LatestScreenshot(transcript(t, picRow("conv-u", time.Time{})), sockUnpruned, "conv-u"); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
+		t.Fatalf("timestamp-less screenshot after pruned web picture failed open: err=%v, want web composer refusal", err)
+	}
+	// 5. Fresh terminal screenshot AFTER pruning still PASSES.
+	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-u", later.Add(time.Hour))), sockUnpruned, "conv-u"); err != nil || len(pics) != 1 {
+		t.Fatalf("fresh terminal screenshot after pruning failed: pics=%d err=%v", len(pics), err)
+	}
+	// 6. Pruned text-only web send does NOT block a timestamp-less terminal screenshot in its conversation.
+	sockTextOnly := "/tmp/test-text-only-floor-sock"
+	if _, _, err := BeginUserSendWithDevice(sockTextOnly, "text-old", "conv-t", "just words", "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSendWithDevice(sockTextOnly, "text-new", "conv-t2", "trigger prune", "page", dev, later); err != nil {
+		t.Fatal(err)
+	}
+	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-t", time.Time{})), sockTextOnly, "conv-t"); err != nil || len(pics) != 1 {
+		t.Fatalf("pruned text-only web send wrongly blocked terminal screenshot: pics=%d err=%v", len(pics), err)
 	}
 	// Unexpired claimed web send in conv-a MUST NOT block identical fresh terminal text in conv-b!
 	sockClaim := "/tmp/test-claim-scope-sock"

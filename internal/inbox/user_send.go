@@ -94,19 +94,47 @@ func userSendsFloorPath(socket string) (string, error) {
 	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".floor.json"), nil
 }
 
-func readUserSendFloor(path string) (map[string]int64, error) {
-	floor := map[string]int64{}
+type userSendFloor struct {
+	Any     map[string]int64 `json:"any,omitempty"`
+	Picture map[string]int64 `json:"picture,omitempty"`
+}
+
+func readUserSendFloor(path string) (userSendFloor, error) {
+	f := userSendFloor{Any: map[string]int64{}, Picture: map[string]int64{}}
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return floor, nil
+	if errors.Is(err, fs.ErrNotExist) || len(data) == 0 {
+		return f, nil
 	}
 	if err != nil {
-		return nil, err
+		return f, err
 	}
-	if err := json.Unmarshal(data, &floor); err != nil {
-		return nil, fmt.Errorf("user send floor %s: %w", path, err)
+	// Try structured format first; fall back to legacy flat map[string]int64 written by an earlier revision.
+	var structured struct {
+		Any     map[string]int64 `json:"any"`
+		Picture map[string]int64 `json:"picture"`
 	}
-	return floor, nil
+	if err := json.Unmarshal(data, &structured); err == nil && (structured.Any != nil || structured.Picture != nil) {
+		if structured.Any != nil {
+			f.Any = structured.Any
+		}
+		if structured.Picture != nil {
+			f.Picture = structured.Picture
+		}
+		return f, nil
+	}
+	var legacy map[string]int64
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return f, fmt.Errorf("user send floor %s: %w", path, err)
+	}
+	if legacy != nil {
+		f.Any = legacy
+		// Legacy floor didn't distinguish picture vs text sends; fail closed on picture checks too.
+		f.Picture = make(map[string]int64, len(legacy))
+		for k, v := range legacy {
+			f.Picture[k] = v
+		}
+	}
+	return f, nil
 }
 
 func readUserSends(path string) ([]UserSendRecord, error) {
@@ -195,8 +223,11 @@ func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via stri
 			return UserSendRecord{}, false, ferr
 		}
 		for _, r := range pruned {
-			if r.At > floor[r.ConversationID] {
-				floor[r.ConversationID] = r.At
+			if r.At > floor.Any[r.ConversationID] {
+				floor.Any[r.ConversationID] = r.At
+			}
+			if r.Picture && r.At > floor.Picture[r.ConversationID] {
+				floor.Picture[r.ConversationID] = r.At
 			}
 		}
 		if ferr := writeJSON(fp, floor); ferr != nil {
@@ -360,6 +391,13 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		diff := in.MsgAt.Unix() - r.At
 		return diff >= -60 && diff <= maxSkew
 	}
+	pruneAgeSec := int64(userSendPruneAge / time.Second)
+	isExpiredForMsg := func(r UserSendRecord) bool {
+		if in.MsgAt.IsZero() || r.At <= 0 {
+			return false
+		}
+		return in.MsgAt.Unix()-r.At > pruneAgeSec
+	}
 
 	// Pass 0: fail closed on captioned or uncaptioned web images when a web picture send exists within the delivery
 	// window (and not submitted strictly after in.Offset), without blocking later genuine terminal screenshots.
@@ -416,12 +454,21 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
 			continue
 		}
+		// Treat records older than userSendPruneAge relative to in.MsgAt as expired (matching pruned-floor semantics)
+		// so stale unclaimed web records never block identical fresh terminal text while waiting for another web send
+		// to trigger pruning. Also ignore out-of-window records from a different conversation.
+		if isExpiredForMsg(r) {
+			continue
+		}
+		inWin := withinSkew(r)
+		if !inWin && in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
+			continue
+		}
 		exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
 		looseMatch := exactMatch ||
 			r.TextSum == collapsedRaw || r.TextSum == collapsedClean ||
 			(normRaw != "" && r.NormSum == normRaw) ||
 			(normClean != "" && r.NormSum == normClean)
-		inWin := withinSkew(r)
 		if !looseMatch && !inWin {
 			continue
 		}
@@ -500,7 +547,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		return nil, "", ferr
 	}
 	for _, key := range []string{in.ConversationID, ""} {
-		if fAt, ok := floor[key]; ok && fAt > 0 {
+		if fAt, ok := floor.Any[key]; ok && fAt > 0 {
 			if in.MsgAt.IsZero() || in.MsgAt.Unix() <= fAt+maxSkew {
 				return nil, "", errors.New("web provenance history for this conversation was pruned; cannot verify terminal origin")
 			}
@@ -581,7 +628,16 @@ type CommitSnapshot struct {
 	UserSendKeys map[string]bool
 }
 
-// SnapshotCommitOrder records the current manager prompt count and web sends for convID.
+// CommitBounds identifies the verified transcript row being committed so WithCommitOrder also rejects any newer
+// /manager page submission recorded after this row (even if recorded before SnapshotCommitOrder without a transcript row yet).
+type CommitBounds struct {
+	Offset           int64
+	MsgAt            time.Time
+	ClaimedPageMsgID string
+}
+
+// SnapshotCommitOrder records the current manager prompt count and web sends for convID atomically under the same
+// strict lock order (user-sends -> manager.Box) used by WithCommitOrder.
 func SnapshotCommitOrder(socket, convID string, mgrBox Box) (CommitSnapshot, error) {
 	p, err := userSendsPath(socket)
 	if err != nil {
@@ -591,12 +647,17 @@ func SnapshotCommitOrder(socket, convID string, mgrBox Box) (CommitSnapshot, err
 	if err != nil {
 		return CommitSnapshot{}, err
 	}
-	all, err := readUserSends(p)
-	_ = uLock.Close()
+	defer func() { _ = uLock.Close() }()
+	bLock, err := mgrBox.lock()
 	if err != nil {
 		return CommitSnapshot{}, err
 	}
-	st, err := mgrBox.locked()
+	defer func() { _ = bLock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	st, err := mgrBox.read()
 	if err != nil {
 		return CommitSnapshot{}, err
 	}
@@ -612,8 +673,8 @@ func SnapshotCommitOrder(socket, convID string, mgrBox Box) (CommitSnapshot, err
 // WithCommitOrder holds both the user-sends lock and manager inbox lock (in strict order: user-sends -> manager.Box)
 // across fn (which acquires the todo list lock and commits atomically), serializing card closure against concurrent
 // /manager page submissions and terminal UserPromptSubmit hooks. verifyNoNewerInput re-reads both locked files to
-// confirm no newer user input arrived after snap.
-func WithCommitOrder(socket, convID string, mgrBox Box, snap CommitSnapshot, fn func(verifyNoNewerInput func() error) error) error {
+// confirm no newer user input arrived after snap or after bounds.
+func WithCommitOrder(socket, convID string, mgrBox Box, snap CommitSnapshot, bounds CommitBounds, fn func(verifyNoNewerInput func() error) error) error {
 	p, err := userSendsPath(socket)
 	if err != nil {
 		return err
@@ -635,8 +696,20 @@ func WithCommitOrder(socket, convID string, mgrBox Box, snap CommitSnapshot, fn 
 			return err
 		}
 		for _, r := range all {
-			if (convID == "" || r.ConversationID == "" || r.ConversationID == convID) && !snap.UserSendKeys[r.ClientMsgID] {
+			if convID != "" && r.ConversationID != "" && r.ConversationID != convID {
+				continue
+			}
+			if !snap.UserSendKeys[r.ClientMsgID] {
 				return errors.New("--chat: a newer /manager page message arrived before closing the card: the card stays open")
+			}
+			if bounds.ClaimedPageMsgID != "" && r.ClientMsgID == bounds.ClaimedPageMsgID {
+				continue
+			}
+			if r.BeforeOffset != nil && bounds.Offset >= 0 && *r.BeforeOffset > bounds.Offset {
+				return errors.New("--chat: a newer /manager page message was recorded after this turn before closing the card: the card stays open")
+			}
+			if r.ClaimedUUID == "" && !bounds.MsgAt.IsZero() && r.At > bounds.MsgAt.Unix() {
+				return errors.New("--chat: a newer /manager page message was submitted after this turn before closing the card: the card stays open")
 			}
 		}
 		st, err := mgrBox.read()
@@ -651,9 +724,65 @@ func WithCommitOrder(socket, convID string, mgrBox Box, snap CommitSnapshot, fn 
 	return fn(verifyNoNewerInput)
 }
 
-// sentPicture reports a web composer send in the conversation that may have become a picture-only message.
+// sentPicture reports whether a web composer picture send in conversationID could have produced a picture-only message
+// at msgAt/msgOffset (consulting both active records within PageSendMaxSkew and the durable pruned picture floor).
+// Missing timestamps fail closed; fresh terminal screenshots outside the delivery window of older picture sends pass.
+func sentPictureAt(socket, conversationID string, msgAt time.Time, msgOffset int64) (bool, error) {
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return false, err
+	}
+	maxSkew := int64(PageSendMaxSkew / time.Second)
+	for _, r := range slices.Backward(all) {
+		if !r.Picture {
+			continue
+		}
+		if conversationID != "" && r.ConversationID != "" && r.ConversationID != conversationID {
+			continue
+		}
+		if r.BeforeOffset != nil && msgOffset >= 0 && *r.BeforeOffset > msgOffset {
+			continue
+		}
+		if !msgAt.IsZero() && r.At > 0 {
+			diff := msgAt.Unix() - r.At
+			if diff >= -60 && diff <= maxSkew {
+				return true, nil
+			}
+			continue
+		}
+		// Unknown timestamp: fail closed.
+		return true, nil
+	}
+	fp, err := userSendsFloorPath(socket)
+	if err != nil {
+		return false, err
+	}
+	floor, err := readUserSendFloor(fp)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range []string{conversationID, ""} {
+		if pAt, ok := floor.Picture[key]; ok && pAt > 0 {
+			if msgAt.IsZero() || msgAt.Unix() <= pAt+maxSkew {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// sentPicture reports a web composer picture send in conversationID when the screenshot row has no timestamp.
 func sentPicture(socket, conversationID string) (bool, error) {
-	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool { return r.Picture })
+	return sentPictureAt(socket, conversationID, time.Time{}, -1)
 }
 
 func anyUserSend(socket, conversationID string, match func(UserSendRecord) bool) (bool, error) {
