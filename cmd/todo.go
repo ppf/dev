@@ -525,7 +525,8 @@ with a new question warn too.`,
 				if err != nil {
 					return err
 				}
-				id, err := s.Decide(it, decided, now)
+				agentKind, model := deciderMeta(tmux.New(), os.Getenv("TMUX_PANE"))
+				id, err := s.WithJournalDecider(agentKind, model).Decide(it, decided, now)
 				if err != nil {
 					return err
 				}
@@ -705,7 +706,7 @@ user's latest dialog, typed messages after it or not; a typed message is never t
 stays open. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
-but not the manager in a project with bot = true.
+skipping the manager when OpenBot is enabled for the project.
 --recommended --via manager is the manager settling a boss's ask with its one recommended option, no pick needed: one
 its boss marked obvious (dev todo ask --obvious), or an unmarked one with --why '<one line>' (why it is cheap,
 reversible and inside what the user agreed), never a hand-on card. The answer names that option as the manager
@@ -1268,6 +1269,7 @@ type bossList struct {
 	Error  string `json:"error,omitempty"`
 	Closed bool   `json:"closed,omitempty"`
 	todo.List
+	store todo.Store
 }
 
 // printAll prints each dev boss session's list with items on c's server, by session name; none without a server.
@@ -1303,7 +1305,7 @@ func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
 	}
 	on := make([]bool, len(lists))
 	for i, bl := range lists {
-		on[i] = todo.BotOn(bl.Boss)
+		on[i] = bl.store.BotOn()
 	}
 	if !slices.Contains(on, true) {
 		return lists, nil
@@ -1358,7 +1360,7 @@ func todoAll(c *tmux.Client, stderr io.Writer, now time.Time, asJSON, withNow, f
 	}
 	lists := []bossList{}
 	for _, l := range all {
-		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List}
+		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List, store: l.Store}
 		switch {
 		case l.Err != nil:
 			bl.Error = "list not read: " + l.Err.Error()
@@ -1511,6 +1513,22 @@ func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.St
 		return s, false, err
 	}
 	return todoJournalCaller(gone), true, nil
+}
+
+func deciderMeta(c *tmux.Client, pane string) (agentKind, model string) {
+	if pane == "" {
+		return "", ""
+	}
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+herd.OptAgent+"}\t#{"+agent.OptModel+"}")
+	if err != nil {
+		return "", ""
+	}
+	kind, mod, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = agent.Claude
+	}
+	return kind, strings.TrimSpace(mod)
 }
 
 func todoJournalCaller(s todo.Store) todo.Store {
