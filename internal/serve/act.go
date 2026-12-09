@@ -142,7 +142,8 @@ func (cfg Config) start(w http.ResponseWriter, r *http.Request) {
 
 func (cfg Config) reopen(w http.ResponseWriter, r *http.Request) {
 	var req doneReq
-	if !decode(w, r, &req, req.check) {
+	// A desktop app list's too: a bot's close there is the user's to undo (todo.Reopenable)
+	if !decode(w, r, &req, func() string { return anyItem(req.Boss, req.ID, req.Text) }) {
 		return
 	}
 	act(w, cfg.Reopen(req.Boss, req.ID, req.Text, pairedDevice(r)))
@@ -186,11 +187,17 @@ func (req *doneReq) check() string { return item(req.Boss, req.ID, req.Text) }
 // item is what's wrong with an answer's, tick's or start's item as the page names it, "" for nothing: the text is required,
 // as item numbers restart once a list empties.
 func item(boss string, id int, text string) string {
+	if strings.HasPrefix(boss, "local_") {
+		return "a desktop app boss's list isn't on the phone page"
+	}
+	return anyItem(boss, id, text)
+}
+
+// anyItem is item, a desktop app boss's list taken too.
+func anyItem(boss string, id int, text string) string {
 	switch {
 	case boss == "":
 		return "no boss"
-	case strings.HasPrefix(boss, "local_"):
-		return "a desktop app boss's list isn't on the phone page"
 	case id < 1:
 		return "no item number"
 	case text == "":

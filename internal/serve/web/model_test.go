@@ -262,7 +262,7 @@ const review = c(live, { status: 'check', column: 'review', assignee: you, needs
 const waiting = c(live, { status: 'waiting', on: 'Carl', column: 'waiting', assignee: boss, waiting_for: 'Carl' });
 const done = c(live, { column: 'done', assignee: you }, true);
 const desk = c({ boss: 'local_1' }, { status: 'yours', column: 'todo', assignee: you });
-const botDone = (list, reopenable = true) => c(list, { on: 'dev-x', column: 'done', done_at: 1, reopenable, closed_by: { kind: 'bot', name: 'Czyściciel' }, assignee: { kind: 'worker', name: 'dev-x' } }, true);
+const botDone = (list, reopenable = true) => c(list, { on: 'dev-x', column: 'done', done_at: Date.now() / 1000 - 60, reopenable, closed_by: { kind: 'bot', name: 'Czyściciel' }, assignee: { kind: 'worker', name: 'dev-x' } }, true);
 const mgr = c({ boss: 'manager' }, { status: 'idle', on: 'boss', column: 'todo', assignee: { kind: 'boss', name: 'manager' } });
 const v = (x, to, runs = true) => JSON.stringify(verdict(x, columnOf(x), to, runs));
 const got = [
@@ -293,6 +293,7 @@ const got = [
   ['5 a bot\'s close on a desktop app list → To do: reopen', v(botDone({ boss: 'local_1' }), 'todo'), 'reopen'],
   ['5 a bot\'s close → In progress', v(botDone(live), 'progress'), 'reopen it to To do'],
   ['5 a bot\'s close the server no longer reopens', v(botDone(live, false), 'todo'), "a bot's close reopens within a day of it"],
+  ['5 a bot\'s close whose day ran out on an open page', v(c(live, { ...botDone(live).it, done_at: Date.now() / 1000 - 86400 }, true), 'todo'), "a bot's close reopens within a day of it"],
   ['6 the same column: nothing', v(yours, 'todo'), 'null'],
   ['a desktop app list', v(desk, 'progress'), "a desktop app boss's card: change it in its chat"],
   ['a desktop app list → Done', v(desk, 'done'), "a desktop app boss's card: change it in its chat"],

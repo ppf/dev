@@ -90,15 +90,17 @@ func TestActOK(t *testing.T) {
 			t.Errorf("doing %s = %d %s", body, w.Code, w.Body)
 		}
 	}
-	if w := post(h, "/v1/reopen", `{"boss":"boss-a","id":5,"text":"Read again"}`, true); w.Code != http.StatusOK {
-		t.Errorf("reopen = %d %s", w.Code, w.Body)
+	for _, body := range []string{`{"boss":"boss-a","id":5,"text":"Read again"}`, `{"boss":"local_1","id":7,"text":"Bot closed"}`} {
+		if w := post(h, "/v1/reopen", body, true); w.Code != http.StatusOK {
+			t.Errorf("reopen %s = %d %s", body, w.Code, w.Body)
+		}
 	}
 	if w := post(h, "/v1/overrule", `{"boss":"boss-a","id":6,"text":"Re-run?","option":"Look first"}`, true); w.Code != http.StatusOK {
 		t.Errorf("overrule = %d %s", w.Code, w.Body)
 	}
 	want := []call{{"boss-a", 1, "Merge?", "Merge"}, {"boss-a", 1, "Merge?", "after the API one"}, {"boss-a", 2, "Read", ""}, {"boss-a", 3, "Write the notes", "start"},
 		{"boss-a", 4, "Send the cert", "doing mailing ops"}, {"boss-a", 4, "Send the cert", "doing stop after mailing ops"}, {"boss-a", 5, "Read again", "reopen"},
-		{"boss-a", 6, "Re-run?", "overrule Look first"}}
+		{"local_1", 7, "Bot closed", "reopen"}, {"boss-a", 6, "Re-run?", "overrule Look first"}}
 	if !slices.Equal(calls, want) {
 		t.Errorf("calls = %+v, want %+v", calls, want)
 	}
