@@ -182,10 +182,11 @@ func TestOpenBotReadFlags(t *testing.T) {
 }
 
 func TestOpenBotProjects(t *testing.T) {
-	const fixture = `[[project]]
+	const fixture = `bot_all = true
+
+[[project]]
 name = "beta"
 path = "/tmp/example-beta"
-bot = true
 
 [[project]]
 name = "alpha"
@@ -196,7 +197,6 @@ bot = false
 [[project]]
 name = "group/one"
 path = "/tmp/example-one"
-bot = true
 
 [[project]]
 name = "group.two"
@@ -206,7 +206,6 @@ bot = true
 [[project]]
 name = ".."
 path = "/tmp/example-parent"
-bot = true
 `
 	for _, mark := range []string{"", "1"} {
 		t.Setenv(agent.OpenBotMarkerEnv, mark)
@@ -217,9 +216,17 @@ bot = true
 			t.Errorf("marker %q: stdout %q, error %v, want %s", mark, out, err, want)
 		}
 	}
-	withConfig(t, "# No projects\n")
-	if out, _, err := execute(t, "", "bot", "projects"); err != nil || out != "{\"projects\":[]}\n" {
-		t.Errorf("empty config: stdout %q, error %v", out, err)
+	for broken, want := range map[string]string{
+		"# No projects\n":  "has no projects",
+		"bot_all = true\n": "has no projects",
+		"broken [":         "toml",
+		strings.ReplaceAll(fixture, `"alpha"`, `"Beta"`): "differ only by case",
+	} {
+		withConfig(t, broken)
+		if out, _, err := execute(t, "", "bot", "projects"); err == nil || exitCode(err) != 1 ||
+			!strings.Contains(out, want) || !strings.Contains(out, `"committed":null`) {
+			t.Errorf("broken config: stdout %q, error %v, want exit 1 and %q", out, err, want)
+		}
 	}
 	withConfig(t, "")
 	if out, _, err := execute(t, "", "bot", "projects"); err == nil || exitCode(err) != 1 || !errors.Is(err, fs.ErrNotExist) ||

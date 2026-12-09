@@ -40,7 +40,7 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, reason, v
 	var picked string
 	undo := func() error { return nil }
 	if claim != nil {
-		if todo.BotOn(name) {
+		if a.store.BotOn() {
 			// Before the pick is spent; the store checks again
 			return a, todo.ErrBotAsk
 		}
@@ -250,7 +250,8 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if err != nil {
 		return err
 	}
-	it, err := s.Settle(id, question, pick, why, handOnAsk, time.Now())
+	agentKind, model := deciderMeta(c, os.Getenv("TMUX_PANE"))
+	it, err := s.WithJournalDecider(agentKind, model).Settle(id, question, pick, why, handOnAsk, time.Now())
 	if err != nil {
 		return err
 	}

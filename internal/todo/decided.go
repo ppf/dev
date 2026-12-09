@@ -195,11 +195,18 @@ func (s Store) Decide(it Item, why string, now time.Time) (int, error) {
 			f.Next = 1
 		}
 		it.ID, it.Added, it.Created, it.On, it.Session, it.For, it.Obvious = max(f.Next, 1), now.Unix(), now.Unix(), "", nil, 0, ""
-		if err := it.decide(DecidedBoss, cmp.Or(s.boss, Boss), why, now.Unix()); err != nil {
+		by := DecidedBoss
+		if s.boss == ViaManager {
+			by = DecidedManager
+		}
+		if err := it.decide(by, cmp.Or(s.boss, Boss), why, now.Unix()); err != nil {
 			return err
 		}
+		if by == DecidedManager {
+			it.Decided.Unmarked = true
+		}
 		f.Items = append(f.Items, it)
-		f.note(s, it, TallyBoss, "", now)
+		f.note(s, it, it.Decided.kind(), "", now)
 		f.Next, id = it.ID+1, it.ID
 		return nil
 	})

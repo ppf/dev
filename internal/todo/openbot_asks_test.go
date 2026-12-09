@@ -138,7 +138,7 @@ func TestOpenBotTwoProjectsKeepTheirOwnAsks(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := s.Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now)
-		if on := name != "plain"; BotOn(s.boss) != on || errors.Is(err, ErrBotAsk) != on || !on && err != nil {
+		if on := name != "plain"; s.BotOn() != on || errors.Is(err, ErrBotAsk) != on || !on && err != nil {
 			t.Fatalf("%s: settle %v", name, err)
 		}
 		if name != "plain" {
