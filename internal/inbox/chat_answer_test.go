@@ -1413,4 +1413,65 @@ func TestDeliverOnceTwoPhaseFaultRecovery(t *testing.T) {
 			t.Fatalf("legacy closed-pending retry = (%+v, already=%v, sent=%v, err=%v), want fail closed", fate, already, sent, err)
 		}
 	})
+
+	t.Run("closed queue write succeeds + ledger write fails + boss starts before drain + live retry does not duplicate across sessions", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		sock := "/tmp/test-deliver-closed-to-live-retry"
+		delivPath, err := deliveriesPath(sock, "boss-dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir := filepath.Dir(delivPath)
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+		// Step 1: Closed-boss queue write succeeds, then ledger write fails (leaving only the pending note on disk).
+		fate, already, err := DeliverOnce(sock, "boss-dev", "", "d-closed-to-live", func() (Fate, error) {
+			if aerr := AddPendingNote(sock, "boss-dev", AnswerChatDelivery(3, "Merge?", "Merge", "Merge", SourceTyped, "d-closed-to-live")); aerr != nil {
+				return Fate{}, aerr
+			}
+			if cerr := os.Chmod(dir, 0o500); cerr != nil {
+				t.Fatalf("chmod dir read-only: %v", cerr)
+			}
+			return Fate{Queued: true}, nil
+		})
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil || !fate.Queued || already {
+			t.Fatalf("closed-boss ledger-faulted attempt = (%+v, already=%v, err=%v), want Queued=true with ledger error", fate, already, err)
+		}
+
+		// Step 2: Boss starts as live session $4 (BEFORE draining pending), and a retry runs against live $4.
+		// DeliverOnce MUST find the note in the pending queue, promote the ledger, and NOT send directly to $4!
+		box4, err := Open(sock, "$4-1700000050")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sentLive := false
+		fate, already, err = DeliverOnce(sock, "boss-dev", "$4-1700000050", "d-closed-to-live", func() (Fate, error) {
+			sentLive = true
+			if _, aerr := box4.Add(AnswerChatDelivery(3, "Merge?", "Merge", "Merge", SourceTyped, "d-closed-to-live"), time.Now()); aerr != nil {
+				return Fate{}, aerr
+			}
+			return Fate{Queued: true}, nil
+		})
+		if err != nil || !fate.Queued || !already || sentLive {
+			t.Fatalf("live retry before drain = (%+v, already=%v, sentLive=%v, err=%v), want Queued=true already=true sentLive=false", fate, already, sentLive, err)
+		}
+		if bt4, err := box4.Take(); err != nil || len(bt4.Notes) != 0 {
+			t.Fatalf("$4 must have 0 direct notes when pending already holds the answer: notes=%+v err=%v", bt4.Notes, err)
+		}
+
+		// Step 3: Even if $4 exits before draining and replacement $5 drains pending, total deliveries across $4 + $5 is EXACTLY 1!
+		box5, err := Open(sock, "$5-1700000100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := box5.drainPending(sock, "boss-dev", time.Now()); err != nil {
+			t.Fatalf("box5.drainPending: %v", err)
+		}
+		if bt5, err := box5.Take(); err != nil || len(bt5.Notes) != 1 || bt5.Notes[0].DeliveryID != "d-closed-to-live" {
+			t.Fatalf("$5 drained notes = (%+v, %v), want exactly 1 note", bt5.Notes, err)
+		}
+	})
 }

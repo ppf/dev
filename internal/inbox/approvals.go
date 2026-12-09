@@ -495,20 +495,22 @@ func DeliverOnce(socket, boss, targetSession, deliveryID string, send func() (Fa
 		// Proven NOT queued on the previous attempt: remove stale reservation so this retry can send cleanly.
 		all = slices.Delete(all, idx, idx+1)
 	}
+	// Check the closed-boss pending queue BEFORE ANY new send (closed OR live target): if an earlier closed-boss
+	// attempt queued deliveryID into pending but failed to write the ledger, promote the ledger and return already=true
+	// without queuing a second copy into a live boss inbox (drainPendingFor delivers the single pending copy).
+	inPending, perr := hasPendingDelivery(socket, boss, deliveryID)
+	if perr != nil {
+		return Fate{}, false, fmt.Errorf("checking pending queue for %s: %w", deliveryID, perr)
+	}
+	if inPending {
+		if werr := markDeliveriesDoneLocked(p, all, []string{deliveryID}); werr != nil {
+			return Fate{Queued: true}, true, fmt.Errorf("finalizing delivery %s: %w", deliveryID, werr)
+		}
+		return Fate{Queued: true}, true, nil
+	}
 	if targetSession == "" {
-		// Closed-boss delivery: check the durable pending queue before sending so a previous attempt whose queue write
-		// succeeded (but whose ledger write failed) is promoted instead of duplicated, without writing a blocking
-		// pre-send reservation that would wedge retries if the queue write itself fails.
-		inPending, perr := hasPendingDelivery(socket, boss, deliveryID)
-		if perr != nil {
-			return Fate{}, false, fmt.Errorf("checking pending queue for %s: %w", deliveryID, perr)
-		}
-		if inPending {
-			if werr := markDeliveriesDoneLocked(p, all, []string{deliveryID}); werr != nil {
-				return Fate{Queued: true}, true, fmt.Errorf("finalizing delivery %s: %w", deliveryID, werr)
-			}
-			return Fate{Queued: true}, true, nil
-		}
+		// Closed-boss delivery: call send without writing a blocking pre-send reservation (the pending queue itself
+		// is the durable source of truth), then record "delivered" once fate.Queued is true.
 		fate, err = send()
 		if !fate.Queued {
 			return fate, false, err
