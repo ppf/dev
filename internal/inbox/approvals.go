@@ -624,6 +624,31 @@ func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 	return hasPendingDelivery(socket, boss, deliveryID)
 }
 
+// Taken reports the note with deliveryID taken for boss: recorded delivered by DeliverOnce, or among its pending notes.
+// One an interrupted DeliverOnce left uncertain is an error.
+func Taken(socket, boss, deliveryID string) (bool, error) {
+	p, err := deliveriesPath(socket, boss)
+	if err != nil {
+		return false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readDeliveries(p)
+	if err != nil {
+		return false, err
+	}
+	if i := slices.IndexFunc(all, func(r deliveryRecord) bool { return r.ID == deliveryID }); i >= 0 {
+		if all[i].State == deliveryDelivered {
+			return true, nil
+		}
+		return false, fmt.Errorf("delivery %s to %s is uncertain after an interrupted attempt", deliveryID, boss)
+	}
+	return hasPendingDelivery(socket, boss, deliveryID)
+}
+
 func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 	p, err := pendingPath(socket, boss)
 	if err != nil {

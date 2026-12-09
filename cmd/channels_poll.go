@@ -80,6 +80,13 @@ The launchd agent (dev channels install) runs this every minute.`,
 					}
 					return inbox.HasPendingDelivery(socket, herd.SessionName(project), deliveryID)
 				},
+				Taken: func(project, deliveryID string) (bool, error) {
+					socket, err := inbox.Socket(c)
+					if err != nil {
+						return false, err
+					}
+					return inbox.Taken(socket, herd.SessionName(project), deliveryID)
+				},
 				QuotaLow: claudeQuotaLow,
 				Deliver: func(ctx context.Context, d channels.Delivery) error {
 					return deliverToBoss(c, d, func(project string) error { return startChannelBoss(ctx, project) })

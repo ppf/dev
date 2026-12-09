@@ -270,13 +270,17 @@ func (cs *ChannelState) BatchDelivered(id string, now time.Time) {
 	cs.MarkDelivered(cs.Batches[i].IDs, now)
 }
 
-// SettleSeen closes approval sha's open batch at now, uncounted, once all its IDs went out in later batches (found
-// again under a later approval): sending it again would hand them on twice.
-func (cs *ChannelState) SettleSeen(sha string, now time.Time) {
-	if b := cs.OpenBatch(sha); b != nil && !slices.ContainsFunc(b.IDs, func(id string) bool { return !cs.IsSeen(id) }) {
-		utc := now.UTC()
-		b.Delivered = &utc
+// DropBatch removes open batch id, which its boss's inbox never took, its IDs not delivered since queued again under
+// its approval; it returns the batch's file, "" for no such batch.
+func (cs *ChannelState) DropBatch(id string) string {
+	i := slices.IndexFunc(cs.Batches, func(b *Batch) bool { return b.ID == id && b.Delivered == nil })
+	if i < 0 {
+		return ""
 	}
+	b := cs.Batches[i]
+	cs.Batches = slices.Delete(cs.Batches, i, i+1)
+	cs.Queue(b.SHA256, b.IDs)
+	return b.File
 }
 
 // QueuedCount is how many IDs wait: queued under any approval or in an open batch, not delivered since.

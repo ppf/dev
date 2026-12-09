@@ -515,24 +515,51 @@ func TestPollKeepsFileUntilReceived(t *testing.T) {
 	}
 }
 
-// A batch left open under an older approval doesn't hold back what a later approval's own read finds again, and is
-// closed unsent once all of it went out, should its approval come back.
-func TestPollOpenBatchOfOlderApproval(t *testing.T) {
-	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+// An open batch is never sent with IDs delivered since nor under another approval: one its boss's inbox never took
+// goes back to its approval's queue, one it took (its record lost) is delivered; an inbox that can't tell fails the
+// poll, nothing queued.
+func TestPollSettlesOpenBatches(t *testing.T) {
 	a := activeEntry(StateActive)
 	a.SHA256 = "a"
-	r.deliverer = func(Delivery) error { return errors.New("boss down") }
-	r.run(true, a)
-	r.deliverer = nil
 	b := a
 	b.SHA256 = "b"
-	r.run(true, b)
-	if len(r.delivered) != 1 || !reflect.DeepEqual(r.delivered[0].IDs, []string{"<m1@orlen.pl>"}) || r.state().QueuedCount() != 0 {
-		t.Fatalf("under the later approval: delivered %+v, queued %d", r.delivered, r.state().QueuedCount())
+	for _, tt := range []struct {
+		name  string
+		taken bool
+	}{{"never taken", false}, {"taken, record lost", true}} {
+		r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>", "<m2@orlen.pl>"}})
+		r.deliverer = func(Delivery) error { return errors.New("boss down") }
+		r.run(true, a)
+		r.deliverer = nil
+		r.poller.Taken = func(project, id string) (bool, error) { return tt.taken, nil }
+		r.driver.answers = []scriptAnswer{{ids: []string{"<m1@orlen.pl>"}}}
+		r.run(true, b)
+		cs := r.state()
+		if tt.taken {
+			if len(r.delivered) != 0 || !cs.IsSeen("<m2@orlen.pl>") || cs.QueuedCount() != 0 || cs.DailyUsed(r.now) != 1 {
+				t.Errorf("%s: delivered %+v, state %+v", tt.name, r.delivered, cs)
+			}
+			continue
+		}
+		if len(r.delivered) != 1 || !reflect.DeepEqual(r.delivered[0].IDs, []string{"<m1@orlen.pl>"}) ||
+			!reflect.DeepEqual(cs.Queued, map[string][]string{"a": {"<m2@orlen.pl>"}}) {
+			t.Errorf("%s: under b delivered %+v, queued %v", tt.name, r.delivered, cs.Queued)
+		}
+		// Its approval back: only what wasn't delivered since, in a new batch
+		r.driver.answers = []scriptAnswer{{}}
+		r.run(true, a)
+		if len(r.delivered) != 2 || !reflect.DeepEqual(r.delivered[1].IDs, []string{"<m2@orlen.pl>"}) || r.delivered[1].ID == r.delivered[0].ID {
+			t.Errorf("%s: a back: delivered %+v", tt.name, r.delivered)
+		}
 	}
-	r.driver.answers = []scriptAnswer{{}}
-	if res := r.run(true, a); res[0].Outcome != OutcomeNoNew || len(r.delivered) != 1 || r.state().OpenBatch("a") != nil {
-		t.Fatalf("its approval back: %+v, delivered %d, open %+v", res, len(r.delivered), r.state().OpenBatch("a"))
+
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	r.deliverer = func(Delivery) error { return errors.New("boss down") }
+	r.run(true, a)
+	r.poller.Taken = func(string, string) (bool, error) { return false, errors.New("uncertain") }
+	r.driver.answers = []scriptAnswer{{ids: []string{"<m3@orlen.pl>"}}}
+	if res, err := r.poller.Run(context.Background(), []Entry{b}, true); err == nil || r.state().Queued["b"] != nil || r.state().OpenBatch("a") == nil {
+		t.Fatalf("uncertain: %+v, %v, state %+v", res, err, r.state())
 	}
 }
 

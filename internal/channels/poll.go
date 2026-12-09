@@ -93,6 +93,9 @@ type Poller struct {
 	// Waiting reports a delivered batch's note (by its delivery ID) still waiting for project's boss to get it; nil: a
 	// batch's file is never removed.
 	Waiting func(project, deliveryID string) (bool, error)
+	// Taken reports an open batch's note (by its delivery ID) taken by project's boss's inbox, its record lost; nil:
+	// never taken.
+	Taken func(project, deliveryID string) (bool, error)
 	// Warn tells the user once; text holds no message data.
 	Warn func(project, channel, text string)
 }
@@ -192,6 +195,9 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	if still, err := p.stillActive(e); !still || err != nil {
 		return inactive(r, err)
 	}
+	if err := p.settle(e); err != nil {
+		return r, err
+	}
 
 	// Queued under this approval first: a delivery that fails or dies half way loses nothing, and a later approval
 	// doesn't hand them on
@@ -199,7 +205,6 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	if err := p.update(e, func(cs *ChannelState) {
 		cs.RecordSuccess(p.now())
 		cs.Queue(e.SHA256, ids)
-		cs.SettleSeen(e.SHA256, p.now())
 		r.Count = len(cs.PendingIDs(e.SHA256, nil))
 		if b := cs.OpenBatch(e.SHA256); b != nil {
 			r.Count += len(b.IDs)
@@ -293,6 +298,55 @@ func (p *Poller) batch(e Entry) (Batch, error) {
 		return Batch{}, fmt.Errorf("no IDs queued for %s/%s", e.Project, e.Channel.Name)
 	}
 	return *b, writeBatch(e, *b)
+}
+
+// settle resolves e's open batches but the current approval's untouched one, before new IDs are queued: one its boss's
+// inbox took is delivered (only its record was lost); one it never took goes, its IDs not delivered since queued
+// again under its approval (DropBatch). An open batch is sent again only as it is: never with IDs delivered since,
+// nor under another approval. An inbox that can't tell fails the poll, nothing queued.
+func (p *Poller) settle(e Entry) error {
+	sf, err := p.State.Load()
+	if err != nil {
+		return err
+	}
+	cs := sf.Get(e.Project, e.Channel.Name)
+	if cs == nil {
+		return nil
+	}
+	taken := map[string]bool{}
+	for _, b := range cs.Batches {
+		if b.Delivered != nil || b.SHA256 == e.SHA256 && !slices.ContainsFunc(b.IDs, cs.IsSeen) {
+			continue
+		}
+		taken[b.ID] = false
+		if p.Taken != nil {
+			if taken[b.ID], err = p.Taken(e.Project, deliveryID(e, *b)); err != nil {
+				return err
+			}
+		}
+	}
+	if len(taken) == 0 {
+		return nil
+	}
+	var files []string
+	if err := p.update(e, func(cs *ChannelState) {
+		for id, took := range taken {
+			if took {
+				cs.BatchDelivered(id, p.now())
+			} else if f := cs.DropBatch(id); f != "" {
+				files = append(files, f)
+			}
+		}
+	}); err != nil {
+		return err
+	}
+	var errs []error
+	for _, f := range files {
+		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // deliveryID is batch b's delivery ID in its boss's inbox.

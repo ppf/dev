@@ -1407,6 +1407,12 @@ func TestChannelDeliveryOnce(t *testing.T) {
 	if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); !waits || err != nil {
 		t.Fatalf("before the boss got it: pending %v, %v", waits, err)
 	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, id); !took || err != nil {
+		t.Fatalf("taken: %v, %v", took, err)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, "channel vitay/orlen-mail never"); took || err != nil {
+		t.Fatalf("never sent: taken %v, %v", took, err)
+	}
 	if out := r.hook("Stop"); strings.Count(out, "1 new message(s)") != 1 {
 		t.Fatalf("given: %s", out)
 	}
