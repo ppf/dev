@@ -445,15 +445,17 @@ type deliveryRecord struct {
 }
 
 // DeliverOnce serializes and deduplicates delivery of deliveryID to boss across all boss sessions (running, restarted,
-// or closed/pending) on socket using a two-phase boss-wide ledger ("pending" -> "delivered"):
+// or closed/pending) on socket under the boss-wide delivery lock:
 //   - If deliveryID is already "delivered", send is skipped and (Fate{Queued: true}, true, nil) is returned.
-//   - If a leftover "pending" record exists (from a crash, failed rollback, or failed promotion), DeliverOnce inspects
-//     the recorded target session's inbox / pending queue before deciding:
-//   - proven present -> promotes to "delivered" and returns (Fate{Queued: true}, true, nil) without duplicating;
-//   - proven absent -> re-attempts delivery on targetSession (no silent loss);
-//   - unreadable or uncertain -> fails closed with an explicit error.
-//   - Otherwise records "pending" before calling send; on fate.Queued promotes to "delivered", and on !fate.Queued
-//     rolls back the "pending" record.
+//   - For a closed boss (targetSession == ""), the closed-boss pending queue itself is the durable source of truth:
+//     if pending already holds deliveryID (from an earlier attempt whose ledger write failed), DeliverOnce promotes the
+//     ledger to "delivered" and skips send; otherwise it calls send WITHOUT writing a blocking "pending" reservation
+//     first (so a failed queue write or crash before writing never blocks retries), and records "delivered" after
+//     fate.Queued is true. drainPendingFor promotes the ledger BEFORE removing pending notes (under the same lock
+//     order: deliveries -> pending), so a drained note can never be requeued after boss exit.
+//   - For a running boss (targetSession != ""), DeliverOnce uses a two-phase "pending" -> "delivered" record keyed to
+//     targetSession so retries verify targetSession's inbox positively (no silent loss on failed rollback, no duplicate
+//     on failed promotion across boss restarts, fail-closed if targetSession is unreadable).
 func DeliverOnce(socket, boss, targetSession, deliveryID string, send func() (Fate, error)) (fate Fate, already bool, err error) {
 	if strings.TrimSpace(deliveryID) == "" {
 		fate, err = send()
@@ -490,8 +492,31 @@ func DeliverOnce(socket, boss, targetSession, deliveryID string, send func() (Fa
 			}
 			return Fate{Queued: true}, true, nil
 		}
-		// Proven NOT queued on the previous attempt: remove stale reservation so this retry can reserve & send cleanly.
+		// Proven NOT queued on the previous attempt: remove stale reservation so this retry can send cleanly.
 		all = slices.Delete(all, idx, idx+1)
+	}
+	if targetSession == "" {
+		// Closed-boss delivery: check the durable pending queue before sending so a previous attempt whose queue write
+		// succeeded (but whose ledger write failed) is promoted instead of duplicated, without writing a blocking
+		// pre-send reservation that would wedge retries if the queue write itself fails.
+		inPending, perr := hasPendingDelivery(socket, boss, deliveryID)
+		if perr != nil {
+			return Fate{}, false, fmt.Errorf("checking pending queue for %s: %w", deliveryID, perr)
+		}
+		if inPending {
+			if werr := markDeliveriesDoneLocked(p, all, []string{deliveryID}); werr != nil {
+				return Fate{Queued: true}, true, fmt.Errorf("finalizing delivery %s: %w", deliveryID, werr)
+			}
+			return Fate{Queued: true}, true, nil
+		}
+		fate, err = send()
+		if !fate.Queued {
+			return fate, false, err
+		}
+		if werr := markDeliveriesDoneLocked(p, all, []string{deliveryID}); werr != nil {
+			return fate, false, errors.Join(err, fmt.Errorf("recording delivery %s: %w", deliveryID, werr))
+		}
+		return fate, false, err
 	}
 	pending := append(slices.Clone(all), deliveryRecord{ID: deliveryID, State: deliveryPending, TargetSession: targetSession})
 	if len(pending) > maxBossDeliveries {
@@ -550,48 +575,34 @@ func verifyPendingDelivery(socket, boss, prevTarget, curTarget, deliveryID strin
 	return false, fmt.Errorf("closed-boss pending queue no longer holds %s; cannot prove an intervening %s session did not drain it", deliveryID, boss)
 }
 
-// markDeliveriesDone promotes any existing "pending" boss-wide ledger records for ids to "delivered" after those notes
-// have been drained into a live boss inbox. Called outside the pending-queue lock to preserve lock order
-// (deliveries -> pending).
-func markDeliveriesDone(socket, boss string, ids []string) error {
+// markDeliveriesDoneLocked records ids as "delivered" in p while the caller already holds p's exclusive lock.
+func markDeliveriesDoneLocked(p string, all []deliveryRecord, ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	p, err := deliveriesPath(socket, boss)
-	if err != nil {
-		return err
-	}
-	lock, err := lockPath(p)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Close() }()
-	all, err := readDeliveries(p)
-	if err != nil {
-		return err
-	}
+	next := slices.Clone(all)
 	changed := false
 	for _, id := range ids {
 		if id == "" {
 			continue
 		}
-		if i := slices.IndexFunc(all, func(r deliveryRecord) bool { return r.ID == id }); i >= 0 {
-			if all[i].State != deliveryDelivered {
-				all[i].State = deliveryDelivered
+		if i := slices.IndexFunc(next, func(r deliveryRecord) bool { return r.ID == id }); i >= 0 {
+			if next[i].State != deliveryDelivered {
+				next[i].State = deliveryDelivered
 				changed = true
 			}
 		} else {
-			all = append(all, deliveryRecord{ID: id, State: deliveryDelivered})
+			next = append(next, deliveryRecord{ID: id, State: deliveryDelivered})
 			changed = true
 		}
 	}
 	if !changed {
 		return nil
 	}
-	if len(all) > maxBossDeliveries {
-		all = all[len(all)-maxBossDeliveries:]
+	if len(next) > maxBossDeliveries {
+		next = next[len(next)-maxBossDeliveries:]
 	}
-	return writeJSON(p, all)
+	return writeJSON(p, next)
 }
 
 func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
@@ -695,22 +706,56 @@ func DrainPending(socket, boss string, deliver func([]Note) error) error {
 }
 
 // drainPendingFor drains notes eligible for session (skipping notes reserved for a replacement via SkipSession == session)
-// and leaves any held notes intact in the pending file.
+// and leaves any held notes intact in the pending file. Any drained notes carrying a DeliveryID are promoted to
+// "delivered" in the boss-wide deliveries ledger BEFORE the pending file is removed (under strict lock order:
+// deliveries -> pending -> box), so a failed promotion keeps the pending file intact for the next drain and a
+// completed drain can never be requeued if the boss later exits.
 func drainPendingFor(socket, boss, session string, deliver func([]Note) error) error {
+	pp, err := pendingPath(socket, boss)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(pp); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	dp, err := deliveriesPath(socket, boss)
+	if err != nil {
+		return err
+	}
+	dLock, err := lockPath(dp)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dLock.Close() }()
 	return changePending(socket, boss, func(all []Note) ([]Note, error) {
 		if len(all) == 0 {
 			return nil, nil
 		}
 		var eligible, held []Note
+		var deliveredIDs []string
 		for _, n := range all {
 			if session != "" && n.SkipSession == session {
 				held = append(held, n)
 			} else {
 				eligible = append(eligible, n)
+				if n.DeliveryID != "" {
+					deliveredIDs = append(deliveredIDs, n.DeliveryID)
+				}
 			}
 		}
 		if len(eligible) == 0 {
 			return held, nil
+		}
+		if len(deliveredIDs) > 0 {
+			recs, err := readDeliveries(dp)
+			if err != nil {
+				return all, err
+			}
+			if err := markDeliveriesDoneLocked(dp, recs, deliveredIDs); err != nil {
+				return all, err
+			}
 		}
 		if err := deliver(eligible); err != nil {
 			return all, err
