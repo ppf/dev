@@ -74,7 +74,7 @@ func TestTodoShowStartOverrule(t *testing.T) {
 	boss := []string{"TMUX_PANE=" + s.T("display", "-t", "=boss-a:", "-p", "#{pane_id}"), "CLAUDECODE=1"}
 	for _, argv := range [][]string{
 		{"todo", "add", "--no-details", "Deploy the fix"},
-		{"todo", "ask", "Re-run CI?", "--option", "Re-run (Recommended)", "--option", "Look first", "--decided", "known flake", "--details", "x"},
+		{"todo", "ask", "Re-run CI?", "--type", "local_check", "--option", "Re-run (Recommended)", "--option", "Look first", "--decided", "known flake", "--details", "x"},
 	} {
 		if _, err := dev(boss, argv...); err != nil {
 			t.Fatalf("❌ %v: %s", argv, err.(*exec.ExitError).Stderr)
