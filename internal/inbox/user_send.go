@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,7 @@ type PageDevice struct {
 	Label        string
 	ManagerScope bool
 	BeforeOffset *int64
+	PageNonce    string
 }
 
 // UserSendRecord records an authenticated message submitted from the Manager web/app composer.
@@ -57,6 +59,7 @@ type UserSendRecord struct {
 	DeviceLabel     string   `json:"device_label,omitempty"`
 	ManagerScope    bool     `json:"manager_scope,omitempty"`
 	BeforeOffset    *int64   `json:"before_offset,omitempty"`
+	PageNonce       string   `json:"page_nonce,omitempty"` // per-delivery correlation nonce for agy turns
 	ClaimedUUID     string   `json:"claimed_uuid,omitempty"`
 	ClaimKeys       []string `json:"claim_keys,omitempty"`   // legacy pre-token holds preserved across upgrades
 	ClaimTokens     []string `json:"claim_tokens,omitempty"` // unique per-attempt reservation tokens owning ClaimedUUID
@@ -600,6 +603,7 @@ func BeginUserSendFull(socket, clientMsgID, conversationID, text, deliveredText 
 		DeviceLabel:     strings.TrimSpace(device.Label),
 		ManagerScope:    device.ManagerScope,
 		BeforeOffset:    beforeOff,
+		PageNonce:       strings.TrimSpace(device.PageNonce),
 	}
 	kept = append(kept, rec)
 	if err := writeJSON(p, kept); err != nil {
@@ -664,15 +668,17 @@ func IsAppUserSend(socket, conversationID, text string) (bool, error) {
 
 // PageMatchInput describes the transcript row being verified against /manager page sends.
 type PageMatchInput struct {
-	ConversationID  string
-	RawText         string
-	CleanedText     string
-	BaseUUID        string
-	MsgAt           time.Time
-	HasImage        bool
-	Offset          int64             // byte offset of this row in the transcript (-1 if unknown)
-	PrevHumanOffset int64             // byte offset of the immediately preceding human row (-1 if none)
-	PriorHumans     []HumanRowSummary // earlier human rows in the transcript before Offset
+	ConversationID         string
+	RawText                string
+	CleanedText            string
+	BaseUUID               string
+	MsgAt                  time.Time
+	HasImage               bool
+	Offset                 int64             // byte offset of this row in the transcript (-1 if unknown)
+	PrevHumanOffset        int64             // byte offset of the immediately preceding human row (-1 if none)
+	PriorHumans            []HumanRowSummary // earlier human rows in the transcript before Offset
+	PageNonce              string            // per-delivery correlation nonce extracted from the transcript row (agy)
+	RequirePageCorrelation bool              // require per-delivery nonce, non-missing offset, and valid timestamps (agy)
 }
 
 // ClaimPageUserSend resolves whether a transcript row originated from an authenticated /manager web composer send and
@@ -733,6 +739,15 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 				continue
 			}
 			if r.BeforeOffset == nil || *r.BeforeOffset > row.Offset {
+				continue
+			}
+			if r.PageNonce != "" || row.PageNonce != "" {
+				if r.PageNonce == "" || row.PageNonce == "" ||
+					subtle.ConstantTimeCompare([]byte(r.PageNonce), []byte(row.PageNonce)) != 1 {
+					continue
+				}
+			}
+			if in.RequirePageCorrelation && (row.At.IsZero() || r.At <= 0) {
 				continue
 			}
 			if !row.At.IsZero() && r.At > 0 {
@@ -805,7 +820,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			}
 			r := all[i]
 			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
-			if why := pageRecordRefusal(r, in, exactMatch, false); why != "" {
+			if why := pageRecordRefusal(r, in, exactMatch, in.RequirePageCorrelation); why != "" {
 				return nil, "", errors.New(why)
 			}
 			tok, err := newClaimToken()
@@ -859,7 +874,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		if why := pageRecordRefusal(r, in, exactMatch, true); why == "" {
 			if r.BeforeOffset != nil && in.Offset >= 0 {
 				eligibleOffset = append(eligibleOffset, i)
-			} else {
+			} else if !in.RequirePageCorrelation {
 				eligibleOther = append(eligibleOther, i)
 			}
 		} else if refusal == "" || looseMatch {
@@ -901,7 +916,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 				continue
 			}
 			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
-			looseMatch := exactMatch ||
+			nonceMatch := r.PageNonce != "" && in.PageNonce != "" &&
+				subtle.ConstantTimeCompare([]byte(r.PageNonce), []byte(in.PageNonce)) == 1
+			looseMatch := exactMatch || nonceMatch ||
 				(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon) ||
 				(r.TextSum != "" && (r.TextSum == collapsedRaw || r.TextSum == collapsedClean)) ||
 				(r.NormSum != "" && ((normRaw != "" && r.NormSum == normRaw) || (normClean != "" && r.NormSum == normClean)))
@@ -953,6 +970,21 @@ func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSke
 		return "this /manager message was already used for a send (replay refused)"
 	case !exactMatch:
 		return "this /manager message text changed or does not match an unaccounted web send"
+	}
+	if in.RequirePageCorrelation {
+		switch {
+		case in.Offset < 0 || r.BeforeOffset == nil:
+			return "this /manager message has no transcript offset evidence"
+		case *r.BeforeOffset > in.Offset:
+			return "this /manager message was recorded after this transcript turn"
+		case in.MsgAt.IsZero() || r.At <= 0:
+			return "this /manager message has no valid timestamp evidence"
+		case strings.TrimSpace(in.PageNonce) == "" || strings.TrimSpace(r.PageNonce) == "" ||
+			subtle.ConstantTimeCompare([]byte(r.PageNonce), []byte(in.PageNonce)) != 1:
+			return "this /manager message is not correlated to this turn"
+		}
+	} else if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
+		return "this /manager message was recorded after this transcript turn"
 	}
 	if checkSkew && !in.MsgAt.IsZero() && r.At > 0 {
 		diff := in.MsgAt.Unix() - r.At

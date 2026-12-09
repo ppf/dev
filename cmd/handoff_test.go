@@ -517,15 +517,15 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 	}
 }
 
-// A manager running on Antigravity (agy) cannot verify transcript provenance like Claude yet: --go, --command, and
-// --screenshot MUST cleanly refuse and fall back to requiring a hand-on card (--approval <id>), never loosening safety.
+// A manager running on Antigravity (agy) without an authenticated /manager UserSendRecord MUST refuse --go, --command,
+// and --screenshot and fall back to requiring a hand-on card (--approval <id>), never loosening safety.
 func TestAgyManagerFallsBackToHandOnCard(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 	t.Setenv("TMUX_PANE", "%1")
 	sock := filepath.Join(tmp, "tmux.sock")
 	transcript := filepath.Join(tmp, "transcript_full.jsonl")
-	if err := os.WriteFile(transcript, []byte(`{"source":"USER","type":"USER_INPUT","content":"zrób PR"}`+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(transcript, []byte(`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-09T20:00:00Z","content":"<USER_REQUEST>\nzrób PR\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -573,11 +573,11 @@ func TestAgyManagerFallsBackToHandOnCard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DEV_AGENT", tc.markerEnv)
 			c := makeFake(tc.agentCmd, tc.agyPrompt)
-			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
-				t.Fatalf("--go on agy = %v, want agy fallback refusal", err)
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "on agy only authenticated /manager page messages") {
+				t.Fatalf("--go on agy without /manager record = %v, want agy page-only refusal", err)
 			}
-			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
-				t.Fatalf("--command on agy = %v, want agy fallback refusal", err)
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "on agy only authenticated /manager page messages") {
+				t.Fatalf("--command on agy without /manager record = %v, want agy page-only refusal", err)
 			}
 			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
 				t.Fatalf("--screenshot on agy = %v, want agy fallback refusal", err)
@@ -630,8 +630,8 @@ func TestGateHandOnAgyManagerRefusesTranscriptFlagsAllowsApproval(t *testing.T) 
 		screenshot           bool
 		want                 string
 	}{
-		{"--go refused on agy", "Tak ruszaj", "", false, "--go: unavailable on agy"},
-		{"--command refused on agy", "", "start dev", false, "--command: unavailable on agy"},
+		{"--go refused on agy without transcript/page", "Tak ruszaj", "", false, "conversation id is unknown"},
+		{"--command refused on agy without transcript/page", "", "start dev", false, "conversation id is unknown"},
 		{"--screenshot refused on agy", "", "", true, "--screenshot: unavailable on agy"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

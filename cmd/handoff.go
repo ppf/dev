@@ -147,9 +147,7 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		} else if screenshot {
 			flagName = "--screenshot"
 		}
-		if inbox.IsAgyManagerPane(c, pane) {
-			return nil, fmt.Errorf("%s: unavailable on agy (Claude transcript provenance doesn't apply): %s and use --approval <id>", flagName, inbox.PutUpCard)
-		}
+		isAgyPane := inbox.IsAgyManagerPane(c, pane)
 		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 		if err != nil {
 			return nil, err
@@ -163,11 +161,20 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		}
 		transcript, convID := field(0), field(1)
 		agentCmd, paneCmd, agyPrompt, agyInit := field(2), field(3), field(4), field(5)
-		// Hard dev-enforced fallback for non-Claude managers (agy/codex): their transcripts do not carry Claude's
-		// origin/promptSource provenance fields yet, so never loosen the safeguard — always require a hand-on card.
-		if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
-			return nil, fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", flagName, nonClaude, inbox.PutUpCard)
+		nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv))
+		if nonClaude == "" && isAgyPane {
+			nonClaude = agent.Agy
 		}
+		// Hard dev-enforced fallback: codex stays fully refused, and agy refuses --screenshot (images stay on
+		// hand-on cards). For --go and --command on agy, only authenticated /manager page messages (SourcePage)
+		// are allowed below — never terminal input (zero fallback to SourceTyped).
+		switch {
+		case nonClaude == agent.Codex:
+			return nil, fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", flagName, nonClaude, inbox.PutUpCard)
+		case nonClaude == agent.Agy && screenshot:
+			return nil, fmt.Errorf("--screenshot: unavailable on agy (images stay on hand-on cards): %s and use --approval <id>", inbox.PutUpCard)
+		}
+		isAgy := nonClaude == agent.Agy
 		// Hard dev-enforced auto-fallback / manual policy check: when RequireCards is active, ALL no-card work sends
 		// (--go, --command, and --screenshot) require an explicit hand-on approval card (--approval <id>).
 		if policy, _, perr := store.EffectivePolicy(time.Now()); perr != nil {
@@ -200,11 +207,22 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			g.h.Line, g.h.Brief, g.h.Sum = screenshotOrder, g.screenshotBrief, inbox.TextSum(g.screenshotBrief)
 			return g, nil
 		}
-		latest, recorded, flag := inbox.LatestGo, inbox.TypedGo, "--go"
+		recorded, flag := inbox.TypedGo, "--go"
 		if command != "" {
-			latest, recorded, flag, words = inbox.LatestCommand, inbox.Command, "--command", command
+			recorded, flag, words = inbox.Command, "--command", command
 		}
-		typed, err := latest(transcript, words)
+		var typed inbox.Go
+		if isAgy {
+			if command != "" {
+				typed, err = inbox.LatestAgyCommand(transcript, convID, words)
+			} else {
+				typed, err = inbox.LatestAgyGo(transcript, convID, words)
+			}
+		} else if command != "" {
+			typed, err = inbox.LatestCommand(transcript, words)
+		} else {
+			typed, err = inbox.LatestGo(transcript, words)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -217,18 +235,20 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		// Resolve /manager page provenance: authenticated page sends (paired device + manager scope + exact canonical
 		// text + non-picture + non-uncertain + offset/UUID bound + not replayed) pass with Source="page"; unverified,
 		// changed, captioned/uncaptioned web pictures, unaccounted web sends, or replayed page sends fail closed and
-		// never fall through to terminal provenance.
-		if typed.Source != inbox.SourceSuggestion {
+		// never fall through to terminal provenance. On agy, ONLY Source="page" is permitted (zero fallback to SourceTyped).
+		if isAgy || typed.Source != inbox.SourceSuggestion {
 			rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
-				ConversationID:  convID,
-				RawText:         typed.RawText,
-				CleanedText:     typed.Text,
-				BaseUUID:        baseUUID,
-				MsgAt:           typed.At,
-				HasImage:        typed.HasImage,
-				Offset:          typed.Offset,
-				PrevHumanOffset: typed.PrevHumanOffset,
-				PriorHumans:     typed.PriorHumans,
+				ConversationID:         convID,
+				RawText:                typed.RawText,
+				CleanedText:            typed.Text,
+				BaseUUID:               baseUUID,
+				MsgAt:                  typed.At,
+				HasImage:               typed.HasImage,
+				Offset:                 typed.Offset,
+				PrevHumanOffset:        typed.PrevHumanOffset,
+				PriorHumans:            typed.PriorHumans,
+				PageNonce:              typed.PageNonce,
+				RequirePageCorrelation: isAgy,
 			})
 			if perr != nil {
 				return nil, fmt.Errorf("%s: %w: %s and use --approval <id>", flag, perr, inbox.PutUpCard)
@@ -241,6 +261,8 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 				g.pageMsgID = rec.ClientMsgID
 				g.pageBaseUUID = baseUUID
 				g.pageClaimToken = tok
+			} else if isAgy {
+				return nil, fmt.Errorf("%s: on agy only authenticated /manager page messages can skip a hand-on card (no matching /manager send for this turn): %s and use --approval <id>", flag, inbox.PutUpCard)
 			}
 		}
 		typed.UUID = claimKey
@@ -309,6 +331,9 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			}
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			if errors.Is(rerr, inbox.ErrMessageSpent) {
+				return nil, fmt.Errorf("%s: %s: %s", flag, rerr.Error(), inbox.PutUpCard)
 			}
 			return nil, rerr
 		}

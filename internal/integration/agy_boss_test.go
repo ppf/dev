@@ -227,5 +227,5 @@ func TestAgyManager(t *testing.T) {
 	runDev(append(slices.Clone(env), "TMUX_PANE="+demoPane), `{"hook_event_name":"SessionStart","session_id":"demo-s1","source":"startup"}`, "state", "idle")
 	_, errOut, status = runDev(hEnv, "", "agent", "prompt", "boss-demo", "--kind", "work", "--go", "do thing", "do thing")
 	check(t, "--go refused on agy manager", status+" "+errOut,
-		"1 ❌ --go: unavailable on agy (Claude transcript provenance doesn't apply): "+inbox.PutUpCard+" and use --approval <id>\n")
+		"1 ❌ --go: the user has said nothing here yet: "+inbox.PutUpCard+"\n")
 }

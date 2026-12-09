@@ -313,6 +313,15 @@ func pageManagerSendWith(
 		} else {
 			deliveredText = text + "\n\n" + joinedPaths
 		}
+	} else if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
+		// On agy, terminal and web inputs share the exact same USER_INPUT transcript shape. Embed a per-delivery
+		// cryptographic correlation nonce so only this specific delivered turn can claim SourcePage.
+		nonce, nerr := inbox.NewPageNonce()
+		if nerr != nil {
+			return serve.ManagerSendResult{}, nerr
+		}
+		pageDev.PageNonce = nonce
+		deliveredText = inbox.AppendAgyPageMarker(text, nonce)
 	}
 
 	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, deliveredText, imageHashes, todo.ViaPage, pageDev, clk.Now())
