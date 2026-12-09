@@ -88,10 +88,12 @@ func sanitizeChatText(raw string) string {
 	return stripAttributedQuotes(s)
 }
 
-var attributionVerb = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:said|wrote|asked|replied|told|writes|asks|says|napisał|napisała|napisal|napisala|powiedział|powiedziała|powiedzial|powiedziala|pisze|pyta|odpisał|odpisała|odpisal|odpisala|twierdzi)\s*:\s*$`)
+// attributionVerb matches natural third-party/reporting attribution WITH OR WITHOUT a colon ("She said \"Merge\"",
+// "Napisała: „Merge”", "He told me 'Merge'", "Proponuje \"Merge\"").
+var attributionVerb = regexp.MustCompile(`(?i)(?:^|[^\pL])(?:said|says|wrote|writes|asked|asks|replied|replies|told|tells|mentioned|mentions|suggested|suggests|proposed|proposes|quoted|quotes|napisał|napisała|napisal|napisala|powiedział|powiedziała|powiedzial|powiedziala|pisze|pyta|odpisał|odpisała|odpisal|odpisala|twierdzi|wspomniał|wspomniała|wspomnial|wspomniala|proponuje|sugeruje)(?:\s+(?:me|us|him|her|them|to\s+\pL+|mi|nam|mu|jej|im))?\s*:?\s*$`)
 
-// stripAttributedQuotes replaces quoted speech immediately following an attribution ("Napisała: „…”", `She said: "…"`)
-// with NUL in a single linear pass.
+// stripAttributedQuotes replaces quoted speech following an attribution (with or without a colon) with NUL in a single
+// O(n) linear pass.
 func stripAttributedQuotes(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
@@ -112,8 +114,10 @@ func stripAttributedQuotes(s string) string {
 			closeQuote = '\''
 		}
 		if closeQuote != 0 {
-			// Only look back at most 40 bytes on the current line for an attribution verb + colon.
-			lo := max(0, i-40)
+			lo := max(0, i-64)
+			for lo > 0 && !utf8.RuneStart(s[lo]) {
+				lo--
+			}
 			if nl := strings.LastIndexByte(s[lo:i], '\n'); nl >= 0 {
 				lo += nl + 1
 			}
@@ -150,6 +154,7 @@ var (
 
 // ContainsCardID reports whether text (already sanitized or raw) references card number id as a standalone number or
 // #id token, rejecting URLs, PR/MR/issue references, versions, decimals, dates, times, percentages, and currency amounts.
+// Strictly O(n) linear time.
 func ContainsCardID(text string, id int) bool {
 	if id <= 0 {
 		return false
@@ -167,38 +172,49 @@ func ContainsCardID(text string, id int) bool {
 	return false
 }
 
+// segContainsCardID walks whitespace-delimited tokens ONCE (O(n)) so repeated digits in a single huge token never
+// rescan token boundaries quadratically.
 func segContainsCardID(seg, num string) bool {
-	for off := 0; off < len(seg); {
-		idx := strings.Index(seg[off:], num)
-		if idx < 0 {
-			return false
+	n := len(seg)
+	i := 0
+	for i < n {
+		for i < n && isASCIISpace(seg[i]) {
+			i++
 		}
-		start := off + idx
-		end := start + len(num)
-		off = end
-		if validCardIDAt(seg, start, end) {
-			return true
+		tokStart := i
+		for i < n && !isASCIISpace(seg[i]) {
+			i++
+		}
+		tokEnd := i
+		if tokStart == tokEnd {
+			break
+		}
+		tok := seg[tokStart:tokEnd]
+		if strings.Contains(tok, "://") {
+			continue
+		}
+		for off := 0; off < len(tok); {
+			idx := strings.Index(tok[off:], num)
+			if idx < 0 {
+				break
+			}
+			start := tokStart + off + idx
+			end := start + len(num)
+			off += idx + len(num)
+			if validCardIDAt(seg, start, end) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func validCardIDAt(seg string, start, end int) bool {
-	// Reject if inside a URL token.
-	isASCIISpace := func(b byte) bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
-	tokStart := start
-	for tokStart > 0 && !isASCIISpace(seg[tokStart-1]) {
-		tokStart--
-	}
-	tokEnd := end
-	for tokEnd < len(seg) && !isASCIISpace(seg[tokEnd]) {
-		tokEnd++
-	}
-	if strings.Contains(seg[tokStart:tokEnd], "://") {
-		return false
-	}
+func isASCIISpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
 
-	// Left boundary check.
+func validCardIDAt(seg string, start, end int) bool {
+	// Left boundary check (O(1)).
 	hashPos := -1
 	if start > 0 {
 		prev, pw := utf8.DecodeLastRuneInString(seg[:start])
@@ -224,7 +240,7 @@ func validCardIDAt(seg string, start, end int) bool {
 		}
 	}
 
-	// Reject PR #N / MR #N / issue #N / pull #N / v N immediately preceding the token.
+	// Reject PR #N / MR #N / issue #N / pull #N / v N immediately preceding the token (O(1) bounded lookback).
 	checkBefore := start
 	if hashPos >= 0 {
 		checkBefore = hashPos
@@ -233,7 +249,7 @@ func validCardIDAt(seg string, start, end int) bool {
 		return false
 	}
 
-	// Right boundary check.
+	// Right boundary check (O(1)).
 	if end < len(seg) {
 		next, nw := utf8.DecodeRuneInString(seg[end:])
 		if unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' ||
@@ -260,7 +276,7 @@ func prevWord(s string) string {
 	}
 	end := len(s)
 	start := end
-	for start > 0 {
+	for start > 0 && end-start < 24 {
 		r, w := utf8.DecodeLastRuneInString(s[:start])
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 			break
@@ -280,7 +296,7 @@ func nextWord(s string) string {
 	}
 	s = strings.TrimLeft(s, " \t")
 	end := 0
-	for end < len(s) {
+	for end < len(s) && end < 24 {
 		r, w := utf8.DecodeRuneInString(s[end:])
 		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 			break
@@ -290,13 +306,32 @@ func nextWord(s string) string {
 	return s[:end]
 }
 
+// otherHashCardID reports whether clause references another explicit #<other> card number (other != id).
+func otherHashCardID(clause string, id int) bool {
+	want := strconv.Itoa(id)
+	for i := 0; i < len(clause); i++ {
+		if clause[i] != '#' || i+1 >= len(clause) || clause[i+1] < '0' || clause[i+1] > '9' {
+			continue
+		}
+		j := i + 1
+		for j < len(clause) && clause[j] >= '0' && clause[j] <= '9' {
+			j++
+		}
+		if clause[i+1:j] != want && validCardIDAt(clause, i+1, j) {
+			return true
+		}
+		i = j - 1
+	}
+	return false
+}
+
 // ChatVerifyInput carries the open card metadata and collision context for VerifyChatAnswer.
 type ChatVerifyInput struct {
 	RawText    string   // raw message text (sanitized internally)
 	TargetBoss string   // target boss session name (e.g. "boss-vitay" or "manager")
 	CardID     int      // open card number
 	Options    []string // open card options
-	CardType   string   // todo.Item.Type ("", "people", "money", "access_secrets", "irreversible", "permission", ...)
+	CardType   string   // todo.Item.Type (must be an affirmative chat-eligible type)
 	AnswerArg  string   // <option|text> argument from dev todo answer
 	Quoted     string   // --chat quoted words from the user's message
 	Colliders  []string // other boss names that also have open item CardID (or "" for an unread list)
@@ -304,12 +339,25 @@ type ChatVerifyInput struct {
 }
 
 var (
-	excludedCardTypes = map[string]bool{
-		"money":          true,
-		"access_secrets": true,
-		"irreversible":   true,
-		"permission":     true,
+	// Affirmative allowlist of decision types eligible for chat closing. Untyped cards ("") and protected types
+	// ("money", "access_secrets", "irreversible", "permission") always stay on their card.
+	chatEligibleTypes = map[string]bool{
+		"local_check": true,
+		"work_order":  true,
+		"people":      true,
+		"new_scope":   true,
+		"taste":       true,
+		"other":       true,
 	}
+
+	// Single-word non-action option labels that may be masked ONLY when the card literally offers that exact option
+	// and the user chooses it (never multi-word labels or conditions).
+	safeOptionWords = map[string]bool{
+		"wait": true, "hold": true, "cancel": true, "drop it": true,
+		"no": true, "nie": true, "czekaj": true, "poczekaj": true,
+		"wstrzymaj": true, "anuluj": true, "zostaw": true,
+	}
+
 	explicitSendRe = regexp.MustCompile(`(?i)(^|[^\pL])(send|wyślij|wyslij|wyślijcie|wyslijcie)([^\pL]|$)`)
 
 	genericAcks = map[string]bool{
@@ -323,6 +371,9 @@ var (
 		"no": true, "nope": true, "nah": true, "lgtm": true, "looks good": true,
 	}
 
+	pleasantryPrefixRe = regexp.MustCompile(`(?i)^(?:thanks|thank you|thx|dzięki|dzieki|dziękuję|dziekuje|fyi|noted|about)(?:[^\pL]|$)`)
+	undecidedRe        = regexp.MustCompile(`(?i)(^|[^\pL])(still deciding|am deciding|not sure|haven't decided|haven’t decided|need more context|jeszcze nie wiem|zastanawiam się|zastanawiam sie|jeszcze myślę|jeszcze mysle|potrzebuję więcej|potrzebuje wiecej|nie zdecydowałem|nie zdecydowalem|nie zdecydowałam|nie zdecydowalam)([^\pL]|$)`)
+
 	consentChallengeRe = regexp.MustCompile(`(?i)(^|[^\pL])(when did i approve|did i approve|gdzie ja na to pozwoliłem|gdzie ja na to pozwolilem|kiedy ja na to pozwoliłem|kiedy ja na to pozwolilem|czy ja na to pozwoliłem|czy ja na to pozwolilem)([^\pL]|$)`)
 	chatWithdrawRe     = regexp.MustCompile(`(?i)(^|[^\pL])(scratch that|never mind|nevermind|jednak nie|anuluj|cofnij|wstrzymaj|drop it|cancel|nie rób|nie rob|nie wysyłaj|nie wysylaj|nie przekazuj|nie teraz|poczekaj|czekaj|wait|hold)([^\pL]|$)`)
 	chatProhibitRe     = regexp.MustCompile(`(?i)(^|[^\pL])(don't|don’t|do not|nie wolno|nigdy|never|must not|mustn't|should not|shouldn't|nie zamykaj|nie akceptuj|nie wybieraj|nie merguj|nie wydawaj|nie odpowiadaj)([^\pL]|$)`)
@@ -331,97 +382,176 @@ var (
 	chatJakCondVerbRe  = regexp.MustCompile(`(?i)(^|[^\pL])(przejdzie|skończy|skonczy|będzie|bedzie|potwierdzi|zakończy|zakonczy|dostaniemy|wróci|wroci|sprawdzi|zatwierdzi)([^\pL]|$)`)
 	chatNegPrefixRe    = regexp.MustCompile(`(?i)(?:^|[^\pL])(nie|not|no|bez|without)\s+$`)
 	interrogativeRe    = regexp.MustCompile(`(?i)^(?:czy|cy|is it ok|is it okay|should|could|would|can i|can we|co robimy|which|którą|ktora|który|ktory|what if|do you think)(?:[^\pL]|$)`)
-	leadingCardRefRe   = regexp.MustCompile(`(?i)^(?:(?:dla|na|karta|karty|pytanie|nr|item|card)\s+)*(?:[a-z0-9_-]+\s*)?#?\d+(?:\s*[:.,–—-]\s*|\s+)`)
+	leadingCardRefRe   = regexp.MustCompile(`(?i)^(?:(?:dla|na|karta|karty|pytanie|nr|item|card)\s+)*(?:[a-z0-9_-]+\s*)?#?\d+(?:\s*\([a-z0-9_-]+\))?(?:\s*[:.,–—-]\s*|\s+)`)
 )
 
 // VerifyChatAnswer checks every #736 content guard on a provenance-verified message and returns the resolved answer
-// (canonical option label or verbatim custom user text).
-func VerifyChatAnswer(in ChatVerifyInput) (string, error) {
-	if excludedCardTypes[in.CardType] {
-		return "", fmt.Errorf("--chat: card #%d (%s) cannot be closed from chat%s", in.CardID, in.CardType, chatStaysOpen)
+// (canonical option label or verbatim custom user text) plus the verified directive clause (never leaking unrelated
+// chat sentences to another boss).
+func VerifyChatAnswer(in ChatVerifyInput) (resolved, verifiedQuote string, err error) {
+	if in.CardType == "" {
+		return "", "", fmt.Errorf("--chat: card #%d has no decision --type (unclassified cards stay on their card)%s", in.CardID, chatStaysOpen)
+	}
+	if !chatEligibleTypes[in.CardType] {
+		return "", "", fmt.Errorf("--chat: card #%d (%s) cannot be closed from chat%s", in.CardID, in.CardType, chatStaysOpen)
 	}
 	sanitized := sanitizeChatText(in.RawText)
 	if strings.Trim(sanitized, "\x00 \t\n") == "" {
-		return "", errors.New("--chat: the user's latest message is pasted or quoted text, not typed" + chatStaysOpen)
+		return "", "", errors.New("--chat: the user's latest message is pasted or quoted text, not typed" + chatStaysOpen)
 	}
-	if in.CardType == "people" && !explicitSendRe.MatchString(fold(sanitized)) {
-		return "", fmt.Errorf("--chat: card #%d sends to people and requires explicit \"send\" or \"wyślij\" in the user's message%s", in.CardID, chatStaysOpen)
+
+	foldedFull := fold(sanitized)
+	foldedQuoted := fold(in.Quoted)
+	if foldedQuoted == "" || !holds(foldedFull, foldedQuoted) {
+		return "", "", fmt.Errorf("--chat: %q is not in the user's latest message%s", in.Quoted, chatStaysOpen)
 	}
-	if !holds(fold(sanitized), fold(in.Quoted)) {
-		return "", fmt.Errorf("--chat: %q is not in the user's latest message%s", in.Quoted, chatStaysOpen)
+
+	// Global unmasked safety checks that ALWAYS refuse regardless of option labels.
+	if consentChallengeRe.MatchString(foldedFull) {
+		return "", "", errors.New("--chat: the user's message challenges consent" + chatStaysOpen)
 	}
-	if !ContainsCardID(sanitized, in.CardID) {
-		return "", fmt.Errorf("--chat: the user's message does not contain open card number #%d%s", in.CardID, chatStaysOpen)
+	if undecidedRe.MatchString(foldedFull) {
+		return "", "", errors.New("--chat: the user has not decided yet" + chatStaysOpen)
 	}
-	if err := checkBossCollision(sanitized, in.TargetBoss, in.CardID, in.Colliders, in.AllBosses); err != nil {
-		return "", err
+	clauses := splitClauses(sanitized)
+	for _, cl := range clauses {
+		t := strings.TrimSpace(cl)
+		if t == "" || isQuestionClause(t) {
+			continue
+		}
+		ft := fold(t)
+		if chatConditionRe.MatchString(ft) || hasConditionalJak(ft) {
+			return "", "", errors.New("--chat: the user's message contains a condition" + chatStaysOpen)
+		}
 	}
 
 	ans := todo.Clean(in.AnswerArg)
 	if ans == "" {
-		return "", errors.New("--chat: empty answer" + chatStaysOpen)
+		return "", "", errors.New("--chat: empty answer" + chatStaysOpen)
 	}
 	if _, err := strconv.Atoi(ans); err == nil {
-		return "", errors.New("--chat: name the chosen option's label or the user's custom words, not an option number" + chatStaysOpen)
+		return "", "", errors.New("--chat: name the chosen option's label or the user's custom words, not an option number" + chatStaysOpen)
 	}
 
-	folded := fold(sanitized)
-	foldedQuoted := fold(in.Quoted)
-
-	// Match all card options against the sanitized message.
-	matchedIdx, matchedPhrases := matchOptions(folded, in.Options)
-	if len(matchedIdx) > 1 {
+	// Global multi-option ambiguity check across the entire message.
+	allMatchedIdx, allMatchedPhrases := matchOptions(foldedFull, in.Options)
+	if len(allMatchedIdx) > 1 {
 		var labels []string
-		for _, idx := range matchedIdx {
+		for _, idx := range allMatchedIdx {
 			labels = append(labels, fmt.Sprintf("%q", todo.Split(in.Options[idx]).Label))
 		}
-		return "", fmt.Errorf("--chat: the user's message matches more than one option (%s)%s", strings.Join(labels, ", "), chatStaysOpen)
+		return "", "", fmt.Errorf("--chat: the user's message matches more than one option (%s)%s", strings.Join(labels, ", "), chatStaysOpen)
 	}
 
-	// Determine whether AnswerArg selects one of the card's options or is a custom user answer.
+	// Require card reference, project disambiguation (on collision), and answer in ONE directive clause.
+	var cardClauses []string
+	for _, cl := range clauses {
+		if ContainsCardID(cl, in.CardID) {
+			cardClauses = append(cardClauses, cl)
+		}
+	}
+	if len(cardClauses) == 0 {
+		return "", "", fmt.Errorf("--chat: the user's message does not contain open card number #%d%s", in.CardID, chatStaysOpen)
+	}
+
+	var dirClause string
+	var firstErr error
+	for _, cl := range cardClauses {
+		if otherHashCardID(cl, in.CardID) {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("--chat: directive references multiple cards alongside #%d%s", in.CardID, chatStaysOpen)
+			}
+			continue
+		}
+		if err := checkBossCollisionInDirective(cl, in.TargetBoss, in.CardID, in.Colliders, in.AllBosses); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		dirClause = cl
+		break
+	}
+	if dirClause == "" {
+		return "", "", firstErr
+	}
+
+	trimmedDir := strings.TrimSpace(dirClause)
+	if isQuestionClause(trimmedDir) {
+		return "", "", errors.New("--chat: the user's message asks a question instead of answering the card" + chatStaysOpen)
+	}
+	dirBody := stripCardDirectivePrefix(trimmedDir, in.TargetBoss, in.CardID)
+	if interrogativeRe.MatchString(fold(dirBody)) || interrogativeRe.MatchString(fold(trimmedDir)) {
+		return "", "", errors.New("--chat: the user's message asks a question instead of answering the card" + chatStaysOpen)
+	}
+	if in.CardType == "people" && !explicitSendRe.MatchString(fold(dirClause)) {
+		return "", "", fmt.Errorf("--chat: card #%d sends to people and requires explicit \"send\" or \"wyślij\" in the answer directive%s", in.CardID, chatStaysOpen)
+	}
+
+	foldedDir := fold(dirClause)
+	if !holds(foldedDir, foldedQuoted) {
+		return "", "", fmt.Errorf("--chat: quoted words %q are not in the directive for card #%d%s", in.Quoted, in.CardID, chatStaysOpen)
+	}
+
+	dirMatchedIdx, dirMatchedPhrases := matchOptions(foldedDir, in.Options)
+	if len(dirMatchedIdx) > 1 {
+		var labels []string
+		for _, idx := range dirMatchedIdx {
+			labels = append(labels, fmt.Sprintf("%q", todo.Split(in.Options[idx]).Label))
+		}
+		return "", "", fmt.Errorf("--chat: the directive for #%d matches more than one option (%s)%s", in.CardID, strings.Join(labels, ", "), chatStaysOpen)
+	}
+
 	optIdx := findOptionIndex(in.Options, ans)
-	var resolved, matchSpan string
+	var matchSpan string
 	isOption := optIdx >= 0
 	if isOption {
 		wantLabel := todo.Split(in.Options[optIdx]).Label
-		if len(matchedIdx) == 0 {
-			return "", fmt.Errorf("--chat: the user's message does not unambiguously name option %q%s", wantLabel, chatStaysOpen)
+		if len(dirMatchedIdx) == 0 {
+			return "", "", fmt.Errorf("--chat: the directive for #%d does not unambiguously name option %q%s", in.CardID, wantLabel, chatStaysOpen)
 		}
-		if matchedIdx[0] != optIdx {
-			gotLabel := todo.Split(in.Options[matchedIdx[0]]).Label
-			return "", fmt.Errorf("--chat: the user's message matches option %q, not %q%s", gotLabel, wantLabel, chatStaysOpen)
+		if dirMatchedIdx[0] != optIdx {
+			gotLabel := todo.Split(in.Options[dirMatchedIdx[0]]).Label
+			return "", "", fmt.Errorf("--chat: the directive for #%d matches option %q, not %q%s", in.CardID, gotLabel, wantLabel, chatStaysOpen)
 		}
-		matchSpan = matchedPhrases[0]
+		matchSpan = dirMatchedPhrases[0]
 		if !holds(foldedQuoted, matchSpan) && !holds(matchSpan, foldedQuoted) {
-			return "", fmt.Errorf("--chat: quoted words %q do not match option %q%s", in.Quoted, wantLabel, chatStaysOpen)
+			return "", "", fmt.Errorf("--chat: quoted words %q do not match option %q%s", in.Quoted, wantLabel, chatStaysOpen)
 		}
-		var err error
 		resolved, err = todo.Pick(in.Options, ans)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 	} else {
 		fa := fold(ans)
 		if !hasLetter(fa) {
-			return "", errors.New("--chat: custom answer must contain words, not only numbers or punctuation" + chatStaysOpen)
+			return "", "", errors.New("--chat: custom answer must contain words, not only numbers or punctuation" + chatStaysOpen)
 		}
 		if genericAcks[fa] {
-			return "", fmt.Errorf("--chat: %q is too generic to close card #%d without matching one of its options%s", ans, in.CardID, chatStaysOpen)
+			return "", "", fmt.Errorf("--chat: %q is too generic to close card #%d without matching one of its options%s", ans, in.CardID, chatStaysOpen)
 		}
-		if !holds(folded, fa) {
-			return "", fmt.Errorf("--chat: custom answer %q does not appear verbatim in the user's message%s", ans, chatStaysOpen)
+		if pleasantryPrefixRe.MatchString(fa) {
+			return "", "", fmt.Errorf("--chat: %q is not an answer directive for card #%d%s", ans, in.CardID, chatStaysOpen)
 		}
-		if !holds(foldedQuoted, fa) && !holds(fa, foldedQuoted) {
-			return "", fmt.Errorf("--chat: custom answer %q does not match quoted words %q%s", ans, in.Quoted, chatStaysOpen)
+		// Require the custom answer to match the COMPLETE answer body of the directive for card #id (no cherry-picking).
+		foldedBody := fold(strings.TrimRight(dirBody, ".!"))
+		if foldedBody == "" || fa != foldedBody {
+			return "", "", fmt.Errorf("--chat: custom answer %q must match the complete answer in the directive for #%d (%q)%s", ans, in.CardID, strings.TrimSpace(dirBody), chatStaysOpen)
+		}
+		if len(allMatchedIdx) == 1 && !holds(fa, allMatchedPhrases[0]) {
+			return "", "", fmt.Errorf("--chat: the user named option %q, not custom answer %q%s", todo.Split(in.Options[allMatchedIdx[0]]).Label, ans, chatStaysOpen)
+		}
+		if !holds(foldedQuoted, fa) {
+			return "", "", fmt.Errorf("--chat: custom answer %q must be carried in full by --chat %q%s", ans, in.Quoted, chatStaysOpen)
 		}
 		resolved = ans
 		matchSpan = fa
 	}
 
-	if err := checkChatSafety(sanitized, matchSpan, isOption); err != nil {
-		return "", err
+	if err := checkWithdrawalsAndNegation(sanitized, dirClause, matchSpan, isOption); err != nil {
+		return "", "", err
 	}
-	return resolved, nil
+	return resolved, trimmedDir, nil
 }
 
 func bossAliases(boss string) []string {
@@ -436,43 +566,35 @@ func bossAliases(boss string) []string {
 	return out
 }
 
-func namesBoss(folded, boss string) bool {
-	for _, a := range bossAliases(boss) {
-		if holds(folded, a) {
-			return true
-		}
-	}
-	return false
-}
-
-func namesBossAtID(sanitized, boss string, id int) bool {
+// namesBossBoundToID reports whether boss (or its project alias) is bound directly to card number id in clause
+// (e.g., "vitay #5", "boss-vitay 5", "vitay#5", "#5 vitay", "#5 (vitay)"), never matching a casual mention elsewhere.
+func namesBossBoundToID(clause, boss string, id int) bool {
 	num := strconv.Itoa(id)
-	low := strings.ToLower(sanitized)
+	low := strings.ToLower(clause)
 	for _, a := range bossAliases(boss) {
-		re := regexp.MustCompile(`(^|[^\pL\pN])` + regexp.QuoteMeta(a) + `(\s*#|\s+)` + regexp.QuoteMeta(num) + `([^\pL\pN]|$)`)
-		if re.MatchString(low) {
+		qa := regexp.QuoteMeta(a)
+		qn := regexp.QuoteMeta(num)
+		before := regexp.MustCompile(`(^|[^\pL\pN])` + qa + `(\s*#|\s+)` + qn + `([^\pL\pN]|$)`)
+		after := regexp.MustCompile(`(^|[^\pL\pN])#?` + qn + `(\s*\(\s*|\s+)` + qa + `([^\pL\pN]|$)`)
+		if before.MatchString(low) || after.MatchString(low) {
 			return true
 		}
 	}
 	return false
 }
 
-func checkBossCollision(sanitized, targetBoss string, id int, colliders, allBosses []string) error {
-	folded := fold(sanitized)
+func checkBossCollisionInDirective(clause, targetBoss string, id int, colliders, allBosses []string) error {
 	if len(colliders) > 0 {
 		project := strings.TrimPrefix(targetBoss, "boss-")
-		if !namesBoss(folded, targetBoss) {
-			return fmt.Errorf("--chat: card #%d collides across lists: name project %q in the message%s", id, project, chatStaysOpen)
+		if !namesBossBoundToID(clause, targetBoss, id) {
+			return fmt.Errorf("--chat: card #%d collides across lists: name project %q right beside #%d%s", id, project, id, chatStaysOpen)
 		}
 		for _, cb := range colliders {
 			if cb == "" {
-				// Unread list: targetBoss is named, so proceed unless another known collider is also named.
 				continue
 			}
-			if namesBoss(folded, cb) {
-				if !namesBossAtID(sanitized, targetBoss, id) || namesBossAtID(sanitized, cb, id) {
-					return fmt.Errorf("--chat: card #%d is ambiguous between %s and %s%s", id, targetBoss, cb, chatStaysOpen)
-				}
+			if namesBossBoundToID(clause, cb, id) {
+				return fmt.Errorf("--chat: card #%d is ambiguous between %s and %s%s", id, targetBoss, cb, chatStaysOpen)
 			}
 		}
 		return nil
@@ -481,11 +603,34 @@ func checkBossCollision(sanitized, targetBoss string, id int, colliders, allBoss
 		if other == "" || other == targetBoss {
 			continue
 		}
-		if namesBossAtID(sanitized, other, id) && !namesBossAtID(sanitized, targetBoss, id) {
+		if namesBossBoundToID(clause, other, id) && !namesBossBoundToID(clause, targetBoss, id) {
 			return fmt.Errorf("--chat: the user's message names %s #%d, not %s #%d%s", other, id, targetBoss, id, chatStaysOpen)
 		}
 	}
 	return nil
+}
+
+// stripCardDirectivePrefix strips the leading card/project reference from a directive clause (e.g. "manager #2 foo" -> "foo",
+// "#195 (vitay): foo" -> "foo", "195 foo" -> "foo").
+func stripCardDirectivePrefix(clause, targetBoss string, id int) string {
+	s := strings.TrimSpace(clause)
+	num := regexp.QuoteMeta(strconv.Itoa(id))
+	aliases := bossAliases(targetBoss)
+	var aliasAlt string
+	if len(aliases) > 0 {
+		quoted := make([]string, len(aliases))
+		for i, a := range aliases {
+			quoted[i] = regexp.QuoteMeta(a)
+		}
+		aliasAlt = strings.Join(quoted, "|")
+	}
+	if aliasAlt != "" {
+		re := regexp.MustCompile(`(?i)^(?:(?:dla|na|karta|karty|pytanie|nr|item|card)\s+)*(?:(?:` + aliasAlt + `)\s*)?#?` + num + `(?:\s*(?:\(\s*(?:` + aliasAlt + `)\s*\)|(?:` + aliasAlt + `)))?(?:\s*[:.,–—-]\s*|\s+)`)
+		if rest := re.ReplaceAllString(s, ""); rest != s {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return strings.TrimSpace(leadingCardRefRe.ReplaceAllString(s, ""))
 }
 
 func findOptionIndex(options []string, arg string) int {
@@ -502,7 +647,6 @@ func findOptionIndex(options []string, arg string) int {
 // matchOptions finds which options of a card appear as whole words in folded, handling colon prefixes (e.g. "Opcja A: ...")
 // and subsumption when one option label is a proper substring of another (e.g. "Merge" vs "Merge and deploy").
 func matchOptions(folded string, options []string) ([]int, []string) {
-	// Count colon prefixes so only unique ones qualify as shorthand matches.
 	prefixCount := map[string]int{}
 	prefixes := make([]string, len(options))
 	for i, o := range options {
@@ -537,7 +681,6 @@ func matchOptions(folded string, options []string) ([]int, []string) {
 		}
 		return []int{hits[0].idx}, []string{hits[0].phrase}
 	}
-	// Drop hits whose phrase ONLY occurs inside a longer matched option phrase.
 	var keptIdx []int
 	var keptPhrases []string
 	for i, h := range hits {
@@ -569,71 +712,43 @@ func hasLetter(s string) bool {
 	return false
 }
 
-// checkChatSafety enforces the contract-719-736.md non-order refusals in linear time O(n): consent challenges,
-// withdrawals, prohibitions, direct negation before the answer, conditional clauses, and interrogative answer clauses.
-func checkChatSafety(sanitized, matchSpan string, isOption bool) error {
-	foldedFull := fold(sanitized)
-	if consentChallengeRe.MatchString(foldedFull) {
-		return errors.New("--chat: the user's message challenges consent" + chatStaysOpen)
+// isQuestionClause reports whether trimmed ends with interrogative punctuation (including "?", "?!", "!?").
+func isQuestionClause(trimmed string) bool {
+	s := strings.TrimRight(trimmed, " \t\r\n\"'”’»)]}")
+	if s == "" {
+		return false
 	}
+	i := len(s)
+	for i > 0 && (s[i-1] == '?' || s[i-1] == '!') {
+		i--
+	}
+	return strings.ContainsRune(s[i:], '?')
+}
 
-	// For a chosen card option, mask the matched option label itself so options literally named "Wait", "Cancel", or
-	// "Don't merge" are not self-rejected, while the same words outside the option still refuse.
-	masked := sanitized
-	if isOption && matchSpan != "" {
-		masked = maskWholePhrase(sanitized, matchSpan)
+// checkWithdrawalsAndNegation enforces withdrawals, prohibitions, and direct negation in O(n) linear time.
+// Only a single occurrence of an allowlisted canonical non-action option label (e.g. "Wait" on a Merge/Wait card) is
+// masked inside dirClause; multi-word labels and all other clauses are ALWAYS checked unmasked.
+func checkWithdrawalsAndNegation(sanitized, dirClause, matchSpan string, isOption bool) error {
+	checkText := sanitized
+	if isOption && safeOptionWords[matchSpan] {
+		// Replace only ONE occurrence of the exact allowlisted option inside dirClause.
+		maskedDir := maskOnce(dirClause, matchSpan)
+		checkText = strings.Replace(sanitized, dirClause, maskedDir, 1)
 	}
-	foldedMasked := fold(masked)
-	if chatWithdrawRe.MatchString(foldedMasked) {
+	foldedCheck := fold(checkText)
+	if chatWithdrawRe.MatchString(foldedCheck) {
 		return errors.New("--chat: the user's message contains a withdrawal or hold" + chatStaysOpen)
 	}
-	if chatProhibitRe.MatchString(foldedMasked) {
+	if chatProhibitRe.MatchString(foldedCheck) {
 		return errors.New("--chat: the user's message contains a prohibition" + chatStaysOpen)
 	}
-
-	// Split masked text into clauses (linear time) and check conditions in non-question clauses.
-	for _, cl := range splitClauses(masked) {
-		t := strings.TrimSpace(cl)
-		if t == "" || strings.HasSuffix(t, "?") {
-			continue
-		}
-		ft := fold(t)
-		if chatConditionRe.MatchString(ft) {
-			return errors.New("--chat: the user's message contains a condition" + chatStaysOpen)
-		}
-		if hasConditionalJak(ft) {
-			return errors.New("--chat: the user's message contains a condition" + chatStaysOpen)
-		}
-	}
-
-	// Inspect the clause(s) containing matchSpan on the unmasked text.
-	clauses := splitClauses(sanitized)
-	foundDecisive := false
-	for _, cl := range clauses {
-		fcl := fold(cl)
-		if !holds(fcl, matchSpan) {
-			continue
-		}
-		if hasDirectNegation(fcl, matchSpan) {
-			return errors.New("--chat: the user's message negates the option" + chatStaysOpen)
-		}
-		trimmed := strings.TrimSpace(cl)
-		if strings.HasSuffix(trimmed, "?") {
-			continue
-		}
-		body := strings.TrimSpace(leadingCardRefRe.ReplaceAllString(trimmed, ""))
-		if interrogativeRe.MatchString(fold(body)) || interrogativeRe.MatchString(fold(trimmed)) {
-			continue
-		}
-		foundDecisive = true
-	}
-	if !foundDecisive {
-		return errors.New("--chat: the user's message asks a question instead of answering the card" + chatStaysOpen)
+	if hasDirectNegation(fold(dirClause), matchSpan) {
+		return errors.New("--chat: the user's message negates the option" + chatStaysOpen)
 	}
 	return nil
 }
 
-func maskWholePhrase(text, foldedPhrase string) string {
+func maskOnce(text, foldedPhrase string) string {
 	fields := strings.Fields(foldedPhrase)
 	if len(fields) == 0 {
 		return text
@@ -643,13 +758,24 @@ func maskWholePhrase(text, foldedPhrase string) string {
 		parts[i] = regexp.QuoteMeta(f)
 	}
 	re := regexp.MustCompile(`(?i)(^|[^\pL\pN])` + strings.Join(parts, `\s+`) + `([^\pL\pN]|$)`)
-	// Replace in two passes so adjacent occurrences separated by one char are both masked.
-	out := re.ReplaceAllString(text, "${1}__OPT__${2}")
-	return re.ReplaceAllString(out, "${1}__OPT__${2}")
+	loc := re.FindStringSubmatchIndex(text)
+	if loc == nil {
+		return text
+	}
+	start := loc[0]
+	if loc[3] > loc[2] {
+		start = loc[3]
+	}
+	end := loc[1]
+	if loc[5] > loc[4] {
+		end = loc[4]
+	}
+	return text[:start] + "__OPT__" + text[end:]
 }
 
+// hasDirectNegation checks each occurrence of matchSpan in foldedClause with an O(1) bounded prefix slice so repeated
+// phrases never trigger quadratic prefix rescanning.
 func hasDirectNegation(foldedClause, matchSpan string) bool {
-	// If the chosen option/answer itself starts with a negation word, don't flag its own prefix.
 	if strings.HasPrefix(matchSpan, "nie ") || strings.HasPrefix(matchSpan, "not ") || strings.HasPrefix(matchSpan, "no ") {
 		return false
 	}
@@ -659,7 +785,11 @@ func hasDirectNegation(foldedClause, matchSpan string) bool {
 		if loc[3] > loc[2] {
 			wordStart = loc[3]
 		}
-		if chatNegPrefixRe.MatchString(foldedClause[:wordStart]) {
+		lo := max(0, wordStart-24)
+		for lo > 0 && !utf8.RuneStart(foldedClause[lo]) {
+			lo--
+		}
+		if chatNegPrefixRe.MatchString(foldedClause[lo:wordStart]) {
 			return true
 		}
 	}
@@ -671,10 +801,15 @@ var nonCondJakFollowing = []string{
 	" poprzednio", " wcześniej", " wczesniej", " dotychczas", " było", " bylo", " jest",
 }
 
+// hasConditionalJak runs in strictly O(n) linear time by finding the last conditional verb position once.
 func hasConditionalJak(foldedClause string) bool {
 	locs := chatJakRe.FindAllStringSubmatchIndex(foldedClause, -1)
 	if len(locs) == 0 {
 		return false
+	}
+	lastCondVerbStart := -1
+	if vlocs := chatJakCondVerbRe.FindAllStringIndex(foldedClause, -1); len(vlocs) > 0 {
+		lastCondVerbStart = vlocs[len(vlocs)-1][0]
 	}
 	for _, loc := range locs {
 		jakStart := loc[0]
@@ -685,14 +820,14 @@ func hasConditionalJak(foldedClause string) bool {
 		if loc[5] > loc[4] {
 			jakEnd = loc[4]
 		}
-		after := foldedClause[jakEnd:]
-		if chatJakCondVerbRe.MatchString(after) {
+		if lastCondVerbStart >= jakEnd {
 			return true
 		}
 		before := foldedClause[:jakStart]
 		if strings.HasSuffix(before, "tak ") {
 			continue
 		}
+		after := foldedClause[jakEnd:]
 		nonCond := false
 		for _, suf := range nonCondJakFollowing {
 			if strings.HasPrefix(after, suf) {
@@ -737,7 +872,6 @@ func splitClauses(s string) []string {
 			i += w
 			start = i
 		case r == '?' || r == '!':
-			// Include the ? or ! in the clause that ends here.
 			end := i + w
 			for end < n && (s[end] == '?' || s[end] == '!') {
 				end++
@@ -748,7 +882,6 @@ func splitClauses(s string) []string {
 			i = end
 			start = i
 		case r == '.':
-			// Split on period only when followed by whitespace/end, not preceded by an abbreviation or digit-dot-digit.
 			end := i + w
 			atBoundary := end == n || unicode.IsSpace(nextRune(s[end:]))
 			if atBoundary && !isAbbrevAt(s, start, i) && !isListNumDot(s, start, i) {

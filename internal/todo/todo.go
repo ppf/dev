@@ -1550,12 +1550,23 @@ func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string,
 type ChatAnswer struct {
 	Question    string          // required exact item text
 	Answer      string          // resolved answer (option label or verbatim custom text)
-	Quote       string          // user's quoted words for journal/history
+	Quote       string          // user's verified directive words for journal/history
 	Channel     string          // provenance channel: "typed", "page", or "suggestion"
-	Before      int64           // user message timestamp (unix seconds); item must be strictly older (Added < Before && Asked < Before)
+	Before      int64           // earliest verified submission timestamp (unix seconds); item must be strictly older (Added < Before && Asked < Before)
 	ExpectAdded int64           // snapshot of Item.Added read when options were matched (detects concurrent edits)
 	ExpectOpts  []string        // snapshot of Item.Options read when options were matched
 	HandOn      func(Item) bool // rejects hand-on cards even without Item.HandOn
+	Ready       func() error    // optional commit-boundary check run under the list lock right before ticking
+}
+
+// ChatEligibleType reports whether an ask's --type affirmatively permits closing from manager chat.
+// Untyped asks ("") and protected types ("money", "access_secrets", "irreversible", "permission") stay on their card.
+func ChatEligibleType(kind string) bool {
+	switch kind {
+	case "local_check", "work_order", "people", "new_scope", "taste", "other":
+		return true
+	}
+	return false
 }
 
 // OpenItem reads open item id from s as stored (with Added, Asked, Type, Options, HandOn, ClearOffer), ok=false when absent or done.
@@ -1573,6 +1584,32 @@ func (s Store) OpenItem(id int, now time.Time) (Item, bool, error) {
 				found, ok = it, true
 				return nil
 			}
+		}
+		return nil
+	})
+	return found, ok, err
+}
+
+// AnsweredItem reads a ticked/finished answered item matching id and question, ok=false when none.
+func (s Store) AnsweredItem(id int, question string, now time.Time) (Item, bool, error) {
+	var found Item
+	var ok bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		for _, it := range f.Items {
+			if it.ID == id && it.Done != 0 && it.Answer != "" && (question == "" || it.Text == question) {
+				found, ok = it, true
+				return nil
+			}
+		}
+		if was, err := s.answeredItem(&f, id, question, now); err != nil {
+			return err
+		} else if was != nil {
+			found, ok = *was, true
 		}
 		return nil
 	})
@@ -1636,7 +1673,9 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 			return ErrHandOnRelay
 		case p.ClearOffer:
 			return fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)
-		case p.Type == "money" || p.Type == "access_secrets" || p.Type == "irreversible" || p.Type == "permission":
+		case p.Type == "":
+			return fmt.Errorf("item %d has no decision --type (unclassified cards stay on their card): the card stays open", id)
+		case !ChatEligibleType(p.Type):
 			return fmt.Errorf("item %d (%s) cannot be closed from chat: the card stays open", id, p.Type)
 		case strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Text)), "permission:"):
 			return fmt.Errorf("item %d is a permission prompt: the card stays open", id)
@@ -1647,6 +1686,11 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 		answer, err := Pick(p.Options, in.Answer)
 		if err != nil {
 			return err
+		}
+		if in.Ready != nil {
+			if err := in.Ready(); err != nil {
+				return err
+			}
 		}
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via, p.ViaChannel, p.Earlier = answer, ViaManager, in.Channel, nil

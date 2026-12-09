@@ -214,6 +214,47 @@ func (s Handoffs) ReserveNoCard(h Handoff) (Handoff, error) {
 	return h, nil
 }
 
+// ReserveChatAnswer durably records a closed chat-answer handoff as Pending right at the commit boundary so a later
+// delivery failure leaves no audit gap and supports retrying delivery without spending another message.
+func (s Handoffs) ReserveChatAnswer(h Handoff) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	h.Kind = ChatAnswer
+	h.Pending = true
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// FindPendingChatAnswer locates an undelivered (Pending) chat-answer handoff for the same boss, card line, and message
+// UUID so delivery can be retried after a transient boss inbox write failure.
+func (s Handoffs) FindPendingChatAnswer(boss, line, msgUUID string) (Handoff, bool, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		h := all[i]
+		if h.Kind == ChatAnswer && h.Pending && h.Boss == boss && h.Line == line && h.MsgUUID == msgUUID {
+			return h, true, nil
+		}
+	}
+	return Handoff{}, false, nil
+}
+
 // Sent marks h, as Reserve or ReserveNoCard gave it, as gone: no longer Pending.
 func (s Handoffs) Sent(h Handoff) error {
 	return s.change(h, func(all []Handoff, i int) []Handoff {

@@ -44,6 +44,8 @@ type handOn struct {
 	box             inbox.Box
 	pick            *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
 	typed           *inbox.Go     // or the user's provenance-verified go or command claimed for it
+	durableBox      *inbox.Box    // cross-session durable message claim store (OpenMessageClaims)
+	durableTyped    *inbox.Go     // durable claim entry matching typed (for rollback on failed delivery)
 	approvalID      string        // or non-blocking HandOn approval id claimed for it
 	reserved        bool          // h is recorded already, by reserve
 	screenshotBrief string
@@ -242,13 +244,31 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			}
 		}
 		typed.UUID = claimKey
+		durableBox, derr := inbox.OpenMessageClaims()
+		if derr != nil {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: %w", flag, derr)
+		}
+		durableGo := typed
+		durableGo.UUID = inbox.DurableClaimKey(convID, claimKey)
+		if err := durableBox.ClaimGoForever(durableGo); err != nil {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: %w", flag, err)
+		}
 		if err := self.Box.ClaimGo(typed); err != nil {
+			_ = durableBox.UnclaimGo(durableGo)
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
 			}
 			return nil, fmt.Errorf("%s: %w", flag, err)
 		}
 		g.typed = &typed
+		g.durableBox = &durableBox
+		g.durableTyped = &durableGo
 		g.h.Kind = recorded
 		g.h.Go = words
 		g.h.Source = typed.Source
@@ -262,6 +282,9 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		saved, rerr := store.ReserveNoCard(g.h)
 		if rerr != nil {
 			_ = self.Box.UnclaimGo(typed)
+			if g.durableBox != nil && g.durableTyped != nil {
+				_ = g.durableBox.UnclaimGo(*g.durableTyped)
+			}
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
 			}
@@ -437,6 +460,11 @@ func (g *handOn) done(sent bool, now time.Time) error {
 	if g.typed != nil {
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
 			errs = append(errs, fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err))
+		}
+		if g.durableBox != nil && g.durableTyped != nil {
+			if derr := g.durableBox.UnclaimGo(*g.durableTyped); derr != nil {
+				errs = append(errs, fmt.Errorf("not sent, and the durable message claim couldn't be released: %w", derr))
+			}
 		}
 		if g.pageMsgID != "" && g.pageClaimToken != "" {
 			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken); perr != nil {

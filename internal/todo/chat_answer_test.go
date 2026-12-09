@@ -17,7 +17,7 @@ func TestStoreAnswerChat(t *testing.T) {
 	s.boss = "boss-vitay"
 	t0 := time.Unix(1_700_000_000, 0)
 
-	id, err := s.Add(Item{Text: "Wysłać ten tekst?", Options: []string{"Ten tekst (Recommended)", "Popraw"}}, t0)
+	id, err := s.Add(Item{Text: "Wysłać ten tekst?", Options: []string{"Ten tekst (Recommended)", "Popraw"}, Type: "people"}, t0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,18 @@ func TestStoreAnswerChat(t *testing.T) {
 		Before: renameAt.Add(10 * time.Second).Unix(), ExpectAdded: renamed.Added, ExpectOpts: renamed.Options,
 	}, renameAt.Add(12*time.Second)); err == nil || !strings.Contains(err.Error(), "changed since it was opened") {
 		t.Fatalf("renamed card err = %v", err)
+	}
+
+	// Blocker 5: Ready callback refusal under lock aborts without ticking the item.
+	if _, err := s.AnswerChat(id, ChatAnswer{
+		Question: renamed.Text, Answer: "Ten tekst", Quote: "ten tekst", Channel: "page",
+		Before: renameAt.Add(15 * time.Second).Unix(), ExpectAdded: renamed.Added, ExpectOpts: renamed.Options,
+		Ready: func() error { return errors.New("newer withdrawal arrived") },
+	}, renameAt.Add(16*time.Second)); err == nil || !strings.Contains(err.Error(), "newer withdrawal arrived") {
+		t.Fatalf("Ready refusal err = %v", err)
+	}
+	if stillOpen, ok, err := s.OpenItem(id, renameAt.Add(17*time.Second)); err != nil || !ok || stillOpen.Done != 0 {
+		t.Fatalf("item should remain open after Ready refusal: ok=%v err=%v", ok, err)
 	}
 
 	// Valid chat answer ticks the card and records Via=manager, ViaChannel=page, and tally Channel=page.
@@ -142,28 +154,34 @@ func TestStoreAnswerChatExclusions(t *testing.T) {
 		want   string
 	}{
 		{
+			name: "Blocker 3: untyped card refused",
+			item: Item{Text: "Buy a license?", Options: []string{"Buy", "Skip"}},
+			want: "no decision --type",
+		},
+		{
 			name: "hand-on spec card refused",
 			item: Item{
 				Text:    "Hand on to boss-dev: fix?",
 				Options: []string{"Hand it on", "Drop it"},
+				Type:    "work_order",
 				HandOn:  &HandOnSpec{TargetBoss: "boss-dev", Brief: "fix", BriefSHA256: "abc", Revision: 1},
 			},
 			want: ErrHandOnRelay.Error(),
 		},
 		{
 			name:   "hand-on callback card refused",
-			item:   Item{Text: "Hand on to boss-dev: fix?", Options: []string{"Hand it on", "Drop it"}},
+			item:   Item{Text: "Hand on to boss-dev: fix?", Options: []string{"Hand it on", "Drop it"}, Type: "work_order"},
 			handOn: func(Item) bool { return true },
 			want:   ErrHandOnRelay.Error(),
 		},
 		{
 			name: "clear offer refused",
-			item: Item{Text: "Clear the manager's context?", Options: []string{"Clear it", "Not now"}, ClearOffer: true},
+			item: Item{Text: "Clear the manager's context?", Options: []string{"Clear it", "Not now"}, Type: "local_check", ClearOffer: true},
 			want: "offers to clear the manager",
 		},
 		{
 			name: "permission text refused",
-			item: Item{Text: "Permission: dev, run rm?", Options: []string{"Allow", "Deny"}},
+			item: Item{Text: "Permission: dev, run rm?", Options: []string{"Allow", "Deny"}, Type: "local_check"},
 			want: "permission prompt",
 		},
 		{

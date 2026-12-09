@@ -86,6 +86,29 @@ func userSendsPath(socket string) (string, error) {
 	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".json"), nil
 }
 
+func userSendsFloorPath(socket string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".floor.json"), nil
+}
+
+func readUserSendFloor(path string) (map[string]int64, error) {
+	floor := map[string]int64{}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return floor, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &floor); err != nil {
+		return nil, fmt.Errorf("user send floor %s: %w", path, err)
+	}
+	return floor, nil
+}
+
 func readUserSends(path string) ([]UserSendRecord, error) {
 	all := []UserSendRecord{}
 	data, err := os.ReadFile(path)
@@ -151,9 +174,40 @@ func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via stri
 	}
 	cutoff := now.Add(-userSendPruneAge).Unix()
 	kept := make([]UserSendRecord, 0, len(all)+1)
+	var pruned []UserSendRecord
 	for _, r := range all {
-		if r.At >= cutoff {
+		// Never prune records in the current conversation or any refusal/claimed record that could still be
+		// represented in a transcript (prevents expired web sends from falling through to terminal provenance).
+		keep := r.At >= cutoff ||
+			(conversationID != "" && r.ConversationID == conversationID) ||
+			r.State == UserSendUncertain ||
+			r.Picture ||
+			r.ClaimedUUID != "" ||
+			!r.ManagerScope ||
+			strings.TrimSpace(r.DeviceID) == "" ||
+			r.Via != "page"
+		if keep {
 			kept = append(kept, r)
+		} else {
+			pruned = append(pruned, r)
+		}
+	}
+	if len(pruned) > 0 {
+		fp, ferr := userSendsFloorPath(socket)
+		if ferr != nil {
+			return UserSendRecord{}, false, ferr
+		}
+		floor, ferr := readUserSendFloor(fp)
+		if ferr != nil {
+			return UserSendRecord{}, false, ferr
+		}
+		for _, r := range pruned {
+			if r.At > floor[r.ConversationID] {
+				floor[r.ConversationID] = r.At
+			}
+		}
+		if ferr := writeJSON(fp, floor); ferr != nil {
+			return UserSendRecord{}, false, ferr
 		}
 	}
 	var beforeOff *int64
@@ -431,6 +485,23 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			refusal = "an unaccounted /manager page message could not be unambiguously matched to this turn"
 		}
 		return nil, "", errors.New(refusal)
+	}
+
+	// Pass 4 guard: fail closed if web provenance history covering this message's timestamp was ever pruned.
+	fp, ferr := userSendsFloorPath(socket)
+	if ferr != nil {
+		return nil, "", ferr
+	}
+	floor, ferr := readUserSendFloor(fp)
+	if ferr != nil {
+		return nil, "", ferr
+	}
+	for _, key := range []string{in.ConversationID, ""} {
+		if fAt, ok := floor[key]; ok && fAt > 0 {
+			if in.MsgAt.IsZero() || in.MsgAt.Unix() <= fAt+maxSkew {
+				return nil, "", errors.New("web provenance history for this conversation was pruned; cannot verify terminal origin")
+			}
+		}
 	}
 
 	return nil, "", nil

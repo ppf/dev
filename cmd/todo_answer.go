@@ -279,21 +279,15 @@ func inManagerPane(c *tmux.Client) error {
 	return err
 }
 
-// answerFromChat closes open ask id on boss name's list from the user's latest provenance-verified message in manager
-// chat (--via manager --chat '<quoted words>'), enforcing every #736 guard and recording the provenance channel in card
-// history and dev agent handoffs.
-func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, question, answerArg, quoted string) error {
-	manager, err := managerSelf(c, "--via manager")
-	if err != nil {
-		return err
-	}
-	pane := os.Getenv("TMUX_PANE")
+// readClaudeManagerPane checks that pane is a Claude-backed manager (refusing agy/codex) and returns its transcript
+// path and conversation ID.
+func readClaudeManagerPane(c *tmux.Client, pane, flag string) (transcript, convID string, err error) {
 	if inbox.IsAgyManagerPane(c, pane) {
-		return errors.New("--chat: unavailable on agy (Claude transcript provenance doesn't apply): the card stays open")
+		return "", "", fmt.Errorf("%s: unavailable on agy (Claude transcript provenance doesn't apply): the card stays open", flag)
 	}
 	rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	fields := strings.Split(strings.TrimSuffix(rawPane, "\n"), "\x1f")
 	field := func(i int) string {
@@ -302,10 +296,26 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		}
 		return ""
 	}
-	transcript, convID := field(0), field(1)
+	transcript, convID = field(0), field(1)
 	agentCmd, paneCmd, agyPrompt, agyInit := field(2), field(3), field(4), field(5)
 	if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
-		return fmt.Errorf("--chat: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", nonClaude)
+		return "", "", fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", flag, nonClaude)
+	}
+	return transcript, convID, nil
+}
+
+// answerFromChat closes open ask id on boss name's list from the user's latest provenance-verified message in manager
+// chat (--via manager --chat '<quoted words>'), enforcing every #736 guard, commit-boundary revalidation, durable
+// cross-restart claims, page submission timestamp bounds, and retryable handoff delivery.
+func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, question, answerArg, quoted string) error {
+	manager, err := managerSelf(c, "--via manager")
+	if err != nil {
+		return err
+	}
+	pane := os.Getenv("TMUX_PANE")
+	transcript, convID, err := readClaudeManagerPane(c, pane, "--chat")
+	if err != nil {
+		return err
 	}
 	if todo.BotOn(name) {
 		return todo.ErrBotAsk
@@ -323,12 +333,45 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if err != nil {
 		return err
 	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	hstore, err := inbox.OpenHandoffs(socket)
+	if err != nil {
+		return err
+	}
+
 	now := time.Now()
 	orig, ok, err := a.store.OpenItem(id, now)
 	if err != nil {
 		return err
 	}
 	if !ok {
+		// Retry delivery if an earlier attempt closed the card and recorded a Pending chat-answer handoff for this
+		// exact message, without spending any new message.
+		if was, found, aerr := a.store.AnsweredItem(id, question, now); aerr == nil && found && was.Via == todo.ViaManager && was.ViaChannel != "" && name != inbox.Manager {
+			wantAns, pickErr := todo.Pick(was.Options, answerArg)
+			expectedLine := fmt.Sprintf("#%d %s: %s", was.ID, inbox.FirstLine(was.Text), was.Answer)
+			if pickErr == nil && wantAns == was.Answer {
+				if pendingH, hasPending, herr := hstore.FindPendingChatAnswer(name, expectedLine, msg.UUID); herr == nil && hasPending {
+					a.item = was
+					note := inbox.AnswerChat(was.ID, was.Text, was.Answer, pendingH.Go, pendingH.Source)
+					fate, sendErr := a.send(c, note)
+					switch {
+					case !fate.Queued:
+						return sendErr
+					case sendErr != nil:
+						fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
+					}
+					if serr := hstore.Sent(pendingH); serr != nil {
+						fmt.Fprintf(stderr, "⚠ dev todo: #%d handoff still marked pending: %v\n", id, serr)
+					}
+					fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, pendingH.Source, fate.Receipt("received by "+name, name))
+					return nil
+				}
+			}
+		}
 		return fmt.Errorf("--chat: no open item %d on %s: the card stays open", id, name)
 	}
 	switch {
@@ -342,6 +385,10 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return todo.ErrHandOnRelay
 	case orig.ClearOffer:
 		return fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)
+	case orig.Type == "":
+		return fmt.Errorf("item %d has no decision --type (unclassified cards stay on their card): the card stays open", id)
+	case !todo.ChatEligibleType(orig.Type):
+		return fmt.Errorf("item %d (%s) cannot be closed from chat: the card stays open", id, orig.Type)
 	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(orig.Text)), "permission:"):
 		return fmt.Errorf("item %d is a permission prompt: the card stays open", id)
 	case orig.Added == 0:
@@ -369,7 +416,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		}
 	}
 
-	resolved, err := inbox.VerifyChatAnswer(inbox.ChatVerifyInput{
+	resolved, verifiedQuote, err := inbox.VerifyChatAnswer(inbox.ChatVerifyInput{
 		RawText:    msg.RawText,
 		TargetBoss: name,
 		CardID:     id,
@@ -384,11 +431,8 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return err
 	}
 
-	socket, err := inbox.Socket(c)
-	if err != nil {
-		return err
-	}
 	baseUUID := msg.UUID
+	effectiveBefore := msg.At.Unix()
 	var pageMsgID, pageToken string
 	if msg.Source != inbox.SourceSuggestion {
 		rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
@@ -410,6 +454,13 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			msg.PageMsgID = rec.ClientMsgID
 			msg.PageDevice = rec.DeviceID
 			pageMsgID, pageToken = rec.ClientMsgID, tok
+			if rec.At <= 0 {
+				_ = inbox.UnclaimPageUserSend(socket, pageMsgID, baseUUID, pageToken)
+				return errors.New("--chat: page send record has no submission timestamp: the card stays open")
+			}
+			if rec.At < effectiveBefore {
+				effectiveBefore = rec.At
+			}
 		}
 	}
 	unclaimPage := func() error {
@@ -418,24 +469,55 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		}
 		return inbox.UnclaimPageUserSend(socket, pageMsgID, baseUUID, pageToken)
 	}
+	if orig.Added >= effectiveBefore || (orig.Asked != 0 && orig.Asked >= effectiveBefore) {
+		return errors.Join(fmt.Errorf("item %d was opened or edited at or after the user's submission: the card stays open", id), unclaimPage())
+	}
 
-	if err := manager.Box.ClaimChatAnswer(msg); err != nil {
+	durableBox, err := inbox.OpenMessageClaims()
+	if err != nil {
 		return errors.Join(fmt.Errorf("--chat: %w", err), unclaimPage())
 	}
+	durableGo := msg
+	durableGo.UUID = inbox.DurableClaimKey(convID, baseUUID)
+	if err := durableBox.ClaimChatAnswerForever(durableGo); err != nil {
+		return errors.Join(fmt.Errorf("--chat: %w", err), unclaimPage())
+	}
+	if err := manager.Box.ClaimChatAnswer(msg); err != nil {
+		return errors.Join(fmt.Errorf("--chat: %w", err), durableBox.UnclaimGo(durableGo), unclaimPage())
+	}
 	undo := func() error {
-		return errors.Join(manager.Box.UnclaimGo(msg), unclaimPage())
+		return errors.Join(manager.Box.UnclaimGo(msg), durableBox.UnclaimGo(durableGo), unclaimPage())
+	}
+
+	ready := func() error {
+		curTranscript, curConvID, rerr := readClaudeManagerPane(c, pane, "--chat")
+		if rerr != nil {
+			return rerr
+		}
+		if curTranscript != transcript || curConvID != convID {
+			return errors.New("--chat: manager conversation changed before closing the card: the card stays open")
+		}
+		latest, lerr := inbox.LatestChatAnswer(curTranscript, quoted)
+		if lerr != nil {
+			return fmt.Errorf("--chat: latest message changed before closing the card: %w", lerr)
+		}
+		if latest.UUID != baseUUID || latest.Offset != msg.Offset || latest.RawText != msg.RawText {
+			return errors.New("--chat: a newer message arrived before closing the card: the card stays open")
+		}
+		return nil
 	}
 
 	a.store = a.store.WithJournalActor("user", todo.ViaManager)
 	it, err := a.store.AnswerChat(id, todo.ChatAnswer{
 		Question:    question,
 		Answer:      resolved,
-		Quote:       quoted,
+		Quote:       verifiedQuote,
 		Channel:     msg.Source,
-		Before:      msg.At.Unix(),
+		Before:      effectiveBefore,
 		ExpectAdded: orig.Added,
 		ExpectOpts:  slices.Clone(orig.Options),
 		HandOn:      handOnAsk,
+		Ready:       ready,
 	}, now)
 	var already todo.Answered
 	if errors.As(err, &already) && already.Same {
@@ -447,34 +529,50 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	}
 	a.item = it
 
-	var receipt string
-	if name == inbox.Manager {
-		receipt = "closed on " + name + "'s list"
-	} else {
-		note := inbox.AnswerChat(it.ID, it.Text, it.Answer, msg.Text, msg.Source)
-		fate, sendErr := a.send(c, note)
-		switch {
-		case !fate.Queued:
-			return sendErr
-		case sendErr != nil:
-			fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
-		}
-		receipt = fate.Receipt("received by "+name, name)
-	}
-
-	if hstore, herr := inbox.OpenHandoffs(socket); herr != nil {
-		fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
-	} else if herr := hstore.Add(inbox.Handoff{
+	// Persist handoff closure immediately at the commit boundary so a delivery failure leaves no audit gap and can be retried.
+	hEntry := inbox.Handoff{
 		Kind:      inbox.ChatAnswer,
 		At:        now.Unix(),
 		Boss:      name,
 		Line:      fmt.Sprintf("#%d %s: %s", it.ID, inbox.FirstLine(it.Text), it.Answer),
-		Go:        quoted,
+		Go:        verifiedQuote,
 		Source:    msg.Source,
 		MsgUUID:   baseUUID,
 		PageMsgID: pageMsgID,
-	}); herr != nil {
+	}
+	var savedHandoff inbox.Handoff
+	var handoffReserved bool
+	if name == inbox.Manager {
+		if herr := hstore.Add(hEntry); herr != nil {
+			fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
+		}
+	} else if saved, herr := hstore.ReserveChatAnswer(hEntry); herr != nil {
 		fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
+	} else {
+		savedHandoff, handoffReserved = saved, true
+	}
+
+	var receipt string
+	if name == inbox.Manager {
+		receipt = "closed on " + name + "'s list"
+	} else {
+		note := inbox.AnswerChat(it.ID, it.Text, it.Answer, verifiedQuote, msg.Source)
+		fate, sendErr := a.send(c, note)
+		switch {
+		case !fate.Queued:
+			if a.pane == "" && handoffReserved {
+				_ = hstore.Drop(savedHandoff)
+			}
+			return sendErr
+		case sendErr != nil:
+			fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
+		}
+		if handoffReserved {
+			if serr := hstore.Sent(savedHandoff); serr != nil {
+				fmt.Fprintf(stderr, "⚠ dev todo: #%d handoff still marked pending: %v\n", id, serr)
+			}
+		}
+		receipt = fate.Receipt("received by "+name, name)
 	}
 
 	fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, msg.Source, receipt)

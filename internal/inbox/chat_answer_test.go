@@ -94,7 +94,7 @@ func TestLatestChatAnswerProvenance(t *testing.T) {
 		{
 			name:   "pick refused",
 			quoted: "Ten tekst",
-			lines:  []string{asst, `{"type":"user","uuid":"q1","timestamp":"2026-12-09T10:05:00.000Z","toolUseResult":{"answers":{"#905":"Ten tekst"}},"message":{"content":[{"type":"tool_result","content":"Ten tekst"}]}}`},
+			lines:  []string{asst, `{"type":"user","uuid":"q1","timestamp":"2026-12-09T10:05:00.000Z","toolUseResult":{"questions":[],"answers":{"#905":"Ten tekst"}},"message":{"content":[{"type":"tool_result","content":"Ten tekst"}]}}`},
 			want:   "a pick, not a typed message",
 		},
 		{
@@ -191,7 +191,8 @@ func TestContainsCardID(t *testing.T) {
 		{"5m temu", 5, false},
 		{`<pasted_content id="1">#905</pasted_content id="1"> ten tekst`, 905, false},
 		{"> #905\nten tekst", 905, false},
-		{`Napisała: „#905 ten tekst"`, 905, false},
+		{`Napisała: „#905 ten tekst”`, 905, false},
+		{`She said "#905 ten tekst"`, 905, false},
 	} {
 		if got := ContainsCardID(tc.text, tc.id); got != tc.want {
 			t.Errorf("ContainsCardID(%q, %d) = %v, want %v", tc.text, tc.id, got, tc.want)
@@ -211,6 +212,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 		name      string
 		in        ChatVerifyInput
 		wantRes   string
+		wantQuote string
 		wantError string
 	}{
 		{
@@ -219,7 +221,17 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 				RawText: "#905 ten tekst, wyślij na skrzynkę ORLEN", TargetBoss: "boss-vitay", CardID: 905,
 				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
 			},
-			wantRes: "Ten tekst",
+			wantRes:   "Ten tekst",
+			wantQuote: "#905 ten tekst, wyślij na skrzynkę ORLEN",
+		},
+		{
+			name: "Should-Fix 1: verifiedQuote excludes unrelated follow-up chat text",
+			in: ChatVerifyInput{
+				RawText: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN. Also check secret-ops invoice budget.", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
+			},
+			wantRes:   "Ten tekst",
+			wantQuote: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN.",
 		},
 		{
 			name: "people card without explicit send/wyślij refused",
@@ -230,21 +242,121 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			wantError: `explicit "send" or "wyślij"`,
 		},
 		{
+			name: "Blocker 3: people card with send only in separate question refused",
+			in: ChatVerifyInput{
+				RawText: "#5 This text. Who will send it?", TargetBoss: "boss-vitay", CardID: 5,
+				Options: []string{"This text (Recommended)", "Edit"}, CardType: "people", AnswerArg: "This text", Quoted: "This text",
+			},
+			wantError: `explicit "send" or "wyślij"`,
+		},
+		{
+			name: "Blocker 3: untyped purchase card refused (requires affirmative --type)",
+			in: ChatVerifyInput{
+				RawText: "#5 Buy a license", TargetBoss: "boss-dev", CardID: 5,
+				Options: []string{"Buy a license (Recommended)", "Skip"}, CardType: "", AnswerArg: "Buy a license", Quoted: "Buy a license",
+			},
+			wantError: "no decision --type",
+		},
+		{
 			name: "manager #195 custom answer with follow-up questions after dash",
 			in: ChatVerifyInput{
 				RawText: "195 Wpisać wyjątek dla linków do zasad managera w samym dev - ale wtedy w Claude md będzie du9likat ? Mamy w innych sprawach też takie duplikaty ?", TargetBoss: "manager", CardID: 195,
 				Options:   []string{"Wpisz wyjątek w dev (Recommended)", "Zostaw w CLAUDE.md"},
+				CardType:  "new_scope",
 				AnswerArg: "Wpisać wyjątek dla linków do zasad managera w samym dev",
 				Quoted:    "Wpisać wyjątek dla linków do zasad managera w samym dev",
 				AllBosses: []string{"manager", "boss-dev"},
 			},
-			wantRes: "Wpisać wyjątek dla linków do zasad managera w samym dev",
+			wantRes:   "Wpisać wyjątek dla linków do zasad managera w samym dev",
+			wantQuote: "195 Wpisać wyjątek dla linków do zasad managera w samym dev",
+		},
+		{
+			name: "Blocker 1: answer in different card's directive refused",
+			in: ChatVerifyInput{
+				RawText: "About #5, I need more context. #6 Merge.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "not decided yet",
+		},
+		{
+			name: "Blocker 1: answer in #6 clause without undecided wording still refused for #5",
+			in: ChatVerifyInput{
+				RawText: "Check #5 later. #6 Merge.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "not in the directive for card #5",
+		},
+		{
+			name: "Blocker 1: collision project mentioned only in unrelated follow-up refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge. Ask the core team about tests.", TargetBoss: "boss-core", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+				Colliders: []string{"boss-ops"}, AllBosses: []string{"boss-core", "boss-ops"},
+			},
+			wantError: `collides across lists: name project "core" right beside #5`,
+		},
+		{
+			name: "Blocker 1: cherry-picked pleasantry refused when message names Merge",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge. Thanks for the update.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Thanks for the update", Quoted: "Thanks for the update",
+			},
+			wantError: "not in the directive for card #5",
+		},
+		{
+			name: "Blocker 1: multi-card directive #5 and #6 Merge refused",
+			in: ChatVerifyInput{
+				RawText: "#5 and #6 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "multiple cards",
+		},
+		{
+			name: "Blocker 2: natural attribution without colon refused (with still deciding)",
+			in: ChatVerifyInput{
+				RawText: `#5 She said "Merge". I am still deciding.`, TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "not in the user's latest message",
+		},
+		{
+			name: "Blocker 2: natural attribution without colon refused (alone)",
+			in: ChatVerifyInput{
+				RawText: `#5 She said "Merge".`, TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "not in the user's latest message",
+		},
+		{
+			name: "Blocker 2: conditional option label 'Merge if CI passes' refused (unmasked condition check)",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge if CI passes", TargetBoss: "boss-dev", CardID: 5,
+				Options: []string{"Merge if CI passes (Recommended)", "Wait"}, CardType: "work_order",
+				AnswerArg: "Merge if CI passes", Quoted: "Merge if CI passes",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "Blocker 2: interrogative ending ?! refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge?!", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "asks a question",
+		},
+		{
+			name: "Blocker 2: interrogative ending !? refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge!?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "asks a question",
 		},
 		{
 			name: "colon shorthand option Opcja A",
 			in: ChatVerifyInput{
 				RawText: "#758 wybieram Opcja A", TargetBoss: "boss-dev", CardID: 758,
-				Options: optsColon, AnswerArg: "Opcja A: wąskie #719 + #736", Quoted: "Opcja A",
+				Options: optsColon, CardType: "new_scope", AnswerArg: "Opcja A: wąskie #719 + #736", Quoted: "Opcja A",
 			},
 			wantRes: "Opcja A: wąskie #719 + #736",
 		},
@@ -252,7 +364,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "option literally named Wait still passes when chosen",
 			in: ChatVerifyInput{
 				RawText: "#5 Wait", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsMerge, AnswerArg: "Wait", Quoted: "Wait",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Wait", Quoted: "Wait",
 			},
 			wantRes: "Wait",
 		},
@@ -260,7 +372,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "longer option subsumes prefix option",
 			in: ChatVerifyInput{
 				RawText: "#5 Merge and deploy", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsSubstr, AnswerArg: "Merge and deploy", Quoted: "Merge and deploy",
+				Options: optsSubstr, CardType: "work_order", AnswerArg: "Merge and deploy", Quoted: "Merge and deploy",
 			},
 			wantRes: "Merge and deploy",
 		},
@@ -268,7 +380,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "both prefix and longer option separately is ambiguous",
 			in: ChatVerifyInput{
 				RawText: "#5 Merge or Merge and deploy", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsSubstr, AnswerArg: "Merge", Quoted: "Merge",
+				Options: optsSubstr, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
 			},
 			wantError: "more than one option",
 		},
@@ -276,7 +388,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "yes/no card accepts Tak when Tak is an option",
 			in: ChatVerifyInput{
 				RawText: "#8 tak", TargetBoss: "boss-dev", CardID: 8,
-				Options: optsYesNo, AnswerArg: "Tak", Quoted: "tak",
+				Options: optsYesNo, CardType: "local_check", AnswerArg: "Tak", Quoted: "tak",
 			},
 			wantRes: "Tak",
 		},
@@ -284,7 +396,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "bare tak refused as custom answer on non-yes/no card",
 			in: ChatVerifyInput{
 				RawText: "#8 tak", TargetBoss: "boss-dev", CardID: 8,
-				Options: optsMerge, AnswerArg: "tak", Quoted: "tak",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "tak", Quoted: "tak",
 			},
 			wantError: "too generic",
 		},
@@ -292,7 +404,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "manager cannot map bare tak to Merge",
 			in: ChatVerifyInput{
 				RawText: "#8 tak", TargetBoss: "boss-dev", CardID: 8,
-				Options: optsMerge, AnswerArg: "Merge", Quoted: "tak",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "tak",
 			},
 			wantError: `does not unambiguously name option "Merge"`,
 		},
@@ -300,7 +412,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "bare option index refused",
 			in: ChatVerifyInput{
 				RawText: "#8 Merge", TargetBoss: "boss-dev", CardID: 8,
-				Options: optsMerge, AnswerArg: "1", Quoted: "Merge",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "1", Quoted: "Merge",
 			},
 			wantError: "not an option number",
 		},
@@ -308,24 +420,24 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "manager paraphrase of custom answer refused",
 			in: ChatVerifyInput{
 				RawText: "#8 użyj wersji angielskiej", TargetBoss: "boss-dev", CardID: 8,
-				Options: optsVitay, AnswerArg: "English version only", Quoted: "użyj wersji angielskiej",
+				Options: optsVitay, CardType: "taste", AnswerArg: "English version only", Quoted: "użyj wersji angielskiej",
 			},
-			wantError: "does not appear verbatim",
+			wantError: "must match the complete answer",
 		},
 		{
 			name: "collision without project name refused",
 			in: ChatVerifyInput{
 				RawText: "#5 Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 				Colliders: []string{"boss-dev"}, AllBosses: []string{"boss-vitay", "boss-dev"},
 			},
-			wantError: `collides across lists: name project "vitay"`,
+			wantError: `collides across lists: name project "vitay" right beside #5`,
 		},
 		{
 			name: "collision resolved with project name",
 			in: ChatVerifyInput{
 				RawText: "vitay #5 Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 				Colliders: []string{"boss-dev"}, AllBosses: []string{"boss-vitay", "boss-dev"},
 			},
 			wantRes: "Ten tekst",
@@ -334,17 +446,17 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "collision naming both projects without explicit boss #id refused",
 			in: ChatVerifyInput{
 				RawText: "#5 dla vitay i dev: Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 				Colliders: []string{"boss-dev"}, AllBosses: []string{"boss-vitay", "boss-dev"},
 			},
-			wantError: "ambiguous between boss-vitay and boss-dev",
+			wantError: `collides across lists`,
 		},
 		{
 			name: "collision resolved when target project precedes #id even if collider word appears later",
 			in: ChatVerifyInput{
 				RawText: "manager #195 Wpisać wyjątek dla dev", TargetBoss: "manager", CardID: 195,
-				Options:   []string{"Wpisz wyjątek", "Zostaw"},
-				AnswerArg: "Wpisać wyjątek dla dev", Quoted: "Wpisać wyjątek dla dev",
+				Options:  []string{"Wpisz wyjątek", "Zostaw"},
+				CardType: "new_scope", AnswerArg: "Wpisać wyjątek dla dev", Quoted: "Wpisać wyjątek dla dev",
 				Colliders: []string{"boss-dev"}, AllBosses: []string{"manager", "boss-dev"},
 			},
 			wantRes: "Wpisać wyjątek dla dev",
@@ -353,7 +465,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "wrong boss explicitly named before #id refused even without collision",
 			in: ChatVerifyInput{
 				RawText: "terminal #905 Ten tekst", TargetBoss: "boss-vitay", CardID: 905,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 				AllBosses: []string{"boss-vitay", "boss-terminal"},
 			},
 			wantError: "names boss-terminal #905, not boss-vitay #905",
@@ -395,7 +507,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #1 consent challenge EN",
 			in: ChatVerifyInput{
 				RawText: "#5 Archive the old notes. When did I approve that?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "challenges consent",
 		},
@@ -403,7 +515,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #1 consent challenge PL",
 			in: ChatVerifyInput{
 				RawText: "#5 Archive the old notes. Gdzie ja na to pozwoliłem?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "challenges consent",
 		},
@@ -411,7 +523,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #1 withdrawal Scratch that",
 			in: ChatVerifyInput{
 				RawText: "#5 Archive the old notes. Scratch that", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "withdrawal",
 		},
@@ -419,7 +531,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #1 withdrawal em-dash Wait—scratch that",
 			in: ChatVerifyInput{
 				RawText: "#5 Archive the old notes. Wait—scratch that.", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "withdrawal",
 		},
@@ -427,7 +539,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #2 condition when complete",
 			in: ChatVerifyInput{
 				RawText: "#5 Archive the old notes when the review is complete. When is lunch?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "condition",
 		},
@@ -435,7 +547,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #2 condition PL gdy",
 			in: ChatVerifyInput{
 				RawText: "#5 Ten tekst gdy przegląd się skończy. O której spotkanie?", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 			},
 			wantError: "condition",
 		},
@@ -443,7 +555,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #2 condition before list",
 			in: ChatVerifyInput{
 				RawText: "#5 If the review passes, do the following. First:\n- Archive the old notes. When is lunch?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "condition",
 		},
@@ -451,7 +563,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #2 condition In that event",
 			in: ChatVerifyInput{
 				RawText: "#5 Has the review passed? In that event, Archive the old notes.", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "condition",
 		},
@@ -459,7 +571,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #2 condition trailing If CI passes",
 			in: ChatVerifyInput{
 				RawText: "#5 Merge. If CI passes, though.", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
 			},
 			wantError: "condition",
 		},
@@ -467,7 +579,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #2 condition PL jak CI przejdzie",
 			in: ChatVerifyInput{
 				RawText: "#5 Merge jak CI przejdzie", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
 			},
 			wantError: "condition",
 		},
@@ -475,7 +587,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #3 prohibition EN Don’t ever",
 			in: ChatVerifyInput{
 				RawText: "#5 Don’t ever Archive the old notes.", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "prohibition",
 		},
@@ -483,7 +595,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #3 prohibition PL Nie wolno",
 			in: ChatVerifyInput{
 				RawText: "#5 Nie wolno Ten tekst.", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 			},
 			wantError: "prohibition",
 		},
@@ -491,7 +603,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #3 direct negation PL nie Ten tekst",
 			in: ChatVerifyInput{
 				RawText: "#5 nie Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 			},
 			wantError: "negates the option",
 		},
@@ -499,7 +611,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #3 attributed quote Napisała",
 			in: ChatVerifyInput{
 				RawText: `Napisała: „#5 Ten tekst”.`, TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 			},
 			wantError: "not in the user's latest message",
 		},
@@ -507,7 +619,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #3 markdown blockquote",
 			in: ChatVerifyInput{
 				RawText: "> #5 Archive the old notes.", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "pasted or quoted text",
 		},
@@ -515,7 +627,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #4 question without ? Is it OK",
 			in: ChatVerifyInput{
 				RawText: "#5 Is it OK to Archive the old notes\n\nWhen is lunch?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "asks a question",
 		},
@@ -523,7 +635,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #4 question PL typo Cy mam",
 			in: ChatVerifyInput{
 				RawText: "#5 Cy mam Ten tekst\n\nO której spotkanie?", TargetBoss: "boss-vitay", CardID: 5,
-				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
 			},
 			wantError: "asks a question",
 		},
@@ -531,7 +643,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #4 abbreviation Could you ... Acme Inc. Where we met?",
 			in: ChatVerifyInput{
 				RawText: "#5 Could you Archive the old notes for Acme Inc. Where we met?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+				Options: optsArchive, CardType: "work_order", AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
 			},
 			wantError: "asks a question",
 		},
@@ -539,7 +651,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "High #4 undecided option list Co robimy",
 			in: ChatVerifyInput{
 				RawText: "#5 Co robimy?\nMerge\nWait", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
 			},
 			wantError: "more than one option",
 		},
@@ -547,16 +659,16 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "bare question #5 Merge?",
 			in: ChatVerifyInput{
 				RawText: "#5 Merge?", TargetBoss: "boss-dev", CardID: 5,
-				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
 			},
 			wantError: "asks a question",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := VerifyChatAnswer(tc.in)
+			got, quote, err := VerifyChatAnswer(tc.in)
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("got (%q, %v), want error containing %q", got, err, tc.wantError)
+					t.Fatalf("got (%q, %q, %v), want error containing %q", got, quote, err, tc.wantError)
 				}
 				return
 			}
@@ -566,28 +678,50 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			if got != tc.wantRes {
 				t.Fatalf("got %q, want %q", got, tc.wantRes)
 			}
+			if tc.wantQuote != "" && quote != tc.wantQuote {
+				t.Fatalf("verifiedQuote = %q, want %q", quote, tc.wantQuote)
+			}
 		})
 	}
 }
 
-// Medium regression from review-424.md: 32 KB line of "Dr. ... Smith" parses in linear time (a few milliseconds).
+// Should-Fix 3 & review-424.md Medium: verify strictly O(n) linear performance across all four 32 KB stress patterns
+// (Dr. abbreviations, repeated digits in one token, repeated option phrase, and repeated "jak ").
 func TestVerifyChatAnswerLinearPerf32KB(t *testing.T) {
-	big := "#5 Merge " + strings.Repeat("Dr. ", 8192) + "Smith"
-	start := time.Now()
-	got, err := VerifyChatAnswer(ChatVerifyInput{
-		RawText:    big,
-		TargetBoss: "boss-dev",
-		CardID:     5,
-		Options:    []string{"Merge (Recommended)", "Wait"},
-		AnswerArg:  "Merge",
-		Quoted:     "Merge",
-	})
-	elapsed := time.Since(start)
-	if err != nil || got != "Merge" {
-		t.Fatalf("got (%q, %v), want (Merge, nil)", got, err)
+	cases := []struct {
+		name      string
+		raw       string
+		wantError bool
+	}{
+		{"32KB Dr. abbreviations", "#5 Merge " + strings.Repeat("Dr. ", 8192) + "Smith", false},
+		{"32KB repeated digits token", "#5 Merge " + strings.Repeat("5", 32768), false},
+		{"32KB repeated option phrase", "#5 " + strings.Repeat("Merge ", 5500), false},
+		{"32KB repeated non-conditional tak jak", "#5 Merge " + strings.Repeat("tak jak w ", 3200), false},
 	}
-	if elapsed > 200*time.Millisecond {
-		t.Fatalf("32 KB verify took %v, want linear time (<200ms)", elapsed)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			got, _, err := VerifyChatAnswer(ChatVerifyInput{
+				RawText:    tc.raw,
+				TargetBoss: "boss-dev",
+				CardID:     5,
+				Options:    []string{"Merge (Recommended)", "Wait"},
+				CardType:   "work_order",
+				AnswerArg:  "Merge",
+				Quoted:     "Merge",
+			})
+			elapsed := time.Since(start)
+			if tc.wantError {
+				if err == nil {
+					t.Fatalf("expected error, got %q", got)
+				}
+			} else if err != nil || got != "Merge" {
+				t.Fatalf("got (%q, %v), want (Merge, nil)", got, err)
+			}
+			if elapsed > 200*time.Millisecond {
+				t.Fatalf("%s took %v, want linear time (<200ms)", tc.name, elapsed)
+			}
+		})
 	}
 }
 
@@ -617,6 +751,57 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	}
 	if err := box.ClaimChatAnswer(g); err != nil {
 		t.Fatalf("ClaimChatAnswer after unclaim: %v", err)
+	}
+
+	// Blocker 6: expired uncertain web send is NEVER pruned, and pruned dispatched records leave a durable floor.
+	sock := "/tmp/test-floor-sock"
+	t0 := time.Unix(1_700_000_000, 0)
+	dev := PageDevice{ID: "phone-1", Label: "Phone", ManagerScope: true}
+	if _, _, err := BeginUserSendWithDevice(sock, "unc-1", "conv-1", "#5 Merge", "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sock, "unc-1", UserSendUncertain, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSendWithDevice(sock, "disp-old", "conv-old", "#9 Old", "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sock, "disp-old", UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	// 8 days later, a new send in conv-2 starts and is rolled back (removed).
+	later := t0.Add(8 * 24 * time.Hour)
+	if _, _, err := BeginUserSendWithDevice(sock, "draft-1", "conv-2", "unsent draft", "page", dev, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sock, "draft-1", "", true); err != nil {
+		t.Fatal(err)
+	}
+	// The uncertain record from 8 days ago MUST still refuse (never fall through to terminal provenance).
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-unc", MsgAt: t0.Add(2 * time.Second),
+	}); err == nil || !strings.Contains(err.Error(), "uncertain") {
+		t.Fatalf("expired uncertain web send err = %v, want uncertain refusal", err)
+	}
+	// And a pruned dispatched record from another conversation on its own server leaves a durable floor so an old
+	// transcript row in conv-old NEVER falls through to terminal provenance even when user-sends is otherwise empty.
+	sockFloor := "/tmp/test-floor-only-sock"
+	if _, _, err := BeginUserSendWithDevice(sockFloor, "disp-old", "conv-old", "#9 Old", "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sockFloor, "disp-old", UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSendWithDevice(sockFloor, "draft-2", "conv-2", "unsent draft", "page", dev, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sockFloor, "draft-2", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ClaimPageUserSend(sockFloor, PageMatchInput{
+		ConversationID: "conv-old", RawText: "#9 Old", CleanedText: "#9 Old", BaseUUID: "u-old", MsgAt: t0.Add(2 * time.Second),
+	}); err == nil || !strings.Contains(err.Error(), "pruned") {
+		t.Fatalf("pruned conv-old record err = %v, want pruned floor refusal", err)
 	}
 
 	// Tally and Reserve behavior with ChatAnswer.

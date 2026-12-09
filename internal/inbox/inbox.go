@@ -757,6 +757,30 @@ func OpenScreenshotClaims() (Box, error) {
 	return Box{path: filepath.Join(dir, "inbox", "screenshot-claims.json")}, nil
 }
 
+// OpenMessageClaims keeps one-shot message claims (--go, --command, --chat) across manager and tmux session
+// recreations (never trimmed), keyed by stable conversation/message identity.
+func OpenMessageClaims() (Box, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return Box{}, err
+	}
+	return Box{path: filepath.Join(dir, "inbox", "message-claims.json")}, nil
+}
+
+// DurableClaimKey builds the stable conversation-scoped key for OpenMessageClaims while preserving "<msg> <boss>"
+// per-boss command syntax.
+func DurableClaimKey(convID, claimKey string) string {
+	convID = strings.TrimSpace(convID)
+	if convID == "" {
+		return claimKey
+	}
+	msg, boss, perBoss := strings.Cut(claimKey, " ")
+	if perBoss {
+		return convID + ":" + msg + " " + boss
+	}
+	return convID + ":" + msg
+}
+
 // lock takes the inbox's exclusive lock; close the file to release it.
 func (b Box) lock() (*os.File, error) { return lockPath(b.path) }
 
@@ -1267,9 +1291,19 @@ func (b Box) ClaimGo(g Go) error {
 	return b.claimGo(g, maxGoSpent, "the user's latest message was used for a send already"+askAgain)
 }
 
+// ClaimGoForever spends g in a durable cross-restart claim store (never trimmed).
+func (b Box) ClaimGoForever(g Go) error {
+	return b.claimGo(g, 0, "the user's latest message was used for a send already"+askAgain)
+}
+
 // ClaimChatAnswer spends g, the user's chat message closing an open card: refused once spent by any send or card answer.
 func (b Box) ClaimChatAnswer(g Go) error {
 	return b.claimGo(g, maxGoSpent, "the user's latest message was already used: the card stays open")
+}
+
+// ClaimChatAnswerForever spends g in a durable cross-restart claim store (never trimmed).
+func (b Box) ClaimChatAnswerForever(g Go) error {
+	return b.claimGo(g, 0, "the user's latest message was already used: the card stays open")
 }
 
 // ClaimScreenshot spends g, a picture-only message, for good: its claims are never trimmed.

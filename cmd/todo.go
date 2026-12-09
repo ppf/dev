@@ -708,9 +708,11 @@ provenance (terminal typed/queued, authenticated /manager page without images, o
 manager reply — refused on agy/codex and on peer/plugin/hook/dev/pasted/quoted/image messages), the exact card number
 (plus project/boss name when two lists share that number), unambiguous match to one option or verbatim custom words (never
 bare "tak"/"yes"/"ok" on non-yes/no cards, conditions, prohibitions, withdrawals, consent challenges, or questions), that
-the card is strictly older and unchanged since opened/edited, and one-shot use per message (recorded as typed/page/suggestion
-in card history and dev agent handoffs). Refused for hand-on cards, manager clear offers, permission prompts, OpenBot
-projects, money/access_secrets/irreversible asks, and people sends without explicit "send"/"wyślij". An
+the card is strictly older than the verified submission and unchanged since opened/edited, and durable one-shot use per
+message across session restarts (recorded as typed/page/suggestion in card history and dev agent handoffs). Refused for
+untyped cards (requires affirmative --type: local_check, work_order, new_scope, taste, other, or people with explicit
+"send"/"wyślij" in the answer directive), hand-on cards, manager clear offers, permission prompts, OpenBot projects, and
+money/access_secrets/irreversible asks. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
 but not the manager in a project with bot = true.
