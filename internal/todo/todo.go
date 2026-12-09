@@ -88,6 +88,7 @@ type Item struct {
 	DoneBy         string      `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
 	Answer         string      `json:"answer,omitempty"`
 	Via            string      `json:"via,omitempty"`              // where the user answered it: ViaPage, ViaManager, ViaBot, "" for a shell, sidebar or board
+	ViaChannel     string      `json:"via_channel,omitempty"`      // provenance channel for chat-closed manager answers: "typed", "page", or "suggestion"
 	Added          int64       `json:"added,omitempty"`            // when it was added or last replaced, unix seconds
 	Created        int64       `json:"created,omitempty"`          // its original added time, unix seconds
 	DoneOn         string      `json:"done_on,omitempty"`          // the state of its linked PR that ticks it by itself (DoneOns)
@@ -116,9 +117,20 @@ type Item struct {
 	HandOn         *HandOnSpec `json:"hand_on,omitempty"`          // non-blocking hand-on brief snapshot awaiting user approval
 
 	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
-	ClearOffer bool    `json:"clear_offer,omitempty"`
-	OpenBot    *askRef `json:"openbot,omitempty"`
-	Type       string  `json:"type,omitempty"` // an ask's decision type (Types), given by its own boss
+	ClearOffer   bool          `json:"clear_offer,omitempty"`
+	OpenBot      *askRef       `json:"openbot,omitempty"`
+	Type         string        `json:"type,omitempty"`          // an ask's decision type (Types), given by its own boss
+	ChatDelivery *ChatDelivery `json:"chat_delivery,omitempty"` // recoverable boss-delivery record persisted atomically with chat closure
+}
+
+// ChatDelivery records the provenance and delivery state of a chat-closed card atomically alongside closure so
+// failed or concurrent retries recover cleanly without losing the audit trail or duplicating delivery.
+type ChatDelivery struct {
+	MsgUUID   string `json:"msg_uuid"`
+	Quote     string `json:"quote"`
+	Channel   string `json:"channel"`
+	PageMsgID string `json:"page_msg_id,omitempty"`
+	Delivered bool   `json:"delivered,omitempty"`
 }
 
 // HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
@@ -231,28 +243,29 @@ type List struct {
 // Shown is an item on a board; Until is when it ticks by itself, the user's own or an ask when it is Overdue, unix seconds (0: never); Added when it was added or
 // last replaced (0: an older dev's); Check why it may be out of date. A Session the board doesn't list any more is gone.
 type Shown struct {
-	ID      int            `json:"id"`
-	Text    string         `json:"text"`
-	On      string         `json:"on,omitempty"`
-	Session *Session       `json:"session,omitempty"`
-	Link    string         `json:"link,omitempty"`
-	Done    bool           `json:"done"`
-	DoneAt  int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
-	Until   int64          `json:"until,omitempty"`
-	Overdue bool           `json:"overdue,omitempty"`
-	Options []string       `json:"options,omitempty"`
-	Choices []Choice       `json:"choices,omitempty"` // Options split (Split)
-	Context []string       `json:"context,omitempty"`
-	Details string         `json:"details,omitempty"`
-	Result  string         `json:"result,omitempty"`
-	DoneBy  string         `json:"done_by,omitempty"`
-	Answer  string         `json:"answer,omitempty"`
-	Added   int64          `json:"added,omitempty"`
-	Created int64          `json:"created,omitempty"`
-	DoneOn  string         `json:"done_on,omitempty"`
-	Ends    string         `json:"ends,omitempty"`
-	Check   *sidebar.Check `json:"check,omitempty"`
-	Started *Started       `json:"started,omitempty"`
+	ID         int            `json:"id"`
+	Text       string         `json:"text"`
+	On         string         `json:"on,omitempty"`
+	Session    *Session       `json:"session,omitempty"`
+	Link       string         `json:"link,omitempty"`
+	Done       bool           `json:"done"`
+	DoneAt     int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
+	Until      int64          `json:"until,omitempty"`
+	Overdue    bool           `json:"overdue,omitempty"`
+	Options    []string       `json:"options,omitempty"`
+	Choices    []Choice       `json:"choices,omitempty"` // Options split (Split)
+	Context    []string       `json:"context,omitempty"`
+	Details    string         `json:"details,omitempty"`
+	Result     string         `json:"result,omitempty"`
+	DoneBy     string         `json:"done_by,omitempty"`
+	Answer     string         `json:"answer,omitempty"`
+	ViaChannel string         `json:"via_channel,omitempty"`
+	Added      int64          `json:"added,omitempty"`
+	Created    int64          `json:"created,omitempty"`
+	DoneOn     string         `json:"done_on,omitempty"`
+	Ends       string         `json:"ends,omitempty"`
+	Check      *sidebar.Check `json:"check,omitempty"`
+	Started    *Started       `json:"started,omitempty"`
 	// StartLate is a start 10 minutes old (the StartLate duration) that no --replaces took up
 	StartLate bool `json:"start_late,omitempty"`
 	Gone      bool `json:"-"` // its Session isn't among the boss's workers (MarkGone); boards work it out themselves
@@ -866,7 +879,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -1433,6 +1446,9 @@ func (a Answered) Error() string {
 		where = "on the web page"
 	case ViaManager:
 		where = "via manager"
+		if a.Item.ViaChannel != "" {
+			where += " (" + a.Item.ViaChannel + ")"
+		}
 	case ViaBot:
 		where = "via OpenBot"
 	}
@@ -1586,6 +1602,232 @@ func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string,
 		return it, Refused{*rewritten}
 	}
 	return it, err
+}
+
+// ChatAnswer holds the verified chat-message constraints checked atomically under the list lock by Store.AnswerChat.
+type ChatAnswer struct {
+	Question    string          // required exact item text
+	Answer      string          // resolved answer (option label or verbatim custom text)
+	Quote       string          // user's minimal verified quote for journal/history
+	Channel     string          // provenance channel: "typed", "page", or "suggestion"
+	MsgUUID     string          // transcript UUID persisted in Item.ChatDelivery for idempotent recovery
+	PageMsgID   string          // optional /manager page client_msg_id persisted in Item.ChatDelivery
+	Before      int64           // earliest verified submission timestamp (unix seconds); item must be strictly older (Added < Before && Asked < Before)
+	ExpectAdded int64           // snapshot of Item.Added read when options were matched (detects concurrent edits)
+	ExpectOpts  []string        // snapshot of Item.Options read when options were matched
+	HandOn      func(Item) bool // rejects hand-on cards even without Item.HandOn
+	Ready       func() error    // optional commit-boundary check run under the list lock right before ticking
+	AfterCommit func() error    // optional post-write check run under the list lock right after writing (reverts on error)
+}
+
+// ChatEligibleType reports whether an ask's --type affirmatively permits closing from manager chat.
+// Untyped asks (""), "other", and protected types ("money", "access_secrets", "irreversible", "permission") stay on their card.
+func ChatEligibleType(kind string) bool {
+	switch kind {
+	case "local_check", "work_order", "people", "new_scope", "taste":
+		return true
+	}
+	return false
+}
+
+// OpenItem reads open item id from s as stored (with Added, Asked, Type, Options, HandOn, ClearOffer), ok=false when absent or done.
+func (s Store) OpenItem(id int, now time.Time) (Item, bool, error) {
+	var found Item
+	var ok bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		for _, it := range f.Items {
+			if it.ID == id && it.Done == 0 {
+				found, ok = it, true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found, ok, err
+}
+
+// AnsweredItem reads a ticked/finished answered item matching id and question, ok=false when none.
+func (s Store) AnsweredItem(id int, question string, now time.Time) (Item, bool, error) {
+	var found Item
+	var ok bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		for _, it := range f.Items {
+			if it.ID == id && it.Done != 0 && it.Answer != "" && (question == "" || it.Text == question) {
+				found, ok = it, true
+				return nil
+			}
+		}
+		if was, err := s.answeredItem(&f, id, question, now); err != nil {
+			return err
+		} else if was != nil {
+			found, ok = *was, true
+		}
+		return nil
+	})
+	return found, ok, err
+}
+
+// AnswerChat atomically ticks open ask id from a provenance-verified manager chat message, enforcing age, immutability,
+// OpenBot exclusion, hand-on/clear-offer/permission/type exclusions, and recording ViaChannel on the card and tally log.
+func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
+	var it Item
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		if err := s.refuseMoved(f); err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		origFile := f
+		origFile.Items = slices.Clone(f.Items)
+		if err := s.keepManagerOut(&f); err != nil {
+			return Refused{err}
+		}
+		if in.Question == "" {
+			return Refused{errors.New("--chat needs --question with the item's text")}
+		}
+		if in.Before <= 0 {
+			return Refused{errors.New("--chat needs a verified message timestamp")}
+		}
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && (it.Done == 0 || it.Answer != "") })
+		if i < 0 {
+			was, err := s.answeredItem(&f, id, in.Question, now)
+			switch {
+			case err != nil:
+				return err
+			case was == nil:
+				return Refused{fmt.Errorf("no open item %d", id)}
+			}
+			return Refused{answeredAlready(*was, in.Answer, in.Before)}
+		}
+		p := &f.Items[i]
+		switch {
+		case p.Text != in.Question:
+			was, err := s.answeredItem(&f, id, in.Question, now)
+			switch {
+			case err != nil:
+				return err
+			case was != nil:
+				return Refused{answeredAlready(*was, in.Answer, in.Before)}
+			}
+			return Refused{fmt.Errorf("item %d changed since it was opened: it reads %q now, not %q: the card stays open", id, p.Text, in.Question)}
+		case p.Done != 0:
+			return Refused{answeredAlready(*p, in.Answer, in.Before)}
+		case !Own(p.On, p.Session, s.boss):
+			return Refused{fmt.Errorf("item %d is on %s, not the user's to answer", id, p.On)}
+		case len(p.Options) == 0:
+			return Refused{fmt.Errorf("item %d is no question (dev todo ask): tick it with dev todo done", id)}
+		case p.Added == 0:
+			return Refused{fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)}
+		case p.Added >= in.Before || (p.Asked != 0 && p.Asked >= in.Before):
+			return Refused{fmt.Errorf("item %d was opened or edited at or after the user's message: the card stays open", id)}
+		case in.ExpectAdded != 0 && p.Added != in.ExpectAdded:
+			return Refused{fmt.Errorf("item %d changed since it was read: the card stays open", id)}
+		case in.ExpectOpts != nil && !slices.Equal(p.Options, in.ExpectOpts):
+			return Refused{fmt.Errorf("item %d's options changed since it was read: the card stays open", id)}
+		case p.HandOn != nil || (in.HandOn != nil && in.HandOn(*p)):
+			return Refused{ErrHandOnRelay}
+		case p.ClearOffer:
+			return Refused{fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)}
+		case p.Type == "":
+			return Refused{fmt.Errorf("item %d has no decision --type (unclassified cards stay on their card): the card stays open", id)}
+		case !ChatEligibleType(p.Type):
+			return Refused{fmt.Errorf("item %d (%s) cannot be closed from chat: the card stays open", id, p.Type)}
+		case strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Text)), "permission:"):
+			return Refused{fmt.Errorf("item %d is a permission prompt: the card stays open", id)}
+		}
+		if err := p.droppedPick(in.Answer); err != nil {
+			return Refused{err}
+		}
+		answer, err := Pick(p.Options, in.Answer)
+		if err != nil {
+			return Refused{err}
+		}
+		if in.Ready != nil {
+			if err := in.Ready(); err != nil {
+				return Refused{err}
+			}
+		}
+		p.tick(now.Unix(), DoneByYou)
+		p.Answer, p.Via, p.ViaChannel, p.Earlier = answer, ViaManager, in.Channel, nil
+		if in.MsgUUID != "" {
+			p.ChatDelivery = &ChatDelivery{
+				MsgUUID:   in.MsgUUID,
+				Quote:     in.Quote,
+				Channel:   in.Channel,
+				PageMsgID: in.PageMsgID,
+				Delivered: false,
+			}
+		}
+		f.answerQuote = in.Quote
+		var deferredEvents []Event
+		if in.AfterCommit != nil {
+			var evFile file
+			evFile.note(s, *p, TallyAnswered, "", now)
+			deferredEvents = evFile.events
+		} else {
+			f.note(s, *p, TallyAnswered, "", now)
+		}
+		it = *p
+		if s.trial {
+			return nil
+		}
+		f.Updated = now.Unix()
+		f.journalTime = now
+		if err := s.write(f); err != nil {
+			return err
+		}
+		if in.AfterCommit != nil {
+			if aerr := in.AfterCommit(); aerr != nil {
+				// Revert while still holding the exclusive list lock so no reader observes the card closed
+				// and zero TallyAnswered event was ever written to the tally log.
+				origFile.events = nil
+				origFile.dropped = nil
+				origFile.journalTime = now
+				if rerr := s.write(origFile); rerr != nil {
+					return errors.Join(aerr, fmt.Errorf("reverting card #%d after concurrent input: %w", id, rerr))
+				}
+				return Refused{aerr}
+			}
+			if len(deferredEvents) > 0 {
+				if terr := appendEvents(deferredEvents); terr != nil {
+					origFile.events = nil
+					origFile.dropped = nil
+					origFile.journalTime = now
+					return errors.Join(fmt.Errorf("tally not written, the list is unchanged: %w", terr), s.write(origFile))
+				}
+			}
+		}
+		return nil
+	})
+	return it, err
+}
+
+// MarkChatDelivered marks a chat-closed item's persisted ChatDelivery record as delivered after the boss inbox accepts
+// the idempotent answer note.
+func (s Store) MarkChatDelivered(id int, question, msgUUID string, now time.Time) error {
+	return s.update(now, func(f *file) error {
+		for i := range f.Items {
+			p := &f.Items[i]
+			if p.ID == id && p.Done != 0 && (question == "" || p.Text == question) && p.ChatDelivery != nil && p.ChatDelivery.MsgUUID == msgUUID {
+				p.ChatDelivery.Delivered = true
+				return nil
+			}
+		}
+		return nil
+	})
 }
 
 // sawEarlier reports a pick made at before as one of an earlier question of it; one an older dev kept has no time and counts.

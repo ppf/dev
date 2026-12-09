@@ -44,6 +44,8 @@ type handOn struct {
 	box             inbox.Box
 	pick            *inbox.Prompt // the user's "Hand it on" pick claimed for a KindWork send
 	typed           *inbox.Go     // or the user's provenance-verified go or command claimed for it
+	durableBox      *inbox.Box    // cross-session durable message claim store (OpenMessageClaims)
+	durableTyped    *inbox.Go     // durable claim entry matching typed (for rollback on failed delivery)
 	approvalID      string        // or non-blocking HandOn approval id claimed for it
 	reserved        bool          // h is recorded already, by reserve
 	screenshotBrief string
@@ -242,13 +244,53 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			}
 		}
 		typed.UUID = claimKey
+		if spent, herr := store.HasSpentMessage(baseUUID, boss, command != ""); herr != nil {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: %w", flag, herr)
+		} else if spent {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: the user's latest message was used for a send already%s", flag, ": "+inbox.PutUpCard)
+		}
+		durableBox, derr := inbox.OpenMessageClaims()
+		if derr != nil {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: %w", flag, derr)
+		}
+		// Check both conversation-scoped key and legacy raw claimKey (migrated from pre-upgrade session GoSpent).
+		rawDurable := typed
+		if convID != "" {
+			if err := durableBox.ClaimGoForever(rawDurable); err != nil {
+				if g.pageMsgID != "" && g.pageClaimToken != "" {
+					_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+				}
+				return nil, fmt.Errorf("%s: %w", flag, err)
+			}
+			_ = durableBox.UnclaimGo(rawDurable)
+		}
+		durableGo := typed
+		durableGo.UUID = inbox.DurableClaimKey(convID, claimKey)
+		if err := durableBox.ClaimGoForever(durableGo); err != nil {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: %w", flag, err)
+		}
 		if err := self.Box.ClaimGo(typed); err != nil {
+			_ = durableBox.UnclaimGo(durableGo)
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
 			}
 			return nil, fmt.Errorf("%s: %w", flag, err)
 		}
 		g.typed = &typed
+		g.durableBox = &durableBox
+		g.durableTyped = &durableGo
 		g.h.Kind = recorded
 		g.h.Go = words
 		g.h.Source = typed.Source
@@ -262,6 +304,9 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		saved, rerr := store.ReserveNoCard(g.h)
 		if rerr != nil {
 			_ = self.Box.UnclaimGo(typed)
+			if g.durableBox != nil && g.durableTyped != nil {
+				_ = g.durableBox.UnclaimGo(*g.durableTyped)
+			}
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
 			}
@@ -437,6 +482,11 @@ func (g *handOn) done(sent bool, now time.Time) error {
 	if g.typed != nil {
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
 			errs = append(errs, fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err))
+		}
+		if g.durableBox != nil && g.durableTyped != nil {
+			if derr := g.durableBox.UnclaimGo(*g.durableTyped); derr != nil {
+				errs = append(errs, fmt.Errorf("not sent, and the durable message claim couldn't be released: %w", derr))
+			}
 		}
 		if g.pageMsgID != "" && g.pageClaimToken != "" {
 			if perr := inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken); perr != nil {
@@ -631,7 +681,8 @@ func newAgentHandoffsCmd() *cobra.Command {
 first so a mislabel shows, then work (each on the user's "Hand it on" pick or --approval), typed go (work on the user's
 words via --go, with its provenance channel: typed, page, or suggestion), command (work on the user's explicit order via
 --command, with its channel) and screenshot (a draft on the user's picture-only message, --screenshot), then hand-on cards
-that sent nothing (dropped: "Drop it" picked; corrected: answered in the user's own words), then the user's "Hand it on"
+that sent nothing (dropped: "Drop it" picked; corrected: answered in the user's own words), chat-closed cards (chat answer,
+with channel typed/page/suggestion), and the user's "Hand it on"
 clicks the gate refused (refused); newest first in each. The first line counts them (including false starts when present).
 --require-cards turns off selective card-skipping and requires hand-on cards for all work sends; --allow-no-cards re-enables
 selective skipping and resets the auto-fallback window. --json prints [{id?, kind, at, boss?, line, go?, source?, msg_uuid?,
@@ -733,6 +784,8 @@ func printHandoffsWithPolicy(out io.Writer, hs []inbox.Handoff, policy inbox.Han
 		switch {
 		case h.Kind == inbox.Command:
 			words = fmt.Sprintf(" (command: %q)", h.Go)
+		case h.Kind == inbox.ChatAnswer && h.Go != "":
+			words = fmt.Sprintf(" (chat: %q)", h.Go)
 		case h.Kind == inbox.KindWork && strings.HasPrefix(h.Go, "approval:"):
 			words = " (" + h.Go + ")"
 		case h.Go != "":

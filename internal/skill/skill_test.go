@@ -214,6 +214,7 @@ func TestAskRules(t *testing.T) {
 		"only the items changed since you last got it, under a count line",
 		"your start list again after a compaction (a `dev boss` coordinator), the full list at least once an hour (a rewind or a reused item number",
 		"--question \"<item text>\" --via manager",
+		"`dev todo answer <boss> <n> \"<option|text>\" --via manager --question \"<item text>\" --chat \"<their words>\"`",
 		"don't relay it or `send-keys` (dev refuses your keys to that worker until it is answered)",
 		"(dev refuses any other Claude's keys to it until it is answered)",
 		"1500 characters per message (longer: write it to a file and send its path)",

@@ -684,7 +684,7 @@ const quietHelp = "a test item: a TEST tag on the boards, left out of their tall
 const whyHelp = "why you picked it, kept in the OpenBot journal of a project with bot on"
 
 func newTodoAnswerCmd(boss *string) *cobra.Command {
-	var question, via, why, handOnSHA string
+	var question, via, why, handOnSHA, chat string
 	var handOnRev int
 	var handOnOptions []string
 	var recommended bool
@@ -696,15 +696,25 @@ words. It ticks the item and the boss's inbox gets "you answered #<n> \"<questio
 takes as the user's answer. Refused in an agent's session, so no Claude answers for the user,
 and for a desktop app boss, which has no dev inbox: answer it in its chat. --question refuses the answer unless item n
 still reads that text (item numbers restart once a list empties). A hand-on card's whole brief prints first, and "Hand
-it on" asks for your yes in a terminal. --via manager without --recommended is for a
+it on" asks for your yes in a terminal. --via manager without --recommended or --chat is for a
 manager started before its questions were cards, relaying the user's pick in its AskUserQuestion: only in the manager's coordinator pane, for an item
 older than that pick; the dialog's question that starts "<project> #<n>: " and contains --question (one of up to 4,
 each relayed once; one left unanswered or "Leave it open" leaves its item open; none beside a hand-on question, which
 stays alone in its dialog), the answer must be the option picked there (or what they typed under Other), and the note
 quotes it: "you answered #<n> \"<question>\" via manager (\"<question> picked <pick>\"): <answer>"; the command prints the
 receipt "#<n> answered, received by <boss>", then "(in its inbox, not read yet)" while it waits there (don't relay it again). The pick is the
-user's latest dialog, typed messages after it or not; a typed message is never the answer: the card
-stays open. An
+user's latest dialog, typed messages after it or not; without --chat, a typed message does not answer a card.
+--chat '<their words>' --via manager closes an open card (a boss's or the manager's own) from the user's latest message
+in the manager chat: requires --question and a non-numeric option label or verbatim custom words; dev verifies human
+provenance (terminal typed/queued, authenticated /manager page without images, or accepted suggestion right after a
+manager reply — refused on agy/codex and on peer/plugin/hook/dev/pasted/quoted/image messages), the exact card number
+(plus project/boss name when two lists share that number), unambiguous match to one option or verbatim custom words (never
+bare "tak"/"yes"/"ok" on non-yes/no cards, conditions, prohibitions, withdrawals, consent challenges, or questions), that
+the card is strictly older than the verified submission and unchanged since opened/edited, and durable one-shot use per
+message across session restarts (recorded as typed/page/suggestion in card history and dev agent handoffs). Refused for
+untyped cards (requires affirmative --type: local_check, work_order, new_scope, taste, or people with explicit
+imperative "send"/"wyślij" in the verified answer), hand-on cards, manager clear offers, permission prompts, OpenBot
+projects, and other/money/access_secrets/irreversible asks. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
 skipping the manager when OpenBot is enabled for the project.
@@ -728,6 +738,12 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				return fmt.Errorf("--via %s: only --via %s", via, inbox.Manager)
 			case recommended && via == "":
 				return errors.New("--recommended is the manager settling a boss's ask: needs --via manager")
+			case chat != "" && via == "":
+				return errors.New("--chat closes a card from the user's message in manager chat: needs --via manager")
+			case chat != "" && recommended:
+				return errors.New("--chat and --recommended cannot be combined")
+			case chat != "" && (handOnRev != 0 || handOnSHA != "" || handOnOptions != nil):
+				return errors.New("--chat cannot answer a hand-on card")
 			case reason != "" && via != "":
 				return errors.New("--why with --via manager is why the manager settles an unmarked ask: only with --recommended")
 			case len(args) == 2 && recommended:
@@ -736,6 +752,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 				return errors.New("no answer: give an option's number or label, or your own words")
 			case recommended && question == "":
 				return errors.New("--recommended needs --question with the item's text")
+			case chat != "" && question == "":
+				return errors.New("--chat needs --question with the item's text")
 			case recommended && name == inbox.Manager:
 				return errors.New("--recommended settles a boss's ask, never the manager's own: those are the user's")
 			case agent.InAgent() && via == "":
@@ -755,6 +773,12 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 					return errors.New("--recommended: name the recommended option by its label, not its number (options may move)")
 				}
 				return settleAsk(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], why)
+			}
+			if chat != "" {
+				if _, err := strconv.Atoi(strings.TrimSpace(args[2])); err == nil {
+					return errors.New("--chat: name the chosen option's label or the user's custom words, not an option number")
+				}
+				return answerFromChat(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], chat)
 			}
 			var said *inbox.Prompt // the pick's question naming the item, of a dialog's one or several
 			var before int64
@@ -837,7 +861,8 @@ mark's why or --why, and the boss's note says so: "you answered #<n> \"<question
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise")
 	oldBoardFlag(cmd)
-	cmd.Flags().StringVar(&via, "via", "", "manager: the manager settling an ask (--recommended), or one started before its questions were cards relaying the user's pick (only in its coordinator pane)")
+	cmd.Flags().StringVar(&via, "via", "", "manager: closing a card from manager chat (--chat), settling an ask (--recommended), or relaying a pick (only in the manager's coordinator pane)")
+	cmd.Flags().StringVar(&chat, "chat", "", "with --via manager and --question: the user's quoted words from their latest chat message (typed, authenticated /manager page, or accepted suggestion) that name this card number and one option or custom answer")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why)")
 	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
 	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "the revision of the hand-on card's brief you were shown, as the popup sends it with --hand-on-sha (give both; with neither, the brief prints here)")
@@ -1729,7 +1754,11 @@ func todoLine(it todo.Shown, now time.Time) string {
 	case it.DoneBy == todo.DoneByDev:
 		parts = append(parts, it.Result)
 	case it.Answer != "":
-		parts = append(parts, "answered: "+it.Answer)
+		ans := "answered: " + it.Answer
+		if it.ViaChannel != "" {
+			ans += " (via " + it.ViaChannel + ")"
+		}
+		parts = append(parts, ans)
 	case len(it.Options) > 0:
 		parts = append(parts, "options: "+strings.Join(it.Options, " · "))
 	}

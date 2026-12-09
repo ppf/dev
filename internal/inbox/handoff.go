@@ -40,6 +40,9 @@ const Command = "command"
 // Screenshot is a KindWork send on a picture-only message, recorded separately.
 const Screenshot = "screenshot"
 
+// ChatAnswer is an open dev todo card closed from the user's message in manager chat (--chat), recorded with its provenance channel.
+const ChatAnswer = "chat answer"
+
 // The outcomes of the manager's hand-on question that send nothing, seen in its AskUserQuestion pick or a hand-on card's answer.
 const (
 	Dropped   = "dropped"   // the user picked DropIt
@@ -182,7 +185,7 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 		if x.Session != "" && h.Session != "" && x.Session != h.Session {
 			continue
 		}
-		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused}, x.Kind) {
+		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused, ChatAnswer}, x.Kind) {
 			return x, false, nil
 		}
 	}
@@ -209,6 +212,115 @@ func (s Handoffs) ReserveNoCard(h Handoff) (Handoff, error) {
 		return Handoff{}, err
 	}
 	return h, nil
+}
+
+// ReserveChatAnswer durably records a closed chat-answer handoff as Pending right at the commit boundary so a later
+// delivery failure leaves no audit gap and supports retrying delivery without spending another message.
+func (s Handoffs) ReserveChatAnswer(h Handoff) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	h.Kind = ChatAnswer
+	h.Pending = true
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// EnsureChatAnswer idempotently creates or updates the ChatAnswer handoff record for (Boss, Line, MsgUUID), setting
+// Pending = !delivered so concurrent retries never duplicate handoff records.
+func (s Handoffs) EnsureChatAnswer(h Handoff, delivered bool) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	h.Kind = ChatAnswer
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Kind == ChatAnswer && all[i].Boss == h.Boss && all[i].Line == h.Line && all[i].MsgUUID == h.MsgUUID {
+			if delivered {
+				all[i].Pending = false
+			}
+			if h.At > 0 && all[i].At == 0 {
+				all[i].At = h.At
+			}
+			if err := writeJSON(s.path, all); err != nil {
+				return Handoff{}, err
+			}
+			return all[i], nil
+		}
+	}
+	h.Pending = !delivered
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// HasSpentMessage reports whether msgUUID already appears in handoffs as a spent work send (TypedGo, Command) or
+// ChatAnswer — closing pre-upgrade cross-session replay when a resumed conversation enters a recreated manager session.
+// With perBoss=true (--command), a prior Command to a different boss does not block this boss, while TypedGo, ChatAnswer,
+// or a Command to the same boss does.
+func (s Handoffs) HasSpentMessage(msgUUID, boss string, perBoss bool) (bool, error) {
+	msgUUID = strings.TrimSpace(msgUUID)
+	if msgUUID == "" {
+		return false, nil
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return false, err
+	}
+	for _, h := range all {
+		if h.MsgUUID != msgUUID {
+			continue
+		}
+		switch h.Kind {
+		case TypedGo, ChatAnswer:
+			return true, nil
+		case Command:
+			if !perBoss || h.Boss == boss {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// FindPendingChatAnswer locates an undelivered (Pending) chat-answer handoff for the same boss, card line, and message
+// UUID so delivery can be retried after a transient boss inbox write failure.
+func (s Handoffs) FindPendingChatAnswer(boss, line, msgUUID string) (Handoff, bool, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, false, err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		h := all[i]
+		if h.Kind == ChatAnswer && h.Pending && h.Boss == boss && h.Line == line && h.MsgUUID == msgUUID {
+			return h, true, nil
+		}
+	}
+	return Handoff{}, false, nil
 }
 
 // Sent marks h, as Reserve or ReserveNoCard gave it, as gone: no longer Pending.
@@ -298,7 +410,7 @@ func (s Handoffs) List() ([]Handoff, error) {
 		switch kind {
 		case KindWork, TypedGo, Command, Screenshot:
 			return 1
-		case Dropped, Corrected, Refused:
+		case Dropped, Corrected, Refused, ChatAnswer:
 			return 2
 		}
 		return 0
@@ -341,6 +453,9 @@ func Tally(hs []Handoff) string {
 		ungated = append(ungated, fmt.Sprintf("%s %d", k, n[k]))
 	}
 	base := fmt.Sprintf("gated %d · %s %d · %s %d · %s %d · ungated: %s · %s %d · %s %d · %s %d", n[KindWork], TypedGo, n[TypedGo], Command, n[Command], Screenshot, n[Screenshot], strings.Join(ungated, ", "), Dropped, n[Dropped], Corrected, n[Corrected], Refused, n[Refused])
+	if n[ChatAnswer] > 0 {
+		base += fmt.Sprintf(" · %s %d", ChatAnswer, n[ChatAnswer])
+	}
 	if falseStarts > 0 {
 		base += fmt.Sprintf(" · false starts %d", falseStarts)
 	}
