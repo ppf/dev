@@ -7,10 +7,12 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func TestProgressOnBoardRowAndTile(t *testing.T) {
@@ -50,5 +52,46 @@ func TestProgressOnBoardRowAndTile(t *testing.T) {
 	tl.sess.Progress = &stale
 	if st := m.statusText(tl, workingSection); st != "4/12 · Edit drafts/okno.md" {
 		t.Errorf("stale tile statusText = %q", st)
+	}
+
+	// Stale progress on a herd item row falls back to linked worker's Shown.Now (r.Now), even when r.Doing is empty
+	staleRow := needRow{
+		NeedRow: sidebar.NeedRow{
+			Kind:     sidebar.NeedOn,
+			Text:     "Maile od 19:00",
+			Now:      "Edit drafts/okno.md",
+			Progress: &stale,
+		},
+		label: "maile-1915",
+	}
+	staleLines, _ := m.needLines(staleRow, 12, 80, false)
+	if got := ansi.Strip(staleLines[0]); !strings.Contains(got, "▸ 4/12 · Edit drafts/okno.md") {
+		t.Errorf("stale needLines = %q, want worker Now fallback", got)
+	}
+
+	// snapshot.rollUp copies working tile's tool description into Shown.Now for needItems -> needRows
+	s := snapshot{
+		name: "boss-vitay",
+		all: []sidebar.Session{
+			{Name: "boss-vitay", ID: "$1", Boss: true},
+			{Name: "vitay-maile", ID: "$2", Agent: "Claude", State: agent.Working, StartedBy: "boss-vitay", Progress: &stale},
+		},
+		tiles: []tile{{
+			sess: sidebar.Session{Name: "vitay-maile", State: agent.Working, Progress: &stale},
+			tail: desktop.Tail{ToolDescription: "Edit drafts/okno.md"},
+		}},
+		todo: todo.List{Items: []todo.Shown{{
+			ID:      727,
+			Text:    "Maile od 19:00",
+			On:      "vitay-maile",
+			Session: &todo.Session{ID: "$2", Name: "vitay-maile"},
+		}}},
+	}
+	s.rollUp()
+	if s.todo.Items[0].Now != "Edit drafts/okno.md" {
+		t.Errorf("rollUp Shown.Now = %q, want Edit drafts/okno.md", s.todo.Items[0].Now)
+	}
+	if got := s.needLists()[0].Items[0].Now; got != "Edit drafts/okno.md" {
+		t.Errorf("needItems Now = %q, want Edit drafts/okno.md", got)
 	}
 }

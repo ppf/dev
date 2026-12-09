@@ -73,6 +73,7 @@ type NeedItem struct {
 	WaitingFor string             `json:"waiting_for"`
 	NeedsYou   bool               `json:"needs_you"`
 	Doing      *NeedDoing         `json:"doing"`              // what its doer said it does now
+	Now        string             `json:"now,omitempty"`      // what its worker is doing now (todo.Shown.Now)
 	Progress   *progress.Progress `json:"progress,omitempty"` // worker's or doer's self-reported progress
 	PartOf     int                `json:"part_of"`            // its other half's id
 	HandOn     *struct{}          `json:"hand_on"`            // set on a hand-on ask, whose brief its popup shows
@@ -150,6 +151,7 @@ type NeedRow struct {
 	// StartedAt is when the user asked to start the list item, unix seconds (0: not asked), StartedTo whom it went to;
 	// StartLate once no one took it up
 	StartedAt int64
+	Now       string
 	Progress  *progress.Progress
 	StartedTo string
 	StartLate bool
@@ -597,7 +599,7 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 			row.WorkersWorking = it.WorkersWorking
 			row.StartedAt, row.StartedTo, row.StartLate, row.Quiet, row.Added = 0, "", it.StartLate, it.Quiet, it.Added
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf
-			row.Progress = it.Progress
+			row.Now, row.Progress = it.Now, it.Progress
 			row.HandOn = it.HandOn != nil
 			if it.Started != nil {
 				row.StartedAt, row.StartedTo = it.Started.At, it.Started.To

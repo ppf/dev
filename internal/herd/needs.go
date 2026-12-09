@@ -64,7 +64,7 @@ func needItems(items []todo.Shown) []sidebar.NeedItem {
 		out[i] = sidebar.NeedItem{ID: it.ID, Text: it.Text, On: it.On, Done: it.Done, Options: it.Options, Context: it.Context, Added: it.Added,
 			Check: it.Check, Until: it.Until, Overdue: it.Overdue, Status: it.Status, StatusOn: it.StatusOn, WorkersWorking: it.WorkersWorking, StartLate: it.StartLate, Quiet: it.Quiet,
 			Column: it.Column, Assignee: sidebar.NeedAssignee{Kind: it.Assignee.Kind, Name: it.Assignee.Name}, WaitingFor: it.WaitingFor,
-			NeedsYou: it.NeedsYou, PartOf: it.PartOf, Progress: it.Progress}
+			NeedsYou: it.NeedsYou, PartOf: it.PartOf, Now: it.Now, Progress: it.Progress}
 		if it.Started != nil {
 			out[i].Started = &sidebar.NeedStarted{At: it.Started.At, To: it.Started.To}
 		}

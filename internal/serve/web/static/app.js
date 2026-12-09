@@ -33,7 +33,7 @@ const state = {
   note: '', errors: {}, // item key → the server's last refusal
   pending: {}, // item key → an answer or tick on its way
   moves: {}, // item key → {to, act, after} a card dropped on column to, shown there until the board read after its call (seq > after)
-  sig: '', sheetSig: '',
+  sig: '', sheetSig: '', sheetProgStale: null, progTimer: 0,
   noteFor: '', // the screen the note was left for: any other clears it
   noteShown: '', // the note last drawn: a new one is scrolled to
   opener: '', // the open sheet's hash: closing it focuses its card
@@ -510,9 +510,9 @@ function openCard(x) {
       added && el('span', { class: 'age' + (old ? ' old' : '') }, age(added))),
     el('a', { class: 'title', href: h, 'data-f': h }, title || it.text),
     title && rest && el('div', { class: 'sub' }, rest),
-    it.updated_from ? el('div', { class: 'tag-upd' }, 'updated ' + (it.added ? when(it.added).replace(/^today /, '') + ' · ' : '') + 'from #' + it.updated_from)
+    it.updated_from ? el('div', { class: 'tag-upd' }, 'updated ' + ((it.updated_at || it.added) ? when(it.updated_at || it.added).replace(/^today /, '') + ' · ' : '') + 'from #' + it.updated_from)
       : it.from && el('div', { class: 'parent' }, 'from ', el('b', null, '#' + it.from)),
-    prog && prog.pct !== null && el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + prog.pct + '%' })),
+    prog && prog.pct !== null && el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { vars: { '--pct': prog.pct + '%' } })),
     ask ? el('div', { class: 'now waits' }, el('b', null, 'Now'), el('span', null, 'waits on your answer to #' + ask.id))
       : prog ? cardProgress(prog)
       : line && el('div', { class: 'now', title: line }, el('b', null, it.doing && mine ? 'You, now' : 'Now'), el('span', null, line)),
@@ -794,18 +794,22 @@ function whoRows(x) {
 // linkRow is a facts row for an item's link: a web one opens in a new tab
 const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
 
-// itemRef links to open or finished item id on list, else plain "#id".
-function itemRef(list, id) {
-  const open = (list.items || []).find(t => t.id === id && !t.done);
-  if (open) return el('a', { href: itemHash(list.boss, id) }, '#' + id);
-  const fin = (list.finished || []).find(t => t.id === id);
-  if (fin) return el('a', { href: doneHash(list.boss, fin) }, '#' + id);
+// itemRef links to open or finished item on list (matched by stable key when given so reused numbers never mislink), else plain "#id".
+function itemRef(list, id, refKey = '') {
+  const open = refKey
+    ? (list.items || []).find(t => t.key === refKey && !t.done)
+    : (list.items || []).find(t => t.id === id && !t.done);
+  if (open) return el('a', { href: itemHash(list.boss, open.id) }, '#' + open.id);
+  const fin = refKey
+    ? (list.finished || []).find(t => t.key === refKey)
+    : (list.finished || []).find(t => t.id === id);
+  if (fin) return el('a', { href: doneHash(list.boss, fin) }, '#' + fin.id);
   return '#' + id;
 }
 
 // topicsBlock lists the topics created or updated from batch item it.
 function topicsBlock(list, it, open) {
-  const ts = topicsOf(list, it.id);
+  const ts = topicsOf(list, it);
   if (!ts.length) return null;
   return el('section', { class: 'topics-box', 'aria-label': 'Topics from this item' },
     el('h3', null, 'Topics from this item'),
@@ -829,10 +833,11 @@ function facts(x, live = false, session = false) {
   if (it.check && it.check.kind !== 'boss closed' && !session) rows.push(['Check', it.check.kind + (it.check.pr ? ' · PR #' + it.check.pr : '')]);
   if (it.now && !live) rows.push(['Now', it.now]);
   if (waitsOn(list, it)) rows.push(['Waits on', '#' + it.waits_on.id]);
-  if (it.from) rows.push(['From', itemRef(list, it.from)]);
+  if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key)]);
   if (it.updated_from) {
-    rows.push(['Updated', [it.added ? when(it.added) + ' ' : '', 'from ', itemRef(list, it.updated_from),
-      it.created && it.added > it.created ? ' (was added ' + when(it.created) + ')' : '']]);
+    const updAt = it.updated_at || it.added;
+    rows.push(['Updated', [updAt ? when(updAt) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key),
+      it.created && updAt > it.created ? ' (was added ' + when(it.created) + ')' : '']]);
   } else if (it.created && it.added > it.created) {
     rows.push(['Updated', when(it.added)]);
   }
@@ -947,7 +952,7 @@ function liveBlock(x) {
   const prog = progressOf(it);
   const progBody = [];
   if (prog) {
-    if (prog.pct !== null) progBody.push(el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { style: 'width:' + prog.pct + '%' })));
+    if (prog.pct !== null) progBody.push(el('div', { class: 'bar', 'aria-hidden': 'true' }, el('i', { vars: { '--pct': prog.pct + '%' } })));
     if (prog.of || prog.count) {
       progBody.push(el('div', { class: 'count' },
         prog.of && el('span', null, el('b', null, prog.of[0] + ' of ' + prog.of[1])),
@@ -1029,6 +1034,8 @@ function doneSheet(boss, id, at) {
   const rows = [];
   if (ticked) rows.push(['Ticked', ticked]);
   if (whoOf(x) !== ME) rows.push(['Was on', whoOf(x)]);
+  if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key)]);
+  if (it.updated_from) rows.push(['Updated', [it.updated_at ? when(it.updated_at) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key)]]);
   rows.push(['List', list.boss + (list.closed ? ' (closed)' : '')]);
   if (it.link) rows.push(linkRow(it.link));
   out.push(el('dl', { class: 'facts' }, rows.map(([k, v]) => el('div', null, el('dt', null, k), el('dd', null, v)))),
@@ -1131,11 +1138,33 @@ function sheet(r) {
   // An item waiting on an ask redraws with the ask: its form edits the ask's pick
   const ask = x && !x.done && x.it.waits_on ? find(r.boss, x.it.waits_on.id) : null;
   const askK = ask && key(r.boss, ask.it.id);
-  const sig = on ? [location.hash, JSON.stringify(x?.it), x && JSON.stringify(topicsOf(x.list, x.it.id)), x && groupOf(state.board, x.list), x && JSON.stringify(hue(project(x.list))), JSON.stringify(ask?.it), askK && state.errors[askK], x?.list.closed, state.board?.manager_runs, state.errors[k], !!state.moves[k], state.reachable, listError(r.boss)].join('\n') : '';
+  const sig = on ? [location.hash, JSON.stringify(x?.it), x && JSON.stringify(topicsOf(x.list, x.it)), x && groupOf(state.board, x.list), x && JSON.stringify(hue(project(x.list))), JSON.stringify(ask?.it), askK && state.errors[askK], x?.list.closed, state.board?.manager_runs, state.errors[k], !!state.moves[k], state.reachable, listError(r.boss)].join('\n') : '';
+  const stale = on && x && !x.done && x.it.progress ? !!progressOf(x.it).stale : null;
   if (on && sig !== state.sheetSig) {
     if (location.hash !== state.opener) s.scrollTop = 0; // another item's sheet starts at its top
     state.opener = location.hash;
     s.replaceChildren(...item(r.boss, r.id, r.at));
+    state.sheetProgStale = stale;
+  } else if (on && stale !== null && stale !== state.sheetProgStale) {
+    // Refresh only the live progress block on expiry so any typed answer or focus in the sheet stays intact
+    const idx = [...s.children].findIndex(c => c.className === 'live');
+    const next = idx >= 0 && liveBlock(x);
+    if (next) {
+      if (s.children[idx].replaceWith) s.children[idx].replaceWith(next);
+      else s.children[idx] = next;
+    }
+    state.sheetProgStale = stale;
+  } else if (!on) {
+    state.sheetProgStale = null;
+  }
+  clearTimeout(state.progTimer);
+  state.progTimer = 0;
+  if (on && x && !x.done && x.it.progress) {
+    const p = progressOf(x.it);
+    if (p && !p.stale && p.at > 0) {
+      const ms = Math.max(0, (p.at + PROGRESS_STALE) * 1000 - Date.now()) + 50;
+      state.progTimer = setTimeout(() => sheet(route()), Math.min(ms, 86400000));
+    }
   }
   state.sheetSig = sig;
   const was = s.classList.contains('on');

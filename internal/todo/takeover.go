@@ -571,18 +571,86 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 		return Refused{fmt.Errorf("taking %s makes %d notes, at most %d: drop %d here first (dev todo note drop <n>); nothing moved",
 			from.Name(), n, MaxNotes, n-MaxNotes)}
 	}
+	srcDone, err := from.readDone(true)
+	if err != nil {
+		return err
+	}
+	dstDone, err := s.readDone(false)
+	if err != nil {
+		return err
+	}
+	usedIDs := map[int]bool{}
 	next := max(dst.Next, 1)
 	for _, it := range dst.Items {
+		usedIDs[it.ID] = true
 		next = max(next, it.ID+1)
 	}
+	for _, it := range dstDone {
+		usedIDs[it.ID] = true
+	}
 	ids := map[int]int{}
+	byKey := map[string]int{}
 	for _, it := range src.Items {
 		ids[it.ID] = next
+		usedIDs[next] = true
+		if it.Key != "" {
+			byKey[it.Key] = next
+		}
 		next++
+	}
+	// Finished items from src with a batch Key get a non-colliding ID when their old ID is already used in dst.
+	assignDoneKeys := func(items []Item) {
+		for i := range items {
+			if items[i].Key == "" {
+				continue
+			}
+			if usedIDs[items[i].ID] {
+				for usedIDs[next] {
+					next++
+				}
+				items[i].ID = next
+				next++
+			}
+			usedIDs[items[i].ID] = true
+			byKey[items[i].Key] = items[i].ID
+		}
+	}
+	assignDoneKeys(src.dropped)
+	assignDoneKeys(srcDone)
+	remapProvenance := func(it *Item) {
+		if it.FromKey != "" {
+			if nid, ok := byKey[it.FromKey]; ok {
+				it.From = nid
+			} else {
+				it.From, it.FromKey = 0, ""
+			}
+		} else if it.From != 0 {
+			it.From = ids[it.From]
+		}
+		if it.UpdatedFromKey != "" {
+			if nid, ok := byKey[it.UpdatedFromKey]; ok {
+				it.UpdatedFrom = nid
+			} else {
+				it.UpdatedFrom, it.UpdatedFromKey, it.UpdatedAt = 0, "", 0
+			}
+		} else if it.UpdatedFrom != 0 {
+			if nid := ids[it.UpdatedFrom]; nid != 0 {
+				it.UpdatedFrom = nid
+			} else {
+				it.UpdatedFrom, it.UpdatedAt = 0, 0
+			}
+		}
+	}
+	for i := range src.dropped {
+		remapProvenance(&src.dropped[i])
+	}
+	for i := range srcDone {
+		remapProvenance(&srcDone[i])
 	}
 	for _, it := range src.Items {
 		old := it.ID
 		it.ID, it.PartOf, it.For = ids[it.ID], ids[it.PartOf], ids[it.For]
+		remapProvenance(&it)
 		dst.Items = append(dst.Items, it)
 		t.Items = append(t.Items, TakenItem{old, it})
 	}
@@ -636,7 +704,7 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	if err := s.writeChecks(facts); err != nil {
 		return err
 	}
-	if err := s.copyDone(from, nil, now); err != nil {
+	if err := s.keepDone(srcDone, now); err != nil {
 		return err
 	}
 	if err := s.writeBotOff(dst); err != nil {

@@ -177,7 +177,7 @@ func buildDoing(args []string, pf doingProgressFlags, stop bool) (*todo.Doing, e
 	if err != nil {
 		return nil, err
 	}
-	return &todo.Doing{Text: text, Done: done, Next: next, Count: pf.count, Of: of}, nil
+	return &todo.Doing{Text: text, Done: done, Next: next, Count: pf.count, Of: of, Structured: pf.any()}, nil
 }
 
 // bossDoing is dev todo doing <n> [text] in a boss's own session: its own item, no one told.

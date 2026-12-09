@@ -451,7 +451,7 @@ func (m Model) needLines(r needRow, labelW, w int, selected bool) (lines []strin
 	text := sidebar.Tag(r.Quiet, strings.Join(strings.Fields(r.Text), " "))
 	doing := r.Doing
 	if r.Progress != nil {
-		if s := r.Progress.Short(r.Doing, now); s != "" {
+		if s := r.Progress.Short(cmp.Or(r.Now, r.Doing), now); s != "" {
 			doing = s
 		}
 	}

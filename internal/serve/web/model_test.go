@@ -319,15 +319,18 @@ say('stale fallback', [stale.pct, stale.now, stale.stale], [33, 'Edit a.md', tru
 const list = {
   boss: 'boss-vitay',
   items: [
-    { id: 727, text: 'Batch' },
-    { id: 731, text: 'Firewall', from: 727 },
-    { id: 723, text: 'Invoice', updated_from: 727 },
+    { id: 727, key: 'k-new', text: 'New Batch' },
+    { id: 731, text: 'Firewall', from: 727, from_key: 'k-new' },
+    { id: 723, text: 'Invoice', updated_from: 727, updated_from_key: 'k-new' },
     { id: 735, text: 'Other' },
   ],
   finished: [
-    { id: 732, text: 'VPN', from: 727, done_at: t - 10 },
+    { id: 727, key: 'k-old', text: 'Old Batch', done_at: t - 20 },
+    { id: 732, text: 'Old VPN', from: 727, from_key: 'k-old', done_at: t - 10 },
   ],
 };
-say('topicsOf', topicsOf(list, 727).map(x => [x.it.id, x.done, x.updated]), [[731, false, false], [723, false, true], [732, true, false]]);
+say('topicsOf new batch ignores old reused-id topic', topicsOf(list, list.items[0]).map(x => [x.it.id, x.done, x.updated]), [[731, false, false], [723, false, true]]);
+say('topicsOf old finished batch gets only old topic', topicsOf(list, list.finished[0]).map(x => [x.it.id, x.done, x.updated]), [[732, true, false]]);
+say('topicsOf keyless new batch with reused id gets none of keyed old topics', topicsOf(list, { id: 727, text: 'Brand new' }), []);
 `)
 }

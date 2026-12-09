@@ -77,6 +77,19 @@ func TestAgentProgressErrors(t *testing.T) {
 	}
 }
 
+func TestAgentCmdRegistersProgressAndStop(t *testing.T) {
+	root := newAgentCmd()
+	found := map[string]bool{}
+	for _, c := range root.Commands() {
+		found[c.Name()] = true
+	}
+	for _, want := range []string{"progress", "stop"} {
+		if !found[want] {
+			t.Errorf("dev agent missing subcommand %q", want)
+		}
+	}
+}
+
 func TestTodoDoingProgressFlags(t *testing.T) {
 	todoEnv(t)
 	t.Setenv("TMUX_PANE", "")
@@ -103,6 +116,28 @@ func TestTodoDoingProgressFlags(t *testing.T) {
 	}
 	if _, _, err := execute(t, "", "todo", "doing", "1", "--stop", "--of", "1/2"); err == nil || !strings.Contains(err.Error(), "--stop takes no") {
 		t.Errorf("--stop + --of: err = %v", err)
+	}
+	// Single --now flag alone retains structured progress
+	if _, _, err := execute(t, "", "todo", "doing", "1", "--now", "drafting only"); err != nil {
+		t.Fatalf("doing --now alone: %v", err)
+	}
+	out, _, err = execute(t, "", "todo", "--json")
+	if err != nil {
+		t.Fatalf("todo --json after --now: %v", err)
+	}
+	if !strings.Contains(out, `"progress":`) || !strings.Contains(out, `"drafting only"`) {
+		t.Errorf("--now alone dropped structured progress:\n%s", out)
+	}
+	// Legacy positional text leaves structured progress absent
+	if _, _, err := execute(t, "", "todo", "doing", "1", "plain line"); err != nil {
+		t.Fatalf("doing positional: %v", err)
+	}
+	out, _, err = execute(t, "", "todo", "--json")
+	if err != nil {
+		t.Fatalf("todo --json after positional: %v", err)
+	}
+	if strings.Contains(out, `"progress":`) {
+		t.Errorf("legacy positional doing should not emit progress:\n%s", out)
 	}
 }
 

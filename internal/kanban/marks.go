@@ -1,6 +1,7 @@
 package kanban
 
 import (
+	"cmp"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,8 +81,8 @@ func marksOf(c card, now time.Time) marks {
 	}
 	if it.UpdatedFrom != 0 {
 		label := "updated"
-		if it.Added != 0 {
-			label += " " + wait.Clock(time.Unix(it.Added, 0), now)
+		if at := cmp.Or(it.UpdatedAt, it.Added); at != 0 {
+			label += " " + wait.Clock(time.Unix(at, 0), now)
 		}
 		m.chips = append(m.chips, chip{label + " · from #" + strconv.Itoa(it.UpdatedFrom), sidebar.Gold})
 	} else if it.From != 0 {

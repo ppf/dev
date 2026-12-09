@@ -404,7 +404,7 @@ html.embedded .col { border: 1px solid var(--edge); }
 
 /* progress bar and structured steps on cards and live sheet blocks */
 .bar { height: 4px; background: var(--edge); border-radius: 2px; overflow: hidden; }
-.bar i { display: block; height: 100%; background: var(--s-prog); }
+.bar i { display: block; height: 100%; width: var(--pct, 0%); background: var(--s-prog); }
 .c-prog { font-size: var(--fs-body); color: var(--ink2); }
 .c-prog b { font-weight: 600; color: var(--ink); }
 .c-said { font-size: var(--fs-meta); color: var(--meta); }

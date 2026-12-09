@@ -951,7 +951,10 @@ func (m Model) facts(in int, now time.Time) []string {
 		facts = append(facts, [2]string{"from", "#" + strconv.Itoa(it.From)})
 	}
 	if it.UpdatedFrom != 0 {
-		upd := clock(time.Unix(it.Added, 0), now) + " from #" + strconv.Itoa(it.UpdatedFrom)
+		upd := "from #" + strconv.Itoa(it.UpdatedFrom)
+		if at := cmp.Or(it.UpdatedAt, it.Added); at != 0 {
+			upd = clock(time.Unix(at, 0), now) + " " + upd
+		}
 		facts = append(facts, [2]string{"updated", upd})
 	} else if it.Created != 0 && it.Added > it.Created {
 		facts = append(facts, [2]string{"updated", clock(time.Unix(it.Added, 0), now)})

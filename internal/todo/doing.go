@@ -1,6 +1,8 @@
 package todo
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"time"
@@ -77,7 +79,7 @@ func sameDoing(a, b *Doing) bool {
 		return a == b
 	}
 	ofEq := a.Of == nil && b.Of == nil || a.Of != nil && b.Of != nil && *a.Of == *b.Of
-	return a.Text == b.Text && a.At == b.At && a.Count == b.Count && ofEq &&
+	return a.Text == b.Text && a.At == b.At && a.Count == b.Count && a.Structured == b.Structured && ofEq &&
 		slices.Equal(a.Done, b.Done) && slices.Equal(a.Next, b.Next)
 }
 
@@ -103,20 +105,38 @@ func (f *file) checkPartOf(id, partner int) error {
 	return nil
 }
 
-// checkFrom refuses linking item id (0: one being added) to batch item from: negative, itself, or no open item.
+// bindFrom validates linking item id (0: one being added) to open batch item from, ensures the batch item
+// carries a stable Key that survives edits, ticking, ID reuse and takeover, and returns that Key.
 // Unlike PartOf, many topic items may share the same From.
-func (f *file) checkFrom(id, from int) error {
+func (f *file) bindFrom(id, from int) (string, error) {
 	switch {
 	case from == 0:
-		return nil
+		return "", nil
 	case from < 0:
-		return fmt.Errorf("--from %d: invalid item number", from)
+		return "", fmt.Errorf("--from %d: invalid item number", from)
 	case from == id:
-		return fmt.Errorf("--from %d: an item isn't from itself", from)
-	case !f.open(from):
-		return fmt.Errorf("--from %d: no open item %d", from, from)
+		return "", fmt.Errorf("--from %d: an item isn't from itself", from)
 	}
-	return nil
+	i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == from && it.Done == 0 })
+	if i < 0 {
+		return "", fmt.Errorf("--from %d: no open item %d", from, from)
+	}
+	if f.Items[i].Key == "" {
+		f.Items[i].Key = newBatchKey(f.Items)
+	}
+	return f.Items[i].Key, nil
+}
+
+// newBatchKey returns a 16-hex-character key unique among items.
+func newBatchKey(items []Item) string {
+	var b [8]byte
+	for {
+		_, _ = rand.Read(b[:])
+		k := hex.EncodeToString(b[:])
+		if !slices.ContainsFunc(items, func(it Item) bool { return it.Key == k }) {
+			return k
+		}
+	}
 }
 
 // checkFor refuses ask it (id 0: one being added) waiting for item it.For: no ask, itself, no open item, or an ask.

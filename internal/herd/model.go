@@ -666,6 +666,9 @@ func (s *snapshot) rollUp() {
 	for _, t := range s.tiles {
 		if i := slices.IndexFunc(s.all, func(a sidebar.Session) bool { return a.Name == t.sess.Name }); i >= 0 {
 			s.all[i].Deciding, s.all[i].State = t.deciding, t.sess.State
+			if t.sess.State == agent.Working {
+				s.all[i].Doing = strings.Join(strings.Fields(cmp.Or(t.tail.ToolDescription, t.tail.Tool)), " ")
+			}
 		}
 	}
 	s.setStatuses()

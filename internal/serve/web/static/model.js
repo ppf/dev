@@ -271,18 +271,26 @@ function progressOf(it, now = Date.now()) {
   };
 }
 
-// topicsOf returns open and finished items on list linked to batch item id via from or updated_from.
-function topicsOf(list, id) {
+// topicsOf returns open and finished items on list linked to batch item (item object or legacy numeric id)
+// via from/from_key or updated_from/updated_from_key. When keys are present, matching uses the stable batch key
+// so reused item numbers never attach topics to the wrong batch.
+function topicsOf(list, batch) {
+  const id = typeof batch === 'object' && batch !== null ? batch.id : batch;
+  const key = typeof batch === 'object' && batch !== null ? (batch.key || '') : '';
+  const matchFrom = t => t.from_key ? (!!key && t.from_key === key) : (!key && t.from === id);
+  const matchUpd = t => t.updated_from_key ? (!!key && t.updated_from_key === key) : (!key && t.updated_from === id);
   const out = [];
   for (const it of list?.items || []) {
-    if (it.id !== id && !it.done && (it.from === id || it.updated_from === id)) {
-      out.push({ it, done: false, updated: it.updated_from === id });
-    }
+    if (it === batch || it.done) continue;
+    if (!key && it.id === id) continue;
+    const f = matchFrom(it), u = matchUpd(it);
+    if (f || u) out.push({ it, done: false, updated: u });
   }
   for (const it of list?.finished || []) {
-    if (it.id !== id && (it.from === id || it.updated_from === id)) {
-      out.push({ it, done: true, updated: it.updated_from === id });
-    }
+    if (it === batch) continue;
+    if (!key && it.id === id) continue;
+    const f = matchFrom(it), u = matchUpd(it);
+    if (f || u) out.push({ it, done: true, updated: u });
   }
   return out;
 }

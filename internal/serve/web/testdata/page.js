@@ -747,6 +747,75 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a finished card names its group, then its project: ' + doneLabel, doneLabel.startsWith('shop-agent / platform #9'));
   run("state.filter = { project: '', who: [], needs: false }");
 
+  // Progress bars use CSSOM --pct (CSP-safe, no inline style attr) for 0%, partial and 100%
+  const tNow = Math.floor(Date.now() / 1000);
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a', items: [
+    { id: 1, text: 'Zero', status: 'working', column: 'progress', on: 'w0', session: { id: 'w0', name: 'w0' }, assignee: { kind: 'worker', name: 'w0', running: true }, progress: { now: 'start', of: [0, 10], at: ${tNow - 60} } },
+    { id: 2, text: 'Partial', status: 'working', column: 'progress', on: 'w1', session: { id: 'w1', name: 'w1' }, assignee: { kind: 'worker', name: 'w1', running: true }, now: 'Edit file', progress: { now: 'Planning', of: [4, 12], at: ${tNow - 60} } },
+    { id: 3, text: 'Full', status: 'working', column: 'progress', on: 'w2', session: { id: 'w2', name: 'w2' }, assignee: { kind: 'worker', name: 'w2', running: true }, progress: { now: 'done', of: [12, 12], at: ${tNow - 60} } },
+  ] }] }; state.filter = { project: '', who: [], needs: false }`);
+  const bars = run('board()').flatMap(n => walk(n, c => c.className === 'bar')).map(b => b.children[0]);
+  check('progress bar uses CSSOM --pct and no inline style attr (0%, 33%, 100%): ' + JSON.stringify(bars.map(b => [b?.attrs?.style, b?.style?.['--pct']])),
+    bars.length === 3 && bars.every(b => !b.attrs.style) && JSON.stringify(bars.map(b => b.style['--pct'])) === JSON.stringify(['0%', '33%', '100%']));
+
+  // Open sheet refreshes live block on progress expiry (>600s) while keeping typed answer intact
+  run(`state.board.lists[0].items.push({ id: 4, text: 'With ask', status: 'working', column: 'progress', on: 'w4', session: { id: 'w4', name: 'w4' }, assignee: { kind: 'worker', name: 'w4', running: true }, now: 'Edit file', progress: { now: 'Planning', of: [4, 12], at: ${tNow - 60} }, waits_on: { id: 5 } },
+    { id: 5, text: 'Ship it?', status: 'decide', column: 'todo', options: ['Yes | go', 'No | stop'], assignee: { kind: 'you' }, needs_you: true })`);
+  ctx.location.hash = '#/item/boss-a/4';
+  run('state.sheetSig = ""; sheet(route())');
+  const liveBefore = walk(els.sheet, c => c.className === 'live')[0];
+  const barInSheet = walk(liveBefore, c => c.className === 'bar')[0]?.children[0];
+  check('sheet progress bar uses CSSOM --pct with no style attr', !!barInSheet && !barInSheet.attrs.style && barInSheet.style['--pct'] === '33%');
+  check('sheet shows fresh progress Now before expiry', textOf(liveBefore).includes('Planning'));
+  const textareaBefore = walk(els.sheet, c => c.tag === 'textarea')[0];
+  run(`state.picks[key('boss-a', 5)].text = 'my draft answer'`);
+  textareaBefore.value = 'my draft answer';
+  // Advance Date.now by 601 seconds and call sheet(route()) with the exact same item
+  const origDateNow = ctx.Date.now;
+  ctx.Date.now = () => origDateNow() + 601 * 1000;
+  run('sheet(route())');
+  ctx.Date.now = origDateNow;
+  const liveAfter = walk(els.sheet, c => c.className === 'live')[0];
+  const textareaAfter = walk(els.sheet, c => c.tag === 'textarea')[0];
+  check('sheet live block switches to tool call on expiry: ' + textOf(liveAfter), textOf(liveAfter).includes('Edit file'));
+  check('sheet expiry preserves answer textarea element and text', textareaAfter === textareaBefore && textareaAfter.value === 'my draft answer');
+  ctx.location.hash = '#/';
+  run('sheet(route())');
+
+  // Reused batch IDs distinguish old finished batch from new open batch, and old topic From links to finished batch
+  const tUpd = tNow - 3600, tEdit = tNow - 60;
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a',
+    items: [
+      { id: 1, key: 'k-new', text: 'New batch #1', status: 'yours', column: 'todo', assignee: { kind: 'you' } },
+      { id: 2, text: 'New topic', status: 'yours', column: 'todo', assignee: { kind: 'you' }, from: 1, from_key: 'k-new', updated_from: 1, updated_from_key: 'k-new', updated_at: ${tUpd}, added: ${tEdit}, created: ${tUpd - 7200} },
+    ],
+    finished: [
+      { id: 1, key: 'k-old', text: 'Old batch #1', done_at: ${tNow - 120}, assignee: { kind: 'you' } },
+      { id: 2, text: 'Old topic', done_at: ${tNow - 100}, assignee: { kind: 'you' }, from: 1, from_key: 'k-old' },
+    ]
+  }] }; state.filter = { project: '', who: [], needs: false }`);
+  // Card & sheet use updated_at (not later ordinary edit added)
+  const updTag = run('board()').flatMap(n => walk(n, c => c.className === 'tag-upd'))[0];
+  const wantUpdTime = run(`when(${tUpd}).replace(/^today /, '')`);
+  check('card updated tag uses updated_at, not later edit added: ' + textOf(updTag), textOf(updTag).includes(wantUpdTime));
+  // New open batch #1 sheet shows ONLY New topic, not Old topic
+  ctx.location.hash = '#/item/boss-a/1';
+  run('state.sheetSig = ""; sheet(route())');
+  const newTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
+  check('new batch sheet lists only new topic: ' + newTopicsTxt, newTopicsTxt.includes('New topic') && !newTopicsTxt.includes('Old topic'));
+  // Old finished batch #1 sheet shows ONLY Old topic, not New topic
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 120);
+  run('state.sheetSig = ""; sheet(route())');
+  const oldTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
+  check('old finished batch sheet lists only old topic: ' + oldTopicsTxt, oldTopicsTxt.includes('Old topic') && !oldTopicsTxt.includes('New topic'));
+  // Old finished topic #2 From link points to finished old batch #/done/boss-a/1/<done_at>, NOT open #/item/boss-a/1
+  ctx.location.hash = '#/done/boss-a/2/' + (tNow - 100);
+  run('state.sheetSig = ""; sheet(route())');
+  const fromLink = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0];
+  check('old topic From link points to finished old batch: ' + fromLink?.attrs?.href, fromLink?.attrs?.href === '#/done/boss-a/1/' + (tNow - 120));
+  ctx.location.hash = '#/';
+  run('sheet(route())');
+
   // The foot's callouts and toasts leave after FLASH_MS: wait it out, so the timer fires in the test, not after it
   await past('FLASH_MS');
   check('a callout and a toast leave the foot after FLASH_MS', !ctx.document.body.children.some(c => c.className === 'refuse' || c.className === 'toast'));

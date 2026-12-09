@@ -125,3 +125,212 @@ func TestFromAndUpdatedFrom(t *testing.T) {
 		}
 	}
 }
+
+func TestTakeOverRemapsFromAndFinishedParents(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dst := deskStore(t, "local_dst11111")
+	src := deskStore(t, "local_src22222")
+	t0 := time.Unix(1700000000, 0)
+	t1 := t0.Add(5 * time.Minute)
+	t2 := t0.Add(10 * time.Minute)
+
+	// Destination already has item #1 (unrelated)
+	if _, err := dst.Add(Item{Text: "Dest unrelated #1", Details: "d"}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	// Source: open batch #1, open topic #2 (From: 1), open existing #3 updated from batch #1,
+	// plus finished batch #4 (renamed to collide? let's also add a finished batch whose ID collides with dst #1!)
+	// First: create a finished batch #1 on src, tick it, then wait? No: create batch #1, topic #2 from #1, tick batch #1 (stays in done as #1),
+	// wait >5s so #1 prunes into done file; then create open batch #3, topic #4 from #3, existing #5 updated from #3.
+	finBatch, err := src.Add(Item{Text: "Src finished batch", On: Boss}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Add(Item{Text: "Topic from finished batch", Details: "d", From: finBatch}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Done([]int{finBatch}, t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// Prune finished batch #1 into src's done file while keeping topic #2 open
+	openBatch, err := src.Add(Item{Text: "Src open batch", On: Boss}, t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := src.Add(Item{Text: "Topic from open batch", Details: "d", From: openBatch}, t1); err != nil {
+		t.Fatal(err)
+	}
+	updTopic, err := src.Add(Item{Text: "Updated topic", Details: "d"}, t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.Replace(updTopic, Item{Details: "Stan: from open batch", From: openBatch}, t1.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an aged-out parent: topic referencing a nonexistent finished batch key
+	agedTopic, err := src.Add(Item{Text: "Aged parent topic", Details: "d", From: openBatch}, t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := src.update(t1.Add(2*time.Minute), func(f *file) error {
+		for i := range f.Items {
+			if f.Items[i].ID == agedTopic {
+				f.Items[i].From, f.Items[i].FromKey = 1, "deadkey000000001"
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := dst.TakeOver(src, t2); err != nil {
+		t.Fatalf("TakeOver: %v", err)
+	}
+	l, err := dst.Read(t2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byText := map[string]Shown{}
+	for _, it := range l.Items {
+		byText[it.Text] = it
+	}
+	var finByText = map[string]Finished{}
+	for _, f := range l.Finished {
+		finByText[f.Text] = f
+	}
+
+	destUnrelated := byText["Dest unrelated #1"]
+	if destUnrelated.ID != 1 {
+		t.Fatalf("dest #1 moved: %+v", destUnrelated)
+	}
+	movedOpenBatch := byText["Src open batch"]
+	topicOpen := byText["Topic from open batch"]
+	topicUpd := byText["Updated topic"]
+	if topicOpen.From != movedOpenBatch.ID || topicOpen.FromKey != movedOpenBatch.Key || topicOpen.From == 1 {
+		t.Errorf("open topic = from %d (%s), want %d (%s)", topicOpen.From, topicOpen.FromKey, movedOpenBatch.ID, movedOpenBatch.Key)
+	}
+	if topicUpd.UpdatedFrom != movedOpenBatch.ID || topicUpd.UpdatedFromKey != movedOpenBatch.Key || topicUpd.UpdatedFrom == 1 {
+		t.Errorf("updated topic = updated_from %d (%s), want %d (%s)", topicUpd.UpdatedFrom, topicUpd.UpdatedFromKey, movedOpenBatch.ID, movedOpenBatch.Key)
+	}
+	movedFinBatch := finByText["Src finished batch"]
+	topicFin := byText["Topic from finished batch"]
+	if movedFinBatch.ID == 1 || movedFinBatch.ID == 0 {
+		t.Errorf("finished batch should be renumbered off colliding #1: %+v", movedFinBatch)
+	}
+	if topicFin.From != movedFinBatch.ID || topicFin.FromKey != movedFinBatch.Key {
+		t.Errorf("topic from finished batch = from %d (%s), want %d (%s)", topicFin.From, topicFin.FromKey, movedFinBatch.ID, movedFinBatch.Key)
+	}
+	aged := byText["Aged parent topic"]
+	if aged.From != 0 || aged.FromKey != "" {
+		t.Errorf("aged parent topic should clear missing provenance, got from %d (%s)", aged.From, aged.FromKey)
+	}
+}
+
+func TestReusedItemNumberKeepsBatchIdentity(t *testing.T) {
+	s := store(t)
+	t0 := time.Unix(1700000000, 0)
+	t1 := t0.Add(time.Minute)
+
+	// Old batch #1 and topic #2, both ticked within retention window
+	b1, err := s.Add(Item{Text: "Old batch", On: Boss}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(Item{Text: "Old topic", Details: "d", From: b1}, t0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Done([]int{1, 2}, t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// List empties after 5s -> new batch reuses ID #1
+	b2, err := s.Add(Item{Text: "New batch", On: Boss}, t1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b2 != 1 {
+		t.Fatalf("new batch id = %d, want reused 1", b2)
+	}
+	if _, err := s.Add(Item{Text: "New topic", Details: "d", From: b2}, t1); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Read(t1.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var newBatch, newTopic Shown
+	for _, it := range l.Items {
+		switch it.Text {
+		case "New batch":
+			newBatch = it
+		case "New topic":
+			newTopic = it
+		}
+	}
+	var oldBatch, oldTopic Finished
+	for _, f := range l.Finished {
+		switch f.Text {
+		case "Old batch":
+			oldBatch = f
+		case "Old topic":
+			oldTopic = f
+		}
+	}
+	if oldBatch.Key == "" || newBatch.Key == "" || oldBatch.Key == newBatch.Key {
+		t.Fatalf("batch keys must be non-empty and distinct: old=%q new=%q", oldBatch.Key, newBatch.Key)
+	}
+	if oldTopic.FromKey != oldBatch.Key {
+		t.Errorf("old topic FromKey = %q, want %q", oldTopic.FromKey, oldBatch.Key)
+	}
+	if newTopic.FromKey != newBatch.Key {
+		t.Errorf("new topic FromKey = %q, want %q", newTopic.FromKey, newBatch.Key)
+	}
+}
+
+func TestOrdinaryEditKeepsBatchUpdatedAt(t *testing.T) {
+	s := store(t)
+	t0 := time.Unix(1700000000, 0)
+	t1 := t0.Add(10 * time.Minute)
+	t2 := t0.Add(30 * time.Minute)
+
+	batchID, err := s.Add(Item{Text: "Batch #1", On: Boss}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	topicID, err := s.Add(Item{Text: "Invoice", Details: "Stan: Initial"}, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Update from batch at t1
+	if err := s.Replace(topicID, Item{Details: "Stan: +2 mails", From: batchID}, t1); err != nil {
+		t.Fatal(err)
+	}
+	// Ordinary edit without --from at t2
+	if err := s.Replace(topicID, Item{Details: "Stan: typo fixed"}, t2); err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Read(t2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range l.Items {
+		if it.ID == topicID {
+			if it.UpdatedFrom != batchID || it.UpdatedAt != t1.Unix() || it.Created != t0.Unix() || it.Added != t2.Unix() {
+				t.Errorf("after ordinary edit: updated_from=%d updated_at=%d created=%d added=%d, want %d/%d/%d/%d",
+					it.UpdatedFrom, it.UpdatedAt, it.Created, it.Added, batchID, t1.Unix(), t0.Unix(), t2.Unix())
+			}
+		}
+	}
+}
+
+func TestDoingStructuredNowFlag(t *testing.T) {
+	legacy := &Doing{Text: "drafting", At: 1700000000}
+	if legacy.Progress() != nil {
+		t.Errorf("legacy positional doing should not emit Progress: %+v", legacy.Progress())
+	}
+	explicit := &Doing{Text: "drafting", At: 1700000000, Structured: true}
+	p := explicit.Progress()
+	if p == nil || p.Now != "drafting" || p.At != 1700000000 {
+		t.Errorf("explicit --now doing Progress() = %+v", p)
+	}
+}

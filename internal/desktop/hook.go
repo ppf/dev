@@ -131,10 +131,6 @@ func SetWait(dir, id string, w wait.Wait) error {
 // SetProgress records the self-reported progress of session id (dev agent progress in a desktop app session),
 // replacing any earlier progress; nil clears it. Board-only state: no inbox note or notification.
 func SetProgress(dir, id string, p *progress.Progress) error {
-	path := filepath.Join(dir, id+".json")
-	if _, err := os.Stat(path); err != nil {
-		return fmt.Errorf("session %s has no hook file (are its dev state hooks installed?): %w", id, err)
-	}
 	if p != nil {
 		cp := *p
 		if err := progress.Clean(&cp); err != nil {
@@ -142,10 +138,72 @@ func SetProgress(dir, id string, p *progress.Progress) error {
 		}
 		p = &cp
 	}
-	return update(path, func(h *Hook) bool {
+	path := filepath.Join(dir, id+".json")
+	err := updateExisting(path, func(h *Hook) error {
 		h.Progress = p
-		return false
+		return nil
 	})
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("session %s has no hook file (are its dev state hooks installed?): %w", id, err)
+	}
+	return err
+}
+
+// beforeExistingLock is a test hook called right before updateExisting opens the lock file.
+var beforeExistingLock func()
+
+// updateExisting runs f on path's existing Hook under the same lock update uses, refusing to create or
+// recreate path if it is absent once the lock is held.
+func updateExisting(path string, f func(*Hook) error) error {
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	if beforeExistingLock != nil {
+		beforeExistingLock()
+	}
+	lockPath := path + ".lock"
+	var lock *os.File
+	for {
+		var err error
+		lock, err = os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+			_ = lock.Close()
+			return err
+		}
+		if _, err := os.Stat(path); err != nil {
+			if li, lerr := lock.Stat(); lerr == nil {
+				if pi, perr := os.Stat(lockPath); perr == nil && os.SameFile(li, pi) {
+					_ = os.Remove(lockPath)
+				}
+			}
+			_ = lock.Close()
+			return err
+		}
+		li, lerr := lock.Stat()
+		pi, perr := os.Stat(lockPath)
+		if lerr != nil || perr != nil || !os.SameFile(li, pi) {
+			_ = lock.Close()
+			continue
+		}
+		break
+	}
+	defer func() { _ = lock.Close() }()
+	h, readErr := ReadHook(path)
+	if err := f(&h); err != nil {
+		return errors.Join(readErr, err)
+	}
+	data, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return errors.Join(readErr, err)
+	}
+	return errors.Join(readErr, os.Rename(tmp, path))
 }
 
 // RecordQuestion records what the dialog a `dev question` hook reports asks in its session's hook file. A
