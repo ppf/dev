@@ -62,12 +62,14 @@ const (
 	CloseIt = "may be closed"
 	// Channel is new messages in one of the project's channels (dev channels poll): the channel's name and its IDs' file
 	Channel = "channel"
+	// Triage is to the manager: a bot's batch of uncertain cards waiting for its verdicts (dev bot triage send)
+	Triage = "triage batch"
 )
 
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
 func workerless(kind string) bool {
 	switch kind {
-	case Message, Answered, Start, ToDo, UserOn, User, Channel:
+	case Message, Answered, Start, ToDo, UserOn, User, Channel, Triage:
 		return true
 	}
 	return false

@@ -794,3 +794,44 @@ path = "/b"
 		}
 	}
 }
+
+func TestBotTodoDoneAgents(t *testing.T) {
+	if got, err := BotTodoDoneAgents(filepath.Join(t.TempDir(), "none.toml")); got != nil || err != nil {
+		t.Fatalf("no file: %v, %v", got, err)
+	}
+	path := write(t, "projects.toml", `bot_todo_done_agents = ["Czyściciel"]
+[[project]]
+name = "in"
+path = "/tmp/in"
+[[project]]
+name = "out"
+path = "/tmp/out"
+bot_todo_done = false
+`)
+	got, err := BotTodoDoneAgents(path)
+	if err != nil || !reflect.DeepEqual(got, []string{"Czyściciel"}) {
+		t.Fatalf("BotTodoDoneAgents = %v, %v", got, err)
+	}
+	projects, err := Load(path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, off := range map[string]bool{"in": false, "out": true} {
+		if p, _ := Find(projects, name); p.BotTodoDoneOff() != off {
+			t.Errorf("%s: BotTodoDoneOff = %t, want %t", name, p.BotTodoDoneOff(), off)
+		}
+	}
+	if got, err := BotTodoDoneAgents(write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\n")); got != nil || err != nil {
+		t.Fatalf("unset: %v, %v", got, err)
+	}
+	misplaced := write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\nbot_todo_done_agents = ['Czyściciel']\n")
+	if _, err := BotTodoDoneAgents(misplaced); err == nil || !strings.Contains(err.Error(), "misplaced") {
+		t.Errorf("misplaced: BotTodoDoneAgents = %v", err)
+	}
+	if _, err := Load(misplaced, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
+		t.Errorf("misplaced: Load = %v", err)
+	}
+	if _, err := BotTodoDoneAgents(write(t, "projects.toml", "bot_todo_done_agents = ['  ']\n")); err == nil {
+		t.Error("an empty entry was taken")
+	}
+}

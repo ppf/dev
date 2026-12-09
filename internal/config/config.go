@@ -76,7 +76,9 @@ type Project struct {
 	Bot           *bool     `toml:"bot,omitempty"`
 	BotTodo       bool      `toml:"bot_todo,omitempty"`
 	BotTodoAgents *[]string `toml:"bot_todo_agents,omitempty"`
-	botAll        bool
+	// BotTodoDone false opts the project out of dev bot todo done (bot_todo_done_agents); unset or true: in.
+	BotTodoDone *bool `toml:"bot_todo_done,omitempty"`
+	botAll      bool
 	// BossEffort overrides the default medium effort for a new Claude boss of this project.
 	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
@@ -153,6 +155,48 @@ func (p Project) BotTodoAllowed(agentName string) bool {
 	return false
 }
 
+// BotTodoDoneOff reports the project opted out of dev bot todo done (bot_todo_done = false).
+func (p Project) BotTodoDoneOff() bool { return p.BotTodoDone != nil && !*p.BotTodoDone }
+
+// BotTodoDoneAgents is projects.toml's top-level bot_todo_done_agents at path: the bot agents dev bot todo done and
+// dev bot triage take; none (off) when unset or with no file.
+func BotTodoDoneAgents(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return nil, err
+	}
+	for _, a := range f.BotTodoDoneAgents {
+		if strings.TrimSpace(a) == "" {
+			return nil, fmt.Errorf("config: %s: bot_todo_done_agents entry cannot be empty", path)
+		}
+		if strings.ContainsFunc(a, unicode.IsControl) {
+			return nil, fmt.Errorf("config: %s: bot_todo_done_agents entry %q contains a control character", path, a)
+		}
+	}
+	return f.BotTodoDoneAgents, nil
+}
+
+// misplacedTop is the error for bot_todo_done_agents written after a table, where it is never read.
+func misplacedTop(path string, undecoded []toml.Key) error {
+	for _, k := range undecoded {
+		if len(k) > 1 && k[len(k)-1] == "bot_todo_done_agents" {
+			return fmt.Errorf("config: %s: %s is misplaced: bot_todo_done_agents goes at the top, before any table", path, strings.Join(k, "."))
+		}
+	}
+	return nil
+}
+
 // MergeModels is global with project's lists replacing its own per agent.
 func MergeModels(global, project map[string][]string) map[string][]string {
 	if len(global) == 0 && len(project) == 0 {
@@ -184,6 +228,7 @@ func validateModelLists(where string, models map[string][]string) error {
 
 type file struct {
 	BotAll             bool            `toml:"bot_all,omitempty"`
+	BotTodoDoneAgents  []string        `toml:"bot_todo_done_agents,omitempty"`
 	ManagerAutoCompact *int            `toml:"manager_autocompact"`
 	Selector           *SelectorConfig `toml:"selector"`
 	Project            []Project       `toml:"project"`
@@ -330,6 +375,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 	}
 	var f struct {
 		BotAll             bool            `toml:"bot_all,omitempty"`
+		BotTodoDoneAgents  []string        `toml:"bot_todo_done_agents,omitempty"`
 		ManagerAutoCompact *int            `toml:"manager_autocompact"`
 		Selector           *SelectorConfig `toml:"selector"`
 		Project            []struct {
@@ -340,6 +386,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 	md, err := toml.Decode(string(data), &f)
 	if err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return nil, err
 	}
 	for _, k := range md.Undecoded() {
 		if k[len(k)-1] == "bot_all" {

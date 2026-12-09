@@ -1,0 +1,445 @@
+package cmd
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
+)
+
+// botDesktopStates are the desktop app sessions' states by id (desktop.States); a test swaps it.
+var botDesktopStates = func(ids []string) (map[string]desktop.State, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return desktop.States(desktop.DefaultPaths(home, os.Getenv("CLAUDE_CONFIG_DIR")), ids)
+}
+
+// botDoneAgent is --by, validated, when OpenBot runs it and projects.toml's bot_todo_done_agents names it; else the
+// botFailure written.
+func botDoneAgent(cmd *cobra.Command, rawBy string) (string, error) {
+	if !agent.InOpenBot() {
+		return "", botFailure(cmd, 3, fmt.Errorf("dev %s requires OPENBOT_AGENT_PROCESS", strings.TrimPrefix(cmd.CommandPath(), "dev ")))
+	}
+	by, err := validateBotBy(rawBy)
+	if err != nil {
+		return "", botFailure(cmd, 2, err)
+	}
+	path, err := config.DefaultPath()
+	if err != nil {
+		return "", botFailure(cmd, 1, err)
+	}
+	agents, err := config.BotTodoDoneAgents(path)
+	if err != nil {
+		return "", botFailure(cmd, 1, err)
+	}
+	if !slices.ContainsFunc(agents, func(a string) bool { return strings.TrimSpace(a) == by }) {
+		return "", botFailure(cmd, 3, fmt.Errorf("agent %q is not in bot_todo_done_agents in projects.toml", by))
+	}
+	return by, nil
+}
+
+func newBotTodoDoneCmd() *cobra.Command {
+	var rawBy, list, text, rawReason string
+	cmd := &cobra.Command{
+		Use:   "done <n> --list <boss-project|local_id> --by <agent> --text <title> --reason <why>",
+		Short: "Close one open item no longer needed on a boss's list, live or closed, or a desktop app session's",
+		Long: `Close open item n of list --list (boss-<project>, live or closed, or a desktop app session's local_… id) for
+bot --by, named in projects.toml's top-level bot_todo_done_agents, unless the project sets bot_todo_done = false.
+One item a call, only while it reads --text exactly; --reason (5–300 characters) is kept on it with who closed it.
+--list is the name as dev bot todo lists prints it, exactly. Refused: the manager's list, a list with no file, a
+question with options, an item in progress (started, someone doing it, its GitHub PR open now or not looked up now, a
+worker on it running: linked, named by --on or started with --item, or not known to be stopped). Its boss isn't told;
+the user can reopen it within a day (dev todo reopen).`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			by, err := botDoneAgent(cmd, rawBy)
+			if err != nil {
+				return err
+			}
+			id, err := strconv.Atoi(args[0])
+			if err != nil || id < 1 {
+				return botFailure(cmd, 2, fmt.Errorf("item number %q: want a positive number", args[0]))
+			}
+			if text == "" {
+				return botFailure(cmd, 2, errors.New("--text <the item's title> is required"))
+			}
+			reason, err := todo.CheckBotReason(rawReason)
+			if err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return runBotTodoDone(cmd, todoTmux(), list, id, text, by, reason)
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_done_agents (required)")
+	cmd.Flags().StringVar(&list, "list", "", "the list: boss-<project> or a desktop app session's local_… id (required)")
+	cmd.Flags().StringVar(&text, "text", "", "the item's title as read: refused when it reads otherwise (required)")
+	cmd.Flags().StringVar(&rawReason, "reason", "", "why it is no longer needed, 5–300 characters (required)")
+	return cmd
+}
+
+// botTarget is a list a bot closes an item on: its store, canonical name (as stored), kind (todo.KindTmux,
+// todo.KindDesktop) and project ("" unknown).
+type botTarget struct {
+	store   todo.Store
+	name    string
+	kind    string
+	project string
+}
+
+// botNamed is the list on this server named exactly name, as dev bot todo lists names it (todo.BotLists): a file under
+// that name's own key, never one a case-insensitive volume or a name's cleaning finds for another spelling.
+func botNamed(socket, name string) (todo.BotList, bool, error) {
+	lists, err := todo.BotLists(socket)
+	if err != nil {
+		return todo.BotList{}, false, err
+	}
+	i := slices.IndexFunc(lists, func(bl todo.BotList) bool { return bl.Name == name })
+	if i < 0 {
+		return todo.BotList{}, false, nil
+	}
+	return lists[i], true, nil
+}
+
+// botListTarget is list as a bot names it: boss-<project> on this server, live or closed, or a desktop app session's
+// local_… id; only one with a file, by its exact name, its project read from that name.
+func botListTarget(cmd *cobra.Command, socket, list string) (botTarget, error) {
+	list = strings.TrimSpace(list)
+	switch {
+	case list == "":
+		return botTarget{}, botFailure(cmd, 2, errors.New("--list <boss-project|local_id> is required"))
+	case strings.EqualFold(list, sidebar.Manager):
+		return botTarget{}, botFailure(cmd, 3, errors.New("the manager's list is not open to bot todo done"))
+	case !(strings.HasPrefix(list, "boss-") && len(list) > len("boss-")) && !(strings.HasPrefix(list, "local_") && len(list) > len("local_")):
+		return botTarget{}, botFailure(cmd, 2, fmt.Errorf("--list %q: want boss-<project> or a desktop app session's local_… id", list))
+	}
+	bl, ok, err := botNamed(socket, list)
+	switch {
+	case err != nil:
+		return botTarget{}, botFailure(cmd, 1, err)
+	case !ok:
+		return botTarget{}, botFailure(cmd, 3, fmt.Errorf("no list %s", list))
+	}
+	t := botTarget{store: bl.Store, name: bl.Name, kind: bl.Kind}
+	if t.kind == todo.KindTmux {
+		t.project = strings.TrimPrefix(bl.Name, "boss-")
+		return t, nil
+	}
+	if t.project, err = desktopProject(cmd, bl.Name); err != nil {
+		return t, botFailure(cmd, 3, fmt.Errorf("%s's project not known: %w", list, err))
+	}
+	return t, nil
+}
+
+// desktopProject is the projects.toml project of desktop app session id's folder, "" for none or no record.
+func desktopProject(cmd *cobra.Command, id string) (string, error) {
+	states, err := botDesktopStates([]string{id})
+	if err != nil {
+		return "", err
+	}
+	dir := states[id].OriginCwd
+	if dir == "" {
+		return "", nil
+	}
+	find, err := projectFinder(cmd)
+	if err != nil {
+		return "", err
+	}
+	if p := find(dir); p != dir {
+		return p, nil
+	}
+	return "", nil
+}
+
+// botLive is what a bot's close checks of running sessions on this server (err: not read): their names, and the to do
+// item each worker started with --item works on (herd.OptItem).
+type botLive struct {
+	names map[string]bool
+	items []herd.ItemMark
+	err   error
+}
+
+// readBotLive reads the tmux sessions on c's server; none without a server or tmux.
+func readBotLive(c *tmux.Client) botLive {
+	type session struct {
+		Name string `tmux:"session_name"`
+		Item string `tmux:"@dev_item"` // herd.OptItem
+	}
+	rows, err := tmux.Query[session](c, "list-sessions")
+	if tmux.IsNoServer(err) || errors.Is(err, exec.ErrNotFound) {
+		return botLive{names: map[string]bool{}}
+	}
+	l := botLive{names: map[string]bool{}, err: err}
+	for _, r := range rows {
+		l.names[r.Name] = true
+		if m, ok := herd.ParseItemMark(r.Name, r.Item); ok {
+			l.items = append(l.items, m)
+		}
+	}
+	return l
+}
+
+// block is why open item sh of list (its kind) is no bot's to close: BotCloseBlock, else a worker started on it with
+// --item for that list (or for no known list) runs, or one its session or on names runs (an unlinked on in any case,
+// as the board matches it), or that isn't known (fails closed).
+func (l botLive) block(kind, list string, sh todo.Shown) error {
+	if err := todo.BotCloseBlock(sh); err != nil {
+		return err
+	}
+	if l.err != nil {
+		return fmt.Errorf("item %d: sessions not read, so whether a worker on it runs isn't known: %w", sh.ID, l.err)
+	}
+	for _, m := range l.items {
+		if m.Item == sh.ID && (m.List == "" || strings.EqualFold(m.List, list)) {
+			return fmt.Errorf("item %d is in progress: %s works on it (--item %d)", sh.ID, m.Session, sh.ID)
+		}
+	}
+	var names []string
+	if sh.Session != nil {
+		names = append(names, sh.Session.Name, sh.Session.ID)
+	}
+	if sh.On != "" && !todo.OnBoss(sh.On, sh.Session) {
+		names = append(names, sh.On)
+	}
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		for live := range l.names {
+			if n != "" && strings.EqualFold(live, n) {
+				return fmt.Errorf("item %d is in progress: %s runs", sh.ID, live)
+			}
+		}
+	}
+	if kind != todo.KindDesktop || sh.Session == nil {
+		return nil
+	}
+	states, err := botDesktopStates([]string{sh.Session.ID})
+	switch {
+	case err != nil:
+		return fmt.Errorf("item %d is on %s: app sessions not read, so whether it runs isn't known: %w", sh.ID, sh.Session.Name, err)
+	case states[sh.Session.ID].Running:
+		return fmt.Errorf("item %d is in progress: %s runs", sh.ID, sh.Session.Name)
+	}
+	return nil
+}
+
+func runBotTodoDone(cmd *cobra.Command, c *tmux.Client, list string, id int, text, by, reason string) error {
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		return botFailure(cmd, 1, err)
+	}
+	t, err := botListTarget(cmd, socket, list)
+	if err != nil {
+		return err
+	}
+	if t.project != "" {
+		projects, err := todo.BotProjects()
+		if err != nil {
+			return botFailure(cmd, 1, err)
+		}
+		if p, ok := config.Find(projects, t.project); ok && p.BotTodoDoneOff() {
+			return botFailure(cmd, 3, fmt.Errorf("bot_todo_done is off for project %q", p.Name))
+		}
+	}
+	now := time.Now()
+	l, err := t.store.Read(now)
+	if err != nil {
+		return botFailure(cmd, 1, err)
+	}
+	i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && !it.Done })
+	if i < 0 {
+		return botFailure(cmd, 3, fmt.Errorf("no open item %d on %s", id, t.name))
+	}
+	sh := l.Items[i]
+	if sh.Text != text {
+		return botFailure(cmd, 3, fmt.Errorf("item %d is %q now, not %q: look at the list again", id, sh.Text, text))
+	}
+	// Its PR's state now, not the last lookup's: a cached merged or closed one may have been reopened since
+	var prState string
+	if sh.GitHubPR() != 0 {
+		p, err := viewPR(sh.Link)
+		if err != nil {
+			return botFailure(cmd, 1, fmt.Errorf("item %d: its PR's state not looked up, so whether it is open isn't known: %w", id, err))
+		}
+		prState = strings.ToLower(p.State)
+	}
+	s := t.store.WithJournalActor("bot:"+by, todo.ViaBot)
+	closedBy := todo.Origin{Kind: "bot", Name: by}
+	live := func(cur todo.Shown) error { return readBotLive(c).block(t.kind, t.name, cur) }
+	if err := s.DoneBot(sh, todo.BotClose{Text: text, By: closedBy, Reason: reason, PRState: prState, Live: live}, now); err != nil {
+		if errors.As(err, new(todo.Refused)) {
+			return botFailure(cmd, 3, err)
+		}
+		return botFailure(cmd, 1, err)
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+		ID        int          `json:"id"`
+		List      string       `json:"list"`
+		ClosedBy  *todo.Origin `json:"closed_by"`
+		Reason    string       `json:"reason"`
+		Committed bool         `json:"committed"`
+	}{id, t.name, &closedBy, reason, true})
+}
+
+func newBotTodoListsCmd() *cobra.Command {
+	var rawBy string
+	cmd := &cobra.Command{
+		Use:   "lists --by <agent>",
+		Short: "List the open lists a bot may tidy, with their open items: bosses' live or closed, desktop app sessions'",
+		Long: `Print one JSON object: lists, each with list (boss-<project> or local_…), kind (tmux or desktop), project ("" unknown),
+state (running, closed, stopped or unknown), error (when not read) and items: each open item with id, text, on, session,
+link, details, created, added, until (unix seconds), origin, closable and why_not (why dev bot todo done refuses it now).
+Never the manager's list. --by must be in projects.toml's bot_todo_done_agents.`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, err := botDoneAgent(cmd, rawBy); err != nil {
+				return err
+			}
+			return runBotTodoLists(cmd, todoTmux())
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_done_agents (required)")
+	return cmd
+}
+
+type botListItem struct {
+	ID       int           `json:"id"`
+	Text     string        `json:"text"`
+	On       string        `json:"on,omitempty"`
+	Session  *todo.Session `json:"session,omitempty"`
+	Link     string        `json:"link,omitempty"`
+	Details  string        `json:"details,omitempty"`
+	Created  int64         `json:"created"`
+	Added    int64         `json:"added"`
+	Until    int64         `json:"until,omitempty"`
+	Origin   *todo.Origin  `json:"origin,omitempty"`
+	Closable bool          `json:"closable"`
+	WhyNot   string        `json:"why_not,omitempty"`
+}
+
+type botListRow struct {
+	List    string        `json:"list"`
+	Kind    string        `json:"kind"`
+	Project string        `json:"project"`
+	State   string        `json:"state"`
+	Error   string        `json:"error,omitempty"`
+	Items   []botListItem `json:"items"`
+}
+
+func runBotTodoLists(cmd *cobra.Command, c *tmux.Client) error {
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		return botFailure(cmd, 1, err)
+	}
+	lists, err := todo.BotLists(socket)
+	if err != nil {
+		return botFailure(cmd, 1, err)
+	}
+	live := readBotLive(c)
+	var ids []string
+	for _, bl := range lists {
+		if bl.Kind == todo.KindDesktop {
+			ids = append(ids, bl.Name)
+		}
+	}
+	var states map[string]desktop.State
+	var statesErr error
+	if len(ids) > 0 {
+		states, statesErr = botDesktopStates(ids)
+	}
+	find, err := projectFinder(cmd)
+	if err != nil {
+		return botFailure(cmd, 1, err)
+	}
+	projects, err := todo.BotProjects()
+	if err != nil {
+		return botFailure(cmd, 1, err)
+	}
+	off := map[string]bool{}
+	for _, p := range projects {
+		off[p.Name] = p.BotTodoDoneOff()
+	}
+	now := time.Now()
+	rows := []botListRow{}
+	for _, bl := range lists {
+		row := botListRow{List: bl.Name, Kind: bl.Kind, State: "unknown", Items: []botListItem{}}
+		switch bl.Kind {
+		case todo.KindTmux:
+			row.Project = strings.TrimPrefix(bl.Name, "boss-")
+			if live.err == nil {
+				row.State = todo.StateClosed
+				if live.names[bl.Name] {
+					row.State = todo.StateRunning
+				}
+			}
+		case todo.KindDesktop:
+			if statesErr == nil {
+				st := states[bl.Name]
+				row.State = todo.StateStopped
+				if st.Running {
+					row.State = todo.StateRunning
+				}
+				if p := find(st.OriginCwd); st.OriginCwd != "" && p != st.OriginCwd {
+					row.Project = p
+				}
+			}
+		}
+		l, err := bl.Store.Read(now)
+		if err != nil {
+			row.Error = err.Error()
+			rows = append(rows, row)
+			continue
+		}
+		for _, it := range l.Items {
+			if it.Done {
+				continue
+			}
+			item := botListItem{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Details: it.Details,
+				Created: cmp.Or(it.Created, it.Added), Added: it.Added, Until: it.Until, Origin: it.Origin, Closable: true}
+			if off[row.Project] {
+				item.Closable, item.WhyNot = false, fmt.Sprintf("bot_todo_done is off for project %q", row.Project)
+			} else if err := live.block(bl.Kind, bl.Name, it); err != nil {
+				item.Closable, item.WhyNot = false, err.Error()
+			}
+			row.Items = append(row.Items, item)
+		}
+		if len(row.Items) > 0 {
+			rows = append(rows, row)
+		}
+	}
+	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+		Lists []botListRow `json:"lists"`
+	}{rows})
+}

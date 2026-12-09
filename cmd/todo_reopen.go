@@ -73,6 +73,16 @@ func reopenItem(name string, id int, text, via string, device *openbot.Device, w
 
 func reopenItemWith(c *tmux.Client, name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, error) {
 	s, closed, err := listStoreOf(name, false, true, warn)
+	if err != nil && !errors.Is(err, errDesktopWorker) {
+		// Any list dev bot todo done closes on reopens too: a closed boss's while tmux runs no session, an app
+		// session's with no record left
+		bl, ok, berr := reopenBotList(name)
+		if ok {
+			s, closed, err = todoJournalCaller(bl.Store), bl.Kind == todo.KindTmux, nil
+		} else {
+			err = errors.Join(err, berr)
+		}
+	}
 	if err != nil {
 		return todo.Item{}, noReopenList{err}
 	}
@@ -89,6 +99,15 @@ func reopenItemWith(c *tmux.Client, name string, id int, text, via string, devic
 		tellReopened(c, name, closed, id, it, warn)
 	}
 	return it, err
+}
+
+// reopenBotList is the list named exactly name on this server's lists dev bot todo done takes (botNamed).
+func reopenBotList(name string) (todo.BotList, bool, error) {
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		return todo.BotList{}, false, err
+	}
+	return botNamed(socket, name)
 }
 
 func handOnReopened(c *tmux.Client, warn io.Writer) func(todo.Item) {

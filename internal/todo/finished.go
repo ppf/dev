@@ -47,13 +47,14 @@ type Finished struct {
 	UpdatedFromKey string   `json:"updated_from_key,omitempty"`
 	UpdatedAt      int64    `json:"updated_at,omitempty"`
 	Origin         *Origin  `json:"origin,omitempty"`
+	ClosedBy       *Origin  `json:"closed_by,omitempty"`
 }
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
 func (f Finished) Shown() Shown {
 	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
 		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
-		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt, Origin: f.Origin.clone(),
+		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt, Origin: f.Origin.clone(), ClosedBy: f.ClosedBy.clone(),
 		Placement: Placement{Column: sidebar.ColumnDone, Assignee: f.Assignee}}
 }
 
@@ -113,14 +114,21 @@ func (s Store) saveDone(kept []Item) error {
 }
 
 // finished is items ticked within KeptFor of now, each once (ids restart: by id, added, done and text), newest first,
-// at most keptMax.
+// at most keptMax besides those a bot closed: the user may undo each of those all day.
 func finished(items []Item, now time.Time) []Item {
 	items = slices.DeleteFunc(items, func(it Item) bool { return now.Sub(time.Unix(it.Done, 0)) >= KeptFor })
 	slices.SortFunc(items, func(a, b Item) int {
 		return cmp.Or(cmp.Compare(b.Done, a.Done), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Added, b.Added), strings.Compare(a.Text, b.Text))
 	})
 	items = slices.CompactFunc(items, sameItem)
-	return items[:min(len(items), keptMax)]
+	ordinary := 0
+	return slices.DeleteFunc(items, func(it Item) bool {
+		if it.ClosedBy != nil {
+			return false
+		}
+		ordinary++
+		return ordinary > keptMax
+	})
 }
 
 // sameItem reports a and b one item ticked once.
@@ -145,7 +153,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone()})
+		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone()})
 	}
 	return out
 }
@@ -291,7 +299,8 @@ func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, or
 		default:
 			return Refused{fmt.Errorf("no ticked item %d reading %q in the last day: look at the list again", id, text)}
 		}
-		if !Own(it.On, it.Session, s.boss) {
+		// A bot's close is the user's to undo whoever the item was on; an answer or overrule stays the user's own only
+		if !Own(it.On, it.Session, s.boss) && !(it.ClosedBy != nil && then == nil && answered == nil) {
 			return Refused{fmt.Errorf("item %d was on %s, not the user's to reopen", id, it.On)}
 		}
 		if answered != nil && !sameItem(it, *answered) {
@@ -330,7 +339,7 @@ func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, or
 			it.Waived = now.Unix()
 		}
 		// Reopened, the user answers it: no one settles it again
-		it.Result, it.DoneBy, it.Obvious, it.Decided = "", "", "", nil
+		it.Result, it.DoneBy, it.Obvious, it.Decided, it.ClosedBy = "", "", "", nil, nil
 		it.Origin = orig.Origin.clone()
 		if it.Until != 0 && now.Unix() >= it.Until {
 			it.Until = 0

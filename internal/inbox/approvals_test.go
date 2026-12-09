@@ -379,12 +379,12 @@ func TestTakenFallsThroughToPendingAfterStaleSessionReservation(t *testing.T) {
 	}
 }
 
-// Channel delivery records survive ledger trimming past maxBossDeliveries non-channel entries, while non-channel
-// entries remain bounded to maxBossDeliveries.
+// Channel and triage delivery records survive ledger trimming past maxBossDeliveries other entries, while those
+// remain bounded to maxBossDeliveries.
 func TestDeliveriesLedgerKeepsChannelRecordsAcrossTrim(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	const sock, boss = "/tmp/tmux-trim/default", "boss-a"
-	const chID = "channel vitay/orlen-mail batch-keep"
+	const chID, triageID = "channel vitay/orlen-mail batch-keep", "triage:tb1:req-1"
 
 	p, err := deliveriesPath(sock, boss)
 	if err != nil {
@@ -394,7 +394,7 @@ func TestDeliveriesLedgerKeepsChannelRecordsAcrossTrim(t *testing.T) {
 		t.Fatal(err)
 	}
 	records := make([]deliveryRecord, 0, maxBossDeliveries+10)
-	records = append(records, deliveryRecord{ID: chID, State: deliveryDelivered})
+	records = append(records, deliveryRecord{ID: chID, State: deliveryDelivered}, deliveryRecord{ID: triageID, State: deliveryDelivered})
 	for i := range maxBossDeliveries + 5 {
 		records = append(records, deliveryRecord{ID: fmt.Sprintf("msg-%d", i), State: deliveryDelivered})
 	}
@@ -402,9 +402,10 @@ func TestDeliveriesLedgerKeepsChannelRecordsAcrossTrim(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	taken, err := Taken(sock, boss, chID)
-	if err != nil || !taken {
-		t.Fatalf("channel Taken after trim = (%v, %v); want (true, nil)", taken, err)
+	for _, id := range []string{chID, triageID} {
+		if taken, err := Taken(sock, boss, id); err != nil || !taken {
+			t.Fatalf("%s Taken after trim = (%v, %v); want (true, nil)", id, taken, err)
+		}
 	}
 	all, err := readDeliveries(p)
 	if err != nil {
@@ -412,7 +413,7 @@ func TestDeliveriesLedgerKeepsChannelRecordsAcrossTrim(t *testing.T) {
 	}
 	nonCh := 0
 	for _, r := range all {
-		if !strings.HasPrefix(r.ID, channelDeliveryPrefix) {
+		if !r.kept() {
 			nonCh++
 		}
 	}

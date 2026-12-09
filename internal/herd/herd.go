@@ -34,6 +34,8 @@ const (
 	// OptStartedOutside marks a worker a coordinator outside tmux started (dev agent start --boss): its boss's
 	// own coordinator leaves it alone.
 	OptStartedOutside = "@dev_started_outside"
+	// OptItem is the to do item a worker started with --item works on, as "<list>:<n>" (ItemMark).
+	OptItem = "@dev_item"
 )
 
 // The previews pane's share of the window's width, at least minCardsW columns and at most half the window;
@@ -826,6 +828,33 @@ func MarkStartedBy(c *tmux.Client, session, pane string, outside bool) error {
 		set = append(set, ";", "set-option", "-t", target, OptStartedOutside, "1")
 	}
 	_, err = c.Run(set...)
+	return err
+}
+
+// ItemMark is a live worker's OptItem: Session works on item Item of list List, its boss's name or desktop app
+// session id ("" unknown).
+type ItemMark struct {
+	Session string
+	List    string
+	Item    int
+}
+
+// ParseItemMark is session's OptItem value v; ok false for none.
+func ParseItemMark(session, v string) (ItemMark, bool) {
+	i := strings.LastIndex(v, ":")
+	if i < 0 {
+		return ItemMark{}, false
+	}
+	n, err := strconv.Atoi(v[i+1:])
+	if err != nil || n < 1 {
+		return ItemMark{}, false
+	}
+	return ItemMark{Session: session, List: v[:i], Item: n}, true
+}
+
+// MarkItem records on session that its worker works on item n of list ("" unknown): OptItem.
+func MarkItem(c *tmux.Client, session, list string, n int) error {
+	_, err := c.Run("set-option", "-t", tmux.SessionTarget(session), OptItem, list+":"+strconv.Itoa(n))
 	return err
 }
 
