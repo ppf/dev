@@ -606,16 +606,6 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	return s.finish(from, src, now)
 }
 
-// copyDone keeps from's finished items and items beside s's; from's stay until finish.
-func (s Store) copyDone(from Store, items []Item, now time.Time) error {
-	theirs, err := from.readDone(true)
-	if err != nil {
-		return err
-	}
-	from.stampRecordedItems(theirs)
-	return s.keepDone(slices.Concat(items, theirs), now)
-}
-
 // finish ends a take-over of from's list src into s: from's moved marker, then its PR checks and finished items,
 // copied to s, removed.
 func (s Store) finish(from Store, src file, now time.Time) error {
