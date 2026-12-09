@@ -1,0 +1,428 @@
+package serve
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
+	"mime"
+	"net/http"
+	"strings"
+	"time"
+
+	"golang.org/x/image/vp8"
+	"golang.org/x/image/vp8l"
+	"golang.org/x/image/webp"
+)
+
+const (
+	// MaxManagerImages is the maximum number of images accepted in one /manager message.
+	MaxManagerImages = 4
+	// MaxManagerImageBytes caps each uploaded image at 5 MB.
+	MaxManagerImageBytes = 5 << 20
+	// MaxManagerMultipartBytes caps the whole multipart request body at 22 MB.
+	MaxManagerMultipartBytes = 22 << 20
+	// MaxManagerTextBytes caps the message text at 16 KB.
+	MaxManagerTextBytes = 16 << 10
+	// maxManagerImageDim and maxManagerImagePixels bound decoded image geometry against malformed bombs;
+	// WebP performs full bitstream decoding so it keeps a tighter per-decode pixel budget.
+	maxManagerImageDim         = 32768
+	maxManagerImagePixels      = 64_000_000
+	maxManagerWebPDecodePixels = 32_000_000
+
+	managerSendReadTimeout  = 90 * time.Second
+	managerSendWriteTimeout = 120 * time.Second
+)
+
+// ManagerImage is a server-validated image uploaded via POST /v1/manager/send.
+type ManagerImage struct {
+	Ext    string // canonical extension from validated content: .png, .jpg, .gif, .webp
+	SHA256 string // lowercase hex SHA-256 of Data
+	Data   []byte
+}
+
+// ValidateManagerImage verifies raw image bytes strictly by content (magic bytes + config decode),
+// never by filename or client Content-Type. Accepts PNG, JPEG, GIF, and WebP only.
+func ValidateManagerImage(data []byte) (ManagerImage, error) {
+	if len(data) == 0 {
+		return ManagerImage{}, errors.New("image file is empty")
+	}
+	if len(data) > MaxManagerImageBytes {
+		return ManagerImage{}, errors.New("image exceeds 5 MB limit")
+	}
+	if isHEIF(data) {
+		return ManagerImage{}, errors.New("HEIC/HEIF images are not supported by Claude; convert to JPEG or PNG")
+	}
+	var ext string
+	var w, h int
+	switch {
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || format != "png" {
+			return ManagerImage{}, errors.New("corrupt or invalid PNG image")
+		}
+		ext, w, h = ".png", cfg.Width, cfg.Height
+	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || format != "jpeg" {
+			return ManagerImage{}, errors.New("corrupt or invalid JPEG image")
+		}
+		ext, w, h = ".jpg", cfg.Width, cfg.Height
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || format != "gif" {
+			return ManagerImage{}, errors.New("corrupt or invalid GIF image")
+		}
+		ext, w, h = ".gif", cfg.Width, cfg.Height
+	case len(data) >= 12 && bytes.Equal(data[0:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		var ok bool
+		w, h, ok = decodeWebPConfig(data)
+		if !ok {
+			return ManagerImage{}, errors.New("corrupt or invalid WebP image")
+		}
+		ext = ".webp"
+	default:
+		return ManagerImage{}, errors.New("unsupported image format; use PNG, JPEG, GIF, or WebP")
+	}
+	if !validImageDims(w, h) {
+		return ManagerImage{}, errors.New("invalid image dimensions")
+	}
+	sum := sha256.Sum256(data)
+	return ManagerImage{
+		Ext:    ext,
+		SHA256: hex.EncodeToString(sum[:]),
+		Data:   data,
+	}, nil
+}
+
+// isHEIF detects ISO Base Media File Format containers carrying HEIC/HEIF brands.
+func isHEIF(data []byte) bool {
+	if len(data) < 12 || !bytes.Equal(data[4:8], []byte("ftyp")) {
+		return false
+	}
+	brand := string(data[8:12])
+	switch brand {
+	case "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs", "mif1", "msf1":
+		return true
+	}
+	return false
+}
+
+func validImageDims(w, h int) bool {
+	return w > 0 && h > 0 && w <= maxManagerImageDim && h <= maxManagerImageDim && int64(w)*int64(h) <= maxManagerImagePixels
+}
+
+func validWebPDims(w, h int) bool {
+	return w > 0 && h > 0 && w <= maxManagerImageDim && h <= maxManagerImageDim && int64(w)*int64(h) <= maxManagerWebPDecodePixels
+}
+
+func validateVP8Chunk(payload []byte) (int, int, bool) {
+	if len(payload) < 10 {
+		return 0, 0, false
+	}
+	d := vp8.NewDecoder()
+	d.Init(bytes.NewReader(payload), len(payload))
+	fh, err := d.DecodeFrameHeader()
+	if err != nil || !validWebPDims(fh.Width, fh.Height) {
+		return 0, 0, false
+	}
+	if _, err := d.DecodeFrame(); err != nil {
+		return 0, 0, false
+	}
+	return fh.Width, fh.Height, true
+}
+
+func validateVP8LChunk(payload []byte) (int, int, bool) {
+	if len(payload) < 6 {
+		return 0, 0, false
+	}
+	cfg, err := vp8l.DecodeConfig(bytes.NewReader(payload))
+	if err != nil || !validWebPDims(cfg.Width, cfg.Height) {
+		return 0, 0, false
+	}
+	if _, err := vp8l.Decode(bytes.NewReader(payload)); err != nil {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
+}
+
+func validateANMFChunk(payload []byte) bool {
+	// ANMF header is 16 bytes (X:3, Y:3, W-1:3, H-1:3, Duration:3, Flags:1) + frame bitstream chunks.
+	if len(payload) <= 16 {
+		return false
+	}
+	fw := int(uint32(payload[6])|uint32(payload[7])<<8|uint32(payload[8])<<16) + 1
+	fh := int(uint32(payload[9])|uint32(payload[10])<<8|uint32(payload[11])<<16) + 1
+	if !validWebPDims(fw, fh) {
+		return false
+	}
+	hasBitstream := false
+	for off := int64(16); off < int64(len(payload)); {
+		if off+8 > int64(len(payload)) {
+			return false
+		}
+		subCC := string(payload[off : off+4])
+		subSize := int64(binary.LittleEndian.Uint32(payload[off+4 : off+8]))
+		if subSize < 0 || off+8+subSize > int64(len(payload)) {
+			return false
+		}
+		subData := payload[off+8 : off+8+subSize]
+		switch subCC {
+		case "VP8 ":
+			if _, _, ok := validateVP8Chunk(subData); !ok {
+				return false
+			}
+			hasBitstream = true
+		case "VP8L":
+			if _, _, ok := validateVP8LChunk(subData); !ok {
+				return false
+			}
+			hasBitstream = true
+		}
+		off += 8 + subSize + (subSize & 1)
+	}
+	return hasBitstream
+}
+
+// decodeWebPConfig strictly validates a RIFF/WEBP container and verifies that actual image or
+// animation bitstream data (VP8, VP8L, or VP8X+image/ANIM+ANMF) is present with valid geometry.
+func decodeWebPConfig(data []byte) (int, int, bool) {
+	if len(data) < 20 || !bytes.Equal(data[0:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+		return 0, 0, false
+	}
+	riffSize := int64(binary.LittleEndian.Uint32(data[4:8]))
+	end := 8 + riffSize
+	if riffSize < 12 || end > int64(len(data)) {
+		return 0, 0, false
+	}
+	fourCC := string(data[12:16])
+	chunkSize := int64(binary.LittleEndian.Uint32(data[16:20]))
+	if chunkSize < 0 || 20+chunkSize > end {
+		return 0, 0, false
+	}
+	payload := data[20 : 20+chunkSize]
+	switch fourCC {
+	case "VP8 ":
+		return validateVP8Chunk(payload)
+	case "VP8L":
+		return validateVP8LChunk(payload)
+	case "VP8X":
+		// Extended: chunk size must be 10; reserved bits 0, 6, 7 must be zero; canvas dims > 0;
+		// and subsequent chunks must contain actual VP8/VP8L image data or ANIM+ANMF frames.
+		if len(payload) != 10 || payload[0]&0xc1 != 0 {
+			return 0, 0, false
+		}
+		canvasW := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
+		canvasH := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
+		if !validWebPDims(canvasW, canvasH) {
+			return 0, 0, false
+		}
+		isAnim := payload[0]&0x02 != 0
+		hasImage, hasAnim, hasFrame := false, false, false
+		for off := int64(30); off < end; {
+			if off+8 > end {
+				return 0, 0, false
+			}
+			cc := string(data[off : off+4])
+			cSize := int64(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+			if cSize < 0 || off+8+cSize > end {
+				return 0, 0, false
+			}
+			cData := data[off+8 : off+8+cSize]
+			switch cc {
+			case "VP8 ":
+				if isAnim {
+					return 0, 0, false
+				}
+				if w, h, ok := validateVP8Chunk(cData); !ok || w > canvasW || h > canvasH {
+					return 0, 0, false
+				}
+				hasImage = true
+			case "VP8L":
+				if isAnim {
+					return 0, 0, false
+				}
+				if w, h, ok := validateVP8LChunk(cData); !ok || w > canvasW || h > canvasH {
+					return 0, 0, false
+				}
+				hasImage = true
+			case "ANIM":
+				if len(cData) < 6 {
+					return 0, 0, false
+				}
+				hasAnim = true
+			case "ANMF":
+				if !isAnim || !validateANMFChunk(cData) {
+					return 0, 0, false
+				}
+				hasFrame = true
+			}
+			off += 8 + cSize + (cSize & 1)
+		}
+		if isAnim {
+			return canvasW, canvasH, hasAnim && hasFrame
+		}
+		if !hasImage {
+			return 0, 0, false
+		}
+		cfg, err := webp.DecodeConfig(bytes.NewReader(data))
+		if err != nil || !validWebPDims(cfg.Width, cfg.Height) {
+			return 0, 0, false
+		}
+		if _, err := webp.Decode(bytes.NewReader(data)); err != nil {
+			return 0, 0, false
+		}
+		return canvasW, canvasH, true
+	default:
+		return 0, 0, false
+	}
+}
+
+func hasUnsupportedControlChars(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 && c != '\n' && c != '\r' && c != '\t' {
+			return true
+		}
+	}
+	return false
+}
+
+// parseManagerSendRequest decodes and validates POST /v1/manager/send for both JSON (text-only)
+// and multipart/form-data (optional text + 1..4 images) before the send lock is acquired.
+func parseManagerSendRequest(w http.ResponseWriter, r *http.Request) (clientMsgID, text string, images []ManagerImage, statusCode int, errMsg string) {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType == "multipart/form-data" {
+		return parseManagerMultipart(w, r)
+	}
+	var req struct {
+		ClientMsgID string `json:"client_msg_id"`
+		Text        string `json:"text"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
+		return "", "", nil, http.StatusBadRequest, `send {"client_msg_id":"...","text":"..."}`
+	}
+	clientMsgID = strings.TrimSpace(req.ClientMsgID)
+	if clientMsgID == "" || len(clientMsgID) > 128 {
+		return "", "", nil, http.StatusBadRequest, "client_msg_id is required (1..128 chars)"
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return "", "", nil, http.StatusBadRequest, "text cannot be empty"
+	}
+	if len(req.Text) > MaxManagerTextBytes {
+		return "", "", nil, http.StatusBadRequest, "text exceeds 16 KB limit"
+	}
+	if hasUnsupportedControlChars(req.Text) {
+		return "", "", nil, http.StatusBadRequest, "text contains unsupported control characters"
+	}
+	return clientMsgID, req.Text, nil, 0, ""
+}
+
+func parseManagerMultipart(w http.ResponseWriter, r *http.Request) (clientMsgID, text string, images []ManagerImage, statusCode int, errMsg string) {
+	rc := http.NewResponseController(w)
+	now := time.Now()
+	_ = rc.SetReadDeadline(now.Add(managerSendReadTimeout))
+	_ = rc.SetWriteDeadline(now.Add(managerSendWriteTimeout))
+
+	r.Body = http.MaxBytesReader(w, r.Body, MaxManagerMultipartBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return "", "", nil, http.StatusBadRequest, "invalid multipart/form-data request"
+	}
+	readBounded := func(src io.Reader, limit int64) ([]byte, bool, error) {
+		b, err := io.ReadAll(io.LimitReader(src, limit+1))
+		if err != nil {
+			return nil, false, err
+		}
+		if int64(len(b)) > limit {
+			return nil, true, nil
+		}
+		return b, false, nil
+	}
+	maxBytesErr := func(err error) bool {
+		var mbe *http.MaxBytesError
+		return errors.As(err, &mbe)
+	}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			if maxBytesErr(err) {
+				return "", "", nil, http.StatusRequestEntityTooLarge, "upload exceeds 22 MB total limit"
+			}
+			return "", "", nil, http.StatusBadRequest, "could not read multipart upload"
+		}
+		name := part.FormName()
+		switch name {
+		case "client_msg_id":
+			b, over, rerr := readBounded(part, 256)
+			_ = part.Close()
+			if rerr != nil {
+				if maxBytesErr(rerr) {
+					return "", "", nil, http.StatusRequestEntityTooLarge, "upload exceeds 22 MB total limit"
+				}
+				return "", "", nil, http.StatusBadRequest, "could not read client_msg_id"
+			}
+			if over {
+				return "", "", nil, http.StatusBadRequest, "client_msg_id is required (1..128 chars)"
+			}
+			clientMsgID = strings.TrimSpace(string(b))
+		case "text":
+			b, over, rerr := readBounded(part, MaxManagerTextBytes)
+			_ = part.Close()
+			if rerr != nil {
+				if maxBytesErr(rerr) {
+					return "", "", nil, http.StatusRequestEntityTooLarge, "upload exceeds 22 MB total limit"
+				}
+				return "", "", nil, http.StatusBadRequest, "could not read message text"
+			}
+			if over {
+				return "", "", nil, http.StatusBadRequest, "text exceeds 16 KB limit"
+			}
+			text = string(b)
+		case "images", "image":
+			if len(images) >= MaxManagerImages {
+				_ = part.Close()
+				return "", "", nil, http.StatusBadRequest, fmt.Sprintf("at most %d images per message", MaxManagerImages)
+			}
+			b, over, rerr := readBounded(part, MaxManagerImageBytes)
+			_ = part.Close()
+			if rerr != nil {
+				if maxBytesErr(rerr) {
+					return "", "", nil, http.StatusRequestEntityTooLarge, "upload exceeds 22 MB total limit"
+				}
+				return "", "", nil, http.StatusBadRequest, "could not read uploaded image"
+			}
+			if over {
+				return "", "", nil, http.StatusRequestEntityTooLarge, "image exceeds 5 MB limit"
+			}
+			img, verr := ValidateManagerImage(b)
+			if verr != nil {
+				return "", "", nil, http.StatusBadRequest, verr.Error()
+			}
+			images = append(images, img)
+		default:
+			_, _ = io.Copy(io.Discard, io.LimitReader(part, 64<<10))
+			_ = part.Close()
+		}
+	}
+	if clientMsgID == "" || len(clientMsgID) > 128 {
+		return "", "", nil, http.StatusBadRequest, "client_msg_id is required (1..128 chars)"
+	}
+	if strings.TrimSpace(text) == "" && len(images) == 0 {
+		return "", "", nil, http.StatusBadRequest, "message requires text or at least one image"
+	}
+	if hasUnsupportedControlChars(text) {
+		return "", "", nil, http.StatusBadRequest, "text contains unsupported control characters"
+	}
+	return clientMsgID, text, images, 0, ""
+}

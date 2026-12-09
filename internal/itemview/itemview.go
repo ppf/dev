@@ -15,6 +15,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
@@ -591,6 +592,40 @@ func (m Model) block(in int, now time.Time) []string {
 		}
 		return out
 	}
+	progressRows := func(p *progress.Progress, fallbackNow string) []string {
+		var rows []string
+		count := p.Count
+		if p.Of != nil {
+			frac := fmt.Sprintf("%d/%d", p.Of[0], p.Of[1])
+			if count != "" {
+				count = frac + " · " + count
+			} else {
+				count = frac
+			}
+		}
+		if count != "" {
+			rows = append(rows, row("count", count)...)
+		}
+		if len(p.Done) > 0 {
+			rows = append(rows, row("done", strings.Join(p.Done, "; "))...)
+		}
+		nowLine := p.Now
+		if p.Stale(now) && fallbackNow != "" {
+			nowLine = fallbackNow
+		} else if nowLine == "" {
+			nowLine = fallbackNow
+		}
+		if nowLine != "" {
+			rows = append(rows, row("now", nowLine)...)
+		}
+		if len(p.Next) > 0 {
+			rows = append(rows, row("next", strings.Join(p.Next, "; "))...)
+		}
+		if p.At != 0 {
+			rows = append(rows, row("said", sidebar.AgeSpan(now.Sub(time.Unix(p.At, 0)))+" ago")...)
+		}
+		return rows
+	}
 	end := sidebar.Faint + strings.Repeat("─", in) + reset
 	switch {
 	case it.Done && it.Decided != nil:
@@ -614,7 +649,13 @@ func (m Model) block(in int, now time.Time) []string {
 		return nil
 	case todo.OnBoss(it.On, it.Session) && it.Doing != nil:
 		since := "since " + clock(time.Unix(it.Doing.At, 0), now)
-		return append([]string{rule(m.assignee(), sidebar.Green+"doing"+reset+sidebar.Muted+" · "+since+reset)}, append(row("now", cmp.Or(it.Doing.Text, "on it")), end)...)
+		out := []string{rule(m.assignee(), sidebar.Green+"doing"+reset+sidebar.Muted+" · "+since+reset)}
+		if it.Progress != nil {
+			out = append(out, progressRows(it.Progress, "")...)
+		} else {
+			out = append(out, row("now", cmp.Or(it.Doing.Text, "on it"))...)
+		}
+		return append(out, end)
 	case it.Parked:
 		right := sidebar.Muted + sidebar.StatusParked + reset
 		if added := cmp.Or(it.Created, it.Added); added != 0 {
@@ -623,7 +664,7 @@ func (m Model) block(in int, now time.Time) []string {
 		return append([]string{rule(m.assignee(), right)}, append(row("now", "no one on it: "+sidebar.ParkedLine(m.assignee())), end)...)
 	case it.UncheckedByManager:
 		return []string{rule("draft", sidebar.Gold+"niesprawdzony przez managera"+reset), end}
-	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "":
+	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "" && it.Progress == nil:
 		return nil
 	}
 	word := cmp.Or(liveWords[it.Status], sidebar.ItemStatusWord(it.Status, it.WorkersWorking), "no status")
@@ -632,7 +673,9 @@ func (m Model) block(in int, now time.Time) []string {
 		right += sidebar.Muted + " · on it " + sidebar.AgeSpan(now.Sub(time.Unix(it.Added, 0))) + reset
 	}
 	out := []string{rule(it.Session.Name, right)}
-	if it.Now != "" {
+	if it.Progress != nil {
+		out = append(out, progressRows(it.Progress, it.Now)...)
+	} else if it.Now != "" {
 		out = append(out, row("now", it.Now)...)
 	}
 	if it.Note != "" {
@@ -909,6 +952,18 @@ func (m Model) facts(in int, now time.Time) []string {
 	if stamp := cmp.Or(it.Created, it.Added); stamp != 0 {
 		added := time.Unix(stamp, 0)
 		facts = append(facts, [2]string{"added", clock(added, now) + " (" + sidebar.AgeSpan(now.Sub(added)) + " ago)"})
+	}
+	if it.From != 0 {
+		facts = append(facts, [2]string{"from", "#" + strconv.Itoa(it.From)})
+	}
+	if it.UpdatedFrom != 0 {
+		upd := "from #" + strconv.Itoa(it.UpdatedFrom)
+		if at := cmp.Or(it.UpdatedAt, it.Added); at != 0 {
+			upd = clock(time.Unix(at, 0), now) + " " + upd
+		}
+		facts = append(facts, [2]string{"updated", upd})
+	} else if it.Created != 0 && it.Added > it.Created {
+		facts = append(facts, [2]string{"updated", clock(time.Unix(it.Added, 0), now)})
 	}
 	doing := it.Now
 	if it.Doing != nil {

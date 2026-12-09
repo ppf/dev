@@ -886,10 +886,36 @@ var caffeinate atomic.Int64
 
 // Test seams
 var (
-	watchReload  = selfreload.Watch
-	execReload   = selfreload.Exec
-	shutdownWait = 5 * time.Second
+	watchReload             = selfreload.Watch
+	execReload              = selfreload.Exec
+	shutdownWait            = 5 * time.Second
+	screenshotPruneInterval = time.Hour
 )
+
+// startScreenshotCleanup prunes >7-day screenshots immediately and then on interval until ctx ends (#653).
+func startScreenshotCleanup(ctx context.Context, interval time.Duration, now func() time.Time, warn func(error)) {
+	prune := func() {
+		if err := inbox.PruneScreenshots(now()); err != nil && warn != nil {
+			warn(err)
+		}
+	}
+	prune()
+	if interval <= 0 {
+		return
+	}
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				prune()
+			}
+		}
+	}()
+}
 
 // serveReloading serves on ln until ctx ends or SIGINT/SIGTERM; when o.Exe holds a new release it shuts down and
 // re-execs into it (same pid) with args(). Not a tmux pane, it takes no part in the canary: it reloads after its own
@@ -989,6 +1015,11 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 	// Shutdown waits for open requests: the pages' event streams end when it starts
 	base, closeStreams := context.WithCancel(context.Background())
 	defer closeStreams()
+	if !cfg.TestMode {
+		startScreenshotCleanup(base, screenshotPruneInterval, time.Now, func(err error) {
+			fmt.Fprintf(os.Stderr, "⚠ dev serve: prune screenshots: %v\n", err)
+		})
+	}
 	h := serve.Handler(cfg)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

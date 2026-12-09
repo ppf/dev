@@ -512,16 +512,87 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	if err := s.writeChecks(facts); err != nil {
 		return err
 	}
-	// Its ticked items, both lists' finished ones: kept beside s
-	if err := s.copyDone(from, slices.Concat(dst.dropped, dst.Items), now); err != nil {
+	srcDone, err := from.readDone(true)
+	if err != nil {
+		return err
+	}
+	from.stampRecordedItems(srcDone)
+	dstDone, err := s.readDone(false)
+	if err != nil {
 		return err
 	}
 	moved := src
 	moved.Items = slices.Clone(src.Items)
+	// Avoid two finished keyed batches colliding on the same ID (or tick second) in dst's done file,
+	// and reuse the already-assigned ID on retry if dst's done file already contains that Key.
+	dstUsed := map[int]bool{}
+	usedIDs := map[int]bool{}
+	dstDoneByKey := map[string]int{}
+	next := max(moved.Next, 1)
+	for _, it := range slices.Concat(dstDone, dst.dropped, dst.Items) {
+		dstUsed[it.ID] = true
+		usedIDs[it.ID] = true
+		next = max(next, it.ID+1)
+		if it.Key != "" {
+			dstDoneByKey[it.Key] = it.ID
+		}
+	}
+	for _, it := range moved.Items {
+		usedIDs[it.ID] = true
+		next = max(next, it.ID+1)
+	}
+	remapped := map[string]int{}
+	assignMovedDone := func(it *Item, collision bool) {
+		if it.Key == "" {
+			return
+		}
+		if prevID, ok := dstDoneByKey[it.Key]; ok {
+			it.ID = prevID
+			remapped[it.Key] = prevID
+			return
+		}
+		if collision {
+			for usedIDs[next] {
+				next++
+			}
+			it.ID = next
+			usedIDs[next] = true
+			dstDoneByKey[it.Key] = next
+			remapped[it.Key] = next
+			next++
+			return
+		}
+		usedIDs[it.ID] = true
+		dstDoneByKey[it.Key] = it.ID
+	}
 	for i := range moved.Items {
-		if moved.Items[i].Done == 0 {
+		if moved.Items[i].Done != 0 {
+			assignMovedDone(&moved.Items[i], dstUsed[moved.Items[i].ID])
+		} else {
 			moved.Items[i].OpenBot = nil
 		}
+	}
+	for i := range srcDone {
+		assignMovedDone(&srcDone[i], usedIDs[srcDone[i].ID])
+	}
+	if len(remapped) > 0 {
+		moved.Next = max(moved.Next, next)
+		remap := func(items []Item) {
+			for i := range items {
+				if nid, ok := remapped[items[i].FromKey]; ok {
+					items[i].From = nid
+				}
+				if nid, ok := remapped[items[i].UpdatedFromKey]; ok {
+					items[i].UpdatedFrom = nid
+				}
+			}
+		}
+		remap(moved.Items)
+		remap(srcDone)
+	}
+	// Its ticked items, both lists' finished ones: kept beside s
+	if err := s.keepDone(slices.Concat(dst.dropped, dst.Items, srcDone), now); err != nil {
+		return err
 	}
 	moved.Boss, moved.Updated = s.boss, now.Unix()
 	moved.takenStamp = takenStamp{TakenFrom: from.key(), TakenAt: now.Unix()}
@@ -533,16 +604,6 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 		return err
 	}
 	return s.finish(from, src, now)
-}
-
-// copyDone keeps from's finished items and items beside s's; from's stay until finish.
-func (s Store) copyDone(from Store, items []Item, now time.Time) error {
-	theirs, err := from.readDone(true)
-	if err != nil {
-		return err
-	}
-	from.stampRecordedItems(theirs)
-	return s.keepDone(slices.Concat(items, theirs), now)
 }
 
 // finish ends a take-over of from's list src into s: from's moved marker, then its PR checks and finished items,
@@ -579,18 +640,97 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 		return Refused{fmt.Errorf("taking %s makes %d notes, at most %d: drop %d here first (dev todo note drop <n>); nothing moved",
 			from.Name(), n, MaxNotes, n-MaxNotes)}
 	}
+	srcDone, err := from.readDone(true)
+	if err != nil {
+		return err
+	}
+	from.stampRecordedItems(srcDone)
+	dstDone, err := s.readDone(false)
+	if err != nil {
+		return err
+	}
+	usedIDs := map[int]bool{}
+	dstDoneByKey := map[string]int{}
 	next := max(dst.Next, 1)
 	for _, it := range dst.Items {
+		usedIDs[it.ID] = true
 		next = max(next, it.ID+1)
 	}
+	for _, it := range dstDone {
+		usedIDs[it.ID] = true
+		if it.Key != "" {
+			dstDoneByKey[it.Key] = it.ID
+		}
+	}
 	ids := map[int]int{}
+	byKey := map[string]int{}
 	for _, it := range src.Items {
 		ids[it.ID] = next
+		usedIDs[next] = true
+		if it.Key != "" {
+			byKey[it.Key] = next
+		}
 		next++
+	}
+	// Finished items from src with a batch Key reuse their ID from dstDone on retry, or get a non-colliding ID.
+	assignDoneKeys := func(items []Item) {
+		for i := range items {
+			if items[i].Key == "" {
+				continue
+			}
+			if prevID, ok := dstDoneByKey[items[i].Key]; ok {
+				items[i].ID = prevID
+				byKey[items[i].Key] = prevID
+				continue
+			}
+			if usedIDs[items[i].ID] {
+				for usedIDs[next] {
+					next++
+				}
+				items[i].ID = next
+				next++
+			}
+			usedIDs[items[i].ID] = true
+			dstDoneByKey[items[i].Key] = items[i].ID
+			byKey[items[i].Key] = items[i].ID
+		}
+	}
+	assignDoneKeys(src.dropped)
+	assignDoneKeys(srcDone)
+	remapProvenance := func(it *Item) {
+		if it.FromKey != "" {
+			if nid, ok := byKey[it.FromKey]; ok {
+				it.From = nid
+			} else {
+				it.From, it.FromKey = 0, ""
+			}
+		} else if it.From != 0 {
+			it.From = ids[it.From]
+		}
+		if it.UpdatedFromKey != "" {
+			if nid, ok := byKey[it.UpdatedFromKey]; ok {
+				it.UpdatedFrom = nid
+			} else {
+				it.UpdatedFrom, it.UpdatedFromKey, it.UpdatedAt = 0, "", 0
+			}
+		} else if it.UpdatedFrom != 0 {
+			if nid := ids[it.UpdatedFrom]; nid != 0 {
+				it.UpdatedFrom = nid
+			} else {
+				it.UpdatedFrom, it.UpdatedAt = 0, 0
+			}
+		}
+	}
+	for i := range src.dropped {
+		remapProvenance(&src.dropped[i])
+	}
+	for i := range srcDone {
+		remapProvenance(&srcDone[i])
 	}
 	for _, it := range src.Items {
 		old := it.ID
 		it.ID, it.PartOf, it.For = ids[it.ID], ids[it.PartOf], ids[it.For]
+		remapProvenance(&it)
 		if it.Done == 0 {
 			it.OpenBot = nil
 		}
@@ -647,7 +787,7 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	if err := s.writeChecks(facts); err != nil {
 		return err
 	}
-	if err := s.copyDone(from, nil, now); err != nil {
+	if err := s.keepDone(srcDone, now); err != nil {
 		return err
 	}
 	if err := s.writeBotOff(dst); err != nil {

@@ -928,7 +928,7 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 			return []serve.LiveDialog{{Session: "boss-dev", Tool: "Bash", ReadOnly: true, GotoCmd: "dev goto boss-dev"}}, nil
 		}
 		cfg.ManagerLimits = func() ([]selector.PoolLimits, error) { return (&selector.QuotaSnapshot{}).Limits(0, now), nil }
-		cfg.ManagerSend = func(clientMsgID, text string, _ *openbot.Device) (serve.ManagerSendResult, error) {
+		cfg.ManagerSend = func(clientMsgID, text string, _ []serve.ManagerImage, _ *openbot.Device) (serve.ManagerSendResult, error) {
 			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
 		}
 		cfg.ManagerStopHandoff = func(id string, _ *openbot.Device) (serve.ManagerStopResult, error) {
@@ -1311,7 +1311,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	dev := &openbot.Device{ID: "pair-phone", Label: "Phone"}
 
 	// Unsent draft must return 409 without calling promptFn.
-	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello", dev)
+	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello", nil, dev)
 	var ref serve.Refused
 	if !errors.As(err, &ref) || ref.Code != http.StatusConflict {
 		t.Fatalf("unsent draft err = %v, want 409 Refused", err)
@@ -1322,7 +1322,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 
 	// Blank input box dispatches and records idempotent result with authenticated device provenance.
 	capture = rule + "❯\u00a0\n" + rule
-	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev)
+	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", nil, dev)
 	if err != nil {
 		t.Fatalf("blank input send: %v", err)
 	}
@@ -1331,7 +1331,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 
 	// Reusing the same clientMsgID must return stored result without re-sending.
-	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev)
+	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", nil, dev)
 	if err != nil {
 		t.Fatalf("duplicate clientMsgID: %v", err)
 	}
@@ -1347,14 +1347,14 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if err := bossclear.Begin(bossclear.Boss{Pane: bossclear.Pane{Session: sidebar.Manager}}, 0, clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev); err != nil || res3 != res {
+	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", nil, dev); err != nil || res3 != res {
 		t.Errorf("retry while cleared = %+v, %v", res3, err)
 	}
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", dev); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", nil, dev); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
 		t.Errorf("new message while cleared = %v, calls=%d, want 423", err, calls)
 	}
 	_ = lock.Close()
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", dev); err != nil || calls != 2 {
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", nil, dev); err != nil || calls != 2 {
 		t.Errorf("sent again after the clear = %v, calls=%d", err, calls)
 	}
 
@@ -1374,7 +1374,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 	for i, msg := range []string{"stop", "anuluj", "cofnij", "Don't stop the build", "Nie anuluj zadania"} {
 		beforeCalls := calls
-		if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-safe-"+string(rune('a'+i)), msg, dev); err != nil {
+		if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-safe-"+string(rune('a'+i)), msg, nil, dev); err != nil {
 			t.Fatalf("ordinary sentence %q failed: %v", msg, err)
 		}
 		if calls != beforeCalls+1 {
@@ -1388,11 +1388,11 @@ func TestPageManagerSendSafety(t *testing.T) {
 	// Blocker 4 + Fix #5: bare "/stop" retried with the SAME client_msg_id must stop ONLY h2 (latest) and NEVER touch h1;
 	// because h2 has no recorded tmux session, live cancellation is unverified so State reports "stop_unverified" + CancelState="unverified".
 	beforeCalls := calls
-	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
+	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", nil, dev)
 	if err != nil || stopRes.State != "stop_unverified" || stopRes.CancelState != inbox.CancelUnverified || calls != beforeCalls {
 		t.Fatalf("bare /stop via /manager send = %+v, %v, calls=%d (before %d)", stopRes, err, calls, beforeCalls)
 	}
-	stopRetry, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
+	stopRetry, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", nil, dev)
 	if err != nil || stopRetry.State != "stop_unverified" || stopRetry.CancelState != inbox.CancelUnverified || calls != beforeCalls {
 		t.Fatalf("retried bare /stop via /manager send = %+v, %v", stopRetry, err)
 	}
@@ -1400,7 +1400,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if len(hs) != 2 || hs[0].ID != h2.ID || !hs[0].FalseStart || hs[1].ID != h.ID || hs[1].FalseStart {
 		t.Fatalf("retried bare /stop must stop only %s and leave %s active: %+v", h2.ID, h.ID, hs)
 	}
-	stopRes1, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, dev)
+	stopRes1, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, nil, dev)
 	if err != nil || stopRes1.State != "stop_unverified" || stopRes1.CancelState != inbox.CancelUnverified || calls != beforeCalls {
 		t.Fatalf("/stop %s via /manager send = %+v, %v", h.ID, stopRes1, err)
 	}
@@ -1413,7 +1413,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	offline := func(*tmux.Client, string) (control.Agent, error) {
 		return control.Agent{}, errors.New("not running")
 	}
-	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello", dev)
+	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello", nil, dev)
 	if !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
 		t.Fatalf("offline err = %v, want 404 Refused", err)
 	}
@@ -1517,5 +1517,190 @@ func TestManagerStateActiveModel(t *testing.T) {
 	st = runCase("", agent.Claude, "opus", "", "")
 	if st.Model != "opus" {
 		t.Errorf("claude fresh fallback = %q, want opus", st.Model)
+	}
+}
+
+func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	sock := filepath.Join(t.TempDir(), "tmux.sock")
+	const rule = "────────────────────────────────────────\n"
+	capture := rule + "❯\u00a0\n" + rule
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			if len(args) > 4 && strings.Contains(args[4], "#{@agent_session}") {
+				return "sess-img\x1f", nil
+			}
+			return sock, nil
+		case "capture-pane":
+			return capture, nil
+		}
+		return "", nil
+	})
+
+	resolve := func(*tmux.Client, string) (control.Agent, error) {
+		return control.Agent{Pane: "%1", Label: "Claude"}, nil
+	}
+	var pasted []string
+	var pasteMu sync.Mutex
+	var promptErr error
+	prompt := func(_ *tmux.Client, _ control.Clock, _ string, text string) (bool, error) {
+		pasteMu.Lock()
+		pasted = append(pasted, text)
+		err := promptErr
+		pasteMu.Unlock()
+		if err != nil {
+			return false, err
+		}
+		return false, nil
+	}
+	clk := control.RealClock
+	dev := &openbot.Device{ID: "pair-phone", Label: "Phone"}
+	imgA := serve.ManagerImage{Ext: ".png", SHA256: "aaaa", Data: []byte("\x89PNG-a")}
+	imgB := serve.ManagerImage{Ext: ".jpg", SHA256: "bbbb", Data: []byte("\xff\xd8\xff-b")}
+	imgC := serve.ManagerImage{Ext: ".gif", SHA256: "cccc", Data: []byte("GIF89a-c")}
+	imgD := serve.ManagerImage{Ext: ".webp", SHA256: "dddd", Data: []byte("RIFF-d")}
+
+	// 1. Send 1 picture without text -> single paste of deterministic web-<hash>-1.png path (0600).
+	res, err := pageManagerSendWith(c, clk, resolve, prompt, "img-only-1", "", []serve.ManagerImage{imgA}, dev)
+	if err != nil || res.State != inbox.UserSendDispatched {
+		t.Fatalf("1 pic no text = %+v, %v", res, err)
+	}
+	if len(pasted) != 1 || !strings.HasSuffix(pasted[0], "-1.png") || strings.Contains(pasted[0], "\n") {
+		t.Fatalf("pasted 1 pic = %q", pasted)
+	}
+	if data, rerr := os.ReadFile(pasted[0]); rerr != nil || string(data) != string(imgA.Data) {
+		t.Fatalf("saved image = %q, %v", data, rerr)
+	}
+
+	// 2. Retry same client_msg_id with identical image bytes -> no second paste, no duplicate file.
+	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "img-only-1", "", []serve.ManagerImage{imgA}, dev)
+	if err != nil || res2 != res || len(pasted) != 1 {
+		t.Fatalf("idempotent retry = %+v, %v, pasted=%d", res2, err, len(pasted))
+	}
+
+	// 3. Reusing client_msg_id with different image bytes -> 409 Conflict, original file preserved untouched!
+	var ref serve.Refused
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "img-only-1", "", []serve.ManagerImage{imgB}, dev); !errors.As(err, &ref) || ref.Code != http.StatusConflict {
+		t.Fatalf("conflict image bytes err = %v, want 409", err)
+	}
+	if data, rerr := os.ReadFile(pasted[0]); rerr != nil || string(data) != string(imgA.Data) {
+		t.Fatalf("original file overwritten after conflict: %q, %v", data, rerr)
+	}
+
+	// 4. Send 4 pictures with text -> single paste of "<text>\n\n<p1>\n<p2>\n<p3>\n<p4>".
+	res4, err := pageManagerSendWith(c, clk, resolve, prompt, "img-four", "Compare all four", []serve.ManagerImage{imgA, imgB, imgC, imgD}, dev)
+	if err != nil || res4.State != inbox.UserSendDispatched {
+		t.Fatalf("4 pics + text = %+v, %v", res4, err)
+	}
+	lines := strings.Split(pasted[1], "\n")
+	if len(lines) != 6 || lines[0] != "Compare all four" || lines[1] != "" ||
+		!strings.HasSuffix(lines[2], "-1.png") || !strings.HasSuffix(lines[3], "-2.jpg") ||
+		!strings.HasSuffix(lines[4], "-3.gif") || !strings.HasSuffix(lines[5], "-4.webp") {
+		t.Fatalf("4 pics delivered text = %q", pasted[1])
+	}
+
+	// 5. Draft in terminal (409) leaves NO files on disk for that client_msg_id.
+	capture = rule + "❯ unsent draft\n" + rule
+	draftPaths, _ := inbox.WebPicturePaths("img-draft", []string{".png"})
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "img-draft", "hi", []serve.ManagerImage{imgA}, dev); !errors.As(err, &ref) || ref.Code != http.StatusConflict {
+		t.Fatalf("draft with image err = %v, want 409", err)
+	}
+	if _, err := os.Stat(draftPaths[0]); !os.IsNotExist(err) {
+		t.Fatalf("draft refusal left image file on disk: %v", err)
+	}
+	capture = rule + "❯\u00a0\n" + rule
+
+	// 6. control.NotSent error deletes newly created files immediately and rolls back record.
+	notSentPaths, _ := inbox.WebPicturePaths("img-notsent", []string{".png"})
+	notSentPrompt := func(_ *tmux.Client, _ control.Clock, _ string, _ string) (bool, error) {
+		badTmux := tmux.NewFake(func([]string) (string, error) { return "", errors.New("pane gone") })
+		return control.Prompt(badTmux, clk, "%1", "x")
+	}
+	if _, err := pageManagerSendWith(c, clk, resolve, notSentPrompt, "img-notsent", "", []serve.ManagerImage{imgA}, dev); !errors.As(err, &ref) || ref.Code != http.StatusConflict {
+		t.Fatalf("NotSent err = %v, want 409", err)
+	}
+	if _, err := os.Stat(notSentPaths[0]); !os.IsNotExist(err) {
+		t.Fatalf("NotSent left image file on disk: %v", err)
+	}
+
+	// 7. Uncertain send (non-NotSent error after paste) returns uncertain AND KEEPS files on disk.
+	uncPaths, _ := inbox.WebPicturePaths("img-uncertain", []string{".png"})
+	promptErr = errors.New("enter ack timeout")
+	uncRes, err := pageManagerSendWith(c, clk, resolve, prompt, "img-uncertain", "check", []serve.ManagerImage{imgA}, dev)
+	promptErr = nil
+	if err != nil || uncRes.State != inbox.UserSendUncertain {
+		t.Fatalf("uncertain send = %+v, %v", uncRes, err)
+	}
+	if _, err := os.Stat(uncPaths[0]); err != nil {
+		t.Fatalf("uncertain send deleted file on disk: %v", err)
+	}
+
+	// 8. Two concurrent sends serialize cleanly without losing records or corrupting files.
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, id := range []string{"conc-1", "conc-2"} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			_, err := pageManagerSendWith(c, clk, resolve, prompt, id, "parallel "+id, []serve.ManagerImage{imgA}, dev)
+			errs <- err
+		}(id)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent send failed: %v", err)
+		}
+	}
+
+	// 9. Periodic screenshot cleanup deletes >7-day files on startup and on ticker ticks (#653).
+	shotDir, err := inbox.ScreenshotsDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTerm := filepath.Join(shotDir, "deadbeef01234567-1.png")
+	oldWeb := filepath.Join(shotDir, "web-0123456789abcdef0123456789abcdef-1.png")
+	freshWeb := filepath.Join(shotDir, "web-fedcba9876543210fedcba9876543210-1.png")
+	unrelated := filepath.Join(shotDir, "keep-unrelated.txt")
+	for _, f := range []string{oldTerm, oldWeb, freshWeb, unrelated} {
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eightDaysAgo := time.Now().Add(-8 * 24 * time.Hour)
+	_ = os.Chtimes(oldTerm, eightDaysAgo, eightDaysAgo)
+	_ = os.Chtimes(oldWeb, eightDaysAgo, eightDaysAgo)
+	_ = os.Chtimes(unrelated, eightDaysAgo, eightDaysAgo)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	startScreenshotCleanup(ctx, 10*time.Millisecond, time.Now, nil)
+	if _, err := os.Stat(oldTerm); !os.IsNotExist(err) {
+		t.Errorf("old terminal screenshot survived startup cleanup: %v", err)
+	}
+	if _, err := os.Stat(oldWeb); !os.IsNotExist(err) {
+		t.Errorf("old web screenshot survived startup cleanup: %v", err)
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Errorf("unrelated aged file removed by cleanup: %v", err)
+	}
+	if _, err := os.Stat(freshWeb); err != nil {
+		t.Errorf("fresh screenshot removed: %v", err)
+	}
+	// Age freshWeb and wait for one ticker sweep.
+	_ = os.Chtimes(freshWeb, eightDaysAgo, eightDaysAgo)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(freshWeb); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(freshWeb); !os.IsNotExist(err) {
+		t.Errorf("aged screenshot survived periodic ticker cleanup: %v", err)
 	}
 }

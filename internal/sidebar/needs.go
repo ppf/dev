@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -68,13 +69,15 @@ type NeedItem struct {
 	Quiet              bool         `json:"quiet"` // a test item (dev todo add --quiet): counted nowhere
 	UncheckedByManager bool         `json:"unchecked_by_manager,omitempty"`
 	// Column, Assignee, WaitingFor and NeedsYou are its card's place on the boards (todo.Placement)
-	Column     string       `json:"column"`
-	Assignee   NeedAssignee `json:"assignee"`
-	WaitingFor string       `json:"waiting_for"`
-	NeedsYou   bool         `json:"needs_you"`
-	Doing      *NeedDoing   `json:"doing"`   // what its doer said it does now
-	PartOf     int          `json:"part_of"` // its other half's id
-	HandOn     *struct{}    `json:"hand_on"` // set on a hand-on ask, whose brief its popup shows
+	Column     string             `json:"column"`
+	Assignee   NeedAssignee       `json:"assignee"`
+	WaitingFor string             `json:"waiting_for"`
+	NeedsYou   bool               `json:"needs_you"`
+	Doing      *NeedDoing         `json:"doing"`              // what its doer said it does now
+	Now        string             `json:"now,omitempty"`      // what its worker is doing now (todo.Shown.Now)
+	Progress   *progress.Progress `json:"progress,omitempty"` // worker's or doer's self-reported progress
+	PartOf     int                `json:"part_of"`            // its other half's id
+	HandOn     *struct{}          `json:"hand_on"`            // set on a hand-on ask, whose brief its popup shows
 }
 
 // NeedStarted is when the user asked to start an item, unix seconds, and whom the start went to (todo.Started).
@@ -149,6 +152,8 @@ type NeedRow struct {
 	// StartedAt is when the user asked to start the list item, unix seconds (0: not asked), StartedTo whom it went to;
 	// StartLate once no one took it up
 	StartedAt int64
+	Now       string
+	Progress  *progress.Progress
 	StartedTo string
 	StartLate bool
 	Quiet     bool  // a test item: Count leaves it out, its text shows after a TEST tag (Tag)
@@ -596,6 +601,7 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 			row.WorkersWorking = it.WorkersWorking
 			row.StartedAt, row.StartedTo, row.StartLate, row.Quiet, row.Added = 0, "", it.StartLate, it.Quiet, it.Added
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf
+			row.Now, row.Progress = it.Now, it.Progress
 			row.HandOn = it.HandOn != nil
 			row.UncheckedByManager = it.UncheckedByManager
 			if it.Started != nil {

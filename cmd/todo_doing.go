@@ -14,12 +14,14 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
 func newTodoDoingCmd(boss *string) *cobra.Command {
-	var question, seenJSON string
+	var question, seenJSON, nowText, count, of string
+	var doneList, nextList []string
 	var stop bool
 	cmd := &cobra.Command{
 		Use:   "doing [<boss>] <n> [text] [--stop]",
@@ -29,15 +31,16 @@ The user: dev todo doing <boss> <n> ["text"] --question <the item's text>, only 
 the boss's inbox gets "the user is on #<n> \"<item>\": <text>" (for a closed boss's list, the manager's), so no worker
 is started on it; a newer line replaces one still queued. No one running, or a desktop app boss: changed, no one told.
 Refused in an agent's session, as dev todo start is.
-A boss: dev todo doing <n> ["text"] in its own session, only on its own items (--on boss); no one is told.
+A boss: dev todo doing <n> ["text"] [--done "a; b"] [--now "…"] [--next "a; b"] [--count "…"] [--of n/m] in its own session, only on its own items (--on boss); no one is told.
 A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 		Args: cobra.RangeArgs(1, 3),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			pf := doingProgressFlags{done: doneList, now: nowText, next: nextList, count: count, of: of}
 			if _, err := strconv.Atoi(args[0]); err == nil {
 				if question != "" || seenJSON != "" {
 					return errors.New("--question and --seen are the user's form: dev todo doing <boss> <n> --question <the item's text>")
 				}
-				return bossDoing(cmd, *boss, args, stop)
+				return bossDoing(cmd, *boss, args, pf, stop)
 			}
 			switch {
 			case agent.InAgent():
@@ -53,7 +56,7 @@ A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			text, err := doingText(args[2:], stop)
+			d, err := buildDoing(args[2:], pf, stop)
 			if err != nil {
 				return err
 			}
@@ -64,7 +67,7 @@ A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 					return fmt.Errorf("--seen: %w", err)
 				}
 			}
-			to, err := userDoing(tmux.New(), args[0], id, question, seen, text, stop, cmd.ErrOrStderr())
+			to, err := userDoingWith(tmux.New(), args[0], id, question, seen, d, stop, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -74,6 +77,11 @@ A tick, --stop or an --on change ends it; a --replaces keeps it.`,
 	}
 	cmd.Flags().StringVar(&question, "question", "", "the item's text: refuse when item n reads otherwise (the user's form)")
 	cmd.Flags().BoolVar(&stop, "stop", false, "end it")
+	cmd.Flags().StringArrayVar(&doneList, "done", nil, `completed stages, separated by ";" or repeated (at most 3, each <= 80 chars)`)
+	cmd.Flags().StringVar(&nowText, "now", "", "what is done now (alternative to positional text)")
+	cmd.Flags().StringArrayVar(&nextList, "next", nil, `next stages, separated by ";" or repeated (at most 3, each <= 80 chars)`)
+	cmd.Flags().StringVar(&count, "count", "", `short count summary (<= 60 chars, e.g. "12 found, 4 filed")`)
+	cmd.Flags().StringVar(&of, "of", "", `progress fraction done/total (e.g. 4/12) for progress bars`)
 	oldBoardFlag(cmd)
 	cmd.Flags().StringVar(&seenJSON, "seen", "", `a board's view of the item, {"doing", "started"}: refuse once either changed`)
 	_ = cmd.Flags().MarkHidden("seen")
@@ -127,10 +135,55 @@ type notTold struct{ error }
 
 func (e notTold) Unwrap() error { return e.error }
 
+type doingProgressFlags struct {
+	done  []string
+	now   string
+	next  []string
+	count string
+	of    string
+}
+
+func (f doingProgressFlags) any() bool {
+	return len(f.done) > 0 || f.now != "" || len(f.next) > 0 || f.count != "" || f.of != ""
+}
+
+// buildDoing builds the Doing value from positional args and progress flags; nil for stop.
+func buildDoing(args []string, pf doingProgressFlags, stop bool) (*todo.Doing, error) {
+	if stop {
+		if len(args) > 0 || pf.any() {
+			return nil, errors.New("--stop takes no doing line or progress flags")
+		}
+		return nil, nil
+	}
+	text, err := doingText(args, false)
+	if err != nil {
+		return nil, err
+	}
+	if text != "" && pf.now != "" {
+		return nil, errors.New("give a doing line or --now, not both")
+	}
+	if pf.now != "" {
+		text = pf.now
+	}
+	done, err := progress.SplitList(pf.done)
+	if err != nil {
+		return nil, fmt.Errorf("--done: %w", err)
+	}
+	next, err := progress.SplitList(pf.next)
+	if err != nil {
+		return nil, fmt.Errorf("--next: %w", err)
+	}
+	of, err := progress.ParseOf(pf.of)
+	if err != nil {
+		return nil, err
+	}
+	return &todo.Doing{Text: text, Done: done, Next: next, Count: pf.count, Of: of, Structured: pf.any()}, nil
+}
+
 // bossDoing is dev todo doing <n> [text] in a boss's own session: its own item, no one told.
-func bossDoing(cmd *cobra.Command, boss string, args []string, stop bool) error {
+func bossDoing(cmd *cobra.Command, boss string, args []string, pf doingProgressFlags, stop bool) error {
 	id, _ := strconv.Atoi(args[0])
-	text, err := doingText(args[1:], stop)
+	d, err := buildDoing(args[1:], pf, stop)
 	if err != nil {
 		return err
 	}
@@ -138,7 +191,7 @@ func bossDoing(cmd *cobra.Command, boss string, args []string, stop bool) error 
 	if err != nil {
 		return err
 	}
-	if _, err := s.SetDoing(id, "", false, nil, doingOf(text, stop), time.Now()); err != nil {
+	if _, err := s.SetDoing(id, "", false, nil, d, time.Now()); err != nil {
 		return err
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "#%d %s\n", id, doingDone(stop))
@@ -150,11 +203,15 @@ func bossDoing(cmd *cobra.Command, boss string, args []string, stop bool) error 
 // its inbox off, a desktop app boss), said on warn. A running one whose inbox couldn't take the note is an error, as
 // it could start a worker on the item.
 func userDoing(c *tmux.Client, name string, id int, question string, seen *todo.Seen, text string, stop bool, warn io.Writer) (string, error) {
+	return userDoingWith(c, name, id, question, seen, doingOf(text, stop), stop, warn)
+}
+
+func userDoingWith(c *tmux.Client, name string, id int, question string, seen *todo.Seen, d *todo.Doing, stop bool, warn io.Writer) (string, error) {
 	s, closed, err := listStore(name, false, warn)
 	if err != nil {
 		return "", noList{err}
 	}
-	it, err := s.SetDoing(id, question, true, seen, doingOf(text, stop), time.Now())
+	it, err := s.SetDoing(id, question, true, seen, d, time.Now())
 	if err != nil {
 		return "", err
 	}

@@ -272,10 +272,12 @@ func (l List) SetStatus(o Owner) {
 		l.Items[i].Status, l.Items[i].StatusOn = o.Status(it)
 		l.Items[i].Placement = o.place(it)
 		l.Items[i].Now, l.Items[i].Note, l.Items[i].WorkersWorking = "", "", 0
+		l.Items[i].Progress = it.Doing.Progress()
 		switch l.Items[i].Status {
 		case StatusWorking, StatusWaiting, StatusBlocked, StatusAsks, StatusIdle, StatusCheck:
 			if w, ok := o.worker(it); ok && !Own(it.On, it.Session, o.Name) && !OnBoss(it.On, it.Session) {
 				l.Items[i].Now, l.Items[i].Note = w.Doing, w.Note
+				l.Items[i].Progress = w.Progress
 				if l.Items[i].Status == StatusWorking {
 					l.Items[i].WorkersWorking = o.OnWorkers[w.Name]
 				}

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/wait"
 )
 
@@ -251,5 +252,41 @@ func TestSetWait(t *testing.T) {
 	}
 	if h, err := ReadHook(filepath.Join(dir, "s1.json")); err != nil || h.Wait.Held() {
 		t.Errorf("hook = %+v, %v; want a turn ending past its time to end the wait", h, err)
+	}
+}
+
+// SetProgress paused across SessionEnd must fail and never recreate the removed hook file or lock.
+func TestSetProgressDoesNotRecreateAfterSessionEnd(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1700000000, 0)
+	if err := RecordState(dir, "working", []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"s-end"}`), now); err != nil {
+		t.Fatal(err)
+	}
+	hookPath := filepath.Join(dir, "s-end.json")
+	paused := make(chan struct{})
+	resume := make(chan struct{})
+	beforeExistingLock = func() {
+		close(paused)
+		<-resume
+	}
+	defer func() { beforeExistingLock = nil }()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- SetProgress(dir, "s-end", &progress.Progress{Now: "working", At: now.Unix()})
+	}()
+	<-paused
+	if err := RecordState(dir, "clear", []byte(`{"hook_event_name":"SessionEnd","session_id":"s-end"}`), now.Add(time.Second)); err != nil {
+		t.Fatalf("SessionEnd: %v", err)
+	}
+	close(resume)
+	if err := <-done; err == nil {
+		t.Fatal("SetProgress succeeded after SessionEnd removed hook file")
+	}
+	if _, err := os.Stat(hookPath); !os.IsNotExist(err) {
+		t.Errorf("hook file recreated after SessionEnd: stat err = %v", err)
+	}
+	if _, err := os.Stat(hookPath + ".lock"); !os.IsNotExist(err) {
+		t.Errorf("lock file left behind after SessionEnd: stat err = %v", err)
 	}
 }

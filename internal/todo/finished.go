@@ -25,26 +25,33 @@ const (
 // Finished is a ticked item that left its list (List.Finished): Assignee whose it was when ticked, by its stored shape,
 // never running; DoneAt when, unix seconds; DoneBy who ticked it (Item.DoneBy).
 type Finished struct {
-	ID       int      `json:"id"`
-	Text     string   `json:"text"`
-	Link     string   `json:"link,omitempty"`
-	Answer   string   `json:"answer,omitempty"`
-	Options  []string `json:"options,omitempty"`
-	Context  []string `json:"context,omitempty"`
-	Details  string   `json:"details,omitempty"`
-	Result   string   `json:"result,omitempty"`
-	DoneBy   string   `json:"done_by,omitempty"`
-	On       string   `json:"on,omitempty"`
-	Assignee Assignee `json:"assignee"`
-	DoneAt   int64    `json:"done_at"`
-	Quiet    bool     `json:"quiet,omitempty"`
-	Decided  *Decided `json:"decided,omitempty"`
+	ID             int      `json:"id"`
+	Text           string   `json:"text"`
+	Link           string   `json:"link,omitempty"`
+	Answer         string   `json:"answer,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	Context        []string `json:"context,omitempty"`
+	Details        string   `json:"details,omitempty"`
+	Result         string   `json:"result,omitempty"`
+	DoneBy         string   `json:"done_by,omitempty"`
+	On             string   `json:"on,omitempty"`
+	Assignee       Assignee `json:"assignee"`
+	DoneAt         int64    `json:"done_at"`
+	Quiet          bool     `json:"quiet,omitempty"`
+	Decided        *Decided `json:"decided,omitempty"`
+	Key            string   `json:"key,omitempty"`
+	From           int      `json:"from,omitempty"`
+	FromKey        string   `json:"from_key,omitempty"`
+	UpdatedFrom    int      `json:"updated_from,omitempty"`
+	UpdatedFromKey string   `json:"updated_from_key,omitempty"`
+	UpdatedAt      int64    `json:"updated_at,omitempty"`
 }
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
 func (f Finished) Shown() Shown {
 	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
 		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
+		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt,
 		Placement: Placement{Column: sidebar.ColumnDone, Assignee: f.Assignee}}
 }
 
@@ -136,7 +143,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided})
+		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt})
 	}
 	return out
 }
@@ -249,6 +256,17 @@ func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, or
 		f.Ticked = slices.DeleteFunc(f.Ticked, func(t Ticked) bool { return t.ID == orig.ID && t.Text == orig.Text })
 		if slices.ContainsFunc(f.Items, func(x Item) bool { return x.ID == it.ID }) {
 			it.ID = max(f.Next, 1)
+		}
+		// If a batch item reopens under a new ID, point open topics referencing its Key at the new ID
+		if it.Key != "" && it.ID != orig.ID {
+			for i := range f.Items {
+				if f.Items[i].FromKey == it.Key {
+					f.Items[i].From = it.ID
+				}
+				if f.Items[i].UpdatedFromKey == it.Key {
+					f.Items[i].UpdatedFrom = it.ID
+				}
+			}
 		}
 		// A new revision resets its checks.
 		it.Done, it.DoneOn, it.Answer, it.Via, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", nil, nil, 0, max(now.Unix(), it.Added+1)

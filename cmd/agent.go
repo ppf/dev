@@ -75,7 +75,7 @@ pane id (%N), never a sidebar position. Exit status: 0 ok, 1 error, 2 timeout (a
 Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordinator skill, "dev agent skill worker-rules" for a worker's standing rules.`,
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
-		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
+		newAgentProgressCmd(), newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
 		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentStopCmd(), newAgentClearCmd())
 	return cmd
 }
