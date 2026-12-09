@@ -939,6 +939,18 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	}); err == nil {
 		t.Fatal("ClaimPageUserSend allowed HasImage on web-picture tombstoned conv-1")
 	}
+	// Review-8 regression: an unfinished web picture send (BeginUserSendFull without FinishUserSend, so no
+	// webPictureStore tombstone yet) MUST STILL refuse a same-conversation HasImage row 2h later (> 30m skew).
+	sockUnfinished := "/tmp/test-unfinished-pic-sock"
+	if _, _, err := BeginUserSendFull(sockUnfinished, "pic-unfinished", "conv-unfinished", "", "/tmp/unfinished.png", []string{"deadbeef"}, "page", dev, t0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ClaimPageUserSend(sockUnfinished, PageMatchInput{
+		ConversationID: "conv-unfinished", RawText: "[Image #1]", CleanedText: "", BaseUUID: "u-unfinished-img",
+		MsgAt: t0.Add(2 * time.Hour), HasImage: true, Offset: 200, PrevHumanOffset: -1,
+	}); err == nil || !strings.Contains(err.Error(), "a web image/picture was sent from /manager") {
+		t.Fatalf("HasImage 2h after unfinished web picture send err = %v, want web image refusal", err)
+	}
 	if rec, _, err := ClaimPageUserSend(sock, PageMatchInput{
 		ConversationID: "conv-clean", RawText: "terminal shot", CleanedText: "terminal shot", BaseUUID: "u-clean-pic", MsgAt: later.Add(time.Hour), HasImage: true,
 	}); err != nil || rec != nil {

@@ -782,13 +782,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			if !r.Picture {
 				continue
 			}
-			if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
-				continue
+			if in.ConversationID == "" || r.ConversationID == "" || r.ConversationID == in.ConversationID || withinSkew(r) {
+				return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
 			}
-			if !withinSkew(r) {
-				continue
-			}
-			return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
 		}
 	}
 	for _, m := range slices.Backward(picStore.Messages) {
