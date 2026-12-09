@@ -868,7 +868,7 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 			foot = append(chips, who+" follows up")
 		}
 	}
-	// First, as a narrow card cuts the tail; after a person waited on, who keeps the head
+	// First, as a narrow card cuts the tail; on a card waiting on a person, after the waiting chip
 	if b := it.Origin.Badge(); b != "" && it.WaitingFor != "" {
 		foot = append(foot, sidebar.Muted+b+reset)
 	} else if b != "" {

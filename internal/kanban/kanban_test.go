@@ -1201,4 +1201,7 @@ func TestColumnsOrigin(t *testing.T) {
 	if out := ansi.Strip(strings.Join(cardLines(wait, false, 22, time.Now()), "\n")); !strings.Contains(out, "waiting for Carl") {
 		t.Errorf("❌ person cut by the badge:\n%s", out)
 	}
+	if out := ansi.Strip(strings.Join(cardLines(wait, false, 80, time.Now()), "\n")); !strings.Contains(out, "waiting for Carl · @you · bot · Planista") {
+		t.Errorf("❌ wide waiting card: want person, then badge:\n%s", out)
+	}
 }
