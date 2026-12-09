@@ -13,7 +13,9 @@ const agyManagerRules = `You run on agy (Antigravity CLI), not Claude Code: wher
 	`"` + inbox.PermissionRelay + `<project>, "), or send the user to the pane with dev goto <session>. ` +
 	`On agy, --kind work --go and --kind work --command work ONLY for explicit user orders (including continuing or finishing active work) ` +
 	`sent from the authenticated /manager web page, when no semantic exclusion applies (cost, secrets/access, sending to people, ` +
-	`hard-to-reverse steps, or large scope). Messages typed directly in the tmux terminal, --screenshot / images, and semantic exclusions ` +
+	`hard-to-reverse steps, or large scope). Likewise, dev todo answer --via manager --chat works on agy ONLY for messages sent from the ` +
+	`authenticated /manager web page (not tmux terminal input or images; if dev refuses --chat, leave the card open). ` +
+	`Messages typed directly in the tmux terminal, --screenshot / images, and semantic exclusions ` +
 	`still require a hand-on card (dev todo ask --hand-on <boss> --brief-file <file>) and --kind work --approval <id> once approved ` +
 	`(if dev refuses --go or --command, put up a hand-on card). ` +
 	`/clear and Claude's hooks don't apply — dev's own PreInvocation and Stop hooks inject these rules, ~/.config/dev/manager/CLAUDE.md, ` +

@@ -25,7 +25,7 @@ func TestTodoAnswerChatHelpAndFlags(t *testing.T) {
 	for _, want := range []string{
 		"--chat '<their words>' --via manager",
 		"typed/page/suggestion",
-		"refused on agy/codex",
+		"on agy only authenticated /manager page messages without images, refused on codex",
 		"affirmative --type",
 		"hand-on cards",
 		"permission prompts",
@@ -298,14 +298,20 @@ func TestAnswerFromChatEndToEnd(t *testing.T) {
 	asstRow := chatAsstRow(t0.Add(30*time.Second), "Zamknąć kartę?")
 	msgAt := t0.Add(time.Minute)
 
-	// 1. Fail closed on agy manager.
+	// 1. Fail closed on agy manager for terminal/Claude-shaped transcript (no authenticated /manager page send) and on codex manager.
 	env.managerBossAgent = "agy"
 	env.writeTranscript(asstRow, chatUserRow("u-agy", msgAt, "typed", "vitay #1 ten tekst, wyślij"))
 	var out, errBuf bytes.Buffer
-	if err := answerFromChat(c, &out, &errBuf, "boss-vitay", idVitay, qVitay, "Ten tekst", "ten tekst, wyślij"); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
-		t.Fatalf("agy manager err = %v, want unavailable on agy", err)
+	if err := answerFromChat(c, &out, &errBuf, "boss-vitay", idVitay, qVitay, "Ten tekst", "ten tekst, wyślij"); err == nil || !strings.Contains(err.Error(), "the card stays open") {
+		t.Fatalf("agy manager err = %v, want fail-closed refusal", err)
+	}
+	env.managerBossAgent = "codex"
+	env.managerAgentCmd = "codex"
+	if err := answerFromChat(c, &out, &errBuf, "boss-vitay", idVitay, qVitay, "Ten tekst", "ten tekst, wyślij"); err == nil || !strings.Contains(err.Error(), "unavailable on codex") {
+		t.Fatalf("codex manager err = %v, want unavailable on codex", err)
 	}
 	env.managerBossAgent = ""
+	env.managerAgentCmd = "claude"
 
 	// 2. Number collision without project name is refused (and does NOT spend the message).
 	env.writeTranscript(asstRow, chatUserRow("u-col", msgAt, "typed", "#1 ten tekst, wyślij"))

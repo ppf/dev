@@ -736,7 +736,7 @@ user's latest dialog, typed messages after it or not; without --chat, a typed me
 --chat '<their words>' --via manager closes an open card (a boss's or the manager's own) from the user's latest message
 in the manager chat: requires --question and a non-numeric option label or verbatim custom words; dev verifies human
 provenance (terminal typed/queued, authenticated /manager page without images, or accepted suggestion right after a
-manager reply — refused on agy/codex and on peer/plugin/hook/dev/pasted/quoted/image messages), the exact card number
+manager reply — on agy only authenticated /manager page messages without images, refused on codex and on peer/plugin/hook/dev/pasted/quoted/image messages), the exact card number
 (plus project/boss name when two lists share that number), unambiguous match to one option or verbatim custom words (never
 bare "tak"/"yes"/"ok" on non-yes/no cards, conditions, prohibitions, withdrawals, consent challenges, or questions), that
 the card is strictly older than the verified submission and unchanged since opened/edited, and durable one-shot use per

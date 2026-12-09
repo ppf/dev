@@ -36,6 +36,7 @@ func TestWritePromptManagerAgy(t *testing.T) {
 		"You run on agy (Antigravity CLI)",
 		"ask_question",
 		"On agy, --kind work --go and --kind work --command work ONLY for explicit user orders",
+		"dev todo answer --via manager --chat works on agy ONLY for messages sent from the authenticated /manager web page",
 		"authenticated /manager web page",
 		"tmux terminal, --screenshot / images",
 		"--kind work --approval <id>",

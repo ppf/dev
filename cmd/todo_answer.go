@@ -305,15 +305,14 @@ func inManagerPane(c *tmux.Client) error {
 	return err
 }
 
-// readClaudeManagerPane checks that pane is a Claude-backed manager (refusing agy/codex) and returns its transcript
-// path and conversation ID.
-func readClaudeManagerPane(c *tmux.Client, pane, flag string) (transcript, convID string, err error) {
-	if inbox.IsAgyManagerPane(c, pane) {
-		return "", "", fmt.Errorf("%s: unavailable on agy (Claude transcript provenance doesn't apply): the card stays open", flag)
-	}
+// readChatManagerPane checks that pane is a Claude- or agy-backed manager (refusing codex and other non-Claude
+// agents) and returns its transcript path, conversation ID, and whether it runs on agy (which permits --chat ONLY
+// for authenticated /manager page messages with per-delivery correlation).
+func readChatManagerPane(c *tmux.Client, pane, flag string) (transcript, convID string, isAgy bool, err error) {
+	isAgyPane := inbox.IsAgyManagerPane(c, pane)
 	rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	fields := strings.Split(strings.TrimSuffix(rawPane, "\n"), "\x1f")
 	field := func(i int) string {
@@ -324,10 +323,14 @@ func readClaudeManagerPane(c *tmux.Client, pane, flag string) (transcript, convI
 	}
 	transcript, convID = field(0), field(1)
 	agentCmd, paneCmd, agyPrompt, agyInit := field(2), field(3), field(4), field(5)
-	if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
-		return "", "", fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", flag, nonClaude)
+	nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv))
+	if nonClaude == "" && isAgyPane {
+		nonClaude = agent.Agy
 	}
-	return transcript, convID, nil
+	if nonClaude != "" && nonClaude != agent.Agy {
+		return "", "", false, fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", flag, nonClaude)
+	}
+	return transcript, convID, nonClaude == agent.Agy, nil
 }
 
 // chatAfterReadyHook is a test-only hook invoked right after Ready() succeeds before AnswerChat writes to disk,
@@ -343,7 +346,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return err
 	}
 	pane := os.Getenv("TMUX_PANE")
-	transcript, convID, err := readClaudeManagerPane(c, pane, "--chat")
+	transcript, convID, isAgy, err := readChatManagerPane(c, pane, "--chat")
 	if err != nil {
 		return err
 	}
@@ -358,7 +361,12 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return err
 	}
 
-	msg, err := inbox.LatestChatAnswer(transcript, quoted)
+	var msg inbox.Go
+	if isAgy {
+		msg, err = inbox.LatestAgyChatAnswer(transcript, convID, quoted)
+	} else {
+		msg, err = inbox.LatestChatAnswer(transcript, quoted)
+	}
 	if err != nil {
 		return err
 	}
@@ -439,6 +447,23 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		}
 		return fmt.Errorf("--chat: no open item %d on %s: the card stays open", id, name)
 	}
+	checkPolicy := func() error {
+		policy, _, perr := hstore.EffectivePolicy(now)
+		if perr != nil {
+			return fmt.Errorf("--chat: %w", perr)
+		}
+		if policy.RequireCards {
+			reason := policy.Reason
+			if reason == "" {
+				reason = "cards required"
+			}
+			return fmt.Errorf("--chat: selective card-skipping is disabled (%s): the card stays open", reason)
+		}
+		return nil
+	}
+	if err := checkPolicy(); err != nil {
+		return err
+	}
 	switch {
 	case orig.Text != question:
 		return fmt.Errorf("item %d changed since it was opened: it reads %q now, not %q: the card stays open", id, orig.Text, question)
@@ -517,17 +542,19 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 
 	effectiveBefore := msg.At.Unix()
 	var pageMsgID, pageToken string
-	if msg.Source != inbox.SourceSuggestion {
+	if isAgy || msg.Source != inbox.SourceSuggestion {
 		rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
-			ConversationID:  convID,
-			RawText:         msg.RawText,
-			CleanedText:     msg.Text,
-			BaseUUID:        baseUUID,
-			MsgAt:           msg.At,
-			HasImage:        msg.HasImage,
-			Offset:          msg.Offset,
-			PrevHumanOffset: msg.PrevHumanOffset,
-			PriorHumans:     msg.PriorHumans,
+			ConversationID:         convID,
+			RawText:                msg.RawText,
+			CleanedText:            msg.Text,
+			BaseUUID:               baseUUID,
+			MsgAt:                  msg.At,
+			HasImage:               msg.HasImage,
+			Offset:                 msg.Offset,
+			PrevHumanOffset:        msg.PrevHumanOffset,
+			PriorHumans:            msg.PriorHumans,
+			PageNonce:              msg.PageNonce,
+			RequirePageCorrelation: isAgy,
 		})
 		if perr != nil {
 			return fmt.Errorf("--chat: %w: the card stays open", perr)
@@ -544,6 +571,8 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			if rec.At < effectiveBefore {
 				effectiveBefore = rec.At
 			}
+		} else if isAgy {
+			return errors.New("--chat: on agy only authenticated /manager page messages can close a card (no matching /manager send for this turn): the card stays open")
 		}
 	}
 	unclaimPage := func() error {
@@ -590,24 +619,33 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			if err := verifyNoNewerInput(); err != nil {
 				return err
 			}
-			curTranscript, curConvID, rerr := readClaudeManagerPane(c, pane, "--chat")
+			curTranscript, curConvID, curIsAgy, rerr := readChatManagerPane(c, pane, "--chat")
 			if rerr != nil {
 				return rerr
 			}
-			if curTranscript != transcript || curConvID != convID {
+			if curTranscript != transcript || curConvID != convID || curIsAgy != isAgy {
 				return errors.New("--chat: manager conversation changed before closing the card: the card stays open")
 			}
-			latest, lerr := inbox.LatestChatAnswer(curTranscript, quoted)
+			var latest inbox.Go
+			var lerr error
+			if curIsAgy {
+				latest, lerr = inbox.LatestAgyChatAnswer(curTranscript, curConvID, quoted)
+			} else {
+				latest, lerr = inbox.LatestChatAnswer(curTranscript, quoted)
+			}
 			if lerr != nil {
 				return fmt.Errorf("--chat: latest message changed before closing the card: %w", lerr)
 			}
-			if latest.UUID != baseUUID || latest.Offset != msg.Offset || latest.RawText != msg.RawText {
+			if latest.UUID != baseUUID || latest.Offset != msg.Offset || latest.RawText != msg.RawText || latest.PageNonce != msg.PageNonce {
 				return errors.New("--chat: a newer message arrived before closing the card: the card stays open")
 			}
 			return nil
 		}
 		ready := func() error {
 			if err := checkLatest(); err != nil {
+				return err
+			}
+			if err := checkPolicy(); err != nil {
 				return err
 			}
 			if chatAfterReadyHook != nil {
