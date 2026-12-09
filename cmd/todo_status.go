@@ -109,7 +109,7 @@ func desktopOwner(boss string, stderr io.Writer) (todo.Owner, []string) {
 // user, working and stuck work, waiting and rate-limited wait (as a planned wait or a rate-limit resume), and review
 // ready, idle and stopped rest. ID is its app session id, which its linked items name.
 func desktopSession(w desktop.Worker) sidebar.Session {
-	s := sidebar.Session{Name: cmp.Or(w.Name, w.Title, w.ID), ID: w.ID, Agent: "Claude", Doing: w.StatusText}
+	s := sidebar.Session{Name: cmp.Or(w.Name, w.Title, w.ID), ID: w.ID, Agent: "Claude", Doing: w.StatusText, Progress: w.Progress}
 	switch w.Status {
 	case desktop.StatusNeedsYou, desktop.StatusBlocked:
 		s.Deciding = true

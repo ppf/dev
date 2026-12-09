@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/spent"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -83,11 +84,12 @@ type Session struct {
 	Depth     int    // how deep Order nested it under the session that started it
 	Root      string // the manager (its name) whose group the row is in, the manager's own row included; "" outside one
 
-	Conversation string  // the agent pane's Claude conversation (@agent_session); "" when none
-	Transcript   string  // the agent's transcript (@agent_transcript); "" when unknown
-	Doing        string  // what it is doing now, as dev todo --json's now says it (set by dev todo, not Live)
-	SpentUSD     float64 // what ended under it (its spent ledger), see Spend
-	SpentErr     string  // why its ledger couldn't be read: its boss's total misses it
+	Conversation string             // the agent pane's Claude conversation (@agent_session); "" when none
+	Transcript   string             // the agent's transcript (@agent_transcript); "" when unknown
+	Doing        string             // what it is doing now, as dev todo --json's now says it (set by dev todo, not Live)
+	Progress     *progress.Progress // its self-reported progress (dev agent progress, @dev_progress); nil when none
+	SpentUSD     float64            // what ended under it (its spent ledger), see Spend
+	SpentErr     string             // why its ledger couldn't be read: its boss's total misses it
 }
 
 // LoadSpent sets each session's SpentUSD and SpentErr from its ledger on socket (spent.Read), created holding each
