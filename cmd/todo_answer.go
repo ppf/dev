@@ -92,6 +92,9 @@ func answerStore(c *tmux.Client, name string) (answered, error) {
 // the note can't be kept for that. The exact answered revision is re-verified under the pending lock so a concurrent
 // reopen or overrule that already finished cannot be followed by an obsolete answer.
 func (a answered) send(c *tmux.Client, note inbox.Note) (inbox.Fate, error) {
+	if note.Kind == inbox.Answered && note.AnswerRev == "" {
+		note.AnswerRev = inbox.AnswerRev(a.item)
+	}
 	check := func() (bool, error) { return a.store.AnswerCurrent(a.item, time.Now()) }
 	if a.pane != "" {
 		fate, err := a.boss.PlaceIf(c, control.RealClock, note, check)
@@ -269,7 +272,9 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 		ruleID = it.Decided.Rule.ID
 	}
 	check := func() (bool, error) { return s.AnswerCurrent(it, time.Now()) }
-	fate, err := b.PlaceIf(c, control.RealClock, inbox.AnswerSettledByRule(it.ID, it.Text, it.Answer, ruleID), check)
+	note := inbox.AnswerSettledByRule(it.ID, it.Text, it.Answer, ruleID)
+	note.AnswerRev = inbox.AnswerRev(it)
+	fate, err := b.PlaceIf(c, control.RealClock, note, check)
 	switch {
 	case errors.Is(err, inbox.ErrSuperseded):
 		return fmt.Errorf("#%d settlement not sent to %s: %w", id, name, err)

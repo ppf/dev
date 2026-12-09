@@ -76,10 +76,14 @@ func reopenItemWith(c *tmux.Client, name string, id int, text, via string, devic
 	if err != nil {
 		return todo.Item{}, noReopenList{err}
 	}
+	var orig todo.Item
 	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).
-		ReopenWith(id, text, time.Now(), handOnReopened(c, warn))
+		ReopenWith(id, text, time.Now(), func(was todo.Item) {
+			orig = was
+			handOnReopened(c, warn)(was)
+		})
 	if err == nil || errors.As(err, new(todo.StillDone)) {
-		withdrawAnswer(c, warn, name, id, text)
+		withdrawAnswerItem(c, warn, name, orig)
 		// Started meanwhile, it may have the answer already: it is told, not the manager
 		closed = closed && !running(c, name)
 		tellReopened(c, name, closed, id, it, warn)
@@ -113,29 +117,39 @@ func revokeHandOn(c *tmux.Client, it todo.Item) error {
 // withdrawAnswer drops the answer to item id, text from boss name's pending notes and, when not already cleaned there
 // (e.g. after an older dev deleted the pending file in a mixed-version release), from the running boss's inbox.
 func withdrawAnswer(c *tmux.Client, warn io.Writer, name string, id int, text string) {
+	withdrawAnswerItem(c, warn, name, todo.Item{ID: id, Text: text})
+}
+
+// withdrawAnswerItem is withdrawAnswer targeting the exact reopened todo item revision when orig carries Done and Answer,
+// so a delayed reopen never removes a newer replacement answer.
+func withdrawAnswerItem(c *tmux.Client, warn io.Writer, name string, orig todo.Item) {
 	if name == "" || strings.HasPrefix(name, "local_") {
+		return
+	}
+	if orig.Done != 0 && orig.Answer == "" {
+		// Plain ticked todo item (not an ask): it never queued an Answered note.
 		return
 	}
 	var goneBox string
 	var withdrawn bool
 	socket, err := inbox.Socket(c)
 	if err == nil {
-		goneBox, withdrawn, err = inbox.WithdrawPendingBox(socket, name, id, text)
+		goneBox, withdrawn, err = inbox.WithdrawPendingItem(socket, name, orig)
 	}
 	if err != nil {
-		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, err)
+		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", orig.ID, name, err)
 	}
 	box, ok, berr := inbox.BossBox(c, name)
 	if berr != nil {
-		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, berr)
+		fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", orig.ID, name, berr)
 		return
 	}
 	if !ok {
 		return
 	}
 	if !withdrawn || goneBox == "" || goneBox != box.Base() {
-		if werr := box.WithdrawAnswer(id, text); werr != nil {
-			fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", id, name, werr)
+		if werr := box.WithdrawAnswerItem(orig); werr != nil {
+			fmt.Fprintf(warn, "⚠ dev todo: the answer to #%d may still reach %s: %v\n", orig.ID, name, werr)
 		}
 	}
 }

@@ -736,6 +736,125 @@ func TestCrossServerPendingNoCollision(t *testing.T) {
 			t.Fatalf("boss1 legacy v0.123.0 answer = %+v (%v), want Ship?", s1.Notes, err)
 		}
 	})
+
+	t.Run("legacy answer distinguishes colliding bosses with same question and different answers", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", stateDir)
+		box1, err := Open(sock1, "$1-100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box2, err := Open(sock2, "$1-200")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1 := Boss{Name: name1, Box: box1, socket: sock1}
+		b2 := Boss{Name: name2, Box: box2, socket: sock2}
+		inboxDir := filepath.Dir(box1.path)
+		if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		todoDir := filepath.Join(stateDir, "dev", "todo")
+		if err := os.MkdirAll(todoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Both colliding bosses have item #1 "Ship?" with different recorded answers.
+		todo1Path := filepath.Join(todoDir, config.ServerKey(sock1)+"-"+todo.SessionKey(name1)+".json")
+		todo2Path := filepath.Join(todoDir, config.ServerKey(sock2)+"-"+todo.SessionKey(name2)+".json")
+		if err := writeJSON(todo1Path, map[string]any{
+			"items": []todo.Item{{ID: 1, Text: "Ship?", Answer: "Yes", Done: now.Unix()}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeJSON(todo2Path, map[string]any{
+			"items": []todo.Item{{ID: 1, Text: "Ship?", Answer: "No", Done: now.Unix()}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		legacy := legacyPendingIn(inboxDir, sock1, name1)
+		n := Answer(1, "Ship?", "Yes")
+		n.Key = pendingKey(n.Key)
+		if err := writeJSON(legacy, []Note{n}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Boss 2 pulls first: recorded answer is "No", not "Yes" -> must NOT adopt Boss 1's answer.
+		if err := b2.pull(now); err != nil {
+			t.Fatalf("b2.pull: %v", err)
+		}
+		if s2, err := b2.Box.locked(); err != nil || len(s2.Notes) != 0 {
+			t.Fatalf("boss2 adopted boss1's answer despite mismatched recorded answer: %+v (%v)", s2.Notes, err)
+		}
+		if !havePending(legacy) {
+			t.Fatal("boss2 removed legacy file belonging to boss1")
+		}
+
+		// Boss 1 pulls: uniquely matches recorded answer "Yes" -> adopts and receives it.
+		if err := b1.pull(now); err != nil {
+			t.Fatalf("b1.pull: %v", err)
+		}
+		if s1, err := b1.Box.locked(); err != nil || len(s1.Notes) != 1 || !strings.Contains(s1.Notes[0].Text, ": Yes") {
+			t.Fatalf("boss1 notes = %+v (%v), want Ship?: Yes", s1.Notes, err)
+		}
+		if havePending(legacy) {
+			t.Fatal("legacy file still present after unique owner adopted its note")
+		}
+	})
+
+	t.Run("legacy answer refuses ambiguous adoption when colliding bosses share identical recorded answer", func(t *testing.T) {
+		stateDir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", stateDir)
+		box1, err := Open(sock1, "$1-100")
+		if err != nil {
+			t.Fatal(err)
+		}
+		box2, err := Open(sock2, "$1-200")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b1 := Boss{Name: name1, Box: box1, socket: sock1}
+		b2 := Boss{Name: name2, Box: box2, socket: sock2}
+		inboxDir := filepath.Dir(box1.path)
+		if err := os.MkdirAll(inboxDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		todoDir := filepath.Join(stateDir, "dev", "todo")
+		if err := os.MkdirAll(todoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Both colliding bosses have identical #1 "Ship?" -> "Yes": ownership of an untagged note is ambiguous.
+		for _, pair := range [][2]string{{sock1, name1}, {sock2, name2}} {
+			p := filepath.Join(todoDir, config.ServerKey(pair[0])+"-"+todo.SessionKey(pair[1])+".json")
+			if err := writeJSON(p, map[string]any{
+				"items": []todo.Item{{ID: 1, Text: "Ship?", Answer: "Yes", Done: now.Unix()}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		legacy := legacyPendingIn(inboxDir, sock1, name1)
+		n := Answer(1, "Ship?", "Yes")
+		n.Key = pendingKey(n.Key)
+		if err := writeJSON(legacy, []Note{n}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Neither boss may adopt an ambiguous untagged legacy note.
+		if err := b2.pull(now); err != nil {
+			t.Fatalf("b2.pull: %v", err)
+		}
+		if s2, err := b2.Box.locked(); err != nil || len(s2.Notes) != 0 {
+			t.Fatalf("boss2 adopted ambiguous legacy answer: %+v (%v)", s2.Notes, err)
+		}
+		if err := b1.pull(now); err != nil {
+			t.Fatalf("b1.pull: %v", err)
+		}
+		if s1, err := b1.Box.locked(); err != nil || len(s1.Notes) != 0 {
+			t.Fatalf("boss1 adopted ambiguous legacy answer: %+v (%v)", s1.Notes, err)
+		}
+		if !havePending(legacy) {
+			t.Fatal("ambiguous legacy file should remain untouched")
+		}
+	})
 }
 
 // Finding #2: A sender that queued to session A and paused before flushing must not deliver A's inbox to
@@ -817,6 +936,126 @@ func TestPausedFlushDoesNotDeliverOldBoxToReplacement(t *testing.T) {
 	if havePending(bossB.pendingPath()) {
 		t.Fatal("pending file still present after B delivered its copy")
 	}
+}
+
+// Finding #2 (round-2): A paused sender holding stale session A must not regress pending records
+// back to A after session B already received or claimed an answer, causing session C to replay it.
+func TestStaleSenderDoesNotReplayReceivedAnswerOnNextRestart(t *testing.T) {
+	t.Run("paused Place on stale session A after B received answer", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+		sock := filepath.Join(dir, "sock")
+		now := time.Unix(1700000000, 0)
+
+		curID, curCreated, curPane := "$1", "100", "%1"
+		c := tmux.NewFake(func(args []string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				return tmux.FormatRow(curID, curCreated, "boss-app", "1", "", sock), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_clear_id"):
+				return "\t\n", nil
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
+				return tmux.FormatRow("", ""), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+				return tmux.FormatRow("working", "1", "claude", "", "", "", "1700000000", ""), nil
+			case args[0] == "list-panes":
+				return tmux.FormatRow("boss-app", "1", curPane, dir, "t", agent.Claude, "working", agent.Claude, "", "", "", curID, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+			}
+			return "", nil
+		})
+
+		// 1. Two senders resolve session A ($1-100). Sender 1 queues Answer 1 into pending + A's box.
+		bossA1, ok, err := Here(c, "%1")
+		if !ok || err != nil {
+			t.Fatalf("Here(A1): ok=%v err=%v", ok, err)
+		}
+		bossA2, ok, err := Here(c, "%1")
+		if !ok || err != nil {
+			t.Fatalf("Here(A2): ok=%v err=%v", ok, err)
+		}
+		if f, err := bossA1.Place(c, control.RealClock, Answer(1, "Ship?", "Yes")); err != nil || !f.Queued {
+			t.Fatalf("bossA1.Place: f=%+v err=%v", f, err)
+		}
+
+		// 2. Session A exits; Session B ($2-200) starts, pulls Answer 1, and receives it (pending still points to B).
+		curID, curCreated, curPane = "$2", "200", "%2"
+		bossB, ok, err := Here(c, "%2")
+		if !ok || err != nil {
+			t.Fatalf("Here(B): ok=%v err=%v", ok, err)
+		}
+		if err := bossB.pull(now); err != nil {
+			t.Fatalf("bossB.pull: %v", err)
+		}
+		if btB, err := takePrinted(bossB.Box); err != nil || len(btB.Notes) != 1 || !strings.Contains(btB.Notes[0].Text, "Ship?") {
+			t.Fatalf("session B receipt = %+v (%v), want Ship?", btB.Notes, err)
+		}
+
+		// 3. Stale Sender 2 (holding bossA2 for session A) resumes and enqueues Answer 2.
+		f2, err := bossA2.Place(c, control.RealClock, Answer(2, "Tag?", "No"))
+		if err != nil || !f2.Queued || f2.Waits != keptForNext {
+			t.Fatalf("stale bossA2.Place = (%+v, %v), want Queued=true Waits=%q", f2, err, keptForNext)
+		}
+		// Session A's dead box must not receive Answer 2.
+		if sA, err := bossA2.Box.locked(); err != nil || len(sA.Notes) != 1 || strings.Contains(sA.Notes[0].Text, "Tag?") {
+			t.Fatalf("stale bossA2 wrote into dead session A box: %+v (%v)", sA.Notes, err)
+		}
+
+		// 4. Session B exits; Session C ($3-300) starts and pulls: must get ONLY Answer 2, never replay Answer 1.
+		curID, curCreated, curPane = "$3", "300", "%3"
+		bossC, ok, err := Here(c, "%3")
+		if !ok || err != nil {
+			t.Fatalf("Here(C): ok=%v err=%v", ok, err)
+		}
+		if err := bossC.pull(now); err != nil {
+			t.Fatalf("bossC.pull: %v", err)
+		}
+		sC, err := bossC.Box.locked()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sC.Notes) != 1 || !strings.Contains(sC.Notes[0].Text, "Tag?") || strings.Contains(sC.Notes[0].Text, "Ship?") {
+			t.Fatalf("session C notes = %+v, want ONLY Tag? (no replay of Ship?)", sC.Notes)
+		}
+	})
+
+	t.Run("direct stale keep on session A while B holds answer never regresses pending to A", func(t *testing.T) {
+		r := newSureRig(t, agent.Claude)
+		bossA := r.boss
+		r.keep(Answer(1, "Ship?", "Yes"))
+
+		// Session B starts and pulls Answer 1 (still waiting in B's box, not received yet).
+		r.restart()
+		bossB := r.boss
+		r.must(bossB.pull(r.now))
+
+		// Direct stale keep on bossA (no tmux check): must NOT regress Answer 1's Box back to A.
+		n2 := Answer(2, "Tag?", "No")
+		n2.Key = pendingKey(n2.Key)
+		if kept, unread, err := bossA.keep(r.now, func(all []Note) []Note { return append(all, n2) }, nil); !kept || unread != nil || err != nil {
+			t.Fatalf("stale bossA.keep: kept=%v unread=%v err=%v", kept, unread, err)
+		}
+
+		// Session B now receives Answer 1 and exits.
+		if btB, err := takePrinted(bossB.Box); err != nil || len(btB.Notes) != 1 || !strings.Contains(btB.Notes[0].Text, "Ship?") {
+			t.Fatalf("session B receipt = %+v (%v), want Ship?", btB.Notes, err)
+		}
+
+		// Session C starts and pulls: must get ONLY Answer 2, never replay Answer 1.
+		r.restart()
+		bossC := r.boss
+		r.must(bossC.pull(r.now))
+		sC, err := bossC.Box.locked()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sC.Notes) != 1 || !strings.Contains(sC.Notes[0].Text, "Tag?") || strings.Contains(sC.Notes[0].Text, "Ship?") {
+			t.Fatalf("session C notes = %+v, want ONLY Tag? (no replay of Ship?)", sC.Notes)
+		}
+	})
 }
 
 // Finding #3 (inbox layer): PlaceIf and AddPendingNoteIf refuse superseded answers under the pending lock,

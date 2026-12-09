@@ -718,15 +718,19 @@ func drainPendingFor(socket, boss, session string, deliver func([]Note) error) e
 	if err := adoptLegacyPending(filepath.Dir(pp), socket, boss, ""); err != nil {
 		return err
 	}
+	stateDir := filepath.Dir(filepath.Dir(pp))
 	return changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
 		if len(all) == 0 {
 			return nil, nil
 		}
+		now := time.Now()
 		var eligible, held []Note
 		var deliveredIDs []string
 		for _, n := range all {
 			if session != "" && n.SkipSession == session {
 				held = append(held, n)
+			} else if pendingAnswerWithdrawn(stateDir, socket, boss, n, now) {
+				continue
 			} else {
 				eligible = append(eligible, n)
 				if n.DeliveryID != "" {

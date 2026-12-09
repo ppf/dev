@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -61,7 +62,288 @@ func pendingPairHash(socket, boss string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-var tmuxBoxSuffix = regexp.MustCompile(`^_[0-9]+-[0-9]+\.json$`)
+var (
+	tmuxBoxSuffix          = regexp.MustCompile(`^_[0-9]+-[0-9]+\.json$`)
+	tmuxBoxSessionRe       = regexp.MustCompile(`^_([0-9]+)-([0-9]+)\.json$`)
+	handOnApprovalSuffixRe = regexp.MustCompile(` \[approval:[^ \]]+ target:[^ \]]+ sha:[^ \]]+\]$`)
+	settledRuleSuffixRe    = regexp.MustCompile(` \(rule #\d+\)$`)
+)
+
+func boxSessionInstance(boxName, socket string) (created, id int64, ok bool) {
+	if socket == "" {
+		return 0, 0, false
+	}
+	base := filepath.Base(boxName)
+	rest, found := strings.CutPrefix(base, config.ServerKey(socket)+"-")
+	if !found {
+		return 0, 0, false
+	}
+	m := tmuxBoxSessionRe.FindStringSubmatch(rest)
+	if len(m) != 3 {
+		return 0, 0, false
+	}
+	id, err1 := strconv.ParseInt(m[1], 10, 64)
+	created, err2 := strconv.ParseInt(m[2], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return created, id, true
+}
+
+// boxSessionOlder reports whether session box a is strictly older than session box b on socket.
+func boxSessionOlder(a, b, socket string) bool {
+	ca, ia, okA := boxSessionInstance(a, socket)
+	cb, ib, okB := boxSessionInstance(b, socket)
+	if !okA || !okB {
+		return false
+	}
+	return ca < cb || (ca == cb && ia < ib)
+}
+
+// AnswerRev returns a stable revision identifier for a ticked todo item's answer,
+// uniquely identifying its (ID, Added, Done, Decided, Text, Answer) revision.
+func AnswerRev(it todo.Item) string {
+	if it.Done == 0 || it.Answer == "" {
+		return ""
+	}
+	decided := ""
+	if it.Decided != nil {
+		decided = it.Decided.By + "\x00" + it.Decided.Pick
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%d\x00%d\x00%d\x00%s\x00%s\x00%s", it.ID, it.Added, it.Done, decided, it.Text, it.Answer)
+	return fmt.Sprintf("%d:%d:%s", it.Added, it.Done, hex.EncodeToString(h.Sum(nil)[:8]))
+}
+
+func parseAnswerRev(rev string) (added, done int64, ok bool) {
+	parts := strings.SplitN(rev, ":", 3)
+	if len(parts) != 3 || parts[2] == "" {
+		return 0, 0, false
+	}
+	a, err1 := strconv.ParseInt(parts[0], 10, 64)
+	d, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return a, d, true
+}
+
+// noteTailForItem returns the suffix of noteText after `#<id> "<question>"` (or any `#<digits> "<question>"` when id == 0),
+// validating that the suffix begins with a known Answered separator.
+func noteTailForItem(noteText string, id int, question string) (string, bool) {
+	var rest string
+	if id > 0 {
+		var ok bool
+		if rest, ok = strings.CutPrefix(noteText, answerPrefix(id, question)); !ok {
+			return "", false
+		}
+	} else {
+		if !strings.HasPrefix(noteText, "#") {
+			return "", false
+		}
+		i := 1
+		for i < len(noteText) && noteText[i] >= '0' && noteText[i] <= '9' {
+			i++
+		}
+		if i == 1 || !strings.HasPrefix(noteText[i:], ` "`) {
+			return "", false
+		}
+		var ok bool
+		if rest, ok = strings.CutPrefix(noteText[i+2:], question+`"`); !ok {
+			return "", false
+		}
+	}
+	if strings.HasPrefix(rest, ": ") ||
+		strings.HasPrefix(rest, " on the web page: ") ||
+		strings.HasPrefix(rest, " via "+Manager+" (") ||
+		strings.HasPrefix(rest, " settled by the "+Manager+" with your recommended option: ") ||
+		strings.HasPrefix(rest, " overruled by the user (") {
+		return rest, true
+	}
+	return "", false
+}
+
+// noteMatchesItem reports whether an Answered note's text matches ticked todo item it on id, question, and recorded answer.
+func noteMatchesItem(noteText string, it todo.Item) bool {
+	if it.Done == 0 || it.Answer == "" {
+		return false
+	}
+	rest, ok := noteTailForItem(noteText, it.ID, it.Text)
+	if !ok {
+		return false
+	}
+	rest = handOnApprovalSuffixRe.ReplaceAllString(rest, "")
+	switch {
+	case strings.HasPrefix(rest, ": "):
+		return rest[len(": "):] == it.Answer
+	case strings.HasPrefix(rest, " on the web page: "):
+		return rest[len(" on the web page: "):] == it.Answer
+	case strings.HasPrefix(rest, " settled by the "+Manager+" with your recommended option: "):
+		ans := rest[len(" settled by the "+Manager+" with your recommended option: "):]
+		ans = settledRuleSuffixRe.ReplaceAllString(ans, "")
+		return ans == it.Answer
+	case strings.HasPrefix(rest, " via "+Manager+" ("):
+		return strings.HasSuffix(rest, `"): `+it.Answer)
+	case strings.HasPrefix(rest, " overruled by the user ("):
+		return strings.HasSuffix(rest, `): `+it.Answer)
+	}
+	return false
+}
+
+type legacySplit struct {
+	bossKey   string
+	serverKey string
+}
+
+func otherLegacySplits(myBossKey, myServerKey string) []legacySplit {
+	stem := myBossKey + "-" + myServerKey
+	var splits []legacySplit
+	for i := 1; i < len(stem)-1; i++ {
+		if stem[i] != '-' {
+			continue
+		}
+		candBoss, candServer := stem[:i], stem[i+1:]
+		if (candBoss == myBossKey && candServer == myServerKey) || candBoss == "" || candServer == "" {
+			continue
+		}
+		splits = append(splits, legacySplit{bossKey: candBoss, serverKey: candServer})
+	}
+	return splits
+}
+
+type todoSnapshot struct {
+	hasStore   bool
+	unreadable bool
+	list       []todo.Item
+	done       []todo.Item
+}
+
+func readTodoSnapshot(stateDir, serverKey, bossKey string) todoSnapshot {
+	if stateDir == "" || serverKey == "" || bossKey == "" {
+		return todoSnapshot{}
+	}
+	todoName := serverKey + "-" + bossKey + ".json"
+	listPath := filepath.Join(stateDir, "todo", todoName)
+	donePath := filepath.Join(stateDir, "todo", "done", todoName)
+	var snap todoSnapshot
+	if data, err := os.ReadFile(listPath); err == nil {
+		snap.hasStore = true
+		var f struct {
+			Items []todo.Item `json:"items"`
+		}
+		if json.Unmarshal(data, &f) != nil {
+			snap.unreadable = true
+		} else {
+			snap.list = f.Items
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		snap.hasStore = true
+		snap.unreadable = true
+	}
+	if data, err := os.ReadFile(donePath); err == nil {
+		snap.hasStore = true
+		var items []todo.Item
+		if json.Unmarshal(data, &items) != nil {
+			snap.unreadable = true
+		} else {
+			snap.done = items
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		snap.hasStore = true
+		snap.unreadable = true
+	}
+	return snap
+}
+
+func supersededInList(list []todo.Item, it todo.Item) bool {
+	origCreated := cmp.Or(it.Created, it.Added)
+	return slices.ContainsFunc(list, func(y todo.Item) bool {
+		return y.Text == it.Text && y.Added > it.Added && (y.ID == it.ID || cmp.Or(y.Created, y.Added) == origCreated)
+	})
+}
+
+func (snap todoSnapshot) matchesAnswerNote(n Note) bool {
+	if !snap.hasStore || snap.unreadable {
+		return false
+	}
+	matches := func(it todo.Item) bool {
+		if it.Done == 0 || it.Answer == "" {
+			return false
+		}
+		if n.AnswerRev != "" {
+			return AnswerRev(it) == n.AnswerRev
+		}
+		return noteMatchesItem(n.Text, it)
+	}
+	if slices.ContainsFunc(snap.list, matches) {
+		return true
+	}
+	for _, it := range snap.done {
+		if !matches(it) {
+			continue
+		}
+		if !supersededInList(snap.list, it) {
+			return true
+		}
+	}
+	return false
+}
+
+// pendingAnswerWithdrawn reports whether a pending Answered note n is obsolete according to (socket, boss)'s
+// current todo store (e.g. reopened by an older v0.123.0 binary that only checked the legacy pending filename,
+// or superseded by a newer answer revision). Returns false when no todo store exists or cannot be read.
+func pendingAnswerWithdrawn(stateDir, socket, boss string, n Note, now time.Time) bool {
+	if n.Kind != Answered || socket == "" || boss == "" {
+		return false
+	}
+	snap := readTodoSnapshot(stateDir, config.ServerKey(socket), todo.SessionKey(boss))
+	if !snap.hasStore || snap.unreadable {
+		return false
+	}
+	if n.AnswerRev != "" {
+		if snap.matchesAnswerNote(n) {
+			return false
+		}
+		revAdded, revDone, ok := parseAnswerRev(n.AnswerRev)
+		for _, it := range snap.list {
+			if it.Done == 0 {
+				if _, matched := noteTailForItem(n.Text, it.ID, it.Text); matched {
+					return true
+				}
+			}
+			if ok && it.Added > revAdded {
+				if _, matched := noteTailForItem(n.Text, 0, it.Text); matched {
+					return true
+				}
+			}
+		}
+		for _, it := range snap.done {
+			if ok && it.Added > revAdded {
+				if _, matched := noteTailForItem(n.Text, 0, it.Text); matched {
+					return true
+				}
+			}
+		}
+		if ok && len(snap.done) < 50 && now.Unix()-revDone < int64(todo.KeptFor/time.Second) {
+			return true
+		}
+		return false
+	}
+	if snap.matchesAnswerNote(n) {
+		return false
+	}
+	for _, it := range snap.list {
+		if _, matched := noteTailForItem(n.Text, it.ID, it.Text); matched {
+			return true
+		}
+	}
+	for _, it := range snap.done {
+		if _, matched := noteTailForItem(n.Text, it.ID, it.Text); matched {
+			return true
+		}
+	}
+	return false
+}
 
 func boxFileName(socket, session string) string {
 	return strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_") + ".json"
@@ -105,13 +387,18 @@ func legacyNoteOwned(dir, socket, boss, myBox string, n Note) bool {
 	stateDir := filepath.Dir(dir)
 	switch n.Kind {
 	case Message:
-		return messageOwnedBy(stateDir, socket, boss, stripPendingMark(n.Key))
-	case Answered:
-		hasStore, matched := todoOwnedBy(stateDir, socket, boss, n.Text)
-		if hasStore {
-			return matched
+		msgID := stripPendingMark(n.Key)
+		if !messageOwnedBy(stateDir, socket, boss, msgID) {
+			return false
 		}
-		return !otherLegacyOwnerExists(dir, stateDir, socket, boss)
+		for _, split := range otherLegacySplits(todo.SessionKey(boss), config.ServerKey(socket)) {
+			if messageOwnedByKeys(stateDir, split.serverKey, split.bossKey, msgID) {
+				return false
+			}
+		}
+		return true
+	case Answered:
+		return legacyAnswerOwned(dir, stateDir, socket, boss, n)
 	default:
 		return !otherLegacyOwnerExists(dir, stateDir, socket, boss)
 	}
@@ -131,70 +418,50 @@ func messageOwnedBy(stateDir, socket, boss, msgID string) bool {
 	})
 }
 
-var answerTextRe = regexp.MustCompile(`^#(\d+) "([^"]*)"`)
-
-func todoOwnedBy(stateDir, socket, boss, noteText string) (hasStore, matched bool) {
-	if socket == "" || boss == "" {
-		return false, false
+func messageOwnedByKeys(stateDir, serverKey, bossKey, msgID string) bool {
+	if msgID == "" || serverKey == "" || bossKey == "" {
+		return false
 	}
-	m := answerTextRe.FindStringSubmatch(noteText)
-	if len(m) != 3 {
-		return false, false
-	}
-	id, err := strconv.Atoi(m[1])
+	s := Messages{path: openbot.MessagePath(stateDir, serverKey)}
+	m, err := s.read()
 	if err != nil {
-		return false, false
+		return false
 	}
-	question := m[2]
-	todoName := config.ServerKey(socket) + "-" + todo.SessionKey(boss) + ".json"
-	listPath := filepath.Join(stateDir, "todo", todoName)
-	donePath := filepath.Join(stateDir, "todo", "done", todoName)
-	checkFile := func(path string, wrapped bool) (exists, found bool) {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return false, false
-		}
-		if wrapped {
-			var f struct {
-				Items []todo.Item `json:"items"`
-			}
-			if json.Unmarshal(data, &f) != nil {
-				return true, false
-			}
-			return true, slices.ContainsFunc(f.Items, func(it todo.Item) bool {
-				return it.ID == id && it.Text == question
-			})
-		}
-		var items []todo.Item
-		if json.Unmarshal(data, &items) != nil {
-			return true, false
-		}
-		return true, slices.ContainsFunc(items, func(it todo.Item) bool {
-			return it.ID == id && it.Text == question
-		})
+	return slices.ContainsFunc(m.Messages, func(msg Msg) bool {
+		return msg.ID == msgID && todo.SessionKey(msg.To) == bossKey
+	})
+}
+
+func legacyAnswerOwned(inboxDir, stateDir, socket, boss string, n Note) bool {
+	if socket == "" || boss == "" {
+		return false
 	}
-	e1, m1 := checkFile(listPath, true)
-	e2, m2 := checkFile(donePath, false)
-	return e1 || e2, m1 || m2
+	myBossKey := todo.SessionKey(boss)
+	myServerKey := config.ServerKey(socket)
+	mySnap := readTodoSnapshot(stateDir, myServerKey, myBossKey)
+	if mySnap.unreadable {
+		return false
+	}
+	if mySnap.hasStore {
+		if !mySnap.matchesAnswerNote(n) {
+			return false
+		}
+		for _, split := range otherLegacySplits(myBossKey, myServerKey) {
+			otherSnap := readTodoSnapshot(stateDir, split.serverKey, split.bossKey)
+			if otherSnap.unreadable || otherSnap.matchesAnswerNote(n) {
+				return false
+			}
+		}
+		return true
+	}
+	return !otherLegacyOwnerExists(inboxDir, stateDir, socket, boss)
 }
 
 // otherLegacyOwnerExists reports whether any other (bossKey, serverKey) split of the legacy stem has
 // state files (todo list, messages store, or session inbox) in the shared state directory.
 func otherLegacyOwnerExists(inboxDir, stateDir, socket, boss string) bool {
-	myBossKey := todo.SessionKey(boss)
-	myServerKey := config.ServerKey(socket)
-	stem := myBossKey + "-" + myServerKey
-	for i := 1; i < len(stem)-1; i++ {
-		if stem[i] != '-' {
-			continue
-		}
-		candBoss, candServer := stem[:i], stem[i+1:]
-		if candBoss == myBossKey && candServer == myServerKey {
-			continue
-		}
-		if candBoss == "" || candServer == "" {
-			continue
-		}
+	for _, split := range otherLegacySplits(todo.SessionKey(boss), config.ServerKey(socket)) {
+		candBoss, candServer := split.bossKey, split.serverKey
 		todoName := candServer + "-" + candBoss + ".json"
 		if fileExists(filepath.Join(stateDir, "todo", todoName)) ||
 			fileExists(filepath.Join(stateDir, "todo", "done", todoName)) ||
@@ -363,6 +630,108 @@ func havePending(path string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
+// answerMatcher returns a predicate matching an Answered note for the given reopened todo item.
+// When it carries a concrete AnswerRev (reopen of a ticked item), tagged notes match ONLY by exact AnswerRev
+// and legacy untagged notes match by (ID, Text, Answer) so a delayed reopen never removes a newer replacement answer.
+// When it has no Done/Answer (legacy id+text withdrawal), it falls back to answerPrefix(it.ID, it.Text).
+func answerMatcher(it todo.Item) func(Note) bool {
+	rev := AnswerRev(it)
+	if rev != "" {
+		return func(n Note) bool {
+			if n.Kind != Answered {
+				return false
+			}
+			if n.AnswerRev != "" {
+				return n.AnswerRev == rev
+			}
+			return noteMatchesItem(n.Text, it)
+		}
+	}
+	prefix := answerPrefix(it.ID, it.Text)
+	return func(n Note) bool {
+		return n.Kind == Answered && strings.HasPrefix(n.Text, prefix)
+	}
+}
+
+func newestMatchingAnswer(notes []Note, match func(Note) bool) int {
+	for i, n := range slices.Backward(notes) {
+		if match(n) {
+			return i
+		}
+	}
+	return -1
+}
+
+// withdrawLegacyAnswer removes a matching answer for reopened item it from a legacy unhashed pending file
+// when adoptLegacyPending left it behind (because ReopenWith already reopened the item in the todo store),
+// refusing removal if another colliding (boss, server) split also owns the note.
+// Lock order: legacy -> box.
+func withdrawLegacyAnswer(dir, socket, boss string, it todo.Item, match func(Note) bool) (Note, error) {
+	legacy := legacyPendingIn(dir, socket, boss)
+	if !havePending(legacy) {
+		return Note{}, nil
+	}
+	lock, err := lockPath(legacy)
+	if err != nil {
+		return Note{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readPending(legacy)
+	if err != nil || len(all) == 0 {
+		return Note{}, err
+	}
+	stateDir := filepath.Dir(dir)
+	splits := otherLegacySplits(todo.SessionKey(boss), config.ServerKey(socket))
+	var gone Note
+	idx := -1
+	for i, n := range slices.Backward(all) {
+		if !match(n) {
+			continue
+		}
+		if (n.Socket != "" && n.Socket != socket) || (n.Boss != "" && n.Boss != boss) {
+			continue
+		}
+		if n.Box != "" && !boxMatchesSocket(n.Box, socket, "") {
+			continue
+		}
+		if n.Socket == "" && n.Boss == "" && n.Box == "" {
+			ambiguous := false
+			for _, split := range splits {
+				otherSnap := readTodoSnapshot(stateDir, split.serverKey, split.bossKey)
+				if otherSnap.unreadable || otherSnap.matchesAnswerNote(n) {
+					ambiguous = true
+					break
+				}
+			}
+			if ambiguous {
+				continue
+			}
+		}
+		gone, idx = n, i
+		break
+	}
+	if idx < 0 {
+		return Note{}, nil
+	}
+	left := slices.Delete(all, idx, idx+1)
+	if len(left) == 0 {
+		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return Note{}, err
+		}
+	} else if err := writeJSON(legacy, left); err != nil {
+		return Note{}, err
+	}
+	if gone.Box != "" && boxMatchesSocket(gone.Box, socket, "") {
+		if err := (Box{path: filepath.Join(dir, filepath.Base(gone.Box))}).update(func(s *state) error {
+			s.drop(gone.Key)
+			return nil
+		}); err != nil {
+			return gone, err
+		}
+	}
+	return gone, nil
+}
+
 // WithdrawPending drops the newest answer to item id, text, boss's coordinator hasn't got, if any: from its pending notes
 // and from the inbox it went to.
 func WithdrawPending(socket, boss string, id int, text string) error {
@@ -373,16 +742,24 @@ func WithdrawPending(socket, boss string, id int, text string) error {
 // WithdrawPendingBox is WithdrawPending, also returning the inbox file basename (if any) it cleaned and whether a pending
 // note was found. It always locks the pending file so concurrent answer/settle queue checks serialize against withdrawal.
 func WithdrawPendingBox(socket, boss string, id int, text string) (box string, withdrawn bool, err error) {
+	return WithdrawPendingItem(socket, boss, todo.Item{ID: id, Text: text})
+}
+
+// WithdrawPendingItem is WithdrawPendingBox, matching the exact reopened revision of it when it carries Done and Answer
+// so a delayed reopen never removes a newer replacement answer.
+func WithdrawPendingItem(socket, boss string, it todo.Item) (box string, withdrawn bool, err error) {
 	p, err := pendingPath(socket, boss)
 	if err != nil {
 		return "", false, err
 	}
-	if err := adoptLegacyPending(filepath.Dir(p), socket, boss, ""); err != nil {
+	dir := filepath.Dir(p)
+	if err := adoptLegacyPending(dir, socket, boss, ""); err != nil {
 		return "", false, err
 	}
+	match := answerMatcher(it)
 	var gone Note
 	err = changePending(p, func(all []Note) []Note {
-		i := newestAnswer(all, answerPrefix(id, text))
+		i := newestMatchingAnswer(all, match)
 		if i < 0 {
 			return all
 		}
@@ -392,11 +769,14 @@ func WithdrawPendingBox(socket, boss string, id int, text string) (box string, w
 		if gone.Box == "" || !boxMatchesSocket(gone.Box, socket, "") {
 			return nil
 		}
-		return Box{path: filepath.Join(filepath.Dir(p), filepath.Base(gone.Box))}.update(func(s *state) error {
+		return Box{path: filepath.Join(dir, filepath.Base(gone.Box))}.update(func(s *state) error {
 			s.drop(gone.Key)
 			return nil
 		})
 	})
+	if err == nil && gone.Kind == "" {
+		gone, err = withdrawLegacyAnswer(dir, socket, boss, it, match)
+	}
 	if gone.Kind != "" {
 		withdrawn = true
 		if gone.Box != "" {
@@ -464,14 +844,19 @@ func (b Boss) keepChecked(now time.Time, check func() (bool, error), edit func([
 
 func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]Note) []Note, after func(*state), fromPull, keepOnBoxErr bool, promote func([]string) error) (kept bool, unread, err error) {
 	dir, here := filepath.Split(b.Box.path)
+	stateDir := filepath.Dir(filepath.Clean(dir))
 	var fresh []Note
 	var keys []string
+	var withdrawnKeys []string
 	var curErr error
 	var promoteErr error
 	var needLock bool
 	record := false
 	err = changePendingChecked(b.pendingPath(), check, func(all []Note) []Note {
 		orig := all
+		staleHere := slices.ContainsFunc(orig, func(q Note) bool {
+			return q.Box != "" && q.Box != here && boxMatchesSocket(q.Box, b.socket, here) && boxSessionOlder(here, q.Box, b.socket)
+		})
 		if edit != nil {
 			all = edit(all)
 		}
@@ -482,9 +867,21 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			}
 			return all
 		}
+		withdrawnIdx := make([]bool, len(all))
+		for i, n := range all {
+			if n.SkipSession != "" && b.Box.session != "" && n.SkipSession == b.Box.session {
+				continue
+			}
+			if pendingAnswerWithdrawn(stateDir, b.socket, b.Name, n, now) {
+				withdrawnIdx[i] = true
+			}
+		}
 		if fromPull || edit == nil {
 			var deliveryIDs []string
-			for _, n := range all {
+			for i, n := range all {
+				if withdrawnIdx[i] {
+					continue
+				}
 				if n.DeliveryID != "" && (b.Box.session == "" || n.SkipSession != b.Box.session) {
 					deliveryIDs = append(deliveryIDs, n.DeliveryID)
 				}
@@ -501,9 +898,15 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 		}
 		boxes := map[string]state{here: cur, "": cur}
 		var left []Note
-		for _, n := range all {
+		for i, n := range all {
 			if n.SkipSession != "" && b.Box.session != "" && n.SkipSession == b.Box.session {
 				left = append(left, n)
+				continue
+			}
+			if withdrawnIdx[i] {
+				if n.Key != "" {
+					withdrawnKeys = append(withdrawnKeys, n.Key)
+				}
 				continue
 			}
 			if !sure(n) && n.TransferID == "" {
@@ -511,7 +914,9 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			}
 			trackID := pendingTrackID(n)
 			waits, received := cur.hadNote(n, trackID)
-			if !waits && !received && n.Box != "" && boxMatchesSocket(n.Box, b.socket, here) {
+			otherBox := n.Box != "" && n.Box != here && boxMatchesSocket(n.Box, b.socket, here)
+			otherReceived := false
+			if otherBox {
 				was, ok := boxes[n.Box]
 				if !ok {
 					var err error
@@ -520,9 +925,21 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 					}
 					boxes[n.Box] = was
 				}
-				_, received = was.hadNote(n, trackID)
+				_, otherReceived = was.hadNote(n, trackID)
 			}
-			if received {
+			if received || otherReceived {
+				continue
+			}
+			if staleHere || (otherBox && boxSessionOlder(here, n.Box, b.socket)) {
+				// Never regress a pending record from a newer session instance back to an older session's box,
+				// and never claim brand-new pending notes into a proven-stale session's box.
+				if n.Socket == "" {
+					n.Socket = b.socket
+				}
+				if n.Boss == "" {
+					n.Boss = b.Name
+				}
+				left = append(left, n)
 				continue
 			}
 			if !waits {
@@ -545,16 +962,21 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			return promoteErr
 		}
 		kept = true
-		if curErr != nil || !record {
+		if curErr != nil || (!record && len(withdrawnKeys) == 0) {
 			return curErr
 		}
 		return b.Box.update(func(s *state) error {
-			for _, n := range fresh {
-				s.add(n, now)
+			for _, k := range withdrawnKeys {
+				s.drop(k)
 			}
-			s.Drained = keys
-			if after != nil {
-				after(s)
+			if record {
+				for _, n := range fresh {
+					s.add(n, now)
+				}
+				s.Drained = keys
+				if after != nil {
+					after(s)
+				}
 			}
 			return nil
 		})

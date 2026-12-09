@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -550,6 +551,23 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 	}
 	var unread error
 	if keep {
+		if c != nil && b.Name != "" && b.Box.session != "" {
+			if same, serr := sameSession(c, tmux.SessionTarget(b.Name), b); serr == nil && !same {
+				// b refers to a stale/closed session instance: queue only into pending without touching
+				// b.Box or regressing any existing pending notes' session ownership.
+				n.Socket, n.Boss = b.socket, b.Name
+				err := changePendingChecked(b.pendingPath(), check, func(all []Note) []Note {
+					return append(all, n)
+				}, nil)
+				if err != nil {
+					if errors.Is(err, ErrSuperseded) {
+						return Fate{}, err
+					}
+					return Fate{}, err
+				}
+				return Fate{Queued: true, Waits: keptForNext}, nil
+			}
+		}
 		var kept bool
 		var err error
 		kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
@@ -684,8 +702,14 @@ func (b Box) WithdrawSettled(id int, text string) error {
 // WithdrawAnswer drops the newest Answered note (ordinary or settled) of item id, text still waiting in b
 // (queued, held by a hook, or in flight so it doesn't go again): none waiting is no error.
 func (b Box) WithdrawAnswer(id int, text string) error {
+	return b.WithdrawAnswerItem(todo.Item{ID: id, Text: text})
+}
+
+// WithdrawAnswerItem drops the Answered note matching reopened item it's revision (or id, text, and recorded answer
+// for untagged notes) still waiting in b, never removing a newer replacement answer.
+func (b Box) WithdrawAnswerItem(it todo.Item) error {
 	return b.update(func(s *state) error {
-		s.withdrawAnswer(answerPrefix(id, text))
+		s.withdrawAnswerMatch(answerMatcher(it))
 		return nil
 	})
 }
@@ -698,21 +722,26 @@ func (s *state) withdrawSettled(id int, text string) {
 
 // withdrawAnswer drops the newest Answered note matching prefix still in Notes, Held, or InFlight.
 func (s *state) withdrawAnswer(prefix string) {
-	if i := newestAnswer(s.Notes, prefix); i >= 0 {
+	s.withdrawAnswerMatch(func(n Note) bool { return n.Kind == Answered && strings.HasPrefix(n.Text, prefix) })
+}
+
+// withdrawAnswerMatch drops the newest Answered note matching match still in Notes, Held, or InFlight.
+func (s *state) withdrawAnswerMatch(match func(Note) bool) {
+	if i := newestMatchingAnswer(s.Notes, match); i >= 0 {
 		s.Notes = slices.Delete(s.Notes, i, i+1)
 		return
 	}
 	if s.Held != nil {
-		if i := newestAnswer(s.Held.Notes, prefix); i >= 0 {
+		if i := newestMatchingAnswer(s.Held.Notes, match); i >= 0 {
 			s.Held.Notes = slices.Delete(s.Held.Notes, i, i+1)
 			return
 		}
 	}
 	if s.InFlight != nil {
-		if i := newestAnswer(s.InFlight.Notes, prefix); i >= 0 {
+		if i := newestMatchingAnswer(s.InFlight.Notes, match); i >= 0 {
 			key := s.InFlight.Notes[i].Key
 			s.InFlight.Notes[i].Gone = true
-			s.withdrawFlight(func(n Note) bool { return n.Key == key && n.Kind == Answered && strings.HasPrefix(n.Text, prefix) })
+			s.withdrawFlight(func(n Note) bool { return n.Key == key && match(n) })
 		}
 	}
 }
@@ -736,6 +765,32 @@ func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, t
 // SendOverruledIf is SendOverruled, verifying check (when non-nil) under the pending file lock before writing.
 func (b Boss) SendOverruledIf(c *tmux.Client, clk control.Clock, n Note, id int, text string, check func() (bool, error)) (queued bool, err error) {
 	n.Key = pendingKey(n.Key)
+	if c != nil && b.Name != "" && b.Box.session != "" {
+		if same, serr := sameSession(c, tmux.SessionTarget(b.Name), b); serr == nil && !same {
+			n.Socket, n.Boss = b.socket, b.Name
+			var gone Note
+			p := b.pendingPath()
+			err := changePendingChecked(p, check, func(all []Note) []Note {
+				if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+					gone = all[i]
+					all = slices.Delete(all, i, i+1)
+				}
+				return append(all, n)
+			}, func() error {
+				if gone.Box == "" || !boxMatchesSocket(gone.Box, b.socket, "") {
+					return nil
+				}
+				return Box{path: filepath.Join(filepath.Dir(p), filepath.Base(gone.Box))}.update(func(s *state) error {
+					s.drop(gone.Key)
+					return nil
+				})
+			})
+			if err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	}
 	var settled string
 	_, unread, err := b.keepChecked(clk.Now(), check, func(all []Note) []Note {
 		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
