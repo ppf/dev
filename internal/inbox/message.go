@@ -69,6 +69,7 @@ type Msg struct {
 	FYI       bool   `json:"fyi,omitempty"`
 	Done      bool   `json:"done,omitempty"`
 	UserQuote string `json:"user_quote,omitempty"`
+	HandoffID string `json:"handoff_id,omitempty"`
 }
 
 func (m Msg) DisplayText() string {
@@ -463,7 +464,7 @@ func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) 
 func (msg Msg) note() Note {
 	asks := strings.Contains(inURL.ReplaceAllString(msg.Text, ""), "?")
 	quiet := msg.FYI || msg.ReplyTo != "" && !msg.Done && !asks && interim.MatchString(msg.Text)
-	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet}
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet, HandoffID: msg.HandoffID}
 }
 
 // interim matches an interim answer (a reply keeping its thread open, asking nothing) as the skill words it: "unknown, checking by HH:MM".

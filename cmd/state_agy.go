@@ -38,6 +38,9 @@ func agyState(cmd *cobra.Command, c *tmux.Client, pane string, input []byte, sta
 			fail(err)
 			return nil, "", false
 		}
+		if err := inbox.CountDialog(c, pane, ev.Question, time.Now()); err != nil {
+			fail(err)
+		}
 		return ev.Input, agent.Waiting, true
 	case agent.AgyToolDone:
 		st, err := control.ReadStatus(c, pane)

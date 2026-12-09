@@ -41,6 +41,7 @@ type Pane struct {
 type Boss struct {
 	Pane
 	IsBoss       bool
+	Agent        string // "Claude", "Codex", or "Agy"; empty treated as Claude in unit tests
 	Conversation string // its hook's session id; "" when it records none
 	InputEmpty   bool
 	Context      *int // share of its context window in use, percent; nil when unknown
@@ -60,6 +61,9 @@ func NotBoss(session string) error {
 func Check(b Boss, workers []Pane, force bool) error {
 	if !b.IsBoss {
 		return NotBoss(b.Session)
+	}
+	if b.Agent != "" && b.Agent != "Claude" {
+		return fmt.Errorf("%s runs %s: dev agent clear only supports Claude bosses", b.Session, b.Agent)
 	}
 	if b.Conversation == "" {
 		return fmt.Errorf("%s's hook records no session (Codex or its agent exited): its /clear can't be confirmed", b.Session)

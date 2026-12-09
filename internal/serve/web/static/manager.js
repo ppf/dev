@@ -29,6 +29,8 @@ const ui = {
   hasMore: false,
   sessionID: '',
   pendingAnswer: new Set(),
+  pendingStop: new Set(),
+  policyBusy: false,
   customDrafts: {},
   pendingMsgID: '',
   pendingMsgText: '',
@@ -242,6 +244,7 @@ function renderHeader() {
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
+  renderHandoffs();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
   renderSidebarNav(qs);
@@ -803,6 +806,136 @@ function renderQuestions() {
   }
 }
 
+function renderHandoffs() {
+  const bar = byId('handoffs-bar');
+  if (!bar) return;
+  const lane = byId('scroll-lane');
+  const wasAtBottom = !!lane && !lane.hidden && isNearBottom(lane);
+  const st = ui.managerState;
+  const recent = st?.recent_handoffs || [];
+  const policy = st?.hand_on_policy || null;
+  const show = ui.paired && (recent.length > 0 || policy != null);
+  bar.hidden = !show;
+  bar.replaceChildren();
+  if (!show) {
+    updateScrollBottomBtn();
+    return;
+  }
+
+  const req = !!policy?.require_cards;
+  const headText = req
+    ? `Karty hand-on wymagane${policy?.reason ? ' · ' + policy.reason : ''}`
+    : 'Przekazania bez karty';
+  const toggleBtn = el('button', {
+    type: 'button',
+    class: 'btn small subtle',
+    disabled: ui.policyBusy,
+    onclick: () => setHandOnPolicy(!req),
+  }, req ? 'Włącz tryb selektywny' : 'Wymagaj kart');
+
+  bar.append(el('div', { class: 'handoffs-head' },
+    el('span', { class: 'handoffs-title' + (req ? ' warn' : '') }, headText),
+    toggleBtn
+  ));
+
+  for (const h of recent) {
+    const busy = ui.pendingStop.has(h.id);
+    const meta = [h.source ? `via ${h.source}` : '', formatTime(h.at)].filter(Boolean).join(' · ');
+    const cs = h.cancel_state || '';
+    const isComplete = h.false_start && (cs === '' || cs === 'confirmed' || cs === 'inactive');
+    let action;
+    if (isComplete) {
+      action = el('span', { class: 'tag hot' }, cs === 'inactive' ? 'Zatrzymano (nieaktywne)' : 'Zatrzymano');
+    } else if (h.false_start) {
+      const label = cs === 'unverified' ? 'Niezweryfikowane' : 'Przerwanie nieukończone';
+      action = el('span', { class: 'handoff-actions' },
+        el('span', { class: 'tag wait' }, label),
+        el('button', {
+          type: 'button',
+          class: 'btn small danger',
+          disabled: busy,
+          onclick: () => stopHandoff(h.id),
+        }, busy ? 'Zatrzymywanie…' : 'Ponów zatrzymanie')
+      );
+    } else {
+      action = el('button', {
+        type: 'button',
+        class: 'btn small danger',
+        disabled: busy,
+        onclick: () => stopHandoff(h.id),
+      }, busy ? 'Zatrzymywanie…' : 'Zatrzymaj');
+    }
+    bar.append(el('div', { class: 'handoff-row' + (isComplete ? ' stopped' : '') },
+      el('div', { class: 'handoff-main' },
+        el('span', { class: 'tag' }, `#${h.id}`),
+        el('strong', null, `→ ${h.boss}`),
+        el('span', { class: 'handoff-line' }, h.line),
+        meta && el('span', { class: 'handoff-meta' }, meta)
+      ),
+      action
+    ));
+  }
+  if (wasAtBottom) {
+    lane.scrollTop = lane.scrollHeight;
+  } else if (lane && lane.hidden && ui.followBottom) {
+    ui.pendingScrollBottom = true;
+  }
+  updateScrollBottomBtn();
+}
+
+async function stopHandoff(id) {
+  if (!id || ui.pendingStop.has(id)) return;
+  ui.pendingStop.add(id);
+  setSendBanner('');
+  renderHandoffs();
+  try {
+    const res = await api('POST', '/v1/manager/handoffs/stop', { id });
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to stop handoffs.');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Could not stop #${id} (${res.status}).`);
+      return;
+    }
+    if (res.data?.message) byId('send-status').textContent = res.data.message;
+    await refreshAll(false);
+  } catch {
+    setSendBanner('No reply from your Mac while stopping handoff.');
+  } finally {
+    ui.pendingStop.delete(id);
+    renderHandoffs();
+  }
+}
+
+async function setHandOnPolicy(requireCards) {
+  if (ui.policyBusy) return;
+  ui.policyBusy = true;
+  setSendBanner('');
+  renderHandoffs();
+  try {
+    const res = await api('POST', '/v1/manager/handoffs/policy', { require_cards: !!requireCards });
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to change hand-on policy.');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Could not update card policy (${res.status}).`);
+      return;
+    }
+    await refreshAll(false);
+  } catch {
+    setSendBanner('No reply from your Mac while updating card policy.');
+  } finally {
+    ui.policyBusy = false;
+    renderHandoffs();
+  }
+}
+
 function renderInbox() {
   renderDialogs();
   renderQuestions();
@@ -1131,7 +1264,7 @@ async function sendMessage(ev) {
     ui.pendingMsgID = '';
     ui.pendingMsgText = '';
     input.value = '';
-    byId('send-status').textContent = res.data?.state ? `Delivery: ${res.data.state}` : 'Sent';
+    byId('send-status').textContent = res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent');
     await refreshAll(false);
     scrollToBottomNow();
   } catch {

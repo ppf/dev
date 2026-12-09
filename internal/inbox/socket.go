@@ -90,7 +90,16 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 		// A batch in flight, or nothing due
 		return true, nil
 	}
+	hids := BatchHandoffIDs(bt)
+	if len(hids) > 0 {
+		if curP, pok := readPanePrompts(c, a.Pane); pok {
+			MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
+		}
+	}
 	if err := Send(sock, bt.Message()); err != nil {
+		if len(hids) > 0 {
+			ClearBossActiveHandoff(c, a.Pane)
+		}
 		return false, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, err), b.Box.Unsend())
 	}
 	return true, nil

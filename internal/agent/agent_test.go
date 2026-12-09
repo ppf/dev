@@ -861,3 +861,47 @@ func TestInAgent(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyAndClaudeLastModel(t *testing.T) {
+	dir := t.TempDir()
+	agyPath := filepath.Join(dir, "agy.jsonl")
+	if err := os.WriteFile(agyPath, []byte(strings.Join([]string{
+		`{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"hi"}`,
+		`{"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-3.8-flash-high","content":"one"}`,
+		`{"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","content":"two"}`,
+		`{"source":"MODEL","type":"GENERIC","content":"tool output"}`,
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := AgyLastModel(agyPath); got != "gemini-4-neon-high" {
+		t.Errorf("AgyLastModel = %q, want gemini-4-neon-high", got)
+	}
+	if got := AgyLastModel(filepath.Join(dir, "missing.jsonl")); got != "" {
+		t.Errorf("AgyLastModel(missing) = %q, want empty", got)
+	}
+
+	claudePath := filepath.Join(dir, "claude.jsonl")
+	if err := os.WriteFile(claudePath, []byte(strings.Join([]string{
+		`{"type":"user","message":{"role":"user","content":"hi"}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-opus-4-6","content":[]}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`,
+		`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error"}]}}`,
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ClaudeLastModel(claudePath); got != "claude-sonnet-4-6" {
+		t.Errorf("ClaudeLastModel with trailing <synthetic> = %q, want claude-sonnet-4-6", got)
+	}
+	onlySynthetic := filepath.Join(dir, "claude-synth.jsonl")
+	if err := os.WriteFile(onlySynthetic, []byte(
+		`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := ClaudeLastModel(onlySynthetic); got != "" {
+		t.Errorf("ClaudeLastModel(only <synthetic>) = %q, want empty", got)
+	}
+	if got := ClaudeLastModel(""); got != "" {
+		t.Errorf("ClaudeLastModel(empty) = %q, want empty", got)
+	}
+}
