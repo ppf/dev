@@ -356,6 +356,91 @@ func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 	return err
 }
 
+// OptChannelBoss is the session option of a boss dev channels poll made, its ChannelMark: nobody's, it closes itself
+// when it rests with no manager running (CloseChannelBoss).
+const OptChannelBoss = "@dev_channel_boss"
+
+// ClosedByChannels is the sidebar record's ClosedBy of a boss CloseChannelBoss closed.
+const ClosedByChannels = "dev channels"
+
+// channelMarkFormat is a session's tmux id and creation time, which no other session (a replacing or restored one) has.
+const channelMarkFormat = "#{session_id}-#{session_created}"
+
+// ChannelMark is OptChannelBoss's value for session as it is now.
+func ChannelMark(c *tmux.Client, session string) (string, error) {
+	out, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(session), channelMarkFormat)
+	return strings.TrimSpace(out), err
+}
+
+// ChannelOwned reports a session the channel's still: its mark (OptChannelBoss) is its own (id, created: session_id,
+// session_created), no session started or adopted it (startedBy: @dev_started_by), and no client is or ever was
+// attached (attached, lastAttached: session_attached, session_last_attached).
+func ChannelOwned(mark, id, created, startedBy, attached, lastAttached string) bool {
+	return mark != "" && mark == id+"-"+created && startedBy == "" && attached == "0" && (lastAttached == "" || lastAttached == "0")
+}
+
+// channelOwnedIf is ChannelOwned as a tmux condition on the session of the pane it runs at, for mark, the pane at rest
+// since since (@agent_since).
+func channelOwnedIf(mark, since string) string {
+	all := []string{
+		"#{==:" + channelMarkFormat + "," + mark + "}",
+		"#{==:#{" + OptChannelBoss + "}," + mark + "}",
+		"#{==:#{@dev_started_by},}",
+		"#{==:#{session_attached},0}",
+		"#{||:#{==:#{session_last_attached},},#{==:#{session_last_attached},0}}",
+		"#{==:#{@agent_since}," + since + "}",
+	}
+	cond := all[len(all)-1]
+	for _, c := range slices.Backward(all[:len(all)-1]) {
+		cond = "#{&&:" + c + "," + cond + "}"
+	}
+	return cond
+}
+
+// CloseChannelBoss closes boss a, which dev channels poll made and no session started or adopted since, at rest since
+// since (@agent_since), as CloseBoss does, free (nil: none) checked with it before and after the canary wait. The kill
+// itself is one tmux command that kills only while a is still that session, the channel's (ChannelOwned), in the same
+// rest: nothing attaches in between.
+func CloseChannelBoss(c *tmux.Client, a Agent, since string, free func() error) error {
+	if a.StartedBy != "" {
+		return fmt.Errorf("%s was started or adopted by %q: not a channel's boss to close", a.Session, a.StartedBy)
+	}
+	v, err := tmux.Display[struct {
+		Mark         string `tmux:"@dev_channel_boss"`
+		ID           string `tmux:"session_id"`
+		Created      string `tmux:"session_created"`
+		StartedBy    string `tmux:"@dev_started_by"`
+		Attached     string `tmux:"session_attached"`
+		LastAttached string `tmux:"session_last_attached"`
+	}](c, a.Pane)
+	if err != nil {
+		return err
+	}
+	if !ChannelOwned(v.Mark, v.ID, v.Created, v.StartedBy, v.Attached, v.LastAttached) {
+		return fmt.Errorf("%s is no channel's boss now: not closed", a.Session)
+	}
+	closable := func() error {
+		if free != nil {
+			if err := free(); err != nil {
+				return err
+			}
+		}
+		return bossClosable(c, a)
+	}
+	if err := closable(); err != nil {
+		return err
+	}
+	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
+		return err
+	}
+	if err := closable(); err != nil {
+		return err
+	}
+	_, err = sidebar.CloseUnasked(c, a.Session, sidebar.Ended{ClosedBy: ClosedByChannels,
+		Guard: &sidebar.Guard{Pane: a.Pane, If: channelOwnedIf(v.Mark, since), Session: v.ID}})
+	return err
+}
+
 // bossClosable refuses a working, deciding or hookless boss a, one whose input box isn't surely empty (boxEmpty), or
 // one with a session it started left.
 func bossClosable(c *tmux.Client, a Agent) error {

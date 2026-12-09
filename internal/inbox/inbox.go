@@ -60,12 +60,14 @@ const (
 	ClearIt = "may be cleared"
 	// CloseIt is to the manager: a boss of its rested long enough, with no workers and no open asks, to be closed (bossclear.Offer)
 	CloseIt = "may be closed"
+	// Channel is new messages in one of the project's channels (dev channels poll): the channel's name and its IDs' file
+	Channel = "channel"
 )
 
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
 func workerless(kind string) bool {
 	switch kind {
-	case Message, Answered, Start, ToDo, UserOn, User:
+	case Message, Answered, Start, ToDo, UserOn, User, Channel:
 		return true
 	}
 	return false
@@ -85,7 +87,7 @@ func up(kind string) bool {
 // wrong, a decision or question a worker waits on, and the user's own answers and moves. Other notes wait collectWindow for more (due).
 func urgent(kind string) bool {
 	switch kind {
-	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User:
+	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel:
 		return true
 	}
 	return false
@@ -580,6 +582,9 @@ func (bt Batch) String() string {
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == ToDo }) {
 		b.WriteString("\n" + toDoHint)
+	}
+	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Channel }) {
+		b.WriteString("\n" + channelHint)
 	}
 	return b.String()
 }

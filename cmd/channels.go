@@ -128,7 +128,7 @@ only the user may approve (enable) or withdraw (disable) a channel.
 						item.WarnedStatus = cs.WarnedStatus
 						item.Warning = channelWarningText(cs, now)
 						item.DailyCount = cs.DailyUsed(now)
-						item.QueuedCount = len(cs.QueuedIDs)
+						item.QueuedCount = cs.QueuedCount()
 					}
 					items = append(items, item)
 				}
@@ -183,6 +183,9 @@ only the user may approve (enable) or withdraw (disable) a channel.
 		newChannelsApproveCmd(),
 		newChannelsWithdrawCmd(),
 		newChannelsRecoverCmd(),
+		newChannelsPollCmd(),
+		newChannelsInstallCmd(),
+		newChannelsUninstallCmd(),
 	)
 	return cmd
 }
@@ -278,7 +281,7 @@ Agents may run this command.
 					item.WarnedStatus = cs.WarnedStatus
 					item.Warning = channelWarningText(cs, now)
 					item.DailyCount = cs.DailyUsed(now)
-					item.QueuedCount = len(cs.QueuedIDs)
+					item.QueuedCount = cs.QueuedCount()
 				}
 				return writeJSON(cmd.OutOrStdout(), item)
 			}
@@ -317,7 +320,7 @@ func printChannelDetail(out io.Writer, e channels.Entry, cs *channels.ChannelSta
 		if w := channelWarningText(cs, now); w != "" {
 			fmt.Fprintf(out, "Warning: %s\n", sanitizeTerminal(w))
 		}
-		fmt.Fprintf(out, "Daily deliveries: %d/%d (queued: %d)\n", cs.DailyUsed(now), channels.DailyLimit, len(cs.QueuedIDs))
+		fmt.Fprintf(out, "Daily deliveries: %d/%d (queued: %d)\n", cs.DailyUsed(now), channels.DailyLimit, cs.QueuedCount())
 	}
 
 	fmt.Fprintln(out)

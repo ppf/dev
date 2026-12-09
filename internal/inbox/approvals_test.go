@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -318,5 +319,107 @@ func TestRevokeExactApproval(t *testing.T) {
 	}
 	if _, err := s.ClaimApproval(other.ID, "boss-a", "Cache the CI", now); err != nil {
 		t.Errorf("❌ another card with the same number and brief lost its approval: %v", err)
+	}
+}
+
+// An interrupted DeliverOnce whose PlaceIf fell back to boss-wide pending on a stale session must still be reported
+// Taken=true (and promoted to delivered) so channel settlement never drops the batch or deletes its payload.
+func TestTakenFallsThroughToPendingAfterStaleSessionReservation(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const sock, boss = "/tmp/tmux-stale-res/default", "boss-a"
+	const deliveryID = "channel vitay/orlen-mail batch-1"
+
+	// Create the old session's inbox (without deliveryID) and write a leftover "pending" reservation targeting it.
+	if _, err := Open(sock, "$1-100"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := deliveriesPath(sock, boss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSON(p, []deliveryRecord{{ID: deliveryID, State: deliveryPending, TargetSession: "$1-100"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate PlaceIf falling back to boss-wide pending queue for a stale recipient.
+	if err := AddPendingNote(sock, boss, Note{Kind: Channel, Key: "channel /tmp/b1.json", DeliveryID: deliveryID, Text: "vitay/orlen-mail: 1 new message(s)"}); err != nil {
+		t.Fatal(err)
+	}
+
+	taken, err := Taken(sock, boss, deliveryID)
+	if err != nil || !taken {
+		t.Fatalf("Taken = (%v, %v); want (true, nil)", taken, err)
+	}
+	// Verify the ledger was promoted to delivered so even after pending is cleared, Taken still returns true.
+	all, err := readDeliveries(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].ID != deliveryID || all[0].State != deliveryDelivered {
+		t.Fatalf("ledger after Taken = %+v; want delivered", all)
+	}
+
+	// Negative case: leftover pending reservation proven absent from both old inbox and boss-wide pending -> false + removed.
+	const absentID = "channel vitay/orlen-mail batch-absent"
+	if err := writeJSON(p, append(all, deliveryRecord{ID: absentID, State: deliveryPending, TargetSession: "$1-100"})); err != nil {
+		t.Fatal(err)
+	}
+	taken, err = Taken(sock, boss, absentID)
+	if err != nil || taken {
+		t.Fatalf("absent Taken = (%v, %v); want (false, nil)", taken, err)
+	}
+	all, err = readDeliveries(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0].ID != deliveryID {
+		t.Fatalf("ledger after absent Taken = %+v; want only %s", all, deliveryID)
+	}
+}
+
+// Channel delivery records survive ledger trimming past maxBossDeliveries non-channel entries, while non-channel
+// entries remain bounded to maxBossDeliveries.
+func TestDeliveriesLedgerKeepsChannelRecordsAcrossTrim(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const sock, boss = "/tmp/tmux-trim/default", "boss-a"
+	const chID = "channel vitay/orlen-mail batch-keep"
+
+	p, err := deliveriesPath(sock, boss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	records := make([]deliveryRecord, 0, maxBossDeliveries+10)
+	records = append(records, deliveryRecord{ID: chID, State: deliveryDelivered})
+	for i := range maxBossDeliveries + 5 {
+		records = append(records, deliveryRecord{ID: fmt.Sprintf("msg-%d", i), State: deliveryDelivered})
+	}
+	if err := markDeliveriesDoneLocked(p, records, []string{"msg-final"}); err != nil {
+		t.Fatal(err)
+	}
+
+	taken, err := Taken(sock, boss, chID)
+	if err != nil || !taken {
+		t.Fatalf("channel Taken after trim = (%v, %v); want (true, nil)", taken, err)
+	}
+	all, err := readDeliveries(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonCh := 0
+	for _, r := range all {
+		if !strings.HasPrefix(r.ID, channelDeliveryPrefix) {
+			nonCh++
+		}
+	}
+	if nonCh != maxBossDeliveries {
+		t.Fatalf("non-channel records = %d, want %d", nonCh, maxBossDeliveries)
+	}
+	if takenOld, err := Taken(sock, boss, "msg-0"); err != nil || takenOld {
+		t.Fatalf("evicted non-channel msg-0 Taken = (%v, %v); want (false, nil)", takenOld, err)
 	}
 }

@@ -39,7 +39,15 @@ type Ended struct {
 	// ClosedBy is the coordinator that closed it as a boss (dev agent close), by name, on the tmux server at Socket
 	ClosedBy string `json:"closed_by,omitempty"`
 	Socket   string `json:"socket,omitempty"`
-	log      bool   // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
+	// Guard, when set, makes the kill conditional (CloseUnasked)
+	Guard *Guard `json:"-"`
+	log   bool   // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
+}
+
+// Guard kills session Session (its tmux id) only while If, a tmux format condition evaluated at Pane, holds, both in
+// one tmux command: nothing changes the session between the check and the kill.
+type Guard struct {
+	Pane, If, Session string
 }
 
 // BossEnding, when set, writes a boss's last-session file before the kill closing it, returning undo for a kill that

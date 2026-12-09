@@ -1362,3 +1362,114 @@ func TestWithdrawAnswerItemDropsOpenBotWhilePreservingTaggedReplacement(t *testi
 		t.Fatalf("remaining note = %+v, want tagged replacement %+v", s.Notes[0], repl)
 	}
 }
+
+// A channel note is kept as a message is: a broken inbox keeps it for the boss's next session, which gets it once.
+func TestPlaceChannelNoteIsKept(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	r.must(os.MkdirAll(filepath.Dir(r.boss.Box.path), 0o700))
+	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
+	n := Note{Kind: Channel, Key: "channel /s/1.json", Text: "vitay/orlen-mail: 1 new message(s), IDs in /s/1.json"}
+	if f, err := r.boss.Place(r.c, control.RealClock, n); !f.Queued || err == nil {
+		t.Fatalf("channel note: %+v, %v; want kept despite the broken inbox", f, err)
+	}
+	r.restart()
+	r.must(r.boss.pull(r.now))
+	s := r.state()
+	if len(s.Notes) != 1 || s.Notes[0].Kind != Channel {
+		t.Fatalf("next session: %+v", s.Notes)
+	}
+	got := Batch{Notes: s.Notes}.String()
+	if !strings.Contains(got, "- channel vitay/orlen-mail: 1 new message(s)") || !strings.Contains(got, channelHint) {
+		t.Errorf("batch: %q", got)
+	}
+}
+
+// A channel batch is taken once whatever the tries (a crash after the inbox took it, a restart), stays pending until
+// its boss got it, and isn't reported kept when the inbox can't be read: its sender tries the same batch again.
+func TestChannelDeliveryOnce(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	id := "channel vitay/orlen-mail 1-ab"
+	n := Note{Kind: Channel, Key: "channel /s/1-ab.json", DeliveryID: id, Text: "vitay/orlen-mail: 1 new message(s), IDs in /s/1-ab.json"}
+	sends := 0
+	deliver := func() (Fate, bool, error) {
+		return DeliverOnce(r.boss.socket, r.boss.Name, r.boss.Box.Session(), id, func() (Fate, error) {
+			sends++
+			return r.boss.PlaceIf(r.c, control.RealClock, n, nil)
+		})
+	}
+	// The fake tmux has no screen to flush the note to: queued all the same
+	if f, already, err := deliver(); !f.Queued || already {
+		t.Fatalf("first: %+v %v %v", f, already, err)
+	}
+	if f, already, err := deliver(); !f.Queued || !already || err != nil || sends != 1 {
+		t.Fatalf("retry: %+v %v %v, %d sends", f, already, err, sends)
+	}
+	if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); !waits || err != nil {
+		t.Fatalf("before the boss got it: pending %v, %v", waits, err)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, id); !took || err != nil {
+		t.Fatalf("taken: %v, %v", took, err)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, "channel vitay/orlen-mail never"); took || err != nil {
+		t.Fatalf("never sent: taken %v, %v", took, err)
+	}
+	if out := r.hook("Stop"); strings.Count(out, "1 new message(s)") != 1 {
+		t.Fatalf("given: %s", out)
+	}
+	r.must(HookPrinted(r.c, "%1"))
+	_ = r.hook("Stop")
+	if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); waits || err != nil {
+		t.Fatalf("after the boss got it: pending %v, %v", waits, err)
+	}
+	r.restart()
+	if _, already, err := deliver(); !already || err != nil || sends != 1 || len(r.state().Notes) != 0 {
+		t.Fatalf("next session: already %v, %v, %d sends, notes %+v", already, err, sends, r.state().Notes)
+	}
+
+	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
+	n.DeliveryID = "channel vitay/orlen-mail 2-cd"
+	if f, err := r.boss.PlaceIf(r.c, control.RealClock, n, nil); f.Queued || err == nil {
+		t.Fatalf("broken inbox: %+v, %v; want not queued", f, err)
+	}
+}
+
+// A reservation an interrupted DeliverOnce left is settled by Taken: taken when its target's inbox has the note
+// (then recorded delivered), not taken and removed when it hasn't.
+func TestTakenSettlesReservation(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	in, out := "channel vitay/orlen-mail in", "channel vitay/orlen-mail out"
+	if _, err := r.boss.Box.Add(Note{Kind: Channel, Key: "channel /s/in.json", DeliveryID: in, Text: "in"}, r.now); err != nil {
+		t.Fatal(err)
+	}
+	p, err := deliveriesPath(r.boss.socket, r.boss.Name)
+	r.must(err)
+	target := r.boss.Box.Session()
+	r.must(writeJSON(p, []deliveryRecord{{ID: in, State: deliveryPending, TargetSession: target}, {ID: out, State: deliveryPending, TargetSession: target}}))
+	if took, err := Taken(r.boss.socket, r.boss.Name, in); !took || err != nil {
+		t.Fatalf("in its inbox: taken %v, %v", took, err)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, out); took || err != nil {
+		t.Fatalf("not in its inbox: taken %v, %v", took, err)
+	}
+	all, err := readDeliveries(p)
+	r.must(err)
+	if want := []deliveryRecord{{ID: in, State: deliveryDelivered, TargetSession: target}}; !slices.Equal(all, want) {
+		t.Fatalf("ledger = %+v, want %+v", all, want)
+	}
+}
+
+// A channel withdrawn by the time its note is queued: DeliverOnce's PlaceIf check refuses it, nothing kept, no record.
+func TestChannelNoteRefusedAtEnqueue(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	id := "channel vitay/orlen-mail 1-ab"
+	n := Note{Kind: Channel, Key: "channel /s/1-ab.json", DeliveryID: id, Text: "vitay/orlen-mail: 1 new message(s)"}
+	f, _, err := DeliverOnce(r.boss.socket, r.boss.Name, r.boss.Box.Session(), id, func() (Fate, error) {
+		return r.boss.PlaceIf(r.c, control.RealClock, n, func() (bool, error) { return false, nil })
+	})
+	if f.Queued || !errors.Is(err, ErrSuperseded) || len(r.state().Notes) != 0 {
+		t.Fatalf("withdrawn: %+v, %v, notes %+v", f, err, r.state().Notes)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, id); took || err != nil {
+		t.Fatalf("withdrawn: taken %v, %v", took, err)
+	}
+}

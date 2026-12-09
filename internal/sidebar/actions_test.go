@@ -376,6 +376,17 @@ func TestActionKillNowFails(t *testing.T) {
 	}
 }
 
+// A guarded kill its guard refused (if-shell ran, killed nothing) is no close, also of the last session: no record.
+func TestActionKillNowGuardRefused(t *testing.T) {
+	for _, others := range [][]string{nil, {"a"}} {
+		w := &actWorld{sessions: append(slices.Clone(others), "b")}
+		killed, record, err := killNow(tmux.NewFake(w.run), "/dev/tty1", "a", "b", Ended{Guard: &Guard{Pane: "%1", If: "0", Session: "$1"}})
+		if killed || record != "" || err != nil || !slices.Contains(w.sessions, "b") {
+			t.Errorf("others %v: killNow = %t, %q, %v; sessions %v", others, killed, record, err, w.sessions)
+		}
+	}
+}
+
 // A worker's close is logged right before the kill, which may end this process; one that stops earlier isn't.
 func TestActionKillNowLogs(t *testing.T) {
 	for _, failCmd := range []string{"", "set-option"} {
@@ -439,7 +450,7 @@ func TestActionKillSession(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := killSession(c, tt.sessions[len(tt.sessions)-1], order); err != nil {
+			if err := killSession(c, tt.sessions[len(tt.sessions)-1], order, nil); err != nil {
 				t.Fatal(err)
 			}
 			want := append([]string{"list-sessions -F …"}, tt.want...)

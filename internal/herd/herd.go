@@ -400,19 +400,26 @@ func openBoss(c *tmux.Client, session, project, dir, kind string, start, fresh a
 		}
 		return withSidebar(c, session, sidebar.Origin{})
 	}
-	claude, err := create(c, session, project, dir, kind, fresh)
+	claude, _, err := create(c, session, project, dir, kind, fresh)
 	if err != nil {
 		return err
 	}
 	return withSidebar(c, session, sidebar.Origin{Session: session, Pane: claude})
 }
 
-// OpenBackground makes project's boss session without attaching or switching any client, and returns its name.
+// SessionIdentity is the immutable identity of a tmux session captured at creation time.
+type SessionIdentity struct {
+	ID      string // #{session_id}, e.g. "$1"
+	Created string // #{session_created}, unix seconds
+}
+
+// OpenBackground makes project's boss session without attaching or switching any client, and returns its name
+// and (when created is true) the immutable session identity captured at creation time.
 // An existing boss is only checked against kind and start; created reports a new one.
-func OpenBackground(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start) (session string, created bool, err error) {
+func OpenBackground(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start) (session string, created bool, ident SessionIdentity, err error) {
 	session = SessionName(project)
-	created, err = openDetached(c, session, project, dir, kind, start, bossStart(kind, bossEffort, start))
-	return session, created, err
+	created, ident, err = openDetached(c, session, project, dir, kind, start, bossStart(kind, bossEffort, start))
+	return session, created, ident, err
 }
 
 // OpenManagerBackground is OpenBackground for the Manager, as OpenManager makes it.
@@ -421,16 +428,17 @@ func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) 
 	if kind != agent.Agy {
 		fresh = managerStart(start)
 	}
-	return openDetached(c, Manager, Manager, dir, kind, start, fresh)
+	created, _, err = openDetached(c, Manager, Manager, dir, kind, start, fresh)
+	return created, err
 }
 
 // openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.
-func openDetached(c *tmux.Client, session, project, dir, kind string, start, fresh agent.Start) (created bool, err error) {
+func openDetached(c *tmux.Client, session, project, dir, kind string, start, fresh agent.Start) (created bool, ident SessionIdentity, err error) {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
-		_, err = create(c, session, project, dir, kind, fresh)
-		return err == nil, err
+		_, ident, err = create(c, session, project, dir, kind, fresh)
+		return err == nil, ident, err
 	}
-	return false, checkExisting(c, session, kind, start)
+	return false, SessionIdentity{}, checkExisting(c, session, kind, start)
 }
 
 // Check is Open's refusal of an existing session, without opening it: one that isn't a boss, or another kind or start.
@@ -479,16 +487,16 @@ func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
 	return ensureErr
 }
 
-// create builds the boss layout and returns the coordinator's pane, kind and start recorded on the session.
-func create(c *tmux.Client, session, project, dir, kind string, start agent.Start) (string, error) {
+// create builds the boss layout and returns the coordinator's pane and the created session's immutable identity.
+func create(c *tmux.Client, session, project, dir, kind string, start agent.Start) (string, SessionIdentity, error) {
 	// A relative project path is the caller's, not the server's (started from home) or the pane's
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", SessionIdentity{}, err
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return "", err
+		return "", SessionIdentity{}, err
 	}
 	args := start.Args(false)
 	if kind == agent.Codex {
@@ -496,13 +504,13 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 	}
 	coordinator, err := coordinatorCmd(c, session, dir, kind, nil, args...)
 	if err != nil {
-		return "", err
+		return "", SessionIdentity{}, err
 	}
 	var agyPrompt string
 	if kind == agent.Agy {
 		agyPrompt, err = writePrompt(session, kind)
 		if err != nil {
-			return "", err
+			return "", SessionIdentity{}, err
 		}
 	}
 	width, height := open.ClientSize(c)
@@ -516,9 +524,14 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 		return strings.TrimSpace(res)
 	}
 	// From home: with no server yet, this starts it
-	claude, err := c.RunFromHome(append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
-		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}"}, coordinator...)...)
-	claude = strings.TrimSpace(claude)
+	out, err := c.RunFromHome(append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
+		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}\t#{session_id}\t#{session_created}"}, coordinator...)...)
+	parts := strings.Split(strings.TrimSpace(out), "\t")
+	claude := parts[0]
+	var ident SessionIdentity
+	if len(parts) >= 3 {
+		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
+	}
 	if err == nil {
 		err = sidebar.MarkBossStart(c, session)
 	}
@@ -538,7 +551,7 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 		err = bind(c, target, exe, claude, previews)
 	}
 	run("select-pane", "-t", claude)
-	return claude, err
+	return claude, ident, err
 }
 
 // tmuxQuote double-quotes s as one argument in a tmux command string, for run-shell, which expands formats.

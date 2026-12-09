@@ -62,6 +62,11 @@ type offerRow struct {
 	Checked         string `tmux:"@dev_clear_checked"`    // OptChecked
 	Created         string `tmux:"session_created"`
 	Conversation    string `tmux:"@agent_session"`
+	ChannelBoss     string `tmux:"@dev_channel_boss"` // control.OptChannelBoss
+	StartedBy       string `tmux:"@dev_started_by"`
+	SessionID       string `tmux:"session_id"`
+	Attached        string `tmux:"session_attached"`
+	LastAttached    string `tmux:"session_last_attached"`
 }
 
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
@@ -143,7 +148,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 			return err
 		}
 		if !ok {
-			return checked()
+			return errors.Join(channelBoss(c, clk, r, st, idle), checked())
 		}
 	}
 	if held, err := inbox.ClearHeld(c, r.Pane); held || err != nil {
@@ -233,12 +238,125 @@ func restsEmpty(c *tmux.Client, a control.Agent, b Boss) (bool, error) {
 // its list, no question its last turn ended on left unanswered, no inbox note waiting for it, no fresh open thread it
 // started.
 func closeFree(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (bool, error) {
-	why, err := closeBlock(c, a, m, now)
+	why, err := closeBlock(c, a, &m, now)
 	return why == "", err
 }
 
-// closeBlock is what boss a's close would lose (closeFree), "" for nothing.
-func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (string, error) {
+// channelBoss is offer's end for boss r with no live manager over it, at rest (st) for idle. A boss dev channels poll
+// made (control.OptChannelBoss) that no session started or adopted since is the user's once a client attached to it,
+// ever, else made the manager's while the manager runs, for its close offer; with no manager it closes once it rested
+// IdleLimit, idle, and its close loses nothing (channelBlock).
+func channelBoss(c *tmux.Client, clk control.Clock, r offerRow, st string, idle time.Duration) error {
+	if r.ChannelBoss == "" || r.StartedBy != "" {
+		return nil
+	}
+	target := tmux.SessionTarget(r.Session)
+	// The user took it over, if only for a while, or the mark is another session's (a restored one): theirs to close
+	if !control.ChannelOwned(r.ChannelBoss, r.SessionID, r.Created, r.StartedBy, r.Attached, r.LastAttached) {
+		_, err := c.Run("set-option", "-u", "-t", target, control.OptChannelBoss)
+		return err
+	}
+	live, err := ManagerLive(c)
+	if err != nil {
+		return err
+	}
+	if live {
+		_, err := c.Run("set-option", "-t", target, "@dev_started_by", sidebar.Manager)
+		return err
+	}
+	if idle < IdleLimit || st != agent.Idle || cmp.Or(r.Transcript, r.CodexTranscript) == "" {
+		return nil
+	}
+	a, err := control.Resolve(c, r.Session)
+	if err != nil {
+		return err
+	}
+	// Again after the canary wait: the user may attach, the boss work or the manager start meanwhile
+	free := func() error {
+		v, err := tmux.Display[struct {
+			ChannelBoss  string `tmux:"@dev_channel_boss"`
+			StartedBy    string `tmux:"@dev_started_by"`
+			SessionID    string `tmux:"session_id"`
+			Created      string `tmux:"session_created"`
+			Attached     string `tmux:"session_attached"`
+			LastAttached string `tmux:"session_last_attached"`
+			Since        string `tmux:"@agent_since"`
+		}](c, a.Pane)
+		if err != nil {
+			return err
+		}
+		if !control.ChannelOwned(v.ChannelBoss, v.SessionID, v.Created, v.StartedBy, v.Attached, v.LastAttached) {
+			return fmt.Errorf("%s not closed: taken over since", a.Session)
+		}
+		if v.Since != r.Since {
+			return fmt.Errorf("%s not closed: no longer at the same rest", a.Session)
+		}
+		if live, err := ManagerLive(c); live || err != nil {
+			return cmp.Or(err, fmt.Errorf("%s not closed: the manager runs", a.Session))
+		}
+		why, err := channelBlock(c, a, clk.Now())
+		if err == nil && why != "" {
+			err = fmt.Errorf("%s not closed: %s", a.Session, why)
+		}
+		return err
+	}
+	why, err := channelBlock(c, a, clk.Now())
+	if why != "" || err != nil {
+		return err
+	}
+	b, workers, err := Read(c, a, clk.Now())
+	if err != nil || len(workers) > 0 {
+		return err
+	}
+	if empty, err := restsEmpty(c, a, b); !empty || err != nil {
+		return err
+	}
+	return control.CloseChannelBoss(c, a, r.Since, free)
+}
+
+// ManagerLive reports the manager's coordinator running in a live pane.
+func ManagerLive(c *tmux.Client) (bool, error) {
+	// Any exit status is no such session or no server
+	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(sidebar.Manager)); err != nil {
+		return false, nil
+	}
+	a, err := control.Resolve(c, sidebar.Manager)
+	if control.NoAgent(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	dead, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_dead}")
+	return err == nil && strings.TrimSpace(dead) != "1", err
+}
+
+// channelBlock is what closing boss a with no manager would lose, "" for nothing: what closeBlock checks but the
+// manager's view of its last question (it must be idle instead), a planned wait or a resume ahead.
+func channelBlock(c *tmux.Client, a control.Agent, now time.Time) (string, error) {
+	why, err := closeBlock(c, a, nil, now)
+	if why != "" || err != nil {
+		return why, err
+	}
+	v, err := tmux.Display[struct {
+		Until  string `tmux:"@dev_wait_until"`  // wait.OptUntil
+		Reason string `tmux:"@dev_wait_reason"` // wait.OptReason
+	}](c, a.Pane)
+	if err != nil {
+		return "", err
+	}
+	if w := wait.FromOptions(v.Until, v.Reason); w.Held() {
+		return "it has a planned wait (" + w.Text(now) + ")", nil
+	}
+	if ahead, err := inbox.ResumeAhead(c, a.Pane, now); ahead || err != nil {
+		return "it has a resume ahead (rate limit or model outage)", err
+	}
+	return "", nil
+}
+
+// closeBlock is what boss a's close would lose (closeFree), "" for nothing; with no manager m (nil), the question its
+// last turn ended on isn't asked.
+func closeBlock(c *tmux.Client, a control.Agent, m *inbox.Boss, now time.Time) (string, error) {
 	owned, err := startedBy(c, a)
 	if err != nil {
 		return "", err
@@ -253,12 +371,14 @@ func closeBlock(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (s
 	if asks {
 		return "an open ask is on its list", nil
 	}
-	asking, err := m.Box.Unanswered(a.Session)
-	if err != nil {
-		return "", err
-	}
-	if asking {
-		return "the question its last turn ended on is unanswered", nil
+	if m != nil {
+		asking, err := m.Box.Unanswered(a.Session)
+		if err != nil {
+			return "", err
+		}
+		if asking {
+			return "the question its last turn ended on is unanswered", nil
+		}
 	}
 	open, err := inbox.OpenThreads(c, a.Session, now)
 	if err != nil {
@@ -324,7 +444,7 @@ func CheckFree(c *tmux.Client, a control.Agent, offered string, now time.Time) e
 	if !ok {
 		return fmt.Errorf("%s has no live manager over it: --if-free is for the manager's close offer", a.Session)
 	}
-	why, err := closeBlock(c, a, m, now)
+	why, err := closeBlock(c, a, &m, now)
 	if err != nil {
 		return err
 	}
