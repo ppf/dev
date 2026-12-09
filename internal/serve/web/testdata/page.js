@@ -647,7 +647,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   // card was a worker's, a desktop app list's too; past a day none
   const evil = '<img src=x onerror=alert(1)>' + 'x'.repeat(12);
   const botClosed = { id: 214, text: 'Old task', on: 'dev-x', assignee: { kind: 'worker', name: 'dev-x' }, done_at: at, done_by: 'bot:' + evil,
-    result: 'stale: merged in #438', closed_by: { kind: 'bot', name: evil } };
+    result: 'stale: merged in #438', closed_by: { kind: 'bot', name: evil }, reopenable: true };
   const card214 = run("doneRow({ list: { boss: 'boss-a', items: [] }, it: " + JSON.stringify(botClosed) + ' })');
   const badge214 = cls(/^tag origin$/)([card214]);
   check('Done card: a bot\'s close badged as text, its reason on a line of its own', /has-dec/.test(card214.className) && badge214.length === 1
@@ -664,7 +664,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('Reopen of a bot\'s close calls reopen: ' + JSON.stringify(posts), posts.length === 1 && posts[0][0] === '/v1/reopen'
     && posts[0][1] === JSON.stringify({ boss: 'local_1', id: 214, text: 'Old task' }));
-  s = await sheetOf([{ boss: 'boss-a', items: [], finished: [{ ...botClosed, done_at: at - 86400 }] }], "item('boss-a', 214, " + (at - 86400) + ')');
+  s = await sheetOf([{ boss: 'boss-a', items: [], finished: [{ ...botClosed, done_at: at - 86400, reopenable: false }] }], "item('boss-a', 214, " + (at - 86400) + ')');
   check('Done: a bot\'s close past a day: no Reopen', !reopenBtns(s).length);
   const old = { ...settled, done_at: at - 86400 };
   s = await sheetOf([{ boss: 'boss-a', items: [], finished: [old] }], "item('boss-a', 34, " + (at - 86400) + ')');

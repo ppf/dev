@@ -786,6 +786,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 					it.Context = scrubAll(it.Context)
 				}
 				it.Decided = scrubWhy(it.Decided, scrub)
+				it.Reopenable = it.Done && todo.Reopenable(lists[i].Boss, it.Assignee, it.ClosedBy, it.DoneAt, now())
 				if it.HandOn != nil {
 					h := *it.HandOn
 					h.Brief = scrub(h.Brief)
@@ -800,6 +801,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 					f.Context = scrubAll(f.Context)
 				}
 				f.Decided = scrubWhy(f.Decided, scrub)
+				f.Reopenable = todo.Reopenable(lists[i].Boss, f.Assignee, f.ClosedBy, f.DoneAt, now())
 			}
 		}
 		return json.Marshal(lists)

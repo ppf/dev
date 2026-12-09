@@ -185,3 +185,86 @@ func TestTodoClosedBossList(t *testing.T) {
 		t.Error("a boss that never was: want the error")
 	}
 }
+
+// dev serve's board says which ticked items the user's Reopen takes: a bot's close though a worker's, still on the list
+// and among the finished; the user's own; never a worker's the user ticked nothing of, nor one ticked over a day ago.
+func TestBoardReopenable(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			return tmux.FormatRow("boss-live", "1") + tmux.FormatRow("manager", "1"), nil
+		case "display-message":
+			return tmux.FormatRow("/tmp/tmux-1/default", strings.Trim(args[3], "=:"), "1", "$1", "1700000000"), nil
+		}
+		return "", nil
+	})
+	s, err := todo.ForPane(c, tmux.SessionTarget("boss-live"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	add := func(it todo.Item, at time.Time) int {
+		t.Helper()
+		got, err := s.Add(it, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	worker := todo.Item{On: "dev-x", Session: &todo.Session{ID: "dev-x", Name: "dev-x"}}
+	bot := func(text string, at time.Time) {
+		t.Helper()
+		w := worker
+		w.Text = text
+		id := add(w, at)
+		l, err := s.Read(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id })
+		if err := s.DoneBot(l.Items[i], todo.BotClose{Text: text, By: todo.Origin{Kind: "bot", Name: "Czyściciel"}, Reason: "stale now"}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick := func(it todo.Item, at time.Time) {
+		t.Helper()
+		if err := s.Done([]int{add(it, at)}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bot("Bot old", now.Add(-25*time.Hour))
+	bot("Bot new", now.Add(-time.Hour))
+	tick(todo.Item{Text: "Own"}, now.Add(-time.Hour))
+	w := worker
+	w.Text = "Worker's"
+	tick(w, now.Add(-time.Hour))
+	board, err := boardLists(c, io.Discard, func() time.Time { return now })()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lists []struct {
+		Items    []map[string]any `json:"items"`
+		Finished []map[string]any `json:"finished"`
+	}
+	if err := json.Unmarshal(board, &lists); err != nil || len(lists) == 0 {
+		t.Fatalf("%v: %s", err, board)
+	}
+	got := map[string]bool{}
+	for _, l := range lists {
+		for _, it := range append(l.Items, l.Finished...) {
+			if it["done"] == true || it["done_at"] != nil {
+				got[it["text"].(string)] = it["reopenable"] == true
+			}
+		}
+	}
+	want := map[string]bool{"Bot new": true, "Own": true, "Worker's": false}
+	for text, w := range want {
+		if g, ok := got[text]; !ok || g != w {
+			t.Errorf("%s: reopenable %v (seen %v), want %v; board %s", text, g, ok, w, board)
+		}
+	}
+	if got["Bot old"] {
+		t.Errorf("a bot's close over a day ago reopenable: %s", board)
+	}
+}

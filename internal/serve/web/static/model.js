@@ -124,9 +124,6 @@ const originOf = it => it.origin?.name ? (it.origin.kind || 'bot') + ' · ' + it
 // closedByOf is the bot that ticked item it (dev bot todo done), as its badge says it: "bot · Czyściciel"; '' for none.
 const closedByOf = it => originOf({ origin: it.closed_by });
 
-// botReopenable is a bot's close the user undoes whoever the item was on, a desktop list's too (todo.Reopen): ticked
-// under a day ago (no done_at: still on the list).
-const botReopenable = it => !!closedByOf(it) && (!it.done_at || Date.now() / 1000 - it.done_at < 86400);
 
 // originsOf are the Origin filter's choices for xs: each origin a card has, sorted.
 const originsOf = xs => [...new Set(xs.map(x => originOf(x.it)).filter(Boolean))].sort();
@@ -196,7 +193,11 @@ function verdict(x, from, to, managerRuns) {
   const { list: l, it } = x, ask = !!it.options?.length, mine = whoOf(x) === ME;
   const no = why => ({ why });
   if (from === 'done') {
-    if (botReopenable(it)) return to === 'todo' ? { act: 'reopen', hint: 'back to To do: undoes ' + closedByOf(it) + "'s close" } : no('reopen it to To do');
+    // A bot's close the user undoes whoever's it was, a desktop list's too, while the server says so (todo.Reopenable)
+    if (closedByOf(it)) {
+      if (!it.reopenable) return no("a bot's close reopens within a day of it");
+      return to === 'todo' ? { act: 'reopen', hint: 'back to To do: undoes ' + closedByOf(it) + "'s close" } : no('reopen it to To do');
+    }
     if (desktop(l)) return no("a desktop app boss's card: change it in its chat");
     if (!mine) return no('only your own card reopens');
     if (to !== 'todo') return no('reopen it to To do');
