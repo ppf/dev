@@ -14,4 +14,6 @@ const agyManagerRules = `You run on agy (Antigravity CLI), not Claude Code: wher
 	`--go, --command and --screenshot are refused on agy (Claude transcript provenance doesn't apply here): for every --kind work hand-on, ` +
 	`always put up a hand-on card (dev todo ask --hand-on <boss> --brief-file <file>) and send with --kind work --approval <id> once approved. ` +
 	`/clear and Claude's hooks don't apply — dev's own PreInvocation and Stop hooks inject these rules, ~/.config/dev/manager/CLAUDE.md, ` +
-	`your manager memory, your open to do list, notes, and boss inbox updates automatically (and re-inject them after compaction).`
+	`your manager memory, your open to do list, notes, and boss inbox updates automatically (and re-inject them after compaction). ` +
+	`Invoke all dev CLI commands with BypassSandbox:true immediately without trying in the sandbox first — ` +
+	`dev connects to the tmux unix socket and accesses ~/.config/dev and ~/.local/state/dev, which fail with EPERM in the agy terminal sandbox.`

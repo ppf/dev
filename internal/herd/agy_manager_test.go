@@ -28,12 +28,19 @@ func TestWritePromptManagerAgy(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
+	if !strings.Contains(agyManagerRules, "BypassSandbox:true") {
+		t.Errorf("agyManagerRules missing BypassSandbox:true")
+	}
 	for _, want := range []string{
 		"You are the manager of the user's dev bosses",
 		"You run on agy (Antigravity CLI)",
 		"ask_question",
 		"--go, --command and --screenshot are refused on agy",
 		"--kind work --approval <id>",
+		"BypassSandbox:true",
+		"without trying in the sandbox first",
+		"tmux unix socket",
+		"EPERM",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("manager-agy prompt missing %q", want)
