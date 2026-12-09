@@ -277,6 +277,9 @@ func TestServeAnswerDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := inbox.HookPrinted(s.tmux, pane); err != nil {
+		t.Fatal(err)
+	}
 	const verify = `: his word that it is done; verify where it matters; dev ticked it already, don't tick it again`
 	check(t, "boss-a's notes", bt.String(), "[dev boss inbox] 4 worker update(s):\n"+
 		"- you answered #1 \"Merge #148?\" on the web page: Merge\n"+
