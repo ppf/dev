@@ -868,22 +868,6 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 			foot = append(chips, who+" follows up")
 		}
 	}
-	// First, as a narrow card cuts the tail; on a card waiting on a person, after the waiting chip
-	if b := it.Origin.Badge(); b != "" && it.WaitingFor != "" {
-		foot = append(foot, sidebar.Muted+b+reset)
-	} else if b != "" {
-		foot = append([]string{sidebar.Muted + b + reset}, foot...)
-	}
-	if it.Quiet {
-		foot = append([]string{sidebar.Muted + "TEST" + reset}, foot...)
-	}
-	if len(it.Options) > 0 && !c.done {
-		foot = append(foot, sidebar.Muted+strconv.Itoa(len(it.Options))+" options"+reset)
-	}
-	if it.Link != "" {
-		foot = append(foot, sidebar.Muted+link(it.Link)+reset)
-	}
-	lines = append(lines, ansi.Truncate(strings.Join(foot, sidebar.Muted+" · "+reset), cw, "…"))
 	doing := ""
 	switch {
 	case c.done && it.Decided != nil:
@@ -895,6 +879,39 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 	case mk.line != "":
 		doing = mk.lineColour + ansi.Truncate("▸ "+strings.Join(strings.Fields(mk.line), " "), cw, "…") + reset
 	}
+	if it.Quiet {
+		foot = append([]string{sidebar.Muted + "TEST" + reset}, foot...)
+	}
+	sep := sidebar.Muted + " · " + reset
+	// First, as a narrow card cuts the tail (after TEST); on a waiting card, keep the person first and give the
+	// badge the unused doing line when both don't fit on one line, or put the badge first if doing is taken.
+	if b := it.Origin.Badge(); b != "" {
+		badge := sidebar.Muted + b + reset
+		if it.WaitingFor != "" {
+			withTail := append(slices.Clone(foot), badge)
+			switch {
+			case ansi.StringWidth(strings.Join(withTail, sep)) <= cw:
+				foot = withTail
+			case doing == "":
+				doing = ansi.Truncate(badge, cw, "…")
+			case it.Quiet:
+				foot = append([]string{foot[0], badge}, foot[1:]...)
+			default:
+				foot = append([]string{badge}, foot...)
+			}
+		} else if it.Quiet {
+			foot = append([]string{foot[0], badge}, foot[1:]...)
+		} else {
+			foot = append([]string{badge}, foot...)
+		}
+	}
+	if len(it.Options) > 0 && !c.done {
+		foot = append(foot, sidebar.Muted+strconv.Itoa(len(it.Options))+" options"+reset)
+	}
+	if it.Link != "" {
+		foot = append(foot, sidebar.Muted+link(it.Link)+reset)
+	}
+	lines = append(lines, ansi.Truncate(strings.Join(foot, sep), cw, "…"))
 	lines = append(lines, doing)
 	if sel {
 		for i, l := range lines {

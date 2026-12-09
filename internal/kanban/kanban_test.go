@@ -1196,10 +1196,36 @@ func TestColumnsOrigin(t *testing.T) {
 			t.Errorf("❌ #%d has no origin badge at 22 columns:\n%s", want.id, out)
 		}
 	}
-	// Waiting on a person, the person keeps the head of the foot
+	// Waiting on a person: both the person and the origin badge stay visible at narrow widths (22 and 24 columns),
+	// selected and unselected, and in order on one line when wide.
 	wait := card{boss: "boss-alpha", it: todo.Shown{ID: 62, Text: "Wait", Origin: bot, Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
-	if out := ansi.Strip(strings.Join(cardLines(wait, false, 22, time.Now()), "\n")); !strings.Contains(out, "waiting for Carl") {
-		t.Errorf("❌ person cut by the badge:\n%s", out)
+	waitBoss := card{boss: "boss-alpha", it: todo.Shown{ID: 63, Text: "Wait boss", Origin: bot, Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-alpha"}}}}
+	for _, tc := range []struct {
+		name string
+		c    card
+	}{{"you", wait}, {"boss", waitBoss}} {
+		for _, cw := range []int{22, 24} {
+			for _, sel := range []bool{false, true} {
+				lines := cardLines(tc.c, sel, cw, time.Now())
+				for i, l := range lines {
+					if w := ansi.StringWidth(l); w > cw {
+						t.Errorf("❌ %s cw=%d sel=%v line %d width %d > %d: %q", tc.name, cw, sel, i, w, cw, ansi.Strip(l))
+					}
+				}
+				out := ansi.Strip(strings.Join(lines, "\n"))
+				if !strings.Contains(out, "waiting for Carl") {
+					t.Errorf("❌ %s cw=%d sel=%v lost waiting person:\n%s", tc.name, cw, sel, out)
+				}
+				if !strings.Contains(out, "bot · Planista") {
+					t.Errorf("❌ %s cw=%d sel=%v lost origin badge:\n%s", tc.name, cw, sel, out)
+				}
+			}
+		}
+	}
+	// Waiting card with a doing line still keeps its origin badge at narrow widths
+	waitDoing := card{boss: "boss-alpha", it: todo.Shown{ID: 64, Text: "Wait doing", Origin: bot, Now: "pinged Carl", Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-alpha"}}}}
+	if out := ansi.Strip(strings.Join(cardLines(waitDoing, false, 22, time.Now()), "\n")); !strings.Contains(out, "bot · Planista") || !strings.Contains(out, "▸ pinged Carl") {
+		t.Errorf("❌ narrow waiting card with doing line lost badge or doing:\n%s", out)
 	}
 	if out := ansi.Strip(strings.Join(cardLines(wait, false, 80, time.Now()), "\n")); !strings.Contains(out, "waiting for Carl · @you · bot · Planista") {
 		t.Errorf("❌ wide waiting card: want person, then badge:\n%s", out)
