@@ -584,8 +584,9 @@ function filters(projects, ws, kinds, origins) {
       el('option', { value: '', selected: f.project === '' }, 'All projects'), options));
   const shown = state.allWho ? ws : ws.filter(([who], i) => i < WHO_SHOWN || f.who.includes(who)); // a pressed chip stays shown
   const setOrigin = v => { f.origin = v; refilter(); };
-  // Shown only while a card has an origin: the usual board has none
-  const originFilter = origins.length > 0 && el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Origin'), el('div', { class: 'seg origin', role: 'group', 'aria-label': 'Origin' },
+  // Shown only while a card has an origin: the usual board has none. Hidden, not left out: redraw swaps the strip's
+  // parts by position
+  const originFilter = origins.length === 0 ? el('div', { class: 'filter', hidden: true }) : el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Origin'), el('div', { class: 'seg origin', role: 'group', 'aria-label': 'Origin' },
     el('button', { type: 'button', 'data-f': 'origin:', 'aria-pressed': String(f.origin === ''), onclick: () => setOrigin('') }, 'All'),
     origins.map(o => el('button', { type: 'button', 'data-f': 'origin:' + o, 'aria-pressed': String(f.origin === o), onclick: () => setOrigin(f.origin === o ? '' : o) }, o))));
   return el('div', { class: 'filters' }, projectFilter, originFilter,

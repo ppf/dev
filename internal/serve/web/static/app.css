@@ -84,6 +84,7 @@ a { color: var(--act); }
 /* filters */
 .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 22px; padding: 14px 0 4px; }
 .filter { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.filter[hidden] { display: none; }
 .flabel { font-size: var(--fs-meta); font-weight: 600; color: var(--meta); }
 .seg { display: flex; flex-wrap: wrap; min-width: 0; gap: 2px; padding: 3px; background: var(--well); border-radius: 10px; }
 .seg button { border: 0; background: none; color: var(--ink2); border-radius: var(--r-ctl); padding: 5px 11px; font-size: 13px; display: flex; align-items: center; gap: 7px; }
