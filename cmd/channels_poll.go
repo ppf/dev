@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -120,16 +121,20 @@ func deliverToBoss(c *tmux.Client, d channels.Delivery, start func(project strin
 			return err
 		}
 		// The manager's at once while it runs: it sees the boss's asks and approves what it proposes
-		live, err := bossclear.ManagerLive(c)
-		if err != nil {
-			return err
-		}
+		// (unknown: a channel's, so it is never left nobody's)
+		live, liveErr := bossclear.ManagerLive(c)
 		opt, value := control.OptChannelBoss, "1"
 		if live {
 			opt, value = herd.OptStartedBy, herd.Manager
 		}
-		if _, err := c.Run("set-option", "-t", tmux.SessionTarget(session), opt, value); err != nil {
-			return err
+		if _, err := c.Run("set-option", "-t", tmux.SessionTarget(session), opt, value); err != nil || liveErr != nil {
+			return errors.Join(liveErr, err)
+		}
+		// The start took minutes: a channel withdrawn or changed meanwhile hands nothing on
+		if d.Still != nil {
+			if still, err := d.Still(); !still || err != nil {
+				return cmp.Or(err, channels.ErrInactive)
+			}
 		}
 	}
 	b, err := inbox.Recipient(c, session)

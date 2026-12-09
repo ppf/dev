@@ -27,6 +27,9 @@ const (
 	pollLockName = "poll.lock"
 )
 
+// ErrInactive is a Deliver's refusal of a channel withdrawn or changed while it ran: the IDs stay queued, no warning.
+var ErrInactive = errors.New("channel no longer active")
+
 // ErrPollRunning is Run's refusal while another poll holds the poll lock.
 var ErrPollRunning = errors.New("another dev channels poll is running")
 
@@ -36,6 +39,8 @@ type Delivery struct {
 	Channel string
 	IDs     []string
 	File    string
+	// Still reports the channel still active, unchanged, for a check after a slow boss start (nil: no check).
+	Still func() (bool, error)
 }
 
 // Outcome is what one channel's poll came to.
@@ -194,7 +199,7 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		return r, nil
 	}
 
-	// The debounce and a boss start take minutes: a channel withdrawn or changed meanwhile hands nothing on
+	// The debounce takes a while: a channel withdrawn or changed meanwhile hands nothing on
 	if still, err := p.stillActive(e); !still || err != nil {
 		r.Outcome = OutcomeInactive
 		return r, err
@@ -203,10 +208,14 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 	if err := p.update(e, func(cs *ChannelState) { cs.Queue(pending) }); err != nil {
 		return r, err
 	}
-	d := Delivery{Project: e.Project, Channel: e.Channel.Name, IDs: pending}
+	d := Delivery{Project: e.Project, Channel: e.Channel.Name, IDs: pending, Still: func() (bool, error) { return p.stillActive(e) }}
 	d.File, err = p.writeIDs(d)
 	if err == nil {
 		err = p.Deliver(ctx, d)
+	}
+	if errors.Is(err, ErrInactive) {
+		r.Outcome = OutcomeInactive
+		return r, nil
 	}
 	if err != nil {
 		r.Outcome = OutcomeUndeliver

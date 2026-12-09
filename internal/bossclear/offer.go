@@ -248,18 +248,18 @@ func channelBoss(c *tmux.Client, clk control.Clock, r offerRow, st string, idle 
 	if r.ChannelBoss != "1" || r.StartedBy != "" {
 		return nil
 	}
+	target := tmux.SessionTarget(r.Session)
+	// The user took it over: it is theirs to close
+	if r.Attached != "0" {
+		_, err := c.Run("set-option", "-u", "-t", target, control.OptChannelBoss)
+		return err
+	}
 	live, err := ManagerLive(c)
 	if err != nil {
 		return err
 	}
-	target := tmux.SessionTarget(r.Session)
 	if live {
 		_, err := c.Run("set-option", "-t", target, "@dev_started_by", sidebar.Manager)
-		return err
-	}
-	// The user took it over: it is theirs to close
-	if r.Attached != "0" {
-		_, err := c.Run("set-option", "-u", "-t", target, control.OptChannelBoss)
 		return err
 	}
 	if idle < IdleLimit || st != agent.Idle || cmp.Or(r.Transcript, r.CodexTranscript) == "" {

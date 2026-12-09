@@ -339,3 +339,18 @@ func TestPollWithdrawnMeanwhileDeliversNothing(t *testing.T) {
 		t.Fatalf("still active: %+v", res)
 	}
 }
+
+// A channel withdrawn during the boss start keeps its IDs queued, with no warning.
+func TestPollWithdrawnDuringStartKeepsIDs(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	r.deliverer = func(d Delivery) error {
+		r.poller.Reload = func() ([]Entry, error) { return []Entry{activeEntry(StateWithdrawn)}, nil }
+		if still, err := d.Still(); still || err != nil {
+			t.Errorf("Still = %v, %v after the withdrawal", still, err)
+		}
+		return ErrInactive
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeInactive || len(r.warnings) != 0 || len(r.state().QueuedIDs) != 1 {
+		t.Fatalf("%+v, warnings %q, queued %v", res, r.warnings, r.state().QueuedIDs)
+	}
+}
