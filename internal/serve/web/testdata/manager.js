@@ -6,12 +6,15 @@ function node() {
   const n = {
     children: [], dataset: {}, hidden: false, disabled: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
     className: '', textContent: '', value: '', attrs: {}, on: {},
-    classList: { set: new Set(), toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); } },
+    classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
     setAttribute(k, v) { n.attrs[k] = v; },
+    removeAttribute(k) { delete n.attrs[k]; },
     addEventListener(k, f) { n.on[k] = f; },
     append(...k) { for (const c of k) n.children.push(c); },
     replaceChildren(...k) { n.children = k; },
-    focus() {}, scrollIntoView() {},
+    focus() {}, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
+    toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
     style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
     getBoundingClientRect: () => n.rect,
     matches: sel => sel === ':popover-open' && n.open,
@@ -31,7 +34,12 @@ const els = {};
 let code = 'wrong'; // what /v1/pair makes of it: 'wrong', 'down', 'default' or 'all' scopes
 let dialogsStatus = 403, dialogsBody = { error: 'session lacks "dialogs" scope: re-pair with dev serve pair --scope all' };
 const ctx = {
-  console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, URL, AbortController,
+  console, Date, JSON, Math, Number, String, Object, Array, Set, Map, Promise, RegExp, Error, URL, AbortController, Uint8Array,
+  FormData: class {
+    constructor() { this.entries = []; }
+    append(k, v, name) { this.entries.push([k, v, name]); }
+  },
+  createImageBitmap: async file => ({ width: file.width || 800, height: file.height || 600, closed: false, close() { this.closed = true; } }),
   encodeURIComponent, clearTimeout,
   // The limits' timers are only noted, and fired by hand
   setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms), setInterval: () => 0,
@@ -44,7 +52,7 @@ const ctx = {
   },
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
-  clear: undefined, reasons: [], posts: 0, lists: [], sent: [], coarse: false,
+  clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], policyPosts: [],
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({ matches: q === '(pointer: coarse)' ? ctx.coarse : false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
@@ -77,7 +85,20 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
-    if (p === '/v1/manager/send' && opts.method === 'POST') { ctx.sent.push(JSON.parse(opts.body)); return res(200, { ok: true, state: 'sent' }); }
+    if (p === '/v1/manager/send' && opts.method === 'POST') {
+      if (ctx.sendStatus && ctx.sendStatus !== 200) {
+        if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
+          ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
+        }
+        return res(ctx.sendStatus, ctx.sendBody || { error: 'send blocked' });
+      }
+      if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
+        ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
+        return res(200, { ok: true, state: 'dispatched' });
+      }
+      ctx.sent.push(JSON.parse(opts.body));
+      return res(200, { ok: true, state: 'sent' });
+    }
     if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
@@ -619,5 +640,131 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   baseH = 1200;
   run('renderHandoffs()');
   check('renderHandoffs reconciles stale hidden arrow when reader is above bottom', sbBtn.hidden === false);
+
+  // Pictures in /manager composer (#651): paste, drag-drop, attach picker, canvas previews, resize (>2576px),
+  // errors preserving text+thumbnails, send with/without text, retry client_msg_id reuse, and [image] history badges.
+  const mkFile = (name, type, size, w = 800, h = 600) => ({ name, type, size, width: w, height: h });
+  const strip = els['attach-strip'];
+  const banner = els['send-banner'];
+  const bannerText = els['send-banner-text'];
+  const composer = els['composer'];
+  els['msg-input'].value = '';
+  run('ui.attachments = []; renderAttachments(); renderComposerState();');
+
+  // 1. Attach via paste (⌘V)
+  let pastePrevented = false;
+  els['msg-input'].on.paste({
+    preventDefault() { pastePrevented = true; },
+    clipboardData: { items: [{ kind: 'file', getAsFile: () => mkFile('clip.png', 'image/png', 100 * 1024) }] },
+  });
+  await settle();
+  check('paste adds image thumbnail on canvas and updates count 1/4',
+    pastePrevented && strip.hidden === false && strip.children.length === 1 &&
+    strip.children[0].children[0].tag === 'canvas' && strip.children[0].children[0].drawn?.length === 1 &&
+    els['attach-count'].hidden === false && els['attach-count'].textContent === '1/4' &&
+    els['send-btn'].disabled === false);
+
+  // 2. Attach via drag-and-drop (with large >2576px photo triggering client-side resize)
+  let dropPrevented = false;
+  composer.on.dragenter({ preventDefault() {}, dataTransfer: { types: ['Files'] } });
+  check('dragenter highlights composer card', composer.classList.contains('is-dragover'));
+  composer.on.drop({
+    preventDefault() { dropPrevented = true; },
+    dataTransfer: { types: ['Files'], files: [mkFile('iphone.jpg', 'image/jpeg', 6 * 1024 * 1024, 4032, 3024)] },
+  });
+  await settle();
+  check('drop clears highlight, resizes >2576px photo and shows ↓2576 badge',
+    dropPrevented && !composer.classList.contains('is-dragover') && strip.children.length === 2 &&
+    textOf(strip.children[1]).includes('↓2576') && els['attach-count'].textContent === '2/4');
+
+  // 3. Attach via file picker button
+  els['attach-btn'].on.click();
+  check('attach button opens hidden file input', els['file-input'].clicked === 1);
+  els['file-input'].on.change({ target: { files: [mkFile('shot.webp', 'image/webp', 200 * 1024)], value: 'C:\\shot.webp' } });
+  await settle();
+  check('file picker adds third image', strip.children.length === 3 && els['attach-count'].textContent === '3/4');
+
+  // 4. Errors (HEIC, wrong type, >5MB non-resizable GIF, >4 count) keep text + thumbnails intact!
+  els['msg-input'].value = 'Keep my draft';
+  await run('handleAttachFiles([{ name: "IMG_1.HEIC", type: "image/heic", size: 1000 }])');
+  check('HEIC error keeps text and 3 thumbnails', !banner.hidden && /HEIC/.test(bannerText.textContent) && els['msg-input'].value === 'Keep my draft' && strip.children.length === 3);
+  await run('handleAttachFiles([{ name: "bad.svg", type: "image/svg+xml", size: 1000 }])');
+  check('wrong type error keeps text and 3 thumbnails', !banner.hidden && /unsupported/i.test(bannerText.textContent) && strip.children.length === 3);
+  await run('handleAttachFiles([{ name: "huge.gif", type: "image/gif", size: 6 * 1024 * 1024, width: 400, height: 400 }])');
+  check('>5MB GIF error keeps text and 3 thumbnails', !banner.hidden && /max 5 MB/.test(bannerText.textContent) && strip.children.length === 3);
+  await run('handleAttachFiles([{ name: "four.png", type: "image/png", size: 50000 }, { name: "five.png", type: "image/png", size: 50000 }])');
+  check('>4 images error keeps 4 attachments and draft', !banner.hidden && /At most 4/.test(bannerText.textContent) && strip.children.length === 4 && els['attach-btn'].disabled === true);
+
+  // 5. Remove button (×) removes one tile and re-enables attach button
+  const rmBtn = strip.children[0].children.find(c => c.className === 'attach-remove');
+  rmBtn.on.click();
+  check('removing thumbnail drops count to 3/4 and re-enables attach button', strip.children.length === 3 && els['attach-count'].textContent === '3/4' && els['attach-btn'].disabled === false);
+
+  // 6. Send failure (409 draft) keeps text + thumbnails; retry reuses SAME client_msg_id!
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 409;
+  ctx.sendBody = { error: 'manager terminal has an unsent draft' };
+  await run('sendMessage({ preventDefault() {} })');
+  const firstPendingID = run('ui.pendingMsgID');
+  check('409 draft preserves text, 3 attachments, and pendingMsgID',
+    els['msg-input'].value === 'Keep my draft' && strip.children.length === 3 &&
+    firstPendingID.length > 0 && /unsent draft/.test(bannerText.textContent) && ctx.sentMultipart.length === 1);
+
+  // Blocker 3 (review-441): HTTP 202 uncertain delivery MUST preserve draft text, 3 thumbnails, and retry ID!
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 202;
+  ctx.sendBody = { client_msg_id: firstPendingID, state: 'uncertain', via: 'page' };
+  await run('sendMessage({ preventDefault() {} })');
+  check('202 uncertain preserves text, 3 attachments, retry ID, and shows warning banner',
+    els['msg-input'].value === 'Keep my draft' && strip.children.length === 3 &&
+    run('ui.pendingMsgID') === firstPendingID &&
+    !banner.hidden && /uncertain/i.test(bannerText.textContent) &&
+    els['send-status'].textContent === 'Delivery: uncertain');
+
+  // Retry after uncertain/draft succeeds with the EXACT same client_msg_id and multipart FormData (no Content-Type header override)
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 200;
+  await run('sendMessage({ preventDefault() {} })');
+  const mp = ctx.sentMultipart[0];
+  const mpID = mp?.entries.find(([k]) => k === 'client_msg_id')?.[1];
+  const mpText = mp?.entries.find(([k]) => k === 'text')?.[1];
+  const mpImgs = mp?.entries.filter(([k]) => k === 'images') || [];
+  check('retry reuses client_msg_id, sends multipart text + 3 images, then clears box',
+    mpID === firstPendingID && mpText === 'Keep my draft' && mpImgs.length === 3 &&
+    mp.headers['X-Dev-Page'] === '1' && !mp.headers['Content-Type'] &&
+    els['msg-input'].value === '' && strip.children.length === 0 && strip.hidden === true);
+
+  // Should-fix 3 (review-441): overlapping async attachment calls MUST serialize (never exceed 4) and keep Send disabled until done!
+  const origDecode = ctx.createImageBitmap;
+  ctx.createImageBitmap = file => new Promise(resolve => setTimeout(() => resolve({ width: file.width || 800, height: file.height || 600, close() {} }), 25));
+  await run('handleAttachFiles([{ name: "q1.png", type: "image/png", size: 1000 }, { name: "q2.png", type: "image/png", size: 1000 }, { name: "q3.png", type: "image/png", size: 1000 }])');
+  const pA = run('handleAttachFiles([{ name: "q4.png", type: "image/png", size: 1000 }])');
+  const pB = run('handleAttachFiles([{ name: "q5.png", type: "image/png", size: 1000 }])');
+  const disabledDuringAttach = els['send-btn'].disabled === true && els['attach-btn'].disabled === true;
+  await Promise.all([pA, pB]);
+  ctx.createImageBitmap = origDecode;
+  check('overlapping attach operations serialize to max 4, show error banner, and disable send while preparing',
+    disabledDuringAttach && strip.children.length === 4 && els['attach-count'].textContent === '4/4' &&
+    !banner.hidden && /At most 4/.test(bannerText.textContent) && els['send-btn'].disabled === false);
+  run('ui.attachments = []; renderAttachments(); renderComposerState();');
+
+  // 7. Image-only send (no text!) works via Enter on desktop
+  ctx.sentMultipart = [];
+  await run('handleAttachFiles([{ name: "only.png", type: "image/png", size: 2048 }])');
+  els['msg-input'].value = '';
+  check('image-only enables send button', els['send-btn'].disabled === false);
+  await fireKey({});
+  check('desktop Enter sends image-only multipart without text field',
+    ctx.sentMultipart.length === 1 &&
+    !ctx.sentMultipart[0].entries.some(([k]) => k === 'text') &&
+    ctx.sentMultipart[0].entries.filter(([k]) => k === 'images').length === 1);
+
+  // 8. Chat history renders [image] markers with .msg-img-marker while keeping text plain text
+  run(`mergeFeedMessages([{ id: 'u-img-hist', role: 'user', text: '**raw**\\n\\n[image] [image]', timestamp: 1700000300 }], true); renderFeed(false);`);
+  const histPill = els['feed'].children[0]?.children[0];
+  const markerCount = (histPill?.children || []).filter(c => c?.className === 'msg-img-marker').length;
+  check('chat history renders [image] badges without markdown formatting user text',
+    markerCount === 2 && !hasTag(histPill, 'strong') && textOf(histPill).includes('**raw**'));
+
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

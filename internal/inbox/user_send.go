@@ -9,10 +9,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ppf/dev/internal/config"
 )
@@ -42,23 +42,25 @@ type PageDevice struct {
 
 // UserSendRecord records an authenticated message submitted from the Manager web/app composer.
 type UserSendRecord struct {
-	ClientMsgID    string   `json:"client_msg_id"`
-	ConversationID string   `json:"conversation_id,omitempty"`
-	TextSHA256     string   `json:"text_sha256"`
-	TextSum        string   `json:"text_sum"`
-	NormSum        string   `json:"norm_sum,omitempty"`
-	Picture        bool     `json:"picture,omitempty"` // it names a picture file (stays on approval card per #652)
-	Via            string   `json:"via"`
-	State          string   `json:"state"`
-	At             int64    `json:"at"`
-	DeviceID       string   `json:"device_id,omitempty"`
-	DeviceLabel    string   `json:"device_label,omitempty"`
-	ManagerScope   bool     `json:"manager_scope,omitempty"`
-	BeforeOffset   *int64   `json:"before_offset,omitempty"`
-	ClaimedUUID    string   `json:"claimed_uuid,omitempty"`
-	ClaimKeys      []string `json:"claim_keys,omitempty"`   // legacy pre-token holds preserved across upgrades
-	ClaimTokens    []string `json:"claim_tokens,omitempty"` // unique per-attempt reservation tokens owning ClaimedUUID
-	LegacyHold     bool     `json:"legacy_hold,omitempty"`  // true when ClaimedUUID originated before ClaimTokens existed
+	ClientMsgID     string   `json:"client_msg_id"`
+	ConversationID  string   `json:"conversation_id,omitempty"`
+	TextSHA256      string   `json:"text_sha256"`
+	DeliveredSHA256 string   `json:"delivered_sha256,omitempty"` // canonical SHA-256 of delivered prompt when image paths were appended
+	TextSum         string   `json:"text_sum"`
+	NormSum         string   `json:"norm_sum,omitempty"`
+	ImageHashes     []string `json:"image_hashes,omitempty"` // ordered SHA-256 hex digests of uploaded image bytes
+	Picture         bool     `json:"picture,omitempty"`      // carries uploaded picture(s) or image file path(s); always keeps approval card (#652/#765)
+	Via             string   `json:"via"`
+	State           string   `json:"state"`
+	At              int64    `json:"at"`
+	DeviceID        string   `json:"device_id,omitempty"`
+	DeviceLabel     string   `json:"device_label,omitempty"`
+	ManagerScope    bool     `json:"manager_scope,omitempty"`
+	BeforeOffset    *int64   `json:"before_offset,omitempty"`
+	ClaimedUUID     string   `json:"claimed_uuid,omitempty"`
+	ClaimKeys       []string `json:"claim_keys,omitempty"`   // legacy pre-token holds preserved across upgrades
+	ClaimTokens     []string `json:"claim_tokens,omitempty"` // unique per-attempt reservation tokens owning ClaimedUUID
+	LegacyHold      bool     `json:"legacy_hold,omitempty"`  // true when ClaimedUUID originated before ClaimTokens existed
 }
 
 // CanonicalUserText explicitly canonicalizes line endings (CRLF/CR -> LF) and removes trailing newlines before hashing
@@ -75,8 +77,166 @@ func NormalizeUserText(s string) string {
 	return TextSum(cleaned)
 }
 
-// Claude Code turns a pasted picture path into the picture itself, leaving none of the sent text to match.
-var pictureFile = regexp.MustCompile(`(?i)\.(png|jpe?g|gif|webp|bmp)\b`)
+type pathSpan struct {
+	start int
+	end   int
+	value string
+}
+
+// ContainsImagePath reports whether text actually parses as containing local image file path(s)
+// (absolute, ~/, ./, ../, or file://, including quoted and multi-path forms), ignoring incidental prose
+// like "Is report.png ready?" or HTTP(S) URLs.
+func ContainsImagePath(text string) bool {
+	for _, sp := range splitPathSpans(text) {
+		if isImageFilePath(sp.value) {
+			return true
+		}
+	}
+	return false
+}
+
+// RedactImagePaths replaces every parsed local image file path token in text with replacement,
+// preserving surrounding punctuation and ordinary prose such as "Is report.png ready?".
+func RedactImagePaths(text, replacement string) string {
+	spans := splitPathSpans(text)
+	var b strings.Builder
+	last := 0
+	changed := false
+	for _, sp := range spans {
+		if !isImageFilePath(sp.value) {
+			continue
+		}
+		if !changed {
+			b.Grow(len(text))
+			changed = true
+		}
+		b.WriteString(text[last:sp.start])
+		b.WriteString(replacement)
+		last = sp.end
+	}
+	if !changed {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+func splitPathSpans(s string) []pathSpan {
+	var spans []pathSpan
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		// Skip leading unquoted grouping punctuation so ('/tmp/a.png') still extracts '/tmp/a.png'.
+		for i < n && (s[i] == '(' || s[i] == '[' || s[i] == '<') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		if s[i] == '\'' || s[i] == '"' {
+			q := s[i]
+			// Only enter quoted mode when a matching closing quote exists on the same line.
+			closeIdx := findClosingQuote(s, i+1, q)
+			if closeIdx > i {
+				spans = append(spans, pathSpan{start: i, end: closeIdx + 1, value: s[i+1 : closeIdx]})
+				i = closeIdx + 1
+				continue
+			}
+		}
+		tokStart := i
+		var b strings.Builder
+		for i < n {
+			ch := s[i]
+			if ch == '\\' && i+1 < n && (s[i+1] == ' ' || s[i+1] == '\t') {
+				b.WriteByte(s[i+1])
+				i += 2
+				continue
+			}
+			if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+				break
+			}
+			b.WriteByte(ch)
+			i++
+		}
+		rawEnd := i
+		// Trim trailing punctuation from both the span end and the parsed value so surrounding punctuation stays intact on redaction.
+		for rawEnd > tokStart {
+			r := rune(s[rawEnd-1])
+			if strings.ContainsRune(".,;:!?)]>", r) || unicode.IsSpace(r) {
+				rawEnd--
+			} else {
+				break
+			}
+		}
+		tok := strings.TrimRightFunc(b.String(), func(r rune) bool {
+			return strings.ContainsRune(".,;:!?)]>", r) || unicode.IsSpace(r)
+		})
+		if tok != "" && rawEnd > tokStart {
+			spans = append(spans, pathSpan{start: tokStart, end: rawEnd, value: tok})
+		}
+	}
+	return spans
+}
+
+func findClosingQuote(s string, start int, q byte) int {
+	for i := start; i < len(s); i++ {
+		if s[i] == '\n' || s[i] == '\r' {
+			return -1
+		}
+		if s[i] == '\\' && i+1 < len(s) && s[i+1] == q {
+			i++
+			continue
+		}
+		if s[i] == q {
+			return i
+		}
+	}
+	return -1
+}
+
+var imageFileExts = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+func isImageFilePath(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	low := strings.ToLower(tok)
+	var rest string
+	switch {
+	case strings.HasPrefix(low, "file://"):
+		rest = tok[len("file://"):]
+	case strings.HasPrefix(tok, "/"):
+		rest = tok[1:]
+	case strings.HasPrefix(tok, "~/"):
+		rest = tok[2:]
+	case strings.HasPrefix(tok, "./"):
+		rest = tok[2:]
+	case strings.HasPrefix(tok, "../"):
+		rest = tok[3:]
+	default:
+		return false
+	}
+	if rest == "" {
+		return false
+	}
+	lowRest := strings.ToLower(rest)
+	for _, ext := range imageFileExts {
+		if strings.HasSuffix(lowRest, ext) {
+			base := rest[:len(rest)-len(ext)]
+			if idx := strings.LastIndexByte(base, '/'); idx >= 0 {
+				base = base[idx+1:]
+			}
+			return len(base) > 0
+		}
+	}
+	return false
+}
 
 func userSendsPath(socket string) (string, error) {
 	dir, err := config.StateDir()
@@ -84,6 +244,144 @@ func userSendsPath(socket string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".json"), nil
+}
+
+func webPictureConvsPath(socket string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "web-picture-convs-"+config.ServerKey(socket)+".json"), nil
+}
+
+// webPictureEntry retains durable per-message digests and offset for a /manager picture send
+// independently of the 7-day retry-log prune, so path-form captioned web pictures can never
+// fall through to cardless terminal provenance after pruning.
+type webPictureEntry struct {
+	ConversationID  string `json:"conversation_id,omitempty"`
+	TextSHA256      string `json:"text_sha256,omitempty"`
+	DeliveredSHA256 string `json:"delivered_sha256,omitempty"`
+	TextSum         string `json:"text_sum,omitempty"`
+	NormSum         string `json:"norm_sum,omitempty"`
+	BeforeOffset    *int64 `json:"before_offset,omitempty"`
+	At              int64  `json:"at,omitempty"`
+}
+
+type webPictureStore struct {
+	Convs    map[string]int64  `json:"convs,omitempty"`
+	Messages []webPictureEntry `json:"messages,omitempty"`
+}
+
+func readWebPictureStore(path string) (webPictureStore, error) {
+	st := webPictureStore{Convs: map[string]int64{}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return st, nil
+	}
+	if err != nil {
+		return webPictureStore{}, err
+	}
+	// Accept both structured {"convs":...,"messages":...} and legacy map[string]int64 files.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return webPictureStore{}, fmt.Errorf("web picture convs %s: %w", path, err)
+	}
+	if _, hasConvs := raw["convs"]; hasConvs || raw["messages"] != nil {
+		if err := json.Unmarshal(data, &st); err != nil {
+			return webPictureStore{}, fmt.Errorf("web picture convs %s: %w", path, err)
+		}
+	} else {
+		var legacy map[string]int64
+		if err := json.Unmarshal(data, &legacy); err != nil {
+			return webPictureStore{}, fmt.Errorf("web picture convs %s: %w", path, err)
+		}
+		st.Convs = legacy
+	}
+	if st.Convs == nil {
+		st.Convs = map[string]int64{}
+	}
+	return st, nil
+}
+
+func recordWebPicture(st *webPictureStore, r UserSendRecord, fallbackAt int64) bool {
+	if st.Convs == nil {
+		st.Convs = map[string]int64{}
+	}
+	changed := false
+	at := r.At
+	if at <= 0 {
+		at = fallbackAt
+	}
+	if at > st.Convs[r.ConversationID] {
+		st.Convs[r.ConversationID] = at
+		changed = true
+	}
+	var off *int64
+	if r.BeforeOffset != nil {
+		v := *r.BeforeOffset
+		off = &v
+	}
+	entry := webPictureEntry{
+		ConversationID:  r.ConversationID,
+		TextSHA256:      r.TextSHA256,
+		DeliveredSHA256: r.DeliveredSHA256,
+		TextSum:         r.TextSum,
+		NormSum:         r.NormSum,
+		BeforeOffset:    off,
+		At:              at,
+	}
+	sameOff := func(a, b *int64) bool {
+		if a == nil && b == nil {
+			return true
+		}
+		return a != nil && b != nil && *a == *b
+	}
+	exists := slices.ContainsFunc(st.Messages, func(m webPictureEntry) bool {
+		return m.ConversationID == entry.ConversationID &&
+			m.TextSHA256 == entry.TextSHA256 &&
+			m.DeliveredSHA256 == entry.DeliveredSHA256 &&
+			m.TextSum == entry.TextSum &&
+			m.NormSum == entry.NormSum &&
+			sameOff(m.BeforeOffset, entry.BeforeOffset) &&
+			m.At == entry.At
+	})
+	if !exists {
+		st.Messages = append(st.Messages, entry)
+		changed = true
+	}
+	return changed
+}
+
+func matchesDurableWebPicture(m webPictureEntry, in PageMatchInput, exactCanon, collapsedRaw, normRaw, collapsedClean, normClean string) bool {
+	if in.ConversationID != "" && m.ConversationID != "" && m.ConversationID != in.ConversationID {
+		return false
+	}
+	if m.BeforeOffset != nil && in.Offset >= 0 && *m.BeforeOffset > in.Offset {
+		return false
+	}
+	// When the transcript row itself carries no inline image block/marker (HasImage=false), a durable entry
+	// from an earlier pruned picture send must ONLY match if this row still carries the delivered picture path
+	// (matching DeliveredSHA256) or still contains a parsed local image path — never blocking a fresh text-only
+	// terminal or /manager message that merely repeats an old caption's words.
+	if m.DeliveredSHA256 != "" && m.DeliveredSHA256 == exactCanon {
+		return true
+	}
+	if !in.HasImage && !ContainsImagePath(in.RawText) {
+		return false
+	}
+	return (m.TextSHA256 != "" && m.TextSHA256 == exactCanon) ||
+		(m.TextSum != "" && (m.TextSum == collapsedRaw || m.TextSum == collapsedClean)) ||
+		(m.NormSum != "" && ((normRaw != "" && m.NormSum == normRaw) || (normClean != "" && m.NormSum == normClean)))
+}
+
+func hasWebPictureConv(convs map[string]int64, conversationID string) bool {
+	if len(convs) == 0 {
+		return false
+	}
+	if conversationID == "" {
+		return true
+	}
+	return convs[conversationID] > 0 || convs[""] > 0
 }
 
 func readUserSends(path string) ([]UserSendRecord, error) {
@@ -125,11 +423,21 @@ func BeginUserSend(socket, clientMsgID, conversationID, text, via string, now ti
 
 // BeginUserSendWithDevice records clientMsgID together with the paired device provenance verified by /v1/manager/send.
 func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via string, device PageDevice, now time.Time) (UserSendRecord, bool, error) {
+	return BeginUserSendFull(socket, clientMsgID, conversationID, text, text, nil, via, device, now)
+}
+
+// BeginUserSendFull records clientMsgID together with optional uploaded image digests and delivered prompt text.
+// Any message carrying uploaded image(s) or parsed image file path(s) is marked Picture=true so it always keeps the approval card.
+func BeginUserSendFull(socket, clientMsgID, conversationID, text, deliveredText string, imageHashes []string, via string, device PageDevice, now time.Time) (UserSendRecord, bool, error) {
 	clientMsgID = strings.TrimSpace(clientMsgID)
 	if clientMsgID == "" {
 		return UserSendRecord{}, false, errors.New("client_msg_id is required")
 	}
 	p, err := userSendsPath(socket)
+	if err != nil {
+		return UserSendRecord{}, false, err
+	}
+	convPath, err := webPictureConvsPath(socket)
 	if err != nil {
 		return UserSendRecord{}, false, err
 	}
@@ -143,17 +451,43 @@ func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via stri
 		return UserSendRecord{}, false, err
 	}
 	exact := ExactSum(CanonicalUserText(text))
+	var normHashes []string
+	if len(imageHashes) > 0 {
+		normHashes = slices.Clone(imageHashes)
+	}
 	if i := slices.IndexFunc(all, func(r UserSendRecord) bool { return r.ClientMsgID == clientMsgID }); i >= 0 {
-		if all[i].TextSHA256 != "" && all[i].TextSHA256 != exact {
+		if (all[i].TextSHA256 != "" && all[i].TextSHA256 != exact) || !slices.Equal(all[i].ImageHashes, normHashes) {
 			return UserSendRecord{}, false, ErrUserSendConflict
 		}
 		return all[i], false, nil
 	}
 	cutoff := now.Add(-userSendPruneAge).Unix()
 	kept := make([]UserSendRecord, 0, len(all)+1)
+	var prunedPics []UserSendRecord
 	for _, r := range all {
 		if r.At >= cutoff {
 			kept = append(kept, r)
+		} else if r.Picture {
+			// Retain durable conversation and per-message picture provenance independently of the 7-day
+			// retry-log prune so neither inline nor path-form web pictures lose their approval card (review-645 finding 1).
+			prunedPics = append(prunedPics, r)
+		}
+	}
+	if len(prunedPics) > 0 {
+		picStore, cerr := readWebPictureStore(convPath)
+		if cerr != nil {
+			return UserSendRecord{}, false, cerr
+		}
+		changed := false
+		for _, r := range prunedPics {
+			if recordWebPicture(&picStore, r, now.Unix()) {
+				changed = true
+			}
+		}
+		if changed {
+			if err := writeJSON(convPath, picStore); err != nil {
+				return UserSendRecord{}, false, err
+			}
 		}
 	}
 	var beforeOff *int64
@@ -161,20 +495,30 @@ func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via stri
 		v := *device.BeforeOffset
 		beforeOff = &v
 	}
+	var textSum, normSum, deliveredSHA string
+	if strings.TrimSpace(text) != "" {
+		textSum = TextSum(text)
+		normSum = NormalizeUserText(text)
+	}
+	if deliveredText != "" && CanonicalUserText(deliveredText) != CanonicalUserText(text) {
+		deliveredSHA = ExactSum(CanonicalUserText(deliveredText))
+	}
 	rec := UserSendRecord{
-		ClientMsgID:    clientMsgID,
-		ConversationID: conversationID,
-		TextSHA256:     exact,
-		TextSum:        TextSum(text),
-		NormSum:        NormalizeUserText(text),
-		Picture:        pictureFile.MatchString(text),
-		Via:            via,
-		State:          UserSendQueued,
-		At:             now.Unix(),
-		DeviceID:       strings.TrimSpace(device.ID),
-		DeviceLabel:    strings.TrimSpace(device.Label),
-		ManagerScope:   device.ManagerScope,
-		BeforeOffset:   beforeOff,
+		ClientMsgID:     clientMsgID,
+		ConversationID:  conversationID,
+		TextSHA256:      exact,
+		DeliveredSHA256: deliveredSHA,
+		TextSum:         textSum,
+		NormSum:         normSum,
+		ImageHashes:     normHashes,
+		Picture:         len(normHashes) > 0 || ContainsImagePath(text),
+		Via:             via,
+		State:           UserSendQueued,
+		At:              now.Unix(),
+		DeviceID:        strings.TrimSpace(device.ID),
+		DeviceLabel:     strings.TrimSpace(device.Label),
+		ManagerScope:    device.ManagerScope,
+		BeforeOffset:    beforeOff,
 	}
 	kept = append(kept, rec)
 	if err := writeJSON(p, kept); err != nil {
@@ -186,6 +530,10 @@ func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via stri
 // FinishUserSend updates the state of a recorded user send (dispatched or uncertain) or deletes it when remove=true.
 func FinishUserSend(socket, clientMsgID, state string, remove bool) error {
 	p, err := userSendsPath(socket)
+	if err != nil {
+		return err
+	}
+	convPath, err := webPictureConvsPath(socket)
 	if err != nil {
 		return err
 	}
@@ -206,6 +554,17 @@ func FinishUserSend(socket, clientMsgID, state string, remove bool) error {
 		all = slices.Delete(all, i, i+1)
 	} else {
 		all[i].State = state
+		if all[i].Picture {
+			picStore, cerr := readWebPictureStore(convPath)
+			if cerr != nil {
+				return cerr
+			}
+			if recordWebPicture(&picStore, all[i], time.Now().Unix()) {
+				if err := writeJSON(convPath, picStore); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return writeJSON(p, all)
 }
@@ -215,7 +574,10 @@ func FinishUserSend(socket, clientMsgID, state string, remove bool) error {
 func IsAppUserSend(socket, conversationID, text string) (bool, error) {
 	exact, collapsed, norm := ExactSum(CanonicalUserText(text)), TextSum(text), NormalizeUserText(text)
 	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool {
-		return r.TextSHA256 == exact || r.TextSum == collapsed || (norm != "" && r.NormSum == norm)
+		return (r.TextSHA256 != "" && r.TextSHA256 == exact) ||
+			(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exact) ||
+			(r.TextSum != "" && r.TextSum == collapsed) ||
+			(r.NormSum != "" && norm != "" && r.NormSum == norm)
 	})
 }
 
@@ -256,12 +618,20 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	if err != nil {
 		return nil, "", err
 	}
+	convPath, err := webPictureConvsPath(socket)
+	if err != nil {
+		return nil, "", err
+	}
 	lock, err := lockPath(p)
 	if err != nil {
 		return nil, "", err
 	}
 	defer func() { _ = lock.Close() }()
 	all, err := readUserSends(p)
+	if err != nil {
+		return nil, "", err
+	}
+	picStore, err := readWebPictureStore(convPath)
 	if err != nil {
 		return nil, "", err
 	}
@@ -314,9 +684,12 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		return diff >= -60 && diff <= maxSkew
 	}
 
-	// Pass 0: fail closed on captioned or uncaptioned web images when any web picture send exists in this conversation,
-	// with missing conversation, or within the delivery window.
+	// Pass 0: fail closed on both inline and path-form web pictures, consulting durable per-message and
+	// per-conversation provenance that survives the 7-day retry-log prune.
 	if in.HasImage {
+		if hasWebPictureConv(picStore.Convs, in.ConversationID) {
+			return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
+		}
 		for _, r := range slices.Backward(all) {
 			if !r.Picture {
 				continue
@@ -325,6 +698,14 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 				return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
 			}
 		}
+	}
+	for _, m := range slices.Backward(picStore.Messages) {
+		if matchesDurableWebPicture(m, in, exactCanon, collapsedRaw, normRaw, collapsedClean, normClean) {
+			return nil, "", errors.New("this /manager message carries a web image/picture and stays on a hand-on approval card")
+		}
+	}
+	if hasWebPictureConv(picStore.Convs, in.ConversationID) && ContainsImagePath(in.RawText) {
+		return nil, "", errors.New("this /manager message carries a web image/picture and stays on a hand-on approval card")
 	}
 
 	// Pass 1: strict UUID binding — a transcript UUID already bound to a record never switches to another record,
@@ -367,9 +748,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		}
 		exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
 		looseMatch := exactMatch ||
-			r.TextSum == collapsedRaw || r.TextSum == collapsedClean ||
-			(normRaw != "" && r.NormSum == normRaw) ||
-			(normClean != "" && r.NormSum == normClean)
+			(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon) ||
+			(r.TextSum != "" && (r.TextSum == collapsedRaw || r.TextSum == collapsedClean)) ||
+			(r.NormSum != "" && ((normRaw != "" && r.NormSum == normRaw) || (normClean != "" && r.NormSum == normClean)))
 		inWin := withinSkew(r)
 		if !looseMatch && !inWin {
 			continue
@@ -418,9 +799,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			}
 			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
 			looseMatch := exactMatch ||
-				r.TextSum == collapsedRaw || r.TextSum == collapsedClean ||
-				(normRaw != "" && r.NormSum == normRaw) ||
-				(normClean != "" && r.NormSum == normClean)
+				(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon) ||
+				(r.TextSum != "" && (r.TextSum == collapsedRaw || r.TextSum == collapsedClean)) ||
+				(r.NormSum != "" && ((normRaw != "" && r.NormSum == normRaw) || (normClean != "" && r.NormSum == normClean)))
 			if looseMatch {
 				return nil, "", errors.New("this /manager message was already used for a send (replay refused)")
 			}
@@ -500,9 +881,42 @@ func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimToken string) error
 	return writeJSON(p, all)
 }
 
-// sentPicture reports a web composer send in the conversation that may have become a picture-only message.
+// sentPicture reports a web composer send in the conversation that may have become a picture-only message,
+// checking both durable per-conversation tombstones (surviving the 7-day retry-log prune) and active send records.
 func sentPicture(socket, conversationID string) (bool, error) {
-	return anyUserSend(socket, conversationID, func(r UserSendRecord) bool { return r.Picture })
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return false, err
+	}
+	convPath, err := webPictureConvsPath(socket)
+	if err != nil {
+		return false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	picStore, err := readWebPictureStore(convPath)
+	if err != nil {
+		return false, err
+	}
+	if hasWebPictureConv(picStore.Convs, conversationID) {
+		return true, nil
+	}
+	all, err := readUserSends(p)
+	if err != nil {
+		return false, err
+	}
+	for _, r := range slices.Backward(all) {
+		if conversationID != "" && r.ConversationID != "" && r.ConversationID != conversationID {
+			continue
+		}
+		if r.Picture {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func anyUserSend(socket, conversationID string, match func(UserSendRecord) bool) (bool, error) {

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/bossclear"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/inbox"
 )
 
 // LiveDialogOption mirrors a selectable choice of an active terminal dialog.
@@ -192,11 +194,24 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 	if homeDir != "" {
 		homeRe = regexp.MustCompile(regexp.QuoteMeta(filepath.Clean(homeDir)) + `(/|$|[^\w.-])`)
 	}
+	var shotDirRe *regexp.Regexp
+	if stateDir, err := config.StateDir(); err == nil && stateDir != "" {
+		shotDir := filepath.Join(stateDir, "screenshots")
+		shotDirRe = regexp.MustCompile(regexp.QuoteMeta(shotDir) + `/web-[0-9a-f]+-\d+\.(?:png|jpe?g|gif|webp)`)
+	}
 	scrub := func(s string) string {
+		if shotDirRe != nil {
+			s = shotDirRe.ReplaceAllString(s, "[image]")
+		}
 		if homeRe != nil {
 			s = homeRe.ReplaceAllString(s, "~$1")
 		}
 		return s
+	}
+	scrubUser := func(s string) string {
+		// Redact parsed local image paths FIRST (including quoted paths containing spaces) before
+		// regex fallbacks so a partial suffix match can never expose a directory prefix.
+		return scrub(inbox.RedactImagePaths(s, "[image]"))
 	}
 
 	cSess, cOff := parseCursor(cursor)
@@ -239,9 +254,9 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 			parse = parseAgyRows
 		}
 		if idx == startIdx && cOff >= 0 {
-			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub, parse)
+			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub, scrubUser, parse)
 		} else {
-			msgs, nextOff, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, parse)
+			msgs, nextOff, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, scrubUser, parse)
 		}
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -326,7 +341,7 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-type rowParser func(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage
+type rowParser func(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage
 
 func isAgySession(sess ManagerSession) bool {
 	if strings.EqualFold(sess.Agent, "agy") {
@@ -338,7 +353,7 @@ func isAgySession(sess ManagerSession) bool {
 
 // readSessionTail reads the transcript back from its end until it has more than limit messages or reached its start:
 // a manager can run tools for megabytes without writing a word. It holds one chunk at a time, longer only for a longer line.
-func readSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -370,13 +385,13 @@ func readSessionTail(sessionID, path string, limit int, seen map[string]bool, sc
 			start += int64(nl)
 			data = data[nl:]
 		}
-		out = append(parse(sessionID, data, start, seen, scrub), out...)
+		out = append(parse(sessionID, data, start, seen, scrub, scrubUser), out...)
 		end, chunk = start, maxFeedReadBytes
 	}
 	return out, nextOff, nil
 }
 
-func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -396,13 +411,51 @@ func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]boo
 	}
 	// Only advance offset through the last complete newline-terminated JSON line.
 	complete := data[:bytes.LastIndexByte(data, '\n')+1]
-	return parse(sessionID, complete, fromOff, seen, scrub), fromOff + int64(len(complete)), nil
+	return parse(sessionID, complete, fromOff, seen, scrub, scrubUser), fromOff + int64(len(complete)), nil
 }
 
 var (
 	agyMetaRe     = regexp.MustCompile(`(?s)<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>`)
 	agySettingsRe = regexp.MustCompile(`(?s)<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>`)
+	webShotPathRe = regexp.MustCompile(`(?:~|\S+)/screenshots/web-[0-9a-f]+-\d+\.(?:png|jpe?g|gif|webp)`)
+	pastedWrapRe  = regexp.MustCompile(`(?s)<pasted_content(?:[^>]*)>(.*?)</pasted_content[^>]*>`)
+	claudeImgRe   = regexp.MustCompile(`\[Image #\d+\]`)
+	multiImgSepRe = regexp.MustCompile(`\[image\](?:[ \t]*\n[ \t]*)+(\[image\])`)
 )
+
+// formatUserFeedText turns dev's screenshot paths, parsed local image paths (matching inbox.ContainsImagePath),
+// <pasted_content> wrappers around them, Claude's [Image #N] markers, and inline image blocks into short [image]
+// markers so chat history never exposes local file paths while keeping ordinary prose like "Is report.png ready?".
+func formatUserFeedText(text string, imageCount int, scrubUser func(string) string) string {
+	s := pastedWrapRe.ReplaceAllStringFunc(text, func(m string) string {
+		sub := pastedWrapRe.FindStringSubmatch(m)
+		if len(sub) == 2 && (inbox.ContainsImagePath(sub[1]) || webShotPathRe.MatchString(sub[1]) || strings.Contains(sub[1], "[image]")) {
+			return sub[1]
+		}
+		return m
+	})
+	s = scrubUser(s)
+	s = webShotPathRe.ReplaceAllString(s, "[image]")
+	s = claudeImgRe.ReplaceAllString(s, "[image]")
+	for {
+		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	s = strings.TrimSpace(s)
+	have := strings.Count(s, "[image]")
+	if imageCount > have {
+		markers := strings.TrimSpace(strings.Repeat("[image] ", imageCount-have))
+		if s == "" {
+			s = markers
+		} else {
+			s = markers + "\n\n" + s
+		}
+	}
+	return s
+}
 
 func cleanAgyUserInput(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -418,7 +471,7 @@ func cleanAgyUserInput(raw string) string {
 }
 
 // parseAgyRows reads manager stream messages from agy transcript_full.jsonl lines starting at fromOff.
-func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage {
+func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage {
 	var out []ManagerMessage
 	for pos := 0; pos < len(complete); {
 		relNL := bytes.IndexByte(complete[pos:], '\n')
@@ -506,7 +559,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 				Timestamp: ts,
 				Role:      "user",
 				Kind:      "chat",
-				Text:      scrub(trimmed),
+				Text:      formatUserFeedText(trimmed, 0, scrubUser),
 				endOffset: endOffset,
 			})
 		case "PLANNER_RESPONSE":
@@ -539,7 +592,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 }
 
 // parseClaudeRows reads the messages in complete, whole transcript lines that start at fromOff.
-func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage {
+func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage {
 	var out []ManagerMessage
 	for pos := 0; pos < len(complete); {
 		relNL := bytes.IndexByte(complete[pos:], '\n')
@@ -609,8 +662,8 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 			})
 			continue
 		}
-		text, toolCount, hasToolResult := extractSafeMessageText(row.Message.Content)
-		if hasToolResult && strings.TrimSpace(text) == "" {
+		text, toolCount, imageCount, hasToolResult := extractSafeMessageText(row.Message.Content)
+		if hasToolResult && strings.TrimSpace(text) == "" && imageCount == 0 {
 			continue
 		}
 		if row.Type == "user" {
@@ -618,10 +671,10 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 				continue
 			}
 			trimmed := strings.TrimSpace(text)
-			if trimmed == "" {
+			if trimmed == "" && imageCount == 0 {
 				continue
 			}
-			if isInboxBurst(trimmed) {
+			if trimmed != "" && isInboxBurst(trimmed) {
 				pill := summarizeInboxBurst(trimmed)
 				if pill != "" {
 					out = append(out, ManagerMessage{
@@ -637,6 +690,9 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 				continue
 			}
 			if row.Origin != nil && (row.Origin.Kind == "task-notification" || row.Origin.Kind == "peer") {
+				if trimmed == "" {
+					continue
+				}
 				out = append(out, ManagerMessage{
 					ID:        id,
 					SessionID: sessionID,
@@ -648,13 +704,17 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 				})
 				continue
 			}
+			formatted := formatUserFeedText(trimmed, imageCount, scrubUser)
+			if formatted == "" {
+				continue
+			}
 			out = append(out, ManagerMessage{
 				ID:        id,
 				SessionID: sessionID,
 				Timestamp: ts,
 				Role:      "user",
 				Kind:      "chat",
-				Text:      scrub(trimmed),
+				Text:      formatted,
 				endOffset: endOffset,
 			})
 			continue
@@ -687,17 +747,17 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 	return out
 }
 
-func extractSafeMessageText(raw json.RawMessage) (text string, toolCount int, hasToolResult bool) {
+func extractSafeMessageText(raw json.RawMessage) (text string, toolCount int, imageCount int, hasToolResult bool) {
 	var str string
 	if json.Unmarshal(raw, &str) == nil {
-		return str, 0, false
+		return str, 0, 0, false
 	}
 	var blocks []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	}
 	if err := json.Unmarshal(raw, &blocks); err != nil {
-		return "", 0, false
+		return "", 0, 0, false
 	}
 	var parts []string
 	for _, b := range blocks {
@@ -706,13 +766,15 @@ func extractSafeMessageText(raw json.RawMessage) (text string, toolCount int, ha
 			if strings.TrimSpace(b.Text) != "" {
 				parts = append(parts, b.Text)
 			}
+		case "image":
+			imageCount++
 		case "tool_use":
 			toolCount++
 		case "tool_result":
 			hasToolResult = true
 		}
 	}
-	return strings.Join(parts, "\n\n"), toolCount, hasToolResult
+	return strings.Join(parts, "\n\n"), toolCount, imageCount, hasToolResult
 }
 
 func isInboxBurst(s string) bool {

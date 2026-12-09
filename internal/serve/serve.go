@@ -53,7 +53,7 @@ type Config struct {
 	ManagerState       func() (ManagerState, error)
 	ManagerFeed        func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs     func() ([]LiveDialog, error)
-	ManagerSend        func(clientMsgID, text string, device *openbot.Device) (ManagerSendResult, error)
+	ManagerSend        func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
 	ManagerStopHandoff func(id string, device *openbot.Device) (ManagerStopResult, error)
 	ManagerSetPolicy   func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
@@ -414,33 +414,12 @@ func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "manager send is not configured")
 		return
 	}
-	var req struct {
-		ClientMsgID string `json:"client_msg_id"`
-		Text        string `json:"text"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, `send {"client_msg_id":"...","text":"..."}`)
+	clientMsgID, text, images, badStatus, badMsg := parseManagerSendRequest(w, r)
+	if badStatus != 0 {
+		writeError(w, badStatus, badMsg)
 		return
 	}
-	if strings.TrimSpace(req.ClientMsgID) == "" || len(req.ClientMsgID) > 128 {
-		writeError(w, http.StatusBadRequest, "client_msg_id is required (1..128 chars)")
-		return
-	}
-	if strings.TrimSpace(req.Text) == "" {
-		writeError(w, http.StatusBadRequest, "text cannot be empty")
-		return
-	}
-	if len(req.Text) > 16<<10 {
-		writeError(w, http.StatusBadRequest, "text exceeds 16 KB limit")
-		return
-	}
-	for i := 0; i < len(req.Text); i++ {
-		if c := req.Text[i]; c < 0x20 && c != '\n' && c != '\r' && c != '\t' {
-			writeError(w, http.StatusBadRequest, "text contains unsupported control characters")
-			return
-		}
-	}
-	res, err := cfg.ManagerSend(strings.TrimSpace(req.ClientMsgID), req.Text, pairedDevice(r))
+	res, err := cfg.ManagerSend(clientMsgID, text, images, pairedDevice(r))
 	if err != nil {
 		var ref Refused
 		if ok := errorAsRefused(err, &ref); ok {

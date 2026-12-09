@@ -3,10 +3,15 @@
 const POLL_MS = 5000;
 const QUIET_MS = 40000;
 const TIMEOUT_MS = 6000;
+const SEND_IMAGES_TIMEOUT_MS = 60000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
 const LIMITS_OLD_MS = 15 * 60000; // a figure older than this says so
-const MSG_PLACEHOLDER = 'Ask Manager anything, give instructions, or reply…';
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_LONG_SIDE = 2576;
+const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 
 const ui = {
   paired: true,
@@ -33,7 +38,10 @@ const ui = {
   policyBusy: false,
   customDrafts: {},
   pendingMsgID: '',
-  pendingMsgText: '',
+  pendingMsgKey: '',
+  attachments: [], // { id, name, type, blob, sizeBytes, resized, bitmap }
+  nextAttachID: 1,
+  attachPending: 0,
   sending: false,
   sseOpen: false,
   lastManagerTick: '',
@@ -83,6 +91,27 @@ async function api(method, path, body) {
       method,
       headers,
       body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: ctl.signal,
+    });
+    const txt = await res.text();
+    let data = null;
+    try { data = JSON.parse(txt); } catch {}
+    return { status: res.status, ok: res.ok, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function apiFormData(method, path, formData, timeoutMs = SEND_IMAGES_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, {
+      method,
+      headers: { 'X-Dev-Page': '1' },
+      body: formData,
       cache: 'no-store',
       credentials: 'same-origin',
       signal: ctl.signal,
@@ -628,6 +657,7 @@ function clearView() {
   const fill = button('Put the proof prompt in the box', () => {
     const input = byId('msg-input');
     input.value = input.value.trim() ? input.value.trimEnd() + '\n\n' + s.prompt : s.prompt;
+    renderComposerState();
     input.focus();
   }, false, gone);
   if (s.step === 'proof') {
@@ -661,7 +691,7 @@ function renderClear() {
   const input = byId('msg-input');
   input.disabled = !!run;
   input.placeholder = run ? 'You can write again when the clear ends' : MSG_PLACEHOLDER;
-  byId('send-btn').disabled = !!run || ui.sending;
+  renderComposerState();
 
   const v = ui.paired ? clearView() : null; // also how a clear ended that the manager didn't outlive
   // Redrawn only on a change: a button keeps its focus, a reader isn't told twice
@@ -1017,7 +1047,7 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
     if (m.role === 'user') {
       const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : ''].filter(Boolean).join(' · ');
       feed.append(el('div', { class: 'msg-row user' },
-        el('div', { class: 'msg-user-pill' }, m.text),
+        el('div', { class: 'msg-user-pill' }, renderUserPillContent(m.text)),
         meta && el('div', { class: 'msg-foot' }, meta)
       ));
       continue;
@@ -1203,10 +1233,258 @@ function connectSSE() {
   };
 }
 
-function setSendBanner(msg) {
+function fmtBytes(n) {
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  return Math.max(1, Math.round(n / 1024)) + ' KB';
+}
+
+function makeImageMarkerEl() {
+  const span = el('span', { class: 'msg-img-marker' });
+  const tpl = byId('img-marker-svg');
+  if (tpl?.cloneNode) {
+    const icon = tpl.cloneNode(true);
+    icon.removeAttribute?.('id');
+    icon.removeAttribute?.('hidden');
+    icon.hidden = false;
+    span.append(icon);
+  }
+  span.append('[image]');
+  return span;
+}
+
+function renderUserPillContent(text) {
+  const raw = String(text || '');
+  if (!raw.includes('[image]')) return raw;
+  const parts = raw.split(/(\[image\])/);
+  const out = [];
+  for (const part of parts) {
+    if (!part) continue;
+    if (part === '[image]') out.push(makeImageMarkerEl());
+    else out.push(part);
+  }
+  return out;
+}
+
+function setSendBanner(msg, tone = 'warn') {
   const b = byId('send-banner');
+  const t = byId('send-banner-text');
   b.hidden = !msg;
-  b.textContent = msg || '';
+  if (!msg) {
+    if (t) t.textContent = '';
+    else b.textContent = '';
+    return;
+  }
+  b.className = 'banner' + (tone ? ' ' + tone : '');
+  if (t) t.textContent = msg;
+  else b.textContent = msg;
+}
+
+function releaseAttachments(list) {
+  for (const item of (list || [])) {
+    try { item.bitmap?.close?.(); } catch {}
+  }
+}
+
+function renderAttachments() {
+  const strip = byId('attach-strip');
+  if (!strip) return;
+  strip.replaceChildren();
+  strip.hidden = ui.attachments.length === 0;
+  const busy = !!clearing() || ui.sending;
+  for (const item of ui.attachments) {
+    const tile = el('div', {
+      class: 'attach-tile',
+      title: `${item.name} · ${fmtBytes(item.sizeBytes)}${item.resized ? ' (resized to 2576px)' : ''}`,
+    });
+    const cv = el('canvas');
+    cv.width = 128;
+    cv.height = 128;
+    const ctx = cv.getContext?.('2d');
+    if (ctx && item.bitmap) {
+      const s = Math.min(item.bitmap.width, item.bitmap.height);
+      const sx = (item.bitmap.width - s) / 2;
+      const sy = (item.bitmap.height - s) / 2;
+      ctx.drawImage(item.bitmap, sx, sy, s, s, 0, 0, 128, 128);
+    }
+    tile.append(cv);
+    tile.append(el('span', { class: 'attach-badge' }, item.resized ? '↓2576' : fmtBytes(item.sizeBytes)));
+    const rm = el('button', {
+      type: 'button',
+      class: 'attach-remove',
+      disabled: busy,
+      'aria-label': `Remove ${item.name}`,
+      onclick: () => {
+        if (clearing() || ui.sending) return;
+        const removed = ui.attachments.filter(a => a.id === item.id);
+        ui.attachments = ui.attachments.filter(a => a.id !== item.id);
+        releaseAttachments(removed);
+        setSendBanner('');
+        renderAttachments();
+        renderComposerState();
+      },
+    }, '×');
+    tile.append(rm);
+    strip.append(tile);
+  }
+}
+
+function renderComposerState() {
+  const input = byId('msg-input');
+  const sendBtn = byId('send-btn');
+  const attachBtn = byId('attach-btn');
+  const attachCount = byId('attach-count');
+  const run = !!clearing();
+  const busyAttach = ui.attachPending > 0;
+  const n = ui.attachments.length;
+  if (attachBtn) {
+    attachBtn.classList.toggle('has-files', n > 0);
+    attachBtn.disabled = run || ui.sending || busyAttach || n >= MAX_IMAGES;
+  }
+  if (attachCount) {
+    attachCount.hidden = n === 0;
+    attachCount.textContent = `${n}/${MAX_IMAGES}`;
+  }
+  const hasContent = (input?.value || '').trim().length > 0 || n > 0;
+  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || !hasContent;
+}
+
+async function detectImageMime(file) {
+  const lower = (file?.name || '').toLowerCase();
+  if (file?.type === 'image/heic' || file?.type === 'image/heif' || lower.endsWith('.heic') || lower.endsWith('.heif')) {
+    return 'image/heic';
+  }
+  if (ALLOWED_IMAGE_MIME.has(file?.type)) return file.type;
+  if (file?.slice) {
+    try {
+      const buf = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+      if (buf.length >= 12 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+        const brand = String.fromCharCode(buf[8], buf[9], buf[10], buf[11]);
+        if (/^(hei[cxms]|hev[cxms]|m[is]f1)$/.test(brand)) return 'image/heic';
+      }
+      if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
+      if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+      if (buf.length >= 6 && buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) return 'image/gif';
+      if (buf.length >= 12 && buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46 &&
+          buf[8] === 0x57 && buf[9] === 0x45 && buf[10] === 0x42 && buf[11] === 0x50) return 'image/webp';
+    } catch {}
+  }
+  if (!file?.type) {
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.webp')) return 'image/webp';
+  }
+  return file?.type || '';
+}
+
+function canvasToBlob(canvas, type, quality) {
+  return new Promise(resolve => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob(blob => resolve(blob), type, quality);
+    } else {
+      resolve(null);
+    }
+  });
+}
+
+async function prepareImageFile(file, mime) {
+  let bitmap = null;
+  if (typeof createImageBitmap === 'function') {
+    bitmap = await createImageBitmap(file);
+  }
+  let blob = file;
+  let outType = mime;
+  let resized = false;
+  if (bitmap && mime !== 'image/gif' && Math.max(bitmap.width, bitmap.height) > MAX_IMAGE_LONG_SIDE) {
+    const scale = MAX_IMAGE_LONG_SIDE / Math.max(bitmap.width, bitmap.height);
+    const tw = Math.max(1, Math.round(bitmap.width * scale));
+    const th = Math.max(1, Math.round(bitmap.height * scale));
+    const off = document.createElement('canvas');
+    off.width = tw;
+    off.height = th;
+    const octx = off.getContext?.('2d');
+    if (octx) {
+      octx.drawImage(bitmap, 0, 0, tw, th);
+      const quality = mime === 'image/png' ? undefined : 0.88;
+      let scaled = await canvasToBlob(off, mime, quality);
+      if (scaled && scaled.size > MAX_IMAGE_BYTES && mime === 'image/png') {
+        const jpg = await canvasToBlob(off, 'image/jpeg', 0.88);
+        if (jpg && jpg.size < scaled.size) scaled = jpg;
+      }
+      if (scaled) {
+        blob = scaled;
+        outType = scaled.type || mime;
+        resized = true;
+      }
+    }
+  }
+  const sizeBytes = typeof blob.size === 'number' ? blob.size : 0;
+  if (sizeBytes > MAX_IMAGE_BYTES) {
+    try { bitmap?.close?.(); } catch {}
+    const err = new Error('size');
+    err.sizeBytes = sizeBytes;
+    throw err;
+  }
+  return {
+    id: ui.nextAttachID++,
+    name: file.name || ('image.' + (outType.split('/')[1] || 'png').replace('jpeg', 'jpg')),
+    type: outType,
+    blob,
+    sizeBytes,
+    resized,
+    bitmap,
+  };
+}
+
+let attachQueue = Promise.resolve();
+
+function handleAttachFiles(fileList) {
+  if (clearing() || ui.sending) return Promise.resolve();
+  const files = Array.from(fileList || []);
+  if (!files.length) return Promise.resolve();
+  ui.attachPending++;
+  renderComposerState();
+  const run = async () => {
+    if (clearing() || ui.sending) return;
+    let lastErr = '';
+    let added = 0;
+    for (const f of files) {
+      const name = f?.name || 'Image';
+      const mime = await detectImageMime(f);
+      if (mime === 'image/heic') {
+        lastErr = `${name}: HEIC images aren’t supported by Claude. Convert to JPEG or PNG — your text and attached images are kept.`;
+        continue;
+      }
+      if (!ALLOWED_IMAGE_MIME.has(mime)) {
+        lastErr = `${name}: unsupported file type (${mime || 'unknown'}). Use PNG, JPEG, GIF, or WebP — your text and attached images are kept.`;
+        continue;
+      }
+      if (ui.attachments.length >= MAX_IMAGES) {
+        lastErr = `At most ${MAX_IMAGES} images per message — remove one before adding another. Nothing was lost.`;
+        break;
+      }
+      try {
+        const item = await prepareImageFile(f, mime);
+        ui.attachments.push(item);
+        added++;
+      } catch (err) {
+        if (err?.message === 'size') {
+          lastErr = `${name} is ${fmtBytes(err.sizeBytes)} (max 5 MB per image) — your text and attached images are kept.`;
+        } else {
+          lastErr = `${name}: could not decode image — your text and attached images are kept.`;
+        }
+      }
+    }
+    if (lastErr) setSendBanner(lastErr, 'err');
+    else if (added > 0) setSendBanner('');
+    renderAttachments();
+  };
+  const next = attachQueue.then(run, run).finally(() => {
+    ui.attachPending = Math.max(0, ui.attachPending - 1);
+    renderComposerState();
+  });
+  attachQueue = next;
+  return next;
 }
 
 function isCoarsePointer() {
@@ -1219,60 +1497,87 @@ function onMsgInputKeydown(ev) {
   if (ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey) return;
   if (isCoarsePointer()) return;
   ev.preventDefault();
-  if (!byId('send-btn').disabled && byId('msg-input').value.trim()) {
+  if (!byId('send-btn').disabled && (byId('msg-input').value.trim() || ui.attachments.length > 0)) {
     sendMessage(ev);
   }
 }
 
 async function sendMessage(ev) {
   ev?.preventDefault();
-  if (ui.sending || clearing()) return;
+  if (ui.sending || ui.attachPending > 0 || clearing()) return;
   const input = byId('msg-input');
   const text = input.value.trim();
-  if (!text) return;
+  const hasImages = ui.attachments.length > 0;
+  if (!text && !hasImages) return;
 
   ui.sending = true;
-  byId('send-btn').disabled = true;
+  renderAttachments();
+  renderComposerState();
   setSendBanner('');
-  byId('send-status').textContent = 'Sending…';
-  if (!ui.pendingMsgID || ui.pendingMsgText !== text) {
+  byId('send-status').textContent = hasImages ? 'Uploading…' : 'Sending…';
+  const msgKey = hasImages
+    ? 'm:' + text + '|' + ui.attachments.map(a => a.id).join(',')
+    : 't:' + text;
+  if (!ui.pendingMsgID || ui.pendingMsgKey !== msgKey) {
     ui.pendingMsgID = makeMsgId();
-    ui.pendingMsgText = text;
+    ui.pendingMsgKey = msgKey;
   }
   try {
-    const res = await api('POST', '/v1/manager/send', {
-      client_msg_id: ui.pendingMsgID,
-      text,
-    });
+    let res;
+    if (hasImages) {
+      const fd = new FormData();
+      fd.append('client_msg_id', ui.pendingMsgID);
+      if (text) fd.append('text', text);
+      for (const a of ui.attachments) {
+        fd.append('images', a.blob, a.name || 'image');
+      }
+      res = await apiFormData('POST', '/v1/manager/send', fd, SEND_IMAGES_TIMEOUT_MS);
+    } else {
+      res = await api('POST', '/v1/manager/send', {
+        client_msg_id: ui.pendingMsgID,
+        text,
+      });
+    }
     if (res.status === 401 || res.status === 403) {
       ui.paired = false;
       renderHeader();
-      setSendBanner(res.data?.error || 'Session not authorized for sending to Manager.');
+      setSendBanner(res.data?.error || 'Session not authorized for sending to Manager.', 'err');
       byId('send-status').textContent = '';
       return;
     }
     if (res.status === 409) {
-      setSendBanner(res.data?.error || 'Manager terminal has an unsent draft. Finish or clear it in tmux before sending.');
+      setSendBanner(res.data?.error || 'Manager terminal has an unsent draft. Finish or clear it in tmux before sending.', 'warn');
       byId('send-status').textContent = 'Blocked — draft preserved';
       return;
     }
     if (!res.ok) {
-      setSendBanner(res.data?.error || `Delivery failed (${res.status}).`);
+      setSendBanner(res.data?.error || `Delivery failed (${res.status}).`, 'err');
       byId('send-status').textContent = '';
       return;
     }
+    if (res.status === 202 || res.data?.state === 'uncertain') {
+      setSendBanner('Delivery is uncertain — check the Manager stream before retrying. Your text and images are kept.', 'warn');
+      byId('send-status').textContent = 'Delivery: uncertain';
+      await refreshAll(false);
+      return;
+    }
     ui.pendingMsgID = '';
-    ui.pendingMsgText = '';
+    ui.pendingMsgKey = '';
     input.value = '';
+    if (hasImages) {
+      releaseAttachments(ui.attachments);
+      ui.attachments = [];
+    }
     byId('send-status').textContent = res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent');
     await refreshAll(false);
     scrollToBottomNow();
   } catch {
-    setSendBanner('No reply from your Mac. Check Manager stream before retrying.');
+    setSendBanner('No reply from your Mac. Check Manager stream before retrying.', 'warn');
     byId('send-status').textContent = '';
   } finally {
     ui.sending = false;
-    byId('send-btn').disabled = !!clearing();
+    renderAttachments();
+    renderComposerState();
   }
 }
 
@@ -1337,7 +1642,54 @@ byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
 byId('clear-btn').addEventListener('click', openClear);
+byId('msg-input').addEventListener('input', renderComposerState);
 byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
+byId('msg-input').addEventListener('paste', ev => {
+  const items = Array.from(ev.clipboardData?.items || []);
+  let files = items.filter(i => i.kind === 'file').map(i => i.getAsFile?.()).filter(Boolean);
+  if (!files.length && ev.clipboardData?.files?.length) {
+    files = Array.from(ev.clipboardData.files);
+  }
+  if (files.length) {
+    ev.preventDefault();
+    handleAttachFiles(files);
+  }
+});
+byId('attach-btn').addEventListener('click', () => byId('file-input').click());
+byId('file-input').addEventListener('change', ev => {
+  handleAttachFiles(ev.target.files);
+  ev.target.value = '';
+});
+byId('banner-close').addEventListener('click', () => setSendBanner(''));
+
+let composerDragDepth = 0;
+const composerCard = byId('composer');
+const hasDragFiles = ev => {
+  const types = Array.from(ev.dataTransfer?.types || []);
+  return types.length === 0 || types.includes('Files');
+};
+composerCard.addEventListener('dragenter', ev => {
+  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  ev.preventDefault();
+  composerDragDepth++;
+  composerCard.classList.add('is-dragover');
+});
+composerCard.addEventListener('dragover', ev => {
+  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  ev.preventDefault();
+});
+composerCard.addEventListener('dragleave', () => {
+  composerDragDepth = Math.max(0, composerDragDepth - 1);
+  if (composerDragDepth === 0) composerCard.classList.remove('is-dragover');
+});
+composerCard.addEventListener('drop', ev => {
+  if (!hasDragFiles(ev)) return;
+  ev.preventDefault();
+  composerDragDepth = 0;
+  composerCard.classList.remove('is-dragover');
+  if (clearing() || ui.sending) return;
+  handleAttachFiles(ev.dataTransfer?.files);
+});
 byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
 byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
