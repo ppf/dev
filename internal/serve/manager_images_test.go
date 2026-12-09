@@ -155,6 +155,16 @@ func makeAnimatedWebP(t *testing.T) []byte {
 	return makeAnimatedWebPWithPayload(makeRealWebPVP8L(t)[12:])
 }
 
+func makeTestPalettedPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{color.Black, color.White})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestValidateManagerImage(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -163,6 +173,7 @@ func TestValidateManagerImage(t *testing.T) {
 		wantErr string
 	}{
 		{"valid png", makeTestPNG(t, 4, 4), ".png", ""},
+		{"valid 6000x5500 png (33MP within 64MP cap)", makeTestPalettedPNG(t, 6000, 5500), ".png", ""},
 		{"valid jpeg", makeTestJPEG(t, 4, 4), ".jpg", ""},
 		{"valid gif", makeTestGIF(t, 4, 4), ".gif", ""},
 		{"valid webp vp8", makeRealWebPVP8(t), ".webp", ""},
@@ -173,6 +184,7 @@ func TestValidateManagerImage(t *testing.T) {
 		{"truncated vp8l compressed bitstream", makeTruncatedVP8L(16, 12), "", "corrupt"},
 		{"truncated vp8 compressed bitstream", makeTruncatedVP8(t), "", "corrupt"},
 		{"animated webp with truncated vp8l frame", makeAnimatedWebPWithPayload(makeTruncatedVP8L(4, 4)[12:]), "", "corrupt"},
+		{"oversized 6000x5500 webp exceeds 32MP webp decode budget", makeBareVP8XWithoutImage(6000, 5500), "", "corrupt"},
 		{"oversized vp8x pixel bomb", makeBareVP8XWithoutImage(16000, 16000), "", "corrupt"},
 		{"empty", nil, "", "empty"},
 		{"heic ftyp", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0}, "", "HEIC/HEIF"},
@@ -394,6 +406,8 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 		`{"type":"user","uuid":"u-local-path","timestamp":"2026-12-09T10:04:00Z","message":{"content":"Draft reply for '/tmp/invented\\ chat.png' and ~/Desktop/chat.JPG"}}`,
 		// Review-441-fixes #3: quoted screenshot path whose directory contains spaces must redact the ENTIRE path with zero prefix leak!
 		`{"type":"user","uuid":"u-spaced-dir","timestamp":"2026-12-09T10:04:30Z","message":{"content":"See '/Users/alice/My Screenshots/screenshots/web-abcdef0123456789-1.png' and \"/tmp/my dir/dev/screenshots/web-abcdef0123456789-2.webp\""}}`,
+		// Review-441-fixes2 #1: manager reply echoing an uploaded screenshot path in configured stateDir redacts to [image].
+		`{"type":"assistant","uuid":"a-echo-shot","timestamp":"2026-12-09T10:04:45Z","message":{"content":[{"type":"text","text":"I reviewed ` + customShot + ` and found the padding issue."}]}}`,
 		`{"type":"user","uuid":"u-prose","timestamp":"2026-12-09T10:05:00Z","message":{"content":"Is report.png ready? Also see https://example.com/a.png"}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(tr, []byte(lines), 0o600); err != nil {
@@ -404,8 +418,8 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(feed.Messages) != 7 {
-		t.Fatalf("got %d messages, want 7: %+v", len(feed.Messages), feed.Messages)
+	if len(feed.Messages) != 8 {
+		t.Fatalf("got %d messages, want 8: %+v", len(feed.Messages), feed.Messages)
 	}
 	want := []string{
 		"[image]",
@@ -414,6 +428,7 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 		"Compare these\n\n[image] [image]",
 		"Draft reply for [image] and [image]",
 		"See [image] and [image]",
+		"I reviewed [image] and found the padding issue.",
 		"Is report.png ready? Also see https://example.com/a.png",
 	}
 	for i, w := range want {
@@ -423,6 +438,17 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 		if strings.Contains(feed.Messages[i].Text, "screenshots/web-") || strings.Contains(feed.Messages[i].Text, "<pasted_content") || strings.Contains(feed.Messages[i].Text, "/tmp/invented") || strings.Contains(feed.Messages[i].Text, "My Screenshots") {
 			t.Errorf("msg[%d] leaked path or wrapper: %q", i, feed.Messages[i].Text)
 		}
+	}
+
+	// Also verify agy PLANNER_RESPONSE echoing a screenshot in configured stateDir redacts to [image].
+	agyTr := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	agyLine := `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-09T10:06:00Z","content":"Checked ` + customShot + ` cleanly."}` + "\n"
+	if err := os.WriteFile(agyTr, []byte(agyLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agyFeed, err := ReadManagerFeed([]ManagerSession{{SessionID: "a1", Agent: "agy", TranscriptPath: agyTr}}, "a1:0", 10, home)
+	if err != nil || len(agyFeed.Messages) != 1 || agyFeed.Messages[0].Text != "Checked [image] cleanly." {
+		t.Fatalf("agy reply screenshot redaction = %+v, %v", agyFeed.Messages, err)
 	}
 	_ = io.Discard
 }

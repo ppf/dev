@@ -32,9 +32,11 @@ const (
 	MaxManagerMultipartBytes = 22 << 20
 	// MaxManagerTextBytes caps the message text at 16 KB.
 	MaxManagerTextBytes = 16 << 10
-	// maxManagerImageDim and maxManagerImagePixels bound decoded image geometry against malformed bombs.
-	maxManagerImageDim    = 32768
-	maxManagerImagePixels = 32_000_000
+	// maxManagerImageDim and maxManagerImagePixels bound decoded image geometry against malformed bombs;
+	// WebP performs full bitstream decoding so it keeps a tighter per-decode pixel budget.
+	maxManagerImageDim         = 32768
+	maxManagerImagePixels      = 64_000_000
+	maxManagerWebPDecodePixels = 32_000_000
 
 	managerSendReadTimeout  = 90 * time.Second
 	managerSendWriteTimeout = 120 * time.Second
@@ -118,6 +120,10 @@ func validImageDims(w, h int) bool {
 	return w > 0 && h > 0 && w <= maxManagerImageDim && h <= maxManagerImageDim && int64(w)*int64(h) <= maxManagerImagePixels
 }
 
+func validWebPDims(w, h int) bool {
+	return w > 0 && h > 0 && w <= maxManagerImageDim && h <= maxManagerImageDim && int64(w)*int64(h) <= maxManagerWebPDecodePixels
+}
+
 func validateVP8Chunk(payload []byte) (int, int, bool) {
 	if len(payload) < 10 {
 		return 0, 0, false
@@ -125,7 +131,7 @@ func validateVP8Chunk(payload []byte) (int, int, bool) {
 	d := vp8.NewDecoder()
 	d.Init(bytes.NewReader(payload), len(payload))
 	fh, err := d.DecodeFrameHeader()
-	if err != nil || !validImageDims(fh.Width, fh.Height) {
+	if err != nil || !validWebPDims(fh.Width, fh.Height) {
 		return 0, 0, false
 	}
 	if _, err := d.DecodeFrame(); err != nil {
@@ -139,7 +145,7 @@ func validateVP8LChunk(payload []byte) (int, int, bool) {
 		return 0, 0, false
 	}
 	cfg, err := vp8l.DecodeConfig(bytes.NewReader(payload))
-	if err != nil || !validImageDims(cfg.Width, cfg.Height) {
+	if err != nil || !validWebPDims(cfg.Width, cfg.Height) {
 		return 0, 0, false
 	}
 	if _, err := vp8l.Decode(bytes.NewReader(payload)); err != nil {
@@ -155,7 +161,7 @@ func validateANMFChunk(payload []byte) bool {
 	}
 	fw := int(uint32(payload[6])|uint32(payload[7])<<8|uint32(payload[8])<<16) + 1
 	fh := int(uint32(payload[9])|uint32(payload[10])<<8|uint32(payload[11])<<16) + 1
-	if !validImageDims(fw, fh) {
+	if !validWebPDims(fw, fh) {
 		return false
 	}
 	hasBitstream := false
@@ -216,7 +222,7 @@ func decodeWebPConfig(data []byte) (int, int, bool) {
 		}
 		canvasW := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
 		canvasH := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
-		if !validImageDims(canvasW, canvasH) {
+		if !validWebPDims(canvasW, canvasH) {
 			return 0, 0, false
 		}
 		isAnim := payload[0]&0x02 != 0
@@ -268,7 +274,7 @@ func decodeWebPConfig(data []byte) (int, int, bool) {
 			return 0, 0, false
 		}
 		cfg, err := webp.DecodeConfig(bytes.NewReader(data))
-		if err != nil || !validImageDims(cfg.Width, cfg.Height) {
+		if err != nil || !validWebPDims(cfg.Width, cfg.Height) {
 			return 0, 0, false
 		}
 		if _, err := webp.Decode(bytes.NewReader(data)); err != nil {

@@ -200,6 +200,9 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		shotDirRe = regexp.MustCompile(regexp.QuoteMeta(shotDir) + `/web-[0-9a-f]+-\d+\.(?:png|jpe?g|gif|webp)`)
 	}
 	scrub := func(s string) string {
+		if shotDirRe != nil {
+			s = shotDirRe.ReplaceAllString(s, "[image]")
+		}
 		if homeRe != nil {
 			s = homeRe.ReplaceAllString(s, "~$1")
 		}
@@ -208,11 +211,7 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 	scrubUser := func(s string) string {
 		// Redact parsed local image paths FIRST (including quoted paths containing spaces) before
 		// regex fallbacks so a partial suffix match can never expose a directory prefix.
-		s = inbox.RedactImagePaths(s, "[image]")
-		if shotDirRe != nil {
-			s = shotDirRe.ReplaceAllString(s, "[image]")
-		}
-		return scrub(s)
+		return scrub(inbox.RedactImagePaths(s, "[image]"))
 	}
 
 	cSess, cOff := parseCursor(cursor)
