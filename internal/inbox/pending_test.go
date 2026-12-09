@@ -1457,3 +1457,19 @@ func TestTakenSettlesReservation(t *testing.T) {
 		t.Fatalf("ledger = %+v, want %+v", all, want)
 	}
 }
+
+// A channel withdrawn by the time its note is queued: DeliverOnce's PlaceIf check refuses it, nothing kept, no record.
+func TestChannelNoteRefusedAtEnqueue(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	id := "channel vitay/orlen-mail 1-ab"
+	n := Note{Kind: Channel, Key: "channel /s/1-ab.json", DeliveryID: id, Text: "vitay/orlen-mail: 1 new message(s)"}
+	f, _, err := DeliverOnce(r.boss.socket, r.boss.Name, r.boss.Box.Session(), id, func() (Fate, error) {
+		return r.boss.PlaceIf(r.c, control.RealClock, n, func() (bool, error) { return false, nil })
+	})
+	if f.Queued || !errors.Is(err, ErrSuperseded) || len(r.state().Notes) != 0 {
+		t.Fatalf("withdrawn: %+v, %v, notes %+v", f, err, r.state().Notes)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, id); took || err != nil {
+		t.Fatalf("withdrawn: taken %v, %v", took, err)
+	}
+}
