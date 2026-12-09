@@ -40,6 +40,9 @@ const Command = "command"
 // Screenshot is a KindWork send on a picture-only message, recorded separately.
 const Screenshot = "screenshot"
 
+// ChatAnswer is an open dev todo card closed from the user's message in manager chat (--chat), recorded with its provenance channel.
+const ChatAnswer = "chat answer"
+
 // The outcomes of the manager's hand-on question that send nothing, seen in its AskUserQuestion pick or a hand-on card's answer.
 const (
 	Dropped   = "dropped"   // the user picked DropIt
@@ -182,7 +185,7 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 		if x.Session != "" && h.Session != "" && x.Session != h.Session {
 			continue
 		}
-		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused}, x.Kind) {
+		if x.Boss == h.Boss && x.Sum == h.Sum && x.At >= since && !slices.Contains([]string{Dropped, Corrected, Refused, ChatAnswer}, x.Kind) {
 			return x, false, nil
 		}
 	}
@@ -298,7 +301,7 @@ func (s Handoffs) List() ([]Handoff, error) {
 		switch kind {
 		case KindWork, TypedGo, Command, Screenshot:
 			return 1
-		case Dropped, Corrected, Refused:
+		case Dropped, Corrected, Refused, ChatAnswer:
 			return 2
 		}
 		return 0
@@ -341,6 +344,9 @@ func Tally(hs []Handoff) string {
 		ungated = append(ungated, fmt.Sprintf("%s %d", k, n[k]))
 	}
 	base := fmt.Sprintf("gated %d · %s %d · %s %d · %s %d · ungated: %s · %s %d · %s %d · %s %d", n[KindWork], TypedGo, n[TypedGo], Command, n[Command], Screenshot, n[Screenshot], strings.Join(ungated, ", "), Dropped, n[Dropped], Corrected, n[Corrected], Refused, n[Refused])
+	if n[ChatAnswer] > 0 {
+		base += fmt.Sprintf(" · %s %d", ChatAnswer, n[ChatAnswer])
+	}
 	if falseStarts > 0 {
 		base += fmt.Sprintf(" · false starts %d", falseStarts)
 	}

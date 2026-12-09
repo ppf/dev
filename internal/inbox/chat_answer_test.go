@@ -1,0 +1,632 @@
+package inbox
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func chatLine(uuid, ts, source, originKind, text string) string {
+	m := map[string]any{
+		"type":         "user",
+		"uuid":         uuid,
+		"timestamp":    ts,
+		"promptSource": source,
+		"origin":       map[string]string{"kind": originKind},
+		"message":      map[string]any{"content": text},
+	}
+	b, _ := json.Marshal(m)
+	return string(b)
+}
+
+func TestLatestChatAnswerProvenance(t *testing.T) {
+	ts := "2026-12-09T10:05:00.000Z"
+	asst := `{"type":"assistant","uuid":"a1","timestamp":"2026-12-09T10:04:00.000Z","message":{"content":[{"type":"text","text":"Zamknąć #905 jako Ten tekst?"}]}}`
+	imgBlock := `{"type":"user","uuid":"u-img","timestamp":"2026-12-09T10:05:00.000Z","origin":{"kind":"human"},"promptSource":"typed","message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}},{"type":"text","text":"#905 Ten tekst"}]}}`
+	imgMarker := chatLine("u-im", ts, "typed", "human", "[Image #1] #905 Ten tekst")
+	noTS := `{"type":"user","uuid":"u-nots","origin":{"kind":"human"},"promptSource":"typed","message":{"content":"#905 Ten tekst"}}`
+	midTurnNewer := `{"type":"attachment","uuid":"m2","timestamp":"2026-12-09T10:05:05.000Z","attachment":{"type":"queued_command","prompt":"a kiedy spotkanie?","commandMode":"prompt","origin":{"kind":"human"}}}`
+	midTurnAnswer := `{"type":"attachment","uuid":"m1","timestamp":"2026-12-09T10:05:05.000Z","attachment":{"type":"queued_command","prompt":"#905 Ten tekst","commandMode":"prompt","origin":{"kind":"human"}}}`
+	hookHuman := `{"type":"user","uuid":"h-h","timestamp":"2026-12-09T10:05:00.000Z","hookText":true,"origin":{"kind":"human"},"promptSource":"typed","message":{"content":"#905 Ten tekst"}}`
+
+	for _, tc := range []struct {
+		name   string
+		quoted string
+		lines  []string
+		source string
+		want   string
+	}{
+		{
+			name:   "typed passes",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("u1", ts, "typed", "human", "#905 Ten tekst")},
+			source: SourceTyped,
+		},
+		{
+			name:   "mid-turn queued passes",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("u1", ts, "typed", "human", "sprawdź"), midTurnAnswer},
+			source: SourceTyped,
+		},
+		{
+			name:   "accepted suggestion right after manager reply passes",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("s1", ts, "suggestion_accepted", "human", "#905 Ten tekst")},
+			source: SourceSuggestion,
+		},
+		{
+			name:   "accepted suggestion without preceding manager reply refused",
+			quoted: "Ten tekst",
+			lines:  []string{chatLine("s1", ts, "suggestion_accepted", "human", "#905 Ten tekst")},
+			want:   "did not immediately follow a manager message",
+		},
+		{
+			name:   "no walk-back past newer message",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("u1", ts, "typed", "human", "#905 Ten tekst"), midTurnNewer},
+			want:   `"Ten tekst" is not in the user's latest message`,
+		},
+		{
+			name:   "peer refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("p1", ts, "system", "peer", "#905 Ten tekst")},
+			want:   "another session's",
+		},
+		{
+			name:   "plugin refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("g1", ts, "system", "plugin", "#905 Ten tekst")},
+			want:   "plugin's prompt",
+		},
+		{
+			name:   "hookText refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, hookHuman},
+			want:   "hook's text",
+		},
+		{
+			name:   "devPrompt refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("d1", ts, "typed", "human", "[dev boss inbox] #905 Ten tekst")},
+			want:   "one dev typed",
+		},
+		{
+			name:   "pick refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, `{"type":"user","uuid":"q1","timestamp":"2026-12-09T10:05:00.000Z","toolUseResult":{"answers":{"#905":"Ten tekst"}},"message":{"content":[{"type":"tool_result","content":"Ten tekst"}]}}`},
+			want:   "a pick, not a typed message",
+		},
+		{
+			name:   "image block refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, imgBlock},
+			want:   "messages with images cannot close a card",
+		},
+		{
+			name:   "image marker refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, imgMarker},
+			want:   "messages with images cannot close a card",
+		},
+		{
+			name:   "companion image row refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("u1", ts, "typed", "human", "#905 Ten tekst"), lineImage},
+			want:   "messages with images cannot close a card",
+		},
+		{
+			name:   "pasted-only refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("v1", ts, "typed", "human", `<pasted_content id="1">#905 Ten tekst</pasted_content id="1">`)},
+			want:   "pasted or quoted text",
+		},
+		{
+			name:   "blockquote-only refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, chatLine("bq1", ts, "typed", "human", "> #905 Ten tekst")},
+			want:   "pasted or quoted text",
+		},
+		{
+			name:   "missing timestamp refused",
+			quoted: "Ten tekst",
+			lines:  []string{asst, noTS},
+			want:   "no timestamp",
+		},
+		{
+			name:   "agy transcript refused",
+			quoted: "Ten tekst",
+			lines:  []string{`{"source":"MODEL","type":"PLANNER_RESPONSE","content":"?"}`, `{"source":"USER","type":"USER_INPUT","content":"#905 Ten tekst"}`},
+			want:   "agy transcript provenance cannot be verified",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := transcript(t, tc.lines...)
+			g, err := LatestChatAnswer(path, tc.quoted)
+			if tc.want != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("got (%+v, %v), want error containing %q", g, err, tc.want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if g.Source != tc.source {
+				t.Fatalf("source = %q, want %q", g.Source, tc.source)
+			}
+			if g.At.IsZero() {
+				t.Fatal("expected non-zero timestamp")
+			}
+		})
+	}
+}
+
+func TestContainsCardID(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		id   int
+		want bool
+	}{
+		{"#905 ten tekst", 905, true},
+		{"905 ten tekst", 905, true},
+		{"vitay #905: ten tekst", 905, true},
+		{"vitay#905 ten tekst", 905, true},
+		{"dla 905 wybierz opcję", 905, true},
+		{"195. Wpisać wyjątek", 195, true},
+		{"(905) ten tekst", 905, true},
+		{"#9050 ten tekst", 905, false},
+		{"v1.905 ten tekst", 905, false},
+		{"https://github.com/ppf/dev/pull/905 ten tekst", 905, false},
+		{"merge PR #905 ten tekst", 905, false},
+		{"merge MR 905 ten tekst", 905, false},
+		{"issue #905 ten tekst", 905, false},
+		{"koszt 5 USD", 5, false},
+		{"koszt $5", 5, false},
+		{"5% mniej", 5, false},
+		{"o 15:05", 5, false},
+		{"5:30", 5, false},
+		{"5.5", 5, false},
+		{"2026-12-05", 5, false},
+		{"5m temu", 5, false},
+		{`<pasted_content id="1">#905</pasted_content id="1"> ten tekst`, 905, false},
+		{"> #905\nten tekst", 905, false},
+		{`Napisała: „#905 ten tekst"`, 905, false},
+	} {
+		if got := ContainsCardID(tc.text, tc.id); got != tc.want {
+			t.Errorf("ContainsCardID(%q, %d) = %v, want %v", tc.text, tc.id, got, tc.want)
+		}
+	}
+}
+
+func TestVerifyChatAnswerGuards(t *testing.T) {
+	optsVitay := []string{"Ten tekst | wyślij na skrzynkę ORLEN (Recommended)", "Popraw | dopisz datę"}
+	optsMerge := []string{"Merge (Recommended)", "Wait"}
+	optsArchive := []string{"Archive the old notes (Recommended)", "Keep them"}
+	optsYesNo := []string{"Tak (Recommended)", "Nie"}
+	optsColon := []string{"Opcja A: wąskie #719 + #736 (Recommended)", "Opcja B: tylko #736"}
+	optsSubstr := []string{"Merge", "Merge and deploy"}
+
+	for _, tc := range []struct {
+		name      string
+		in        ChatVerifyInput
+		wantRes   string
+		wantError string
+	}{
+		{
+			name: "vitay #905 option match with wyślij on people card",
+			in: ChatVerifyInput{
+				RawText: "#905 ten tekst, wyślij na skrzynkę ORLEN", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
+			},
+			wantRes: "Ten tekst",
+		},
+		{
+			name: "people card without explicit send/wyślij refused",
+			in: ChatVerifyInput{
+				RawText: "#905 ten tekst", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
+			},
+			wantError: `explicit "send" or "wyślij"`,
+		},
+		{
+			name: "manager #195 custom answer with follow-up questions after dash",
+			in: ChatVerifyInput{
+				RawText: "195 Wpisać wyjątek dla linków do zasad managera w samym dev - ale wtedy w Claude md będzie du9likat ? Mamy w innych sprawach też takie duplikaty ?", TargetBoss: "manager", CardID: 195,
+				Options:   []string{"Wpisz wyjątek w dev (Recommended)", "Zostaw w CLAUDE.md"},
+				AnswerArg: "Wpisać wyjątek dla linków do zasad managera w samym dev",
+				Quoted:    "Wpisać wyjątek dla linków do zasad managera w samym dev",
+				AllBosses: []string{"manager", "boss-dev"},
+			},
+			wantRes: "Wpisać wyjątek dla linków do zasad managera w samym dev",
+		},
+		{
+			name: "colon shorthand option Opcja A",
+			in: ChatVerifyInput{
+				RawText: "#758 wybieram Opcja A", TargetBoss: "boss-dev", CardID: 758,
+				Options: optsColon, AnswerArg: "Opcja A: wąskie #719 + #736", Quoted: "Opcja A",
+			},
+			wantRes: "Opcja A: wąskie #719 + #736",
+		},
+		{
+			name: "option literally named Wait still passes when chosen",
+			in: ChatVerifyInput{
+				RawText: "#5 Wait", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, AnswerArg: "Wait", Quoted: "Wait",
+			},
+			wantRes: "Wait",
+		},
+		{
+			name: "longer option subsumes prefix option",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge and deploy", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsSubstr, AnswerArg: "Merge and deploy", Quoted: "Merge and deploy",
+			},
+			wantRes: "Merge and deploy",
+		},
+		{
+			name: "both prefix and longer option separately is ambiguous",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge or Merge and deploy", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsSubstr, AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "more than one option",
+		},
+		{
+			name: "yes/no card accepts Tak when Tak is an option",
+			in: ChatVerifyInput{
+				RawText: "#8 tak", TargetBoss: "boss-dev", CardID: 8,
+				Options: optsYesNo, AnswerArg: "Tak", Quoted: "tak",
+			},
+			wantRes: "Tak",
+		},
+		{
+			name: "bare tak refused as custom answer on non-yes/no card",
+			in: ChatVerifyInput{
+				RawText: "#8 tak", TargetBoss: "boss-dev", CardID: 8,
+				Options: optsMerge, AnswerArg: "tak", Quoted: "tak",
+			},
+			wantError: "too generic",
+		},
+		{
+			name: "manager cannot map bare tak to Merge",
+			in: ChatVerifyInput{
+				RawText: "#8 tak", TargetBoss: "boss-dev", CardID: 8,
+				Options: optsMerge, AnswerArg: "Merge", Quoted: "tak",
+			},
+			wantError: `does not unambiguously name option "Merge"`,
+		},
+		{
+			name: "bare option index refused",
+			in: ChatVerifyInput{
+				RawText: "#8 Merge", TargetBoss: "boss-dev", CardID: 8,
+				Options: optsMerge, AnswerArg: "1", Quoted: "Merge",
+			},
+			wantError: "not an option number",
+		},
+		{
+			name: "manager paraphrase of custom answer refused",
+			in: ChatVerifyInput{
+				RawText: "#8 użyj wersji angielskiej", TargetBoss: "boss-dev", CardID: 8,
+				Options: optsVitay, AnswerArg: "English version only", Quoted: "użyj wersji angielskiej",
+			},
+			wantError: "does not appear verbatim",
+		},
+		{
+			name: "collision without project name refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Colliders: []string{"boss-dev"}, AllBosses: []string{"boss-vitay", "boss-dev"},
+			},
+			wantError: `collides across lists: name project "vitay"`,
+		},
+		{
+			name: "collision resolved with project name",
+			in: ChatVerifyInput{
+				RawText: "vitay #5 Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Colliders: []string{"boss-dev"}, AllBosses: []string{"boss-vitay", "boss-dev"},
+			},
+			wantRes: "Ten tekst",
+		},
+		{
+			name: "collision naming both projects without explicit boss #id refused",
+			in: ChatVerifyInput{
+				RawText: "#5 dla vitay i dev: Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				Colliders: []string{"boss-dev"}, AllBosses: []string{"boss-vitay", "boss-dev"},
+			},
+			wantError: "ambiguous between boss-vitay and boss-dev",
+		},
+		{
+			name: "collision resolved when target project precedes #id even if collider word appears later",
+			in: ChatVerifyInput{
+				RawText: "manager #195 Wpisać wyjątek dla dev", TargetBoss: "manager", CardID: 195,
+				Options:   []string{"Wpisz wyjątek", "Zostaw"},
+				AnswerArg: "Wpisać wyjątek dla dev", Quoted: "Wpisać wyjątek dla dev",
+				Colliders: []string{"boss-dev"}, AllBosses: []string{"manager", "boss-dev"},
+			},
+			wantRes: "Wpisać wyjątek dla dev",
+		},
+		{
+			name: "wrong boss explicitly named before #id refused even without collision",
+			in: ChatVerifyInput{
+				RawText: "terminal #905 Ten tekst", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+				AllBosses: []string{"boss-vitay", "boss-terminal"},
+			},
+			wantError: "names boss-terminal #905, not boss-vitay #905",
+		},
+		{
+			name: "hard exclusion: money",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "money", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "cannot be closed from chat",
+		},
+		{
+			name: "hard exclusion: access_secrets",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "access_secrets", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "cannot be closed from chat",
+		},
+		{
+			name: "hard exclusion: irreversible",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "irreversible", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "cannot be closed from chat",
+		},
+		{
+			name: "hard exclusion: permission",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "permission", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "cannot be closed from chat",
+		},
+		// contract-719-736.md / review-424.md refusal tables:
+		{
+			name: "High #1 consent challenge EN",
+			in: ChatVerifyInput{
+				RawText: "#5 Archive the old notes. When did I approve that?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "challenges consent",
+		},
+		{
+			name: "High #1 consent challenge PL",
+			in: ChatVerifyInput{
+				RawText: "#5 Archive the old notes. Gdzie ja na to pozwoliłem?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "challenges consent",
+		},
+		{
+			name: "High #1 withdrawal Scratch that",
+			in: ChatVerifyInput{
+				RawText: "#5 Archive the old notes. Scratch that", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "withdrawal",
+		},
+		{
+			name: "High #1 withdrawal em-dash Wait—scratch that",
+			in: ChatVerifyInput{
+				RawText: "#5 Archive the old notes. Wait—scratch that.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "withdrawal",
+		},
+		{
+			name: "High #2 condition when complete",
+			in: ChatVerifyInput{
+				RawText: "#5 Archive the old notes when the review is complete. When is lunch?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "High #2 condition PL gdy",
+			in: ChatVerifyInput{
+				RawText: "#5 Ten tekst gdy przegląd się skończy. O której spotkanie?", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "High #2 condition before list",
+			in: ChatVerifyInput{
+				RawText: "#5 If the review passes, do the following. First:\n- Archive the old notes. When is lunch?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "High #2 condition In that event",
+			in: ChatVerifyInput{
+				RawText: "#5 Has the review passed? In that event, Archive the old notes.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "High #2 condition trailing If CI passes",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge. If CI passes, though.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "High #2 condition PL jak CI przejdzie",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge jak CI przejdzie", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "condition",
+		},
+		{
+			name: "High #3 prohibition EN Don’t ever",
+			in: ChatVerifyInput{
+				RawText: "#5 Don’t ever Archive the old notes.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "prohibition",
+		},
+		{
+			name: "High #3 prohibition PL Nie wolno",
+			in: ChatVerifyInput{
+				RawText: "#5 Nie wolno Ten tekst.", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+			},
+			wantError: "prohibition",
+		},
+		{
+			name: "High #3 direct negation PL nie Ten tekst",
+			in: ChatVerifyInput{
+				RawText: "#5 nie Ten tekst", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+			},
+			wantError: "negates the option",
+		},
+		{
+			name: "High #3 attributed quote Napisała",
+			in: ChatVerifyInput{
+				RawText: `Napisała: „#5 Ten tekst”.`, TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+			},
+			wantError: "not in the user's latest message",
+		},
+		{
+			name: "High #3 markdown blockquote",
+			in: ChatVerifyInput{
+				RawText: "> #5 Archive the old notes.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "pasted or quoted text",
+		},
+		{
+			name: "High #4 question without ? Is it OK",
+			in: ChatVerifyInput{
+				RawText: "#5 Is it OK to Archive the old notes\n\nWhen is lunch?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "asks a question",
+		},
+		{
+			name: "High #4 question PL typo Cy mam",
+			in: ChatVerifyInput{
+				RawText: "#5 Cy mam Ten tekst\n\nO której spotkanie?", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+			},
+			wantError: "asks a question",
+		},
+		{
+			name: "High #4 abbreviation Could you ... Acme Inc. Where we met?",
+			in: ChatVerifyInput{
+				RawText: "#5 Could you Archive the old notes for Acme Inc. Where we met?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsArchive, AnswerArg: "Archive the old notes", Quoted: "Archive the old notes",
+			},
+			wantError: "asks a question",
+		},
+		{
+			name: "High #4 undecided option list Co robimy",
+			in: ChatVerifyInput{
+				RawText: "#5 Co robimy?\nMerge\nWait", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "more than one option",
+		},
+		{
+			name: "bare question #5 Merge?",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge?", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "asks a question",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := VerifyChatAnswer(tc.in)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("got (%q, %v), want error containing %q", got, err, tc.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected err: %v", err)
+			}
+			if got != tc.wantRes {
+				t.Fatalf("got %q, want %q", got, tc.wantRes)
+			}
+		})
+	}
+}
+
+// Medium regression from review-424.md: 32 KB line of "Dr. ... Smith" parses in linear time (a few milliseconds).
+func TestVerifyChatAnswerLinearPerf32KB(t *testing.T) {
+	big := "#5 Merge " + strings.Repeat("Dr. ", 8192) + "Smith"
+	start := time.Now()
+	got, err := VerifyChatAnswer(ChatVerifyInput{
+		RawText:    big,
+		TargetBoss: "boss-dev",
+		CardID:     5,
+		Options:    []string{"Merge (Recommended)", "Wait"},
+		AnswerArg:  "Merge",
+		Quoted:     "Merge",
+	})
+	elapsed := time.Since(start)
+	if err != nil || got != "Merge" {
+		t.Fatalf("got (%q, %v), want (Merge, nil)", got, err)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("32 KB verify took %v, want linear time (<200ms)", elapsed)
+	}
+}
+
+func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	box, err := Open("/tmp/test-sock", "$1-100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := Go{UUID: "u-chat-1", Text: "#5 Merge", Source: SourceTyped}
+	if err := box.ClaimChatAnswer(g); err != nil {
+		t.Fatalf("first ClaimChatAnswer: %v", err)
+	}
+	if err := box.ClaimChatAnswer(g); err == nil || !strings.Contains(err.Error(), "already used") {
+		t.Fatalf("replay ClaimChatAnswer: %v, want already used", err)
+	}
+	// Shared GoSpent: cannot also reuse the same message for --go or --command.
+	if err := box.ClaimGo(Go{UUID: "u-chat-1"}); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("ClaimGo after ClaimChatAnswer: %v", err)
+	}
+	if err := box.ClaimGo(Go{UUID: "u-chat-1 boss-dev"}); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("ClaimGo per-boss after ClaimChatAnswer: %v", err)
+	}
+	// UnclaimGo restores it cleanly.
+	if err := box.UnclaimGo(g); err != nil {
+		t.Fatal(err)
+	}
+	if err := box.ClaimChatAnswer(g); err != nil {
+		t.Fatalf("ClaimChatAnswer after unclaim: %v", err)
+	}
+
+	// Tally and Reserve behavior with ChatAnswer.
+	hs := []Handoff{
+		{Kind: ChatAnswer, At: 100, Boss: "boss-vitay", Line: "#905 Send?: Ten tekst", Go: "ten tekst", Source: SourcePage},
+	}
+	if tally := Tally(hs); !strings.Contains(tally, "chat answer 1") {
+		t.Fatalf("Tally = %q, want chat answer 1", tally)
+	}
+	if hs[0].IsNoCardWork() {
+		t.Fatal("ChatAnswer must not count as IsNoCardWork")
+	}
+}

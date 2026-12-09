@@ -562,6 +562,13 @@ func AnswerVia(id int, text, answer, words string) Note {
 	return n
 }
 
+// AnswerChat is Answer closed by the Manager from the user's verified chat message, naming its provenance channel.
+func AnswerChat(id int, text, answer, words, source string) Note {
+	n := Answer(id, text, answer)
+	n.Text = fmt.Sprintf(`#%d "%s" via %s (%s, "%s"): %s`, id, text, Manager, source, clip(words), answer)
+	return n
+}
+
 // ErrNotBoss is Recipient's refusal of a session that is no dev boss.
 var ErrNotBoss = errors.New("is not a boss session (dev boss)")
 

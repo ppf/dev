@@ -1264,22 +1264,27 @@ const maxGoSpent = 1000
 
 // ClaimGo spends g, the user's typed go or command: refused once spent.
 func (b Box) ClaimGo(g Go) error {
-	return b.claimGo(g, maxGoSpent)
+	return b.claimGo(g, maxGoSpent, "the user's latest message was used for a send already"+askAgain)
+}
+
+// ClaimChatAnswer spends g, the user's chat message closing an open card: refused once spent by any send or card answer.
+func (b Box) ClaimChatAnswer(g Go) error {
+	return b.claimGo(g, maxGoSpent, "the user's latest message was already used: the card stays open")
 }
 
 // ClaimScreenshot spends g, a picture-only message, for good: its claims are never trimmed.
 func (b Box) ClaimScreenshot(g Go) error {
-	return b.claimGo(g, 0)
+	return b.claimGo(g, 0, "the user's latest message was used for a send already"+askAgain)
 }
 
-func (b Box) claimGo(g Go, limit int) error {
-	// A command is claimed per boss ("<uuid> <boss>"), a go once ("<uuid>"): neither after the other on one message
+func (b Box) claimGo(g Go, limit int, usedMsg string) error {
+	// A command is claimed per boss ("<uuid> <boss>"), a go/chat-answer once ("<uuid>"): neither after the other on one message
 	msg, _, perBoss := strings.Cut(g.UUID, " ")
 	return b.update(func(s *state) error {
 		if slices.ContainsFunc(s.GoSpent, func(id string) bool {
 			return id == g.UUID || perBoss && id == msg || !perBoss && strings.HasPrefix(id, msg+" ")
 		}) {
-			return errors.New("the user's latest message was used for a send already" + askAgain)
+			return errors.New(usedMsg)
 		}
 		s.GoSpent = append(s.GoSpent, g.UUID)
 		if limit > 0 && len(s.GoSpent) > limit {

@@ -321,12 +321,16 @@ func latestTyped(path, words string, command bool) (Go, error) {
 // readTurn is the latest turn's messages in the transcript at path, flag's name in its refusals, the index of the
 // oldest one a go may come from, and summaries of all human rows seen in the transcript.
 func readTurn(path, flag string) ([]entry, int, []HumanRowSummary, error) {
+	return readTurnWithTail(path, flag, askAgain)
+}
+
+func readTurnWithTail(path, flag, tail string) ([]entry, int, []HumanRowSummary, error) {
 	if path == "" {
-		return nil, 0, nil, errors.New(flag + ": the manager's transcript is unknown" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": the manager's transcript is unknown" + tail)
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
+		return nil, 0, nil, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, tail)
 	}
 	defer func() { _ = f.Close() }()
 	// Latest turn's opener plus the user's mid-turn messages (others' withdraw none of the user's words); base is the
@@ -350,7 +354,7 @@ func readTurn(path, flag string) ([]entry, int, []HumanRowSummary, error) {
 			break
 		}
 		if err != nil {
-			return nil, 0, nil, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, askAgain)
+			return nil, 0, nil, fmt.Errorf("%s: reading the manager's transcript: %w%s", flag, err, tail)
 		}
 		curOffset += int64(len(line))
 		if bytes.Contains(line, []byte(`"type":"USER_INPUT"`)) || bytes.Contains(line, []byte(`"type":"PLANNER_RESPONSE"`)) {
@@ -425,19 +429,19 @@ func readTurn(path, flag string) ([]entry, int, []HumanRowSummary, error) {
 		}
 	}
 	if broken != nil {
-		return nil, 0, nil, fmt.Errorf("%s: a message in the manager's transcript can't be read: %w%s", flag, broken, askAgain)
+		return nil, 0, nil, fmt.Errorf("%s: a message in the manager's transcript can't be read: %w%s", flag, broken, tail)
 	}
 	if len(turn) == 0 {
 		if agyTranscript {
-			return nil, 0, nil, errors.New(flag + ": agy transcript provenance cannot be verified like Claude's yet" + askAgain)
+			return nil, 0, nil, errors.New(flag + ": agy transcript provenance cannot be verified like Claude's yet" + tail)
 		}
-		return nil, 0, nil, errors.New(flag + ": the user has said nothing here yet" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": the user has said nothing here yet" + tail)
 	}
 	if asked {
-		return nil, 0, nil, errors.New(flag + ": a question was asked after the user's latest message" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": a question was asked after the user's latest message" + tail)
 	}
 	if base == len(turn) {
-		return nil, 0, nil, errors.New(flag + ": a line dev can't read came after the user's latest message" + askAgain)
+		return nil, 0, nil, errors.New(flag + ": a line dev can't read came after the user's latest message" + tail)
 	}
 	return turn, base, allHumans, nil
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
@@ -276,4 +277,206 @@ func handOnAsk(it todo.Item) bool {
 func inManagerPane(c *tmux.Client) error {
 	_, err := managerSelf(c, "--via manager")
 	return err
+}
+
+// answerFromChat closes open ask id on boss name's list from the user's latest provenance-verified message in manager
+// chat (--via manager --chat '<quoted words>'), enforcing every #736 guard and recording the provenance channel in card
+// history and dev agent handoffs.
+func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, question, answerArg, quoted string) error {
+	manager, err := managerSelf(c, "--via manager")
+	if err != nil {
+		return err
+	}
+	pane := os.Getenv("TMUX_PANE")
+	if inbox.IsAgyManagerPane(c, pane) {
+		return errors.New("--chat: unavailable on agy (Claude transcript provenance doesn't apply): the card stays open")
+	}
+	rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
+	if err != nil {
+		return err
+	}
+	fields := strings.Split(strings.TrimSuffix(rawPane, "\n"), "\x1f")
+	field := func(i int) string {
+		if i < len(fields) {
+			return strings.TrimSpace(fields[i])
+		}
+		return ""
+	}
+	transcript, convID := field(0), field(1)
+	agentCmd, paneCmd, agyPrompt, agyInit := field(2), field(3), field(4), field(5)
+	if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
+		return fmt.Errorf("--chat: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", nonClaude)
+	}
+	if todo.BotOn(name) {
+		return todo.ErrBotAsk
+	}
+
+	msg, err := inbox.LatestChatAnswer(transcript, quoted)
+	if err != nil {
+		return err
+	}
+
+	a, err := answerStore(c, name)
+	if errors.Is(err, inbox.ErrNotBoss) {
+		return fmt.Errorf("%w: --chat closes only an open ask on a boss's list, never a permission prompt or dialog", err)
+	}
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	orig, ok, err := a.store.OpenItem(id, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("--chat: no open item %d on %s: the card stays open", id, name)
+	}
+	switch {
+	case orig.Text != question:
+		return fmt.Errorf("item %d changed since it was opened: it reads %q now, not %q: the card stays open", id, orig.Text, question)
+	case !todo.Own(orig.On, orig.Session, name):
+		return fmt.Errorf("item %d is on %s, not the user's to answer", id, orig.On)
+	case len(orig.Options) == 0:
+		return fmt.Errorf("item %d is no question (dev todo ask): tick it with dev todo done", id)
+	case orig.HandOn != nil || handOnAsk(orig):
+		return todo.ErrHandOnRelay
+	case orig.ClearOffer:
+		return fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)
+	case strings.HasPrefix(strings.ToLower(strings.TrimSpace(orig.Text)), "permission:"):
+		return fmt.Errorf("item %d is a permission prompt: the card stays open", id)
+	case orig.Added == 0:
+		return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
+	case orig.Added >= msg.At.Unix() || (orig.Asked != 0 && orig.Asked >= msg.At.Unix()):
+		return fmt.Errorf("item %d was opened or edited at or after the user's message: the card stays open", id)
+	}
+
+	allLists, err := todo.All(c, now, nil, true, false)
+	if err != nil {
+		return fmt.Errorf("--chat: checking open lists for card number collisions: %w", err)
+	}
+	var colliders, allBosses []string
+	for _, bl := range allLists {
+		allBosses = append(allBosses, bl.Boss)
+		if bl.Boss == name {
+			continue
+		}
+		if bl.Err != nil {
+			colliders = append(colliders, "")
+			continue
+		}
+		if slices.ContainsFunc(bl.Items, func(it todo.Shown) bool { return !it.Done && it.ID == id }) {
+			colliders = append(colliders, bl.Boss)
+		}
+	}
+
+	resolved, err := inbox.VerifyChatAnswer(inbox.ChatVerifyInput{
+		RawText:    msg.RawText,
+		TargetBoss: name,
+		CardID:     id,
+		Options:    orig.Options,
+		CardType:   orig.Type,
+		AnswerArg:  answerArg,
+		Quoted:     quoted,
+		Colliders:  colliders,
+		AllBosses:  allBosses,
+	})
+	if err != nil {
+		return err
+	}
+
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	baseUUID := msg.UUID
+	var pageMsgID, pageToken string
+	if msg.Source != inbox.SourceSuggestion {
+		rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
+			ConversationID:  convID,
+			RawText:         msg.RawText,
+			CleanedText:     msg.Text,
+			BaseUUID:        baseUUID,
+			MsgAt:           msg.At,
+			HasImage:        msg.HasImage,
+			Offset:          msg.Offset,
+			PrevHumanOffset: msg.PrevHumanOffset,
+			PriorHumans:     msg.PriorHumans,
+		})
+		if perr != nil {
+			return fmt.Errorf("--chat: %w: the card stays open", perr)
+		}
+		if rec != nil {
+			msg.Source = inbox.SourcePage
+			msg.PageMsgID = rec.ClientMsgID
+			msg.PageDevice = rec.DeviceID
+			pageMsgID, pageToken = rec.ClientMsgID, tok
+		}
+	}
+	unclaimPage := func() error {
+		if pageMsgID == "" || pageToken == "" {
+			return nil
+		}
+		return inbox.UnclaimPageUserSend(socket, pageMsgID, baseUUID, pageToken)
+	}
+
+	if err := manager.Box.ClaimChatAnswer(msg); err != nil {
+		return errors.Join(fmt.Errorf("--chat: %w", err), unclaimPage())
+	}
+	undo := func() error {
+		return errors.Join(manager.Box.UnclaimGo(msg), unclaimPage())
+	}
+
+	a.store = a.store.WithJournalActor("user", todo.ViaManager)
+	it, err := a.store.AnswerChat(id, todo.ChatAnswer{
+		Question:    question,
+		Answer:      resolved,
+		Quote:       quoted,
+		Channel:     msg.Source,
+		Before:      msg.At.Unix(),
+		ExpectAdded: orig.Added,
+		ExpectOpts:  slices.Clone(orig.Options),
+		HandOn:      handOnAsk,
+	}, now)
+	var already todo.Answered
+	if errors.As(err, &already) && already.Same {
+		fmt.Fprintf(out, "#%d not sent to %s: %v\n", id, name, already)
+		return nil
+	}
+	if err != nil {
+		return errors.Join(err, undo())
+	}
+	a.item = it
+
+	var receipt string
+	if name == inbox.Manager {
+		receipt = "closed on " + name + "'s list"
+	} else {
+		note := inbox.AnswerChat(it.ID, it.Text, it.Answer, msg.Text, msg.Source)
+		fate, sendErr := a.send(c, note)
+		switch {
+		case !fate.Queued:
+			return sendErr
+		case sendErr != nil:
+			fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
+		}
+		receipt = fate.Receipt("received by "+name, name)
+	}
+
+	if hstore, herr := inbox.OpenHandoffs(socket); herr != nil {
+		fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
+	} else if herr := hstore.Add(inbox.Handoff{
+		Kind:      inbox.ChatAnswer,
+		At:        now.Unix(),
+		Boss:      name,
+		Line:      fmt.Sprintf("#%d %s: %s", it.ID, inbox.FirstLine(it.Text), it.Answer),
+		Go:        quoted,
+		Source:    msg.Source,
+		MsgUUID:   baseUUID,
+		PageMsgID: pageMsgID,
+	}); herr != nil {
+		fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
+	}
+
+	fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, msg.Source, receipt)
+	return nil
 }

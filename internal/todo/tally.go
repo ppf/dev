@@ -29,12 +29,13 @@ const (
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened
 // (Of: for an overrule, the kind of the decision overruled).
 type Event struct {
-	At   int64  `json:"at"`
-	Boss string `json:"boss"`
-	ID   int    `json:"id"`
-	Hash string `json:"hash"`
-	Kind string `json:"kind"`
-	Of   string `json:"of,omitempty"`
+	At      int64  `json:"at"`
+	Boss    string `json:"boss"`
+	ID      int    `json:"id"`
+	Hash    string `json:"hash"`
+	Kind    string `json:"kind"`
+	Of      string `json:"of,omitempty"`
+	Channel string `json:"channel,omitempty"`
 }
 
 // tallyPath is the append-only log of every list's events, beside the lists.
@@ -52,7 +53,7 @@ func (f *file) note(s Store, it Item, kind, of string, now time.Time) {
 		return
 	}
 	sum := sha256.Sum256([]byte(it.Text))
-	f.events = append(f.events, Event{At: now.Unix(), Boss: cmp.Or(s.boss, s.name), ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of})
+	f.events = append(f.events, Event{At: now.Unix(), Boss: cmp.Or(s.boss, s.name), ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of, Channel: it.ViaChannel})
 }
 
 // appendEvents appends events to the tally log, one line each, in one write.

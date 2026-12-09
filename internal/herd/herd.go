@@ -205,7 +205,7 @@ const cardRule = `Every question to the user is a card (an open ask on a list), 
 	`A boss's ask is its card already: don't ask it again. Name each new one you don't settle in one line ("<project> #<n>: <question> I'd take <option>"). ` +
 	`Your own question or offer, never only in your reply, is an ask on your list in the user's language: dev todo ask '<question?>' --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' (so also, once, whether to take over running bosses no one started), project work a hand-on card; ` +
 	`an open question about an idea, without options, is text in the conversation. ` +
-	`The answer comes as a "you answered #<n>" note: act on it then, and work on meanwhile. What the user types here answers no card (it may be a typed go, above): say where the card is. ` +
+	`The answer comes as a "you answered #<n>" note: act on it then, and work on meanwhile. When the user answers an open card in chat with its number and one option (or custom words), close it with dev todo answer <boss> <n> "<option|text>" --via manager --question "<item text>" --chat "<their words>" (dev verifies number, project on collision, age/unchanged, provenance typed/page/suggestion, once per message; refused on agy, hand-on cards, permission prompts, cost/access/irreversible/ambiguous or unconfirmed people sends — leave those open on their card). ` +
 	`A card still open is named again at the next natural moment (a roll-up, a finished piece of work, the user back after a break) or when its words change, not in every message.`
 
 // relayRule is how a question relaying a permission prompt or dialog starts, so dev todo tally counts it as one.

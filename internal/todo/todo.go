@@ -73,40 +73,41 @@ type Session struct {
 // set, is when it ticks by itself, the user's own or an ask when it is overdue instead, unix seconds. An ask (dev todo ask) has the Options the user picks from;
 // Answer is what the user answered (dev todo answer), set as it ticks.
 type Item struct {
-	ID        int         `json:"id"`
-	Text      string      `json:"text"`
-	On        string      `json:"on,omitempty"`      // who does it, when not the user: a worker's name or a person
-	Session   *Session    `json:"session,omitempty"` // the worker On names, when it named one at add
-	Link      string      `json:"link,omitempty"`
-	Done      int64       `json:"done,omitempty"`
-	Until     int64       `json:"until,omitempty"`
-	Options   []string    `json:"options,omitempty"`
-	Context   []string    `json:"context,omitempty"` // an ask's lines under its question
-	Details   string      `json:"details,omitempty"` // its longer text (--details): paragraphs, "- " lines
-	Result    string      `json:"result,omitempty"`  // what was done, said as it was ticked (dev todo done --result)
-	DoneBy    string      `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
-	Answer    string      `json:"answer,omitempty"`
-	Via       string      `json:"via,omitempty"`        // where the user answered it: ViaPage, ViaManager, ViaBot, "" for a shell, sidebar or board
-	Added     int64       `json:"added,omitempty"`      // when it was added or last replaced, unix seconds
-	Created   int64       `json:"created,omitempty"`    // its original added time, unix seconds
-	DoneOn    string      `json:"done_on,omitempty"`    // the state of its linked PR that ticks it by itself (DoneOns)
-	Started   *Started    `json:"started,omitempty"`    // the user asked to start it (dev todo start), until a --replaces or set
-	Quiet     bool        `json:"quiet,omitempty"`      // a test item (--quiet): counted nowhere, the boss above not told
-	NoDetails bool        `json:"no_details,omitempty"` // the user's own bare item needing none (--no-details): set only through ownBare
-	Doing     *Doing      `json:"doing,omitempty"`      // someone works on it now: the user on their own, the boss on its own
-	PartOf    int         `json:"part_of,omitempty"`    // the id of its other half, a task split between two assignees
-	For       int         `json:"for,omitempty"`        // an ask's: the open item that waits on its answer (dev todo ask --for)
-	Asked     int64       `json:"asked,omitempty"`      // when the current question was put, when different from Added
-	Dropped   []string    `json:"dropped,omitempty"`    // options its replaces removed or changed: a pick of one is refused (droppedPick)
-	WasAsked  []int64     `json:"was_asked,omitempty"`  // when each question in Was was put, 0 (or none) from an older dev
-	Was       []string    `json:"was,omitempty"`        // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
-	Earlier   *Earlier    `json:"earlier,omitempty"`    // the user's pick of an earlier question, relayed after it changed
-	Obvious   string      `json:"obvious,omitempty"`    // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
-	Decided   *Decided    `json:"decided,omitempty"`    // an ask settled for the user with its recommended option (Settle, Decide)
-	Ends      string      `json:"ends,omitempty"`       // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)
-	Waived    int64       `json:"waived,omitempty"`     // reopened after dev ticked it: the restarts until then don't tick it again
-	WaivedTo  string      `json:"waived_to,omitempty"`  // the newer test version dev last ticked it for: reopened, only a test newer still ticks it
-	HandOn    *HandOnSpec `json:"hand_on,omitempty"`    // non-blocking hand-on brief snapshot awaiting user approval
+	ID         int         `json:"id"`
+	Text       string      `json:"text"`
+	On         string      `json:"on,omitempty"`      // who does it, when not the user: a worker's name or a person
+	Session    *Session    `json:"session,omitempty"` // the worker On names, when it named one at add
+	Link       string      `json:"link,omitempty"`
+	Done       int64       `json:"done,omitempty"`
+	Until      int64       `json:"until,omitempty"`
+	Options    []string    `json:"options,omitempty"`
+	Context    []string    `json:"context,omitempty"` // an ask's lines under its question
+	Details    string      `json:"details,omitempty"` // its longer text (--details): paragraphs, "- " lines
+	Result     string      `json:"result,omitempty"`  // what was done, said as it was ticked (dev todo done --result)
+	DoneBy     string      `json:"done_by,omitempty"` // who ticked it: DoneByYou, its boss's name or Boss, DoneByUntil, DoneByPR or DoneByDev
+	Answer     string      `json:"answer,omitempty"`
+	Via        string      `json:"via,omitempty"`         // where the user answered it: ViaPage, ViaManager, ViaBot, "" for a shell, sidebar or board
+	ViaChannel string      `json:"via_channel,omitempty"` // provenance channel for chat-closed manager answers: "typed", "page", or "suggestion"
+	Added      int64       `json:"added,omitempty"`       // when it was added or last replaced, unix seconds
+	Created    int64       `json:"created,omitempty"`     // its original added time, unix seconds
+	DoneOn     string      `json:"done_on,omitempty"`     // the state of its linked PR that ticks it by itself (DoneOns)
+	Started    *Started    `json:"started,omitempty"`     // the user asked to start it (dev todo start), until a --replaces or set
+	Quiet      bool        `json:"quiet,omitempty"`       // a test item (--quiet): counted nowhere, the boss above not told
+	NoDetails  bool        `json:"no_details,omitempty"`  // the user's own bare item needing none (--no-details): set only through ownBare
+	Doing      *Doing      `json:"doing,omitempty"`       // someone works on it now: the user on their own, the boss on its own
+	PartOf     int         `json:"part_of,omitempty"`     // the id of its other half, a task split between two assignees
+	For        int         `json:"for,omitempty"`         // an ask's: the open item that waits on its answer (dev todo ask --for)
+	Asked      int64       `json:"asked,omitempty"`       // when the current question was put, when different from Added
+	Dropped    []string    `json:"dropped,omitempty"`     // options its replaces removed or changed: a pick of one is refused (droppedPick)
+	WasAsked   []int64     `json:"was_asked,omitempty"`   // when each question in Was was put, 0 (or none) from an older dev
+	Was        []string    `json:"was,omitempty"`         // an ask's earlier questions, the newest last (maxWas): a pick of one is kept as Earlier
+	Earlier    *Earlier    `json:"earlier,omitempty"`     // the user's pick of an earlier question, relayed after it changed
+	Obvious    string      `json:"obvious,omitempty"`     // an ask's: why its boss marked it obvious (dev todo ask --obvious), for the manager to settle
+	Decided    *Decided    `json:"decided,omitempty"`     // an ask settled for the user with its recommended option (Settle, Decide)
+	Ends       string      `json:"ends,omitempty"`        // what dev's own state ticks it on: restart:<version> or test:<version> (Expire)
+	Waived     int64       `json:"waived,omitempty"`      // reopened after dev ticked it: the restarts until then don't tick it again
+	WaivedTo   string      `json:"waived_to,omitempty"`   // the newer test version dev last ticked it for: reopened, only a test newer still ticks it
+	HandOn     *HandOnSpec `json:"hand_on,omitempty"`     // non-blocking hand-on brief snapshot awaiting user approval
 
 	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
 	ClearOffer bool    `json:"clear_offer,omitempty"`
@@ -211,28 +212,29 @@ type List struct {
 // Shown is an item on a board; Until is when it ticks by itself, the user's own or an ask when it is Overdue, unix seconds (0: never); Added when it was added or
 // last replaced (0: an older dev's); Check why it may be out of date. A Session the board doesn't list any more is gone.
 type Shown struct {
-	ID      int            `json:"id"`
-	Text    string         `json:"text"`
-	On      string         `json:"on,omitempty"`
-	Session *Session       `json:"session,omitempty"`
-	Link    string         `json:"link,omitempty"`
-	Done    bool           `json:"done"`
-	DoneAt  int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
-	Until   int64          `json:"until,omitempty"`
-	Overdue bool           `json:"overdue,omitempty"`
-	Options []string       `json:"options,omitempty"`
-	Choices []Choice       `json:"choices,omitempty"` // Options split (Split)
-	Context []string       `json:"context,omitempty"`
-	Details string         `json:"details,omitempty"`
-	Result  string         `json:"result,omitempty"`
-	DoneBy  string         `json:"done_by,omitempty"`
-	Answer  string         `json:"answer,omitempty"`
-	Added   int64          `json:"added,omitempty"`
-	Created int64          `json:"created,omitempty"`
-	DoneOn  string         `json:"done_on,omitempty"`
-	Ends    string         `json:"ends,omitempty"`
-	Check   *sidebar.Check `json:"check,omitempty"`
-	Started *Started       `json:"started,omitempty"`
+	ID         int            `json:"id"`
+	Text       string         `json:"text"`
+	On         string         `json:"on,omitempty"`
+	Session    *Session       `json:"session,omitempty"`
+	Link       string         `json:"link,omitempty"`
+	Done       bool           `json:"done"`
+	DoneAt     int64          `json:"-"` // when it was ticked, unix seconds; boards take only a finished item's
+	Until      int64          `json:"until,omitempty"`
+	Overdue    bool           `json:"overdue,omitempty"`
+	Options    []string       `json:"options,omitempty"`
+	Choices    []Choice       `json:"choices,omitempty"` // Options split (Split)
+	Context    []string       `json:"context,omitempty"`
+	Details    string         `json:"details,omitempty"`
+	Result     string         `json:"result,omitempty"`
+	DoneBy     string         `json:"done_by,omitempty"`
+	Answer     string         `json:"answer,omitempty"`
+	ViaChannel string         `json:"via_channel,omitempty"`
+	Added      int64          `json:"added,omitempty"`
+	Created    int64          `json:"created,omitempty"`
+	DoneOn     string         `json:"done_on,omitempty"`
+	Ends       string         `json:"ends,omitempty"`
+	Check      *sidebar.Check `json:"check,omitempty"`
+	Started    *Started       `json:"started,omitempty"`
 	// StartLate is a start 10 minutes old (the StartLate duration) that no --replaces took up
 	StartLate bool `json:"start_late,omitempty"`
 	Gone      bool `json:"-"` // its Session isn't among the boss's workers (MarkGone); boards work it out themselves
@@ -838,7 +840,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -1386,6 +1388,9 @@ func (a Answered) Error() string {
 		where = "on the web page"
 	case ViaManager:
 		where = "via manager"
+		if a.Item.ViaChannel != "" {
+			where += " (" + a.Item.ViaChannel + ")"
+		}
 	case ViaBot:
 		where = "via OpenBot"
 	}
@@ -1537,6 +1542,121 @@ func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string,
 	}
 	if err == nil && rewritten != nil {
 		return it, Refused{*rewritten}
+	}
+	return it, err
+}
+
+// ChatAnswer holds the verified chat-message constraints checked atomically under the list lock by Store.AnswerChat.
+type ChatAnswer struct {
+	Question    string          // required exact item text
+	Answer      string          // resolved answer (option label or verbatim custom text)
+	Quote       string          // user's quoted words for journal/history
+	Channel     string          // provenance channel: "typed", "page", or "suggestion"
+	Before      int64           // user message timestamp (unix seconds); item must be strictly older (Added < Before && Asked < Before)
+	ExpectAdded int64           // snapshot of Item.Added read when options were matched (detects concurrent edits)
+	ExpectOpts  []string        // snapshot of Item.Options read when options were matched
+	HandOn      func(Item) bool // rejects hand-on cards even without Item.HandOn
+}
+
+// OpenItem reads open item id from s as stored (with Added, Asked, Type, Options, HandOn, ClearOffer), ok=false when absent or done.
+func (s Store) OpenItem(id int, now time.Time) (Item, bool, error) {
+	var found Item
+	var ok bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		for _, it := range f.Items {
+			if it.ID == id && it.Done == 0 {
+				found, ok = it, true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found, ok, err
+}
+
+// AnswerChat atomically ticks open ask id from a provenance-verified manager chat message, enforcing age, immutability,
+// OpenBot exclusion, hand-on/clear-offer/permission/type exclusions, and recording ViaChannel on the card and tally log.
+func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
+	var it Item
+	var storageErr error
+	err := s.update(now, refusing(func(f *file) error {
+		if err := s.keepManagerOut(f); err != nil {
+			return err
+		}
+		if in.Question == "" {
+			return errors.New("--chat needs --question with the item's text")
+		}
+		if in.Before <= 0 {
+			return errors.New("--chat needs a verified message timestamp")
+		}
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && (it.Done == 0 || it.Answer != "") })
+		if i < 0 {
+			was, err := s.answeredItem(f, id, in.Question, now)
+			switch {
+			case err != nil:
+				storageErr = err
+				return err
+			case was == nil:
+				return fmt.Errorf("no open item %d", id)
+			}
+			return answeredAlready(*was, in.Answer, in.Before)
+		}
+		p := &f.Items[i]
+		switch {
+		case p.Text != in.Question:
+			was, err := s.answeredItem(f, id, in.Question, now)
+			switch {
+			case err != nil:
+				storageErr = err
+				return err
+			case was != nil:
+				return answeredAlready(*was, in.Answer, in.Before)
+			}
+			return fmt.Errorf("item %d changed since it was opened: it reads %q now, not %q: the card stays open", id, p.Text, in.Question)
+		case p.Done != 0:
+			return answeredAlready(*p, in.Answer, in.Before)
+		case !Own(p.On, p.Session, s.boss):
+			return fmt.Errorf("item %d is on %s, not the user's to answer", id, p.On)
+		case len(p.Options) == 0:
+			return fmt.Errorf("item %d is no question (dev todo ask): tick it with dev todo done", id)
+		case p.Added == 0:
+			return fmt.Errorf("item %d has no time added (an older dev's): the user answers it", id)
+		case p.Added >= in.Before || (p.Asked != 0 && p.Asked >= in.Before):
+			return fmt.Errorf("item %d was opened or edited at or after the user's message: the card stays open", id)
+		case in.ExpectAdded != 0 && p.Added != in.ExpectAdded:
+			return fmt.Errorf("item %d changed since it was read: the card stays open", id)
+		case in.ExpectOpts != nil && !slices.Equal(p.Options, in.ExpectOpts):
+			return fmt.Errorf("item %d's options changed since it was read: the card stays open", id)
+		case p.HandOn != nil || (in.HandOn != nil && in.HandOn(*p)):
+			return ErrHandOnRelay
+		case p.ClearOffer:
+			return fmt.Errorf("item %d offers to clear the manager: the user answers it on the board", id)
+		case p.Type == "money" || p.Type == "access_secrets" || p.Type == "irreversible" || p.Type == "permission":
+			return fmt.Errorf("item %d (%s) cannot be closed from chat: the card stays open", id, p.Type)
+		case strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.Text)), "permission:"):
+			return fmt.Errorf("item %d is a permission prompt: the card stays open", id)
+		}
+		if err := p.droppedPick(in.Answer); err != nil {
+			return err
+		}
+		answer, err := Pick(p.Options, in.Answer)
+		if err != nil {
+			return err
+		}
+		p.tick(now.Unix(), DoneByYou)
+		p.Answer, p.Via, p.ViaChannel, p.Earlier = answer, ViaManager, in.Channel, nil
+		f.answerQuote = in.Quote
+		f.note(s, *p, TallyAnswered, "", now)
+		it = *p
+		return nil
+	}))
+	if storageErr != nil {
+		return it, storageErr
 	}
 	return it, err
 }

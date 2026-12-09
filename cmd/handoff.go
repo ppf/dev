@@ -631,7 +631,8 @@ func newAgentHandoffsCmd() *cobra.Command {
 first so a mislabel shows, then work (each on the user's "Hand it on" pick or --approval), typed go (work on the user's
 words via --go, with its provenance channel: typed, page, or suggestion), command (work on the user's explicit order via
 --command, with its channel) and screenshot (a draft on the user's picture-only message, --screenshot), then hand-on cards
-that sent nothing (dropped: "Drop it" picked; corrected: answered in the user's own words), then the user's "Hand it on"
+that sent nothing (dropped: "Drop it" picked; corrected: answered in the user's own words), chat-closed cards (chat answer,
+with channel typed/page/suggestion), and the user's "Hand it on"
 clicks the gate refused (refused); newest first in each. The first line counts them (including false starts when present).
 --require-cards turns off selective card-skipping and requires hand-on cards for all work sends; --allow-no-cards re-enables
 selective skipping and resets the auto-fallback window. --json prints [{id?, kind, at, boss?, line, go?, source?, msg_uuid?,
@@ -733,6 +734,8 @@ func printHandoffsWithPolicy(out io.Writer, hs []inbox.Handoff, policy inbox.Han
 		switch {
 		case h.Kind == inbox.Command:
 			words = fmt.Sprintf(" (command: %q)", h.Go)
+		case h.Kind == inbox.ChatAnswer && h.Go != "":
+			words = fmt.Sprintf(" (chat: %q)", h.Go)
 		case h.Kind == inbox.KindWork && strings.HasPrefix(h.Go, "approval:"):
 			words = " (" + h.Go + ")"
 		case h.Go != "":
