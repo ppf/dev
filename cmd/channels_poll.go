@@ -182,7 +182,7 @@ func claudeQuotaLow(ctx context.Context) bool {
 	if err != nil {
 		return false
 	}
-	r.Allowed = []string{agent.Claude}
+	r.Allowed, r.Windows = []string{agent.Claude}, true
 	snap, _ := selector.ReadQuota(ctx, r)
 	if snap == nil {
 		return false
