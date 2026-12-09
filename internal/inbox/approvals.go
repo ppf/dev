@@ -694,14 +694,20 @@ func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 const (
 	maxBossDeliveries     = 2000
 	channelDeliveryPrefix = "channel "
+	triageDeliveryPrefix  = "triage:"
 )
 
-// trimDeliveries keeps channel delivery records (bounded by daily limits and needed for settlement/retry across
-// boss restarts) and bounds non-channel records to max.
+// kept reports a channel or triage delivery record: bounded by daily limits or batches, and needed for settlement and
+// retry across boss restarts.
+func (r deliveryRecord) kept() bool {
+	return strings.HasPrefix(r.ID, channelDeliveryPrefix) || strings.HasPrefix(r.ID, triageDeliveryPrefix)
+}
+
+// trimDeliveries keeps channel and triage delivery records (kept) and bounds the others to max.
 func trimDeliveries(records []deliveryRecord, max int) []deliveryRecord {
 	nonChannel := 0
 	for _, r := range records {
-		if !strings.HasPrefix(r.ID, channelDeliveryPrefix) {
+		if !r.kept() {
 			nonChannel++
 		}
 	}
@@ -711,7 +717,7 @@ func trimDeliveries(records []deliveryRecord, max int) []deliveryRecord {
 	drop := nonChannel - max
 	out := make([]deliveryRecord, 0, len(records)-drop)
 	for _, r := range records {
-		if drop > 0 && !strings.HasPrefix(r.ID, channelDeliveryPrefix) {
+		if drop > 0 && !r.kept() {
 			drop--
 			continue
 		}

@@ -3,6 +3,7 @@ package todo
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestDoneBotRecordsWhoAndWhy(t *testing.T) {
 	}
 	sh := shownOf(t, s, id, now)
 	by := Origin{Kind: "bot", Name: "Czyściciel"}
-	if err := s.DoneBot(sh, "Old worker task", by, "merged in PR #438 long ago", now.Add(time.Second)); err != nil {
+	if err := s.DoneBot(sh, BotClose{Text: "Old worker task", By: by, Reason: "merged in PR #438 long ago"}, now.Add(time.Second)); err != nil {
 		t.Fatalf("DoneBot: %v", err)
 	}
 	later := now.Add(time.Minute)
@@ -130,28 +131,34 @@ func TestDoneBotRefusals(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	pr := shownOf(t, s, plain, now)
-	pr.PRState = PROpen
+	// A cached closed state is no proof: only the state looked up for this close counts
+	cached := shownOf(t, s, unlooked, now)
+	cached.PRState = PRClosed
 	stale := shownOf(t, s, plain, now)
 	stale.Added--
 	linked := shownOf(t, s, plain, now)
 	linked.Link = "https://github.com/ppf/dev/pull/1"
+	runs := func(Shown) error { return errors.New("item is in progress: dev-w runs") }
 	for _, tc := range []struct {
-		name string
-		sh   Shown
-		text string
-		want string
+		name    string
+		sh      Shown
+		text    string
+		prState string
+		live    func(Shown) error
+		want    string
 	}{
-		{"title changed", shownOf(t, s, plain, now), "Plain old", "not \"Plain old\""},
-		{"question", shownOf(t, s, ask, now), "Proceed?", "question with options"},
-		{"doing", shownOf(t, s, doing, now), "Doing it", "someone is doing it"},
-		{"started", shownOf(t, s, started, now), "Started it", "started for boss-dev"},
-		{"PR open", pr, "Plain", "its PR is open"},
-		{"PR not looked up", shownOf(t, s, unlooked, now), "Linked", "hasn't looked up"},
-		{"changed while read", stale, "Plain", "changed while it was read"},
-		{"link changed while read", linked, "Plain", "changed while it was read"},
+		{"title changed", shownOf(t, s, plain, now), "Plain old", "", nil, "not \"Plain old\""},
+		{"question", shownOf(t, s, ask, now), "Proceed?", "", nil, "question with options"},
+		{"doing", shownOf(t, s, doing, now), "Doing it", "", nil, "someone is doing it"},
+		{"started", shownOf(t, s, started, now), "Started it", "", nil, "started for boss-dev"},
+		{"PR open", shownOf(t, s, unlooked, now), "Linked", PROpen, nil, "its PR is open"},
+		{"PR not looked up", shownOf(t, s, unlooked, now), "Linked", "", nil, "hasn't looked up"},
+		{"PR closed only in the cache", cached, "Linked", "", nil, "hasn't looked up"},
+		{"live worker", shownOf(t, s, plain, now), "Plain", "", runs, "dev-w runs"},
+		{"changed while read", stale, "Plain", "", nil, "changed while it was read"},
+		{"link changed while read", linked, "Plain", "", nil, "changed while it was read"},
 	} {
-		err := s.DoneBot(tc.sh, tc.text, by, "no longer needed", now)
+		err := s.DoneBot(tc.sh, BotClose{Text: tc.text, By: by, Reason: "no longer needed", PRState: tc.prState, Live: tc.live}, now)
 		if !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want Refused with %q", tc.name, err, tc.want)
 		}
@@ -212,11 +219,38 @@ func TestBotListsSkipsTheManagerAndOtherServers(t *testing.T) {
 	if want := []string{"desktop:local_abc", "tmux:boss-dev"}; !slices.Equal(got, want) {
 		t.Fatalf("BotLists = %v, want %v", got, want)
 	}
-	if ok, err := boss.Exists(); !ok || err != nil {
-		t.Errorf("Exists = %t, %v", ok, err)
+}
+
+// A bot-closed item stays reopenable all day, however many ordinary items finish after it.
+func TestBotClosedOutlastsFinishedCap(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1_800_000_000, 0)
+	id, err := s.Add(Item{Text: "Bot closes this"}, now)
+	if err != nil {
+		t.Fatal(err)
 	}
-	missing, _ := Desktop("local_none")
-	if ok, err := missing.Exists(); ok || err != nil {
-		t.Errorf("Exists of no file = %t, %v", ok, err)
+	if err := s.DoneBot(shownOf(t, s, id, now), BotClose{Text: "Bot closes this", By: Origin{Kind: "bot", Name: "Czyściciel"}, Reason: "no longer needed"}, now); err != nil {
+		t.Fatal(err)
+	}
+	for i := range keptMax + 1 {
+		at := now.Add(time.Duration(i+1) * time.Second)
+		n, err := s.Add(Item{Text: "Ordinary " + strconv.Itoa(i)}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Done([]int{n}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := now.Add(2 * time.Hour)
+	l, err := s.Read(later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(l.Finished); n != keptMax+1 {
+		t.Fatalf("finished = %d, want %d ordinary and the bot's", n, keptMax+1)
+	}
+	if it, err := s.Reopen(id, "Bot closes this", later); err != nil || it.ClosedBy != nil {
+		t.Fatalf("Reopen after %d later finishes = %+v, %v", keptMax+1, it, err)
 	}
 }

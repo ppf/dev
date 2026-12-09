@@ -3,6 +3,8 @@
 package triage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,10 +22,11 @@ import (
 	"github.com/ppf/dev/internal/openbot"
 )
 
-// Statuses of a batch.
+// Statuses of a batch; expired is one dropped after the bot read its verdicts, as a retry of its request gets it.
 const (
 	StatusPending  = "pending"
 	StatusAnswered = "answered"
+	StatusExpired  = "expired"
 )
 
 // Verdicts on a card.
@@ -40,7 +43,7 @@ const (
 	maxTitle     = 300  // as todo.MaxResult
 	maxLong      = 1000 // done_when, why_uncertain
 	maxNote      = 300
-	// keptFor is how long an answered batch stays.
+	// keptFor is how long an answered batch stays once the bot read its verdicts.
 	keptFor = 14 * 24 * time.Hour
 )
 
@@ -65,7 +68,8 @@ type Verdict struct {
 	Note    string `json:"note,omitempty"`
 }
 
-// Batch is one bot's hand-over of cards: pending until the manager gave a verdict on each (answered).
+// Batch is one bot's hand-over of cards: pending until the manager gave a verdict on each (answered); ReadAt when the
+// bot first read those (Collect).
 type Batch struct {
 	ID         string    `json:"id"`
 	RequestID  string    `json:"request_id"`
@@ -73,13 +77,32 @@ type Batch struct {
 	CreatedAt  int64     `json:"created_at"`
 	Status     string    `json:"status"`
 	AnsweredAt int64     `json:"answered_at,omitempty"`
+	ReadAt     int64     `json:"read_at,omitempty"`
 	Cards      []Card    `json:"cards"`
 	Verdicts   []Verdict `json:"verdicts,omitempty"`
+}
+
+// sent is a dropped batch's request: its id, the batch it made and its bot and cards' sum, so a late retry makes none.
+type sent struct {
+	RequestID string `json:"request_id"`
+	BatchID   string `json:"batch_id"`
+	Sum       string `json:"sum"`
 }
 
 type file struct {
 	Next    int     `json:"next"`
 	Batches []Batch `json:"batches"`
+	Sent    []sent  `json:"sent,omitempty"`
+}
+
+// sum is a request's bot and cards, hashed.
+func sum(by string, cards []Card) string {
+	data, _ := json.Marshal(struct {
+		By    string `json:"by"`
+		Cards []Card `json:"cards"`
+	}{by, cards})
+	h := sha256.Sum256(data)
+	return hex.EncodeToString(h[:])
 }
 
 // Store is the batches file of one tmux server.
@@ -162,7 +185,8 @@ func (s Store) Get(id string) (Batch, error) {
 }
 
 // Send keeps cards from bot by as a pending batch under requestID, once: the same request again returns the batch it
-// made (again true); one with other cards or another bot is refused. Answered batches older than keptFor go.
+// made (again true), expired once dropped; one with other cards or another bot is refused. Answered batches whose
+// verdicts the bot read keptFor ago go, their requests kept.
 func (s Store) Send(requestID, by string, cards []Card, now time.Time) (b Batch, again bool, err error) {
 	if err := CheckRequestID(requestID); err != nil {
 		return Batch{}, false, Refused{err}
@@ -178,8 +202,19 @@ func (s Store) Send(requestID, by string, cards []Card, now time.Time) (b Batch,
 			b, again = f.Batches[i], true
 			return nil
 		}
+		if i := slices.IndexFunc(f.Sent, func(x sent) bool { return x.RequestID == requestID }); i >= 0 {
+			if f.Sent[i].Sum != sum(by, cards) {
+				return Refused{fmt.Errorf("request id %q was sent with other cards as %s", requestID, f.Sent[i].BatchID)}
+			}
+			b, again = Batch{ID: f.Sent[i].BatchID, RequestID: requestID, By: by, Status: StatusExpired}, true
+			return nil
+		}
 		f.Batches = slices.DeleteFunc(f.Batches, func(x Batch) bool {
-			return x.Status == StatusAnswered && now.Sub(time.Unix(x.AnsweredAt, 0)) >= keptFor
+			gone := x.Status == StatusAnswered && x.ReadAt != 0 && now.Sub(time.Unix(x.ReadAt, 0)) >= keptFor
+			if gone {
+				f.Sent = append(f.Sent, sent{RequestID: x.RequestID, BatchID: x.ID, Sum: sum(x.By, x.Cards)})
+			}
+			return gone
 		})
 		f.Next = max(f.Next, 1)
 		b = Batch{ID: "tb" + strconv.Itoa(f.Next), RequestID: requestID, By: by, CreatedAt: now.Unix(), Status: StatusPending, Cards: cards}
@@ -188,6 +223,22 @@ func (s Store) Send(requestID, by string, cards []Card, now time.Time) (b Batch,
 		return nil
 	})
 	return b, again, err
+}
+
+// Collect is batch id for its bot: an answered one is marked read (ReadAt) the first time, from then on kept keptFor.
+func (s Store) Collect(id string, now time.Time) (b Batch, err error) {
+	err = s.update(func(f *file) error {
+		i := slices.IndexFunc(f.Batches, func(x Batch) bool { return x.ID == id })
+		if i < 0 {
+			return fmt.Errorf("%w %q", ErrNoBatch, id)
+		}
+		if p := &f.Batches[i]; p.Status == StatusAnswered && p.ReadAt == 0 {
+			p.ReadAt = now.Unix()
+		}
+		b = f.Batches[i]
+		return nil
+	})
+	return b, err
 }
 
 // Answer records verdicts on pending batch id: one on each of its cards, Stale or Keep, nothing else; the batch is

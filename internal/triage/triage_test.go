@@ -152,11 +152,58 @@ func TestSendDropsOldAnsweredBatches(t *testing.T) {
 	if _, err := s.Answer(b.ID, []Verdict{{List: "boss-dev", ID: 1, Verdict: Keep}}, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.Collect(b.ID, now); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := s.Send("req-2", "Czyściciel", []Card{card("boss-dev", 2)}, now.Add(keptFor)); err != nil {
 		t.Fatal(err)
 	}
 	all, _ := s.List()
 	if len(all) != 1 || all[0].ID != "tb2" {
 		t.Fatalf("batches = %+v, want only tb2", all)
+	}
+}
+
+// An answered batch stays until 14 days after its bot read the verdicts; dropped, its request id still makes no new
+// batch: the same cards again get it back expired, other cards are refused.
+func TestDroppedBatchKeepsItsRequest(t *testing.T) {
+	s := testStore(t)
+	now := time.Unix(1_800_000_000, 0)
+	cards := []Card{card("boss-dev", 1)}
+	b, _, err := s.Send("req-1", "Czyściciel", cards, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Answer(b.ID, []Verdict{{List: "boss-dev", ID: 1, Verdict: Stale}}, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(2 * keptFor)
+	if _, _, err := s.Send("req-2", "Czyściciel", []Card{card("boss-dev", 2)}, later); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Get(b.ID); err != nil || len(got.Verdicts) != 1 {
+		t.Fatalf("unread verdicts dropped: %+v, %v", got, err)
+	}
+	if got, err := s.Collect(b.ID, later); err != nil || got.ReadAt != later.Unix() {
+		t.Fatalf("Collect = %+v, %v", got, err)
+	}
+	if got, _ := s.Collect(b.ID, later.Add(time.Hour)); got.ReadAt != later.Unix() {
+		t.Errorf("read again: ReadAt %d, want the first read's", got.ReadAt)
+	}
+	if _, _, err := s.Send("req-3", "Czyściciel", []Card{card("boss-dev", 3)}, later.Add(keptFor)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Get(b.ID); !errors.Is(err, ErrNoBatch) {
+		t.Fatalf("read batch kept past keptFor: %v", err)
+	}
+	again, ok, err := s.Send("req-1", "Czyściciel", cards, later.Add(keptFor))
+	if err != nil || !ok || again.ID != b.ID || again.Status != StatusExpired {
+		t.Fatalf("late identical retry = %+v, %t, %v; want %s expired", again, ok, err, b.ID)
+	}
+	if _, _, err := s.Send("req-1", "Czyściciel", []Card{card("boss-dev", 9)}, later.Add(keptFor)); !errors.As(err, new(Refused)) {
+		t.Fatalf("late conflicting retry: err = %v, want Refused", err)
+	}
+	if pending, _ := s.Pending(); len(pending) != 2 {
+		t.Errorf("pending = %d, want req-2's and req-3's only", len(pending))
 	}
 }

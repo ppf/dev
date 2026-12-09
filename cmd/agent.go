@@ -735,9 +735,12 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			openErr := openProject(cmd, args[0], wt, true, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
-			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); missing != nil && gone == nil {
+			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
 				// Before the wait and any later failure: the session runs from here
-				logStart(cmd, entry, sel, agentCmd, start)
+				if missing != nil {
+					logStart(cmd, entry, sel, agentCmd, start)
+				}
+				markItem(cmd, c, session, pane, boss, item)
 			}
 			if openErr != nil {
 				return openErr
@@ -782,7 +785,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	addKindFlag(cmd, &kind)
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind picks an agent")
 	cmd.Flags().StringVar(&override, "override", "", "with --kind, why the start leaves the kind's row (logged)")
-	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log")
+	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log and dev bot todo done")
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
 	return cmd
@@ -1145,6 +1148,7 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	}
 	opened := func() {
 		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item}, sel, agentCmd, start)
+		markItem(cmd, c, took.Session, pane, boss, item)
 	}
 	b, err := startTaken(cmd, c, pane, a.Project, took, boss, agentCmd, start, timeout, opened)
 	if err != nil {
@@ -1198,6 +1202,17 @@ func marker(c *tmux.Client, pane, boss string) func(string) error {
 			_, _ = c.Run("set-option", "-t", tmux.SessionTarget(session), inbox.OptWorkerHandoff, strings.Join(hids, ","))
 		}
 		return nil
+	}
+}
+
+// markItem records --item on worker session, for dev bot todo done to see the item worked on (herd.MarkItem): of
+// --boss's list, else the list of pane's boss; a failure is said on stderr.
+func markItem(cmd *cobra.Command, c *tmux.Client, session, pane, boss string, item int) {
+	if item == 0 {
+		return
+	}
+	if err := herd.MarkItem(c, session, cmp.Or(boss, bossOfPane(c, pane)), item); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ --item %d not marked on %s: %v\n", item, session, err)
 	}
 }
 

@@ -533,8 +533,8 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
-// Place queues n in b's inbox and delivers it. An answer or a message is kept for b's next session too, until this one got
-// it (Boss.keep).
+// Place queues n in b's inbox and delivers it. An answer, a message, a channel or a triage note is kept for b's next
+// session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	return b.PlaceIf(c, clk, n, nil)
 }
@@ -543,7 +543,7 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 // When check returns false without error, nothing is queued and ErrSuperseded is returned.
 func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (bool, error)) (Fate, error) {
 	now := clk.Now()
-	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel
+	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage
 	if keep {
 		n.Key = pendingKey(n.Key)
 	}

@@ -114,14 +114,21 @@ func (s Store) saveDone(kept []Item) error {
 }
 
 // finished is items ticked within KeptFor of now, each once (ids restart: by id, added, done and text), newest first,
-// at most keptMax.
+// at most keptMax besides those a bot closed: the user may undo each of those all day.
 func finished(items []Item, now time.Time) []Item {
 	items = slices.DeleteFunc(items, func(it Item) bool { return now.Sub(time.Unix(it.Done, 0)) >= KeptFor })
 	slices.SortFunc(items, func(a, b Item) int {
 		return cmp.Or(cmp.Compare(b.Done, a.Done), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Added, b.Added), strings.Compare(a.Text, b.Text))
 	})
 	items = slices.CompactFunc(items, sameItem)
-	return items[:min(len(items), keptMax)]
+	ordinary := 0
+	return slices.DeleteFunc(items, func(it Item) bool {
+		if it.ClosedBy != nil {
+			return false
+		}
+		ordinary++
+		return ordinary > keptMax
+	})
 }
 
 // sameItem reports a and b one item ticked once.

@@ -2,10 +2,7 @@ package todo
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -49,9 +46,23 @@ func BotCloseBlock(sh Shown) error {
 	return nil
 }
 
-// DoneBot ticks open item sh.ID as closed by bot by, reason its result, only while it still reads text and is as sh
-// was read (added, on, link, session, doing, start) and BotCloseBlock passes; refused (Refused) otherwise. It tells no boss.
-func (s Store) DoneBot(sh Shown, text string, by Origin, reason string, now time.Time) error {
+// GitHubPR is the number of the GitHub PR the item links to, which gh looks up; 0 for none or another link.
+func (it Shown) GitHubPR() int { return lookedUp(it.Link) }
+
+// BotClose is how a bot closes an item (DoneBot): the text it read, who it is, why, its GitHub PR's state as looked
+// up just now (PROpen, PRMerged, PRClosed; "" for no GitHub PR), and Live, why a worker on the item may run (nil: none).
+type BotClose struct {
+	Text    string
+	By      Origin
+	Reason  string
+	PRState string
+	Live    func(Shown) error
+}
+
+// DoneBot ticks open item sh.ID as closed by bot c.By, c.Reason its result, only while it still reads c.Text and is as
+// sh was read (added, on, link, session, doing, start), BotCloseBlock passes on c.PRState and c.Live finds no worker,
+// both under the list's lock; refused (Refused) otherwise. It tells no boss.
+func (s Store) DoneBot(sh Shown, c BotClose, now time.Time) error {
 	id := sh.ID
 	return s.update(now, refusing(func(f *file) error {
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
@@ -60,32 +71,30 @@ func (s Store) DoneBot(sh Shown, text string, by Origin, reason string, now time
 		}
 		p := &f.Items[i]
 		switch {
-		case p.Text != text:
-			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, text)
+		case p.Text != c.Text:
+			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, c.Text)
 		case p.Added != sh.Added || p.On != sh.On || p.Link != sh.Link || !sameSession(p.Session, sh.Session) ||
 			(p.Doing != nil) != (sh.Doing != nil) || (p.Started != nil) != (sh.Started != nil) || len(p.Options) != len(sh.Options):
 			return fmt.Errorf("item %d changed while it was read: look at the list again", id)
 		}
-		if err := BotCloseBlock(Shown{ID: id, Link: p.Link, Options: p.Options, Started: p.Started, Doing: p.Doing, PRState: sh.PRState}); err != nil {
+		cur := Shown{ID: id, Text: p.Text, On: p.On, Session: p.Session, Link: p.Link, Options: p.Options, Started: p.Started, Doing: p.Doing, Added: p.Added, PRState: c.PRState}
+		if err := BotCloseBlock(cur); err != nil {
 			return err
 		}
+		if c.Live != nil {
+			if err := c.Live(cur); err != nil {
+				return err
+			}
+		}
+		by := c.By
 		p.tick(now.Unix(), "bot:"+by.Name)
-		p.Result, p.ClosedBy = reason, &by
+		p.Result, p.ClosedBy = c.Reason, &by
 		f.note(s, *p, TallyBotClosed, "", now)
 		if p.Origin != nil {
 			f.note(s, *p, TallyBotDone, "", now)
 		}
 		return nil
 	}))
-}
-
-// Exists reports whether the list has a file: a bot never makes one by a typo.
-func (s Store) Exists() (bool, error) {
-	_, err := os.Stat(s.path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
-	}
-	return err == nil, err
 }
 
 // BotList is a list a bot may tidy (dev bot todo lists): a tmux boss's on this server (boss-<project>), or a desktop

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/triage"
@@ -30,8 +31,8 @@ path = "/tmp/optout"
 bot_todo_done = false
 `
 
-// botDoneEnv is an OpenBot caller with botDoneConfig, no tmux server but sessions (each a live session's name), and
-// desktop app sessions running as running says.
+// botDoneEnv is an OpenBot caller with botDoneConfig, no tmux server but sessions (each a live session's name, with
+// "=<list>:<n>" its --item mark), desktop app sessions running as running says, and no PR looked up.
 func botDoneEnv(t *testing.T, sessions []string, running map[string]bool) string {
 	t.Helper()
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
@@ -43,7 +44,8 @@ func botDoneEnv(t *testing.T, sessions []string, running map[string]bool) string
 		if args[0] == "list-sessions" && sessions != nil {
 			var out string
 			for _, n := range sessions {
-				out += tmux.FormatRow(n)
+				name, item, _ := strings.Cut(n, "=")
+				out += tmux.FormatRow(name, item)
 			}
 			return out, nil
 		}
@@ -57,7 +59,9 @@ func botDoneEnv(t *testing.T, sessions []string, running map[string]bool) string
 		}
 		return out, nil
 	}
-	t.Cleanup(func() { botDesktopStates = old })
+	oldView := viewPR
+	viewPR = func(string) (sidebar.PRView, error) { return sidebar.PRView{}, errors.New("gh: not in this test") }
+	t.Cleanup(func() { botDesktopStates, viewPR = old, oldView })
 	socket, err := tmuxEnvSocket()
 	if err != nil {
 		t.Fatal(err)
@@ -372,6 +376,14 @@ func TestBotTriageSendGetAndManagerVerdict(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &b) != nil || b.Status != triage.StatusAnswered || len(b.Verdicts) != 2 || b.Verdicts[0].Verdict != triage.Stale {
 		t.Fatalf("get: %v %q", err, out)
 	}
+	if b.ReadAt == 0 {
+		t.Errorf("get left the verdicts unread: %+v", b)
+	}
+	// A late retry of the answered batch makes none and tells the manager nothing
+	out, err = send(cards, "clean-1")
+	if err != nil || !strings.Contains(out, `"again":true`) || !strings.Contains(out, `"delivery":"none"`) || pendingNotes() != 1 {
+		t.Fatalf("retry after the answer: %v %q, notes %d", err, out, pendingNotes())
+	}
 	out, _, err = execute(t, "", "bot", "triage", "list", "--by", "Czyściciel")
 	if err != nil || !strings.Contains(out, `"id":"tb1"`) {
 		t.Fatalf("list: %v %q", err, out)
@@ -381,5 +393,216 @@ func TestBotTriageSendGetAndManagerVerdict(t *testing.T) {
 	// OpenBot can't run the manager's side
 	if out, _, err := execute(t, verdicts, "agent", "triage", "verdict", "tb1", "--input", "-"); err == nil || exitCode(err) != 3 {
 		t.Fatalf("OpenBot ran dev agent triage: %v %q", err, out)
+	}
+}
+
+// A list is the one stored under exactly the name given: another spelling the volume or the name's cleaning would map
+// to its file is no list, so an opted-out project's can't be closed on by it.
+func TestBotTodoDoneTakesOnlyTheCanonicalList(t *testing.T) {
+	socket := botDoneEnv(t, nil, nil)
+	opt, err := todo.BotStore("optout", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	optID := addItem(t, opt, todo.Item{Text: "Opted out", Details: "x"})
+	desk, err := todo.Desktop("local_old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskID := addItem(t, desk, todo.Item{Text: "Old app task", Details: "x"})
+	for _, tc := range []struct {
+		list, text string
+		id         int
+	}{{"boss-OPTOUT", "Opted out", optID}, {"local_old!", "Old app task", deskID}, {"local_OLD", "Old app task", deskID}} {
+		out, _, err := execute(t, "", "bot", "todo", "done", strconv.Itoa(tc.id), "--list", tc.list, "--by", "Czyściciel", "--text", tc.text, "--reason", "stale now")
+		if got := botErr(t, out, err, 3); !strings.Contains(got, "no list "+tc.list) {
+			t.Errorf("%s: error %q, want no list", tc.list, got)
+		}
+	}
+	for _, st := range []todo.Store{opt, desk} {
+		if l, _ := st.Read(time.Now()); slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.Done }) {
+			t.Fatalf("%s: a close by another spelling ticked an item", st.Boss())
+		}
+	}
+}
+
+// A desktop list's project comes from its app session's record: an opted-out one's is refused, a record not read is
+// refused, and a list with no record left (an orphan) is closed on.
+func TestBotTodoDoneDesktopProject(t *testing.T) {
+	botDoneEnv(t, nil, nil)
+	desk, err := todo.Desktop("local_opt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := addItem(t, desk, todo.Item{Text: "App task", Details: "x"})
+	done := func() (string, error) {
+		out, _, err := execute(t, "", "bot", "todo", "done", strconv.Itoa(id), "--list", "local_opt", "--by", "Czyściciel", "--text", "App task", "--reason", "stale now")
+		return out, err
+	}
+	botDesktopStates = func([]string) (map[string]desktop.State, error) {
+		return map[string]desktop.State{"local_opt": {OriginCwd: "/tmp/optout"}}, nil
+	}
+	if out, err := done(); !strings.Contains(botErr(t, out, err, 3), "bot_todo_done is off") {
+		t.Errorf("opted out: %q", out)
+	}
+	botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
+	if out, err := done(); !strings.Contains(botErr(t, out, err, 3), "project not known") {
+		t.Errorf("records unread: %q", out)
+	}
+	botDesktopStates = func([]string) (map[string]desktop.State, error) { return map[string]desktop.State{}, nil }
+	if out, err := done(); err != nil {
+		t.Fatalf("orphan: %v %q", err, out)
+	}
+}
+
+// A linked PR's state is looked up at the close: a cached closed state with the lookup failing, or the PR open
+// again, is refused; closed now, the item closes.
+func TestBotTodoDoneLooksUpThePRNow(t *testing.T) {
+	socket := botDoneEnv(t, nil, nil)
+	s, err := todo.BotStore("dev", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := "https://github.com/ppf/dev/pull/438"
+	id := addItem(t, s, todo.Item{Text: "Ship #438", Link: link})
+	// The last good lookup saw it closed; the next failed
+	for _, v := range []func(string) (sidebar.PRView, error){
+		func(string) (sidebar.PRView, error) { return sidebar.PRView{State: "CLOSED"}, nil },
+		func(string) (sidebar.PRView, error) { return sidebar.PRView{}, errors.New("gh: timeout") },
+	} {
+		if err := s.Lookup(time.Now(), 0, 0, v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if sh := botShown(t, s, id); sh.PRState != todo.PRClosed {
+		t.Fatalf("cached state %q, want closed", sh.PRState)
+	}
+	done := func() (string, error) {
+		out, _, err := execute(t, "", "bot", "todo", "done", strconv.Itoa(id), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Ship #438", "--reason", "closed unmerged")
+		return out, err
+	}
+	viewPR = func(string) (sidebar.PRView, error) { return sidebar.PRView{}, errors.New("gh: timeout") }
+	if out, err := done(); !strings.Contains(botErr(t, out, err, 1), "state not looked up") {
+		t.Errorf("lookup failing: %q", out)
+	}
+	viewPR = func(string) (sidebar.PRView, error) { return sidebar.PRView{State: "OPEN"}, nil }
+	if out, err := done(); !strings.Contains(botErr(t, out, err, 3), "its PR is open") {
+		t.Errorf("reopened PR: %q", out)
+	}
+	viewPR = func(string) (sidebar.PRView, error) { return sidebar.PRView{State: "CLOSED"}, nil }
+	if out, err := done(); err != nil {
+		t.Fatalf("closed now: %v %q", err, out)
+	}
+}
+
+// botShown is item id of s as read now.
+func botShown(t *testing.T, s todo.Store, id int) todo.Shown {
+	t.Helper()
+	l, err := s.Read(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id })
+	if i < 0 {
+		t.Fatalf("no item %d", id)
+	}
+	return l.Items[i]
+}
+
+// A worker started with --item on a card, before the card names it, keeps the card open: its list's worker, or one
+// whose list isn't known; another list's worker on the same number doesn't. An unlinked older card on a worker's
+// name in another case is the board's match too.
+func TestBotTodoDoneRefusesItemWorkersAndLegacyNames(t *testing.T) {
+	socket := botDoneEnv(t, nil, nil)
+	s, err := todo.BotStore("dev", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := addItem(t, s, todo.Item{Text: "Fresh task", Details: "x"})
+	legacy, err := s.Add(todo.Item{Text: "Old named task", On: "Dev-Worker"}, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := strconv.Itoa
+	done := func(id int, text string) (string, error) {
+		out, _, err := execute(t, "", "bot", "todo", "done", n(id), "--list", "boss-dev", "--by", "Czyściciel", "--text", text, "--reason", "stale now")
+		return out, err
+	}
+	for _, mark := range []string{"boss-dev:" + n(id), ":" + n(id)} {
+		botDoneEnvSessions(t, "dev-w1="+mark)
+		if out, err := done(id, "Fresh task"); !strings.Contains(botErr(t, out, err, 3), "dev-w1 works on it") {
+			t.Errorf("--item %s: %q", mark, out)
+		}
+	}
+	botDoneEnvSessions(t, "dev-worker")
+	if out, err := done(legacy, "Old named task"); !strings.Contains(botErr(t, out, err, 3), "dev-worker runs") {
+		t.Errorf("legacy name: %q", out)
+	}
+	// Sessions not read: even a card on no one fails closed, a worker may have it by --item
+	withFakeTodoTmux(t, func([]string) (string, error) { return "", errors.New("tmux hung") })
+	if out, err := done(id, "Fresh task"); !strings.Contains(botErr(t, out, err, 3), "sessions not read") {
+		t.Errorf("sessions unread: %q", out)
+	}
+	botDoneEnvSessions(t, "dev-w2=boss-other:"+n(id))
+	if out, err := done(id, "Fresh task"); err != nil {
+		t.Fatalf("another list's worker: %v %q", err, out)
+	}
+}
+
+// botDoneEnvSessions is botDoneEnv's tmux with sessions live instead.
+func botDoneEnvSessions(t *testing.T, sessions ...string) {
+	t.Helper()
+	withFakeTodoTmux(t, func(args []string) (string, error) {
+		if args[0] == "list-sessions" {
+			var out string
+			for _, s := range sessions {
+				name, item, _ := strings.Cut(s, "=")
+				out += tmux.FormatRow(name, item)
+			}
+			return out, nil
+		}
+		return "", &tmux.Error{Stderr: "no server running on /tmp/tmux-test", Err: errors.New("exit status 1")}
+	})
+}
+
+// The user takes a bot's close back on every list it closes on: a closed boss's while tmux runs no session, and an
+// app session's with no record left; also once more than keptMax other items finished after it.
+func TestBotClosedReopenedOnOfflineLists(t *testing.T) {
+	socket := botDoneEnv(t, nil, nil)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	s, err := todo.BotStore("dev", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := addItem(t, s, todo.Item{Text: "On a gone worker", On: "dev-old", Session: &todo.Session{ID: "dev-old", Name: "dev-old"}})
+	desk, err := todo.Desktop("local_orphan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskID := addItem(t, desk, todo.Item{Text: "Orphan task", Details: "x"})
+	for _, tc := range []struct {
+		list, text string
+		id         int
+	}{{"boss-dev", "On a gone worker", gone}, {"local_orphan", "Orphan task", deskID}} {
+		if out, _, err := execute(t, "", "bot", "todo", "done", strconv.Itoa(tc.id), "--list", tc.list, "--by", "Czyściciel", "--text", tc.text, "--reason", "stale now"); err != nil {
+			t.Fatalf("%s done: %v %q", tc.list, err, out)
+		}
+	}
+	for i := range 51 {
+		n := addItem(t, s, todo.Item{Text: "Ordinary " + strconv.Itoa(i), Details: "x"})
+		if err := s.Done([]int{n}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(agent.OpenBotMarkerEnv, "")
+	for _, tc := range []struct {
+		list, text string
+		id         int
+	}{{"boss-dev", "On a gone worker", gone}, {"local_orphan", "Orphan task", deskID}} {
+		out, _, err := execute(t, "", "todo", "reopen", tc.list, strconv.Itoa(tc.id), "--question", tc.text)
+		if err != nil || !strings.Contains(out, "reopened") {
+			t.Errorf("%s reopen: %v %q", tc.list, err, out)
+		}
 	}
 }

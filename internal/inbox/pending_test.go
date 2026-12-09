@@ -1473,3 +1473,40 @@ func TestChannelNoteRefusedAtEnqueue(t *testing.T) {
 		t.Fatalf("withdrawn: taken %v, %v", took, err)
 	}
 }
+
+// A live triage note is kept until its boss got it: a full inbox drops no triage note, a retry under its delivery ID
+// sends nothing twice, and a session closed before it read the note hands it to the next one.
+func TestTriageNoteKeptThroughOverflowAndRestart(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	id := "triage:tb1:req-1"
+	n := Note{Kind: Triage, Key: id, DeliveryID: id, Text: "Czyściciel handed you uncertain cards: batch tb1 (1 cards)"}
+	sends := 0
+	deliver := func() (Fate, bool, error) {
+		return DeliverOnce(r.boss.socket, r.boss.Name, r.boss.Box.Session(), id, func() (Fate, error) {
+			sends++
+			return r.boss.Place(r.c, control.RealClock, n)
+		})
+	}
+	if f, _, err := deliver(); !f.Queued {
+		t.Fatalf("first: %+v %v", f, err)
+	}
+	for i := range maxNotes + 5 {
+		if _, err := r.boss.Box.Add(Note{Kind: Finished, Worker: "w" + strconv.Itoa(i), Key: "k" + strconv.Itoa(i), Text: "done"}, r.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	triageIn := func() int {
+		return len(slices.DeleteFunc(r.state().Notes, func(x Note) bool { return x.Kind != Triage }))
+	}
+	if got := triageIn(); got != 1 {
+		t.Fatalf("after overflow: %d triage notes, want 1", got)
+	}
+	if f, already, err := deliver(); !f.Queued || !already || err != nil || sends != 1 {
+		t.Fatalf("retry: %+v %v %v, %d sends", f, already, err, sends)
+	}
+	r.restart()
+	r.must(r.boss.pull(r.now))
+	if got := triageIn(); got != 1 {
+		t.Fatalf("next session: %d triage notes, want 1: %+v", got, r.state().Notes)
+	}
+}

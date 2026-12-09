@@ -49,6 +49,8 @@ func TestSelectorStart(t *testing.T) {
 	if args := agentArgs(t, d, fmt.Sprint(w1["pane"])); !strings.Contains(args, "codex -m gpt-6.2-sol -c model_reasoning_effort=medium") {
 		t.Errorf("❌ codex not started with the pick: %q", args)
 	}
+	// --item marks the worker's session with its boss's list and item, for dev bot todo done
+	check(t, "--item marked", d.T("show-options", "-v", "-t", "=pilot-w1:", "@dev_item"), "coord:7")
 	_, errOut, status := devAgent(env, "", "start", "plain", "w2", "--kind", "scoped-code", "--agent", "codex", "--override", "why")
 	check(t, "codex refused without an agents entry", status+" "+errOut,
 		"1 ❌ plain: the project doesn't allow codex (its agents entry in projects.toml allows claude): not even with --override\n")
@@ -87,6 +89,7 @@ func TestSelectorStart(t *testing.T) {
 		t.Fatalf("❌ takeover: exit %s, %v: %s", status, err, errOut)
 	}
 	check(t, "takeover's --agent and --effort reach another model of the row", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude fable medium")
+	check(t, "takeover's --item marked", d.T("show-options", "-v", "-t", "=plain-w2:", "@dev_item"), "coord:8")
 	start("plain", "w3", "--model", "haiku")
 	// Reused: the override was not used, so its line carries none
 	start("plain", "w3", "--kind", "scoped-code", "--model", "haiku", "--override", "why")

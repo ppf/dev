@@ -74,8 +74,9 @@ func newBotTriageSendCmd() *cobra.Command {
 		Long: `Keep the cards of --input (a JSON array, each card with project, list, id, title, created_at, due, done_when and
 why_uncertain; due and done_when may be "") as a pending batch, and put one short note in the manager's inbox (its
 next start's, when it is closed) naming the batch. The same --request-id again returns the same batch and delivers the
-note only if it wasn't; other cards under it are refused. Prints batch_id, status, count, again, delivery (queued,
-pending: at the manager's next start, failed) and committed. --by must be in projects.toml's bot_todo_done_agents.`,
+note only if it wasn't, and none once the batch is answered or expired (dropped 14 days after get read its verdicts,
+its request id kept); other cards under it are refused. Prints batch_id, status, count, again, delivery (queued,
+pending: at the manager's next start, none, failed) and committed. --by must be in projects.toml's bot_todo_done_agents.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -125,7 +126,11 @@ func runBotTriageSend(cmd *cobra.Command, c *tmux.Client, by, requestID string, 
 		}
 		return botFailure(cmd, 1, err)
 	}
-	delivery, derr := deliverTriage(c, socket, b)
+	// An answered or expired batch needs the manager no more: a late retry tells it nothing
+	delivery, derr := "none", error(nil)
+	if b.Status == triage.StatusPending {
+		delivery, derr = deliverTriage(c, socket, b)
+	}
 	out := struct {
 		BatchID   string `json:"batch_id"`
 		Status    string `json:"status"`
@@ -186,7 +191,9 @@ func newBotTriageGetCmd() *cobra.Command {
 	var rawBy string
 	cmd := &cobra.Command{
 		Use:   "get <batch-id> --by <agent>",
-		Short: "Print a triage batch as JSON: its cards, status (pending or answered) and verdicts",
+		Short: "Print a triage batch as JSON: its cards, status (pending or answered) and verdicts; an answered one's are read",
+		Long: `Print a triage batch as JSON: its cards, status (pending or answered), verdicts and read_at. The first get of an
+answered batch marks its verdicts read: it is kept 14 days from then, never dropped unread.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -201,7 +208,7 @@ func newBotTriageGetCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			b, err := s.Get(args[0])
+			b, err := s.Collect(args[0], time.Now())
 			switch {
 			case errors.Is(err, triage.ErrNoBatch):
 				return botFailure(cmd, 3, err)

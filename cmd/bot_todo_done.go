@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -62,9 +63,10 @@ func newBotTodoDoneCmd() *cobra.Command {
 		Long: `Close open item n of list --list (boss-<project>, live or closed, or a desktop app session's local_… id) for
 bot --by, named in projects.toml's top-level bot_todo_done_agents, unless the project sets bot_todo_done = false.
 One item a call, only while it reads --text exactly; --reason (5–300 characters) is kept on it with who closed it.
-Refused: the manager's list, a list with no file, a question with options, an item in progress (started, someone
-doing it, its PR open, its worker running or not known to be stopped). Its boss isn't told; the user can reopen it
-within a day.`,
+--list is the name as dev bot todo lists prints it, exactly. Refused: the manager's list, a list with no file, a
+question with options, an item in progress (started, someone doing it, its GitHub PR open now or not looked up now, a
+worker on it running: linked, named by --on or started with --item, or not known to be stopped). Its boss isn't told;
+the user can reopen it within a day (dev todo reopen).`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -100,47 +102,55 @@ within a day.`,
 	return cmd
 }
 
-// botTarget is a list a bot closes an item on: its store, kind (todo.KindTmux, todo.KindDesktop) and project ("" unknown).
+// botTarget is a list a bot closes an item on: its store, canonical name (as stored), kind (todo.KindTmux,
+// todo.KindDesktop) and project ("" unknown).
 type botTarget struct {
 	store   todo.Store
+	name    string
 	kind    string
 	project string
 }
 
+// botNamed is the list on this server named exactly name, as dev bot todo lists names it (todo.BotLists): a file under
+// that name's own key, never one a case-insensitive volume or a name's cleaning finds for another spelling.
+func botNamed(socket, name string) (todo.BotList, bool, error) {
+	lists, err := todo.BotLists(socket)
+	if err != nil {
+		return todo.BotList{}, false, err
+	}
+	i := slices.IndexFunc(lists, func(bl todo.BotList) bool { return bl.Name == name })
+	if i < 0 {
+		return todo.BotList{}, false, nil
+	}
+	return lists[i], true, nil
+}
+
 // botListTarget is list as a bot names it: boss-<project> on this server, live or closed, or a desktop app session's
-// local_… id; only one with a file.
+// local_… id; only one with a file, by its exact name, its project read from that name.
 func botListTarget(cmd *cobra.Command, socket, list string) (botTarget, error) {
 	list = strings.TrimSpace(list)
-	var t botTarget
-	var err error
 	switch {
 	case list == "":
-		return t, botFailure(cmd, 2, errors.New("--list <boss-project|local_id> is required"))
+		return botTarget{}, botFailure(cmd, 2, errors.New("--list <boss-project|local_id> is required"))
 	case strings.EqualFold(list, sidebar.Manager):
-		return t, botFailure(cmd, 3, errors.New("the manager's list is not open to bot todo done"))
-	case strings.HasPrefix(list, "boss-") && len(list) > len("boss-"):
-		t.kind, t.project = todo.KindTmux, strings.TrimPrefix(list, "boss-")
-		t.store, err = todo.BotStore(t.project, socket)
-	case strings.HasPrefix(list, "local_") && len(list) > len("local_"):
-		t.kind = todo.KindDesktop
-		t.store, err = todo.Desktop(list)
-	default:
-		return t, botFailure(cmd, 2, fmt.Errorf("--list %q: want boss-<project> or a desktop app session's local_… id", list))
+		return botTarget{}, botFailure(cmd, 3, errors.New("the manager's list is not open to bot todo done"))
+	case !(strings.HasPrefix(list, "boss-") && len(list) > len("boss-")) && !(strings.HasPrefix(list, "local_") && len(list) > len("local_")):
+		return botTarget{}, botFailure(cmd, 2, fmt.Errorf("--list %q: want boss-<project> or a desktop app session's local_… id", list))
 	}
-	if err != nil {
-		return t, botFailure(cmd, 1, err)
-	}
-	ok, err := t.store.Exists()
+	bl, ok, err := botNamed(socket, list)
 	switch {
 	case err != nil:
-		return t, botFailure(cmd, 1, err)
+		return botTarget{}, botFailure(cmd, 1, err)
 	case !ok:
-		return t, botFailure(cmd, 3, fmt.Errorf("no list %s", list))
+		return botTarget{}, botFailure(cmd, 3, fmt.Errorf("no list %s", list))
 	}
-	if t.kind == todo.KindDesktop {
-		if t.project, err = desktopProject(cmd, list); err != nil {
-			return t, botFailure(cmd, 3, fmt.Errorf("%s's project not known: %w", list, err))
-		}
+	t := botTarget{store: bl.Store, name: bl.Name, kind: bl.Kind}
+	if t.kind == todo.KindTmux {
+		t.project = strings.TrimPrefix(bl.Name, "boss-")
+		return t, nil
+	}
+	if t.project, err = desktopProject(cmd, bl.Name); err != nil {
+		return t, botFailure(cmd, 3, fmt.Errorf("%s's project not known: %w", list, err))
 	}
 	return t, nil
 }
@@ -165,10 +175,11 @@ func desktopProject(cmd *cobra.Command, id string) (string, error) {
 	return "", nil
 }
 
-// botLive is what a bot's close checks of running sessions: tmux session names on this server (Err: not read), and
-// desktop app sessions' states.
+// botLive is what a bot's close checks of running sessions on this server (err: not read): their names, and the to do
+// item each worker started with --item works on (herd.OptItem).
 type botLive struct {
 	names map[string]bool
+	items []herd.ItemMark
 	err   error
 }
 
@@ -176,6 +187,7 @@ type botLive struct {
 func readBotLive(c *tmux.Client) botLive {
 	type session struct {
 		Name string `tmux:"session_name"`
+		Item string `tmux:"@dev_item"` // herd.OptItem
 	}
 	rows, err := tmux.Query[session](c, "list-sessions")
 	if tmux.IsNoServer(err) {
@@ -184,15 +196,27 @@ func readBotLive(c *tmux.Client) botLive {
 	l := botLive{names: map[string]bool{}, err: err}
 	for _, r := range rows {
 		l.names[r.Name] = true
+		if m, ok := herd.ParseItemMark(r.Name, r.Item); ok {
+			l.items = append(l.items, m)
+		}
 	}
 	return l
 }
 
-// block is why open item sh of a list of kind is no bot's to close: BotCloseBlock, else its worker may run (a tmux
-// session by its session's or on's name, a desktop app session by its id), or that isn't known (fails closed).
-func (l botLive) block(kind string, sh todo.Shown) error {
+// block is why open item sh of list (its kind) is no bot's to close: BotCloseBlock, else a worker started on it with
+// --item for that list (or for no known list) runs, or one its session or on names runs (an unlinked on in any case,
+// as the board matches it), or that isn't known (fails closed).
+func (l botLive) block(kind, list string, sh todo.Shown) error {
 	if err := todo.BotCloseBlock(sh); err != nil {
 		return err
+	}
+	if l.err != nil {
+		return fmt.Errorf("item %d: sessions not read, so whether a worker on it runs isn't known: %w", sh.ID, l.err)
+	}
+	for _, m := range l.items {
+		if m.Item == sh.ID && (m.List == "" || strings.EqualFold(m.List, list)) {
+			return fmt.Errorf("item %d is in progress: %s works on it (--item %d)", sh.ID, m.Session, sh.ID)
+		}
 	}
 	var names []string
 	if sh.Session != nil {
@@ -201,15 +225,12 @@ func (l botLive) block(kind string, sh todo.Shown) error {
 	if sh.On != "" && !todo.OnBoss(sh.On, sh.Session) {
 		names = append(names, sh.On)
 	}
-	if len(names) == 0 {
-		return nil
-	}
-	if l.err != nil {
-		return fmt.Errorf("item %d is on %s: sessions not read, so whether it runs isn't known: %w", sh.ID, names[0], l.err)
-	}
 	for _, n := range names {
-		if n != "" && l.names[n] {
-			return fmt.Errorf("item %d is in progress: %s runs", sh.ID, n)
+		n = strings.TrimSpace(n)
+		for live := range l.names {
+			if n != "" && strings.EqualFold(live, n) {
+				return fmt.Errorf("item %d is in progress: %s runs", sh.ID, live)
+			}
 		}
 	}
 	if kind != todo.KindDesktop || sh.Session == nil {
@@ -250,18 +271,25 @@ func runBotTodoDone(cmd *cobra.Command, c *tmux.Client, list string, id int, tex
 	}
 	i := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && !it.Done })
 	if i < 0 {
-		return botFailure(cmd, 3, fmt.Errorf("no open item %d on %s", id, list))
+		return botFailure(cmd, 3, fmt.Errorf("no open item %d on %s", id, t.name))
 	}
 	sh := l.Items[i]
 	if sh.Text != text {
 		return botFailure(cmd, 3, fmt.Errorf("item %d is %q now, not %q: look at the list again", id, sh.Text, text))
 	}
-	if err := readBotLive(c).block(t.kind, sh); err != nil {
-		return botFailure(cmd, 3, err)
+	// Its PR's state now, not the last lookup's: a cached merged or closed one may have been reopened since
+	var prState string
+	if sh.GitHubPR() != 0 {
+		p, err := viewPR(sh.Link)
+		if err != nil {
+			return botFailure(cmd, 1, fmt.Errorf("item %d: its PR's state not looked up, so whether it is open isn't known: %w", id, err))
+		}
+		prState = strings.ToLower(p.State)
 	}
 	s := t.store.WithJournalActor("bot:"+by, todo.ViaBot)
 	closedBy := todo.Origin{Kind: "bot", Name: by}
-	if err := s.DoneBot(sh, text, closedBy, reason, now); err != nil {
+	live := func(cur todo.Shown) error { return readBotLive(c).block(t.kind, t.name, cur) }
+	if err := s.DoneBot(sh, todo.BotClose{Text: text, By: closedBy, Reason: reason, PRState: prState, Live: live}, now); err != nil {
 		if errors.As(err, new(todo.Refused)) {
 			return botFailure(cmd, 3, err)
 		}
@@ -273,7 +301,7 @@ func runBotTodoDone(cmd *cobra.Command, c *tmux.Client, list string, id int, tex
 		ClosedBy  *todo.Origin `json:"closed_by"`
 		Reason    string       `json:"reason"`
 		Committed bool         `json:"committed"`
-	}{id, strings.TrimSpace(list), &closedBy, reason, true})
+	}{id, t.name, &closedBy, reason, true})
 }
 
 func newBotTodoListsCmd() *cobra.Command {
@@ -401,7 +429,7 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client) error {
 				Created: cmp.Or(it.Created, it.Added), Added: it.Added, Until: it.Until, Origin: it.Origin, Closable: true}
 			if off[row.Project] {
 				item.Closable, item.WhyNot = false, fmt.Sprintf("bot_todo_done is off for project %q", row.Project)
-			} else if err := live.block(bl.Kind, it); err != nil {
+			} else if err := live.block(bl.Kind, bl.Name, it); err != nil {
 				item.Closable, item.WhyNot = false, err.Error()
 			}
 			row.Items = append(row.Items, item)

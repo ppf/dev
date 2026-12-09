@@ -294,8 +294,14 @@ func TestTriageNoteDeliveredOnce(t *testing.T) {
 	if err := DrainPending(socket, Manager, func(ns []Note) error { drained = append(drained, ns...); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if len(drained) != 1 || drained[0].Kind != Triage {
-		t.Fatalf("drained %+v, want the one triage note", drained)
+	// The live note, not yet read by that session, is kept for the next start too: each once
+	var ids []string
+	for _, x := range drained {
+		ids = append(ids, x.DeliveryID)
+	}
+	slices.Sort(ids)
+	if !slices.Equal(ids, []string{"triage:tb1:r1", "triage:tb2:r2"}) {
+		t.Fatalf("drained %+v, want each triage note once", drained)
 	}
 }
 
