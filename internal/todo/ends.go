@@ -184,6 +184,9 @@ func (s Store) Expire(now time.Time, starts func() ([]Start, error)) (int, error
 			}
 			f.Items[i].tick(now.Unix(), DoneByDev)
 			f.Items[i].Result, f.Items[i].WaivedTo = result, cmp.Or(waive, it.WaivedTo)
+			if f.Items[i].Origin != nil {
+				f.note(s, f.Items[i], TallyBotDone, "", now)
+			}
 			f.tell(Ticked{ID: it.ID, Text: it.Text, Ends: it.Ends, Rule: result})
 			n++
 		}
@@ -238,6 +241,9 @@ func (s Store) Withdraw(id int, text, result string, now time.Time) error {
 		}
 		f.Items[i].tick(now.Unix(), DoneByDev)
 		f.Items[i].Result = result
+		if f.Items[i].Origin != nil {
+			f.note(s, f.Items[i], TallyBotDone, "", now)
+		}
 		f.tell(Ticked{ID: id, Text: text, Rule: result})
 		if s.trial {
 			return nil

@@ -111,6 +111,70 @@ func TestBotNamesUnicodeEquivalent(t *testing.T) {
 	}
 }
 
+func TestBotTodoConfig(t *testing.T) {
+	path := write(t, "projects.toml", `[[project]]
+name = "disabled"
+path = "/tmp/disabled"
+
+[[project]]
+name = "open"
+path = "/tmp/open"
+bot_todo = true
+
+[[project]]
+name = "restricted"
+path = "/tmp/restricted"
+bot_todo = true
+bot_todo_agents = ["Planista", "Planner2"]
+
+[[project]]
+name = "empty_allowlist"
+path = "/tmp/empty"
+bot_todo = true
+bot_todo_agents = []
+`)
+	projects, err := Load(path, nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	disabled, _ := Find(projects, "disabled")
+	if disabled.BotTodo || disabled.BotTodoAllowed("Planista") || disabled.BotEnabled() {
+		t.Errorf("disabled: BotTodo=%t Allowed=%t BotEnabled=%t", disabled.BotTodo, disabled.BotTodoAllowed("Planista"), disabled.BotEnabled())
+	}
+	open, _ := Find(projects, "open")
+	if !open.BotTodo || open.BotEnabled() {
+		t.Errorf("open: BotTodo=%t BotEnabled=%t, want true/false", open.BotTodo, open.BotEnabled())
+	}
+	if !open.BotTodoAllowed("Planista") || !open.BotTodoAllowed("Other") || open.BotTodoAllowed("") || open.BotTodoAllowed("  ") {
+		t.Errorf("open BotTodoAllowed unexpected results")
+	}
+	restricted, _ := Find(projects, "restricted")
+	if !restricted.BotTodo || restricted.BotEnabled() {
+		t.Errorf("restricted: BotTodo=%t BotEnabled=%t, want true/false", restricted.BotTodo, restricted.BotEnabled())
+	}
+	if !restricted.BotTodoAllowed("Planista") || !restricted.BotTodoAllowed("Planner2") || restricted.BotTodoAllowed("planista") || restricted.BotTodoAllowed("Other") {
+		t.Errorf("restricted BotTodoAllowed did not enforce allowlist")
+	}
+	emptyAllow, _ := Find(projects, "empty_allowlist")
+	if !emptyAllow.BotTodo || emptyAllow.BotTodoAgents == nil || len(*emptyAllow.BotTodoAgents) != 0 {
+		t.Fatalf("empty_allowlist: BotTodo=%t BotTodoAgents=%v, want true and non-nil empty slice", emptyAllow.BotTodo, emptyAllow.BotTodoAgents)
+	}
+	if emptyAllow.BotTodoAllowed("Planista") || emptyAllow.BotTodoAllowed("Other") {
+		t.Errorf("empty_allowlist BotTodoAllowed should deny all agents when bot_todo_agents = []")
+	}
+
+	for _, bad := range []string{
+		`bot_todo_agents = [""]`,
+		`bot_todo_agents = ["   "]`,
+		`bot_todo_agents = ["Planista\nEvil"]`,
+	} {
+		p := write(t, "projects.toml", "[[project]]\nname = 'x'\npath = '/tmp/x'\nbot_todo = true\n"+bad+"\n")
+		if _, err := Load(p, nil); err == nil {
+			t.Errorf("%s: expected error", bad)
+		}
+	}
+}
+
 func write(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)

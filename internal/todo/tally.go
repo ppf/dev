@@ -24,18 +24,21 @@ const (
 	TallyManagerMarked   = "manager-marked"   // the manager settled an ask its boss marked obvious
 	TallyManagerUnmarked = "manager-unmarked" // the manager settled an unmarked ask, for a why
 	TallyOverruled       = "overruled"        // the user overruled a settled ask; Of is the kind it was
+	TallyBotAdded        = "bot-added"        // a bot added an item
+	TallyBotDone         = "bot-done"         // an item with non-nil Origin was ticked done
 )
 
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened
 // (Of: for an overrule, the kind of the decision overruled).
 type Event struct {
-	At      int64  `json:"at"`
-	Boss    string `json:"boss"`
-	ID      int    `json:"id"`
-	Hash    string `json:"hash"`
-	Kind    string `json:"kind"`
-	Of      string `json:"of,omitempty"`
-	Channel string `json:"channel,omitempty"`
+	At      int64   `json:"at"`
+	Boss    string  `json:"boss"`
+	ID      int     `json:"id"`
+	Hash    string  `json:"hash"`
+	Kind    string  `json:"kind"`
+	Of      string  `json:"of,omitempty"`
+	Channel string  `json:"channel,omitempty"`
+	Origin  *Origin `json:"origin,omitempty"`
 }
 
 // tallyPath is the append-only log of every list's events, beside the lists.
@@ -47,13 +50,18 @@ func tallyPath() (string, error) {
 	return filepath.Join(dir, "todo", "tally.jsonl"), nil
 }
 
-// note queues an event for it on s's list, written with the list (write); not for a test item.
+// note queues an event for it on s's list, written with the list (write); not for a test item
+// except bot provenance events (TallyBotAdded, TallyBotDone), which are always recorded.
 func (f *file) note(s Store, it Item, kind, of string, now time.Time) {
-	if it.Quiet {
+	f.noteBoss(cmp.Or(s.boss, s.name), it, kind, of, now)
+}
+
+func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
+	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone {
 		return
 	}
 	sum := sha256.Sum256([]byte(it.Text))
-	f.events = append(f.events, Event{At: now.Unix(), Boss: cmp.Or(s.boss, s.name), ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of, Channel: it.ViaChannel})
+	f.events = append(f.events, Event{At: now.Unix(), Boss: boss, ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()})
 }
 
 // appendEvents appends events to the tally log, one line each, in one write.
@@ -149,24 +157,23 @@ func Tally(events []Event, open map[string]int, since int64) (rows []ListCount, 
 		if e.At < since {
 			continue
 		}
-		c := row(e.Boss)
 		switch e.Kind {
 		case TallyAnswered:
-			c.Answered++
+			row(e.Boss).Answered++
 		case TallyBoss:
-			c.BossSettled++
+			row(e.Boss).BossSettled++
 		case TallyManagerMarked:
-			c.ManagerMarked++
+			row(e.Boss).ManagerMarked++
 		case TallyManagerUnmarked:
-			c.ManagerUnmarked++
+			row(e.Boss).ManagerUnmarked++
 		case TallyOverruled:
 			switch e.Of {
 			case TallyBoss:
-				c.OverruledBoss++
+				row(e.Boss).OverruledBoss++
 			case TallyManagerMarked:
-				c.OverruledMarked++
+				row(e.Boss).OverruledMarked++
 			case TallyManagerUnmarked:
-				c.OverruledUnmark++
+				row(e.Boss).OverruledUnmark++
 			}
 		}
 	}

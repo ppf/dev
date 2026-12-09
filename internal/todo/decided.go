@@ -198,6 +198,9 @@ func (s Store) SettleWithRule(id int, question, pick, why string, ruleNum int, h
 			p.Decided.Unmarked = !marked
 			p.Decided.Rule = ruleRef
 			f.note(s, *p, p.Decided.kind(), "", now)
+			if p.Origin != nil {
+				f.note(s, *p, TallyBotDone, "", now)
+			}
 			p.Via = ViaManager
 			it = *p
 			return nil
