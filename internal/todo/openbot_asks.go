@@ -7,9 +7,18 @@ import (
 	"strings"
 )
 
-// Types are the decision types of an ask (dev todo ask --type). OpenBot may come to settle the first two; the others
-// are always the user's.
-var Types = []string{"local_check", "work_order", "people", "money", "access_secrets", "irreversible", "new_scope", "taste", "permission", "other"}
+// Types are the decision types of an ask (dev todo ask --type).
+var Types = []string{"local_check", "work_order", "draft", "people", "money", "access_secrets", "irreversible", "new_scope", "taste", "permission", "other"}
+
+// ManagerOnlyTypes are the communication and preference decision types that a project boss may never settle
+// itself (--decided) or mark --obvious; they go to the manager as open asks and can only be settled via an
+// approved active rule (or answered by the user).
+var ManagerOnlyTypes = []string{"draft", "people", "taste"}
+
+// IsManagerOnlyType reports whether kind is a communication or preference type reserved for the manager/user.
+func IsManagerOnlyType(kind string) bool {
+	return slices.Contains(ManagerOnlyTypes, kind)
+}
 
 // CheckType refuses a type that isn't one of Types.
 func CheckType(kind string) error {
@@ -79,9 +88,10 @@ func (s Store) caller() (string, error) {
 	return actor, nil
 }
 
-// checkType refuses it a type from anyone but the list's own boss, and that boss a new ask with none while its
-// project's asks go to OpenBot.
-func (s Store) checkType(f *file, it Item, added bool) error {
+// checkType refuses it a type from anyone but the list's own boss, refuses --decided and --obvious on
+// ManagerOnlyTypes (communication and preferences), requires --type on a boss's --decided in every project,
+// and requires --type on any new ask while its project's asks go to OpenBot.
+func (s Store) checkType(f *file, it Item, added, decided bool) error {
 	own := "boss:" + s.boss
 	if s.boss == ViaManager {
 		own = ViaManager
@@ -97,10 +107,28 @@ func (s Store) checkType(f *file, it Item, added bool) error {
 		if actor != "" && actor != own {
 			return Refused{errors.New("only the list's own boss gives its asks a --type")}
 		}
+		if decided && s.boss != ViaManager && IsManagerOnlyType(it.Type) {
+			return Refused{fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)}
+		}
+		if it.Obvious != "" && it.Obvious != NotObvious && IsManagerOnlyType(it.Type) {
+			return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)}
+		}
 		return nil
 	}
 	if !added || it.Quiet || len(it.Options) == 0 {
 		return nil
+	}
+	if decided && s.boss != ViaManager {
+		actor, err := s.caller()
+		if err == nil && actor == own {
+			return fmt.Errorf("--decided needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as an open ask)")
+		}
+		if err != nil && s.botOn(f) {
+			return err
+		}
+		if !s.botOn(f) {
+			return nil
+		}
 	}
 	if !s.botOn(f) {
 		return nil

@@ -229,8 +229,9 @@ func tellAbove(c *tmux.Client, pane string, it todo.Item, note inbox.Note, warn 
 }
 
 // settleAsk settles ask id of boss name's list, reading question, with its recommended option pick as the manager
-// (todo.Store.Settle; an unmarked ask needs why) and sends the boss the note; only from the manager's coordinator pane.
-func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, question, pick, why string) error {
+// (todo.Store.SettleWithRule; an unmarked ask needs why unless settled by an active --rule) and sends the boss the
+// note; only from the manager's coordinator pane.
+func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, question, pick, why string, ruleNum int) error {
 	if err := inManagerPane(c); err != nil {
 		return err
 	}
@@ -250,18 +251,26 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 		return err
 	}
 	agentKind, model := deciderMeta(c, os.Getenv("TMUX_PANE"))
-	it, err := s.WithJournalDecider(agentKind, model).Settle(id, question, pick, why, handOnAsk, time.Now())
+	it, err := s.WithJournalDecider(agentKind, model).SettleWithRule(id, question, pick, why, ruleNum, handOnAsk, time.Now())
 	if err != nil {
 		return err
 	}
-	fate, err := b.Place(c, control.RealClock, inbox.AnswerSettled(it.ID, it.Text, it.Answer))
+	ruleID := 0
+	if it.Decided != nil && it.Decided.Rule != nil {
+		ruleID = it.Decided.Rule.ID
+	}
+	fate, err := b.Place(c, control.RealClock, inbox.AnswerSettledByRule(it.ID, it.Text, it.Answer, ruleID))
 	switch {
 	case !fate.Queued:
 		return fmt.Errorf("#%d settled with %q and ticked, not sent to %s (tell it yourself): %w", id, it.Answer, name, err)
 	case err != nil:
 		fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), err)
 	}
-	_, err = fmt.Fprintf(out, "#%d settled with %q, %s\n", id, it.Answer, fate.Receipt("received by "+name, name))
+	byRule := ""
+	if ruleID > 0 {
+		byRule = fmt.Sprintf(" (rule #%d)", ruleID)
+	}
+	_, err = fmt.Fprintf(out, "#%d settled%s with %q, %s\n", id, byRule, it.Answer, fate.Receipt("received by "+name, name))
 	return err
 }
 

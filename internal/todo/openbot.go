@@ -191,8 +191,8 @@ type decisionData struct {
 	ItemDone  int64       `json:"item_done"`
 	Agent     string      `json:"agent"`
 	Model     string      `json:"model"`
-	// Key "rule" is reserved for R3 ({"id":…, "sha256":"…"}). Never written now.
-	Baseline bool `json:"baseline,omitempty"`
+	Rule      *RuleRef    `json:"rule,omitempty"`
+	Baseline  bool        `json:"baseline,omitempty"`
 }
 
 func snapshot(it Item, state string) askSnapshot {
@@ -1163,6 +1163,7 @@ func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 		ItemDone:  it.Done,
 		Agent:     deciderAgent,
 		Model:     deciderModel,
+		Rule:      d.Rule,
 		Baseline:  baseline,
 	})
 	ref.Project = c.project

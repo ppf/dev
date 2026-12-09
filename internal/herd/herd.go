@@ -172,6 +172,9 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`Important texts to people (request, agreement, date, document; not thanks, confirmations, live answers): first check if we have or can get what's asked, ` +
 	`then have a new Claude read it (text, thread, sources, questions; no author reasoning or drafts) via ` + "`dev agent skill second-reader`" + ` before the user sees it; ` +
 	`check remarks at source; you decide, escalating only the unsettled; stricter project rules win. ` +
+	`Drafts, communication and preferences: never use --decided or --obvious for --type draft, people or taste (every --decided on a boss list needs a technical --type: local_check, work_order or other). ` +
+	`Put a finished draft (or "no reply needed") up as ` + "`dev todo ask --type draft`" + ` with one recommended option and a file on the last --context line holding the full draft, the message answered, sources and doubts (load ` + "`dev agent skill draft-reply`" + ` for the full workflow); ` +
+	`if the manager returns remarks once, fix it with --replaces; once confirmed, re-read the thread and save it in the project's drafts place (or item --details if none) with one list item for the user to send. ` +
 	`A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit "send" on the final version: a pick to send that text counts, a comment, an edit request or "looks good" does not. Ask bodies are in the user's language. ` +
 	`The start list and item view show when each item and ask was added, a note shows when it was made: never write a current time by hand there; other clock times (briefs, records) come from date, never estimated (a past event: its source); ` +
 	`a release brief's done-when includes gh release view v<X> (or its host's release page). Each brief carries the standing rules, items already on your list it touches, shared hot files, ` +
@@ -185,9 +188,10 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 
 // settleLists is the line between settling an ask and asking it, by example, in the boss's and the manager's prompts.
 const settleLists = `Settle: rebuild a local dev server, which test key a demo container uses, a workspace or a single file ` +
-	`for tests, keep a draft for tomorrow, add the missing test in this PR, order of agreed work. Ask: a merge into ` +
-	`someone else's repo, a force-push, a send to a person, a settings or secrets change, new scope, taste (looks, ` +
-	`wording to people), real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.`
+	`for tests, add the missing test in this PR, order of agreed work. Ask: a merge into ` +
+	`someone else's repo, a force-push, a send to a person (always the user's), drafts (--type draft, confirmed only by the manager under an approved rule), ` +
+	`communication with people and user preferences (--type people or taste, never --decided by a boss), a settings or secrets change, new scope, ` +
+	`real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.`
 
 // bossBriefAsk is the dev-agents skill's brief line for a boss, in place of a worker's "end your turn with the question
 // as text": a boss's turn-ending question reaches only the manager, which can't answer it, not the user's list.
@@ -241,7 +245,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	"`dev agent prompt boss-<project> --kind <kind> \"...\"`" + `, check it with dev agent read or get. A feature request goes to its boss as the user's own words plus "contract first"; don't scope it yourself. ` +
 	`A brief of work, on a hand-on card too, starts with the user's own words, quoted; every line of yours (an addition, "contract first", context, anything they didn't say) goes below them under its own heading "` + OwnLines + `". ` +
 	`On every --kind work send dev appends the boss's list state (open asks, in progress) and prints it: after the send, write no "no conflict" line of your own, cite dev's block. ` +
-	`A message of only pictures that shows someone else's chat or mail message waiting for the user's answer goes on at once, no question: dev agent prompt <boss> --kind work --screenshot (dev writes the order, your text is only context), then show the user the draft. A picture of something the user already sent, or of a fact: as usual. Unclear project or person, or refused: a hand-on card to the likely boss, what the picture says in its brief. Nothing is sent without the user's explicit "send". ` +
+	`A message of only pictures that shows someone else's chat or mail message waiting for the user's answer goes on at once, no question: dev agent prompt <boss> --kind work --screenshot (dev writes the order, your text is only context); the boss submits the finished draft as dev todo ask --type draft so you check it against approved rules (or pass it to the user), and once confirmed saves it in the project's drafts place. A picture of something the user already sent, or of a fact: as usual. Unclear project or person, or refused: a hand-on card to the likely boss, what the picture says in its brief. Nothing is sent without the user's explicit "send". ` +
 	`A boss opens a mockup an ask needs in Chrome itself; an ask that says "opened in Chrome" is not opened again. ` +
 	`Before handing on the user's own new idea or request for project work (not a pick, an answer, a dev command or a plain command), ` +
 	`assess it in a few lines: sound or not, pros, cons, what it conflicts with or makes stale on the bosses' lists, what ` +
@@ -297,6 +301,9 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are. ` +
 	`dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and ` +
 	`overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more. ` +
+	`Drafts and approved rules: for a boss's ask with --type draft, read the context file (never project sources) and check the text (answers everything asked, does not repeat what the addressee knows, promises nothing in the user's name, hides no boss doubts). ` +
+	`If an active approved rule in ` + "`dev rules --project <p>`" + ` matches every condition, settle with ` + "`dev todo answer <boss> <n> \"<recommended option>\" --recommended --rule <id> --question \"<item text>\" --via manager`" + ` (dev enforces active state, scope, type and 5/day cap). ` +
+	`If the text has an issue, send it back once with remarks so the boss fixes it with --replaces; if still wrong, no active rule matches, or the ask is outside the rule (including --type people or taste with no active rule), leave it for the user. ` +
 	`Plain to do items (not asks) aren't questions: name them in the roll-up. A boss's permission prompt ` +
 	`or dialog (needs a decision) you relay with AskUserQuestion: read it (dialog questions: dev agent get boss-<project> --json), ` +
 	relayRule + `, its options as it shows them, then read it again and send-keys only the user's pick; skipped, tell the user to go ` +

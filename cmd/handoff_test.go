@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -47,6 +48,26 @@ func TestScreenshotFlag(t *testing.T) {
 	} {
 		if _, err := gateHandOnWithApproval(nil, tt.kind, tt.goWords, tt.command, tt.approval, "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("screenshot flag combination %+v returned %v", tt, err)
+		}
+	}
+}
+
+func TestScreenshotBriefOrder(t *testing.T) {
+	if strings.Contains(screenshotOrder, "Send nothing.") {
+		t.Fatalf("screenshotOrder still contains ambiguous bare 'Send nothing.': %q", screenshotOrder)
+	}
+	got := screenshotBrief([]string{"/tmp/shot1.png"}, "Thread is about export docs")
+	for _, want := range []string{
+		"Send nothing to any person",
+		"dev todo ask --type draft",
+		"project's drafts place",
+		"Never send anything to another person",
+		"/tmp/shot1.png",
+		herd.OwnLines,
+		"Thread is about export docs",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("screenshotBrief missing %q:\n%s", want, got)
 		}
 	}
 }

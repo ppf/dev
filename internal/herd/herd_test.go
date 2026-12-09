@@ -786,14 +786,18 @@ func TestCoordinatorArgv(t *testing.T) {
 // Settling is the default for the boss and the manager: the line and both example lists in each prompt, the boss
 // recording it with --decided, the manager settling a boss's ask (unmarked with --why) and saying it in one line.
 func TestPromptSettleRule(t *testing.T) {
-	lists := "Settle: rebuild a local dev server, which test key a demo container uses, a workspace or a single file for tests, keep a draft for tomorrow, add the missing test in this PR, order of agreed work. " +
-		"Ask: a merge into someone else's repo, a force-push, a send to a person, a settings or secrets change, new scope, taste (looks, wording to people), real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask."
+	lists := "Settle: rebuild a local dev server, which test key a demo container uses, a workspace or a single file for tests, add the missing test in this PR, order of agreed work. " +
+		"Ask: a merge into someone else's repo, a force-push, a send to a person (always the user's), drafts (--type draft, confirmed only by the manager under an approved rule), communication with people and user preferences (--type people or taste, never --decided by a boss), a settings or secrets change, new scope, real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask."
 	for _, tt := range []struct {
 		name, prompt string
 		want         []string
 	}{
 		{"coordinatorPrompt", coordinatorPrompt, []string{
 			"Settle, don't ask, what is cheap, reversible and inside what the user already agreed (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --decided '<why it is easy>'` (ticked, under Done as \"decided for you\" with Overrule), never only as a line in your pane, and report it in one line (a worker's question with one clear answer needs only that report); permission prompts and dialogs, and the manager's hand-on gate, stay as they are. " + lists,
+			"Drafts, communication and preferences: never use --decided or --obvious for --type draft, people or taste",
+			"`dev todo ask --type draft`",
+			"`dev agent skill draft-reply`",
+			"A send to anyone outside (not a checked comment on a PR or task under way, which stays as above) waits for the user's explicit \"send\" on the final version",
 			"note answers an ask the manager settled, marked obvious or not, as theirs",
 			"closed and a fresh worker sends from the described file",
 			"finish a routine it waits on",
@@ -807,6 +811,9 @@ func TestPromptSettleRule(t *testing.T) {
 			"Settle, don't ask, a boss's ask that is cheap, reversible and inside what the user already agreed (a picked contract, an earlier pick, a standing rule), when you see no trade-off the boss missed: `dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager`, plus --why '<one line>' when its boss didn't mark it obvious (\"obvious: <why>\" in dev todo --all). " + lists,
 			`Say each in your reply to the user in one line: "<boss> #<n>: took <option> over <other>; overrule on the board".`,
 			"dev refuses it with no single recommended option, once answered or changed, unmarked without --why, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are.",
+			"Drafts and approved rules: for a boss's ask with --type draft",
+			"--recommended --rule <id>",
+			"Nothing is sent without the user's explicit \"send\".",
 			"dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 		}},
 	} {

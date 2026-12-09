@@ -25,6 +25,7 @@ import (
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/rules"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -262,7 +263,10 @@ type Shown struct {
 	Asking bool        `json:"asking,omitempty"`
 	HandOn *HandOnSpec `json:"hand_on,omitempty"`
 	// ClearOffer: dev's own offer to clear the manager, which a paired page's pick runs
-	ClearOffer bool `json:"clear_offer,omitempty"`
+	ClearOffer bool   `json:"clear_offer,omitempty"`
+	Type       string `json:"type,omitempty"`
+	// UncheckedByManager: an open draft ask shown while the manager session is closed
+	UncheckedByManager bool `json:"unchecked_by_manager,omitempty"`
 	Placement
 }
 
@@ -347,6 +351,13 @@ type Store struct {
 	journalHooks                           *journalHooks
 	journalProject                         string
 	journalDeciderAgent, journalDeciderMod string
+	rulesStore                             *rules.Store
+}
+
+// WithRulesStore is s using rs to verify approved decision rules during SettleWithRule.
+func (s Store) WithRulesStore(rs *rules.Store) Store {
+	s.rulesStore = rs
+	return s
 }
 
 // Trial is s with its changes tried, not written: their refusals, nothing else.
@@ -839,7 +850,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, PartOf: it.PartOf, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -916,7 +927,7 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		if err := s.checkDetails(it); err != nil {
 			return err
 		}
-		if err := s.checkType(f, it, true); err != nil {
+		if err := s.checkType(f, it, true, false); err != nil {
 			return err
 		}
 		f.Items = append(f.Items, it)
@@ -983,7 +994,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 				return err
 			}
 		}
-		if err := s.checkType(f, it, false); err != nil {
+		if err := s.checkType(f, it, false, false); err != nil {
 			return err
 		}
 		it.Type = cmp.Or(it.Type, old.Type)
@@ -1033,6 +1044,9 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		}
 		if err := CheckObvious(it.Obvious, it.Options); err != nil {
 			return err
+		}
+		if it.Obvious != "" && IsManagerOnlyType(it.Type) {
+			return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)}
 		}
 		// Its doer goes on unless another one takes it or it becomes an ask
 		if it.On == old.On && sameSession(it.Session, old.Session) && !(len(old.Options) == 0 && len(it.Options) > 0) {

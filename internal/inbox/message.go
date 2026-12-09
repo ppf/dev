@@ -572,9 +572,30 @@ func AnswerSettled(id int, text, answer string) Note {
 	return n
 }
 
+// AnswerSettledByRule is AnswerSettled citing the approved rule number used.
+func AnswerSettledByRule(id int, text, answer string, ruleID int) Note {
+	if ruleID <= 0 {
+		return AnswerSettled(id, text, answer)
+	}
+	n := Answer(id, text, answer)
+	n.Text = fmt.Sprintf(`#%d "%s" settled by the %s (rule #%d) with your recommended option: %s`, id, text, Manager, ruleID, answer)
+	return n
+}
+
 // settledPrefix starts AnswerSettled's text for item id, text.
 func settledPrefix(id int, text string) string {
 	return fmt.Sprintf(`#%d "%s" settled by the %s with your recommended option: `, id, text, Manager)
+}
+
+func isSettledNote(q Note, id int, text string) bool {
+	if q.Kind != Answered {
+		return false
+	}
+	if strings.HasPrefix(q.Text, settledPrefix(id, text)) {
+		return true
+	}
+	ruleHead := fmt.Sprintf(`#%d "%s" settled by the %s (rule #`, id, text, Manager)
+	return strings.HasPrefix(q.Text, ruleHead)
 }
 
 // AnswerOverruled is Answer the user gave in place of was, which by (todo.DecidedManager, or todo.DecidedBoss: the boss
@@ -602,7 +623,7 @@ func (b Box) WithdrawSettled(id int, text string) error {
 // is another item's.
 func (s *state) withdrawSettled(id int, text string) {
 	for i := len(s.Notes) - 1; i >= 0; i-- {
-		if q := s.Notes[i]; q.Kind == Answered && strings.HasPrefix(q.Text, settledPrefix(id, text)) {
+		if isSettledNote(s.Notes[i], id, text) {
 			s.Notes = slices.Delete(s.Notes, i, i+1)
 			return
 		}

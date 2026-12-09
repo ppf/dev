@@ -28,6 +28,8 @@ type Decided struct {
 	At   int64    `json:"at"`
 	// Unmarked: the manager settled an ask its boss hadn't marked obvious; false for a boss's decision and for older manager decisions (all marked)
 	Unmarked bool `json:"unmarked,omitempty"`
+	// Rule: the approved rule (id + sha256) used when the manager settled the ask by rule (R3a+)
+	Rule *RuleRef `json:"rule,omitempty"`
 }
 
 func (d Decided) kind() string {
@@ -94,11 +96,15 @@ func (it *Item) decide(by, doneBy, why string, at int64) error {
 }
 
 // Settle ticks the user's own open ask id with its recommended option, decided for the user by the manager for its
-// boss's obvious mark (Item.Obvious) or, unmarked, for why, and returns it. pick names the option the manager checked:
-// refused unless it is still the recommended one. It is also refused, changing nothing, for an item that isn't such an
-// ask, has no one recommended option or that handOn reports, an unmarked one with one option or without why, a marked
-// one with why, one reading other than question (numbers restart), or one answered already (an Answered error).
+// boss's obvious mark (Item.Obvious) or, unmarked, for why, and returns it.
 func (s Store) Settle(id int, question, pick, why string, handOn func(Item) bool, now time.Time) (Item, error) {
+	return s.SettleWithRule(id, question, pick, why, 0, handOn, now)
+}
+
+// SettleWithRule is Settle with an optional approved rule number (ruleNum > 0).
+// Communication and preference asks (ManagerOnlyTypes: draft, people, taste) are always refused without an
+// active approved rule matching project scope and type, and draft asks are capped at MaxDailyRuleDrafts per day.
+func (s Store) SettleWithRule(id int, question, pick, why string, ruleNum int, handOn func(Item) bool, now time.Time) (Item, error) {
 	if question == "" {
 		return Item{}, errors.New("settling an ask needs its text")
 	}
@@ -140,16 +146,40 @@ func (s Store) Settle(id int, question, pick, why string, handOn func(Item) bool
 			return fmt.Errorf("item %d is a hand-on question: the user answers it", id)
 		case recommended(p.Options) != 1:
 			return fmt.Errorf("item %d has no one recommended option: the user answers it", id)
-		case p.Obvious != "" && why != "":
-			return fmt.Errorf("item %d is marked obvious by its boss (%s): leave out --why", id, p.Obvious)
-		case p.Obvious != "":
-		case len(p.Options) < 2:
-			return fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", id)
-		case why == "":
-			return fmt.Errorf("item %d isn't marked obvious by its boss (dev todo ask --obvious): settle it with --why '<one line>' only when it is cheap, reversible and inside what the user agreed, else the user answers it", id)
-		case utf8.RuneCountInString(why) > MaxResult:
-			return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
 		}
+
+		var ruleRef *RuleRef
+		var reason string
+		marked := p.Obvious != ""
+		if ruleNum != 0 {
+			if why != "" && utf8.RuneCountInString(why) > MaxResult {
+				return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
+			}
+			r, err := s.validateRuleForSettle(f, *p, ruleNum, now)
+			if err != nil {
+				return err
+			}
+			ruleRef = &RuleRef{ID: r.Number, SHA256: r.SHA256}
+			reason = cmp.Or(why, p.Obvious, truncateRunes(fmt.Sprintf("rule #%d: %s", r.Number, r.Name), MaxResult))
+		} else {
+			switch {
+			case IsManagerOnlyType(p.Type):
+				return fmt.Errorf("item %d has --type %s: cannot be settled without an approved active rule (--rule <n>); leave it to the user", id, p.Type)
+			case p.Obvious != "" && why != "":
+				return fmt.Errorf("item %d is marked obvious by its boss (%s): leave out --why", id, p.Obvious)
+			case p.Obvious != "":
+				reason = p.Obvious
+			case len(p.Options) < 2:
+				return fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", id)
+			case why == "":
+				return fmt.Errorf("item %d isn't marked obvious by its boss (dev todo ask --obvious): settle it with --why '<one line>' only when it is cheap, reversible and inside what the user agreed, else the user answers it", id)
+			case utf8.RuneCountInString(why) > MaxResult:
+				return fmt.Errorf("--why is %d characters, at most %d: one line", utf8.RuneCountInString(why), MaxResult)
+			default:
+				reason = why
+			}
+		}
+
 		want, err := Pick(p.Options, pick)
 		if err != nil {
 			return err
@@ -157,11 +187,11 @@ func (s Store) Settle(id int, question, pick, why string, handOn func(Item) bool
 		if i := slices.IndexFunc(p.Options, func(o string) bool { return Split(o).Recommended }); i >= 0 && answerOf(p.Options, p.Options[i]) != want {
 			return fmt.Errorf("item %d's recommended option is %q now, not %q: look at the list again", id, answerOf(p.Options, p.Options[i]), want)
 		}
-		marked := p.Obvious != ""
-		if err := p.decide(DecidedManager, DecidedManager, cmp.Or(p.Obvious, why), now.Unix()); err != nil {
+		if err := p.decide(DecidedManager, DecidedManager, reason, now.Unix()); err != nil {
 			return err
 		}
 		p.Decided.Unmarked = !marked
+		p.Decided.Rule = ruleRef
 		f.note(s, *p, p.Decided.kind(), "", now)
 		p.Via = ViaManager
 		it = *p
@@ -188,7 +218,7 @@ func (s Store) Decide(it Item, why string, now time.Time) (int, error) {
 	}
 	var id int
 	err := s.update(now, func(f *file) error {
-		if err := s.checkType(f, it, true); err != nil {
+		if err := s.checkType(f, it, true, true); err != nil {
 			return err
 		}
 		if len(f.Items) == 0 {

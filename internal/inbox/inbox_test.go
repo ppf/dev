@@ -944,6 +944,21 @@ func TestWithdrawSettled(t *testing.T) {
 	if n := AnswerOverruled(4, "Q?", "B", "A", "boss"); !strings.Contains(n.Text, "(you had decided A): B") {
 		t.Errorf("overruled a boss's own = %q", n.Text)
 	}
+	// Rule-settled note is also withdrawn when reopened/overruled.
+	rb := testBox(t)
+	rn := AnswerSettledByRule(7, "Confirm draft?", "Save draft", 3)
+	if want := `#7 "Confirm draft?" settled by the manager (rule #3) with your recommended option: Save draft`; rn.Text != want {
+		t.Errorf("AnswerSettledByRule = %q, want %q", rn.Text, want)
+	}
+	if _, err := rb.Add(rn, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rb.WithdrawSettled(7, "Confirm draft?"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := rb.Take(); len(got.Notes) != 0 {
+		t.Errorf("WithdrawSettled left rule-settled note: %+v", got.Notes)
+	}
 }
 
 func TestSpillFinished(t *testing.T) {

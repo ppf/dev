@@ -595,7 +595,11 @@ func (m Model) block(in int, now time.Time) []string {
 	switch {
 	case it.Done && it.Decided != nil:
 		d := it.Decided
-		out := append([]string{rule("decided for you: "+d.By, sidebar.Green+ticked(it, now)+reset)}, row("picked", "★ "+todo.Split(d.Pick).Label)...)
+		by := d.By
+		if d.Rule != nil {
+			by += fmt.Sprintf(" (rule #%d)", d.Rule.ID)
+		}
+		out := append([]string{rule("decided for you: "+by, sidebar.Green+ticked(it, now)+reset)}, row("picked", "★ "+todo.Split(d.Pick).Label)...)
 		if len(d.Over) > 0 {
 			out = append(out, row("over", strings.Join(d.OverLabels(), " · "))...)
 		}
@@ -617,6 +621,8 @@ func (m Model) block(in int, now time.Time) []string {
 			right += sidebar.Muted + " · added " + sidebar.AgeSpan(now.Sub(time.Unix(added, 0))) + " ago" + reset
 		}
 		return append([]string{rule(m.assignee(), right)}, append(row("now", "no one on it: "+sidebar.ParkedLine(m.assignee())), end)...)
+	case it.UncheckedByManager:
+		return []string{rule("draft", sidebar.Gold+"niesprawdzony przez managera"+reset), end}
 	case !m.worker(), it.Status == "" && it.Now == "" && it.Note == "":
 		return nil
 	}

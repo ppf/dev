@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -24,6 +25,8 @@ func TestTodoAnswerRecommendedRefused(t *testing.T) {
 		{[]string{"boss-dev", "1", "1", "--recommended", "--question", "Q?", "--via", "manager"}, "by its label, not its number"},
 		{[]string{"manager", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager"}, "never the manager's own"},
 		{[]string{"boss-dev", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager"}, "only in the manager's coordinator pane"},
+		{[]string{"boss-dev", "1", "Merge", "--rule", "3", "--question", "Q?", "--via", "manager"}, "--rule goes with --recommended --via manager"},
+		{[]string{"boss-dev", "1", "Merge", "--recommended", "--rule", "0", "--question", "Q?", "--via", "manager"}, "rule number must be 1 or more"},
 		{[]string{"boss-dev", "1"}, "no answer: give an option"},
 	} {
 		t.Setenv("CLAUDECODE", "1")
@@ -72,8 +75,20 @@ func TestTodoAskObvious(t *testing.T) {
 	if got := run(t, "", "todo"); !strings.Contains(got, "\tobvious: known flake") {
 		t.Errorf("dev todo = %q, want the mark", got)
 	}
-	if got := run(t, "", "todo", "ask", "Parser first?", "--option", "Parser first (Recommended)", "--option", "Export first", "--decided", "the export needs it"); got != "decided 3 · to do 1\n" {
+	if got := run(t, "", "todo", "ask", "Parser first?", "--option", "Parser first (Recommended)", "--option", "Export first", "--type", "work_order", "--decided", "the export needs it"); got != "decided 3 · to do 1\n" {
 		t.Errorf("ask --decided = %q", got)
+	}
+	// --decided without --type is refused, and communication/preferences types are refused on --decided and --obvious.
+	if _, _, err := execute(t, "", "todo", "ask", "Missing type?", "--option", "A (Recommended)", "--option", "B", "--decided", "easy"); err == nil || !strings.Contains(err.Error(), "--decided needs --type") {
+		t.Errorf("ask --decided without --type = %v, want --decided needs --type", err)
+	}
+	for _, restricted := range []string{"draft", "people", "taste"} {
+		if _, _, err := execute(t, "", "todo", "ask", "Restricted?", "--option", "A (Recommended)", "--option", "B", "--type", restricted, "--decided", "easy"); err == nil || !strings.Contains(err.Error(), "--decided cannot be used") {
+			t.Errorf("ask --decided --type %s = %v, want refusal", restricted, err)
+		}
+		if _, _, err := execute(t, "", "todo", "ask", "Restricted?", "--option", "A (Recommended)", "--option", "B", "--type", restricted, "--obvious", "easy"); err == nil || !strings.Contains(err.Error(), "--obvious cannot be used") {
+			t.Errorf("ask --obvious --type %s = %v, want refusal", restricted, err)
+		}
 	}
 	if got := run(t, "", "todo"); !strings.Contains(got, "3\t☑\tParser first?\tdecided for you: boss, Parser first over Export first at ") {
 		t.Errorf("dev todo = %q, want the decided line", got)
@@ -90,12 +105,42 @@ func TestDecidedLine(t *testing.T) {
 	if got, want := decidedLine(d), "decided for you: manager, Re-run over Look first · Skip at 14:32"; got != want {
 		t.Errorf("line = %q, want %q", got, want)
 	}
+	d.Rule = &todo.RuleRef{ID: 3, SHA256: "abc"}
+	if got, want := decidedLine(d), "decided for you: manager (rule #3), Re-run over Look first · Skip at 14:32"; got != want {
+		t.Errorf("line with rule = %q, want %q", got, want)
+	}
+}
+
+func TestTodoDraftUncheckedByManagerIndicator(t *testing.T) {
+	todoEnv(t)
+	prev := managerRunningCheck
+	t.Cleanup(func() { managerRunningCheck = prev })
+
+	run(t, "", "todo", "ask", "Reply to client?", "--type", "draft", "--option", "Save draft (Recommended)", "--option", "Ask user", "--details", "Stan: Draft ready, not sent")
+
+	// When manager is closed, open draft asks show "niesprawdzony przez managera" and unchecked_by_manager=true.
+	managerRunningCheck = func(*tmux.Client) bool { return false }
+	if got := run(t, "", "todo"); !strings.Contains(got, "niesprawdzony przez managera") {
+		t.Errorf("dev todo (manager closed) = %q, want niesprawdzony przez managera", got)
+	}
+	if got := run(t, "", "todo", "--json"); !strings.Contains(got, `"type": "draft"`) || !strings.Contains(got, `"unchecked_by_manager": true`) {
+		t.Errorf("dev todo --json (manager closed) = %s", got)
+	}
+
+	// When manager is running, the unchecked badge does not appear.
+	managerRunningCheck = func(*tmux.Client) bool { return true }
+	if got := run(t, "", "todo"); strings.Contains(got, "niesprawdzony przez managera") {
+		t.Errorf("dev todo (manager running) = %q, unexpected unchecked badge", got)
+	}
+	if got := run(t, "", "todo", "--json"); strings.Contains(got, `"unchecked_by_manager"`) {
+		t.Errorf("dev todo --json (manager running) = %s, unexpected unchecked_by_manager", got)
+	}
 }
 
 func TestTodoSimilarAfterDeciding(t *testing.T) {
 	todoEnv(t)
 	run(t, "", "todo", "ask", "Merge PR #377 into main now?", "--option", "Yes", "--details", "x")
-	_, stderr, err := execute(t, "", "todo", "ask", "Merge PR #377 into main today?", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Checks passed")
+	_, stderr, err := execute(t, "", "todo", "ask", "Merge PR #377 into main today?", "--option", "Yes (Recommended)", "--option", "No", "--type", "work_order", "--decided", "Checks passed")
 	if err != nil || !strings.Contains(stderr, "looks like open ask #1") || !strings.Contains(stderr, "dev todo done 1") {
 		t.Fatalf("decided warning: %q, %v", stderr, err)
 	}

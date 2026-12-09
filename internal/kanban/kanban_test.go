@@ -1155,3 +1155,25 @@ func TestItemViewHandOn(t *testing.T) {
 		}
 	}
 }
+
+func TestUncheckedDraftChip(t *testing.T) {
+	c := card{
+		it: todo.Shown{
+			ID:                 1,
+			Text:               "Confirm draft?",
+			Type:               "draft",
+			UncheckedByManager: true,
+			Options:            []string{"Save (Recommended)", "Ask"},
+		},
+	}
+	m := marksOf(c, time.Now())
+	found := false
+	for _, ch := range m.chips {
+		if ch.text == "niesprawdzony przez managera" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("marksOf missing unchecked draft chip: %+v", m.chips)
+	}
+}

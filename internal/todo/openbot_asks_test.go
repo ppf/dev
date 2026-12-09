@@ -237,7 +237,7 @@ func TestOpenBotTypes(t *testing.T) {
 	}
 	managers := s
 	managers.boss = ViaManager
-	if err := as(managers, "manager").checkType(&file{}, typed, true); err != nil {
+	if err := as(managers, "manager").checkType(&file{}, typed, true, false); err != nil {
 		t.Fatalf("the manager's type on its own list: %v", err)
 	}
 	q.Text = "New?"
