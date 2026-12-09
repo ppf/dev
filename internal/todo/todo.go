@@ -64,6 +64,38 @@ const (
 	MaxResult = 300
 )
 
+// Origin records non-default provenance of an item, e.g. created by an OpenBot agent.
+type Origin struct {
+	Kind string `json:"kind"` // e.g. "bot"
+	Name string `json:"name"` // e.g. "Planista"
+}
+
+func (o *Origin) clone() *Origin {
+	if o == nil {
+		return nil
+	}
+	cp := *o
+	return &cp
+}
+
+// Tag formats Origin for CLI/text output (e.g. "[bot: Planista]"); "" when absent.
+func (o *Origin) Tag() string {
+	if o == nil || o.Name == "" {
+		return ""
+	}
+	return "[" + cmp.Or(o.Kind, "bot") + ": " + o.Name + "]"
+}
+
+// DuplicateError reports an open item on the list already sharing the same normalized title.
+type DuplicateError struct {
+	ExistingID int
+	Text       string
+}
+
+func (e DuplicateError) Error() string {
+	return fmt.Sprintf("open item #%d already has the same title %q", e.ExistingID, e.Text)
+}
+
 // Session is the boss's worker an item is on: its tmux session name or desktop app session id (local_…), and
 // the name its board shows.
 type Session struct {
@@ -122,6 +154,7 @@ type Item struct {
 	OpenBot      *askRef       `json:"openbot,omitempty"`
 	Type         string        `json:"type,omitempty"`          // an ask's decision type (Types), given by its own boss
 	ChatDelivery *ChatDelivery `json:"chat_delivery,omitempty"` // recoverable boss-delivery record persisted atomically with chat closure
+	Origin       *Origin       `json:"origin,omitempty"`        // non-default provenance (e.g. OpenBot agent); immutable once set
 }
 
 // ChatDelivery records the provenance and delivery state of a chat-closed card atomically alongside closure so
@@ -308,7 +341,8 @@ type Shown struct {
 	ClearOffer bool   `json:"clear_offer,omitempty"`
 	Type       string `json:"type,omitempty"`
 	// UncheckedByManager: an open draft ask shown while the manager session is closed
-	UncheckedByManager bool `json:"unchecked_by_manager,omitempty"`
+	UncheckedByManager bool    `json:"unchecked_by_manager,omitempty"`
+	Origin             *Origin `json:"origin,omitempty"`
 	Placement
 }
 
@@ -892,7 +926,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone()}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -978,7 +1012,52 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		if err := s.checkType(f, it, true, false); err != nil {
 			return err
 		}
+		it.Origin = it.Origin.clone()
 		f.Items = append(f.Items, it)
+		if it.Origin != nil {
+			f.note(s, it, TallyBotAdded, "", now)
+		}
+		f.Next, id = it.ID+1, it.ID
+		return nil
+	})
+	return id, err
+}
+
+// AddBot appends a parked bot-created item (On: Boss) after enforcing normalized-title deduplication against open items
+// under the list's exclusive lock, and records a TallyBotAdded event in tally.jsonl.
+func (s Store) AddBot(it Item, now time.Time) (id int, err error) {
+	it.Text = Clean(it.Text)
+	if it.Text == "" {
+		return 0, errors.New("empty title")
+	}
+	it.Details = CleanDetails(it.Details)
+	if it.Details == "" {
+		return 0, errors.New("--details is empty")
+	}
+	if err := CheckDetails(it.Details); err != nil {
+		return 0, err
+	}
+	if it.Origin == nil || it.Origin.Kind != "bot" || strings.TrimSpace(it.Origin.Name) == "" {
+		return 0, errors.New("bot todo item requires a bot origin")
+	}
+	// Bots may only create parked boss-owned To Do items without ask/timer/quiet/replace semantics.
+	it.On, it.Session = Boss, nil
+	it.DoneOn, it.Ends, it.Until, it.Quiet, it.NoDetails = "", "", 0, false, false
+	it.Options, it.Obvious, it.PartOf, it.From, it.For = nil, "", 0, 0, 0
+	it.Type, it.HandOn, it.ClearOffer = "", nil, false
+	it.Origin = &Origin{Kind: "bot", Name: strings.TrimSpace(it.Origin.Name)}
+	err = s.update(now, func(f *file) error {
+		if len(f.Items) == 0 {
+			f.Next = 1
+		}
+		for _, old := range f.Items {
+			if old.Done == 0 && strings.EqualFold(Clean(old.Text), it.Text) {
+				return DuplicateError{ExistingID: old.ID, Text: old.Text}
+			}
+		}
+		it.ID, it.Done, it.Added, it.Created = max(f.Next, 1), 0, now.Unix(), now.Unix()
+		f.Items = append(f.Items, it)
+		f.note(s, it, TallyBotAdded, "", now)
 		f.Next, id = it.ID+1, it.ID
 		return nil
 	})
@@ -1210,6 +1289,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			return err
 		}
 		it.OpenBot = old.OpenBot
+		it.Origin = old.Origin.clone()
 		f.Items[i] = it
 		*renamed = !sameBar(it.Text, old.Text)
 		same := !*renamed && it.Link == old.Link && it.On == old.On && sameSession(it.Session, old.Session)
@@ -1246,6 +1326,9 @@ func (s Store) Done(ids []int, now time.Time) error {
 			}
 			f.Items[i].tick(now.Unix(), cmp.Or(s.by, s.boss, Boss))
 			f.Items[i].Result = s.result
+			if f.Items[i].Origin != nil {
+				f.note(s, f.Items[i], TallyBotDone, "", now)
+			}
 		}
 		if s.by != DoneByYou && s.journalHooks != nil && s.journalHooks.bossTick != nil {
 			f.workTicks = ids
@@ -1271,6 +1354,9 @@ func (s Store) DoneText(id int, text string, now time.Time) error {
 		}
 		f.Items[i].tick(now.Unix(), DoneByYou)
 		f.Items[i].Result = s.result
+		if f.Items[i].Origin != nil {
+			f.note(s, f.Items[i], TallyBotDone, "", now)
+		}
 		return nil
 	}))
 }
@@ -1616,6 +1702,9 @@ func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string,
 			f.answerQuote = picked
 		}
 		f.note(s, *p, TallyAnswered, "", now)
+		if p.Origin != nil {
+			f.note(s, *p, TallyBotDone, "", now)
+		}
 		it = *p
 		return nil
 	}))
@@ -1800,9 +1889,15 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 		if in.AfterCommit != nil {
 			var evFile file
 			evFile.note(s, *p, TallyAnswered, "", now)
+			if p.Origin != nil {
+				evFile.note(s, *p, TallyBotDone, "", now)
+			}
 			deferredEvents = evFile.events
 		} else {
 			f.note(s, *p, TallyAnswered, "", now)
+			if p.Origin != nil {
+				f.note(s, *p, TallyBotDone, "", now)
+			}
 		}
 		it = *p
 		if s.trial {
@@ -1999,6 +2094,9 @@ func (f *file) prune(now time.Time, boss string) {
 	for i, it := range f.Items {
 		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !it.overdue(boss, now) {
 			f.Items[i].tick(it.Until, DoneByUntil)
+			if f.Items[i].Origin != nil {
+				f.noteBoss(boss, f.Items[i], TallyBotDone, "", time.Unix(it.Until, 0))
+			}
 			f.tell(Ticked{ID: it.ID, Text: it.Text})
 		}
 	}
@@ -2275,6 +2373,9 @@ func (it Shown) line(now time.Time) string {
 	}
 	if it.NeedsDetails() {
 		b.WriteString(detailsMark)
+	}
+	if tag := it.Origin.Tag(); tag != "" {
+		b.WriteString(" " + tag)
 	}
 	return b.String()
 }

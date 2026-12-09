@@ -123,6 +123,9 @@ func (s Store) RelayBot(in Relay, handOn func(Item) bool, ready func() error, no
 		p.Answer, p.Via, p.Earlier = answer, ViaBot, nil
 		f.answerQuote = in.Quote
 		f.note(s, *p, TallyAnswered, "", now)
+		if p.Origin != nil {
+			f.note(s, *p, TallyBotDone, "", now)
+		}
 		f.Updated = now.Unix()
 		f.relay = &RelayNote{Item: p.ID, Text: p.Text, Answer: answer, Quote: in.Quote}
 		unpublished, err = s.commitJournal(j, old, &f, now)

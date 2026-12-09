@@ -1832,6 +1832,9 @@ func todoLine(it todo.Shown, now time.Time) string {
 	if it.Check != nil {
 		parts = append(parts, "⚠ "+it.Check.Long(now))
 	}
+	if tag := it.Origin.Tag(); tag != "" {
+		parts = append(parts, tag)
+	}
 	return strings.Join(parts, "\t")
 }
 

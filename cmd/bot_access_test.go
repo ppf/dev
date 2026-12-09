@@ -54,6 +54,8 @@ func TestOpenBotVersionAndHelp(t *testing.T) {
 		{"bot events --help", "Usage:"},
 		{"bot message --help", "Usage:"},
 		{"bot reply --help", "Usage:"},
+		{"bot todo --help", "Usage:"},
+		{"bot todo add --help", "Usage:"},
 	} {
 		t.Run(row.args, func(t *testing.T) {
 			out, stderr, err := execute(t, "", strings.Fields(row.args)...)
@@ -87,6 +89,8 @@ func TestOpenBotCommandTree(t *testing.T) {
 		"dev bot relay":      "alpha",
 		"dev bot message":    "alpha",
 		"dev bot reply":      "alpha",
+		"dev bot todo":       "",
+		"dev bot todo add":   "alpha title",
 	}
 	got := map[string]string{}
 	var walk func(*cobra.Command)
