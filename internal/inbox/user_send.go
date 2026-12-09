@@ -389,7 +389,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		}
 	}
 	if len(eligibleOffset) > 0 || len(eligibleOther) > 0 {
-		idx := -1
+		var idx int
 		if len(eligibleOffset) > 0 {
 			idx = eligibleOffset[0]
 		} else {
