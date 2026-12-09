@@ -183,6 +183,9 @@ only the user may approve (enable) or withdraw (disable) a channel.
 		newChannelsApproveCmd(),
 		newChannelsWithdrawCmd(),
 		newChannelsRecoverCmd(),
+		newChannelsPollCmd(),
+		newChannelsInstallCmd(),
+		newChannelsUninstallCmd(),
 	)
 	return cmd
 }

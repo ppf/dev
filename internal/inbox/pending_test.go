@@ -1362,3 +1362,24 @@ func TestWithdrawAnswerItemDropsOpenBotWhilePreservingTaggedReplacement(t *testi
 		t.Fatalf("remaining note = %+v, want tagged replacement %+v", s.Notes[0], repl)
 	}
 }
+
+// A channel note is kept as a message is: a broken inbox keeps it for the boss's next session, which gets it once.
+func TestPlaceChannelNoteIsKept(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	r.must(os.MkdirAll(filepath.Dir(r.boss.Box.path), 0o700))
+	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
+	n := Note{Kind: Channel, Key: "channel /s/1.json", Text: "vitay/orlen-mail: 1 new message(s), IDs in /s/1.json"}
+	if f, err := r.boss.Place(r.c, control.RealClock, n); !f.Queued || err == nil {
+		t.Fatalf("channel note: %+v, %v; want kept despite the broken inbox", f, err)
+	}
+	r.restart()
+	r.must(r.boss.pull(r.now))
+	s := r.state()
+	if len(s.Notes) != 1 || s.Notes[0].Kind != Channel {
+		t.Fatalf("next session: %+v", s.Notes)
+	}
+	got := Batch{Notes: s.Notes}.String()
+	if !strings.Contains(got, "- channel vitay/orlen-mail: 1 new message(s)") || !strings.Contains(got, channelHint) {
+		t.Errorf("batch: %q", got)
+	}
+}

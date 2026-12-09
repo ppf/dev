@@ -356,6 +356,40 @@ func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 	return err
 }
 
+// OptChannelBoss is the session option ("1") of a boss dev channels poll started: nobody's, it closes itself when it
+// rests with no manager running (CloseChannelBoss).
+const OptChannelBoss = "@dev_channel_boss"
+
+// ClosedByChannels is the sidebar record's ClosedBy of a boss CloseChannelBoss closed.
+const ClosedByChannels = "dev channels"
+
+// CloseChannelBoss closes boss a, which dev channels poll started and no session started or adopted since, as
+// CloseBoss does, free (nil: none) checked with it before and after the canary wait.
+func CloseChannelBoss(c *tmux.Client, a Agent, free func() error) error {
+	if a.StartedBy != "" {
+		return fmt.Errorf("%s was started or adopted by %q: not a channel's boss to close", a.Session, a.StartedBy)
+	}
+	closable := func() error {
+		if free != nil {
+			if err := free(); err != nil {
+				return err
+			}
+		}
+		return bossClosable(c, a)
+	}
+	if err := closable(); err != nil {
+		return err
+	}
+	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
+		return err
+	}
+	if err := closable(); err != nil {
+		return err
+	}
+	_, err := kill(c, a.Session, "", sidebar.Ended{ClosedBy: ClosedByChannels})
+	return err
+}
+
 // bossClosable refuses a working, deciding or hookless boss a, one whose input box isn't surely empty (boxEmpty), or
 // one with a session it started left.
 func bossClosable(c *tmux.Client, a Agent) error {

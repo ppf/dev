@@ -88,6 +88,8 @@ type ChannelState struct {
 	DailyDate         string               `json:"daily_date,omitempty"`
 	DailyCount        int                  `json:"daily_count,omitempty"`
 	DailyCapWarnedOn  string               `json:"daily_cap_warned_on,omitempty"`
+	QuotaWarnedOn     string               `json:"quota_warned_on,omitempty"`
+	DeliveryError     string               `json:"delivery_error,omitempty"`
 	LastCheckedAt     *time.Time           `json:"last_checked_at,omitempty"`
 	LastDeliveredAt   *time.Time           `json:"last_delivered_at,omitempty"`
 	LastStatus        string               `json:"last_status,omitempty"`
