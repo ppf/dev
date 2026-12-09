@@ -155,16 +155,21 @@ func (m Model) seen() string {
 	return string(b)
 }
 
-// canReopen is what todo.Reopen takes, as the web page offers it: the user's own ticked item, never a desktop app boss's.
-func (m Model) canReopen() bool {
-	return m.it.Done && m.own() && !strings.HasPrefix(m.it.Boss, "local_")
+// canReopen is what todo.Reopen takes, as the web page offers it: the user's own ticked item, never a desktop app boss's;
+// or one a bot closed under a day ago, whoever's list it is on.
+func (m Model) canReopen(now time.Time) bool {
+	it := m.it
+	if it.Done && it.ClosedBy.Badge() != "" {
+		return it.DoneAt == 0 || now.Sub(time.Unix(it.DoneAt, 0)) < todo.KeptFor
+	}
+	return it.Done && m.own() && !strings.HasPrefix(it.Boss, "local_")
 }
 
 // canOverrule is what todo.Overrule takes, as the web page offers it: the user's ask decided for them, while Reopen
 // still finds it (ticked under a day ago; DoneAt 0: still on the list), its boss running to be told.
 func (m Model) canOverrule(now time.Time) bool {
 	it := m.it
-	return m.canReopen() && it.Decided != nil && len(it.Decided.Over) > 0 && !it.Closed &&
+	return m.canReopen(now) && it.ClosedBy == nil && it.Decided != nil && len(it.Decided.Over) > 0 && !it.Closed &&
 		(it.DoneAt == 0 || now.Sub(time.Unix(it.DoneAt, 0)) < todo.KeptFor)
 }
 
@@ -201,7 +206,7 @@ func (m Model) list(now time.Time) []entry {
 			out = append(out, entry{key: key, word: todo.Split(o).Label, over: o,
 				detail: fmt.Sprintf("overrule: reopens #%d with this, tells %s", m.it.ID, m.it.Boss)})
 		}
-	case m.canReopen():
+	case m.canReopen(now):
 		out = append(out, entry{key: "r", word: "Reopen", detail: "back to To do"})
 	}
 	if m.worker() {
@@ -349,7 +354,7 @@ func (m Model) key(k string) (Model, tea.Cmd) {
 		return m.run("starting", func() (string, error) { return m.acts.Start(it.Boss, it.ID, it.Text) })
 	case k == "d" && m.canTick():
 		return m.run("ticking", func() (string, error) { return m.acts.Tick(it.Boss, it.ID, it.Text) })
-	case k == "r" && m.canReopen():
+	case k == "r" && m.canReopen(timeNow()):
 		return m.run("reopening", func() (string, error) { return m.acts.Reopen(it.Boss, it.ID, it.Text) })
 	case k == "w" && m.worker():
 		return m.run("switching", func() (string, error) { return "", m.acts.Switch(it.Session.Name) })
@@ -639,6 +644,17 @@ func (m Model) block(in int, now time.Time) []string {
 			out = append(out, row("over", strings.Join(d.OverLabels(), " · "))...)
 		}
 		return append(append(out, row("why", d.Why)...), end)
+	case it.Done && it.ClosedBy.Badge() != "":
+		at := ""
+		if it.DoneAt != 0 {
+			at = clock(time.Unix(it.DoneAt, 0), now)
+		}
+		out := []string{rule("closed by "+it.ClosedBy.Badge(), sidebar.Green+at+reset)}
+		if it.Result != "" {
+			// Its reason whole, as what was done is
+			out = append(out, strings.Split(ansi.Wrap(it.Result, in, ""), "\n")...)
+		}
+		return append(out, end)
 	case it.Done && it.DoneBy == todo.DoneByDev:
 		return []string{rule(it.Result, sidebar.Green+ticked(it, now)+reset), end}
 	case it.Done && it.Result != "":
@@ -703,13 +719,15 @@ func ticked(it Item, now time.Time) string {
 	if it.DoneAt != 0 {
 		parts = append(parts, clock(time.Unix(it.DoneAt, 0), now))
 	}
-	switch it.DoneBy {
-	case "":
-	case todo.DoneByUntil:
+	switch {
+	case it.ClosedBy.Badge() != "":
+		parts = append(parts, "by "+it.ClosedBy.Badge())
+	case it.DoneBy == "":
+	case it.DoneBy == todo.DoneByUntil:
 		parts = append(parts, "by itself, at its time")
-	case todo.DoneByPR:
+	case it.DoneBy == todo.DoneByPR:
 		parts = append(parts, "by itself, at its PR's move")
-	case todo.DoneByDev:
+	case it.DoneBy == todo.DoneByDev:
 		parts = append(parts, "by dev")
 	default:
 		parts = append(parts, "by "+it.DoneBy)

@@ -1231,3 +1231,32 @@ func TestColumnsOrigin(t *testing.T) {
 		t.Errorf("❌ wide waiting card: want person, then badge:\n%s", out)
 	}
 }
+
+// A card a bot closed says so on its Done card's last line, then its reason, cut to the card at 22 columns and wide.
+func TestColumnsClosedBy(t *testing.T) {
+	ls := fixture(2)
+	ls[0].Finished = append(ls[0].Finished, todo.Finished{ID: 65, Text: "Stale task", Assignee: todo.Assignee{Kind: sidebar.AssigneeWorker, Name: "dev-x"}, DoneAt: 100,
+		DoneBy: "bot:Czyściciel", Result: "stale: replaced by #438", Origin: &todo.Origin{Kind: "bot", Name: "Planista"},
+		ClosedBy: &todo.Origin{Kind: "bot", Name: "Czyściciel-with-a-forty-character-name"}})
+	m, _ := board(t, ls, 200, 55)
+	cols := m.columns()
+	i := slices.IndexFunc(cols[4], func(c card) bool { return c.it.ID == 65 })
+	if i < 0 {
+		t.Fatal("❌ #65 not in Done")
+	}
+	for _, cw := range []int{22, 80} {
+		lines := cardLines(cols[4][i], false, cw, time.Now())
+		for j, l := range lines {
+			if w := ansi.StringWidth(l); w > cw {
+				t.Errorf("❌ cw=%d line %d width %d: %q", cw, j, w, ansi.Strip(l))
+			}
+		}
+		out := ansi.Strip(strings.Join(lines, "\n"))
+		if !strings.Contains(out, "closed by bot · ") || !strings.Contains(out, "bot · Planista") {
+			t.Errorf("❌ cw=%d: closed-by or origin badge missing:\n%s", cw, out)
+		}
+		if cw == 80 && !strings.Contains(out, "closed by bot · Czyściciel-with-a-forty-character-name: stale: replaced by #438") {
+			t.Errorf("❌ wide card: reason missing:\n%s", out)
+		}
+	}
+}

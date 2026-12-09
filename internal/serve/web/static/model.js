@@ -121,6 +121,13 @@ function checkBand(it, now) {
 // originOf is who made item it, as its badge says it (todo.Origin.Badge): "bot · Planista"; '' for the usual.
 const originOf = it => it.origin?.name ? (it.origin.kind || 'bot') + ' · ' + it.origin.name : '';
 
+// closedByOf is the bot that ticked item it (dev bot todo done), as its badge says it: "bot · Czyściciel"; '' for none.
+const closedByOf = it => originOf({ origin: it.closed_by });
+
+// botReopenable is a bot's close the user undoes whoever the item was on, a desktop list's too (todo.Reopen): ticked
+// under a day ago (no done_at: still on the list).
+const botReopenable = it => !!closedByOf(it) && (!it.done_at || Date.now() / 1000 - it.done_at < 86400);
+
 // originsOf are the Origin filter's choices for xs: each origin a card has, sorted.
 const originsOf = xs => [...new Set(xs.map(x => originOf(x.it)).filter(Boolean))].sort();
 
@@ -182,13 +189,14 @@ const receiver = l => l.closed ? 'the manager' : l.boss;
 
 // verdict is what dropping card x from column from on column to does: null for nothing (the same column), {act, hint}
 // for the call to make (doing, start, tick: the sheet's buttons'; stop, reopen: a drop's only), or {why} when it is
-// refused. Waiting and Review are set by a session or a PR, Done reopens the user's own card to To do; managerRuns: a
-// closed boss's card starts only through the manager.
+// refused. Waiting and Review are set by a session or a PR, Done reopens the user's own card, or one a bot closed under
+// a day ago, to To do; managerRuns: a closed boss's card starts only through the manager.
 function verdict(x, from, to, managerRuns) {
   if (from === to) return null;
   const { list: l, it } = x, ask = !!it.options?.length, mine = whoOf(x) === ME;
   const no = why => ({ why });
   if (from === 'done') {
+    if (botReopenable(it)) return to === 'todo' ? { act: 'reopen', hint: 'back to To do: undoes ' + closedByOf(it) + "'s close" } : no('reopen it to To do');
     if (desktop(l)) return no("a desktop app boss's card: change it in its chat");
     if (!mine) return no('only your own card reopens');
     if (to !== 'todo') return no('reopen it to To do');

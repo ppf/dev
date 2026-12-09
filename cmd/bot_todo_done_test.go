@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -611,5 +613,56 @@ func TestBotClosedReopenedOnOfflineLists(t *testing.T) {
 		if err != nil || !strings.Contains(out, "reopened") {
 			t.Errorf("%s reopen: %v %q", tc.list, err, out)
 		}
+	}
+}
+
+// A bot's close reads as such in dev todo's and dev todo show --print's line (who and why), in the board's JSON, and the page's
+// Reopen takes it back on a desktop app list too.
+func TestBotClosedShownAndPageReopen(t *testing.T) {
+	socket := botDoneEnv(t, nil, nil)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	s, err := todo.BotStore("dev", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := addItem(t, s, todo.Item{Text: "On a gone worker", On: "dev-old", Session: &todo.Session{ID: "dev-old", Name: "dev-old"}})
+	desk, err := todo.Desktop("local_orphan")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deskID := addItem(t, desk, todo.Item{Text: "Orphan task", Details: "x"})
+	cases := []struct {
+		list, text string
+		id         int
+		store      todo.Store
+	}{{"boss-dev", "On a gone worker", gone, s}, {"local_orphan", "Orphan task", deskID, desk}}
+	for _, tc := range cases {
+		if out, _, err := execute(t, "", "bot", "todo", "done", strconv.Itoa(tc.id), "--list", tc.list, "--by", "Czyściciel", "--text", tc.text, "--reason", "merged in #438"); err != nil {
+			t.Fatalf("%s done: %v %q", tc.list, err, out)
+		}
+	}
+	t.Setenv(agent.OpenBotMarkerEnv, "")
+	const said = "closed by bot · Czyściciel: merged in #438"
+	for _, tc := range cases {
+		l, err := tc.store.Read(time.Now())
+		if err != nil || len(l.Items) != 1 {
+			t.Fatalf("%s: %+v %v", tc.list, l.Items, err)
+		}
+		var shown bytes.Buffer
+		printShown(&shown, l.Items[0], false, time.Now())
+		if line := todoLine(l.Items[0], time.Now()); !strings.Contains(line, said) || !strings.Contains(shown.String(), said) {
+			t.Errorf("%s: dev todo %q, show --print %q, want %q", tc.list, line, shown.String(), said)
+		}
+		b, _ := json.Marshal(l)
+		if !strings.Contains(string(b), `"closed_by":{"kind":"bot","name":"Czyściciel"}`) {
+			t.Errorf("%s JSON lacks closed_by: %s", tc.list, b)
+		}
+	}
+	if err := pageReopenWith(todoTmux(), io.Discard, "local_orphan", deskID, "Orphan task", nil); err != nil {
+		t.Fatalf("page reopen of a desktop list's bot close: %v", err)
+	}
+	if l, err := desk.Read(time.Now()); err != nil || l.Items[0].Done || l.Items[0].ClosedBy != nil {
+		t.Errorf("after page reopen: %+v %v", l.Items, err)
 	}
 }

@@ -643,6 +643,29 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const devTicked = { id: 213, text: 'Check v0.83.0 on the iPad', assignee: { kind: 'you' }, done_at: at, done_by: 'dev', result: 'closed by dev: v0.93.0 replaced v0.83.0 (#310)' };
   const card213 = run("doneRow({ list: { boss: 'boss-a', items: [] }, it: " + JSON.stringify(devTicked) + ' })');
   check('Done card: dev\'s rule on the line of "decided for you"', /has-dec/.test(card213.className) && cls(/^tag wait dec$/)([card213]).map(textOf).join() === 'closed by dev: v0.93.0 replaced v0.83.0 (#310)');
+  // A bot's close: its badge (text, never markup) and reason on the row; on the sheet who and why, and Reopen though the
+  // card was a worker's, a desktop app list's too; past a day none
+  const evil = '<img src=x onerror=alert(1)>' + 'x'.repeat(12);
+  const botClosed = { id: 214, text: 'Old task', on: 'dev-x', assignee: { kind: 'worker', name: 'dev-x' }, done_at: at, done_by: 'bot:' + evil,
+    result: 'stale: merged in #438', closed_by: { kind: 'bot', name: evil } };
+  const card214 = run("doneRow({ list: { boss: 'boss-a', items: [] }, it: " + JSON.stringify(botClosed) + ' })');
+  const badge214 = cls(/^tag origin$/)([card214]);
+  check('Done card: a bot\'s close badged as text, its reason on a line of its own', /has-dec/.test(card214.className) && badge214.length === 1
+    && badge214[0].children.length === 1 && badge214[0].children[0] === 'closed by bot · ' + evil && cls(/^tag wait dec$/)([card214]).map(textOf).join() === 'stale: merged in #438'
+    && card214.attrs['aria-label'].includes('closed by bot · ' + evil));
+  for (const boss of ['boss-a', 'local_1']) {
+    s = await sheetOf([{ boss, items: [], finished: [botClosed] }], "item('" + boss + "', 214, " + at + ')');
+    const t214 = s.map(textOf).join('|');
+    check(boss + ': Done sheet: a bot\'s close says who and why, Reopen offered: ' + t214, /closed by bot · <img/.test(t214) && /Why it was closed.*by bot · <img.*stale: merged in #438/.test(t214)
+      && !/bot:</.test(t214) && reopenBtns(s).length === 1 && /Reopen undoes bot · <img[^|]*'s close/.test(t214));
+  }
+  posts.length = 0;
+  reopenBtns(s)[0].on.click({ currentTarget: {} });
+  await settle();
+  check('Reopen of a bot\'s close calls reopen: ' + JSON.stringify(posts), posts.length === 1 && posts[0][0] === '/v1/reopen'
+    && posts[0][1] === JSON.stringify({ boss: 'local_1', id: 214, text: 'Old task' }));
+  s = await sheetOf([{ boss: 'boss-a', items: [], finished: [{ ...botClosed, done_at: at - 86400 }] }], "item('boss-a', 214, " + (at - 86400) + ')');
+  check('Done: a bot\'s close past a day: no Reopen', !reopenBtns(s).length);
   const old = { ...settled, done_at: at - 86400 };
   s = await sheetOf([{ boss: 'boss-a', items: [], finished: [old] }], "item('boss-a', 34, " + (at - 86400) + ')');
   check('Done: past a day no Overrule, Reopen as before', !cls(/^opt$/)(s).length && reopenBtns(s).length === 1);
