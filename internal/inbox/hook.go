@@ -965,7 +965,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
-	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session) {
+	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
 	}
 	now, gist := clk.Now(), todo.Gist(text, options)
@@ -1017,7 +1017,7 @@ func AnsweredUp(c *tmux.Client, clk control.Clock, pane string, it todo.Item, an
 	if !ok || err != nil || w.Herd == "" {
 		return false, nil, err
 	}
-	if b.Name == Manager && todo.BotOn(w.Session) {
+	if b.Name == Manager && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
 	}
 	// The answered item itself: a list set since may give its number to another

@@ -10,6 +10,9 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func TestOpenBotManagerNoticesAndReminders(t *testing.T) {
@@ -76,4 +79,54 @@ func TestOpenBotManagerNoticesAndReminders(t *testing.T) {
 	}
 	setBot(false)
 	owed(`"one #1: Go?"`, `"boss-two #1: Go?"`, `"plain #1: Go?"`, "boss-one #4", "boss-plain #5")
+}
+
+// With projects.toml gone, the manager gets nothing of a list enrolled on its own server.
+func TestOpenBotManagerRemindersWithoutConfig(t *testing.T) {
+	_, s, _, now := botMessageFixture(t)
+	_, err := s.Add(todo.Item{Text: "Go?", Options: []string{"Yes", "No"}}, now)
+	mustBotTest(t, err)
+	b, err := Open(botTestSocket, "$3-1")
+	mustBotTest(t, err)
+	for _, boss := range []string{"boss-trial", "boss-off"} {
+		_, err = b.Add(Note{Worker: boss, Kind: WaitsOnYou, Text: "#1 Go?" + askOptions + "Yes / No)", Key: boss}, time.Time{})
+		mustBotTest(t, err)
+	}
+	mustBotTest(t, b.Picked([]agent.Pick{{Question: "trial #1: Go?", Answer: "Yes"}, {Question: "off #1: Go?", Answer: "Yes"}}, now))
+	mustBotTest(t, b.SetAsking([]Asking{{Boss: "boss-trial", ID: 4, Text: "Marked?", At: now.Unix()}, {Boss: "boss-off", ID: 5, Text: "Marked?", At: now.Unix()}}))
+	path, err := config.DefaultPath()
+	mustBotTest(t, err)
+	mustBotTest(t, os.Remove(path))
+
+	got, err := owedLines(b, now)
+	mustBotTest(t, err)
+	for line, want := range map[string]bool{`"trial #1: Go?"`: false, `"off #1: Go?"`: true, "boss-trial #4": false, "boss-off #5": true} {
+		if strings.Contains(got, line) != want {
+			t.Errorf("reminder of %s, want %t: %s", line, want, got)
+		}
+	}
+	mustBotTest(t, b.withdrawBotAsks())
+	st, err := b.read()
+	mustBotTest(t, err)
+	if len(st.Notes) != 1 || st.Notes[0].Worker != "boss-off" {
+		t.Errorf("notes left: %+v", st.Notes)
+	}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch {
+		case args[0] == "display-message" && args[3] == "%5":
+			return tmux.FormatRow(Manager, "boss-trial", "", "", "", "", "1"), nil
+		case args[0] == "display-message":
+			return tmux.FormatRow("$3", "1", Manager, "1", "", botTestSocket), nil
+		}
+		return "", nil
+	})
+	if queued, _, err := WaitsOn(c, control.RealClock, "%5", 1, "Go?", []string{"Yes", "No"}, true); queued || err != nil {
+		t.Errorf("WaitsOn = %t, %v", queued, err)
+	}
+	if queued, _, err := AnsweredUp(c, control.RealClock, "%5", todo.Item{ID: 1, Text: "Go?"}, Note{Text: "#1 Go?: Yes"}); queued || err != nil {
+		t.Errorf("AnsweredUp = %t, %v", queued, err)
+	}
+	if as, err := ManagerAsking(c, now); err != nil || len(as) != 1 || as[0].Boss != "boss-off" {
+		t.Errorf("ManagerAsking = %+v, %v", as, err)
+	}
 }

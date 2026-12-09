@@ -10,6 +10,107 @@ import (
 	"testing"
 )
 
+func TestBotSwitch(t *testing.T) {
+	for _, top := range []struct {
+		key string
+		on  bool
+	}{{}, {"bot_all = false\n", false}, {"bot_all = true\n", true}} {
+		path := write(t, "projects.toml", top.key+`[[project]]
+name = "default"
+path = "/tmp/default"
+[[project]]
+name = "on"
+path = "/tmp/on"
+bot = true
+[[project]]
+name = "off"
+path = "/tmp/off"
+bot = false
+`)
+		projects, err := Load(path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range map[string]bool{"default": top.on, "on": true, "off": false, "absent": false} {
+			p, _ := Find(projects, name)
+			if p.BotEnabled() != want {
+				t.Errorf("%q, %s: BotEnabled = %t, want %t", top.key, name, p.BotEnabled(), want)
+			}
+		}
+	}
+	for _, top := range []string{"", "bot_all = false\n", "bot_all = true\n"} {
+		for section, want := range map[string]string{
+			"[[project]]\nname = 'sample'\npath = '/tmp/sample'\n": "project.bot_all",
+			"[selector]\n": "selector.bot_all",
+		} {
+			path := write(t, "projects.toml", top+section+"bot_all = true\n")
+			if _, err := Load(path, nil); err == nil || !strings.Contains(err.Error(), want+" is misplaced") {
+				t.Errorf("%s: Load = %v", want, err)
+			}
+		}
+	}
+}
+
+func TestBotNamesThatDifferOnlyByCase(t *testing.T) {
+	for _, tc := range []struct {
+		top, first, second string
+		refused            bool
+	}{
+		{},
+		{first: "bot = false\n"},
+		{top: "bot_all = true\n", first: "bot = false\n", second: "bot = false\n"},
+		{first: "bot = true\n", refused: true},
+		{second: "bot = true\n", refused: true},
+		{top: "bot_all = true\n", refused: true},
+		{top: "bot_all = true\n", second: "bot = false\n", refused: true},
+	} {
+		path := write(t, "projects.toml", tc.top+"[[project]]\nname = 'Sample'\npath = '/tmp/first'\n"+tc.first+
+			"[[project]]\nname = 'sample'\npath = '/tmp/second'\n"+tc.second)
+		projects, err := Load(path, nil)
+		if tc.refused != (err != nil && strings.Contains(err.Error(), `"Sample" and "sample" differ only by case`)) || !tc.refused && len(projects) != 2 {
+			t.Errorf("%+v: Load = %v, %v", tc, projects, err)
+		}
+		if _, err := Groups(path); err != nil {
+			t.Errorf("%+v: Groups = %v", tc, err)
+		}
+	}
+	conf := write(t, "projects.conf", "Sample|/tmp/first|\nsample|/tmp/second|\n")
+	if n, err := Import(conf, filepath.Join(t.TempDir(), "projects.toml"), nil); n != 2 || err != nil {
+		t.Errorf("Import = %d, %v", n, err)
+	}
+}
+
+func TestBotNameTheJournalCannotTake(t *testing.T) {
+	for _, entry := range []string{
+		"[[project]]\nname = 'group/one'\npath = '/tmp/one'\n",
+		"[[project]]\nname = \"bad\\u0000name\"\npath = '/tmp/one'\n",
+	} {
+		projects, err := Load(write(t, "projects.toml", "bot_all = true\n"+entry+"[[project]]\nname = 'two'\npath = '/tmp/two'\n"), nil)
+		if err != nil || len(projects) != 2 || projects[0].BotEnabled() || !projects[1].BotEnabled() {
+			t.Errorf("bot_all (%s): %+v, %v", entry, projects, err)
+		}
+		if _, err := Load(write(t, "projects.toml", entry+"bot = true\n"), nil); err == nil || !strings.Contains(err.Error(), "can't take this name") {
+			t.Errorf("its own bot = true (%s): %v", entry, err)
+		}
+		if _, err := Load(write(t, "projects.toml", entry+"bot = false\n"), nil); err != nil {
+			t.Errorf("its own bot = false (%s): %v", entry, err)
+		}
+	}
+}
+
+func TestBotNamesUnicodeEquivalent(t *testing.T) {
+	composed := "caf\u00e9"
+	decomposed := "cafe\u0301"
+	body := "[[project]]\nname = '" + composed + "'\npath = '/tmp/first'\n" +
+		"[[project]]\nname = '" + decomposed + "'\npath = '/tmp/second'\n"
+	if projects, err := Load(write(t, "projects.toml", body), nil); err != nil || len(projects) != 2 {
+		t.Fatalf("bot off Unicode pair must still load: %+v, %v", projects, err)
+	}
+	if _, err := Load(write(t, "projects.toml", "bot_all = true\n"+body), nil); err == nil || !strings.Contains(err.Error(), "share the same journal directory") {
+		t.Fatalf("bot on Unicode pair: %v", err)
+	}
+}
+
 func write(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)

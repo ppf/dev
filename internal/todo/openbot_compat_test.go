@@ -1,10 +1,49 @@
 package todo
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/config"
 )
+
+func stripOpenBotList(t *testing.T, raw string) string {
+	t.Helper()
+	var f file
+	if err := json.Unmarshal([]byte(raw), &f); err != nil {
+		t.Fatalf("unmarshal list: %v", err)
+	}
+	f.OpenBot = nil
+	for i := range f.Items {
+		f.Items[i].OpenBot = nil
+	}
+	b, err := json.Marshal(f)
+	if err != nil {
+		t.Fatalf("marshal stripped list: %v", err)
+	}
+	return string(b)
+}
+
+func stripOpenBotDone(t *testing.T, raw string) string {
+	t.Helper()
+	if raw == "" {
+		return ""
+	}
+	var items []Item
+	if err := json.Unmarshal([]byte(raw), &items); err != nil {
+		t.Fatalf("unmarshal done: %v", err)
+	}
+	for i := range items {
+		items[i].OpenBot = nil
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		t.Fatalf("marshal stripped done: %v", err)
+	}
+	return string(b)
+}
 
 func runOffListChanges(t *testing.T, s Store, check func(string, string, string)) {
 	t.Helper()
@@ -44,6 +83,7 @@ func runOffListChanges(t *testing.T, s Store, check func(string, string, string)
 
 func TestOpenBotOffMatchesOriginMainListAndDoneBytes(t *testing.T) {
 	// Captured from origin/main (3d8a35de) by runOffListChanges.
+	// With R2 recording enabled everywhere, removing openbot fields must still match origin/main bytes.
 	want := []struct{ step, list, done string }{
 		{"add ask", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000000,"created":1800000000}],"updated":1800000000,"next":2,"boss":"boss-trial"}`, ``},
 		{"answer", `{"items":[{"id":1,"text":"Choose?","done":1800000001,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"Yes","via":"page","added":1800000000,"created":1800000000}],"updated":1800000001,"next":2,"boss":"boss-trial"}`, ``},
@@ -54,20 +94,37 @@ func TestOpenBotOffMatchesOriginMainListAndDoneBytes(t *testing.T) {
 		{"done", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020}],"updated":1800000021,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
 		{"clear", `{"items":null,"updated":1800000030,"next":1,"boss":"boss-trial"}`, `[{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
 	}
-	s, enable := botProjectFixture(t, "trial")
-	enable(false)
-	i := 0
-	runOffListChanges(t, s, func(step, list, done string) {
-		entry := want[i]
-		i++
-		if step != entry.step || list != entry.list || done != entry.done {
-			t.Errorf("%s bytes differ from origin/main\nlist: %s\nwant: %s\ndone: %s\nwant: %s", step, list, entry.list, done, entry.done)
-		}
-	})
-	if i != len(want) {
-		t.Fatalf("checked %d snapshots, want %d", i, len(want))
-	}
-	if _, err := os.Stat(botLog(s)); !os.IsNotExist(err) {
-		t.Fatalf("off writes created an OpenBot journal: %v", err)
+	for name, flag := range map[string]string{"unset": "", "explicit off": "bot = false\n"} {
+		t.Run(name, func(t *testing.T) {
+			s, enable := botProjectFixture(t, "trial")
+			enable(false)
+			path, err := config.DefaultPath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("[[project]]\nname = 'trial'\npath = '/tmp/trial'\n"+flag), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			i := 0
+			runOffListChanges(t, s, func(step, list, done string) {
+				entry := want[i]
+				i++
+				gotList := stripOpenBotList(t, list)
+				gotDone := stripOpenBotDone(t, done)
+				if step != entry.step || gotList != entry.list || gotDone != entry.done {
+					t.Errorf("%s bytes differ from origin/main (excluding openbot)\nlist: %s\nwant: %s\ndone: %s\nwant: %s", step, gotList, entry.list, gotDone, entry.done)
+				}
+			})
+			if i != len(want) {
+				t.Fatalf("checked %d snapshots, want %d", i, len(want))
+			}
+			events, err := s.ReadJournal(time.Unix(1_800_000_040, 0))
+			if err != nil {
+				t.Fatalf("read journal: %v", err)
+			}
+			if len(events) != 6 {
+				t.Fatalf("expected 6 recorded events with bot off, got %d: %+v", len(events), events)
+			}
+		})
 	}
 }

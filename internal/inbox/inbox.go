@@ -732,6 +732,7 @@ type health struct {
 // Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
 type Box struct {
 	path    string
+	socket  string
 	session string
 }
 
@@ -745,7 +746,7 @@ func Open(socket, session string) (Box, error) {
 		return Box{}, err
 	}
 	name := strings.Trim(config.ServerKey(socket)+"-"+unsafe.ReplaceAllString(session, "_"), "_")
-	return Box{path: filepath.Join(dir, "inbox", name+".json"), session: session}, nil
+	return Box{path: filepath.Join(dir, "inbox", name+".json"), socket: socket, session: session}, nil
 }
 
 // OpenScreenshotClaims keeps image claims through manager and tmux restarts.

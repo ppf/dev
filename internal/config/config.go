@@ -16,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/secrets"
 )
 
@@ -71,8 +72,9 @@ type Project struct {
 	Agents []string `toml:"agents,omitempty"`
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
-	ShareMemory bool `toml:"share_memory,omitempty"`
-	Bot         bool `toml:"bot,omitempty"`
+	ShareMemory bool  `toml:"share_memory,omitempty"`
+	Bot         *bool `toml:"bot,omitempty"`
+	botAll      bool
 	// BossEffort overrides the default medium effort for a new Claude boss of this project.
 	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
@@ -121,8 +123,13 @@ func (c Channel) EffectiveSources() []string {
 	return nil
 }
 
-// BotEnabled is the effective project switch.
-func (p Project) BotEnabled() bool { return p.Bot && !strings.EqualFold(p.Name, "vitay") }
+// BotEnabled is the effective project switch. bot_all leaves out a name the journal can't take.
+func (p Project) BotEnabled() bool {
+	if p.Bot != nil {
+		return *p.Bot
+	}
+	return p.botAll
+}
 
 // MergeModels is global with project's lists replacing its own per agent.
 func MergeModels(global, project map[string][]string) map[string][]string {
@@ -154,6 +161,7 @@ func validateModelLists(where string, models map[string][]string) error {
 }
 
 type file struct {
+	BotAll             bool            `toml:"bot_all,omitempty"`
 	ManagerAutoCompact *int            `toml:"manager_autocompact"`
 	Selector           *SelectorConfig `toml:"selector"`
 	Project            []Project       `toml:"project"`
@@ -299,6 +307,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	var f struct {
+		BotAll             bool            `toml:"bot_all,omitempty"`
 		ManagerAutoCompact *int            `toml:"manager_autocompact"`
 		Selector           *SelectorConfig `toml:"selector"`
 		Project            []struct {
@@ -311,6 +320,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
 	for _, k := range md.Undecoded() {
+		if k[len(k)-1] == "bot_all" {
+			return nil, fmt.Errorf("config: %s: %s is misplaced: bot_all goes at the top, before any table", path, strings.Join(k, "."))
+		}
 		if len(k) >= 3 && k[0] == "project" && k[1] == "channel" {
 			return nil, fmt.Errorf("config: %s: unknown [[project.channel]] key %s", path, strings.Join(k, "."))
 		}
@@ -340,12 +352,38 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
+		valid := openbot.ValidProjectName(p.Name)
+		if p.Bot != nil && *p.Bot && !valid {
+			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
+		}
+		p.botAll = f.BotAll && valid
 		if err := validateProjectChannels(p); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
 		projects = append(projects, p)
 	}
+	if err := checkBotNames(projects); err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
 	return projects, nil
+}
+
+// checkBotNames rejects names that resolve to the same journal directory with OpenBot on for either.
+func checkBotNames(projects []Project) error {
+	for i, p := range projects {
+		for _, q := range projects[:i] {
+			if !p.BotEnabled() && !q.BotEnabled() {
+				continue
+			}
+			if strings.EqualFold(p.Name, q.Name) {
+				return fmt.Errorf("projects %q and %q differ only by case, and OpenBot is on", q.Name, p.Name)
+			}
+			if openbot.SameProjectDir(p.Name, q.Name) {
+				return fmt.Errorf("projects %q and %q share the same journal directory, and OpenBot is on", q.Name, p.Name)
+			}
+		}
+	}
+	return nil
 }
 
 func validateProjectChannels(p Project) error {
