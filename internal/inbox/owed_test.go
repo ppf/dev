@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/triage"
 )
@@ -238,4 +240,91 @@ func TestTriageBatchesOwed(t *testing.T) {
 	if got := sourceContext(t, "boss", "startup", send(false)); strings.Contains(got, "triage") {
 		t.Errorf("a boss got the manager's batch: %q", got)
 	}
+}
+
+// A triage batch's note reaches the manager once, whatever the tries: into its inbox while it runs, else queued for
+// its next start and drained from there once.
+func TestTriageNoteDeliveredOnce(t *testing.T) {
+	c := namedTmux(t, Manager, "1")
+	socket := "/tmp/tmux-1/default"
+	note := func(id string) Note {
+		return Note{Kind: Triage, Key: id, DeliveryID: id, Text: "Czyściciel handed you uncertain cards: batch tb1 (1 cards)"}
+	}
+	to, err := Recipient(c, Manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		f, _, err := DeliverOnce(socket, Manager, to.Box.Session(), "triage:tb1:r1", func() (Fate, error) {
+			return to.Place(c, control.Clock{Now: time.Now, Sleep: func(time.Duration) {}}, note("triage:tb1:r1"))
+		})
+		// The fake can't show the pane flush reads: only whether the note was queued counts
+		if !f.Queued {
+			t.Fatalf("live: %+v, %v", f, err)
+		}
+	}
+	s, err := to.Box.locked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, x := range notesAndFlight(s) {
+		if x.Kind == Triage {
+			n++
+			if got := x.String(); !strings.HasPrefix(got, "triage batch Czyściciel handed you") {
+				t.Errorf("note reads %q", got)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("live: %d triage notes in the manager's inbox, want 1", n)
+	}
+
+	// Closed: queued for its next start, once
+	for range 2 {
+		f, _, err := DeliverOnce(socket, Manager, "", "triage:tb2:r2", func() (Fate, error) {
+			err := AddPendingNote(socket, Manager, note("triage:tb2:r2"))
+			return Fate{Queued: err == nil}, err
+		})
+		if !f.Queued || err != nil {
+			t.Fatalf("closed: %+v, %v", f, err)
+		}
+	}
+	var drained []Note
+	if err := DrainPending(socket, Manager, func(ns []Note) error { drained = append(drained, ns...); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(drained) != 1 || drained[0].Kind != Triage {
+		t.Fatalf("drained %+v, want the one triage note", drained)
+	}
+}
+
+// With nothing on its list, a manager restarted while a batch waits still gets it.
+func TestTriageOwedWithEmptyList(t *testing.T) {
+	c := namedTmux(t, Manager, "1")
+	s, err := triage.Open("/tmp/tmux-1/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := triage.Card{Project: "dev", List: "boss-dev", ID: 4, Title: "Old", CreatedAt: "2026-11-28", WhyUncertain: "stale"}
+	if _, _, err := s.Send("req-1", "Czyściciel", []triage.Card{card}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"startup", "clear", "resume"} {
+		out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"`+source+`","session_id":"c1"}`), noHint)
+		if err != nil || !strings.Contains(out, "dev agent triage show tb1") {
+			t.Errorf("%s: %q, %v; want the batch", source, out, err)
+		}
+	}
+}
+
+func notesAndFlight(s state) []Note {
+	out := slices.Clone(s.Notes)
+	if s.InFlight != nil {
+		out = append(out, s.InFlight.Notes...)
+	}
+	if s.Held != nil {
+		out = append(out, s.Held.Notes...)
+	}
+	return out
 }

@@ -115,6 +115,7 @@ func TestDoneBotRefusals(t *testing.T) {
 	plain := add(Item{Text: "Plain"})
 	ask := add(Item{Text: "Proceed?", Options: []string{"Yes", "No"}})
 	doing := add(Item{Text: "Doing it", On: Boss})
+	unlooked := add(Item{Text: "Linked", Link: "https://github.com/ppf/dev/pull/7"})
 	started := add(Item{Text: "Started it"})
 	if err := s.update(now, func(f *file) error {
 		for i := range f.Items {
@@ -146,6 +147,7 @@ func TestDoneBotRefusals(t *testing.T) {
 		{"doing", shownOf(t, s, doing, now), "Doing it", "someone is doing it"},
 		{"started", shownOf(t, s, started, now), "Started it", "started for boss-dev"},
 		{"PR open", pr, "Plain", "its PR is open"},
+		{"PR not looked up", shownOf(t, s, unlooked, now), "Linked", "hasn't looked up"},
 		{"changed while read", stale, "Plain", "changed while it was read"},
 		{"link changed while read", linked, "Plain", "changed while it was read"},
 	} {

@@ -149,8 +149,8 @@ func runBotTriageSend(cmd *cobra.Command, c *tmux.Client, by, requestID string, 
 
 // triageNote is the manager's note on batch b.
 func triageNote(b triage.Batch, deliveryID string) inbox.Note {
-	return inbox.Note{Kind: inbox.Message, Key: deliveryID, DeliveryID: deliveryID,
-		Text: fmt.Sprintf("[%s] batch of uncertain cards %s (%d cards) to check with their bosses: read it with dev agent triage show %s, give a verdict on each card with dev agent triage verdict %s --input <file|->",
+	return inbox.Note{Kind: inbox.Triage, Key: deliveryID, DeliveryID: deliveryID,
+		Text: fmt.Sprintf("%s handed you uncertain cards: batch %s (%d cards) to check with their bosses: read it with dev agent triage show %s, give a verdict on each card with dev agent triage verdict %s --input <file|->",
 			b.By, b.ID, len(b.Cards), b.ID, b.ID)}
 }
 

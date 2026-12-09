@@ -32,7 +32,7 @@ func CheckBotReason(reason string) (string, error) {
 }
 
 // BotCloseBlock is why open item sh, as read, is no bot's to close by its stored state: an ask, or work on it in
-// progress (started, someone doing it, its PR open); nil otherwise. Live workers are the caller's to check.
+// progress (started, someone doing it, its PR open or not looked up); nil otherwise. Live workers are the caller's to check.
 func BotCloseBlock(sh Shown) error {
 	switch {
 	case len(sh.Options) > 0:
@@ -43,6 +43,8 @@ func BotCloseBlock(sh Shown) error {
 		return fmt.Errorf("item %d is in progress: someone is doing it", sh.ID)
 	case sh.PRState == PROpen:
 		return fmt.Errorf("item %d is in progress: its PR is open", sh.ID)
+	case sh.PR() != 0 && sh.PRState == "":
+		return fmt.Errorf("item %d links a PR whose state dev hasn't looked up: it may be open", sh.ID)
 	}
 	return nil
 }
@@ -64,7 +66,7 @@ func (s Store) DoneBot(sh Shown, text string, by Origin, reason string, now time
 			(p.Doing != nil) != (sh.Doing != nil) || (p.Started != nil) != (sh.Started != nil) || len(p.Options) != len(sh.Options):
 			return fmt.Errorf("item %d changed while it was read: look at the list again", id)
 		}
-		if err := BotCloseBlock(Shown{ID: id, Options: p.Options, Started: p.Started, Doing: p.Doing, PRState: sh.PRState}); err != nil {
+		if err := BotCloseBlock(Shown{ID: id, Link: p.Link, Options: p.Options, Started: p.Started, Doing: p.Doing, PRState: sh.PRState}); err != nil {
 			return err
 		}
 		p.tick(now.Unix(), "bot:"+by.Name)
