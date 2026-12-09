@@ -41,7 +41,7 @@ const ui = {
   pendingMsgKey: '',
   attachments: [], // { id, name, type, blob, sizeBytes, resized, bitmap }
   nextAttachID: 1,
-  attaching: false,
+  attachPending: 0,
   sending: false,
   sseOpen: false,
   lastManagerTick: '',
@@ -1334,17 +1334,18 @@ function renderComposerState() {
   const attachBtn = byId('attach-btn');
   const attachCount = byId('attach-count');
   const run = !!clearing();
+  const busyAttach = ui.attachPending > 0;
   const n = ui.attachments.length;
   if (attachBtn) {
     attachBtn.classList.toggle('has-files', n > 0);
-    attachBtn.disabled = run || ui.sending || ui.attaching || n >= MAX_IMAGES;
+    attachBtn.disabled = run || ui.sending || busyAttach || n >= MAX_IMAGES;
   }
   if (attachCount) {
     attachCount.hidden = n === 0;
     attachCount.textContent = `${n}/${MAX_IMAGES}`;
   }
   const hasContent = (input?.value || '').trim().length > 0 || n > 0;
-  if (sendBtn) sendBtn.disabled = run || ui.sending || ui.attaching || !hasContent;
+  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || !hasContent;
 }
 
 async function detectImageMime(file) {
@@ -1435,15 +1436,18 @@ async function prepareImageFile(file, mime) {
   };
 }
 
-async function handleAttachFiles(fileList) {
-  if (clearing() || ui.sending) return;
+let attachQueue = Promise.resolve();
+
+function handleAttachFiles(fileList) {
+  if (clearing() || ui.sending) return Promise.resolve();
   const files = Array.from(fileList || []);
-  if (!files.length) return;
-  ui.attaching = true;
+  if (!files.length) return Promise.resolve();
+  ui.attachPending++;
   renderComposerState();
-  let lastErr = '';
-  let added = 0;
-  try {
+  const run = async () => {
+    if (clearing() || ui.sending) return;
+    let lastErr = '';
+    let added = 0;
     for (const f of files) {
       const name = f?.name || 'Image';
       const mime = await detectImageMime(f);
@@ -1471,13 +1475,16 @@ async function handleAttachFiles(fileList) {
         }
       }
     }
-  } finally {
-    ui.attaching = false;
     if (lastErr) setSendBanner(lastErr, 'err');
     else if (added > 0) setSendBanner('');
     renderAttachments();
+  };
+  const next = attachQueue.then(run, run).finally(() => {
+    ui.attachPending = Math.max(0, ui.attachPending - 1);
     renderComposerState();
-  }
+  });
+  attachQueue = next;
+  return next;
 }
 
 function isCoarsePointer() {
@@ -1497,7 +1504,7 @@ function onMsgInputKeydown(ev) {
 
 async function sendMessage(ev) {
   ev?.preventDefault();
-  if (ui.sending || ui.attaching || clearing()) return;
+  if (ui.sending || ui.attachPending > 0 || clearing()) return;
   const input = byId('msg-input');
   const text = input.value.trim();
   const hasImages = ui.attachments.length > 0;
@@ -1546,6 +1553,12 @@ async function sendMessage(ev) {
     if (!res.ok) {
       setSendBanner(res.data?.error || `Delivery failed (${res.status}).`, 'err');
       byId('send-status').textContent = '';
+      return;
+    }
+    if (res.status === 202 || res.data?.state === 'uncertain') {
+      setSendBanner('Delivery is uncertain — check the Manager stream before retrying. Your text and images are kept.', 'warn');
+      byId('send-status').textContent = 'Delivery: uncertain';
+      await refreshAll(false);
       return;
     }
     ui.pendingMsgID = '';

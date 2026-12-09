@@ -28,8 +28,9 @@ const (
 	MaxManagerMultipartBytes = 22 << 20
 	// MaxManagerTextBytes caps the message text at 16 KB.
 	MaxManagerTextBytes = 16 << 10
-	// maxManagerImageDim bounds decoded image dimensions against malformed bombs.
-	maxManagerImageDim = 32768
+	// maxManagerImageDim and maxManagerImagePixels bound decoded image geometry against malformed bombs.
+	maxManagerImageDim    = 32768
+	maxManagerImagePixels = 64_000_000
 
 	managerSendReadTimeout  = 90 * time.Second
 	managerSendWriteTimeout = 120 * time.Second
@@ -85,7 +86,7 @@ func ValidateManagerImage(data []byte) (ManagerImage, error) {
 	default:
 		return ManagerImage{}, errors.New("unsupported image format; use PNG, JPEG, GIF, or WebP")
 	}
-	if w <= 0 || h <= 0 || w > maxManagerImageDim || h > maxManagerImageDim {
+	if !validImageDims(w, h) {
 		return ManagerImage{}, errors.New("invalid image dimensions")
 	}
 	sum := sha256.Sum256(data)
@@ -109,55 +110,160 @@ func isHEIF(data []byte) bool {
 	return false
 }
 
-// decodeWebPConfig strictly validates a RIFF/WEBP container header and extracts positive width/height
-// for VP8 (lossy), VP8L (lossless), and VP8X (extended) bitstreams without external dependencies.
+func validImageDims(w, h int) bool {
+	return w > 0 && h > 0 && w <= maxManagerImageDim && h <= maxManagerImageDim && int64(w)*int64(h) <= maxManagerImagePixels
+}
+
+func validateVP8Chunk(payload []byte) (int, int, bool) {
+	// Lossy keyframe: 3-byte frame tag (bit 0 == 0, non-zero first partition size fitting in payload),
+	// 3-byte start code 9d 01 2a, 2x 16-bit LE dims.
+	if len(payload) < 10 {
+		return 0, 0, false
+	}
+	if payload[0]&1 != 0 || payload[3] != 0x9d || payload[4] != 0x01 || payload[5] != 0x2a {
+		return 0, 0, false
+	}
+	firstPartSize := int(payload[0]>>5) | int(payload[1])<<3 | int(payload[2])<<11
+	if firstPartSize <= 0 || 10+firstPartSize > len(payload) {
+		return 0, 0, false
+	}
+	w := int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3fff)
+	h := int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3fff)
+	return w, h, validImageDims(w, h)
+}
+
+func validateVP8LChunk(payload []byte) (int, int, bool) {
+	// Lossless: signature 0x2f, 4-byte packed header (width-1:14, height-1:14, alpha:1, version:3 == 0),
+	// followed by compressed image bitstream bytes.
+	if len(payload) < 6 || payload[0] != 0x2f {
+		return 0, 0, false
+	}
+	bits := binary.LittleEndian.Uint32(payload[1:5])
+	if (bits>>29)&0x7 != 0 {
+		return 0, 0, false
+	}
+	w := int(bits&0x3fff) + 1
+	h := int((bits>>14)&0x3fff) + 1
+	return w, h, validImageDims(w, h)
+}
+
+func validateANMFChunk(payload []byte) bool {
+	// ANMF header is 16 bytes (X:3, Y:3, W-1:3, H-1:3, Duration:3, Flags:1) + frame bitstream chunks.
+	if len(payload) <= 16 {
+		return false
+	}
+	fw := int(uint32(payload[6])|uint32(payload[7])<<8|uint32(payload[8])<<16) + 1
+	fh := int(uint32(payload[9])|uint32(payload[10])<<8|uint32(payload[11])<<16) + 1
+	if !validImageDims(fw, fh) {
+		return false
+	}
+	hasBitstream := false
+	for off := int64(16); off < int64(len(payload)); {
+		if off+8 > int64(len(payload)) {
+			return false
+		}
+		subCC := string(payload[off : off+4])
+		subSize := int64(binary.LittleEndian.Uint32(payload[off+4 : off+8]))
+		if subSize < 0 || off+8+subSize > int64(len(payload)) {
+			return false
+		}
+		subData := payload[off+8 : off+8+subSize]
+		switch subCC {
+		case "VP8 ":
+			if _, _, ok := validateVP8Chunk(subData); !ok {
+				return false
+			}
+			hasBitstream = true
+		case "VP8L":
+			if _, _, ok := validateVP8LChunk(subData); !ok {
+				return false
+			}
+			hasBitstream = true
+		}
+		off += 8 + subSize + (subSize & 1)
+	}
+	return hasBitstream
+}
+
+// decodeWebPConfig strictly validates a RIFF/WEBP container and verifies that actual image or
+// animation bitstream data (VP8, VP8L, or VP8X+image/ANIM+ANMF) is present with valid geometry.
 func decodeWebPConfig(data []byte) (int, int, bool) {
 	if len(data) < 20 || !bytes.Equal(data[0:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
 		return 0, 0, false
 	}
 	riffSize := int64(binary.LittleEndian.Uint32(data[4:8]))
-	if riffSize < 12 || riffSize+8 > int64(len(data)) {
+	end := 8 + riffSize
+	if riffSize < 12 || end > int64(len(data)) {
 		return 0, 0, false
 	}
 	fourCC := string(data[12:16])
 	chunkSize := int64(binary.LittleEndian.Uint32(data[16:20]))
-	if chunkSize < 0 || 20+chunkSize > riffSize+8 {
+	if chunkSize < 0 || 20+chunkSize > end {
 		return 0, 0, false
 	}
 	payload := data[20 : 20+chunkSize]
 	switch fourCC {
 	case "VP8 ":
-		// Lossy keyframe: 3-byte frame tag (bit 0 == 0 for keyframe), 3-byte start code 9d 01 2a, 2x 16-bit LE dims.
-		if len(payload) < 10 {
-			return 0, 0, false
-		}
-		if payload[0]&1 != 0 || payload[3] != 0x9d || payload[4] != 0x01 || payload[5] != 0x2a {
-			return 0, 0, false
-		}
-		w := int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3fff)
-		h := int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3fff)
-		return w, h, w > 0 && h > 0
+		return validateVP8Chunk(payload)
 	case "VP8L":
-		// Lossless: signature 0x2f, followed by 28 bits packed (width-1:14, height-1:14).
-		if len(payload) < 5 || payload[0] != 0x2f {
-			return 0, 0, false
-		}
-		bits := binary.LittleEndian.Uint32(payload[1:5])
-		w := int(bits&0x3fff) + 1
-		h := int((bits>>14)&0x3fff) + 1
-		return w, h, w > 0 && h > 0
+		return validateVP8LChunk(payload)
 	case "VP8X":
-		// Extended: chunk size must be 10; bytes 4..6 = width-1 (24-bit LE), bytes 7..9 = height-1 (24-bit LE).
-		if len(payload) != 10 {
+		// Extended: chunk size must be 10; reserved bits 0, 6, 7 must be zero; canvas dims > 0;
+		// and subsequent chunks must contain actual VP8/VP8L image data or ANIM+ANMF frames.
+		if len(payload) != 10 || payload[0]&0xc1 != 0 {
 			return 0, 0, false
 		}
-		// Reserved bits in flags byte (bits 0, 6, 7) must be zero per WebP spec.
-		if payload[0]&0xc1 != 0 {
+		canvasW := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
+		canvasH := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
+		if !validImageDims(canvasW, canvasH) {
 			return 0, 0, false
 		}
-		w := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
-		h := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
-		return w, h, w > 0 && h > 0
+		isAnim := payload[0]&0x02 != 0
+		hasImage, hasAnim, hasFrame := false, false, false
+		for off := int64(30); off < end; {
+			if off+8 > end {
+				return 0, 0, false
+			}
+			cc := string(data[off : off+4])
+			cSize := int64(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+			if cSize < 0 || off+8+cSize > end {
+				return 0, 0, false
+			}
+			cData := data[off+8 : off+8+cSize]
+			switch cc {
+			case "VP8 ":
+				if isAnim {
+					return 0, 0, false
+				}
+				if w, h, ok := validateVP8Chunk(cData); !ok || w > canvasW || h > canvasH {
+					return 0, 0, false
+				}
+				hasImage = true
+			case "VP8L":
+				if isAnim {
+					return 0, 0, false
+				}
+				if w, h, ok := validateVP8LChunk(cData); !ok || w > canvasW || h > canvasH {
+					return 0, 0, false
+				}
+				hasImage = true
+			case "ANIM":
+				if len(cData) < 6 {
+					return 0, 0, false
+				}
+				hasAnim = true
+			case "ANMF":
+				if !isAnim || !validateANMFChunk(cData) {
+					return 0, 0, false
+				}
+				hasFrame = true
+			}
+			off += 8 + cSize + (cSize & 1)
+		}
+		if isAnim {
+			return canvasW, canvasH, hasAnim && hasFrame
+		}
+		return canvasW, canvasH, hasImage
 	default:
 		return 0, 0, false
 	}

@@ -350,25 +350,26 @@ func pageManagerSendWith(
 		}
 	}
 
-	var savedPaths []string
+	var savedPics *inbox.SavedWebPictures
 	if len(pics) > 0 {
-		savedPaths, err = inbox.SaveWebPictures(clientMsgID, pics, clk.Now())
+		savedPics, err = inbox.SaveWebPictures(clientMsgID, pics, clk.Now())
 		if err != nil {
 			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
 			return serve.ManagerSendResult{}, err
 		}
+		defer savedPics.Keep()
 	}
 
 	queued, err := promptFn(c, clk, a.Pane, deliveredText)
 	if err != nil {
 		if control.NotSent(err) {
-			for _, p := range savedPaths {
-				_ = os.Remove(p)
+			if savedPics != nil {
+				savedPics.Remove()
 			}
 			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 		}
-		// Uncertain delivery (paste succeeded, Enter/ack failed): keep savedPaths on disk because Claude may have them.
+		// Uncertain delivery (paste succeeded, Enter/ack failed): keep savedPics on disk because Claude may have them.
 		_ = inbox.FinishUserSend(socket, clientMsgID, inbox.UserSendUncertain, false)
 		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
 	}

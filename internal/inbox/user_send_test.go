@@ -163,4 +163,38 @@ func TestWebPictureProvenanceAndReview645Findings(t *testing.T) {
 	}); err == nil {
 		t.Fatal("ClaimPageUserSend accepted HasImage on conv-old after 8d prune")
 	}
+
+	// Blocker 1 (review-441): path-form captioned web picture (HasImage=false) also fails closed after 8d prune.
+	const capText = "Please fix spacing"
+	const capDeliv = capText + "\n\n/s/web-oldcap-1.png"
+	if _, _, err := BeginUserSendFull(sock, "old-cap", "conv-old-cap", capText, capDeliv, []string{"ffff"}, "page", dev, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSendWithDevice(sock, "prune-trigger", "conv-old-cap", "status?", "page", dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sock, "prune-trigger", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-old-cap", RawText: capDeliv, CleanedText: capDeliv,
+		BaseUUID: "u-old-cap", MsgAt: now.Add(time.Minute), HasImage: false, Offset: 100, PrevHumanOffset: -1,
+	}); err == nil {
+		t.Fatal("ClaimPageUserSend allowed pruned path-form captioned web picture to fall through")
+	}
+
+	// Should-fix 4: RedactImagePaths redacts parsed local paths while preserving prose and URLs.
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"Is report.png ready?", "Is report.png ready?"},
+		{"See https://example.com/a.png", "See https://example.com/a.png"},
+		{"Check (/tmp/shot.png), please", "Check ([image]), please"},
+		{"Look at '/tmp/invented\\ chat.png' and ~/Desktop/chat.JPG", "Look at [image] and [image]"},
+		{"file:///tmp/a.webp /tmp/b.png", "[image] [image]"},
+	} {
+		if got := RedactImagePaths(tc.in, "[image]"); got != tc.want {
+			t.Errorf("RedactImagePaths(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
 }

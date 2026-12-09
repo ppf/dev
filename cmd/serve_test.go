@@ -1662,10 +1662,11 @@ func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldTerm := filepath.Join(shotDir, "deadbeef-1.png")
-	oldWeb := filepath.Join(shotDir, "web-old-1.png")
-	freshWeb := filepath.Join(shotDir, "web-fresh-1.png")
-	for _, f := range []string{oldTerm, oldWeb, freshWeb} {
+	oldTerm := filepath.Join(shotDir, "deadbeef01234567-1.png")
+	oldWeb := filepath.Join(shotDir, "web-0123456789abcdef0123456789abcdef-1.png")
+	freshWeb := filepath.Join(shotDir, "web-fedcba9876543210fedcba9876543210-1.png")
+	unrelated := filepath.Join(shotDir, "keep-unrelated.txt")
+	for _, f := range []string{oldTerm, oldWeb, freshWeb, unrelated} {
 		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -1673,6 +1674,7 @@ func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
 	eightDaysAgo := time.Now().Add(-8 * 24 * time.Hour)
 	_ = os.Chtimes(oldTerm, eightDaysAgo, eightDaysAgo)
 	_ = os.Chtimes(oldWeb, eightDaysAgo, eightDaysAgo)
+	_ = os.Chtimes(unrelated, eightDaysAgo, eightDaysAgo)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1682,6 +1684,9 @@ func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
 	}
 	if _, err := os.Stat(oldWeb); !os.IsNotExist(err) {
 		t.Errorf("old web screenshot survived startup cleanup: %v", err)
+	}
+	if _, err := os.Stat(unrelated); err != nil {
+		t.Errorf("unrelated aged file removed by cleanup: %v", err)
 	}
 	if _, err := os.Stat(freshWeb); err != nil {
 		t.Errorf("fresh screenshot removed: %v", err)

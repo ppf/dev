@@ -17,6 +17,7 @@ import (
 
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/inbox"
 )
 
 // LiveDialogOption mirrors a selectable choice of an active terminal dialog.
@@ -417,18 +418,20 @@ var (
 	multiImgSepRe = regexp.MustCompile(`\[image\](?:[ \t]*\n[ \t]*)+(\[image\])`)
 )
 
-// formatUserFeedText turns dev's screenshot paths, <pasted_content> wrappers around them, Claude's [Image #N]
-// markers, and inline image blocks into short [image] markers so chat history never exposes local file paths.
+// formatUserFeedText turns dev's screenshot paths, parsed local image paths (matching inbox.ContainsImagePath),
+// <pasted_content> wrappers around them, Claude's [Image #N] markers, and inline image blocks into short [image]
+// markers so chat history never exposes local file paths while keeping ordinary prose like "Is report.png ready?".
 func formatUserFeedText(text string, imageCount int, scrub func(string) string) string {
 	s := scrub(text)
 	s = pastedWrapRe.ReplaceAllStringFunc(s, func(m string) string {
 		sub := pastedWrapRe.FindStringSubmatch(m)
-		if len(sub) == 2 && (webShotPathRe.MatchString(sub[1]) || strings.Contains(sub[1], "[image]")) {
+		if len(sub) == 2 && (webShotPathRe.MatchString(sub[1]) || strings.Contains(sub[1], "[image]") || inbox.ContainsImagePath(sub[1])) {
 			return sub[1]
 		}
 		return m
 	})
 	s = webShotPathRe.ReplaceAllString(s, "[image]")
+	s = inbox.RedactImagePaths(s, "[image]")
 	s = claudeImgRe.ReplaceAllString(s, "[image]")
 	for {
 		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")

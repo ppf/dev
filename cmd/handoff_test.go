@@ -705,4 +705,64 @@ func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
 	if g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", userWords, false); err != nil || g == nil || g.approvalID != appr.ID {
 		t.Fatalf("--approval on web picture = %+v, %v", g, err)
 	}
+
+	// Blocker 1 regression (review-441): after the 7-day retry-log prune (triggered by a later send
+	// that is then rejected for a draft), a path-form captioned web picture (HasImage=false in transcript)
+	// MUST STILL be refused by BOTH --go and --command and never fall through to terminal provenance!
+	const agedConv = "conv-web-pic-aged-765"
+	sockAged := filepath.Join(dir, "tmux-aged.sock")
+	agedTranscript := filepath.Join(dir, "mgr-aged.jsonl")
+	const agedWords = "Align the footer buttons"
+	const agedDelivered = agedWords + "\n\n/Users/storm/.local/state/dev/screenshots/web-0123456789abcdef0123456789abcdef-1.png"
+	eightDaysAgo := now.Add(-8 * 24 * time.Hour)
+	if _, _, err := inbox.BeginUserSendFull(sockAged, "aged-cap-pic", agedConv, agedWords, agedDelivered, []string{"agedsha"}, todo.ViaPage, dev, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sockAged, "aged-cap-pic", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	// Trigger 7-day prune with a newer send that gets rolled back (refused for tmux draft).
+	if _, _, err := inbox.BeginUserSendWithDevice(sockAged, "later-refused", agedConv, "status?", todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sockAged, "later-refused", "", true); err != nil {
+		t.Fatal(err)
+	}
+	agedLine := `{"type":"user","uuid":"u-aged-path","sessionId":"` + agedConv + `","timestamp":"` + eightDaysAgo.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + strings.ReplaceAll(agedDelivered, "\n", `\n`) + `"}}` + "\n"
+	if err := os.WriteFile(agedTranscript, []byte(agedLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cAged := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", "manager", "1", "", sockAged), nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
+			return sockAged + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{session_id}-#{session_created}"):
+			return "$2-200\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{@agent_transcript}"):
+			return agedTranscript + "\x1f" + agedConv + "\x1fclaude\x1fclaude\x1f\x1f\n", nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("manager", "1", "%1", dir, "t", "claude", "idle", "claude", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		default:
+			return "", nil
+		}
+	})
+	if _, err := gateHandOnWithApproval(cAged, inbox.KindWork, agedWords, "", "", "boss-dev", agedWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--go on pruned path-form captioned web picture err = %v, want picture refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(cAged, inbox.KindWork, "", agedWords, "", "boss-dev", agedWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("--command on pruned path-form captioned web picture err = %v, want picture refusal", err)
+	}
+	// A fresh genuine plain-text terminal command in that same conversation still works as SourceTyped.
+	termLine := `{"type":"user","uuid":"u-fresh-term","sessionId":"` + agedConv + `","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"run unit tests now"}}` + "\n"
+	if err := os.WriteFile(agedTranscript, []byte(agedLine+termLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gTerm, err := gateHandOnWithApproval(cAged, inbox.KindWork, "run unit tests now", "", "", "boss-dev", "run unit tests now", false)
+	if err != nil || gTerm == nil || gTerm.h.Source != inbox.SourceTyped {
+		t.Fatalf("genuine terminal command after aged web picture = %+v, %v; want SourceTyped", gTerm, err)
+	}
+	_ = gTerm.done(false, now)
 }

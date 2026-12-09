@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	sysunix "golang.org/x/sys/unix"
 )
 
 // Picture is one picture of a message, as the transcript or a web upload holds it.
@@ -94,6 +96,21 @@ func pictures(content json.RawMessage) ([]Picture, error) {
 	return pics, nil
 }
 
+// devScreenshotName matches strictly the two dev-owned screenshot filename formats:
+// - PR #409 terminal screenshots: <16-hex>-<n>.<ext>
+// - #651 web composer uploads: web-<16..64-hex>-<n>.<ext>
+var devScreenshotName = regexp.MustCompile(`^(?:web-[0-9a-f]{16,64}|[0-9a-f]{16})-[1-9][0-9]*\.(?:png|jpg|gif|webp)$`)
+
+func isDevScreenshotName(name string) bool {
+	return devScreenshotName.MatchString(name)
+}
+
+// webPictureKey derives an exact, collision-resistant storage key from clientMsgID using the same
+// trimmed identity as BeginUserSendFull (never collapsing internal whitespace like TextSum).
+func webPictureKey(clientMsgID string) string {
+	return ExactSum(strings.TrimSpace(clientMsgID))[:32]
+}
+
 // ScreenshotsDir returns dev's screenshots folder ($XDG_STATE_HOME/dev/screenshots).
 func ScreenshotsDir() (string, error) {
 	state, err := config.StateDir()
@@ -103,29 +120,124 @@ func ScreenshotsDir() (string, error) {
 	return filepath.Join(state, "screenshots"), nil
 }
 
-// PruneScreenshots removes files older than keepThreads (7 days) from dev's screenshots folder,
-// covering both PR #409 terminal screenshots and #651 web composer uploads.
-func PruneScreenshots(now time.Time) error {
-	dir, err := ScreenshotsDir()
+// openScreenshotsDirFD opens and pins $XDG_STATE_HOME/dev/screenshots without following a symlink
+// at the screenshots directory itself. When create is false and the directory does not exist, it returns fs.ErrNotExist.
+func openScreenshotsDirFD(create bool) (dirFD int, dirPath string, err error) {
+	state, err := config.StateDir()
+	if err != nil {
+		return -1, "", err
+	}
+	if create {
+		if err := os.MkdirAll(state, 0o700); err != nil {
+			return -1, "", err
+		}
+	}
+	parentFD, err := sysunix.Open(state, sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_CLOEXEC, 0)
+	if err != nil {
+		if !create && errors.Is(err, sysunix.ENOENT) {
+			return -1, "", fs.ErrNotExist
+		}
+		return -1, "", err
+	}
+	defer func() { _ = sysunix.Close(parentFD) }()
+
+	if create {
+		if err := sysunix.Mkdirat(parentFD, "screenshots", 0o700); err != nil && !errors.Is(err, sysunix.EEXIST) {
+			return -1, "", err
+		}
+	}
+	fd, err := sysunix.Openat(parentFD, "screenshots", sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_NOFOLLOW|sysunix.O_CLOEXEC, 0)
+	if err != nil {
+		if !create && errors.Is(err, sysunix.ENOENT) {
+			return -1, "", fs.ErrNotExist
+		}
+		if errors.Is(err, sysunix.ELOOP) || errors.Is(err, sysunix.ENOTDIR) {
+			return -1, "", fmt.Errorf("screenshots directory %s must be a real directory, not a symlink", filepath.Join(state, "screenshots"))
+		}
+		return -1, "", err
+	}
+	var st sysunix.Stat_t
+	if err := sysunix.Fstat(fd, &st); err != nil {
+		_ = sysunix.Close(fd)
+		return -1, "", err
+	}
+	if st.Mode&sysunix.S_IFMT != sysunix.S_IFDIR {
+		_ = sysunix.Close(fd)
+		return -1, "", fmt.Errorf("screenshots path %s is not a directory", filepath.Join(state, "screenshots"))
+	}
+	if create {
+		_ = sysunix.Fchmod(fd, 0o700)
+	}
+	return fd, filepath.Join(state, "screenshots"), nil
+}
+
+func pruneScreenshotsFD(dirFD int, now time.Time) error {
+	listFD, err := sysunix.Openat(dirFD, ".", sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(dir)
+	f := os.NewFile(uintptr(listFD), ".")
+	names, err := f.Readdirnames(-1)
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if !isDevScreenshotName(name) {
+			continue
+		}
+		var st sysunix.Stat_t
+		if err := sysunix.Fstatat(dirFD, name, &st, sysunix.AT_SYMLINK_NOFOLLOW); err != nil {
+			continue
+		}
+		if st.Mode&sysunix.S_IFMT != sysunix.S_IFREG {
+			continue
+		}
+		if now.Sub(time.Unix(st.Mtim.Sec, st.Mtim.Nsec)) > keepThreads {
+			_ = sysunix.Unlinkat(dirFD, name, 0)
+		}
+	}
+	return nil
+}
+
+func writeFileAtFD(dirFD int, name string, data []byte, exclusive bool) error {
+	flags := sysunix.O_WRONLY | sysunix.O_CREAT | sysunix.O_NOFOLLOW | sysunix.O_CLOEXEC
+	if exclusive {
+		flags |= sysunix.O_EXCL
+	} else {
+		flags |= sysunix.O_TRUNC
+	}
+	fd, err := sysunix.Openat(dirFD, name, flags, 0o600)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), name)
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil {
+		_ = sysunix.Unlinkat(dirFD, name, 0)
+		return werr
+	}
+	if cerr != nil {
+		_ = sysunix.Unlinkat(dirFD, name, 0)
+		return cerr
+	}
+	return nil
+}
+
+// PruneScreenshots removes dev-owned screenshot files older than keepThreads (7 days) relative to a
+// pinned, non-symlinked screenshots directory descriptor, covering both PR #409 terminal screenshots
+// and #651 web composer uploads without deleting unrelated files or following symlinks.
+func PruneScreenshots(now time.Time) error {
+	dirFD, _, err := openScreenshotsDirFD(false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	for _, f := range entries {
-		if f.IsDir() {
-			continue
-		}
-		if info, err := f.Info(); err == nil && now.Sub(info.ModTime()) > keepThreads {
-			_ = os.Remove(filepath.Join(dir, f.Name()))
-		}
-	}
-	return nil
+	defer func() { _ = sysunix.Close(dirFD) }()
+	return pruneScreenshotsFD(dirFD, now)
 }
 
 // WebPicturePaths returns the deterministic dev-owned paths for a /manager web upload without writing files yet.
@@ -134,63 +246,92 @@ func WebPicturePaths(clientMsgID string, exts []string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	sum := TextSum(clientMsgID)
+	key := webPictureKey(clientMsgID)
 	paths := make([]string, len(exts))
 	for i, ext := range exts {
-		paths[i] = filepath.Join(dir, fmt.Sprintf("web-%s-%d%s", sum, i+1, ext))
+		paths[i] = filepath.Join(dir, fmt.Sprintf("web-%s-%d%s", key, i+1, ext))
 	}
 	return paths, nil
 }
 
-// SaveWebPictures writes validated /manager web images into dev's screenshots folder (0700 dir, 0600 files)
-// under deterministic dev-owned names (web-<TextSum(clientMsgID)>-<n><ext>) and prunes >7-day-old files.
-func SaveWebPictures(clientMsgID string, pics []Picture, now time.Time) ([]string, error) {
-	if len(pics) == 0 {
-		return nil, nil
+// SavedWebPictures holds paths written by SaveWebPictures together with the pinned directory fd
+// so pre-paste refusal cleanup unlinks only the files created by this call relative to the same directory inode.
+type SavedWebPictures struct {
+	Paths []string
+	dirFD int
+	names []string
+}
+
+// Keep retains the written files on disk and closes the pinned directory descriptor.
+func (s *SavedWebPictures) Keep() {
+	if s != nil && s.dirFD >= 0 {
+		_ = sysunix.Close(s.dirFD)
+		s.dirFD = -1
 	}
-	dir, err := ScreenshotsDir()
+}
+
+// Remove unlinks only the files created by this SaveWebPictures call via the pinned directory descriptor
+// and closes the descriptor.
+func (s *SavedWebPictures) Remove() {
+	if s == nil || s.dirFD < 0 {
+		return
+	}
+	for _, name := range s.names {
+		_ = sysunix.Unlinkat(s.dirFD, name, 0)
+	}
+	_ = sysunix.Close(s.dirFD)
+	s.dirFD = -1
+}
+
+// SaveWebPictures writes validated /manager web images exclusively (O_CREAT|O_EXCL) into a pinned,
+// non-symlinked screenshots folder (0700 dir, 0600 files) under exact dev-owned names
+// (web-<ExactSum(trimmed client_msg_id)[:32]>-<n><ext>) and prunes >7-day-old dev screenshots.
+// Callers MUST call Keep() or Remove() on the returned handle.
+func SaveWebPictures(clientMsgID string, pics []Picture, now time.Time) (*SavedWebPictures, error) {
+	if len(pics) == 0 {
+		return &SavedWebPictures{dirFD: -1}, nil
+	}
+	dirFD, dir, err := openScreenshotsDirFD(true)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	_ = PruneScreenshots(now)
-	sum := TextSum(clientMsgID)
+	_ = pruneScreenshotsFD(dirFD, now)
+	key := webPictureKey(clientMsgID)
 	paths := make([]string, 0, len(pics))
+	names := make([]string, 0, len(pics))
 	for i, p := range pics {
-		path := filepath.Join(dir, fmt.Sprintf("web-%s-%d%s", sum, i+1, p.ext))
-		if err := os.WriteFile(path, p.data, 0o600); err != nil {
-			for _, written := range paths {
-				_ = os.Remove(written)
+		name := fmt.Sprintf("web-%s-%d%s", key, i+1, p.ext)
+		if err := writeFileAtFD(dirFD, name, p.data, true); err != nil {
+			for _, created := range names {
+				_ = sysunix.Unlinkat(dirFD, created, 0)
 			}
+			_ = sysunix.Close(dirFD)
 			return nil, err
 		}
-		paths = append(paths, path)
+		names = append(names, name)
+		paths = append(paths, filepath.Join(dir, name))
 	}
-	return paths, nil
+	return &SavedWebPictures{Paths: paths, dirFD: dirFD, names: names}, nil
 }
 
 // SavePictures writes g's pictures to files the boss can open and returns their paths: a pasted picture has no file of
-// its own, and macOS deletes a dragged screenshot's. Files older than keepThreads go.
+// its own, and macOS deletes a dragged screenshot's. Dev-owned files older than keepThreads go.
 func SavePictures(g Go, pics []Picture, now time.Time) ([]string, error) {
-	dir, err := ScreenshotsDir()
+	dirFD, dir, err := openScreenshotsDirFD(true)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := PruneScreenshots(now); err != nil {
+	defer func() { _ = sysunix.Close(dirFD) }()
+	if err := pruneScreenshotsFD(dirFD, now); err != nil {
 		return nil, err
 	}
 	var paths []string
 	for i, p := range pics {
-		path := filepath.Join(dir, fmt.Sprintf("%s-%d%s", TextSum(g.UUID), i+1, p.ext))
-		if err := os.WriteFile(path, p.data, 0o600); err != nil {
+		name := fmt.Sprintf("%s-%d%s", TextSum(g.UUID), i+1, p.ext)
+		if err := writeFileAtFD(dirFD, name, p.data, false); err != nil {
 			return nil, err
 		}
-		paths = append(paths, path)
+		paths = append(paths, filepath.Join(dir, name))
 	}
 	return paths, nil
 }

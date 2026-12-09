@@ -86,7 +86,12 @@ const ctx = {
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
     if (p === '/v1/manager/send' && opts.method === 'POST') {
-      if (ctx.sendStatus && ctx.sendStatus !== 200) return res(ctx.sendStatus, ctx.sendBody || { error: 'send blocked' });
+      if (ctx.sendStatus && ctx.sendStatus !== 200) {
+        if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
+          ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
+        }
+        return res(ctx.sendStatus, ctx.sendBody || { error: 'send blocked' });
+      }
       if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
         ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
         return res(200, { ok: true, state: 'dispatched' });
@@ -703,9 +708,21 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const firstPendingID = run('ui.pendingMsgID');
   check('409 draft preserves text, 3 attachments, and pendingMsgID',
     els['msg-input'].value === 'Keep my draft' && strip.children.length === 3 &&
-    firstPendingID.length > 0 && /unsent draft/.test(bannerText.textContent) && ctx.sentMultipart.length === 0);
+    firstPendingID.length > 0 && /unsent draft/.test(bannerText.textContent) && ctx.sentMultipart.length === 1);
 
-  // Retry after draft cleared succeeds with the EXACT same client_msg_id and multipart FormData (no Content-Type header override)
+  // Blocker 3 (review-441): HTTP 202 uncertain delivery MUST preserve draft text, 3 thumbnails, and retry ID!
+  ctx.sentMultipart = [];
+  ctx.sendStatus = 202;
+  ctx.sendBody = { client_msg_id: firstPendingID, state: 'uncertain', via: 'page' };
+  await run('sendMessage({ preventDefault() {} })');
+  check('202 uncertain preserves text, 3 attachments, retry ID, and shows warning banner',
+    els['msg-input'].value === 'Keep my draft' && strip.children.length === 3 &&
+    run('ui.pendingMsgID') === firstPendingID &&
+    !banner.hidden && /uncertain/i.test(bannerText.textContent) &&
+    els['send-status'].textContent === 'Delivery: uncertain');
+
+  // Retry after uncertain/draft succeeds with the EXACT same client_msg_id and multipart FormData (no Content-Type header override)
+  ctx.sentMultipart = [];
   ctx.sendStatus = 200;
   await run('sendMessage({ preventDefault() {} })');
   const mp = ctx.sentMultipart[0];
@@ -716,6 +733,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     mpID === firstPendingID && mpText === 'Keep my draft' && mpImgs.length === 3 &&
     mp.headers['X-Dev-Page'] === '1' && !mp.headers['Content-Type'] &&
     els['msg-input'].value === '' && strip.children.length === 0 && strip.hidden === true);
+
+  // Should-fix 3 (review-441): overlapping async attachment calls MUST serialize (never exceed 4) and keep Send disabled until done!
+  const origDecode = ctx.createImageBitmap;
+  ctx.createImageBitmap = file => new Promise(resolve => setTimeout(() => resolve({ width: file.width || 800, height: file.height || 600, close() {} }), 25));
+  await run('handleAttachFiles([{ name: "q1.png", type: "image/png", size: 1000 }, { name: "q2.png", type: "image/png", size: 1000 }, { name: "q3.png", type: "image/png", size: 1000 }])');
+  const pA = run('handleAttachFiles([{ name: "q4.png", type: "image/png", size: 1000 }])');
+  const pB = run('handleAttachFiles([{ name: "q5.png", type: "image/png", size: 1000 }])');
+  const disabledDuringAttach = els['send-btn'].disabled === true && els['attach-btn'].disabled === true;
+  await Promise.all([pA, pB]);
+  ctx.createImageBitmap = origDecode;
+  check('overlapping attach operations serialize to max 4, show error banner, and disable send while preparing',
+    disabledDuringAttach && strip.children.length === 4 && els['attach-count'].textContent === '4/4' &&
+    !banner.hidden && /At most 4/.test(bannerText.textContent) && els['send-btn'].disabled === false);
+  run('ui.attachments = []; renderAttachments(); renderComposerState();');
 
   // 7. Image-only send (no text!) works via Enter on desktop
   ctx.sentMultipart = [];
