@@ -49,6 +49,10 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 			if err != nil {
 				return err
 			}
+			socket, err := inbox.Socket(c)
+			if err != nil {
+				return err
+			}
 			now := time.Now().Unix()
 			var marks []inbox.Asking
 			for k := 0; k < len(args); k += 2 {
@@ -57,7 +61,7 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 				if err != nil {
 					return fmt.Errorf("item number %q: %w", args[k+1], err)
 				}
-				if todo.BotOn(name) {
+				if todo.BotOn(name, socket) {
 					return fmt.Errorf("%s #%d isn't asked here: %w", name, id, todo.ErrBotAsk)
 				}
 				it, err := showItem(c, cmd.ErrOrStderr(), name, id, questions[k/2])

@@ -378,7 +378,7 @@ func (s Store) checkTakeOverBot() error {
 			if readErr != nil {
 				return readErr
 			}
-			if f.OpenBot != nil && f.OpenBot.Enabled {
+			if f.botEnrolled() {
 				return err
 			}
 		}
@@ -437,6 +437,7 @@ func (s Store) takeOver(from Store, now time.Time) (Taken, error) {
 			src.Items[i].On = ""
 		}
 	}
+	from.stampRecordedItems(src.Items)
 	// What it moves, as its boards show it now; a move moves the file itself as stored
 	shown := src
 	shown.Items, shown.Notes = slices.Clone(src.Items), slices.Clone(src.Notes)
@@ -516,6 +517,12 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 		return err
 	}
 	moved := src
+	moved.Items = slices.Clone(src.Items)
+	for i := range moved.Items {
+		if moved.Items[i].Done == 0 {
+			moved.Items[i].OpenBot = nil
+		}
+	}
 	moved.Boss, moved.Updated = s.boss, now.Unix()
 	moved.takenStamp = takenStamp{TakenFrom: from.key(), TakenAt: now.Unix()}
 	moved.Ticked = slices.Concat(dst.Ticked, src.Ticked)
@@ -534,6 +541,7 @@ func (s Store) copyDone(from Store, items []Item, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	from.stampRecordedItems(theirs)
 	return s.keepDone(slices.Concat(items, theirs), now)
 }
 
@@ -583,6 +591,9 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	for _, it := range src.Items {
 		old := it.ID
 		it.ID, it.PartOf, it.For = ids[it.ID], ids[it.PartOf], ids[it.For]
+		if it.Done == 0 {
+			it.OpenBot = nil
+		}
 		dst.Items = append(dst.Items, it)
 		t.Items = append(t.Items, TakenItem{old, it})
 	}
