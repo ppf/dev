@@ -133,6 +133,8 @@ func TestDoneBotRefusals(t *testing.T) {
 	pr.PRState = PROpen
 	stale := shownOf(t, s, plain, now)
 	stale.Added--
+	linked := shownOf(t, s, plain, now)
+	linked.Link = "https://github.com/ppf/dev/pull/1"
 	for _, tc := range []struct {
 		name string
 		sh   Shown
@@ -145,6 +147,7 @@ func TestDoneBotRefusals(t *testing.T) {
 		{"started", shownOf(t, s, started, now), "Started it", "started for boss-dev"},
 		{"PR open", pr, "Plain", "its PR is open"},
 		{"changed while read", stale, "Plain", "changed while it was read"},
+		{"link changed while read", linked, "Plain", "changed while it was read"},
 	} {
 		err := s.DoneBot(tc.sh, tc.text, by, "no longer needed", now)
 		if !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), tc.want) {

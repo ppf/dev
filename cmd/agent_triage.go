@@ -45,7 +45,7 @@ func newAgentTriageListCmd() *cobra.Command {
 			if err := inTriagePane(); err != nil {
 				return err
 			}
-			s, _, err := triageStore()
+			s, _, err := triageStore(triageTmux())
 			if err != nil {
 				return err
 			}
@@ -82,7 +82,7 @@ func newAgentTriageShowCmd() *cobra.Command {
 			if err := inTriagePane(); err != nil {
 				return err
 			}
-			s, _, err := triageStore()
+			s, _, err := triageStore(triageTmux())
 			if err != nil {
 				return err
 			}
@@ -145,7 +145,7 @@ answered then, and the bot reads the verdicts with dev bot triage get. The same 
 			if err != nil {
 				return err
 			}
-			s, _, err := triageStore()
+			s, _, err := triageStore(triageTmux())
 			if err != nil {
 				return err
 			}

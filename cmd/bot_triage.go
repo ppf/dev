@@ -55,9 +55,10 @@ func readInput(cmd *cobra.Command, path string) ([]byte, error) {
 	return data, err
 }
 
-// triageStore is the batches of this tmux server, as a bot and the manager both name it.
-func triageStore() (triage.Store, string, error) {
-	socket, err := tmuxEnvSocket()
+// triageStore is the batches of c's tmux server, by the socket path it reports as the manager's hooks read it; with
+// no server running, the one TMUX names, else tmux's default.
+func triageStore(c *tmux.Client) (triage.Store, string, error) {
+	socket, err := tmuxSocket(c)
 	if err != nil {
 		return triage.Store{}, "", err
 	}
@@ -113,7 +114,7 @@ pending: at the manager's next start, failed) and committed. --by must be in pro
 }
 
 func runBotTriageSend(cmd *cobra.Command, c *tmux.Client, by, requestID string, cards []triage.Card) error {
-	s, socket, err := triageStore()
+	s, socket, err := triageStore(c)
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
@@ -196,7 +197,7 @@ func newBotTriageGetCmd() *cobra.Command {
 			if _, err := botDoneAgent(cmd, rawBy); err != nil {
 				return err
 			}
-			s, _, err := triageStore()
+			s, _, err := triageStore(todoTmux())
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
@@ -232,7 +233,7 @@ func newBotTriageListCmd() *cobra.Command {
 			if _, err := botDoneAgent(cmd, rawBy); err != nil {
 				return err
 			}
-			s, _, err := triageStore()
+			s, _, err := triageStore(todoTmux())
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}

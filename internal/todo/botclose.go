@@ -48,7 +48,7 @@ func BotCloseBlock(sh Shown) error {
 }
 
 // DoneBot ticks open item sh.ID as closed by bot by, reason its result, only while it still reads text and is as sh
-// was read (added, on, session, doing, start) and BotCloseBlock passes; refused (Refused) otherwise. It tells no boss.
+// was read (added, on, link, session, doing, start) and BotCloseBlock passes; refused (Refused) otherwise. It tells no boss.
 func (s Store) DoneBot(sh Shown, text string, by Origin, reason string, now time.Time) error {
 	id := sh.ID
 	return s.update(now, refusing(func(f *file) error {
@@ -60,7 +60,7 @@ func (s Store) DoneBot(sh Shown, text string, by Origin, reason string, now time
 		switch {
 		case p.Text != text:
 			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, text)
-		case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session) ||
+		case p.Added != sh.Added || p.On != sh.On || p.Link != sh.Link || !sameSession(p.Session, sh.Session) ||
 			(p.Doing != nil) != (sh.Doing != nil) || (p.Started != nil) != (sh.Started != nil) || len(p.Options) != len(sh.Options):
 			return fmt.Errorf("item %d changed while it was read: look at the list again", id)
 		}

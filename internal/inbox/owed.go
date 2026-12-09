@@ -40,13 +40,18 @@ func compactOwed(c *tmux.Client, pane string, now time.Time) (string, error) {
 // triageHead heads the manager's triage batches on a start other than a compaction's.
 const triageHead = "[dev] Batches of uncertain cards a bot handed you wait for your verdicts:"
 
-// triageOwed is triageHead and owedTriage's lines when the coordinator in pane is the manager (manager); "" for none.
+// triageOwed is triageHead and owedTriage's lines when pane is in the manager's session (manager); "" for none. By
+// session name, not Coordinator: a fresh start's first SessionStart comes before dev registers the pane.
 func triageOwed(c *tmux.Client, pane string) (owed string, manager bool, err error) {
-	b, ok, err := Coordinator(c, pane)
-	if !ok || err != nil || b.Name != Manager {
+	name, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
+	if err != nil || strings.TrimSpace(name) != Manager {
 		return "", false, err
 	}
-	lines, err := owedTriage(b.Box.socket)
+	socket, err := c.Run("display-message", "-p", "-t", pane, "#{socket_path}")
+	if err != nil {
+		return "", true, err
+	}
+	lines, err := owedTriage(strings.TrimSpace(socket))
 	if lines == "" {
 		return "", true, err
 	}
