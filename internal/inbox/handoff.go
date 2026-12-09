@@ -351,6 +351,9 @@ func (s Handoffs) Sent(h Handoff) error {
 		if h.At > 0 {
 			all[i].At = h.At
 		}
+		if h.Brief != "" {
+			all[i].Brief = h.Brief
+		}
 		if h.Delivery != "" {
 			all[i].Delivery = h.Delivery
 		}

@@ -587,6 +587,9 @@ func withListState(stderr io.Writer, g *handOn, text string, check func(string) 
 	}
 	block, err = g.listBlock(stderr, time.Now())
 	if err != nil || block == "" {
+		if err == nil && g != nil {
+			g.h.Brief = strings.TrimSpace(text)
+		}
 		return text, "", err
 	}
 	full = text + "\n\n" + block
@@ -594,6 +597,9 @@ func withListState(stderr io.Writer, g *handOn, text string, check func(string) 
 		if err := check(full); err != nil {
 			return "", "", fmt.Errorf("--kind work: the brief with dev's list block (%d characters) appended: %w", len([]rune(block)), err)
 		}
+	}
+	if g != nil {
+		g.h.Brief = strings.TrimSpace(full)
 	}
 	return full, block, nil
 }

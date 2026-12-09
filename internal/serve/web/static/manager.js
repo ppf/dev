@@ -933,7 +933,7 @@ function renderDecisionDetails(item) {
   if (item.brief) {
     fields.push(el('div', { class: 'decision-detail-block' },
       el('div', { class: 'decision-detail-label' }, 'Pełny brief'),
-      el('pre', { class: 'decision-brief' }, item.brief)
+      el('pre', { class: 'decision-brief', 'data-decision-scroll': 'brief' }, item.brief)
     ));
   } else {
     fields.push(el('div', { class: 'decision-detail-block' },
@@ -1242,9 +1242,39 @@ function renderDecisionsInbox() {
 
   setDecisionsBanner(ui.decisionsError);
 
+  const findDecisionBriefEl = node => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.getAttribute?.('data-decision-scroll') === 'brief') return node;
+    for (const child of (node.children || [])) {
+      const found = findDecisionBriefEl(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  const briefScroll = new Map();
+  for (const existingRow of (list.children || [])) {
+    const key = existingRow?.getAttribute?.('data-decision-key');
+    if (!key) continue;
+    const briefEl = findDecisionBriefEl(existingRow);
+    if (briefEl && typeof briefEl.scrollTop === 'number' && briefEl.scrollTop > 0) {
+      briefScroll.set(key, briefEl.scrollTop);
+    }
+  }
+
   const visible = isAll ? items : defaultItems.slice(0, DEFAULT_DECISIONS_LIMIT);
   const rows = visible.map(renderDecisionHandoffRow);
   list.replaceChildren(...rows);
+
+  if (briefScroll.size > 0) {
+    for (const row of rows) {
+      const key = row?.getAttribute?.('data-decision-key');
+      if (!key || !briefScroll.has(key)) continue;
+      const briefEl = findDecisionBriefEl(row);
+      if (briefEl) {
+        briefEl.scrollTop = briefScroll.get(key);
+      }
+    }
+  }
 
   if (focusKey && focusAction) {
     const findActionBtn = node => {

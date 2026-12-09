@@ -539,7 +539,16 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('completed non-stoppable H44 shows Zgadzam się and Nie zgadzam się but NO Zatrzymaj button',
     !!findBtn(inboxList.children[1], 'Zgadzam się') && !!findBtn(inboxList.children[1], 'Nie zgadzam się') && !findBtn(inboxList.children[1], 'Zatrzymaj') && textOf(inboxList.children[1]).includes('Zakończone'));
 
-  // Clicking "Szczegóły" expands full context and stays expanded across SSE refreshes.
+  const findBriefEl = node => {
+    if (!node || typeof node !== 'object') return null;
+    if (node.getAttribute?.('data-decision-scroll') === 'brief') return node;
+    for (const child of (node.children || [])) {
+      const found = findBriefEl(child);
+      if (found) return found;
+    }
+    return null;
+  };
+  // Clicking "Szczegóły" expands full context and stays expanded (with scroll position) across SSE refreshes.
   findBtn(inboxList.children[0], 'Szczegóły')?.on.click();
   check('expanding H45 shows full brief, why, go, kind, delivery, and switches button to Ukryj szczegóły',
     textOf(inboxList.children[0]).includes('Full brief body line 2') &&
@@ -549,12 +558,22 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     textOf(inboxList.children[0]).includes('prompt (bezpośrednio)') &&
     !!findBtn(inboxList.children[0], 'Ukryj szczegóły') &&
     findBtn(inboxList.children[0], 'Ukryj szczegóły').getAttribute('aria-expanded') === 'true');
+  const h45BriefBefore = findBriefEl(inboxList.children[0]);
+  check('expanded H45 exposes scrollable brief element', !!h45BriefBefore);
+  if (h45BriefBefore) h45BriefBefore.scrollTop = 500;
   await run('refreshAll(false)');
-  check('SSE/background refresh preserves expanded Szczegóły state on H45',
-    textOf(inboxList.children[0]).includes('Full brief body line 2') && !!findBtn(inboxList.children[0], 'Ukryj szczegóły'));
+  const h45BriefAfter = findBriefEl(inboxList.children[0]);
+  check('SSE/background refresh preserves expanded Szczegóły state and brief scrollTop on H45',
+    textOf(inboxList.children[0]).includes('Full brief body line 2') &&
+    !!findBtn(inboxList.children[0], 'Ukryj szczegóły') &&
+    h45BriefAfter?.scrollTop === 500);
   findBtn(inboxList.children[0], 'Ukryj szczegóły')?.on.click();
   check('clicking Ukryj szczegóły collapses H45 again',
     !textOf(inboxList.children[0]).includes('Full brief body line 2') && !!findBtn(inboxList.children[0], 'Szczegóły'));
+  findBtn(inboxList.children[0], 'Szczegóły')?.on.click();
+  check('re-expanding H45 after collapsing resets brief scrollTop to 0',
+    findBriefEl(inboxList.children[0])?.scrollTop === 0);
+  findBtn(inboxList.children[0], 'Ukryj szczegóły')?.on.click();
 
   // Legacy card without brief expands gracefully with fallback note.
   findBtn(inboxList.children[3], 'Szczegóły')?.on.click();

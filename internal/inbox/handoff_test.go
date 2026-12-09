@@ -275,3 +275,49 @@ func TestHandoffBriefPersistenceAndLegacy(t *testing.T) {
 		t.Errorf("recent[1] = %+v, want legacy H1 with empty brief", recent[1])
 	}
 }
+
+func TestHandoffsSentUpdatesBriefPreservingSum(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := OpenHandoffs("/tmp/tmux-501/sent-brief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseBrief := "Ship fix for PR #449"
+	baseSum := TextSum(baseBrief)
+	reserved, err := s.ReserveNoCard(Handoff{
+		Kind:   TypedGo,
+		At:     1700000300,
+		Boss:   "boss-dev",
+		Line:   FirstLine(baseBrief),
+		Brief:  baseBrief,
+		Go:     "ship it",
+		Source: SourceTyped,
+		Sum:    baseSum,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assembled := baseBrief + "\n\n--- dev: boss-dev's list at 10:00:\nOpen asks: #1 Review PR\nIn progress: #2 Fix tests"
+	reserved.Brief = assembled
+	reserved.Delivery = "prompt"
+	if err := s.Sent(reserved); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := s.RecentNoCard(5)
+	if err != nil || len(recent) != 1 {
+		t.Fatalf("RecentNoCard(5) = %+v, %v; want 1 record", recent, err)
+	}
+	got := recent[0]
+	if got.ID != reserved.ID {
+		t.Fatalf("got.ID = %q, want %q", got.ID, reserved.ID)
+	}
+	if got.Pending {
+		t.Fatalf("got.Pending = true, want false")
+	}
+	if got.Brief != assembled {
+		t.Fatalf("got.Brief = %q, want %q", got.Brief, assembled)
+	}
+	if got.Sum != baseSum {
+		t.Fatalf("got.Sum = %q, want %q (resend hash must stay based on original brief)", got.Sum, baseSum)
+	}
+}
