@@ -28,3 +28,16 @@ func TestStreamVersionClear(t *testing.T) {
 		seen[got] = i
 	}
 }
+
+func TestStreamVersionWithHandoffsStoppableAndRating(t *testing.T) {
+	base := "base-v1"
+	vLive := StreamVersionWithHandoffs(base, []ManagerHandoff{{ID: "H1", Stoppable: true}}, nil)
+	vDone := StreamVersionWithHandoffs(base, []ManagerHandoff{{ID: "H1", Stoppable: false}}, nil)
+	vRated := StreamVersionWithHandoffs(base, []ManagerHandoff{{ID: "H1", Stoppable: false, Rating: &ManagerHandoffRating{Verdict: "agree", Actor: "user", Via: "page", At: 1700000000}}}, nil)
+	if vLive == vDone {
+		t.Errorf("StreamVersionWithHandoffs did not change when Stoppable flipped (%q)", vLive)
+	}
+	if vDone == vRated {
+		t.Errorf("StreamVersionWithHandoffs did not change when Rating was added (%q)", vDone)
+	}
+}

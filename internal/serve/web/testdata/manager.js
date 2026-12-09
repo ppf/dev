@@ -53,16 +53,24 @@ const ctx = {
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
-  recentHandoffs: [], handOnPolicy: null, stopPosts: [], policyPosts: [],
+  recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
-  matchMedia: q => ({ matches: q === '(pointer: coarse)' ? ctx.coarse : false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
+  matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
     if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: ctx.recentHandoffs, hand_on_policy: ctx.handOnPolicy });
     if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
       ctx.stopPosts.push(body.id);
-      ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, false_start: true } : h);
+      ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, false_start: true, cancel_state: 'confirmed', stoppable: false } : h);
       return res(200, { ok: true, id: body.id, message: `Zatrzymano #${body.id}.` });
+    }
+    if (p === '/v1/manager/handoffs/rate' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.ratePosts.push(body);
+      if (ctx.rateStatus && ctx.rateStatus !== 200) return res(ctx.rateStatus, { error: 'rate failed' });
+      const rating = { verdict: body.verdict, actor: 'user', via: 'page', at: 1700000999 };
+      ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, rating } : h);
+      return res(200, { ok: true, id: body.id, rating, message: `Oceniono #${body.id} jako „Dobrze”.` });
     }
     if (p === '/v1/manager/handoffs/policy' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
@@ -472,48 +480,119 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('ui.paired = true; ui.board = null; renderInbox()');
   check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
-  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'handoffs-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'decisions-inbox', 'decisions-inbox-chip']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  check('main chat no longer contains handoffs-bar', !html.includes('id="handoffs-bar"'));
   check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
 
-  // Recent no-card handoffs bar: "Zatrzymaj" button and manual/auto-fallback card-policy toggle.
-  ctx.recentHandoffs = [{ id: 'H42', boss: 'boss-dev', line: 'zrównoleglenie prac', source: 'page', at: 1700000000, false_start: false }];
+  // Unified left-side Decisions inbox (#676 Etap 1 + #777 fixes):
+  // liveness/stoppable filtering, positive "Dobrze" rating with immediate removal from default view,
+  // expand-all ("Wszystkie") view, pre-v0.126.0 ID-less safety (no bare '#', never stoppable), and mobile drawer trigger.
+  const inbox = els['decisions-inbox'];
+  const inboxList = els['decisions-inbox-list'];
+  const inboxPolicy = els['decisions-policy'];
+  const showAllBtn = els['decisions-show-all'];
+  const fUnrated = els['decisions-filter-unrated'];
+  const fAll = els['decisions-filter-all'];
+  const inboxChip = els['decisions-inbox-chip'];
+  const inboxBanner = els['decisions-inbox-banner'];
+  const findBtn = (n, label) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).map(c => findBtn(c, label)).find(Boolean);
+  const hasTagExact = (n, text) => {
+    if (!n || typeof n !== 'object') return false;
+    if (n.tag === 'span' && String(n.className || '').includes('tag') && textOf(n).trim() === text) return true;
+    return (n.children || []).some(c => hasTagExact(c, text));
+  };
+
+  ctx.recentHandoffs = [
+    { id: 'H45', boss: 'boss-dev', line: 'live stoppable task', source: 'page', at: 1700000500, stoppable: true, false_start: false },
+    { id: 'H44', boss: 'boss-dev', line: 'completed task awaiting rating', source: 'typed', at: 1700000400, stoppable: false, false_start: false },
+    { id: 'H43', boss: 'boss-dev', line: 'third unrated', source: 'page', at: 1700000300, stoppable: false, false_start: false },
+    { id: 'H42', boss: 'boss-dev', line: 'fourth unrated', source: 'page', at: 1700000200, stoppable: false, false_start: false },
+    { id: 'H41', boss: 'boss-dev', line: 'fifth unrated beyond default cap', source: 'page', at: 1700000100, stoppable: false, false_start: false },
+    { id: '', boss: 'boss-dev', line: 'pre-v0.126 legacy entry without id', source: 'typed', at: 1700000050, stoppable: false, false_start: false },
+  ];
   ctx.handOnPolicy = { require_cards: false };
   await run('refreshAll(false)');
-  const bar = els['handoffs-bar'];
-  const findBtn = (n, label) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).map(c => findBtn(c, label)).find(Boolean);
-  check('handoffs bar shows recent no-card handoff with #H42 and via page', bar.hidden === false && textOf(bar).includes('#H42') && textOf(bar).includes('via page'));
-  const stopBtn = findBtn(bar, 'Zatrzymaj');
-  check('handoffs bar has Zatrzymaj button', !!stopBtn);
-  stopBtn?.on.click();
+
+  check('decisions inbox visible on left when paired with handoffs', inbox.hidden === false && inboxChip.hidden === false && inboxChip.textContent === '5 do oceny');
+  check('default view caps to 4 latest unrated/active items and hides 5th + ID-less legacy', inboxList.children.length === 4 && textOf(inboxList).includes('#H45') && textOf(inboxList).includes('#H42') && !textOf(inboxList).includes('#H41') && !textOf(inboxList).includes('legacy entry'));
+  check('show-all toggle button offers all 6 items', showAllBtn.hidden === false && showAllBtn.textContent === 'Wszystkie (6)');
+  check('live/stoppable H45 shows both Dobrze and Zatrzymaj buttons', !!findBtn(inboxList.children[0], 'Dobrze') && !!findBtn(inboxList.children[0], 'Zatrzymaj'));
+  check('completed non-stoppable H44 shows Dobrze but NO Zatrzymaj button', !!findBtn(inboxList.children[1], 'Dobrze') && !findBtn(inboxList.children[1], 'Zatrzymaj') && textOf(inboxList.children[1]).includes('Zakończone'));
+
+  // Clicking "Dobrze" on H44 persists positive rating and immediately removes H44 from default view (promoting H41 into the 4th slot).
+  const goodBtnH44 = findBtn(inboxList.children[1], 'Dobrze');
+  goodBtnH44?.on.click();
   await settle();
-  check('clicking Zatrzymaj posts stop and marks stopped', ctx.stopPosts.join(',') === 'H42' && textOf(bar).includes('Zatrzymano') && els['send-status'].textContent.includes('#H42'));
-  const reqBtn = findBtn(bar, 'Wymagaj kart');
-  check('handoffs bar has Wymagaj kart toggle', !!reqBtn);
+  check('clicking Dobrze posts verdict=agree for H44', ctx.ratePosts.length === 1 && ctx.ratePosts[0].id === 'H44' && ctx.ratePosts[0].verdict === 'agree');
+  check('rated H44 immediately removed from default view and H41 promoted', !textOf(inboxList).includes('#H44') && textOf(inboxList).includes('#H41') && inboxChip.textContent === '4 do oceny');
+
+  // Failed rating keeps entry in default view and shows error banner.
+  ctx.rateStatus = 500;
+  findBtn(inboxList.children[1], 'Dobrze')?.on.click();
+  await settle();
+  check('failed rating keeps H43 in default view and displays error', textOf(inboxList).includes('#H43') && inboxBanner.hidden === false && inboxBanner.textContent.includes('rate failed'));
+  ctx.rateStatus = 200;
+
+  // Clicking Zatrzymaj on live H45 posts stop and moves H45 out of default view once confirmed.
+  findBtn(inboxList.children[0], 'Zatrzymaj')?.on.click();
+  await settle();
+  check('clicking Zatrzymaj posts stop for H45 and removes confirmed stop from default view', ctx.stopPosts.join(',') === 'H45' && !textOf(inboxList).includes('#H45') && els['send-status'].textContent.includes('#H45'));
+
+  // Expand to "Wszystkie": shows all 6 items including rated H44 (with Dobrze badge), stopped H45, and ID-less legacy (no bare '#', no Zatrzymaj, no Dobrze).
+  showAllBtn.on.click();
+  check('expand-all shows all 6 items and hides show-all button', inboxList.children.length === 6 && showAllBtn.hidden === true && fAll.attrs['aria-selected'] === 'true');
+  const rowH44All = inboxList.children.find(r => textOf(r).includes('#H44'));
+  check('rated H44 stays visible under Wszystkie with Dobrze badge and no Dobrze button', !!rowH44All && hasTagExact(rowH44All, 'Dobrze') && !findBtn(rowH44All, 'Dobrze'));
+  const rowH45All = inboxList.children.find(r => textOf(r).includes('#H45'));
+  check('stopped H45 visible under Wszystkie with Zatrzymano badge and no Zatrzymaj button', !!rowH45All && hasTagExact(rowH45All, 'Zatrzymano') && !findBtn(rowH45All, 'Zatrzymaj'));
+  const rowLegacy = inboxList.children.find(r => textOf(r).includes('pre-v0.126 legacy'));
+  check('pre-v0.126 ID-less entry never renders bare # and never gets Zatrzymaj or Dobrze',
+    !!rowLegacy && !hasTagExact(rowLegacy, '#') && !textOf(rowLegacy).includes('# ') && !findBtn(rowLegacy, 'Zatrzymaj') && !findBtn(rowLegacy, 'Dobrze') && hasTagExact(rowLegacy, 'Archiwalne'));
+
+  // Policy toggle inside Decisions inbox.
+  const reqBtn = findBtn(inboxPolicy, 'Wymagaj kart');
+  check('decisions policy bar has Wymagaj kart toggle', !!reqBtn);
   reqBtn?.on.click();
   await settle();
-  check('clicking Wymagaj kart enables require_cards and switches button label', ctx.policyPosts.join(',') === 'true' && textOf(bar).includes('Karty hand-on wymagane') && !!findBtn(bar, 'Włącz tryb selektywny'));
-  // Finding #5: incomplete ('requested') and 'unverified' false starts MUST NOT display "Zatrzymano" and MUST keep a retry button!
+  check('clicking Wymagaj kart enables require_cards and switches label', ctx.policyPosts.join(',') === 'true' && textOf(inboxPolicy).includes('Karty hand-on wymagane') && !!findBtn(inboxPolicy, 'Włącz tryb selektywny'));
+
+  // Retryable CancelRequested stays in default view with Ponów zatrzymanie; unverified/confirmed/inactive do NOT get active stop buttons.
+  fUnrated.on.click();
   ctx.recentHandoffs = [
-    { id: 'H10', boss: 'boss-dev', line: 'pending cancel', source: 'page', at: 1700000100, false_start: true, cancel_state: 'requested' },
-    { id: 'H11', boss: 'boss-dev', line: 'unverified cancel', source: 'typed', at: 1700000110, false_start: true, cancel_state: 'unverified' },
-    { id: 'H12', boss: 'boss-dev', line: 'confirmed cancel', source: 'page', at: 1700000120, false_start: true, cancel_state: 'confirmed' },
+    { id: 'H10', boss: 'boss-dev', line: 'pending cancel', source: 'page', at: 1700000100, stoppable: true, false_start: true, cancel_state: 'requested' },
+    { id: 'H11', boss: 'boss-dev', line: 'unverified cancel', source: 'typed', at: 1700000110, stoppable: false, false_start: true, cancel_state: 'unverified' },
+    { id: 'H12', boss: 'boss-dev', line: 'confirmed cancel', source: 'page', at: 1700000120, stoppable: false, false_start: true, cancel_state: 'confirmed' },
   ];
   await run('refreshAll(false)');
-  const hRows = (bar.children || []).filter(c => String(c.attrs?.class || c.className || '').includes('handoff-row'));
-  check('requested cancel keeps retry button and avoids complete label',
-    hRows[0] && textOf(hRows[0]).includes('Przerwanie nieukończone') && !textOf(hRows[0]).includes('Zatrzymano') && !!findBtn(hRows[0], 'Ponów zatrzymanie'));
-  check('unverified cancel keeps retry button and avoids complete label',
-    hRows[1] && textOf(hRows[1]).includes('Niezweryfikowane') && !textOf(hRows[1]).includes('Zatrzymano') && !!findBtn(hRows[1], 'Ponów zatrzymanie'));
-  check('confirmed cancel shows Zatrzymano without retry button',
-    hRows[2] && textOf(hRows[2]).includes('Zatrzymano') && !findBtn(hRows[2], 'Ponów zatrzymanie'));
+  check('default view keeps only retryable CancelRequested (H10) with Ponów zatrzymanie',
+    inboxList.children.length === 1 && textOf(inboxList.children[0]).includes('Przerwanie nieukończone') && !textOf(inboxList.children[0]).includes('Zatrzymano') && !!findBtn(inboxList.children[0], 'Ponów zatrzymanie'));
+  fAll.on.click();
+  check('unverified cancel under Wszystkie shows Niezweryfikowane without active stop button',
+    inboxList.children[1] && textOf(inboxList.children[1]).includes('Niezweryfikowane') && !findBtn(inboxList.children[1], 'Zatrzymaj') && !findBtn(inboxList.children[1], 'Ponów zatrzymanie'));
+  check('confirmed cancel under Wszystkie shows Zatrzymano without active stop button',
+    inboxList.children[2] && textOf(inboxList.children[2]).includes('Zatrzymano') && !findBtn(inboxList.children[2], 'Zatrzymaj') && !findBtn(inboxList.children[2], 'Ponów zatrzymanie'));
+  fUnrated.on.click();
+
+  // Narrow-screen chip opens collapsible drawer; desktop chip un-collapses sidebar.
+  const shellEl = ctx.document.getElementById('shell');
+  const scrimEl = ctx.document.getElementById('scrim');
+  ctx.narrowMatch = true;
+  shellEl.classList.remove('mobile-open');
+  scrimEl.hidden = true;
+  inboxChip.on.click();
+  check('narrow screen decisions chip opens mobile drawer and shows scrim', shellEl.classList.contains('mobile-open') && scrimEl.hidden === false);
+  ctx.narrowMatch = false;
+  shellEl.classList.add('collapsed');
+  inboxChip.on.click();
+  check('desktop decisions chip un-collapses left panel', !shellEl.classList.contains('collapsed'));
 
   ctx.recentHandoffs = [];
   ctx.handOnPolicy = { require_cards: false };
   await run('refreshAll(false)');
-  check('handoffs bar stays visible up front when paired and policy present so user can toggle Wymagaj kart', bar.hidden === false && !!findBtn(bar, 'Wymagaj kart'));
+  check('decisions inbox stays visible when paired and policy present so user can toggle Wymagaj kart', inbox.hidden === false && !!findBtn(inboxPolicy, 'Wymagaj kart'));
   ctx.handOnPolicy = null;
   await run('refreshAll(false)');
-  check('handoffs bar hides when no recent handoffs and no policy', bar.hidden === true);
+  check('decisions inbox hides when no handoffs and no policy', inbox.hidden === true && inboxChip.hidden === true);
 
   // Composer Enter / Shift+Enter / IME / coarse-pointer behavior
   const fireKey = async (opts) => {
@@ -606,40 +685,15 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('loading older history with no overlap (200+ new messages) sets unread dot', sbBtn.hidden === false && sbDot.hidden === false);
 
-  // Fix #3 (review-436-fixes3): live handoff panel growth reconciles scroll position and scroll-bottom arrow!
-  let baseH = 1000;
-  let clampedTop = 600;
-  Object.defineProperty(lane, 'scrollHeight', {
-    configurable: true,
-    get() { return baseH + (bar.hidden ? 0 : (bar.children || []).length * 48); },
-  });
-  Object.defineProperty(lane, 'scrollTop', {
-    configurable: true,
-    get() { return clampedTop; },
-    set(v) { clampedTop = Math.max(0, Math.min(v, Math.max(0, lane.scrollHeight - lane.clientHeight))); },
-  });
+  // Adding handoffs to the left Decisions inbox does NOT alter main chat scroll position.
+  lane.scrollHeight = 1000;
   lane.clientHeight = 400;
-  lane.scrollTop = lane.scrollHeight;
-  lane.on.scroll();
-  check('at bottom before handoff bar grows: arrow hidden', sbBtn.hidden === true);
-  ctx.handOnPolicy = { require_cards: false };
-  ctx.recentHandoffs = [{ id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false }];
-  await run('refreshAll(false)');
-  check('handoff row added while at bottom keeps reader at bottom with arrow hidden', lane.scrollTop === lane.scrollHeight - lane.clientHeight && sbBtn.hidden === true);
-  // When reader is scrolled up above the bottom and a new handoff row grows the lane, arrow stays visible (not hidden).
   lane.scrollTop = 200;
   lane.on.scroll();
-  ctx.recentHandoffs = [
-    { id: 'H51', boss: 'boss-dev', line: 'second row', source: 'page', at: 1700000210, false_start: false },
-    { id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false },
-  ];
+  ctx.handOnPolicy = { require_cards: false };
+  ctx.recentHandoffs = [{ id: 'H50', boss: 'boss-dev', line: 'left panel only', source: 'page', at: 1700000200, stoppable: true, false_start: false }];
   await run('refreshAll(false)');
-  check('handoff row added while scrolled up preserves scroll position and shows arrow', lane.scrollTop === 200 && sbBtn.hidden === false);
-  // Even if scrollHeight grew without a scroll event leaving reader above bottom, renderHandoffs reconciles arrow visible.
-  sbBtn.hidden = true;
-  baseH = 1200;
-  run('renderHandoffs()');
-  check('renderHandoffs reconciles stale hidden arrow when reader is above bottom', sbBtn.hidden === false);
+  check('adding handoff to left Decisions inbox preserves main chat scrollTop', lane.scrollTop === 200 && sbBtn.hidden === false);
 
   // Pictures in /manager composer (#651): paste, drag-drop, attach picker, canvas previews, resize (>2576px),
   // errors preserving text+thumbnails, send with/without text, retry client_msg_id reuse, and [image] history badges.

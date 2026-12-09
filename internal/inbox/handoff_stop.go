@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
@@ -52,6 +54,15 @@ var ErrStopConflict = errors.New("stop request_id already used for a different h
 // ErrStopDelivery is wrapped around live cancellation, worker-lookup, or final-state persistence failures when
 // CancelState remains "requested" so callers can surface the error and retry safely.
 var ErrStopDelivery = errors.New("handoff stop recorded as false_start, but cancellation did not finish")
+
+// ErrRatingUserOnly is returned when a non-user caller attempts to rate a manager handoff decision.
+var ErrRatingUserOnly = errors.New("only the user can rate decisions")
+
+// ErrRatingInvalid is returned when a handoff rating request has an invalid id, verdict, or why_not field.
+var ErrRatingInvalid = errors.New("invalid handoff rating")
+
+// ErrHandoffNotFound is returned when the requested delivered no-card handoff ID does not exist.
+var ErrHandoffNotFound = errors.New("handoff not found")
 
 // Test seams for live tmux cancellation.
 var (
@@ -532,7 +543,7 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 
 	if idx < 0 {
 		for i := len(all) - 1; i >= 0; i-- {
-			if !all[i].IsNoCardWork() || all[i].Pending {
+			if !all[i].IsNoCardWork() || all[i].Pending || NormalizeHandoffID(all[i].ID) == "" {
 				continue
 			}
 			if wantID != "" {
@@ -627,6 +638,252 @@ func (s Handoffs) setCancelState(id, state string) (Handoff, error) {
 		}
 	}
 	return Handoff{}, fmt.Errorf("handoff #%s not found while recording cancel state %s", id, state)
+}
+
+// RateNoCard records the user's explicit rating ("agree" or "disagree") on a delivered no-card handoff.
+// Matches R2 (#705) semantics: user-only, appends to Ratings while setting Rating to the latest entry,
+// idempotent on identical repeat, and never stops or alters live work or card policy.
+func (s Handoffs) RateNoCard(id, verdict, whyNot, actor, via, device string, now time.Time) (Handoff, error) {
+	actor = strings.TrimSpace(actor)
+	via = strings.TrimSpace(via)
+	if actor != "user" || (via == "cli" && agent.InAgent()) {
+		return Handoff{}, ErrRatingUserOnly
+	}
+	if via == "" {
+		return Handoff{}, fmt.Errorf("%w: via is required", ErrRatingInvalid)
+	}
+	wantID := NormalizeHandoffID(id)
+	if wantID == "" {
+		return Handoff{}, fmt.Errorf("%w: invalid handoff id %q (expected H<n>)", ErrRatingInvalid, id)
+	}
+	verdict = strings.ToLower(strings.TrimSpace(verdict))
+	if verdict != RatingAgree && verdict != RatingDisagree {
+		return Handoff{}, fmt.Errorf("%w: verdict %q (want %q or %q)", ErrRatingInvalid, verdict, RatingAgree, RatingDisagree)
+	}
+	whyNot = strings.TrimSpace(whyNot)
+	if verdict == RatingAgree && whyNot != "" {
+		return Handoff{}, fmt.Errorf("%w: why_not is only allowed with %q", ErrRatingInvalid, RatingDisagree)
+	}
+	if n := utf8.RuneCountInString(whyNot); n > MaxRatingWhyNot {
+		return Handoff{}, fmt.Errorf("%w: why_not is %d characters, at most %d", ErrRatingInvalid, n, MaxRatingWhyNot)
+	}
+
+	hLock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = hLock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if !all[i].IsNoCardWork() || all[i].Pending || NormalizeHandoffID(all[i].ID) == "" {
+			continue
+		}
+		if !strings.EqualFold(all[i].ID, wantID) {
+			continue
+		}
+		if cur := all[i].Rating; cur != nil && cur.Verdict == verdict && cur.WhyNot == whyNot {
+			return all[i], nil
+		}
+		r := HandoffRating{
+			Verdict: verdict,
+			WhyNot:  whyNot,
+			Actor:   "user",
+			Via:     via,
+			At:      now.Unix(),
+			Device:  strings.TrimSpace(device),
+		}
+		all[i].Rating = &r
+		all[i].Ratings = append(all[i].Ratings, r)
+		if err := writeJSON(s.path, all); err != nil {
+			return Handoff{}, err
+		}
+		return all[i], nil
+	}
+	return Handoff{}, fmt.Errorf("%w: #%s", ErrHandoffNotFound, wantID)
+}
+
+// StoppableHandoffs reports which normalized handoff IDs in hs are currently stoppable from the UI:
+// either a retryable CancelRequested stop, or an unstopped handoff with a valid ID that is still live
+// (queued in its live boss session's inbox, actively executing on its boss pane with matching @dev_active_handoff
+// and exact @agent_prompts, or running on a Working child worker tagged with @dev_handoff_id).
+// Pre-v0.126.0 ID-less entries, completed turns, pre-restart sessions, and confirmed/inactive/unverified stops are false.
+func StoppableHandoffs(c *tmux.Client, socket string, hs []Handoff) map[string]bool {
+	out := make(map[string]bool, len(hs))
+	var liveCandidates []Handoff
+	for _, h := range hs {
+		id := NormalizeHandoffID(h.ID)
+		if id == "" || !h.IsNoCardWork() || h.Pending {
+			continue
+		}
+		if h.FalseStart {
+			if h.CancelState == CancelRequested {
+				out[id] = true
+			}
+			continue
+		}
+		liveCandidates = append(liveCandidates, h)
+	}
+	if len(liveCandidates) == 0 {
+		return out
+	}
+
+	// Cache current tmux session ID ("$id-$created") per boss name so pre-restart records fail closed quickly.
+	curSessions := map[string]string{}
+	getCurSession := func(boss string) string {
+		if s, ok := curSessions[boss]; ok {
+			return s
+		}
+		if c == nil || boss == "" {
+			curSessions[boss] = ""
+			return ""
+		}
+		raw, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(boss), "#{session_id}-#{session_created}")
+		if err != nil {
+			curSessions[boss] = ""
+			return ""
+		}
+		s := strings.TrimSpace(raw)
+		curSessions[boss] = s
+		return s
+	}
+
+	// Step 1: check queued inbox notes (only when session matches live boss session, or when c == nil in queue-only tests).
+	var remaining []Handoff
+	for _, h := range liveCandidates {
+		id := NormalizeHandoffID(h.ID)
+		if h.Session == "" {
+			continue
+		}
+		if c != nil {
+			if h.Boss == "" || getCurSession(h.Boss) != h.Session {
+				continue
+			}
+		}
+		if socket != "" && (h.MessageID != "" || h.Delivery == "message") {
+			if box, err := Open(socket, h.Session); err == nil {
+				key := cmp.Or(h.MessageID, id)
+				if queued, qerr := box.HasPendingNote(key); qerr == nil && queued {
+					out[id] = true
+					continue
+				}
+			}
+		}
+		if c != nil && h.Boss != "" {
+			remaining = append(remaining, h)
+		}
+	}
+	if len(remaining) == 0 {
+		return out
+	}
+
+	// Step 2: check boss pane active turn (@dev_active_handoff + exact @agent_prompts + matching BossConv)
+	// and Working child workers tagged with @dev_handoff_id, caching lookups per boss/pane/worker.
+	type bossSnap struct {
+		ok           bool
+		pane         string
+		conv         string
+		working      bool
+		prompts      int
+		promptsOK    bool
+		activeIDs    []string
+		expectedTurn int
+		activeOK     bool
+	}
+	bosses := map[string]bossSnap{}
+	getBoss := func(boss string) bossSnap {
+		if snap, ok := bosses[boss]; ok {
+			return snap
+		}
+		var snap bossSnap
+		a, err := stopResolve(c, boss)
+		if err != nil {
+			bosses[boss] = snap
+			return snap
+		}
+		st, err := stopReadStatus(c, a.Pane)
+		if err != nil {
+			bosses[boss] = snap
+			return snap
+		}
+		curPrompts, promptsOK := parseIntField(st.Prompts)
+		activeIDs, expected, activeOK := stopReadActiveHandoffs(c, a.Pane)
+		snap = bossSnap{
+			ok:           true,
+			pane:         a.Pane,
+			conv:         st.Session,
+			working:      st.Trusted() == agent.Working,
+			prompts:      curPrompts,
+			promptsOK:    promptsOK,
+			activeIDs:    activeIDs,
+			expectedTurn: expected,
+			activeOK:     activeOK,
+		}
+		bosses[boss] = snap
+		return snap
+	}
+
+	var needWorkers []Handoff
+	for _, h := range remaining {
+		id := NormalizeHandoffID(h.ID)
+		snap := getBoss(h.Boss)
+		if !snap.ok {
+			continue
+		}
+		if h.BossConv != "" && snap.conv != "" && snap.conv != h.BossConv {
+			continue
+		}
+		if snap.working && snap.activeOK && snap.promptsOK && snap.prompts == snap.expectedTurn &&
+			slices.ContainsFunc(snap.activeIDs, func(x string) bool { return strings.EqualFold(x, id) }) {
+			out[id] = true
+			continue
+		}
+		needWorkers = append(needWorkers, h)
+	}
+	if len(needWorkers) == 0 {
+		return out
+	}
+
+	agents, err := stopList(c)
+	if err != nil {
+		return out
+	}
+	kidsByPane := map[string][]control.Agent{}
+	workerIDs := map[string][]string{}
+	for _, h := range needWorkers {
+		id := NormalizeHandoffID(h.ID)
+		snap := bosses[h.Boss]
+		kids, cached := kidsByPane[snap.pane]
+		if !cached {
+			k, kerr := stopStartedBy(c, agents, snap.pane)
+			if kerr != nil {
+				kids = nil
+			} else {
+				kids = k
+			}
+			kidsByPane[snap.pane] = kids
+		}
+		for _, w := range kids {
+			if w.Pane == snap.pane || w.State != agent.Working {
+				continue
+			}
+			wids, ok := workerIDs[w.Session]
+			if !ok {
+				readIDs, werr := stopReadWorkerHandoffs(c, w.Session)
+				if werr == nil {
+					wids = readIDs
+				}
+				workerIDs[w.Session] = wids
+			}
+			if slices.ContainsFunc(wids, func(x string) bool { return strings.EqualFold(x, id) }) {
+				out[id] = true
+				break
+			}
+		}
+	}
+	return out
 }
 
 // StopHandoff stops a misunderstood no-card handoff without an external idempotency request ID.

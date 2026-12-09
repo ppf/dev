@@ -420,6 +420,65 @@ func pageManagerStopHandoffWith(c *tmux.Client, nowFn func() time.Time, id strin
 	}, nil
 }
 
+// pageManagerRateHandoff handles POST /v1/manager/handoffs/rate (UI "Dobrze" positive rating button).
+func pageManagerRateHandoff(id, verdict, whyNot string, device *openbot.Device) (serve.ManagerRateResult, error) {
+	return pageManagerRateHandoffWith(tmux.New(), time.Now, id, verdict, whyNot, device)
+}
+
+func pageManagerRateHandoffWith(c *tmux.Client, nowFn func() time.Time, id, verdict, whyNot string, device *openbot.Device) (serve.ManagerRateResult, error) {
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return serve.ManagerRateResult{}, err
+	}
+	store, err := inbox.OpenHandoffs(socket)
+	if err != nil {
+		return serve.ManagerRateResult{}, err
+	}
+	devLabel := ""
+	if device != nil {
+		devLabel = strings.TrimSpace(device.Label)
+		if devLabel == "" {
+			devLabel = strings.TrimSpace(device.ID)
+		}
+	}
+	h, err := store.RateNoCard(id, verdict, whyNot, "user", todo.ViaPage, devLabel, nowFn())
+	if err != nil {
+		switch {
+		case errors.Is(err, inbox.ErrRatingUserOnly):
+			return serve.ManagerRateResult{}, serve.Refused{Code: http.StatusForbidden, Err: err}
+		case errors.Is(err, inbox.ErrRatingInvalid):
+			return serve.ManagerRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: err}
+		case errors.Is(err, inbox.ErrHandoffNotFound):
+			return serve.ManagerRateResult{}, serve.Refused{Code: http.StatusNotFound, Err: err}
+		default:
+			return serve.ManagerRateResult{}, err
+		}
+	}
+	msg := fmt.Sprintf("Oceniono #%s jako „Dobrze”.", h.ID)
+	if h.Rating != nil && h.Rating.Verdict == inbox.RatingDisagree {
+		msg = fmt.Sprintf("Zapisano ocenę „Nie zgadzam się” dla #%s.", h.ID)
+	}
+	return serve.ManagerRateResult{
+		OK:      true,
+		ID:      h.ID,
+		Rating:  toServeRating(h.Rating),
+		Message: msg,
+	}, nil
+}
+
+func toServeRating(r *inbox.HandoffRating) *serve.ManagerHandoffRating {
+	if r == nil {
+		return nil
+	}
+	return &serve.ManagerHandoffRating{
+		Verdict: r.Verdict,
+		WhyNot:  r.WhyNot,
+		Actor:   r.Actor,
+		Via:     r.Via,
+		At:      r.At,
+	}
+}
+
 // pageManagerSetPolicy handles POST /v1/manager/handoffs/policy (manual card-requirement switch on /manager).
 func pageManagerSetPolicy(requireCards bool, device *openbot.Device) (serve.ManagerHandOnPolicy, error) {
 	return pageManagerSetPolicyWith(tmux.New(), time.Now, requireCards, device)

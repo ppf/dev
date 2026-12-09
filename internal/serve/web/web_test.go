@@ -132,10 +132,13 @@ func TestManagerRouteAndAssets(t *testing.T) {
 	if md, page := strings.Index(html, `<script src="markdown.js">`), strings.Index(html, `<script src="manager.js">`); md < 0 || page < md {
 		t.Errorf("GET /manager loads markdown.js at %d, manager.js at %d, want markdown.js first", md, page)
 	}
-	for _, wantID := range []string{`id="state-pill"`, `id="dialogs-list"`, `id="questions-list"`, `id="feed"`, `id="composer"`, `id="attach-btn"`, `id="attach-strip"`, `id="attach-count"`, `id="file-input"`, `id="banner-close"`, `id="img-marker-svg"`, `id="pair-card"`, `id="board-toggle"`, `id="board-pane"`, `id="board-frame"`, `id="limits"`, `id="limits-line"`, `id="limits-rows"`, `id="test-banner"`, `id="test-badge"`} {
+	for _, wantID := range []string{`id="state-pill"`, `id="dialogs-list"`, `id="questions-list"`, `id="feed"`, `id="composer"`, `id="attach-btn"`, `id="attach-strip"`, `id="attach-count"`, `id="file-input"`, `id="banner-close"`, `id="img-marker-svg"`, `id="pair-card"`, `id="board-toggle"`, `id="board-pane"`, `id="board-frame"`, `id="limits"`, `id="limits-line"`, `id="limits-rows"`, `id="test-banner"`, `id="test-badge"`, `id="decisions-inbox"`, `id="decisions-inbox-list"`, `id="decisions-filter-unrated"`, `id="decisions-filter-all"`, `id="decisions-show-all"`, `id="decisions-policy"`, `id="decisions-inbox-chip"`} {
 		if !strings.Contains(html, wantID) {
 			t.Errorf("GET /manager missing %s", wantID)
 		}
+	}
+	if strings.Contains(html, `id="handoffs-bar"`) {
+		t.Errorf("GET /manager still contains removed main-chat id=\"handoffs-bar\"")
 	}
 	for _, asset := range []struct {
 		path string
@@ -149,10 +152,18 @@ func TestManagerRouteAndAssets(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _ = io.Copy(io.Discard, ar.Body)
+		bodyBytes, _ := io.ReadAll(ar.Body)
 		_ = ar.Body.Close()
 		if ar.StatusCode != http.StatusOK || ar.Header.Get("Content-Type") != asset.typ {
 			t.Errorf("%s: status=%d typ=%q", asset.path, ar.StatusCode, ar.Header.Get("Content-Type"))
+		}
+		if asset.path == "/manager.css" {
+			css := string(bodyBytes)
+			for _, wantRule := range []string{`.btn.danger`, `.btn.good`, `.decision-actions .btn`, `white-space: nowrap;`, `flex-shrink: 0;`} {
+				if !strings.Contains(css, wantRule) {
+					t.Errorf("/manager.css missing %q", wantRule)
+				}
+			}
 		}
 	}
 }

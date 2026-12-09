@@ -12,6 +12,7 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_LONG_SIDE = 2576;
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
+const DEFAULT_DECISIONS_LIMIT = 4;
 
 const ui = {
   paired: true,
@@ -35,6 +36,9 @@ const ui = {
   sessionID: '',
   pendingAnswer: new Set(),
   pendingStop: new Set(),
+  pendingRate: new Set(),
+  decisionsFilter: 'unrated', // 'unrated' | 'all'
+  decisionsError: '',
   policyBusy: false,
   customDrafts: {},
   pendingMsgID: '',
@@ -273,7 +277,7 @@ function renderHeader() {
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
-  renderHandoffs();
+  renderDecisionsInbox();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
   renderSidebarNav(qs);
@@ -836,88 +840,251 @@ function renderQuestions() {
   }
 }
 
-function renderHandoffs() {
-  const bar = byId('handoffs-bar');
-  if (!bar) return;
-  const lane = byId('scroll-lane');
-  const wasAtBottom = !!lane && !lane.hidden && isNearBottom(lane);
+function setDecisionsBanner(msg) {
+  ui.decisionsError = msg || '';
+  const b = byId('decisions-inbox-banner');
+  if (!b) return;
+  b.hidden = !ui.decisionsError;
+  b.textContent = ui.decisionsError;
+}
+
+function setDecisionsFilter(next) {
+  ui.decisionsFilter = next === 'all' ? 'all' : 'unrated';
+  renderDecisionsInbox();
+}
+
+// collectDecisionInboxItems normalizes items for the unified left-side Decisions inbox.
+// Etap 1 projects no-card handoffs here; Etap 2 appends R2 decision history items into the same list.
+function collectDecisionInboxItems() {
+  const recent = ui.managerState?.recent_handoffs || [];
+  return recent.map((h, idx) => {
+    const id = String(h?.id || '').trim();
+    const cs = String(h?.cancel_state || '');
+    const falseStart = !!h?.false_start;
+    const stoppable = !!id && (!!h?.stoppable || (falseStart && cs === 'requested'));
+    return {
+      kind: 'handoff',
+      key: id ? `handoff:${id}` : `handoff:legacy:${h?.at || 0}:${idx}`,
+      id,
+      target: h?.boss || '',
+      title: h?.line || '',
+      source: h?.source || '',
+      at: h?.at || 0,
+      stoppable,
+      falseStart,
+      cancelState: cs,
+      rating: h?.rating || null,
+      raw: h,
+    };
+  });
+}
+
+function isDefaultDecisionItem(item) {
+  if (item.falseStart) return item.cancelState === 'requested' && !!item.id;
+  return !!item.id && !item.rating;
+}
+
+function renderDecisionHandoffRow(item) {
+  const stopBusy = !!item.id && ui.pendingStop.has(item.id);
+  const rateBusy = !!item.id && ui.pendingRate.has(item.id);
+  const busy = stopBusy || rateBusy;
+  const cs = item.cancelState;
+  const verdict = item.rating?.verdict || '';
+
+  let statusTag = null;
+  if (item.falseStart) {
+    if (cs === '' || cs === 'confirmed') statusTag = el('span', { class: 'tag hot' }, 'Zatrzymano');
+    else if (cs === 'inactive') statusTag = el('span', { class: 'tag hot' }, 'Zatrzymano (nieaktywne)');
+    else if (cs === 'unverified') statusTag = el('span', { class: 'tag wait' }, 'Niezweryfikowane');
+    else statusTag = el('span', { class: 'tag wait' }, 'Przerwanie nieukończone');
+  } else if (verdict === 'agree') {
+    statusTag = el('span', { class: 'tag ok' }, 'Dobrze');
+  } else if (verdict === 'disagree') {
+    statusTag = el('span', { class: 'tag hot' }, 'Nie zgadzam się');
+  } else if (!item.id) {
+    statusTag = el('span', { class: 'tag' }, 'Archiwalne');
+  } else if (item.stoppable) {
+    statusTag = el('span', { class: 'tag act' }, 'Aktywne');
+  } else {
+    statusTag = el('span', { class: 'tag' }, 'Zakończone');
+  }
+
+  const metaParts = [item.source ? `via ${item.source}` : '', formatTime(item.at)];
+  if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
+  const meta = metaParts.filter(Boolean).join(' · ');
+
+  const actions = [];
+  if (item.id && !item.falseStart && verdict !== 'agree') {
+    actions.push(el('button', {
+      type: 'button',
+      class: 'btn small good',
+      disabled: busy,
+      onclick: () => rateHandoff(item.id, 'agree'),
+    }, rateBusy ? 'Zapisywanie…' : 'Dobrze'));
+  }
+  if (item.id && item.stoppable) {
+    const retry = item.falseStart && cs === 'requested';
+    actions.push(el('button', {
+      type: 'button',
+      class: 'btn small danger',
+      disabled: busy,
+      onclick: () => stopHandoff(item.id),
+    }, stopBusy ? 'Zatrzymywanie…' : retry ? 'Ponów zatrzymanie' : 'Zatrzymaj'));
+  }
+
+  const muted = (item.falseStart && cs !== 'requested') || (!item.id && !item.stoppable) || (verdict === 'agree' && !item.stoppable);
+  return el('article', { class: 'decision-row' + (muted ? ' is-muted' : ''), 'data-decision-key': item.key },
+    el('div', { class: 'decision-head' },
+      item.id && el('span', { class: 'tag' }, `#${item.id}`),
+      item.target && el('strong', { class: 'decision-target' }, `→ ${item.target}`),
+      statusTag
+    ),
+    item.title && el('div', { class: 'decision-line' }, item.title),
+    meta && el('div', { class: 'decision-meta' }, meta),
+    actions.length > 0 && el('div', { class: 'decision-actions' }, actions)
+  );
+}
+
+function renderDecisionsInbox() {
+  const panel = byId('decisions-inbox');
+  const list = byId('decisions-inbox-list');
+  const countEl = byId('decisions-inbox-count');
+  const emptyEl = byId('decisions-inbox-empty');
+  const showAllBtn = byId('decisions-show-all');
+  const policyEl = byId('decisions-policy');
+  const chip = byId('decisions-inbox-chip');
+  const fUnrated = byId('decisions-filter-unrated');
+  const fAll = byId('decisions-filter-all');
+  if (!panel || !list) return;
+
   const st = ui.managerState;
-  const recent = st?.recent_handoffs || [];
   const policy = st?.hand_on_policy || null;
-  const show = ui.paired && (recent.length > 0 || policy != null);
-  bar.hidden = !show;
-  bar.replaceChildren();
+  const items = collectDecisionInboxItems();
+  const defaultItems = items.filter(isDefaultDecisionItem);
+  const show = ui.paired && (items.length > 0 || policy != null);
+
+  panel.hidden = !show;
+  if (chip) {
+    chip.hidden = !show;
+    if (show) {
+      chip.textContent = defaultItems.length > 0 ? `${defaultItems.length} do oceny` : 'Skrzynka';
+      chip.className = 'crumb-chip decisions-chip' + (defaultItems.length > 0 ? ' has-pending' : '');
+    }
+  }
   if (!show) {
-    updateScrollBottomBtn();
+    list.replaceChildren();
+    if (policyEl) { policyEl.hidden = true; policyEl.replaceChildren(); }
+    if (countEl) countEl.hidden = true;
+    if (emptyEl) emptyEl.hidden = true;
+    if (showAllBtn) showAllBtn.hidden = true;
+    setDecisionsBanner('');
     return;
   }
 
-  const req = !!policy?.require_cards;
-  const headText = req
-    ? `Karty hand-on wymagane${policy?.reason ? ' · ' + policy.reason : ''}`
-    : 'Przekazania bez karty';
-  const toggleBtn = el('button', {
-    type: 'button',
-    class: 'btn small subtle',
-    disabled: ui.policyBusy,
-    onclick: () => setHandOnPolicy(!req),
-  }, req ? 'Włącz tryb selektywny' : 'Wymagaj kart');
+  if (countEl) {
+    countEl.hidden = items.length === 0;
+    if (defaultItems.length > 0) {
+      countEl.textContent = `${defaultItems.length} do oceny`;
+      countEl.className = 'sb-count hot';
+    } else if (items.length > 0) {
+      countEl.textContent = 'Ocenione';
+      countEl.className = 'sb-count';
+    }
+  }
 
-  bar.append(el('div', { class: 'handoffs-head' },
-    el('span', { class: 'handoffs-title' + (req ? ' warn' : '') }, headText),
-    toggleBtn
-  ));
+  const isAll = ui.decisionsFilter === 'all';
+  if (fUnrated) {
+    fUnrated.classList.toggle('is-active', !isAll);
+    fUnrated.setAttribute('aria-selected', String(!isAll));
+    fUnrated.textContent = defaultItems.length > 0 ? `Do oceny (${defaultItems.length})` : 'Do oceny';
+  }
+  if (fAll) {
+    fAll.classList.toggle('is-active', isAll);
+    fAll.setAttribute('aria-selected', String(isAll));
+    fAll.textContent = items.length > 0 ? `Wszystkie (${items.length})` : 'Wszystkie';
+  }
 
-  for (const h of recent) {
-    const busy = ui.pendingStop.has(h.id);
-    const meta = [h.source ? `via ${h.source}` : '', formatTime(h.at)].filter(Boolean).join(' · ');
-    const cs = h.cancel_state || '';
-    const isComplete = h.false_start && (cs === '' || cs === 'confirmed' || cs === 'inactive');
-    let action;
-    if (isComplete) {
-      action = el('span', { class: 'tag hot' }, cs === 'inactive' ? 'Zatrzymano (nieaktywne)' : 'Zatrzymano');
-    } else if (h.false_start) {
-      const label = cs === 'unverified' ? 'Niezweryfikowane' : 'Przerwanie nieukończone';
-      action = el('span', { class: 'handoff-actions' },
-        el('span', { class: 'tag wait' }, label),
+  if (policyEl) {
+    policyEl.replaceChildren();
+    policyEl.hidden = policy == null;
+    if (policy != null) {
+      const req = !!policy.require_cards;
+      const label = req
+        ? `Karty hand-on wymagane${policy.reason ? ' · ' + policy.reason : ''}`
+        : 'Przekazania bez karty';
+      policyEl.append(
+        el('span', { class: 'decisions-policy-label' + (req ? ' warn' : '') }, label),
         el('button', {
           type: 'button',
-          class: 'btn small danger',
-          disabled: busy,
-          onclick: () => stopHandoff(h.id),
-        }, busy ? 'Zatrzymywanie…' : 'Ponów zatrzymanie')
+          class: 'btn small subtle',
+          disabled: ui.policyBusy,
+          onclick: () => setHandOnPolicy(!req),
+        }, req ? 'Włącz tryb selektywny' : 'Wymagaj kart')
       );
-    } else {
-      action = el('button', {
-        type: 'button',
-        class: 'btn small danger',
-        disabled: busy,
-        onclick: () => stopHandoff(h.id),
-      }, busy ? 'Zatrzymywanie…' : 'Zatrzymaj');
     }
-    bar.append(el('div', { class: 'handoff-row' + (isComplete ? ' stopped' : '') },
-      el('div', { class: 'handoff-main' },
-        el('span', { class: 'tag' }, `#${h.id}`),
-        el('strong', null, `→ ${h.boss}`),
-        el('span', { class: 'handoff-line' }, h.line),
-        meta && el('span', { class: 'handoff-meta' }, meta)
-      ),
-      action
-    ));
   }
-  if (wasAtBottom) {
-    lane.scrollTop = lane.scrollHeight;
-  } else if (lane && lane.hidden && ui.followBottom) {
-    ui.pendingScrollBottom = true;
+
+  setDecisionsBanner(ui.decisionsError);
+
+  const visible = isAll ? items : defaultItems.slice(0, DEFAULT_DECISIONS_LIMIT);
+  list.replaceChildren(...visible.map(renderDecisionHandoffRow));
+
+  if (emptyEl) {
+    emptyEl.hidden = visible.length > 0;
+    if (visible.length === 0) {
+      emptyEl.textContent = items.length === 0 ? 'Brak przekazanych decyzji.' : 'Wszystkie ostatnie decyzje ocenione.';
+    }
   }
-  updateScrollBottomBtn();
+
+  if (showAllBtn) {
+    const hasMoreToShow = !isAll && items.length > visible.length;
+    showAllBtn.hidden = !hasMoreToShow;
+    if (hasMoreToShow) {
+      showAllBtn.textContent = `Wszystkie (${items.length})`;
+    }
+  }
+}
+
+async function rateHandoff(id, verdict = 'agree') {
+  if (!id || ui.pendingRate.has(id)) return;
+  ui.pendingRate.add(id);
+  setDecisionsBanner('');
+  renderDecisionsInbox();
+  try {
+    const res = await api('POST', '/v1/manager/handoffs/rate', { id, verdict });
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to rate decisions.');
+      return;
+    }
+    if (!res.ok) {
+      setDecisionsBanner(res.data?.error || `Could not rate #${id} (${res.status}).`);
+      return;
+    }
+    const rating = res.data?.rating || { verdict, actor: 'user', via: 'page', at: Math.floor(Date.now() / 1000) };
+    if (Array.isArray(ui.managerState?.recent_handoffs)) {
+      ui.managerState.recent_handoffs = ui.managerState.recent_handoffs.map(h =>
+        String(h?.id || '').trim().toUpperCase() === id.toUpperCase() ? { ...h, rating } : h
+      );
+    }
+    if (res.data?.message) byId('send-status').textContent = res.data.message;
+    renderDecisionsInbox();
+    await refreshAll(false);
+  } catch {
+    setDecisionsBanner('No reply from your Mac while saving rating.');
+  } finally {
+    ui.pendingRate.delete(id);
+    renderDecisionsInbox();
+  }
 }
 
 async function stopHandoff(id) {
   if (!id || ui.pendingStop.has(id)) return;
   ui.pendingStop.add(id);
+  setDecisionsBanner('');
   setSendBanner('');
-  renderHandoffs();
+  renderDecisionsInbox();
   try {
     const res = await api('POST', '/v1/manager/handoffs/stop', { id });
     if (res.status === 401 || res.status === 403) {
@@ -927,24 +1094,25 @@ async function stopHandoff(id) {
       return;
     }
     if (!res.ok) {
-      setSendBanner(res.data?.error || `Could not stop #${id} (${res.status}).`);
+      setDecisionsBanner(res.data?.error || `Could not stop #${id} (${res.status}).`);
       return;
     }
     if (res.data?.message) byId('send-status').textContent = res.data.message;
     await refreshAll(false);
   } catch {
-    setSendBanner('No reply from your Mac while stopping handoff.');
+    setDecisionsBanner('No reply from your Mac while stopping handoff.');
   } finally {
     ui.pendingStop.delete(id);
-    renderHandoffs();
+    renderDecisionsInbox();
   }
 }
 
 async function setHandOnPolicy(requireCards) {
   if (ui.policyBusy) return;
   ui.policyBusy = true;
+  setDecisionsBanner('');
   setSendBanner('');
-  renderHandoffs();
+  renderDecisionsInbox();
   try {
     const res = await api('POST', '/v1/manager/handoffs/policy', { require_cards: !!requireCards });
     if (res.status === 401 || res.status === 403) {
@@ -954,15 +1122,15 @@ async function setHandOnPolicy(requireCards) {
       return;
     }
     if (!res.ok) {
-      setSendBanner(res.data?.error || `Could not update card policy (${res.status}).`);
+      setDecisionsBanner(res.data?.error || `Could not update card policy (${res.status}).`);
       return;
     }
     await refreshAll(false);
   } catch {
-    setSendBanner('No reply from your Mac while updating card policy.');
+    setDecisionsBanner('No reply from your Mac while updating card policy.');
   } finally {
     ui.policyBusy = false;
-    renderHandoffs();
+    renderDecisionsInbox();
   }
 }
 
@@ -1630,6 +1798,19 @@ const closeMobileDrawer = () => {
 };
 byId('sidebar-close').addEventListener('click', closeMobileDrawer);
 byId('scrim').addEventListener('click', closeMobileDrawer);
+byId('decisions-filter-unrated').addEventListener('click', () => setDecisionsFilter('unrated'));
+byId('decisions-filter-all').addEventListener('click', () => setDecisionsFilter('all'));
+byId('decisions-show-all').addEventListener('click', () => setDecisionsFilter('all'));
+byId('decisions-inbox-chip').addEventListener('click', () => {
+  const shell = byId('shell');
+  if (narrow.matches) {
+    shell.classList.add('mobile-open');
+    byId('scrim').hidden = false;
+  } else {
+    shell.classList.remove('collapsed');
+  }
+  byId('decisions-inbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 byId('inbox-count-chip').addEventListener('click', () => {
   if (ui.view !== 'chat') setView('chat');
   byId('inbox-pane')?.scrollIntoView({ behavior: 'smooth', block: 'start' });

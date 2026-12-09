@@ -934,6 +934,9 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 		cfg.ManagerStopHandoff = func(id string, _ *openbot.Device) (serve.ManagerStopResult, error) {
 			return serve.ManagerStopResult{OK: true, ID: id, Message: "stopped"}, nil
 		}
+		cfg.ManagerRateHandoff = func(id, verdict, _ string, _ *openbot.Device) (serve.ManagerRateResult, error) {
+			return serve.ManagerRateResult{OK: true, ID: id, Rating: &serve.ManagerHandoffRating{Verdict: verdict, Actor: "user", Via: "page", At: now.Unix()}}, nil
+		}
 		cfg.ManagerSetPolicy = func(requireCards bool, _ *openbot.Device) (serve.ManagerHandOnPolicy, error) {
 			return serve.ManagerHandOnPolicy{RequireCards: requireCards}, nil
 		}
@@ -1059,6 +1062,38 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	}
 	if code := postSend(`{"client_msg_id":"c2","text":"ok"}`); code != http.StatusAccepted {
 		t.Errorf("uncertain /v1/manager/send = %d, want 202", code)
+	}
+
+	// POST /v1/manager/handoffs/rate requires manager scope + X-Dev-Page + valid JSON body; GET returns 405.
+	postRate := func(tok, body string, withPage bool) int {
+		req, _ := http.NewRequest(http.MethodPost, srvLoop.URL+"/v1/manager/handoffs/rate", strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if withPage {
+			req.Header.Set("X-Dev-Page", "1")
+		}
+		resp, err := srvLoop.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := getWith(t, srvLoop, "/v1/manager/handoffs/rate", mgrTok, nil); code != http.StatusMethodNotAllowed {
+		t.Errorf("GET /v1/manager/handoffs/rate = %d, want 405", code)
+	}
+	if code := postRate(boardTok, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
+		t.Errorf("board-only /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	if code := postRate(mgrTok, `{"id":"H1","verdict":"agree"}`, false); code != http.StatusForbidden {
+		t.Errorf("missing X-Dev-Page /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	if code := postRate(mgrTok, `{"id":"","verdict":"agree"}`, true); code != http.StatusBadRequest {
+		t.Errorf("empty id /v1/manager/handoffs/rate = %d, want 400", code)
+	}
+	if code := postRate(mgrTok, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusOK {
+		t.Errorf("manager-scoped /v1/manager/handoffs/rate = %d, want 200", code)
 	}
 
 	// /v1/manager/handoffs/stop and /v1/manager/handoffs/policy require manager scope + X-Dev-Page: 1.
@@ -1702,5 +1737,69 @@ func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
 	}
 	if _, err := os.Stat(freshWeb); !os.IsNotExist(err) {
 		t.Errorf("aged screenshot survived periodic ticker cleanup: %v", err)
+	}
+}
+
+func TestPageManagerRateHandoffAndState(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	sock := "/tmp/tmux-rate-test/default"
+	now := time.Unix(1700010000, 0)
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if len(args) >= 3 && args[0] == "display-message" && args[1] == "-p" && args[2] == "#{socket_path}" {
+			return sock + "\n", nil
+		}
+		return "", errors.New("no session")
+	})
+
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1, err := store.AddRecord(inbox.Handoff{
+		Kind: inbox.TypedGo, Boss: "boss-dev", Line: "check logs", Go: "check",
+		Source: inbox.SourcePage, Session: "$1-100", At: now.Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-v0.126.0 ID-less record written alongside H1.
+	hLegacy, err := store.AddRecord(inbox.Handoff{
+		Kind: inbox.KindWork, Boss: "boss-dev", Line: "gated", At: now.Add(-time.Minute).Unix(),
+	})
+	if err != nil || hLegacy.ID != "" {
+		t.Fatalf("setup gated: %+v, %v", hLegacy, err)
+	}
+
+	// Rate H1 positively as the paired user device.
+	dev := &openbot.Device{ID: "dev-1", Label: "Chrome on Mac"}
+	res, err := pageManagerRateHandoffWith(c, func() time.Time { return now.Add(10 * time.Second) }, h1.ID, inbox.RatingAgree, "", dev)
+	if err != nil {
+		t.Fatalf("pageManagerRateHandoffWith: %v", err)
+	}
+	if !res.OK || res.ID != h1.ID || res.Rating == nil || res.Rating.Verdict != inbox.RatingAgree || res.Rating.Actor != "user" || res.Rating.Via != todo.ViaPage {
+		t.Fatalf("rate result = %+v", res)
+	}
+
+	// Missing ID -> 404 Refused; bad verdict -> 400 Refused.
+	var ref serve.Refused
+	if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, "H999", inbox.RatingAgree, "", dev); !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
+		t.Fatalf("missing ID err = %v, want 404 Refused", err)
+	}
+	if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, h1.ID, "bogus", "", dev); !errors.As(err, &ref) || ref.Code != http.StatusBadRequest {
+		t.Fatalf("bad verdict err = %v, want 400 Refused", err)
+	}
+
+	// managerStateFn reflects persisted Rating and Stoppable=false (session is not running).
+	stateFn := managerStateFn(c, func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil }, func() ([]serve.LiveDialog, error) { return nil, nil })
+	st, err := stateFn()
+	if err != nil {
+		t.Fatalf("managerStateFn: %v", err)
+	}
+	if len(st.RecentHandoffs) != 1 || st.RecentHandoffs[0].ID != h1.ID || st.RecentHandoffs[0].Stoppable {
+		t.Fatalf("RecentHandoffs = %+v, want 1 non-stoppable %s", st.RecentHandoffs, h1.ID)
+	}
+	if st.RecentHandoffs[0].Rating == nil || st.RecentHandoffs[0].Rating.Verdict != inbox.RatingAgree {
+		t.Fatalf("RecentHandoffs[0].Rating = %+v, want agree", st.RecentHandoffs[0].Rating)
 	}
 }

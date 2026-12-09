@@ -411,6 +411,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerDialogs:     dialogsFn,
 		ManagerSend:        pageManagerSend,
 		ManagerStopHandoff: pageManagerStopHandoff,
+		ManagerRateHandoff: pageManagerRateHandoff,
 		ManagerSetPolicy:   pageManagerSetPolicy,
 		ManagerLimits:      (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
 		ManagerClear:       func() error { return clearing.start(0) },
@@ -675,20 +676,24 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 					pol := toServePolicy(stats)
 					st.HandOnPolicy = &pol
 				}
-				if recent, rerr := store.RecentNoCard(6); rerr == nil && len(recent) > 0 {
+				if recent, rerr := store.RecentNoCard(100); rerr == nil && len(recent) > 0 {
 					scrub := homeScrubber()
+					stoppable := inbox.StoppableHandoffs(c, sock, recent)
 					st.RecentHandoffs = make([]serve.ManagerHandoff, 0, len(recent))
 					for _, h := range recent {
+						normID := inbox.NormalizeHandoffID(h.ID)
 						st.RecentHandoffs = append(st.RecentHandoffs, serve.ManagerHandoff{
-							ID:          h.ID,
+							ID:          normID,
 							Boss:        h.Boss,
 							Line:        scrub(h.Line),
 							Source:      h.Source,
 							At:          h.At,
+							Stoppable:   normID != "" && stoppable[normID],
 							FalseStart:  h.FalseStart,
 							CancelState: h.CancelState,
 							StoppedAt:   h.StoppedAt,
 							StoppedBy:   h.StoppedBy,
+							Rating:      toServeRating(h.Rating),
 						})
 					}
 				}
