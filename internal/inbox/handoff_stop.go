@@ -459,27 +459,37 @@ func deriveEffectivePolicy(all []Handoff, p HandOnPolicy, now time.Time) (HandOn
 }
 
 // RecentNoCard returns up to limit most recent delivered no-card work handoffs, newest first.
+// When limit <= 0, all delivered no-card work handoffs are returned.
 func (s Handoffs) RecentNoCard(limit int) ([]Handoff, error) {
+	items, _, err := s.RecentNoCardPage(limit)
+	return items, err
+}
+
+// RecentNoCardPage returns up to limit most recent delivered no-card work handoffs (newest first)
+// along with the total count of delivered no-card work handoffs in the store.
+// When limit <= 0, all delivered no-card work handoffs are returned.
+func (s Handoffs) RecentNoCardPage(limit int) ([]Handoff, int, error) {
 	lock, err := lockPath(s.path)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer func() { _ = lock.Close() }()
 	all, err := s.read()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []Handoff
+	total := 0
 	for i := len(all) - 1; i >= 0; i-- {
 		if !all[i].IsNoCardWork() || all[i].Pending {
 			continue
 		}
-		out = append(out, all[i])
-		if limit > 0 && len(out) >= limit {
-			break
+		total++
+		if limit <= 0 || len(out) < limit {
+			out = append(out, all[i])
 		}
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // MarkFalseStart marks the named no-card handoff (or the latest unstopped/pending-cancel one when id == "") as
@@ -646,7 +656,8 @@ func (s Handoffs) setCancelState(id, state string) (Handoff, error) {
 func (s Handoffs) RateNoCard(id, verdict, whyNot, actor, via, device string, now time.Time) (Handoff, error) {
 	actor = strings.TrimSpace(actor)
 	via = strings.TrimSpace(via)
-	if actor != "user" || (via == "cli" && agent.InAgent()) {
+	device = strings.TrimSpace(device)
+	if actor != "user" || agent.InAgent() || (via == "page" && device == "") {
 		return Handoff{}, ErrRatingUserOnly
 	}
 	if via == "" {
@@ -706,10 +717,11 @@ func (s Handoffs) RateNoCard(id, verdict, whyNot, actor, via, device string, now
 }
 
 // StoppableHandoffs reports which normalized handoff IDs in hs are currently stoppable from the UI:
-// either a retryable CancelRequested stop, or an unstopped handoff with a valid ID that is still live
+// either a retryable CancelRequested stop, or an unstopped / CancelUnverified handoff with a valid ID that is still live
 // (queued in its live boss session's inbox, actively executing on its boss pane with matching @dev_active_handoff
 // and exact @agent_prompts, or running on a Working child worker tagged with @dev_handoff_id).
-// Pre-v0.126.0 ID-less entries, completed turns, pre-restart sessions, and confirmed/inactive/unverified stops are false.
+// Pre-v0.126.0 ID-less entries, completed turns, pre-restart sessions, and confirmed/inactive stops (or unverified stops
+// not proven live) are false.
 func StoppableHandoffs(c *tmux.Client, socket string, hs []Handoff) map[string]bool {
 	out := make(map[string]bool, len(hs))
 	var liveCandidates []Handoff
@@ -721,8 +733,11 @@ func StoppableHandoffs(c *tmux.Client, socket string, hs []Handoff) map[string]b
 		if h.FalseStart {
 			if h.CancelState == CancelRequested {
 				out[id] = true
+				continue
 			}
-			continue
+			if h.CancelState != CancelUnverified {
+				continue
+			}
 		}
 		liveCandidates = append(liveCandidates, h)
 	}

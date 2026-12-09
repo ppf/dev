@@ -476,6 +476,7 @@ func removeDirContentsFD(dirFD int) {
 func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 	listsFn := boardLists(c, &unrepeated{w: stderr, now: time.Now}, time.Now)
 	dialogsFn := managerDialogs(c)
+	stateWithLimitFn := managerStateWithLimitFn(c, listsFn, dialogsFn)
 	return serve.Config{
 		Version:     selfreload.Version(),
 		TestMode:    true,
@@ -505,9 +506,10 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return pageOverruleWith(c, stderr, boss, id, text, option, reason, device)
 		},
-		ManagerState:   managerStateFn(c, listsFn, dialogsFn),
-		ManagerFeed:    managerFeedFn(c),
-		ManagerDialogs: dialogsFn,
+		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
+		ManagerStateWithLimit: stateWithLimitFn,
+		ManagerFeed:           managerFeedFn(c),
+		ManagerDialogs:        dialogsFn,
 		ManagerSend: func(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
 			return pageManagerSendWith(c, control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
 		},
@@ -530,6 +532,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerGuard:     serve.TestGuard,
 		DialogsGuard:     serve.TestGuard,
 		ManagerSendGuard: serve.TestGuard,
+		ManagerRateGuard: serve.TestGuard,
 		Pair:             serve.TestPairRefused(),
 		Page:             web.Handler(),
 	}

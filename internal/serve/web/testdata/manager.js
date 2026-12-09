@@ -8,11 +8,12 @@ function node() {
     className: '', textContent: '', value: '', attrs: {}, on: {},
     classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
     setAttribute(k, v) { n.attrs[k] = v; },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(n.attrs, k) ? n.attrs[k] : null; },
     removeAttribute(k) { delete n.attrs[k]; },
     addEventListener(k, f) { n.on[k] = f; },
-    append(...k) { for (const c of k) n.children.push(c); },
-    replaceChildren(...k) { n.children = k; },
-    focus() {}, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
+    replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
+    focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
     getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
     toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
     style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
@@ -54,10 +55,20 @@ const ctx = {
   location: { host: process.argv[3] },
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
+  stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
-    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: ctx.recentHandoffs, hand_on_policy: ctx.handOnPolicy });
+    if (p === '/v1/manager/state' || p.startsWith('/v1/manager/state?')) {
+      ctx.stateRequests.push(p);
+      if (ctx.onStateFetch) return await ctx.onStateFetch(p);
+      let limit = 100;
+      const m = p.match(/[?&]handoffs_limit=([^&]+)/);
+      if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
+      const total = ctx.recentHandoffs.length;
+      const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy });
+    }
     if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
       ctx.stopPosts.push(body.id);
@@ -571,6 +582,80 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     inboxList.children[1] && textOf(inboxList.children[1]).includes('Niezweryfikowane') && !findBtn(inboxList.children[1], 'Zatrzymaj') && !findBtn(inboxList.children[1], 'Ponów zatrzymanie'));
   check('confirmed cancel under Wszystkie shows Zatrzymano without active stop button',
     inboxList.children[2] && textOf(inboxList.children[2]).includes('Zatrzymano') && !findBtn(inboxList.children[2], 'Zatrzymaj') && !findBtn(inboxList.children[2], 'Ponów zatrzymanie'));
+
+  // Recovered CancelUnverified (proven live after tmux recovers) returns to default view with Ponów zatrzymanie.
+  fUnrated.on.click();
+  ctx.recentHandoffs = [
+    { id: 'H11', boss: 'boss-dev', line: 'recovered unverified', source: 'typed', at: 1700000110, stoppable: true, false_start: true, cancel_state: 'unverified' },
+  ];
+  await run('refreshAll(false)');
+  check('recovered live CancelUnverified shows in default view with Ponów zatrzymanie',
+    inboxList.children.length === 1 && !String(inboxList.children[0].className || '').includes('is-muted') && !!findBtn(inboxList.children[0], 'Ponów zatrzymanie'));
+
+  // Minor: Background refresh preserves keyboard focus on the focused row action button.
+  const stopBtnBefore = findBtn(inboxList.children[0], 'Ponów zatrzymanie');
+  stopBtnBefore.focus();
+  check('pre-refresh focus is on Ponów zatrzymanie button', ctx.document.activeElement === stopBtnBefore);
+  await run('refreshAll(false)');
+  const stopBtnAfter = findBtn(inboxList.children[0], 'Ponów zatrzymanie');
+  check('unchanged background refresh preserves keyboard focus on replacement button',
+    !!stopBtnAfter && stopBtnAfter !== stopBtnBefore && ctx.document.activeElement === stopBtnAfter);
+
+  // Blocking #2: Delayed pre-rating fetchState() response must NOT overwrite a newer rating.
+  ctx.recentHandoffs = [
+    { id: 'H70', boss: 'boss-dev', line: 'race target', source: 'page', at: 1700000700, stoppable: false, false_start: false },
+  ];
+  await run('refreshAll(false)');
+  let releaseDelayedState;
+  const delayedPromise = new Promise(r => { releaseDelayedState = r; });
+  let interceptFirst = true;
+  const staleSnapshot = ctx.recentHandoffs.map(h => ({ ...h }));
+  ctx.onStateFetch = async () => {
+    if (interceptFirst) {
+      interceptFirst = false;
+      await delayedPromise;
+      return res(200, { running: true, state: 'idle', active_bosses: 0, context: 46, recent_handoffs: staleSnapshot, recent_handoffs_total: 1, handoffs_has_more: false, hand_on_policy: ctx.handOnPolicy });
+    }
+    return res(200, { running: true, state: 'idle', active_bosses: 0, context: 46, recent_handoffs: ctx.recentHandoffs.slice(), recent_handoffs_total: ctx.recentHandoffs.length, handoffs_has_more: false, hand_on_policy: ctx.handOnPolicy });
+  };
+  const inFlightRefresh = run('fetchState()');
+  await settle();
+  findBtn(inboxList.children[0], 'Dobrze')?.on.click();
+  await settle();
+  check('rating H70 removes it from default view before stale refresh resolves', inboxList.children.length === 0);
+  releaseDelayedState();
+  await inFlightRefresh;
+  await settle();
+  run('renderDecisionsInbox()');
+  ctx.onStateFetch = null;
+  check('delayed pre-rating fetchState() is discarded and does not put rated H70 back in Do oceny',
+    inboxList.children.length === 0 && run('ui.managerState?.recent_handoffs?.[0]?.rating?.verdict') === 'agree');
+
+  // Blocking #4: "Wszystkie" loads history beyond the initial 100 handoffs via Pokaż więcej.
+  ctx.stateRequests = [];
+  ctx.recentHandoffs = Array.from({ length: 105 }, (_, i) => {
+    const num = 105 - i;
+    return {
+      id: `H${num}`,
+      boss: 'boss-dev',
+      line: `handoff #${num}`,
+      source: 'page',
+      at: 1700001000 + num,
+      stoppable: false,
+      false_start: false,
+      rating: num === 1 ? { verdict: 'agree', actor: 'user', via: 'page', at: 1700002000 } : null,
+    };
+  });
+  await run('ui.handoffsLimit = 100; refreshAll(false)');
+  check('Wszystkie tab shows full server total (105) even when first page is 100', fAll.textContent === 'Wszystkie (105)');
+  fAll.on.click();
+  check('Wszystkie initially renders 100 items and shows Pokaż więcej (100/105)',
+    inboxList.children.length === 100 && showAllBtn.hidden === false && showAllBtn.textContent === 'Pokaż więcej (100/105)');
+  showAllBtn.on.click();
+  await settle();
+  check('clicking Pokaż więcej requests handoffs_limit=200 and loads older rated H1',
+    ctx.stateRequests.some(u => u.includes('handoffs_limit=200')) && inboxList.children.length === 105 && showAllBtn.hidden === true && textOf(inboxList.children[104]).includes('#H1') && hasTagExact(inboxList.children[104], 'Dobrze'));
+  run('ui.handoffsLimit = 100');
   fUnrated.on.click();
 
   // Narrow-screen chip opens collapsible drawer; desktop chip un-collapses sidebar.

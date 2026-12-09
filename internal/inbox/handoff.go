@@ -76,14 +76,14 @@ type Handoff struct {
 	Why       string `json:"why,omitempty"`
 	Sum       string `json:"sum,omitempty"`
 
-	Session         string   `json:"session,omitempty"`
-	Delivery        string   `json:"delivery,omitempty"` // "prompt" | "message" | "prompt_queued"
-	MessageID       string   `json:"message_id,omitempty"`
-	BossPrompts     *int     `json:"boss_prompts,omitempty"`
-	BossConv        string   `json:"boss_conv,omitempty"`
-	ExistingWorkers []string `json:"existing_workers,omitempty"`
-	Pending         bool     `json:"pending,omitempty"`
-	FalseStart      bool     `json:"false_start,omitempty"`
+	Session         string          `json:"session,omitempty"`
+	Delivery        string          `json:"delivery,omitempty"` // "prompt" | "message" | "prompt_queued"
+	MessageID       string          `json:"message_id,omitempty"`
+	BossPrompts     *int            `json:"boss_prompts,omitempty"`
+	BossConv        string          `json:"boss_conv,omitempty"`
+	ExistingWorkers []string        `json:"existing_workers,omitempty"`
+	Pending         bool            `json:"pending,omitempty"`
+	FalseStart      bool            `json:"false_start,omitempty"`
 	CancelState     string          `json:"cancel_state,omitempty"` // "" | "requested" | "confirmed" | "inactive" | "unverified"
 	StopRequestID   string          `json:"stop_request_id,omitempty"`
 	StopRequestIDs  []string        `json:"stop_request_ids,omitempty"`

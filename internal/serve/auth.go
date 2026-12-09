@@ -460,13 +460,36 @@ func isDigits(s string) bool {
 
 // SessionWithScope enforces paired authentication (cookie or Bearer token), required scope, and optional LAN restriction.
 func (a *Auth) SessionWithScope(scope string, allowLAN bool) func(http.Handler) http.Handler {
+	return a.sessionGuard(scope, allowLAN, false)
+}
+
+// BrowserSessionWithScope enforces paired browser-cookie authentication (rejecting Authorization: Bearer tokens),
+// required scope, and optional LAN restriction. Used for human-only mutations such as decision ratings.
+func (a *Auth) BrowserSessionWithScope(scope string, allowLAN bool) func(http.Handler) http.Handler {
+	return a.sessionGuard(scope, allowLAN, true)
+}
+
+func (a *Auth) sessionGuard(scope string, allowLAN, cookieOnly bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if !allowLAN && a.BindKind == LAN {
 				writeError(w, http.StatusForbidden, scope+" routes are disabled over plain HTTP LAN: use loopback or tailnet")
 				return
 			}
-			sess, ok, err := a.pairedSession(r)
+			if cookieOnly && strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+				writeError(w, http.StatusForbidden, "this action requires a paired browser session cookie, not a bearer token")
+				return
+			}
+			var (
+				sess session
+				ok   bool
+				err  error
+			)
+			if cookieOnly {
+				sess, ok, err = a.pairedCookieSession(r)
+			} else {
+				sess, ok, err = a.pairedSession(r)
+			}
 			if err != nil {
 				log.Printf("dev serve: sessions not read: %v", err)
 				writeError(w, http.StatusInternalServerError, "the sessions couldn't be read: see dev serve's output")
@@ -516,6 +539,10 @@ func requestToken(r *http.Request) string {
 			return tok
 		}
 	}
+	return requestCookieToken(r)
+}
+
+func requestCookieToken(r *http.Request) string {
 	if c, err := r.Cookie(cookieName(r)); err == nil && c.Value != "" {
 		return c.Value
 	}
@@ -528,7 +555,14 @@ func (a *Auth) paired(r *http.Request) (bool, error) {
 }
 
 func (a *Auth) pairedSession(r *http.Request) (session, bool, error) {
-	tok := requestToken(r)
+	return a.sessionForToken(requestToken(r))
+}
+
+func (a *Auth) pairedCookieSession(r *http.Request) (session, bool, error) {
+	return a.sessionForToken(requestCookieToken(r))
+}
+
+func (a *Auth) sessionForToken(tok string) (session, bool, error) {
 	if tok == "" {
 		return session{}, false, nil
 	}

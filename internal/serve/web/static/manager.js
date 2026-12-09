@@ -39,6 +39,9 @@ const ui = {
   pendingRate: new Set(),
   decisionsFilter: 'unrated', // 'unrated' | 'all'
   decisionsError: '',
+  handoffsLimit: 100,
+  loadingMoreHandoffs: false,
+  stateSeq: 0,
   policyBusy: false,
   customDrafts: {},
   pendingMsgID: '',
@@ -880,7 +883,7 @@ function collectDecisionInboxItems() {
 }
 
 function isDefaultDecisionItem(item) {
-  if (item.falseStart) return item.cancelState === 'requested' && !!item.id;
+  if (item.falseStart) return (item.cancelState === 'requested' || (item.cancelState === 'unverified' && item.stoppable)) && !!item.id;
   return !!item.id && !item.rating;
 }
 
@@ -918,21 +921,23 @@ function renderDecisionHandoffRow(item) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
+      'data-decision-action': 'rate',
       disabled: busy,
       onclick: () => rateHandoff(item.id, 'agree'),
     }, rateBusy ? 'Zapisywanie…' : 'Dobrze'));
   }
   if (item.id && item.stoppable) {
-    const retry = item.falseStart && cs === 'requested';
+    const retry = item.falseStart && (cs === 'requested' || cs === 'unverified');
     actions.push(el('button', {
       type: 'button',
       class: 'btn small danger',
+      'data-decision-action': 'stop',
       disabled: busy,
       onclick: () => stopHandoff(item.id),
     }, stopBusy ? 'Zatrzymywanie…' : retry ? 'Ponów zatrzymanie' : 'Zatrzymaj'));
   }
 
-  const muted = (item.falseStart && cs !== 'requested') || (!item.id && !item.stoppable) || (verdict === 'agree' && !item.stoppable);
+  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || (verdict === 'agree' && !item.stoppable);
   return el('article', { class: 'decision-row' + (muted ? ' is-muted' : ''), 'data-decision-key': item.key },
     el('div', { class: 'decision-head' },
       item.id && el('span', { class: 'tag' }, `#${item.id}`),
@@ -993,6 +998,8 @@ function renderDecisionsInbox() {
   }
 
   const isAll = ui.decisionsFilter === 'all';
+  const totalCount = Math.max(items.length, Number(st?.recent_handoffs_total) || 0);
+  const hasMoreHistory = !!st?.handoffs_has_more || totalCount > items.length;
   if (fUnrated) {
     fUnrated.classList.toggle('is-active', !isAll);
     fUnrated.setAttribute('aria-selected', String(!isAll));
@@ -1001,7 +1008,29 @@ function renderDecisionsInbox() {
   if (fAll) {
     fAll.classList.toggle('is-active', isAll);
     fAll.setAttribute('aria-selected', String(isAll));
-    fAll.textContent = items.length > 0 ? `Wszystkie (${items.length})` : 'Wszystkie';
+    fAll.textContent = totalCount > 0 ? `Wszystkie (${totalCount})` : 'Wszystkie';
+  }
+
+  let focusKey = null;
+  let focusAction = null;
+  let focusPolicy = false;
+  const activeEl = document.activeElement;
+  if (activeEl && typeof activeEl.getAttribute === 'function') {
+    const act = activeEl.getAttribute('data-decision-action');
+    if (act === 'policy') {
+      focusPolicy = true;
+    } else if (act) {
+      let cur = activeEl.parentNode;
+      while (cur && cur !== list) {
+        const k = cur.getAttribute?.('data-decision-key');
+        if (k) {
+          focusKey = k;
+          focusAction = act;
+          break;
+        }
+        cur = cur.parentNode;
+      }
+    }
   }
 
   if (policyEl) {
@@ -1012,22 +1041,45 @@ function renderDecisionsInbox() {
       const label = req
         ? `Karty hand-on wymagane${policy.reason ? ' · ' + policy.reason : ''}`
         : 'Przekazania bez karty';
+      const policyBtn = el('button', {
+        type: 'button',
+        class: 'btn small subtle',
+        'data-decision-action': 'policy',
+        disabled: ui.policyBusy,
+        onclick: () => setHandOnPolicy(!req),
+      }, req ? 'Włącz tryb selektywny' : 'Wymagaj kart');
       policyEl.append(
         el('span', { class: 'decisions-policy-label' + (req ? ' warn' : '') }, label),
-        el('button', {
-          type: 'button',
-          class: 'btn small subtle',
-          disabled: ui.policyBusy,
-          onclick: () => setHandOnPolicy(!req),
-        }, req ? 'Włącz tryb selektywny' : 'Wymagaj kart')
+        policyBtn
       );
+      if (focusPolicy && !ui.policyBusy) {
+        policyBtn.focus?.({ preventScroll: true });
+      }
     }
   }
 
   setDecisionsBanner(ui.decisionsError);
 
   const visible = isAll ? items : defaultItems.slice(0, DEFAULT_DECISIONS_LIMIT);
-  list.replaceChildren(...visible.map(renderDecisionHandoffRow));
+  const rows = visible.map(renderDecisionHandoffRow);
+  list.replaceChildren(...rows);
+
+  if (focusKey && focusAction) {
+    const findActionBtn = node => {
+      if (!node || typeof node !== 'object') return null;
+      if (node.getAttribute?.('data-decision-action') === focusAction) return node;
+      for (const child of (node.children || [])) {
+        const found = findActionBtn(child);
+        if (found) return found;
+      }
+      return null;
+    };
+    const matchRow = rows.find(r => r.getAttribute?.('data-decision-key') === focusKey);
+    const matchBtn = matchRow ? findActionBtn(matchRow) : null;
+    if (matchBtn && !matchBtn.disabled) {
+      matchBtn.focus?.({ preventScroll: true });
+    }
+  }
 
   if (emptyEl) {
     emptyEl.hidden = visible.length > 0;
@@ -1037,11 +1089,37 @@ function renderDecisionsInbox() {
   }
 
   if (showAllBtn) {
-    const hasMoreToShow = !isAll && items.length > visible.length;
-    showAllBtn.hidden = !hasMoreToShow;
-    if (hasMoreToShow) {
-      showAllBtn.textContent = `Wszystkie (${items.length})`;
+    if (!isAll) {
+      const hasMoreToShow = totalCount > visible.length;
+      showAllBtn.hidden = !hasMoreToShow;
+      showAllBtn.disabled = false;
+      if (hasMoreToShow) {
+        showAllBtn.textContent = `Wszystkie (${totalCount})`;
+      }
+    } else {
+      showAllBtn.hidden = !hasMoreHistory;
+      showAllBtn.disabled = ui.loadingMoreHandoffs;
+      if (hasMoreHistory) {
+        showAllBtn.textContent = ui.loadingMoreHandoffs
+          ? 'Ładowanie…'
+          : `Pokaż więcej (${items.length}/${totalCount})`;
+      }
     }
+  }
+}
+
+async function loadMoreHandoffs() {
+  if (ui.loadingMoreHandoffs) return;
+  ui.loadingMoreHandoffs = true;
+  ui.handoffsLimit = ui.handoffsLimit > 0 ? ui.handoffsLimit + 100 : 0;
+  renderDecisionsInbox();
+  try {
+    await fetchState();
+  } catch {
+    setDecisionsBanner('No reply from your Mac while loading older decisions.');
+  } finally {
+    ui.loadingMoreHandoffs = false;
+    renderDecisionsInbox();
   }
 }
 
@@ -1062,6 +1140,7 @@ async function rateHandoff(id, verdict = 'agree') {
       setDecisionsBanner(res.data?.error || `Could not rate #${id} (${res.status}).`);
       return;
     }
+    ui.stateSeq++;
     const rating = res.data?.rating || { verdict, actor: 'user', via: 'page', at: Math.floor(Date.now() / 1000) };
     if (Array.isArray(ui.managerState?.recent_handoffs)) {
       ui.managerState.recent_handoffs = ui.managerState.recent_handoffs.map(h =>
@@ -1097,6 +1176,7 @@ async function stopHandoff(id) {
       setDecisionsBanner(res.data?.error || `Could not stop #${id} (${res.status}).`);
       return;
     }
+    ui.stateSeq++;
     if (res.data?.message) byId('send-status').textContent = res.data.message;
     await refreshAll(false);
   } catch {
@@ -1125,6 +1205,7 @@ async function setHandOnPolicy(requireCards) {
       setDecisionsBanner(res.data?.error || `Could not update card policy (${res.status}).`);
       return;
     }
+    ui.stateSeq++;
     await refreshAll(false);
   } catch {
     setDecisionsBanner('No reply from your Mac while updating card policy.');
@@ -1257,7 +1338,14 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
 }
 
 async function fetchState() {
-  const res = await api('GET', '/v1/manager/state');
+  const seq = ++ui.stateSeq;
+  const path = ui.handoffsLimit === 0
+    ? '/v1/manager/state?handoffs_limit=all'
+    : ui.handoffsLimit > 100
+      ? `/v1/manager/state?handoffs_limit=${ui.handoffsLimit}`
+      : '/v1/manager/state';
+  const res = await api('GET', path);
+  if (seq !== ui.stateSeq) return false;
   if (res.status === 401 || res.status === 403) {
     ui.paired = false;
     const err = byId('pair-err');
@@ -1800,7 +1888,10 @@ byId('sidebar-close').addEventListener('click', closeMobileDrawer);
 byId('scrim').addEventListener('click', closeMobileDrawer);
 byId('decisions-filter-unrated').addEventListener('click', () => setDecisionsFilter('unrated'));
 byId('decisions-filter-all').addEventListener('click', () => setDecisionsFilter('all'));
-byId('decisions-show-all').addEventListener('click', () => setDecisionsFilter('all'));
+byId('decisions-show-all').addEventListener('click', () => {
+  if (ui.decisionsFilter === 'all') loadMoreHandoffs();
+  else setDecisionsFilter('all');
+});
 byId('decisions-inbox-chip').addEventListener('click', () => {
   const shell = byId('shell');
   if (narrow.matches) {

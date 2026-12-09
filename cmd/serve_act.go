@@ -426,6 +426,16 @@ func pageManagerRateHandoff(id, verdict, whyNot string, device *openbot.Device) 
 }
 
 func pageManagerRateHandoffWith(c *tmux.Client, nowFn func() time.Time, id, verdict, whyNot string, device *openbot.Device) (serve.ManagerRateResult, error) {
+	if device == nil {
+		return serve.ManagerRateResult{}, serve.Refused{Code: http.StatusForbidden, Err: inbox.ErrRatingUserOnly}
+	}
+	devLabel := strings.TrimSpace(device.Label)
+	if devLabel == "" {
+		devLabel = strings.TrimSpace(device.ID)
+	}
+	if devLabel == "" {
+		return serve.ManagerRateResult{}, serve.Refused{Code: http.StatusForbidden, Err: inbox.ErrRatingUserOnly}
+	}
 	socket, err := inbox.Socket(c)
 	if err != nil {
 		return serve.ManagerRateResult{}, err
@@ -433,13 +443,6 @@ func pageManagerRateHandoffWith(c *tmux.Client, nowFn func() time.Time, id, verd
 	store, err := inbox.OpenHandoffs(socket)
 	if err != nil {
 		return serve.ManagerRateResult{}, err
-	}
-	devLabel := ""
-	if device != nil {
-		devLabel = strings.TrimSpace(device.Label)
-		if devLabel == "" {
-			devLabel = strings.TrimSpace(device.ID)
-		}
 	}
 	h, err := store.RateNoCard(id, verdict, whyNot, "user", todo.ViaPage, devLabel, nowFn())
 	if err != nil {

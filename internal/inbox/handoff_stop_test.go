@@ -1092,6 +1092,9 @@ func TestBareStopSkipsIDLessPreV0126(t *testing.T) {
 
 func TestRateNoCard(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("DEV_AGENT", "")
+	t.Setenv("OPENBOT_AGENT_PROCESS", "")
 	sock := "/tmp/tmux-676-rate/default"
 	now := time.Unix(1700003000, 0)
 	s, err := OpenHandoffs(sock)
@@ -1107,12 +1110,21 @@ func TestRateNoCard(t *testing.T) {
 	if _, err := s.RateNoCard(h.ID, RatingAgree, "", "manager", "page", "Mac", now); !errors.Is(err, ErrRatingUserOnly) {
 		t.Fatalf("non-user rate err = %v, want ErrRatingUserOnly", err)
 	}
-	// Agent in CLI refused.
-	t.Setenv("CLAUDECODE", "1")
-	if _, err := s.RateNoCard(h.ID, RatingAgree, "", "user", "cli", "", now); !errors.Is(err, ErrRatingUserOnly) {
-		t.Fatalf("agent CLI rate err = %v, want ErrRatingUserOnly", err)
+	// Page rating without authenticated device refused.
+	if _, err := s.RateNoCard(h.ID, RatingAgree, "", "user", "page", "", now); !errors.Is(err, ErrRatingUserOnly) {
+		t.Fatalf("page rate without device err = %v, want ErrRatingUserOnly", err)
 	}
-	t.Setenv("CLAUDECODE", "")
+	// Agent callers refused for BOTH cli and page via.
+	for _, env := range []struct{ k, v string }{{"CLAUDECODE", "1"}, {"DEV_AGENT", "codex"}, {"OPENBOT_AGENT_PROCESS", "1"}} {
+		t.Setenv(env.k, env.v)
+		if _, err := s.RateNoCard(h.ID, RatingAgree, "", "user", "cli", "", now); !errors.Is(err, ErrRatingUserOnly) {
+			t.Fatalf("agent CLI (%s) rate err = %v, want ErrRatingUserOnly", env.k, err)
+		}
+		if _, err := s.RateNoCard(h.ID, RatingAgree, "", "user", "page", "Mac", now); !errors.Is(err, ErrRatingUserOnly) {
+			t.Fatalf("agent page (%s) rate err = %v, want ErrRatingUserOnly", env.k, err)
+		}
+		t.Setenv(env.k, "")
+	}
 
 	// Invalid inputs refused.
 	if _, err := s.RateNoCard("", RatingAgree, "", "user", "page", "Mac", now); !errors.Is(err, ErrRatingInvalid) {
@@ -1160,5 +1172,111 @@ func TestRateNoCard(t *testing.T) {
 	hs, err := s.RecentNoCard(5)
 	if err != nil || len(hs) != 1 || hs[0].Rating == nil || hs[0].Rating.Verdict != RatingDisagree {
 		t.Fatalf("persisted handoffs = %+v, %v", hs, err)
+	}
+}
+
+func TestStoppableHandoffsRecoversUnverifiedWhenLive(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := "/tmp/tmux-unverified-recover/default"
+	now := time.Unix(1700004000, 0)
+
+	origResolve := stopResolve
+	origStatus := stopReadStatus
+	origActive := stopReadActiveHandoffs
+	origList := stopList
+	defer func() {
+		stopResolve = origResolve
+		stopReadStatus = origStatus
+		stopReadActiveHandoffs = origActive
+		stopList = origList
+	}()
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if len(args) >= 4 && args[0] == "display-message" && args[3] == tmux.SessionTarget("boss-live") {
+			return "$10-1000\n", nil
+		}
+		if len(args) >= 4 && args[0] == "display-message" && args[3] == tmux.SessionTarget("boss-idle") {
+			return "$11-1000\n", nil
+		}
+		return "", errors.New("no session")
+	})
+
+	statusFailed := true
+	stopResolve = func(_ *tmux.Client, target string) (control.Agent, error) {
+		switch target {
+		case "boss-live":
+			return control.Agent{Session: "boss-live", Pane: "%10", State: agent.Working}, nil
+		case "boss-idle":
+			return control.Agent{Session: "boss-idle", Pane: "%11", State: agent.Idle}, nil
+		}
+		return control.Agent{}, errors.New("not found")
+	}
+	stopReadStatus = func(_ *tmux.Client, pane string) (control.Status, error) {
+		if statusFailed {
+			return control.Status{}, errors.New("transient tmux error")
+		}
+		if pane == "%10" {
+			return control.Status{Command: "claude", State: agent.Working, StateCmd: "claude", Session: "conv-live", Prompts: "3"}, nil
+		}
+		return control.Status{Command: "claude", State: agent.Idle, StateCmd: "claude", Session: "conv-idle", Prompts: "3"}, nil
+	}
+	stopReadActiveHandoffs = func(_ *tmux.Client, pane string) ([]string, int, bool) {
+		if pane == "%10" {
+			return []string{"H20"}, 3, true
+		}
+		return nil, 0, false
+	}
+	stopList = func(_ *tmux.Client) ([]control.Agent, error) { return nil, nil }
+
+	hs := []Handoff{
+		{ID: "H20", Kind: TypedGo, Boss: "boss-live", Session: "$10-1000", BossConv: "conv-live", Line: "live unverified", FalseStart: true, CancelState: CancelUnverified, At: now.Unix()},
+		{ID: "H21", Kind: TypedGo, Boss: "boss-idle", Session: "$11-1000", BossConv: "conv-idle", Line: "idle unverified", FalseStart: true, CancelState: CancelUnverified, At: now.Unix()},
+	}
+
+	// While tmux status read is failing, neither unverified handoff can be proven live.
+	gotFail := StoppableHandoffs(c, sock, hs)
+	if gotFail["H20"] || gotFail["H21"] {
+		t.Fatalf("during transient failure: got=%v, want H20=false H21=false", gotFail)
+	}
+
+	// After tmux recovers, live H20 regains stoppable=true while idle H21 stays false.
+	statusFailed = false
+	gotRecovered := StoppableHandoffs(c, sock, hs)
+	if !gotRecovered["H20"] {
+		t.Fatalf("after tmux recovery: H20 stoppable = false, want true")
+	}
+	if gotRecovered["H21"] {
+		t.Fatalf("after tmux recovery: idle H21 stoppable = true, want false")
+	}
+}
+
+func TestRecentNoCardPage(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := "/tmp/tmux-recent-page/default"
+	now := time.Unix(1700005000, 0)
+	s, err := OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 5; i++ {
+		if _, err := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "work", Go: "go", At: now.Add(time.Duration(i) * time.Second).Unix()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Pending and gated records are excluded from total.
+	if _, err := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-dev", Line: "pending", Pending: true, At: now.Add(10 * time.Second).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddRecord(Handoff{Kind: KindWork, Boss: "boss-dev", Line: "gated", At: now.Add(11 * time.Second).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+
+	page, total, err := s.RecentNoCardPage(2)
+	if err != nil || total != 5 || len(page) != 2 || page[0].ID != "H5" || page[1].ID != "H4" {
+		t.Fatalf("RecentNoCardPage(2) = len %d total %d ids [%s,%s], err=%v", len(page), total, page[0].ID, page[1].ID, err)
+	}
+	all, totalAll, err := s.RecentNoCardPage(0)
+	if err != nil || totalAll != 5 || len(all) != 5 || all[4].ID != "H1" {
+		t.Fatalf("RecentNoCardPage(0) = len %d total %d, err=%v", len(all), totalAll, err)
 	}
 }

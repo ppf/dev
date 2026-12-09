@@ -996,7 +996,7 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	if code := getWith(t, srvLoop, "/v1/manager/state", "", nil); code != http.StatusUnauthorized {
 		t.Errorf("loopback /v1/manager/state without auth = %d, want 401", code)
 	}
-	_, boardTok := pairWithScopes(t, srvLoop, "dev-board", []string{serve.ScopeBoard})
+	boardCookie, boardTok := pairWithScopes(t, srvLoop, "dev-board", []string{serve.ScopeBoard})
 	mgrCookie, mgrTok := pairWithScopes(t, srvLoop, "dev-mgr", []string{serve.ScopeBoard, serve.ScopeManager})
 	for _, tt := range []struct {
 		tok  string
@@ -1064,11 +1064,15 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 		t.Errorf("uncertain /v1/manager/send = %d, want 202", code)
 	}
 
-	// POST /v1/manager/handoffs/rate requires manager scope + X-Dev-Page + valid JSON body; GET returns 405.
-	postRate := func(tok, body string, withPage bool) int {
+	// POST /v1/manager/handoffs/rate requires a paired browser cookie with manager scope + X-Dev-Page + valid JSON body;
+	// programmatic Authorization: Bearer requests are refused with 403, and GET returns 405.
+	postRate := func(tok string, cookie *http.Cookie, body string, withPage bool) int {
 		req, _ := http.NewRequest(http.MethodPost, srvLoop.URL+"/v1/manager/handoffs/rate", strings.NewReader(body))
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
 		}
 		if withPage {
 			req.Header.Set("X-Dev-Page", "1")
@@ -1083,17 +1087,26 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	if code := getWith(t, srvLoop, "/v1/manager/handoffs/rate", mgrTok, nil); code != http.StatusMethodNotAllowed {
 		t.Errorf("GET /v1/manager/handoffs/rate = %d, want 405", code)
 	}
-	if code := postRate(boardTok, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
-		t.Errorf("board-only /v1/manager/handoffs/rate = %d, want 403", code)
+	if code := postRate("", nil, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusUnauthorized {
+		t.Errorf("unauthenticated /v1/manager/handoffs/rate = %d, want 401", code)
 	}
-	if code := postRate(mgrTok, `{"id":"H1","verdict":"agree"}`, false); code != http.StatusForbidden {
+	if code := postRate(mgrTok, nil, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
+		t.Errorf("bearer-only /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	if code := postRate(mgrTok, mgrCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
+		t.Errorf("bearer+cookie /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	if code := postRate("", boardCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
+		t.Errorf("board-only cookie /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, false); code != http.StatusForbidden {
 		t.Errorf("missing X-Dev-Page /v1/manager/handoffs/rate = %d, want 403", code)
 	}
-	if code := postRate(mgrTok, `{"id":"","verdict":"agree"}`, true); code != http.StatusBadRequest {
+	if code := postRate("", mgrCookie, `{"id":"","verdict":"agree"}`, true); code != http.StatusBadRequest {
 		t.Errorf("empty id /v1/manager/handoffs/rate = %d, want 400", code)
 	}
-	if code := postRate(mgrTok, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusOK {
-		t.Errorf("manager-scoped /v1/manager/handoffs/rate = %d, want 200", code)
+	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusOK {
+		t.Errorf("manager-scoped browser cookie /v1/manager/handoffs/rate = %d, want 200", code)
 	}
 
 	// /v1/manager/handoffs/stop and /v1/manager/handoffs/policy require manager scope + X-Dev-Page: 1.
@@ -1743,6 +1756,9 @@ func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
 func TestPageManagerRateHandoffAndState(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("DEV_AGENT", "")
+	t.Setenv("OPENBOT_AGENT_PROCESS", "")
 	sock := "/tmp/tmux-rate-test/default"
 	now := time.Unix(1700010000, 0)
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -1771,8 +1787,24 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 		t.Fatalf("setup gated: %+v, %v", hLegacy, err)
 	}
 
-	// Rate H1 positively as the paired user device.
+	// Nil/empty device and agent callers are refused with 403 Refused.
+	var ref serve.Refused
+	if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, h1.ID, inbox.RatingAgree, "", nil); !errors.As(err, &ref) || ref.Code != http.StatusForbidden {
+		t.Fatalf("nil device err = %v, want 403 Refused", err)
+	}
+	if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, h1.ID, inbox.RatingAgree, "", &openbot.Device{}); !errors.As(err, &ref) || ref.Code != http.StatusForbidden {
+		t.Fatalf("empty device err = %v, want 403 Refused", err)
+	}
 	dev := &openbot.Device{ID: "dev-1", Label: "Chrome on Mac"}
+	for _, env := range []struct{ k, v string }{{"CLAUDECODE", "1"}, {"DEV_AGENT", "codex"}, {"OPENBOT_AGENT_PROCESS", "1"}} {
+		t.Setenv(env.k, env.v)
+		if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, h1.ID, inbox.RatingAgree, "", dev); !errors.As(err, &ref) || ref.Code != http.StatusForbidden {
+			t.Fatalf("agent env %s=%s err = %v, want 403 Refused", env.k, env.v, err)
+		}
+		t.Setenv(env.k, "")
+	}
+
+	// Rate H1 positively as the paired user device.
 	res, err := pageManagerRateHandoffWith(c, func() time.Time { return now.Add(10 * time.Second) }, h1.ID, inbox.RatingAgree, "", dev)
 	if err != nil {
 		t.Fatalf("pageManagerRateHandoffWith: %v", err)
@@ -1780,9 +1812,12 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 	if !res.OK || res.ID != h1.ID || res.Rating == nil || res.Rating.Verdict != inbox.RatingAgree || res.Rating.Actor != "user" || res.Rating.Via != todo.ViaPage {
 		t.Fatalf("rate result = %+v", res)
 	}
+	persisted, err := store.RecentNoCard(5)
+	if err != nil || len(persisted) != 1 || persisted[0].Rating == nil || persisted[0].Rating.Device != "Chrome on Mac" {
+		t.Fatalf("persisted device = %+v, %v; want Chrome on Mac", persisted, err)
+	}
 
 	// Missing ID -> 404 Refused; bad verdict -> 400 Refused.
-	var ref serve.Refused
 	if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, "H999", inbox.RatingAgree, "", dev); !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
 		t.Fatalf("missing ID err = %v, want 404 Refused", err)
 	}
@@ -1796,10 +1831,96 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("managerStateFn: %v", err)
 	}
-	if len(st.RecentHandoffs) != 1 || st.RecentHandoffs[0].ID != h1.ID || st.RecentHandoffs[0].Stoppable {
-		t.Fatalf("RecentHandoffs = %+v, want 1 non-stoppable %s", st.RecentHandoffs, h1.ID)
+	if len(st.RecentHandoffs) != 1 || st.RecentHandoffs[0].ID != h1.ID || st.RecentHandoffs[0].Stoppable || st.RecentHandoffsTotal != 1 || st.HandoffsHasMore {
+		t.Fatalf("RecentHandoffs = %+v (total=%d hasMore=%v), want 1 non-stoppable %s", st.RecentHandoffs, st.RecentHandoffsTotal, st.HandoffsHasMore, h1.ID)
 	}
 	if st.RecentHandoffs[0].Rating == nil || st.RecentHandoffs[0].Rating.Verdict != inbox.RatingAgree {
 		t.Fatalf("RecentHandoffs[0].Rating = %+v, want agree", st.RecentHandoffs[0].Rating)
+	}
+}
+
+func TestManagerStateHandoffsPagination(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("DEV_AGENT", "")
+	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	sock := "/tmp/tmux-page-handoffs/default"
+	now := time.Unix(1700020000, 0)
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if len(args) >= 3 && args[0] == "display-message" && args[1] == "-p" && args[2] == "#{socket_path}" {
+			return sock + "\n", nil
+		}
+		return "", errors.New("no session")
+	})
+
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 105; i++ {
+		if _, err := store.AddRecord(inbox.Handoff{
+			Kind: inbox.TypedGo, Boss: "boss-dev", Line: fmt.Sprintf("task %d", i), Go: "go",
+			Source: inbox.SourcePage, Session: "$1-100", At: now.Add(time.Duration(i) * time.Second).Unix(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.RateNoCard("H1", inbox.RatingAgree, "", "user", todo.ViaPage, "Chrome on Mac", now.Add(200*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	stateWithLimit := managerStateWithLimitFn(c, func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil }, func() ([]serve.LiveDialog, error) { return nil, nil })
+	cfg := serve.Config{
+		Now:                   func() time.Time { return now },
+		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimit(100) },
+		ManagerStateWithLimit: stateWithLimit,
+		Guard:                 serve.TestGuard,
+		ManagerGuard:          serve.TestGuard,
+		Pair:                  serve.TestPairRefused(),
+	}
+	srv := httptest.NewServer(serve.Handler(cfg))
+	defer srv.Close()
+
+	fetch := func(query string) serve.ManagerState {
+		t.Helper()
+		resp, err := srv.Client().Get(srv.URL + "/v1/manager/state" + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /v1/manager/state%s = %d", query, resp.StatusCode)
+		}
+		var st serve.ManagerState
+		if err := json.NewDecoder(resp.Body).Decode(&st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	// Default returns newest 100 with total=105 and has_more=true.
+	def := fetch("")
+	if len(def.RecentHandoffs) != 100 || def.RecentHandoffsTotal != 105 || !def.HandoffsHasMore {
+		t.Fatalf("default state: len=%d total=%d has_more=%v; want 100, 105, true", len(def.RecentHandoffs), def.RecentHandoffsTotal, def.HandoffsHasMore)
+	}
+	if def.RecentHandoffs[0].ID != "H105" || def.RecentHandoffs[99].ID != "H6" {
+		t.Fatalf("default range = %s..%s, want H105..H6", def.RecentHandoffs[0].ID, def.RecentHandoffs[99].ID)
+	}
+
+	// ?handoffs_limit=200 returns all 105 including rated H1 and sets has_more=false.
+	more := fetch("?handoffs_limit=200")
+	if len(more.RecentHandoffs) != 105 || more.RecentHandoffsTotal != 105 || more.HandoffsHasMore {
+		t.Fatalf("limit=200 state: len=%d total=%d has_more=%v; want 105, 105, false", len(more.RecentHandoffs), more.RecentHandoffsTotal, more.HandoffsHasMore)
+	}
+	last := more.RecentHandoffs[104]
+	if last.ID != "H1" || last.Rating == nil || last.Rating.Verdict != inbox.RatingAgree {
+		t.Fatalf("oldest handoff = %+v, want rated H1", last)
+	}
+
+	// ?handoffs_limit=all also returns full history.
+	all := fetch("?handoffs_limit=all")
+	if len(all.RecentHandoffs) != 105 || all.HandoffsHasMore {
+		t.Fatalf("limit=all state: len=%d has_more=%v; want 105, false", len(all.RecentHandoffs), all.HandoffsHasMore)
 	}
 }

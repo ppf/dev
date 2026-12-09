@@ -127,6 +127,10 @@ type ManagerState struct {
 	ClearError string `json:"clear_error,omitempty"`
 	// RecentHandoffs are recent no-card handoffs (newest first) for the one-click "Zatrzymaj" UI.
 	RecentHandoffs []ManagerHandoff `json:"recent_handoffs,omitempty"`
+	// RecentHandoffsTotal is the total number of delivered no-card handoffs available in history.
+	RecentHandoffsTotal int `json:"recent_handoffs_total,omitempty"`
+	// HandoffsHasMore is true when older no-card handoffs exist beyond RecentHandoffs.
+	HandoffsHasMore bool `json:"handoffs_has_more,omitempty"`
 	// HandOnPolicy is the selective card-skipping policy and false-start counter summary.
 	HandOnPolicy *ManagerHandOnPolicy `json:"hand_on_policy,omitempty"`
 	// TestMode marks an isolated dev serve --test process.
