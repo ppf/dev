@@ -586,6 +586,17 @@ func AnswerSettled(id int, text, answer string) Note {
 	return n
 }
 
+// AnswerSettledByRule is AnswerSettled citing the approved rule number after the answer,
+// keeping settledPrefix intact for prompt matching and WithdrawSettled.
+func AnswerSettledByRule(id int, text, answer string, ruleID int) Note {
+	if ruleID <= 0 {
+		return AnswerSettled(id, text, answer)
+	}
+	n := Answer(id, text, answer)
+	n.Text = fmt.Sprintf(`%s%s (rule #%d)`, settledPrefix(id, text), answer, ruleID)
+	return n
+}
+
 // settledPrefix starts AnswerSettled's text for item id, text.
 func settledPrefix(id int, text string) string {
 	return fmt.Sprintf(`#%d "%s" settled by the %s with your recommended option: `, id, text, Manager)

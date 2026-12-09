@@ -225,7 +225,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	boss("todo", "add", "Other boss tick", "--no-details")
 	call(foreign, "1", "", "todo", "--boss", "boss-trial", "done", "11")
 	s.T("set-option", "-t", "=boss-other:", "@dev_started_by", "manager")
-	call(foreign, "1", "", "todo", "ask", "Another project?", "--option", "Yes (Recommended)", "--option", "No", "--obvious", "Agreed")
+	call(foreign, "1", "", "todo", "ask", "Another project?", "--type", "local_check", "--option", "Yes (Recommended)", "--option", "No", "--obvious", "Agreed")
 	if !told("Another project? (options: ") || told("Settle it? (options: ") || told("Relay the pick? (options: ") {
 		t.Fatal("the manager was told of an ask that goes to OpenBot, or not of another project's")
 	}

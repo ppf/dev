@@ -377,7 +377,7 @@ func TestManagerHandOnGate(t *testing.T) {
 	// Not sent: the picture is free again for the send below
 	refused("screenshot to a session with no boss list", "reading plain's list for the brief", "agent", "prompt", "plain", "--kind", "work", "--screenshot")
 	const managerContext = "The fictional sender is Jo."
-	const fixedOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing."
+	const fixedOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing to any person; submit the draft to the manager as dev todo ask --type draft, and once confirmed save it in the project's drafts place."
 	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--screenshot", managerContext); err != nil || !strings.Contains(out, "received by boss-a") {
 		t.Fatalf("screenshot prompt: %q %v %s", out, err, stderr)
 	}

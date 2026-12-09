@@ -26,6 +26,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/progress"
+	"github.com/ppf/dev/internal/rules"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -225,6 +226,8 @@ type file struct {
 	pruned  time.Time
 	// events are the tally events of the change: write appends them to the log before it writes the list
 	events []Event
+	// requireJournal refuses the write instead of falling back to writeBotOff when a rule settle cannot be journaled.
+	requireJournal bool
 }
 
 // List is a list as its boards show it, for dev todo --json: items waiting on the user first, then those
@@ -302,7 +305,10 @@ type Shown struct {
 	Asking bool        `json:"asking,omitempty"`
 	HandOn *HandOnSpec `json:"hand_on,omitempty"`
 	// ClearOffer: dev's own offer to clear the manager, which a paired page's pick runs
-	ClearOffer bool `json:"clear_offer,omitempty"`
+	ClearOffer bool   `json:"clear_offer,omitempty"`
+	Type       string `json:"type,omitempty"`
+	// UncheckedByManager: an open draft ask shown while the manager session is closed
+	UncheckedByManager bool `json:"unchecked_by_manager,omitempty"`
 	Placement
 }
 
@@ -387,6 +393,13 @@ type Store struct {
 	journalHooks                           *journalHooks
 	journalProject                         string
 	journalDeciderAgent, journalDeciderMod string
+	rulesStore                             *rules.Store
+}
+
+// WithRulesStore is s using rs to verify approved decision rules during SettleWithRule.
+func (s Store) WithRulesStore(rs *rules.Store) Store {
+	s.rulesStore = rs
+	return s
 }
 
 // Trial is s with its changes tried, not written: their refusals, nothing else.
@@ -879,7 +892,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -962,7 +975,7 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		if err := s.checkDetails(it); err != nil {
 			return err
 		}
-		if err := s.checkType(f, it, true); err != nil {
+		if err := s.checkType(f, it, true, false); err != nil {
 			return err
 		}
 		f.Items = append(f.Items, it)
@@ -1029,7 +1042,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 				return err
 			}
 		}
-		if err := s.checkType(f, it, false); err != nil {
+		if err := s.checkType(f, it, false, false); err != nil {
 			return err
 		}
 		it.Type = cmp.Or(it.Type, old.Type)
@@ -1079,6 +1092,17 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		}
 		if err := CheckObvious(it.Obvious, it.Options); err != nil {
 			return err
+		}
+		if it.Obvious != "" {
+			if IsManagerOnlyType(it.Type) {
+				return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", it.Type, id)}
+			}
+			if it.Type == "" && !it.Quiet && s.boss != ViaManager {
+				own := "boss:" + s.boss
+				if actor, err := s.caller(); err == nil && actor == own {
+					return fmt.Errorf("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain ask)")
+				}
+			}
 		}
 		// Its doer goes on unless another one takes it or it becomes an ask
 		if it.On == old.On && sameSession(it.Session, old.Session) && !(len(old.Options) == 0 && len(it.Options) > 0) {

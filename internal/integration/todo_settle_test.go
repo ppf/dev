@@ -46,8 +46,8 @@ func TestTodoAnswerRecommended(t *testing.T) {
 		return dev(claude(from), "", "todo", "answer", boss, n, pick, "--recommended", "--question", question, "--via", "manager")
 	}
 	for _, ask := range [][]string{
-		{"todo", "ask", "Re-run CI on #301?", "--option", "Re-run | known flake (Recommended)", "--option", "Look first | read the log", "--obvious", "known flake, 2 of 10 runs", "--details", "x"},
-		{"todo", "ask", "Rebuild the dev server?", "--option", "Rebuild (Recommended)", "--option", "Wait", "--details", "x"},
+		{"todo", "ask", "Re-run CI on #301?", "--type", "local_check", "--option", "Re-run | known flake (Recommended)", "--option", "Look first | read the log", "--obvious", "known flake, 2 of 10 runs", "--details", "x"},
+		{"todo", "ask", "Rebuild the dev server?", "--type", "local_check", "--option", "Rebuild (Recommended)", "--option", "Wait", "--details", "x"},
 	} {
 		if _, stderr, err := dev(claude(pane["boss-a"]), "", ask...); err != nil {
 			t.Fatal(err, stderr)
@@ -125,7 +125,7 @@ func TestTodoAnswerRecommended(t *testing.T) {
 
 	// A boss in its own permission prompt: the prompt is no item to settle, and settling a marked ask meanwhile
 	// leaves the prompt as it is
-	if _, stderr, err := dev(claude(pane["boss-a"]), "", "todo", "ask", "Retry the flaky test?", "--option", "Retry (Recommended)", "--option", "Skip", "--obvious", "known flake", "--details", "x"); err != nil {
+	if _, stderr, err := dev(claude(pane["boss-a"]), "", "todo", "ask", "Retry the flaky test?", "--type", "local_check", "--option", "Retry (Recommended)", "--option", "Skip", "--obvious", "known flake", "--details", "x"); err != nil {
 		t.Fatal(err, stderr)
 	}
 	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-a"]}, permission, "question"); err != nil {

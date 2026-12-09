@@ -76,6 +76,9 @@ func marksOf(c card, now time.Time) marks {
 	if c.closed {
 		m.chips = append(m.chips, chip{"boss closed", sidebar.Muted})
 	}
+	if it.UncheckedByManager {
+		m.chips = append(m.chips, chip{"niesprawdzony przez managera", sidebar.Gold})
+	}
 	if it.PartOf != 0 {
 		m.chips = append(m.chips, chip{"⇄ #" + strconv.Itoa(it.PartOf), sidebar.Gold})
 	}

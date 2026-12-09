@@ -93,7 +93,10 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "second-reader"); err != nil || !strings.Contains(out, "Prompt template") {
 		t.Errorf("agent skill second-reader = %.40q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, second-reader, worker-rules or worker-rules-claude` {
+	if out, _, err := execute(t, "", "agent", "skill", "draft-reply"); err != nil || !strings.Contains(out, "dev todo ask --type draft") {
+		t.Errorf("agent skill draft-reply = %.40q, %v", out, err)
+	}
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules or worker-rules-claude` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
 	}
 }

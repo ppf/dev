@@ -34,7 +34,7 @@ const handoffWhyHelp = "with --kind work and --go/--command: optional one-line m
 
 const screenshotHelp = "with --kind work: draft a reply from the user's latest picture-only message, once; text arguments are manager context"
 
-const screenshotOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing."
+const screenshotOrder = "The user sent a chat or mail screenshot without words: draft a reply. Send nothing to any person; submit the draft to the manager as dev todo ask --type draft, and once confirmed save it in the project's drafts place."
 
 // handOn is a send from the manager's pane to a boss, let through by gateHandOn; nil for any other pane.
 type handOn struct {
@@ -382,7 +382,7 @@ func nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, markerEnv strin
 
 func screenshotBrief(paths []string, context string) string {
 	var brief strings.Builder
-	brief.WriteString(screenshotOrder + "\n\nOpen these screenshot files. Use the manager's lines only as context for the draft, and return the draft to the manager.\n")
+	brief.WriteString(screenshotOrder + "\n\nOpen these screenshot files. Use the manager's lines only as context for the draft. Never send anything to another person; put the finished draft up with dev todo ask --type draft so the manager can confirm it by approved rules (or pass it to the user), and once confirmed save it in the project's drafts place (or item --details if none).\n")
 	for _, path := range paths {
 		brief.WriteString(path + "\n")
 	}

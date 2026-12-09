@@ -64,9 +64,10 @@ type NeedItem struct {
 	WorkersWorking int    `json:"workers_working,omitempty"`
 	// Started is when the user asked to start it (dev todo start), unix seconds, and whom the start went to; StartLate
 	// once no one took it up in time
-	Started   *NeedStarted `json:"started"`
-	StartLate bool         `json:"start_late"`
-	Quiet     bool         `json:"quiet"` // a test item (dev todo add --quiet): counted nowhere
+	Started            *NeedStarted `json:"started"`
+	StartLate          bool         `json:"start_late"`
+	Quiet              bool         `json:"quiet"` // a test item (dev todo add --quiet): counted nowhere
+	UncheckedByManager bool         `json:"unchecked_by_manager,omitempty"`
 	// Column, Assignee, WaitingFor and NeedsYou are its card's place on the boards (todo.Placement)
 	Column     string             `json:"column"`
 	Assignee   NeedAssignee       `json:"assignee"`
@@ -159,13 +160,14 @@ type NeedRow struct {
 	Added     int64 // when the list item was added, unix seconds
 	// Column, Assignee, WaitingFor and NeedsYou are the list item's card's place (NeedItem); Doing its doing text,
 	// PartOf its other half's id
-	Column     string
-	Assignee   NeedAssignee
-	WaitingFor string
-	NeedsYou   bool
-	Doing      string
-	PartOf     int
-	HandOn     bool // a hand-on ask: answered in its popup (OpenItem), which shows its whole brief
+	Column             string
+	Assignee           NeedAssignee
+	WaitingFor         string
+	NeedsYou           bool
+	Doing              string
+	PartOf             int
+	HandOn             bool // a hand-on ask: answered in its popup (OpenItem), which shows its whole brief
+	UncheckedByManager bool // open draft ask shown while the manager session is closed
 }
 
 // Tag is text after a muted TEST tag when quiet: a test item's, on every board.
@@ -601,6 +603,7 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf
 			row.Now, row.Progress = it.Now, it.Progress
 			row.HandOn = it.HandOn != nil
+			row.UncheckedByManager = it.UncheckedByManager
 			if it.Started != nil {
 				row.StartedAt, row.StartedTo = it.Started.At, it.Started.To
 			}
@@ -928,7 +931,11 @@ func (m Model) needLine(r NeedRow, w int, selected bool) string {
 	} else {
 		age = ""
 	}
-	text := truncate(Tag(r.Quiet, r.Text), room)
+	rawText := r.Text
+	if r.UncheckedByManager {
+		rawText += " [niesprawdzony przez managera]"
+	}
+	text := truncate(Tag(r.Quiet, rawText), room)
 	line := " " + muted + project + reset + "  " + mark + " " + text
 	width := vis + ansi.StringWidth(text)
 	if age != "" {

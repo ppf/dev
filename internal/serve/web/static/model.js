@@ -101,6 +101,7 @@ function marks(x, now = Date.now()) {
   else if (m.red && !m.band?.[0].includes('needs you') && !it.start_late) m.chips.push(['needs you', 'red']);
   if (it.waiting_for) m.chips.push(['waiting for ' + it.waiting_for + (list.closed ? ' · no one follows up' : ''), 'amber']);
   if (list.closed) m.chips.push(['boss closed', '']);
+  if (it.unchecked_by_manager) m.chips.push(['niesprawdzony przez managera', 'amber']);
   if (it.part_of) m.chips.push(['⇄ with #' + it.part_of, 'blue']);
   // The manager's question about it is up: the user answers there or here
   m.line = it.asking ? ASKING : it.doing?.text || it.now || '';

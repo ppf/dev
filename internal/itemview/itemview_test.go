@@ -758,3 +758,27 @@ func TestWorkingWithWorkers(t *testing.T) {
 		}
 	}
 }
+
+func TestDraftUncheckedAndRuleDecided(t *testing.T) {
+	openDraft := ask
+	openDraft.Type = "draft"
+	openDraft.UncheckedByManager = true
+	if v := ansi.Strip(New(openDraft, Actions{}, false).View(Width, 40, now)); !strings.Contains(v, "niesprawdzony przez managera") {
+		t.Errorf("open unchecked draft view missing badge:\n%s", v)
+	}
+
+	decidedDraft := ask
+	decidedDraft.Done = true
+	decidedDraft.DoneAt = now.Unix()
+	decidedDraft.Decided = &todo.Decided{
+		By:   todo.DecidedManager,
+		Pick: "Save draft (Recommended)",
+		Over: []string{"Ask user"},
+		Why:  "rule #3: Drafty odpowiedzi do ludzi",
+		At:   now.Unix(),
+		Rule: &todo.RuleRef{ID: 3, SHA256: "deadbeef"},
+	}
+	if v := ansi.Strip(New(decidedDraft, Actions{}, false).View(Width, 40, now)); !strings.Contains(v, "decided for you: manager (rule #3)") {
+		t.Errorf("rule-decided draft view missing rule number:\n%s", v)
+	}
+}

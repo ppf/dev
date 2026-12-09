@@ -54,7 +54,7 @@ func TestPrintTally(t *testing.T) {
 	must(err)
 	_, err = a.Add(todo.Item{Text: "Open?", Options: opts}, now)
 	must(err)
-	id, err = b.Add(todo.Item{Text: "Marked?", Options: opts, Obvious: "known"}, now)
+	id, err = b.Add(todo.Item{Text: "Marked?", Options: opts, Type: "local_check", Obvious: "known"}, now)
 	must(err)
 	_, err = b.Settle(id, "Marked?", "1", "", func(todo.Item) bool { return false }, now)
 	must(err)

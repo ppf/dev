@@ -1210,3 +1210,19 @@ func TestNeedsAnswerClosedAndHandOn(t *testing.T) {
 		}
 	}
 }
+
+func TestSidebarUncheckedDraftBadge(t *testing.T) {
+	m := Model{}
+	r := NeedRow{
+		Kind:               NeedListAsk,
+		Project:            "alpha",
+		Boss:               "boss-alpha",
+		ID:                 1,
+		Text:               "Reply to Bob?",
+		Options:            []string{"Save draft (Recommended)", "Ask user"},
+		UncheckedByManager: true,
+	}
+	if line := ansi.Strip(m.needLine(r, 80, false)); !strings.Contains(line, "[niesprawdzony przez managera]") {
+		t.Errorf("sidebar needLine missing unchecked badge: %q", line)
+	}
+}
