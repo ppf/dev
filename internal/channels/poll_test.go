@@ -507,9 +507,41 @@ func TestPollKeepsFileUntilReceived(t *testing.T) {
 	if !exists() {
 		t.Fatal("removed before keepDeliveries from its receipt")
 	}
+	// Withdrawn since: its files go all the same
 	r.now = r.now.Add(2 * time.Hour)
-	r.run(false)
+	r.run(false, activeEntry(StateWithdrawn))
 	if exists() || len(r.state().Batches) != 0 {
 		t.Fatalf("after keepDeliveries: file %v, batches %+v", exists(), r.state().Batches)
+	}
+}
+
+// A batch left open under an older approval doesn't hold back what a later approval's own read finds again, and is
+// closed unsent once all of it went out, should its approval come back.
+func TestPollOpenBatchOfOlderApproval(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	a := activeEntry(StateActive)
+	a.SHA256 = "a"
+	r.deliverer = func(Delivery) error { return errors.New("boss down") }
+	r.run(true, a)
+	r.deliverer = nil
+	b := a
+	b.SHA256 = "b"
+	r.run(true, b)
+	if len(r.delivered) != 1 || !reflect.DeepEqual(r.delivered[0].IDs, []string{"<m1@orlen.pl>"}) || r.state().QueuedCount() != 0 {
+		t.Fatalf("under the later approval: delivered %+v, queued %d", r.delivered, r.state().QueuedCount())
+	}
+	r.driver.answers = []scriptAnswer{{}}
+	if res := r.run(true, a); res[0].Outcome != OutcomeNoNew || len(r.delivered) != 1 || r.state().OpenBatch("a") != nil {
+		t.Fatalf("its approval back: %+v, delivered %d, open %+v", res, len(r.delivered), r.state().OpenBatch("a"))
+	}
+}
+
+// An approval that can't be read again is a failed poll, not a withdrawn channel.
+func TestPollUnreadableApprovalFails(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	r.poller.Reload = func() ([]Entry, error) { return nil, errors.New("approvals unreadable") }
+	res, err := r.poller.Run(context.Background(), []Entry{activeEntry(StateActive)}, true)
+	if err == nil || res[0].Outcome != OutcomeFailed || r.driver.polls != 0 {
+		t.Fatalf("%+v, %v, %d reads", res, err, r.driver.polls)
 	}
 }

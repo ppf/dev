@@ -134,19 +134,23 @@ func (p *Poller) update(e Entry, fn func(cs *ChannelState)) error {
 
 func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 	r := Result{Project: e.Project, Channel: e.Channel.Name}
+	// Withdrawn ones too, their files go all the same; not the poll's failure: an unreadable inbox only keeps the
+	// files a while longer
+	sweepErr := p.sweep(e)
 	if !e.Usable() {
 		r.Outcome = OutcomeInactive
-		return r, nil
+		return r, sweepErr
 	}
-	// Not the poll's failure: an unreadable inbox only keeps the files a while longer
-	sweepErr := p.sweep(e)
 	r, err := p.check(ctx, e, force, r)
 	return r, errors.Join(err, sweepErr)
 }
 
-// inactive is r of a channel withdrawn or changed since its entry was read.
+// inactive is r of a channel withdrawn or changed since its entry was read; failed when err said it couldn't be read.
 func inactive(r Result, err error) (Result, error) {
 	r.Outcome = OutcomeInactive
+	if err != nil {
+		r.Outcome = OutcomeFailed
+	}
 	return r, err
 }
 
@@ -195,6 +199,7 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	if err := p.update(e, func(cs *ChannelState) {
 		cs.RecordSuccess(p.now())
 		cs.Queue(e.SHA256, ids)
+		cs.SettleSeen(e.SHA256, p.now())
 		r.Count = len(cs.PendingIDs(e.SHA256, nil))
 		if b := cs.OpenBatch(e.SHA256); b != nil {
 			r.Count += len(b.IDs)

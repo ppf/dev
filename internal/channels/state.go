@@ -191,13 +191,14 @@ func (cs *ChannelState) OpenBatch(sha string) *Batch {
 	return nil
 }
 
-// inOpenBatch reports id in a batch not yet delivered, under any approval.
-func (cs *ChannelState) inOpenBatch(id string) bool {
-	return slices.ContainsFunc(cs.Batches, func(b *Batch) bool { return b.Delivered == nil && slices.Contains(b.IDs, id) })
+// inOpenBatch reports id in approval sha's open batch: one found again by a later approval's own read goes under it.
+func (cs *ChannelState) inOpenBatch(sha, id string) bool {
+	b := cs.OpenBatch(sha)
+	return b != nil && slices.Contains(b.IDs, id)
 }
 
 // PendingIDs returns the deduplicated union of the IDs queued under approval sha and newly discovered unseen IDs
-// that are in no open batch, preserving order without marking any ID as delivered yet.
+// that are not in sha's open batch, preserving order without marking any ID as delivered yet.
 func (cs *ChannelState) PendingIDs(sha string, discovered []string) []string {
 	var queued []string
 	if cs != nil {
@@ -207,7 +208,7 @@ func (cs *ChannelState) PendingIDs(sha string, discovered []string) []string {
 	var out []string
 	for _, id := range slices.Concat(queued, discovered) {
 		id = strings.TrimSpace(id)
-		if id == "" || seenBatch[id] || cs.IsSeen(id) || cs != nil && cs.inOpenBatch(id) {
+		if id == "" || seenBatch[id] || cs.IsSeen(id) || cs.inOpenBatch(sha, id) {
 			continue
 		}
 		seenBatch[id] = true
@@ -216,13 +217,13 @@ func (cs *ChannelState) PendingIDs(sha string, discovered []string) []string {
 	return out
 }
 
-// Queue queues ids found under approval sha (unseen, in no open batch), moving one queued under another approval to
+// Queue queues ids found under approval sha (unseen, not in its open batch), moving one queued under another approval to
 // sha's, and returns the newly added IDs.
 func (cs *ChannelState) Queue(sha string, ids []string) []string {
 	var added []string
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
-		if id == "" || cs.IsSeen(id) || cs.inOpenBatch(id) || slices.Contains(cs.Queued[sha], id) {
+		if id == "" || cs.IsSeen(id) || cs.inOpenBatch(sha, id) || slices.Contains(cs.Queued[sha], id) {
 			continue
 		}
 		cs.unqueue(id)
@@ -269,7 +270,16 @@ func (cs *ChannelState) BatchDelivered(id string, now time.Time) {
 	cs.MarkDelivered(cs.Batches[i].IDs, now)
 }
 
-// QueuedCount is how many IDs wait: queued under any approval or in an open batch.
+// SettleSeen closes approval sha's open batch at now, uncounted, once all its IDs went out in later batches (found
+// again under a later approval): sending it again would hand them on twice.
+func (cs *ChannelState) SettleSeen(sha string, now time.Time) {
+	if b := cs.OpenBatch(sha); b != nil && !slices.ContainsFunc(b.IDs, func(id string) bool { return !cs.IsSeen(id) }) {
+		utc := now.UTC()
+		b.Delivered = &utc
+	}
+}
+
+// QueuedCount is how many IDs wait: queued under any approval or in an open batch, not delivered since.
 func (cs *ChannelState) QueuedCount() int {
 	if cs == nil {
 		return 0
@@ -280,7 +290,11 @@ func (cs *ChannelState) QueuedCount() int {
 	}
 	for _, b := range cs.Batches {
 		if b.Delivered == nil {
-			n += len(b.IDs)
+			for _, id := range b.IDs {
+				if !cs.IsSeen(id) {
+					n++
+				}
+			}
 		}
 	}
 	return n

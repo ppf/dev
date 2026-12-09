@@ -158,12 +158,14 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 	if isLast(order, target) {
 		// No session left: nothing to switch to or select
 		err = kill()
-		if err != nil {
-			// The kill may have hit the tmux command running it, in target's pane
+		// The kill may have hit the tmux command running it, in target's pane; a guarded one may not have killed
+		if err != nil || e.Guard != nil {
 			_, gone := c.Run("has-session", "-t", tmux.SessionTarget(target))
 			// An exit status is tmux's answer; a tmux that didn't run says nothing
 			if _, ok := errors.AsType[*exec.ExitError](gone); ok {
 				err = nil
+			} else if err == nil {
+				return false, record, nil
 			}
 		}
 		return err == nil, record, err
