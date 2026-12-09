@@ -200,13 +200,19 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		shotDirRe = regexp.MustCompile(regexp.QuoteMeta(shotDir) + `/web-[0-9a-f]+-\d+\.(?:png|jpe?g|gif|webp)`)
 	}
 	scrub := func(s string) string {
-		if shotDirRe != nil {
-			s = shotDirRe.ReplaceAllString(s, "[image]")
-		}
 		if homeRe != nil {
 			s = homeRe.ReplaceAllString(s, "~$1")
 		}
 		return s
+	}
+	scrubUser := func(s string) string {
+		// Redact parsed local image paths FIRST (including quoted paths containing spaces) before
+		// regex fallbacks so a partial suffix match can never expose a directory prefix.
+		s = inbox.RedactImagePaths(s, "[image]")
+		if shotDirRe != nil {
+			s = shotDirRe.ReplaceAllString(s, "[image]")
+		}
+		return scrub(s)
 	}
 
 	cSess, cOff := parseCursor(cursor)
@@ -249,9 +255,9 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 			parse = parseAgyRows
 		}
 		if idx == startIdx && cOff >= 0 {
-			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub, parse)
+			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub, scrubUser, parse)
 		} else {
-			msgs, nextOff, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, parse)
+			msgs, nextOff, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, scrubUser, parse)
 		}
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -336,7 +342,7 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-type rowParser func(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage
+type rowParser func(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage
 
 func isAgySession(sess ManagerSession) bool {
 	if strings.EqualFold(sess.Agent, "agy") {
@@ -348,7 +354,7 @@ func isAgySession(sess ManagerSession) bool {
 
 // readSessionTail reads the transcript back from its end until it has more than limit messages or reached its start:
 // a manager can run tools for megabytes without writing a word. It holds one chunk at a time, longer only for a longer line.
-func readSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -380,13 +386,13 @@ func readSessionTail(sessionID, path string, limit int, seen map[string]bool, sc
 			start += int64(nl)
 			data = data[nl:]
 		}
-		out = append(parse(sessionID, data, start, seen, scrub), out...)
+		out = append(parse(sessionID, data, start, seen, scrub, scrubUser), out...)
 		end, chunk = start, maxFeedReadBytes
 	}
 	return out, nextOff, nil
 }
 
-func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -406,7 +412,7 @@ func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]boo
 	}
 	// Only advance offset through the last complete newline-terminated JSON line.
 	complete := data[:bytes.LastIndexByte(data, '\n')+1]
-	return parse(sessionID, complete, fromOff, seen, scrub), fromOff + int64(len(complete)), nil
+	return parse(sessionID, complete, fromOff, seen, scrub, scrubUser), fromOff + int64(len(complete)), nil
 }
 
 var (
@@ -421,17 +427,16 @@ var (
 // formatUserFeedText turns dev's screenshot paths, parsed local image paths (matching inbox.ContainsImagePath),
 // <pasted_content> wrappers around them, Claude's [Image #N] markers, and inline image blocks into short [image]
 // markers so chat history never exposes local file paths while keeping ordinary prose like "Is report.png ready?".
-func formatUserFeedText(text string, imageCount int, scrub func(string) string) string {
-	s := scrub(text)
-	s = pastedWrapRe.ReplaceAllStringFunc(s, func(m string) string {
+func formatUserFeedText(text string, imageCount int, scrubUser func(string) string) string {
+	s := pastedWrapRe.ReplaceAllStringFunc(text, func(m string) string {
 		sub := pastedWrapRe.FindStringSubmatch(m)
-		if len(sub) == 2 && (webShotPathRe.MatchString(sub[1]) || strings.Contains(sub[1], "[image]") || inbox.ContainsImagePath(sub[1])) {
+		if len(sub) == 2 && (inbox.ContainsImagePath(sub[1]) || webShotPathRe.MatchString(sub[1]) || strings.Contains(sub[1], "[image]")) {
 			return sub[1]
 		}
 		return m
 	})
+	s = scrubUser(s)
 	s = webShotPathRe.ReplaceAllString(s, "[image]")
-	s = inbox.RedactImagePaths(s, "[image]")
 	s = claudeImgRe.ReplaceAllString(s, "[image]")
 	for {
 		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")
@@ -467,7 +472,7 @@ func cleanAgyUserInput(raw string) string {
 }
 
 // parseAgyRows reads manager stream messages from agy transcript_full.jsonl lines starting at fromOff.
-func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage {
+func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage {
 	var out []ManagerMessage
 	for pos := 0; pos < len(complete); {
 		relNL := bytes.IndexByte(complete[pos:], '\n')
@@ -555,7 +560,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 				Timestamp: ts,
 				Role:      "user",
 				Kind:      "chat",
-				Text:      formatUserFeedText(trimmed, 0, scrub),
+				Text:      formatUserFeedText(trimmed, 0, scrubUser),
 				endOffset: endOffset,
 			})
 		case "PLANNER_RESPONSE":
@@ -588,7 +593,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 }
 
 // parseClaudeRows reads the messages in complete, whole transcript lines that start at fromOff.
-func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub func(string) string) []ManagerMessage {
+func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage {
 	var out []ManagerMessage
 	for pos := 0; pos < len(complete); {
 		relNL := bytes.IndexByte(complete[pos:], '\n')
@@ -700,7 +705,7 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 				})
 				continue
 			}
-			formatted := formatUserFeedText(trimmed, imageCount, scrub)
+			formatted := formatUserFeedText(trimmed, imageCount, scrubUser)
 			if formatted == "" {
 				continue
 			}

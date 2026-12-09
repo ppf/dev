@@ -90,10 +90,38 @@ func makeBareVP8XWithoutImage(w, h int) []byte {
 	return buf.Bytes()
 }
 
-func makeAnimatedWebP(t *testing.T) []byte {
-	vp8lFile := makeRealWebPVP8L(t)
-	// Extract the VP8L chunk (starts at offset 12 in RIFF/WEBP).
-	vp8lChunk := vp8lFile[12:]
+func makeTruncatedVP8L(w, h int) []byte {
+	// Valid VP8L 5-byte header + 3 truncated/corrupt compressed bytes (passes header checks, fails real VP8L decode).
+	payload := make([]byte, 8)
+	payload[0] = 0x2f
+	bits := uint32((w-1)&0x3fff) | (uint32((h-1)&0x3fff) << 14)
+	binary.LittleEndian.PutUint32(payload[1:5], bits)
+	payload[5], payload[6], payload[7] = 0xff, 0xff, 0xff
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4+8+len(payload)))
+	buf.WriteString("WEBP")
+	buf.WriteString("VP8L")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(payload)))
+	buf.Write(payload)
+	return buf.Bytes()
+}
+
+func makeTruncatedVP8(t *testing.T) []byte {
+	full := makeRealWebPVP8(t)
+	// Truncate the VP8 bitstream payload down to 14 bytes (valid 10-byte frame header, truncated compressed data).
+	vp8Payload := full[20:34]
+	var buf bytes.Buffer
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4+8+len(vp8Payload)))
+	buf.WriteString("WEBP")
+	buf.WriteString("VP8 ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(vp8Payload)))
+	buf.Write(vp8Payload)
+	return buf.Bytes()
+}
+
+func makeAnimatedWebPWithPayload(vp8lChunk []byte) []byte {
 	var anmf bytes.Buffer
 	// 16-byte ANMF header: X=0, Y=0, W-1=3, H-1=3, Duration=100, Flags=0
 	anmf.Write([]byte{0, 0, 0, 0, 0, 0, 3, 0, 0, 3, 0, 0, 100, 0, 0, 0})
@@ -123,6 +151,10 @@ func makeAnimatedWebP(t *testing.T) []byte {
 	return out.Bytes()
 }
 
+func makeAnimatedWebP(t *testing.T) []byte {
+	return makeAnimatedWebPWithPayload(makeRealWebPVP8L(t)[12:])
+}
+
 func TestValidateManagerImage(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -138,6 +170,9 @@ func TestValidateManagerImage(t *testing.T) {
 		{"valid webp vp8x alpha", makeRealWebPVP8XAlpha(t), ".webp", ""},
 		{"valid webp animated", makeAnimatedWebP(t), ".webp", ""},
 		{"bare vp8x without image payload", makeBareVP8XWithoutImage(32, 24), "", "corrupt"},
+		{"truncated vp8l compressed bitstream", makeTruncatedVP8L(16, 12), "", "corrupt"},
+		{"truncated vp8 compressed bitstream", makeTruncatedVP8(t), "", "corrupt"},
+		{"animated webp with truncated vp8l frame", makeAnimatedWebPWithPayload(makeTruncatedVP8L(4, 4)[12:]), "", "corrupt"},
 		{"oversized vp8x pixel bomb", makeBareVP8XWithoutImage(16000, 16000), "", "corrupt"},
 		{"empty", nil, "", "empty"},
 		{"heic ftyp", []byte{0, 0, 0, 24, 'f', 't', 'y', 'p', 'h', 'e', 'i', 'c', 0, 0, 0, 0}, "", "HEIC/HEIF"},
@@ -357,6 +392,8 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 		`{"type":"user","uuid":"u-pasted","timestamp":"2026-12-09T10:03:00Z","message":{"content":"Compare these\n\n<pasted_content>` + customShot + `\n/Users/alice/.local/state/dev/screenshots/web-abcdef0123456789-2.webp</pasted_content>"}}`,
 		// Should-fix 4: JSON-style local picture path in caption is also redacted, while ordinary prose stays intact.
 		`{"type":"user","uuid":"u-local-path","timestamp":"2026-12-09T10:04:00Z","message":{"content":"Draft reply for '/tmp/invented\\ chat.png' and ~/Desktop/chat.JPG"}}`,
+		// Review-441-fixes #3: quoted screenshot path whose directory contains spaces must redact the ENTIRE path with zero prefix leak!
+		`{"type":"user","uuid":"u-spaced-dir","timestamp":"2026-12-09T10:04:30Z","message":{"content":"See '/Users/alice/My Screenshots/screenshots/web-abcdef0123456789-1.png' and \"/tmp/my dir/dev/screenshots/web-abcdef0123456789-2.webp\""}}`,
 		`{"type":"user","uuid":"u-prose","timestamp":"2026-12-09T10:05:00Z","message":{"content":"Is report.png ready? Also see https://example.com/a.png"}}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(tr, []byte(lines), 0o600); err != nil {
@@ -367,8 +404,8 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(feed.Messages) != 6 {
-		t.Fatalf("got %d messages, want 6: %+v", len(feed.Messages), feed.Messages)
+	if len(feed.Messages) != 7 {
+		t.Fatalf("got %d messages, want 7: %+v", len(feed.Messages), feed.Messages)
 	}
 	want := []string{
 		"[image]",
@@ -376,13 +413,14 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 		"Check padding\n\n[image]",
 		"Compare these\n\n[image] [image]",
 		"Draft reply for [image] and [image]",
+		"See [image] and [image]",
 		"Is report.png ready? Also see https://example.com/a.png",
 	}
 	for i, w := range want {
 		if feed.Messages[i].Text != w {
 			t.Errorf("msg[%d] = %q, want %q", i, feed.Messages[i].Text, w)
 		}
-		if strings.Contains(feed.Messages[i].Text, "screenshots/web-") || strings.Contains(feed.Messages[i].Text, "<pasted_content") || strings.Contains(feed.Messages[i].Text, "/tmp/invented") {
+		if strings.Contains(feed.Messages[i].Text, "screenshots/web-") || strings.Contains(feed.Messages[i].Text, "<pasted_content") || strings.Contains(feed.Messages[i].Text, "/tmp/invented") || strings.Contains(feed.Messages[i].Text, "My Screenshots") {
 			t.Errorf("msg[%d] leaked path or wrapper: %q", i, feed.Messages[i].Text)
 		}
 	}

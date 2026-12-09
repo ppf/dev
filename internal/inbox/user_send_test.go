@@ -182,6 +182,23 @@ func TestWebPictureProvenanceAndReview645Findings(t *testing.T) {
 	}); err == nil {
 		t.Fatal("ClaimPageUserSend allowed pruned path-form captioned web picture to fall through")
 	}
+	// Fresh text-only repeat of capText (no image, no path) after prune must NOT be blocked by the aged picture entry.
+	sockRepeat := "/tmp/tmux-100/pic-repeat"
+	if _, _, err := BeginUserSendFull(sockRepeat, "old-cap-r", "conv-r", capText, capDeliv, []string{"ffff"}, "page", dev, eightDaysAgo); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := BeginUserSendWithDevice(sockRepeat, "prune-r", "conv-r", "status?", "page", dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sockRepeat, "prune-r", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if rec, tok, err := ClaimPageUserSend(sockRepeat, PageMatchInput{
+		ConversationID: "conv-r", RawText: capText, CleanedText: capText,
+		BaseUUID: "u-term-repeat", MsgAt: now.Add(time.Minute), HasImage: false, Offset: 300, PrevHumanOffset: 100,
+	}); err != nil || rec != nil || tok != "" {
+		t.Fatalf("fresh text-only repeat after prune = (%+v, %q, %v); want (nil, \"\", nil)", rec, tok, err)
+	}
 
 	// Should-fix 4: RedactImagePaths redacts parsed local paths while preserving prose and URLs.
 	for _, tc := range []struct {

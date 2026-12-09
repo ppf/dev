@@ -359,8 +359,17 @@ func matchesDurableWebPicture(m webPictureEntry, in PageMatchInput, exactCanon, 
 	if m.BeforeOffset != nil && in.Offset >= 0 && *m.BeforeOffset > in.Offset {
 		return false
 	}
+	// When the transcript row itself carries no inline image block/marker (HasImage=false), a durable entry
+	// from an earlier pruned picture send must ONLY match if this row still carries the delivered picture path
+	// (matching DeliveredSHA256) or still contains a parsed local image path — never blocking a fresh text-only
+	// terminal or /manager message that merely repeats an old caption's words.
+	if m.DeliveredSHA256 != "" && m.DeliveredSHA256 == exactCanon {
+		return true
+	}
+	if !in.HasImage && !ContainsImagePath(in.RawText) {
+		return false
+	}
 	return (m.TextSHA256 != "" && m.TextSHA256 == exactCanon) ||
-		(m.DeliveredSHA256 != "" && m.DeliveredSHA256 == exactCanon) ||
 		(m.TextSum != "" && (m.TextSum == collapsedRaw || m.TextSum == collapsedClean)) ||
 		(m.NormSum != "" && ((normRaw != "" && m.NormSum == normRaw) || (normClean != "" && m.NormSum == normClean)))
 }

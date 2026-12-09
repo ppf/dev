@@ -755,14 +755,36 @@ func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
 	if _, err := gateHandOnWithApproval(cAged, inbox.KindWork, "", agedWords, "", "boss-dev", agedWords, false); err == nil || !strings.Contains(err.Error(), "picture") {
 		t.Fatalf("--command on pruned path-form captioned web picture err = %v, want picture refusal", err)
 	}
-	// A fresh genuine plain-text terminal command in that same conversation still works as SourceTyped.
-	termLine := `{"type":"user","uuid":"u-fresh-term","sessionId":"` + agedConv + `","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"run unit tests now"}}` + "\n"
+	// A fresh genuine plain-text terminal command repeating the EXACT same caption words
+	// (no image, no path) still works as SourceTyped after the 7-day prune!
+	termLine := `{"type":"user","uuid":"u-fresh-term-repeat","sessionId":"` + agedConv + `","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + agedWords + `"}}` + "\n"
 	if err := os.WriteFile(agedTranscript, []byte(agedLine+termLine), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gTerm, err := gateHandOnWithApproval(cAged, inbox.KindWork, "run unit tests now", "", "", "boss-dev", "run unit tests now", false)
+	gTerm, err := gateHandOnWithApproval(cAged, inbox.KindWork, agedWords, "", "", "boss-dev", agedWords, false)
 	if err != nil || gTerm == nil || gTerm.h.Source != inbox.SourceTyped {
-		t.Fatalf("genuine terminal command after aged web picture = %+v, %v; want SourceTyped", gTerm, err)
+		t.Fatalf("fresh terminal command repeating old picture caption = %+v, %v; want SourceTyped", gTerm, err)
 	}
 	_ = gTerm.done(false, now)
+
+	// A fresh authenticated text-only /manager page send repeating the EXACT same caption words
+	// (no image, no path) also works as SourcePage after the 7-day prune!
+	pageTranscript := agedLine + termLine
+	beforeOff := int64(len(pageTranscript))
+	devFresh := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true, BeforeOffset: &beforeOff}
+	if _, _, err := inbox.BeginUserSendWithDevice(sockAged, "fresh-text-repeat", agedConv, agedWords, todo.ViaPage, devFresh, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sockAged, "fresh-text-repeat", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	pageLine := `{"type":"user","uuid":"u-fresh-page-repeat","sessionId":"` + agedConv + `","timestamp":"` + now.Add(time.Minute+time.Second).UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + agedWords + `"}}` + "\n"
+	if err := os.WriteFile(agedTranscript, []byte(pageTranscript+pageLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gFreshPage, err := gateHandOnWithApproval(cAged, inbox.KindWork, agedWords, "", "", "boss-dev", agedWords, false)
+	if err != nil || gFreshPage == nil || gFreshPage.h.Source != inbox.SourcePage || gFreshPage.h.PageMsgID != "fresh-text-repeat" {
+		t.Fatalf("fresh text-only /manager send repeating old picture caption = %+v, %v; want SourcePage fresh-text-repeat", gFreshPage, err)
+	}
+	_ = gFreshPage.done(false, now.Add(time.Minute+time.Second))
 }

@@ -17,6 +17,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"golang.org/x/image/vp8"
+	"golang.org/x/image/vp8l"
+	"golang.org/x/image/webp"
 )
 
 const (
@@ -30,7 +34,7 @@ const (
 	MaxManagerTextBytes = 16 << 10
 	// maxManagerImageDim and maxManagerImagePixels bound decoded image geometry against malformed bombs.
 	maxManagerImageDim    = 32768
-	maxManagerImagePixels = 64_000_000
+	maxManagerImagePixels = 32_000_000
 
 	managerSendReadTimeout  = 90 * time.Second
 	managerSendWriteTimeout = 120 * time.Second
@@ -115,36 +119,33 @@ func validImageDims(w, h int) bool {
 }
 
 func validateVP8Chunk(payload []byte) (int, int, bool) {
-	// Lossy keyframe: 3-byte frame tag (bit 0 == 0, non-zero first partition size fitting in payload),
-	// 3-byte start code 9d 01 2a, 2x 16-bit LE dims.
 	if len(payload) < 10 {
 		return 0, 0, false
 	}
-	if payload[0]&1 != 0 || payload[3] != 0x9d || payload[4] != 0x01 || payload[5] != 0x2a {
+	d := vp8.NewDecoder()
+	d.Init(bytes.NewReader(payload), len(payload))
+	fh, err := d.DecodeFrameHeader()
+	if err != nil || !validImageDims(fh.Width, fh.Height) {
 		return 0, 0, false
 	}
-	firstPartSize := int(payload[0]>>5) | int(payload[1])<<3 | int(payload[2])<<11
-	if firstPartSize <= 0 || 10+firstPartSize > len(payload) {
+	if _, err := d.DecodeFrame(); err != nil {
 		return 0, 0, false
 	}
-	w := int(binary.LittleEndian.Uint16(payload[6:8]) & 0x3fff)
-	h := int(binary.LittleEndian.Uint16(payload[8:10]) & 0x3fff)
-	return w, h, validImageDims(w, h)
+	return fh.Width, fh.Height, true
 }
 
 func validateVP8LChunk(payload []byte) (int, int, bool) {
-	// Lossless: signature 0x2f, 4-byte packed header (width-1:14, height-1:14, alpha:1, version:3 == 0),
-	// followed by compressed image bitstream bytes.
-	if len(payload) < 6 || payload[0] != 0x2f {
+	if len(payload) < 6 {
 		return 0, 0, false
 	}
-	bits := binary.LittleEndian.Uint32(payload[1:5])
-	if (bits>>29)&0x7 != 0 {
+	cfg, err := vp8l.DecodeConfig(bytes.NewReader(payload))
+	if err != nil || !validImageDims(cfg.Width, cfg.Height) {
 		return 0, 0, false
 	}
-	w := int(bits&0x3fff) + 1
-	h := int((bits>>14)&0x3fff) + 1
-	return w, h, validImageDims(w, h)
+	if _, err := vp8l.Decode(bytes.NewReader(payload)); err != nil {
+		return 0, 0, false
+	}
+	return cfg.Width, cfg.Height, true
 }
 
 func validateANMFChunk(payload []byte) bool {
@@ -263,7 +264,17 @@ func decodeWebPConfig(data []byte) (int, int, bool) {
 		if isAnim {
 			return canvasW, canvasH, hasAnim && hasFrame
 		}
-		return canvasW, canvasH, hasImage
+		if !hasImage {
+			return 0, 0, false
+		}
+		cfg, err := webp.DecodeConfig(bytes.NewReader(data))
+		if err != nil || !validImageDims(cfg.Width, cfg.Height) {
+			return 0, 0, false
+		}
+		if _, err := webp.Decode(bytes.NewReader(data)); err != nil {
+			return 0, 0, false
+		}
+		return canvasW, canvasH, true
 	default:
 		return 0, 0, false
 	}
