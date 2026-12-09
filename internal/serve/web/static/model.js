@@ -124,7 +124,6 @@ const originOf = it => it.origin?.name ? (it.origin.kind || 'bot') + ' · ' + it
 // closedByOf is the bot that ticked item it (dev bot todo done), as its badge says it: "bot · Czyściciel"; '' for none.
 const closedByOf = it => originOf({ origin: it.closed_by });
 
-
 // originsOf are the Origin filter's choices for xs: each origin a card has, sorted.
 const originsOf = xs => [...new Set(xs.map(x => originOf(x.it)).filter(Boolean))].sort();
 

@@ -644,7 +644,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const card213 = run("doneRow({ list: { boss: 'boss-a', items: [] }, it: " + JSON.stringify(devTicked) + ' })');
   check('Done card: dev\'s rule on the line of "decided for you"', /has-dec/.test(card213.className) && cls(/^tag wait dec$/)([card213]).map(textOf).join() === 'closed by dev: v0.93.0 replaced v0.83.0 (#310)');
   // A bot's close: its badge (text, never markup) and reason on the row; on the sheet who and why, and Reopen though the
-  // card was a worker's, a desktop app list's too; past a day none
+  // card was a worker's, a desktop app list's too; none once the server says it no longer reopens
   const evil = '<img src=x onerror=alert(1)>' + 'x'.repeat(12);
   const botClosed = { id: 214, text: 'Old task', on: 'dev-x', assignee: { kind: 'worker', name: 'dev-x' }, done_at: at, done_by: 'bot:' + evil,
     result: 'stale: merged in #438', closed_by: { kind: 'bot', name: evil }, reopenable: true };

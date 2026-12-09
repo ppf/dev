@@ -51,13 +51,13 @@ type Finished struct {
 	Reopenable     bool     `json:"reopenable,omitempty"` // dev serve's board only: Reopenable
 }
 
-// Reopenable is whether the user's Reopen takes a ticked item of boss's list at now, ticked at doneAt (0: still on the
-// list): under a day after its tick, a bot's close on any list, else the user's own, never a desktop app boss's.
-func Reopenable(boss string, a Assignee, closedBy *Origin, doneAt int64, now time.Time) bool {
-	if doneAt != 0 && now.Sub(time.Unix(doneAt, 0)) >= KeptFor {
-		return false
+// Reopenable is whether the user's Reopen takes a ticked item of boss's list at now: a bot's close on any list under a
+// day after its tick at doneAt (0: still on the list), else the user's own (Own), never a desktop app boss's.
+func Reopenable(boss string, own bool, closedBy *Origin, doneAt int64, now time.Time) bool {
+	if closedBy != nil {
+		return doneAt == 0 || now.Sub(time.Unix(doneAt, 0)) < KeptFor
 	}
-	return closedBy != nil || a.Kind == sidebar.AssigneeYou && !strings.HasPrefix(boss, "local_")
+	return own && !strings.HasPrefix(boss, "local_")
 }
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.

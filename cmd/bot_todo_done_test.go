@@ -616,8 +616,8 @@ func TestBotClosedReopenedOnOfflineLists(t *testing.T) {
 	}
 }
 
-// A bot's close reads as such in dev todo's and dev todo show --print's line (who and why), in the board's JSON, and the page's
-// Reopen takes it back on a desktop app list too.
+// A bot's close reads as such in dev todo's and dev todo show --print's line (who and why), in the list's JSON, and the
+// page's Reopen takes it back, on a closed boss's and a desktop app list.
 func TestBotClosedShownAndPageReopen(t *testing.T) {
 	socket := botDoneEnv(t, nil, nil)
 	t.Setenv("HOME", t.TempDir())
@@ -659,10 +659,12 @@ func TestBotClosedShownAndPageReopen(t *testing.T) {
 			t.Errorf("%s JSON lacks closed_by: %s", tc.list, b)
 		}
 	}
-	if err := pageReopenWith(todoTmux(), io.Discard, "local_orphan", deskID, "Orphan task", nil); err != nil {
-		t.Fatalf("page reopen of a desktop list's bot close: %v", err)
-	}
-	if l, err := desk.Read(time.Now()); err != nil || l.Items[0].Done || l.Items[0].ClosedBy != nil {
-		t.Errorf("after page reopen: %+v %v", l.Items, err)
+	for _, tc := range cases {
+		if err := pageReopenWith(todoTmux(), io.Discard, tc.list, tc.id, tc.text, nil); err != nil {
+			t.Fatalf("page reopen of %s's bot close: %v", tc.list, err)
+		}
+		if l, err := tc.store.Read(time.Now()); err != nil || l.Items[0].Done || l.Items[0].ClosedBy != nil {
+			t.Errorf("%s after page reopen: %+v %v", tc.list, l.Items, err)
+		}
 	}
 }

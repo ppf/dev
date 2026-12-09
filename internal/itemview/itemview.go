@@ -155,18 +155,14 @@ func (m Model) seen() string {
 	return string(b)
 }
 
-// canReopen is what todo.Reopen takes, as the web page offers it: the user's own ticked item, never a desktop app boss's;
-// or one a bot closed under a day ago, whoever's list it is on.
+// canReopen is what todo.Reopen takes, as the web page offers it (todo.Reopenable).
 func (m Model) canReopen(now time.Time) bool {
 	it := m.it
-	if it.Done && it.ClosedBy.Badge() != "" {
-		return it.DoneAt == 0 || now.Sub(time.Unix(it.DoneAt, 0)) < todo.KeptFor
-	}
-	return it.Done && m.own() && !strings.HasPrefix(it.Boss, "local_")
+	return it.Done && todo.Reopenable(it.Boss, m.own(), it.ClosedBy, it.DoneAt, now)
 }
 
 // canOverrule is what todo.Overrule takes, as the web page offers it: the user's ask decided for them, while Reopen
-// still finds it (ticked under a day ago; DoneAt 0: still on the list), its boss running to be told.
+// still finds it (ticked under a day ago; DoneAt 0: still on the list), its boss running to be told; never a bot's close.
 func (m Model) canOverrule(now time.Time) bool {
 	it := m.it
 	return m.canReopen(now) && it.ClosedBy == nil && it.Decided != nil && len(it.Decided.Over) > 0 && !it.Closed &&
@@ -651,7 +647,6 @@ func (m Model) block(in int, now time.Time) []string {
 		}
 		out := []string{rule("closed by "+it.ClosedBy.Badge(), sidebar.Green+at+reset)}
 		if it.Result != "" {
-			// Its reason whole, as what was done is
 			out = append(out, strings.Split(ansi.Wrap(it.Result, in, ""), "\n")...)
 		}
 		return append(out, end)

@@ -235,6 +235,7 @@ func TestBoardReopenable(t *testing.T) {
 	}
 	bot("Bot old", now.Add(-25*time.Hour))
 	bot("Bot new", now.Add(-time.Hour))
+	bot("Bot just now", now)
 	tick(todo.Item{Text: "Own"}, now.Add(-time.Hour))
 	w := worker
 	w.Text = "Worker's"
@@ -258,7 +259,7 @@ func TestBoardReopenable(t *testing.T) {
 			}
 		}
 	}
-	want := map[string]bool{"Bot new": true, "Own": true, "Worker's": false}
+	want := map[string]bool{"Bot new": true, "Bot just now": true, "Own": true, "Worker's": false}
 	for text, w := range want {
 		if g, ok := got[text]; !ok || g != w {
 			t.Errorf("%s: reopenable %v (seen %v), want %v; board %s", text, g, ok, w, board)

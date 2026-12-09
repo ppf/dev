@@ -991,12 +991,12 @@ function liveBlock(x) {
 const BY = { you: 'you', until: 'itself, at its time', 'done-on': "itself, at its PR's move", dev: 'dev' };
 const byOf = it => closedByOf(it) || BY[it.done_by] || it.done_by;
 
-// overrulable is a ticked ask decided for the user that todo.Overrule takes, never a bot's close: its boss running to be told, ticked under a
-// day ago (still on the list: no done_at), as Reopen finds it.
+// overrulable is a ticked ask decided for the user that todo.Overrule takes, never a bot's close: its boss running to
+// be told, ticked under a day ago (still on the list: no done_at), as Reopen finds it.
 const overrulable = ({ list, it }) => !closedByOf(it) && !!it.decided?.over?.length && !list.closed && (!it.done_at || Date.now() / 1000 - it.done_at < DAY);
 
-// doneSheet is finished item id of boss's list ticked at at (0: its newest), read-only; Reopen only for the user's own or a bot's close,
-// Overrule's options in its place on an ask decided for them.
+// doneSheet is finished item id of boss's list ticked at at (0: its newest), read-only; Reopen only for the user's own
+// or a bot's close the server still reopens (reopenable), Overrule's options in its place on an ask decided for them.
 function doneSheet(boss, id, at, batchKey = '') {
   const x = findDone(boss, id, at, batchKey);
   const close = el('button', { class: 'close', type: 'button', 'aria-label': 'Close', onclick: closeSheet }, '×');
