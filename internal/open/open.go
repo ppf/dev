@@ -293,13 +293,27 @@ func agentCommand(kind, session, dir string, worker bool, rules string, start ag
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,
 // under dev pty-wrap so its images get through tmux, its clean exit closing the session; agy with start's model and
-// effort; codex with them and the marker set in its shells, which its shell_environment_policy may filter, a worker's
-// also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
-// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them.
+// effort, a linked-worktree worker also with session-scoped --settings allowing read-only access to the repo's shared
+// .git directory and the worktree's .git pointer file; codex with them and the marker set in its shells, which its
+// shell_environment_policy may filter, a worker's also with dir's git directories writable, so it commits in its
+// workspace-write sandbox without an approval, and the developer_instructions in the file rules (Options.CodexRules):
+// its hooks never carry them.
 func bareCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
-		return tmux.ShellJoin(append([]string{agent.Agy}, start.Args(false)...)...), nil
+		args := append([]string{agent.Agy}, start.Args(false)...)
+		if worker {
+			dirs, err := worktree.GitDirs(dir)
+			if err != nil {
+				return "", err
+			}
+			wtArgs, err := agent.AgyWorktreeSettings(dir, dirs)
+			if err != nil {
+				return "", err
+			}
+			args = append(args, wtArgs...)
+		}
+		return tmux.ShellJoin(args...), nil
 	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)

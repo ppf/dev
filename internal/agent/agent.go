@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"math"
 	"os"
@@ -861,6 +862,112 @@ func CodexWritable(dirs []string) ([]string, error) {
 	}
 	list, err := TOMLValue(dirs)
 	return []string{"-c", "sandbox_workspace_write.writable_roots=" + list}, err
+}
+
+// IsWorktreeGitFile reports whether path is a regular (non-symlink, non-directory) git worktree pointer file
+// whose contents start with "gitdir: " (bounded to 4 KiB).
+func IsWorktreeGitFile(path string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	const maxBytes = 4096
+	if fi.Size() == 0 || fi.Size() > maxBytes {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return false
+	}
+	return bytes.HasPrefix(buf, []byte("gitdir: "))
+}
+
+// AgyWorktreeSettings are agy's session-scoped --settings args granting read-only access to a linked worktree's
+// shared git directory (gitDirs[0], so sandboxed git status/diff/log work) and its 1-line .git pointer file
+// (so read_file on <worktree>/.git does not trigger agy's built-in .git prompt). Because agy's --settings replaces
+// permissions.allow from ~/.gemini/antigravity-cli/settings.json rather than merging it, existing permissions from
+// settings.json are preserved in the emitted payload. Returns nil outside a linked worktree (len(gitDirs) < 2).
+func AgyWorktreeSettings(dir string, gitDirs []string) ([]string, error) {
+	if len(gitDirs) < 2 {
+		return nil, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	return agyWorktreeSettings(filepath.Join(home, ".gemini", "antigravity-cli", "settings.json"), dir, gitDirs)
+}
+
+func agyWorktreeSettings(settingsPath, dir string, gitDirs []string) ([]string, error) {
+	if len(gitDirs) < 2 {
+		return nil, nil
+	}
+	extra := []string{"read_file(" + gitDirs[0] + ")"}
+	wtDir := dir
+	if abs, err := filepath.Abs(wtDir); err == nil {
+		wtDir = abs
+	}
+	if realDir, err := filepath.EvalSymlinks(wtDir); err == nil {
+		wtDir = realDir
+	}
+	gitFile := filepath.Join(wtDir, ".git")
+	if IsWorktreeGitFile(gitFile) {
+		extra = append(extra, "read_file("+gitFile+")")
+	}
+
+	perms := map[string]any{}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("agent: reading agy settings %s: %w", settingsPath, err)
+	}
+	if err == nil && len(bytes.TrimSpace(raw)) > 0 {
+		var root map[string]any
+		if err := json.Unmarshal(raw, &root); err != nil {
+			return nil, fmt.Errorf("agent: parsing agy settings %s: %w", settingsPath, err)
+		}
+		if p, ok := root["permissions"]; ok && p != nil {
+			pm, ok := p.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("agent: agy settings %s: permissions is not an object", settingsPath)
+			}
+			perms = pm
+		}
+	}
+
+	var allow []any
+	seen := map[string]bool{}
+	if a, ok := perms["allow"]; ok && a != nil {
+		list, ok := a.([]any)
+		if !ok {
+			return nil, fmt.Errorf("agent: agy settings %s: permissions.allow is not an array", settingsPath)
+		}
+		for _, item := range list {
+			allow = append(allow, item)
+			if s, ok := item.(string); ok {
+				seen[s] = true
+			}
+		}
+	}
+	for _, rule := range extra {
+		if !seen[rule] {
+			allow = append(allow, rule)
+			seen[rule] = true
+		}
+	}
+	perms["allow"] = allow
+
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(map[string]any{"permissions": perms}); err != nil {
+		return nil, err
+	}
+	return []string{"--settings", strings.TrimSuffix(buf.String(), "\n")}, nil
 }
 
 // TOMLValue is v as a TOML value, for codex -c key=value (which reads a value that isn't TOML as a string).

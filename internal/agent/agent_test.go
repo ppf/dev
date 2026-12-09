@@ -905,3 +905,194 @@ func TestAgyAndClaudeLastModel(t *testing.T) {
 		t.Errorf("ClaudeLastModel(empty) = %q, want empty", got)
 	}
 }
+
+func TestIsWorktreeGitFile(t *testing.T) {
+	dir := t.TempDir()
+
+	valid := filepath.Join(dir, "valid-git")
+	if err := os.WriteFile(valid, []byte("gitdir: /repo/.git/worktrees/w1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !IsWorktreeGitFile(valid) {
+		t.Errorf("IsWorktreeGitFile(valid) = false, want true")
+	}
+
+	// Directory (.git/ in main checkout) must be rejected.
+	gitDir := filepath.Join(dir, "dir-git")
+	if err := os.Mkdir(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if IsWorktreeGitFile(gitDir) {
+		t.Errorf("IsWorktreeGitFile(directory) = true, want false")
+	}
+
+	// Symlink to a valid gitdir file must be rejected.
+	link := filepath.Join(dir, "link-git")
+	if err := os.Symlink(valid, link); err != nil {
+		t.Fatal(err)
+	}
+	if IsWorktreeGitFile(link) {
+		t.Errorf("IsWorktreeGitFile(symlink) = true, want false")
+	}
+
+	// Non-gitdir content must be rejected.
+	other := filepath.Join(dir, "other-git")
+	if err := os.WriteFile(other, []byte("SECRET=123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsWorktreeGitFile(other) {
+		t.Errorf("IsWorktreeGitFile(non-gitdir) = true, want false")
+	}
+
+	// Empty file must be rejected.
+	empty := filepath.Join(dir, "empty-git")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsWorktreeGitFile(empty) {
+		t.Errorf("IsWorktreeGitFile(empty) = true, want false")
+	}
+
+	// Oversized file (> 4 KiB) must be rejected.
+	big := filepath.Join(dir, "big-git")
+	if err := os.WriteFile(big, append([]byte("gitdir: "), make([]byte, 5000)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if IsWorktreeGitFile(big) {
+		t.Errorf("IsWorktreeGitFile(oversized) = true, want false")
+	}
+
+	// Missing file must be rejected.
+	if IsWorktreeGitFile(filepath.Join(dir, "missing")) {
+		t.Errorf("IsWorktreeGitFile(missing) = true, want false")
+	}
+}
+
+func TestAgyWorktreeSettings(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoGit := filepath.Join(base, "repo", ".git")
+	wtDir := filepath.Join(base, "repo", ".claude", "worktrees", "w1")
+	if err := os.MkdirAll(wtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wtGitFile := filepath.Join(wtDir, ".git")
+	if err := os.WriteFile(wtGitFile, []byte("gitdir: "+filepath.Join(repoGit, "worktrees", "w1")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitDirs := []string{repoGit, filepath.Join(repoGit, "worktrees", "w1")}
+
+	// Outside a git repo or in a main checkout: nil, nil.
+	if got, err := agyWorktreeSettings(filepath.Join(base, "missing.json"), wtDir, nil); err != nil || got != nil {
+		t.Errorf("nil gitDirs = %v, %v; want nil, nil", got, err)
+	}
+	if got, err := agyWorktreeSettings(filepath.Join(base, "missing.json"), wtDir, []string{repoGit}); err != nil || got != nil {
+		t.Errorf("main checkout gitDirs = %v, %v; want nil, nil", got, err)
+	}
+
+	// Missing settings.json: creates minimal permissions.allow with both read_file rules.
+	args, err := agyWorktreeSettings(filepath.Join(base, "nonexistent.json"), wtDir, gitDirs)
+	if err != nil || len(args) != 2 || args[0] != "--settings" {
+		t.Fatalf("missing settings.json = %v, %v; want [--settings <json>]", args, err)
+	}
+	var parsed struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+			Ask   []string `json:"ask"`
+		} `json:"permissions"`
+	}
+	if err := json.Unmarshal([]byte(args[1]), &parsed); err != nil {
+		t.Fatalf("unmarshal --settings JSON %q: %v", args[1], err)
+	}
+	wantAllow := []string{"read_file(" + repoGit + ")", "read_file(" + wtGitFile + ")"}
+	if !slices.Equal(parsed.Permissions.Allow, wantAllow) {
+		t.Errorf("allow = %v, want %v", parsed.Permissions.Allow, wantAllow)
+	}
+
+	// Existing settings.json: preserves allow (including regex/special chars), deny, ask; deduplicates; ignores other top-level keys.
+	settingsFile := filepath.Join(base, "settings.json")
+	existing := `{
+  "model": "gemini-4-neon-medium",
+  "permissions": {
+    "allow": [
+      "command(dev)",
+      "command(gh pr create --base main)",
+      "command(regex:foo<bar>&baz)",
+      "read_file(` + repoGit + `)"
+    ],
+    "deny": ["read_file(.env)"],
+    "ask": ["command(rm)"]
+  }
+}`
+	if err := os.WriteFile(settingsFile, []byte(existing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, err = agyWorktreeSettings(settingsFile, wtDir, gitDirs)
+	if err != nil || len(args) != 2 || args[0] != "--settings" {
+		t.Fatalf("existing settings.json = %v, %v", args, err)
+	}
+	if strings.Contains(args[1], `\u003c`) || strings.Contains(args[1], `\u0026`) {
+		t.Errorf("--settings JSON escaped HTML chars: %s", args[1])
+	}
+	if strings.Contains(args[1], `"model"`) {
+		t.Errorf("--settings JSON unexpectedly included unrelated top-level key: %s", args[1])
+	}
+	parsed = struct {
+		Permissions struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+			Ask   []string `json:"ask"`
+		} `json:"permissions"`
+	}{}
+	if err := json.Unmarshal([]byte(args[1]), &parsed); err != nil {
+		t.Fatalf("unmarshal merged --settings JSON: %v", err)
+	}
+	wantMerged := []string{
+		"command(dev)",
+		"command(gh pr create --base main)",
+		"command(regex:foo<bar>&baz)",
+		"read_file(" + repoGit + ")",
+		"read_file(" + wtGitFile + ")",
+	}
+	if !slices.Equal(parsed.Permissions.Allow, wantMerged) {
+		t.Errorf("merged allow = %v, want %v", parsed.Permissions.Allow, wantMerged)
+	}
+	if !slices.Equal(parsed.Permissions.Deny, []string{"read_file(.env)"}) {
+		t.Errorf("preserved deny = %v, want [read_file(.env)]", parsed.Permissions.Deny)
+	}
+	if !slices.Equal(parsed.Permissions.Ask, []string{"command(rm)"}) {
+		t.Errorf("preserved ask = %v, want [command(rm)]", parsed.Permissions.Ask)
+	}
+
+	// Symlink .git in worktree: only repoGit is added, never the symlinked .git file.
+	symDir := filepath.Join(base, "repo", ".claude", "worktrees", "sym")
+	if err := os.MkdirAll(symDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(wtGitFile, filepath.Join(symDir, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	args, err = agyWorktreeSettings(filepath.Join(base, "nonexistent.json"), symDir, gitDirs)
+	if err != nil {
+		t.Fatalf("symlink worktree = %v", err)
+	}
+	parsed.Permissions.Allow = nil
+	if err := json.Unmarshal([]byte(args[1]), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(parsed.Permissions.Allow, []string{"read_file(" + repoGit + ")"}) {
+		t.Errorf("symlink worktree allow = %v, want only repoGit", parsed.Permissions.Allow)
+	}
+
+	// Malformed settings.json: returns error rather than silently clobbering user rules.
+	badFile := filepath.Join(base, "bad.json")
+	if err := os.WriteFile(badFile, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agyWorktreeSettings(badFile, wtDir, gitDirs); err == nil {
+		t.Errorf("malformed settings.json returned nil error, want error")
+	}
+}

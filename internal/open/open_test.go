@@ -88,6 +88,31 @@ func TestAgentCommand(t *testing.T) {
 			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
 		}
 	}
+
+	// An agy worker in a linked worktree gets session-scoped --settings merging existing user permissions with
+	// read-only access to the repo's shared .git directory and the worktree's .git pointer file.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	agySettingsDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agySettingsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agySettingsDir, "settings.json"),
+		[]byte(`{"permissions":{"allow":["command(dev)"],"deny":["read_file(.env)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantAgySettings := `{"permissions":{"allow":["command(dev)","read_file(` + git + `)","read_file(` + filepath.Join(wt, ".git") + `)"],"deny":["read_file(.env)"]}}`
+	agyPrefix := "export DEV_AGENT= && DEV_AGENT=agy "
+	if got, err := agentCommand("agy", "dev-x", wt, true, "", agent.Start{Model: "gemini-4-neon-medium"}); err != nil ||
+		got != agyPrefix+tmux.ShellJoin("agy", "--model", "gemini-4-neon-medium", "--settings", wantAgySettings) {
+		t.Errorf("agy worker in worktree = %q, %v; want %q", got, err, agyPrefix+tmux.ShellJoin("agy", "--model", "gemini-4-neon-medium", "--settings", wantAgySettings))
+	}
+	if got, err := agentCommand("agy", "dev-x", repo, true, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
+		t.Errorf("agy worker in main checkout = %q, %v; want bare agy", got, err)
+	}
+	if got, err := agentCommand("agy", "dev-x", wt, false, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
+		t.Errorf("agy non-worker in worktree = %q, %v; want bare agy", got, err)
+	}
 }
 
 func fixed(w, h string, ok bool) sizeSource {
