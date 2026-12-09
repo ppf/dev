@@ -1156,6 +1156,10 @@ const twin = f => f.startsWith('done:') ? f.slice(5) : 'done:' + f;
 
 function render() {
   const r = route(), b = state.board;
+  const isTest = !!b?.test_mode;
+  const tb = document.getElementById('test-banner');
+  if (tb) tb.hidden = !isTest;
+  document.title = isTest ? '[TEST] dev' : 'dev';
   document.getElementById('title').textContent = r.name === 'pair' ? 'Pair with your Mac' : 'Board';
 
   const line = document.getElementById('line'), top = document.getElementById('tally');

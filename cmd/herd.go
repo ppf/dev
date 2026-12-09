@@ -38,12 +38,17 @@ project's main checkout that drives the other sessions with the dev-agents skill
 the workers it started. Without a project it opens or attaches the manager (session "manager", in
 ~/.config/dev/manager), a boss whose workers are bosses, on opus and medium effort unless --model or
 --effort say otherwise; with no terminal (stdin or stdout not one) it starts the manager detached when
-missing, waits until its Claude registered, and prints how to reach it. --model and --effort start a new
-boss's coordinator with them (with a boss that exists they are an error unless they equal what it was started
-with); it keeps them when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
-entry in projects.toml allows codex (the manager runs on Claude only): its rules as developer_instructions, the
+missing, waits until its Claude registered, and prints how to reach it. A new Claude project boss starts
+on medium effort unless --effort or the project's boss_effort in projects.toml says otherwise; its model
+still comes from its project's settings. --model and --effort start a new boss's coordinator with them
+(with a boss that exists they are an error unless they equal what it was started with); it keeps them
+when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
+entry in projects.toml allows codex (the manager runs on Claude by default, or on agy with --agent agy): its rules as developer_instructions, the
 workspace-write sandbox with the repository's git directories, dev's state and tmux's socket writable, its inbox through
-codex queue and dev state --codex hooks; with a boss that exists --agent is an error unless it runs that agent.
+codex queue and dev state --codex hooks; --agent agy starts a project's boss (when projects.toml allows agy) or the
+manager on Antigravity (agy), injecting its rules, ~/.config/dev/manager/CLAUDE.md (for the manager), memory, to-do list,
+and inbox via dev state --agy hooks (PreInvocation and Stop), and requiring hand-on cards for work hand-ons; with a boss
+or manager that exists --agent is an error unless it runs that agent (never two managers at once).
 A tmux restore restarts a Codex boss too, in its conversation when that and its directory are still there, else fresh.
 --background creates the boss without attaching or switching a client, marks it started by the boss session
 dev runs in, prints its name and waits until its Claude registered (as dev agent start does); an existing
@@ -83,8 +88,8 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if background && len(args) == 0 {
 				return errors.New("--background needs a project: dev boss <project> --background")
 			}
-			if (kind == agent.Codex || kind == agent.Agy) && len(args) == 0 {
-				return fmt.Errorf("the manager runs on Claude only: --agent %s needs a project", kind)
+			if kind == agent.Codex && len(args) == 0 {
+				return fmt.Errorf("the manager runs on Claude or agy: --agent %s needs a project", kind)
 			}
 			switch kind {
 			case agent.Codex:
@@ -101,13 +106,16 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
 			if len(args) == 0 {
 				if hasTerminal() {
-					if err := herd.Check(c, herd.Manager, "", start); err != nil {
+					if err := herd.Check(c, herd.Manager, kind, start); err != nil {
+						return err
+					}
+					if err := checkManagerStart(kind); err != nil {
 						return err
 					}
 					autoServe(cmd.ErrOrStderr(), noServe)
-					return openManager(cmd, c, start, timeout)
+					return openManager(cmd, c, kind, start, timeout)
 				}
-				if err := openManager(cmd, c, start, timeout); err != nil {
+				if err := openManager(cmd, c, kind, start, timeout); err != nil {
 					return err
 				}
 				autoServe(cmd.ErrOrStderr(), noServe)
@@ -162,7 +170,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
-				if err := openBackground(cmd, c, p.Name, dir, kind, start, timeout, adopt); err != nil {
+				if err := openBackground(cmd, c, p.Name, dir, kind, p.BossEffort, start, timeout, adopt); err != nil {
 					return err
 				}
 				if !adopt {
@@ -178,7 +186,7 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				return err
 			}
 			autoServe(cmd.ErrOrStderr(), noServe)
-			return herd.Open(c, p.Name, dir, kind, start)
+			return herd.Open(c, p.Name, dir, kind, p.BossEffort, start)
 		},
 	}
 	cmd.Flags().BoolVar(&previews, "previews", false, "run the previews pane (inside the boss session)")
@@ -187,15 +195,18 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "with --background in the manager's pane: make an existing boss no live session started the manager's")
 	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't start dev serve (also DEV_NO_SERVE=1)")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
-	cmd.Flags().StringVar(&kind, "agent", "", "agent a project's new boss's coordinator runs: claude (default), codex or agy")
+	cmd.Flags().StringVar(&kind, "agent", "", "agent a new boss's (or the manager's) coordinator runs: claude (default), codex (project boss only) or agy")
 	addStartFlags(cmd, &start, "boss's coordinator")
+	if f := cmd.Flags().Lookup("effort"); f != nil {
+		f.Usage = "effort a new boss's coordinator starts with: " + strings.Join(agent.Efforts, ", ") + " (Codex also ultra); default: project's boss_effort in projects.toml, else medium (manager: medium; Codex/agy: agent settings)"
+	}
 	return cmd
 }
 
 // openBackground is dev boss <project> --background: the boss exists detached, started by the boss session this
 // runs in, and is printed once its Claude registered, or its Codex shows its input box (codexBossReady); adopt only
 // makes an open one the manager's (herd.TakeOver).
-func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind string, start agent.Start, timeout time.Duration, adopt bool) error {
+func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start, timeout time.Duration, adopt bool) error {
 	pane := os.Getenv("TMUX_PANE")
 	if adopt {
 		if !herd.IsManagerPane(c, pane) {
@@ -209,7 +220,7 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 		return nil
 	}
 	began := time.Now()
-	session, created, err := herd.OpenBackground(c, project, dir, kind, start)
+	session, created, err := herd.OpenBackground(c, project, dir, kind, bossEffort, start)
 	if err != nil {
 		return err
 	}
@@ -277,7 +288,11 @@ func agyBossReady(c *tmux.Client, session string, timeout time.Duration) error {
 		return err
 	}
 	if left != "" {
-		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", "run dev boss "+strings.TrimPrefix(session, "boss-")+" --background again", 1))
+		again := "run dev boss " + strings.TrimPrefix(session, "boss-") + " --background again"
+		if session == herd.Manager {
+			again = "run dev boss --agent agy again"
+		}
+		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", again, 1))
 	}
 	return nil
 }
@@ -286,6 +301,9 @@ func agyBossReady(c *tmux.Client, session string, timeout time.Duration) error {
 func resolveBoss(c *tmux.Client, session, kind string) (control.Agent, error) {
 	a, err := control.Resolve(c, session)
 	if control.NoAgent(err) {
+		if session == herd.Manager {
+			return a, fmt.Errorf("%s has no running %s: unless it is still starting, close the session, then run dev boss --agent %s", session, kind, kind)
+		}
 		return a, fmt.Errorf("%s has no running %s: unless it is still starting, close the session, then run dev boss %s --agent %s", session, kind, strings.TrimPrefix(session, "boss-"), kind)
 	}
 	return a, err
@@ -338,9 +356,40 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 	return errors.Join(errs...)
 }
 
+// checkManagerStart verifies prerequisites for starting the manager with kind (e.g. agy hooks).
+func checkManagerStart(kind string) error {
+	if kind != agent.Agy {
+		return nil
+	}
+	dir, err := config.ManagerDir()
+	if err != nil {
+		return err
+	}
+	cov, err := agyHookEvents(dir)
+	if err != nil {
+		return err
+	}
+	var missing []string
+	for _, ev := range []string{"PreInvocation", "Stop"} {
+		if !cov.Events[ev] {
+			missing = append(missing, ev)
+		}
+	}
+	switch {
+	case !cov.Events["PreToolUse"]:
+		missing = append(missing, "PreToolUse")
+	case !cov.AskQuestion:
+		missing = append(missing, "PreToolUse (matching "+agent.AgyQuestionTool+")")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("agy runs no dev state --agy hooks for %s: an agy manager gets no rules, memory, inbox, or dialog relay without PreInvocation, Stop, and PreToolUse", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 // openManager is bare dev boss: the manager attached, or without a terminal started detached when missing and
 // printed, never switching a client.
-func openManager(cmd *cobra.Command, c *tmux.Client, start agent.Start, timeout time.Duration) error {
+func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration) error {
 	dir, err := config.ManagerDir()
 	if err != nil {
 		return err
@@ -348,17 +397,24 @@ func openManager(cmd *cobra.Command, c *tmux.Client, start agent.Start, timeout 
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	if err := checkManagerStart(kind); err != nil {
+		return err
+	}
 	if hasTerminal() {
 		if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 			return err
 		}
-		return herd.OpenManager(c, dir, start)
+		return herd.OpenManager(c, dir, kind, start)
 	}
-	if _, err := herd.OpenManagerBackground(c, dir, start); err != nil {
+	began := time.Now()
+	if _, err := herd.OpenManagerBackground(c, dir, kind, start); err != nil {
 		return err
 	}
-	// An existing one too: "running" only once its Claude is
+	// An existing one too: "running" only once its agent is
 	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
+		return err
+	}
+	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
 		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "manager running: dev goto "+herd.Manager)

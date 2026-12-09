@@ -252,6 +252,114 @@ func TestAgyPermission(t *testing.T) {
 			"  ↑/↓ Navigate",
 			"esc to cancel",
 		}, "Read|/Users/storm/PhpstormProjects/ppf/dev/.claude/worktrees/serve-test-mode/.git|Allow access to this file?|true"},
+		{"clipped command containing navigate footer text", []string{
+			"Requesting permission for:",
+			"   echo '↑/↓ Navigate'",
+			"",
+			"Run this command?",
+			"> 1. Yes, run command",
+			"  2. No, cancel",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "|echo '↑/↓ Navigate'|Run this command?|true"},
+		{"clipped command containing esc to cancel text", []string{
+			"Requesting permission for:",
+			"   echo 'esc to cancel'",
+			"",
+			"Run this command?",
+			"> 1. Yes, run command",
+			"  2. No, cancel",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "|echo 'esc to cancel'|Run this command?|true"},
+		{"clipped command with standalone footer lines inside body", []string{
+			"Requesting permission for:",
+			"   cat <<'EOF'",
+			"   ↑/↓ Navigate",
+			"   esc to cancel",
+			"   EOF",
+			"",
+			"Run this command?",
+			"> 1. Yes, run command",
+			"  2. No, cancel",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "|cat <<'EOF' ↑/↓ Navigate esc to cancel EOF|Run this command?|true"},
+		{"clipped styled file path continuation ending in colon", []string{
+			"\x1b[1mRead:\x1b[0m",
+			"\x1b[37m/tmp/example/\x1b[39m",
+			"\x1b[37mreport:\x1b[39m",
+			"",
+			"\x1b[1mAllow access to this file?\x1b[0m",
+			"\x1b[94m> 1. Yes, allow access\x1b[39m",
+			"  2. No, deny access",
+			"",
+			"  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m",
+			"\x1b[90mesc to cancel\x1b[39m",
+		}, "Read|/tmp/example/report:|Allow access to this file?|true"},
+		{"clipped styled file path continuation ending in capitalized colon", []string{
+			"\x1b[1mRead:\x1b[0m",
+			"\x1b[37m/tmp/example/\x1b[39m",
+			"\x1b[37mReport:\x1b[39m",
+			"",
+			"\x1b[1mAllow access to this file?\x1b[0m",
+			"\x1b[94m> 1. Yes, allow access\x1b[39m",
+			"  2. No, deny access",
+			"",
+			"  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m",
+			"\x1b[90mesc to cancel\x1b[39m",
+		}, "Read|/tmp/example/Report:|Allow access to this file?|true"},
+		{"clipped plain file path continuation ending in capitalized colon", []string{
+			"Read:",
+			"/tmp/example/",
+			"Report:",
+			"",
+			"Allow access to this file?",
+			"> 1. Yes, allow access",
+			"  2. No, deny access",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "Read|/tmp/example/Report:|Allow access to this file?|true"},
+		{"clipped active file label without path does not inherit stale path", []string{
+			"Read:",
+			"/tmp/old.txt",
+			"Write:",
+			"",
+			"Allow access to this file?",
+			"> 1. Yes, allow access",
+			"  2. No, deny access",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "||Allow access to this file?|true"},
+		{"clipped styled active bold label without path does not inherit stale path", []string{
+			"\x1b[1mRead:\x1b[0m",
+			"\x1b[37m/tmp/old.txt\x1b[39m",
+			"\x1b[1mWrite:\x1b[0m",
+			"",
+			"\x1b[1mAllow access to this file?\x1b[0m",
+			"\x1b[94m> 1. Yes, allow access\x1b[39m",
+			"  2. No, deny access",
+			"",
+			"  \x1b[94m↑/↓\x1b[0m\x1b[90m Navigate\x1b[39m",
+			"\x1b[90mesc to cancel\x1b[39m",
+		}, "||Allow access to this file?|true"},
+		{"clipped wrapped file path with colon mid-path", []string{
+			"Read:",
+			"/tmp/example:",
+			"/report.txt",
+			"",
+			"Allow access to this file?",
+			"> 1. Yes, allow access",
+			"  2. No, deny access",
+			"",
+			"  ↑/↓ Navigate",
+			"esc to cancel",
+		}, "Read|/tmp/example:/report.txt|Allow access to this file?|true"},
 		{"wrapped option continuation ending in question mark", []string{
 			"Overwrite existing file?",
 			"  1. Yes, overwrite",
@@ -402,5 +510,41 @@ func TestAgyPermission(t *testing.T) {
 				t.Errorf("AgyPermission = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestAgyModel(t *testing.T) {
+	fixtures := map[string]string{
+		"agy-after-question":    "Gemini 3.8 Flash · low",
+		"agy-declined":          "Gemini 3.8 Flash · low",
+		"agy-draft":             "Gemini 3.8 Flash · low",
+		"agy-esc":               "Gemini 3.8 Flash · low",
+		"agy-idle-placeholder":  "Gemini 3.8 Flash · low",
+		"agy-idle":              "Gemini 3.8 Flash · low",
+		"agy-permission-narrow": "Gemini 3.8 Flash · low",
+		"agy-permission":        "Gemini 3.8 Flash · low",
+		"agy-question":          "Gemini 3.8 Flash · low",
+		"agy-working":           "Gemini 3.8 Flash · low",
+		"agy-trust":             "Gemini 3.8 Flash · low",
+		"agy-trust-worktree":    "Gemini 3.8 Flash · low",
+	}
+	for name, want := range fixtures {
+		if got := AgyModel(golden(t, "testdata/"+name+".txt")); got != want {
+			t.Errorf("AgyModel(%s) = %q, want %q", name, got, want)
+		}
+	}
+	rule := strings.Repeat("─", 40)
+	for _, tt := range []struct {
+		name, capture, want string
+	}{
+		{"model without effort", rule + "\n> \n" + rule + "\n? for shortcuts   plan · Claude Opus 4.6\n", "Claude Opus 4.6"},
+		{"navigate dialog footer", "  ↑/↓ Navigate · enter Confirm\n     auto · Gemini 4 Neon · high\n", "Gemini 4 Neon · high"},
+		{"in-session switched model", rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · high\n", "Gemini 4 Neon · high"},
+		{"plain prose with middot", "plain text · not a footer\n", ""},
+		{"empty screen", "", ""},
+	} {
+		if got := AgyModel(tt.capture); got != tt.want {
+			t.Errorf("%s: AgyModel = %q, want %q", tt.name, got, tt.want)
+		}
 	}
 }

@@ -38,6 +38,12 @@ func pairedDevice(r *http.Request) *openbot.Device {
 	return device
 }
 
+// PairedDevice returns the device attached to r by the auth guard (or TestGuard), or nil.
+// Callers treating paired-device actions as user approvals must leave out devices with Test true.
+func PairedDevice(r *http.Request) *openbot.Device {
+	return pairedDevice(r)
+}
+
 const (
 	// CodeTTL is how long a pairing code from dev serve pair stays valid.
 	CodeTTL      = 5 * time.Minute
@@ -378,11 +384,12 @@ func health(ap netip.AddrPort, timeout time.Duration) (string, bool) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	var h struct {
-		OK      bool
-		Version string
+		OK       bool
+		Version  string
+		TestMode bool `json:"test_mode"`
 	}
-	// Another program on a stale record's port answers no {"ok":true,"version":…}
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h) != nil || !h.OK || h.Version == "" {
+	// Another program on a stale record's port answers no {"ok":true,"version":…}; a test server never counts as live
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&h) != nil || !h.OK || h.Version == "" || h.TestMode {
 		return "", false
 	}
 	return h.Version, true

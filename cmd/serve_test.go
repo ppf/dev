@@ -27,10 +27,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
@@ -926,8 +928,14 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 			return []serve.LiveDialog{{Session: "boss-dev", Tool: "Bash", ReadOnly: true, GotoCmd: "dev goto boss-dev"}}, nil
 		}
 		cfg.ManagerLimits = func() ([]selector.PoolLimits, error) { return (&selector.QuotaSnapshot{}).Limits(0, now), nil }
-		cfg.ManagerSend = func(clientMsgID, text string) (serve.ManagerSendResult, error) {
+		cfg.ManagerSend = func(clientMsgID, text string, _ *openbot.Device) (serve.ManagerSendResult, error) {
 			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
+		}
+		cfg.ManagerStopHandoff = func(id string, _ *openbot.Device) (serve.ManagerStopResult, error) {
+			return serve.ManagerStopResult{OK: true, ID: id, Message: "stopped"}, nil
+		}
+		cfg.ManagerSetPolicy = func(requireCards bool, _ *openbot.Device) (serve.ManagerHandOnPolicy, error) {
+			return serve.ManagerHandOnPolicy{RequireCards: requireCards}, nil
 		}
 		auth := &serve.Auth{Dir: dir, BindKind: kind, Now: func() time.Time { return now }}
 		return auth, httptest.NewServer(serve.Handler(cfg))
@@ -1051,6 +1059,46 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	}
 	if code := postSend(`{"client_msg_id":"c2","text":"ok"}`); code != http.StatusAccepted {
 		t.Errorf("uncertain /v1/manager/send = %d, want 202", code)
+	}
+
+	// /v1/manager/handoffs/stop and /v1/manager/handoffs/policy require manager scope + X-Dev-Page: 1.
+	postMgr := func(path, tok, pageHdr, body string) int {
+		req, _ := http.NewRequest(http.MethodPost, srvLoop.URL+path, strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		if pageHdr != "" {
+			req.Header.Set("X-Dev-Page", pageHdr)
+		}
+		resp, err := srvLoop.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, ep := range []struct{ path, body string }{
+		{"/v1/manager/handoffs/stop", `{"id":"H1"}`},
+		{"/v1/manager/handoffs/policy", `{"require_cards":true}`},
+	} {
+		if code := postMgr(ep.path, "", "1", ep.body); code != http.StatusUnauthorized {
+			t.Errorf("%s unauthenticated = %d, want 401", ep.path, code)
+		}
+		if code := postMgr(ep.path, boardTok, "1", ep.body); code != http.StatusForbidden {
+			t.Errorf("%s board-only = %d, want 403", ep.path, code)
+		}
+		if code := postMgr(ep.path, mgrTok, "", ep.body); code != http.StatusForbidden {
+			t.Errorf("%s missing X-Dev-Page = %d, want 403", ep.path, code)
+		}
+		if code := postMgr(ep.path, mgrTok, "1", ep.body); code != http.StatusOK {
+			t.Errorf("%s manager scope = %d, want 200", ep.path, code)
+		}
+	}
+	// Should-Fix 2: missing or null require_cards must return 400 Bad Request, never default to false!
+	for _, badBody := range []string{`{}`, `{"require_cards":null}`} {
+		if code := postMgr("/v1/manager/handoffs/policy", mgrTok, "1", badBody); code != http.StatusBadRequest {
+			t.Errorf("/v1/manager/handoffs/policy with %s = %d, want 400", badBody, code)
+		}
 	}
 
 	_, dlgTok := pairWithScopes(t, srvLoop, "dev-dlg", []string{serve.ScopeDialogs})
@@ -1260,8 +1308,10 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 	clk := control.RealClock
 
+	dev := &openbot.Device{ID: "pair-phone", Label: "Phone"}
+
 	// Unsent draft must return 409 without calling promptFn.
-	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello")
+	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello", dev)
 	var ref serve.Refused
 	if !errors.As(err, &ref) || ref.Code != http.StatusConflict {
 		t.Fatalf("unsent draft err = %v, want 409 Refused", err)
@@ -1270,9 +1320,9 @@ func TestPageManagerSendSafety(t *testing.T) {
 		t.Fatalf("promptFn called %d times on unsent draft", calls)
 	}
 
-	// Blank input box dispatches and records idempotent result.
+	// Blank input box dispatches and records idempotent result with authenticated device provenance.
 	capture = rule + "❯\u00a0\n" + rule
-	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status")
+	res, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev)
 	if err != nil {
 		t.Fatalf("blank input send: %v", err)
 	}
@@ -1281,7 +1331,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 	}
 
 	// Reusing the same clientMsgID must return stored result without re-sending.
-	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status")
+	res2, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev)
 	if err != nil {
 		t.Fatalf("duplicate clientMsgID: %v", err)
 	}
@@ -1297,23 +1347,175 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if err := bossclear.Begin(bossclear.Boss{Pane: bossclear.Pane{Session: sidebar.Manager}}, 0, clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status"); err != nil || res3 != res {
+	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", dev); err != nil || res3 != res {
 		t.Errorf("retry while cleared = %+v, %v", res3, err)
 	}
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello"); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", dev); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
 		t.Errorf("new message while cleared = %v, calls=%d, want 423", err, calls)
 	}
 	_ = lock.Close()
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello"); err != nil || calls != 2 {
+	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", dev); err != nil || calls != 2 {
 		t.Errorf("sent again after the clear = %v, calls=%d", err, calls)
+	}
+
+	// Stop safety (m1910): ordinary sentences with "stop"/"anuluj"/"cofnij" are sent as normal chat messages and NEVER stop an active handoff;
+	// explicit "/stop" or "/stop H1" stops it directly without calling promptFn!
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := store.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", Line: "run tests", Go: "run tests", Source: inbox.SourcePage, At: clk.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2, err := store.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", Line: "second task", Go: "second", Source: inbox.SourcePage, At: clk.Now().Add(time.Second).Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, msg := range []string{"stop", "anuluj", "cofnij", "Don't stop the build", "Nie anuluj zadania"} {
+		beforeCalls := calls
+		if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-safe-"+string(rune('a'+i)), msg, dev); err != nil {
+			t.Fatalf("ordinary sentence %q failed: %v", msg, err)
+		}
+		if calls != beforeCalls+1 {
+			t.Fatalf("ordinary sentence %q did not dispatch to manager pane", msg)
+		}
+	}
+	hs, _ := store.RecentNoCard(5)
+	if len(hs) != 2 || hs[0].FalseStart || hs[1].FalseStart {
+		t.Fatalf("ordinary sentences stopped handoff: %+v", hs)
+	}
+	// Blocker 4 + Fix #5: bare "/stop" retried with the SAME client_msg_id must stop ONLY h2 (latest) and NEVER touch h1;
+	// because h2 has no recorded tmux session, live cancellation is unverified so State reports "stop_unverified" + CancelState="unverified".
+	beforeCalls := calls
+	stopRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
+	if err != nil || stopRes.State != "stop_unverified" || stopRes.CancelState != inbox.CancelUnverified || calls != beforeCalls {
+		t.Fatalf("bare /stop via /manager send = %+v, %v, calls=%d (before %d)", stopRes, err, calls, beforeCalls)
+	}
+	stopRetry, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-bare", "/stop", dev)
+	if err != nil || stopRetry.State != "stop_unverified" || stopRetry.CancelState != inbox.CancelUnverified || calls != beforeCalls {
+		t.Fatalf("retried bare /stop via /manager send = %+v, %v", stopRetry, err)
+	}
+	hs, _ = store.RecentNoCard(5)
+	if len(hs) != 2 || hs[0].ID != h2.ID || !hs[0].FalseStart || hs[1].ID != h.ID || hs[1].FalseStart {
+		t.Fatalf("retried bare /stop must stop only %s and leave %s active: %+v", h2.ID, h.ID, hs)
+	}
+	stopRes1, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-stop-1", "/stop "+h.ID, dev)
+	if err != nil || stopRes1.State != "stop_unverified" || stopRes1.CancelState != inbox.CancelUnverified || calls != beforeCalls {
+		t.Fatalf("/stop %s via /manager send = %+v, %v", h.ID, stopRes1, err)
+	}
+	hs, _ = store.RecentNoCard(5)
+	if len(hs) != 2 || !hs[0].FalseStart || !hs[1].FalseStart {
+		t.Fatalf("explicit /stop %s did not mark false_start: %+v", h.ID, hs)
 	}
 
 	// Offline manager returns 404.
 	offline := func(*tmux.Client, string) (control.Agent, error) {
 		return control.Agent{}, errors.New("not running")
 	}
-	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello")
+	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello", dev)
 	if !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
 		t.Fatalf("offline err = %v, want 404 Refused", err)
+	}
+}
+
+func TestManagerStateActiveModel(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+
+	agyTranscript := filepath.Join(dir, "agy.jsonl")
+	if err := os.WriteFile(agyTranscript, []byte(
+		`{"source":"MODEL","type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","content":"ready"}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeTranscript := filepath.Join(dir, "claude.jsonl")
+	if err := os.WriteFile(claudeTranscript, []byte(
+		`{"type":"assistant","message":{"role":"assistant","model":"claude-sonnet-4-6","content":[]}}`+"\n"+
+			`{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","content":[]}}`+"\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := strings.Repeat("─", 40)
+	runCase := func(bossAgent, cmdName, launchModel, transcript, capture string) serve.ManagerState {
+		t.Helper()
+		vals := map[string]string{
+			"#{pane_id}":              "%1",
+			"#{window_index}":         "1",
+			"#{session_name}":         sidebar.Manager,
+			"#{session_id}":           "$1",
+			"#{session_created}":      "100",
+			"#{pane_current_command}": cmdName,
+			"#{@agent_state}":         "idle",
+			"#{@agent_cmd}":           cmdName,
+			"#{@agent_session}":       "sess-1",
+			"#{@agent_transcript}":    transcript,
+			"#{@dev_boss_agent}":      bossAgent,
+			"#{@dev_boss_pane}":       "coordinator",
+			"#{@dev_herd}":            "1",
+			"#{@dev_model}":           launchModel,
+		}
+		expand := func(fmtStr string) string {
+			fields := strings.Split(strings.TrimSuffix(fmtStr, tmux.Sep), tmux.Sep)
+			out := make([]string, len(fields))
+			for i, f := range fields {
+				out[i] = vals[f]
+			}
+			res := strings.Join(out, tmux.Sep)
+			if strings.HasSuffix(fmtStr, tmux.Sep) {
+				res += tmux.Sep
+			}
+			return res + "\n"
+		}
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "list-panes", "list-sessions", "display-message":
+				return expand(args[len(args)-1]), nil
+			case "capture-pane":
+				return capture, nil
+			}
+			return "", nil
+		})
+		stateFn := managerStateFn(c,
+			func() (json.RawMessage, error) { return json.RawMessage("[]"), nil },
+			func() ([]serve.LiveDialog, error) { return nil, nil },
+		)
+		st, err := stateFn()
+		if err != nil {
+			t.Fatalf("managerStateFn: %v", err)
+		}
+		return st
+	}
+
+	// 1. Default agy launch without --model (@dev_model unset): live footer supplies active model.
+	st := runCase(agent.Agy, agent.Agy, "", "", rule+"\n> \n"+rule+"\n? for shortcuts   auto · Gemini 3.8 Flash · low\n")
+	if !st.Running || st.Agent != agent.Agy || st.Model != "Gemini 3.8 Flash · low" {
+		t.Errorf("default agy launch = %+v, want running agy with Gemini 3.8 Flash · low", st)
+	}
+
+	// 2. Explicit --model at launch, then in-session model switch: live footer overrides stale @dev_model.
+	st = runCase(agent.Agy, agent.Agy, "gemini-3.8-flash-high", "", rule+"\n> \n"+rule+"\n? for shortcuts   auto · Gemini 4 Neon · high\n")
+	if st.Model != "Gemini 4 Neon · high" {
+		t.Errorf("agy in-session switch = %q, want Gemini 4 Neon · high", st.Model)
+	}
+
+	// 3. agy without visible footer falls back to transcript model over stale @dev_model.
+	st = runCase(agent.Agy, agent.Agy, "gemini-3.8-flash-high", agyTranscript, "trust screen\n")
+	if st.Model != "gemini-4-neon-high" {
+		t.Errorf("agy transcript fallback = %q, want gemini-4-neon-high", st.Model)
+	}
+
+	// 4. Claude with in-session switch in transcript overrides launch @dev_model.
+	st = runCase("", agent.Claude, "opus", claudeTranscript, "")
+	if st.Agent != agent.Claude || st.Model != "claude-sonnet-4-6" {
+		t.Errorf("claude transcript switch = %+v, want claude with claude-sonnet-4-6", st)
+	}
+
+	// 5. Claude before any assistant turn falls back to launch @dev_model.
+	st = runCase("", agent.Claude, "opus", "", "")
+	if st.Model != "opus" {
+		t.Errorf("claude fresh fallback = %q, want opus", st.Model)
 	}
 }

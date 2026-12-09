@@ -44,11 +44,24 @@ const ctx = {
   },
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
-  matchMedia: () => ({ matches: false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
-  clear: undefined, reasons: [], posts: 0, lists: [],
+  clear: undefined, reasons: [], posts: 0, lists: [], sent: [], coarse: false,
+  recentHandoffs: [], handOnPolicy: null, stopPosts: [], policyPosts: [],
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
+  matchMedia: q => ({ matches: q === '(pointer: coarse)' ? ctx.coarse : false }), innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
-    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError });
+    if (p === '/v1/manager/state') return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: ctx.recentHandoffs, hand_on_policy: ctx.handOnPolicy });
+    if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.stopPosts.push(body.id);
+      ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, false_start: true } : h);
+      return res(200, { ok: true, id: body.id, message: `Zatrzymano #${body.id}.` });
+    }
+    if (p === '/v1/manager/handoffs/policy' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.policyPosts.push(body.require_cards);
+      ctx.handOnPolicy = { require_cards: !!body.require_cards, reason: body.require_cards ? 'manual' : '' };
+      return res(200, ctx.handOnPolicy);
+    }
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
     if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
     if (p === '/v1/pair') {
@@ -64,6 +77,8 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/send' && opts.method === 'POST') { ctx.sent.push(JSON.parse(opts.body)); return res(200, { ok: true, state: 'sent' }); }
+    if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
     return res(404, { error: 'not found' });
   },
@@ -436,6 +451,173 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('ui.paired = true; ui.board = null; renderInbox()');
   check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
-  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'handoffs-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
+
+  // Recent no-card handoffs bar: "Zatrzymaj" button and manual/auto-fallback card-policy toggle.
+  ctx.recentHandoffs = [{ id: 'H42', boss: 'boss-dev', line: 'zrównoleglenie prac', source: 'page', at: 1700000000, false_start: false }];
+  ctx.handOnPolicy = { require_cards: false };
+  await run('refreshAll(false)');
+  const bar = els['handoffs-bar'];
+  const findBtn = (n, label) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).map(c => findBtn(c, label)).find(Boolean);
+  check('handoffs bar shows recent no-card handoff with #H42 and via page', bar.hidden === false && textOf(bar).includes('#H42') && textOf(bar).includes('via page'));
+  const stopBtn = findBtn(bar, 'Zatrzymaj');
+  check('handoffs bar has Zatrzymaj button', !!stopBtn);
+  stopBtn?.on.click();
+  await settle();
+  check('clicking Zatrzymaj posts stop and marks stopped', ctx.stopPosts.join(',') === 'H42' && textOf(bar).includes('Zatrzymano') && els['send-status'].textContent.includes('#H42'));
+  const reqBtn = findBtn(bar, 'Wymagaj kart');
+  check('handoffs bar has Wymagaj kart toggle', !!reqBtn);
+  reqBtn?.on.click();
+  await settle();
+  check('clicking Wymagaj kart enables require_cards and switches button label', ctx.policyPosts.join(',') === 'true' && textOf(bar).includes('Karty hand-on wymagane') && !!findBtn(bar, 'Włącz tryb selektywny'));
+  // Finding #5: incomplete ('requested') and 'unverified' false starts MUST NOT display "Zatrzymano" and MUST keep a retry button!
+  ctx.recentHandoffs = [
+    { id: 'H10', boss: 'boss-dev', line: 'pending cancel', source: 'page', at: 1700000100, false_start: true, cancel_state: 'requested' },
+    { id: 'H11', boss: 'boss-dev', line: 'unverified cancel', source: 'typed', at: 1700000110, false_start: true, cancel_state: 'unverified' },
+    { id: 'H12', boss: 'boss-dev', line: 'confirmed cancel', source: 'page', at: 1700000120, false_start: true, cancel_state: 'confirmed' },
+  ];
+  await run('refreshAll(false)');
+  const hRows = (bar.children || []).filter(c => String(c.attrs?.class || c.className || '').includes('handoff-row'));
+  check('requested cancel keeps retry button and avoids complete label',
+    hRows[0] && textOf(hRows[0]).includes('Przerwanie nieukończone') && !textOf(hRows[0]).includes('Zatrzymano') && !!findBtn(hRows[0], 'Ponów zatrzymanie'));
+  check('unverified cancel keeps retry button and avoids complete label',
+    hRows[1] && textOf(hRows[1]).includes('Niezweryfikowane') && !textOf(hRows[1]).includes('Zatrzymano') && !!findBtn(hRows[1], 'Ponów zatrzymanie'));
+  check('confirmed cancel shows Zatrzymano without retry button',
+    hRows[2] && textOf(hRows[2]).includes('Zatrzymano') && !findBtn(hRows[2], 'Ponów zatrzymanie'));
+
+  ctx.recentHandoffs = [];
+  ctx.handOnPolicy = { require_cards: false };
+  await run('refreshAll(false)');
+  check('handoffs bar stays visible up front when paired and policy present so user can toggle Wymagaj kart', bar.hidden === false && !!findBtn(bar, 'Wymagaj kart'));
+  ctx.handOnPolicy = null;
+  await run('refreshAll(false)');
+  check('handoffs bar hides when no recent handoffs and no policy', bar.hidden === true);
+
+  // Composer Enter / Shift+Enter / IME / coarse-pointer behavior
+  const fireKey = async (opts) => {
+    let prevented = false;
+    els['msg-input'].on.keydown({ key: 'Enter', preventDefault() { prevented = true; }, ...opts });
+    await settle();
+    return prevented;
+  };
+  ctx.sent = [];
+  ctx.coarse = false;
+  els['send-btn'].disabled = false;
+  els['msg-input'].value = '  hello manager  ';
+  check('desktop Enter prevents default and sends', (await fireKey({})) === true && ctx.sent.length === 1 && ctx.sent[0].text === 'hello manager' && els['msg-input'].value === '');
+  els['msg-input'].value = '   ';
+  check('desktop Enter on empty prevents default and does not send', (await fireKey({})) === true && ctx.sent.length === 1);
+  els['msg-input'].value = 'blocked';
+  els['send-btn'].disabled = true;
+  check('desktop Enter while send disabled prevents default and does not send', (await fireKey({})) === true && ctx.sent.length === 1);
+  els['send-btn'].disabled = false;
+  check('Shift+Enter does not prevent default or send', (await fireKey({ shiftKey: true })) === false && ctx.sent.length === 1);
+  for (const mod of ['ctrlKey', 'altKey', 'metaKey']) {
+    check(mod + '+Enter does not prevent default or send', (await fireKey({ [mod]: true })) === false && ctx.sent.length === 1);
+  }
+  check('IME isComposing Enter does not prevent default or send', (await fireKey({ isComposing: true })) === false && ctx.sent.length === 1);
+  check('IME keyCode 229 Enter does not prevent default or send', (await fireKey({ keyCode: 229 })) === false && ctx.sent.length === 1);
+  ctx.coarse = true;
+  check('coarse pointer Enter does not prevent default or send', (await fireKey({})) === false && ctx.sent.length === 1);
+  ctx.coarse = false;
+
+  // Scroll-to-bottom button & new-message indicator
+  check('scroll-bottom-btn is hidden in initial HTML', /id="scroll-bottom-btn"[^>]* hidden/.test(html));
+  const lane = els['scroll-lane'];
+  const sbBtn = els['scroll-bottom-btn'];
+  const sbDot = els['scroll-bottom-dot'];
+  lane.scrollHeight = 1000;
+  lane.clientHeight = 400;
+  lane.scrollTop = 600;
+  lane.on.scroll();
+  check('at bottom: scroll-bottom-btn is hidden', sbBtn.hidden === true && sbDot.hidden === true);
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  check('scrolled up: scroll-bottom-btn visible without dot', sbBtn.hidden === false && sbDot.hidden === true);
+  run(`mergeFeedMessages([{ id: 'sb-1', role: 'manager', text: 'incoming' }]); renderFeed(false);`);
+  check('incoming while scrolled up: does not force-scroll and shows dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false && sbBtn.attrs['aria-label'] === 'Jump to new messages');
+  sbBtn.on.click();
+  check('clicking scroll-bottom-btn jumps to bottom and clears dot', lane.scrollTop === 1000 && sbBtn.hidden === true && sbDot.hidden === true);
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  run(`mergeFeedMessages([{ id: 'sb-2', role: 'manager', text: 'incoming 2' }]); renderFeed(false);`);
+  check('second incoming while scrolled up shows dot', sbDot.hidden === false);
+  lane.scrollTop = 600;
+  lane.on.scroll();
+  check('scrolling back to bottom hides button and clears dot', sbBtn.hidden === true && sbDot.hidden === true);
+
+  // 40px above bottom: still shows arrow, does not snap on incoming, shows badge
+  lane.scrollTop = 560;
+  lane.on.scroll();
+  check('40px above bottom shows arrow without dot', sbBtn.hidden === false && sbDot.hidden === true);
+  run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: '40px incoming' }]); renderFeed(false);`);
+  check('40px above bottom: incoming does not snap down and shows dot', lane.scrollTop === 560 && sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Board switch while scrolled up preserves scroll and unread badge
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  run(`setView('board')`);
+  lane.scrollHeight = 0; lane.clientHeight = 0; lane.scrollTop = 0;
+  run(`mergeFeedMessages([{ id: 'sb-board', role: 'manager', text: 'while on board' }]); renderFeed(false);`);
+  lane.scrollHeight = 1000; lane.clientHeight = 400;
+  run(`setView('chat')`);
+  check('returning from board preserves scroll position and unread dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Loading older history while scrolled up does not trigger unread dot
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.olderMessages = [{ id: 'old-1', role: 'manager', text: 'earlier' }, { id: 'sb-40', role: 'manager', text: '40px incoming' }, { id: 'sb-board', role: 'manager', text: 'while on board' }];
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history while scrolled up does not set unread dot', sbBtn.hidden === false && sbDot.hidden === true);
+  ctx.olderMessages = [{ id: 'old-0', role: 'manager', text: 'oldest' }, { id: 'old-1', role: 'manager', text: 'earlier' }, { id: 'sb-40', role: 'manager', text: '40px incoming' }, { id: 'sb-board', role: 'manager', text: 'while on board' }, { id: 'sb-new', role: 'manager', text: 'new reply' }];
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history that also includes a new reply sets unread dot', sbBtn.hidden === false && sbDot.hidden === false);
+  sbBtn.on.click();
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.olderMessages = Array.from({ length: 200 }, (_, i) => ({ id: `displaced-${i}`, role: 'manager', text: `msg ${i}` }));
+  els['load-older'].on.click();
+  await settle();
+  check('loading older history with no overlap (200+ new messages) sets unread dot', sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Fix #3 (review-436-fixes3): live handoff panel growth reconciles scroll position and scroll-bottom arrow!
+  let baseH = 1000;
+  let clampedTop = 600;
+  Object.defineProperty(lane, 'scrollHeight', {
+    configurable: true,
+    get() { return baseH + (bar.hidden ? 0 : (bar.children || []).length * 48); },
+  });
+  Object.defineProperty(lane, 'scrollTop', {
+    configurable: true,
+    get() { return clampedTop; },
+    set(v) { clampedTop = Math.max(0, Math.min(v, Math.max(0, lane.scrollHeight - lane.clientHeight))); },
+  });
+  lane.clientHeight = 400;
+  lane.scrollTop = lane.scrollHeight;
+  lane.on.scroll();
+  check('at bottom before handoff bar grows: arrow hidden', sbBtn.hidden === true);
+  ctx.handOnPolicy = { require_cards: false };
+  ctx.recentHandoffs = [{ id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false }];
+  await run('refreshAll(false)');
+  check('handoff row added while at bottom keeps reader at bottom with arrow hidden', lane.scrollTop === lane.scrollHeight - lane.clientHeight && sbBtn.hidden === true);
+  // When reader is scrolled up above the bottom and a new handoff row grows the lane, arrow stays visible (not hidden).
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.recentHandoffs = [
+    { id: 'H51', boss: 'boss-dev', line: 'second row', source: 'page', at: 1700000210, false_start: false },
+    { id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false },
+  ];
+  await run('refreshAll(false)');
+  check('handoff row added while scrolled up preserves scroll position and shows arrow', lane.scrollTop === 200 && sbBtn.hidden === false);
+  // Even if scrollHeight grew without a scroll event leaving reader above bottom, renderHandoffs reconciles arrow visible.
+  sbBtn.hidden = true;
+  baseH = 1200;
+  run('renderHandoffs()');
+  check('renderHandoffs reconciles stale hidden arrow when reader is above bottom', sbBtn.hidden === false);
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

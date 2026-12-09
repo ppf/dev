@@ -14,7 +14,13 @@ import (
 	"unicode"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/secrets"
 )
+
+// DefaultCheckMinutes is the channel poll interval when a project omits check_minutes.
+const DefaultCheckMinutes = 30
 
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
 const (
@@ -67,8 +73,52 @@ type Project struct {
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
 	ShareMemory bool `toml:"share_memory,omitempty"`
 	Bot         bool `toml:"bot,omitempty"`
+	// BossEffort overrides the default medium effort for a new Claude boss of this project.
+	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
+	// Drafts is an optional note describing where approved drafts for this project go.
+	Drafts string `toml:"drafts,omitempty"`
+	// CheckMinutes is the project-wide channel check interval in minutes (nil defaults to DefaultCheckMinutes).
+	CheckMinutes *int `toml:"check_minutes,omitempty"`
+	// Channels lists [[project.channel]] entries configured for this project.
+	Channels []Channel `toml:"channel,omitempty"`
+}
+
+// Channel is one [[project.channel]] entry in projects.toml.
+type Channel struct {
+	Name          string            `toml:"name"`
+	Type          string            `toml:"type"`                     // "mail" (v1); extensible to "slack", "teams", "fake"
+	Account       string            `toml:"account,omitempty"`        // Mail.app account name, Slack workspace, etc.
+	KeychainItem  string            `toml:"keychain_item,omitempty"`  // macOS Keychain item name (never a literal secret)
+	Sources       []string          `toml:"sources,omitempty"`        // Mailboxes (default ["INBOX"]), Slack channels, Teams chats
+	SenderDomains []string          `toml:"sender_domains,omitempty"` // Allow-list of sender domains
+	Senders       []string          `toml:"senders,omitempty"`        // Allow-list of exact sender addresses
+	NeverAccounts []string          `toml:"never_accounts,omitempty"` // Hard deny-list of accounts
+	NeverDomains  []string          `toml:"never_domains,omitempty"`  // Hard deny-list of sender domains (evaluated before allow-list)
+	NeverSenders  []string          `toml:"never_senders,omitempty"`  // Hard deny-list of sender addresses
+	Options       map[string]string `toml:"options,omitempty"`        // Driver-specific key/value options
+	Check         string            `toml:"check,omitempty"`          // Human-readable summary for CLI/approval UI
+	Never         string            `toml:"never,omitempty"`          // Human-readable summary for CLI/approval UI
+}
+
+// EffectiveCheckMinutes returns the project's configured check_minutes or DefaultCheckMinutes when unset.
+func (p Project) EffectiveCheckMinutes() int {
+	if p.CheckMinutes == nil {
+		return DefaultCheckMinutes
+	}
+	return *p.CheckMinutes
+}
+
+// EffectiveSources returns configured sources, or ["INBOX"] for mail channels when omitted.
+func (c Channel) EffectiveSources() []string {
+	if len(c.Sources) > 0 {
+		return slices.Clone(c.Sources)
+	}
+	if c.Type == "mail" {
+		return []string{"INBOX"}
+	}
+	return nil
 }
 
 // BotEnabled is the effective project switch.
@@ -248,12 +298,30 @@ func Load(path string, reserved []string) ([]Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	var f file
-	if _, err := toml.Decode(string(data), &f); err != nil {
+	var f struct {
+		ManagerAutoCompact *int            `toml:"manager_autocompact"`
+		Selector           *SelectorConfig `toml:"selector"`
+		Project            []struct {
+			Project
+			BossEffort *string `toml:"boss_effort"`
+		} `toml:"project"`
+	}
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
+	for _, k := range md.Undecoded() {
+		if len(k) >= 3 && k[0] == "project" && k[1] == "channel" {
+			return nil, fmt.Errorf("config: %s: unknown [[project.channel]] key %s", path, strings.Join(k, "."))
+		}
+	}
+	if len(f.Project) == 0 {
+		return nil, nil
+	}
+	projects := make([]Project, 0, len(f.Project))
 	seen := make(map[string]bool, len(f.Project))
-	for i, p := range f.Project {
+	for i, raw := range f.Project {
+		p := raw.Project
 		if p.Name == "" {
 			return nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
 		}
@@ -263,11 +331,228 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Path == "" {
 			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
 		}
+		if raw.BossEffort != nil {
+			if !slices.Contains(agent.Efforts, *raw.BossEffort) {
+				return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, *raw.BossEffort, strings.Join(agent.Efforts, ", "))
+			}
+			p.BossEffort = *raw.BossEffort
+		}
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
 			return nil, fmt.Errorf("config: %s: %w", path, err)
 		}
+		if err := validateProjectChannels(p); err != nil {
+			return nil, fmt.Errorf("config: %s: %w", path, err)
+		}
+		projects = append(projects, p)
 	}
-	return f.Project, nil
+	return projects, nil
+}
+
+func validateProjectChannels(p Project) error {
+	if p.CheckMinutes != nil && *p.CheckMinutes < 1 {
+		return fmt.Errorf("project %q check_minutes %d must be at least 1", p.Name, *p.CheckMinutes)
+	}
+	if p.Drafts != "" {
+		if err := checkChannelText(p.Name, "", "drafts", p.Drafts, true); err != nil {
+			return err
+		}
+	}
+	seenCh := make(map[string]bool, len(p.Channels))
+	for i, ch := range p.Channels {
+		if err := validateChannel(p.Name, i+1, ch, seenCh); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateChannel(project string, idx int, ch Channel, seen map[string]bool) error {
+	if ch.Name == "" {
+		return fmt.Errorf("project %q channel #%d has no name", project, idx)
+	}
+	if strings.HasPrefix(ch.Name, ".") || strings.Contains(ch.Name, "..") ||
+		strings.ContainsAny(ch.Name, "/\\:") ||
+		strings.ContainsFunc(ch.Name, func(r rune) bool { return isUnsafeChannelControl(r) || unicode.IsSpace(r) }) {
+		return fmt.Errorf("project %q channel %q: invalid name (no whitespace, control chars, '/', '\\', ':', or '..')", project, ch.Name)
+	}
+	if seen[ch.Name] {
+		return fmt.Errorf("project %q has duplicate channel %q", project, ch.Name)
+	}
+	seen[ch.Name] = true
+
+	if ch.Type == "" {
+		return fmt.Errorf("project %q channel %q has no type", project, ch.Name)
+	}
+	if strings.ContainsFunc(ch.Type, func(r rune) bool {
+		return isUnsafeChannelControl(r) || unicode.IsSpace(r) || r == '/' || r == '\\' || r == ':'
+	}) {
+		return fmt.Errorf("project %q channel %q: invalid type %q", project, ch.Name, ch.Type)
+	}
+
+	for _, f := range []struct {
+		name      string
+		val       string
+		multiline bool
+	}{
+		{"name", ch.Name, false},
+		{"type", ch.Type, false},
+		{"account", ch.Account, false},
+		{"keychain_item", ch.KeychainItem, false},
+		{"check", ch.Check, true},
+		{"never", ch.Never, true},
+	} {
+		if err := checkChannelText(project, ch.Name, f.name, f.val, f.multiline); err != nil {
+			return err
+		}
+	}
+	if ch.KeychainItem != "" && strings.TrimSpace(ch.KeychainItem) != ch.KeychainItem {
+		return fmt.Errorf("project %q channel %q: keychain_item cannot have leading or trailing whitespace", project, ch.Name)
+	}
+
+	for _, list := range []struct {
+		field    string
+		vals     []string
+		noSpace  bool
+		noAtSign bool
+	}{
+		{"sources", ch.Sources, false, false},
+		{"sender_domains", ch.SenderDomains, true, true},
+		{"senders", ch.Senders, true, false},
+		{"never_accounts", ch.NeverAccounts, false, false},
+		{"never_domains", ch.NeverDomains, true, true},
+		{"never_senders", ch.NeverSenders, true, false},
+	} {
+		for _, v := range list.vals {
+			if strings.TrimSpace(v) == "" {
+				return fmt.Errorf("project %q channel %q: %s entry cannot be empty", project, ch.Name, list.field)
+			}
+			if list.noSpace && strings.ContainsFunc(v, unicode.IsSpace) {
+				return fmt.Errorf("project %q channel %q: %s entry %q cannot contain whitespace", project, ch.Name, list.field, v)
+			}
+			if list.noAtSign && strings.Contains(v, "@") {
+				return fmt.Errorf("project %q channel %q: %s entry %q must be a domain, not an address", project, ch.Name, list.field, v)
+			}
+			if err := checkChannelText(project, ch.Name, list.field, v, false); err != nil {
+				return err
+			}
+		}
+	}
+
+	for k, v := range ch.Options {
+		if strings.TrimSpace(k) == "" {
+			return fmt.Errorf("project %q channel %q: options key cannot be empty", project, ch.Name)
+		}
+		if err := checkChannelText(project, ch.Name, "options key", k, false); err != nil {
+			return err
+		}
+		if isCredentialOptionKey(k) {
+			return fmt.Errorf("project %q channel %q: options.%s is a credential key and is not allowed; store credentials in macOS Keychain and set keychain_item instead", project, ch.Name, k)
+		}
+		if err := checkChannelText(project, ch.Name, "options."+k, v, false); err != nil {
+			return err
+		}
+		if label, found := secrets.Check(k + "=" + v); found {
+			return fmt.Errorf("project %q channel %q: options.%s contains a %s; store credentials in macOS Keychain and set keychain_item instead", project, ch.Name, k, label)
+		}
+	}
+
+	if ch.Type == "mail" {
+		if strings.TrimSpace(ch.Account) == "" {
+			return fmt.Errorf("project %q channel %q: mail channel requires account", project, ch.Name)
+		}
+		for _, denied := range ch.NeverAccounts {
+			if strings.EqualFold(strings.TrimSpace(ch.Account), strings.TrimSpace(denied)) {
+				return fmt.Errorf("project %q channel %q: account %q is listed in never_accounts", project, ch.Name, ch.Account)
+			}
+		}
+	}
+	return nil
+}
+
+func checkChannelText(project, channel, field, val string, allowMultiline bool) error {
+	if val == "" {
+		return nil
+	}
+	for _, r := range val {
+		if allowMultiline && (r == '\n' || r == '\t') {
+			continue
+		}
+		if isUnsafeChannelControl(r) || (!allowMultiline && unicode.IsControl(r)) {
+			if channel == "" {
+				return fmt.Errorf("project %q: %s contains disallowed control character U+%04X", project, field, r)
+			}
+			return fmt.Errorf("project %q channel %q: %s contains disallowed control character U+%04X", project, channel, field, r)
+		}
+	}
+	if label, found := secrets.Check(val); found {
+		if channel == "" {
+			return fmt.Errorf("project %q: %s contains a %s; store credentials in macOS Keychain instead", project, field, label)
+		}
+		return fmt.Errorf("project %q channel %q: %s contains a %s; store credentials in macOS Keychain and set keychain_item instead", project, channel, field, label)
+	}
+	return nil
+}
+
+func isUnsafeChannelControl(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
+	}
+	switch r {
+	case '\u061C', '\u200E', '\u200F':
+		return true
+	}
+	return (r >= '\u202A' && r <= '\u202E') || (r >= '\u2066' && r <= '\u2069')
+}
+
+// isCredentialOptionKey reports whether an option key name represents a credential
+// (password, token, secret, api_key, etc.) regardless of value length or shape.
+func isCredentialOptionKey(key string) bool {
+	words := splitOptionKeyWords(key)
+	for i, w := range words {
+		switch w {
+		case "password", "passwd", "pwd", "pass", "passphrase", "haslo", "hasło",
+			"secret", "secrets", "token", "tokens", "apikey", "bearer",
+			"credential", "credentials", "auth", "authorization",
+			"privatekey", "accesskey", "cookie", "cookies", "sessionkey", "pin":
+			return true
+		case "key":
+			if i > 0 {
+				switch words[i-1] {
+				case "api", "private", "access", "signing", "session", "client", "secret", "master", "encryption", "auth":
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func splitOptionKeyWords(key string) []string {
+	runes := []rune(key)
+	var words []string
+	var cur []rune
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if len(cur) > 0 && unicode.IsUpper(r) {
+			prev := cur[len(cur)-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
 }
 
 // checkName rejects a name already seen or reserved, then records it as seen.
