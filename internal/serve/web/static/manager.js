@@ -809,13 +809,18 @@ function renderQuestions() {
 function renderHandoffs() {
   const bar = byId('handoffs-bar');
   if (!bar) return;
+  const lane = byId('scroll-lane');
+  const wasAtBottom = !!lane && !lane.hidden && isNearBottom(lane);
   const st = ui.managerState;
   const recent = st?.recent_handoffs || [];
   const policy = st?.hand_on_policy || null;
   const show = ui.paired && (recent.length > 0 || policy != null);
   bar.hidden = !show;
   bar.replaceChildren();
-  if (!show) return;
+  if (!show) {
+    updateScrollBottomBtn();
+    return;
+  }
 
   const req = !!policy?.require_cards;
   const headText = req
@@ -870,6 +875,12 @@ function renderHandoffs() {
       action
     ));
   }
+  if (wasAtBottom) {
+    lane.scrollTop = lane.scrollHeight;
+  } else if (lane && lane.hidden && ui.followBottom) {
+    ui.pendingScrollBottom = true;
+  }
+  updateScrollBottomBtn();
 }
 
 async function stopHandoff(id) {

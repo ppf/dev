@@ -584,5 +584,40 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   els['load-older'].on.click();
   await settle();
   check('loading older history with no overlap (200+ new messages) sets unread dot', sbBtn.hidden === false && sbDot.hidden === false);
+
+  // Fix #3 (review-436-fixes3): live handoff panel growth reconciles scroll position and scroll-bottom arrow!
+  let baseH = 1000;
+  let clampedTop = 600;
+  Object.defineProperty(lane, 'scrollHeight', {
+    configurable: true,
+    get() { return baseH + (bar.hidden ? 0 : (bar.children || []).length * 48); },
+  });
+  Object.defineProperty(lane, 'scrollTop', {
+    configurable: true,
+    get() { return clampedTop; },
+    set(v) { clampedTop = Math.max(0, Math.min(v, Math.max(0, lane.scrollHeight - lane.clientHeight))); },
+  });
+  lane.clientHeight = 400;
+  lane.scrollTop = lane.scrollHeight;
+  lane.on.scroll();
+  check('at bottom before handoff bar grows: arrow hidden', sbBtn.hidden === true);
+  ctx.handOnPolicy = { require_cards: false };
+  ctx.recentHandoffs = [{ id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false }];
+  await run('refreshAll(false)');
+  check('handoff row added while at bottom keeps reader at bottom with arrow hidden', lane.scrollTop === lane.scrollHeight - lane.clientHeight && sbBtn.hidden === true);
+  // When reader is scrolled up above the bottom and a new handoff row grows the lane, arrow stays visible (not hidden).
+  lane.scrollTop = 200;
+  lane.on.scroll();
+  ctx.recentHandoffs = [
+    { id: 'H51', boss: 'boss-dev', line: 'second row', source: 'page', at: 1700000210, false_start: false },
+    { id: 'H50', boss: 'boss-dev', line: 'grows lane', source: 'page', at: 1700000200, false_start: false },
+  ];
+  await run('refreshAll(false)');
+  check('handoff row added while scrolled up preserves scroll position and shows arrow', lane.scrollTop === 200 && sbBtn.hidden === false);
+  // Even if scrollHeight grew without a scroll event leaving reader above bottom, renderHandoffs reconciles arrow visible.
+  sbBtn.hidden = true;
+  baseH = 1200;
+  run('renderHandoffs()');
+  check('renderHandoffs reconciles stale hidden arrow when reader is above bottom', sbBtn.hidden === false);
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

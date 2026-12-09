@@ -557,8 +557,18 @@ func (s Handoffs) beginStop(requestID, id, by string, now time.Time) (target Han
 	}
 
 	// Completed or inactive stops are idempotent; requested and unverified stops can be retried explicitly by ID
-	// (or by bare /stop when still CancelRequested).
+	// (or by bare /stop when still CancelRequested). Always persist a fresh requestID binding before returning so
+	// reusing that requestID with a bare /stop later can never select a newer handoff.
 	if all[idx].FalseStart && all[idx].CancelState != CancelRequested && (wantID == "" || all[idx].CancelState != CancelUnverified) {
+		if requestID != "" && !handoffHasStopRequest(all[idx], requestID) {
+			if all[idx].StopRequestID == "" {
+				all[idx].StopRequestID = requestID
+			}
+			all[idx].StopRequestIDs = append(all[idx].StopRequestIDs, requestID)
+			if err := writeJSON(s.path, all); err != nil {
+				return Handoff{}, nil, false, false, persistedPolicy, err
+			}
+		}
 		eff, _, _ := deriveEffectivePolicy(all, persistedPolicy, now)
 		return all[idx], all, true, false, eff, nil
 	}
@@ -654,7 +664,11 @@ func StopHandoffWithRequestID(c *tmux.Client, socket, requestID, id, by string, 
 		if res.CancelState == "" {
 			res.CancelState = CancelConfirmed
 		}
-		res.Message = fmt.Sprintf("Handoff #%s (%s) was already stopped (%s).", h.ID, h.Boss, res.CancelState)
+		if res.CancelState == CancelUnverified {
+			res.Message = formatStopMessage(res)
+		} else {
+			res.Message = fmt.Sprintf("Handoff #%s (%s) was already stopped (%s).", h.ID, h.Boss, res.CancelState)
+		}
 		return res, nil
 	}
 

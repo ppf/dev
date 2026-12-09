@@ -583,9 +583,13 @@ func TestStopHandoffRequestIDIdempotency(t *testing.T) {
 		t.Fatalf("first bare /stop = %+v, %v; want %s with StopRequestID=req-1", res1, err, h2.ID)
 	}
 	// Retry bare /stop with the SAME request_id -> must return h2 as AlreadyStopped and NEVER touch h1!
+	// Also verifies Fix #2 (review-436-fixes3): an unverified replay uses the unverified message (NEVER "was already stopped").
 	res2, err := StopHandoffWithRequestID(nil, sock, "req-1", "", "/stop", now.Add(3*time.Second))
-	if err != nil || res2.Handoff.ID != h2.ID || !res2.AlreadyStopped {
-		t.Fatalf("retried bare /stop = %+v, %v; want already stopped %s", res2, err, h2.ID)
+	if err != nil || res2.Handoff.ID != h2.ID || !res2.AlreadyStopped || res2.CancelState != CancelUnverified {
+		t.Fatalf("retried bare /stop = %+v, %v; want already stopped unverified %s", res2, err, h2.ID)
+	}
+	if strings.Contains(res2.Message, "was already stopped") || !strings.Contains(res2.Message, "nie udało się potwierdzić") {
+		t.Fatalf("unverified replay message = %q, want unverified message (not 'was already stopped')", res2.Message)
 	}
 	hs, err := s.RecentNoCard(5)
 	if err != nil || len(hs) != 2 {
@@ -600,6 +604,26 @@ func TestStopHandoffRequestIDIdempotency(t *testing.T) {
 	}
 	if _, err := StopHandoffWithRequestID(nil, sock, "req-1", h1.ID, "/stop", now.Add(5*time.Second)); !errors.Is(err, ErrStopConflict) {
 		t.Fatalf("different target with same req-1 err = %v, want ErrStopConflict", err)
+	}
+
+	// Fix #1 (review-436-fixes3): a fresh explicit stop ("req-explicit") targeting an ALREADY completed handoff (h2)
+	// MUST persist its request ID binding on h2 before returning, so reusing "req-explicit" with a bare /stop later
+	// still resolves h2 and NEVER selects a newer unstopped handoff (h3)!
+	if _, err := s.setCancelState(h2.ID, CancelConfirmed); err != nil {
+		t.Fatal(err)
+	}
+	resExp, err := StopHandoffWithRequestID(nil, sock, "req-explicit", h2.ID, "/stop", now.Add(6*time.Second))
+	if err != nil || resExp.Handoff.ID != h2.ID || !resExp.AlreadyStopped {
+		t.Fatalf("fresh explicit stop on completed %s = %+v, %v", h2.ID, resExp, err)
+	}
+	h3, _ := s.AddRecord(Handoff{Kind: TypedGo, Boss: "boss-c", Line: "third", Go: "third", Source: SourcePage, At: now.Add(7 * time.Second).Unix()})
+	resReuse, err := StopHandoffWithRequestID(nil, sock, "req-explicit", "", "/stop", now.Add(8*time.Second))
+	if err != nil || resReuse.Handoff.ID != h2.ID || !resReuse.AlreadyStopped {
+		t.Fatalf("reusing req-explicit as bare /stop = %+v, %v; want already stopped %s (NOT %s)", resReuse, err, h2.ID, h3.ID)
+	}
+	recentAfter, _ := s.RecentNoCard(5)
+	if len(recentAfter) == 0 || recentAfter[0].ID != h3.ID || recentAfter[0].FalseStart {
+		t.Fatalf("newer handoff %s was wrongly stopped by reusing req-explicit: %+v", h3.ID, recentAfter[0])
 	}
 }
 
