@@ -531,24 +531,67 @@ func verifyPendingDelivery(socket, boss, prevTarget, curTarget, deliveryID strin
 	if inPending {
 		return true, nil
 	}
-	if curTarget == "" {
-		// Boss is still closed and pending queue does not contain deliveryID: proven absent.
-		return false, nil
+	if curTarget != "" {
+		// Boss is now running: check whether curTarget drained deliveryID.
+		box, err := Open(socket, curTarget)
+		if err != nil {
+			return false, err
+		}
+		inCur, err := box.HasDelivery(deliveryID)
+		if err != nil {
+			return false, err
+		}
+		if inCur {
+			return true, nil
+		}
 	}
-	// Boss is now running: check whether curTarget drained deliveryID; if not, fail closed because an
-	// intermediate boss session could have drained pending and exited.
-	box, err := Open(socket, curTarget)
+	// Never treat an empty/absent pending queue as proof the send never happened: an intervening boss session may
+	// have started, drained the pending queue, and exited before this retry ran.
+	return false, fmt.Errorf("closed-boss pending queue no longer holds %s; cannot prove an intervening %s session did not drain it", deliveryID, boss)
+}
+
+// markDeliveriesDone promotes any existing "pending" boss-wide ledger records for ids to "delivered" after those notes
+// have been drained into a live boss inbox. Called outside the pending-queue lock to preserve lock order
+// (deliveries -> pending).
+func markDeliveriesDone(socket, boss string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	p, err := deliveriesPath(socket, boss)
 	if err != nil {
-		return false, err
+		return err
 	}
-	inCur, err := box.HasDelivery(deliveryID)
+	lock, err := lockPath(p)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if inCur {
-		return true, nil
+	defer func() { _ = lock.Close() }()
+	all, err := readDeliveries(p)
+	if err != nil {
+		return err
 	}
-	return false, fmt.Errorf("closed-boss pending queue no longer holds %s and %s has no record of draining it", deliveryID, curTarget)
+	changed := false
+	for _, id := range ids {
+		if id == "" {
+			continue
+		}
+		if i := slices.IndexFunc(all, func(r deliveryRecord) bool { return r.ID == id }); i >= 0 {
+			if all[i].State != deliveryDelivered {
+				all[i].State = deliveryDelivered
+				changed = true
+			}
+		} else {
+			all = append(all, deliveryRecord{ID: id, State: deliveryDelivered})
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if len(all) > maxBossDeliveries {
+		all = all[len(all)-maxBossDeliveries:]
+	}
+	return writeJSON(p, all)
 }
 
 func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {

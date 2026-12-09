@@ -1229,37 +1229,98 @@ func TestDeliverOnceTwoPhaseFaultRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("leftover pending closed-boss reservation retries while closed and fails closed if boss restarted without draining", func(t *testing.T) {
+	t.Run("closed-boss queue write succeeds + promotion fails + intervening boss drains + retry while closed never duplicates", func(t *testing.T) {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
-		sock := "/tmp/test-deliver-closed-pending"
+		sock := "/tmp/test-deliver-closed-drain-exit"
 		delivPath, err := deliveriesPath(sock, "boss-dev")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(filepath.Dir(delivPath), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := writeJSON(delivPath, []deliveryRecord{{ID: "d-closed", State: deliveryPending, TargetSession: ""}}); err != nil {
-			t.Fatal(err)
-		}
-		// Boss started as $4 without draining "d-closed" -> fail closed!
-		sent := false
-		if fate, already, err := DeliverOnce(sock, "boss-dev", "$4-1700000050", "d-closed", func() (Fate, error) {
-			sent = true
-			return Fate{Queued: true}, nil
-		}); err == nil || fate.Queued || already || sent {
-			t.Fatalf("closed-pending retry on started boss = (%+v, already=%v, sent=%v, err=%v), want fail closed", fate, already, sent, err)
-		}
-		// Boss still closed ("") and pending queue does not hold "d-closed" -> safe to retry!
-		fate, already, err := DeliverOnce(sock, "boss-dev", "", "d-closed", func() (Fate, error) {
-			sent = true
-			if aerr := AddPendingNote(sock, "boss-dev", AnswerChatDelivery(1, "Merge?", "Merge", "Merge", SourceTyped, "d-closed")); aerr != nil {
+		dir := filepath.Dir(delivPath)
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+		// Step 1: Closed-boss queue write succeeds, then ledger promotion fails (leaving "pending" on disk).
+		fate, already, err := DeliverOnce(sock, "boss-dev", "", "d-closed-drain", func() (Fate, error) {
+			if aerr := AddPendingNote(sock, "boss-dev", AnswerChatDelivery(1, "Merge?", "Merge", "Merge", SourceTyped, "d-closed-drain")); aerr != nil {
 				return Fate{}, aerr
+			}
+			if cerr := os.Chmod(dir, 0o500); cerr != nil {
+				t.Fatalf("chmod dir read-only: %v", cerr)
 			}
 			return Fate{Queued: true}, nil
 		})
-		if err != nil || !fate.Queued || already || !sent {
-			t.Fatalf("closed-pending retry while closed = (%+v, already=%v, sent=%v, err=%v), want Queued=true sent=true", fate, already, sent, err)
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil || !fate.Queued || already {
+			t.Fatalf("closed-boss promotion-faulted attempt = (%+v, already=%v, err=%v), want Queued=true with promotion error", fate, already, err)
+		}
+
+		// Step 2: Intervening boss session starts, drains pending via DrainPending (emptying pending file while
+		// ledger still holds "pending" — e.g. if ledger promotion on drain also failed), and exits!
+		var drained []Note
+		if err := DrainPending(sock, "boss-dev", func(notes []Note) error {
+			drained = append(drained, notes...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if len(drained) != 1 || drained[0].DeliveryID != "d-closed-drain" {
+			t.Fatalf("drained notes = %+v, want 1 note with d-closed-drain", drained)
+		}
+
+		// Step 3: Boss is closed again; pending file is gone while ledger still has "pending".
+		// Retry while closed MUST FAIL CLOSED and NEVER invoke send() or queue a duplicate!
+		sentAgain := false
+		fate, already, err = DeliverOnce(sock, "boss-dev", "", "d-closed-drain", func() (Fate, error) {
+			sentAgain = true
+			return Fate{Queued: true}, nil
+		})
+		if err == nil || fate.Queued || already || sentAgain {
+			t.Fatalf("retry while closed after drain+exit = (%+v, already=%v, sentAgain=%v, err=%v), want fail closed without duplicate", fate, already, sentAgain, err)
+		}
+		if inPend, perr := hasPendingDelivery(sock, "boss-dev", "d-closed-drain"); perr != nil || inPend {
+			t.Fatalf("pending queue must stay empty after fail-closed retry: inPend=%v err=%v", inPend, perr)
+		}
+
+		// Also verify normal Box.drainPending promotes the leftover "pending" record to "delivered" so a subsequent
+		// retry while closed sees already=true with zero duplicate!
+		sock2 := "/tmp/test-deliver-closed-box-drain"
+		delivPath2, err := deliveriesPath(sock2, "boss-dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dir2 := filepath.Dir(delivPath2)
+		t.Cleanup(func() { _ = os.Chmod(dir2, 0o700) })
+		fate, _, err = DeliverOnce(sock2, "boss-dev", "", "d-closed-box", func() (Fate, error) {
+			if aerr := AddPendingNote(sock2, "boss-dev", AnswerChatDelivery(2, "Merge?", "Merge", "Merge", SourceTyped, "d-closed-box")); aerr != nil {
+				return Fate{}, aerr
+			}
+			if cerr := os.Chmod(dir2, 0o500); cerr != nil {
+				t.Fatalf("chmod dir2 read-only: %v", cerr)
+			}
+			return Fate{Queued: true}, nil
+		})
+		if err := os.Chmod(dir2, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err == nil || !fate.Queued {
+			t.Fatalf("sock2 faulted attempt = (%+v, err=%v)", fate, err)
+		}
+		box4, err := Open(sock2, "$4-1700000050")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := box4.drainPending(sock2, "boss-dev", time.Now()); err != nil {
+			t.Fatalf("box4.drainPending: %v", err)
+		}
+		sentAgain2 := false
+		fate, already, err = DeliverOnce(sock2, "boss-dev", "", "d-closed-box", func() (Fate, error) {
+			sentAgain2 = true
+			return Fate{Queued: true}, nil
+		})
+		if err != nil || !fate.Queued || !already || sentAgain2 {
+			t.Fatalf("retry while closed after box.drainPending = (%+v, already=%v, sentAgain=%v, err=%v), want Queued=true already=true sentAgain=false", fate, already, sentAgain2, err)
 		}
 	})
 }

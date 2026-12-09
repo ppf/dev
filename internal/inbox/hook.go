@@ -294,7 +294,8 @@ func drainPending(c *tmux.Client, pane string) error {
 // whose file couldn't be removed then, isn't taken again. Notes reserved for a replacement session (SkipSession == b.session)
 // stay in the pending file.
 func (b Box) drainPending(socket, boss string, now time.Time) error {
-	return drainPendingFor(socket, boss, b.session, func(notes []Note) error {
+	var deliveredIDs []string
+	err := drainPendingFor(socket, boss, b.session, func(notes []Note) error {
 		return b.update(func(s *state) error {
 			had := func(id string) bool {
 				// Queued or in flight: an older dev writing the inbox since left out Drained
@@ -318,11 +319,21 @@ func (b Box) drainPending(socket, boss string, now time.Time) error {
 				}
 				n.SkipSession = ""
 				s.add(n, now)
+				if n.DeliveryID != "" {
+					deliveredIDs = append(deliveredIDs, n.DeliveryID)
+				}
 			}
 			s.Drained = drained
 			return nil
 		})
 	})
+	if err != nil {
+		return err
+	}
+	if len(deliveredIDs) > 0 {
+		return markDeliveriesDone(socket, boss, deliveredIDs)
+	}
+	return nil
 }
 
 // startListFor is the SessionStart hook output giving a dev boss coordinator pane its open to do list and notes, after
