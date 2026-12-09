@@ -126,6 +126,12 @@ name = "restricted"
 path = "/tmp/restricted"
 bot_todo = true
 bot_todo_agents = ["Planista", "Planner2"]
+
+[[project]]
+name = "empty_allowlist"
+path = "/tmp/empty"
+bot_todo = true
+bot_todo_agents = []
 `)
 	projects, err := Load(path, nil)
 	if err != nil {
@@ -148,6 +154,13 @@ bot_todo_agents = ["Planista", "Planner2"]
 	}
 	if !restricted.BotTodoAllowed("Planista") || !restricted.BotTodoAllowed("Planner2") || restricted.BotTodoAllowed("planista") || restricted.BotTodoAllowed("Other") {
 		t.Errorf("restricted BotTodoAllowed did not enforce allowlist")
+	}
+	emptyAllow, _ := Find(projects, "empty_allowlist")
+	if !emptyAllow.BotTodo || emptyAllow.BotTodoAgents == nil || len(*emptyAllow.BotTodoAgents) != 0 {
+		t.Fatalf("empty_allowlist: BotTodo=%t BotTodoAgents=%v, want true and non-nil empty slice", emptyAllow.BotTodo, emptyAllow.BotTodoAgents)
+	}
+	if emptyAllow.BotTodoAllowed("Planista") || emptyAllow.BotTodoAllowed("Other") {
+		t.Errorf("empty_allowlist BotTodoAllowed should deny all agents when bot_todo_agents = []")
 	}
 
 	for _, bad := range []string{

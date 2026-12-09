@@ -50,13 +50,14 @@ func tallyPath() (string, error) {
 	return filepath.Join(dir, "todo", "tally.jsonl"), nil
 }
 
-// note queues an event for it on s's list, written with the list (write); not for a test item.
+// note queues an event for it on s's list, written with the list (write); not for a test item
+// except bot provenance events (TallyBotAdded, TallyBotDone), which are always recorded.
 func (f *file) note(s Store, it Item, kind, of string, now time.Time) {
 	f.noteBoss(cmp.Or(s.boss, s.name), it, kind, of, now)
 }
 
 func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
-	if it.Quiet {
+	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone {
 		return
 	}
 	sum := sha256.Sum256([]byte(it.Text))

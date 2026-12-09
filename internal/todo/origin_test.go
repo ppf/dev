@@ -237,3 +237,47 @@ func TestOriginNotForgedOnNonBotItem(t *testing.T) {
 		t.Fatalf("non-bot item should emit no tally events, got %+v", events)
 	}
 }
+
+func TestBotDoneRecordedAfterQuietReplace(t *testing.T) {
+	s := store(t)
+	now := time.Unix(1_800_000_000, 0)
+	origin := &Origin{Kind: "bot", Name: "Planista"}
+
+	id, err := s.AddBot(Item{
+		Text:    "Check deploy logs",
+		Details: "Verify latest rollout",
+		Origin:  origin,
+	}, now)
+	if err != nil {
+		t.Fatalf("AddBot: %v", err)
+	}
+	if err := s.Replace(id, Item{
+		Text:  "Check deploy logs (quiet)",
+		Quiet: true,
+	}, now.Add(time.Second)); err != nil {
+		t.Fatalf("Replace --quiet: %v", err)
+	}
+	if err := s.Done([]int{id}, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("Done: %v", err)
+	}
+
+	events, err := ReadEvents()
+	if err != nil {
+		t.Fatalf("ReadEvents: %v", err)
+	}
+	var added, done int
+	for _, e := range events {
+		switch e.Kind {
+		case TallyBotAdded:
+			added++
+		case TallyBotDone:
+			done++
+		}
+		if !reflect.DeepEqual(e.Origin, origin) {
+			t.Errorf("event %+v: Origin = %+v, want %+v", e, e.Origin, origin)
+		}
+	}
+	if added != 1 || done != 1 {
+		t.Fatalf("tally events: bot-added=%d bot-done=%d, want 1 and 1; events=%+v", added, done, events)
+	}
+}

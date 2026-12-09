@@ -14,6 +14,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -76,7 +77,7 @@ func newBotTodoAddCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
-			return runBotTodoAdd(cmd, args[0], title, by, details, link, ctxLines)
+			return runBotTodoAdd(cmd, todoTmux(), args[0], title, by, details, link, ctxLines)
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
@@ -104,7 +105,7 @@ func validateBotBy(raw string) (string, error) {
 	return by, nil
 }
 
-func runBotTodoAdd(cmd *cobra.Command, project, title, by, details, link string, ctxLines []string) error {
+func runBotTodoAdd(cmd *cobra.Command, c *tmux.Client, project, title, by, details, link string, ctxLines []string) error {
 	if strings.EqualFold(strings.TrimSpace(project), sidebar.Manager) {
 		return botFailure(cmd, 3, errors.New("manager list is not open to bot todo add"))
 	}
@@ -122,7 +123,7 @@ func runBotTodoAdd(cmd *cobra.Command, project, title, by, details, link string,
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
-	s, err := todo.BotStore(p.Name, socket)
+	s, err := botList(c, p.Name, socket, true)
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}

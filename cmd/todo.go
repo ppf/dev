@@ -51,7 +51,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 				if boss != "" {
 					return errors.New("--all lists every boss: leave out --boss")
 				}
-				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), tmux.New(), asJSON)
+				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), todoTmux(), asJSON)
 			}
 			// Not the board's --json read, which runs for every desktop session, boss or not
 			s, closed, err := listStoreOf(boss, !asJSON, true, cmd.ErrOrStderr())
@@ -62,7 +62,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 			if err != nil {
 				return err
 			}
-			markUncheckedDraftItems(l.Items, managerRunningCheck(tmux.New()))
+			markUncheckedDraftItems(l.Items, managerRunningCheck(todoTmux()))
 			out := cmd.OutOrStdout()
 			if closed {
 				l.MarkBossClosed()
@@ -1551,7 +1551,7 @@ func todoStore(boss string, adopt bool, stderr io.Writer) (todo.Store, error) {
 		return todo.Store{}, err
 	}
 	if pane != "" {
-		c := tmux.New()
+		c := todoTmux()
 		s, err := todo.ForPane(c, pane)
 		if errors.Is(err, todo.ErrNotBoss) {
 			if own := bossOfPane(c, pane); own != "" {
@@ -1641,6 +1641,9 @@ func todoJournalCaller(s todo.Store) todo.Store {
 // closedTmux is the client closed bosses are looked for on; a test swaps it.
 var closedTmux = tmux.New
 
+// todoTmux is the client todo list/show/bot-todo commands use; a test swaps it.
+var todoTmux = tmux.New
+
 // unreadList is listStore's error for closed lists not read: not a missing list.
 type unreadList struct{ error }
 
@@ -1653,7 +1656,7 @@ func todoBoss(boss string) (pane, id string, err error) {
 	case strings.HasPrefix(boss, "local_"):
 		return "", boss, nil
 	case boss != "":
-		pane, err := control.BossPane(tmux.New(), boss)
+		pane, err := control.BossPane(todoTmux(), boss)
 		return pane, "", err
 	}
 	if pane := os.Getenv("TMUX_PANE"); pane != "" {
@@ -1673,7 +1676,7 @@ func todoWorkers(boss string, stderr io.Writer) ([]todo.Session, error) {
 	case err != nil:
 		return nil, err
 	case pane != "":
-		return todo.Workers(tmux.New(), pane)
+		return todo.Workers(todoTmux(), pane)
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

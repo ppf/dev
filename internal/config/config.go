@@ -72,10 +72,10 @@ type Project struct {
 	Agents []string `toml:"agents,omitempty"`
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
-	ShareMemory   bool     `toml:"share_memory,omitempty"`
-	Bot           *bool    `toml:"bot,omitempty"`
-	BotTodo       bool     `toml:"bot_todo,omitempty"`
-	BotTodoAgents []string `toml:"bot_todo_agents,omitempty"`
+	ShareMemory   bool      `toml:"share_memory,omitempty"`
+	Bot           *bool     `toml:"bot,omitempty"`
+	BotTodo       bool      `toml:"bot_todo,omitempty"`
+	BotTodoAgents *[]string `toml:"bot_todo_agents,omitempty"`
 	botAll        bool
 	// BossEffort overrides the default medium effort for a new Claude boss of this project.
 	BossEffort string `toml:"boss_effort,omitempty"`
@@ -142,10 +142,10 @@ func (p Project) BotTodoAllowed(agentName string) bool {
 	if name == "" {
 		return false
 	}
-	if len(p.BotTodoAgents) == 0 {
+	if p.BotTodoAgents == nil {
 		return true
 	}
-	for _, allowed := range p.BotTodoAgents {
+	for _, allowed := range *p.BotTodoAgents {
 		if strings.TrimSpace(allowed) == name {
 			return true
 		}
@@ -378,12 +378,14 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Bot != nil && *p.Bot && !valid {
 			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
 		}
-		for _, a := range p.BotTodoAgents {
-			if strings.TrimSpace(a) == "" {
-				return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry cannot be empty", path, p.Name)
-			}
-			if strings.ContainsFunc(a, unicode.IsControl) {
-				return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry %q contains a control character", path, p.Name, a)
+		if p.BotTodoAgents != nil {
+			for _, a := range *p.BotTodoAgents {
+				if strings.TrimSpace(a) == "" {
+					return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry cannot be empty", path, p.Name)
+				}
+				if strings.ContainsFunc(a, unicode.IsControl) {
+					return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry %q contains a control character", path, p.Name, a)
+				}
 			}
 		}
 		p.botAll = f.BotAll && valid

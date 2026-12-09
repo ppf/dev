@@ -63,7 +63,7 @@ checks one item, or a worker reads one on its boss's list (it changes nothing th
 			if err != nil {
 				return fmt.Errorf("item number %q: %w\nusage: %s", args[1], err, cmd.UseLine())
 			}
-			c := tmux.New()
+			c := todoTmux()
 			it, err := showItem(c, cmd.ErrOrStderr(), name, id, question)
 			if err != nil {
 				return err
