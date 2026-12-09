@@ -246,6 +246,60 @@ func userSendsPath(socket string) (string, error) {
 	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".json"), nil
 }
 
+func userSendsFloorPath(socket string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "user-sends-"+config.ServerKey(socket)+".floor.json"), nil
+}
+
+type userSendFloor struct {
+	Any     map[string]int64 `json:"any,omitempty"`
+	Picture map[string]int64 `json:"picture,omitempty"`
+}
+
+func readUserSendFloor(path string) (userSendFloor, error) {
+	f := userSendFloor{Any: map[string]int64{}, Picture: map[string]int64{}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return f, err
+	}
+	if len(data) == 0 {
+		return f, nil
+	}
+	// Try structured format first; fall back to legacy flat map[string]int64 written by an earlier revision.
+	var structured struct {
+		Any     map[string]int64 `json:"any"`
+		Picture map[string]int64 `json:"picture"`
+	}
+	if err := json.Unmarshal(data, &structured); err == nil && (structured.Any != nil || structured.Picture != nil) {
+		if structured.Any != nil {
+			f.Any = structured.Any
+		}
+		if structured.Picture != nil {
+			f.Picture = structured.Picture
+		}
+		return f, nil
+	}
+	var legacy map[string]int64
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return f, fmt.Errorf("user send floor %s: %w", path, err)
+	}
+	if legacy != nil {
+		f.Any = legacy
+		// Legacy floor didn't distinguish picture vs text sends; fail closed on picture checks too.
+		f.Picture = make(map[string]int64, len(legacy))
+		for k, v := range legacy {
+			f.Picture[k] = v
+		}
+	}
+	return f, nil
+}
+
 func webPictureConvsPath(socket string) (string, error) {
 	dir, err := config.StateDir()
 	if err != nil {
@@ -463,14 +517,41 @@ func BeginUserSendFull(socket, clientMsgID, conversationID, text, deliveredText 
 	}
 	cutoff := now.Add(-userSendPruneAge).Unix()
 	kept := make([]UserSendRecord, 0, len(all)+1)
-	var prunedPics []UserSendRecord
+	var pruned, prunedPics []UserSendRecord
 	for _, r := range all {
 		if r.At >= cutoff {
 			kept = append(kept, r)
-		} else if r.Picture {
-			// Retain durable conversation and per-message picture provenance independently of the 7-day
-			// retry-log prune so neither inline nor path-form web pictures lose their approval card (review-645 finding 1).
-			prunedPics = append(prunedPics, r)
+		} else {
+			pruned = append(pruned, r)
+			if r.Picture {
+				// Retain durable conversation and per-message picture provenance independently of the 7-day
+				// retry-log prune so neither inline nor path-form web pictures lose their approval card (#652/#765).
+				prunedPics = append(prunedPics, r)
+			}
+		}
+	}
+	// Record durable per-conversation floor for every pruned record so expired web sends (including uncertain, picture,
+	// or claimed ones) can never fall through to terminal provenance while fresh text-only terminal messages are not
+	// blocked by stale records.
+	if len(pruned) > 0 {
+		fp, ferr := userSendsFloorPath(socket)
+		if ferr != nil {
+			return UserSendRecord{}, false, ferr
+		}
+		floor, ferr := readUserSendFloor(fp)
+		if ferr != nil {
+			return UserSendRecord{}, false, ferr
+		}
+		for _, r := range pruned {
+			if r.At > floor.Any[r.ConversationID] {
+				floor.Any[r.ConversationID] = r.At
+			}
+			if r.Picture && r.At > floor.Picture[r.ConversationID] {
+				floor.Picture[r.ConversationID] = r.At
+			}
+		}
+		if ferr := writeJSON(fp, floor); ferr != nil {
+			return UserSendRecord{}, false, ferr
 		}
 	}
 	if len(prunedPics) > 0 {
@@ -683,6 +764,13 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		diff := in.MsgAt.Unix() - r.At
 		return diff >= -60 && diff <= maxSkew
 	}
+	pruneAgeSec := int64(userSendPruneAge / time.Second)
+	isExpiredForMsg := func(r UserSendRecord) bool {
+		if in.MsgAt.IsZero() || r.At <= 0 {
+			return false
+		}
+		return in.MsgAt.Unix()-r.At > pruneAgeSec
+	}
 
 	// Pass 0: fail closed on both inline and path-form web pictures, consulting durable per-message and
 	// per-conversation provenance that survives the 7-day retry-log prune.
@@ -746,12 +834,21 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
 			continue
 		}
+		// Treat records older than userSendPruneAge relative to in.MsgAt as expired (matching pruned-floor semantics)
+		// so stale unclaimed web records never block identical fresh terminal text while waiting for another web send
+		// to trigger pruning. Also ignore out-of-window records from a different conversation.
+		if isExpiredForMsg(r) {
+			continue
+		}
+		inWin := withinSkew(r)
+		if !inWin && in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
+			continue
+		}
 		exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
 		looseMatch := exactMatch ||
 			(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon) ||
 			(r.TextSum != "" && (r.TextSum == collapsedRaw || r.TextSum == collapsedClean)) ||
 			(r.NormSum != "" && ((normRaw != "" && r.NormSum == normRaw) || (normClean != "" && r.NormSum == normClean)))
-		inWin := withinSkew(r)
 		if !looseMatch && !inWin {
 			continue
 		}
@@ -789,12 +886,18 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		return &rec, tok, nil
 	}
 
-	// Pass 3: already-claimed matching records refuse as replay (prefer this specific message when no unclaimed record
-	// matched the digest, while still failing closed on any unaccounted candidate below).
+	// Pass 3: already-claimed matching records refuse as replay within the same conversation and delivery window,
+	// without colliding with fresh terminal input from another conversation or a later turn outside the window.
 	if !looseCandidate {
 		for i := len(all) - 1; i >= 0; i-- {
 			r := all[i]
 			if r.ClaimedUUID == "" || r.ClaimedUUID == in.BaseUUID {
+				continue
+			}
+			if in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
+				continue
+			}
+			if !withinSkew(r) {
 				continue
 			}
 			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
@@ -812,6 +915,23 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			refusal = "an unaccounted /manager page message could not be unambiguously matched to this turn"
 		}
 		return nil, "", errors.New(refusal)
+	}
+
+	// Pass 4 guard: fail closed if web provenance history covering this message's timestamp was ever pruned.
+	fp, ferr := userSendsFloorPath(socket)
+	if ferr != nil {
+		return nil, "", ferr
+	}
+	floor, ferr := readUserSendFloor(fp)
+	if ferr != nil {
+		return nil, "", ferr
+	}
+	for _, key := range []string{in.ConversationID, ""} {
+		if fAt, ok := floor.Any[key]; ok && fAt > 0 {
+			if in.MsgAt.IsZero() || in.MsgAt.Unix() <= fAt+maxSkew {
+				return nil, "", errors.New("web provenance history for this conversation was pruned; cannot verify terminal origin")
+			}
+		}
 	}
 
 	return nil, "", nil
@@ -881,8 +1001,112 @@ func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimToken string) error
 	return writeJSON(p, all)
 }
 
+// CommitSnapshot captures the manager's prompt counter and recorded web sends at verification time so WithCommitOrder
+// can serialize card closure against concurrent /manager web submissions and terminal UserPromptSubmit hooks.
+type CommitSnapshot struct {
+	Prompts      int
+	UserSendKeys map[string]bool
+}
+
+// CommitBounds identifies the verified transcript row being committed so WithCommitOrder also rejects any newer
+// /manager page submission recorded after this row (even if recorded before SnapshotCommitOrder without a transcript row yet).
+type CommitBounds struct {
+	Offset           int64
+	MsgAt            time.Time
+	ClaimedPageMsgID string
+}
+
+// SnapshotCommitOrder records the current manager prompt count and web sends for convID atomically under the same
+// strict lock order (user-sends -> manager.Box) used by WithCommitOrder.
+func SnapshotCommitOrder(socket, convID string, mgrBox Box) (CommitSnapshot, error) {
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	uLock, err := lockPath(p)
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	defer func() { _ = uLock.Close() }()
+	bLock, err := mgrBox.lock()
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	defer func() { _ = bLock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	st, err := mgrBox.read()
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	keys := make(map[string]bool, len(all))
+	for _, r := range all {
+		if convID == "" || r.ConversationID == "" || r.ConversationID == convID {
+			keys[r.ClientMsgID] = true
+		}
+	}
+	return CommitSnapshot{Prompts: st.Prompts, UserSendKeys: keys}, nil
+}
+
+// WithCommitOrder holds both the user-sends lock and manager inbox lock (in strict order: user-sends -> manager.Box)
+// across fn (which acquires the todo list lock and commits atomically), serializing card closure against concurrent
+// /manager page submissions and terminal UserPromptSubmit hooks. verifyNoNewerInput re-reads both locked files to
+// confirm no newer user input arrived after snap or after bounds.
+func WithCommitOrder(socket, convID string, mgrBox Box, snap CommitSnapshot, bounds CommitBounds, fn func(verifyNoNewerInput func() error) error) error {
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return err
+	}
+	uLock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = uLock.Close() }()
+	bLock, err := mgrBox.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = bLock.Close() }()
+
+	verifyNoNewerInput := func() error {
+		all, err := readUserSends(p)
+		if err != nil {
+			return err
+		}
+		for _, r := range all {
+			if convID != "" && r.ConversationID != "" && r.ConversationID != convID {
+				continue
+			}
+			if !snap.UserSendKeys[r.ClientMsgID] {
+				return errors.New("--chat: a newer /manager page message arrived before closing the card: the card stays open")
+			}
+			if bounds.ClaimedPageMsgID != "" && r.ClientMsgID == bounds.ClaimedPageMsgID {
+				continue
+			}
+			if r.BeforeOffset != nil && bounds.Offset >= 0 && *r.BeforeOffset > bounds.Offset {
+				return errors.New("--chat: a newer /manager page message was recorded after this turn before closing the card: the card stays open")
+			}
+			if r.ClaimedUUID == "" && !bounds.MsgAt.IsZero() && r.At > bounds.MsgAt.Unix() {
+				return errors.New("--chat: a newer /manager page message was submitted after this turn before closing the card: the card stays open")
+			}
+		}
+		st, err := mgrBox.read()
+		if err != nil {
+			return err
+		}
+		if st.Prompts != snap.Prompts {
+			return errors.New("--chat: a newer user prompt arrived before closing the card: the card stays open")
+		}
+		return nil
+	}
+	return fn(verifyNoNewerInput)
+}
+
 // sentPicture reports a web composer send in the conversation that may have become a picture-only message,
-// checking both durable per-conversation tombstones (surviving the 7-day retry-log prune) and active send records.
+// checking durable per-conversation tombstones (surviving the 7-day retry-log prune), active send records,
+// and the durable pruned picture floor (failing closed on any store/floor read error).
 func sentPicture(socket, conversationID string) (bool, error) {
 	p, err := userSendsPath(socket)
 	if err != nil {
@@ -913,6 +1137,19 @@ func sentPicture(socket, conversationID string) (bool, error) {
 			continue
 		}
 		if r.Picture {
+			return true, nil
+		}
+	}
+	fp, err := userSendsFloorPath(socket)
+	if err != nil {
+		return false, err
+	}
+	floor, err := readUserSendFloor(fp)
+	if err != nil {
+		return false, err
+	}
+	for _, key := range []string{conversationID, ""} {
+		if pAt, ok := floor.Picture[key]; ok && pAt > 0 {
 			return true, nil
 		}
 	}
