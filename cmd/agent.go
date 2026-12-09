@@ -76,7 +76,7 @@ Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordin
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
 		newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
-		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentClearCmd())
+		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentStopCmd(), newAgentClearCmd())
 	return cmd
 }
 
@@ -243,7 +243,7 @@ const typedOnly = " (typed in its pane, start not checked)"
 
 func newAgentPromptCmd() *cobra.Command {
 	var wait, screenshot bool
-	var kind, words, command, approvalID string
+	var kind, words, command, approvalID, why string
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "prompt <target> [text...]",
@@ -266,16 +266,22 @@ hook records one only from its first turn.
 From the manager's coordinator pane --kind is needed (see dev agent handoffs): work passes with
 --approval <id>, from the note of the user's "Hand it on" on a hand-on card (dev todo ask --hand-on), once, within 24 h and
 only with that card's brief unchanged (give its file on stdin); in a manager started before its questions were cards, also on
-their latest "Hand it on" pick in its dialog. Or, with
---go '<the user's words>', on their latest message there (one typed while a turn ran too, or an earlier one of that
-turn when the newer ones are theirs, typed, only lack the words and take nothing back) when they typed it themselves
-(by the transcript: not an inbox batch, another session's or a plugin's prompt, an accepted suggestion, pasted text or a
-pick) and it holds the words, once per message, listed as a typed go. Close its open card with dev todo done only after
-the send reaches the boss. A refused send leaves it open. Or, with --command '<the user's words>', the same on
-their plain command, once per message and boss (one order may name several), also refused when that message holds a "?"
-outside a URL, listed as a command; the brief carries the words, and without one (no text, empty stdin) they are the brief.
-Work requested from the /manager web page's message box always gets a hand-on card. --go and --command are refused for it.
-With --screenshot, dev uses the user's latest picture-only message once for a draft, writing the order and saving the pictures
+their latest "Hand it on" pick in its dialog. Or, with --go '<the user's words>' (once per message) or --command '<the user's words>'
+(once per message and boss, for batch orders; brief carries the words, and without one they are the brief), selective card-skipping
+passes through dev's provenance gate: terminal typed/queued messages (including mid-turn or an earlier message of that turn when
+newer ones only lack the words and take nothing back), authenticated /manager web page messages (paired device with manager scope,
+exact text, non-picture, non-uncertain, bound to one transcript UUID), or an accepted suggestion (suggestion_accepted) immediately
+following the manager's own text reply with nothing else in between. dev enforces provenance (rejecting peer, plugin, task-notification,
+hookText, dev-typed prompts, picks, pasted-only/image-only content, web pictures per #652, and non-Claude managers such as
+agy whose transcript provenance cannot be verified like Claude's yet), one-shot ClaimGo, and auto-fallback to
+mandatory cards after 3 false starts in the last 20 no-card handoffs or 2 consecutive false starts (or manual dev agent handoffs
+--require-cards); permission prompts and dialogs stay untouched. The manager judges semantic exclusions (cost, access/secrets, sending
+to people, hard-to-reverse steps, large/multi-message scope like #194, and non-orders like conditions/prohibitions/quotes/withdrawals)
+and keeps those on hand-on cards. Every no-card handoff gets an ID (#H<n>) that the user can stop in one move with /stop, /stop <id>,
+dev agent stop [id], or the /manager UI "Zatrzymaj" button. Close an open card with dev todo done only after
+the send reaches the boss. A refused send leaves it open.
+With --screenshot, dev uses the user's latest picture-only message once for a draft (refusing web pictures per #652 and accepted
+suggestions), writing the order and saving the pictures
 to files the boss can open; the text (arguments or stdin, may be empty) is the manager's context. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
 "received by <boss>" once typed in its pane, without --wait adding that its start isn't checked; one of --kind question, pick or own whose text
@@ -300,9 +306,12 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if err != nil {
 				return err
 			}
-			g, err := gateHandOnWithApproval(c, kind, words, command, approvalID, a.Session, text, screenshot)
+			g, err := gateHandOnFull(c, kind, words, command, approvalID, why, a.Session, text, screenshot)
 			if err != nil {
 				return err
+			}
+			if g != nil {
+				g.h.Delivery = "prompt"
 			}
 			if noBrief {
 				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
@@ -315,17 +324,84 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				return errors.Join(err, g.done(false, time.Now()))
 			}
 			if !wait {
+				// For no-card work handoffs, avoid uncancellable queued direct prompts on a Working boss: route
+				// through the boss's cancellable inbox queue carrying H<n> so /stop <id> can remove it cleanly
+				// before delivery without interrupting the boss's unrelated active turn.
+				if g != nil && g.h.IsNoCardWork() && g.h.ID != "" {
+					st, serr := control.ReadChecked(c, a.Pane)
+					if serr == nil && st.Trusted() == agent.Working {
+						b, berr := inbox.Recipient(c, a.Session)
+						if berr != nil {
+							return errors.Join(fmt.Errorf("cannot queue no-card handoff onto working %s without an inbox: %w (wait until it settles or use --approval <id>)", a.Session, berr), g.done(false, time.Now()))
+						}
+						noteKey := "handoff:" + g.h.ID
+						noteText := fmt.Sprintf("handoff %s from %s: %s", g.h.ID, inbox.Manager, text)
+						fate, perr := b.Place(c, control.RealClock, inbox.Note{
+							Key:       noteKey,
+							HandoffID: g.h.ID,
+							Kind:      inbox.Message,
+							Worker:    inbox.Manager,
+							Text:      noteText,
+						})
+						if !fate.Queued {
+							return errors.Join(fmt.Errorf("handoff %s not queued to %s: %w", g.h.ID, a.Session, perr), g.done(false, time.Now()))
+						}
+						g.h.Delivery = "message"
+						g.h.MessageID = noteKey
+						derr := g.done(true, time.Now())
+						fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; handoff #%s waits in its inbox (cancellable with /stop %s)\n", a.Session, g.h.ID, g.h.ID)
+						printBlock(cmd.OutOrStdout(), block)
+						if perr == nil {
+							fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+							g.printNotice(cmd.OutOrStdout())
+						}
+						return errors.Join(perr, derr)
+					}
+					if serr == nil {
+						curP := 0
+						if pStr := strings.TrimSpace(st.Prompts); pStr != "" {
+							if n, perr := strconv.Atoi(pStr); perr == nil {
+								curP = n
+							}
+						}
+						g.h.BossPrompts = &curP
+						g.h.BossConv = strings.TrimSpace(st.Session)
+						inbox.MarkBossActiveHandoff(c, a.Pane, g.h.ID, curP+1)
+					}
+				}
 				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)
+				sent := !control.NotSent(err)
+				if g != nil && g.h.IsNoCardWork() && (!sent || queued) {
+					inbox.ClearBossActiveHandoff(c, a.Pane)
+					if queued {
+						g.h.Delivery = "prompt_queued"
+					}
+				}
+				derr := g.done(sent, time.Now())
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
 				}
-				if !control.NotSent(err) {
+				if sent {
 					printBlock(cmd.OutOrStdout(), block)
 				}
 				if err == nil && g != nil {
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session)+typedOnly)
+					g.printNotice(cmd.OutOrStdout())
 				}
-				return errors.Join(g.reached(err), g.done(!control.NotSent(err), time.Now()))
+				return errors.Join(g.reached(err), derr)
+			}
+			if g != nil && g.h.IsNoCardWork() && g.h.ID != "" {
+				if st, serr := control.ReadChecked(c, a.Pane); serr == nil {
+					curP := 0
+					if pStr := strings.TrimSpace(st.Prompts); pStr != "" {
+						if n, perr := strconv.Atoi(pStr); perr == nil {
+							curP = n
+						}
+					}
+					g.h.BossPrompts = &curP
+					g.h.BossConv = strings.TrimSpace(st.Session)
+					inbox.MarkBossActiveHandoff(c, a.Pane, g.h.ID, curP+1)
+				}
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
@@ -334,6 +410,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				gerr = g.done(true, time.Now())
 			})
 			if control.NotSent(err) {
+				if g != nil && g.h.IsNoCardWork() {
+					inbox.ClearBossActiveHandoff(c, a.Pane)
+				}
 				gerr = g.done(false, time.Now())
 			}
 			// A gated hand-on keeps its error (it says the brief reached the pane), and so does a timeout before the prompt
@@ -341,6 +420,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			if gerr == nil && (g == nil || g.pick == nil) && !control.Unpicked(err) && timedOut(cmd, st, err, timeout) {
 				if g != nil {
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+					g.printNotice(cmd.OutOrStdout())
 				}
 				return nil
 			}
@@ -349,6 +429,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			if g != nil {
 				fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session))
+				g.printNotice(cmd.OutOrStdout())
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), st.Trusted())
 			return nil
@@ -358,6 +439,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 	cmd.Flags().StringVar(&kind, "kind", "", kindHelp)
 	cmd.Flags().StringVar(&words, "go", "", goHelp)
 	cmd.Flags().StringVar(&command, "command", "", commandHelp)
+	cmd.Flags().StringVar(&why, "why", "", handoffWhyHelp)
 	cmd.Flags().BoolVar(&screenshot, "screenshot", false, screenshotHelp)
 	cmd.Flags().StringVar(&approvalID, "approval", "", "with --kind work: single-use hand-on approval id issued when the user approved a --hand-on ask")
 	cmd.Flags().DurationVar(&stall, "stall", 10*time.Second, "with --wait: give up when the prompt isn't picked up within this")
@@ -1104,9 +1186,19 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 	return finishNonClaudeReady(cmd, c, a, false, false, again, timeLeft(timeout, began))
 }
 
-// marker marks a new session as the worker of pane's coordinator (or --boss's).
+// marker marks a new session as the worker of pane's coordinator (or --boss's), and carries all active no-card
+// handoff IDs from the starting boss pane onto the worker session so /stop <id> interrupts every worker assigned by
+// that handoff (including multi-handoff inbox batches).
 func marker(c *tmux.Client, pane, boss string) func(string) error {
-	return func(session string) error { return herd.MarkStartedBy(c, session, pane, outsideBoss(boss)) }
+	return func(session string) error {
+		if err := herd.MarkStartedBy(c, session, pane, outsideBoss(boss)); err != nil {
+			return err
+		}
+		if hids := inbox.ActiveHandoffIDs(c, pane); len(hids) > 0 {
+			_, _ = c.Run("set-option", "-t", tmux.SessionTarget(session), inbox.OptWorkerHandoff, strings.Join(hids, ","))
+		}
+		return nil
+	}
 }
 
 // checkRuns refuses a running session's agent a unless it is agentCmd.

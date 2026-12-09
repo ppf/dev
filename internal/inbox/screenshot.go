@@ -24,7 +24,7 @@ var pictureExts = map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "
 // LatestScreenshot is the user's latest message in the transcript at path when it holds only pictures, under LatestGo's
 // checks of who sent it; unlike a go, never an earlier one of the turn.
 func LatestScreenshot(path, socket, conversation string) (Go, []Picture, error) {
-	turn, _, err := readTurn(path, "--screenshot")
+	turn, _, _, err := readTurn(path, "--screenshot")
 	if err != nil {
 		return Go{}, nil, err
 	}
@@ -33,7 +33,7 @@ func LatestScreenshot(path, socket, conversation string) (Go, []Picture, error) 
 	refuse := func(reason string) (Go, []Picture, error) {
 		return Go{}, nil, errors.New("--screenshot: " + reason + askAgain)
 	}
-	if why := typedRefusal(last, text); why != "" {
+	if why := typedRefusal(last, text, false); why != "" {
 		return refuse(why)
 	}
 	if conversation == "" || last.SessionID != conversation {

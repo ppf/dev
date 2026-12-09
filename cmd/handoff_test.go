@@ -21,8 +21,11 @@ import (
 func TestAgentPromptHandOnHelp(t *testing.T) {
 	help := newAgentPromptCmd().Long
 	for _, want := range []string{
-		"Close its open card with dev todo done only after\nthe send reaches the boss. A refused send leaves it open.",
-		"Work requested from the /manager web page's message box always gets a hand-on card. --go and --command are refused for it.",
+		"Close an open card with dev todo done only after\nthe send reaches the boss. A refused send leaves it open.",
+		"authenticated /manager web page messages",
+		"accepted suggestion (suggestion_accepted)",
+		"auto-fallback to\nmandatory cards after 3 false starts in the last 20 no-card handoffs or 2 consecutive false starts",
+		"The manager judges semantic exclusions",
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("prompt help missing %q", want)
@@ -333,15 +336,241 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 		t.Fatal("approval replay should be refused")
 	}
 
-	// Prompt originating from /manager web composer cannot bypass hand-on approval via --go or --command.
+	// Unscoped / unauthenticated /manager web send (no paired device/manager scope) stays refused.
 	if _, _, err := inbox.BeginUserSend(sock, "web-1", "s1", appCmd, todo.ViaPage, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, appCmd, "", "", "boss-dev", "Please "+appCmd, false); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
-		t.Fatalf("--go from app send err = %v, want web composer refusal", err)
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, appCmd, "", "", "boss-dev", "Please "+appCmd, false); err == nil || !strings.Contains(err.Error(), "manager scope") {
+		t.Fatalf("--go from unscoped app send err = %v, want manager scope refusal", err)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", appCmd, "", "boss-dev", "Please "+appCmd, false); err == nil || !strings.Contains(err.Error(), "/manager web composer") {
-		t.Fatalf("--command from app send err = %v, want web composer refusal", err)
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", appCmd, "", "boss-dev", "Please "+appCmd, false); err == nil || !strings.Contains(err.Error(), "manager scope") {
+		t.Fatalf("--command from unscoped app send err = %v, want manager scope refusal", err)
+	}
+
+	// Authenticated /manager web send (paired device + manager scope + dispatched + exact text + non-picture) passes once with Source="page",
+	// and refuses replay on a new transcript UUID.
+	const pageCmd = "parallelize boss-dev work"
+	line2 := `{"type":"user","uuid":"u2","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + pageCmd + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(line2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dev := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "web-auth-1", "s1", pageCmd, todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "web-auth-1", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	gPage, err := gateHandOnFull(c, inbox.KindWork, pageCmd, "", "", "explicit user order", "boss-dev", "Please "+pageCmd, false)
+	if err != nil {
+		t.Fatalf("authenticated /manager --go failed: %v", err)
+	}
+	if gPage.h.Source != inbox.SourcePage || gPage.h.PageMsgID != "web-auth-1" || gPage.h.Why != "explicit user order" {
+		t.Fatalf("gPage.h = %+v, want source=page page_msg_id=web-auth-1 why=explicit user order", gPage.h)
+	}
+	if err := gPage.done(true, now); err != nil {
+		t.Fatal(err)
+	}
+	if gPage.h.ID != "H1" {
+		t.Fatalf("gPage.h.ID = %q, want H1", gPage.h.ID)
+	}
+	// Replay on a new UUID with the same text is refused.
+	line2Replay := `{"type":"user","uuid":"u2-replay","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + pageCmd + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(line2Replay), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, pageCmd, "", "", "boss-dev", "Please "+pageCmd, false); err == nil || !strings.Contains(err.Error(), "replay refused") {
+		t.Fatalf("page replay err = %v, want replay refused", err)
+	}
+
+	// Web picture send from /manager stays refused per #652 even with manager scope.
+	const picCmd = "draft reply for /tmp/chat.png"
+	linePic := `{"type":"user","uuid":"u-pic","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + picCmd + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(linePic), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "web-pic-1", "s1", picCmd, todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "web-pic-1", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, picCmd, "", "", "boss-dev", picCmd, false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("web picture send err = %v, want picture refusal", err)
+	}
+
+	// Finding #2 end-to-end: duplicate --command for the SAME boss on a spent page message fails ClaimGo AND MUST NOT
+	// release the spent page UUID binding (so a replay on a new transcript UUID u-cmd-replay is STILL refused!).
+	const cmdText = "run all checks"
+	cmdLine := `{"type":"user","uuid":"u-cmd","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + cmdText + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(cmdLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "web-cmd-1", "s1", cmdText, todo.ViaPage, dev, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "web-cmd-1", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	gCmd, err := gateHandOnWithApproval(c, inbox.KindWork, "", cmdText, "", "boss-dev", cmdText, false)
+	if err != nil {
+		t.Fatalf("first page --command failed: %v", err)
+	}
+	if err := gCmd.done(true, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", cmdText, "", "boss-dev", cmdText, false); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("duplicate --command same boss err = %v, want used for a send already", err)
+	}
+	replayLine := `{"type":"user","uuid":"u-cmd-replay","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + cmdText + `"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(replayLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", cmdText, "", "boss-other", cmdText, false); err == nil || !strings.Contains(err.Error(), "replay refused") {
+		t.Fatalf("replay after refused duplicate err = %v, want replay refused", err)
+	}
+
+	// Accepted suggestion immediately following manager text reply passes with Source="suggestion".
+	suggLines := `{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"Should I hand this to boss-dev?"}]}}` + "\n" +
+		`{"type":"user","uuid":"u-sugg","promptSource":"suggestion_accepted","origin":{"kind":"human"},"message":{"content":"Yes, hand it to boss-dev"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(suggLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gSugg, err := gateHandOnWithApproval(c, inbox.KindWork, "hand it to boss-dev", "", "", "boss-dev", "Yes, hand it to boss-dev", false)
+	if err != nil {
+		t.Fatalf("accepted suggestion failed: %v", err)
+	}
+	if gSugg.h.Source != inbox.SourceSuggestion {
+		t.Fatalf("gSugg.h.Source = %q, want suggestion", gSugg.h.Source)
+	}
+	if err := gSugg.done(true, now); err != nil {
+		t.Fatal(err)
+	}
+
+	// Blocker 1: captioned web image (web composer recorded picture path, Claude rewrote it to an image block leaving
+	// only caption text in transcript) MUST fail closed and never fall through to SourceTyped!
+	devPic := inbox.PageDevice{ID: "pair-1", Label: "Phone", ManagerScope: true}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "page-pic-1", "conv-1", "zrób PR /tmp/screen.png", todo.ViaPage, devPic, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.FinishUserSend(sock, "page-pic-1", inbox.UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	captionedImgLine := `{"type":"user","uuid":"u-cap-img","promptSource":"typed","origin":{"kind":"human"},"message":{"content":[{"type":"image","source":{"type":"base64","data":"AA=="}},{"type":"text","text":"zrób PR"}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(captionedImgLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "picture") {
+		t.Fatalf("captioned web image err = %v, want picture refusal", err)
+	}
+
+	// Auto-fallback / manual RequireCards refuses --go, --command, AND --screenshot (Should-Fix 1), while --approval still passes.
+	if _, err := store.SetRequireCards(true, "auto-fallback: 2 consecutive false starts", "auto", now); err != nil {
+		t.Fatal(err)
+	}
+	line3 := `{"type":"user","uuid":"u3","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"zrób PR teraz"}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(line3), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "selective card-skipping is disabled") {
+		t.Fatalf("during require_cards --go err = %v, want disabled refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "selective card-skipping is disabled") {
+		t.Fatalf("during require_cards --command err = %v, want disabled refusal", err)
+	}
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), "selective card-skipping is disabled") {
+		t.Fatalf("during require_cards --screenshot err = %v, want disabled refusal", err)
+	}
+	appr2, err := store.IssueApproval("boss-dev", brief, 8, 1, todo.ViaPage, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gAppr, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr2.ID, "boss-dev", brief, false); err != nil || gAppr.approvalID != appr2.ID {
+		t.Fatalf("approval during require_cards = %+v, %v", gAppr, err)
+	}
+}
+
+// A manager running on Antigravity (agy) cannot verify transcript provenance like Claude yet: --go, --command, and
+// --screenshot MUST cleanly refuse and fall back to requiring a hand-on card (--approval <id>), never loosening safety.
+func TestAgyManagerFallsBackToHandOnCard(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("TMUX_PANE", "%1")
+	sock := filepath.Join(tmp, "tmux.sock")
+	transcript := filepath.Join(tmp, "transcript_full.jsonl")
+	if err := os.WriteFile(transcript, []byte(`{"source":"USER","type":"USER_INPUT","content":"zrób PR"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	makeFake := func(agentCmd, agyPrompt string) *tmux.Client {
+		return tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				switch {
+				case strings.Contains(fmtStr, "@agent_transcript"):
+					return strings.Join([]string{transcript, "conv-agy", agentCmd, agentCmd, agyPrompt, ""}, "\x1f"), nil
+				case strings.Contains(fmtStr, "session_id"):
+					return tmux.FormatRow("$1", "1700000000", "manager", "1", "", sock), nil
+				default:
+					return sock, nil
+				}
+			case "list-panes":
+				set := map[string]string{
+					"#{pane_id}":              "%1",
+					"#{session_name}":         "manager",
+					"#{session_id}":           "$1",
+					"#{window_index}":         "1",
+					"#{pane_current_command}": agentCmd,
+					"#{@agent_cmd}":           agentCmd,
+					"#{@agent_state}":         "idle",
+					"#{@dev_herd}":            "1",
+				}
+				var row []string
+				for _, f := range strings.Split(args[len(args)-1], tmux.Sep) {
+					row = append(row, set[f])
+				}
+				return tmux.FormatRow(row[:len(row)-1]...), nil
+			}
+			return "", nil
+		})
+	}
+
+	for _, tc := range []struct {
+		name, agentCmd, agyPrompt, markerEnv string
+	}{
+		{"by @agent_cmd=agy", "agy", "", ""},
+		{"by @dev_agy_prompt", "node", "/tmp/manager.md", ""},
+		{"by DEV_AGENT=agy", "node", "", "agy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DEV_AGENT", tc.markerEnv)
+			c := makeFake(tc.agentCmd, tc.agyPrompt)
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
+				t.Fatalf("--go on agy = %v, want agy fallback refusal", err)
+			}
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
+				t.Fatalf("--command on agy = %v, want agy fallback refusal", err)
+			}
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
+				t.Fatalf("--screenshot on agy = %v, want agy fallback refusal", err)
+			}
+		})
+	}
+
+	// Explicit hand-on approval card (--approval <id>) still works on an agy manager!
+	t.Setenv("DEV_AGENT", "agy")
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := "Ship agy-approved task"
+	appr, err := store.IssueApproval("boss-dev", brief, 9, 1, todo.ViaPage, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := gateHandOnWithApproval(makeFake("agy", "/tmp/manager.md"), inbox.KindWork, "", "", appr.ID, "boss-dev", brief, false); err != nil || g.approvalID != appr.ID {
+		t.Fatalf("--approval on agy manager = %+v, %v", g, err)
 	}
 }
 

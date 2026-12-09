@@ -120,6 +120,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if e.Name != "Stop" && e.Name != "UserPromptSubmit" || e.StopActive {
 		return "", false, nil
 	}
+	var actionNote string
 	if e.Name == "UserPromptSubmit" {
 		b, ok, err := Coordinator(c, pane)
 		if !ok || err != nil {
@@ -128,9 +129,35 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 		if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
 			return "", false, err
 		}
+		// Explicit manager commands only: /stop or /stop <id> (never plain "stop"/"anuluj"/"cofnij" in sentences, m1910),
+		// and exact "wracamy do kart" to switch back to mandatory hand-on cards.
+		if b.Name == Manager {
+			if stopID, isStop := ParseStopCommand(e.Prompt); isStop {
+				if sock, serr := serverSocket(c); serr == nil {
+					if res, err := StopHandoff(c, sock, stopID, "/stop", time.Now()); err != nil {
+						actionNote = "[dev stop] " + err.Error()
+					} else {
+						actionNote = "[dev stop] " + res.Message
+					}
+				}
+			} else if strings.EqualFold(strings.TrimSpace(e.Prompt), "wracamy do kart") {
+				if sock, serr := serverSocket(c); serr == nil {
+					if store, oerr := OpenHandoffs(sock); oerr == nil {
+						if _, perr := store.SetRequireCards(true, "manual (chat)", "chat", time.Now()); perr == nil {
+							actionNote = "[dev] Przywrócono obowiązkowe karty hand-on dla wszystkich zleceń."
+						}
+					}
+				}
+			}
+		}
 	}
 	b, ok, err := Self(c, pane)
 	if !ok || err != nil {
+		if actionNote != "" && e.Name == "UserPromptSubmit" {
+			if data, jerr := json.Marshal(promptContext(actionNote)); jerr == nil {
+				return string(data), false, err
+			}
+		}
 		return "", false, err
 	}
 	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
@@ -146,11 +173,49 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
-	if len(bt.Notes) == 0 && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
+	// Track active no-card handoff on this boss pane across turn boundaries:
+	// - Stop with no pending notes ends the turn -> clear @dev_active_handoff.
+	// - Stop blocking on a batch carrying a handoff -> stamp @dev_active_handoff at curPrompts.
+	// - UserPromptSubmit carrying a handoff -> stamp @dev_active_handoff at curPrompts+1 (Record bumps @agent_prompts next).
+	// - UserPromptSubmit for an unrelated prompt (not an inbox batch and not matching expectedPrompt) -> clear stale @dev_active_handoff.
+	switch e.Name {
+	case "Stop":
+		if hids := BatchHandoffIDs(bt); len(bt.Notes) > 0 && len(hids) > 0 {
+			if curP, pok := readPanePrompts(c, pane); pok {
+				MarkBossActiveHandoffs(c, pane, hids, curP)
+			}
+		} else if len(bt.Notes) == 0 {
+			ClearBossActiveHandoff(c, pane)
+		}
+	case "UserPromptSubmit":
+		if hids := BatchHandoffIDs(bt); len(hids) > 0 {
+			if curP, pok := readPanePrompts(c, pane); pok {
+				MarkBossActiveHandoffs(c, pane, hids, curP+1)
+			}
+		} else if !strings.Contains(e.Prompt, Header) {
+			if _, exp, ok := ReadBossActiveHandoffs(c, pane); ok {
+				if curP, pok := readPanePrompts(c, pane); !pok || exp != curP+1 {
+					ClearBossActiveHandoff(c, pane)
+				}
+			}
+		}
+	}
+	if len(bt.Notes) == 0 && actionNote == "" && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
 		return "", false, werr
 	}
 	text := bt.String()
-	list, listErr := openList(c, pane, e.Session)
+	if actionNote != "" {
+		if text == "" {
+			text = actionNote
+		} else {
+			text = actionNote + "\n\n" + text
+		}
+	}
+	var list string
+	var listErr error
+	if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
+		list, listErr = openList(c, pane, e.Session)
+	}
 	listErr = errors.Join(werr, listErr)
 	switch {
 	case text == "":
