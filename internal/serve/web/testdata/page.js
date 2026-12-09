@@ -896,6 +896,27 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('state.sheetSig = ""; sheet(route())');
   const oldBatchTopicsTxt = textOf(walk(els.sheet, c => c.className === 'topics-box')[0]);
   check('old batch sheet lists only Old topic, not Replacement open topic: ' + oldBatchTopicsTxt, oldBatchTopicsTxt.includes('Old topic') && !oldBatchTopicsTxt.includes('Replacement open topic'));
+
+  // Reopened legacy topic updated from old #1 (added advanced on reopen, no updated_at) keeps Updated link on old #1
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a',
+    items: [
+      { id: 2, text: 'Reopened legacy topic', status: 'yours', column: 'todo', assignee: { kind: 'you' }, updated_from: 1, created: ${tNow - 220}, added: ${tNow - 125} },
+    ],
+    finished: [
+      { id: 1, text: 'Replacement batch', done_at: ${tNow - 100}, assignee: { kind: 'you' } },
+      { id: 1, text: 'Old batch', done_at: ${tNow - 200}, assignee: { kind: 'you' } },
+    ]
+  }] }; state.filter = { project: '', who: [], needs: false }`);
+  ctx.location.hash = '#/item/boss-a/2';
+  run('state.sheetSig = ""; sheet(route())');
+  const reopenedUpdHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
+  check('reopened legacy topic Updated link stays on old batch: ' + reopenedUpdHref, reopenedUpdHref === '#/done/boss-a/1/' + (tNow - 200));
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 100);
+  run('state.sheetSig = ""; sheet(route())');
+  check('replacement batch sheet does not list reopened legacy topic', walk(els.sheet, c => c.className === 'topics-box').length === 0);
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 200);
+  run('state.sheetSig = ""; sheet(route())');
+  check('old batch sheet keeps reopened legacy topic', textOf(walk(els.sheet, c => c.className === 'topics-box')[0]).includes('Reopened legacy topic'));
   ctx.location.hash = '#/';
   run('sheet(route())');
 

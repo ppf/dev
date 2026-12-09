@@ -392,5 +392,41 @@ const legacyReplArchived = {
 say('archived replacement batch keeps its own open topic', topicsOf(legacyReplArchived, legacyReplArchived.finished[0]).map(x => x.it.id), [2]);
 say('old batch keeps only old topic after replacement archives', topicsOf(legacyReplArchived, legacyReplArchived.finished[2]).map(x => x.it.id), [3]);
 say('open topic resolves From to archived replacement, not old batch', resolveBatch(legacyReplArchived, 1, '', legacyReplArchived.items[0], false, false)?.it.text, 'Replacement batch #1');
+
+// Reopened legacy topic updated from old batch #1 (added advanced to 175 on reopen, no updated_at):
+// stays on old batch #1 when replacement #1 is just ticked or archived, while an explicit updated_at=175 stays on replacement.
+const reopenedLegacyTicked = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 1, text: 'Replacement batch #1', done: true, created: 160, added: 160 },
+    { id: 2, text: 'Reopened legacy topic', updated_from: 1, created: 80, added: 175 },
+    { id: 3, text: 'Explicitly updated topic', updated_from: 1, updated_at: 175, created: 80, added: 190 },
+  ],
+  finished: [
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+  ],
+};
+say('reopened legacy updated_from stays on old batch when replacement just ticked', resolveBatch(reopenedLegacyTicked, 1, '', reopenedLegacyTicked.items[1], false, true)?.it.text, 'Old batch #1');
+say('explicit updated_at=175 stays on just-ticked replacement', resolveBatch(reopenedLegacyTicked, 1, '', reopenedLegacyTicked.items[2], false, true)?.it.text, 'Replacement batch #1');
+say('old batch lists reopened legacy topic, not explicitly updated one', topicsOf(reopenedLegacyTicked, reopenedLegacyTicked.finished[0]).map(x => x.it.id), [2]);
+say('just-ticked replacement lists only explicitly updated topic', topicsOf(reopenedLegacyTicked, reopenedLegacyTicked.items[0]).map(x => x.it.id), [3]);
+
+const reopenedLegacyArchived = {
+  boss: 'boss-vitay',
+  items: [
+    { id: 2, text: 'Reopened legacy topic', updated_from: 1, created: 80, added: 175 },
+    { id: 3, text: 'Late reopened legacy topic', updated_from: 1, created: 80, added: 250 },
+    { id: 4, text: 'Explicitly updated topic', updated_from: 1, updated_at: 175, created: 80, added: 250 },
+  ],
+  finished: [
+    { id: 1, text: 'Replacement batch #1', done_at: 200 },
+    { id: 1, text: 'Old batch #1', done_at: 100 },
+  ],
+};
+say('reopened legacy updated_from stays on old batch after replacement archives', resolveBatch(reopenedLegacyArchived, 1, '', reopenedLegacyArchived.items[0], false, true)?.it.text, 'Old batch #1');
+say('late-reopened legacy updated_from (added > replacement done_at) stays on old batch', resolveBatch(reopenedLegacyArchived, 1, '', reopenedLegacyArchived.items[1], false, true)?.it.text, 'Old batch #1');
+say('explicit updated_at=175 stays on archived replacement even after later reopen/edit', resolveBatch(reopenedLegacyArchived, 1, '', reopenedLegacyArchived.items[2], false, true)?.it.text, 'Replacement batch #1');
+say('archived replacement lists only explicitly updated topic', topicsOf(reopenedLegacyArchived, reopenedLegacyArchived.finished[0]).map(x => x.it.id), [4]);
+say('old batch keeps reopened legacy topics after replacement archives', topicsOf(reopenedLegacyArchived, reopenedLegacyArchived.finished[1]).map(x => x.it.id), [2, 3]);
 `)
 }

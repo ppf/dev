@@ -286,17 +286,19 @@ function resolveBatch(list, refId, refKey, child = null, childDone = false, isUp
   }
   const open = openItems.find(t => t !== child && t.id === refId && !t.key);
   const fins = doneItems.filter(t => t !== child && t.id === refId && !t.key);
-  const linkTime = child ? (isUpdate ? (child.updated_at || child.added || 0) : (child.created || child.added || 0)) : 0;
+  // For From: created (or added on an unedited legacy item) is the exact link time.
+  // For UpdatedFrom: only updated_at is an exact link time; mutable added (e.g. after reopen or edit) is ignored.
+  const exactLinkTime = child ? (isUpdate ? (child.updated_at || 0) : (child.created || child.added || 0)) : 0;
+  const minTime = isUpdate ? (child?.created || 0) : 0;
   const childEnd = child?.done_at || 0;
-  const childTime = linkTime || childEnd;
   const openBirth = open ? (open.created || open.added || 0) : 0;
   const openValid = !!open &&
-    !(openBirth > 0 && linkTime > 0 && openBirth > linkTime) &&
+    !(openBirth > 0 && exactLinkTime > 0 && openBirth > exactLinkTime) &&
     !(openBirth > 0 && childEnd > 0 && openBirth > childEnd) &&
-    !(childDone && fins.length > 0 && openBirth === 0);
-  const fin = pickFinished(fins, linkTime, childEnd);
-  if (childDone) {
-    if (openValid && (fins.length === 0 || (openBirth > 0 && childTime >= openBirth))) return { it: open, done: false };
+    !((childDone || (isUpdate && !exactLinkTime)) && fins.length > 0 && openBirth === 0);
+  const fin = pickFinished(fins, exactLinkTime, minTime, childEnd);
+  if (childDone || (isUpdate && !exactLinkTime)) {
+    if (openValid && (!fin || (!isUpdate && openBirth > 0 && (exactLinkTime || childEnd) >= openBirth))) return { it: open, done: false };
     if (fin) return { it: fin, done: true };
     if (openValid) return { it: open, done: false };
     return null;
@@ -307,19 +309,22 @@ function resolveBatch(list, refId, refKey, child = null, childDone = false, isUp
 }
 
 // pickFinished selects the matching legacy finished batch among fins (which may contain an older batch and a
-// newer batch that reused the same ID and was later ticked). When linkTime (created/added or updated_at) is known,
-// the parent batch had to be open at linkTime (birth <= linkTime <= done_at); otherwise (an archived finished topic
-// with only done_at), prefers the latest valid batch ticked at or before childEnd, else the earliest valid batch.
-function pickFinished(fins, linkTime, childEnd) {
+// newer batch that reused the same ID and was later ticked). When exactLinkTime (From's created/added or
+// UpdatedFrom's updated_at) is known, the parent batch had to be open then (birth <= exactLinkTime <= done_at);
+// otherwise (archived finished topic or reopened legacy UpdatedFrom without updated_at), filters out batches
+// closed before minTime or born after childEnd, preferring the latest valid batch closed by childEnd (or earliest if open).
+function pickFinished(fins, exactLinkTime, minTime, childEnd) {
   if (!fins.length) return null;
   const chron = [...fins].sort((a, b) => (a.done_at || Infinity) - (b.done_at || Infinity));
   const valid = chron.filter(b => {
     const birth = b.created || b.added || 0;
-    return !(birth > 0 && ((linkTime > 0 && birth > linkTime) || (childEnd > 0 && birth > childEnd)));
+    const end = b.done_at || Infinity;
+    if (minTime > 0 && end < minTime) return false;
+    return !(birth > 0 && ((exactLinkTime > 0 && birth > exactLinkTime) || (childEnd > 0 && birth > childEnd)));
   });
   if (!valid.length) return null;
-  if (linkTime > 0) {
-    const live = valid.find(b => (b.done_at || Infinity) >= linkTime);
+  if (exactLinkTime > 0) {
+    const live = valid.find(b => (b.done_at || Infinity) >= exactLinkTime);
     return live || valid[valid.length - 1];
   }
   if (!childEnd) return valid[0];
