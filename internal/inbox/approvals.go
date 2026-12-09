@@ -625,7 +625,8 @@ func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 }
 
 // Taken reports the note with deliveryID taken for boss: recorded delivered by DeliverOnce, or among its pending notes.
-// One an interrupted DeliverOnce left uncertain is an error.
+// A reservation an interrupted DeliverOnce left is settled as DeliverOnce settles it: found in its target's inbox,
+// recorded delivered; proven absent, removed; else an error.
 func Taken(socket, boss, deliveryID string) (bool, error) {
 	p, err := deliveriesPath(socket, boss)
 	if err != nil {
@@ -644,7 +645,14 @@ func Taken(socket, boss, deliveryID string) (bool, error) {
 		if all[i].State == deliveryDelivered {
 			return true, nil
 		}
-		return false, fmt.Errorf("delivery %s to %s is uncertain after an interrupted attempt", deliveryID, boss)
+		present, err := verifyPendingDelivery(socket, boss, all[i].TargetSession, "", deliveryID)
+		if err != nil {
+			return false, fmt.Errorf("delivery %s to %s is uncertain after an interrupted attempt: %w", deliveryID, boss, err)
+		}
+		if present {
+			return true, markDeliveriesDoneLocked(p, all, []string{deliveryID})
+		}
+		return false, writeJSON(p, slices.Delete(all, i, i+1))
 	}
 	return hasPendingDelivery(socket, boss, deliveryID)
 }

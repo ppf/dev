@@ -1432,3 +1432,28 @@ func TestChannelDeliveryOnce(t *testing.T) {
 		t.Fatalf("broken inbox: %+v, %v; want not queued", f, err)
 	}
 }
+
+// A reservation an interrupted DeliverOnce left is settled by Taken: taken when its target's inbox has the note
+// (then recorded delivered), not taken and removed when it hasn't.
+func TestTakenSettlesReservation(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	in, out := "channel vitay/orlen-mail in", "channel vitay/orlen-mail out"
+	if _, err := r.boss.Box.Add(Note{Kind: Channel, Key: "channel /s/in.json", DeliveryID: in, Text: "in"}, r.now); err != nil {
+		t.Fatal(err)
+	}
+	p, err := deliveriesPath(r.boss.socket, r.boss.Name)
+	r.must(err)
+	target := r.boss.Box.Session()
+	r.must(writeJSON(p, []deliveryRecord{{ID: in, State: deliveryPending, TargetSession: target}, {ID: out, State: deliveryPending, TargetSession: target}}))
+	if took, err := Taken(r.boss.socket, r.boss.Name, in); !took || err != nil {
+		t.Fatalf("in its inbox: taken %v, %v", took, err)
+	}
+	if took, err := Taken(r.boss.socket, r.boss.Name, out); took || err != nil {
+		t.Fatalf("not in its inbox: taken %v, %v", took, err)
+	}
+	all, err := readDeliveries(p)
+	r.must(err)
+	if want := []deliveryRecord{{ID: in, State: deliveryDelivered, TargetSession: target}}; !slices.Equal(all, want) {
+		t.Fatalf("ledger = %+v, want %+v", all, want)
+	}
+}
