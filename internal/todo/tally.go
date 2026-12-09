@@ -26,6 +26,7 @@ const (
 	TallyOverruled       = "overruled"        // the user overruled a settled ask; Of is the kind it was
 	TallyBotAdded        = "bot-added"        // a bot added an item
 	TallyBotDone         = "bot-done"         // an item with non-nil Origin was ticked done
+	TallyBotClosed       = "bot-closed"       // a bot ticked an item (dev bot todo done); Origin is the bot, Reason why
 )
 
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened
@@ -39,6 +40,7 @@ type Event struct {
 	Of      string  `json:"of,omitempty"`
 	Channel string  `json:"channel,omitempty"`
 	Origin  *Origin `json:"origin,omitempty"`
+	Reason  string  `json:"reason,omitempty"`
 }
 
 // tallyPath is the append-only log of every list's events, beside the lists.
@@ -51,17 +53,21 @@ func tallyPath() (string, error) {
 }
 
 // note queues an event for it on s's list, written with the list (write); not for a test item
-// except bot provenance events (TallyBotAdded, TallyBotDone), which are always recorded.
+// except bot provenance events (TallyBotAdded, TallyBotDone, TallyBotClosed), which are always recorded.
 func (f *file) note(s Store, it Item, kind, of string, now time.Time) {
 	f.noteBoss(cmp.Or(s.boss, s.name), it, kind, of, now)
 }
 
 func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
-	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone {
+	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed {
 		return
 	}
 	sum := sha256.Sum256([]byte(it.Text))
-	f.events = append(f.events, Event{At: now.Unix(), Boss: boss, ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()})
+	e := Event{At: now.Unix(), Boss: boss, ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()}
+	if kind == TallyBotClosed {
+		e.Origin, e.Reason = it.ClosedBy.clone(), it.Result
+	}
+	f.events = append(f.events, e)
 }
 
 // appendEvents appends events to the tally log, one line each, in one write.

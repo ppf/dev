@@ -10,10 +10,17 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/todo"
+	"github.com/ppf/dev/internal/triage"
 )
 
 // compactContext is the coordinator %1's SessionStart hook context after a compaction, its list "Ship v1" and one note.
 func compactContext(t *testing.T, name string, inbox func(Box)) string {
+	t.Helper()
+	return sourceContext(t, name, "compact", inbox)
+}
+
+// sourceContext is compactContext for a SessionStart of source.
+func sourceContext(t *testing.T, name, source string, inbox func(Box)) string {
 	t.Helper()
 	c := namedTmux(t, name, "1")
 	s, err := todo.ForPane(c, "%1")
@@ -31,7 +38,7 @@ func compactContext(t *testing.T, name string, inbox func(Box)) string {
 		t.Fatalf("Coordinator = %v, %v", ok, err)
 	}
 	inbox(b.Box)
-	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"compact","session_id":"c1"}`), noHint)
+	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"`+source+`","session_id":"c1"}`), noHint)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,5 +196,46 @@ func TestCompactOwedApproval(t *testing.T) {
 	out, _, err := BossHook(c, "%1", []byte(`{"hook_event_name":"SessionStart","source":"compact","session_id":"c1"}`), noHint)
 	if err == nil || !strings.Contains(out, "not relayed yet") || !strings.Contains(out, "hand-on cards answered but not in dev agent handoffs") {
 		t.Errorf("❌ approvals unreadable: %q, %v; want the pick's line and the warning", out, err)
+	}
+}
+
+// A bot's batch waiting for the manager's verdicts is re-listed after a compaction and at a start or /clear; once
+// answered, or for a boss, it isn't.
+func TestTriageBatchesOwed(t *testing.T) {
+	var batch string
+	send := func(answer bool) func(Box) {
+		return func(b Box) {
+			s, err := triage.Open(b.socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			card := triage.Card{Project: "dev", List: "boss-dev", ID: 4, Title: "Old", CreatedAt: "2026-11-28", WhyUncertain: "stale"}
+			tb, _, err := s.Send("req-1", "Czyściciel", []triage.Card{card}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			batch = tb.ID
+			if answer {
+				if _, err := s.Answer(tb.ID, []triage.Verdict{{List: "boss-dev", ID: 4, Verdict: triage.Keep}}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	line := "- Czyściciel's batch tb1 of 1 uncertain cards waits for your verdict on each card: dev agent triage show tb1"
+	got := compactContext(t, Manager, send(false))
+	if !strings.HasPrefix(got, owedHead+"\n"+line) || batch != "tb1" {
+		t.Errorf("compact = %q, want the batch owed first", got)
+	}
+	for _, source := range []string{"startup", "clear", "resume"} {
+		if got := sourceContext(t, Manager, source, send(false)); !strings.Contains(got, triageHead+"\n"+line) {
+			t.Errorf("%s = %q, want the batch listed", source, got)
+		}
+	}
+	if got := sourceContext(t, Manager, "startup", send(true)); strings.Contains(got, "triage") {
+		t.Errorf("answered batch listed: %q", got)
+	}
+	if got := sourceContext(t, "boss", "startup", send(false)); strings.Contains(got, "triage") {
+		t.Errorf("a boss got the manager's batch: %q", got)
 	}
 }

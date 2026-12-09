@@ -41,13 +41,13 @@ func newBotCmd() *cobra.Command {
 		Use:   "bot",
 		Short: "Read a project's OpenBot journal, pass on the user's answers or message its boss",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return botFailure(cmd, 2, errors.New("use dev bot projects, status, events, relay, message, reply or todo"))
+			return botFailure(cmd, 2, errors.New("use dev bot projects, status, events, relay, message, reply, todo or triage"))
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.AddCommand(newBotProjectsCmd(), newBotReadCmd(false), newBotReadCmd(true), newBotRelayCmd(), newBotMessageCmd(false), newBotMessageCmd(true), newBotTodoCmd())
+	cmd.AddCommand(newBotProjectsCmd(), newBotReadCmd(false), newBotReadCmd(true), newBotRelayCmd(), newBotMessageCmd(false), newBotMessageCmd(true), newBotTodoCmd(), newBotTriageCmd())
 	return cmd
 }
 

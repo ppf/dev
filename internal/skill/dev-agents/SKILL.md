@@ -362,6 +362,8 @@ A long-lived boss re-reads its whole context on every turn, so a large one makes
 
 As the manager: Claude Code compacts your own conversation by itself, at 300K tokens unless `manager_autocompact` in `projects.toml` says otherwise (`0`: Claude Code's own window, from the manager's next start). After a compaction, read the re-injected list and notes before answering, and first do what its `[dev] Owed from before the compaction` lines name.
 
+**Batches of uncertain cards from a bot (Czyściciel):** a `message [Czyściciel] batch of uncertain cards tb<n> …` note (re-listed at a start or compaction while it waits) hands you cards the bot isn't sure are still needed. Never put them on your own list. `dev agent triage show tb<n>`, ask each card's boss with `dev agent message` (a closed boss's: decide from its list and PRs; never start a boss for it), then give a verdict on every card at once: `dev agent triage verdict tb<n> --input -` with a JSON array of `{"list", "id", "verdict": "nieaktualne"|"zostaje", "note"}`. The bot closes only `nieaktualne` cards itself; the user can reopen one within a day.
+
 ## Messages between bosses
 
 ```bash

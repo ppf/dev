@@ -163,6 +163,7 @@ type Item struct {
 	Type         string        `json:"type,omitempty"`          // an ask's decision type (Types), given by its own boss
 	ChatDelivery *ChatDelivery `json:"chat_delivery,omitempty"` // recoverable boss-delivery record persisted atomically with chat closure
 	Origin       *Origin       `json:"origin,omitempty"`        // non-default provenance (e.g. OpenBot agent); immutable once set
+	ClosedBy     *Origin       `json:"closed_by,omitempty"`     // the bot that ticked it (dev bot todo done), its reason in Result
 }
 
 // ChatDelivery records the provenance and delivery state of a chat-closed card atomically alongside closure so
@@ -351,6 +352,7 @@ type Shown struct {
 	// UncheckedByManager: an open draft ask shown while the manager session is closed
 	UncheckedByManager bool    `json:"unchecked_by_manager,omitempty"`
 	Origin             *Origin `json:"origin,omitempty"`
+	ClosedBy           *Origin `json:"closed_by,omitempty"`
 	Placement
 }
 
@@ -934,7 +936,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone()}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone()}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}

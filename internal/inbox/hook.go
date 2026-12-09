@@ -355,6 +355,17 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 			owed = strings.TrimSpace(owed + "\n[dev] dev couldn't tell what you still owe from before the compaction (" + oerr.Error() + "): re-check the " +
 				"user's last picks, the items you marked asked (dev todo --all) and the hand-on cards answered but not in dev agent handoffs before acting.")
 		}
+	} else {
+		// A restart or /clear loses what a batch's note said: the batches still wait
+		var manager bool
+		owed, manager, oerr = triageOwed(c, pane)
+		switch {
+		case !manager:
+			// Only the manager has batches; a pane not read fails listContext with why
+			oerr = nil
+		case oerr != nil:
+			owed = strings.TrimSpace(owed + "\n[dev] dev couldn't read the batches of uncertain cards waiting for your verdicts (" + oerr.Error() + "): run dev agent triage list.")
+		}
 	}
 	var handoff string
 	var herr error

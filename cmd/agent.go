@@ -76,7 +76,7 @@ Run "dev agent skill [dev-agents|dev-agents-manager|desktop-boss]" for a coordin
 	}
 	cmd.AddCommand(newAgentListCmd(), newAgentGetCmd(), newAgentReadCmd(), newAgentPromptCmd(), newAgentWaitCmd(), newAgentWaitUntilCmd(),
 		newAgentProgressCmd(), newAgentSendKeysCmd(), newAgentStartCmd(), newAgentPickCmd(), newAgentCloseCmd(), newAgentSkillCmd(), newAgentMessageCmd(), newAgentReplyCmd(),
-		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentStopCmd(), newAgentClearCmd())
+		newAgentMessagesCmd(), newAgentHandoffsCmd(), newAgentStopCmd(), newAgentClearCmd(), newAgentTriageCmd())
 	return cmd
 }
 

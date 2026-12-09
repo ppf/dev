@@ -9,6 +9,7 @@ import (
 
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
+	"github.com/ppf/dev/internal/triage"
 )
 
 // LeaveOpen is the option an item's question offers beside its one option: picked, the item stays open.
@@ -28,10 +29,44 @@ func compactOwed(c *tmux.Client, pane string, now time.Time) (string, error) {
 		return owed, err
 	}
 	lines, aerr := owedApprovals(c, b.Box, now)
+	batches, terr := owedTriage(b.Box.socket)
+	lines += batches
 	if owed == "" && lines != "" {
 		owed = owedHead
 	}
-	return owed + lines, errors.Join(err, aerr)
+	return owed + lines, errors.Join(err, aerr, terr)
+}
+
+// triageHead heads the manager's triage batches on a start other than a compaction's.
+const triageHead = "[dev] Batches of uncertain cards a bot handed you wait for your verdicts:"
+
+// triageOwed is triageHead and owedTriage's lines when the coordinator in pane is the manager (manager); "" for none.
+func triageOwed(c *tmux.Client, pane string) (owed string, manager bool, err error) {
+	b, ok, err := Coordinator(c, pane)
+	if !ok || err != nil || b.Name != Manager {
+		return "", false, err
+	}
+	lines, err := owedTriage(b.Box.socket)
+	if lines == "" {
+		return "", true, err
+	}
+	return triageHead + lines, true, err
+}
+
+// owedTriage is a line, each after a newline, for every bot's batch of uncertain cards on the server at socket that
+// waits for the manager's verdicts (dev agent triage).
+func owedTriage(socket string) (string, error) {
+	s, err := triage.Open(socket)
+	if err != nil {
+		return "", err
+	}
+	pending, err := s.Pending()
+	var lines strings.Builder
+	for _, b := range pending {
+		fmt.Fprintf(&lines, "\n- %s's batch %s of %d uncertain cards waits for your verdict on each card: dev agent triage show %s, check them with their bosses, then dev agent triage verdict %s --input <file|->; never add them to your own list.",
+			b.By, b.ID, len(b.Cards), b.ID, b.ID)
+	}
+	return lines.String(), err
 }
 
 // owedApprovals is a line, each after a newline, for every brief the user approved on a hand-on card that wasn't sent yet.
