@@ -85,6 +85,21 @@ func TestStoreAnswerChat(t *testing.T) {
 	if stillOpen, ok, err := s.OpenItem(id, renameAt.Add(17*time.Second)); err != nil || !ok || stillOpen.Done != 0 {
 		t.Fatalf("item should remain open after Ready refusal: ok=%v err=%v", ok, err)
 	}
+	// Review-4 Finding 1: a post-write AfterCommit refusal reverts the card AND MUST leave ZERO TallyAnswered events.
+	if _, err := s.AnswerChat(id, ChatAnswer{
+		Question: renamed.Text, Answer: "Ten tekst", Quote: "ten tekst, wyślij", Channel: "page",
+		Before:      renameAt.Add(15 * time.Second).Unix(),
+		ExpectAdded: renamed.Added, ExpectOpts: renamed.Options,
+		AfterCommit: func() error { return errors.New("late withdrawal arrived") },
+	}, renameAt.Add(18*time.Second)); err == nil || !strings.Contains(err.Error(), "late withdrawal arrived") {
+		t.Fatalf("AfterCommit refusal err = %v", err)
+	}
+	if stillOpen, ok, err := s.OpenItem(id, renameAt.Add(19*time.Second)); err != nil || !ok || stillOpen.Done != 0 {
+		t.Fatalf("item should remain open after AfterCommit revert: ok=%v err=%v", ok, err)
+	}
+	if evs, err := ReadEvents(); err != nil || len(evs) != 0 {
+		t.Fatalf("tally events after AfterCommit revert = (%+v, %v), want 0 events", evs, err)
+	}
 
 	// Valid chat answer ticks the card and records Via=manager, ViaChannel=page, ChatDelivery, and tally Channel=page.
 	ansAt := renameAt.Add(20 * time.Second)
@@ -92,6 +107,7 @@ func TestStoreAnswerChat(t *testing.T) {
 		Question: renamed.Text, Answer: "Ten tekst", Quote: "ten tekst, wyślij", Channel: "page",
 		MsgUUID: "u-page-1", PageMsgID: "p-1",
 		Before: renameAt.Add(15 * time.Second).Unix(), ExpectAdded: renamed.Added, ExpectOpts: renamed.Options,
+		AfterCommit: func() error { return nil },
 	}, ansAt)
 	if err != nil {
 		t.Fatalf("valid AnswerChat: %v", err)

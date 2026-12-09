@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -1011,6 +1012,41 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	}
 	if _, pics, err := LatestScreenshot(transcript(t, picRow("conv-t", time.Time{})), sockTextOnly, "conv-t"); err != nil || len(pics) != 1 {
 		t.Fatalf("pruned text-only web send wrongly blocked terminal screenshot: pics=%d err=%v", len(pics), err)
+	}
+	// 7. Review-4 Finding 3: a failed provenance-floor read (e.g. I/O or directory/permission error returning 0 bytes)
+	// MUST FAIL CLOSED for BOTH LatestScreenshot and ClaimPageUserSend (never treat read error as empty floor!).
+	fpUnpruned, err := userSendsFloorPath(sockUnpruned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(fpUnpruned); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(fpUnpruned, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LatestScreenshot(transcript(t, picRow("conv-u", t0.Add(5*time.Second))), sockUnpruned, "conv-u"); err == nil {
+		t.Fatal("LatestScreenshot failed open on unreadable floor file")
+	}
+	if _, _, err := ClaimPageUserSend(sockUnpruned, PageMatchInput{
+		ConversationID: "conv-u", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-err-floor", MsgAt: later.Add(time.Hour),
+	}); err == nil {
+		t.Fatal("ClaimPageUserSend failed open on unreadable floor file")
+	}
+	// Also verify DeliverOnce fails closed on an unreadable delivery ledger without invoking send.
+	delivPath, err := deliveriesPath(sockUnpruned, "boss-dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(delivPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	if fate, _, err := DeliverOnce(sockUnpruned, "boss-dev", "d-1", func() (Fate, error) {
+		called = true
+		return Fate{Queued: true}, nil
+	}); err == nil || fate.Queued || called {
+		t.Fatalf("DeliverOnce on unreadable ledger = (%+v, err=%v, called=%v), want error with called=false", fate, err, called)
 	}
 	// Unexpired claimed web send in conv-a MUST NOT block identical fresh terminal text in conv-b!
 	sockClaim := "/tmp/test-claim-scope-sock"

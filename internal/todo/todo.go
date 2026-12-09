@@ -1725,7 +1725,14 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 			}
 		}
 		f.answerQuote = in.Quote
-		f.note(s, *p, TallyAnswered, "", now)
+		var deferredEvents []Event
+		if in.AfterCommit != nil {
+			var evFile file
+			evFile.note(s, *p, TallyAnswered, "", now)
+			deferredEvents = evFile.events
+		} else {
+			f.note(s, *p, TallyAnswered, "", now)
+		}
 		it = *p
 		if s.trial {
 			return nil
@@ -1737,7 +1744,8 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 		}
 		if in.AfterCommit != nil {
 			if aerr := in.AfterCommit(); aerr != nil {
-				// Revert while still holding the exclusive list lock so no reader observes the card closed.
+				// Revert while still holding the exclusive list lock so no reader observes the card closed
+				// and zero TallyAnswered event was ever written to the tally log.
 				origFile.events = nil
 				origFile.dropped = nil
 				origFile.journalTime = now
@@ -1745,6 +1753,14 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 					return errors.Join(aerr, fmt.Errorf("reverting card #%d after concurrent input: %w", id, rerr))
 				}
 				return Refused{aerr}
+			}
+			if len(deferredEvents) > 0 {
+				if terr := appendEvents(deferredEvents); terr != nil {
+					origFile.events = nil
+					origFile.dropped = nil
+					origFile.journalTime = now
+					return errors.Join(fmt.Errorf("tally not written, the list is unchanged: %w", terr), s.write(origFile))
+				}
 			}
 		}
 		return nil

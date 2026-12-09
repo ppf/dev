@@ -102,11 +102,14 @@ type userSendFloor struct {
 func readUserSendFloor(path string) (userSendFloor, error) {
 	f := userSendFloor{Any: map[string]int64{}, Picture: map[string]int64{}}
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) || len(data) == 0 {
+	if errors.Is(err, fs.ErrNotExist) {
 		return f, nil
 	}
 	if err != nil {
 		return f, err
+	}
+	if len(data) == 0 {
+		return f, nil
 	}
 	// Try structured format first; fall back to legacy flat map[string]int64 written by an earlier revision.
 	var structured struct {

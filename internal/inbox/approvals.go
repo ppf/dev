@@ -434,9 +434,12 @@ func carryPriorManager(socket, current string) error {
 }
 
 // DeliverOnce serializes and deduplicates delivery of deliveryID to boss across all boss sessions (running, restarted,
-// or closed/pending) on socket. If deliveryID was already delivered, send is skipped and (Fate{Queued: true}, true, nil)
-// is returned. Otherwise send runs under the boss-wide delivery lock and deliveryID is persisted before unlocking once
-// fate.Queued is true.
+// or closed/pending) on socket using write-ahead reservation under the boss-wide delivery lock:
+//   - If deliveryID is already persisted, send is skipped and (Fate{Queued: true}, true, nil) is returned.
+//   - Otherwise deliveryID is durably written to the boss-wide ledger BEFORE send runs; if the ledger cannot be written,
+//     send is never called. If send fails (!fate.Queued), the reservation is rolled back so retries can try again.
+//   - Once fate.Queued is true, deliveryID is already durable on disk so even if handoff writes fail and a retry resolves
+//     a different boss session, no duplicate note can ever be queued.
 func DeliverOnce(socket, boss, deliveryID string, send func() (Fate, error)) (fate Fate, already bool, err error) {
 	if strings.TrimSpace(deliveryID) == "" {
 		fate, err = send()
@@ -458,16 +461,19 @@ func DeliverOnce(socket, boss, deliveryID string, send func() (Fate, error)) (fa
 	if slices.Contains(all, deliveryID) {
 		return Fate{Queued: true}, true, nil
 	}
+	next := append(slices.Clone(all), deliveryID)
+	if len(next) > maxBossDeliveries {
+		next = next[len(next)-maxBossDeliveries:]
+	}
+	if werr := writeJSON(p, next); werr != nil {
+		return Fate{}, false, fmt.Errorf("reserving delivery %s: %w", deliveryID, werr)
+	}
 	fate, err = send()
 	if !fate.Queued {
+		if rerr := writeJSON(p, all); rerr != nil {
+			return fate, false, errors.Join(err, fmt.Errorf("rolling back delivery %s: %w", deliveryID, rerr))
+		}
 		return fate, false, err
-	}
-	all = append(all, deliveryID)
-	if len(all) > maxBossDeliveries {
-		all = all[len(all)-maxBossDeliveries:]
-	}
-	if werr := writeJSON(p, all); werr != nil {
-		return fate, false, errors.Join(err, fmt.Errorf("recording delivery %s: %w", deliveryID, werr))
 	}
 	return fate, false, err
 }
@@ -485,11 +491,14 @@ func deliveriesPath(socket, boss string) (string, error) {
 func readDeliveries(path string) ([]string, error) {
 	var all []string
 	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) || len(data) == 0 {
+	if errors.Is(err, fs.ErrNotExist) {
 		return all, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(data) == 0 {
+		return all, nil
 	}
 	if err := json.Unmarshal(data, &all); err != nil {
 		return nil, fmt.Errorf("deliveries %s: %w", path, err)

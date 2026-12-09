@@ -922,6 +922,9 @@ func TestAnswerFromChatWithdrawalEdges(t *testing.T) {
 		if hs, err := hstore.List(); err != nil || len(hs) != 0 {
 			t.Fatalf("handoffs must be empty on reverted close: hs=%+v err=%v", hs, err)
 		}
+		if evs, err := todo.ReadEvents(); err != nil || len(evs) != 0 {
+			t.Fatalf("tally must have zero answered events on reverted close: evs=%+v err=%v", evs, err)
+		}
 	})
 }
 
@@ -1119,14 +1122,16 @@ func TestAnswerFromChatCrossSessionDeliveryAndHandoffRecovery(t *testing.T) {
 			t.Fatalf("ChatDelivery must remain Delivered=false after handoff failure: was=%+v ok=%v err=%v", was, ok, err)
 		}
 
-		// Fix handoffs storage and retry: missing handoff MUST be written, Delivered becomes true, ZERO duplicate note!
+		// Fix handoffs storage and retry on a DIFFERENT boss-dev session ($4-1700000050): missing handoff MUST be
+		// written, Delivered becomes true, and ZERO duplicate note is queued into either $3 or $4!
 		if err := os.Remove(handoffsPath); err != nil {
 			t.Fatal(err)
 		}
+		c4 := env.clientWithBossDev("$4", "1700000050")
 		out.Reset()
 		errBuf.Reset()
-		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
-			t.Fatalf("retry for missing handoff failed: %v", err)
+		if err := answerFromChat(c4, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
+			t.Fatalf("retry for missing handoff on restarted boss session failed: %v", err)
 		}
 		hstore, err := inbox.OpenHandoffs(env.sock)
 		if err != nil {
@@ -1140,9 +1145,87 @@ func TestAnswerFromChatCrossSessionDeliveryAndHandoffRecovery(t *testing.T) {
 		if err != nil || !ok || wasAfter.ChatDelivery == nil || !wasAfter.ChatDelivery.Delivered {
 			t.Fatalf("ChatDelivery must be Delivered=true after handoff recovery: was=%+v ok=%v err=%v", wasAfter, ok, err)
 		}
-		// Boss-dev (even after session change to $4!) must NOT receive a duplicate second note!
 		if bt2, err := devBox.Take(); err != nil || len(bt2.Notes) != 0 {
-			t.Fatalf("boss-dev received duplicate note on handoff recovery: notes=%+v err=%v", bt2.Notes, err)
+			t.Fatalf("boss-dev ($3) received duplicate note on handoff recovery: notes=%+v err=%v", bt2.Notes, err)
+		}
+		devBox4, err := inbox.Open(env.sock, "$4-1700000050")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bt4, err := devBox4.Take(); err != nil || len(bt4.Notes) != 0 {
+			t.Fatalf("boss-dev ($4) received duplicate note on handoff recovery: notes=%+v err=%v", bt4.Notes, err)
+		}
+	})
+
+	t.Run("unwritable delivery ledger refuses before queueing so retry on another session queues once", func(t *testing.T) {
+		env := newChatTestEnv(t)
+		c := env.client
+		devStore, err := todo.ForPane(c, "%3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-2 * time.Minute)
+		q := "Merge PR #206?"
+		id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-ledger-fail", t0.Add(30*time.Second), "typed", "#1 Merge"))
+
+		// Block the boss-wide deliveries ledger (directory at file path) AND corrupt handoffs right after Ready!
+		stateDir, err := config.StateDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		deliveriesFile := filepath.Join(stateDir, "inbox", "deliveries-"+todo.SessionKey("boss-dev")+"-"+config.ServerKey(env.sock)+".json")
+		if err := os.MkdirAll(deliveriesFile, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		handoffsPath := filepath.Join(stateDir, "handoffs", config.ServerKey(env.sock)+".json")
+		if err := os.MkdirAll(filepath.Dir(handoffsPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(handoffsPath, []byte("[]"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { chatAfterReadyHook = nil })
+		chatAfterReadyHook = func() {
+			_ = os.WriteFile(handoffsPath, []byte("{"), 0o600)
+		}
+		var out, errBuf bytes.Buffer
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err == nil {
+			t.Fatal("answerFromChat succeeded despite unreadable/unwritable delivery ledger")
+		}
+		chatAfterReadyHook = nil
+
+		// Because DeliverOnce reserves in the ledger BEFORE calling send, $3 MUST have ZERO notes!
+		box3, err := inbox.Open(env.sock, "$3-1700000000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bt3, err := box3.Take(); err != nil || len(bt3.Notes) != 0 {
+			t.Fatalf("$3 queued a note despite ledger failure: notes=%+v err=%v", bt3.Notes, err)
+		}
+
+		// Recover ledger + handoffs and retry on restarted boss session $4: queues ONCE into $4 and finalizes handoff.
+		if err := os.Remove(deliveriesFile); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(handoffsPath); err != nil {
+			t.Fatal(err)
+		}
+		c4 := env.clientWithBossDev("$4", "1700000050")
+		out.Reset()
+		errBuf.Reset()
+		if err := answerFromChat(c4, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
+			t.Fatalf("retry on $4 after ledger recovery failed: %v", err)
+		}
+		box4, err := inbox.Open(env.sock, "$4-1700000050")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bt4, err := box4.Take(); err != nil || len(bt4.Notes) != 1 {
+			t.Fatalf("$4 notes after recovery = (%+v, %v), want exactly 1", bt4.Notes, err)
 		}
 	})
 }
