@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/channels"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
@@ -67,6 +68,7 @@ The launchd agent (dev channels install) runs this every minute.`,
 				State:    stateStore,
 				Dir:      filepath.Dir(stateStore.Path),
 				Debounce: channels.DefaultDebounce,
+				Reload:   store.Load,
 				QuotaLow: claudeQuotaLow,
 				Deliver: func(ctx context.Context, d channels.Delivery) error {
 					return deliverToBoss(c, d, func(project string) error { return startChannelBoss(ctx, project) })
@@ -109,14 +111,24 @@ func printPollResults(out io.Writer, results []channels.Result, now time.Time) e
 }
 
 // deliverToBoss puts d's note in its project boss's inbox, starting the boss with start when closed; a boss this
-// started is marked a channel's (control.OptChannelBoss), for it to close itself when it rests with no manager.
+// started is the manager's when the manager runs, else marked a channel's (control.OptChannelBoss), for it to close
+// itself when it rests with no manager.
 func deliverToBoss(c *tmux.Client, d channels.Delivery, start func(project string) error) error {
 	session := herd.SessionName(d.Project)
 	if !running(c, session) {
 		if err := start(d.Project); err != nil {
 			return err
 		}
-		if _, err := c.Run("set-option", "-t", tmux.SessionTarget(session), control.OptChannelBoss, "1"); err != nil {
+		// The manager's at once while it runs: it sees the boss's asks and approves what it proposes
+		live, err := bossclear.ManagerLive(c)
+		if err != nil {
+			return err
+		}
+		opt, value := control.OptChannelBoss, "1"
+		if live {
+			opt, value = herd.OptStartedBy, herd.Manager
+		}
+		if _, err := c.Run("set-option", "-t", tmux.SessionTarget(session), opt, value); err != nil {
 			return err
 		}
 	}

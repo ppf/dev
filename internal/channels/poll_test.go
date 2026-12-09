@@ -326,3 +326,16 @@ func TestLaunchAgentPlistAndInstall(t *testing.T) {
 		t.Fatalf("second uninstall = %v", err)
 	}
 }
+
+// A channel withdrawn while its poll waited hands nothing on, and queues nothing.
+func TestPollWithdrawnMeanwhileDeliversNothing(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	r.poller.Reload = func() ([]Entry, error) { return []Entry{activeEntry(StateWithdrawn)}, nil }
+	if res := r.run(true); res[0].Outcome != OutcomeInactive || len(r.delivered) != 0 || len(r.state().QueuedIDs) != 0 {
+		t.Fatalf("withdrawn meanwhile: %+v, delivered %d, queued %v", res, len(r.delivered), r.state().QueuedIDs)
+	}
+	r.poller.Reload = func() ([]Entry, error) { return []Entry{activeEntry(StateActive)}, nil }
+	if res := r.run(true); res[0].Outcome != OutcomeDelivered {
+		t.Fatalf("still active: %+v", res)
+	}
+}

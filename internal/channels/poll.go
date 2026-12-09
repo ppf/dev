@@ -77,6 +77,8 @@ type Poller struct {
 	QuotaLow func(ctx context.Context) bool
 	// Deliver hands d to the project's boss (starting it when closed); nil only once its inbox kept the note.
 	Deliver func(ctx context.Context, d Delivery) error
+	// Reload reads the channels again just before a delivery (nil: not read again).
+	Reload func() ([]Entry, error)
 	// Warn tells the user once; text holds no message data.
 	Warn func(project, channel, text string)
 }
@@ -192,6 +194,11 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		return r, nil
 	}
 
+	// The debounce and a boss start take minutes: a channel withdrawn or changed meanwhile hands nothing on
+	if still, err := p.stillActive(e); !still || err != nil {
+		r.Outcome = OutcomeInactive
+		return r, err
+	}
 	// Queued first: a delivery that fails or dies half way loses nothing
 	if err := p.update(e, func(cs *ChannelState) { cs.Queue(pending) }); err != nil {
 		return r, err
@@ -220,6 +227,23 @@ func (p *Poller) one(ctx context.Context, e Entry, force bool) (Result, error) {
 		cs.MarkDelivered(pending, p.now())
 		cs.DeliveryError = ""
 	})
+}
+
+// stillActive reports e active now, its approved configuration unchanged; true with no Reload.
+func (p *Poller) stillActive(e Entry) (bool, error) {
+	if p.Reload == nil {
+		return true, nil
+	}
+	entries, err := p.Reload()
+	if err != nil {
+		return false, err
+	}
+	for _, now := range entries {
+		if now.Project == e.Project && now.Channel.Name == e.Channel.Name {
+			return now.Usable() && now.SHA256 == e.SHA256, nil
+		}
+	}
+	return false, nil
 }
 
 func (p *Poller) poll(ctx context.Context, e Entry) ([]string, error) {

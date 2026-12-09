@@ -242,28 +242,49 @@ func closeFree(c *tmux.Client, a control.Agent, m inbox.Boss, now time.Time) (bo
 
 // channelBoss is offer's end for boss r with no live manager over it, at rest (st) for idle. A boss dev channels poll
 // started (control.OptChannelBoss) that no session started or adopted since is made the manager's while the manager
-// runs, for its close offer; with no manager it closes once it rested IdleLimit, idle with nobody attached, and its
-// close loses nothing (channelBlock).
+// runs, for its close offer, and the user's once they attach to it; with no manager it closes once it rested
+// IdleLimit, idle with nobody attached, and its close loses nothing (channelBlock).
 func channelBoss(c *tmux.Client, clk control.Clock, r offerRow, st string, idle time.Duration) error {
 	if r.ChannelBoss != "1" || r.StartedBy != "" {
 		return nil
 	}
-	live, err := managerLive(c)
+	live, err := ManagerLive(c)
 	if err != nil {
 		return err
 	}
+	target := tmux.SessionTarget(r.Session)
 	if live {
-		_, err := c.Run("set-option", "-t", tmux.SessionTarget(r.Session), "@dev_started_by", sidebar.Manager)
+		_, err := c.Run("set-option", "-t", target, "@dev_started_by", sidebar.Manager)
 		return err
 	}
-	if idle < IdleLimit || r.Attached != "0" || st != agent.Idle || cmp.Or(r.Transcript, r.CodexTranscript) == "" {
+	// The user took it over: it is theirs to close
+	if r.Attached != "0" {
+		_, err := c.Run("set-option", "-u", "-t", target, control.OptChannelBoss)
+		return err
+	}
+	if idle < IdleLimit || st != agent.Idle || cmp.Or(r.Transcript, r.CodexTranscript) == "" {
 		return nil
 	}
 	a, err := control.Resolve(c, r.Session)
 	if err != nil {
 		return err
 	}
+	// Again after the canary wait: the user may attach or the manager start meanwhile
 	free := func() error {
+		v, err := tmux.Display[struct {
+			ChannelBoss string `tmux:"@dev_channel_boss"`
+			StartedBy   string `tmux:"@dev_started_by"`
+			Attached    string `tmux:"session_attached"`
+		}](c, a.Pane)
+		if err != nil {
+			return err
+		}
+		if v.ChannelBoss != "1" || v.StartedBy != "" || v.Attached != "0" {
+			return fmt.Errorf("%s not closed: taken over since", a.Session)
+		}
+		if live, err := ManagerLive(c); live || err != nil {
+			return cmp.Or(err, fmt.Errorf("%s not closed: the manager runs", a.Session))
+		}
 		why, err := channelBlock(c, a, clk.Now())
 		if err == nil && why != "" {
 			err = fmt.Errorf("%s not closed: %s", a.Session, why)
@@ -284,8 +305,8 @@ func channelBoss(c *tmux.Client, clk control.Clock, r offerRow, st string, idle 
 	return control.CloseChannelBoss(c, a, free)
 }
 
-// managerLive reports the manager's coordinator running in a live pane.
-func managerLive(c *tmux.Client) (bool, error) {
+// ManagerLive reports the manager's coordinator running in a live pane.
+func ManagerLive(c *tmux.Client) (bool, error) {
 	// Any exit status is no such session or no server
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(sidebar.Manager)); err != nil {
 		return false, nil

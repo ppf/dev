@@ -139,7 +139,9 @@ func TestChannelBossNotClosedTooEarly(t *testing.T) {
 		if err := channelBoss(c, clk, tt.row, tt.st, tt.idle); err != nil {
 			t.Errorf("%s: %v", tt.name, err)
 		}
-		if len(sets) != 0 {
+		// Attached: the user's now, no longer a channel's
+		unmarked := slices.EqualFunc(sets, [][]string{{"set-option", "-u", "-t", tmux.SessionTarget("boss-vitay"), control.OptChannelBoss}}, slices.Equal)
+		if want := tt.row.Attached == "1"; unmarked != want || !want && len(sets) != 0 {
 			t.Errorf("%s: set %v", tt.name, sets)
 		}
 	}
