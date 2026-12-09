@@ -512,3 +512,39 @@ func TestAgyPermission(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyModel(t *testing.T) {
+	fixtures := map[string]string{
+		"agy-after-question":    "Gemini 3.8 Flash · low",
+		"agy-declined":          "Gemini 3.8 Flash · low",
+		"agy-draft":             "Gemini 3.8 Flash · low",
+		"agy-esc":               "Gemini 3.8 Flash · low",
+		"agy-idle-placeholder":  "Gemini 3.8 Flash · low",
+		"agy-idle":              "Gemini 3.8 Flash · low",
+		"agy-permission-narrow": "Gemini 3.8 Flash · low",
+		"agy-permission":        "Gemini 3.8 Flash · low",
+		"agy-question":          "Gemini 3.8 Flash · low",
+		"agy-working":           "Gemini 3.8 Flash · low",
+		"agy-trust":             "Gemini 3.8 Flash · low",
+		"agy-trust-worktree":    "Gemini 3.8 Flash · low",
+	}
+	for name, want := range fixtures {
+		if got := AgyModel(golden(t, "testdata/"+name+".txt")); got != want {
+			t.Errorf("AgyModel(%s) = %q, want %q", name, got, want)
+		}
+	}
+	rule := strings.Repeat("─", 40)
+	for _, tt := range []struct {
+		name, capture, want string
+	}{
+		{"model without effort", rule + "\n> \n" + rule + "\n? for shortcuts   plan · Claude Opus 4.6\n", "Claude Opus 4.6"},
+		{"navigate dialog footer", "  ↑/↓ Navigate · enter Confirm\n     auto · Gemini 4 Neon · high\n", "Gemini 4 Neon · high"},
+		{"in-session switched model", rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · high\n", "Gemini 4 Neon · high"},
+		{"plain prose with middot", "plain text · not a footer\n", ""},
+		{"empty screen", "", ""},
+	} {
+		if got := AgyModel(tt.capture); got != tt.want {
+			t.Errorf("%s: AgyModel = %q, want %q", tt.name, got, tt.want)
+		}
+	}
+}

@@ -378,9 +378,13 @@ func Open(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Sta
 	return openBoss(c, SessionName(project), project, dir, kind, start, bossStart(kind, bossEffort, start))
 }
 
-// OpenManager is Open for the Manager in dir, a new one on opus · medium unless start says otherwise.
-func OpenManager(c *tmux.Client, dir string, start agent.Start) error {
-	return openBoss(c, Manager, Manager, dir, "", start, managerStart(start))
+// OpenManager is Open for the Manager in dir, a new Claude one on opus · medium unless start says otherwise (an agy one keeps start as given).
+func OpenManager(c *tmux.Client, dir, kind string, start agent.Start) error {
+	fresh := start
+	if kind != agent.Agy {
+		fresh = managerStart(start)
+	}
+	return openBoss(c, Manager, Manager, dir, kind, start, fresh)
 }
 
 // openBoss is Open of session, checked against kind and start when it exists, else created with fresh.
@@ -407,8 +411,12 @@ func OpenBackground(c *tmux.Client, project, dir, kind, bossEffort string, start
 }
 
 // OpenManagerBackground is OpenBackground for the Manager, as OpenManager makes it.
-func OpenManagerBackground(c *tmux.Client, dir string, start agent.Start) (created bool, err error) {
-	return openDetached(c, Manager, Manager, dir, "", start, managerStart(start))
+func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) (created bool, err error) {
+	fresh := start
+	if kind != agent.Agy {
+		fresh = managerStart(start)
+	}
+	return openDetached(c, Manager, Manager, dir, kind, start, fresh)
 }
 
 // openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.
@@ -678,11 +686,13 @@ func coordinatorSettings(exe string, manager bool) string {
 }
 
 // writePrompt writes session's system prompt, managerPrompt or coordinatorPrompt (with codexRules for kind
-// agent.Codex), to a file under the state directory and returns its path: passed inline it would outgrow the command
-// size tmux allows.
+// agent.Codex, agyRules/agyManagerRules for kind agent.Agy), to a file under the state directory and returns its path:
+// passed inline it would outgrow the command size tmux allows.
 func writePrompt(session, kind string) (string, error) {
 	role, prompt := "boss", coordinatorPrompt
 	switch {
+	case session == Manager && kind == agent.Agy:
+		role, prompt = "manager-agy", managerPrompt+"\n\n"+agyManagerRules
 	case session == Manager:
 		role, prompt = "manager", managerPrompt
 	case kind == agent.Codex:

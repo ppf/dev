@@ -139,6 +139,15 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		return g, nil
 	}
 	if words != "" || command != "" || screenshot {
+		flagName := "--go"
+		if command != "" {
+			flagName = "--command"
+		} else if screenshot {
+			flagName = "--screenshot"
+		}
+		if inbox.IsAgyManagerPane(c, pane) {
+			return nil, fmt.Errorf("%s: unavailable on agy (Claude transcript provenance doesn't apply): %s and use --approval <id>", flagName, inbox.PutUpCard)
+		}
 		rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 		if err != nil {
 			return nil, err
@@ -152,16 +161,10 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		}
 		transcript, convID := field(0), field(1)
 		agentCmd, paneCmd, agyPrompt, agyInit := field(2), field(3), field(4), field(5)
-		flagName := "--go"
-		if command != "" {
-			flagName = "--command"
-		} else if screenshot {
-			flagName = "--screenshot"
-		}
 		// Hard dev-enforced fallback for non-Claude managers (agy/codex): their transcripts do not carry Claude's
 		// origin/promptSource provenance fields yet, so never loosen the safeguard — always require a hand-on card.
 		if nonClaude := nonClaudeManagerKind(agentCmd, paneCmd, agyPrompt, agyInit, os.Getenv(agent.MarkerEnv)); nonClaude != "" {
-			return nil, fmt.Errorf("%s: manager runs on %s whose transcript provenance cannot be verified like Claude's yet: %s and use --approval <id>", flagName, nonClaude, inbox.PutUpCard)
+			return nil, fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", flagName, nonClaude, inbox.PutUpCard)
 		}
 		// Hard dev-enforced auto-fallback / manual policy check: when RequireCards is active, ALL no-card work sends
 		// (--go, --command, and --screenshot) require an explicit hand-on approval card (--approval <id>).

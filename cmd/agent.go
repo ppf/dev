@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -809,36 +810,60 @@ func checkAgyModel(model string, timeout time.Duration) error {
 	return nil
 }
 
-// agyHooked reports agy's global hooks file or the workspace's at dir running dev state --agy at a turn's start
-// (PreInvocation) and end (Stop), enabled: else no turn would count, and prompt --wait would stall. dev only reads
-// them; one it can't read or parse is err, the other still read.
-func agyHooked(dir string) (hooked bool, err error) {
+// agyHookCoverage reports which events have an enabled dev state --agy hook and whether an enabled
+// PreToolUse hook covers agent.AgyQuestionTool (ask_question).
+type agyHookCoverage struct {
+	Events      map[string]bool
+	AskQuestion bool
+}
+
+// agyHookEvents returns the set of agy hook events (PreInvocation, Stop, PreToolUse, ...) that run an enabled
+// dev state --agy hook in dir's .agents/hooks.json or ~/.gemini/config/hooks.json; unreadable or malformed files
+// are returned in err while the other file is still read.
+func agyHookEvents(dir string) (cov agyHookCoverage, err error) {
 	files := []string{filepath.Join(dir, ".agents", "hooks.json")}
 	if home, herr := os.UserHomeDir(); herr == nil {
 		files = append(files, filepath.Join(home, ".gemini", "config", "hooks.json"))
 	}
-	found := map[string]bool{}
+	cov.Events = map[string]bool{}
 	for _, f := range files {
 		raw, rerr := os.ReadFile(f)
 		if errors.Is(rerr, fs.ErrNotExist) {
 			continue
 		}
-		events, perr := agyStateHooks(raw)
+		events, askQ, perr := agyStateHookCoverage(raw, agent.AgyQuestionTool)
 		if perr = cmp.Or(rerr, perr); perr != nil {
 			err = errors.Join(err, fmt.Errorf("agy hooks file %s: %w", f, perr))
 		}
 		for _, event := range events {
-			found[event] = true
+			cov.Events[event] = true
+		}
+		if askQ {
+			cov.AskQuestion = true
 		}
 	}
-	return found["PreInvocation"] && found["Stop"], err
+	return cov, err
+}
+
+// agyHooked reports agy's global hooks file or the workspace's at dir running dev state --agy at a turn's start
+// (PreInvocation) and end (Stop), enabled: else no turn would count, and prompt --wait would stall. dev only reads
+// them; one it can't read or parse is err, the other still read.
+func agyHooked(dir string) (hooked bool, err error) {
+	cov, err := agyHookEvents(dir)
+	return cov.Events["PreInvocation"] && cov.Events["Stop"], err
 }
 
 // agyStateHooks are the events an agy hooks file (named groups of events, each a list of hooks or of matchers
 // holding hooks) runs an enabled dev state --agy hook for; a group, matcher or hook "enabled": false runs none.
 // Other keys and values that aren't such lists are skipped; a file that isn't a JSON object is an error.
 func agyStateHooks(raw []byte) ([]string, error) {
+	events, _, err := agyStateHookCoverage(raw, "")
+	return events, err
+}
+
+func agyStateHookCoverage(raw []byte, tool string) (events []string, preToolUseCovers bool, err error) {
 	type hook struct {
+		Matcher string          `json:"matcher"`
 		Command string          `json:"command"`
 		Enabled json.RawMessage `json:"enabled"`
 		Hooks   json.RawMessage `json:"hooks"`
@@ -859,28 +884,54 @@ func agyStateHooks(raw []byte) ([]string, error) {
 	}
 	var groups map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &groups); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if groups == nil {
-		return nil, errors.New("null, not an object")
+		return nil, false, errors.New("null, not an object")
 	}
-	var events []string
 	for _, rawGroup := range groups {
 		var group map[string]json.RawMessage
 		if json.Unmarshal(rawGroup, &group) != nil || !on(group["enabled"]) {
 			continue
 		}
 		for event, list := range group {
-			if slices.ContainsFunc(hooks(list), func(h hook) bool {
-				return on(h.Enabled) && slices.ContainsFunc(append(hooks(h.Hooks), h), func(h hook) bool {
-					return on(h.Enabled) && strings.Contains(h.Command, "state --agy")
-				})
-			}) {
+			hasEvent := false
+			for _, h := range hooks(list) {
+				if !on(h.Enabled) {
+					continue
+				}
+				if strings.Contains(h.Command, "state --agy") {
+					hasEvent = true
+					if event == "PreToolUse" && tool != "" && agyMatcherCovers(h.Matcher, tool) {
+						preToolUseCovers = true
+					}
+				}
+				for _, sub := range hooks(h.Hooks) {
+					if on(sub.Enabled) && strings.Contains(sub.Command, "state --agy") {
+						hasEvent = true
+						if event == "PreToolUse" && tool != "" && agyMatcherCovers(h.Matcher, tool) && agyMatcherCovers(sub.Matcher, tool) {
+							preToolUseCovers = true
+						}
+					}
+				}
+			}
+			if hasEvent {
 				events = append(events, event)
 			}
 		}
 	}
-	return events, nil
+	return events, preToolUseCovers, nil
+}
+
+// agyMatcherCovers reports whether an agy PreToolUse matcher string covers tool:
+// empty or "*" matches all tools, otherwise Antigravity evaluates matcher as a full tool-name regex.
+func agyMatcherCovers(matcher, tool string) bool {
+	m := strings.TrimSpace(matcher)
+	if m == "" || m == "*" {
+		return true
+	}
+	re, err := regexp.Compile("^(?:" + m + ")$")
+	return err == nil && re.MatchString(tool)
 }
 
 // worktreeMissing reports that project's worktree wt isn't on disk, so the start that follows makes it; false

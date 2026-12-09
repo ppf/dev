@@ -277,32 +277,46 @@ func drainPending(c *tmux.Client, pane string) error {
 	if err != nil || v.Herd == "" || v.Socket == "" || v.Off == "off" {
 		return err
 	}
-	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	sessionKey := v.ID + "-" + v.Created
+	box, err := Open(v.Socket, sessionKey)
 	if err != nil {
 		return err
 	}
 	now := time.Now()
-	return errors.Join(box.drainPending(v.Socket, v.Name, now), Boss{v.Name, box}.recoverRelays(v.Socket, now))
+	var carryErr error
+	if v.Name == Manager && v.ID != "" && v.Created != "" {
+		carryErr = carryPriorManager(v.Socket, sessionKey)
+	}
+	return errors.Join(carryErr, box.drainPending(v.Socket, v.Name, now), Boss{v.Name, box}.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
-// whose file couldn't be removed then, isn't taken again.
+// whose file couldn't be removed then, isn't taken again. Notes reserved for a replacement session (SkipSession == b.session)
+// stay in the pending file.
 func (b Box) drainPending(socket, boss string, now time.Time) error {
-	return DrainPending(socket, boss, func(notes []Note) error {
+	return drainPendingFor(socket, boss, b.session, func(notes []Note) error {
 		return b.update(func(s *state) error {
-			had := func(key string) bool {
+			had := func(id string) bool {
 				// Queued or in flight: an older dev writing the inbox since left out Drained
-				is := func(n Note) bool { return n.Key == key }
-				return slices.Contains(s.Drained, key) || slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+				is := func(n Note) bool { return n.TransferID == id || n.Key == id }
+				return slices.Contains(s.Drained, id) || slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
 			}
 			var drained []string
 			for _, n := range notes {
-				if strings.Contains(n.Key, pendingMark) {
-					drained = append(drained, n.Key)
-					if had(n.Key) {
+				id := n.TransferID
+				if id == "" && strings.Contains(n.Key, pendingMark) {
+					// Legacy pending file written before TransferID existed: dedupe on the marked key,
+					// then restore the clean semantic key before adding to the inbox.
+					id = n.Key
+					n.Key = stripPendingMark(n.Key)
+				}
+				if id != "" {
+					drained = append(drained, id)
+					if had(id) {
 						continue
 					}
 				}
+				n.SkipSession = ""
 				s.add(n, now)
 			}
 			s.Drained = drained

@@ -258,6 +258,9 @@ func Blocked(c *tmux.Client, a control.Agent, now time.Time) (b Boss, reasons []
 	if held {
 		reasons = append(reasons, "A clear runs already.")
 	}
+	if a.Label != "" && a.Label != "Claude" {
+		reasons = append(reasons, fmt.Sprintf("Clearing context is only supported for Claude (this manager runs %s).", a.Label))
+	}
 	if !b.IsBoss || b.Conversation == "" || strings.TrimSpace(transcript) == "" {
 		reasons = append(reasons, "dev can't check a clear of this agent.")
 	}

@@ -546,13 +546,13 @@ func TestAgyManagerFallsBackToHandOnCard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DEV_AGENT", tc.markerEnv)
 			c := makeFake(tc.agentCmd, tc.agyPrompt)
-			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "manager runs on agy") {
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "zrób PR", "", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
 				t.Fatalf("--go on agy = %v, want agy fallback refusal", err)
 			}
-			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "manager runs on agy") {
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "zrób PR", "", "boss-dev", "zrób PR", false); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
 				t.Fatalf("--command on agy = %v, want agy fallback refusal", err)
 			}
-			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), "manager runs on agy") {
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", "", "boss-dev", "", true); err == nil || !strings.Contains(err.Error(), "unavailable on agy") {
 				t.Fatalf("--screenshot on agy = %v, want agy fallback refusal", err)
 			}
 		})
@@ -570,6 +570,66 @@ func TestAgyManagerFallsBackToHandOnCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if g, err := gateHandOnWithApproval(makeFake("agy", "/tmp/manager.md"), inbox.KindWork, "", "", appr.ID, "boss-dev", brief, false); err != nil || g.approvalID != appr.ID {
+		t.Fatalf("--approval on agy manager = %+v, %v", g, err)
+	}
+}
+
+func TestGateHandOnAgyManagerRefusesTranscriptFlagsAllowsApproval(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	t.Setenv("TMUX_PANE", "%1")
+	sock := filepath.Join(dir, "tmux-sock")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		last := args[len(args)-1]
+		switch {
+		case args[0] == "display-message" && last == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
+			return "manager\tagy\tagy\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", "manager", "1", "", sock), nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
+			return sock + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "#{session_id}-#{session_created}"):
+			return "$2-200\n", nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("manager", "1", "%1", dir, "t", "agy", "idle", "agy", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		default:
+			return "", nil
+		}
+	})
+
+	for _, tt := range []struct {
+		name, words, command string
+		screenshot           bool
+		want                 string
+	}{
+		{"--go refused on agy", "Tak ruszaj", "", false, "--go: unavailable on agy"},
+		{"--command refused on agy", "", "start dev", false, "--command: unavailable on agy"},
+		{"--screenshot refused on agy", "", "", true, "--screenshot: unavailable on agy"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, tt.words, tt.command, "", "boss-dev", "start dev", tt.screenshot); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("got %v, want substring %q", err, tt.want)
+			}
+		})
+	}
+
+	// Non-work kind (question) passes on agy manager.
+	if g, err := gateHandOnWithApproval(c, inbox.KindQuestion, "", "", "", "boss-dev", "What is the PR status?", false); err != nil || g == nil {
+		t.Fatalf("--kind question on agy manager = %v, %v", g, err)
+	}
+
+	// Hand-on card --approval <id> passes on agy manager with exact brief.
+	store, err := inbox.OpenHandoffs(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brief := "Ship item #763 on agy manager."
+	appr, err := store.IssueApproval("boss-dev", brief, 11, 1, todo.ViaPage, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err := gateHandOnWithApproval(c, inbox.KindWork, "", "", appr.ID, "boss-dev", brief, false); err != nil || g == nil || g.approvalID != appr.ID {
 		t.Fatalf("--approval on agy manager = %+v, %v", g, err)
 	}
 }

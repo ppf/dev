@@ -366,6 +366,235 @@ codex = ["gpt-6.2-sol"]
 	}
 }
 
+func TestProjectChannelsConfig(t *testing.T) {
+	valid := `
+[[project]]
+name = "vitay"
+path = "~/PhpstormProjects/vitay"
+drafts = "własna skrzynka użytkownika, sposób w zasadach projektu"
+check_minutes = 15
+
+[[project.channel]]
+name = "orlen-mail"
+type = "mail"
+account = "Sii"
+sources = ["INBOX"]
+sender_domains = ["orlen.pl"]
+never_accounts = ["ORLEN"]
+check = "maile z domeny orlen.pl na koncie Sii"
+never = "inne maile, skrzynka ORLEN"
+
+[[project.channel]]
+name = "team-slack"
+type = "slack"
+account = "acme"
+keychain_item = "dev-slack-vitay"
+sources = ["#alerts", "#ops"]
+never_domains = ["spam.example"]
+check = "alerts in Slack"
+[project.channel.options]
+workspace_id = "T12345"
+poll_mode = "mentions"
+
+[[project]]
+name = "beta"
+path = "/beta"
+
+[[project.channel]]
+name = "default-mail"
+type = "mail"
+account = "Work"
+`
+	ps, err := Load(write(t, "projects.toml", valid), nil)
+	if err != nil {
+		t.Fatalf("Load valid channels: %v", err)
+	}
+	if len(ps) != 2 {
+		t.Fatalf("len(projects) = %d, want 2", len(ps))
+	}
+	vitay := ps[0]
+	if vitay.Drafts != "własna skrzynka użytkownika, sposób w zasadach projektu" {
+		t.Errorf("Drafts = %q", vitay.Drafts)
+	}
+	if vitay.CheckMinutes == nil || *vitay.CheckMinutes != 15 || vitay.EffectiveCheckMinutes() != 15 {
+		t.Errorf("CheckMinutes = %v, Effective = %d", vitay.CheckMinutes, vitay.EffectiveCheckMinutes())
+	}
+	if len(vitay.Channels) != 2 {
+		t.Fatalf("len(vitay.Channels) = %d, want 2", len(vitay.Channels))
+	}
+	if got := vitay.Channels[0]; got.Name != "orlen-mail" || got.Type != "mail" || got.Account != "Sii" ||
+		!reflect.DeepEqual(got.Sources, []string{"INBOX"}) ||
+		!reflect.DeepEqual(got.SenderDomains, []string{"orlen.pl"}) ||
+		!reflect.DeepEqual(got.NeverAccounts, []string{"ORLEN"}) {
+		t.Errorf("channel[0] = %+v", got)
+	}
+	if got := vitay.Channels[1]; got.Name != "team-slack" || got.Type != "slack" || got.KeychainItem != "dev-slack-vitay" ||
+		!reflect.DeepEqual(got.Options, map[string]string{"workspace_id": "T12345", "poll_mode": "mentions"}) {
+		t.Errorf("channel[1] = %+v", got)
+	}
+
+	beta := ps[1]
+	if beta.CheckMinutes != nil || beta.EffectiveCheckMinutes() != DefaultCheckMinutes {
+		t.Errorf("beta CheckMinutes = %v, Effective = %d, want %d", beta.CheckMinutes, beta.EffectiveCheckMinutes(), DefaultCheckMinutes)
+	}
+	if got := beta.Channels[0].EffectiveSources(); !reflect.DeepEqual(got, []string{"INBOX"}) {
+		t.Errorf("mail default EffectiveSources = %v, want [INBOX]", got)
+	}
+}
+
+func TestProjectChannelsValidation(t *testing.T) {
+	ghToken := "ghp_0123456789abcde" + "fghij0123456789abcd"
+	slackToken := "xoxb-123456" + "7890-abcdef"
+
+	cases := []struct {
+		name    string
+		toml    string
+		wantErr string
+	}{
+		{
+			name:    "check_minutes zero",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\ncheck_minutes = 0\n",
+			wantErr: "check_minutes 0 must be at least 1",
+		},
+		{
+			name:    "check_minutes negative",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\ncheck_minutes = -5\n",
+			wantErr: "check_minutes -5 must be at least 1",
+		},
+		{
+			name:    "missing channel name",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\ntype = \"fake\"\n",
+			wantErr: "channel #1 has no name",
+		},
+		{
+			name:    "duplicate channel name",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"c\"\ntype = \"fake\"\n[[project.channel]]\nname = \"c\"\ntype = \"fake\"\n",
+			wantErr: `duplicate channel "c"`,
+		},
+		{
+			name:    "invalid channel name slash",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"a/b\"\ntype = \"fake\"\n",
+			wantErr: "invalid name",
+		},
+		{
+			name:    "invalid channel name colon",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"a:b\"\ntype = \"fake\"\n",
+			wantErr: "invalid name",
+		},
+		{
+			name:    "missing channel type",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"c\"\n",
+			wantErr: "has no type",
+		},
+		{
+			name:    "mail missing account",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\n",
+			wantErr: "mail channel requires account",
+		},
+		{
+			name:    "mail account in never_accounts case insensitive",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"orlen\"\nnever_accounts = [\"ORLEN\"]\n",
+			wantErr: "listed in never_accounts",
+		},
+		{
+			name:    "unknown channel key typo",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"Sii\"\nnever_account = [\"ORLEN\"]\n",
+			wantErr: "unknown [[project.channel]] key",
+		},
+		{
+			name:    "literal token in keychain_item",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\nkeychain_item = \"" + slackToken + "\"\n",
+			wantErr: "Slack token",
+		},
+		{
+			name:    "literal token in options value",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\nendpoint = \"" + ghToken + "\"\n",
+			wantErr: "GitHub token",
+		},
+		{
+			name:    "password key=value in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"slack\"\n[project.channel.options]\npassword = \"mySuperSecretValue123\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short 5-char password in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\npassword = \"ab12!\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short 1-char token in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nbot_token = \"x\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "camelCase apiKey in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\napiKey = \"12345\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "camelCase clientSecret in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nclientSecret = \"abc\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "short db_pass in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\ndb_pass = \"pw1\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "Polish haslo in options",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\n[project.channel.options]\nhaslo = \"12345\"\n",
+			wantErr: "credential key",
+		},
+		{
+			name:    "secret in check summary",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"s\"\ntype = \"fake\"\ncheck = \"use " + ghToken + "\"\n",
+			wantErr: "GitHub token",
+		},
+		{
+			name:    "at sign in sender_domains",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"Sii\"\nsender_domains = [\"user@orlen.pl\"]\n",
+			wantErr: "must be a domain",
+		},
+		{
+			name:    "control character in account",
+			toml:    "[[project]]\nname = \"a\"\npath = \"/a\"\n[[project.channel]]\nname = \"m\"\ntype = \"mail\"\naccount = \"Sii\\u001b[2K\"\n",
+			wantErr: "disallowed control character",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(write(t, "projects.toml", tc.toml), nil)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want containing %q", err, tc.wantErr)
+			}
+			// Never echo literal secrets in error messages.
+			for _, leaked := range []string{ghToken, slackToken, "mySuperSecretValue123", "ab12!", "12345", "pw1"} {
+				if strings.Contains(err.Error(), leaked) {
+					t.Fatalf("error leaked secret %q: %v", leaked, err)
+				}
+			}
+		})
+	}
+
+	// Non-credential option keys containing substrings like "pass" (bypass, compass) remain allowed.
+	nonCredToml := `
+[[project]]
+name = "a"
+path = "/a"
+[[project.channel]]
+name = "s"
+type = "fake"
+[project.channel.options]
+bypass_cache = "true"
+compass_mode = "north"
+`
+	if _, err := Load(write(t, "noncred.toml", nonCredToml), nil); err != nil {
+		t.Fatalf("non-credential options unexpectedly rejected: %v", err)
+	}
+}
+
 func TestBossEffort(t *testing.T) {
 	p := write(t, "projects.toml", `
 [[project]]

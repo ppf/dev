@@ -37,7 +37,13 @@ func (v sessionView) boss() (Boss, bool, error) {
 	if v.Herd == "" || v.Off == "off" {
 		return Boss{}, false, nil
 	}
-	box, err := Open(v.Socket, v.ID+"-"+v.Created)
+	sessionKey := v.ID + "-" + v.Created
+	if v.Name == Manager && v.Socket != "" && v.ID != "" && v.Created != "" {
+		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
+			return Boss{}, false, err
+		}
+	}
+	box, err := Open(v.Socket, sessionKey)
 	return Boss{Name: v.Name, Box: box}, err == nil, err
 }
 
