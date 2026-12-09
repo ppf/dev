@@ -623,3 +623,113 @@ func TestReserveNoCardAtomicMixedModeConflict(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestAgyChatAnswer(t *testing.T) {
+	meta := "\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-09T21:00:35+01:00.\n</ADDITIONAL_METADATA>"
+	nonce, err := NewPageNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("positive with page nonce, Polish text, and PriorHumans", func(t *testing.T) {
+		body1 := "Jaki jest status?"
+		body2 := "dev #7 Merge"
+		p := writeAgyFixture(t,
+			agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", body1, meta, nil),
+			agySystemSDKLine(t, 1, "[dev] Standing rules"),
+			agyPlannerLine(t, 2, "run_command"),
+			agyUserLine(t, 3, "USER_EXPLICIT", "2026-12-09T20:01:00Z", AppendAgyPageMarker(body2, nonce), meta, nil),
+			agySystemSDKLine(t, 4, "hook after turn"),
+		)
+		g, err := LatestAgyChatAnswer(p, "conv-chat-1", "Merge")
+		if err != nil {
+			t.Fatalf("LatestAgyChatAnswer = %v", err)
+		}
+		if g.UUID != "conv-chat-1:step:3" {
+			t.Errorf("UUID = %q, want conv-chat-1:step:3", g.UUID)
+		}
+		if g.RawText != body2 {
+			t.Errorf("RawText = %q, want %q", g.RawText, body2)
+		}
+		if g.PageNonce != nonce {
+			t.Errorf("PageNonce = %q, want %q", g.PageNonce, nonce)
+		}
+		if g.HasImage {
+			t.Error("HasImage = true, want false")
+		}
+		if len(g.PriorHumans) != 1 || g.PriorHumans[0].UUID != "conv-chat-1:step:0" {
+			t.Errorf("PriorHumans = %+v, want 1 prior human at step 0", g.PriorHumans)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		convID string
+		lines  []string
+		quoted string
+		want   string
+	}{
+		{
+			name:   "empty quoted words",
+			convID: "conv-1",
+			lines:  []string{agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "#7 Merge", meta, nil)},
+			quoted: "   ",
+			want:   "no words quoted",
+		},
+		{
+			name:   "dev boss inbox refused",
+			convID: "conv-1",
+			lines:  []string{agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "[dev boss inbox]\nboss-dev: #7 Merge", meta, nil)},
+			quoted: "Merge",
+			want:   "one dev typed",
+		},
+		{
+			name:   "ask_question after user turn refused",
+			convID: "conv-1",
+			lines: []string{
+				agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "#7 Merge", meta, nil),
+				agyPlannerLine(t, 1, "ask_question"),
+			},
+			quoted: "Merge",
+			want:   "a question was asked after",
+		},
+		{
+			name:   "media image refused",
+			convID: "conv-1",
+			lines:  []string{agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "#7 Merge", meta, []map[string]string{{"mime_type": "image/png"}})},
+			quoted: "Merge",
+			want:   "messages with images cannot close a card",
+		},
+		{
+			name:   "blockquote only refused",
+			convID: "conv-1",
+			lines:  []string{agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "> #7 Merge", meta, nil)},
+			quoted: "Merge",
+			want:   "pasted or quoted text",
+		},
+		{
+			name:   "attributed quote stripped",
+			convID: "conv-1",
+			lines:  []string{agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", `She said "#7 Merge"`, meta, nil)},
+			quoted: "Merge",
+			want:   "is not in the user's latest message",
+		},
+		{
+			name:   "no walk-back to earlier turn",
+			convID: "conv-1",
+			lines: []string{
+				agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "#7 Merge", meta, nil),
+				agyUserLine(t, 1, "USER_EXPLICIT", "2026-12-09T20:01:00Z", "wait a second", meta, nil),
+			},
+			quoted: "Merge",
+			want:   "is not in the user's latest message",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeAgyFixture(t, tc.lines...)
+			_, err := LatestAgyChatAnswer(p, tc.convID, tc.quoted)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), chatStaysOpen) {
+				t.Fatalf("LatestAgyChatAnswer = %v, want %q + %q", err, tc.want, chatStaysOpen)
+			}
+		})
+	}
+}

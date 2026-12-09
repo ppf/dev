@@ -191,6 +191,30 @@ func LatestAgyCommand(path, convID, words string) (Go, error) {
 	return latestAgy(path, convID, words, true)
 }
 
+// LatestAgyChatAnswer verifies the latest USER_INPUT turn in an agy transcript_full.jsonl for --chat.
+// Callers MUST additionally require an authenticated /manager UserSendRecord (ClaimPageUserSend with
+// RequirePageCorrelation: true and rec != nil), because agy does not distinguish terminal typing from pastes
+// or [dev boss inbox] in transcript_full.jsonl.
+func LatestAgyChatAnswer(path, convID, quoted string) (Go, error) {
+	if fold(quoted) == "" {
+		return Go{}, errors.New("--chat: no words quoted" + chatStaysOpen)
+	}
+	latest, allHumans, err := readAgyTurnWithTail(path, convID, "--chat", chatStaysOpen)
+	if err != nil {
+		return Go{}, err
+	}
+	g, why := judgeAgyChat(latest, quoted)
+	if why != "" {
+		return Go{}, errors.New("--chat: " + why + chatStaysOpen)
+	}
+	for _, h := range allHumans {
+		if h.Offset < g.Offset {
+			g.PriorHumans = append(g.PriorHumans, h)
+		}
+	}
+	return g, nil
+}
+
 func latestAgy(path, convID, words string, command bool) (Go, error) {
 	flag := "--go"
 	if command {
@@ -353,6 +377,42 @@ func judgeAgy(last agyTurnEntry, words string) (Go, string) {
 		RawText:         last.rawText,
 		At:              last.at,
 		HasImage:        last.hasImage,
+		Offset:          last.offset,
+		PrevHumanOffset: last.prevHumanOffset,
+		PageNonce:       last.pageNonce,
+	}, ""
+}
+
+func judgeAgyChat(last agyTurnEntry, quoted string) (Go, string) {
+	switch {
+	case last.row.Source != "USER_EXPLICIT":
+		return Go{}, fmt.Sprintf("the latest message here came from %q, not USER_EXPLICIT", last.row.Source)
+	case last.row.StepIndex == nil || last.uuid == "":
+		return Go{}, "the user's latest message has no step_index dev can claim"
+	case !last.rawOK:
+		return Go{}, "the user's latest message has unexpected agy transcript framing"
+	case last.at.IsZero():
+		return Go{}, "the user's latest message has no valid created_at timestamp"
+	case last.offset < 0:
+		return Go{}, "the user's latest message has no valid transcript offset"
+	case devPrompt(last.rawText):
+		return Go{}, "the latest message here is one dev typed, not the user's"
+	case last.hasImage:
+		return Go{}, "messages with images cannot close a card"
+	}
+	sanitized := sanitizeChatText(last.rawText)
+	if strings.Trim(sanitized, "\x00 \t\n") == "" {
+		return Go{}, "the user's latest message is pasted or quoted text, not typed"
+	}
+	if !holds(fold(sanitized), fold(quoted)) {
+		return Go{}, fmt.Sprintf("%q is not in the user's latest message", quoted)
+	}
+	return Go{
+		UUID:            last.uuid,
+		Text:            strings.TrimSpace(strings.ReplaceAll(sanitized, "\x00", " ")),
+		RawText:         last.rawText,
+		At:              last.at,
+		HasImage:        false,
 		Offset:          last.offset,
 		PrevHumanOffset: last.prevHumanOffset,
 		PageNonce:       last.pageNonce,
