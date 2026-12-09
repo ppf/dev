@@ -733,14 +733,13 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing != nil && pane != "" {
 				mark = marker(c, pane, boss)
 			}
-			if missing != nil && item != 0 {
-				// As soon as the session exists, before its windows: a bot's close checks it
+			if mark != nil && item != 0 {
+				// As soon as the worker's session exists, before its windows: a bot's close checks it. Never a mark
+				// of its own: one makes the session a worker
 				starter := mark
 				mark = func(s string) error {
-					if starter != nil {
-						if err := starter(s); err != nil {
-							return err
-						}
+					if err := starter(s); err != nil {
+						return err
 					}
 					markItem(cmd, c, s, pane, boss, item)
 					return nil
