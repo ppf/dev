@@ -3,7 +3,9 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -542,6 +544,11 @@ func TestBotTodoDoneRefusesItemWorkersAndLegacyNames(t *testing.T) {
 	withFakeTodoTmux(t, func([]string) (string, error) { return "", errors.New("tmux hung") })
 	if out, err := done(id, "Fresh task"); !strings.Contains(botErr(t, out, err, 3), "sessions not read") {
 		t.Errorf("sessions unread: %q", out)
+	}
+	// No tmux at all: no worker runs
+	withFakeTodoTmux(t, func([]string) (string, error) { return "", fmt.Errorf("tmux: %w", exec.ErrNotFound) })
+	if out, err := done(legacy, "Old named task"); err != nil {
+		t.Fatalf("no tmux: %v %q", err, out)
 	}
 	botDoneEnvSessions(t, "dev-w2=boss-other:"+n(id))
 	if out, err := done(id, "Fresh task"); err != nil {

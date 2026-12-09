@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,14 +184,14 @@ type botLive struct {
 	err   error
 }
 
-// readBotLive reads the tmux sessions on c's server; none without a server.
+// readBotLive reads the tmux sessions on c's server; none without a server or tmux.
 func readBotLive(c *tmux.Client) botLive {
 	type session struct {
 		Name string `tmux:"session_name"`
 		Item string `tmux:"@dev_item"` // herd.OptItem
 	}
 	rows, err := tmux.Query[session](c, "list-sessions")
-	if tmux.IsNoServer(err) {
+	if tmux.IsNoServer(err) || errors.Is(err, exec.ErrNotFound) {
 		return botLive{names: map[string]bool{}}
 	}
 	l := botLive{names: map[string]bool{}, err: err}

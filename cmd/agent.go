@@ -733,6 +733,19 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if missing != nil && pane != "" {
 				mark = marker(c, pane, boss)
 			}
+			if missing != nil && item != 0 {
+				// As soon as the session exists, before its windows: a bot's close checks it
+				starter := mark
+				mark = func(s string) error {
+					if starter != nil {
+						if err := starter(s); err != nil {
+							return err
+						}
+					}
+					markItem(cmd, c, s, pane, boss, item)
+					return nil
+				}
+			}
 			openErr := openProject(cmd, args[0], wt, true, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
 			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
