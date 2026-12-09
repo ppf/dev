@@ -411,6 +411,15 @@ func TestLatestAgyGoFailClosedCases(t *testing.T) {
 			want:  "unexpected agy transcript framing",
 		},
 		{
+			name:   "mismatched reserved closer inside ADDITIONAL_METADATA refused",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", "\n<ADDITIONAL_METADATA>\n</USER_SETTINGS_CHANGE>\n</ADDITIONAL_METADATA>", nil))
+			},
+			words: "dokończ to",
+			want:  "unexpected agy transcript framing",
+		},
+		{
 			name:   "stray whitespace after closing USER_REQUEST refused (Medium #4)",
 			convID: "conv-1",
 			pathFn: func(t *testing.T) string {

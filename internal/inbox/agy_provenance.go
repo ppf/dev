@@ -158,7 +158,9 @@ func validAgyRequestSuffix(after string) bool {
 		inner := s[:end]
 		if strings.Contains(inner, "</USER_REQUEST>") ||
 			strings.Contains(inner, "<ADDITIONAL_METADATA>") ||
-			strings.Contains(inner, "<USER_SETTINGS_CHANGE>") {
+			strings.Contains(inner, "</ADDITIONAL_METADATA>") ||
+			strings.Contains(inner, "<USER_SETTINGS_CHANGE>") ||
+			strings.Contains(inner, "</USER_SETTINGS_CHANGE>") {
 			return false
 		}
 		s = s[end+len(closeTag):]

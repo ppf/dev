@@ -447,14 +447,22 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		}
 		return fmt.Errorf("--chat: no open item %d on %s: the card stays open", id, name)
 	}
-	if policy, _, perr := hstore.EffectivePolicy(now); perr != nil {
-		return fmt.Errorf("--chat: %w", perr)
-	} else if policy.RequireCards {
-		reason := policy.Reason
-		if reason == "" {
-			reason = "cards required"
+	checkPolicy := func() error {
+		policy, _, perr := hstore.EffectivePolicy(now)
+		if perr != nil {
+			return fmt.Errorf("--chat: %w", perr)
 		}
-		return fmt.Errorf("--chat: selective card-skipping is disabled (%s): the card stays open", reason)
+		if policy.RequireCards {
+			reason := policy.Reason
+			if reason == "" {
+				reason = "cards required"
+			}
+			return fmt.Errorf("--chat: selective card-skipping is disabled (%s): the card stays open", reason)
+		}
+		return nil
+	}
+	if err := checkPolicy(); err != nil {
+		return err
 	}
 	switch {
 	case orig.Text != question:
@@ -635,6 +643,9 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		}
 		ready := func() error {
 			if err := checkLatest(); err != nil {
+				return err
+			}
+			if err := checkPolicy(); err != nil {
 				return err
 			}
 			if chatAfterReadyHook != nil {
