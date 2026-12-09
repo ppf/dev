@@ -69,6 +69,7 @@ type Handoff struct {
 	At        int64  `json:"at"`
 	Boss      string `json:"boss,omitempty"`
 	Line      string `json:"line"`
+	Brief     string `json:"brief,omitempty"`
 	Go        string `json:"go,omitempty"`
 	Source    string `json:"source,omitempty"`
 	MsgUUID   string `json:"msg_uuid,omitempty"`

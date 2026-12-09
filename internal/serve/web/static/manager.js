@@ -13,6 +13,7 @@ const MAX_IMAGE_LONG_SIDE = 2576;
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 const DEFAULT_DECISIONS_LIMIT = 4;
+const MAX_RATING_WHY_NOT = 500;
 
 const ui = {
   paired: true,
@@ -37,6 +38,10 @@ const ui = {
   pendingAnswer: new Set(),
   pendingStop: new Set(),
   pendingRate: new Set(),
+  pendingRateVerdict: {},
+  expandedDecisions: new Set(),
+  disagreeOpen: new Set(),
+  disagreeDrafts: {},
   decisionsFilter: 'unrated', // 'unrated' | 'all'
   decisionsError: '',
   handoffsLimit: 100,
@@ -81,6 +86,11 @@ function formatTime(unix) {
   if (!unix) return '';
   const d = new Date(unix * 1000);
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
+function formatDateTime(unix) {
+  if (!unix) return '';
+  const d = new Date(unix * 1000);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
 function makeMsgId() {
@@ -869,9 +879,14 @@ function collectDecisionInboxItems() {
       kind: 'handoff',
       key: id ? `handoff:${id}` : `handoff:legacy:${h?.at || 0}:${idx}`,
       id,
+      handoffKind: String(h?.kind || '').trim(),
       target: h?.boss || '',
       title: h?.line || '',
+      brief: h?.brief || '',
+      go: h?.go || '',
+      why: h?.why || '',
       source: h?.source || '',
+      delivery: String(h?.delivery || '').trim(),
       at: h?.at || 0,
       stoppable,
       falseStart,
@@ -882,9 +897,77 @@ function collectDecisionInboxItems() {
   });
 }
 
+function formatHandoffDelivery(delivery) {
+  switch (delivery) {
+    case 'prompt': return 'prompt (bezpośrednio)';
+    case 'prompt_queued': return 'prompt_queued (w kolejce)';
+    case 'message': return 'message (skrzynka)';
+    default: return delivery || '';
+  }
+}
+
+function toggleDecisionDetails(key) {
+  if (!key) return;
+  if (ui.expandedDecisions.has(key)) ui.expandedDecisions.delete(key);
+  else ui.expandedDecisions.add(key);
+  renderDecisionsInbox();
+}
+
+function toggleDisagreeForm(id) {
+  if (!id) return;
+  if (ui.disagreeOpen.has(id)) {
+    ui.disagreeOpen.delete(id);
+  } else {
+    ui.disagreeOpen.add(id);
+  }
+  renderDecisionsInbox();
+}
+
 function isDefaultDecisionItem(item) {
   if (item.falseStart) return (item.cancelState === 'requested' || (item.cancelState === 'unverified' && item.stoppable)) && !!item.id;
   return !!item.id && !item.rating;
+}
+
+function renderDecisionDetails(item) {
+  const fields = [];
+  if (item.brief) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Pełny brief'),
+      el('pre', { class: 'decision-brief' }, item.brief)
+    ));
+  } else {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Pełny brief'),
+      el('div', { class: 'decision-brief-empty' }, 'Brak zapisanego pełnego briefu (starszy wpis).')
+    ));
+  }
+  if (item.why) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Uzasadnienie managera'),
+      el('div', { class: 'decision-detail-val' }, item.why)
+    ));
+  }
+  if (item.go) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Cytat użytkownika'),
+      el('div', { class: 'decision-detail-val' }, `„${item.go}”`)
+    ));
+  }
+  const facts = [];
+  if (item.handoffKind) facts.push(`Tryb: ${item.handoffKind}`);
+  if (item.delivery) facts.push(`Dostarczenie: ${formatHandoffDelivery(item.delivery)}`);
+  if (item.source) facts.push(`Źródło: ${item.source}`);
+  if (item.at) facts.push(`Czas: ${formatDateTime(item.at)}`);
+  if (facts.length > 0) {
+    fields.push(el('div', { class: 'decision-detail-facts' }, facts.join(' · ')));
+  }
+  if (item.rating?.verdict === 'disagree' && item.rating?.why_not) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Powód oceny „Nie zgadzam się”'),
+      el('div', { class: 'decision-detail-val' }, item.rating.why_not)
+    ));
+  }
+  return el('div', { class: 'decision-details' }, fields);
 }
 
 function renderDecisionHandoffRow(item) {
@@ -893,6 +976,8 @@ function renderDecisionHandoffRow(item) {
   const busy = stopBusy || rateBusy;
   const cs = item.cancelState;
   const verdict = item.rating?.verdict || '';
+  const expanded = ui.expandedDecisions.has(item.key);
+  const showDisagreeForm = !!item.id && !item.falseStart && verdict !== 'disagree' && ui.disagreeOpen.has(item.id);
 
   let statusTag = null;
   if (item.falseStart) {
@@ -901,7 +986,7 @@ function renderDecisionHandoffRow(item) {
     else if (cs === 'unverified') statusTag = el('span', { class: 'tag wait' }, 'Niezweryfikowane');
     else statusTag = el('span', { class: 'tag wait' }, 'Przerwanie nieukończone');
   } else if (verdict === 'agree') {
-    statusTag = el('span', { class: 'tag ok' }, 'Dobrze');
+    statusTag = el('span', { class: 'tag ok' }, 'Zgadzam się');
   } else if (verdict === 'disagree') {
     statusTag = el('span', { class: 'tag hot' }, 'Nie zgadzam się');
   } else if (!item.id) {
@@ -912,19 +997,36 @@ function renderDecisionHandoffRow(item) {
     statusTag = el('span', { class: 'tag' }, 'Zakończone');
   }
 
-  const metaParts = [item.source ? `via ${item.source}` : '', formatTime(item.at)];
+  const metaParts = [item.handoffKind || '', item.source ? `via ${item.source}` : '', formatTime(item.at)];
   if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
   const meta = metaParts.filter(Boolean).join(' · ');
 
   const actions = [];
+  actions.push(el('button', {
+    type: 'button',
+    class: 'btn small subtle',
+    'data-decision-action': 'details',
+    'aria-expanded': String(expanded),
+    onclick: () => toggleDecisionDetails(item.key),
+  }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
   if (item.id && !item.falseStart && verdict !== 'agree') {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
-      'data-decision-action': 'rate',
+      'data-decision-action': 'rate-agree',
       disabled: busy,
       onclick: () => rateHandoff(item.id, 'agree'),
-    }, rateBusy ? 'Zapisywanie…' : 'Dobrze'));
+    }, rateBusy && ui.pendingRateVerdict[item.id] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
+  }
+  if (item.id && !item.falseStart && verdict !== 'disagree') {
+    actions.push(el('button', {
+      type: 'button',
+      class: 'btn small warn',
+      'data-decision-action': 'rate-disagree',
+      'aria-expanded': String(showDisagreeForm),
+      disabled: busy,
+      onclick: () => toggleDisagreeForm(item.id),
+    }, 'Nie zgadzam się'));
   }
   if (item.id && item.stoppable) {
     const retry = item.falseStart && (cs === 'requested' || cs === 'unverified');
@@ -937,16 +1039,90 @@ function renderDecisionHandoffRow(item) {
     }, stopBusy ? 'Zatrzymywanie…' : retry ? 'Ponów zatrzymanie' : 'Zatrzymaj'));
   }
 
-  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || (verdict === 'agree' && !item.stoppable);
-  return el('article', { class: 'decision-row' + (muted ? ' is-muted' : ''), 'data-decision-key': item.key },
+  let disagreeForm = null;
+  if (showDisagreeForm) {
+    const input = el('input', {
+      type: 'text',
+      class: 'decision-why-not-input',
+      maxlength: String(MAX_RATING_WHY_NOT),
+      placeholder: 'Opcjonalny powód (maks. 500 znaków)…',
+      'aria-label': `Powód oceny Nie zgadzam się dla #${item.id}`,
+      'data-decision-action': 'why-not-input',
+      disabled: busy,
+      oninput: ev => { ui.disagreeDrafts[item.id] = ev.currentTarget.value; },
+      onkeydown: ev => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ui.disagreeOpen.delete(item.id);
+          renderDecisionsInbox();
+        }
+      },
+    });
+    if (ui.disagreeDrafts[item.id]) input.value = ui.disagreeDrafts[item.id];
+    disagreeForm = el('form', {
+      class: 'decision-disagree-form',
+      onsubmit: ev => {
+        ev.preventDefault();
+        rateHandoff(item.id, 'disagree', input.value);
+      },
+    },
+      input,
+      el('div', { class: 'decision-disagree-actions' },
+        el('button', {
+          type: 'submit',
+          class: 'btn small warn',
+          'data-decision-action': 'disagree-submit',
+          disabled: busy,
+        }, rateBusy && ui.pendingRateVerdict[item.id] === 'disagree' ? 'Zapisywanie…' : 'Zapisz ocenę'),
+        el('button', {
+          type: 'button',
+          class: 'btn small subtle',
+          'data-decision-action': 'disagree-cancel',
+          disabled: busy,
+          onclick: () => {
+            ui.disagreeOpen.delete(item.id);
+            renderDecisionsInbox();
+          },
+        }, 'Anuluj')
+      )
+    );
+  }
+
+  let collapsedContext = null;
+  if (!expanded) {
+    if (item.why) {
+      collapsedContext = el('div', { class: 'decision-context' },
+        el('span', { class: 'decision-context-label' }, 'Dlaczego: '),
+        item.why
+      );
+    } else if (item.go && item.go !== item.title) {
+      collapsedContext = el('div', { class: 'decision-context' },
+        el('span', { class: 'decision-context-label' }, 'Twoje słowa: '),
+        `„${item.go}”`
+      );
+    }
+  }
+
+  const savedWhyNot = !expanded && verdict === 'disagree' && item.rating?.why_not
+    ? el('div', { class: 'decision-rating-note' },
+        el('span', { class: 'decision-context-label' }, 'Powód: '),
+        item.rating.why_not)
+    : null;
+
+  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || ((verdict === 'agree' || verdict === 'disagree') && !item.stoppable);
+  return el('article', { class: 'decision-row' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''), 'data-decision-key': item.key },
     el('div', { class: 'decision-head' },
       item.id && el('span', { class: 'tag' }, `#${item.id}`),
       item.target && el('strong', { class: 'decision-target' }, `→ ${item.target}`),
       statusTag
     ),
     item.title && el('div', { class: 'decision-line' }, item.title),
+    collapsedContext,
+    savedWhyNot,
+    expanded && renderDecisionDetails(item),
     meta && el('div', { class: 'decision-meta' }, meta),
-    actions.length > 0 && el('div', { class: 'decision-actions' }, actions)
+    actions.length > 0 && el('div', { class: 'decision-actions' }, actions),
+    disagreeForm
   );
 }
 
@@ -1014,6 +1190,8 @@ function renderDecisionsInbox() {
   let focusKey = null;
   let focusAction = null;
   let focusPolicy = false;
+  let focusSelStart = null;
+  let focusSelEnd = null;
   const activeEl = document.activeElement;
   if (activeEl && typeof activeEl.getAttribute === 'function') {
     const act = activeEl.getAttribute('data-decision-action');
@@ -1026,6 +1204,10 @@ function renderDecisionsInbox() {
         if (k) {
           focusKey = k;
           focusAction = act;
+          if (typeof activeEl.selectionStart === 'number') {
+            focusSelStart = activeEl.selectionStart;
+            focusSelEnd = activeEl.selectionEnd;
+          }
           break;
         }
         cur = cur.parentNode;
@@ -1078,6 +1260,9 @@ function renderDecisionsInbox() {
     const matchBtn = matchRow ? findActionBtn(matchRow) : null;
     if (matchBtn && !matchBtn.disabled) {
       matchBtn.focus?.({ preventScroll: true });
+      if (focusSelStart !== null && focusSelEnd !== null && typeof matchBtn.setSelectionRange === 'function') {
+        try { matchBtn.setSelectionRange(focusSelStart, focusSelEnd); } catch {}
+      }
     }
   }
 
@@ -1123,13 +1308,21 @@ async function loadMoreHandoffs() {
   }
 }
 
-async function rateHandoff(id, verdict = 'agree') {
+async function rateHandoff(id, verdict = 'agree', whyNot = '') {
   if (!id || ui.pendingRate.has(id)) return;
+  const cleanWhyNot = verdict === 'disagree' ? String(whyNot || '').trim() : '';
+  if ([...cleanWhyNot].length > MAX_RATING_WHY_NOT) {
+    setDecisionsBanner(`Powód może mieć maksymalnie ${MAX_RATING_WHY_NOT} znaków.`);
+    return;
+  }
   ui.pendingRate.add(id);
+  ui.pendingRateVerdict[id] = verdict;
   setDecisionsBanner('');
   renderDecisionsInbox();
   try {
-    const res = await api('POST', '/v1/manager/handoffs/rate', { id, verdict });
+    const payload = { id, verdict };
+    if (cleanWhyNot) payload.why_not = cleanWhyNot;
+    const res = await api('POST', '/v1/manager/handoffs/rate', payload);
     if (res.status === 401 || res.status === 403) {
       ui.paired = false;
       renderHeader();
@@ -1141,7 +1334,9 @@ async function rateHandoff(id, verdict = 'agree') {
       return;
     }
     ui.stateSeq++;
-    const rating = res.data?.rating || { verdict, actor: 'user', via: 'page', at: Math.floor(Date.now() / 1000) };
+    ui.disagreeOpen.delete(id);
+    delete ui.disagreeDrafts[id];
+    const rating = res.data?.rating || { verdict, ...(cleanWhyNot ? { why_not: cleanWhyNot } : {}), actor: 'user', via: 'page', at: Math.floor(Date.now() / 1000) };
     if (Array.isArray(ui.managerState?.recent_handoffs)) {
       ui.managerState.recent_handoffs = ui.managerState.recent_handoffs.map(h =>
         String(h?.id || '').trim().toUpperCase() === id.toUpperCase() ? { ...h, rating } : h
@@ -1154,6 +1349,7 @@ async function rateHandoff(id, verdict = 'agree') {
     setDecisionsBanner('No reply from your Mac while saving rating.');
   } finally {
     ui.pendingRate.delete(id);
+    delete ui.pendingRateVerdict[id];
     renderDecisionsInbox();
   }
 }

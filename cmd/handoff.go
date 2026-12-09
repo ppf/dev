@@ -127,7 +127,7 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		return nil, err
 	}
 	g := &handOn{store: store, messages: messages, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text),
-		Sum: inbox.TextSum(text), Session: strings.TrimSpace(session)}}
+		Brief: strings.TrimSpace(text), Sum: inbox.TextSum(text), Session: strings.TrimSpace(session)}}
 	if kind != inbox.KindWork {
 		return g, nil
 	}
@@ -197,7 +197,7 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 				return nil, errors.Join(fmt.Errorf("--screenshot: saving the pictures for the boss: %w", err), g.done(false, time.Now()))
 			}
 			g.screenshotBrief = screenshotBrief(paths, text)
-			g.h.Line, g.h.Sum = screenshotOrder, inbox.TextSum(g.screenshotBrief)
+			g.h.Line, g.h.Brief, g.h.Sum = screenshotOrder, g.screenshotBrief, inbox.TextSum(g.screenshotBrief)
 			return g, nil
 		}
 		latest, recorded, flag := inbox.LatestGo, inbox.TypedGo, "--go"
@@ -685,7 +685,7 @@ that sent nothing (dropped: "Drop it" picked; corrected: answered in the user's 
 with channel typed/page/suggestion), and the user's "Hand it on"
 clicks the gate refused (refused); newest first in each. The first line counts them (including false starts when present).
 --require-cards turns off selective card-skipping and requires hand-on cards for all work sends; --allow-no-cards re-enables
-selective skipping and resets the auto-fallback window. --json prints [{id?, kind, at, boss?, line, go?, source?, msg_uuid?,
+selective skipping and resets the auto-fallback window. --json prints [{id?, kind, at, boss?, line, brief?, go?, source?, msg_uuid?,
 page_msg_id?, why?, sum?, session?, pending?, false_start?, stopped_at?, stopped_by?}].`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

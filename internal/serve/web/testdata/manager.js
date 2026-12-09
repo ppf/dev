@@ -79,9 +79,10 @@ const ctx = {
       const body = JSON.parse(opts.body || '{}');
       ctx.ratePosts.push(body);
       if (ctx.rateStatus && ctx.rateStatus !== 200) return res(ctx.rateStatus, { error: 'rate failed' });
-      const rating = { verdict: body.verdict, actor: 'user', via: 'page', at: 1700000999 };
+      const rating = { verdict: body.verdict, ...(body.why_not ? { why_not: body.why_not } : {}), actor: 'user', via: 'page', at: 1700000999 };
       ctx.recentHandoffs = ctx.recentHandoffs.map(h => h.id === body.id ? { ...h, rating } : h);
-      return res(200, { ok: true, id: body.id, rating, message: `Oceniono #${body.id} jako „Dobrze”.` });
+      const label = body.verdict === 'disagree' ? 'Nie zgadzam się' : 'Zgadzam się';
+      return res(200, { ok: true, id: body.id, rating, message: `Zapisano ocenę „${label}” dla #${body.id}.` });
     }
     if (p === '/v1/manager/handoffs/policy' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
@@ -495,8 +496,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('main chat no longer contains handoffs-bar', !html.includes('id="handoffs-bar"'));
   check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
 
-  // Unified left-side Decisions inbox (#676 Etap 1 + #777 fixes):
-  // liveness/stoppable filtering, positive "Dobrze" rating with immediate removal from default view,
+  // Unified left-side Decisions inbox (#676 Etap 1 + #777 + #676 UX fix):
+  // liveness/stoppable filtering, expandable Szczegóły preserved across SSE refreshes,
+  // "Zgadzam się" / "Nie zgadzam się" (with optional why_not) rating with immediate removal from default view,
   // expand-all ("Wszystkie") view, pre-v0.126.0 ID-less safety (no bare '#', never stoppable), and mobile drawer trigger.
   const inbox = els['decisions-inbox'];
   const inboxList = els['decisions-inbox-list'];
@@ -507,6 +509,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const inboxChip = els['decisions-inbox-chip'];
   const inboxBanner = els['decisions-inbox-banner'];
   const findBtn = (n, label) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).map(c => findBtn(c, label)).find(Boolean);
+  const findByAction = (n, act) => n?.getAttribute?.('data-decision-action') === act ? n : (n?.children || []).map(c => findByAction(c, act)).find(Boolean);
   const hasTagExact = (n, text) => {
     if (!n || typeof n !== 'object') return false;
     if (n.tag === 'span' && String(n.className || '').includes('tag') && textOf(n).trim() === text) return true;
@@ -514,9 +517,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   };
 
   ctx.recentHandoffs = [
-    { id: 'H45', boss: 'boss-dev', line: 'live stoppable task', source: 'page', at: 1700000500, stoppable: true, false_start: false },
-    { id: 'H44', boss: 'boss-dev', line: 'completed task awaiting rating', source: 'typed', at: 1700000400, stoppable: false, false_start: false },
-    { id: 'H43', boss: 'boss-dev', line: 'third unrated', source: 'page', at: 1700000300, stoppable: false, false_start: false },
+    { id: 'H45', kind: 'typed go', boss: 'boss-dev', line: 'live stoppable task', brief: 'live stoppable task\n\nFull brief body line 2', go: 'go ahead', why: 'user typed go in chat', source: 'page', delivery: 'prompt', at: 1700000500, stoppable: true, false_start: false },
+    { id: 'H44', kind: 'command', boss: 'boss-dev', line: 'completed task awaiting rating', brief: 'completed task awaiting rating\n\nSecond line of brief', go: 'run tests now', why: 'explicit command', source: 'typed', delivery: 'message', at: 1700000400, stoppable: false, false_start: false },
+    { id: 'H43', kind: 'typed go', boss: 'boss-dev', line: 'third unrated', go: 'ship third', source: 'page', delivery: 'prompt_queued', at: 1700000300, stoppable: false, false_start: false },
     { id: 'H42', boss: 'boss-dev', line: 'fourth unrated', source: 'page', at: 1700000200, stoppable: false, false_start: false },
     { id: 'H41', boss: 'boss-dev', line: 'fifth unrated beyond default cap', source: 'page', at: 1700000100, stoppable: false, false_start: false },
     { id: '', boss: 'boss-dev', line: 'pre-v0.126 legacy entry without id', source: 'typed', at: 1700000050, stoppable: false, false_start: false },
@@ -527,21 +530,80 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('decisions inbox visible on left when paired with handoffs', inbox.hidden === false && inboxChip.hidden === false && inboxChip.textContent === '5 do oceny');
   check('default view caps to 4 latest unrated/active items and hides 5th + ID-less legacy', inboxList.children.length === 4 && textOf(inboxList).includes('#H45') && textOf(inboxList).includes('#H42') && !textOf(inboxList).includes('#H41') && !textOf(inboxList).includes('legacy entry'));
   check('show-all toggle button offers all 6 items', showAllBtn.hidden === false && showAllBtn.textContent === 'Wszystkie (6)');
-  check('live/stoppable H45 shows both Dobrze and Zatrzymaj buttons', !!findBtn(inboxList.children[0], 'Dobrze') && !!findBtn(inboxList.children[0], 'Zatrzymaj'));
-  check('completed non-stoppable H44 shows Dobrze but NO Zatrzymaj button', !!findBtn(inboxList.children[1], 'Dobrze') && !findBtn(inboxList.children[1], 'Zatrzymaj') && textOf(inboxList.children[1]).includes('Zakończone'));
+  check('live/stoppable H45 shows Szczegóły, Zgadzam się, Nie zgadzam się, and Zatrzymaj buttons',
+    !!findBtn(inboxList.children[0], 'Szczegóły') && !!findBtn(inboxList.children[0], 'Zgadzam się') && !!findBtn(inboxList.children[0], 'Nie zgadzam się') && !!findBtn(inboxList.children[0], 'Zatrzymaj'));
+  check('collapsed H45 displays manager why context line and hides full brief until expanded',
+    textOf(inboxList.children[0]).includes('user typed go in chat') && !textOf(inboxList.children[0]).includes('Full brief body line 2'));
+  check('collapsed H43 without why displays user go quote context line',
+    textOf(inboxList.children[2]).includes('ship third'));
+  check('completed non-stoppable H44 shows Zgadzam się and Nie zgadzam się but NO Zatrzymaj button',
+    !!findBtn(inboxList.children[1], 'Zgadzam się') && !!findBtn(inboxList.children[1], 'Nie zgadzam się') && !findBtn(inboxList.children[1], 'Zatrzymaj') && textOf(inboxList.children[1]).includes('Zakończone'));
 
-  // Clicking "Dobrze" on H44 persists positive rating and immediately removes H44 from default view (promoting H41 into the 4th slot).
-  const goodBtnH44 = findBtn(inboxList.children[1], 'Dobrze');
+  // Clicking "Szczegóły" expands full context and stays expanded across SSE refreshes.
+  findBtn(inboxList.children[0], 'Szczegóły')?.on.click();
+  check('expanding H45 shows full brief, why, go, kind, delivery, and switches button to Ukryj szczegóły',
+    textOf(inboxList.children[0]).includes('Full brief body line 2') &&
+    textOf(inboxList.children[0]).includes('user typed go in chat') &&
+    textOf(inboxList.children[0]).includes('go ahead') &&
+    textOf(inboxList.children[0]).includes('typed go') &&
+    textOf(inboxList.children[0]).includes('prompt (bezpośrednio)') &&
+    !!findBtn(inboxList.children[0], 'Ukryj szczegóły') &&
+    findBtn(inboxList.children[0], 'Ukryj szczegóły').getAttribute('aria-expanded') === 'true');
+  await run('refreshAll(false)');
+  check('SSE/background refresh preserves expanded Szczegóły state on H45',
+    textOf(inboxList.children[0]).includes('Full brief body line 2') && !!findBtn(inboxList.children[0], 'Ukryj szczegóły'));
+  findBtn(inboxList.children[0], 'Ukryj szczegóły')?.on.click();
+  check('clicking Ukryj szczegóły collapses H45 again',
+    !textOf(inboxList.children[0]).includes('Full brief body line 2') && !!findBtn(inboxList.children[0], 'Szczegóły'));
+
+  // Legacy card without brief expands gracefully with fallback note.
+  findBtn(inboxList.children[3], 'Szczegóły')?.on.click();
+  check('expanding H42 without brief renders legacy fallback without errors',
+    textOf(inboxList.children[3]).includes('Brak zapisanego pełnego briefu'));
+  findBtn(inboxList.children[3], 'Ukryj szczegóły')?.on.click();
+
+  // Clicking "Zgadzam się" on H44 persists positive rating and immediately removes H44 from default view (promoting H41 into the 4th slot).
+  const goodBtnH44 = findBtn(inboxList.children[1], 'Zgadzam się');
   goodBtnH44?.on.click();
   await settle();
-  check('clicking Dobrze posts verdict=agree for H44', ctx.ratePosts.length === 1 && ctx.ratePosts[0].id === 'H44' && ctx.ratePosts[0].verdict === 'agree');
+  check('clicking Zgadzam się posts verdict=agree for H44', ctx.ratePosts.length === 1 && ctx.ratePosts[0].id === 'H44' && ctx.ratePosts[0].verdict === 'agree' && !ctx.ratePosts[0].why_not);
   check('rated H44 immediately removed from default view and H41 promoted', !textOf(inboxList).includes('#H44') && textOf(inboxList).includes('#H41') && inboxChip.textContent === '4 do oceny');
+
+  // Clicking "Nie zgadzam się" on H43 opens inline why_not form, preserves draft across SSE refresh, enforces 500-char limit, and submits verdict=disagree.
+  findBtn(inboxList.children[1], 'Nie zgadzam się')?.on.click();
+  let whyInput = findByAction(inboxList.children[1], 'why-not-input');
+  check('clicking Nie zgadzam się opens inline why_not input form on H43', !!whyInput && !!findBtn(inboxList.children[1], 'Zapisz ocenę'));
+  whyInput.value = 'za wcześnie na to';
+  whyInput.on.input?.({ currentTarget: whyInput });
+  await run('refreshAll(false)');
+  whyInput = findByAction(inboxList.children[1], 'why-not-input');
+  check('SSE/background refresh preserves open disagree form and typed why_not draft on H43',
+    !!whyInput && whyInput.value === 'za wcześnie na to');
+  // Client-side >500 char guard does not POST and displays banner.
+  const rateCountBeforeOver = ctx.ratePosts.length;
+  whyInput.value = 'x'.repeat(501);
+  whyInput.on.input?.({ currentTarget: whyInput });
+  const disagreeFormOver = inboxList.children[1].children.find(c => c?.tag === 'form');
+  disagreeFormOver?.on.submit?.({ preventDefault() {} });
+  await settle();
+  check('why_not over 500 chars is blocked client-side with banner',
+    ctx.ratePosts.length === rateCountBeforeOver && inboxBanner.hidden === false && inboxBanner.textContent.includes('500'));
+  // Valid why_not submits disagree and removes H43 from default view.
+  whyInput = findByAction(inboxList.children[1], 'why-not-input');
+  whyInput.value = 'za wcześnie na to';
+  whyInput.on.input?.({ currentTarget: whyInput });
+  const disagreeFormH43 = inboxList.children[1].children.find(c => c?.tag === 'form');
+  disagreeFormH43?.on.submit?.({ preventDefault() {} });
+  await settle();
+  check('submitting Nie zgadzam się posts verdict=disagree with why_not and removes H43 from Do oceny',
+    ctx.ratePosts.length === 2 && ctx.ratePosts[1].id === 'H43' && ctx.ratePosts[1].verdict === 'disagree' && ctx.ratePosts[1].why_not === 'za wcześnie na to' &&
+    !textOf(inboxList).includes('#H43') && inboxChip.textContent === '3 do oceny');
 
   // Failed rating keeps entry in default view and shows error banner.
   ctx.rateStatus = 500;
-  findBtn(inboxList.children[1], 'Dobrze')?.on.click();
+  findBtn(inboxList.children[1], 'Zgadzam się')?.on.click();
   await settle();
-  check('failed rating keeps H43 in default view and displays error', textOf(inboxList).includes('#H43') && inboxBanner.hidden === false && inboxBanner.textContent.includes('rate failed'));
+  check('failed rating keeps H42 in default view and displays error', textOf(inboxList).includes('#H42') && inboxBanner.hidden === false && inboxBanner.textContent.includes('rate failed'));
   ctx.rateStatus = 200;
 
   // Clicking Zatrzymaj on live H45 posts stop and moves H45 out of default view once confirmed.
@@ -549,16 +611,19 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('clicking Zatrzymaj posts stop for H45 and removes confirmed stop from default view', ctx.stopPosts.join(',') === 'H45' && !textOf(inboxList).includes('#H45') && els['send-status'].textContent.includes('#H45'));
 
-  // Expand to "Wszystkie": shows all 6 items including rated H44 (with Dobrze badge), stopped H45, and ID-less legacy (no bare '#', no Zatrzymaj, no Dobrze).
+  // Expand to "Wszystkie": shows all 6 items including rated H44 (Zgadzam się badge), H43 (Nie zgadzam się badge + why_not), stopped H45, and ID-less legacy (no bare '#', no Zatrzymaj, no rating buttons).
   showAllBtn.on.click();
   check('expand-all shows all 6 items and hides show-all button', inboxList.children.length === 6 && showAllBtn.hidden === true && fAll.attrs['aria-selected'] === 'true');
   const rowH44All = inboxList.children.find(r => textOf(r).includes('#H44'));
-  check('rated H44 stays visible under Wszystkie with Dobrze badge and no Dobrze button', !!rowH44All && hasTagExact(rowH44All, 'Dobrze') && !findBtn(rowH44All, 'Dobrze'));
+  check('rated H44 stays visible under Wszystkie with Zgadzam się badge and no Zgadzam się button', !!rowH44All && hasTagExact(rowH44All, 'Zgadzam się') && !findBtn(rowH44All, 'Zgadzam się'));
+  const rowH43All = inboxList.children.find(r => textOf(r).includes('#H43'));
+  check('disagreed H43 stays visible under Wszystkie with Nie zgadzam się badge, why_not note, and no Nie zgadzam się button',
+    !!rowH43All && hasTagExact(rowH43All, 'Nie zgadzam się') && textOf(rowH43All).includes('za wcześnie na to') && !findBtn(rowH43All, 'Nie zgadzam się'));
   const rowH45All = inboxList.children.find(r => textOf(r).includes('#H45'));
   check('stopped H45 visible under Wszystkie with Zatrzymano badge and no Zatrzymaj button', !!rowH45All && hasTagExact(rowH45All, 'Zatrzymano') && !findBtn(rowH45All, 'Zatrzymaj'));
   const rowLegacy = inboxList.children.find(r => textOf(r).includes('pre-v0.126 legacy'));
-  check('pre-v0.126 ID-less entry never renders bare # and never gets Zatrzymaj or Dobrze',
-    !!rowLegacy && !hasTagExact(rowLegacy, '#') && !textOf(rowLegacy).includes('# ') && !findBtn(rowLegacy, 'Zatrzymaj') && !findBtn(rowLegacy, 'Dobrze') && hasTagExact(rowLegacy, 'Archiwalne'));
+  check('pre-v0.126 ID-less entry never renders bare # and never gets Zatrzymaj or rating buttons',
+    !!rowLegacy && !hasTagExact(rowLegacy, '#') && !textOf(rowLegacy).includes('# ') && !findBtn(rowLegacy, 'Zatrzymaj') && !findBtn(rowLegacy, 'Zgadzam się') && !findBtn(rowLegacy, 'Nie zgadzam się') && hasTagExact(rowLegacy, 'Archiwalne'));
 
   // Policy toggle inside Decisions inbox.
   const reqBtn = findBtn(inboxPolicy, 'Wymagaj kart');
@@ -620,7 +685,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   };
   const inFlightRefresh = run('fetchState()');
   await settle();
-  findBtn(inboxList.children[0], 'Dobrze')?.on.click();
+  findBtn(inboxList.children[0], 'Zgadzam się')?.on.click();
   await settle();
   check('rating H70 removes it from default view before stale refresh resolves', inboxList.children.length === 0);
   releaseDelayedState();
@@ -654,7 +719,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   showAllBtn.on.click();
   await settle();
   check('clicking Pokaż więcej requests handoffs_limit=200 and loads older rated H1',
-    ctx.stateRequests.some(u => u.includes('handoffs_limit=200')) && inboxList.children.length === 105 && showAllBtn.hidden === true && textOf(inboxList.children[104]).includes('#H1') && hasTagExact(inboxList.children[104], 'Dobrze'));
+    ctx.stateRequests.some(u => u.includes('handoffs_limit=200')) && inboxList.children.length === 105 && showAllBtn.hidden === true && textOf(inboxList.children[104]).includes('#H1') && hasTagExact(inboxList.children[104], 'Zgadzam się'));
   run('ui.handoffsLimit = 100');
   fUnrated.on.click();
 

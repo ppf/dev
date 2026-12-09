@@ -62,9 +62,14 @@ type ManagerHandoffRating struct {
 // ManagerHandoff is a no-card handoff shown in the /manager Decisions inbox.
 type ManagerHandoff struct {
 	ID          string                `json:"id"`
+	Kind        string                `json:"kind,omitempty"`
 	Boss        string                `json:"boss"`
 	Line        string                `json:"line"`
+	Brief       string                `json:"brief,omitempty"`
+	Go          string                `json:"go,omitempty"`
+	Why         string                `json:"why,omitempty"`
 	Source      string                `json:"source,omitempty"`
+	Delivery    string                `json:"delivery,omitempty"`
 	At          int64                 `json:"at"`
 	Stoppable   bool                  `json:"stoppable,omitempty"`
 	FalseStart  bool                  `json:"false_start,omitempty"`

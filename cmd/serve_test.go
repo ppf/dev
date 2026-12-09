@@ -1816,9 +1816,38 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 	if !res.OK || res.ID != h1.ID || res.Rating == nil || res.Rating.Verdict != inbox.RatingAgree || res.Rating.Actor != "user" || res.Rating.Via != todo.ViaPage {
 		t.Fatalf("rate result = %+v", res)
 	}
+	if !strings.Contains(res.Message, "Zgadzam się") {
+		t.Fatalf("agree message = %q, want Zgadzam się", res.Message)
+	}
 	persisted, err := store.RecentNoCard(5)
 	if err != nil || len(persisted) != 1 || persisted[0].Rating == nil || persisted[0].Rating.Device != "Chrome on Mac" {
 		t.Fatalf("persisted device = %+v, %v; want Chrome on Mac", persisted, err)
+	}
+
+	// Add H2 with full brief, why, go, delivery, and home paths to verify API exposure and homeScrubber.
+	home, _ := os.UserHomeDir()
+	h2, err := store.AddRecord(inbox.Handoff{
+		Kind:     inbox.Command,
+		Boss:     "boss-dev",
+		Line:     "Fix " + home + "/repo/a.go",
+		Brief:    "Fix " + home + "/repo/a.go\n\nCheck " + home + "/repo/b.go",
+		Go:       "fix " + home + "/repo/a.go",
+		Why:      "user asked about " + home + "/repo",
+		Source:   inbox.SourcePage,
+		Delivery: "prompt",
+		Session:  "$1-100",
+		At:       now.Add(15 * time.Second).Unix(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rate H2 as disagree with optional why_not.
+	resDis, err := pageManagerRateHandoffWith(c, func() time.Time { return now.Add(20 * time.Second) }, h2.ID, inbox.RatingDisagree, "zbyt szeroki zakres", dev)
+	if err != nil {
+		t.Fatalf("disagree rating failed: %v", err)
+	}
+	if !resDis.OK || resDis.Rating == nil || resDis.Rating.Verdict != inbox.RatingDisagree || resDis.Rating.WhyNot != "zbyt szeroki zakres" || !strings.Contains(resDis.Message, "Nie zgadzam się") {
+		t.Fatalf("disagree result = %+v", resDis)
 	}
 
 	// Missing ID -> 404 Refused; bad verdict -> 400 Refused.
@@ -1829,17 +1858,31 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 		t.Fatalf("bad verdict err = %v, want 400 Refused", err)
 	}
 
-	// managerStateFn reflects persisted Rating and Stoppable=false (session is not running).
+	// managerStateFn reflects persisted Rating, full context fields (home-scrubbed), and Stoppable=false (session is not running).
 	stateFn := managerStateFn(c, func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil }, func() ([]serve.LiveDialog, error) { return nil, nil })
 	st, err := stateFn()
 	if err != nil {
 		t.Fatalf("managerStateFn: %v", err)
 	}
-	if len(st.RecentHandoffs) != 1 || st.RecentHandoffs[0].ID != h1.ID || st.RecentHandoffs[0].Stoppable || st.RecentHandoffsTotal != 1 || st.HandoffsHasMore {
-		t.Fatalf("RecentHandoffs = %+v (total=%d hasMore=%v), want 1 non-stoppable %s", st.RecentHandoffs, st.RecentHandoffsTotal, st.HandoffsHasMore, h1.ID)
+	if len(st.RecentHandoffs) != 2 || st.RecentHandoffsTotal != 2 || st.HandoffsHasMore {
+		t.Fatalf("RecentHandoffs = %+v (total=%d hasMore=%v), want 2", st.RecentHandoffs, st.RecentHandoffsTotal, st.HandoffsHasMore)
 	}
-	if st.RecentHandoffs[0].Rating == nil || st.RecentHandoffs[0].Rating.Verdict != inbox.RatingAgree {
-		t.Fatalf("RecentHandoffs[0].Rating = %+v, want agree", st.RecentHandoffs[0].Rating)
+	gotH2, gotH1 := st.RecentHandoffs[0], st.RecentHandoffs[1]
+	if gotH2.ID != h2.ID || gotH2.Kind != inbox.Command || gotH2.Delivery != "prompt" {
+		t.Fatalf("gotH2 = %+v, want ID=%s kind=command delivery=prompt", gotH2, h2.ID)
+	}
+	if home != "" {
+		for name, val := range map[string]string{"line": gotH2.Line, "brief": gotH2.Brief, "go": gotH2.Go, "why": gotH2.Why} {
+			if strings.Contains(val, home) || !strings.Contains(val, "~/repo") {
+				t.Errorf("gotH2.%s = %q, want home dir scrubbed to ~/repo", name, val)
+			}
+		}
+	}
+	if gotH2.Rating == nil || gotH2.Rating.Verdict != inbox.RatingDisagree || gotH2.Rating.WhyNot != "zbyt szeroki zakres" {
+		t.Fatalf("gotH2.Rating = %+v, want disagree with why_not", gotH2.Rating)
+	}
+	if gotH1.ID != h1.ID || gotH1.Stoppable || gotH1.Brief != "" || gotH1.Rating == nil || gotH1.Rating.Verdict != inbox.RatingAgree {
+		t.Fatalf("gotH1 = %+v, want legacy non-stoppable agree without brief", gotH1)
 	}
 }
 

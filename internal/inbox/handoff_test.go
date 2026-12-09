@@ -3,6 +3,8 @@ package inbox
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -224,5 +226,52 @@ func TestHandoffsPendingAndSession(t *testing.T) {
 	h.Session = ""
 	if _, ok, err := s.Reserve(h); err != nil || !ok {
 		t.Errorf("after a send dropped under an older dev: %v, %v; want it to pass", ok, err)
+	}
+}
+
+func TestHandoffBriefPersistenceAndLegacy(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := OpenHandoffs("/tmp/tmux-501/brief")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Seed a legacy handoffs.json entry without the "brief" field.
+	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON := `[{"id":"H1","kind":"typed go","at":1700000100,"boss":"boss-dev","line":"legacy line","go":"run it","source":"page"}]`
+	if err := os.WriteFile(s.path, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fullBrief := "First line summary\n\nSecond paragraph with details\n- step 1"
+	saved, err := s.AddRecord(Handoff{
+		Kind:     Command,
+		At:       1700000200,
+		Boss:     "boss-dev",
+		Line:     FirstLine(fullBrief),
+		Brief:    fullBrief,
+		Go:       "do it",
+		Why:      "explicit order",
+		Source:   "page",
+		Delivery: "prompt",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.ID != "H2" || saved.Brief != fullBrief {
+		t.Fatalf("saved = %+v, want ID=H2 and full brief", saved)
+	}
+	recent, err := s.RecentNoCard(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recent) != 2 {
+		t.Fatalf("len(recent) = %d, want 2", len(recent))
+	}
+	if recent[0].ID != "H2" || recent[0].Brief != fullBrief || recent[0].Why != "explicit order" || recent[0].Delivery != "prompt" {
+		t.Errorf("recent[0] = %+v, want H2 with brief/why/delivery", recent[0])
+	}
+	if recent[1].ID != "H1" || recent[1].Brief != "" || recent[1].Line != "legacy line" {
+		t.Errorf("recent[1] = %+v, want legacy H1 with empty brief", recent[1])
 	}
 }

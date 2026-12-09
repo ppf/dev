@@ -382,18 +382,24 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 	if err := inbox.FinishUserSend(sock, "web-auth-1", inbox.UserSendDispatched, false); err != nil {
 		t.Fatal(err)
 	}
-	gPage, err := gateHandOnFull(c, inbox.KindWork, pageCmd, "", "", "explicit user order", "boss-dev", "Please "+pageCmd, false)
+	pageBrief := "Please " + pageCmd + "\n\nKeep the PR small and run tests."
+	gPage, err := gateHandOnFull(c, inbox.KindWork, pageCmd, "", "", "explicit user order", "boss-dev", pageBrief, false)
 	if err != nil {
 		t.Fatalf("authenticated /manager --go failed: %v", err)
 	}
-	if gPage.h.Source != inbox.SourcePage || gPage.h.PageMsgID != "web-auth-1" || gPage.h.Why != "explicit user order" {
-		t.Fatalf("gPage.h = %+v, want source=page page_msg_id=web-auth-1 why=explicit user order", gPage.h)
+	if gPage.h.Source != inbox.SourcePage || gPage.h.PageMsgID != "web-auth-1" || gPage.h.Why != "explicit user order" || gPage.h.Brief != pageBrief {
+		t.Fatalf("gPage.h = %+v, want source=page page_msg_id=web-auth-1 why=explicit user order brief=%q", gPage.h, pageBrief)
 	}
 	if err := gPage.done(true, now); err != nil {
 		t.Fatal(err)
 	}
 	if gPage.h.ID != "H1" {
 		t.Fatalf("gPage.h.ID = %q, want H1", gPage.h.ID)
+	}
+	if hStore, err := inbox.OpenHandoffs(sock); err != nil {
+		t.Fatal(err)
+	} else if got, err := hStore.RecentNoCard(5); err != nil || len(got) == 0 || got[0].Brief != pageBrief {
+		t.Fatalf("persisted handoff brief = %+v, err=%v; want %q", got, err, pageBrief)
 	}
 	// Replay on a new UUID with the same text is refused.
 	line2Replay := `{"type":"user","uuid":"u2-replay","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + pageCmd + `"}}` + "\n"
