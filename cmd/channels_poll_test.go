@@ -11,6 +11,7 @@ import (
 
 	"github.com/ppf/dev/internal/channels"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -53,25 +54,103 @@ func TestDeliverToBossStartsOnlyAClosedBoss(t *testing.T) {
 	}
 }
 
-// A boss dev boss --channel made is marked with its own session's id and creation, with no manager running.
+// A boss dev boss --channel made is marked by its immutable session id and creation, never by reusable name.
 func TestMarkChannelBoss(t *testing.T) {
+	ident := herd.SessionIdentity{ID: "$4", Created: "1700"}
 	var sets [][]string
+	var dispArgs []string
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
 		case "has-session":
 			return "", errors.New("can't find session: manager")
 		case "display-message":
+			dispArgs = args
 			return "$4-1700\n", nil
 		case "set-option":
 			sets = append(sets, args)
 		}
 		return "", nil
 	})
-	if err := markChannelBoss(c, "boss-vitay"); err != nil {
+	if err := markChannelBoss(c, ident); err != nil {
 		t.Fatal(err)
 	}
-	if want := [][]string{{"set-option", "-t", tmux.SessionTarget("boss-vitay"), control.OptChannelBoss, "$4-1700"}}; !slices.EqualFunc(sets, want, slices.Equal) {
+	if !slices.Equal(dispArgs, []string{"display-message", "-p", "-t", "$4", "#{session_id}-#{session_created}"}) {
+		t.Fatalf("display-message = %v", dispArgs)
+	}
+	if want := [][]string{{"set-option", "-t", "$4", control.OptChannelBoss, "$4-1700"}}; !slices.EqualFunc(sets, want, slices.Equal) {
 		t.Fatalf("set %v, want %v", sets, want)
+	}
+}
+
+// If the created session disappeared or its identity changed, markChannelBoss refuses to mark any session.
+func TestMarkChannelBossRefusesChangedOrMissingIdentity(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		ident   herd.SessionIdentity
+		dispOut string
+		dispErr error
+	}{
+		{"empty identity", herd.SessionIdentity{}, "", nil},
+		{"missing session", herd.SessionIdentity{ID: "$4", Created: "1700"}, "", errors.New("can't find session: $4")},
+		{"changed created time", herd.SessionIdentity{ID: "$4", Created: "1700"}, "$4-1800\n", nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var sets [][]string
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "has-session":
+					return "", errors.New("can't find session: manager")
+				case "display-message":
+					return tt.dispOut, tt.dispErr
+				case "set-option":
+					sets = append(sets, args)
+				}
+				return "", nil
+			})
+			if err := markChannelBoss(c, tt.ident); err == nil {
+				t.Fatalf("expected error, got nil")
+			}
+			if len(sets) != 0 {
+				t.Fatalf("unexpected set-option calls: %v", sets)
+			}
+		})
+	}
+}
+
+// With tmux down, tmuxSocket resolves the socket offline so Taken and HasPendingDelivery inspect durable inbox
+// records without stalling on a missing tmux server.
+func TestChannelsPollResolvesSocketOfflineWhenTmuxDown(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	privSock := filepath.Join(t.TempDir(), "absent-sock")
+	t.Setenv("TMUX", privSock+",123,0")
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		return "", &tmux.Error{Args: args, Stderr: "no server running on " + privSock, Err: errors.New("exit status 1")}
+	})
+	sock, err := tmuxSocket(c)
+	if err != nil {
+		t.Fatalf("tmuxSocket offline failed: %v", err)
+	}
+	if sock != privSock {
+		t.Fatalf("tmuxSocket = %q, want %q", sock, privSock)
+	}
+
+	// Seed a pending delivery on the offline socket and verify Taken + HasPendingDelivery read it offline.
+	const boss, delivID = "boss-vitay", "channel vitay/orlen-mail batch-offline"
+	if err := inbox.AddPendingNote(sock, boss, inbox.Note{Kind: inbox.Channel, Key: "channel /tmp/b.json", DeliveryID: delivID, Text: "vitay/orlen-mail: 1 new message(s)"}); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := inbox.HasPendingDelivery(sock, boss, delivID)
+	if err != nil || !waiting {
+		t.Fatalf("HasPendingDelivery offline = (%v, %v), want (true, nil)", waiting, err)
+	}
+	taken, err := inbox.Taken(sock, boss, delivID)
+	if err != nil || !taken {
+		t.Fatalf("Taken offline = (%v, %v), want (true, nil)", taken, err)
+	}
+	takenOther, err := inbox.Taken(sock, boss, "channel vitay/orlen-mail batch-other")
+	if err != nil || takenOther {
+		t.Fatalf("Taken absent offline = (%v, %v), want (false, nil)", takenOther, err)
 	}
 }
 

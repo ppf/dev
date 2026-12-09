@@ -222,14 +222,14 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind, boss
 		return nil
 	}
 	began := time.Now()
-	session, created, err := herd.OpenBackground(c, project, dir, kind, bossEffort, start)
+	session, created, ident, err := herd.OpenBackground(c, project, dir, kind, bossEffort, start)
 	if err != nil {
 		return err
 	}
 	if created {
 		// Before the wait: a start that times out still leaves it marked
 		if channel {
-			if err := markChannelBoss(c, session); err != nil {
+			if err := markChannelBoss(c, ident); err != nil {
 				return err
 			}
 		} else if pane != "" && herd.IsBossPane(c, pane) {

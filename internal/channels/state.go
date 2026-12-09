@@ -169,9 +169,11 @@ func (cs *ChannelState) FilterUnseen(ids []string) []string {
 type Batch struct {
 	ID string `json:"id"`
 	// SHA256 is the approval its IDs were found under
-	SHA256 string    `json:"sha256"`
-	IDs    []string  `json:"ids"`
-	File   string    `json:"file"`
+	SHA256 string   `json:"sha256"`
+	IDs    []string `json:"ids"`
+	File   string   `json:"file"`
+	// Socket is the tmux server socket where this batch was enqueued, so Taken and Waiting inspect the same inbox.
+	Socket string    `json:"socket,omitempty"`
 	At     time.Time `json:"at"`
 	// Delivered is when the boss's inbox took it; Received when the boss got it (its note left the inbox)
 	Delivered *time.Time `json:"delivered_at,omitempty"`
@@ -247,13 +249,13 @@ func (cs *ChannelState) unqueue(id string) {
 	}
 }
 
-// StartBatch makes the IDs queued under approval sha batch id, kept in file, at now; nil when none are queued.
-func (cs *ChannelState) StartBatch(sha, id, file string, now time.Time) *Batch {
+// StartBatch makes the IDs queued under approval sha batch id, kept in file on socket, at now; nil when none are queued.
+func (cs *ChannelState) StartBatch(sha, id, file, socket string, now time.Time) *Batch {
 	ids := cs.PendingIDs(sha, nil)
 	if len(ids) == 0 {
 		return nil
 	}
-	b := &Batch{ID: id, SHA256: sha, IDs: ids, File: file, At: now.UTC()}
+	b := &Batch{ID: id, SHA256: sha, IDs: ids, File: file, Socket: socket, At: now.UTC()}
 	cs.Batches = append(cs.Batches, b)
 	delete(cs.Queued, sha)
 	return b

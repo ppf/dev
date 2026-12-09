@@ -63,25 +63,30 @@ The launchd agent (dev channels install) runs this every minute.`,
 				return err
 			}
 			c := tmux.New()
+			resolveSocket := func(batchSocket string) (string, error) {
+				if batchSocket != "" {
+					return batchSocket, nil
+				}
+				return tmuxSocket(c)
+			}
 			p := &channels.Poller{
 				Registry: channels.DefaultRegistry(),
 				State:    stateStore,
 				Dir:      filepath.Dir(stateStore.Path),
 				Debounce: channels.DefaultDebounce,
 				Reload:   store.Load,
-				Waiting: func(project, deliveryID string) (bool, error) {
-					socket, err := inbox.Socket(c)
-					if tmux.IsNoServer(err) {
-						// No server, no socket to find its pending notes by: the file stays
-						return true, nil
-					}
+				Socket: func() (string, error) {
+					return tmuxSocket(c)
+				},
+				Waiting: func(project, deliveryID, batchSocket string) (bool, error) {
+					socket, err := resolveSocket(batchSocket)
 					if err != nil {
 						return true, err
 					}
 					return inbox.HasPendingDelivery(socket, herd.SessionName(project), deliveryID)
 				},
-				Taken: func(project, deliveryID string) (bool, error) {
-					socket, err := inbox.Socket(c)
+				Taken: func(project, deliveryID, batchSocket string) (bool, error) {
+					socket, err := resolveSocket(batchSocket)
 					if err != nil {
 						return false, err
 					}
@@ -165,19 +170,29 @@ func channelNote(d channels.Delivery) inbox.Note {
 		Text: fmt.Sprintf("%s/%s: %d new message(s), IDs in %s", d.Project, d.Channel, len(d.IDs), d.File)}
 }
 
-// markChannelBoss marks boss session, just made by dev boss --background --channel, the manager's while the manager
-// runs (it sees the boss's asks and approves what it proposes), else a channel's (control.ChannelMark), for it to close
-// itself when it rests with no manager; unknown: a channel's, so it is never left nobody's.
-func markChannelBoss(c *tmux.Client, session string) error {
+// markChannelBoss marks the exact boss session instance ident, just made by dev boss --background --channel,
+// the manager's while the manager runs (it sees the boss's asks and approves what it proposes), else a channel's
+// (control.OptChannelBoss), for it to close itself when it rests with no manager; unknown: a channel's, so it is
+// never left nobody's. Targeting ident.ID and verifying session_created prevents a same-name replacement from
+// inheriting the mark.
+func markChannelBoss(c *tmux.Client, ident herd.SessionIdentity) error {
+	if ident.ID == "" || ident.Created == "" {
+		return errors.New("cannot mark channel boss without session identity")
+	}
+	mark := ident.ID + "-" + ident.Created
 	live, liveErr := bossclear.ManagerLive(c)
-	if live {
-		_, err := c.Run("set-option", "-t", tmux.SessionTarget(session), herd.OptStartedBy, herd.Manager)
+	got, err := c.Run("display-message", "-p", "-t", ident.ID, "#{session_id}-#{session_created}")
+	if err != nil {
 		return errors.Join(liveErr, err)
 	}
-	mark, err := control.ChannelMark(c, session)
-	if err == nil {
-		_, err = c.Run("set-option", "-t", tmux.SessionTarget(session), control.OptChannelBoss, mark)
+	if strings.TrimSpace(got) != mark {
+		return errors.Join(liveErr, fmt.Errorf("session %s identity changed (%q != %q): not marked", ident.ID, strings.TrimSpace(got), mark))
 	}
+	opt, val := control.OptChannelBoss, mark
+	if live {
+		opt, val = herd.OptStartedBy, herd.Manager
+	}
+	_, err = c.Run("set-option", "-t", ident.ID, opt, val)
 	return errors.Join(liveErr, err)
 }
 

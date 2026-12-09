@@ -483,7 +483,7 @@ func TestPollRetrySendsTheSameBatch(t *testing.T) {
 func TestPollKeepsFileUntilReceived(t *testing.T) {
 	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}}, scriptAnswer{})
 	waiting := true
-	r.poller.Waiting = func(project, id string) (bool, error) {
+	r.poller.Waiting = func(project, id, _ string) (bool, error) {
 		if project != "vitay" || id != r.delivered[0].ID {
 			t.Errorf("asked for %s %s", project, id)
 		}
@@ -531,7 +531,7 @@ func TestPollSettlesOpenBatches(t *testing.T) {
 		r.deliverer = func(Delivery) error { return errors.New("boss down") }
 		r.run(true, a)
 		r.deliverer = nil
-		r.poller.Taken = func(project, id string) (bool, error) { return tt.taken, nil }
+		r.poller.Taken = func(project, id, _ string) (bool, error) { return tt.taken, nil }
 		r.driver.answers = []scriptAnswer{{ids: []string{"<m1@orlen.pl>"}}}
 		r.run(true, b)
 		cs := r.state()
@@ -556,7 +556,7 @@ func TestPollSettlesOpenBatches(t *testing.T) {
 	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
 	r.deliverer = func(Delivery) error { return errors.New("boss down") }
 	r.run(true, a)
-	r.poller.Taken = func(string, string) (bool, error) { return false, errors.New("uncertain") }
+	r.poller.Taken = func(string, string, string) (bool, error) { return false, errors.New("uncertain") }
 	r.driver.answers = []scriptAnswer{{ids: []string{"<m3@orlen.pl>"}}}
 	if res, err := r.poller.Run(context.Background(), []Entry{b}, true); err == nil || r.state().Queued["b"] != nil || r.state().OpenBatch("a") == nil {
 		t.Fatalf("uncertain: %+v, %v, state %+v", res, err, r.state())
@@ -570,5 +570,102 @@ func TestPollUnreadableApprovalFails(t *testing.T) {
 	res, err := r.poller.Run(context.Background(), []Entry{activeEntry(StateActive)}, true)
 	if err == nil || res[0].Outcome != OutcomeFailed || r.driver.polls != 0 {
 		t.Fatalf("%+v, %v, %d reads", res, err, r.driver.polls)
+	}
+}
+
+// Each batch persists the tmux socket where it was enqueued so Waiting and Taken always inspect that socket, even
+// when a later poll runs against a different tmux server.
+func TestPollBindsBatchToSocketAcrossWaitingAndTaken(t *testing.T) {
+	const sockA, sockB = "/tmp/tmux-test/sockA", "/tmp/tmux-test/sockB"
+	curSock := sockA
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}}, scriptAnswer{})
+	r.poller.Socket = func() (string, error) { return curSock, nil }
+	var waitingSocks []string
+	r.poller.Waiting = func(_, _, sock string) (bool, error) {
+		waitingSocks = append(waitingSocks, sock)
+		return sock == sockA, nil
+	}
+	r.run(true)
+	if got := r.state().Batches[0].Socket; got != sockA {
+		t.Fatalf("persisted batch socket = %q, want %q", got, sockA)
+	}
+	if got := r.delivered[0].Socket; got != sockA {
+		t.Fatalf("delivery socket = %q, want %q", got, sockA)
+	}
+	file := r.delivered[0].File
+
+	// Poll from socket B and advance clock past keepDeliveries: sweep must still inspect sockA (still waiting),
+	// never falsely confirming receipt on sockB or unlinking the payload file.
+	curSock = sockB
+	r.now = r.now.Add(2 * keepDeliveries)
+	r.run(false)
+	if len(waitingSocks) == 0 || waitingSocks[len(waitingSocks)-1] != sockA {
+		t.Fatalf("Waiting sockets = %v, want last=%q", waitingSocks, sockA)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("payload file removed while still pending on sockA: %v", err)
+	}
+	if r.state().Batches[0].Received != nil {
+		t.Fatalf("Received set despite still pending on sockA: %+v", r.state().Batches[0])
+	}
+
+	// Open batch created on sockA, then polled from sockB under the same approval: settle must inspect sockA.
+	r2 := newPollRig(t, scriptAnswer{ids: []string{"<m2@orlen.pl>"}})
+	cur2 := sockA
+	r2.poller.Socket = func() (string, error) { return cur2, nil }
+	r2.deliverer = func(Delivery) error { return errors.New("boss down") }
+	r2.run(true)
+	if r2.state().OpenBatch(activeEntry(StateActive).SHA256).Socket != sockA {
+		t.Fatalf("open batch socket = %q, want %q", r2.state().OpenBatch(activeEntry(StateActive).SHA256).Socket, sockA)
+	}
+	cur2 = sockB
+	r2.deliverer = nil
+	var takenSock string
+	r2.poller.Taken = func(_, _, sock string) (bool, error) {
+		takenSock = sock
+		return true, nil
+	}
+	r2.driver.answers = []scriptAnswer{{}}
+	r2.run(true)
+	if takenSock != sockA {
+		t.Fatalf("Taken socket = %q, want %q", takenSock, sockA)
+	}
+	if len(r2.delivered) != 0 || !r2.state().IsSeen("<m2@orlen.pl>") || r2.state().Batches[0].Socket != sockA {
+		t.Fatalf("cross-socket settlement state: delivered=%d seen=%v batch=%+v", len(r2.delivered), r2.state().IsSeen("<m2@orlen.pl>"), r2.state().Batches[0])
+	}
+}
+
+// Withdrawal while settle waits on the delivery lock must stop the poll before newly discovered IDs are queued.
+func TestPollRevalidatesApprovalAfterSettleBeforeQueueing(t *testing.T) {
+	a := activeEntry(StateActive)
+	a.SHA256 = "a"
+	b := a
+	b.SHA256 = "b"
+
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	r.deliverer = func(Delivery) error { return errors.New("boss down") }
+	r.run(true, a)
+
+	current := b
+	r.deliverer = nil
+	r.poller.Reload = func() ([]Entry, error) { return []Entry{current}, nil }
+	r.poller.Taken = func(_, _, _ string) (bool, error) {
+		// Channel is withdrawn while settle runs.
+		current = activeEntry(StateWithdrawn)
+		return false, nil
+	}
+	r.driver.answers = []scriptAnswer{{ids: []string{"<m2@orlen.pl>"}}}
+	res, err := r.poller.Run(context.Background(), []Entry{b}, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res) != 1 || res[0].Outcome != OutcomeInactive {
+		t.Fatalf("result = %+v, want OutcomeInactive", res)
+	}
+	if len(r.delivered) != 0 {
+		t.Fatalf("delivered = %+v, want none", r.delivered)
+	}
+	if r.state().Queued["b"] != nil {
+		t.Fatalf("withdrawn channel still queued new IDs: %+v", r.state().Queued)
 	}
 }

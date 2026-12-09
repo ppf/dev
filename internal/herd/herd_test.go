@@ -1371,7 +1371,7 @@ func TestBossEffort(t *testing.T) {
 		if tt.attach {
 			err = Open(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
 		} else {
-			_, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
+			_, _, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
 		}
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
@@ -1398,7 +1398,7 @@ func TestBossEffort(t *testing.T) {
 		}
 		return "", nil
 	})
-	if _, created, err := OpenBackground(c, "hi", "/hi", "", "high", agent.Start{}); err != nil || created {
+	if _, created, _, err := OpenBackground(c, "hi", "/hi", "", "high", agent.Start{}); err != nil || created {
 		t.Errorf("existing boss OpenBackground = created=%v, err=%v; want false, nil", created, err)
 	}
 	if err := Open(c, "hi", "/hi", "", "high", agent.Start{}); err != nil {

@@ -45,6 +45,7 @@ type Delivery struct {
 	Channel string
 	IDs     []string
 	File    string
+	Socket  string
 	// Still reports the channel still active, unchanged, for a check after a slow boss start (nil: no check).
 	Still func() (bool, error)
 }
@@ -90,12 +91,14 @@ type Poller struct {
 	Deliver func(ctx context.Context, d Delivery) error
 	// Reload reads the channels again before each source read, queueing and delivery (nil: not read again).
 	Reload func() ([]Entry, error)
-	// Waiting reports a delivered batch's note (by its delivery ID) still waiting for project's boss to get it; nil: a
-	// batch's file is never removed.
-	Waiting func(project, deliveryID string) (bool, error)
-	// Taken reports an open batch's note (by its delivery ID) taken by project's boss's inbox, its record lost; nil:
-	// never taken.
-	Taken func(project, deliveryID string) (bool, error)
+	// Socket resolves the current tmux server socket to bind new batches to (nil: "").
+	Socket func() (string, error)
+	// Waiting reports a delivered batch's note (by its delivery ID on socket, "" for current) still waiting for
+	// project's boss to get it; nil: a batch's file is never removed.
+	Waiting func(project, deliveryID, socket string) (bool, error)
+	// Taken reports an open batch's note (by its delivery ID on socket, "" for current) taken by project's boss's
+	// inbox, its record lost; nil: never taken.
+	Taken func(project, deliveryID, socket string) (bool, error)
 	// Warn tells the user once; text holds no message data.
 	Warn func(project, channel, text string)
 }
@@ -198,6 +201,9 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	if err := p.settle(e); err != nil {
 		return r, err
 	}
+	if still, err := p.stillActive(e); !still || err != nil {
+		return inactive(r, err)
+	}
 
 	// Queued under this approval first: a delivery that fails or dies half way loses nothing, and a later approval
 	// doesn't hand them on
@@ -251,7 +257,7 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 		return r, err
 	}
 	r.Count = len(b.IDs)
-	d := Delivery{ID: deliveryID(e, b), Project: e.Project, Channel: e.Channel.Name, IDs: b.IDs, File: b.File,
+	d := Delivery{ID: deliveryID(e, b), Project: e.Project, Channel: e.Channel.Name, IDs: b.IDs, File: b.File, Socket: b.Socket,
 		Still: func() (bool, error) { return p.stillActive(e) }}
 	err = p.Deliver(ctx, d)
 	if errors.Is(err, ErrInactive) {
@@ -281,16 +287,26 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 // batch is e's open batch under its approval, or a new one of the IDs queued under it, its file written: a retry
 // sends the batch a failed or interrupted delivery left, with the same ID and file.
 func (p *Poller) batch(e Entry) (Batch, error) {
+	var sock string
+	if p.Socket != nil {
+		var err error
+		if sock, err = p.Socket(); err != nil {
+			return Batch{}, err
+		}
+	}
 	var b *Batch
 	now := p.now()
 	if err := p.update(e, func(cs *ChannelState) {
 		if b = cs.OpenBatch(e.SHA256); b != nil {
+			if b.Socket == "" && sock != "" {
+				b.Socket = sock
+			}
 			return
 		}
 		var rnd [4]byte
 		_, _ = rand.Read(rnd[:])
 		id := strconv.FormatInt(now.UnixNano(), 10) + "-" + hex.EncodeToString(rnd[:])
-		b = cs.StartBatch(e.SHA256, id, filepath.Join(p.Dir, "deliveries", e.Project, e.Channel.Name, id+".json"), now)
+		b = cs.StartBatch(e.SHA256, id, filepath.Join(p.Dir, "deliveries", e.Project, e.Channel.Name, id+".json"), sock, now)
 	}); err != nil {
 		return Batch{}, err
 	}
@@ -313,14 +329,24 @@ func (p *Poller) settle(e Entry) error {
 	if cs == nil {
 		return nil
 	}
+	var curSocket string
+	if p.Socket != nil {
+		if curSocket, err = p.Socket(); err != nil {
+			return err
+		}
+	}
 	taken := map[string]bool{}
 	for _, b := range cs.Batches {
-		if b.Delivered != nil || b.SHA256 == e.SHA256 && !slices.ContainsFunc(b.IDs, cs.IsSeen) {
+		if b.Delivered != nil {
+			continue
+		}
+		sameSocket := curSocket == "" || b.Socket == "" || b.Socket == curSocket
+		if b.SHA256 == e.SHA256 && sameSocket && !slices.ContainsFunc(b.IDs, cs.IsSeen) {
 			continue
 		}
 		taken[b.ID] = false
 		if p.Taken != nil {
-			if taken[b.ID], err = p.Taken(e.Project, deliveryID(e, *b)); err != nil {
+			if taken[b.ID], err = p.Taken(e.Project, deliveryID(e, *b), b.Socket); err != nil {
 				return err
 			}
 		}
@@ -375,7 +401,7 @@ func (p *Poller) sweep(e Entry) error {
 		switch {
 		case b.Delivered == nil:
 		case b.Received == nil:
-			waiting, err := p.Waiting(e.Project, deliveryID(e, *b))
+			waiting, err := p.Waiting(e.Project, deliveryID(e, *b), b.Socket)
 			if err != nil {
 				errs = append(errs, err)
 				continue

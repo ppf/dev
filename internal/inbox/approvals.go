@@ -532,10 +532,7 @@ func DeliverOnce(socket, boss, targetSession, deliveryID string, send func() (Fa
 		}
 		return fate, false, err
 	}
-	pending := append(slices.Clone(all), deliveryRecord{ID: deliveryID, State: deliveryPending, TargetSession: targetSession})
-	if len(pending) > maxBossDeliveries {
-		pending = pending[len(pending)-maxBossDeliveries:]
-	}
+	pending := trimDeliveries(append(slices.Clone(all), deliveryRecord{ID: deliveryID, State: deliveryPending, TargetSession: targetSession}), maxBossDeliveries)
 	if werr := writeJSON(p, pending); werr != nil {
 		return Fate{}, false, fmt.Errorf("reserving delivery %s: %w", deliveryID, werr)
 	}
@@ -613,9 +610,7 @@ func markDeliveriesDoneLocked(p string, all []deliveryRecord, ids []string) erro
 	if !changed {
 		return nil
 	}
-	if len(next) > maxBossDeliveries {
-		next = next[len(next)-maxBossDeliveries:]
-	}
+	next = trimDeliveries(next, maxBossDeliveries)
 	return writeJSON(p, next)
 }
 
@@ -641,6 +636,7 @@ func Taken(socket, boss, deliveryID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	stale := false
 	if i := slices.IndexFunc(all, func(r deliveryRecord) bool { return r.ID == deliveryID }); i >= 0 {
 		if all[i].State == deliveryDelivered {
 			return true, nil
@@ -652,9 +648,22 @@ func Taken(socket, boss, deliveryID string) (bool, error) {
 		if present {
 			return true, markDeliveriesDoneLocked(p, all, []string{deliveryID})
 		}
-		return false, writeJSON(p, slices.Delete(all, i, i+1))
+		// Proven absent from the old session inbox: check boss-wide pending before classifying as untaken
+		// (PlaceIf on a stale recipient writes only to pending).
+		all = slices.Delete(all, i, i+1)
+		stale = true
 	}
-	return hasPendingDelivery(socket, boss, deliveryID)
+	inPending, err := hasPendingDelivery(socket, boss, deliveryID)
+	if err != nil {
+		return false, err
+	}
+	if inPending {
+		return true, markDeliveriesDoneLocked(p, all, []string{deliveryID})
+	}
+	if stale {
+		return false, writeJSON(p, all)
+	}
+	return false, nil
 }
 
 func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
@@ -682,7 +691,34 @@ func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 	return slices.ContainsFunc(all, func(n Note) bool { return n.DeliveryID == deliveryID }), nil
 }
 
-const maxBossDeliveries = 2000
+const (
+	maxBossDeliveries     = 2000
+	channelDeliveryPrefix = "channel "
+)
+
+// trimDeliveries keeps channel delivery records (bounded by daily limits and needed for settlement/retry across
+// boss restarts) and bounds non-channel records to max.
+func trimDeliveries(records []deliveryRecord, max int) []deliveryRecord {
+	nonChannel := 0
+	for _, r := range records {
+		if !strings.HasPrefix(r.ID, channelDeliveryPrefix) {
+			nonChannel++
+		}
+	}
+	if nonChannel <= max {
+		return records
+	}
+	drop := nonChannel - max
+	out := make([]deliveryRecord, 0, len(records)-drop)
+	for _, r := range records {
+		if drop > 0 && !strings.HasPrefix(r.ID, channelDeliveryPrefix) {
+			drop--
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
 
 func deliveriesPath(socket, boss string) (string, error) {
 	dir, err := config.StateDir()
