@@ -293,15 +293,34 @@ function resolveBatch(list, refId, refKey, child = null, childDone = false, isUp
     !(openBirth > 0 && childTime > 0 && openBirth > childTime) &&
     !(openBirth > 0 && childEnd > 0 && openBirth > childEnd) &&
     !(childDone && fins.length > 0 && openBirth === 0);
+  const fin = pickFinished(fins, childTime, childEnd);
   if (childDone) {
     if (openValid && (fins.length === 0 || (openBirth > 0 && childTime >= openBirth))) return { it: open, done: false };
-    if (fins.length > 0) return { it: fins[0], done: true };
+    if (fin) return { it: fin, done: true };
     if (openValid) return { it: open, done: false };
     return null;
   }
   if (openValid) return { it: open, done: false };
-  if (fins.length > 0) return { it: fins[0], done: true };
+  if (fin) return { it: fin, done: true };
   return null;
+}
+
+// pickFinished selects the matching legacy finished batch among fins (which may contain an older batch and a
+// newer batch that reused the same ID and was later ticked): prefers the latest batch ticked at or before the
+// topic's time, falling back to the earliest batch (a topic ticked before its batch closed).
+function pickFinished(fins, childTime, childEnd) {
+  if (!fins.length) return null;
+  const chron = [...fins].sort((a, b) => (a.done_at || 0) - (b.done_at || 0));
+  const t = childTime || childEnd;
+  if (!t) return chron[0];
+  let best = null;
+  for (const b of chron) {
+    const birth = b.created || b.added || 0;
+    if (birth > 0 && ((childTime > 0 && birth > childTime) || (childEnd > 0 && birth > childEnd))) continue;
+    if ((b.done_at || 0) <= t) best = b;
+    else if (!best) best = b;
+  }
+  return best;
 }
 
 // topicsOf returns open and finished items on list linked to batch item via from/updated_from.

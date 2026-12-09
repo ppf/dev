@@ -852,6 +852,26 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('state.sheetSig = ""; sheet(route())');
   const legacyFromHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
   check('legacy finished topic From link points to finished old batch: ' + legacyFromHref, legacyFromHref === '#/done/boss-a/1/' + (tNow - 200));
+
+  // Once the reused legacy batch #1 is itself ticked (newest first), old topic stays on old batch #1, not the newer ticked batch #1
+  run(`state.board = { version: 'v1', project_colours: { a: pc.a }, lists: [{ boss: 'boss-a',
+    items: [],
+    finished: [
+      { id: 1, text: 'Newer ticked batch', done_at: ${tNow - 50}, assignee: { kind: 'you' } },
+      { id: 2, text: 'Old unkeyed topic', done_at: ${tNow - 190}, assignee: { kind: 'you' }, from: 1 },
+      { id: 1, text: 'Old unkeyed batch', done_at: ${tNow - 200}, assignee: { kind: 'you' } },
+    ]
+  }] }; state.filter = { project: '', who: [], needs: false }`);
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 50);
+  run('state.sheetSig = ""; sheet(route())');
+  check('ticked reused legacy batch #1 sheet has no topics-box', walk(els.sheet, c => c.className === 'topics-box').length === 0);
+  ctx.location.hash = '#/done/boss-a/1/' + (tNow - 200);
+  run('state.sheetSig = ""; sheet(route())');
+  check('old finished legacy batch #1 sheet keeps Old unkeyed topic', textOf(walk(els.sheet, c => c.className === 'topics-box')[0]).includes('Old unkeyed topic'));
+  ctx.location.hash = '#/done/boss-a/2/' + (tNow - 190);
+  run('state.sheetSig = ""; sheet(route())');
+  const tickedLegacyFromHref = walk(els.sheet, c => c.tag === 'a' && textOf(c) === '#1')[0]?.attrs?.href;
+  check('old topic From link still points to old batch after newer #1 ticks: ' + tickedLegacyFromHref, tickedLegacyFromHref === '#/done/boss-a/1/' + (tNow - 200));
   ctx.location.hash = '#/';
   run('sheet(route())');
 

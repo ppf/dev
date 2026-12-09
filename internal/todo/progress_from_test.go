@@ -402,3 +402,99 @@ func TestTakeOverEmptyDestSameIDAndTickSecond(t *testing.T) {
 		t.Errorf("moved topic = from %d (%s), want src batch %d (%s)", srcTopic.From, srcTopic.FromKey, srcBatch.ID, srcBatch.Key)
 	}
 }
+
+// Retrying a takeover after Done history was already written (before dst list write succeeded) must not
+// duplicate the moved keyed finished batch or assign it a second ID.
+func TestTakeOverRetryDoesNotDuplicateFinishedBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		merge bool
+	}{
+		{"empty-dest move retry", false},
+		{"non-empty merge retry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			dst := deskStore(t, "local_dstretry")
+			src := deskStore(t, "local_srcretry")
+			t0 := time.Unix(1700000000, 0)
+			tTick := t0.Add(time.Second)
+			tLater := t0.Add(time.Minute)
+
+			// Destination has a finished keyed batch #1 at tTick
+			if _, err := dst.Add(Item{Text: "Dst batch", On: Boss}, t0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dst.Add(Item{Text: "Dst topic", Details: "d", From: 1}, t0); err != nil {
+				t.Fatal(err)
+			}
+			if err := dst.Done([]int{1, 2}, tTick); err != nil {
+				t.Fatal(err)
+			}
+			if tc.merge {
+				if _, err := dst.Add(Item{Text: "Dst open item", Details: "d"}, tLater); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// Source has its own finished keyed batch #1 at tTick and an open topic referencing it
+			if _, err := src.Add(Item{Text: "Src batch", On: Boss}, t0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := src.Add(Item{Text: "Src open topic", Details: "d", From: 1}, t0); err != nil {
+				t.Fatal(err)
+			}
+			if err := src.Done([]int{1}, tTick); err != nil {
+				t.Fatal(err)
+			}
+			// Prune src's ticked batch #1 into src's done file
+			if _, err := src.Add(Item{Text: "Src extra", On: Boss}, tLater); err != nil {
+				t.Fatal(err)
+			}
+
+			// Simulate attempt 1 having written dst's done file (with renumbered src batch) before failing prior to dst list write
+			srcDone, err := src.readDone(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(srcDone) != 1 || srcDone[0].Key == "" {
+				t.Fatalf("expected 1 keyed finished src batch, got %+v", srcDone)
+			}
+			preSaved := srcDone[0]
+			preSaved.ID = 9
+			if err := dst.keepDone([]Item{preSaved}, tLater); err != nil {
+				t.Fatal(err)
+			}
+
+			// Retry TakeOver
+			if _, err := dst.TakeOver(src, tLater.Add(time.Second)); err != nil {
+				t.Fatalf("TakeOver retry: %v", err)
+			}
+			l, err := dst.Read(tLater.Add(2 * time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var srcBatches []Finished
+			for _, f := range l.Finished {
+				if f.Text == "Src batch" {
+					srcBatches = append(srcBatches, f)
+				}
+			}
+			if len(srcBatches) != 1 {
+				t.Fatalf("Src batch duplicated after retry: %+v", srcBatches)
+			}
+			if srcBatches[0].ID != 9 {
+				t.Errorf("Src batch ID = %d, want reused pre-saved ID 9", srcBatches[0].ID)
+			}
+			var topic Shown
+			for _, it := range l.Items {
+				if it.Text == "Src open topic" {
+					topic = it
+				}
+			}
+			if topic.From != 9 || topic.FromKey != preSaved.Key {
+				t.Errorf("Src open topic = from %d (%s), want 9 (%s)", topic.From, topic.FromKey, preSaved.Key)
+			}
+		})
+	}
+}

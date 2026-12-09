@@ -347,5 +347,19 @@ const legacy = {
 say('legacy new unkeyed #1 does not list old finished topic', topicsOf(legacy, legacy.items[0]), []);
 say('legacy old finished batch #1 lists old finished topic', topicsOf(legacy, legacy.finished[0]).map(x => x.it.id), [2]);
 say('legacy old finished topic resolves From to old finished batch, not new #1', resolveBatch(legacy, 1, '', legacy.finished[1], true, false)?.it.text, 'Old unkeyed batch #1');
+
+// Once the reused legacy batch #1 is itself ticked (newest first in finished), old topic still stays on old batch #1
+const legacyBothTicked = {
+  boss: 'boss-vitay',
+  items: [],
+  finished: [
+    { id: 1, text: 'Newer ticked batch #1', done_at: t - 50 },
+    { id: 2, text: 'Old unkeyed topic', from: 1, done_at: t - 90 },
+    { id: 1, text: 'Old unkeyed batch #1', done_at: t - 100 },
+  ],
+};
+say('ticked reused legacy batch #1 does not inherit old topic', topicsOf(legacyBothTicked, legacyBothTicked.finished[0]), []);
+say('old finished legacy batch #1 keeps old topic after newer batch ticks', topicsOf(legacyBothTicked, legacyBothTicked.finished[2]).map(x => x.it.id), [2]);
+say('old topic resolves From to old batch #1 even after newer #1 ticks', resolveBatch(legacyBothTicked, 1, '', legacyBothTicked.finished[1], true, false)?.it.text, 'Old unkeyed batch #1');
 `)
 }
