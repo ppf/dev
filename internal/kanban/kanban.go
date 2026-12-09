@@ -868,15 +868,17 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 			foot = append(chips, who+" follows up")
 		}
 	}
+	// First, as a narrow card cuts the tail; after a person waited on, who keeps the head
+	if b := it.Origin.Badge(); b != "" && it.WaitingFor != "" {
+		foot = append(foot, sidebar.Muted+b+reset)
+	} else if b != "" {
+		foot = append([]string{sidebar.Muted + b + reset}, foot...)
+	}
 	if it.Quiet {
 		foot = append([]string{sidebar.Muted + "TEST" + reset}, foot...)
 	}
 	if len(it.Options) > 0 && !c.done {
 		foot = append(foot, sidebar.Muted+strconv.Itoa(len(it.Options))+" options"+reset)
-	}
-	// After whom it is on: a narrow card cuts the badge, not the person
-	if b := it.Origin.Badge(); b != "" {
-		foot = append(foot, sidebar.Muted+b+reset)
 	}
 	if it.Link != "" {
 		foot = append(foot, sidebar.Muted+link(it.Link)+reset)

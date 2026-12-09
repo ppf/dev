@@ -1192,8 +1192,13 @@ func TestColumnsOrigin(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("❌ #%d not in column %d", want.id, want.col)
 		}
-		if out := ansi.Strip(strings.Join(cardLines(cols[want.col][i], false, 40, time.Now()), "\n")); !strings.Contains(out, "bot · Planista") {
-			t.Errorf("❌ #%d has no origin badge:\n%s", want.id, out)
+		if out := ansi.Strip(strings.Join(cardLines(cols[want.col][i], false, 22, time.Now()), "\n")); !strings.Contains(out, "bot · Planista") {
+			t.Errorf("❌ #%d has no origin badge at 22 columns:\n%s", want.id, out)
 		}
+	}
+	// Waiting on a person, the person keeps the head of the foot
+	wait := card{boss: "boss-alpha", it: todo.Shown{ID: 62, Text: "Wait", Origin: bot, Placement: todo.Placement{Column: sidebar.ColumnWaiting, WaitingFor: "Carl", Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}}}
+	if out := ansi.Strip(strings.Join(cardLines(wait, false, 22, time.Now()), "\n")); !strings.Contains(out, "waiting for Carl") {
+		t.Errorf("❌ person cut by the badge:\n%s", out)
 	}
 }
