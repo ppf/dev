@@ -313,6 +313,20 @@ func TestCodexBoss(t *testing.T) {
 		t.Errorf("❌ queued again: %s", q)
 	}
 	waitFor(t, "idle after b3", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
+	// A paste dev stopped in comes after a rest; taken past the 10 s between pastes
+	d.T("set-option", "-t", "=boss-p:", "@dev_boss_inbox", "off")
+	if _, err := pb.Box.Add(inbox.Note{Kind: inbox.Answered, Text: "stopped paste", Key: "answer 9\x00pending 1"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if bt, err := pb.Box.TakeForPaste(time.Now().Add(15*time.Second), false); err != nil || len(bt.Notes) != 1 {
+		t.Fatalf("❌ paste %+v, %v", bt, err)
+	}
+	if err := inbox.Deliver(d.tmux, unseen, pb); err == nil || !strings.Contains(err.Error(), "the pasted batch went unshown") {
+		t.Errorf("❌ stopped paste: %v", err)
+	}
+	waitFor(t, "the stopped paste shown", func() bool { return strings.Contains(read("rollout.jsonl"), "stopped paste") })
+	d.T("set-option", "-u", "-t", "=boss-p:", "@dev_boss_inbox")
+	waitFor(t, "idle after the paste", func() bool { return d.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" })
 	d.T("new-session", "-d", "-s", "manager", "sleep 600")
 	d.T("set-option", "-t", "=manager:", "@dev_herd", "1", ";", "set-option", "-t", "=boss-p:", "@dev_started_by", "manager")
 	manager := d.T("display", "-t", "=manager:", "-p", "#{pane_id}")

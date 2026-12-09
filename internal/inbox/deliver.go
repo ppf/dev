@@ -30,6 +30,8 @@ func view(c *tmux.Client, target string) (sessionView, error) {
 type Boss struct {
 	Name string
 	Box  Box
+	// socket is its tmux server's, for its pending notes
+	socket string
 }
 
 // boss is the boss in v, ok=false when v isn't one or its inbox is off.
@@ -37,14 +39,17 @@ func (v sessionView) boss() (Boss, bool, error) {
 	if v.Herd == "" || v.Off == "off" {
 		return Boss{}, false, nil
 	}
-	sessionKey := v.ID + "-" + v.Created
-	if v.Name == Manager && v.Socket != "" && v.ID != "" && v.Created != "" {
+	sessionKey := ""
+	if v.ID != "" && v.Created != "" {
+		sessionKey = v.ID + "-" + v.Created
+	}
+	if v.Name == Manager && v.Socket != "" && sessionKey != "" {
 		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
 			return Boss{}, false, err
 		}
 	}
 	box, err := Open(v.Socket, sessionKey)
-	return Boss{Name: v.Name, Box: box}, err == nil, err
+	return Boss{Name: v.Name, Box: box, socket: v.Socket}, err == nil, err
 }
 
 // workerView is a worker pane as BossOf reads it.
@@ -144,11 +149,38 @@ func Deliver(c *tmux.Client, clk control.Clock, b Boss) error {
 	return errors.Join(err, lookup, werr)
 }
 
+// sameSession reports whether pane still belongs to the exact tmux session instance owning b.Box.
+// A non-session box (b.Box.session == "") is unconstrained.
+func sameSession(c *tmux.Client, pane string, b Boss) (bool, error) {
+	if b.Box.session == "" {
+		return true, nil
+	}
+	v, err := view(c, pane)
+	if err != nil {
+		if strings.Contains(err.Error(), "can't find pane") || strings.Contains(err.Error(), "can't find session") {
+			return false, nil
+		}
+		return false, err
+	}
+	if v.ID == "" || v.Created == "" || v.ID+"-"+v.Created != b.Box.session {
+		return false, nil
+	}
+	if b.socket != "" && v.Socket != "" && v.Socket != b.socket {
+		return false, nil
+	}
+	return true, nil
+}
+
 // deliver is Deliver without withdrawStale; collecting reports a resting coordinator whose notes wait for more
 // (collectWindow), or are all quiet; lookup is a failed WithdrawTicked of a batch that goes again, no failed delivery.
 func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup, err error) {
 	a, err := control.Resolve(c, b.Name)
 	if err != nil {
+		return false, nil, err
+	}
+	// Bind delivery to the exact session instance that owns b.Box: if the boss was replaced, let the
+	// replacement's pull deliver its single copy from pending instead of flushing the old session's box.
+	if same, err := sameSession(c, a.Pane, b); !same || err != nil {
 		return false, nil, err
 	}
 	if held, err := resumeAhead(c, a.Pane, clk.Now()); held || err != nil {
@@ -182,12 +214,30 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if resting(st.Trusted(), st.WaitingFor) {
 		rest = time.Unix(unix(st.Since), 0)
 	}
+	// Before what came since
+	unheld, err := b.Box.unhold()
+	if err != nil {
+		return false, nil, err
+	}
+	late, err := b.Box.expireHeld(clk.Now(), rest)
+	if err != nil {
+		return false, nil, err
+	}
+	unheld = unheld || late
+	pasted, err := b.Box.pasting()
+	if err != nil {
+		return false, nil, err
+	}
 	var expired bool
 	var lost string
-	if a.Label == "Codex" {
+	switch {
+	case pasted:
+		expired, err = b.Box.Expire(clk.Now(), rest)
+		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
+	case a.Label == "Codex":
 		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
-	} else {
+	default:
 		expired, err = b.Box.Expire(clk.Now(), rest)
 		lost = fmt.Sprintf("the batch sent over Claude's messaging socket went unshown %s into a rest", flightTimeout)
 	}
@@ -199,7 +249,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		return false, nil, err
 	}
 	var expiredErr error
-	if expired || resend {
+	if expired || resend || unheld {
 		// Its notes go again: what the user was on may have ticked since
 		lookup = b.withdrawStale(c, clk.Now())
 	}
@@ -244,6 +294,8 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 			ClearBossActiveHandoff(c, a.Pane)
 		}
 		err = errors.Join(err, b.Box.Restore(bt))
+	} else if bt.id != "" {
+		err = b.Box.got(bt.id)
 	}
 	return false, lookup, errors.Join(sendErr, err)
 }

@@ -1271,11 +1271,15 @@ func TestAnswerOfflineManagerQueuesNoteAndApproval(t *testing.T) {
 	}
 
 	drain := func() (notes []inbox.Note, err error) {
-		err = inbox.DrainPending(sock, sidebar.Manager, func(ns []inbox.Note) error {
-			notes = ns
-			return nil
-		})
-		return notes, err
+		files, err := filepath.Glob(filepath.Join(dir, "inbox", "pending-*.json"))
+		if err != nil || len(files) == 0 {
+			return nil, err
+		}
+		data, err := os.ReadFile(files[0])
+		if err != nil {
+			return nil, err
+		}
+		return notes, errors.Join(json.Unmarshal(data, &notes), os.Remove(files[0]))
 	}
 	notes, err := drain()
 	if err != nil {

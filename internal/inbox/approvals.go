@@ -213,23 +213,6 @@ func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 	}
 	return all[i], true, nil
 }
-
-// pendingPath is the file of the notes waiting for closed boss's next start on the tmux server at socket.
-func pendingPath(socket, boss string) (string, error) {
-	dir, err := config.StateDir()
-	if err != nil {
-		return "", err
-	}
-	// Both keyed as their own: two names or sockets that read alike in a file name stay two
-	return filepath.Join(dir, "inbox", "pending-"+todo.SessionKey(boss)+"-"+config.ServerKey(socket)+".json"), nil
-}
-
-// AddPendingNote queues n for boss, closed, to get at its next start.
-func AddPendingNote(socket, boss string, n Note) error {
-	_, err := addPendingNotes(socket, boss, []Note{n}, false, "")
-	return err
-}
-
 func stripPendingMark(key string) string {
 	base, _, _ := strings.Cut(key, pendingMark)
 	return base
@@ -246,6 +229,9 @@ func addPendingNotes(socket, boss string, notes []Note, prepend bool, skipSessio
 	if err != nil {
 		return nil, err
 	}
+	if err := adoptLegacyPending(filepath.Dir(p), socket, boss, ""); err != nil {
+		return nil, err
+	}
 	lock, err := lockPath(p)
 	if err != nil {
 		return nil, err
@@ -258,22 +244,40 @@ func addPendingNotes(socket, boss string, notes []Note, prepend bool, skipSessio
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
 	tagged := make([]Note, 0, len(notes))
 	ids := make([]string, 0, len(notes))
+	updated := false
 	for i, n := range notes {
 		if n.DeliveryID != "" && slices.ContainsFunc(all, func(q Note) bool { return q.DeliveryID == n.DeliveryID }) {
 			continue
 		}
-		n.Key = stripPendingMark(n.Key)
+		tid := stamp + "-" + strconv.Itoa(i)
+		if sure(n) {
+			if idx := slices.IndexFunc(all, func(q Note) bool { return q.Key == n.Key }); idx >= 0 {
+				all[idx].Box = ""
+				all[idx].Socket = socket
+				all[idx].Boss = boss
+				all[idx].TransferID = tid
+				all[idx].SkipSession = skipSession
+				ids = append(ids, tid)
+				updated = true
+				continue
+			}
+		} else {
+			n.Key = stripPendingMark(n.Key)
+		}
 		// Unique per note even within the same nanosecond, separate from semantic Key.
-		n.TransferID = stamp + "-" + strconv.Itoa(i)
+		n.TransferID = tid
 		n.SkipSession = skipSession
+		n.Box = ""
+		n.Socket = socket
+		n.Boss = boss
 		tagged = append(tagged, n)
 		ids = append(ids, n.TransferID)
 	}
-	if len(tagged) == 0 {
+	if len(tagged) == 0 && !updated {
 		return nil, nil
 	}
 	var next []Note
-	if prepend {
+	if prepend && len(tagged) > 0 {
 		// Insert after any notes already carried for the same closing session, ahead of closed-time notes.
 		at := 0
 		if skipSession != "" {
@@ -300,12 +304,20 @@ func removePendingTransfers(socket, boss string, ids []string) ([]Note, error) {
 		return nil, nil
 	}
 	var removed []Note
-	err := changePending(socket, boss, func(all []Note) ([]Note, error) {
+	err := changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
 		var kept []Note
 		for _, n := range all {
 			if n.TransferID != "" && slices.Contains(ids, n.TransferID) {
+				if sure(n) {
+					n.TransferID = ""
+					n.SkipSession = ""
+					kept = append(kept, n)
+				}
 				n.TransferID = ""
 				n.SkipSession = ""
+				n.Box = ""
+				n.Socket = ""
+				n.Boss = ""
 				removed = append(removed, n)
 			} else {
 				kept = append(kept, n)
@@ -612,6 +624,9 @@ func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if err := adoptLegacyPending(filepath.Dir(p), socket, boss, ""); err != nil {
+		return false, err
+	}
 	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
@@ -671,36 +686,6 @@ func readDeliveries(path string) ([]deliveryRecord, error) {
 	return all, nil
 }
 
-// pendingMark comes before the time in a pending note's key; an older dev's has none.
-const pendingMark = "\x00pending "
-
-func readPending(path string) ([]Note, error) {
-	all := []Note{}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) || err == nil && len(data) == 0 {
-		return all, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	if err := json.Unmarshal(data, &all); err != nil {
-		return nil, fmt.Errorf("pending notes %s: %w", path, err)
-	}
-	return all, nil
-}
-
-// WithdrawPending drops the newest answer to item id, text, still waiting for closed boss's next start, if any.
-func WithdrawPending(socket, boss string, id int, text string) error {
-	return changePending(socket, boss, func(all []Note) ([]Note, error) {
-		for i, n := range slices.Backward(all) {
-			if n.Kind == Answered && strings.HasPrefix(n.Text, answerPrefix(id, text)) {
-				return slices.Delete(all, i, i+1), nil
-			}
-		}
-		return all, nil
-	})
-}
-
 // DrainPending passes the notes queued for boss while it was closed (AddPendingNote) to deliver, under their lock, and
 // removes them only when that succeeds.
 func DrainPending(socket, boss string, deliver func([]Note) error) error {
@@ -710,17 +695,16 @@ func DrainPending(socket, boss string, deliver func([]Note) error) error {
 // drainPendingFor drains notes eligible for session (skipping notes reserved for a replacement via SkipSession == session)
 // and leaves any held notes intact in the pending file. Any drained notes carrying a DeliveryID are promoted to
 // "delivered" in the boss-wide deliveries ledger BEFORE the pending file is removed (under strict lock order:
-// deliveries -> pending -> box), so a failed promotion keeps the pending file intact for the next drain and a
+// deliveries -> legacy -> pending -> box), so a failed promotion keeps the pending file intact for the next drain and a
 // completed drain can never be requeued if the boss later exits.
 func drainPendingFor(socket, boss, session string, deliver func([]Note) error) error {
 	pp, err := pendingPath(socket, boss)
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(pp); errors.Is(err, fs.ErrNotExist) {
+	lp := legacyPendingIn(filepath.Dir(pp), socket, boss)
+	if !havePending(pp) && !havePending(lp) {
 		return nil
-	} else if err != nil {
-		return err
 	}
 	dp, err := deliveriesPath(socket, boss)
 	if err != nil {
@@ -731,15 +715,22 @@ func drainPendingFor(socket, boss, session string, deliver func([]Note) error) e
 		return err
 	}
 	defer func() { _ = dLock.Close() }()
-	return changePending(socket, boss, func(all []Note) ([]Note, error) {
+	if err := adoptLegacyPending(filepath.Dir(pp), socket, boss, ""); err != nil {
+		return err
+	}
+	stateDir := filepath.Dir(filepath.Dir(pp))
+	return changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
 		if len(all) == 0 {
 			return nil, nil
 		}
+		now := time.Now()
 		var eligible, held []Note
 		var deliveredIDs []string
 		for _, n := range all {
 			if session != "" && n.SkipSession == session {
 				held = append(held, n)
+			} else if pendingAnswerWithdrawn(stateDir, socket, boss, n, now) {
+				continue
 			} else {
 				eligible = append(eligible, n)
 				if n.DeliveryID != "" {
@@ -766,8 +757,8 @@ func drainPendingFor(socket, boss, session string, deliver func([]Note) error) e
 	})
 }
 
-// changePending writes what f leaves of the notes pending for boss, under their lock; none left removes the file.
-func changePending(socket, boss string, f func([]Note) ([]Note, error)) error {
+// changePendingNotes writes what f leaves of the notes pending for boss, under their lock; none left removes the file.
+func changePendingNotes(socket, boss string, f func([]Note) ([]Note, error)) error {
 	p, err := pendingPath(socket, boss)
 	if err != nil {
 		return err
@@ -791,7 +782,7 @@ func changePending(socket, boss string, f func([]Note) ([]Note, error)) error {
 		return err
 	}
 	switch {
-	case len(left) > 0 && len(left) == had:
+	case len(left) > 0 && len(left) == had && slices.Equal(all, left):
 		return nil
 	case len(left) > 0:
 		return writeJSON(p, left)

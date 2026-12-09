@@ -89,16 +89,27 @@ func answerStore(c *tmux.Client, name string) (answered, error) {
 }
 
 // send sends the boss note on its answered item. A closed one gets it at its next start, and the item is open again when
-// the note can't be kept for that.
+// the note can't be kept for that. The exact answered revision is re-verified under the pending lock so a concurrent
+// reopen or overrule that already finished cannot be followed by an obsolete answer.
 func (a answered) send(c *tmux.Client, note inbox.Note) (inbox.Fate, error) {
+	if note.Kind == inbox.Answered && note.AnswerRev == "" {
+		note.AnswerRev = inbox.AnswerRev(a.item)
+	}
+	check := func() (bool, error) { return a.store.AnswerCurrent(a.item, time.Now()) }
 	if a.pane != "" {
-		fate, err := a.boss.Place(c, control.RealClock, note)
+		fate, err := a.boss.PlaceIf(c, control.RealClock, note, check)
+		if errors.Is(err, inbox.ErrSuperseded) {
+			return inbox.Fate{}, fmt.Errorf("#%d not sent to %s: %w", a.item.ID, a.name, err)
+		}
 		if !fate.Queued {
 			err = fmt.Errorf("#%d answered %q and ticked, not sent to %s (tell it yourself): %w", a.item.ID, a.item.Answer, a.name, err)
 		}
 		return fate, err
 	}
-	if err := inbox.AddPendingNote(a.socket, a.name, note); err != nil {
+	if err := inbox.AddPendingNoteIf(a.socket, a.name, note, check); err != nil {
+		if errors.Is(err, inbox.ErrSuperseded) {
+			return inbox.Fate{}, fmt.Errorf("#%d not kept for %s: %w", a.item.ID, a.name, err)
+		}
 		return inbox.Fate{}, a.takeBack(fmt.Errorf("not kept for %s's next start: %w", a.name, err))
 	}
 	// One started meanwhile gets it from its own hooks or previews
@@ -260,8 +271,13 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 	if it.Decided != nil && it.Decided.Rule != nil {
 		ruleID = it.Decided.Rule.ID
 	}
-	fate, err := b.Place(c, control.RealClock, inbox.AnswerSettledByRule(it.ID, it.Text, it.Answer, ruleID))
+	check := func() (bool, error) { return s.AnswerCurrent(it, time.Now()) }
+	note := inbox.AnswerSettledByRule(it.ID, it.Text, it.Answer, ruleID)
+	note.AnswerRev = inbox.AnswerRev(it)
+	fate, err := b.PlaceIf(c, control.RealClock, note, check)
 	switch {
+	case errors.Is(err, inbox.ErrSuperseded):
+		return fmt.Errorf("#%d settlement not sent to %s: %w", id, name, err)
 	case !fate.Queued:
 		return fmt.Errorf("#%d settled with %q and ticked, not sent to %s (tell it yourself): %w", id, it.Answer, name, err)
 	case err != nil:

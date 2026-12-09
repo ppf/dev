@@ -109,6 +109,13 @@ type Note struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
 	Item string `json:"item,omitempty"`
+	// Box is the inbox file a pending note went to (Boss.keep); in the pending file only.
+	Box string `json:"box,omitempty"`
+	// Socket and Boss record the exact tmux server and boss owning a pending note; in the pending file only.
+	Socket string `json:"socket,omitempty"`
+	Boss   string `json:"boss,omitempty"`
+	// Gone marks a note in flight taken back since (state.drop): it doesn't go again.
+	Gone bool `json:"gone,omitempty"`
 	// HandoffID carries the no-card handoff ID ("H<n>") through queued inbox delivery to the boss's active turn.
 	HandoffID string `json:"handoff_id,omitempty"`
 	// TransferID uniquely identifies a note placed in or carried through the pending queue
@@ -116,6 +123,9 @@ type Note struct {
 	TransferID string `json:"transfer_id,omitempty"`
 	// DeliveryID deduplicates idempotent retries (e.g. chat-answer delivery) across concurrent calls.
 	DeliveryID string `json:"delivery_id,omitempty"`
+	// AnswerRev identifies the exact todo.Item answer revision for an Answered note, so delayed reopens only
+	// withdraw the exact revision they reopened and pull/delivery can drop obsolete answers.
+	AnswerRev string `json:"answer_rev,omitempty"`
 	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
 	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
 	SkipSession string `json:"skip_session,omitempty"`
@@ -538,6 +548,7 @@ type Batch struct {
 	Dropped   int
 	DroppedIn string // "" when an older dev dropped them, keeping none
 	lost      bool   // taken with PasteNext set: a Restore sets it again
+	id        string // of a batch with a pending note, kept in Held or InFlight until the coordinator got it
 }
 
 // String is the batch as the coordinator gets it; "" for none.
@@ -599,6 +610,8 @@ type state struct {
 	DroppedIn string             `json:"dropped_in,omitempty"` // the file with them (keepDropped)
 	LastPaste int64              `json:"last_paste,omitempty"`
 	InFlight  *flight            `json:"in_flight,omitempty"`
+	// Held is the batch with a pending note a hook took, until dev printed it (HookPrinted)
+	Held *flight `json:"held,omitempty"`
 	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
 	// next batch is pasted
 	PasteNext bool `json:"paste_next,omitempty"`
@@ -618,7 +631,7 @@ type state struct {
 	// or may get late from a batch given up on
 	Seq  int      `json:"seq,omitempty"`
 	Seen []string `json:"seen,omitempty"`
-	// Drained is the keys of the pending notes the latest drain took (drainPending)
+	// Drained is the keys of the pending notes put here that still were in their file at the latest one (Boss.keep)
 	Drained   []string `json:"drained,omitempty"`
 	BotQueued int      `json:"bot_queued,omitempty"`
 	// Relayed is the ids of the user's answers through OpenBot it got (DeliverRelays)
@@ -699,7 +712,7 @@ func (p Prompt) Ask(i int) Prompt {
 		Question: q.Question, Answer: q.Answer, Typed: q.Typed, Spent: q.Spent}
 }
 
-// flight is a batch sent over Claude's messaging socket, or queued to Codex, at At (unix seconds).
+// flight is a batch sent over Claude's messaging socket, queued to Codex, pasted or held by a hook, at At (unix seconds).
 type flight struct {
 	Notes     []Note `json:"notes"`
 	Dropped   int    `json:"dropped,omitempty"`
@@ -711,6 +724,8 @@ type flight struct {
 	Text   string `json:"text,omitempty"`
 	Sends  int    `json:"sends,omitempty"`
 	Resend bool   `json:"resend,omitempty"`
+	// PID is the process of the hook that holds it (state.Held)
+	PID int `json:"pid,omitempty"`
 }
 
 func (f *flight) batch() Batch {
@@ -756,6 +771,9 @@ func Open(socket, session string) (Box, error) {
 // Session returns the tmux session key (<id>-<created>) owning b, or "" for non-session boxes.
 func (b Box) Session() string { return b.session }
 
+// Base returns the basename of b's inbox file on disk.
+func (b Box) Base() string { return filepath.Base(b.path) }
+
 // HasDelivery reports whether deliveryID was already accepted into b (recorded in Delivered, Notes, or InFlight).
 func (b Box) HasDelivery(deliveryID string) (bool, error) {
 	if strings.TrimSpace(deliveryID) == "" {
@@ -772,6 +790,9 @@ func (b Box) HasDelivery(deliveryID string) (bool, error) {
 		return true, nil
 	}
 	if s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
+		return true, nil
+	}
+	if s.Held != nil && slices.ContainsFunc(s.Held.Notes, func(q Note) bool { return q.DeliveryID == deliveryID }) {
 		return true, nil
 	}
 	return false, nil
@@ -984,14 +1005,21 @@ func (s *state) add(n Note, now time.Time) bool {
 		return true
 	}
 	s.Notes = append(s.Notes, n)
-	// The oldest go first, answers (also to a boss below), starts, ticks (by itself, or the user's) and decisions handed over never: an answered or ticked item is off the
+	// The oldest go first, pending notes (kept until received), answers (also to a boss below), starts, ticks (by itself, or the user's) and decisions handed over never: an answered or ticked item is off the
 	// list, a started one waits on its note, a handed decision has no one else asking. The user's doing goes last of the
 	// rest: the boss's list still says the user is on it (a closed boss's, once reopened)
-	for over := len(s.Notes) - maxNotes; over > 0; over-- {
+	over := -maxNotes
+	for _, n := range s.Notes {
+		// Pending ones don't count: never dropped, they would push out the rest
+		if !sure(n) {
+			over++
+		}
+	}
+	for ; over > 0; over-- {
 		i := slices.IndexFunc(s.Notes, func(n Note) bool {
-			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == "" && !botNote(n)
+			return n.Kind != Answered && n.Kind != AskAnswered && n.Kind != Start && n.Kind != UserOn && n.Kind != User && n.Key != tickKey && n.Of == "" && !botNote(n) && !sure(n)
 		})
-		if q := slices.IndexFunc(s.Notes, func(n Note) bool { return n.quiet() && !botNote(n) }); q >= 0 {
+		if q := slices.IndexFunc(s.Notes, func(n Note) bool { return n.quiet() && !botNote(n) && !sure(n) }); q >= 0 {
 			// Quiet ones go first: they wait for a turn, and would push out what wakes it
 			i = q
 		}
@@ -1007,11 +1035,11 @@ func (s *state) add(n Note, now time.Time) bool {
 	return true
 }
 
-// Take removes and returns the pending batch.
+// Take removes and returns the pending batch, for a hook: one with a pending note stays in Held until HookPrinted.
 func (b Box) Take() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		bt = s.take()
+		bt = s.hold(time.Now())
 		return nil
 	})
 	return bt, err
@@ -1030,16 +1058,37 @@ func (b Box) takeUndelivered() (notes []Note, inFlight *flight, err error) {
 		return nil, nil, err
 	}
 	hasFlight := s.InFlight != nil && len(s.InFlight.Notes) > 0
-	if len(s.Notes) == 0 && !hasFlight {
+	hasHeld := s.Held != nil && len(s.Held.Notes) > 0
+	if len(s.Notes) == 0 && !hasFlight && !hasHeld {
 		return nil, nil, nil
 	}
 	notes = slices.Clone(s.Notes)
+	if hasHeld {
+		notes = append(slices.Clone(s.Held.Notes), notes...)
+	}
 	if hasFlight {
 		f := *s.InFlight
 		f.Notes = slices.Clone(f.Notes)
 		inFlight = &f
 	}
-	s.Notes, s.InFlight, s.Dropped, s.DroppedIn, s.PasteNext = nil, nil, 0, "", false
+	takenKeys := map[string]bool{}
+	for _, n := range notes {
+		takenKeys[n.Key] = true
+		if n.TransferID != "" {
+			takenKeys[n.TransferID] = true
+		}
+	}
+	if inFlight != nil {
+		for _, n := range inFlight.Notes {
+			takenKeys[n.Key] = true
+			if n.TransferID != "" {
+				takenKeys[n.TransferID] = true
+			}
+		}
+	}
+	// Remove taken notes from Drained so sure-delivery doesn't misread this cleared box as having received them.
+	s.Drained = slices.DeleteFunc(s.Drained, func(k string) bool { return takenKeys[k] })
+	s.Notes, s.InFlight, s.Held, s.Dropped, s.DroppedIn, s.PasteNext = nil, nil, nil, 0, "", false
 	if s.BotQueued != 0 || s.holdsNote(isRelay) {
 		return notes, inFlight, writeDurableJSON(b.path, s)
 	}
@@ -1079,7 +1128,7 @@ func (b Box) TakeAwake() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
 		if s.awake() {
-			bt = s.take()
+			bt = s.hold(time.Now())
 		}
 		return nil
 	})
@@ -1132,24 +1181,39 @@ func (s *state) due(now time.Time, hold bool) bool {
 const pasteGap = 10 * time.Second
 
 // TakeForPaste is Take, but at most once per pasteGap and only when due (Due with hold); it records now as the last
-// paste. Put the batch back with Restore if the paste fails.
+// paste. Put the batch back with Restore if the paste fails. One with a pending note is in flight until got, and waits
+// while another is.
 func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+			return nil
+		}
+		pending := slices.ContainsFunc(s.Notes, sure)
+		if pending && s.InFlight != nil {
 			return nil
 		}
 		bt = s.take()
 		s.LastPaste = now.Unix()
+		if pending {
+			bt.id = batchID("p")
+			s.InFlight = bt.flight(now)
+		}
 		return nil
 	})
 	return bt, err
 }
 
-// Restore puts an undelivered batch back in front of the notes queued since.
+// Restore puts an undelivered batch back in front of the notes queued since; not one the coordinator showed meanwhile.
 func (b Box) Restore(bt Batch) error {
 	return b.update(func(s *state) error {
-		s.restore(bt)
+		if bt.id == "" {
+			s.restore(bt)
+		} else if f := s.release(bt.id); f != nil {
+			back := f.batch()
+			back.lost = bt.lost
+			s.restore(back)
+		}
 		s.LastPaste = 0
 		return nil
 	})
@@ -1158,7 +1222,7 @@ func (b Box) Restore(bt Batch) error {
 func (s *state) restore(bt Batch) {
 	// A doing note queued since is newer than the one restored
 	back := slices.DeleteFunc(slices.Clone(bt.Notes), func(n Note) bool {
-		return n.Kind == UserOn && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Kind == UserOn && q.Key == n.Key })
+		return n.Gone || n.Kind == UserOn && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Kind == UserOn && q.Key == n.Key })
 	})
 	s.Notes = append(back, s.Notes...)
 	s.Dropped += bt.Dropped
@@ -1176,7 +1240,7 @@ const flightTimeout = 5 * time.Minute
 // a lost batch (PasteNext).
 func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || !s.due(now, hold) {
+		if s.InFlight != nil || s.Held != nil || !s.due(now, hold) {
 			return nil
 		}
 		if s.PasteNext {
@@ -1525,7 +1589,8 @@ func (b Box) Unanswered(worker string) (bool, error) {
 }
 
 // Pending reports whether notes other than quiet ones wait, or a sent batch waits to be shown.
-// Quiet ones hold no clear or close (bossclear): a clear keeps them for the next turn, a close drops them.
+// Quiet ones hold no clear or close (bossclear): a clear keeps them for the next turn, a close drops them but messages,
+// which its next session gets (Boss.keep).
 func (b Box) Pending() (bool, error) {
 	lock, err := b.lock()
 	if err != nil {
@@ -1533,11 +1598,11 @@ func (b Box) Pending() (bool, error) {
 	}
 	defer func() { _ = lock.Close() }()
 	s, err := b.read()
-	return s.awake() || s.InFlight != nil, err
+	return s.awake() || s.InFlight != nil || s.Held != nil, err
 }
 
-// Sent reports a batch sent to the coordinator, not shown yet.
+// Sent reports a batch on its way to the coordinator, not shown or printed yet.
 func (b Box) Sent() (bool, error) {
 	s, err := b.locked()
-	return s.InFlight != nil, err
+	return s.InFlight != nil || s.Held != nil, err
 }

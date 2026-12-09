@@ -49,6 +49,8 @@ func answerPageWith(c *tmux.Client, boss string, id int, question, answer, reaso
 	addHandOnApproval(a.item, &note)
 	fate, err := a.send(c, note)
 	switch {
+	case !fate.Queued && errors.Is(err, inbox.ErrSuperseded):
+		return refused(err)
 	case !fate.Queued:
 		log.Printf("dev serve: %v", err)
 		return serve.Refused{Code: http.StatusInternalServerError, Err: err}
@@ -147,7 +149,7 @@ func pageReopenWith(c *tmux.Client, stderr io.Writer, boss string, id int, text 
 	if err := clearTold(c, boss); err != nil {
 		return err
 	}
-	_, err := reopenItem(boss, id, text, todo.ViaPage, device, stderr)
+	_, err := reopenItemWith(c, boss, id, text, todo.ViaPage, device, stderr)
 	if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(c, boss) {
 		log.Printf("dev serve: %v", err)
 		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
@@ -188,7 +190,7 @@ func refused(err error) error {
 	if errors.Is(err, todo.ErrHandOnScope) {
 		return serve.Refused{Code: http.StatusForbidden, Err: err}
 	}
-	if errors.As(err, new(todo.Refused)) {
+	if errors.As(err, new(todo.Refused)) || errors.Is(err, inbox.ErrSuperseded) {
 		return serve.Refused{Code: http.StatusConflict, Err: err}
 	}
 	return err

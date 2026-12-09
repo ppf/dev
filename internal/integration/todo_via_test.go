@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/inbox"
 )
 
 // The manager relays the user's answer with --via manager: only from its coordinator pane, only from their pick in its
@@ -21,6 +21,7 @@ import (
 func TestTodoAnswerViaManager(t *testing.T) {
 	tmp := t.TempDir()
 	state := filepath.Join(tmp, "state")
+	t.Setenv("XDG_STATE_HOME", state)
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+state)
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
@@ -197,7 +198,10 @@ func TestTodoAnswerViaManager(t *testing.T) {
 	time.Sleep(1100 * time.Millisecond)
 	ask("boss-a #4: Release?", `,"answers":{"boss-a #4: Release?":"Now"}`)
 	s.T("kill-session", "-t", "=boss-a")
-	pending := filepath.Join(state, "dev", "inbox", "pending-boss-a-"+config.ServerKey(s.T("display", "-p", "#{socket_path}"))+".json")
+	pending, err := inbox.PendingPath(s.T("display", "-p", "#{socket_path}"), "boss-a")
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeFile(t, pending, "{")
 	if _, stderr, err := answer("4", "Now", "Release?"); err == nil || !strings.Contains(stderr, "#4 not answered, it is open again, its card waits for the user: ") {
 		t.Errorf("❌ an answer that can't be kept: %v %q", err, stderr)

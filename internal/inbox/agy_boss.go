@@ -156,7 +156,7 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 	if sb, okSelf, serr := Self(c, pane); serr != nil {
 		errs = append(errs, serr)
 	} else if okSelf {
-		werr := sb.withdrawStale(c, time.Now())
+		werr := sb.backAndCheck(c, time.Now())
 		if werr != nil {
 			errs = append(errs, werr)
 		}
@@ -215,7 +215,7 @@ func agyBossStop(c *tmux.Client, pane string, e agyBossEvent) (string, bool, err
 	if !ok || err != nil {
 		return "", false, err
 	}
-	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
+	werr := errors.Join(drainPending(c, pane), b.backAndCheck(c, time.Now()))
 	if _, _, held, cerr := clearing(c, pane); held || cerr != nil {
 		return "", false, errors.Join(werr, cerr)
 	}

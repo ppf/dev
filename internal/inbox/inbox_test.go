@@ -1295,7 +1295,8 @@ func TestSpillPathQuoted(t *testing.T) {
 	}
 }
 
-// A message dropped by an inbox full of answers stays a message sent, its receipt naming the file that has it.
+// A note dropped by an inbox full of answers stays a note sent, its receipt naming the file that has it; a message isn't
+// dropped.
 func TestPlaceDropped(t *testing.T) {
 	b := Boss{Name: "boss-a", Box: testBox(t)}
 	gone := errors.New("no session")
@@ -1305,19 +1306,21 @@ func TestPlaceDropped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f, err := Msg{ID: "m1", From: "boss-b", To: "boss-a", Text: "hello"}.Deliver(c, control.RealClock, b)
+	if f, err := (Msg{ID: "m1", From: "boss-b", To: "boss-a", Text: "hello"}).Deliver(c, control.RealClock, b); !errors.Is(err, gone) || !f.Queued || f.Dropped != "" || f.Waits == "" {
+		t.Errorf("message: %+v, %v", f, err)
+	}
+	f, err := b.Place(c, control.RealClock, note("w", "hello"))
 	if !errors.Is(err, gone) || !f.Queued || f.Waits != "" || f.Dropped != b.Box.droppedPath() {
-		t.Errorf("Deliver = %+v, %v", f, err)
+		t.Errorf("Place = %+v, %v", f, err)
 	}
 	if got := f.Receipt("sent to boss-a", "boss-a"); !strings.HasPrefix(got, "not in boss-a's inbox, which is full: kept in "+f.Dropped) {
 		t.Errorf("receipt %q", got)
 	}
-	data, err := os.ReadFile(f.Dropped)
-	if err != nil || !strings.HasSuffix(string(data), " message m1 from boss-b: hello\n") {
+	if data, err := os.ReadFile(f.Dropped); err != nil || !strings.Contains(string(data), "hello") {
 		t.Errorf("dropped file %q, %v", data, err)
 	}
 	s, err := b.Box.locked()
-	if err != nil || len(s.Notes) != maxNotes {
+	if err != nil || len(s.Notes) != maxNotes+1 {
 		t.Errorf("%d notes, %v", len(s.Notes), err)
 	}
 }

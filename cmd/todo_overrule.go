@@ -84,27 +84,16 @@ func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, questio
 		return it, err
 	}
 	note := inbox.AnswerOverruled(it.ID, it.Text, it.Answer, todo.Split(was.Pick).Label, was.By)
-	queued, err := b.SendOverruled(c, control.RealClock, note, id, question)
+	note.AnswerRev = inbox.AnswerRev(it)
+	check := func() (bool, error) { return s.AnswerCurrent(it, time.Now()) }
+	queued, err := b.SendOverruledIf(c, control.RealClock, note, id, question, check)
 	switch {
+	case errors.Is(err, inbox.ErrSuperseded):
+		return it, fmt.Errorf("#%d overrule not sent to %s: %w", id, name, err)
 	case !queued:
 		return it, notTold{fmt.Errorf("#%d overruled with %q, not sent to %s (tell it yourself): %w", id, it.Answer, name, err)}
 	case err != nil:
 		fmt.Fprintf(stderr, "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", id, name, err)
 	}
 	return it, nil
-}
-
-// withdrawSettled drops a queued settled note of item id, text from boss name's inbox, as the user reopened it; none for
-// a boss not running: its inbox went with its session.
-func withdrawSettled(c *tmux.Client, warn io.Writer, name string, id int, text string) {
-	if !running(c, name) {
-		return
-	}
-	b, err := inbox.Recipient(c, name)
-	if err == nil {
-		err = b.Box.WithdrawSettled(id, text)
-	}
-	if err != nil && !errors.Is(err, inbox.ErrNotBoss) && !errors.Is(err, inbox.ErrInboxOff) {
-		fmt.Fprintf(warn, "⚠ dev todo: a settled note of #%d may still reach %s: %v\n", id, name, err)
-	}
 }

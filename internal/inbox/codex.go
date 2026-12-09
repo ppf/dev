@@ -173,6 +173,9 @@ func splitTab3(s string) (a, b, c string) {
 // left to the paste after a batch was lost (PasteNext).
 func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err error) {
 	err = b.update(func(s *state) error {
+		if s.Held != nil {
+			return nil
+		}
 		if f := s.InFlight; f != nil {
 			if f.Resend {
 				f.Resend, f.Sends, f.At = false, f.Sends+1, now.Unix()
@@ -221,6 +224,7 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 			s.InFlight = nil
 		case g.Sends < maxSends:
 			g.Resend = true
+			s.withdrawFlight(func(n Note) bool { return n.Gone })
 		default:
 			s.abandon(g)
 			s.restore(g.batch())

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -455,6 +456,27 @@ func Recipient(c *tmux.Client, name string) (Boss, error) {
 	return b, err
 }
 
+// BossBox returns the inbox of running boss session name (even if its inbox is off), ok=false when name isn't a
+// running boss session.
+func BossBox(c *tmux.Client, name string) (Box, bool, error) {
+	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(name)); err != nil {
+		if strings.Contains(err.Error(), "can't find session") {
+			return Box{}, false, nil
+		}
+		return Box{}, false, err
+	}
+	v, err := view(c, tmux.SessionTarget(name))
+	if err != nil {
+		return Box{}, false, err
+	}
+	if v.Herd == "" {
+		return Box{}, false, nil
+	}
+	v.Off = ""
+	b, ok, err := v.boss()
+	return b.Box, ok, err
+}
+
 // Deliver is Boss.Place of msg, a fyi or interim answer quietly (Note.Quiet).
 func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) {
 	return b.Place(c, clk, msg.note())
@@ -497,23 +519,77 @@ func (f Fate) Despite(boss string) string {
 	switch {
 	case f.Dropped != "":
 		return f.Receipt("", boss)
+	case f.Waits == keptForNext:
+		return "not in " + boss + "'s inbox yet, " + keptForNext
 	case f.Waits != "":
 		return "queued in " + boss + "'s inbox, delivered when it next rests"
 	}
 	return "given to " + boss
 }
 
-// Place queues n in b's inbox and delivers it.
+// Place queues n in b's inbox and delivers it. An answer or a message is kept for b's next session too, until this one got
+// it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
+	return b.PlaceIf(c, clk, n, nil)
+}
+
+// PlaceIf is Place, verifying check (when non-nil) under the pending file lock before writing n to pending or b's inbox.
+// When check returns false without error, nothing is queued and ErrSuperseded is returned.
+func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (bool, error)) (Fate, error) {
 	now := clk.Now()
+	keep := n.Kind == Answered || n.Kind == Message
+	if keep {
+		n.Key = pendingKey(n.Key)
+	}
 	// As the inbox stores it, to find it there again
 	n.At, n.full = now.Unix(), ""
 	f := Fate{Queued: true}
-	if err := b.Box.update(func(s *state) error {
-		s.add(n, now)
+	after := func(s *state) {
 		if slices.Contains(s.dropped, n) {
 			f.Dropped = b.Box.droppedPath()
 		}
+	}
+	var unread error
+	if keep {
+		if c != nil && b.Name != "" && b.Box.session != "" {
+			if same, serr := sameSession(c, tmux.SessionTarget(b.Name), b); serr == nil && !same {
+				// b refers to a stale/closed session instance: queue only into pending without touching
+				// b.Box or regressing any existing pending notes' session ownership.
+				n.Socket, n.Boss = b.socket, b.Name
+				err := changePendingChecked(b.pendingPath(), check, func(all []Note) []Note {
+					return append(all, n)
+				}, nil)
+				if err != nil {
+					if errors.Is(err, ErrSuperseded) {
+						return Fate{}, err
+					}
+					return Fate{}, err
+				}
+				return Fate{Queued: true, Waits: keptForNext}, nil
+			}
+		}
+		var kept bool
+		var err error
+		kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
+		if err != nil {
+			if errors.Is(err, ErrSuperseded) {
+				return Fate{}, err
+			}
+			// An answer's sender tells the boss itself; a message sent again would come twice
+			return Fate{Queued: kept && n.Kind == Message, Waits: keptForNext}, errors.Join(unread, err)
+		}
+	} else if err := b.Box.update(func(s *state) error {
+		if check != nil {
+			ok, cerr := check()
+			if cerr != nil {
+				return cerr
+			}
+			if !ok {
+				return ErrSuperseded
+			}
+		}
+		s.add(n, now)
+		after(s)
 		return nil
 	}); err != nil {
 		return Fate{}, err
@@ -524,13 +600,13 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
-		case collecting && s.InFlight == nil:
+		case collecting && s.InFlight == nil && s.Held == nil:
 			f.Waits = "goes out within a minute"
 		default:
 			f.Waits = "in its inbox, not read yet"
 		}
 	}
-	return f, errors.Join(err, rerr)
+	return f, errors.Join(unread, err, rerr)
 }
 
 // Send is Place for a caller that only needs to know whether n reached b's inbox.
@@ -623,29 +699,118 @@ func (b Box) WithdrawSettled(id int, text string) error {
 	})
 }
 
-// withdrawSettled drops the newest queued AnswerSettled note of item id, text: an older one with both (numbers restart)
+// WithdrawAnswer drops the newest Answered note (ordinary or settled) of item id, text still waiting in b
+// (queued, held by a hook, or in flight so it doesn't go again): none waiting is no error.
+func (b Box) WithdrawAnswer(id int, text string) error {
+	return b.WithdrawAnswerItem(todo.Item{ID: id, Text: text})
+}
+
+// WithdrawAnswerItem drops the Answered note matching reopened item it's revision (or id, text, and recorded answer
+// for untagged notes) still waiting in b, never removing a newer replacement answer.
+func (b Box) WithdrawAnswerItem(it todo.Item) error {
+	return b.update(func(s *state) error {
+		s.withdrawAnswerMatch(answerMatcher(it))
+		return nil
+	})
+}
+
+// withdrawSettled drops the newest AnswerSettled note of item id, text: an older one with both (numbers restart)
 // is another item's.
 func (s *state) withdrawSettled(id int, text string) {
-	for i := len(s.Notes) - 1; i >= 0; i-- {
-		if q := s.Notes[i]; q.Kind == Answered && strings.HasPrefix(q.Text, settledPrefix(id, text)) {
-			s.Notes = slices.Delete(s.Notes, i, i+1)
+	s.withdrawAnswer(settledPrefix(id, text))
+}
+
+// withdrawAnswer drops the newest Answered note matching prefix still in Notes, Held, or InFlight.
+func (s *state) withdrawAnswer(prefix string) {
+	s.withdrawAnswerMatch(func(n Note) bool { return n.Kind == Answered && strings.HasPrefix(n.Text, prefix) })
+}
+
+// withdrawAnswerMatch drops the newest Answered note matching match still in Notes, Held, or InFlight.
+func (s *state) withdrawAnswerMatch(match func(Note) bool) {
+	if i := newestMatchingAnswer(s.Notes, match); i >= 0 {
+		s.Notes = slices.Delete(s.Notes, i, i+1)
+		return
+	}
+	if s.Held != nil {
+		if i := newestMatchingAnswer(s.Held.Notes, match); i >= 0 {
+			s.Held.Notes = slices.Delete(s.Held.Notes, i, i+1)
 			return
 		}
 	}
+	if s.InFlight != nil {
+		if i := newestMatchingAnswer(s.InFlight.Notes, match); i >= 0 {
+			key := s.InFlight.Notes[i].Key
+			s.InFlight.Notes[i].Gone = true
+			s.withdrawFlight(func(n Note) bool { return n.Key == key && match(n) })
+		}
+	}
+}
+
+// newestAnswer is the index of the last Answered note whose text starts with prefix, -1 for none.
+func newestAnswer(notes []Note, prefix string) int {
+	for i, n := range slices.Backward(notes) {
+		if n.Kind == Answered && strings.HasPrefix(n.Text, prefix) {
+			return i
+		}
+	}
+	return -1
 }
 
 // SendOverruled is Send of n, the user's overrule of item id, text, queued in the same write that withdraws the
 // newest AnswerSettled note of it still queued: the boss never gets the settle without the overrule.
 func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, text string) (queued bool, err error) {
-	if err := b.Box.update(func(s *state) error {
-		s.withdrawSettled(id, text)
-		s.add(n, clk.Now())
-		return nil
-	}); err != nil {
-		return false, err
+	return b.SendOverruledIf(c, clk, n, id, text, nil)
+}
+
+// SendOverruledIf is SendOverruled, verifying check (when non-nil) under the pending file lock before writing.
+func (b Boss) SendOverruledIf(c *tmux.Client, clk control.Clock, n Note, id int, text string, check func() (bool, error)) (queued bool, err error) {
+	n.Key = pendingKey(n.Key)
+	if c != nil && b.Name != "" && b.Box.session != "" {
+		if same, serr := sameSession(c, tmux.SessionTarget(b.Name), b); serr == nil && !same {
+			n.Socket, n.Boss = b.socket, b.Name
+			var gone Note
+			p := b.pendingPath()
+			err := changePendingChecked(p, check, func(all []Note) []Note {
+				if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+					gone = all[i]
+					all = slices.Delete(all, i, i+1)
+				}
+				return append(all, n)
+			}, func() error {
+				if gone.Box == "" || !boxMatchesSocket(gone.Box, b.socket, "") {
+					return nil
+				}
+				return Box{path: filepath.Join(filepath.Dir(p), filepath.Base(gone.Box))}.update(func(s *state) error {
+					s.drop(gone.Key)
+					return nil
+				})
+			})
+			if err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	}
+	var settled string
+	_, unread, err := b.keepChecked(clk.Now(), check, func(all []Note) []Note {
+		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+			settled = all[i].Key
+			all = slices.Delete(all, i, i+1)
+		}
+		return append(all, n)
+	}, func(s *state) {
+		if settled == "" {
+			// An older dev's is in the inbox only
+			s.withdrawSettled(id, text)
+			return
+		}
+		s.drop(settled)
+	}, true)
+	if err != nil {
+		return false, errors.Join(unread, err)
 	}
 	_, err = b.flush(c, clk)
-	return true, err
+	return true, errors.Join(unread, err)
 }
 
 // AnswerPage is Answer given on the web page.
@@ -792,18 +957,25 @@ func (b Box) WithdrawTicked(item func(boss string, id int) (open, doing bool, er
 func (b Box) withdraw(gone func(Note) bool) error {
 	return b.update(func(s *state) error {
 		s.Notes = slices.DeleteFunc(s.Notes, gone)
-		if f := s.InFlight; f != nil && f.Resend && slices.ContainsFunc(f.Notes, gone) {
-			f.Notes = slices.DeleteFunc(f.Notes, gone)
-			if !slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
-				s.abandon(f)
-				s.restore(f.batch())
-				s.InFlight = nil
-			} else {
-				f.Text = codexText(f.batch(), f.ID)
-			}
-		}
+		s.withdrawFlight(gone)
 		return nil
 	})
+}
+
+// withdrawFlight is withdraw's part on the Codex batch about to be queued again.
+func (s *state) withdrawFlight(gone func(Note) bool) {
+	f := s.InFlight
+	if f == nil || !f.Resend || !slices.ContainsFunc(f.Notes, gone) {
+		return
+	}
+	f.Notes = slices.DeleteFunc(f.Notes, gone)
+	if slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
+		f.Text = codexText(f.batch(), f.ID)
+		return
+	}
+	s.abandon(f)
+	s.restore(f.batch())
+	s.InFlight = nil
 }
 
 // askOptions starts an ask's options in its WaitsOnYou note.

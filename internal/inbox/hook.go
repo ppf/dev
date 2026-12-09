@@ -160,7 +160,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 		}
 		return "", false, err
 	}
-	werr := errors.Join(drainPending(c, pane), b.withdrawStale(c, time.Now()))
+	werr := errors.Join(drainPending(c, pane), b.backAndCheck(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
 		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)
@@ -265,9 +265,8 @@ func openList(c *tmux.Client, pane, conversation string) (string, error) {
 	return s.Remind(l, ticked, conversation, now)
 }
 
-// drainPending moves the notes queued for the boss whose coordinator pane is while it was closed, and the answers through
-// OpenBot its list still holds, into its inbox; they
-// stay queued while that is off.
+// drainPending brings the pending notes of the boss whose coordinator pane is, and the answers through OpenBot its list
+// still holds, into its inbox; they stay where they are while that is off.
 func drainPending(c *tmux.Client, pane string) error {
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
 	if err != nil || strings.TrimSpace(role) != "coordinator" {
@@ -287,7 +286,8 @@ func drainPending(c *tmux.Client, pane string) error {
 	if v.Name == Manager && v.ID != "" && v.Created != "" {
 		carryErr = carryPriorManager(v.Socket, sessionKey)
 	}
-	return errors.Join(carryErr, box.drainPending(v.Socket, v.Name, now), Boss{v.Name, box}.recoverRelays(v.Socket, now))
+	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
+	return errors.Join(carryErr, b.pull(now), b.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
@@ -299,7 +299,9 @@ func (b Box) drainPending(socket, boss string, now time.Time) error {
 			had := func(id string) bool {
 				// Queued or in flight: an older dev writing the inbox since left out Drained
 				is := func(n Note) bool { return n.TransferID == id || n.Key == id }
-				return slices.Contains(s.Drained, id) || slices.ContainsFunc(s.Notes, is) || s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is)
+				return slices.Contains(s.Drained, id) || slices.ContainsFunc(s.Notes, is) ||
+					s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, is) ||
+					s.Held != nil && slices.ContainsFunc(s.Held.Notes, is)
 			}
 			var drained []string
 			for _, n := range notes {
@@ -316,7 +318,7 @@ func (b Box) drainPending(socket, boss string, now time.Time) error {
 						continue
 					}
 				}
-				n.SkipSession = ""
+				n.SkipSession, n.Box, n.Socket, n.Boss = "", "", "", ""
 				s.add(n, now)
 			}
 			s.Drained = drained

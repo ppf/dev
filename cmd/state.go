@@ -69,9 +69,7 @@ func newStateCmd() *cobra.Command {
 				var rec bool
 				if input, state, rec = agyState(cmd, c, pane, input, state); !rec {
 					out, _, _ := runAgyHooks(cmd, c, pane, rawInput)
-					if out != "" {
-						fmt.Fprintln(cmd.OutOrStdout(), out)
-					}
+					printHook(cmd, c, pane, out, true)
 					return nil
 				}
 			}
@@ -202,11 +200,9 @@ func newStateCmd() *cobra.Command {
 				}
 			}
 			recErr := agent.Record(c, pane, state, session, hook)
-			if out != "" {
-				// The notes are already out of the inbox: print them even if Record failed. Claude reads a
-				// hook's stdout as JSON, so nothing else may go there
-				fmt.Fprintln(cmd.OutOrStdout(), out)
-			}
+			// The notes are already out of the inbox: print them even if Record failed. Claude and Codex may ignore the
+			// output of a hook that fails with it, so notes dev can give again then do
+			printHook(cmd, c, pane, out, recErr == nil || agy)
 			if recErr != nil && agy {
 				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+recErr.Error())
 				return nil
@@ -236,6 +232,21 @@ func newStateCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&agy, "agy", false, "agy (Antigravity) hook: a turn starts at PreInvocation (invocationNum 0) and ends at Stop; injects coordinator/worker context on stdout")
 	cmd.MarkFlagsMutuallyExclusive("codex", "agy")
 	return cmd
+}
+
+// printHook prints out, a hook's output, "" for none: its agent reads stdout as JSON, so nothing else may go there. Printed
+// and taken by the agent, its inbox notes are received (inbox.HookPrinted).
+func printHook(cmd *cobra.Command, c *tmux.Client, pane, out string, taken bool) {
+	if out == "" {
+		return
+	}
+	_, err := fmt.Fprintln(cmd.OutOrStdout(), out)
+	if err == nil && taken {
+		err = inbox.HookPrinted(c, pane)
+	}
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+	}
 }
 
 // workerContext is inbox.WorkerContext, its error on stderr.

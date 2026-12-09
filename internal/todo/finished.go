@@ -168,6 +168,51 @@ func (s Store) ReopenAnswer(answered Item, now time.Time, reopened func(Item)) (
 	return s.reopen(answered.ID, answered.Text, &answered, nil, reopened, now)
 }
 
+// AnswerCurrent reports whether answered is still the current ticked answer on s (neither reopened nor overruled since).
+func (s Store) AnswerCurrent(answered Item, now time.Time) (bool, error) {
+	var current bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		if err := s.refuseMoved(f); err != nil {
+			return err
+		}
+		kept, err := s.readDone(false)
+		if err != nil {
+			return err
+		}
+		matches := func(x Item) bool {
+			if !sameItem(x, answered) || x.Answer != answered.Answer {
+				return false
+			}
+			if (x.Decided == nil) != (answered.Decided == nil) {
+				return false
+			}
+			if x.Decided != nil && (x.Decided.By != answered.Decided.By || x.Decided.Pick != answered.Decided.Pick) {
+				return false
+			}
+			return true
+		}
+		if slices.ContainsFunc(f.Items, matches) {
+			current = true
+			return nil
+		}
+		if !slices.ContainsFunc(kept, matches) {
+			return nil
+		}
+		// Guard against StillDone: Reopen/Overrule wrote the newer item into f.Items before saveDone failed.
+		origCreated := cmp.Or(answered.Created, answered.Added)
+		superseded := slices.ContainsFunc(f.Items, func(y Item) bool {
+			return y.Text == answered.Text && y.Added > answered.Added && (y.ID == answered.ID || cmp.Or(y.Created, y.Added) == origCreated)
+		})
+		current = !superseded
+		return nil
+	})
+	return current, err
+}
+
 // Overrule reopens the user's ticked item id, an ask decided for them (Decided), while it reads text, and answers it
 // with pick, one of the options it was picked over (its label, or its number in the ask), in the same write: it stays
 // ticked, by the user, with no Decided. It returns the item as answered and what was decided; via is where (Item.Via).
