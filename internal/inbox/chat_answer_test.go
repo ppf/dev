@@ -219,27 +219,27 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 			name: "vitay #905 option match with wyślij on people card",
 			in: ChatVerifyInput{
 				RawText: "#905 ten tekst, wyślij na skrzynkę ORLEN", TargetBoss: "boss-vitay", CardID: 905,
-				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst, wyślij",
 			},
 			wantRes:   "Ten tekst",
-			wantQuote: "#905 ten tekst, wyślij na skrzynkę ORLEN",
+			wantQuote: "ten tekst, wyślij",
 		},
 		{
-			name: "Should-Fix 1: verifiedQuote excludes unrelated follow-up chat text",
+			name: "Should-Fix 1: verifiedQuote forwards ONLY minimal verified quote (no same-clause or follow-up leak)",
 			in: ChatVerifyInput{
-				RawText: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN. Also check secret-ops invoice budget.", TargetBoss: "boss-vitay", CardID: 905,
-				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
+				RawText: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN, private context here. Also check secret-ops invoice budget.", TargetBoss: "boss-vitay", CardID: 905,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst, wyślij",
 			},
 			wantRes:   "Ten tekst",
-			wantQuote: "vitay #905 ten tekst, wyślij na skrzynkę ORLEN.",
+			wantQuote: "ten tekst, wyślij",
 		},
 		{
-			name: "people card without explicit send/wyślij refused",
+			name: "people card without explicit send/wyślij in verified quote refused",
 			in: ChatVerifyInput{
 				RawText: "#905 ten tekst", TargetBoss: "boss-vitay", CardID: 905,
 				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "ten tekst",
 			},
-			wantError: `explicit "send" or "wyślij"`,
+			wantError: `explicit imperative "send" or "wyślij"`,
 		},
 		{
 			name: "Blocker 3: people card with send only in separate question refused",
@@ -247,7 +247,80 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 				RawText: "#5 This text. Who will send it?", TargetBoss: "boss-vitay", CardID: 5,
 				Options: []string{"This text (Recommended)", "Edit"}, CardType: "people", AnswerArg: "This text", Quoted: "This text",
 			},
-			wantError: `explicit "send" or "wyślij"`,
+			wantError: `explicit imperative "send" or "wyślij"`,
+		},
+		{
+			name: "Review-2: people card with third-party send mention in same clause refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Ten tekst, Bob will send the spreadsheet", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, CardType: "people", AnswerArg: "Ten tekst", Quoted: "Ten tekst, Bob will send",
+			},
+			wantError: `explicit imperative "send" or "wyślij"`,
+		},
+		{
+			name: "Review-2: author-set other card type refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "other", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "cannot be closed from chat",
+		},
+		{
+			name: "Review-2: competing bare card numbers 5 and 6 refused",
+			in: ChatVerifyInput{
+				RawText: "5 and 6 Merge", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "multiple cards",
+		},
+		{
+			name: "Review-2: competing bare open card ID in same clause refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge (see 6)", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+				OtherOpenIDs: []int{6},
+			},
+			wantError: "multiple cards",
+		},
+		{
+			name: "Review-2: option mentioned in context not selected refused",
+			in: ChatVerifyInput{
+				RawText: "#5 discuss Merge with Bob", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "mentioned in context, not selected",
+		},
+		{
+			name: "Review-2: custom answer lacking directive intent refused",
+			in: ChatVerifyInput{
+				RawText: "#5 I saw this earlier", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "I saw this earlier", Quoted: "I saw this earlier",
+			},
+			wantError: "not an answer directive",
+		},
+		{
+			name: "Review-2: observational custom body lacking directive verb refused",
+			in: ChatVerifyInput{
+				RawText: "#5 the build finished at noon", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "the build finished at noon", Quoted: "the build finished at noon",
+			},
+			wantError: "lacks explicit answer/directive intent",
+		},
+		{
+			name: "Review-2: direct negation in separate follow-up clause EN refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Merge. Not Merge.", TargetBoss: "boss-dev", CardID: 5,
+				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
+			},
+			wantError: "negates the option",
+		},
+		{
+			name: "Review-2: direct negation in separate follow-up clause PL refused",
+			in: ChatVerifyInput{
+				RawText: "#5 Ten tekst. Nie Ten tekst.", TargetBoss: "boss-vitay", CardID: 5,
+				Options: optsVitay, CardType: "taste", AnswerArg: "Ten tekst", Quoted: "Ten tekst",
+			},
+			wantError: "negates the option",
 		},
 		{
 			name: "Blocker 3: untyped purchase card refused (requires affirmative --type)",
@@ -268,7 +341,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 				AllBosses: []string{"manager", "boss-dev"},
 			},
 			wantRes:   "Wpisać wyjątek dla linków do zasad managera w samym dev",
-			wantQuote: "195 Wpisać wyjątek dla linków do zasad managera w samym dev",
+			wantQuote: "Wpisać wyjątek dla linków do zasad managera w samym dev",
 		},
 		{
 			name: "Blocker 1: answer in different card's directive refused",
@@ -284,7 +357,7 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 				RawText: "Check #5 later. #6 Merge.", TargetBoss: "boss-dev", CardID: 5,
 				Options: optsMerge, CardType: "work_order", AnswerArg: "Merge", Quoted: "Merge",
 			},
-			wantError: "not in the directive for card #5",
+			wantError: "must start with the card reference",
 		},
 		{
 			name: "Blocker 1: collision project mentioned only in unrelated follow-up refused",
@@ -685,41 +758,50 @@ func TestVerifyChatAnswerGuards(t *testing.T) {
 	}
 }
 
-// Should-Fix 3 & review-424.md Medium: verify strictly O(n) linear performance across all four 32 KB stress patterns
-// (Dr. abbreviations, repeated digits in one token, repeated option phrase, and repeated "jak ").
+// Should-Fix 3 & review-424.md Medium: verify strictly O(n) linear scaling across 8/16/32 KB for all stress patterns.
 func TestVerifyChatAnswerLinearPerf32KB(t *testing.T) {
-	cases := []struct {
-		name      string
-		raw       string
-		wantError bool
+	builders := []struct {
+		name  string
+		build func(kb int) string
 	}{
-		{"32KB Dr. abbreviations", "#5 Merge " + strings.Repeat("Dr. ", 8192) + "Smith", false},
-		{"32KB repeated digits token", "#5 Merge " + strings.Repeat("5", 32768), false},
-		{"32KB repeated option phrase", "#5 " + strings.Repeat("Merge ", 5500), false},
-		{"32KB repeated non-conditional tak jak", "#5 Merge " + strings.Repeat("tak jak w ", 3200), false},
+		{"Dr. abbreviations", func(kb int) string { return "#5 Merge " + strings.Repeat("Dr. ", kb*256) + "Smith" }},
+		{"repeated digits token", func(kb int) string { return "#5 Merge " + strings.Repeat("5", kb*1024) }},
+		{"repeated option phrase", func(kb int) string { return "#5 " + strings.Repeat("Merge ", kb*170) }},
+		{"repeated non-conditional tak jak", func(kb int) string { return "#5 Merge " + strings.Repeat("tak jak w ", kb*100) }},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			start := time.Now()
-			got, _, err := VerifyChatAnswer(ChatVerifyInput{
-				RawText:    tc.raw,
-				TargetBoss: "boss-dev",
-				CardID:     5,
-				Options:    []string{"Merge (Recommended)", "Wait"},
-				CardType:   "work_order",
-				AnswerArg:  "Merge",
-				Quoted:     "Merge",
-			})
-			elapsed := time.Since(start)
-			if tc.wantError {
-				if err == nil {
-					t.Fatalf("expected error, got %q", got)
+	for _, b := range builders {
+		t.Run(b.name, func(t *testing.T) {
+			var dur8, dur32 time.Duration
+			for _, kb := range []int{8, 16, 32} {
+				raw := b.build(kb)
+				start := time.Now()
+				got, _, err := VerifyChatAnswer(ChatVerifyInput{
+					RawText:    raw,
+					TargetBoss: "boss-dev",
+					CardID:     5,
+					Options:    []string{"Merge (Recommended)", "Wait"},
+					CardType:   "work_order",
+					AnswerArg:  "Merge",
+					Quoted:     "Merge",
+				})
+				elapsed := time.Since(start)
+				if err != nil || got != "Merge" {
+					t.Fatalf("%dKB got (%q, %v), want (Merge, nil)", kb, got, err)
 				}
-			} else if err != nil || got != "Merge" {
-				t.Fatalf("got (%q, %v), want (Merge, nil)", got, err)
+				if kb == 8 {
+					dur8 = elapsed
+				}
+				if kb == 32 {
+					dur32 = elapsed
+				}
+				if elapsed > 200*time.Millisecond {
+					t.Fatalf("%s %dKB took %v, want linear time (<200ms)", b.name, kb, elapsed)
+				}
 			}
-			if elapsed > 200*time.Millisecond {
-				t.Fatalf("%s took %v, want linear time (<200ms)", tc.name, elapsed)
+			// Quadratic growth at 4x input size would be ~16x; linear should stay well below 10x (with a floor for timer noise).
+			base := max(dur8, 5*time.Millisecond)
+			if dur32 > base*10 {
+				t.Fatalf("%s scaling looks superlinear: 8KB=%v 32KB=%v", b.name, dur8, dur32)
 			}
 		})
 	}
@@ -753,7 +835,9 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 		t.Fatalf("ClaimChatAnswer after unclaim: %v", err)
 	}
 
-	// Blocker 6: expired uncertain web send is NEVER pruned, and pruned dispatched records leave a durable floor.
+	// Blocker 6 + Review-2 expired provenance regression:
+	// 1. An expired uncertain web send pruned into the floor STILL refuses its old transcript row (never falls through to typed).
+	// 2. A fresh terminal message days later (or in another conversation) is NOT blocked by old claimed or picture web records!
 	sock := "/tmp/test-floor-sock"
 	t0 := time.Unix(1_700_000_000, 0)
 	dev := PageDevice{ID: "phone-1", Label: "Phone", ManagerScope: true}
@@ -763,13 +847,13 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	if err := FinishUserSend(sock, "unc-1", UserSendUncertain, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := BeginUserSendWithDevice(sock, "disp-old", "conv-old", "#9 Old", "page", dev, t0); err != nil {
+	if _, _, err := BeginUserSendWithDevice(sock, "pic-old", "conv-1", "look at /tmp/old.png", "page", dev, t0); err != nil {
 		t.Fatal(err)
 	}
-	if err := FinishUserSend(sock, "disp-old", UserSendDispatched, false); err != nil {
+	if err := FinishUserSend(sock, "pic-old", UserSendDispatched, false); err != nil {
 		t.Fatal(err)
 	}
-	// 8 days later, a new send in conv-2 starts and is rolled back (removed).
+	// 8 days later, a new send in conv-2 starts (pruning >7d records into durable floor) and is rolled back (removed).
 	later := t0.Add(8 * 24 * time.Hour)
 	if _, _, err := BeginUserSendWithDevice(sock, "draft-1", "conv-2", "unsent draft", "page", dev, later); err != nil {
 		t.Fatal(err)
@@ -777,31 +861,45 @@ func TestChatAnswerClaimOneShotAndHandoffs(t *testing.T) {
 	if err := FinishUserSend(sock, "draft-1", "", true); err != nil {
 		t.Fatal(err)
 	}
-	// The uncertain record from 8 days ago MUST still refuse (never fall through to terminal provenance).
+	// Old transcript row from t0 MUST STILL fail closed on the durable floor (never falls through to typed).
 	if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
 		ConversationID: "conv-1", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-unc", MsgAt: t0.Add(2 * time.Second),
-	}); err == nil || !strings.Contains(err.Error(), "uncertain") {
-		t.Fatalf("expired uncertain web send err = %v, want uncertain refusal", err)
-	}
-	// And a pruned dispatched record from another conversation on its own server leaves a durable floor so an old
-	// transcript row in conv-old NEVER falls through to terminal provenance even when user-sends is otherwise empty.
-	sockFloor := "/tmp/test-floor-only-sock"
-	if _, _, err := BeginUserSendWithDevice(sockFloor, "disp-old", "conv-old", "#9 Old", "page", dev, t0); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishUserSend(sockFloor, "disp-old", UserSendDispatched, false); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := BeginUserSendWithDevice(sockFloor, "draft-2", "conv-2", "unsent draft", "page", dev, later); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishUserSend(sockFloor, "draft-2", "", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := ClaimPageUserSend(sockFloor, PageMatchInput{
-		ConversationID: "conv-old", RawText: "#9 Old", CleanedText: "#9 Old", BaseUUID: "u-old", MsgAt: t0.Add(2 * time.Second),
 	}); err == nil || !strings.Contains(err.Error(), "pruned") {
-		t.Fatalf("pruned conv-old record err = %v, want pruned floor refusal", err)
+		t.Fatalf("expired uncertain web send err = %v, want pruned floor refusal", err)
+	}
+	// Fresh genuine terminal text 8 days later in conv-1 (after the floor + skew) PASSES as terminal!
+	if rec, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-fresh-term", MsgAt: later.Add(time.Hour),
+	}); err != nil || rec != nil {
+		t.Fatalf("fresh terminal text after floor got (%+v, %v), want (nil, nil)", rec, err)
+	}
+	// Fresh genuine terminal screenshot 8 days later in conv-1 is NOT blocked by the expired web picture!
+	if hasPic, err := sentPicture(sock, "conv-1"); err != nil || hasPic {
+		t.Fatalf("sentPicture after pruning expired web picture = (%v, %v), want (false, nil)", hasPic, err)
+	}
+	if rec, _, err := ClaimPageUserSend(sock, PageMatchInput{
+		ConversationID: "conv-1", RawText: "terminal shot", CleanedText: "terminal shot", BaseUUID: "u-fresh-pic", MsgAt: later.Add(time.Hour), HasImage: true,
+	}); err != nil || rec != nil {
+		t.Fatalf("fresh terminal image after expired web picture got (%+v, %v), want (nil, nil)", rec, err)
+	}
+	// Unexpired claimed web send in conv-a MUST NOT block identical fresh terminal text in conv-b!
+	sockClaim := "/tmp/test-claim-scope-sock"
+	if _, _, err := BeginUserSendWithDevice(sockClaim, "p-claimed", "conv-a", "#5 Merge", "page", dev, later); err != nil {
+		t.Fatal(err)
+	}
+	if err := FinishUserSend(sockClaim, "p-claimed", UserSendDispatched, false); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _, err := ClaimPageUserSend(sockClaim, PageMatchInput{
+		ConversationID: "conv-a", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-a", MsgAt: later.Add(5 * time.Second),
+	}); err != nil || rec == nil {
+		t.Fatalf("claim in conv-a got (%+v, %v)", rec, err)
+	}
+	// Same text typed fresh in terminal in conv-b passes as terminal (not falsely flagged as replay of conv-a)!
+	if rec, _, err := ClaimPageUserSend(sockClaim, PageMatchInput{
+		ConversationID: "conv-b", RawText: "#5 Merge", CleanedText: "#5 Merge", BaseUUID: "u-b", MsgAt: later.Add(10 * time.Second),
+	}); err != nil || rec != nil {
+		t.Fatalf("fresh terminal text in conv-b got (%+v, %v), want (nil, nil)", rec, err)
 	}
 
 	// Tally and Reserve behavior with ChatAnswer.

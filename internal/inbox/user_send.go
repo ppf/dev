@@ -176,22 +176,15 @@ func BeginUserSendWithDevice(socket, clientMsgID, conversationID, text, via stri
 	kept := make([]UserSendRecord, 0, len(all)+1)
 	var pruned []UserSendRecord
 	for _, r := range all {
-		// Never prune records in the current conversation or any refusal/claimed record that could still be
-		// represented in a transcript (prevents expired web sends from falling through to terminal provenance).
-		keep := r.At >= cutoff ||
-			(conversationID != "" && r.ConversationID == conversationID) ||
-			r.State == UserSendUncertain ||
-			r.Picture ||
-			r.ClaimedUUID != "" ||
-			!r.ManagerScope ||
-			strings.TrimSpace(r.DeviceID) == "" ||
-			r.Via != "page"
-		if keep {
+		if r.At >= cutoff {
 			kept = append(kept, r)
 		} else {
 			pruned = append(pruned, r)
 		}
 	}
+	// Record durable per-conversation floor for every pruned record so expired web sends (including uncertain, picture,
+	// or claimed ones) can never fall through to terminal provenance while fresh terminal text and screenshots are not
+	// blocked by stale records.
 	if len(pruned) > 0 {
 		fp, ferr := userSendsFloorPath(socket)
 		if ferr != nil {
@@ -368,16 +361,20 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		return diff >= -60 && diff <= maxSkew
 	}
 
-	// Pass 0: fail closed on captioned or uncaptioned web images when any web picture send exists in this conversation,
-	// with missing conversation, or within the delivery window.
+	// Pass 0: fail closed on captioned or uncaptioned web images when a web picture send exists within the delivery
+	// window (and not submitted strictly after in.Offset), without blocking later genuine terminal screenshots.
 	if in.HasImage {
 		for _, r := range slices.Backward(all) {
 			if !r.Picture {
 				continue
 			}
-			if in.ConversationID == "" || r.ConversationID == "" || r.ConversationID == in.ConversationID || withinSkew(r) {
-				return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
+			if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
+				continue
 			}
+			if !withinSkew(r) {
+				continue
+			}
+			return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
 		}
 	}
 
@@ -462,12 +459,18 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		return &rec, tok, nil
 	}
 
-	// Pass 3: already-claimed matching records refuse as replay (prefer this specific message when no unclaimed record
-	// matched the digest, while still failing closed on any unaccounted candidate below).
+	// Pass 3: already-claimed matching records refuse as replay within the same conversation and delivery window,
+	// without colliding with fresh terminal input from another conversation or a later turn outside the window.
 	if !looseCandidate {
 		for i := len(all) - 1; i >= 0; i-- {
 			r := all[i]
 			if r.ClaimedUUID == "" || r.ClaimedUUID == in.BaseUUID {
+				continue
+			}
+			if in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
+				continue
+			}
+			if !withinSkew(r) {
 				continue
 			}
 			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
@@ -569,6 +572,83 @@ func UnclaimPageUserSend(socket, clientMsgID, baseUUID, claimToken string) error
 		all[i].ClaimedUUID = ""
 	}
 	return writeJSON(p, all)
+}
+
+// CommitSnapshot captures the manager's prompt counter and recorded web sends at verification time so WithCommitOrder
+// can serialize card closure against concurrent /manager web submissions and terminal UserPromptSubmit hooks.
+type CommitSnapshot struct {
+	Prompts      int
+	UserSendKeys map[string]bool
+}
+
+// SnapshotCommitOrder records the current manager prompt count and web sends for convID.
+func SnapshotCommitOrder(socket, convID string, mgrBox Box) (CommitSnapshot, error) {
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	uLock, err := lockPath(p)
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	all, err := readUserSends(p)
+	_ = uLock.Close()
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	st, err := mgrBox.locked()
+	if err != nil {
+		return CommitSnapshot{}, err
+	}
+	keys := make(map[string]bool, len(all))
+	for _, r := range all {
+		if convID == "" || r.ConversationID == "" || r.ConversationID == convID {
+			keys[r.ClientMsgID] = true
+		}
+	}
+	return CommitSnapshot{Prompts: st.Prompts, UserSendKeys: keys}, nil
+}
+
+// WithCommitOrder holds both the user-sends lock and manager inbox lock (in strict order: user-sends -> manager.Box)
+// across fn (which acquires the todo list lock and commits atomically), serializing card closure against concurrent
+// /manager page submissions and terminal UserPromptSubmit hooks. verifyNoNewerInput re-reads both locked files to
+// confirm no newer user input arrived after snap.
+func WithCommitOrder(socket, convID string, mgrBox Box, snap CommitSnapshot, fn func(verifyNoNewerInput func() error) error) error {
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return err
+	}
+	uLock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = uLock.Close() }()
+	bLock, err := mgrBox.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = bLock.Close() }()
+
+	verifyNoNewerInput := func() error {
+		all, err := readUserSends(p)
+		if err != nil {
+			return err
+		}
+		for _, r := range all {
+			if (convID == "" || r.ConversationID == "" || r.ConversationID == convID) && !snap.UserSendKeys[r.ClientMsgID] {
+				return errors.New("--chat: a newer /manager page message arrived before closing the card: the card stays open")
+			}
+		}
+		st, err := mgrBox.read()
+		if err != nil {
+			return err
+		}
+		if st.Prompts != snap.Prompts {
+			return errors.New("--chat: a newer user prompt arrived before closing the card: the card stays open")
+		}
+		return nil
+	}
+	return fn(verifyNoNewerInput)
 }
 
 // sentPicture reports a web composer send in the conversation that may have become a picture-only message.

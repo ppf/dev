@@ -234,6 +234,74 @@ func (s Handoffs) ReserveChatAnswer(h Handoff) (Handoff, error) {
 	return h, nil
 }
 
+// EnsureChatAnswer idempotently creates or updates the ChatAnswer handoff record for (Boss, Line, MsgUUID), setting
+// Pending = !delivered so concurrent retries never duplicate handoff records.
+func (s Handoffs) EnsureChatAnswer(h Handoff, delivered bool) (Handoff, error) {
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return Handoff{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return Handoff{}, err
+	}
+	h.Kind = ChatAnswer
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].Kind == ChatAnswer && all[i].Boss == h.Boss && all[i].Line == h.Line && all[i].MsgUUID == h.MsgUUID {
+			if delivered {
+				all[i].Pending = false
+			}
+			if h.At > 0 && all[i].At == 0 {
+				all[i].At = h.At
+			}
+			if err := writeJSON(s.path, all); err != nil {
+				return Handoff{}, err
+			}
+			return all[i], nil
+		}
+	}
+	h.Pending = !delivered
+	if err := writeJSON(s.path, append(all, h)); err != nil {
+		return Handoff{}, err
+	}
+	return h, nil
+}
+
+// HasSpentMessage reports whether msgUUID already appears in handoffs as a spent work send (TypedGo, Command) or
+// ChatAnswer — closing pre-upgrade cross-session replay when a resumed conversation enters a recreated manager session.
+// With perBoss=true (--command), a prior Command to a different boss does not block this boss, while TypedGo, ChatAnswer,
+// or a Command to the same boss does.
+func (s Handoffs) HasSpentMessage(msgUUID, boss string, perBoss bool) (bool, error) {
+	msgUUID = strings.TrimSpace(msgUUID)
+	if msgUUID == "" {
+		return false, nil
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return false, err
+	}
+	for _, h := range all {
+		if h.MsgUUID != msgUUID {
+			continue
+		}
+		switch h.Kind {
+		case TypedGo, ChatAnswer:
+			return true, nil
+		case Command:
+			if !perBoss || h.Boss == boss {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // FindPendingChatAnswer locates an undelivered (Pending) chat-answer handoff for the same boss, card line, and message
 // UUID so delivery can be retried after a transient boss inbox write failure.
 func (s Handoffs) FindPendingChatAnswer(boss, line, msgUUID string) (Handoff, bool, error) {

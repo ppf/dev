@@ -710,9 +710,9 @@ manager reply — refused on agy/codex and on peer/plugin/hook/dev/pasted/quoted
 bare "tak"/"yes"/"ok" on non-yes/no cards, conditions, prohibitions, withdrawals, consent challenges, or questions), that
 the card is strictly older than the verified submission and unchanged since opened/edited, and durable one-shot use per
 message across session restarts (recorded as typed/page/suggestion in card history and dev agent handoffs). Refused for
-untyped cards (requires affirmative --type: local_check, work_order, new_scope, taste, other, or people with explicit
-"send"/"wyślij" in the answer directive), hand-on cards, manager clear offers, permission prompts, OpenBot projects, and
-money/access_secrets/irreversible asks. An
+untyped cards (requires affirmative --type: local_check, work_order, new_scope, taste, or people with explicit
+imperative "send"/"wyślij" in the verified answer), hand-on cards, manager clear offers, permission prompts, OpenBot
+projects, and other/money/access_secrets/irreversible asks. An
 item the user answered meanwhile elsewhere sends nothing, saying who answered what where: an error only for another
 answer. Answered other than via manager, a running boss under a boss tells the one above ("ask answered"),
 but not the manager in a project with bot = true.

@@ -86,17 +86,24 @@ func TestStoreAnswerChat(t *testing.T) {
 		t.Fatalf("item should remain open after Ready refusal: ok=%v err=%v", ok, err)
 	}
 
-	// Valid chat answer ticks the card and records Via=manager, ViaChannel=page, and tally Channel=page.
+	// Valid chat answer ticks the card and records Via=manager, ViaChannel=page, ChatDelivery, and tally Channel=page.
 	ansAt := renameAt.Add(20 * time.Second)
 	it, err := s.AnswerChat(id, ChatAnswer{
-		Question: renamed.Text, Answer: "Ten tekst", Quote: "ten tekst", Channel: "page",
+		Question: renamed.Text, Answer: "Ten tekst", Quote: "ten tekst, wyślij", Channel: "page",
+		MsgUUID: "u-page-1", PageMsgID: "p-1",
 		Before: renameAt.Add(15 * time.Second).Unix(), ExpectAdded: renamed.Added, ExpectOpts: renamed.Options,
 	}, ansAt)
 	if err != nil {
 		t.Fatalf("valid AnswerChat: %v", err)
 	}
-	if it.Answer != "Ten tekst" || it.Via != ViaManager || it.ViaChannel != "page" || it.Done == 0 {
+	if it.Answer != "Ten tekst" || it.Via != ViaManager || it.ViaChannel != "page" || it.Done == 0 || it.ChatDelivery == nil || it.ChatDelivery.Delivered || it.ChatDelivery.MsgUUID != "u-page-1" {
 		t.Fatalf("answered item = %+v", it)
+	}
+	if err := s.MarkChatDelivered(id, renamed.Text, "u-page-1", ansAt.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if afterDel, ok, err := s.AnsweredItem(id, renamed.Text, ansAt.Add(2*time.Second)); err != nil || !ok || afterDel.ChatDelivery == nil || !afterDel.ChatDelivery.Delivered {
+		t.Fatalf("after MarkChatDelivered = (%+v, %v, %v)", afterDel, ok, err)
 	}
 	l, err := s.Read(ansAt)
 	if err != nil {
@@ -157,6 +164,11 @@ func TestStoreAnswerChatExclusions(t *testing.T) {
 			name: "Blocker 3: untyped card refused",
 			item: Item{Text: "Buy a license?", Options: []string{"Buy", "Skip"}},
 			want: "no decision --type",
+		},
+		{
+			name: "Review-2: author-set other type refused",
+			item: Item{Text: "Unclear decision?", Options: []string{"Yes", "No"}, Type: "other"},
+			want: "(other) cannot be closed from chat",
 		},
 		{
 			name: "hand-on spec card refused",

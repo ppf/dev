@@ -110,9 +110,20 @@ type Item struct {
 	HandOn     *HandOnSpec `json:"hand_on,omitempty"`     // non-blocking hand-on brief snapshot awaiting user approval
 
 	// ClearOffer: dev's own offer to clear the manager (bossclear), set by dev only, gone once its question or options are replaced
-	ClearOffer bool    `json:"clear_offer,omitempty"`
-	OpenBot    *askRef `json:"openbot,omitempty"`
-	Type       string  `json:"type,omitempty"` // an ask's decision type (Types), given by its own boss
+	ClearOffer   bool          `json:"clear_offer,omitempty"`
+	OpenBot      *askRef       `json:"openbot,omitempty"`
+	Type         string        `json:"type,omitempty"`          // an ask's decision type (Types), given by its own boss
+	ChatDelivery *ChatDelivery `json:"chat_delivery,omitempty"` // recoverable boss-delivery record persisted atomically with chat closure
+}
+
+// ChatDelivery records the provenance and delivery state of a chat-closed card atomically alongside closure so
+// failed or concurrent retries recover cleanly without losing the audit trail or duplicating delivery.
+type ChatDelivery struct {
+	MsgUUID   string `json:"msg_uuid"`
+	Quote     string `json:"quote"`
+	Channel   string `json:"channel"`
+	PageMsgID string `json:"page_msg_id,omitempty"`
+	Delivered bool   `json:"delivered,omitempty"`
 }
 
 // HandOnSpec binds a manager_ask decision card to an immutable target boss and brief snapshot.
@@ -1550,8 +1561,10 @@ func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string,
 type ChatAnswer struct {
 	Question    string          // required exact item text
 	Answer      string          // resolved answer (option label or verbatim custom text)
-	Quote       string          // user's verified directive words for journal/history
+	Quote       string          // user's minimal verified quote for journal/history
 	Channel     string          // provenance channel: "typed", "page", or "suggestion"
+	MsgUUID     string          // transcript UUID persisted in Item.ChatDelivery for idempotent recovery
+	PageMsgID   string          // optional /manager page client_msg_id persisted in Item.ChatDelivery
 	Before      int64           // earliest verified submission timestamp (unix seconds); item must be strictly older (Added < Before && Asked < Before)
 	ExpectAdded int64           // snapshot of Item.Added read when options were matched (detects concurrent edits)
 	ExpectOpts  []string        // snapshot of Item.Options read when options were matched
@@ -1560,10 +1573,10 @@ type ChatAnswer struct {
 }
 
 // ChatEligibleType reports whether an ask's --type affirmatively permits closing from manager chat.
-// Untyped asks ("") and protected types ("money", "access_secrets", "irreversible", "permission") stay on their card.
+// Untyped asks (""), "other", and protected types ("money", "access_secrets", "irreversible", "permission") stay on their card.
 func ChatEligibleType(kind string) bool {
 	switch kind {
-	case "local_check", "work_order", "people", "new_scope", "taste", "other":
+	case "local_check", "work_order", "people", "new_scope", "taste":
 		return true
 	}
 	return false
@@ -1694,6 +1707,15 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 		}
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via, p.ViaChannel, p.Earlier = answer, ViaManager, in.Channel, nil
+		if in.MsgUUID != "" {
+			p.ChatDelivery = &ChatDelivery{
+				MsgUUID:   in.MsgUUID,
+				Quote:     in.Quote,
+				Channel:   in.Channel,
+				PageMsgID: in.PageMsgID,
+				Delivered: s.boss == ViaManager,
+			}
+		}
 		f.answerQuote = in.Quote
 		f.note(s, *p, TallyAnswered, "", now)
 		it = *p
@@ -1703,6 +1725,21 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 		return it, storageErr
 	}
 	return it, err
+}
+
+// MarkChatDelivered marks a chat-closed item's persisted ChatDelivery record as delivered after the boss inbox accepts
+// the idempotent answer note.
+func (s Store) MarkChatDelivered(id int, question, msgUUID string, now time.Time) error {
+	return s.update(now, func(f *file) error {
+		for i := range f.Items {
+			p := &f.Items[i]
+			if p.ID == id && p.Done != 0 && (question == "" || p.Text == question) && p.ChatDelivery != nil && p.ChatDelivery.MsgUUID == msgUUID {
+				p.ChatDelivery.Delivered = true
+				return nil
+			}
+		}
+		return nil
+	})
 }
 
 // sawEarlier reports a pick made at before as one of an earlier question of it; one an older dev kept has no time and counts.

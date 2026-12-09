@@ -114,6 +114,8 @@ type Note struct {
 	// TransferID uniquely identifies a note placed in or carried through the pending queue
 	// without mutating Key (so semantic parsers such as doingKey still match).
 	TransferID string `json:"transfer_id,omitempty"`
+	// DeliveryID deduplicates idempotent retries (e.g. chat-answer delivery) across concurrent calls.
+	DeliveryID string `json:"delivery_id,omitempty"`
 	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
 	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
 	SkipSession string `json:"skip_session,omitempty"`
@@ -621,6 +623,8 @@ type state struct {
 	BotQueued int      `json:"bot_queued,omitempty"`
 	// Relayed is the ids of the user's answers through OpenBot it got (DeliverRelays)
 	Relayed []string `json:"relayed,omitempty"`
+	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
+	Delivered []string `json:"delivered,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -903,9 +907,21 @@ func (s *state) health(worker string) *health {
 	return h
 }
 
+// maxDelivered is how many idempotent DeliveryIDs an inbox remembers.
+const maxDelivered = 500
+
 // add is Add on s, n queued at now.
 func (s *state) add(n Note, now time.Time) bool {
 	n.At = now.Unix()
+	if n.DeliveryID != "" {
+		if slices.Contains(s.Delivered, n.DeliveryID) || slices.ContainsFunc(s.Notes, func(q Note) bool { return q.DeliveryID == n.DeliveryID }) {
+			return false
+		}
+		s.Delivered = append(s.Delivered, n.DeliveryID)
+		if len(s.Delivered) > maxDelivered {
+			s.Delivered = s.Delivered[len(s.Delivered)-maxDelivered:]
+		}
+	}
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear or close offer's (once per stretch by itself, bossclear.Offer)
 	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt {
@@ -1323,6 +1339,30 @@ func (b Box) claimGo(g Go, limit int, usedMsg string) error {
 		s.GoSpent = append(s.GoSpent, g.UUID)
 		if limit > 0 && len(s.GoSpent) > limit {
 			s.GoSpent = s.GoSpent[len(s.GoSpent)-limit:]
+		}
+		return nil
+	})
+}
+
+// GoSpentCopy returns a copy of GoSpent entries recorded in b (used when migrating a recreated manager session).
+func (b Box) GoSpentCopy() ([]string, error) {
+	s, err := b.locked()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.GoSpent), nil
+}
+
+// ImportClaims copies prior GoSpent claim keys into b (never trimmed), idempotently preserving pre-upgrade claims.
+func (b Box) ImportClaims(keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	return b.update(func(s *state) error {
+		for _, k := range keys {
+			if k != "" && !slices.Contains(s.GoSpent, k) {
+				s.GoSpent = append(s.GoSpent, k)
+			}
 		}
 		return nil
 	})

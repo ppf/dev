@@ -337,6 +337,10 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if err != nil {
 		return err
 	}
+	commitSnap, err := inbox.SnapshotCommitOrder(socket, convID, manager.Box)
+	if err != nil {
+		return err
+	}
 	hstore, err := inbox.OpenHandoffs(socket)
 	if err != nil {
 		return err
@@ -348,15 +352,25 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return err
 	}
 	if !ok {
-		// Retry delivery if an earlier attempt closed the card and recorded a Pending chat-answer handoff for this
-		// exact message, without spending any new message.
+		// Recoverable, idempotent retry when an earlier attempt closed the card (persisted in Item.ChatDelivery or a
+		// Pending handoff record) and boss delivery or handoff persistence failed, without spending another message.
 		if was, found, aerr := a.store.AnsweredItem(id, question, now); aerr == nil && found && was.Via == todo.ViaManager && was.ViaChannel != "" && name != inbox.Manager {
 			wantAns, pickErr := todo.Pick(was.Options, answerArg)
 			expectedLine := fmt.Sprintf("#%d %s: %s", was.ID, inbox.FirstLine(was.Text), was.Answer)
 			if pickErr == nil && wantAns == was.Answer {
-				if pendingH, hasPending, herr := hstore.FindPendingChatAnswer(name, expectedLine, msg.UUID); herr == nil && hasPending {
+				var retryQuote, retrySource, retryPageID string
+				recoverable := false
+				if was.ChatDelivery != nil && !was.ChatDelivery.Delivered && was.ChatDelivery.MsgUUID == msg.UUID {
+					recoverable = true
+					retryQuote, retrySource, retryPageID = was.ChatDelivery.Quote, was.ChatDelivery.Channel, was.ChatDelivery.PageMsgID
+				} else if pendingH, hasPending, herr := hstore.FindPendingChatAnswer(name, expectedLine, msg.UUID); herr == nil && hasPending {
+					recoverable = true
+					retryQuote, retrySource, retryPageID = pendingH.Go, pendingH.Source, pendingH.PageMsgID
+				}
+				if recoverable {
+					deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", msg.UUID, name, was.ID)
 					a.item = was
-					note := inbox.AnswerChat(was.ID, was.Text, was.Answer, pendingH.Go, pendingH.Source)
+					note := inbox.AnswerChatDelivery(was.ID, was.Text, was.Answer, retryQuote, retrySource, deliveryID)
 					fate, sendErr := a.send(c, note)
 					switch {
 					case !fate.Queued:
@@ -364,10 +378,22 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 					case sendErr != nil:
 						fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
 					}
-					if serr := hstore.Sent(pendingH); serr != nil {
-						fmt.Fprintf(stderr, "⚠ dev todo: #%d handoff still marked pending: %v\n", id, serr)
+					if _, herr := hstore.EnsureChatAnswer(inbox.Handoff{
+						Kind:      inbox.ChatAnswer,
+						At:        now.Unix(),
+						Boss:      name,
+						Line:      expectedLine,
+						Go:        retryQuote,
+						Source:    retrySource,
+						MsgUUID:   msg.UUID,
+						PageMsgID: retryPageID,
+					}, true); herr != nil {
+						fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
 					}
-					fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, pendingH.Source, fate.Receipt("received by "+name, name))
+					if merr := a.store.MarkChatDelivered(was.ID, was.Text, msg.UUID, now); merr != nil {
+						fmt.Fprintf(stderr, "⚠ dev todo: #%d delivery mark not updated: %v\n", id, merr)
+					}
+					fmt.Fprintf(out, "#%d answered (via %s), %s\n", id, retrySource, fate.Receipt("received by "+name, name))
 					return nil
 				}
 			}
@@ -402,36 +428,54 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return fmt.Errorf("--chat: checking open lists for card number collisions: %w", err)
 	}
 	var colliders, allBosses []string
+	var otherOpenIDs []int
+	seenOtherID := map[int]bool{}
 	for _, bl := range allLists {
 		allBosses = append(allBosses, bl.Boss)
-		if bl.Boss == name {
-			continue
-		}
 		if bl.Err != nil {
-			colliders = append(colliders, "")
+			if bl.Boss != name {
+				colliders = append(colliders, "")
+			}
 			continue
 		}
-		if slices.ContainsFunc(bl.Items, func(it todo.Shown) bool { return !it.Done && it.ID == id }) {
-			colliders = append(colliders, bl.Boss)
+		for _, item := range bl.Items {
+			if item.Done {
+				continue
+			}
+			if item.ID != id && !seenOtherID[item.ID] {
+				seenOtherID[item.ID] = true
+				otherOpenIDs = append(otherOpenIDs, item.ID)
+			}
+			if bl.Boss != name && item.ID == id {
+				colliders = append(colliders, bl.Boss)
+			}
 		}
 	}
 
 	resolved, verifiedQuote, err := inbox.VerifyChatAnswer(inbox.ChatVerifyInput{
-		RawText:    msg.RawText,
-		TargetBoss: name,
-		CardID:     id,
-		Options:    orig.Options,
-		CardType:   orig.Type,
-		AnswerArg:  answerArg,
-		Quoted:     quoted,
-		Colliders:  colliders,
-		AllBosses:  allBosses,
+		RawText:      msg.RawText,
+		TargetBoss:   name,
+		CardID:       id,
+		Options:      orig.Options,
+		CardType:     orig.Type,
+		AnswerArg:    answerArg,
+		Quoted:       quoted,
+		Colliders:    colliders,
+		AllBosses:    allBosses,
+		OtherOpenIDs: otherOpenIDs,
 	})
 	if err != nil {
 		return err
 	}
 
 	baseUUID := msg.UUID
+	// Pre-upgrade replay check: consult existing handoffs records even if manager session was recreated across an upgrade.
+	if spent, herr := hstore.HasSpentMessage(baseUUID, name, false); herr != nil {
+		return fmt.Errorf("--chat: %w", herr)
+	} else if spent {
+		return errors.New("--chat: the user's latest message was already used: the card stays open")
+	}
+
 	effectiveBefore := msg.At.Unix()
 	var pageMsgID, pageToken string
 	if msg.Source != inbox.SourceSuggestion {
@@ -477,6 +521,13 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if err != nil {
 		return errors.Join(fmt.Errorf("--chat: %w", err), unclaimPage())
 	}
+	// Check both raw baseUUID (for pre-upgrade migrated session GoSpent) and conversation-scoped key.
+	if convID != "" {
+		if err := durableBox.ClaimChatAnswerForever(msg); err != nil {
+			return errors.Join(fmt.Errorf("--chat: %w", err), unclaimPage())
+		}
+		_ = durableBox.UnclaimGo(msg)
+	}
 	durableGo := msg
 	durableGo.UUID = inbox.DurableClaimKey(convID, baseUUID)
 	if err := durableBox.ClaimChatAnswerForever(durableGo); err != nil {
@@ -489,47 +540,58 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		return errors.Join(manager.Box.UnclaimGo(msg), durableBox.UnclaimGo(durableGo), unclaimPage())
 	}
 
-	ready := func() error {
-		curTranscript, curConvID, rerr := readClaudeManagerPane(c, pane, "--chat")
-		if rerr != nil {
-			return rerr
-		}
-		if curTranscript != transcript || curConvID != convID {
-			return errors.New("--chat: manager conversation changed before closing the card: the card stays open")
-		}
-		latest, lerr := inbox.LatestChatAnswer(curTranscript, quoted)
-		if lerr != nil {
-			return fmt.Errorf("--chat: latest message changed before closing the card: %w", lerr)
-		}
-		if latest.UUID != baseUUID || latest.Offset != msg.Offset || latest.RawText != msg.RawText {
-			return errors.New("--chat: a newer message arrived before closing the card: the card stays open")
-		}
-		return nil
-	}
-
+	// Serialize card closure against concurrent /manager page submissions and terminal UserPromptSubmit hooks
+	// (strict lock order: user-sends -> manager.Box -> todo store), revalidating latest input right before commit.
+	var it todo.Item
 	a.store = a.store.WithJournalActor("user", todo.ViaManager)
-	it, err := a.store.AnswerChat(id, todo.ChatAnswer{
-		Question:    question,
-		Answer:      resolved,
-		Quote:       verifiedQuote,
-		Channel:     msg.Source,
-		Before:      effectiveBefore,
-		ExpectAdded: orig.Added,
-		ExpectOpts:  slices.Clone(orig.Options),
-		HandOn:      handOnAsk,
-		Ready:       ready,
-	}, now)
+	commitErr := inbox.WithCommitOrder(socket, convID, manager.Box, commitSnap, func(verifyNoNewerInput func() error) error {
+		ready := func() error {
+			if err := verifyNoNewerInput(); err != nil {
+				return err
+			}
+			curTranscript, curConvID, rerr := readClaudeManagerPane(c, pane, "--chat")
+			if rerr != nil {
+				return rerr
+			}
+			if curTranscript != transcript || curConvID != convID {
+				return errors.New("--chat: manager conversation changed before closing the card: the card stays open")
+			}
+			latest, lerr := inbox.LatestChatAnswer(curTranscript, quoted)
+			if lerr != nil {
+				return fmt.Errorf("--chat: latest message changed before closing the card: %w", lerr)
+			}
+			if latest.UUID != baseUUID || latest.Offset != msg.Offset || latest.RawText != msg.RawText {
+				return errors.New("--chat: a newer message arrived before closing the card: the card stays open")
+			}
+			return nil
+		}
+		var aerr error
+		it, aerr = a.store.AnswerChat(id, todo.ChatAnswer{
+			Question:    question,
+			Answer:      resolved,
+			Quote:       verifiedQuote,
+			Channel:     msg.Source,
+			MsgUUID:     baseUUID,
+			PageMsgID:   pageMsgID,
+			Before:      effectiveBefore,
+			ExpectAdded: orig.Added,
+			ExpectOpts:  slices.Clone(orig.Options),
+			HandOn:      handOnAsk,
+			Ready:       ready,
+		}, now)
+		return aerr
+	})
 	var already todo.Answered
-	if errors.As(err, &already) && already.Same {
+	if errors.As(commitErr, &already) && already.Same {
 		fmt.Fprintf(out, "#%d not sent to %s: %v\n", id, name, already)
 		return nil
 	}
-	if err != nil {
-		return errors.Join(err, undo())
+	if commitErr != nil {
+		return errors.Join(commitErr, undo())
 	}
 	a.item = it
 
-	// Persist handoff closure immediately at the commit boundary so a delivery failure leaves no audit gap and can be retried.
+	// Record handoff idempotently (recoverable even if this fails, because Item.ChatDelivery was persisted atomically).
 	hEntry := inbox.Handoff{
 		Kind:      inbox.ChatAnswer,
 		At:        now.Unix(),
@@ -540,37 +602,32 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 		MsgUUID:   baseUUID,
 		PageMsgID: pageMsgID,
 	}
-	var savedHandoff inbox.Handoff
-	var handoffReserved bool
-	if name == inbox.Manager {
-		if herr := hstore.Add(hEntry); herr != nil {
-			fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
-		}
-	} else if saved, herr := hstore.ReserveChatAnswer(hEntry); herr != nil {
+	savedHandoff, herr := hstore.EnsureChatAnswer(hEntry, name == inbox.Manager)
+	if herr != nil {
 		fmt.Fprintf(stderr, "⚠ dev todo: #%d not recorded in dev agent handoffs: %v\n", id, herr)
-	} else {
-		savedHandoff, handoffReserved = saved, true
 	}
 
 	var receipt string
 	if name == inbox.Manager {
 		receipt = "closed on " + name + "'s list"
 	} else {
-		note := inbox.AnswerChat(it.ID, it.Text, it.Answer, verifiedQuote, msg.Source)
+		deliveryID := fmt.Sprintf("chat-answer:%s:%s:%d", baseUUID, name, it.ID)
+		note := inbox.AnswerChatDelivery(it.ID, it.Text, it.Answer, verifiedQuote, msg.Source, deliveryID)
 		fate, sendErr := a.send(c, note)
 		switch {
 		case !fate.Queued:
-			if a.pane == "" && handoffReserved {
+			if a.pane == "" && herr == nil {
 				_ = hstore.Drop(savedHandoff)
 			}
 			return sendErr
 		case sendErr != nil:
 			fmt.Fprintf(stderr, "⚠ dev todo: #%d %s: %v\n", id, fate.Despite(name), sendErr)
 		}
-		if handoffReserved {
-			if serr := hstore.Sent(savedHandoff); serr != nil {
-				fmt.Fprintf(stderr, "⚠ dev todo: #%d handoff still marked pending: %v\n", id, serr)
-			}
+		if _, serr := hstore.EnsureChatAnswer(hEntry, true); serr != nil {
+			fmt.Fprintf(stderr, "⚠ dev todo: #%d handoff still marked pending: %v\n", id, serr)
+		}
+		if merr := a.store.MarkChatDelivered(it.ID, it.Text, baseUUID, now); merr != nil {
+			fmt.Fprintf(stderr, "⚠ dev todo: #%d delivery mark not updated: %v\n", id, merr)
 		}
 		receipt = fate.Receipt("received by "+name, name)
 	}

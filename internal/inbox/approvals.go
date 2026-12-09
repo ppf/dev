@@ -256,15 +256,21 @@ func addPendingNotes(socket, boss string, notes []Note, prepend bool, skipSessio
 		return nil, err
 	}
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
-	tagged := make([]Note, len(notes))
-	ids := make([]string, len(notes))
+	tagged := make([]Note, 0, len(notes))
+	ids := make([]string, 0, len(notes))
 	for i, n := range notes {
+		if n.DeliveryID != "" && slices.ContainsFunc(all, func(q Note) bool { return q.DeliveryID == n.DeliveryID }) {
+			continue
+		}
 		n.Key = stripPendingMark(n.Key)
 		// Unique per note even within the same nanosecond, separate from semantic Key.
 		n.TransferID = stamp + "-" + strconv.Itoa(i)
 		n.SkipSession = skipSession
-		tagged[i] = n
-		ids[i] = n.TransferID
+		tagged = append(tagged, n)
+		ids = append(ids, n.TransferID)
+	}
+	if len(tagged) == 0 {
+		return nil, nil
 	}
 	var next []Note
 	if prepend {
@@ -397,6 +403,13 @@ func carryPriorManager(socket, current string) error {
 		origNotes, origInFlight, err := prevBox.takeUndelivered()
 		if err != nil {
 			return err
+		}
+		// Migrate pre-upgrade session-scoped GoSpent claims into the durable cross-restart store so resumed
+		// conversations cannot replay messages spent before manager session recreation.
+		if spent, serr := prevBox.GoSpentCopy(); serr == nil && len(spent) > 0 {
+			if claims, cerr := OpenMessageClaims(); cerr == nil {
+				_ = claims.ImportClaims(spent)
+			}
 		}
 		if carried := combinedUndelivered(origInFlight, origNotes); len(carried) > 0 {
 			if _, err := addPendingNotes(socket, Manager, carried, true, prev); err != nil {

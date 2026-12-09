@@ -244,12 +244,34 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			}
 		}
 		typed.UUID = claimKey
+		if spent, herr := store.HasSpentMessage(baseUUID, boss, command != ""); herr != nil {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: %w", flag, herr)
+		} else if spent {
+			if g.pageMsgID != "" && g.pageClaimToken != "" {
+				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+			}
+			return nil, fmt.Errorf("%s: the user's latest message was used for a send already%s", flag, ": "+inbox.PutUpCard)
+		}
 		durableBox, derr := inbox.OpenMessageClaims()
 		if derr != nil {
 			if g.pageMsgID != "" && g.pageClaimToken != "" {
 				_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
 			}
 			return nil, fmt.Errorf("%s: %w", flag, derr)
+		}
+		// Check both conversation-scoped key and legacy raw claimKey (migrated from pre-upgrade session GoSpent).
+		rawDurable := typed
+		if convID != "" {
+			if err := durableBox.ClaimGoForever(rawDurable); err != nil {
+				if g.pageMsgID != "" && g.pageClaimToken != "" {
+					_ = inbox.UnclaimPageUserSend(g.pageSocket, g.pageMsgID, g.pageBaseUUID, g.pageClaimToken)
+				}
+				return nil, fmt.Errorf("%s: %w", flag, err)
+			}
+			_ = durableBox.UnclaimGo(rawDurable)
 		}
 		durableGo := typed
 		durableGo.UUID = inbox.DurableClaimKey(convID, claimKey)

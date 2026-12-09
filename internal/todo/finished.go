@@ -252,7 +252,7 @@ func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, or
 			it.ID = max(f.Next, 1)
 		}
 		// A new revision resets its checks.
-		it.Done, it.DoneOn, it.Answer, it.Via, it.ViaChannel, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", "", nil, nil, 0, max(now.Unix(), it.Added+1)
+		it.Done, it.DoneOn, it.Answer, it.Via, it.ViaChannel, it.ChatDelivery, it.Doing, it.Started, it.PartOf, it.Added = 0, "", "", "", "", nil, nil, nil, 0, max(now.Unix(), it.Added+1)
 		if it.HandOn != nil && it.HandOn.ApprovalID != "" {
 			// The approval of the answer taken back
 			h := *it.HandOn
