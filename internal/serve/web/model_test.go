@@ -149,6 +149,18 @@ say('Done: newest first', done[4].xs.map(x => x.it.text), ['newer', 'older']);
 const ticked = lanes([{ list: live, it: { id: 1, text: 'older', done_at: t - 99 }, done: true }, { list: live, it: { id: 3, text: 'just ticked', done: true }, done: true }]);
 say('Done: one ticked under 5 s ago (no done_at yet) first', ticked[4].xs.map(x => x.it.text), ['just ticked', 'older']);
 say('a session named me is no user', whoOf({ list: live, it: { id: 1, assignee: worker('me') }, done: false }), 'me');
+const bot = { kind: 'bot', name: 'Planista' };
+const made = [{ list: live, it: { id: 70, text: 'bot open', origin: bot, column: 'todo', assignee: boss }, done: false },
+  { list: live, it: { id: 71, text: 'bot done', origin: bot, done_at: t }, done: true },
+  { list: live, it: { id: 72, text: 'other bot', origin: { name: 'Zwiadowca' }, column: 'todo', assignee: boss }, done: false }];
+say('originOf: kind and name', originOf(made[0].it), 'bot · Planista');
+say('originOf: kind defaults to bot', originOf(made[2].it), 'bot · Zwiadowca');
+say('originOf: none for the usual', originOf(card('3d own').it), '');
+say('originsOf: each once, sorted', originsOf([...all, ...made]), ['bot · Planista', 'bot · Zwiadowca']);
+say('originsOf: none on the usual board', originsOf(all), []);
+say('origin filter: open and done', [...all, ...made].filter(x => matches(x, { project: '', who: [], needs: false, origin: 'bot · Planista' })).map(x => x.it.text), ['bot open', 'bot done']);
+say('origin filter off: all', names({ origin: '' }).length, ROWS.length);
+say('origin filter: the done card lands in Done', lanes(made.slice(0, 2))[4].xs.map(x => x.it.text), ['bot done']);
 `)
 }
 

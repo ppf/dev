@@ -868,6 +868,9 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 			foot = append(chips, who+" follows up")
 		}
 	}
+	if b := it.Origin.Badge(); b != "" {
+		foot = append([]string{sidebar.Muted + b + reset}, foot...)
+	}
 	if it.Quiet {
 		foot = append([]string{sidebar.Muted + "TEST" + reset}, foot...)
 	}

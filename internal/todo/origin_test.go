@@ -281,3 +281,14 @@ func TestBotDoneRecordedAfterQuietReplace(t *testing.T) {
 		t.Fatalf("tally events: bot-added=%d bot-done=%d, want 1 and 1; events=%+v", added, done, events)
 	}
 }
+
+func TestOriginBadge(t *testing.T) {
+	for _, c := range []struct {
+		o    *Origin
+		want string
+	}{{nil, ""}, {&Origin{Kind: "bot"}, ""}, {&Origin{Kind: "bot", Name: "Planista"}, "bot · Planista"}, {&Origin{Name: "Planista"}, "bot · Planista"}} {
+		if got := c.o.Badge(); got != c.want {
+			t.Errorf("%+v: Badge() = %q, want %q", c.o, got, c.want)
+		}
+	}
+}

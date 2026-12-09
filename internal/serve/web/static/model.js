@@ -118,9 +118,16 @@ function checkBand(it, now) {
   return [text, c.kind === 'unchanged' ? 'amber' : 'soft-red'];
 }
 
+// originOf is who made item it, as its badge says it (todo.Origin.Badge): "bot · Planista"; '' for the usual.
+const originOf = it => it.origin?.name ? (it.origin.kind || 'bot') + ' · ' + it.origin.name : '';
+
+// originsOf are the Origin filter's choices for xs: each origin a card has, sorted.
+const originsOf = xs => [...new Set(xs.map(x => originOf(x.it)).filter(Boolean))].sort();
+
 // matches is whether x passes filter f: {project, who: assignee keys (none: anyone), needs: only what needs the user, as
-// the tally counts it}.
-const matches = (x, f) => inProject(x, f.project) && (!f.who.length || f.who.includes(whoOf(x))) && (!f.needs || (needsYou(x) && !x.it.quiet));
+// the tally counts it, origin: only what that origin made ('' or none: anyone)}.
+const matches = (x, f) => inProject(x, f.project) && (!f.who.length || f.who.includes(whoOf(x))) && (!f.needs || (needsYou(x) && !x.it.quiet))
+  && (!f.origin || originOf(x.it) === f.origin);
 
 // tally counts the open cards, test items left out: what needs the user, the user's, all.
 function tally(xs) {

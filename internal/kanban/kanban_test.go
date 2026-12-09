@@ -1177,3 +1177,23 @@ func TestUncheckedDraftChip(t *testing.T) {
 		t.Errorf("marksOf missing unchecked draft chip: %+v", m.chips)
 	}
 }
+
+// A bot-made card says its origin on the board, open and in Done.
+func TestColumnsOrigin(t *testing.T) {
+	ls := fixture(2)
+	bot := &todo.Origin{Kind: "bot", Name: "Planista"}
+	boss := todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-alpha"}}
+	ls[0].Items = append(ls[0].Items, todo.Shown{ID: 60, Text: "Open bot", Origin: bot, Placement: boss})
+	ls[0].Finished = append(ls[0].Finished, todo.Finished{ID: 61, Text: "Done bot", Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}, DoneAt: 100, Origin: bot})
+	m, _ := board(t, ls, 200, 55)
+	cols := m.columns()
+	for _, want := range []struct{ col, id int }{{0, 60}, {4, 61}} {
+		i := slices.IndexFunc(cols[want.col], func(c card) bool { return c.it.ID == want.id })
+		if i < 0 {
+			t.Fatalf("❌ #%d not in column %d", want.id, want.col)
+		}
+		if out := ansi.Strip(strings.Join(cardLines(cols[want.col][i], false, 40, time.Now()), "\n")); !strings.Contains(out, "bot · Planista") {
+			t.Errorf("❌ #%d has no origin badge:\n%s", want.id, out)
+		}
+	}
+}

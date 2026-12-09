@@ -91,6 +91,8 @@ a { color: var(--act); }
 .seg .gsep { align-self: stretch; width: 1px; margin: 5px 3px; background: var(--edge-strong); }
 .seg button.sp { color: var(--meta); padding-left: 8px; padding-right: 8px; }
 .seg button.sp[aria-pressed="true"] { color: var(--ink); }
+.seg.origin { flex-wrap: nowrap; }
+.seg.origin button { white-space: nowrap; }
 .pdot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; background: var(--hl); }
 @media (prefers-color-scheme: dark) { .pdot { background: var(--hd); } }
 .avs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
@@ -170,6 +172,7 @@ a { color: var(--act); }
 .tag.ok { background: var(--done-wash); color: var(--s-done); }
 .tag.act { background: var(--act-wash); color: var(--s-prog); }
 .tag.link::before { content: "↗"; }
+.tag.origin { flex: none; white-space: nowrap; } /* who made it, never cut */
 /* the assignee: name and avatar at the foot's end, a session not running dashed */
 .asg { position: relative; z-index: 1; cursor: default; margin-left: auto; display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 60%; font-size: var(--fs-meta); font-weight: 600; color: var(--ink2); white-space: nowrap; }
 .asg > span:first-child { overflow: hidden; text-overflow: ellipsis; }

@@ -86,6 +86,14 @@ func (o *Origin) Tag() string {
 	return "[" + cmp.Or(o.Kind, "bot") + ": " + o.Name + "]"
 }
 
+// Badge formats Origin as the boards show it (e.g. "bot · Planista"); "" when absent.
+func (o *Origin) Badge() string {
+	if o == nil || o.Name == "" {
+		return ""
+	}
+	return cmp.Or(o.Kind, "bot") + " · " + o.Name
+}
+
 // DuplicateError reports an open item on the list already sharing the same normalized title.
 type DuplicateError struct {
 	ExistingID int
