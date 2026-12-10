@@ -883,7 +883,11 @@ func TestReadManagerFeedStructuredImages(t *testing.T) {
 }
 
 func TestManagerThumbnailSkipsHugeOriginals(t *testing.T) {
-	data := []byte("not decoded")
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 400, 300))); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes() // would be thumbnailed if decoded; meta claims a 20M px original
 	meta := managerImageMeta{Ext: ".png", ContentType: "image/png", Width: 5000, Height: 4000}
 	out, ct := makeManagerThumbnail(data, meta)
 	if !bytes.Equal(out, data) || ct != "image/png" {
