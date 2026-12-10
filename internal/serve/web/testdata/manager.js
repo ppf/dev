@@ -325,7 +325,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const at = min => new Date(Date.now() + min * 60000).toISOString();
   const clock = iso => run(`limitClock(${JSON.stringify(iso)})`);
   const win = (state, remaining_pct, reset_at, source = 'agy-usage', age = 3) => ({ state, remaining_pct, reset_at, source, at: at(-age - 0.5) });
-  const soon = at(1), far = at(4 * 24 * 60);
+  const soon = at(1), far = at(4 * 24 * 60), past = at(-26 * 60);
   const none = { state: 'unknown' };
   let asked;
   check('limits hidden while they are refused', els.limits.hidden === true && ctx.limitsAsked > 0);
@@ -333,7 +333,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     { name: 'Claude', out: false, five_hour: { state: 'not_reported' }, week: win('ok', 45.9, far, 'claude-statusline') },
     { name: 'Codex', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0, soon, 'codex-live'), week: win('ok', 54, far, 'codex-live', 130) },
     { name: 'Gemini', out: false, five_hour: win('ok', 100), week: win('low', 0.4, far) },
-    { name: 'Hit', out: true, out_at: at(-0.5), out_source: 'selector.jsonl:rate_limit', five_hour: win('reset', undefined, soon), week: win('ok', 20, far), error: 'agy usage failed' },
+    { name: 'Hit', out: true, out_at: at(-0.5), out_source: 'selector.jsonl:rate_limit', five_hour: win('reset', undefined, past), week: win('ok', 20, far), error: 'agy usage failed' },
     { name: 'None', out: false, five_hour: none, week: none },
     { name: 'Past', out: false, five_hour: win('reset', undefined, soon), week: none },
     { name: 'Blocked', out: true, out_until: soon, out_at: at(-3.5), out_source: 'codex-live', five_hour: win('out', 0), week: win('ok', 54, far) },
@@ -380,7 +380,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ['5 hours: not reported by Claude now', 'Week: status line, 3m ago'],
     ['5 hours: Codex, 3m ago', 'Week: Codex, 2h ago'],
     ['agy usage, 3m ago'],
-    ['5 hours: no figure since the reset, ' + clock(soon), 'Week: agy usage, 3m ago', 'Out: limit hit, just now', '⚠ agy usage failed'],
+    ['5 hours: no figure since the reset, ' + clock(past), 'Week: agy usage, 3m ago', 'Out: limit hit, just now', '⚠ agy usage failed'],
     ['5 hours: no source gave a figure', 'Week: agy usage, 3m ago', 'Out: Codex, 3m ago'],
     ['5 hours: agy gives no figure while the week is out', 'Week: agy usage, 3m ago'],
     ['5 hours: agy gives no figure, it has this limit disabled', 'Week: agy usage, 3m ago'],
