@@ -126,12 +126,12 @@ type ManagerStopResult struct {
 
 // ManagerState summarizes the live manager session and open user decisions.
 type ManagerState struct {
-	Running       bool   `json:"running"`
-	Agent         string `json:"agent,omitempty"`
-	Model         string `json:"model,omitempty"`
-	State         string `json:"state,omitempty"`
-	ResetAt       string `json:"reset_at,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
+	Running       bool          `json:"running"`
+	Agent         string        `json:"agent,omitempty"`
+	Model         string        `json:"model,omitempty"`
+	State         string        `json:"state,omitempty"`
+	ResetAt       string        `json:"reset_at,omitempty"`
+	SessionID     string        `json:"session_id,omitempty"`
 	OpenQuestions int           `json:"open_questions"`
 	UrgentDialogs int           `json:"urgent_dialogs"`
 	ActiveBosses  int           `json:"active_bosses"`
