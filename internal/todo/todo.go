@@ -164,6 +164,9 @@ type Item struct {
 	ChatDelivery *ChatDelivery `json:"chat_delivery,omitempty"` // recoverable boss-delivery record persisted atomically with chat closure
 	Origin       *Origin       `json:"origin,omitempty"`        // non-default provenance (e.g. OpenBot agent); immutable once set
 	ClosedBy     *Origin       `json:"closed_by,omitempty"`     // the bot that ticked it (dev bot todo done), its reason in Result
+	Priority     string        `json:"priority,omitempty"`      // "high", "low", or "" (normal)
+	StartAt      int64         `json:"start_at,omitempty"`      // defer from boss start list and stale checks until unix seconds
+	Due          int64         `json:"due,omitempty"`           // true deadline, unix seconds: never auto-ticks, marks Overdue past time
 }
 
 // ChatDelivery records the provenance and delivery state of a chat-closed card atomically alongside closure so
@@ -353,6 +356,9 @@ type Shown struct {
 	UncheckedByManager bool    `json:"unchecked_by_manager,omitempty"`
 	Origin             *Origin `json:"origin,omitempty"`
 	ClosedBy           *Origin `json:"closed_by,omitempty"`
+	Priority           string  `json:"priority,omitempty"`
+	StartAt            int64   `json:"start_at,omitempty"`
+	Due                int64   `json:"due,omitempty"`
 	Reopenable         bool    `json:"reopenable,omitempty"` // dev serve's board only: Reopenable
 	Placement
 }
@@ -937,7 +943,7 @@ func (s Store) Read(now time.Time) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone()}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due}
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -991,6 +997,9 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 		return 0, err
 	}
 	if err := CheckObvious(it.Obvious, it.Options); err != nil {
+		return 0, err
+	}
+	if err := it.normalizeSchedule(); err != nil {
 		return 0, err
 	}
 	err = s.update(now, func(f *file) error {
@@ -1050,6 +1059,9 @@ func (s Store) AddBot(it Item, now time.Time) (id int, err error) {
 	}
 	if it.Origin == nil || it.Origin.Kind != "bot" || strings.TrimSpace(it.Origin.Name) == "" {
 		return 0, errors.New("bot todo item requires a bot origin")
+	}
+	if err := it.normalizeSchedule(); err != nil {
+		return 0, err
 	}
 	// Bots may only create parked boss-owned To Do items without ask/timer/quiet/replace semantics.
 	it.On, it.Session = Boss, nil
@@ -1149,6 +1161,24 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		// Handing an overdue item on drops its passed --until so it doesn't tick at once
 		if it.Until == 0 && (Own(it.On, it.Session, cmp.Or(s.boss, f.Boss)) || old.Until > now.Unix()) {
 			it.Until = old.Until
+		}
+		if it.Priority == "" {
+			it.Priority = old.Priority
+		}
+		switch it.StartAt {
+		case ClearDate:
+			it.StartAt = 0
+		case 0:
+			it.StartAt = old.StartAt
+		}
+		switch it.Due {
+		case ClearDate:
+			it.Due = 0
+		case 0:
+			it.Due = old.Due
+		}
+		if err := it.normalizeSchedule(); err != nil {
+			return err
 		}
 		it.DoneOn, it.Quiet = cmp.Or(it.DoneOn, old.DoneOn), it.Quiet || old.Quiet
 		// An ask waits on the user, not on dev: it takes no --ends over
@@ -2057,9 +2087,19 @@ func (s Store) Clear(now time.Time) error {
 // ticked, maybe without writing that, so it stays ticked.
 var overdueFrom = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC).Unix()
 
-// overdue reports an open item the user does, or an ask to the user, whose --until time has come.
-func (it Item) overdue(boss string, now time.Time) bool {
+// dueOverdue reports an open item whose --due deadline has come (for any owner; never auto-ticks).
+func (it Item) dueOverdue(now time.Time) bool {
+	return it.Done == 0 && it.Due != 0 && now.Unix() >= it.Due
+}
+
+// untilOverdue reports an open item the user does, or an ask to the user, whose --until time has come.
+func (it Item) untilOverdue(boss string, now time.Time) bool {
 	return it.keepsOpen(boss) && now.Unix() >= it.Until
+}
+
+// overdue reports an open item past its --due (any owner) or past its --until (user's own or ask).
+func (it Item) overdue(boss string, now time.Time) bool {
+	return it.dueOverdue(now) || it.untilOverdue(boss, now)
 }
 
 // keptOpen is added to the Until of the user's open items in the list's file: an older dev ticks any item at its Until,
@@ -2103,7 +2143,7 @@ func loadUntil(items []Item, boss string) (plain bool) {
 func (f *file) prune(now time.Time, boss string) {
 	boss = cmp.Or(boss, f.Boss)
 	for i, it := range f.Items {
-		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !it.overdue(boss, now) {
+		if it.Done == 0 && it.Until != 0 && now.Unix() >= it.Until && !it.untilOverdue(boss, now) {
 			f.Items[i].tick(it.Until, DoneByUntil)
 			if f.Items[i].Origin != nil {
 				f.noteBoss(boss, f.Items[i], TallyBotDone, "", time.Unix(it.Until, 0))
@@ -2270,12 +2310,16 @@ func (l List) lines(limit int, now time.Time) string {
 
 // linesSince is lines; with seen (an item's line by its id, as a boss last got them), only those whose line differs
 // from seen's, to re-check or not. shown is each line written, by its item's id; stamped, each line ends with when dev
-// added its item.
+// added its item. Active items sort by urgency (overdue -> priority -> nearest deadline -> list order); future StartAt
+// items are deferred and counted in one summary line on full lists.
 func (l List) linesSince(limit int, seen map[int]string, now time.Time, stamped bool) (text string, shown map[int]string) {
 	var flagged, rest []Shown
+	deferred := 0
 	for _, it := range l.Items {
 		switch {
 		case it.Done:
+		case it.Scheduled(now):
+			deferred++
 		case seen != nil && seen[it.ID] == it.seenAs(now):
 		case it.Flagged():
 			flagged = append(flagged, it)
@@ -2283,6 +2327,8 @@ func (l List) linesSince(limit int, seen map[int]string, now time.Time, stamped 
 			rest = append(rest, it)
 		}
 	}
+	slices.SortStableFunc(flagged, compareUrgency)
+	slices.SortStableFunc(rest, compareUrgency)
 	var b strings.Builder
 	shown = map[int]string{}
 	n := 0
@@ -2310,6 +2356,9 @@ func (l List) linesSince(limit int, seen map[int]string, now time.Time, stamped 
 	}
 	if limit > 0 && n > limit {
 		fmt.Fprintf(&b, "\n+%d more: dev todo", n-limit)
+	}
+	if seen == nil && deferred > 0 {
+		fmt.Fprintf(&b, "\n+%d scheduled for later: dev todo", deferred)
 	}
 	return b.String(), shown
 }
@@ -2351,7 +2400,20 @@ func (it Shown) line(now time.Time) string {
 	case it.On != "":
 		b.WriteString(" (on " + it.On + ")")
 	}
-	if it.Overdue {
+	if it.Priority == PriorityHigh || it.Priority == PriorityLow {
+		b.WriteString(" [" + it.Priority + "]")
+	}
+	if it.StartAt != 0 && it.StartAt > now.Unix() {
+		b.WriteString(" (starts " + FormatStart(it.StartAt, now.Location()) + ")")
+	}
+	if it.Due != 0 {
+		if it.Overdue && now.Unix() >= it.Due {
+			b.WriteString(" ⚠ overdue (due " + FormatDue(it.Due, now.Location()) + "; open until ticked, answered or given a new --due)")
+		} else {
+			b.WriteString(" (due " + FormatDue(it.Due, now.Location()) + ")")
+		}
+	}
+	if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
 		b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + "; open until ticked, answered or given a new --until)")
 	} else if it.Until != 0 {
 		b.WriteString(" (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")

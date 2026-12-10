@@ -59,6 +59,10 @@ func TestStateAgy(t *testing.T) {
 	writeFile(t, transcript, `{"source":"USER_EXPLICIT","type":"USER_INPUT","content":"say ok"}`+"\n"+`{"source":"MODEL","type":"PLANNER_RESPONSE","content":"ok"}`+"\n")
 	ids := `"conversationId":"110c93f6-c88f","transcriptPath":"` + transcript + `","cwd":"/w"`
 
+	// SessionStart records idle, session, and transcript cleanly without bumping @agent_prompts or notifying boss.
+	check(t, "session start", agy("idle", `{"hookEventName":"SessionStart",`+ids+`}`), "")
+	check(t, "session start recorded", opts(), "idle agy  110c93f6-c88f "+transcript)
+
 	check(t, "turn start", agy("working", `{"hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"say ok",`+ids+`}`), "")
 	check(t, "turn start recorded", opts(), "working agy 1 110c93f6-c88f "+transcript)
 	s.T("set-option", "-p", "-t", pane, "@agent_active", "1")
@@ -75,6 +79,9 @@ func TestStateAgy(t *testing.T) {
 	check(t, "its answer", agy("working", `{"hookEventName":"PostToolUse","toolCall":{"name":"ask_question"},`+ids+`}`), "")
 	// The stub's screen shows no input box, as while another dialog is open (TestAgentStartAgy has it back)
 	check(t, "a tool call's end with no input box on screen", opts(), "waiting agy 1 110c93f6-c88f "+transcript)
+	// Stop with fullyIdle:false keeps the worker working and queues no boss note.
+	check(t, "backgrounded stop", agy("idle", `{"hookEventName":"Stop","fullyIdle":false,"terminationReason":"NO_TOOL_CALL",`+ids+`}`), "")
+	check(t, "backgrounded stop keeps worker working", opts(), "working agy 1 110c93f6-c88f "+transcript)
 	check(t, "turn end", agy("idle", `{"hookEventName":"Stop","fullyIdle":true,"terminationReason":"NO_TOOL_CALL",`+ids+`}`), "")
 	check(t, "turn end recorded", opts(), "idle agy 1 110c93f6-c88f "+transcript)
 	// A turn ended on an error: failed, not finished
@@ -90,8 +97,13 @@ func TestStateAgy(t *testing.T) {
 	check(t, "its end", agy("idle", `{"hookEventName":"Stop","error":"quota exceeded","terminationReason":"ERROR",`+ids+`}`), "")
 	check(t, "a failed turn ends idle", opts(), "idle agy 2 110c93f6-c88f "+transcript)
 	check(t, "its boss note says failed", s.T("show-option", "-pqv", "-t", pane, "@dev_boss_note"), "failed: quota exceeded; next: claude")
+	// Limit stop reason (MAX_INVOCATIONS) also reports StopFailure to boss.
+	check(t, "a limit-stopped turn's start", agy("working", `{"hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"keep going",`+ids+`}`), "")
+	check(t, "limit stop", agy("idle", `{"hookEventName":"Stop","fullyIdle":false,"terminationReason":"MAX_INVOCATIONS",`+ids+`}`), "")
+	check(t, "limit stop ends idle", opts(), "idle agy 3 110c93f6-c88f "+transcript)
+	check(t, "limit stop boss note says failed", s.T("show-option", "-pqv", "-t", pane, "@dev_boss_note"), "failed: MAX_INVOCATIONS")
 	check(t, "malformed input", agy("working", `{`), "❌ dev state: agent: hook input: unexpected end of JSON input\n")
-	check(t, "malformed input leaves the pane alone", opts(), "idle agy 2 110c93f6-c88f "+transcript)
+	check(t, "malformed input leaves the pane alone", opts(), "idle agy 3 110c93f6-c88f "+transcript)
 
 	// An agy -p another agent runs in its pane inherits that pane's TMUX_PANE: it isn't the pane's agent
 	s.T("set-option", "-p", "-t", boss, "@agent_state", "working")
@@ -103,9 +115,9 @@ func TestStateAgy(t *testing.T) {
 		`{"hookEventName":"Stop",`+ids+`}`, "--agy", "idle")
 	check(t, "outside tmux", out+errOut, "")
 
-	// The worker's turn end queued a note for its boss, which the nested agy's hook on the boss's pane left there
+	// The worker's turn end queued notes for its boss, which the nested agy's hook on the boss's pane left there
 	out, _ = run(s.scriptEnv("TMUX_PANE="+boss), `{"hook_event_name":"Stop"}`, "idle")
-	check(t, "the worker's turn end reached its boss", out, `{"decision":"block","reason":"[dev boss inbox] 3 worker update(s):\n- ag needs a decision: Red or blue? (Red / Blue)\n- ag finished: ok\n- ag failed: quota exceeded; next: claude"}`+"\n")
+	check(t, "the worker's turn end reached its boss", out, `{"decision":"block","reason":"[dev boss inbox] 4 worker update(s):\n- ag needs a decision: Red or blue? (Red / Blue)\n- ag finished: ok\n- ag failed: quota exceeded; next: claude\n- ag failed: MAX_INVOCATIONS"}`+"\n")
 }
 
 // agyStub builds a stand-in for agy into dir: agy models lists two slugs; otherwise it logs its argv to

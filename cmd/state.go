@@ -55,6 +55,7 @@ func newStateCmd() *cobra.Command {
 			}
 			c := tmux.New()
 			rawInput := input
+			var agyBackgrounded bool
 			if agy {
 				// agy reads a hook's stdout as its decision ({} on PreToolUse denies the tool call): only runAgyHooks' output goes there
 				command, err := c.Run("display-message", "-p", "-t", pane, "#{pane_current_command}")
@@ -67,7 +68,7 @@ func newStateCmd() *cobra.Command {
 					return nil
 				}
 				var rec bool
-				if input, state, rec = agyState(cmd, c, pane, input, state); !rec {
+				if input, state, rec, agyBackgrounded = agyState(cmd, c, pane, input, state); !rec {
 					out, _, _ := runAgyHooks(cmd, c, pane, rawInput)
 					printHook(cmd, c, pane, out, true)
 					return nil
@@ -180,6 +181,15 @@ func newStateCmd() *cobra.Command {
 				}
 			} else if agy {
 				out, busy, _ = runAgyHooks(cmd, c, pane, rawInput)
+				// A worker's Stop with fullyIdle:false has background tasks/subagents still running: keep it working
+				// so its boss isn't woken prematurely; a coordinator stays idle so Deliver can paste notes.
+				if !busy && agyBackgrounded {
+					_, boss, err := inbox.Self(c, pane)
+					if err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+					}
+					busy = !boss
+				}
 				if busy {
 					state = agent.Working
 				}
@@ -219,6 +229,9 @@ func newStateCmd() *cobra.Command {
 				}
 				return nil
 			}
+			if agy && hook.Event == "SessionStart" {
+				return nil
+			}
 			if err := notify.Run(c, pane, input, os.Getenv("__CFBundleIdentifier")); err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 			}
@@ -229,7 +242,7 @@ func newStateCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&codex, "codex", false, "Codex hook: find the pane by the hook's cwd instead of TMUX_PANE")
-	cmd.Flags().BoolVar(&agy, "agy", false, "agy (Antigravity) hook: a turn starts at PreInvocation (invocationNum 0) and ends at Stop; injects coordinator/worker context on stdout")
+	cmd.Flags().BoolVar(&agy, "agy", false, "agy (Antigravity) hook: SessionStart registers idle, a turn starts at PreInvocation (invocationNum 0) and ends at Stop; injects coordinator/worker context on stdout")
 	cmd.MarkFlagsMutuallyExclusive("codex", "agy")
 	return cmd
 }

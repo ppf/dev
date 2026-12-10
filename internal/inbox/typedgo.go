@@ -38,12 +38,13 @@ const (
 // HumanRowSummary summarizes an earlier human user row in the transcript so ClaimPageUserSend can distinguish
 // previously consumed /manager web sends from unaccounted-for pending web sends without falling through.
 type HumanRowSummary struct {
-	UUID       string
-	Offset     int64
-	At         time.Time
-	TextSHA256 string
-	HasImage   bool
-	PageNonce  string
+	UUID               string
+	Offset             int64
+	At                 time.Time
+	TextSHA256         string
+	StrippedTextSHA256 string
+	HasImage           bool
+	PageNonce          string
 }
 
 type Go struct {
@@ -372,12 +373,14 @@ func readTurnWithTail(path, flag, tail string) ([]entry, int, []HumanRowSummary,
 				e.prevHumanOffset = lastHumanOffset
 				if e.Origin != nil && e.Origin.Kind == "human" && !e.HookText {
 					lastHumanOffset = lineStart
+					et := e.text()
 					allHumans = append(allHumans, HumanRowSummary{
-						UUID:       e.UUID,
-						Offset:     lineStart,
-						At:         e.at(),
-						TextSHA256: ExactSum(CanonicalUserText(e.text())),
-						HasImage:   e.hasImage(),
+						UUID:               e.UUID,
+						Offset:             lineStart,
+						At:                 e.at(),
+						TextSHA256:         ExactSum(CanonicalUserText(et)),
+						StrippedTextSHA256: ExactSum(canonicalTextWithoutImages(et)),
+						HasImage:           e.hasImage() || ContainsImagePath(et),
 					})
 				}
 				turn, asked, broken, base, prevManagerText = []entry{e}, false, nil, 0, false
@@ -407,12 +410,14 @@ func readTurnWithTail(path, flag, tail string) ([]entry, int, []HumanRowSummary,
 					e.offset = lineStart
 					e.prevHumanOffset = lastHumanOffset
 					lastHumanOffset = lineStart
+					et := e.text()
 					allHumans = append(allHumans, HumanRowSummary{
-						UUID:       e.UUID,
-						Offset:     lineStart,
-						At:         e.at(),
-						TextSHA256: ExactSum(CanonicalUserText(e.text())),
-						HasImage:   e.hasImage(),
+						UUID:               e.UUID,
+						Offset:             lineStart,
+						At:                 e.at(),
+						TextSHA256:         ExactSum(CanonicalUserText(et)),
+						StrippedTextSHA256: ExactSum(canonicalTextWithoutImages(et)),
+						HasImage:           e.hasImage() || ContainsImagePath(et),
 					})
 					turn, asked, broken = append(turn, e), false, nil
 				}
@@ -455,11 +460,20 @@ func judgeTyped(last entry, words string, allowSuggestion bool) (g Go, why strin
 	if why = typedRefusal(last, text, allowSuggestion); why != "" {
 		return Go{}, why, false
 	}
-	// A pasted block or image splits the typed words: no phrase across one
-	typed := strings.TrimSpace(imageMarker.ReplaceAllString(pasted.ReplaceAllString(text, "\x00"), "\x00"))
+	// A pasted block, image marker, or local image path splits the typed words: no phrase across one,
+	// and quotes must come strictly from user-typed text, never image filenames/paths.
+	cleaned := pasted.ReplaceAllString(text, " \x00 ")
+	cleaned = imageMarker.ReplaceAllString(cleaned, " \x00 ")
+	cleaned = strings.ReplaceAll(cleaned, "[image]", " \x00 ")
+	cleaned = RedactImagePaths(cleaned, " \x00 ")
+	typed := strings.TrimSpace(cleaned)
 	switch {
 	case strings.Trim(typed, "\x00 \t\n") == "":
-		why = "the user's latest message is pasted text, not typed"
+		if last.hasImage() || ContainsImagePath(text) {
+			why = "the user's latest message carries an image without typed text, which stays on a hand-on approval card"
+		} else {
+			why = "the user's latest message is pasted text, not typed"
+		}
 	case !holds(fold(typed), fold(words)):
 		why = fmt.Sprintf("%q is not in the user's latest message", words)
 		missing = last.PromptSource != "suggestion_accepted"
@@ -470,7 +484,7 @@ func judgeTyped(last entry, words string, allowSuggestion bool) (g Go, why strin
 		}
 		return Go{
 			UUID:            last.UUID,
-			Text:            strings.ReplaceAll(typed, "\x00", " "),
+			Text:            strings.TrimSpace(strings.ReplaceAll(typed, "\x00", " ")),
 			RawText:         text,
 			Source:          src,
 			At:              last.at(),
