@@ -305,7 +305,12 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 func TestCleanupFailedAutoManagerGuard(t *testing.T) {
 	var gotArgs []string
 	c := tmux.NewFake(func(args []string) (string, error) {
-		gotArgs = append([]string(nil), args...)
+		switch args[0] {
+		case "if-shell":
+			gotArgs = append([]string(nil), args...)
+		case "display-message":
+			return "$7\x1f1700000000\x1fmanager\x1f\x1f\x1f\x1f\n", nil
+		}
 		return "", nil
 	})
 	if err := cleanupFailedAutoManager(c, herd.SessionIdentity{ID: "$7", Created: "1700000000"}, true); err != nil {
@@ -553,5 +558,118 @@ func TestAutoCloseRaceWithWebSend(t *testing.T) {
 	}
 	if closedC {
 		t.Fatal("CloseAutoManager killed manager despite newly persisted ask")
+	}
+}
+
+// A failed auto-start's kill returns notes its start already took from pending, so the next wake still sees them;
+// a session the user kept gets them back.
+func TestCleanupFailedAutoManagerReturnsNotes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		survives  bool
+		wantTotal int
+	}{{"killed", false, 1}, {"kept", true, 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			sock := filepath.Join(t.TempDir(), "tmux.sock")
+			box, err := inbox.Open(sock, "$7-1700000000")
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			if _, err := box.Add(inbox.Note{Worker: "boss-a", Kind: inbox.Asks, Text: "pick one", Key: "k1"}, now); err != nil {
+				t.Fatal(err)
+			}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "display-message":
+					return "$7\x1f1700000000\x1fmanager\x1fmanager\x1f\x1f" + sock + "\x1f\n", nil
+				case "has-session":
+					if tc.survives {
+						return "", nil
+					}
+					return "", errors.New("can't find session")
+				}
+				return "", nil
+			})
+			if err := cleanupFailedAutoManager(c, herd.SessionIdentity{ID: "$7", Created: "1700000000"}, true); err != nil {
+				t.Fatalf("cleanupFailedAutoManager: %v", err)
+			}
+			sum, err := inbox.ManagerPending(sock, now)
+			if err != nil || sum.Total != tc.wantTotal {
+				t.Fatalf("ManagerPending = (%+v, %v), want Total=%d", sum, err, tc.wantTotal)
+			}
+			if queued, err := box.Pending(); err != nil || queued != (tc.wantTotal == 0) {
+				t.Fatalf("box pending = (%v, %v), want %v", queued, err, tc.wantTotal == 0)
+			}
+		})
+	}
+}
+
+// The drainer delivers under the activity lock, so an auto-close holding it can't kill the manager mid-paste.
+func TestDrainOnceWaitsForActivityLock(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	prev := managerWakeTrigger
+	managerWakeTrigger = func(string, bool, string) {}
+	t.Cleanup(func() { managerWakeTrigger = prev })
+
+	sock := filepath.Join(t.TempDir(), "tmux.sock")
+	const rule = "────────────────────────────────────────\n"
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			if strings.Contains(args[len(args)-1], "#{socket_path}") {
+				return sock, nil
+			}
+		case "capture-pane":
+			return rule + "❯ \n" + rule, nil
+		}
+		return "", nil
+	})
+	clk := control.Clock{Now: time.Now}
+	offline := func(*tmux.Client, string) (control.Agent, error) { return control.Agent{}, errors.New("not running") }
+	var mu sync.Mutex
+	var delivered []string
+	prompt := func(_ *tmux.Client, _ control.Clock, _ string, text string) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		delivered = append(delivered, text)
+		return false, nil
+	}
+	if res, err := pageManagerSendWith(c, clk, offline, prompt, "msg-lock-1", "hello", nil, nil); err != nil || res.State != inbox.UserSendQueued {
+		t.Fatalf("offline send = (%+v, %v), want queued", res, err)
+	}
+	online := func(*tmux.Client, string) (control.Agent, error) {
+		return control.Agent{Session: sidebar.Manager, Pane: "%1", Label: "Claude", State: agent.Idle}, nil
+	}
+	drainer := &managerDrainer{c: c, clk: clk, resolveFn: online, promptFn: prompt, pickupGrace: time.Second}
+
+	held, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		_ = managerwake.WithActivityLock(sock, func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	go func() {
+		_, err := drainer.DrainOnce(context.Background(), nil)
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	mu.Lock()
+	early := len(delivered)
+	mu.Unlock()
+	if early != 0 {
+		t.Fatalf("delivered %d while the activity lock was held, want 0", early)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatalf("DrainOnce: %v", err)
+	}
+	if len(delivered) != 1 || delivered[0] != "hello" {
+		t.Fatalf("delivered = %q, want [hello]", delivered)
 	}
 }

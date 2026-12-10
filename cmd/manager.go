@@ -278,32 +278,41 @@ func triggerManagerWake(c *tmux.Client, socket string, force bool, reason string
 	if testing.Testing() {
 		return
 	}
-	if !managerAutoStartEnabled() {
-		return
+	if err := spawnManagerWake(c, socket, force); err != nil {
+		fmt.Fprintf(os.Stderr, "⚠ dev: manager wake (%s) not started: %v\n", reason, err)
+	}
+}
+
+func spawnManagerWake(c *tmux.Client, socket string, force bool) error {
+	cfg, err := managerAutoStartConfig()
+	if err != nil || !cfg.Enabled {
+		return err
 	}
 	if c != nil && running(c, herd.Manager) {
-		return
+		return nil
 	}
 	if socket == "" && c != nil {
-		socket, _ = tmuxSocket(c)
+		if socket, err = tmuxSocket(c); err != nil {
+			return err
+		}
 	}
 	exe, err := os.Executable()
 	if err != nil {
-		return
+		return err
 	}
 	stateDir, err := config.StateDir()
 	if err != nil {
-		return
+		return err
 	}
 	dir := filepath.Join(stateDir, "manager")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
+		return err
 	}
 	logPath := filepath.Join(dir, "wake.log")
 	_ = trimServeLog(logPath)
 	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = logFile.Close() }()
 
@@ -317,9 +326,9 @@ func triggerManagerWake(c *tmux.Client, socket string, force bool, reason string
 	bg.Dir = "/"
 	bg.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := bg.Start(); err != nil {
-		return
+		return err
 	}
-	_ = bg.Process.Release()
+	return bg.Process.Release()
 }
 
 // wakeManagerIfDue runs a bounded manager wake check from the periodic launchd tick (dev channels poll)

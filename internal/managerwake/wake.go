@@ -361,7 +361,10 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 
 	var snap *selector.QuotaSnapshot
 	if w.ReadQuota != nil {
-		snap, _ = w.ReadQuota(ctx, candidates, now)
+		var qerr error
+		if snap, qerr = w.ReadQuota(ctx, candidates, now); qerr != nil {
+			w.warn(fmt.Sprintf("quota unread, starting by agent order: %v", qerr))
+		}
 	}
 	floor := w.quotaFloor()
 	var limits map[string]selector.PoolLimits
@@ -506,7 +509,8 @@ func clipReason(s string) string {
 
 // WithActivityLock serializes auto-close's final check + kill against admission of new manager
 // activity (web sends, manager asks, and closed-manager pending notes) on socket.
-// Lock ordering: WithActivityLock is always acquired outside todo, pending, and user-sends locks.
+// Lock ordering: WithActivityLock is always acquired outside todo, pending, queue and user-sends locks, and inside
+// DeliverOnce's deliveries lock; never take the deliveries lock while holding it.
 func WithActivityLock(socket string, fn func() error) error {
 	if strings.TrimSpace(socket) == "" {
 		return fn()

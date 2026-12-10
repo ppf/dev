@@ -122,11 +122,13 @@ func tellOwner(c *tmux.Client, name string, closed bool, warn io.Writer, what st
 	}
 	if err != nil {
 		if recipient == inbox.Manager && pendingNote != nil && (errors.Is(err, inbox.ErrNoRecipient) || tmux.IsNoServer(err)) {
-			if socket, serr := tmuxSocket(c); serr == nil && socket != "" {
-				if aerr := inbox.AddPendingNote(socket, inbox.Manager, *pendingNote); aerr == nil {
+			socket, serr := tmuxSocket(c)
+			if serr == nil {
+				if serr = inbox.AddPendingNote(socket, inbox.Manager, *pendingNote); serr == nil {
 					return
 				}
 			}
+			err = errors.Join(err, serr)
 		}
 		fmt.Fprintf(warn, "⚠ dev todo: %s, no one told: %v\n", what, err)
 		return

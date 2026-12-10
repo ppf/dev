@@ -359,6 +359,7 @@ func pageManagerAdmitLocked(
 		} else {
 			r, _, _, _ = classifyManagerPanel(c, resolveFn)
 		}
+		*offline = r == screen.PanelOffline
 		return serve.ManagerSendResult{
 			ClientMsgID:   chk.ExistingQueue.ClientMsgID,
 			State:         inbox.UserSendQueued,

@@ -413,7 +413,27 @@ func autoManager(c *tmux.Client, clk control.Clock, r offerRow) error {
 	} else if !empty {
 		return checked()
 	}
-	return control.CloseAutoManager(c, a, r.Since, free)
+	if err := control.CloseAutoManager(c, a, r.Since, free); err != nil {
+		return err
+	}
+	return wakeForCarried(c, now)
+}
+
+// wakeForCarried wakes the manager again when its close carried urgent notes that reached its inbox after the last check.
+func wakeForCarried(c *tmux.Client, now time.Time) error {
+	if inbox.OnManagerPendingWake == nil {
+		return nil
+	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return err
+	}
+	sum, err := inbox.ManagerPending(socket, now)
+	if err != nil || sum.Urgent == 0 {
+		return err
+	}
+	inbox.OnManagerPendingWake(socket, inbox.Note{Kind: "auto-close"})
+	return nil
 }
 
 // autoManagerBlock returns why auto-started manager a must stay open, or "" when it is free to close.
@@ -478,7 +498,14 @@ func autoManagerBlock(c *tmux.Client, a control.Agent, now time.Time, idleLimit 
 			return "active user conversation", nil
 		}
 	}
-	if socket, serr := inbox.Socket(c); serr == nil && socket != "" {
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		return "", err
+	}
+	if socket == "" {
+		return "its server's socket is unknown", nil
+	}
+	{
 		sum, err := inbox.ManagerPending(socket, now)
 		if err != nil {
 			return "", err

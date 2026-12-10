@@ -1059,7 +1059,8 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 			state = clean(state) + ": "
 		}
 		askText = fmt.Sprintf("#%d %s", id, state) + clean(askText)
-		deliveryID := fmt.Sprintf("ask:%s:%d:%s", w.Session, id, TextSum(gist))
+		// Deduped like Box.Tell: the same ask within RepeatGap once, again after it
+		deliveryID := fmt.Sprintf("ask:%s:%d:%s:%d", w.Session, id, TextSum(gist), now.Unix()/int64(RepeatGap/time.Second))
 		if news {
 			deliveryID += ":" + strconv.FormatInt(now.UnixNano(), 10)
 		}
@@ -1127,8 +1128,12 @@ func itemState(c *tmux.Client, pane string, id int, text string, now time.Time) 
 // for it; noState says why that state isn't there.
 func AnsweredUp(c *tmux.Client, clk control.Clock, pane string, it todo.Item, answer Note) (queued bool, noState, err error) {
 	b, w, ok, err := BossOf(c, pane)
-	if !ok || err != nil || w.Herd == "" {
+	if err != nil || w.Herd == "" {
 		return false, nil, err
+	}
+	if !ok {
+		// A closed manager drops the ask WaitsOn queued for it instead
+		return false, nil, withdrawClosedManagerAsk(c, w.Session, it.ID)
 	}
 	if b.Name == Manager && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
@@ -1144,4 +1149,18 @@ func AnsweredUp(c *tmux.Client, clk control.Clock, pane string, it todo.Item, an
 	key := AskAnswered + "\x00" + strconv.FormatInt(clk.Now().UnixNano(), 10)
 	queued, err = b.Send(c, clk, Note{Worker: w.Session, Kind: AskAnswered, Text: text, Key: key})
 	return queued, noState, err
+}
+
+// withdrawClosedManagerAsk drops worker's ask #id from the closed manager's pending queue once answered elsewhere.
+func withdrawClosedManagerAsk(c *tmux.Client, worker string, id int) error {
+	socket, err := serverSocket(c)
+	if err != nil || socket == "" {
+		return err
+	}
+	num := fmt.Sprintf("#%d ", id)
+	return changePendingNotes(socket, Manager, func(all []Note) ([]Note, error) {
+		return slices.DeleteFunc(all, func(n Note) bool {
+			return n.Worker == worker && n.Kind == WaitsOnYou && n.Item == itemAsk && strings.HasPrefix(n.Text, num)
+		}), nil
+	})
 }

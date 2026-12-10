@@ -331,3 +331,26 @@ func TestManagerPendingAndWakeUrgentHook(t *testing.T) {
 		t.Fatalf("RecentUserSend at +31m = (%v, %v), want false", recent, err)
 	}
 }
+
+// An ask answered elsewhere leaves the closed manager's pending queue; other asks stay.
+func TestWithdrawClosedManagerAsk(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := filepath.Join(t.TempDir(), "tmux.sock")
+	for _, n := range []Note{
+		{Worker: "boss-a", Kind: WaitsOnYou, Item: itemAsk, Text: "#3 ask: ship? (yes / no)", Key: "k3"},
+		{Worker: "boss-a", Kind: WaitsOnYou, Item: itemAsk, Text: "#31 ask: other? (yes / no)", Key: "k31"},
+		{Worker: "boss-b", Kind: WaitsOnYou, Item: itemAsk, Text: "#3 ask: theirs? (yes / no)", Key: "kb3"},
+	} {
+		if err := AddPendingNote(sock, Manager, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := tmux.NewFake(func(args []string) (string, error) { return sock + "\n", nil })
+	if err := withdrawClosedManagerAsk(c, "boss-a", 3); err != nil {
+		t.Fatalf("withdrawClosedManagerAsk: %v", err)
+	}
+	sum, err := ManagerPending(sock, time.Now())
+	if err != nil || sum.Total != 2 {
+		t.Fatalf("ManagerPending = (%+v, %v), want Total=2", sum, err)
+	}
+}

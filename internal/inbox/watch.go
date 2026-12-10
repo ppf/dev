@@ -534,6 +534,14 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	if managed {
 		errs = append(errs, remindManager(c, clk, b, m, holding))
 	}
+	if b.Name == Manager && socket != "" {
+		// A note queued for it as closed while it started (after its start's drain) still reaches it
+		if p, perr := pendingPath(socket, Manager); perr != nil {
+			errs = append(errs, perr)
+		} else if havePending(p) {
+			errs = append(errs, drainPending(c, pane))
+		}
+	}
 	errs = append(errs, firstRest(c, clk, b, rows), deliverPending(c, clk, b))
 	if len(due) > 0 {
 		errs = append(errs, checkPRs(c, clk, b, due))

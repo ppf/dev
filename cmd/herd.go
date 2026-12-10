@@ -467,25 +467,23 @@ func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, star
 		return err
 	}
 	marked := false
-	cleanup := func() {
+	cleanup := func(err error) error {
 		if created && autoStarted {
-			_ = cleanupFailedAutoManager(c, ident, marked)
+			return errors.Join(err, cleanupFailedAutoManager(c, ident, marked))
 		}
+		return err
 	}
 	if created && autoStarted {
 		if err := markAutoStartedManager(c, ident); err != nil {
-			cleanup()
-			return err
+			return cleanup(err)
 		}
 		marked = true
 	}
 	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
-		cleanup()
-		return err
+		return cleanup(err)
 	}
 	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
-		cleanup()
-		return err
+		return cleanup(err)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), herd.Manager)
 	return nil
@@ -493,7 +491,8 @@ func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, star
 
 // cleanupFailedAutoManager atomically kills the exact auto-started manager session instance ident
 // if it failed readiness, ONLY while its identity matches and no user has attached to or taken over
-// the session. A session a user attached to is retained.
+// the session. A session a user attached to is retained. Notes its start already took from the pending
+// queue go back there (inbox.BossClosing), so the next wake still sees them.
 func cleanupFailedAutoManager(c *tmux.Client, ident herd.SessionIdentity, marked bool) error {
 	if ident.ID == "" || ident.Created == "" {
 		return nil
@@ -511,8 +510,13 @@ func cleanupFailedAutoManager(c *tmux.Client, ident herd.SessionIdentity, marked
 	for i := len(all) - 2; i >= 0; i-- {
 		cond = "#{&&:" + all[i] + "," + cond + "}"
 	}
+	// A carry that fails still kills: the next manager start carries the dead session's notes (carryPriorManager).
+	undo, cerr := inbox.BossClosing(c, herd.Manager, 0)
 	_, err := c.Run("if-shell", "-t", ident.ID, "-F", cond, "kill-session -t "+ident.ID)
-	return err
+	if _, gone := c.Run("has-session", "-t", ident.ID); gone == nil && undo != nil {
+		err = errors.Join(err, undo())
+	}
+	return errors.Join(cerr, err)
 }
 
 // markAutoStartedManager marks the exact manager session instance ident as auto-started
