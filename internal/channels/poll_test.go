@@ -722,7 +722,7 @@ func TestPollEmptyBaselineThenDelivers(t *testing.T) {
 	}
 }
 
-// A channel whose polls only failed so far (vitay/sii-mail before the fix) gets the baseline on its first success;
+// A channel whose polls only failed so far gets the baseline on its first success;
 // a state from before baseline_at with any trace of a success keeps delivering.
 func TestPollBaselineByExistingState(t *testing.T) {
 	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)

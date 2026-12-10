@@ -213,12 +213,12 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	// doesn't hand them on
 	canToday, baselined := false, false
 	if err := p.update(e, func(cs *ChannelState) {
-		if baselined = cs.NeedsBaseline(); baselined {
+		baselined = cs.NeedsBaseline()
+		cs.RecordSuccess(p.now())
+		if baselined {
 			r.Count = cs.Baseline(ids, p.now())
-			cs.RecordSuccess(p.now())
 			return
 		}
-		cs.RecordSuccess(p.now())
 		cs.Queue(e.SHA256, ids)
 		r.Count = len(cs.PendingIDs(e.SHA256, nil))
 		if b := cs.OpenBatch(e.SHA256); b != nil {
