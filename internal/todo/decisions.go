@@ -333,7 +333,7 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 			return err
 		}
 		if verdict == "disagree" && targetRule != nil {
-			s.pauseRuleOnFeedback(targetRule, "rating", cleanWhyNot, fmt.Sprintf("%s:%d", project, decisionSeq))
+			return s.pauseRuleOnFeedback(targetRule, "rating", cleanWhyNot, fmt.Sprintf("%s:%d", project, decisionSeq))
 		}
 		return nil
 	}

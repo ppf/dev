@@ -269,8 +269,8 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					if !isDisagree {
 						return fmt.Errorf("--decision %s:%d is not a disagree rating or overrule", ref.Project, ref.Seq)
 					}
-					if found.Rule != nil && found.Rule.ID != r.Number {
-						return fmt.Errorf("--decision %s:%d was settled under rule #%d, not rule #%d", ref.Project, ref.Seq, found.Rule.ID, r.Number)
+					if found.Rule == nil || found.Rule.ID != r.Number {
+						return fmt.Errorf("--decision %s:%d was not settled under rule #%d", ref.Project, ref.Seq, r.Number)
 					}
 					prop.DecisionRef = fmt.Sprintf("%s:%d", ref.Project, ref.Seq)
 					if prop.WhyNot == "" {

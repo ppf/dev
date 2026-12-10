@@ -263,6 +263,53 @@ func TestRulePauseImmediateOnDisagreeAndOverrule(t *testing.T) {
 			t.Fatalf("SettleWithRule after overrule: got %v, want paused refusal", err)
 		}
 	})
+
+	t.Run("failed pause is reported and a later agree re-rating does not lift the journal pause", func(t *testing.T) {
+		s, enable := botProjectFixture(t, "alpha")
+		enable(false)
+		rs, rulesDir := setupRulesStore(t)
+		now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.Local)
+		rs.Now = func() time.Time { return now }
+		s = s.WithRulesStore(rs)
+		own := s.WithJournalActor("boss:boss-alpha", "cli")
+
+		writeAndApproveRule(t, rs, rulesDir, "alpha", "5.md", sampleDraftRuleText("draft"), true)
+
+		id1, err := own.Add(Item{Text: "Draft 1?", Options: opts, Type: "draft"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SettleWithRule(id1, "Draft 1?", "Save draft", testReason("rule 5"), 5, noHandOn, now.Add(time.Minute)); err != nil {
+			t.Fatalf("SettleWithRule #1: %v", err)
+		}
+		recs, err := s.ReadDecisions(DecisionReadOptions{}, now.Add(2*time.Minute))
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("ReadDecisions: recs=%+v err=%v", recs, err)
+		}
+
+		// The pause record cannot be written.
+		if err := os.Chmod(rs.ApprovalsPath, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(rs.ApprovalsPath, 0o644) })
+
+		now = now.Add(3 * time.Minute)
+		if _, err := s.Rate(recs[0].Seq, "disagree", "wrong", "", "cli", nil, now); err == nil || !strings.Contains(err.Error(), "could not be paused") {
+			t.Fatalf("Rate disagree with unwritable approvals: got %v, want pause failure", err)
+		}
+		now = now.Add(time.Minute)
+		if _, err := s.Rate(recs[0].Seq, "agree", "", "", "cli", nil, now); err != nil {
+			t.Fatalf("Rate agree: %v", err)
+		}
+
+		id2, err := own.Add(Item{Text: "Draft 2?", Options: opts, Type: "draft"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SettleWithRule(id2, "Draft 2?", "Save draft", testReason("rule 5"), 5, noHandOn, now.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "paused") {
+			t.Fatalf("SettleWithRule after disagree then agree: got %v, want paused refusal", err)
+		}
+	})
 }
 
 func TestCustomKindGuardrailsAndDailyCapOf5(t *testing.T) {

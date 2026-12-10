@@ -214,6 +214,17 @@ func TestRevisionProposalNarrowAndBroadenGates(t *testing.T) {
 		t.Fatalf("ApproveProposal wrong sha: got %v, want ErrChanged", err)
 	}
 
+	// A rule file edited after the proposal was staged is not overwritten.
+	vUser := validRuleText("work_order", "Kolejność prac", "Edycja użytkownika.")
+	writeRuleFile(t, store.Dir, "alpha", "1.md", vUser)
+	if _, err := store.ApproveProposal("alpha", 1, SHA256Hex([]byte(vNarrow)), "cli"); !errors.Is(err, ErrChanged) {
+		t.Fatalf("ApproveProposal over edited rule: got %v, want ErrChanged", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(store.Dir, "alpha", "1.md")); err != nil || string(got) != vUser {
+		t.Fatalf("user edit overwritten: %q, %v", got, err)
+	}
+	writeRuleFile(t, store.Dir, "alpha", "1.md", v1)
+
 	// ApproveProposal with exact SHA atomically updates file on disk, approves rule, and clears proposal.
 	*now = now.Add(time.Minute)
 	if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); err != nil {

@@ -564,6 +564,10 @@ func TestRulesProposeCallerScopeIsolation(t *testing.T) {
 	if _, _, err := execute(t, "", "rules", "propose", "1", "--direction", "narrow", "--decision", betaRef, "--file", narrowFile); err == nil || !strings.Contains(err.Error(), "outside rule #1 scope") {
 		t.Fatalf("manager narrow alpha rule with beta decision: got %v, want scope mismatch error", err)
 	}
+	// A disagree on a decision settled without the rule is no evidence against it.
+	if _, _, err := execute(t, "", "rules", "propose", "2", "--direction", "narrow", "--decision", betaRef, "--file", narrowFile); err == nil || !strings.Contains(err.Error(), "not settled under rule #2") {
+		t.Fatalf("manager narrow _all rule with rule-less decision: got %v, want not-settled-under-rule error", err)
+	}
 }
 
 func TestRulesProposeBroadenRefsCannotSkipResetCLI(t *testing.T) {

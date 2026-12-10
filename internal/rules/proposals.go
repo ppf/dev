@@ -255,6 +255,9 @@ func (s *Store) ApproveProposal(scope string, number int, expectedProposedSHA256
 			if r.Number == number && r.Scope != scope {
 				return fmt.Errorf("%w: duplicate rule number %d", ErrInvalid, number)
 			}
+			if r.Number == number && r.SHA256 != prop.BaseSHA256 {
+				return fmt.Errorf("%w: rule #%d (%s) changed since the revision was proposed: discard it and propose again", ErrChanged, number, scope)
+			}
 		}
 
 		if err := writeRuleFileSafe(s.Dir, scope, number, []byte(prop.ProposedText)); err != nil {

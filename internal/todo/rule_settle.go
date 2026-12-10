@@ -3,6 +3,7 @@ package todo
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -174,20 +175,22 @@ func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, rv *rules.Rea
 }
 
 // pauseRuleOnFeedback immediately pauses the active rule referenced by ref after a user's
-// "disagree" rating or overrule. Best-effort no-op if the rule is not currently active with ref.SHA256.
-func (s Store) pauseRuleOnFeedback(ref *RuleRef, via, reason, decisionRef string) {
+// "disagree" rating or overrule. No-op if the rule is not currently active with ref.SHA256.
+func (s Store) pauseRuleOnFeedback(ref *RuleRef, via, reason, decisionRef string) error {
 	if ref == nil || ref.ID < 1 {
-		return
+		return nil
 	}
 	rs := s.rulesStore
 	if rs == nil {
 		var err error
-		rs, err = rules.DefaultStore()
-		if err != nil {
-			return
+		if rs, err = rules.DefaultStore(); err != nil {
+			return fmt.Errorf("feedback saved, but rule #%d could not be paused: %w", ref.ID, err)
 		}
 	}
-	_, _, _ = rs.PauseByNumber(ref.ID, ref.SHA256, via, reason, decisionRef)
+	if _, _, err := rs.PauseByNumber(ref.ID, ref.SHA256, via, reason, decisionRef); err != nil {
+		return fmt.Errorf("feedback saved, but rule #%d could not be paused: %w", ref.ID, err)
+	}
+	return nil
 }
 
 // hasRuleFeedbackPause scans project journals for any overrule or effective "disagree" rating
@@ -212,14 +215,12 @@ func (s Store) hasRuleFeedbackPause(ruleID int, ruleSHA string, approvedAt time.
 		}
 		projDir := filepath.Join(openbotRoot, name)
 		matchedSettles := make(map[projSeq]bool)
-		type feedback struct {
-			at      time.Time
-			verdict string
-			why     string
-			over    bool
-		}
-		latest := make(map[projSeq]feedback)
+		// A later "agree" re-rating does not lift a pause: only a fresh approval does, as with a recorded pause.
+		var pauseWhy string
 		err := scanProjectJournal(projDir, func(ev openbot.Event) error {
+			if pauseWhy != "" {
+				return nil
+			}
 			switch ev.Type {
 			case "settle":
 				var d decisionData
@@ -231,30 +232,19 @@ func (s Store) hasRuleFeedbackPause(ruleID int, ruleSHA string, approvedAt time.
 				}
 			case "overrule":
 				var ov overruleData
-				if json.Unmarshal(ev.Data, &ov) != nil || ov.DecisionSeq == 0 {
-					return nil
+				if err := json.Unmarshal(ev.Data, &ov); err != nil {
+					return fmt.Errorf("corrupt overrule row in journal %q: %w", ev.Project, err)
 				}
-				k := projSeq{project: ev.Project, seq: ov.DecisionSeq}
-				if matchedSettles[k] {
-					latest[k] = feedback{at: ev.At, verdict: "disagree", why: "overrule", over: true}
+				if matchedSettles[projSeq{project: ev.Project, seq: ov.DecisionSeq}] && ev.At.After(approvedAt) {
+					pauseWhy = "overrule"
 				}
 			case "rating":
 				var rt ratingData
-				if json.Unmarshal(ev.Data, &rt) != nil || rt.DecisionSeq == 0 {
-					return nil
+				if err := json.Unmarshal(ev.Data, &rt); err != nil {
+					return fmt.Errorf("corrupt rating row in journal %q: %w", ev.Project, err)
 				}
-				k := projSeq{project: ev.Project, seq: rt.DecisionSeq}
-				if matchedSettles[k] {
-					prev := latest[k]
-					if prev.over {
-						// Overruled decisions stay negative feedback.
-						return nil
-					}
-					why := "disagree rating"
-					if rt.WhyNot != "" {
-						why = rt.WhyNot
-					}
-					latest[k] = feedback{at: ev.At, verdict: rt.Verdict, why: why}
+				if rt.Verdict == "disagree" && matchedSettles[projSeq{project: ev.Project, seq: rt.DecisionSeq}] && ev.At.After(approvedAt) {
+					pauseWhy = cmp.Or(rt.WhyNot, "disagree rating")
 				}
 			}
 			return nil
@@ -262,10 +252,8 @@ func (s Store) hasRuleFeedbackPause(ruleID int, ruleSHA string, approvedAt time.
 		if err != nil {
 			return false, "", err
 		}
-		for _, fb := range latest {
-			if (fb.over || fb.verdict == "disagree") && fb.at.After(approvedAt) {
-				return true, fb.why, nil
-			}
+		if pauseWhy != "" {
+			return true, pauseWhy, nil
 		}
 	}
 	return false, "", nil

@@ -282,7 +282,9 @@ func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item,
 					}
 				}
 			}
-			s.pauseRuleOnFeedback(was.Rule, "overrule", s.reason, decRef)
+			if perr := s.pauseRuleOnFeedback(was.Rule, "overrule", s.reason, decRef); perr != nil {
+				err = StillDone{errors.Join(err, perr)}
+			}
 		}
 		return nil
 	})
