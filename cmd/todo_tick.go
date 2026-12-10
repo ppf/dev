@@ -41,13 +41,16 @@ func tellTicked(c *tmux.Client, name string, closed bool, items []todo.Shown, wh
 }
 
 // tellWorkDone tells the manager (via durable inbox.DeliverOnce: running inbox or pending queue when closed) that boss
-// name ticked completed items on its list. Skips the manager's own list, desktop lists, quiet items, and bosses opted
-// out via @dev_boss_inbox=off.
+// name ticked completed items on its list. Skips the manager's own list, desktop lists, quiet items, and auto-adopted
+// bosses (no @dev_started_by) opted out via @dev_boss_inbox=off.
 func tellWorkDone(c *tmux.Client, name string, items []todo.Shown, result string, now time.Time, warn io.Writer) {
 	if name == "" || name == inbox.Manager || strings.HasPrefix(name, "local_") || len(items) == 0 {
 		return
 	}
-	if off, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(name), "#{@dev_boss_inbox}"); err == nil && strings.TrimSpace(off) == "off" {
+	if v, err := tmux.Display[struct {
+		StartedBy string `tmux:"@dev_started_by"`
+		InboxOff  string `tmux:"@dev_boss_inbox"`
+	}](c, tmux.SessionTarget(name)); err == nil && v.StartedBy == "" && v.InboxOff == "off" {
 		return
 	}
 	socket, err := inbox.Socket(c)

@@ -902,8 +902,8 @@ func ManagerOver(c *tmux.Client, boss string) (Boss, bool, error) {
 	return managerOver(c, Boss{Name: boss})
 }
 
-// managerOver is the Manager when boss b is an open non-manager boss whose inbox isn't off, and the Manager is alive
-// with its inbox on and its coordinator running.
+// managerOver is the Manager when it started or adopted boss b, or b is an open non-manager boss without
+// @dev_started_by whose inbox isn't off, and the Manager is alive with its inbox on and its coordinator running.
 func managerOver(c *tmux.Client, b Boss) (Boss, bool, error) {
 	if b.Name == "" || b.Name == Manager {
 		return Boss{}, false, nil
@@ -911,9 +911,6 @@ func managerOver(c *tmux.Client, b Boss) (Boss, bool, error) {
 	target := tmux.SessionTarget(b.Name)
 	m, w, ok, err := BossOf(c, target)
 	if !ok || err != nil || w.Herd == "" || m.Name != Manager {
-		return Boss{}, false, err
-	}
-	if off, err := bossInboxOff(c, target); err != nil || off {
 		return Boss{}, false, err
 	}
 	a, err := control.Resolve(c, Manager)

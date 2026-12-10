@@ -21,29 +21,63 @@ func TestManagerCollectWindow(t *testing.T) {
 	mgrBox := testBox(t)
 	mgrBox.manager = true
 
-	// Non-urgent notes wait 10m (not 1m) on manager box.
-	for _, kind := range []string{WorkDone, ClearIt, CloseIt, WaitsOnYou} {
+	// Non-urgent notes (including non-ask WaitsOnYou) wait 10m (not 1m) on manager box.
+	for _, n := range []Note{
+		{Worker: "boss-app", Kind: WorkDone, Text: "note work done", Key: "k-wd"},
+		{Worker: "boss-app", Kind: ClearIt, Text: "note clear", Key: "k-clear"},
+		{Worker: "boss-app", Kind: CloseIt, Text: "note close", Key: "k-close"},
+		{Worker: "boss-app", Kind: WaitsOnYou, Text: "#4 Do thing", Key: "k-work", Item: itemWork},
+	} {
 		b := testBox(t)
 		b.manager = true
-		n := Note{Worker: "boss-app", Kind: kind, Text: "note " + kind, Key: "k-" + kind}
 		if _, err := b.Add(n, now); err != nil {
 			t.Fatal(err)
 		}
 		if due, err := b.Due(now.Add(collectWindow), true); err != nil || due {
-			t.Errorf("%s: manager Due at 1m = %v (%v), want false (waits 10m)", kind, due, err)
+			t.Errorf("%s: manager Due at 1m = %v (%v), want false (waits 10m)", n.Kind, due, err)
 		}
 		if due, err := b.Due(now.Add(managerCollectWindow-time.Second), true); err != nil || due {
-			t.Errorf("%s: manager Due at 9m59s = %v (%v), want false", kind, due, err)
+			t.Errorf("%s: manager Due at 9m59s = %v (%v), want false", n.Kind, due, err)
 		}
 		if due, err := b.Due(now.Add(managerCollectWindow), true); err != nil || !due {
-			t.Errorf("%s: manager Due at 10m = %v (%v), want true", kind, due, err)
+			t.Errorf("%s: manager Due at 10m = %v (%v), want true", n.Kind, due, err)
 		}
 	}
 
-	// Regular boss box still uses collectWindow (1m).
+	// On the manager box, non-quiet Message (e.g. a boss's answer to a question) and ask-card WaitsOnYou go at once;
+	// quiet Message never wakes the manager.
+	for _, tc := range []struct {
+		name string
+		note Note
+		want bool
+	}{
+		{"non-quiet Message", Note{Worker: "boss-app", Kind: Message, Text: "from boss-app: answer", Key: "m1"}, true},
+		{"ask WaitsOnYou (Item=ask)", Note{Worker: "boss-app", Kind: WaitsOnYou, Text: "#5 Ship?", Key: "a1", Item: itemAsk}, true},
+		{"ask WaitsOnYou (legacy text)", Note{Worker: "boss-app", Kind: WaitsOnYou, Text: "#6 Ship?" + askOptions + "Yes | No", Key: "a2"}, true},
+		{"quiet Message", Note{Worker: "boss-app", Kind: Message, Text: "from boss-app: fyi", Key: "m2", Quiet: true}, false},
+	} {
+		b := testBox(t)
+		b.manager = true
+		if _, err := b.Add(tc.note, now); err != nil {
+			t.Fatal(err)
+		}
+		if due, err := b.Due(now, true); err != nil || due != tc.want {
+			t.Errorf("%s: manager Due at 0s = %v (%v), want %v", tc.name, due, err, tc.want)
+		}
+		if !tc.want {
+			if due, err := b.Due(now.Add(managerCollectWindow), true); err != nil || due {
+				t.Errorf("%s: manager Due at 10m = %v (%v), want false", tc.name, due, err)
+			}
+		}
+	}
+
+	// Regular boss box still uses collectWindow (1m) and does not treat Message/WaitsOnYou(ask) as urgent.
 	bossBox := testBox(t)
-	if _, err := bossBox.Add(Note{Worker: "w1", Kind: Finished, Text: "done", Key: "k1"}, now); err != nil {
+	if _, err := bossBox.Add(Note{Worker: "w1", Kind: Message, Text: "hi", Key: "bm1"}, now); err != nil {
 		t.Fatal(err)
+	}
+	if due, err := bossBox.Due(now, true); err != nil || due {
+		t.Errorf("regular boss Message Due at 0s = %v (%v), want false", due, err)
 	}
 	if due, err := bossBox.Due(now.Add(collectWindow), true); err != nil || !due {
 		t.Errorf("regular boss Due at 1m = %v (%v), want true", due, err)
@@ -190,10 +224,10 @@ func TestManagerOverAutoSupervision(t *testing.T) {
 		t.Errorf("manual boss with inbox=off: ok=%v err=%v, want false", ok, err)
 	}
 
-	// Manager-started boss with @dev_boss_inbox=off -> opted out!
+	// Manager-started boss with @dev_boss_inbox=off -> still supervised (opt-out only applies to auto-adopted bosses).
 	c = makeFake(Manager, "off", "", true)
-	if _, ok, err := ManagerOver(c, "boss-app"); err != nil || ok {
-		t.Errorf("started boss with inbox=off: ok=%v err=%v, want false", ok, err)
+	if m, ok, err := ManagerOver(c, "boss-app"); err != nil || !ok || m.Name != Manager {
+		t.Errorf("started boss with inbox=off: m=%+v ok=%v err=%v, want manager", m, ok, err)
 	}
 
 	// Manager itself -> never over itself!

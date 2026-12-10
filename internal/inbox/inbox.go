@@ -1183,27 +1183,33 @@ func ParseCollect() error {
 	return nil
 }
 
-func (b Box) collectWindow() time.Duration {
-	if b.manager {
-		return managerCollectWindow
+// urgentFor reports whether note n wakes a resting coordinator immediately: every urgent kind, plus on the manager's
+// inbox non-quiet messages (e.g. a boss's answer to a question probe) and ask-card WaitsOnYou notes.
+func (n Note) urgentFor(manager bool) bool {
+	if urgent(n.Kind) {
+		return true
 	}
-	return collectWindow
+	return manager && (n.Kind == Message || n.ofAsk())
 }
 
 // Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least b.collectWindow() ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
+// one queued at least the box's collect window ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
 func (b Box) Due(now time.Time, hold bool) (bool, error) {
 	s, err := b.locked()
-	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold, b.collectWindow()), err
+	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold, b.manager), err
 }
 
-func (s *state) due(now time.Time, hold bool, window time.Duration) bool {
+func (s *state) due(now time.Time, hold, manager bool) bool {
 	if hold && len(s.Notes) >= maxNotes && s.awake() {
 		// A full inbox goes before the cap drops any
 		return true
 	}
+	window := collectWindow
+	if manager {
+		window = managerCollectWindow
+	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
-		return !n.quiet() && (!hold || urgent(n.Kind) || now.Sub(time.Unix(n.At, 0)) >= window)
+		return !n.quiet() && (!hold || n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
 	})
 }
 
@@ -1217,7 +1223,7 @@ const pasteGap = 10 * time.Second
 func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if s.Held != nil || !s.due(now, hold, b.collectWindow()) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || !s.due(now, hold, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		pending := slices.ContainsFunc(s.Notes, sure)
@@ -1271,7 +1277,7 @@ const flightTimeout = 5 * time.Minute
 // a lost batch (PasteNext).
 func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || s.Held != nil || !s.due(now, hold, b.collectWindow()) {
+		if s.InFlight != nil || s.Held != nil || !s.due(now, hold, b.manager) {
 			return nil
 		}
 		if s.PasteNext {

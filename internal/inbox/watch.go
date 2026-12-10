@@ -355,10 +355,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, err)
 	for _, r := range rows {
-		if b.Name == Manager && r.Herd != "" && r.InboxOff == "off" {
-			continue
-		}
-		if !sidebar.Names(r.StartedBy, id, b.Name, true) && !(b.Name == Manager && r.StartedBy == "" && r.Herd != "" && r.Session != Manager) {
+		if !sidebar.Names(r.StartedBy, id, b.Name, true) && !(b.Name == Manager && r.StartedBy == "" && r.Herd != "" && r.Session != Manager && r.InboxOff != "off") {
 			continue
 		}
 		live[r.Session] = true

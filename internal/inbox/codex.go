@@ -183,7 +183,7 @@ func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err 
 			}
 			return nil
 		}
-		if !s.due(now, hold, b.collectWindow()) {
+		if !s.due(now, hold, b.manager) {
 			return nil
 		}
 		if s.PasteNext {
