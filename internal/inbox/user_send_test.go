@@ -1,6 +1,8 @@
 package inbox
 
 import (
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -214,4 +216,196 @@ func TestWebPictureProvenanceAndReview645Findings(t *testing.T) {
 			t.Errorf("RedactImagePaths(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
+}
+
+func TestClaimPageUserSendTextWithImage(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	now := time.Now().Truncate(time.Second)
+
+	t.Run("authenticated page text+image passes across kept-path, image-block, and marker forms + Pass 1 second boss", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			rawText string
+			cleaned string
+		}{
+			{"kept path", "Napraw ten błąd\n\n/tmp/web-1.png", "Napraw ten błąd"},
+			{"image block stripped path", "Napraw ten błąd", "Napraw ten błąd"},
+			{"inline [Image #1] marker", "Napraw ten błąd\n\n[Image #1]", "Napraw ten błąd"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				sock := filepath.Join(t.TempDir(), "tmux.sock")
+				zero := int64(0)
+				nonce, err := NewPageNonce()
+				if err != nil {
+					t.Fatal(err)
+				}
+				dev := PageDevice{ID: "dev-1", ManagerScope: true, BeforeOffset: &zero, PageNonce: nonce}
+				if _, _, err := BeginUserSendFull(sock, "msg-img-1", "conv-1", "Napraw ten błąd", "Napraw ten błąd\n\n/tmp/web-1.png", []string{"abc123"}, "page", dev, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := FinishUserSend(sock, "msg-img-1", UserSendDispatched, false); err != nil {
+					t.Fatal(err)
+				}
+
+				// --chat (AllowPageTextWithImage=false) MUST still refuse.
+				if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+					ConversationID:         "conv-1",
+					RawText:                tc.rawText,
+					CleanedText:            tc.cleaned,
+					BaseUUID:               "u1",
+					MsgAt:                  now.Add(time.Second),
+					HasImage:               true,
+					Offset:                 0,
+					PageNonce:              nonce,
+					RequirePageCorrelation: true,
+					AllowPageTextWithImage: false,
+				}); err == nil || !strings.Contains(err.Error(), "image/picture") {
+					t.Fatalf("AllowPageTextWithImage=false err = %v, want image/picture refusal", err)
+				}
+
+				// --go/--command (AllowPageTextWithImage=true) MUST accept.
+				rec, tok, err := ClaimPageUserSend(sock, PageMatchInput{
+					ConversationID:         "conv-1",
+					RawText:                tc.rawText,
+					CleanedText:            tc.cleaned,
+					BaseUUID:               "u1",
+					MsgAt:                  now.Add(time.Second),
+					HasImage:               true,
+					Offset:                 0,
+					PageNonce:              nonce,
+					RequirePageCorrelation: true,
+					AllowPageTextWithImage: true,
+				})
+				if err != nil || rec == nil || rec.ClientMsgID != "msg-img-1" || tok == "" {
+					t.Fatalf("ClaimPageUserSend = (%v, %q, %v), want msg-img-1", rec, tok, err)
+				}
+
+				// Pass 1: second boss on the SAME BaseUUID (--command) MUST succeed.
+				rec2, tok2, err := ClaimPageUserSend(sock, PageMatchInput{
+					ConversationID:         "conv-1",
+					RawText:                tc.rawText,
+					CleanedText:            tc.cleaned,
+					BaseUUID:               "u1",
+					MsgAt:                  now.Add(time.Second),
+					HasImage:               true,
+					Offset:                 0,
+					PageNonce:              nonce,
+					RequirePageCorrelation: true,
+					AllowPageTextWithImage: true,
+				})
+				if err != nil || rec2 == nil || rec2.ClientMsgID != "msg-img-1" || tok2 == "" || tok2 == tok {
+					t.Fatalf("Pass 1 ClaimPageUserSend = (%v, %q, %v), want fresh token on msg-img-1", rec2, tok2, err)
+				}
+
+				// Pass 3: replay on a different BaseUUID MUST be refused.
+				if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+					ConversationID:         "conv-1",
+					RawText:                tc.rawText,
+					CleanedText:            tc.cleaned,
+					BaseUUID:               "u2-replay",
+					MsgAt:                  now.Add(2 * time.Second),
+					HasImage:               true,
+					Offset:                 500,
+					PageNonce:              nonce,
+					RequirePageCorrelation: true,
+					AllowPageTextWithImage: true,
+				}); err == nil || !strings.Contains(err.Error(), "replay refused") {
+					t.Fatalf("replay err = %v, want replay refused", err)
+				}
+			})
+		}
+	})
+
+	t.Run("image-only and missing-offset / bad-nonce page records stay refused", func(t *testing.T) {
+		sock := filepath.Join(t.TempDir(), "tmux.sock")
+		zero := int64(0)
+		dev := PageDevice{ID: "dev-1", ManagerScope: true, BeforeOffset: &zero}
+		if _, _, err := BeginUserSendFull(sock, "msg-img-only", "conv-1", "", "/tmp/web-only.png", []string{"abc"}, "page", dev, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "msg-img-only", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ClaimPageUserSend(sock, PageMatchInput{
+			ConversationID:         "conv-1",
+			RawText:                "/tmp/web-only.png",
+			CleanedText:            "",
+			BaseUUID:               "u-only",
+			MsgAt:                  now.Add(time.Second),
+			HasImage:               true,
+			Offset:                 0,
+			AllowPageTextWithImage: true,
+		}); err == nil || !strings.Contains(err.Error(), "image/picture") {
+			t.Fatalf("image-only err = %v, want image/picture refusal", err)
+		}
+
+		// Missing BeforeOffset on picture record fails closed even on Claude (RequirePageCorrelation=false).
+		sockNoOff := filepath.Join(t.TempDir(), "tmux-nooff.sock")
+		devNoOff := PageDevice{ID: "dev-1", ManagerScope: true}
+		if _, _, err := BeginUserSendFull(sockNoOff, "msg-nooff", "conv-1", "Napraw to", "Napraw to\n\n/tmp/web-2.png", []string{"def"}, "page", devNoOff, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sockNoOff, "msg-nooff", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ClaimPageUserSend(sockNoOff, PageMatchInput{
+			ConversationID:         "conv-1",
+			RawText:                "Napraw to\n\n/tmp/web-2.png",
+			CleanedText:            "Napraw to",
+			BaseUUID:               "u-nooff",
+			MsgAt:                  now.Add(time.Second),
+			HasImage:               true,
+			Offset:                 10,
+			AllowPageTextWithImage: true,
+		}); err == nil {
+			t.Fatal("missing BeforeOffset on picture record succeeded, want refusal")
+		}
+	})
+
+	t.Run("earlier unclaimed page text+image row accounted in FIFO PriorHumans does not block later turn", func(t *testing.T) {
+		sock := filepath.Join(t.TempDir(), "tmux.sock")
+		off0 := int64(0)
+		off1 := int64(250)
+		nonce1, _ := NewPageNonce()
+		nonce2, _ := NewPageNonce()
+		if _, _, err := BeginUserSendFull(sock, "msg-pic-1", "conv-fifo", "Zobacz ten zrzut", "Zobacz ten zrzut\n\n/tmp/web-fifo.png", []string{"aaa"}, "page", PageDevice{ID: "dev-1", ManagerScope: true, BeforeOffset: &off0, PageNonce: nonce1}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "msg-pic-1", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := BeginUserSendWithDevice(sock, "msg-txt-2", "conv-fifo", "Dokończ teraz", "page", PageDevice{ID: "dev-1", ManagerScope: true, BeforeOffset: &off1, PageNonce: nonce2}, now.Add(5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "msg-txt-2", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+
+		// Subsequent /manager text turn with prior text+image row in PriorHumans succeeds.
+		prior := []HumanRowSummary{{
+			UUID:               "conv-fifo:step:0",
+			Offset:             0,
+			At:                 now.Add(time.Second),
+			TextSHA256:         ExactSum(CanonicalUserText("Zobacz ten zrzut\n\n/tmp/web-fifo.png")),
+			StrippedTextSHA256: ExactSum(canonicalTextWithoutImages("Zobacz ten zrzut\n\n/tmp/web-fifo.png")),
+			HasImage:           true,
+			PageNonce:          nonce1,
+		}}
+		rec, tok, err := ClaimPageUserSend(sock, PageMatchInput{
+			ConversationID:         "conv-fifo",
+			RawText:                "Dokończ teraz",
+			CleanedText:            "Dokończ teraz",
+			BaseUUID:               "conv-fifo:step:2",
+			MsgAt:                  now.Add(6 * time.Second),
+			HasImage:               false,
+			Offset:                 250,
+			PriorHumans:            prior,
+			PageNonce:              nonce2,
+			RequirePageCorrelation: true,
+			AllowPageTextWithImage: true,
+		})
+		if err != nil || rec == nil || rec.ClientMsgID != "msg-txt-2" || tok == "" {
+			t.Fatalf("ClaimPageUserSend after prior text+image = (%v, %q, %v), want msg-txt-2", rec, tok, err)
+		}
+	})
 }

@@ -48,6 +48,9 @@ type Finished struct {
 	UpdatedAt      int64    `json:"updated_at,omitempty"`
 	Origin         *Origin  `json:"origin,omitempty"`
 	ClosedBy       *Origin  `json:"closed_by,omitempty"`
+	Priority       string   `json:"priority,omitempty"`
+	StartAt        int64    `json:"start_at,omitempty"`
+	Due            int64    `json:"due,omitempty"`
 	Reopenable     bool     `json:"reopenable,omitempty"` // dev serve's board only: Reopenable
 }
 
@@ -65,6 +68,7 @@ func (f Finished) Shown() Shown {
 	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
 		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
 		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt, Origin: f.Origin.clone(), ClosedBy: f.ClosedBy.clone(),
+		Priority: f.Priority, StartAt: f.StartAt, Due: f.Due,
 		Placement: Placement{Column: sidebar.ColumnDone, Assignee: f.Assignee}}
 }
 
@@ -163,7 +167,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone()})
+		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
 	}
 	return out
 }

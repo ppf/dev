@@ -410,20 +410,34 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 		t.Fatalf("page replay err = %v, want replay refused", err)
 	}
 
-	// Web picture send from /manager stays refused per #652 even with manager scope.
+	// Authenticated /manager text+image send (#813):
+	// 1. Quoting the image path itself is refused (RedactImagePaths strips paths from quotable text).
+	// 2. Quoting only the user's typed words with valid BeforeOffset passes with Source="page".
 	const picCmd = "draft reply for /tmp/chat.png"
 	linePic := `{"type":"user","uuid":"u-pic","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"` + picCmd + `"}}` + "\n"
 	if err := os.WriteFile(transcript, []byte(linePic), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := inbox.BeginUserSendWithDevice(sock, "web-pic-1", "s1", picCmd, todo.ViaPage, dev, now); err != nil {
+	zeroOff := int64(0)
+	picDev := inbox.PageDevice{ID: dev.ID, Label: dev.Label, ManagerScope: true, BeforeOffset: &zeroOff}
+	if _, _, err := inbox.BeginUserSendWithDevice(sock, "web-pic-1", "s1", picCmd, todo.ViaPage, picDev, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := inbox.FinishUserSend(sock, "web-pic-1", inbox.UserSendDispatched, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gateHandOnWithApproval(c, inbox.KindWork, picCmd, "", "", "boss-dev", picCmd, false); err == nil || !strings.Contains(err.Error(), "picture") {
-		t.Fatalf("web picture send err = %v, want picture refusal", err)
+	if _, err := gateHandOnWithApproval(c, inbox.KindWork, picCmd, "", "", "boss-dev", picCmd, false); err == nil || !strings.Contains(err.Error(), "is not in the user's latest message") {
+		t.Fatalf("web picture quoting image path err = %v, want quote refusal", err)
+	}
+	gPic, err := gateHandOnWithApproval(c, inbox.KindWork, "draft reply", "", "", "boss-dev", "Please draft reply", false)
+	if err != nil {
+		t.Fatalf("authenticated /manager text+image --go failed: %v", err)
+	}
+	if gPic.h.Source != inbox.SourcePage || gPic.h.PageMsgID != "web-pic-1" {
+		t.Fatalf("gPic.h = %+v, want Source=page PageMsgID=web-pic-1", gPic.h)
+	}
+	if err := gPic.done(true, now); err != nil {
+		t.Fatalf("gPic.done: %v", err)
 	}
 
 	// Finding #2 end-to-end: duplicate --command for the SAME boss on a spent page message fails ClaimGo AND MUST NOT
@@ -975,4 +989,142 @@ func TestWithListStatePersistsAssembledBrief(t *testing.T) {
 	if got.Sum != wantSum {
 		t.Fatalf("persisted Sum = %q, want %q", got.Sum, wantSum)
 	}
+}
+
+func TestGateHandOnClaudeTextWithImage(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	newClaudeFake := func(sock, transcript, convID string) *tmux.Client {
+		return tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				switch {
+				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
+					return "manager\tclaude\tclaude\n", nil
+				case strings.Contains(fmtStr, "@agent_transcript"):
+					return transcript + "\x1f" + convID + "\x1fclaude\x1fclaude\x1f\x1f\n", nil
+				case strings.Contains(fmtStr, "@dev_boss_inbox"):
+					return tmux.FormatRow("$1", "1700000000", "manager", "1", "", sock), nil
+				case strings.Contains(fmtStr, "#{session_id}-#{session_created}"):
+					return "$2-200\n", nil
+				default:
+					return sock + "\n", nil
+				}
+			case "list-panes":
+				set := map[string]string{
+					"#{pane_id}":              "%1",
+					"#{session_name}":         "manager",
+					"#{session_id}":           "$1",
+					"#{window_index}":         "1",
+					"#{pane_current_command}": "claude",
+					"#{@agent_cmd}":           "claude",
+					"#{@agent_state}":         "idle",
+					"#{@dev_herd}":            "1",
+				}
+				var row []string
+				for _, f := range strings.Split(args[len(args)-1], tmux.Sep) {
+					row = append(row, set[f])
+				}
+				return tmux.FormatRow(row[:len(row)-1]...), nil
+			case "show-options":
+				return "", nil
+			}
+			return "", nil
+		})
+	}
+
+	t.Run("authenticated /manager text+image passes --go and --command on Claude (kept path and image block)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			line string
+		}{
+			{
+				name: "kept path",
+				line: `{"type":"user","uuid":"u-img-1","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"Napraw ten błąd\n\n/tmp/web-c1.png"}}` + "\n",
+			},
+			{
+				name: "image block",
+				line: `{"type":"user","uuid":"u-img-1","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"Napraw ten błąd"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}` + "\n",
+			},
+			{
+				name: "[Image #1] marker",
+				line: `{"type":"user","uuid":"u-img-1","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"Napraw ten błąd\n\n[Image #1]"}}` + "\n",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmp := t.TempDir()
+				t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+				t.Setenv("TMUX_PANE", "%1")
+				sock := filepath.Join(tmp, "tmux.sock")
+				transcript := filepath.Join(tmp, "t.jsonl")
+				if err := os.WriteFile(transcript, []byte(tc.line), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				zero := int64(0)
+				dev := inbox.PageDevice{ID: "dev-1", ManagerScope: true, BeforeOffset: &zero}
+				if _, _, err := inbox.BeginUserSendFull(sock, "web-c1", "conv-c", "Napraw ten błąd", "Napraw ten błąd\n\n/tmp/web-c1.png", []string{"h1"}, todo.ViaPage, dev, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := inbox.FinishUserSend(sock, "web-c1", inbox.UserSendDispatched, false); err != nil {
+					t.Fatal(err)
+				}
+				c := newClaudeFake(sock, transcript, "conv-c")
+				g, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten błąd", "", "", "claude img", "boss-dev", "Napraw ten błąd.", false)
+				if err != nil {
+					t.Fatalf("gateHandOnFull: %v", err)
+				}
+				if g.h.Source != inbox.SourcePage || g.h.PageMsgID != "web-c1" || !strings.HasPrefix(g.h.ID, "H") {
+					t.Fatalf("g.h = %+v, want Source=page PageMsgID=web-c1 ID=H*", g.h)
+				}
+				if err := g.done(true, now); err != nil {
+					t.Fatalf("g.done: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("tmux terminal text+image and suggestion_accepted with image stay refused on Claude (zero fallback)", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			lines string
+			want  string
+		}{
+			{
+				name:  "terminal image block",
+				lines: `{"type":"user","uuid":"u-t1","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"Napraw ten błąd"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}` + "\n",
+				want:  "only skip a hand-on card when sent from authenticated /manager",
+			},
+			{
+				name:  "terminal local image path",
+				lines: `{"type":"user","uuid":"u-t2","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"Napraw ten błąd /tmp/local.png"}}` + "\n",
+				want:  "only skip a hand-on card when sent from authenticated /manager",
+			},
+			{
+				name: "suggestion_accepted with image",
+				lines: `{"type":"assistant","uuid":"a1","message":{"content":[{"type":"text","text":"Mam naprawić?"}]}}` + "\n" +
+					`{"type":"user","uuid":"u-s1","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"suggestion_accepted","origin":{"kind":"human"},"message":{"content":[{"type":"text","text":"Napraw ten błąd"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}` + "\n",
+				want: "accepted suggestions with images stay on a hand-on card",
+			},
+			{
+				name:  "image-only message",
+				lines: `{"type":"user","uuid":"u-o1","timestamp":"` + now.UTC().Format(time.RFC3339) + `","promptSource":"typed","origin":{"kind":"human"},"message":{"content":"/tmp/only.png"}}` + "\n",
+				want:  "carries an image without typed text",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				tmp := t.TempDir()
+				t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+				t.Setenv("TMUX_PANE", "%1")
+				sock := filepath.Join(tmp, "tmux.sock")
+				transcript := filepath.Join(tmp, "t.jsonl")
+				if err := os.WriteFile(transcript, []byte(tc.lines), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				c := newClaudeFake(sock, transcript, "conv-term")
+				if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten błąd", "", "", "", "boss-dev", "Napraw ten błąd", false); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want substring %q", err, tc.want)
+				}
+			})
+		}
+	})
 }
