@@ -195,8 +195,10 @@ type decisionData struct {
 	ItemDone  int64        `json:"item_done"`
 	Agent     string       `json:"agent"`
 	Model     string       `json:"model"`
-	Rule      *RuleRef     `json:"rule,omitempty"`
-	Baseline  bool         `json:"baseline,omitempty"`
+	Rule       *RuleRef     `json:"rule,omitempty"`
+	Baseline   bool         `json:"baseline,omitempty"`
+	Imported   bool         `json:"imported,omitempty"`
+	Superseded bool         `json:"superseded,omitempty"`
 }
 
 func snapshot(it Item, state string) askSnapshot {
@@ -1737,6 +1739,8 @@ type answerData struct {
 	ItemAdded  int64       `json:"item_added"`
 	ItemDone   int64       `json:"item_done"`
 	Baseline   bool        `json:"baseline,omitempty"`
+	Imported   bool        `json:"imported,omitempty"`
+	Superseded bool        `json:"superseded,omitempty"`
 }
 
 func hasItem(items []Item, want Item) bool {
@@ -1836,5 +1840,7 @@ type overruleData struct {
 	ItemDone         int64   `json:"item_done,omitempty"`
 	Question         string  `json:"question,omitempty"`
 	Baseline         bool    `json:"baseline,omitempty"`
+	Imported         bool    `json:"imported,omitempty"`
+	Superseded       bool    `json:"superseded,omitempty"`
 	DecisionDeferred bool    `json:"decision_deferred,omitempty"`
 }

@@ -383,17 +383,28 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 
 // Append appends a single event directly to j (used when no list file holds an outbox) and syncs it.
 func (j *Journal) Append(e Event) (Event, error) {
-	e.Seq = j.Tail() + 1
-	e.Project = j.project
-	box := Outbox{
-		Ack:     j.Tail(),
-		Digest:  j.digest,
-		Pending: []Event{e},
-	}
-	if err := j.Recover(&box); err != nil {
+	written, err := j.AppendAll([]Event{e})
+	if err != nil {
 		return Event{}, err
 	}
-	return e, nil
+	return written[0], nil
+}
+
+// AppendAll appends events directly to j in a single synced batch (used when no list file holds an outbox).
+func (j *Journal) AppendAll(events []Event) ([]Event, error) {
+	if len(events) == 0 {
+		return nil, nil
+	}
+	box := Outbox{
+		Ack:    j.Tail(),
+		Digest: j.digest,
+	}
+	staged := append([]Event(nil), events...)
+	StageAfter(j.project, &box, j.Tail(), staged)
+	if err := j.Recover(&box); err != nil {
+		return nil, err
+	}
+	return box.Pending, nil
 }
 
 // WriteSnapshot syncs the file and its rename. beforeRename preserves the

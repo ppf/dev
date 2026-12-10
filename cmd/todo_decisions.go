@@ -127,7 +127,54 @@ Works with the bot off and the boss closed, and creates no journal.`,
 	cmd.Flags().BoolVar(&unrated, "unrated", false, "only include decisions without a rating or overrule")
 	cmd.Flags().BoolVar(&answers, "answers", false, "include the user's own answers alongside settled decisions")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print decisions as a JSON array (including live overrulable status)")
+	cmd.AddCommand(newTodoDecisionsImportCmd(boss))
 	return cmd
+}
+
+func newTodoDecisionsImportCmd(boss *string) *cobra.Command {
+	return &cobra.Command{
+		Use:   "import <folder>",
+		Short: "Import historical todo copies into this tmux server's decision journals (user only)",
+		Long: `Import ticked asks (settled decisions and user answers) from timestamped history copies
+(YYYYMMDD-HHMM and YYYYMMDD-HHMMSS subdirectories) into the current tmux server's decision journals.
+Skips *.part folders, non-copy files, foreign tmux servers, desktop/t3 lists, and broken files (reported and skipped).
+Safe to repeat: deduplicates by identity against existing journal rows and between copies.
+Refused in an agent's session.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case agent.InAgent():
+				return errors.New("refused in an agent's session: only the user imports history copies")
+			case *boss != "":
+				return errors.New("import reads every project for this tmux server: leave out --boss")
+			}
+			socket, err := tmuxEnvSocket()
+			if err != nil {
+				return err
+			}
+			report, err := todo.ImportHistoryCopies(args[0], socket)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "scanned %d copies: imported %d rows across %d projects (%d already in journal, %d superseded, %d skipped)\n",
+				report.CopiesScanned, report.TotalImported(), len(report.Projects), report.TotalDuplicate(), report.TotalSuperseded(), len(report.Skipped))
+			for _, p := range report.Projects {
+				fmt.Fprintf(out, "  %s: +%d imported", p.Project, p.Imported)
+				if p.Superseded > 0 {
+					fmt.Fprintf(out, " (%d superseded)", p.Superseded)
+				}
+				if p.Duplicate > 0 {
+					fmt.Fprintf(out, ", %d duplicate", p.Duplicate)
+				}
+				fmt.Fprintln(out)
+			}
+			for _, s := range report.Skipped {
+				fmt.Fprintf(out, "  skipped %s: %s\n", s.Path, s.Reason)
+			}
+			return nil
+		},
+	}
 }
 
 func newTodoRateCmd(boss *string) *cobra.Command {
@@ -224,6 +271,9 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 	meta := rec.Kind
 	if rec.Type != "" {
 		meta += "/" + rec.Type
+	}
+	if rec.Superseded {
+		meta += ", superseded"
 	}
 	who := rec.Who
 	if rec.Agent != "" {
