@@ -311,9 +311,10 @@ func VerifyEvidenceRefs(records []DecisionRecord, refs []DecisionRef, opts Strea
 		if !seen[DecisionRef{Project: it.Project, Seq: it.Seq}] {
 			continue
 		}
-		if it.Source == EvidenceSourceUserAnswer {
+		switch it.Source {
+		case EvidenceSourceUserAnswer:
 			rep.UserAnswers++
-		} else if it.Source == EvidenceSourceAgreeRating {
+		case EvidenceSourceAgreeRating:
 			rep.AgreeRatings++
 		}
 		rep.Items = append(rep.Items, it)

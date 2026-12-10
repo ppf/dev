@@ -985,39 +985,6 @@ func sortKinds(list []Kind) {
 	})
 }
 
-func (s *Store) readKindApprovals() ([]KindRecord, error) {
-	dir := filepath.Dir(s.ApprovalsPath)
-	dirFD, err := openRealDir(dir)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrApprovals, err)
-	}
-	if dirFD < 0 {
-		return nil, nil
-	}
-	defer func() { _ = unix.Close(dirFD) }()
-
-	lockFD, err := unix.Openat(dirFD, approvalsLockName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
-	if err == nil {
-		lockFile := os.NewFile(uintptr(lockFD), approvalsLockName)
-		defer func() { _ = lockFile.Close() }()
-		st, serr := lockFile.Stat()
-		if serr != nil || !st.Mode().IsRegular() {
-			return nil, fmt.Errorf("%w: approvals lock is not a regular file", ErrApprovals)
-		}
-		if ferr := unix.Flock(int(lockFile.Fd()), unix.LOCK_SH); ferr != nil {
-			return nil, fmt.Errorf("%w: lock approvals: %v", ErrApprovals, ferr)
-		}
-		defer func() { _ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN) }()
-	} else if !errors.Is(err, unix.ENOENT) {
-		if errors.Is(err, unix.ELOOP) {
-			return nil, fmt.Errorf("%w: approvals lock must be a regular file, not a symlink", ErrApprovals)
-		}
-		return nil, fmt.Errorf("%w: open approvals lock: %v", ErrApprovals, err)
-	}
-
-	return readKindApprovalsAt(dirFD, kindApprovalsFileName, s.KindApprovalsPath())
-}
-
 func readKindApprovalsAt(dirFD int, base, displayPath string) ([]KindRecord, error) {
 	fd, err := unix.Openat(dirFD, base, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if errors.Is(err, unix.ENOENT) {

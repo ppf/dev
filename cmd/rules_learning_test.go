@@ -358,9 +358,10 @@ func TestRulesCustomKindsCLI(t *testing.T) {
 	var builtinRef string
 	for _, rec := range allRecs {
 		ref := fmt.Sprintf("%s:%d", rec.Project, rec.Seq)
-		if rec.Type == "local_check" {
+		switch rec.Type {
+		case "local_check":
 			builtinRef = ref
-		} else if rec.Type == "other" {
+		case "other":
 			otherRefs = append(otherRefs, ref)
 		}
 	}
