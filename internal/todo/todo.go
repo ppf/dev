@@ -1165,16 +1165,16 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 		if it.Priority == "" {
 			it.Priority = old.Priority
 		}
-		switch {
-		case it.StartAt == ClearDate:
+		switch it.StartAt {
+		case ClearDate:
 			it.StartAt = 0
-		case it.StartAt == 0:
+		case 0:
 			it.StartAt = old.StartAt
 		}
-		switch {
-		case it.Due == ClearDate:
+		switch it.Due {
+		case ClearDate:
 			it.Due = 0
-		case it.Due == 0:
+		case 0:
 			it.Due = old.Due
 		}
 		if err := it.normalizeSchedule(); err != nil {
