@@ -2652,8 +2652,8 @@ async function cancelQueuedItem(id, pos) {
     if (res.ok) {
       flashSendStatus(remaining === 0 ? 'Kolejka pusta' : `Anulowano wpis #${pos}`, 3500);
     } else {
-      // 404: the drainer took it first, so the manager got it
-      setSendBanner(`Za późno — wiadomość #${pos} została już wysłana do Managera.`, 'warn');
+      // 404: the drainer sent it, or another tab cancelled it
+      setSendBanner(`Wiadomości #${pos} nie ma już w kolejce (wysłana lub anulowana gdzie indziej).`, 'warn');
     }
     await refreshAll(false);
   } catch {
@@ -3287,8 +3287,8 @@ async function sendMessage(ev) {
       return;
     }
     if (res.status === 409) {
-      setSendBanner(res.data?.error || 'Manager terminal changed before delivery. Your text and images are kept — try again.', 'warn');
-      flashSendStatus('Not sent — draft kept');
+      setSendBanner(res.data?.error || 'Nie wysłano. Tekst i obrazki zostały zachowane.', 'warn');
+      flashSendStatus('Nie wysłano');
       return;
     }
     if (!res.ok) {
@@ -3306,8 +3306,9 @@ async function sendMessage(ev) {
     const sentImgCount = submittedAttachments.length;
     ui.pendingMsgID = '';
     ui.pendingMsgKey = '';
-    if (input.value.startsWith(submittedRaw)) {
-      input.value = input.value.slice(submittedRaw.length).trimStart();
+    const typedAfter = input.value.startsWith(submittedRaw) ? input.value.slice(submittedRaw.length) : null;
+    if (typedAfter === '' || /^\s/.test(typedAfter ?? '')) {
+      input.value = typedAfter.trimStart();
     }
     if (hasImages) {
       const submittedIds = new Set(submittedAttachments.map(a => a.id));
@@ -3323,9 +3324,9 @@ async function sendMessage(ev) {
       ui.stateSeq++;
       const curState = ui.managerState || { running: false, state: 'offline' };
       const existing = Array.isArray(curState.queue) ? curState.queue.slice() : [];
-      if (!qid || !existing.some(it => it?.id === qid)) {
+      if (!existing.some(it => it?.id === qid)) {
         existing.push({
-          id: qid || sentClientID,
+          id: qid,
           client_msg_id: sentClientID,
           text_preview: text.replace(/\s+/g, ' ').trim(),
           image_count: sentImgCount,

@@ -1709,6 +1709,19 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('text appended during in-flight enqueue keeps only the appended part',
     ctx.queue.length === 1 && ctx.queue[0].text_preview === 'Pierwsza' && els['msg-input'].value === 'i dopisek');
+  // A word continued during the send is kept whole, not chopped
+  ctx.queue = [];
+  els['msg-input'].value = 'Pierwsza';
+  els['msg-input'].on.input();
+  ctx.sendGate = new Promise(r => { releaseSend = r; });
+  const wordSend = run('sendMessage({ preventDefault() {} })');
+  await settle();
+  els['msg-input'].value = 'Pierwszak';
+  els['msg-input'].on.input();
+  releaseSend();
+  await wordSend;
+  await settle();
+  check('word continued during in-flight enqueue keeps the whole draft', els['msg-input'].value === 'Pierwszak');
   ctx.clear = undefined;
   ctx.queueWaitReason = '';
   ctx.queueOnSend = false;
@@ -1738,7 +1751,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   qList.children[0].children.find(c => c?.className === 'queue-cancel').on.click();
   await settle();
   check('404 cancel removes the row and warns it was already sent',
-    qList.children.length === 1 && !banner.hidden && banner.className.includes('warn') && /już wysłana/.test(bannerText.textContent));
+    qList.children.length === 1 && !banner.hidden && banner.className.includes('warn') && /nie ma już w kolejce/.test(bannerText.textContent));
 
   // Cancel-all that removed fewer than shown warns about the delivered ones
   ctx.queue.push({ id: 'q-f3', client_msg_id: 'c-f3', text_preview: 'Trzy', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) });
