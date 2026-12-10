@@ -957,6 +957,90 @@ code, pre { font-family: var(--f-mono); }
   font-variant-numeric: tabular-nums;
   font-size: 11.5px;
 }
+.mic-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--edge);
+  background: var(--well);
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 600;
+  transition: border-color .12s ease, background-color .12s ease, color .12s ease;
+}
+.mic-btn:hover:not(:disabled) {
+  border-color: var(--edge-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+.mic-btn:disabled { opacity: .5; cursor: default; }
+.mic-btn .mic-icon {
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex: none;
+}
+.mic-btn.is-recording {
+  border-color: color-mix(in srgb, var(--hot) 55%, var(--edge));
+  background: var(--hot-wash);
+  color: var(--hot);
+  padding: 0 11px 0 9px;
+}
+.mic-btn.is-recording:hover:not(:disabled) {
+  border-color: var(--hot);
+  background: var(--hot-wash);
+  color: var(--hot);
+}
+.mic-btn.is-recording::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--hot);
+  flex: none;
+  animation: mic-pulse 1.1s ease-in-out infinite;
+}
+.mic-btn.is-recording .mic-icon { display: none; }
+.mic-btn.is-transcribing {
+  border-color: color-mix(in srgb, var(--act) 45%, var(--edge));
+  background: var(--act-wash);
+  color: var(--act);
+  padding: 0 11px 0 9px;
+  opacity: 1;
+}
+.mic-btn.is-transcribing::before {
+  content: "";
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--act) 28%, transparent);
+  border-top-color: var(--act);
+  flex: none;
+  animation: mic-spin .75s linear infinite;
+}
+.mic-btn.is-transcribing .mic-icon { display: none; }
+.mic-label {
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+@keyframes mic-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .35; transform: scale(.82); }
+}
+@keyframes mic-spin {
+  to { transform: rotate(360deg); }
+}
 .composer-meta-wrap {
   display: flex;
   align-items: center;
@@ -1344,6 +1428,7 @@ code, pre { font-family: var(--f-mono); }
   .custom-reply button, .btn, .send-btn { min-height: 40px; }
   .composer-foot { flex-wrap: wrap; row-gap: 6px; }
   .attach-btn { height: 40px; min-width: 40px; padding: 0 10px; }
+  .mic-btn { height: 40px; min-width: 40px; padding: 0 10px; }
   #clear-btn { min-height: 40px; padding: 4px 11px; font-size: 12px; }
   .send-btn { width: 40px; height: 40px; }
   .composer-meta-wrap {

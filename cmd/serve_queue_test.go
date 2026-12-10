@@ -169,8 +169,11 @@ func TestManagerDrainerDelayedDrainProvenanceAgyAndPicture(t *testing.T) {
 	if err != nil || !drained2 || len(delivered) != 2 {
 		t.Fatalf("DrainOnce #2 = (%v, %v), delivered=%d", drained2, err, len(delivered))
 	}
-	if !strings.HasPrefix(delivered[1], "Sprawdź zrzut\n\n") || !strings.HasSuffix(delivered[1], "-1.png") {
+	if !strings.HasPrefix(delivered[1], "Sprawdź zrzut\n\n") || !strings.Contains(delivered[1], "-1.png") {
 		t.Fatalf("delivered[1] = %q, want caption + saved png path", delivered[1])
+	}
+	if !strings.Contains(delivered[1], "<!-- dev-page:") {
+		t.Fatalf("delivered[1] = %q, want Agy page marker for text+image (#813)", delivered[1])
 	}
 	// Picture message MUST have Picture=true in user-sends, so ClaimPageUserSend refuses no-card claim (keeps hand-on card).
 	if rec2, _, cerr := inbox.ClaimPageUserSend(sock, inbox.PageMatchInput{

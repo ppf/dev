@@ -514,6 +514,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerQueueRemove:    drainer.Remove,
 		ManagerQueueClear:     drainer.Clear,
 		ManagerDrainer:        drainer.Run,
+		ManagerTranscribe:     serve.NewTranscriber(serve.TranscribeConfig{}),
 		ManagerStopHandoff: func(id string, device *openbot.Device) (serve.ManagerStopResult, error) {
 			return pageManagerStopHandoffWith(c, time.Now, id, device)
 		},

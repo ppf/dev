@@ -419,6 +419,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerQueueRemove:    drainer.Remove,
 		ManagerQueueClear:     drainer.Clear,
 		ManagerDrainer:        drainer.Run,
+		ManagerTranscribe:     serve.NewTranscriber(serve.TranscribeConfig{}),
 		ManagerStopHandoff:    pageManagerStopHandoff,
 		ManagerRateHandoff:    pageManagerRateHandoff,
 		ManagerSetPolicy:      pageManagerSetPolicy,

@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -766,5 +767,57 @@ func TestRecordAddrStarted(t *testing.T) {
 	}
 	if alive, err := RecordedAlive(dir, ap); !alive || err != nil {
 		t.Errorf("own record: alive %v %v", alive, err)
+	}
+}
+
+func TestPairSecureCookie(t *testing.T) {
+	dir, now := t.TempDir(), time.Unix(1700000000, 0)
+	auth := &Auth{Dir: dir, BindKind: Loopback, Now: func() time.Time { return now }}
+	pair := func(remote, host string, tlsOn bool, proto string) *http.Cookie {
+		t.Helper()
+		code, err := NewScopedCode(dir, AllScopes, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/v1/pair", strings.NewReader(`{"code":"`+code+`","device":"iPhone"}`))
+		r.RemoteAddr = remote
+		r.Host = host
+		r.Header.Set("Content-Type", "application/json")
+		if tlsOn {
+			r.TLS = &tls.ConnectionState{}
+		}
+		if proto != "" {
+			r.Header.Set("X-Forwarded-Proto", proto)
+		}
+		w := httptest.NewRecorder()
+		auth.Pair(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("pair (%s %s): %d %s", remote, host, w.Code, w.Body)
+		}
+		cs := w.Result().Cookies()
+		if len(cs) != 1 {
+			t.Fatalf("pair cookies = %d, want 1", len(cs))
+		}
+		return cs[0]
+	}
+
+	cHTTP := pair("127.0.0.1:54321", "127.0.0.1:8417", false, "")
+	if cHTTP.Secure || cHTTP.Name != "dev_session_8417" || !cHTTP.HttpOnly || cHTTP.SameSite != http.SameSiteStrictMode {
+		t.Errorf("plain HTTP cookie = %+v, want Secure=false dev_session_8417", cHTTP)
+	}
+
+	cProxy := pair("127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", false, "https")
+	if !cProxy.Secure || cProxy.Name != "dev_session" || !cProxy.HttpOnly || cProxy.SameSite != http.SameSiteStrictMode {
+		t.Errorf("loopback HTTPS proxy cookie = %+v, want Secure=true dev_session", cProxy)
+	}
+
+	cTLS := pair("100.96.196.51:54321", "100.96.196.51:8417", true, "")
+	if !cTLS.Secure {
+		t.Errorf("direct TLS cookie = %+v, want Secure=true", cTLS)
+	}
+
+	cSpoof := pair("100.96.196.51:54321", "100.96.196.51:8417", false, "https")
+	if cSpoof.Secure {
+		t.Errorf("spoofed non-loopback X-Forwarded-Proto cookie = %+v, want Secure=false", cSpoof)
 	}
 }

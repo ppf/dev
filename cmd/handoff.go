@@ -233,9 +233,15 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			claimKey = baseUUID + " " + boss
 		}
 		// Resolve /manager page provenance: authenticated page sends (paired device + manager scope + exact canonical
-		// text + non-picture + non-uncertain + offset/UUID bound + not replayed) pass with Source="page"; unverified,
-		// changed, captioned/uncaptioned web pictures, unaccounted web sends, or replayed page sends fail closed and
-		// never fall through to terminal provenance. On agy, ONLY Source="page" is permitted (zero fallback to SourceTyped).
+		// text + non-uncertain + offset/UUID bound + not replayed — including non-empty user text with attached
+		// image(s)) pass with Source="page"; image-only, unverified, changed, unaccounted web sends, or replayed page
+		// sends fail closed and never fall through to terminal provenance. On agy, ONLY Source="page" is permitted;
+		// on Claude, any message carrying an image (or local image path) also strictly requires Source="page" (zero
+		// fallback to SourceTyped or SourceSuggestion).
+		hasImage := typed.HasImage || inbox.ContainsImagePath(typed.RawText)
+		if !isAgy && hasImage && typed.Source == inbox.SourceSuggestion {
+			return nil, fmt.Errorf("%s: messages with images can only skip a hand-on card when sent from authenticated /manager (accepted suggestions with images stay on a hand-on card): %s and use --approval <id>", flag, inbox.PutUpCard)
+		}
 		if isAgy || typed.Source != inbox.SourceSuggestion {
 			rec, tok, perr := inbox.ClaimPageUserSend(socket, inbox.PageMatchInput{
 				ConversationID:         convID,
@@ -243,12 +249,13 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 				CleanedText:            typed.Text,
 				BaseUUID:               baseUUID,
 				MsgAt:                  typed.At,
-				HasImage:               typed.HasImage,
+				HasImage:               hasImage,
 				Offset:                 typed.Offset,
 				PrevHumanOffset:        typed.PrevHumanOffset,
 				PriorHumans:            typed.PriorHumans,
 				PageNonce:              typed.PageNonce,
 				RequirePageCorrelation: isAgy,
+				AllowPageTextWithImage: true,
 			})
 			if perr != nil {
 				return nil, fmt.Errorf("%s: %w: %s and use --approval <id>", flag, perr, inbox.PutUpCard)
@@ -263,6 +270,8 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 				g.pageClaimToken = tok
 			} else if isAgy {
 				return nil, fmt.Errorf("%s: on agy only authenticated /manager page messages can skip a hand-on card (no matching /manager send for this turn): %s and use --approval <id>", flag, inbox.PutUpCard)
+			} else if hasImage {
+				return nil, fmt.Errorf("%s: messages with images can only skip a hand-on card when sent from authenticated /manager (no matching /manager send for this turn): %s and use --approval <id>", flag, inbox.PutUpCard)
 			}
 		}
 		typed.UUID = claimKey

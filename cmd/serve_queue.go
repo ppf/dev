@@ -383,18 +383,24 @@ func deliverManagerMessage(
 		} else {
 			deliveredText = text + "\n\n" + joinedPaths
 		}
-	} else if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
-		// On agy, embed a fresh per-delivery cryptographic correlation nonce at actual delivery time.
+	}
+	recordedDelivered := deliveredText
+	if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
+		// On agy, terminal and web inputs share the exact same USER_INPUT transcript shape. Embed a fresh
+		// per-delivery cryptographic correlation nonce at actual delivery time (also for non-empty text + image(s),
+		// never image-only or slash commands) so only this specific delivered turn can claim SourcePage.
+		// DeliveredSHA256 hashes recordedDelivered before appending the marker so stripped-marker transcript
+		// matching works for both kept-path and media forms.
 		nonce, nerr := inbox.NewPageNonce()
 		if nerr != nil {
 			return deliveryOutcome{}, nerr
 		}
 		pageDev.PageNonce = nonce
-		deliveredText = inbox.AppendAgyPageMarker(text, nonce)
+		deliveredText = inbox.AppendAgyPageMarker(deliveredText, nonce)
 	}
 
 	now := clk.Now()
-	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, deliveredText, imageHashes, todo.ViaPage, pageDev, now)
+	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, recordedDelivered, imageHashes, todo.ViaPage, pageDev, now)
 	if err != nil {
 		return deliveryOutcome{}, err
 	}

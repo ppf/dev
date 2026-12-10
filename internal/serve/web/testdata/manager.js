@@ -14,6 +14,7 @@ function node() {
     append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
     focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
     getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
     toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
     style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
@@ -40,10 +41,28 @@ const ctx = {
     constructor() { this.entries = []; }
     append(k, v, name) { this.entries.push([k, v, name]); }
   },
+  Blob: class {
+    constructor(parts, opts) {
+      this.parts = parts || [];
+      this.type = opts?.type || '';
+      this.size = this.parts.reduce((sum, p) => sum + (p?.size || (typeof p === 'string' ? p.length : 0)), 0);
+    }
+  },
   createImageBitmap: async file => ({ width: file.width || 800, height: file.height || 600, closed: false, close() { this.closed = true; } }),
   encodeURIComponent, clearTimeout,
+  clearInterval: id => { if (ctx.voiceTimer && ctx.voiceTimer.id === id) ctx.voiceTimer.cleared = true; },
   // The limits' timers are only noted, and fired by hand
-  setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms), setInterval: () => 0,
+  setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms),
+  setInterval: (f, ms) => {
+    if (ms === 1000) {
+      const id = ++ctx.intervalSeq;
+      ctx.voiceTimer = { id, f, ms, cleared: false };
+      return id;
+    }
+    return 0;
+  },
+  intervalSeq: 0, voiceTimer: null, isSecureContext: false,
+  transcribePosts: [], transcribeStatus: 200, transcribeBody: { text: '' },
   document: {
     visibilityState: 'visible', activeElement: null,
     getElementById: id => els[id] ||= node(),
@@ -105,6 +124,10 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/transcribe' && opts.method === 'POST') {
+      ctx.transcribePosts.push({ entries: opts.body?.entries || [], headers: opts.headers || {} });
+      return res(ctx.transcribeStatus, ctx.transcribeBody);
+    }
     if (p === '/v1/manager/send' && opts.method === 'POST') {
       if (ctx.sendStatus && ctx.sendStatus !== 200) {
         if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
@@ -988,6 +1011,162 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const markerCount = (histPill?.children || []).filter(c => c?.className === 'msg-img-marker').length;
   check('chat history renders [image] badges without markdown formatting user text',
     markerCount === 2 && !hasTag(histPill, 'strong') && textOf(histPill).includes('**raw**'));
+
+  // Voice dictation (#816): plain-HTTP degradation, Secure Context visibility, MIME priority (iOS Safari audio/mp4 first),
+  // start() without timeslice, track cleanup on stop/error/throw, cursor insert & append WITHOUT auto-send, and 5:00 auto-stop.
+  const micBtn = els['mic-btn'];
+  const micLabel = els['mic-label'];
+  check('mic-btn starts hidden in initial HTML', /id="mic-btn"[^>]* hidden/.test(html));
+  check('plain HTTP (!isSecureContext) hides mic-btn', micBtn.hidden === true && micBtn.disabled === true);
+  ctx.sent = [];
+  ctx.sentMultipart = [];
+  ctx.transcribePosts = [];
+  await run('toggleVoiceDictation()');
+  check('plain HTTP toggle shows HTTPS hint in send-banner and sends nothing',
+    !banner.hidden && /Secure Context|HTTPS/i.test(bannerText.textContent) && ctx.transcribePosts.length === 0 && ctx.sent.length === 0);
+
+  // MIME priority selection: audio/mp4 -> audio/webm;codecs=opus -> audio/webm -> ''
+  const mkMRClass = (supportedSet, opts = {}) => {
+    class FakeMediaRecorder {
+      static isTypeSupported(m) { return supportedSet.has(m); }
+      constructor(stream, cfg) {
+        if (opts.throwOnConstruct) throw new Error('recorder init failed');
+        this.stream = stream;
+        this.mimeType = cfg?.mimeType || '';
+        this.state = 'inactive';
+        this.startCalls = [];
+        FakeMediaRecorder.last = this;
+      }
+      start(...args) {
+        this.startCalls.push(args);
+        if (opts.throwOnStart) throw new Error('start failed');
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        if (opts.emitErrorOnStop) {
+          this.onerror?.(new Error('encode err'));
+          return;
+        }
+        if (!opts.emptyChunks) {
+          this.ondataavailable?.({ data: { size: 4096, type: this.mimeType || 'audio/mp4' } });
+        }
+        this.onstop?.();
+      }
+    }
+    return FakeMediaRecorder;
+  };
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm']));
+  check('MIME priority picks audio/mp4 first (iOS Safari)', run('pickVoiceMimeType()') === 'audio/mp4');
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/webm;codecs=opus', 'audio/webm']));
+  check('MIME priority falls back to audio/webm;codecs=opus', run('pickVoiceMimeType()') === 'audio/webm;codecs=opus');
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/webm']));
+  check('MIME priority falls back to audio/webm', run('pickVoiceMimeType()') === 'audio/webm');
+  ctx.MediaRecorder = mkMRClass(new Set());
+  check('MIME priority returns empty string for default when none supported', run('pickVoiceMimeType()') === '');
+
+  // Enable Secure Context + getUserMedia + MediaRecorder
+  let activeTracks = [];
+  const makeFakeStream = () => {
+    const t1 = { stopped: false, stop() { this.stopped = true; } };
+    const t2 = { stopped: false, stop() { this.stopped = true; } };
+    activeTracks = [t1, t2];
+    return { getTracks: () => activeTracks };
+  };
+  ctx.isSecureContext = true;
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4', 'audio/webm;codecs=opus']));
+  ctx.navigator.mediaDevices = { getUserMedia: async () => makeFakeStream() };
+  run('renderComposerState()');
+  check('Secure Context with MediaRecorder + getUserMedia reveals mic-btn', micBtn.hidden === false && micBtn.disabled === false);
+
+  // Full recording -> stop -> transcribe -> cursor insert (NO auto-send!)
+  els['msg-input'].value = 'Sprawdź testy';
+  els['msg-input'].selectionStart = 8;
+  els['msg-input'].selectionEnd = 8;
+  ctx.sent = [];
+  ctx.sentMultipart = [];
+  ctx.transcribePosts = [];
+  ctx.transcribeStatus = 200;
+  ctx.transcribeBody = { text: 'pilne teraz' };
+
+  await run('toggleVoiceDictation()');
+  const rec1 = ctx.MediaRecorder.last;
+  check('recording calls recorder.start() with no timeslice, shows red state and timer 0:00 / 5:00',
+    rec1 && rec1.mimeType === 'audio/mp4' && rec1.startCalls.length === 1 && rec1.startCalls[0].length === 0 &&
+    micBtn.classList.contains('is-recording') && micLabel.hidden === false && micLabel.textContent === '0:00 / 5:00' &&
+    els['send-btn'].disabled === true);
+
+  ctx.voiceTimer.f();
+  check('voice timer increments live mm:ss / 5:00', micLabel.textContent === '0:01 / 5:00');
+
+  micBtn.on.click();
+  await settle();
+  const tp = ctx.transcribePosts[0];
+  const audioEntry = tp?.entries.find(([k]) => k === 'audio');
+  const langEntry = tp?.entries.find(([k]) => k === 'lang');
+  check('stop stops all media tracks, posts multipart audio+lang with X-Dev-Page, inserts at cursor, focuses input, and NEVER auto-sends',
+    activeTracks.every(t => t.stopped) &&
+    ctx.transcribePosts.length === 1 && tp.headers['X-Dev-Page'] === '1' &&
+    audioEntry?.[2] === 'dictation.m4a' && langEntry?.[1] === 'pl' &&
+    els['msg-input'].value === 'Sprawdź pilne teraz testy' &&
+    els['msg-input'].selectionStart === 19 &&
+    ctx.document.activeElement === els['msg-input'] &&
+    els['send-btn'].disabled === false &&
+    !micBtn.classList.contains('is-recording') && !micBtn.classList.contains('is-transcribing') &&
+    ctx.sent.length === 0 && ctx.sentMultipart.length === 0);
+
+  // Append at end with space separator when selectionStart is not numeric
+  els['msg-input'].value = 'Pierwsze zdanie.';
+  delete els['msg-input'].selectionStart;
+  delete els['msg-input'].selectionEnd;
+  run('insertDictatedText("Drugie zdanie.")');
+  check('append without cursor adds space separator and does not auto-send',
+    els['msg-input'].value === 'Pierwsze zdanie. Drugie zdanie.' && ctx.sent.length === 0);
+
+  // Auto-stop at 5:00 (300 seconds)
+  ctx.transcribePosts = [];
+  ctx.transcribeBody = { text: 'limit pięciu minut' };
+  els['msg-input'].value = '';
+  await run('toggleVoiceDictation()');
+  run('ui.voice.seconds = 299');
+  ctx.voiceTimer.f();
+  await settle();
+  check('recording auto-stops at 5:00, stops tracks, and inserts transcribed text without sending',
+    activeTracks.every(t => t.stopped) && ctx.voiceTimer.cleared === true &&
+    ctx.transcribePosts.length === 1 && els['msg-input'].value === 'limit pięciu minut' && ctx.sent.length === 0);
+
+  // Track cleanup when MediaRecorder.start() throws
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4']), { throwOnStart: true });
+  await run('toggleVoiceDictation()');
+  check('recorder.start() error stops all tracks, resets idle, and shows banner',
+    activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-recording') && !banner.hidden);
+
+  // Track cleanup when recorder.onerror fires
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4']), { emitErrorOnStop: true });
+  await run('toggleVoiceDictation()');
+  micBtn.on.click();
+  await settle();
+  check('recorder.onerror stops all tracks, resets idle, and shows banner',
+    activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-recording') && !banner.hidden);
+
+  // Permission denied shows clear error in #send-banner
+  ctx.navigator.mediaDevices = { getUserMedia: async () => { const e = new Error('denied'); e.name = 'NotAllowedError'; throw e; } };
+  await run('toggleVoiceDictation()');
+  check('microphone permission denied shows clear banner error',
+    !banner.hidden && /permission denied/i.test(bannerText.textContent) && !micBtn.classList.contains('is-recording'));
+
+  // Server 503 missing model error keeps existing draft and shows server message in #send-banner
+  ctx.navigator.mediaDevices = { getUserMedia: async () => makeFakeStream() };
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4']));
+  ctx.transcribeStatus = 503;
+  ctx.transcribeBody = { error: 'Whisper model not found at ~/.local/share/whisper/ggml-large-v3-turbo.bin' };
+  els['msg-input'].value = 'Zachowaj szkic';
+  await run('toggleVoiceDictation()');
+  micBtn.on.click();
+  await settle();
+  check('503 missing model preserves draft and displays server message in send-banner',
+    els['msg-input'].value === 'Zachowaj szkic' && !banner.hidden && /Whisper model not found/.test(bannerText.textContent) &&
+    activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-transcribing'));
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });
