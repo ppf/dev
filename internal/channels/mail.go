@@ -417,16 +417,16 @@ const mailQueryJXA = `function run(argv) {
       return JSON.stringify({error: "account_unavailable"});
     }
 
+    const keep = (sender) => matchSender(extractEmail(sender));
     const out = [];
     const seen = {};
     for (let b = 0; b < matchedBoxes.length; b++) {
-      const msgs = matchedBoxes[b].messages();
+      const msgs = matchingMessages(matchedBoxes[b], keep);
+      if (msgs === null) {
+        return JSON.stringify({error: "error"});
+      }
       for (let m = 0; m < msgs.length; m++) {
         const msg = msgs[m];
-        const senderAddr = extractEmail(msg.sender());
-        if (!matchSender(senderAddr)) {
-          continue;
-        }
         let recv = "";
         try {
           const dt = msg.dateReceived();
@@ -472,5 +472,29 @@ const mailQueryJXA = `function run(argv) {
     }
     return JSON.stringify({error: "error"});
   }
+}
+
+// matchingMessages reads box's senders and Mail IDs in one Apple Event each (one per message took 107 s over a
+// 10,536-message INBOX), then takes each match by its stable Mail ID, its sender checked again: mail arriving between
+// the two reads shifts the indexes. null when they never line up; a match moved away meanwhile is skipped.
+function matchingMessages(box, keep) {
+  let senders = [], ids = [];
+  for (let tries = 0; ; tries++) {
+    senders = box.messages.sender();
+    ids = box.messages.id();
+    if (senders.length === ids.length) break;
+    if (tries === 2) return null;
+  }
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    if (!keep(senders[i])) continue;
+    try {
+      const msg = box.messages.byId(ids[i]);
+      if (keep(msg.sender())) out.push(msg);
+    } catch (e) {
+      if (Number(e && e.errorNumber) !== -1728) throw e;
+    }
+  }
+  return out;
 }
 `
