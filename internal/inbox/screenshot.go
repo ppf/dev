@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -96,13 +97,98 @@ func pictures(content json.RawMessage) ([]Picture, error) {
 	return pics, nil
 }
 
+// MaxWebScreenshotBytes caps web screenshot reads at 5 MiB (matching serve.MaxManagerImageBytes).
+const MaxWebScreenshotBytes = 5 << 20
+
+var (
+	// ErrInvalidWebScreenshotID is returned when a screenshot ID fails the strict web-* allowlist.
+	ErrInvalidWebScreenshotID = errors.New("invalid web screenshot id")
+	// ErrUnsafeWebScreenshot is returned when a screenshot directory/file is a symlink, non-regular file, or exceeds MaxWebScreenshotBytes.
+	ErrUnsafeWebScreenshot = errors.New("unsafe web screenshot file")
+)
+
 // devScreenshotName matches strictly the two dev-owned screenshot filename formats:
 // - PR #409 terminal screenshots: <16-hex>-<n>.<ext>
 // - #651 web composer uploads: web-<16..64-hex>-<n>.<ext>
 var devScreenshotName = regexp.MustCompile(`^(?:web-[0-9a-f]{16,64}|[0-9a-f]{16})-[1-9][0-9]*\.(?:png|jpg|gif|webp)$`)
 
+// webScreenshotIDRe is the strict allowlist for web screenshots served via GET /v1/manager/images/{id}.
+var webScreenshotIDRe = regexp.MustCompile(`^web-[0-9a-f]{32}-[1-4]\.(?:png|jpg|webp|gif)$`)
+
 func isDevScreenshotName(name string) bool {
 	return devScreenshotName.MatchString(name)
+}
+
+// ValidWebScreenshotID reports whether id matches the strict web screenshot filename allowlist
+// (^web-[0-9a-f]{32}-[1-4]\.(png|jpg|webp|gif)$), rejecting path traversal, separators, terminal names, and other inputs.
+func ValidWebScreenshotID(id string) bool {
+	return webScreenshotIDRe.MatchString(id)
+}
+
+func webScreenshotContentType(id string) string {
+	switch filepath.Ext(id) {
+	case ".png":
+		return "image/png"
+	case ".jpg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	default:
+		return ""
+	}
+}
+
+// ReadWebScreenshot safely reads an allowlisted web screenshot via a pinned screenshots directory FD
+// using O_RDONLY|O_NOFOLLOW|O_CLOEXEC, verifying S_IFREG and size <= MaxWebScreenshotBytes.
+// Returns fs.ErrNotExist when the directory or file does not exist.
+func ReadWebScreenshot(id string) ([]byte, string, error) {
+	if !ValidWebScreenshotID(id) {
+		return nil, "", ErrInvalidWebScreenshotID
+	}
+	dirFD, _, err := openScreenshotsDirFD(false)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, "", fs.ErrNotExist
+		}
+		return nil, "", fmt.Errorf("%w: %v", ErrUnsafeWebScreenshot, err)
+	}
+	defer func() { _ = sysunix.Close(dirFD) }()
+
+	fd, err := sysunix.Openat(dirFD, id, sysunix.O_RDONLY|sysunix.O_NOFOLLOW|sysunix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, sysunix.ENOENT) {
+			return nil, "", fs.ErrNotExist
+		}
+		if errors.Is(err, sysunix.ELOOP) {
+			return nil, "", fmt.Errorf("%w: %s is a symlink", ErrUnsafeWebScreenshot, id)
+		}
+		return nil, "", err
+	}
+	var st sysunix.Stat_t
+	if err := sysunix.Fstat(fd, &st); err != nil {
+		_ = sysunix.Close(fd)
+		return nil, "", err
+	}
+	if st.Mode&sysunix.S_IFMT != sysunix.S_IFREG {
+		_ = sysunix.Close(fd)
+		return nil, "", fmt.Errorf("%w: %s is not a regular file", ErrUnsafeWebScreenshot, id)
+	}
+	if st.Size < 0 || st.Size > MaxWebScreenshotBytes {
+		_ = sysunix.Close(fd)
+		return nil, "", fmt.Errorf("%w: %s exceeds %d byte limit", ErrUnsafeWebScreenshot, id, MaxWebScreenshotBytes)
+	}
+	f := os.NewFile(uintptr(fd), id)
+	data, rerr := io.ReadAll(io.LimitReader(f, MaxWebScreenshotBytes+1))
+	_ = f.Close()
+	if rerr != nil {
+		return nil, "", rerr
+	}
+	if len(data) > MaxWebScreenshotBytes {
+		return nil, "", fmt.Errorf("%w: %s exceeds %d byte limit", ErrUnsafeWebScreenshot, id, MaxWebScreenshotBytes)
+	}
+	return data, webScreenshotContentType(id), nil
 }
 
 // webPictureKey derives an exact, collision-resistant storage key from clientMsgID using the same

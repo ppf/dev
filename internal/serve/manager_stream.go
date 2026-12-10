@@ -159,15 +159,21 @@ type ManagerStopResult struct {
 	Message         string              `json:"message"`
 }
 
+// ManagerMessageImage references a server-validated web screenshot by its allowlisted ID only (never a filesystem path).
+type ManagerMessageImage struct {
+	ID string `json:"id"`
+}
+
 // ManagerQueueItem is the public view of a FIFO-queued /manager message in ManagerState.
 // It never exposes local filesystem image paths.
 type ManagerQueueItem struct {
-	ID          string `json:"id"`
-	ClientMsgID string `json:"client_msg_id"`
-	TextPreview string `json:"text_preview"`
-	ImageCount  int    `json:"image_count"`
-	EnqueuedAt  int64  `json:"enqueued_at"`
-	Position    int    `json:"position"`
+	ID          string                `json:"id"`
+	ClientMsgID string                `json:"client_msg_id"`
+	TextPreview string                `json:"text_preview"`
+	ImageCount  int                   `json:"image_count"`
+	Images      []ManagerMessageImage `json:"images,omitempty"`
+	EnqueuedAt  int64                 `json:"enqueued_at"`
+	Position    int                   `json:"position"`
 }
 
 // ManagerQueueDeleteResult is returned by DELETE /v1/manager/queue/{id} and DELETE /v1/manager/queue.
@@ -228,14 +234,15 @@ type ManagerSession struct {
 
 // ManagerMessage is a normalized server-filtered turn/event in the manager chat stream.
 type ManagerMessage struct {
-	ID          string `json:"id"`
-	SessionID   string `json:"session_id"`
-	Timestamp   int64  `json:"timestamp,omitempty"`
-	Role        string `json:"role"` // user | manager | system
-	Kind        string `json:"kind"` // chat | inbox_pill | divider
-	Text        string `json:"text"`
-	Via         string `json:"via,omitempty"`
-	ToolSummary string `json:"tool_summary,omitempty"`
+	ID          string                `json:"id"`
+	SessionID   string                `json:"session_id"`
+	Timestamp   int64                 `json:"timestamp,omitempty"`
+	Role        string                `json:"role"` // user | manager | system
+	Kind        string                `json:"kind"` // chat | inbox_pill | divider
+	Text        string                `json:"text"`
+	Images      []ManagerMessageImage `json:"images,omitempty"`
+	Via         string                `json:"via,omitempty"`
+	ToolSummary string                `json:"tool_summary,omitempty"`
 	endOffset   int64
 }
 
@@ -459,6 +466,9 @@ func StreamVersionWithQueue(base string, queue []ManagerQueueItem, waitReason st
 	_, _ = fmt.Fprintf(h, "%s|qw:%s|", base, waitReason)
 	for _, q := range queue {
 		_, _ = fmt.Fprintf(h, "q:%s:%s:%d:%d:%d:%s|", q.ID, q.ClientMsgID, q.Position, q.ImageCount, q.EnqueuedAt, q.TextPreview)
+		for _, img := range q.Images {
+			_, _ = fmt.Fprintf(h, "qi:%s|", img.ID)
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
@@ -559,10 +569,11 @@ var (
 	multiImgSepRe = regexp.MustCompile(`\[image\](?:[ \t]*\n[ \t]*)+(\[image\])`)
 )
 
-// formatUserFeedText turns dev's screenshot paths, parsed local image paths (matching inbox.ContainsImagePath),
-// <pasted_content> wrappers around them, Claude's [Image #N] markers, and inline image blocks into short [image]
-// markers so chat history never exposes local file paths while keeping ordinary prose like "Is report.png ready?".
-func formatUserFeedText(text string, imageCount int, scrubUser func(string) string) string {
+// formatUserFeedMessage extracts allowlisted web-* screenshot IDs from local screenshots/ paths BEFORE scrubUser
+// redaction, strips matched path tokens from Text, and redacts any remaining non-web image paths, <pasted_content>
+// wrappers, Claude [Image #N] markers, and inline image blocks into [image] markers so chat history never leaks
+// filesystem paths or homeDir while keeping ordinary prose like "Is report.png ready?".
+func formatUserFeedMessage(text string, imageCount int, scrubUser func(string) string) (string, []ManagerMessageImage) {
 	s := pastedWrapRe.ReplaceAllStringFunc(text, func(m string) string {
 		sub := pastedWrapRe.FindStringSubmatch(m)
 		if len(sub) == 2 && (inbox.ContainsImagePath(sub[1]) || webShotPathRe.MatchString(sub[1]) || strings.Contains(sub[1], "[image]")) {
@@ -570,6 +581,15 @@ func formatUserFeedText(text string, imageCount int, scrubUser func(string) stri
 		}
 		return m
 	})
+	var images []ManagerMessageImage
+	var webIDs []string
+	s, webIDs = inbox.ExtractWebScreenshotIDs(s)
+	if len(webIDs) > 0 {
+		images = make([]ManagerMessageImage, len(webIDs))
+		for i, id := range webIDs {
+			images[i] = ManagerMessageImage{ID: id}
+		}
+	}
 	s = scrubUser(s)
 	s = webShotPathRe.ReplaceAllString(s, "[image]")
 	s = claudeImgRe.ReplaceAllString(s, "[image]")
@@ -581,7 +601,7 @@ func formatUserFeedText(text string, imageCount int, scrubUser func(string) stri
 		s = next
 	}
 	s = strings.TrimSpace(s)
-	have := strings.Count(s, "[image]")
+	have := strings.Count(s, "[image]") + len(images)
 	if imageCount > have {
 		markers := strings.TrimSpace(strings.Repeat("[image] ", imageCount-have))
 		if s == "" {
@@ -590,7 +610,7 @@ func formatUserFeedText(text string, imageCount int, scrubUser func(string) stri
 			s = markers + "\n\n" + s
 		}
 	}
-	return s
+	return s, images
 }
 
 func cleanAgyUserInput(raw string) string {
@@ -691,13 +711,18 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 				}
 				continue
 			}
+			formatted, images := formatUserFeedMessage(trimmed, 0, scrubUser)
+			if formatted == "" && len(images) == 0 {
+				continue
+			}
 			out = append(out, ManagerMessage{
 				ID:        id,
 				SessionID: sessionID,
 				Timestamp: ts,
 				Role:      "user",
 				Kind:      "chat",
-				Text:      formatUserFeedText(trimmed, 0, scrubUser),
+				Text:      formatted,
+				Images:    images,
 				endOffset: endOffset,
 			})
 		case "PLANNER_RESPONSE":
@@ -842,8 +867,8 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 				})
 				continue
 			}
-			formatted := formatUserFeedText(trimmed, imageCount, scrubUser)
-			if formatted == "" {
+			formatted, images := formatUserFeedMessage(trimmed, imageCount, scrubUser)
+			if formatted == "" && len(images) == 0 {
 				continue
 			}
 			out = append(out, ManagerMessage{
@@ -853,6 +878,7 @@ func parseClaudeRows(sessionID string, complete []byte, fromOff int64, seen map[
 				Role:      "user",
 				Kind:      "chat",
 				Text:      formatted,
+				Images:    images,
 				endOffset: endOffset,
 			})
 			continue

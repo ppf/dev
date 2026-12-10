@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -527,6 +528,7 @@ func managerQueueState(c *tmux.Client, drainer *managerDrainer) ([]serve.Manager
 			ClientMsgID: it.ClientMsgID,
 			TextPreview: queueTextPreview(it.Text, scrub),
 			ImageCount:  len(it.Images),
+			Images:      queueItemImages(it.Images),
 			EnqueuedAt:  it.EnqueuedAt,
 			Position:    i + 1,
 		}
@@ -551,4 +553,32 @@ func queueTextPreview(text string, scrub func(string) string) string {
 		return string(runes[:maxQueuePreviewRunes-1]) + "…"
 	}
 	return s
+}
+
+// queueItemImages maps persisted queued image paths to strictly allowlisted web screenshot IDs (never leaking paths).
+func queueItemImages(imgs []inbox.ManagerQueueImage) []serve.ManagerMessageImage {
+	if len(imgs) == 0 {
+		return nil
+	}
+	shotDir, _ := inbox.ScreenshotsDir()
+	cleanShotDir := ""
+	if shotDir != "" {
+		cleanShotDir = filepath.Clean(shotDir)
+	}
+	var out []serve.ManagerMessageImage
+	for _, img := range imgs {
+		if img.Path == "" {
+			continue
+		}
+		cleanP := filepath.Clean(img.Path)
+		if cleanShotDir != "" && filepath.Dir(cleanP) != cleanShotDir {
+			continue
+		}
+		id := filepath.Base(cleanP)
+		if !inbox.ValidWebScreenshotID(id) {
+			continue
+		}
+		out = append(out, serve.ManagerMessageImage{ID: id})
+	}
+	return out
 }
