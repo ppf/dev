@@ -93,11 +93,13 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 	run(devBin, bossPane, "todo", "ask", "Re-run unit tests?", "--type", "local_check",
 		"--option", "Re-run (Recommended)", "--option", "Skip", "--obvious", "known flake")
 	run(devBin, mgrPane, "todo", "answer", "boss-trial", "1", "Re-run", "--via", "manager", "--recommended",
-		"--question", "Re-run unit tests?")
+		"--question", "Re-run unit tests?",
+		"--knew", "single CI timeout", "--why", "known flake", "--basis", "agreed CI retry", "--unless", "fails twice")
 
 	// 2. Boss decides itself (--decided), user overrules it.
 	run(devBin, bossPane, "todo", "ask", "Run lint?", "--type", "local_check",
-		"--option", "Lint (Recommended)", "--option", "Skip", "--decided", "quick local check")
+		"--option", "Lint (Recommended)", "--option", "Skip",
+		"--knew", "2 files changed", "--decided", "quick local check", "--basis", "dev rules", "--unless", "linter broken")
 	run(devBin, "", "todo", "overrule", "boss-trial", "2", "Skip", "--question", "Run lint?", "--why", "already ran")
 
 	// 3. Boss asks, user answers directly.
@@ -106,7 +108,8 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 
 	// 4. Manager decides on its own list (--decided) and user overrules manager's decision.
 	run(devBin, mgrPane, "todo", "ask", "Start nightly build?", "--type", "local_check",
-		"--option", "Start (Recommended)", "--option", "Wait", "--decided", "scheduled window")
+		"--option", "Start (Recommended)", "--option", "Wait",
+		"--knew", "window open", "--decided", "scheduled window", "--basis", "nightly plan", "--unless", "release blocked")
 	run(devBin, "", "todo", "overrule", "manager", "1", "Wait", "--question", "Start nightly build?", "--why", "hold for fix")
 
 	// 5. Restart both boss-trial and manager, and verify journals survive intact.
@@ -178,16 +181,19 @@ func TestRecordPrivateTmuxBotOff(t *testing.T) {
 
 		// New binary records a decision, then REAL v0.123.0 overrules it, then new binary writes a work item.
 		run(devBin, bossPane, "todo", "ask", "Launch now?", "--type", "local_check",
-			"--option", "Launch (Recommended)", "--option", "Wait", "--decided", "ready")
+			"--option", "Launch (Recommended)", "--option", "Wait",
+			"--knew", "checks green", "--decided", "ready", "--basis", "launch plan", "--unless", "regression")
 		run(oldBin, "", "todo", "overrule", "boss-trial", "9", "Wait", "--question", "Launch now?")
 		run(devBin, bossPane, "todo", "add", "After old-binary overrule", "--no-details")
 
 		// Real v0.123.0 overrule with a reused item number and two identical-question settlements.
 		run(devBin, bossPane, "todo", "clear")
 		run(devBin, bossPane, "todo", "ask", "Repeat check?", "--type", "local_check",
-			"--option", "Run (Recommended)", "--option", "Skip", "--decided", "first")
+			"--option", "Run (Recommended)", "--option", "Skip",
+			"--knew", "first run", "--decided", "first", "--basis", "check plan", "--unless", "blocked")
 		run(devBin, bossPane, "todo", "ask", "Repeat check?", "--type", "local_check",
-			"--option", "Run (Recommended)", "--option", "Skip", "--decided", "second")
+			"--option", "Run (Recommended)", "--option", "Skip",
+			"--knew", "second run", "--decided", "second", "--basis", "check plan", "--unless", "blocked")
 		// Clear moves both #1 and #2 into done/ so the next item reuses #1.
 		run(devBin, bossPane, "todo", "clear")
 		run(devBin, bossPane, "todo", "add", "Occupies slot 1", "--no-details")

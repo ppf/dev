@@ -43,7 +43,8 @@ func TestTodoAnswerRecommended(t *testing.T) {
 	}
 	claude := func(p string) []string { return []string{"TMUX_PANE=" + p, "CLAUDECODE=1"} }
 	settle := func(from, boss, n, pick, question string) (string, string, error) {
-		return dev(claude(from), "", "todo", "answer", boss, n, pick, "--recommended", "--question", question, "--via", "manager")
+		return dev(claude(from), "", "todo", "answer", boss, n, pick, "--recommended", "--question", question, "--via", "manager",
+			"--knew", "facts checked", "--why", "known flake", "--basis", "agreed plan", "--unless", "changed")
 	}
 	for _, ask := range [][]string{
 		{"todo", "ask", "Re-run CI on #301?", "--type", "local_check", "--option", "Re-run | known flake (Recommended)", "--option", "Look first | read the log", "--obvious", "known flake, 2 of 10 runs", "--details", "x"},
@@ -168,7 +169,8 @@ func TestTodoAnswerRecommended(t *testing.T) {
 		}
 	}
 	settleWhy := func(n, pick, question, why string) (string, string, error) {
-		return dev(claude(pane["manager"]), "", "todo", "answer", "boss-a", n, pick, "--recommended", "--question", question, "--via", "manager", "--why", why)
+		return dev(claude(pane["manager"]), "", "todo", "answer", "boss-a", n, pick, "--recommended", "--question", question, "--via", "manager",
+			"--knew", "facts checked", "--why", why, "--basis", "agreed plan", "--unless", "changed")
 	}
 	for _, tt := range []struct{ n, pick, question, want string }{
 		{"4", "Port a", "Which port?", "no one recommended option"},

@@ -71,7 +71,9 @@ func runOffListChanges(t *testing.T, s Store, check func(string, string, string)
 	_, err = s.Reopen(id, q.Text, now.Add(2*time.Second))
 	saved("reopen", err)
 	q.Text = "Decide?"
-	decided, err := s.Decide(q, "Agreed", now.Add(10*time.Second))
+	qDec := q
+	qDec.Type = "work_order"
+	decided, err := s.Decide(qDec, testReason("Agreed"), now.Add(10*time.Second))
 	saved("decide", err)
 	_, _, err = s.Overrule(decided, q.Text, "No", "", now.Add(11*time.Second))
 	saved("overrule", err)
@@ -88,11 +90,11 @@ func TestOpenBotOffMatchesOriginMainListAndDoneBytes(t *testing.T) {
 		{"add ask", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000000,"created":1800000000}],"updated":1800000000,"next":2,"boss":"boss-trial"}`, ``},
 		{"answer", `{"items":[{"id":1,"text":"Choose?","done":1800000001,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"Yes","via":"page","added":1800000000,"created":1800000000}],"updated":1800000001,"next":2,"boss":"boss-trial"}`, ``},
 		{"reopen", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000}],"updated":1800000002,"next":2,"boss":"boss-trial"}`, ``},
-		{"decide", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":2,"text":"Decide?","done":1800000010,"options":["Yes (Recommended)","No"],"done_by":"boss-trial","answer":"Yes","added":1800000010,"created":1800000010,"decided":{"by":"boss","pick":"Yes (Recommended)","over":["No"],"why":"Agreed","at":1800000010}}],"updated":1800000010,"next":3,"boss":"boss-trial"}`, ``},
-		{"overrule", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}],"updated":1800000011,"next":3,"boss":"boss-trial"}`, ``},
-		{"add work", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","added":1800000020,"created":1800000020}],"updated":1800000020,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
-		{"done", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020}],"updated":1800000021,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
-		{"clear", `{"items":null,"updated":1800000030,"next":1,"boss":"boss-trial"}`, `[{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010}]`},
+		{"decide", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":2,"text":"Decide?","done":1800000010,"options":["Yes (Recommended)","No"],"done_by":"boss-trial","answer":"Yes","added":1800000010,"created":1800000010,"decided":{"by":"boss","pick":"Yes (Recommended)","over":["No"],"why":"Agreed","knew":"facts checked","basis":"agreed plan","unless":"conditions change","at":1800000010},"type":"work_order"}],"updated":1800000010,"next":3,"boss":"boss-trial"}`, ``},
+		{"overrule", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010,"type":"work_order"}],"updated":1800000011,"next":3,"boss":"boss-trial"}`, ``},
+		{"add work", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","added":1800000020,"created":1800000020}],"updated":1800000020,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010,"type":"work_order"}]`},
+		{"done", `{"items":[{"id":1,"text":"Choose?","options":["Yes (Recommended)","No"],"added":1800000002,"created":1800000000},{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020}],"updated":1800000021,"next":4,"boss":"boss-trial"}`, `[{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010,"type":"work_order"}]`},
+		{"clear", `{"items":null,"updated":1800000030,"next":1,"boss":"boss-trial"}`, `[{"id":3,"text":"Work","done":1800000021,"result":"Finished","done_by":"boss-trial","added":1800000020,"created":1800000020},{"id":2,"text":"Decide?","done":1800000011,"options":["Yes (Recommended)","No"],"done_by":"you","answer":"No","added":1800000011,"created":1800000010,"type":"work_order"}]`},
 	}
 	for name, flag := range map[string]string{"unset": "", "explicit off": "bot = false\n"} {
 		t.Run(name, func(t *testing.T) {

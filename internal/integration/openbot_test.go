@@ -133,7 +133,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	post("v1/reopen", `{"boss":"boss-trial","id":2,"text":"Run checks?"}`)
 	user("todo", "answer", "--question", "Run checks?", "boss-trial", "2", "Wait")
 	boss("todo", "ask", "Pick now?", "--type", "other", "--option", "Now (Recommended)", "--option", "Later",
-		"--decided", "Checks are complete")
+		"--knew", "all checks passed", "--decided", "Checks are complete", "--basis", "agreed plan", "--unless", "new failure")
 	post("v1/overrule", `{"boss":"boss-trial","id":5,"text":"Pick now?","option":"Later","reason":"After the demo"}`)
 	rows, next = read("--after", "5")
 	if len(rows) != 4 || next != 9 || rows[0].Type != "ask_changed" || rows[0].Via != "page" ||
@@ -171,7 +171,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	boss("todo", "ask", "Settle it?", "--type", "work_order", "--option", "Continue (Recommended)", "--option", "Hold",
 		"--obvious", "Already agreed")
 	const toBot = "asks go to OpenBot"
-	refused(manager, toBot, "todo", "answer", "boss-trial", "6", "Continue", "--via", "manager", "--recommended", "--question", "Settle it?")
+	refused(manager, toBot, "todo", "answer", "boss-trial", "6", "Continue", "--via", "manager", "--recommended", "--question", "Settle it?", "--knew", "facts", "--why", "obvious", "--basis", "plan", "--unless", "changed")
 	refused(manager, toBot, "todo", "asking", "boss-trial", "6", "--question", "Settle it?")
 	refused(manager, toBot, "todo", "--boss", "boss-trial", "done", "6")
 	refused(manager, toBot, "todo", "--boss", "boss-trial", "clear")
@@ -229,7 +229,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	if !told("Another project? (options: ") || told("Settle it? (options: ") || told("Relay the pick? (options: ") {
 		t.Fatal("the manager was told of an ask that goes to OpenBot, or not of another project's")
 	}
-	call(manager, "1", "", "todo", "answer", "boss-other", "1", "Yes", "--via", "manager", "--recommended", "--question", "Another project?")
+	call(manager, "1", "", "todo", "answer", "boss-other", "1", "Yes", "--via", "manager", "--recommended", "--question", "Another project?", "--knew", "facts", "--why", "obvious", "--basis", "plan", "--unless", "changed")
 	call(foreign, "1", "", "todo", "ask", "Tell the manager?", "--option", "Yes", "--option", "No")
 	user("todo", "answer", "boss-other", "2", "Yes", "--question", "Tell the manager?")
 	if !toldUp(2, "Tell the manager?") || toldUp(7, "Relay the pick?") {
@@ -242,7 +242,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	boss("todo", "ask", "CLI reopen?", "--type", "other", "--option", "Yes", "--option", "No")
 	user("todo", "answer", "boss-trial", "12", "Yes", "--question", "CLI reopen?")
 	user("todo", "reopen", "boss-trial", "12", "--question", "CLI reopen?")
-	boss("todo", "ask", "CLI overrule?", "--type", "other", "--option", "Yes (Recommended)", "--option", "No", "--decided", "Agreed")
+	boss("todo", "ask", "CLI overrule?", "--type", "other", "--option", "Yes (Recommended)", "--option", "No", "--knew", "facts", "--decided", "Agreed", "--basis", "plan", "--unless", "changed")
 	user("todo", "overrule", "boss-trial", "13", "No", "--question", "CLI overrule?", "--why", "Not this week")
 	rows, next = read("--after", "15")
 	if len(rows) != 5 || next != 20 || rows[2].Type != "ask_changed" || rows[2].Actor != "user" ||

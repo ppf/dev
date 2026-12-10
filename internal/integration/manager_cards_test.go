@@ -527,7 +527,7 @@ func TestCardNotNotified(t *testing.T) {
 		t.Errorf("❌ ask without a notifier: %v %s", err, out)
 	}
 	r.s.T("kill-session", "-t", "=manager:")
-	r.must("boss-dev", "todo", "ask", "Easy?", "--type", "work_order", "--option", "Yes (Recommended)", "--option", "No", "--details", "x", "--decided", "cheap")
+	r.must("boss-dev", "todo", "ask", "Easy?", "--type", "work_order", "--option", "Yes (Recommended)", "--option", "No", "--details", "x", "--knew", "facts", "--decided", "cheap", "--basis", "plan", "--unless", "changed")
 	r.must("boss-dev", "todo", "ask", "Test?", "--option", "Yes (Recommended)", "--option", "No", "--quiet")
 	r.s.T("set-option", "-g", "@dev_notify", "off")
 	r.must("boss-dev", "todo", "ask", "Off?", "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
