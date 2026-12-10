@@ -389,6 +389,7 @@ function limitCell(label, l) {
 function limitWhy(l, other, others) {
   if (l.state === 'not_reported') return 'not reported by Claude now';
   if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
+  if (l.state === 'reset') return 'no figure since the reset, ' + limitClock(l.reset_at);
   if (!l.at || !l.source) return 'no source gave a figure';
   return (l.state === 'unknown' ? 'last reading too old, ' : '') + limitFrom(l.source, l.at);
 }

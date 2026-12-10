@@ -345,6 +345,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     { name: 'Hit long ago', out: true, out_until: soon, out_at: at(-200), out_source: 'selector.jsonl:rate_limit', five_hour: none, week: none },
     { name: 'Idle', out: false, five_hour: none, week: win('ok', 45, far, 'claude-statusline', 14.4) },
     { name: 'Edge', out: false, five_hour: win('ok', 42, soon, 'codex-live', 12), week: none },
+    { name: 'Broken', out: false, five_hour: none, week: none, error: 'agy usage failed' },
   ];
   await run('fetchLimits()');
   const line = els['limits-line'].children.map(textOf), rows = els['limits-rows'].children;
@@ -358,11 +359,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     };
   };
   check('limits shown', els.limits.hidden === false && els['limits-table'].hidden === false);
-  checkEqual('limits line', line, ['Claude 45% week', 'Codex out until ' + clock(soon), 'Gemini <1% low, week', 'Hit out, reset unknown ⚠agy usage failed', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far), 'Off 54% week', 'Old 8% low, 5h, read 3h ago ⚠why', 'Still 45% week, changed 40m ago', 'Hit long ago out until ' + clock(soon) + ', hit 3h ago', 'Idle 45% week', 'Edge 42% 5h']);
-  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', 'hot', 'hot', 'hot', '', 'wait', '', 'hot', '', '']);
+  checkEqual('limits line', line, ['Claude 45% week', 'Codex out until ' + clock(soon), 'Gemini <1% low, week', 'Hit out, reset unknown ⚠agy usage failed', 'Blocked out until ' + clock(soon), 'Other out until ' + clock(soon), 'Own out until ' + clock(far), 'Off 54% week', 'Old 8% low, 5h, read 3h ago ⚠why', 'Still 45% week, changed 40m ago', 'Hit long ago out until ' + clock(soon) + ', hit 3h ago', 'Idle 45% week', 'Edge 42% 5h', 'Broken  ⚠agy usage failed']);
+  checkEqual('limits line tones', els['limits-line'].children.map(c => c.children[1].className), ['', 'hot', 'wait', 'hot', 'hot', 'hot', 'hot', '', 'wait', '', 'hot', '', '', '']);
   checkEqual("the head: the oldest reading that is not old, not Claude's last change", els['limits-read'].textContent, 'read 12m ago');
   const resets = iso => 'resets ' + clock(iso);
-  check('a pool with nothing to show has no row', rows.length === 13 && rows.every(r => !/^(None|Past)/.test(textOf(r))));
+  check('a pool with nothing to show has no row', rows.length === 14 && rows.every(r => !/^(None|Past)/.test(textOf(r))));
   check('nowhere does it say no data', !/no data/.test(textOf(els['limits-line']) + textOf(els['limits-rows'])));
   checkEqual('cells', [0, 1, 2, 3, 4, 6, 7].map(i => row(i).cells), [
     ['', '45%|' + resets(far)],
@@ -379,7 +380,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ['5 hours: not reported by Claude now', 'Week: status line, 3m ago'],
     ['5 hours: Codex, 3m ago', 'Week: Codex, 2h ago'],
     ['agy usage, 3m ago'],
-    ['agy usage, 3m ago', 'Out: limit hit, just now', '⚠ agy usage failed'],
+    ['5 hours: no figure since the reset, ' + clock(soon), 'Week: agy usage, 3m ago', 'Out: limit hit, just now', '⚠ agy usage failed'],
     ['5 hours: no source gave a figure', 'Week: agy usage, 3m ago', 'Out: Codex, 3m ago'],
     ['5 hours: agy gives no figure while the week is out', 'Week: agy usage, 3m ago'],
     ['5 hours: agy gives no figure, it has this limit disabled', 'Week: agy usage, 3m ago'],
@@ -387,6 +388,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ['5 hours: last reading too old, agy usage, 6h ago', 'Week: status line, 40m ago'],
   ]);
   checkEqual('beside the name', [0, 1, 3, 5, 8, 9, 10].map(i => row(i).notes), [[], ['read 2h ago'], [' ⚠agy usage failed', 'out, reset unknown'], ['out until ' + clock(soon)], [' ⚠why', 'read 3h ago'], ['changed 40m ago'], ['hit 3h ago', 'out until ' + clock(soon)]]);
+  checkEqual('a failed pool with no figure keeps its row', [row(13).cells, row(13).tips], [['', ''], ['No source gave a figure', '⚠ agy usage failed']]);
   checkEqual('out beside the name is marked', row(5).noteTones, ['limits-age hot']);
 
   const { button, tip } = row(0), expanded = () => button.attrs['aria-expanded'];
@@ -457,7 +459,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const pools = ctx.limits;
   ctx.limits = 'down';
   await run('fetchLimits()');
-  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 13);
+  check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 14);
   ctx.limits = 500;
   await run('fetchLimits()');
   check('a failed read is said', els.limits.hidden === false && /can’t be read/.test(textOf(els['limits-line'])) && els['limits-rows'].children.length === 0 && els['limits-table'].hidden === true && /can’t be read/.test(els['limits-read'].textContent));
@@ -469,7 +471,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('with no row left the panel goes', els.limits.hidden === true);
   ctx.limits = pools;
   await run('fetchLimits()');
-  check('figures come back after a failure', els['limits-rows'].children.length === 13 && !/can’t be read/.test(textOf(els['limits-line']) + els['limits-read'].textContent) && els['limits-table'].hidden === false);
+  check('figures come back after a failure', els['limits-rows'].children.length === 14 && !/can’t be read/.test(textOf(els['limits-line']) + els['limits-read'].textContent) && els['limits-table'].hidden === false);
   ctx.limits = 403;
   await run('fetchLimits()');
   check('refused, the figures go', els.limits.hidden === true);
