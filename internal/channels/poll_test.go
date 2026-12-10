@@ -784,24 +784,35 @@ func TestPollBaselineSaveFailureFails(t *testing.T) {
 	}
 }
 
-// A state from before baseline_at whose polls worked but found nothing is marked started by its next success: a
-// failure after that doesn't make the mail come meanwhile a baseline.
+// A state from before baseline_at whose polls worked but found nothing is marked started by its next poll, success or
+// failure: later mail is delivered, not taken as a baseline.
 func TestPollOldChannelSuccessMarksStarted(t *testing.T) {
 	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
-	r := newFreshPollRig(t, scriptAnswer{}, scriptAnswer{err: errors.New("down")}, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
-	if err := r.poller.State.Update(func(sf *StateFile) error {
-		*sf.Ensure("vitay", "orlen-mail") = ChannelState{LastStatus: StatusOK, LastCheckedAt: &at}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if res := r.run(true); res[0].Outcome != OutcomeNoNew || r.state().BaselineAt == nil {
-		t.Fatalf("first poll = %+v, state %+v; want no new, started", res, r.state())
-	}
-	if res := r.run(true); res[0].Outcome != OutcomeFailed {
-		t.Fatalf("second poll = %+v, want failed", res)
-	}
-	if res := r.run(true); res[0].Outcome != OutcomeDelivered || len(r.delivered) != 1 {
-		t.Fatalf("third poll = %+v, delivered %+v; want m1 delivered", res, r.delivered)
+	for _, tc := range []struct {
+		name  string
+		first scriptAnswer
+		want  Outcome
+	}{
+		{"success first", scriptAnswer{}, OutcomeNoNew},
+		{"failure first", scriptAnswer{err: errors.New("down")}, OutcomeFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFreshPollRig(t, tc.first, scriptAnswer{err: errors.New("down")}, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+			if err := r.poller.State.Update(func(sf *StateFile) error {
+				*sf.Ensure("vitay", "orlen-mail") = ChannelState{LastStatus: StatusOK, LastCheckedAt: &at}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if res := r.run(true); res[0].Outcome != tc.want || r.state().BaselineAt == nil {
+				t.Fatalf("first poll = %+v, state %+v; want %s, started", res, r.state(), tc.want)
+			}
+			if res := r.run(true); res[0].Outcome != OutcomeFailed {
+				t.Fatalf("second poll = %+v, want failed", res)
+			}
+			if res := r.run(true); res[0].Outcome != OutcomeDelivered || len(r.delivered) != 1 {
+				t.Fatalf("third poll = %+v, delivered %+v; want m1 delivered", res, r.delivered)
+			}
+		})
 	}
 }
