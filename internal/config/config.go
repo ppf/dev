@@ -187,11 +187,14 @@ func BotTodoDoneAgents(path string) ([]string, error) {
 	return f.BotTodoDoneAgents, nil
 }
 
-// misplacedTop is the error for bot_todo_done_agents written after a table, where it is never read.
+// misplacedTop is the error for top-level keys written after a table, where they are never read.
 func misplacedTop(path string, undecoded []toml.Key) error {
 	for _, k := range undecoded {
-		if len(k) > 1 && k[len(k)-1] == "bot_todo_done_agents" {
-			return fmt.Errorf("config: %s: %s is misplaced: bot_todo_done_agents goes at the top, before any table", path, strings.Join(k, "."))
+		if len(k) > 1 {
+			switch last := k[len(k)-1]; last {
+			case "bot_todo_done_agents", "manager_auto_start", "manager_auto_start_agents":
+				return fmt.Errorf("config: %s: %s is misplaced: %s goes at the top, before any table", path, strings.Join(k, "."), last)
+			}
 		}
 	}
 	return nil
@@ -227,11 +230,72 @@ func validateModelLists(where string, models map[string][]string) error {
 }
 
 type file struct {
-	BotAll             bool            `toml:"bot_all,omitempty"`
-	BotTodoDoneAgents  []string        `toml:"bot_todo_done_agents,omitempty"`
-	ManagerAutoCompact *int            `toml:"manager_autocompact"`
-	Selector           *SelectorConfig `toml:"selector"`
-	Project            []Project       `toml:"project"`
+	BotAll                 bool            `toml:"bot_all,omitempty"`
+	BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
+	ManagerAutoCompact     *int            `toml:"manager_autocompact"`
+	ManagerAutoStart       *bool           `toml:"manager_auto_start"`
+	ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
+	Selector               *SelectorConfig `toml:"selector"`
+	Project                []Project       `toml:"project"`
+}
+
+// DefaultManagerAutoStartAgents is the default preference order when auto-starting the manager.
+var DefaultManagerAutoStartAgents = []string{agent.Claude, agent.Agy}
+
+// ManagerAutoStartConfig holds top-level manager auto-start settings from projects.toml.
+type ManagerAutoStartConfig struct {
+	Enabled bool
+	Agents  []string
+}
+
+// ManagerAutoStart reads top-level manager_auto_start (default true) and manager_auto_start_agents
+// (default ["claude", "agy"], extensible for "codex") from projects.toml at path.
+func ManagerAutoStart(path string) (ManagerAutoStartConfig, error) {
+	def := ManagerAutoStartConfig{
+		Enabled: true,
+		Agents:  slices.Clone(DefaultManagerAutoStartAgents),
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return def, nil
+	}
+	if err != nil {
+		return ManagerAutoStartConfig{}, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return ManagerAutoStartConfig{}, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return ManagerAutoStartConfig{}, err
+	}
+	cfg := def
+	if f.ManagerAutoStart != nil {
+		cfg.Enabled = *f.ManagerAutoStart
+	}
+	if md.IsDefined("manager_auto_start_agents") {
+		if len(f.ManagerAutoStartAgents) == 0 {
+			return ManagerAutoStartConfig{}, fmt.Errorf("config: %s: manager_auto_start_agents cannot be empty (set manager_auto_start = false to disable)", path)
+		}
+		var out []string
+		for _, raw := range f.ManagerAutoStartAgents {
+			if strings.ContainsFunc(raw, unicode.IsControl) {
+				return ManagerAutoStartConfig{}, fmt.Errorf("config: %s: manager_auto_start_agents entry %q contains a control character", path, raw)
+			}
+			a := strings.TrimSpace(raw)
+			switch a {
+			case agent.Claude, agent.Agy, agent.Codex:
+			default:
+				return ManagerAutoStartConfig{}, fmt.Errorf("config: %s: unknown agent %q in manager_auto_start_agents, want claude, agy or codex", path, raw)
+			}
+			if !slices.Contains(out, a) {
+				out = append(out, a)
+			}
+		}
+		cfg.Agents = out
+	}
+	return cfg, nil
 }
 
 // DefaultManagerAutoCompact is the manager's auto-compact window in tokens when projects.toml sets none.
@@ -374,11 +438,13 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	var f struct {
-		BotAll             bool            `toml:"bot_all,omitempty"`
-		BotTodoDoneAgents  []string        `toml:"bot_todo_done_agents,omitempty"`
-		ManagerAutoCompact *int            `toml:"manager_autocompact"`
-		Selector           *SelectorConfig `toml:"selector"`
-		Project            []struct {
+		BotAll                 bool            `toml:"bot_all,omitempty"`
+		BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
+		ManagerAutoCompact     *int            `toml:"manager_autocompact"`
+		ManagerAutoStart       *bool           `toml:"manager_auto_start"`
+		ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
+		Selector               *SelectorConfig `toml:"selector"`
+		Project                []struct {
 			Project
 			BossEffort *string `toml:"boss_effort"`
 		} `toml:"project"`

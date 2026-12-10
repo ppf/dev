@@ -426,6 +426,9 @@ func TestManagerDrainerReloadGuardAndNoPathLeak(t *testing.T) {
 	if len(qItems) != 1 || qItems[0].ImageCount != 1 {
 		t.Fatalf("managerQueueState = %+v", qItems)
 	}
+	if len(qItems[0].Images) != 1 || !inbox.ValidWebScreenshotID(qItems[0].Images[0].ID) {
+		t.Fatalf("managerQueueState Images = %+v, want 1 allowlisted web-* ID", qItems[0].Images)
+	}
 	if strings.Contains(body, "screenshots/") || strings.Contains(body, "/Users/alice/secret/shot.png") || strings.Contains(body, tmp) {
 		t.Fatalf("managerQueueState leaked local filesystem path: %s", body)
 	}

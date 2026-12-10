@@ -256,3 +256,101 @@ type fakeTmuxErr string
 
 func (e fakeTmuxErr) Error() string { return string(e) }
 func tmuxError(s string) error      { return fakeTmuxErr(s) }
+
+func TestManagerPendingAndWakeUrgentHook(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	defer func(m time.Duration, cb func(string, Note)) {
+		managerCollectWindow = m
+		OnManagerPendingWake = cb
+	}(managerCollectWindow, OnManagerPendingWake)
+	managerCollectWindow = 10 * time.Minute
+
+	sock := "/tmp/tmux-test/pending-wake"
+	now := time.Now()
+
+	var woken []string
+	OnManagerPendingWake = func(s string, n Note) {
+		if s == sock {
+			woken = append(woken, n.Kind+":"+n.Item)
+		}
+	}
+
+	// Non-urgent WorkDone queued -> does NOT trigger immediate wake, counts as immature pending.
+	wd := WorkDoneNote("boss-app", 1, "Ship PR", "done", "wd:1")
+	wd.At = now.Unix()
+	if err := AddPendingNote(sock, Manager, wd); err != nil {
+		t.Fatal(err)
+	}
+	if len(woken) != 0 {
+		t.Fatalf("WorkDone woke manager immediately: %v", woken)
+	}
+	sum, err := ManagerPending(sock, now.Add(2*time.Minute))
+	if err != nil || sum.Total != 1 || sum.Urgent != 0 || sum.Mature != 0 {
+		t.Fatalf("ManagerPending at +2m = (%+v, %v), want total=1 urgent=0 mature=0", sum, err)
+	}
+	sum, err = ManagerPending(sock, now.Add(11*time.Minute))
+	if err != nil || sum.Total != 1 || sum.Urgent != 0 || sum.Mature != 1 {
+		t.Fatalf("ManagerPending at +11m = (%+v, %v), want total=1 urgent=0 mature=1", sum, err)
+	}
+
+	// Urgent Triage queued -> fires OnManagerPendingWake and counts as Urgent.
+	tr := Note{Kind: Triage, Key: "triage:tb1", DeliveryID: "triage:tb1", Text: "batch tb1", At: now.Unix()}
+	if err := AddPendingNote(sock, Manager, tr); err != nil {
+		t.Fatal(err)
+	}
+	// Boss ask (WaitsOnYou with Item == itemAsk) -> also fires OnManagerPendingWake.
+	ask := Note{Worker: "boss-app", Kind: WaitsOnYou, Item: itemAsk, Key: "ask:1", Text: "#1 Ship?", At: now.Unix()}
+	if err := AddPendingNote(sock, Manager, ask); err != nil {
+		t.Fatal(err)
+	}
+	// Plain WaitsOnYou (itemWork) -> NOT wake-urgent.
+	work := Note{Worker: "boss-app", Kind: WaitsOnYou, Item: itemWork, Key: "work:2", Text: "#2 Todo", At: now.Unix()}
+	if err := AddPendingNote(sock, Manager, work); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(woken) != 2 || woken[0] != Triage+":" || woken[1] != WaitsOnYou+":"+itemAsk {
+		t.Fatalf("woken = %v, want [triage batch:, waits on you:ask]", woken)
+	}
+	sum, err = ManagerPending(sock, now.Add(2*time.Minute))
+	if err != nil || sum.Total != 4 || sum.Urgent != 2 || sum.Mature != 0 {
+		t.Fatalf("ManagerPending after urgent = (%+v, %v), want total=4 urgent=2 mature=0", sum, err)
+	}
+
+	// RecentUserSend detects recent /manager web sends and expires after window.
+	if recent, err := RecentUserSend(sock, now, 30*time.Minute); err != nil || recent {
+		t.Fatalf("RecentUserSend empty = (%v, %v), want false", recent, err)
+	}
+	if _, _, err := BeginUserSend(sock, "web-1", "conv-1", "hello", "page", now); err != nil {
+		t.Fatal(err)
+	}
+	if recent, err := RecentUserSend(sock, now.Add(10*time.Minute), 30*time.Minute); err != nil || !recent {
+		t.Fatalf("RecentUserSend at +10m = (%v, %v), want true", recent, err)
+	}
+	if recent, err := RecentUserSend(sock, now.Add(31*time.Minute), 30*time.Minute); err != nil || recent {
+		t.Fatalf("RecentUserSend at +31m = (%v, %v), want false", recent, err)
+	}
+}
+
+// An ask answered elsewhere leaves the closed manager's pending queue; other asks stay.
+func TestWithdrawClosedManagerAsk(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := filepath.Join(t.TempDir(), "tmux.sock")
+	for _, n := range []Note{
+		{Worker: "boss-a", Kind: WaitsOnYou, Item: itemAsk, Text: "#3 ask: ship? (yes / no)", Key: "k3"},
+		{Worker: "boss-a", Kind: WaitsOnYou, Item: itemAsk, Text: "#31 ask: other? (yes / no)", Key: "k31"},
+		{Worker: "boss-b", Kind: WaitsOnYou, Item: itemAsk, Text: "#3 ask: theirs? (yes / no)", Key: "kb3"},
+	} {
+		if err := AddPendingNote(sock, Manager, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := tmux.NewFake(func(args []string) (string, error) { return sock + "\n", nil })
+	if err := withdrawClosedManagerAsk(c, "boss-a", 3); err != nil {
+		t.Fatalf("withdrawClosedManagerAsk: %v", err)
+	}
+	sum, err := ManagerPending(sock, time.Now())
+	if err != nil || sum.Total != 2 {
+		t.Fatalf("ManagerPending = (%+v, %v), want Total=2", sum, err)
+	}
+}

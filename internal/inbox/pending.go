@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -564,6 +565,10 @@ func pendingKey(key string) string {
 // sure reports a pending note: dev tells whether the coordinator got it.
 func sure(n Note) bool { return strings.Contains(n.Key, pendingMark) }
 
+// OnManagerPendingWake is called by AddPendingNoteIf whenever a wake-urgent note is added to the closed
+// manager's pending queue. Set by cmd at process startup to trigger a non-blocking `dev manager wake`.
+var OnManagerPendingWake func(socket string, n Note)
+
 // AddPendingNote queues n for boss, closed, to get at its next start.
 func AddPendingNote(socket, boss string, n Note) error {
 	return AddPendingNoteIf(socket, boss, n, nil)
@@ -576,9 +581,102 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	if err != nil {
 		return err
 	}
+	if n.At == 0 {
+		n.At = time.Now().Unix()
+	}
 	n.Key = pendingKey(n.Key)
 	n.Socket, n.Boss = socket, boss
-	return changePendingChecked(p, check, func(all []Note) []Note { return append(all, n) }, nil)
+	writePending := func() error {
+		return changePendingChecked(p, check, func(all []Note) []Note { return append(all, n) }, nil)
+	}
+	if boss == Manager {
+		err = managerwake.WithActivityLock(socket, writePending)
+	} else {
+		err = writePending()
+	}
+	if err != nil {
+		return err
+	}
+	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
+		OnManagerPendingWake(socket, n)
+	}
+	return nil
+}
+
+// ManagerPendingSummary summarizes non-quiet, non-withdrawn notes waiting in the manager's pending queue.
+type ManagerPendingSummary struct {
+	Total  int
+	Urgent int
+	Mature int
+}
+
+// ManagerPending inspects the manager's pending queue (and any legacy pending file) plus its queued web sends on
+// socket at now without mutating them, counting total wakeable notes, immediately urgent notes, and non-urgent notes that
+// have waited at least managerCollectWindow.
+func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error) {
+	if socket == "" {
+		return ManagerPendingSummary{}, nil
+	}
+	p, err := pendingPath(socket, Manager)
+	if err != nil {
+		return ManagerPendingSummary{}, err
+	}
+	dir := filepath.Dir(p)
+	stateDir := filepath.Dir(dir)
+	var notes []Note
+	if havePending(p) {
+		lock, err := lockPath(p)
+		if err != nil {
+			return ManagerPendingSummary{}, err
+		}
+		all, rerr := readPending(p)
+		_ = lock.Close()
+		if rerr != nil {
+			return ManagerPendingSummary{}, rerr
+		}
+		notes = append(notes, all...)
+	}
+	legacy := legacyPendingIn(dir, socket, Manager)
+	if havePending(legacy) {
+		lock, err := lockPath(legacy)
+		if err != nil {
+			return ManagerPendingSummary{}, err
+		}
+		all, rerr := readPending(legacy)
+		_ = lock.Close()
+		if rerr != nil {
+			return ManagerPendingSummary{}, rerr
+		}
+		for _, n := range all {
+			if legacyNoteOwned(dir, socket, Manager, "", n) {
+				notes = append(notes, n)
+			}
+		}
+	}
+	var sum ManagerPendingSummary
+	for _, n := range notes {
+		if n.quiet() || pendingAnswerWithdrawn(stateDir, socket, Manager, n, now) {
+			continue
+		}
+		sum.Total++
+		if WakeUrgent(n) {
+			sum.Urgent++
+		} else if n.At == 0 || now.Sub(time.Unix(n.At, 0)) >= managerCollectWindow {
+			sum.Mature++
+		}
+	}
+	// Queued /manager web sends wait on the manager: each wakes it and keeps auto-close off.
+	q, err := OpenManagerQueue(socket)
+	if err != nil {
+		return ManagerPendingSummary{}, err
+	}
+	queued, err := q.List()
+	if err != nil {
+		return ManagerPendingSummary{}, err
+	}
+	sum.Total += len(queued)
+	sum.Urgent += len(queued)
+	return sum, nil
 }
 
 func readPending(path string) ([]Note, error) {

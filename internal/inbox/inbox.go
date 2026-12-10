@@ -97,6 +97,15 @@ func urgent(kind string) bool {
 	return false
 }
 
+// WakeUrgent reports whether note n is urgent enough to wake a resting/closed manager immediately:
+// any urgent note kind, or a boss's open ask (WaitsOnYou with Item == itemAsk), never quiet notes.
+func WakeUrgent(n Note) bool {
+	if n.quiet() {
+		return false
+	}
+	return urgent(n.Kind) || (n.Kind == WaitsOnYou && n.Item == itemAsk)
+}
+
 // Note is one line about a worker; Key dedupes it against the worker's previous note.
 type Note struct {
 	Worker string `json:"worker"`
@@ -989,9 +998,11 @@ func (s *state) health(worker string) *health {
 // maxDelivered is how many idempotent DeliveryIDs an inbox remembers.
 const maxDelivered = 500
 
-// add is Add on s, n queued at now.
+// add is Add on s, n queued at now (preserving an earlier non-zero n.At from pending).
 func (s *state) add(n Note, now time.Time) bool {
-	n.At = now.Unix()
+	if n.At == 0 || n.At > now.Unix() {
+		n.At = now.Unix()
+	}
 	if n.DeliveryID != "" {
 		if slices.Contains(s.Delivered, n.DeliveryID) || slices.ContainsFunc(s.Notes, func(q Note) bool { return q.DeliveryID == n.DeliveryID }) {
 			return false

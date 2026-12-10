@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/ppf/dev/internal/rules"
 )
 
 // Types are the decision types of an ask (dev todo ask --type).
@@ -20,10 +22,51 @@ func IsManagerOnlyType(kind string) bool {
 	return slices.Contains(ManagerOnlyTypes, kind)
 }
 
-// CheckType refuses a type that isn't one of Types.
+// IsBossRestrictedType reports whether kind may never be settled or marked --obvious by a project boss:
+// communication/preference types (ManagerOnlyTypes) plus any custom question kind (manager-first per #725/#730).
+func IsBossRestrictedType(kind string) bool {
+	if kind == "" {
+		return false
+	}
+	return IsManagerOnlyType(kind) || !slices.Contains(Types, kind)
+}
+
+// CheckType refuses a type that isn't one of built-in Types.
 func CheckType(kind string) error {
 	if !slices.Contains(Types, kind) {
 		return fmt.Errorf("--type %q: one of %s", kind, strings.Join(Types, ", "))
+	}
+	return nil
+}
+
+// CheckTypeWithStore accepts built-in Types or an approved, active custom kind from rs
+// (defaulting to rules.DefaultStore when rs is nil) that covers project (when non-empty).
+func CheckTypeWithStore(rs *rules.Store, project, kind string) error {
+	if slices.Contains(Types, kind) {
+		return nil
+	}
+	if rules.IsForbiddenCustomKind(kind) {
+		return fmt.Errorf("--type %q: one of %s", kind, strings.Join(Types, ", "))
+	}
+	if rs == nil {
+		var err error
+		rs, err = rules.DefaultStore()
+		if err != nil {
+			return fmt.Errorf("--type %q: one of %s (custom kinds unavailable: %v)", kind, strings.Join(Types, ", "), err)
+		}
+	}
+	k, found, err := rs.FindKind(kind)
+	if err != nil {
+		return fmt.Errorf("--type %q: cannot verify custom kinds: %w", kind, err)
+	}
+	if !found {
+		return fmt.Errorf("--type %q: one of %s (or an approved custom kind)", kind, strings.Join(Types, ", "))
+	}
+	if !k.Usable() {
+		return fmt.Errorf("--type %q: custom kind is %s, not active (approve with: dev rules approve-kind %s)", kind, k.State, kind)
+	}
+	if project != "" && !k.AppliesTo(project) {
+		return fmt.Errorf("--type %q: custom kind applies to %s, not project %q", kind, strings.Join(k.Projects, ", "), project)
 	}
 	return nil
 }
@@ -97,7 +140,11 @@ func (s Store) checkType(f *file, it Item, added, decided bool) error {
 		own = ViaManager
 	}
 	if it.Type != "" {
-		if err := CheckType(it.Type); err != nil {
+		project := ""
+		if p, ok := strings.CutPrefix(s.boss, "boss-"); ok {
+			project = p
+		}
+		if err := CheckTypeWithStore(s.rulesStore, project, it.Type); err != nil {
 			return err
 		}
 		actor, err := s.caller()
@@ -107,10 +154,13 @@ func (s Store) checkType(f *file, it Item, added, decided bool) error {
 		if actor != "" && actor != own {
 			return Refused{errors.New("only the list's own boss gives its asks a --type")}
 		}
-		if decided && s.boss != ViaManager && IsManagerOnlyType(it.Type) {
-			return Refused{fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)}
+		if decided && !slices.Contains(Types, it.Type) {
+			return Refused{fmt.Errorf("--decided cannot be used for custom kind --type %s: custom-kind decisions must be settled on a project boss's ask with an approved rule (--rule <n>)", it.Type)}
 		}
-		if it.Obvious != "" && it.Obvious != NotObvious && IsManagerOnlyType(it.Type) {
+		if decided && s.boss != ViaManager && IsBossRestrictedType(it.Type) {
+			return Refused{fmt.Errorf("--decided cannot be used for --type %s: communication, preference, and custom-kind decisions go to the manager as an open dev todo ask", it.Type)}
+		}
+		if it.Obvious != "" && it.Obvious != NotObvious && IsBossRestrictedType(it.Type) {
 			return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)}
 		}
 		return nil

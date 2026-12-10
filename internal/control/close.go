@@ -16,6 +16,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
@@ -457,6 +458,86 @@ func CloseChannelBoss(c *tmux.Client, a Agent, since string, free func() error) 
 	_, err = sidebar.CloseUnasked(c, a.Session, sidebar.Ended{ClosedBy: ClosedByChannels,
 		Guard: &sidebar.Guard{Pane: a.Pane, If: channelOwnedIf(v.Mark, since), Session: v.ID}})
 	return err
+}
+
+// OptAutoStartedManager is the session option of a manager dev manager wake started, its SessionIdentity mark
+// ("<session_id>-<session_created>"): it closes itself when it rests idle with nobody attached, no open asks,
+// no pending notes, and no active user conversation (CloseAutoManager).
+const OptAutoStartedManager = "@dev_auto_started_manager"
+
+// ClosedByAutoManager is the sidebar record's ClosedBy of an auto-started manager CloseAutoManager closed.
+const ClosedByAutoManager = "dev manager auto-close"
+
+// AutoManagerOwned reports a manager session still owned by auto-start: its mark (OptAutoStartedManager) matches
+// its own (id, created), and no client is or ever was attached (attached, lastAttached).
+func AutoManagerOwned(mark, id, created, attached, lastAttached string) bool {
+	return mark != "" && mark == id+"-"+created && attached == "0" && (lastAttached == "" || lastAttached == "0")
+}
+
+// autoManagerOwnedIf is AutoManagerOwned as a tmux condition on the session of the pane it runs at, for mark,
+// the pane at rest since since (@agent_since).
+func autoManagerOwnedIf(mark, since string) string {
+	all := []string{
+		"#{==:" + channelMarkFormat + "," + mark + "}",
+		"#{==:#{" + OptAutoStartedManager + "}," + mark + "}",
+		"#{==:#{session_attached},0}",
+		"#{||:#{==:#{session_last_attached},},#{==:#{session_last_attached},0}}",
+		"#{==:#{@agent_since}," + since + "}",
+	}
+	cond := all[len(all)-1]
+	for _, c := range slices.Backward(all[:len(all)-1]) {
+		cond = "#{&&:" + c + "," + cond + "}"
+	}
+	return cond
+}
+
+// CloseAutoManager closes an auto-started manager session a, at rest since since (@agent_since), verifying
+// AutoManagerOwned, free, settled, and an empty input box before and after the canary wait, then killing
+// atomically via a tmux guard so nothing attaches or arrives in between. Unlike CloseBoss/CloseChannelBoss,
+// independent project bosses running on the server do not block closing the manager.
+func CloseAutoManager(c *tmux.Client, a Agent, since string, free func() error) error {
+	if a.Session != sidebar.Manager {
+		return fmt.Errorf("%s is not the manager session: not closed", a.Session)
+	}
+	v, err := tmux.Display[struct {
+		Mark         string `tmux:"@dev_auto_started_manager"`
+		ID           string `tmux:"session_id"`
+		Created      string `tmux:"session_created"`
+		Attached     string `tmux:"session_attached"`
+		LastAttached string `tmux:"session_last_attached"`
+		Socket       string `tmux:"socket_path"`
+	}](c, a.Pane)
+	if err != nil {
+		return err
+	}
+	if !AutoManagerOwned(v.Mark, v.ID, v.Created, v.Attached, v.LastAttached) {
+		return fmt.Errorf("%s is no auto-started manager now: not closed", a.Session)
+	}
+	closable := func() error {
+		if free != nil {
+			if err := free(); err != nil {
+				return err
+			}
+		}
+		if err := settled(c, a); err != nil {
+			return err
+		}
+		return boxEmpty(c, a)
+	}
+	if err := closable(); err != nil {
+		return err
+	}
+	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
+		return err
+	}
+	return managerwake.WithActivityLock(v.Socket, func() error {
+		if err := closable(); err != nil {
+			return err
+		}
+		_, err := sidebar.CloseUnasked(c, a.Session, sidebar.Ended{ClosedBy: ClosedByAutoManager,
+			Guard: &sidebar.Guard{Pane: a.Pane, If: autoManagerOwnedIf(v.Mark, since), Session: v.ID}})
+		return err
+	})
 }
 
 // bossClosable refuses a working, deciding or hookless boss a, one whose input box isn't surely empty (boxEmpty), or

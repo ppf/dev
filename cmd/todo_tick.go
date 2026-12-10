@@ -34,9 +34,10 @@ func tellTicked(c *tmux.Client, name string, closed bool, items []todo.Shown, wh
 		if it.Quiet {
 			continue
 		}
+		note := inbox.UserTicked(name, it.ID, it.Text, where, closed)
 		tellOwner(c, name, closed, warn, fmt.Sprintf("#%d ticked", it.ID), func(to inbox.Boss) (bool, error) {
-			return to.Send(c, control.RealClock, inbox.UserTicked(name, it.ID, it.Text, where, closed))
-		})
+			return to.Send(c, control.RealClock, note)
+		}, &note)
 	}
 }
 
@@ -97,14 +98,17 @@ func tellReopened(c *tmux.Client, name string, closed bool, id int, it todo.Item
 	if it.Quiet {
 		return
 	}
+	fallback := inbox.UserReopened(name, id, it.Text, it.ID, closed, false)
 	tellOwner(c, name, closed, warn, fmt.Sprintf("#%d reopened", id), func(to inbox.Boss) (bool, error) {
 		return to.SendReopened(c, control.RealClock, name, id, it.Text, it.ID, closed)
-	})
+	}, &fallback)
 }
 
 // tellOwner sends the boss of list name, or the manager for a closed boss's, what send queues in its inbox. The tick or
-// reopen it tells of is done, so a failure is said on warn. A desktop app boss or a list with no boss has no dev inbox, nor has a session with its inbox off: no one is told.
-func tellOwner(c *tmux.Client, name string, closed bool, warn io.Writer, what string, send func(to inbox.Boss) (queued bool, err error)) {
+// reopen it tells of is done, so a failure is said on warn. A desktop app boss or a list with no boss has no dev inbox,
+// nor has a session with its inbox off: no one is told. When the recipient is the closed manager and pendingNote is set,
+// it queues the note in the manager's pending file (triggering auto-wake when enabled).
+func tellOwner(c *tmux.Client, name string, closed bool, warn io.Writer, what string, send func(to inbox.Boss) (queued bool, err error), pendingNote *inbox.Note) {
 	if name == "" || strings.HasPrefix(name, "local_") {
 		return
 	}
@@ -117,6 +121,15 @@ func tellOwner(c *tmux.Client, name string, closed bool, warn io.Writer, what st
 		return
 	}
 	if err != nil {
+		if recipient == inbox.Manager && pendingNote != nil && (errors.Is(err, inbox.ErrNoRecipient) || tmux.IsNoServer(err)) {
+			socket, serr := tmuxSocket(c)
+			if serr == nil {
+				if serr = inbox.AddPendingNote(socket, inbox.Manager, *pendingNote); serr == nil {
+					return
+				}
+			}
+			err = errors.Join(err, serr)
+		}
 		fmt.Fprintf(warn, "⚠ dev todo: %s, no one told: %v\n", what, err)
 		return
 	}

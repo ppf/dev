@@ -174,6 +174,18 @@
           <button id="banner-close" class="banner-close" type="button" aria-label="Dismiss error">×</button>
         </div>
         <section id="clear-panel" class="clear-panel" aria-label="Clear the manager's context" aria-live="polite" hidden></section>
+        <section id="queue-bar" class="queue-bar" aria-label="Kolejka wiadomości" aria-live="polite" hidden>
+          <div class="queue-head">
+            <div class="queue-status-wrap">
+              <span class="queue-dot" aria-hidden="true"></span>
+              <span id="queue-count" class="queue-count"></span>
+              <span class="queue-sep" aria-hidden="true">·</span>
+              <span id="queue-reason" class="queue-reason"></span>
+            </div>
+            <button id="queue-clear-all" class="queue-clear-all" type="button" hidden>Anuluj wszystkie</button>
+          </div>
+          <ol id="queue-list" class="queue-list"></ol>
+        </section>
         <form id="composer" class="composer-card">
           <div class="drop-hint" aria-hidden="true">
             Drop up to 4 images (PNG, JPEG, GIF, WebP · max 5 MB each)
@@ -215,10 +227,40 @@
   </div>
 </div>
 
+<div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Podgląd obrazka" hidden>
+  <div class="lb-topbar">
+    <div class="lb-meta">
+      <span id="lb-counter" class="lb-counter" hidden></span>
+      <span id="lb-title" class="lb-title">Podgląd obrazka</span>
+    </div>
+    <button id="lb-close" class="lb-close" type="button" aria-label="Zamknij podgląd (Esc)" title="Zamknij (Esc)">×</button>
+  </div>
+  <div id="lb-stage" class="lb-stage">
+    <button id="lb-prev" class="lb-nav lb-prev" type="button" aria-label="Poprzedni obraz (←)" title="Poprzedni (←)" hidden>←</button>
+    <div id="lb-img-wrap" class="lb-img-wrap">
+      <img id="lb-img" class="lb-img" alt="">
+      <div id="lb-error" class="lb-error" role="status" hidden>Obraz wygasł</div>
+    </div>
+    <button id="lb-next" class="lb-nav lb-next" type="button" aria-label="Następny obraz (→)" title="Następny (→)" hidden>→</button>
+  </div>
+  <div class="lb-foot">
+    <span id="lb-caption" class="lb-caption"></span>
+    <span id="lb-id" class="lb-id"></span>
+  </div>
+</div>
+
 <svg id="img-marker-svg" hidden viewBox="0 0 16 16" aria-hidden="true">
   <rect x="2" y="3" width="12" height="10" rx="2"/>
   <circle cx="5.5" cy="6.5" r="1"/>
   <path d="M2.5 11.5l3-3 2.5 2.5 2-2 3.5 3"/>
+</svg>
+<svg id="img-zoom-svg" hidden viewBox="0 0 16 16" aria-hidden="true">
+  <circle cx="7" cy="7" r="4.5"/>
+  <path d="M10.5 10.5L14 14M7 5v4M5 7h4"/>
+</svg>
+<svg id="img-expired-svg" hidden viewBox="0 0 16 16" aria-hidden="true">
+  <rect x="2" y="3" width="12" height="10" rx="2"/>
+  <path d="M2.5 13.5l11-11"/>
 </svg>
 <script src="device.js"></script>
 <script src="markdown.js"></script>

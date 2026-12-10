@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/gif"
@@ -17,7 +18,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 )
 
@@ -451,4 +454,443 @@ func TestReadManagerFeedImageMarkers(t *testing.T) {
 		t.Fatalf("agy reply screenshot redaction = %+v, %v", agyFeed.Messages, err)
 	}
 	_ = io.Discard
+}
+
+func makeRealLargeWebPVP8L(t *testing.T) []byte {
+	// Real cwebp-encoded 400x300 lossless static WebP.
+	return mustB64(t, "UklGRigAAABXRUJQVlA4TBwAAAAvj8FKAAfQrX4Uu/8BAUnS//9kRP8z/vOf/2cK")
+}
+
+func makeTestOpaquePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, color.RGBA{R: 31, G: 91, B: 216, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func makeTestAlphaPNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	img := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 31, G: 91, B: 216, A: 128})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestManagerImageEndpointAuthAndSecurity(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	now := time.Unix(1700000000, 0)
+
+	pngBytes := makeTestPNG(t, 64, 48)
+	saved, err := inbox.SaveWebPictures("auth-img-msg", []inbox.Picture{inbox.NewPicture(".png", pngBytes)}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Keep()
+	imgID := filepath.Base(saved.Paths[0])
+
+	makeHandler := func(authDir string, kind Kind) (http.Handler, *Auth) {
+		a := &Auth{Dir: authDir, BindKind: kind, Now: func() time.Time { return now }}
+		mgrGuard := func(next http.Handler) http.Handler {
+			return SameOrigin(a.SessionWithScope(ScopeManager, false)(next))
+		}
+		h := Handler(Config{
+			Version:      "v1",
+			Now:          func() time.Time { return now },
+			Lists:        func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil },
+			Guard:        a.SessionWithScope(ScopeBoard, true),
+			ManagerGuard: mgrGuard,
+			Pair:         http.HandlerFunc(a.Pair),
+		})
+		return h, a
+	}
+
+	authDir := t.TempDir()
+	h, _ := makeHandler(authDir, Loopback)
+
+	pair := func(scopes []string, name string) *http.Cookie {
+		t.Helper()
+		code, err := NewScopedCode(authDir, scopes, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417/v1/pair", strings.NewReader(`{"code":"`+code+`","device":"`+name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK || len(w.Result().Cookies()) == 0 {
+			t.Fatalf("pair %s failed: %d %s", name, w.Code, w.Body.String())
+		}
+		return w.Result().Cookies()[0]
+	}
+
+	boardCookie := pair([]string{ScopeBoard}, "board-only")
+	mgrCookie := pair([]string{ScopeBoard, ScopeManager}, "mgr-browser")
+
+	// 401 without session cookie.
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+imgID, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("no session = %d, want 401", rec.Code)
+	}
+
+	// 403 for session without ScopeManager.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+imgID, nil)
+	req.AddCookie(boardCookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("board-only session = %d, want 403", rec.Code)
+	}
+
+	// 403 for cross-origin Origin or Sec-Fetch-Site.
+	for _, hdr := range [][2]string{{"Origin", "http://evil.example"}, {"Sec-Fetch-Site", "cross-site"}} {
+		req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+imgID, nil)
+		req.AddCookie(mgrCookie)
+		req.Header.Set(hdr[0], hdr[1])
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("%s=%s = %d, want 403", hdr[0], hdr[1], rec.Code)
+		}
+	}
+
+	// 403 on plain HTTP LAN bind (ScopeManager requires loopback or TLS/Tailscale).
+	hLAN, _ := makeHandler(authDir, LAN)
+	req = httptest.NewRequest(http.MethodGet, "http://192.168.1.50:8417/v1/manager/images/"+imgID, nil)
+	req.AddCookie(mgrCookie)
+	rec = httptest.NewRecorder()
+	hLAN.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("plain HTTP LAN = %d, want 403", rec.Code)
+	}
+
+	// 200 with ScopeManager cookie and NO X-Dev-Page header (native <img> tag).
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+imgID, nil)
+	req.AddCookie(mgrCookie)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid manager cookie without X-Dev-Page = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if !bytes.Equal(rec.Body.Bytes(), pngBytes) {
+		t.Fatalf("body mismatch: got %d bytes, want %d", rec.Body.Len(), len(pngBytes))
+	}
+	if got := rec.Header().Get("Content-Type"); got != "image/png" {
+		t.Errorf("Content-Type = %q, want image/png", got)
+	}
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", got)
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'" {
+		t.Errorf("CSP = %q, want default-src 'none'", got)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "private, max-age=86400, immutable" {
+		t.Errorf("Cache-Control = %q, want private, max-age=86400, immutable", got)
+	}
+
+	// Path traversal, encoded slashes, terminal names, and invalid IDs are refused with 400/404.
+	badPaths := []string{
+		"/v1/manager/images/../state",
+		"/v1/manager/images/..%2Fsecret.png",
+		"/v1/manager/images/a%2Fb.png",
+		"/v1/manager/images/0123456789abcdef-1.png",
+		"/v1/manager/images/web-0123456789abcdef0123456789abcdef-5.png",
+		"/v1/manager/images/web-0123456789abcdef0123456789abcdef-1.svg",
+		"/v1/manager/images/",
+	}
+	for _, p := range badPaths {
+		req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417"+p, nil)
+		req.AddCookie(mgrCookie)
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest && rec.Code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 400/404", p, rec.Code)
+		}
+		if rec.Code == http.StatusOK {
+			t.Errorf("GET %s unexpectedly succeeded with 200", p)
+		}
+	}
+
+	// Symlinked file inside screenshots/ is refused (404 no-store, never leaks target bytes).
+	shotDir := filepath.Dir(saved.Paths[0])
+	secret := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(secret, pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symID := "web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png"
+	if err := os.Symlink(secret, filepath.Join(shotDir, symID)); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+symID, nil)
+	req.AddCookie(mgrCookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("symlink file = %d (Cache-Control=%q), want 404 no-store", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+
+	// Disguised non-image content saved under valid web ID is refused (404 no-store).
+	fakeID := "web-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-1.png"
+	if err := os.WriteFile(filepath.Join(shotDir, fakeID), []byte("<svg><script>alert(1)</script></svg>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+fakeID, nil)
+	req.AddCookie(mgrCookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("disguised svg = %d (Cache-Control=%q), want 404 no-store", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+
+	// Symlinked screenshots/ directory itself is refused (404 no-store).
+	symState := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", symState)
+	victimDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(victimDir, imgID), pngBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(symState, "dev"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victimDir, filepath.Join(symState, "dev", "screenshots")); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+imgID, nil)
+	req.AddCookie(mgrCookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("symlinked dir = %d (Cache-Control=%q), want 404 no-store", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestManagerImageThumbnailsAndExpired(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	now := time.Now()
+
+	h := Handler(Config{
+		Version:      "v1",
+		Now:          time.Now,
+		Lists:        func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil },
+		Guard:        TestGuard,
+		ManagerGuard: TestGuard,
+		Pair:         http.NotFoundHandler(),
+	})
+
+	saveOne := func(msgID, ext string, data []byte) (string, string) {
+		t.Helper()
+		saved, err := inbox.SaveWebPictures(msgID, []inbox.Picture{inbox.NewPicture(ext, data)}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved.Keep()
+		return filepath.Base(saved.Paths[0]), saved.Paths[0]
+	}
+
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417"+path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Large opaque PNG (600x400) -> ?thumb=1 resizes to 280x187 JPEG.
+	opaquePNG := makeTestOpaquePNG(t, 600, 400)
+	idPNG, pathPNG := saveOne("thumb-opaque-png", ".png", opaquePNG)
+	rec := get("/v1/manager/images/" + idPNG + "?thumb=1")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("opaque PNG thumb = %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'" || rec.Header().Get("Cache-Control") != "private, max-age=86400, immutable" {
+		t.Fatalf("unexpected thumb headers: %+v", rec.Header())
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil || format != "jpeg" || cfg.Width != 280 || cfg.Height > 280 || cfg.Height < 180 {
+		t.Fatalf("opaque PNG thumb decoded = (%+v, %q, %v)", cfg, format, err)
+	}
+
+	// 2. Large alpha PNG (400x600) -> ?thumb=1 preserves alpha as PNG <=280px.
+	alphaPNG := makeTestAlphaPNG(t, 400, 600)
+	idAlpha, _ := saveOne("thumb-alpha-png", ".png", alphaPNG)
+	rec = get("/v1/manager/images/" + idAlpha + "?thumb=1")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("alpha PNG thumb = %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	cfg, format, err = image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if err != nil || format != "png" || cfg.Height != 280 || cfg.Width > 280 {
+		t.Fatalf("alpha PNG thumb decoded = (%+v, %q, %v)", cfg, format, err)
+	}
+
+	// 3. Large JPEG (560x280) -> ?thumb=1 resizes to 280x140 JPEG.
+	idJPG, _ := saveOne("thumb-jpg", ".jpg", makeTestJPEG(t, 560, 280))
+	rec = get("/v1/manager/images/" + idJPG + "?thumb=1")
+	cfg, format, err = image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if rec.Code != http.StatusOK || err != nil || format != "jpeg" || cfg.Width != 280 || cfg.Height != 140 {
+		t.Fatalf("JPEG thumb = %d (%+v, %q, %v)", rec.Code, cfg, format, err)
+	}
+
+	// 4. Large GIF (420x420) -> ?thumb=1 resizes to 280x280.
+	idGIF, _ := saveOne("thumb-gif", ".gif", makeTestGIF(t, 420, 420))
+	rec = get("/v1/manager/images/" + idGIF + "?thumb=1")
+	cfg, _, err = image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if rec.Code != http.StatusOK || err != nil || cfg.Width != 280 || cfg.Height != 280 {
+		t.Fatalf("GIF thumb = %d (%+v, %v)", rec.Code, cfg, err)
+	}
+
+	// 5. Large static WebP (400x300) -> ?thumb=1 decodes via x/image/webp and resizes to 280x210 JPEG.
+	idWebP, _ := saveOne("thumb-webp", ".webp", makeRealLargeWebPVP8L(t))
+	rec = get("/v1/manager/images/" + idWebP + "?thumb=1")
+	cfg, format, err = image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))
+	if rec.Code != http.StatusOK || err != nil || format != "jpeg" || cfg.Width != 280 || cfg.Height != 210 {
+		t.Fatalf("static WebP thumb = %d (%+v, %q, %v)", rec.Code, cfg, format, err)
+	}
+
+	// 6. Small image (<=280px) is NOT upscaled and served as original bytes.
+	smallPNG := makeTestPNG(t, 120, 80)
+	idSmall, _ := saveOne("thumb-small", ".png", smallPNG)
+	rec = get("/v1/manager/images/" + idSmall + "?thumb=1")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), smallPNG) {
+		t.Fatalf("small PNG thumb was modified: code=%d ct=%q len=%d want=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len(), len(smallPNG))
+	}
+
+	// 7. Animated WebP is served as original bytes with image/webp.
+	animWebP := makeAnimatedWebP(t)
+	idAnim, _ := saveOne("thumb-anim-webp", ".webp", animWebP)
+	rec = get("/v1/manager/images/" + idAnim + "?thumb=1")
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/webp" || !bytes.Equal(rec.Body.Bytes(), animWebP) {
+		t.Fatalf("animated WebP thumb = %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	// 8. Pruned/expired screenshot returns 404 with Cache-Control: no-store.
+	oldTime := now.Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(pathPNG, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.PruneScreenshots(now); err != nil {
+		t.Fatal(err)
+	}
+	rec = get("/v1/manager/images/" + idPNG + "?thumb=1")
+	if rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expired image = %d (Cache-Control=%q), want 404 no-store", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+}
+
+func TestReadManagerFeedStructuredImages(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	home := "/Users/alice"
+
+	id1 := "web-a4f8c102e9b34d7a1209f3e8c4567b12-1.png"
+	id2 := "web-a4f8c102e9b34d7a1209f3e8c4567b12-2.webp"
+	id3 := "web-c91e04b7d2a18f33018a556e9d231a08-1.jpg"
+	id4 := "web-c91e04b7d2a18f33018a556e9d231a08-2.gif"
+
+	shot1 := filepath.Join(home, ".local", "state", "dev", "screenshots", id1)
+	shot2 := filepath.Join(stateDir, "dev", "screenshots", id2)
+	shot3 := filepath.Join(home, ".local", "state", "dev", "screenshots", id3)
+	shot4 := filepath.Join(home, ".local", "state", "dev", "screenshots", id4)
+
+	claudeTr := filepath.Join(t.TempDir(), "claude.jsonl")
+	claudeLines := strings.Join([]string{
+		// Text + 1 web screenshot path under homeDir -> extracted into Images, stripped from Text.
+		`{"type":"user","uuid":"c-u1","timestamp":"2026-12-10T10:00:00Z","message":{"content":"Check padding\n\n` + shot1 + `"}}`,
+		// Text + 2 web screenshot paths inside <pasted_content> -> extracted into Images, zero duplicate [image].
+		`{"type":"user","uuid":"c-u2","timestamp":"2026-12-10T10:01:00Z","message":{"content":"Compare both\n\n<pasted_content>` + shot1 + `\n` + shot2 + `</pasted_content>"}}`,
+		// Image-only message with 2 web screenshot paths -> kept with empty Text and 2 Images.
+		`{"type":"user","uuid":"c-u3","timestamp":"2026-12-10T10:02:00Z","message":{"content":"` + shot3 + `\n` + shot4 + `"}}`,
+		// Inline image block + [Image #1] with NO web-* file -> fallback [image] chip, no Images.
+		`{"type":"user","uuid":"c-u4","timestamp":"2026-12-10T10:03:00Z","message":{"content":[{"type":"text","text":"[Image #1] pasted from clipboard"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(claudeTr, []byte(claudeLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cFeed, err := ReadManagerFeed([]ManagerSession{{SessionID: "c1", Agent: "claude", TranscriptPath: claudeTr}}, "c1:0", 20, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cRaw, _ := json.Marshal(cFeed)
+	for _, leak := range []string{home, stateDir, "screenshots/", "<pasted_content"} {
+		if strings.Contains(string(cRaw), leak) {
+			t.Fatalf("claude feed JSON leaked %q: %s", leak, cRaw)
+		}
+	}
+	if len(cFeed.Messages) != 4 {
+		t.Fatalf("claude got %d msgs, want 4: %+v", len(cFeed.Messages), cFeed.Messages)
+	}
+	if cFeed.Messages[0].Text != "Check padding" || len(cFeed.Messages[0].Images) != 1 || cFeed.Messages[0].Images[0].ID != id1 {
+		t.Errorf("c-u1 = %+v", cFeed.Messages[0])
+	}
+	if cFeed.Messages[1].Text != "Compare both" || len(cFeed.Messages[1].Images) != 2 || cFeed.Messages[1].Images[0].ID != id1 || cFeed.Messages[1].Images[1].ID != id2 {
+		t.Errorf("c-u2 = %+v", cFeed.Messages[1])
+	}
+	if cFeed.Messages[2].Text != "" || len(cFeed.Messages[2].Images) != 2 || cFeed.Messages[2].Images[0].ID != id3 || cFeed.Messages[2].Images[1].ID != id4 {
+		t.Errorf("c-u3 = %+v", cFeed.Messages[2])
+	}
+	if cFeed.Messages[3].Text != "[image] pasted from clipboard" || len(cFeed.Messages[3].Images) != 0 {
+		t.Errorf("c-u4 = %+v", cFeed.Messages[3])
+	}
+
+	// Agy transcript_full.jsonl with <USER_REQUEST> containing 3 web-* paths + image-only turn.
+	agyTr := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	agyLines := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:05:00Z","content":"<USER_REQUEST>\nSprawdź zrzuty z /Users/alice/dev\n\n` + shot1 + `\n` + shot2 + `\n` + shot3 + `\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nCurrent time: 10:05\n</ADDITIONAL_METADATA>"}`,
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T10:06:00Z","content":"<USER_REQUEST>\n<pasted_content>` + shot4 + `</pasted_content>\n</USER_REQUEST>"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(agyTr, []byte(agyLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	aFeed, err := ReadManagerFeed([]ManagerSession{{SessionID: "a1", Agent: "agy", TranscriptPath: agyTr}}, "a1:0", 20, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aRaw, _ := json.Marshal(aFeed)
+	for _, leak := range []string{home, stateDir, "screenshots/", "<USER_REQUEST>", "<pasted_content"} {
+		if strings.Contains(string(aRaw), leak) {
+			t.Fatalf("agy feed JSON leaked %q: %s", leak, aRaw)
+		}
+	}
+	if len(aFeed.Messages) != 2 {
+		t.Fatalf("agy got %d msgs, want 2: %+v", len(aFeed.Messages), aFeed.Messages)
+	}
+	if aFeed.Messages[0].Text != "Sprawdź zrzuty z ~/dev" || len(aFeed.Messages[0].Images) != 3 ||
+		aFeed.Messages[0].Images[0].ID != id1 || aFeed.Messages[0].Images[1].ID != id2 || aFeed.Messages[0].Images[2].ID != id3 {
+		t.Errorf("agy step 0 = %+v", aFeed.Messages[0])
+	}
+	if aFeed.Messages[1].Text != "" || len(aFeed.Messages[1].Images) != 1 || aFeed.Messages[1].Images[0].ID != id4 {
+		t.Errorf("agy step 1 = %+v", aFeed.Messages[1])
+	}
+}
+
+func TestManagerThumbnailSkipsHugeOriginals(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 400, 300))); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes() // would be thumbnailed if decoded; meta claims a 20M px original
+	meta := managerImageMeta{Ext: ".png", ContentType: "image/png", Width: 5000, Height: 4000}
+	out, ct := makeManagerThumbnail(data, meta)
+	if !bytes.Equal(out, data) || ct != "image/png" {
+		t.Fatalf("huge original = %q %s, want the original bytes served as-is", out, ct)
+	}
 }

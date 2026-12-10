@@ -1,8 +1,12 @@
 package inbox
 
 import (
+	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -337,5 +341,180 @@ func TestClaimScreenshot(t *testing.T) {
 	}
 	if err := box.ClaimScreenshot(shot); err != nil {
 		t.Fatalf("claim after failed delivery = %v", err)
+	}
+}
+
+func TestValidWebScreenshotID(t *testing.T) {
+	valid := []string{
+		"web-0123456789abcdef0123456789abcdef-1.png",
+		"web-a4f8c102e9b34d7a1209f3e8c4567b12-2.jpg",
+		"web-deadbeefcafebabe0011223344556677-3.webp",
+		"web-ffffffffffffffffffffffffffffffff-4.gif",
+	}
+	for _, id := range valid {
+		if !ValidWebScreenshotID(id) {
+			t.Errorf("ValidWebScreenshotID(%q) = false, want true", id)
+		}
+	}
+	invalid := []string{
+		"",
+		"..",
+		"../web-0123456789abcdef0123456789abcdef-1.png",
+		"sub/web-0123456789abcdef0123456789abcdef-1.png",
+		`sub\web-0123456789abcdef0123456789abcdef-1.png`,
+		"0123456789abcdef-1.png",                       // terminal screenshot
+		"web-0123456789abcdef-1.png",                   // only 16 hex chars
+		"web-0123456789abcdef0123456789abcdef-0.png",   // index 0
+		"web-0123456789abcdef0123456789abcdef-5.png",   // index > 4
+		"web-0123456789ABCDEF0123456789abcdef-1.png",   // uppercase hex
+		"web-0123456789abcdef0123456789abcdef-1.jpeg",  // non-canonical ext
+		"web-0123456789abcdef0123456789abcdef-1.svg",   // disallowed ext
+		"web-0123456789abcdef0123456789abcdef-1.png\n", // trailing newline
+		"web-0123456789abcdef0123456789abcdef0-1.png",  // 33 hex chars
+	}
+	for _, id := range invalid {
+		if ValidWebScreenshotID(id) {
+			t.Errorf("ValidWebScreenshotID(%q) = true, want false", id)
+		}
+	}
+}
+
+func TestReadWebScreenshotSafety(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	now := time.Now()
+
+	// Missing directory returns fs.ErrNotExist.
+	missingID := "web-0123456789abcdef0123456789abcdef-1.png"
+	if _, _, err := ReadWebScreenshot(missingID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing dir err = %v, want fs.ErrNotExist", err)
+	}
+
+	// Invalid ID rejected before touching filesystem.
+	for _, bad := range []string{"../secret.png", "a/b.png", "0123456789abcdef-1.png"} {
+		if _, _, err := ReadWebScreenshot(bad); !errors.Is(err, ErrInvalidWebScreenshotID) {
+			t.Errorf("ReadWebScreenshot(%q) err = %v, want ErrInvalidWebScreenshotID", bad, err)
+		}
+	}
+
+	// Valid saved web screenshot is read cleanly.
+	saved, err := SaveWebPictures("read-test-msg", []Picture{
+		NewPicture(".png", []byte("png-payload")),
+		NewPicture(".webp", []byte("webp-payload")),
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer saved.Keep()
+
+	id1 := filepath.Base(saved.Paths[0])
+	id2 := filepath.Base(saved.Paths[1])
+	got1, ct1, err := ReadWebScreenshot(id1)
+	if err != nil || string(got1) != "png-payload" || ct1 != "image/png" {
+		t.Fatalf("ReadWebScreenshot(%s) = (%q, %q, %v)", id1, got1, ct1, err)
+	}
+	got2, ct2, err := ReadWebScreenshot(id2)
+	if err != nil || string(got2) != "webp-payload" || ct2 != "image/webp" {
+		t.Fatalf("ReadWebScreenshot(%s) = (%q, %q, %v)", id2, got2, ct2, err)
+	}
+
+	// Missing file in existing dir returns fs.ErrNotExist.
+	if _, _, err := ReadWebScreenshot(missingID); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("missing file err = %v, want fs.ErrNotExist", err)
+	}
+
+	shotDir := filepath.Dir(saved.Paths[0])
+
+	// Symlinked file inside screenshots/ is refused (O_NOFOLLOW).
+	secretFile := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(secretFile, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symID := "web-11111111111111111111111111111111-1.png"
+	if err := os.Symlink(secretFile, filepath.Join(shotDir, symID)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadWebScreenshot(symID); !errors.Is(err, ErrUnsafeWebScreenshot) {
+		t.Fatalf("symlink file err = %v, want ErrUnsafeWebScreenshot", err)
+	}
+
+	// Non-regular file (directory) is refused (S_IFREG).
+	dirID := "web-22222222222222222222222222222222-1.png"
+	if err := os.Mkdir(filepath.Join(shotDir, dirID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadWebScreenshot(dirID); !errors.Is(err, ErrUnsafeWebScreenshot) {
+		t.Fatalf("directory as screenshot err = %v, want ErrUnsafeWebScreenshot", err)
+	}
+
+	// Oversized file (> MaxWebScreenshotBytes) is refused.
+	bigID := "web-33333333333333333333333333333333-1.png"
+	if err := os.WriteFile(filepath.Join(shotDir, bigID), bytes.Repeat([]byte{'x'}, MaxWebScreenshotBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadWebScreenshot(bigID); !errors.Is(err, ErrUnsafeWebScreenshot) {
+		t.Fatalf("oversized screenshot err = %v, want ErrUnsafeWebScreenshot", err)
+	}
+
+	// Symlinked screenshots/ directory itself is refused.
+	symState := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", symState)
+	victimDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(victimDir, missingID), []byte("nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(symState, "dev"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victimDir, filepath.Join(symState, "dev", "screenshots")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadWebScreenshot(missingID); !errors.Is(err, ErrUnsafeWebScreenshot) {
+		t.Fatalf("symlinked screenshots dir err = %v, want ErrUnsafeWebScreenshot", err)
+	}
+}
+
+func TestExtractWebScreenshotIDs(t *testing.T) {
+	id1 := "web-a4f8c102e9b34d7a1209f3e8c4567b12-1.png"
+	id2 := "web-a4f8c102e9b34d7a1209f3e8c4567b12-2.webp"
+
+	cases := []struct {
+		name     string
+		in       string
+		wantText string
+		wantIDs  []string
+	}{
+		{
+			name:     "text plus two screenshot paths",
+			in:       "Check these\n\n/Users/alice/.local/state/dev/screenshots/" + id1 + "\n~/.local/state/dev/screenshots/" + id2,
+			wantText: "Check these",
+			wantIDs:  []string{id1, id2},
+		},
+		{
+			name:     "image only paths",
+			in:       "/Users/alice/.local/state/dev/screenshots/" + id1 + "\n/Users/alice/.local/state/dev/screenshots/" + id2,
+			wantText: "",
+			wantIDs:  []string{id1, id2},
+		},
+		{
+			name:     "quoted path with spaces in parent dir",
+			in:       "See '/Users/alice/My Data/screenshots/" + id1 + "' please",
+			wantText: "See please",
+			wantIDs:  []string{id1},
+		},
+		{
+			name:     "ignores non-screenshots dir, terminal names, and URLs",
+			in:       "See /tmp/other/" + id1 + " and /Users/alice/.local/state/dev/screenshots/0123456789abcdef-1.png and https://example.com/screenshots/" + id1,
+			wantText: "See /tmp/other/" + id1 + " and /Users/alice/.local/state/dev/screenshots/0123456789abcdef-1.png and https://example.com/screenshots/" + id1,
+			wantIDs:  nil,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotText, gotIDs := ExtractWebScreenshotIDs(tc.in)
+			if gotText != tc.wantText || !slices.Equal(gotIDs, tc.wantIDs) {
+				t.Errorf("ExtractWebScreenshotIDs(%q) = (%q, %v), want (%q, %v)", tc.in, gotText, gotIDs, tc.wantText, tc.wantIDs)
+			}
+		})
 	}
 }

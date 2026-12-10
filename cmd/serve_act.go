@@ -14,6 +14,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/serve"
@@ -295,7 +296,35 @@ func pageManagerSendWithDrainer(
 	if err != nil {
 		return serve.ManagerSendResult{}, err
 	}
+	// Admission runs under the activity lock so an auto-started manager's idle close can't kill it mid-send.
+	var (
+		res     serve.ManagerSendResult
+		offline bool
+	)
+	err = managerwake.WithActivityLock(socket, func() (aerr error) {
+		res, aerr = pageManagerAdmitLocked(d, c, clk, resolveFn, promptFn, socket, q, clientMsgID, text, images, device, &offline)
+		return aerr
+	})
+	if err == nil && offline {
+		triggerManagerWake(c, socket, true, "page-send")
+	}
+	return res, err
+}
 
+// pageManagerAdmitLocked delivers or enqueues one page send; offline reports a send queued for a closed manager.
+func pageManagerAdmitLocked(
+	d *managerDrainer,
+	c *tmux.Client,
+	clk control.Clock,
+	resolveFn func(*tmux.Client, string) (control.Agent, error),
+	promptFn func(*tmux.Client, control.Clock, string, string) (bool, error),
+	socket string,
+	q inbox.ManagerQueue,
+	clientMsgID, text string,
+	images []serve.ManagerImage,
+	device *openbot.Device,
+	offline *bool,
+) (serve.ManagerSendResult, error) {
 	var exts, imageHashes []string
 	var pics []inbox.Picture
 	if len(images) > 0 {
@@ -330,6 +359,7 @@ func pageManagerSendWithDrainer(
 		} else {
 			r, _, _, _ = classifyManagerPanel(c, resolveFn)
 		}
+		*offline = r == screen.PanelOffline
 		return serve.ManagerSendResult{
 			ClientMsgID:   chk.ExistingQueue.ClientMsgID,
 			State:         inbox.UserSendQueued,
@@ -448,6 +478,7 @@ func pageManagerSendWithDrainer(
 		savedPics.Keep()
 	}
 	d.Wake()
+	*offline = r == screen.PanelOffline
 	return serve.ManagerSendResult{
 		ClientMsgID:   enq.Item.ClientMsgID,
 		State:         inbox.UserSendQueued,
@@ -585,7 +616,10 @@ func pageManagerRateDecisionWith(c *tmux.Client, nowFn func() time.Time, project
 		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: err}
 	}
 	ev, err := s.Rate(seq, verdict, cleanWhyNot, cleanPick, "web", device, nowFn())
-	if err != nil {
+	if errors.As(err, new(todo.StillDone)) {
+		// Saved all the same: a retry would only add another rating
+		log.Printf("dev serve: %v", err)
+	} else if err != nil {
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "not found") || strings.Contains(msg, "no decision journal"):

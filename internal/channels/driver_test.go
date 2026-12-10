@@ -369,6 +369,56 @@ cursor_style = "opaque"
 	}
 }
 
+// mockBoxJS is a JXA-like mailbox: bulk messages.sender()/id() (from: bulk-only sender; opts override the nth read), byId.
+const mockBoxJS = `
+function mockBox(name, list, opts) {
+  opts = opts || {};
+  list.forEach((m, i) => { if (!m.id) m.id = () => i + 1; });
+  let senderReads = 0, idReads = 0;
+  const messages = () => list;
+  messages.sender = () => {
+    senderReads++;
+    return opts.senders ? opts.senders(senderReads, list) : list.map((m) => m.from !== undefined ? m.from : m.sender());
+  };
+  messages.id = () => {
+    idReads++;
+    return opts.ids ? opts.ids(idReads, list) : list.map((m) => m.id());
+  };
+  // Lazy like JXA: a missing message fails on its first property read, not on byId
+  messages.byId = (id) => {
+    const read = (prop) => () => {
+      const m = list.find((x) => x.id() === id);
+      if (!m) { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }
+      return m[prop]();
+    };
+    return { sender: read("sender"), messageId: read("messageId"), dateReceived: read("dateReceived"), source: read("source"),
+      exists: () => list.some((x) => x.id() === id && !x.gone) };
+  };
+  return { name: () => name, messages };
+}
+`
+
+// siiFixtureJS is a running Mail with one enabled "Sii" account holding boxJS.
+func siiFixtureJS(boxJS string) string {
+	return `
+const ObjC = { import: () => {}, unwrap: (v) => v.toString() };
+const $ = {
+  NSRunningApplication: {
+    runningApplicationWithProcessIdentifier: () => ({
+      isNil: () => false,
+      terminated: false,
+      bundleIdentifier: { isNil: () => false, toString: () => "com.apple.mail" }
+    })
+  }
+};
+const at = () => new Date("2026-12-08T18:00:00Z");
+const noSingleSender = () => { throw new Error("sender read one message at a time"); };
+function Application() {
+  return { accounts: () => [{ name: () => "Sii", enabled: () => true, mailboxes: () => [` + boxJS + `] }] };
+}
+`
+}
+
 // TestMailQueryJXAExecution executes the real mailQueryJXA script inside Node.js against a pure-JS
 // mock of ObjC / NSRunningApplication / Application(pid) — never invoking osascript or real Mail.app.
 func TestMailQueryJXAExecution(t *testing.T) {
@@ -389,7 +439,7 @@ func TestMailQueryJXAExecution(t *testing.T) {
 				}
 				script := args[3]
 				payload := args[5]
-				harness := fixtureJS + "\n" + script + "\nprocess.stdout.write(String(run([process.argv[1]])));\n"
+				harness := mockBoxJS + fixtureJS + "\n" + script + "\nprocess.stdout.write(String(run([process.argv[1]])));\n"
 				cmd := exec.CommandContext(ctx, nodeBin, "-e", harness, payload)
 				out, runErr := cmd.CombinedOutput()
 				if runErr != nil {
@@ -440,15 +490,12 @@ function Application(pid) {
       {
         name: () => "Sii",
         enabled: () => true,
-        mailboxes: () => [{
-          name: () => "INBOX",
-          messages: () => [
-            { sender: () => "Jan <jan@orlen.pl>", messageId: () => "", dateReceived: () => sameDate, source: () => ` + strconv.Quote(src1) + ` },
-            { sender: () => "Jan <jan@orlen.pl>", messageId: () => "", dateReceived: () => sameDate, source: () => ` + strconv.Quote(src2) + ` },
-            { sender: () => "blocked@orlen.pl", messageId: () => "<blocked@orlen.pl>", dateReceived: () => sameDate, source: () => "blocked" },
-            { sender: () => "Jan <jan@orlen.pl>", messageId: () => "<rfc-1@orlen.pl>", dateReceived: () => sameDate, source: () => "rfc" }
-          ]
-        }]
+        mailboxes: () => [mockBox("INBOX", [
+          { sender: () => "Jan <jan@orlen.pl>", messageId: () => "", dateReceived: () => sameDate, source: () => ` + strconv.Quote(src1) + ` },
+          { sender: () => "Jan <jan@orlen.pl>", messageId: () => "", dateReceived: () => sameDate, source: () => ` + strconv.Quote(src2) + ` },
+          { sender: () => "blocked@orlen.pl", messageId: () => "<blocked@orlen.pl>", dateReceived: () => sameDate, source: () => "blocked" },
+          { sender: () => "Jan <jan@orlen.pl>", messageId: () => "<rfc-1@orlen.pl>", dateReceived: () => sameDate, source: () => "rfc" }
+        ])]
       }
     ]
   };
@@ -489,12 +536,9 @@ function Application() {
     accounts: () => [{
       name: () => "Sii",
       enabled: () => true,
-      mailboxes: () => [{
-        name: () => "INBOX",
-        messages: () => [
-          { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => "" }
-        ]
-      }]
+      mailboxes: () => [mockBox("INBOX", [
+        { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => "" }
+      ])]
     }]
   };
 }
@@ -523,13 +567,10 @@ function Application() {
     accounts: () => [{
       name: () => "Sii",
       enabled: () => true,
-      mailboxes: () => [{
-        name: () => "INBOX",
-        messages: () => [
-          { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => ` + strconv.Quote(dupSrc) + ` },
-          { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => ` + strconv.Quote(dupSrc) + ` }
-        ]
-      }]
+      mailboxes: () => [mockBox("INBOX", [
+        { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => ` + strconv.Quote(dupSrc) + ` },
+        { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: () => new Date("2026-12-08T18:00:00Z"), source: () => ` + strconv.Quote(dupSrc) + ` }
+      ])]
     }]
   };
 }
@@ -587,6 +628,156 @@ function Application() {
 		_, err := runJXA(t, fixture, baseCh, 4242)
 		if StatusOfError(err) != StatusMailClosed {
 			t.Fatalf("reused PID status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
+		}
+	})
+
+	ids := func(msgs []Message) []string {
+		out := make([]string, len(msgs))
+		for i, m := range msgs {
+			out[i] = m.ID
+		}
+		return out
+	}
+
+	t.Run("non-matching messages are read in bulk only, never one at a time", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { from: "a@other.pl", sender: noSingleSender, messageId: () => "<a@other.pl>", dateReceived: at },
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at },
+  { from: "b@other.pl", sender: noSingleSender, messageId: () => "<b@other.pl>", dateReceived: at }
+])`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<1@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<1@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("bulk reads that never line up fail the poll instead of a partial result", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at }
+], { ids: (n, list) => list.map((m) => m.id()).concat([99]) })`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusError {
+			t.Fatalf("misaligned status = %q (err=%v), want %q", StatusOfError(err), err, StatusError)
+		}
+	})
+
+	t.Run("mail arriving between the bulk reads is read again", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at }
+], { ids: (n, list) => n === 1 ? [7].concat(list.map((m) => m.id())) : list.map((m) => m.id()) })`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<1@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<1@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a shifted index never delivers a message the filter refuses", func(t *testing.T) {
+		// The bulk read pairs an orlen.pl sender with the Mail ID of another sender's message
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "x@other.pl", messageId: () => "<x@other.pl>", dateReceived: at },
+  { sender: () => "blocked@orlen.pl", messageId: () => "<blocked@orlen.pl>", dateReceived: at },
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at }
+], { senders: () => ["jan@orlen.pl", "jan@orlen.pl", "jan@orlen.pl"] })`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<1@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<1@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a match moved away during the poll is skipped, the rest delivered", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at },
+  { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
+], { ids: (n, list) => [404].concat(list.slice(1).map((m) => m.id())) })`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("one arrival and one removal between reads, same length, is read again", func(t *testing.T) {
+		// 1st round: IDs [1,2] then [2,3] around the sender read; 2nd round stable
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at },
+  { sender: () => "x@other.pl", messageId: () => "<x@other.pl>", dateReceived: at },
+  { sender: () => "ewa@orlen.pl", messageId: () => "<3@orlen.pl>", dateReceived: at }
+], { ids: (n) => n === 1 ? [1, 2] : [2, 3], senders: (n) => n === 1 ? ["jan@orlen.pl", "x@other.pl"] : ["x@other.pl", "ewa@orlen.pl"] })`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<3@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<3@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a match removed after its sender recheck is skipped, the rest delivered", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { gone: true, sender: () => "jan@orlen.pl", messageId: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }, dateReceived: at },
+  { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
+])`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a headerless match removed before its source read is skipped, not unsupported", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { gone: true, sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; } },
+  { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
+])`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a -1728 on a match still there fails the poll, never skipped silently", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Can't get source."); e.errorNumber = -1728; throw e; } }
+])`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if err == nil {
+			t.Fatal("poll succeeded, want a failure for a message whose source can't be read")
+		}
+	})
+
+	t.Run("Mail quitting during a source read fails the poll as mail_closed", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Application isn't running."); e.errorNumber = -600; throw e; } }
+])`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusMailClosed {
+			t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
+		}
+	})
+
+	t.Run("Mail quitting during the recheck fails the poll as mail_closed, not as no mail", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { from: "jan@orlen.pl", sender: () => { const e = new Error("Application isn't running."); e.errorNumber = -600; throw e; }, messageId: () => "<1@orlen.pl>", dateReceived: at }
+])`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusMailClosed {
+			t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
 		}
 	})
 }

@@ -11,12 +11,20 @@ const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_LONG_SIDE = 2576;
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const WEB_IMAGE_ID_RE = /^web-[0-9a-f]{32}-[1-4]\.(?:png|jpg|webp|gif)$/;
 const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 const DEFAULT_DECISIONS_LIMIT = 4;
 const MAX_RATING_WHY_NOT = 500;
 const MAX_VOICE_SECONDS = 300;
 const TRANSCRIBE_TIMEOUT_MS = 180000;
 const VOICE_MIME_CANDIDATES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
+const QUEUE_REASON_LABELS = {
+  working: 'Manager pracuje — wyśle się automatycznie',
+  terminal_draft: 'Czeka na puste pole w terminalu',
+  dialog: 'Czeka na zamknięcie dialogu w terminalu',
+  clearing: 'Trwa czyszczenie kontekstu — wyśle się po nim',
+  offline: 'Manager zamknięty — wyśle się po uruchomieniu',
+};
 
 const ui = {
   paired: true,
@@ -41,6 +49,9 @@ const ui = {
   pendingAnswer: new Set(),
   pendingStop: new Set(),
   pendingRate: new Set(),
+  pendingQueueCancel: new Set(),
+  queueClearingAll: false,
+  statusTimer: 0,
   pendingRateVerdict: {},
   pendingOverrule: new Set(),
   expandedDecisions: new Set(),
@@ -82,6 +93,7 @@ const ui = {
   limitRows: [], // the table's, kept over a redraw with their focus and open details
   clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
   voice: { state: 'idle', starting: false, seconds: 0, startedAt: 0, timer: 0, recorder: null, stream: null, chunks: [], mimeType: '' },
+  lightbox: { open: false, items: [], index: 0, triggerEl: null },
 };
 
 function el(tag, attrs, ...kids) {
@@ -306,6 +318,7 @@ function renderHeader() {
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
+  renderQueue();
   renderDecisionsInbox();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
@@ -631,8 +644,8 @@ function clearView() {
       body: [
         el('ol', null, CLEAR_STEPS.map(([, text], i) => el('li', null, `${text}: ${i < at ? 'done' : i > at ? 'next' : since(s.step_at)}`))),
         s.miss && p('Sent back once to fix: ' + s.miss),
-        p(`Started at ${formatTime(s.started)}. You can close this page, it goes on. You can’t write to the manager until it ends` +
-          (s.step === 'proof' ? '. Answers to asks reach it then.' : ', or answer asks until the new conversation starts.')),
+        p(`Started at ${formatTime(s.started)}. You can close this page, it goes on. Messages you send now queue automatically` +
+          (s.step === 'proof' ? '. Answers to asks reach it now.' : '; asks can be answered once the new conversation starts.')),
       ],
       actions: [],
     };
@@ -654,7 +667,7 @@ function clearView() {
       title: 'Clear the manager’s context?',
       body: [
         p(`Its context is ${c.check.context}% full and nothing is in the way. It saves a handoff, starts a new conversation and proves it knows the key facts.`),
-        p('This takes a few minutes. Until it ends you can’t write to it or stop it from here.'),
+        p('This takes a few minutes. Messages you send while it runs will queue automatically.'),
         error,
       ],
       actions: [button(c.starting ? 'Starting…' : 'Clear it', startClear, true, c.starting), button('Not now', closeClear, false, c.starting)],
@@ -722,8 +735,8 @@ function renderClear() {
   btn.textContent = run ? 'Clearing…' : st?.context != null ? `Clear context · ${st.context}%` : 'Clear context';
 
   const input = byId('msg-input');
-  input.disabled = !!run;
-  input.placeholder = run ? 'You can write again when the clear ends' : MSG_PLACEHOLDER;
+  input.disabled = false;
+  input.placeholder = MSG_PLACEHOLDER;
   renderComposerState();
 
   const v = ui.paired ? clearView() : null; // also how a clear ended that the manager didn't outlive
@@ -2244,8 +2257,15 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
     }
     if (m.role === 'user') {
       const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : ''].filter(Boolean).join(' · ');
+      const imgGrid = renderChatImageGrid(m.images, m.text);
+      const pill = imgGrid
+        ? el('div', { class: 'msg-user-pill has-images' },
+            imgGrid,
+            String(m.text || '').trim() && el('div', { class: 'msg-user-text' }, renderUserPillContent(m.text))
+          )
+        : el('div', { class: 'msg-user-pill' }, renderUserPillContent(m.text));
       feed.append(el('div', { class: 'msg-row user' },
-        el('div', { class: 'msg-user-pill' }, renderUserPillContent(m.text)),
+        pill,
         meta && el('div', { class: 'msg-foot' }, meta)
       ));
       continue;
@@ -2467,18 +2487,488 @@ function fmtBytes(n) {
   return Math.max(1, Math.round(n / 1024)) + ' KB';
 }
 
+function cloneSvgTemplate(id) {
+  const tpl = byId(id);
+  if (!tpl?.cloneNode) return null;
+  const icon = tpl.cloneNode(true);
+  icon.removeAttribute?.('id');
+  icon.removeAttribute?.('hidden');
+  icon.hidden = false;
+  return icon;
+}
+
+function cloneImageIconSvg() {
+  return cloneSvgTemplate('img-marker-svg');
+}
+
 function makeImageMarkerEl() {
   const span = el('span', { class: 'msg-img-marker' });
-  const tpl = byId('img-marker-svg');
-  if (tpl?.cloneNode) {
-    const icon = tpl.cloneNode(true);
-    icon.removeAttribute?.('id');
-    icon.removeAttribute?.('hidden');
-    icon.hidden = false;
-    span.append(icon);
-  }
+  const icon = cloneImageIconSvg();
+  if (icon) span.append(icon);
   span.append('[image]');
   return span;
+}
+
+function validWebImageID(id) {
+  return typeof id === 'string' && WEB_IMAGE_ID_RE.test(id);
+}
+
+function managerImageURL(id, thumb = false) {
+  return `/v1/manager/images/${encodeURIComponent(id)}${thumb ? '?thumb=1' : ''}`;
+}
+
+function replaceNode(oldNode, newNode) {
+  if (!oldNode) return;
+  if (typeof oldNode.replaceWith === 'function') {
+    oldNode.replaceWith(newNode);
+    return;
+  }
+  const parent = oldNode.parentNode;
+  if (!parent) return;
+  if (typeof parent.replaceChild === 'function') {
+    parent.replaceChild(newNode, oldNode);
+    return;
+  }
+  const idx = (parent.children || []).indexOf(oldNode);
+  if (idx >= 0) {
+    newNode.parentNode = parent;
+    parent.children[idx] = newNode;
+  }
+}
+
+function makeExpiredImageTile(id) {
+  const pill = el('span', { class: 'msg-img-expired-pill' },
+    cloneSvgTemplate('img-expired-svg'),
+    el('span', null, 'Obraz wygasł')
+  );
+  return el('div', {
+    class: 'msg-img-expired',
+    role: 'status',
+    title: id ? `Obraz ${id} wygasł lub został usunięty` : 'Obraz wygasł',
+  }, pill);
+}
+
+function makeExpiredQueuePill(id) {
+  return el('span', {
+    class: 'queue-thumb-expired',
+    role: 'status',
+    title: id ? `Obraz ${id} wygasł lub został usunięty` : 'Obraz wygasł',
+  }, cloneSvgTemplate('img-expired-svg'), el('span', null, 'Obraz wygasł'));
+}
+
+function renderChatImageGrid(rawImages, captionText = '') {
+  const valid = (Array.isArray(rawImages) ? rawImages : [])
+    .map(im => String(im?.id || '').trim())
+    .filter(validWebImageID);
+  if (valid.length === 0) return null;
+
+  const caption = String(captionText || '').replace(/\s+/g, ' ').trim();
+  const entries = valid.map((id, i) => ({
+    id,
+    title: valid.length > 1 ? `Załączony obraz ${i + 1} z ${valid.length}` : 'Załączony obraz',
+    caption,
+    expired: false,
+  }));
+
+  const countAttr = String(Math.min(entries.length, 4));
+  const grid = el('div', { class: 'msg-img-grid', 'data-count': countAttr });
+  if (grid.dataset) grid.dataset.count = countAttr;
+
+  entries.forEach((entry, idx) => {
+    const btn = el('button', {
+      type: 'button',
+      class: 'msg-thumb',
+      'data-image-id': entry.id,
+      'aria-label': `Powiększ obraz ${idx + 1} z ${entries.length}`,
+      onclick: () => {
+        const live = entries.filter(e => !e.expired);
+        const liveIdx = live.indexOf(entry);
+        if (liveIdx >= 0) openLightbox(live, liveIdx, btn);
+      },
+    });
+    const imgEl = el('img', {
+      src: managerImageURL(entry.id, true),
+      alt: entry.title,
+      loading: 'lazy',
+      decoding: 'async',
+      onerror: () => {
+        if (entry.expired) return;
+        entry.expired = true;
+        replaceNode(btn, makeExpiredImageTile(entry.id));
+      },
+    });
+    const zoomHint = el('span', { class: 'msg-thumb-zoom', 'aria-hidden': 'true' }, cloneSvgTemplate('img-zoom-svg'));
+    btn.append(imgEl, zoomHint);
+    grid.append(btn);
+  });
+
+  return grid;
+}
+
+function renderQueueThumbnails(rawImages, pos, previewText = '') {
+  const valid = (Array.isArray(rawImages) ? rawImages : [])
+    .map(im => String(im?.id || '').trim())
+    .filter(validWebImageID);
+  if (valid.length === 0) return null;
+
+  const caption = String(previewText || '').trim();
+  const entries = valid.map((id, i) => ({
+    id,
+    title: `Załącznik ${i + 1} z kolejki #${pos}`,
+    caption: caption || `Kolejka #${pos}`,
+    expired: false,
+  }));
+
+  const wrap = el('div', {
+    class: 'queue-thumbs',
+    'aria-label': `Załączone obrazy (${entries.length})`,
+  });
+
+  entries.forEach((entry, idx) => {
+    const tBtn = el('button', {
+      type: 'button',
+      class: 'queue-thumb',
+      'data-image-id': entry.id,
+      'aria-label': `Podgląd załącznika ${idx + 1} z kolejki #${pos}`,
+      title: entry.title,
+      onclick: () => {
+        const live = entries.filter(e => !e.expired);
+        const liveIdx = live.indexOf(entry);
+        if (liveIdx >= 0) openLightbox(live, liveIdx, tBtn);
+      },
+    });
+    const imgEl = el('img', {
+      src: managerImageURL(entry.id, true),
+      alt: entry.title,
+      loading: 'lazy',
+      decoding: 'async',
+      onerror: () => {
+        if (entry.expired) return;
+        entry.expired = true;
+        replaceNode(tBtn, makeExpiredQueuePill(entry.id));
+      },
+    });
+    tBtn.append(imgEl);
+    wrap.append(tBtn);
+  });
+
+  return wrap;
+}
+
+function updateLightboxView() {
+  const lb = ui.lightbox;
+  const item = lb.items[lb.index];
+  if (!item) return;
+
+  const lbImg = byId('lb-img');
+  const lbErr = byId('lb-error');
+  const lbTitle = byId('lb-title');
+  const lbCounter = byId('lb-counter');
+  const lbCaption = byId('lb-caption');
+  const lbId = byId('lb-id');
+  const lbPrev = byId('lb-prev');
+  const lbNext = byId('lb-next');
+
+  if (lbErr) lbErr.hidden = true;
+  if (lbImg) {
+    lbImg.hidden = false;
+    const fullSrc = managerImageURL(item.id, false);
+    lbImg.src = fullSrc;
+    lbImg.setAttribute?.('src', fullSrc);
+    lbImg.alt = item.title || 'Podgląd obrazka';
+    lbImg.setAttribute?.('alt', item.title || 'Podgląd obrazka');
+  }
+  if (lbTitle) lbTitle.textContent = item.title || 'Podgląd obrazka';
+  if (lbCaption) lbCaption.textContent = item.caption || '';
+  if (lbId) lbId.textContent = item.id || '';
+
+  const total = lb.items.length;
+  if (total > 1) {
+    if (lbCounter) {
+      lbCounter.hidden = false;
+      lbCounter.textContent = `${lb.index + 1} / ${total}`;
+    }
+    if (lbPrev) {
+      lbPrev.hidden = false;
+      lbPrev.disabled = lb.index === 0;
+    }
+    if (lbNext) {
+      lbNext.hidden = false;
+      lbNext.disabled = lb.index === total - 1;
+    }
+  } else {
+    if (lbCounter) lbCounter.hidden = true;
+    if (lbPrev) lbPrev.hidden = true;
+    if (lbNext) lbNext.hidden = true;
+  }
+}
+
+function openLightbox(items, index = 0, triggerEl = null) {
+  const list = (Array.isArray(items) ? items : []).filter(it => it && validWebImageID(it.id) && !it.expired);
+  if (list.length === 0) return;
+  const lbEl = byId('lightbox');
+  if (!lbEl) return;
+
+  ui.lightbox.open = true;
+  ui.lightbox.items = list;
+  ui.lightbox.index = Math.max(0, Math.min(Number(index) || 0, list.length - 1));
+  ui.lightbox.triggerEl = triggerEl || null;
+
+  updateLightboxView();
+  byId('scroll-lane')?.classList?.add('is-locked');
+  document.body?.classList?.add('lb-open');
+  lbEl.hidden = false;
+  lbEl.classList?.add('is-open');
+  byId('lb-close')?.focus?.();
+}
+
+function closeLightbox() {
+  if (!ui.lightbox.open) return;
+  const trigger = ui.lightbox.triggerEl;
+  ui.lightbox.open = false;
+  ui.lightbox.items = [];
+  ui.lightbox.index = 0;
+  ui.lightbox.triggerEl = null;
+
+  const lbEl = byId('lightbox');
+  if (lbEl) {
+    lbEl.classList?.remove('is-open');
+    lbEl.hidden = true;
+  }
+  const lbImg = byId('lb-img');
+  if (lbImg) {
+    lbImg.removeAttribute?.('src');
+    lbImg.src = '';
+    lbImg.hidden = false;
+  }
+  const lbErr = byId('lb-error');
+  if (lbErr) lbErr.hidden = true;
+
+  byId('scroll-lane')?.classList?.remove('is-locked');
+  document.body?.classList?.remove('lb-open');
+  if (trigger && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+
+function stepLightbox(delta) {
+  if (!ui.lightbox.open || ui.lightbox.items.length <= 1) return;
+  const next = ui.lightbox.index + delta;
+  if (next >= 0 && next < ui.lightbox.items.length) {
+    ui.lightbox.index = next;
+    updateLightboxView();
+  }
+}
+
+function flashSendStatus(text, clearAfterMs = 0) {
+  clearTimeout(ui.statusTimer);
+  ui.statusTimer = 0;
+  const statusEl = byId('send-status');
+  if (!statusEl) return;
+  const msg = text || '';
+  statusEl.textContent = msg;
+  if (msg && clearAfterMs > 0) {
+    ui.statusTimer = setTimeout(() => {
+      ui.statusTimer = 0;
+      if (statusEl.textContent === msg) statusEl.textContent = '';
+    }, clearAfterMs);
+  }
+}
+
+function formatQueueAge(unix) {
+  if (!unix) return '';
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - unix));
+  if (sec < 5) return 'teraz';
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h`;
+}
+
+function queueWaitInfo(rawReason) {
+  const reason = String(rawReason || '').trim();
+  if (Object.prototype.hasOwnProperty.call(QUEUE_REASON_LABELS, reason)) {
+    return { reason, label: QUEUE_REASON_LABELS[reason] };
+  }
+  if (!reason) {
+    return { reason: 'working', label: 'Wysyłanie kolejnej wiadomości…' };
+  }
+  return { reason, label: reason };
+}
+
+function renderQueue(enteringId = '') {
+  const bar = byId('queue-bar');
+  const countEl = byId('queue-count');
+  const reasonEl = byId('queue-reason');
+  const clearAllBtn = byId('queue-clear-all');
+  const listEl = byId('queue-list');
+  if (!bar || !listEl) return;
+
+  const items = ui.paired && Array.isArray(ui.managerState?.queue) ? ui.managerState.queue : [];
+  const count = items.length;
+  if (count === 0) {
+    bar.hidden = true;
+    bar.removeAttribute?.('data-reason');
+    if (bar.dataset) delete bar.dataset.reason;
+    if (clearAllBtn) clearAllBtn.hidden = true;
+    listEl.replaceChildren();
+    return;
+  }
+
+  let focusCancelId = '';
+  const activeEl = document.activeElement;
+  if (activeEl && typeof activeEl.getAttribute === 'function') {
+    focusCancelId = activeEl.getAttribute('data-queue-cancel') || '';
+  }
+
+  const { reason, label } = queueWaitInfo(ui.managerState?.queue_wait_reason);
+  bar.hidden = false;
+  if (bar.dataset) bar.dataset.reason = reason;
+  bar.setAttribute?.('data-reason', reason);
+  if (countEl) countEl.textContent = `Kolejka · ${count}`;
+  if (reasonEl) reasonEl.textContent = label;
+  if (clearAllBtn) {
+    clearAllBtn.hidden = count < 2;
+    clearAllBtn.disabled = ui.queueClearingAll;
+    clearAllBtn.textContent = ui.queueClearingAll ? 'Anulowanie…' : 'Anuluj wszystkie';
+  }
+
+  const rows = [];
+  let refocusBtn = null;
+  items.forEach((item, idx) => {
+    const pos = Number(item?.position) > 0 ? Number(item.position) : (idx + 1);
+    const id = String(item?.id || '');
+    const preview = String(item?.text_preview || '').trim();
+    const imgCount = Number(item?.image_count) || 0;
+    const busy = ui.queueClearingAll || (!!id && ui.pendingQueueCancel.has(id));
+
+    const thumbsEl = renderQueueThumbnails(item?.images, pos, preview);
+
+    const textEl = el('span', {
+      class: 'queue-text' + (!preview ? ' is-img-only' : ''),
+      title: preview || 'Wiadomość zawierająca tylko obrazki',
+    }, preview || 'Tylko obrazki');
+
+    let badgeEl = null;
+    const thumbCount = (Array.isArray(item?.images) ? item.images : []).filter(im => validWebImageID(String(im?.id || '').trim())).length;
+    if (imgCount > thumbCount) {
+      const label = thumbCount ? `[+${imgCount - thumbCount} obr.]` : `[${imgCount} obr.]`;
+      badgeEl = el('span', { class: 'queue-img-badge' }, cloneImageIconSvg(), el('span', null, label));
+    }
+
+    const ageText = formatQueueAge(item?.enqueued_at);
+    const ageEl = ageText ? el('span', { class: 'queue-age' }, ageText) : null;
+
+    const cancelBtn = el('button', {
+      type: 'button',
+      class: 'queue-cancel',
+      disabled: busy,
+      'data-queue-cancel': id,
+      'aria-label': `Anuluj wiadomość #${pos}`,
+      title: `Anuluj wiadomość #${pos}`,
+      onclick: () => cancelQueuedItem(id, pos),
+    }, '×');
+    if (focusCancelId && id === focusCancelId && !busy) refocusBtn = cancelBtn;
+
+    rows.push(el('li', {
+      class: 'queue-item' + (enteringId && id === enteringId ? ' is-entering' : ''),
+      'data-id': id,
+    },
+      el('span', { class: 'queue-pos' }, `#${pos}`),
+      thumbsEl,
+      textEl,
+      badgeEl,
+      ageEl,
+      cancelBtn
+    ));
+  });
+  listEl.replaceChildren(...rows);
+  if (refocusBtn) refocusBtn.focus?.({ preventScroll: true });
+}
+
+async function cancelQueuedItem(id, pos) {
+  if (!id || ui.pendingQueueCancel.has(id) || ui.queueClearingAll) return;
+  ui.pendingQueueCancel.add(id);
+  setSendBanner('');
+  renderQueue();
+  try {
+    const res = await api('DELETE', '/v1/manager/queue/' + encodeURIComponent(id));
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to cancel queued messages.', 'err');
+      return;
+    }
+    if (!res.ok && res.status !== 404) {
+      setSendBanner(res.data?.error || `Nie udało się anulować wiadomości (${res.status}).`, 'err');
+      return;
+    }
+    ui.stateSeq++;
+    let remaining = 0;
+    if (Array.isArray(ui.managerState?.queue)) {
+      const next = ui.managerState.queue
+        .filter(it => it?.id !== id)
+        .map((it, i) => ({ ...it, position: i + 1 }));
+      ui.managerState = {
+        ...ui.managerState,
+        queue: next,
+        ...(next.length === 0 ? { queue_wait_reason: '' } : {}),
+      };
+      remaining = next.length;
+    }
+    renderQueue();
+    if (res.ok) {
+      flashSendStatus(remaining === 0 ? 'Kolejka pusta' : `Anulowano wpis #${pos}`, 3500);
+    } else {
+      // 404: the drainer sent it, or another tab cancelled it
+      setSendBanner(`Wiadomości #${pos} nie ma już w kolejce (wysłana lub anulowana gdzie indziej).`, 'warn');
+    }
+    await refreshAll(false);
+  } catch {
+    setSendBanner('Brak odpowiedzi z Maca podczas anulowania wiadomości.', 'warn');
+  } finally {
+    ui.pendingQueueCancel.delete(id);
+    renderQueue();
+  }
+}
+
+async function cancelAllQueued() {
+  if (ui.queueClearingAll) return;
+  ui.queueClearingAll = true;
+  const shown = ui.managerState?.queue?.length || 0;
+  setSendBanner('');
+  renderQueue();
+  try {
+    const res = await api('DELETE', '/v1/manager/queue');
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to clear message queue.', 'err');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Nie udało się wyczyścić kolejki (${res.status}).`, 'err');
+      return;
+    }
+    ui.stateSeq++;
+    if (ui.managerState) {
+      ui.managerState = { ...ui.managerState, queue: [], queue_wait_reason: '' };
+    }
+    renderQueue();
+    const removed = Number(res.data?.removed);
+    if (Number.isFinite(removed) && removed < shown) {
+      setSendBanner(`Anulowano ${removed} z ${shown} — pozostałe zostały już wysłane do Managera.`, 'warn');
+    } else {
+      flashSendStatus('Anulowano wszystkie wpisy', 3500);
+    }
+    await refreshAll(false);
+  } catch {
+    setSendBanner('Brak odpowiedzi z Maca podczas czyszczenia kolejki.', 'warn');
+  } finally {
+    ui.queueClearingAll = false;
+    renderQueue();
+  }
 }
 
 function renderUserPillContent(text) {
@@ -2519,7 +3009,7 @@ function renderAttachments() {
   if (!strip) return;
   strip.replaceChildren();
   strip.hidden = ui.attachments.length === 0;
-  const busy = !!clearing() || ui.sending;
+  const busy = ui.sending;
   for (const item of ui.attachments) {
     const tile = el('div', {
       class: 'attach-tile',
@@ -2543,7 +3033,7 @@ function renderAttachments() {
       disabled: busy,
       'aria-label': `Remove ${item.name}`,
       onclick: () => {
-        if (clearing() || ui.sending) return;
+        if (ui.sending) return;
         const removed = ui.attachments.filter(a => a.id === item.id);
         ui.attachments = ui.attachments.filter(a => a.id !== item.id);
         releaseAttachments(removed);
@@ -2562,12 +3052,11 @@ function renderComposerState() {
   const sendBtn = byId('send-btn');
   const attachBtn = byId('attach-btn');
   const attachCount = byId('attach-count');
-  const run = !!clearing();
   const busyAttach = ui.attachPending > 0;
   const n = ui.attachments.length;
   if (attachBtn) {
     attachBtn.classList.toggle('has-files', n > 0);
-    attachBtn.disabled = run || ui.sending || busyAttach || n >= MAX_IMAGES;
+    attachBtn.disabled = ui.sending || busyAttach || n >= MAX_IMAGES;
   }
   if (attachCount) {
     attachCount.hidden = n === 0;
@@ -2575,7 +3064,7 @@ function renderComposerState() {
   }
   const hasContent = (input?.value || '').trim().length > 0 || n > 0;
   const voiceBusy = ui.voice.state === 'recording' || ui.voice.state === 'transcribing';
-  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || voiceBusy || !hasContent;
+  if (sendBtn) sendBtn.disabled = ui.sending || busyAttach || voiceBusy || !hasContent;
   renderVoiceState();
 }
 
@@ -2681,7 +3170,7 @@ function renderVoiceState() {
     }
     return;
   }
-  btn.disabled = !supported || ui.voice.starting || !!clearing() || ui.sending || !ui.paired;
+  btn.disabled = !supported || ui.voice.starting || ui.sending || !ui.paired;
   btn.setAttribute('aria-label', 'Voice dictation');
   if (label) {
     label.hidden = true;
@@ -2759,7 +3248,7 @@ function stopVoiceRecording() {
 }
 
 async function startVoiceRecording() {
-  if (ui.voice.starting || ui.voice.state !== 'idle' || clearing() || ui.sending || !ui.paired) return;
+  if (ui.voice.starting || ui.voice.state !== 'idle' || ui.sending || !ui.paired) return;
   if (!globalThis.isSecureContext) {
     setSendBanner('Voice dictation requires a Secure Context (open /manager over Tailscale HTTPS).', 'warn');
     return;
@@ -2775,7 +3264,7 @@ async function startVoiceRecording() {
   let started = false;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (clearing() || ui.sending || !ui.paired) return;
+    if (ui.sending || !ui.paired) return;
     const MR = globalThis.MediaRecorder;
     const mimeType = pickVoiceMimeType(MR);
     const recorder = mimeType ? new MR(stream, { mimeType }) : new MR(stream);
@@ -2953,13 +3442,13 @@ async function prepareImageFile(file, mime) {
 let attachQueue = Promise.resolve();
 
 function handleAttachFiles(fileList) {
-  if (clearing() || ui.sending) return Promise.resolve();
+  if (ui.sending) return Promise.resolve();
   const files = Array.from(fileList || []);
   if (!files.length) return Promise.resolve();
   ui.attachPending++;
   renderComposerState();
   const run = async () => {
-    if (clearing() || ui.sending) return;
+    if (ui.sending) return;
     let lastErr = '';
     let added = 0;
     for (const f of files) {
@@ -3018,17 +3507,19 @@ function onMsgInputKeydown(ev) {
 
 async function sendMessage(ev) {
   ev?.preventDefault();
-  if (ui.sending || ui.attachPending > 0 || clearing()) return;
+  if (ui.sending || ui.attachPending > 0) return;
   const input = byId('msg-input');
-  const text = input.value.trim();
-  const hasImages = ui.attachments.length > 0;
+  const submittedRaw = input.value;
+  const text = submittedRaw.trim();
+  const submittedAttachments = ui.attachments.slice();
+  const hasImages = submittedAttachments.length > 0;
   if (!text && !hasImages) return;
 
   ui.sending = true;
   renderAttachments();
   renderComposerState();
   setSendBanner('');
-  byId('send-status').textContent = hasImages ? 'Uploading…' : 'Sending…';
+  flashSendStatus(hasImages ? 'Uploading…' : 'Sending…');
   const msgKey = hasImages
     ? 'm:' + text + '|' + ui.attachments.map(a => a.id).join(',')
     : 't:' + text;
@@ -3056,38 +3547,79 @@ async function sendMessage(ev) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized for sending to Manager.', 'err');
-      byId('send-status').textContent = '';
+      flashSendStatus('');
+      return;
+    }
+    if (res.status === 429) {
+      setSendBanner(res.data?.error || 'Kolejka wiadomości jest pełna. Twoja wiadomość została zachowana.', 'err');
+      flashSendStatus('');
       return;
     }
     if (res.status === 409) {
-      setSendBanner(res.data?.error || 'Manager terminal has an unsent draft. Finish or clear it in tmux before sending.', 'warn');
-      byId('send-status').textContent = 'Blocked — draft preserved';
+      setSendBanner(res.data?.error || 'Nie wysłano. Tekst i obrazki zostały zachowane.', 'warn');
+      flashSendStatus('Nie wysłano');
       return;
     }
     if (!res.ok) {
       setSendBanner(res.data?.error || `Delivery failed (${res.status}).`, 'err');
-      byId('send-status').textContent = '';
+      flashSendStatus('');
       return;
     }
     if (res.status === 202 || res.data?.state === 'uncertain') {
       setSendBanner('Delivery is uncertain — check the Manager stream before retrying. Your text and images are kept.', 'warn');
-      byId('send-status').textContent = 'Delivery: uncertain';
+      flashSendStatus('Delivery: uncertain');
       await refreshAll(false);
       return;
     }
+    const sentClientID = ui.pendingMsgID;
+    const sentImgCount = submittedAttachments.length;
     ui.pendingMsgID = '';
     ui.pendingMsgKey = '';
-    input.value = '';
-    if (hasImages) {
-      releaseAttachments(ui.attachments);
-      ui.attachments = [];
+    const typedAfter = input.value.startsWith(submittedRaw) ? input.value.slice(submittedRaw.length) : null;
+    if (typedAfter === '' || /^\s/.test(typedAfter ?? '')) {
+      input.value = typedAfter.trimStart();
     }
-    byId('send-status').textContent = res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent');
+    if (hasImages) {
+      const submittedIds = new Set(submittedAttachments.map(a => a.id));
+      releaseAttachments(submittedAttachments);
+      ui.attachments = ui.attachments.filter(a => !submittedIds.has(a.id));
+    }
+    renderAttachments();
+    renderComposerState();
+    if (res.data?.state === 'queued' && res.data.queue_id) {
+      const qid = String(res.data.queue_id);
+      const qpos = Number(res.data.queue_position) || 0;
+      const wreason = typeof res.data.wait_reason === 'string' ? res.data.wait_reason : '';
+      ui.stateSeq++;
+      const curState = ui.managerState || { running: false, state: 'offline' };
+      const existing = Array.isArray(curState.queue) ? curState.queue.slice() : [];
+      if (!existing.some(it => it?.id === qid)) {
+        existing.push({
+          id: qid,
+          client_msg_id: sentClientID,
+          text_preview: text.replace(/\s+/g, ' ').trim(),
+          image_count: sentImgCount,
+          enqueued_at: Math.floor(Date.now() / 1000),
+          position: qpos || (existing.length + 1),
+        });
+      }
+      ui.managerState = {
+        ...curState,
+        queue: existing,
+        queue_wait_reason: wreason || curState.queue_wait_reason || '',
+      };
+      renderQueue(qid);
+      const displayPos = qpos || existing.length;
+      flashSendStatus(`Dodano do kolejki (#${displayPos})`, 3500);
+      await refreshAll(false);
+      return;
+    }
+    flashSendStatus(res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent'), 3500);
     await refreshAll(false);
     scrollToBottomNow();
   } catch {
     setSendBanner('No reply from your Mac. Check Manager stream before retrying.', 'warn');
-    byId('send-status').textContent = '';
+    flashSendStatus('');
   } finally {
     ui.sending = false;
     renderAttachments();
@@ -3171,6 +3703,7 @@ byId('nav-view-chat').addEventListener('click', () => setView('chat'));
 byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
+byId('queue-clear-all')?.addEventListener('click', cancelAllQueued);
 byId('clear-btn').addEventListener('click', openClear);
 byId('msg-input').addEventListener('input', renderComposerState);
 byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
@@ -3193,6 +3726,36 @@ byId('file-input').addEventListener('change', ev => {
 });
 byId('banner-close').addEventListener('click', () => setSendBanner(''));
 
+byId('lb-close')?.addEventListener('click', closeLightbox);
+byId('lb-prev')?.addEventListener('click', ev => { ev?.stopPropagation?.(); stepLightbox(-1); });
+byId('lb-next')?.addEventListener('click', ev => { ev?.stopPropagation?.(); stepLightbox(1); });
+byId('lb-img')?.addEventListener('error', () => {
+  if (!ui.lightbox.open) return;
+  const imgEl = byId('lb-img');
+  const errEl = byId('lb-error');
+  if (imgEl) imgEl.hidden = true;
+  if (errEl) errEl.hidden = false;
+});
+byId('lightbox')?.addEventListener('click', ev => {
+  const t = ev?.target;
+  if (t === byId('lightbox') || t === byId('lb-stage') || t === byId('lb-img-wrap')) {
+    closeLightbox();
+  }
+});
+document.addEventListener('keydown', ev => {
+  if (!ui.lightbox.open) return;
+  if (ev.key === 'Escape') {
+    ev.preventDefault?.();
+    closeLightbox();
+  } else if (ev.key === 'ArrowLeft') {
+    ev.preventDefault?.();
+    stepLightbox(-1);
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault?.();
+    stepLightbox(1);
+  }
+});
+
 let composerDragDepth = 0;
 const composerCard = byId('composer');
 const hasDragFiles = ev => {
@@ -3200,13 +3763,13 @@ const hasDragFiles = ev => {
   return types.length === 0 || types.includes('Files');
 };
 composerCard.addEventListener('dragenter', ev => {
-  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  if (ui.sending || !hasDragFiles(ev)) return;
   ev.preventDefault();
   composerDragDepth++;
   composerCard.classList.add('is-dragover');
 });
 composerCard.addEventListener('dragover', ev => {
-  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  if (ui.sending || !hasDragFiles(ev)) return;
   ev.preventDefault();
 });
 composerCard.addEventListener('dragleave', () => {
@@ -3218,7 +3781,7 @@ composerCard.addEventListener('drop', ev => {
   ev.preventDefault();
   composerDragDepth = 0;
   composerCard.classList.remove('is-dragover');
-  if (clearing() || ui.sending) return;
+  if (ui.sending) return;
   handleAttachFiles(ev.dataTransfer?.files);
 });
 byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
@@ -3254,8 +3817,11 @@ setInterval(() => {
   if (document.visibilityState === 'visible' && (!ui.sseOpen || !ui.reachable)) refreshAll(false);
 }, POLL_MS);
 
-setInterval(() => { if (clearing()) renderClear(); }, 15000); // its minutes
 setInterval(() => { if (document.visibilityState === 'visible') tickDialogTimers(); }, 1000);
+setInterval(() => {
+  if (clearing()) renderClear();
+  if (ui.managerState?.queue?.length) renderQueue();
+}, 15000); // its minutes & queue ages
 
 addEventListener('pagehide', () => {
   if (ui.voice.stream) {

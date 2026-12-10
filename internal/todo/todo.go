@@ -24,6 +24,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/rules"
@@ -432,7 +433,7 @@ var ErrNotBoss = errors.New("not a boss session (dev boss): the to do list is it
 // is the list's name for take-over (Name); created when its tmux session was created, unix seconds, which a moved
 // marker (TakeOver) older than it doesn't hold.
 type Store struct {
-	path, boss                             string
+	path, boss, socket                     string
 	trial                                  bool
 	details                                bool
 	result, by, reason                     string
@@ -686,7 +687,7 @@ func ForPane(c *tmux.Client, pane string) (Store, error) {
 	if err != nil {
 		return st, err
 	}
-	st.boss, st.name = s.Name, s.Name
+	st.boss, st.name, st.socket = s.Name, s.Name, s.Socket
 	if st.created, err = strconv.ParseInt(s.Created, 10, 64); err != nil {
 		return st, fmt.Errorf("todo: %s's creation time %q: %w", s.Name, s.Created, err)
 	}
@@ -1002,44 +1003,51 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 	if err := it.normalizeSchedule(); err != nil {
 		return 0, err
 	}
-	err = s.update(now, func(f *file) error {
-		if len(f.Items) == 0 {
-			f.Next = 1
-		}
-		if it.PartOf != 0 {
-			f.dropDoneLinks(it.PartOf)
-		}
-		if err := f.checkPartOf(0, it.PartOf); err != nil {
-			return err
-		}
-		fromKey, err := f.bindFrom(0, it.From)
-		if err != nil {
-			return err
-		}
-		it.FromKey = fromKey
-		it.UpdatedFrom, it.UpdatedFromKey, it.UpdatedAt = 0, "", 0
-		if err := f.checkFor(0, it); err != nil {
-			return err
-		}
-		it.ID, it.Done, it.Added, it.Created = max(f.Next, 1), 0, now.Unix(), now.Unix()
-		if it.On == Me {
-			it.On, it.Session = "", nil
-		}
-		it.NoDetails = ownBare(it)
-		if err := s.checkDetails(it); err != nil {
-			return err
-		}
-		if err := s.checkType(f, it, true, false); err != nil {
-			return err
-		}
-		it.Origin = it.Origin.clone()
-		f.Items = append(f.Items, it)
-		if it.Origin != nil {
-			f.note(s, it, TallyBotAdded, "", now)
-		}
-		f.Next, id = it.ID+1, it.ID
-		return nil
-	})
+	run := func() error {
+		return s.update(now, func(f *file) error {
+			if len(f.Items) == 0 {
+				f.Next = 1
+			}
+			if it.PartOf != 0 {
+				f.dropDoneLinks(it.PartOf)
+			}
+			if err := f.checkPartOf(0, it.PartOf); err != nil {
+				return err
+			}
+			fromKey, err := f.bindFrom(0, it.From)
+			if err != nil {
+				return err
+			}
+			it.FromKey = fromKey
+			it.UpdatedFrom, it.UpdatedFromKey, it.UpdatedAt = 0, "", 0
+			if err := f.checkFor(0, it); err != nil {
+				return err
+			}
+			it.ID, it.Done, it.Added, it.Created = max(f.Next, 1), 0, now.Unix(), now.Unix()
+			if it.On == Me {
+				it.On, it.Session = "", nil
+			}
+			it.NoDetails = ownBare(it)
+			if err := s.checkDetails(it); err != nil {
+				return err
+			}
+			if err := s.checkType(f, it, true, false); err != nil {
+				return err
+			}
+			it.Origin = it.Origin.clone()
+			f.Items = append(f.Items, it)
+			if it.Origin != nil {
+				f.note(s, it, TallyBotAdded, "", now)
+			}
+			f.Next, id = it.ID+1, it.ID
+			return nil
+		})
+	}
+	if s.boss == sidebar.Manager && s.socket != "" {
+		err = managerwake.WithActivityLock(s.socket, run)
+	} else {
+		err = run()
+	}
 	return id, err
 }
 
@@ -1119,6 +1127,12 @@ func (s Store) Replace(id int, it Item, now time.Time) error {
 // ReplaceAsk is Replace for open ask id, refusing a non-ask or a label over MaxLabel; with the question kept, an
 // earlier pick still answers it (Asked, Dropped). renamed reports a new question.
 func (s Store) ReplaceAsk(id int, it Item, now time.Time) (renamed bool, err error) {
+	if s.boss == sidebar.Manager && s.socket != "" {
+		err = managerwake.WithActivityLock(s.socket, func() error {
+			return s.replace(id, it, true, &renamed, now)
+		})
+		return renamed, err
+	}
 	err = s.replace(id, it, true, &renamed, now)
 	return renamed, err
 }
@@ -1214,7 +1228,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			return err
 		}
 		if it.Obvious != "" {
-			if IsManagerOnlyType(it.Type) {
+			if IsBossRestrictedType(it.Type) {
 				return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", it.Type, id)}
 			}
 			if it.Type == "" && !it.Quiet && s.boss != ViaManager {

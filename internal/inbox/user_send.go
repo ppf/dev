@@ -154,6 +154,84 @@ func RedactImagePaths(text, replacement string) string {
 	return b.String()
 }
 
+// ExtractWebScreenshotIDs extracts allowlisted web screenshot IDs from local paths pointing into a
+// screenshots/ directory (before text redaction), returning the text with matched path tokens stripped
+// and the ordered unique IDs. Non-web paths, terminal screenshots, and URLs are left untouched.
+func ExtractWebScreenshotIDs(text string) (string, []string) {
+	spans := splitPathSpans(text)
+	var b strings.Builder
+	var ids []string
+	seen := map[string]bool{}
+	last := 0
+	changed := false
+	for _, sp := range spans {
+		id, ok := webScreenshotIDFromPath(sp.value)
+		if !ok {
+			continue
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if !changed {
+			b.Grow(len(text))
+			changed = true
+		}
+		prefix := text[last:sp.start]
+		// Avoid leaving doubled inline spaces when stripping a path token from mid-sentence.
+		if sp.end < len(text) && (text[sp.end] == ' ' || text[sp.end] == '\t') && len(prefix) > 0 && (prefix[len(prefix)-1] == ' ' || prefix[len(prefix)-1] == '\t') {
+			prefix = prefix[:len(prefix)-1]
+		}
+		b.WriteString(prefix)
+		last = sp.end
+	}
+	if !changed {
+		return text, nil
+	}
+	b.WriteString(text[last:])
+	// Remove lines that became empty/whitespace-only after stripping path tokens while preserving intentional paragraph breaks.
+	lines := strings.Split(b.String(), "\n")
+	var kept []string
+	blankRun := 0
+	for _, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			if len(kept) == 0 {
+				continue
+			}
+			blankRun++
+			if blankRun <= 1 {
+				kept = append(kept, "")
+			}
+			continue
+		}
+		blankRun = 0
+		kept = append(kept, strings.TrimRight(line, " \t"))
+	}
+	for len(kept) > 0 && kept[len(kept)-1] == "" {
+		kept = kept[:len(kept)-1]
+	}
+	return strings.Join(kept, "\n"), ids
+}
+
+func webScreenshotIDFromPath(tok string) (string, bool) {
+	if !isImageFilePath(tok) {
+		return "", false
+	}
+	p := tok
+	if len(p) >= len("file://") && strings.EqualFold(p[:len("file://")], "file://") {
+		p = p[len("file://"):]
+	}
+	clean := filepath.Clean(p)
+	if filepath.Base(filepath.Dir(clean)) != "screenshots" {
+		return "", false
+	}
+	base := filepath.Base(clean)
+	if !ValidWebScreenshotID(base) {
+		return "", false
+	}
+	return base, true
+}
+
 func splitPathSpans(s string) []pathSpan {
 	var spans []pathSpan
 	i := 0
@@ -539,6 +617,36 @@ func matchUserSend(all []UserSendRecord, clientMsgID, text string, imageHashes [
 		return UserSendRecord{}, true, ErrUserSendConflict
 	}
 	return all[i], true, nil
+}
+
+// RecentUserSend reports whether any /manager web send on socket occurred within window of now.
+func RecentUserSend(socket string, now time.Time, window time.Duration) (bool, error) {
+	if socket == "" {
+		return false, nil
+	}
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return false, err
+	}
+	cutoff := now.Add(-window).Unix()
+	for _, r := range all {
+		if r.At >= cutoff {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // BeginUserSend atomically records clientMsgID as queued under flock, returning (existing, false, nil) if already recorded.
