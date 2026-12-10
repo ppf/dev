@@ -76,6 +76,7 @@ const ctx = {
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
   bosses: [],
+  managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
@@ -88,7 +89,24 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
+    }
+    if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
+      const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
+      ctx.queueDeletes.push({ id, headers: opts.headers });
+      if (ctx.queueDeleteStatus) return res(ctx.queueDeleteStatus, { error: 'boom' });
+      const before = ctx.queue.length;
+      ctx.queue = ctx.queue.filter(it => it.id !== id);
+      if (ctx.queue.length === before) return res(404, { error: 'queued message not found' });
+      return res(200, { ok: true, id, removed: 1 });
+    }
+    if (p === '/v1/manager/queue' && opts.method === 'DELETE') {
+      ctx.queueClears.push({ headers: opts.headers });
+      if (ctx.queueDeleteStatus) return res(ctx.queueDeleteStatus, { error: 'boom' });
+      const removed = ctx.queueClearRemoved ?? ctx.queue.length;
+      ctx.queue = [];
+      ctx.queueWaitReason = '';
+      return res(200, { ok: true, removed });
     }
     if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
@@ -170,6 +188,11 @@ const ctx = {
       return res(ctx.transcribeStatus, ctx.transcribeBody);
     }
     if (p === '/v1/manager/send' && opts.method === 'POST') {
+      if (ctx.sendGate) {
+        const gate = ctx.sendGate;
+        ctx.sendGate = null;
+        await gate;
+      }
       if (ctx.sendStatus && ctx.sendStatus !== 200) {
         if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
           ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
@@ -178,9 +201,26 @@ const ctx = {
       }
       if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
         ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
+        if (ctx.queueOnSend) {
+          const cid = opts.body.entries.find(([k]) => k === 'client_msg_id')?.[1] || '';
+          const txt = opts.body.entries.find(([k]) => k === 'text')?.[1] || '';
+          const imgs = opts.body.entries.filter(([k]) => k === 'images').length;
+          const qid = 'q-' + (++ctx.queueSeq);
+          const item = { id: qid, client_msg_id: cid, text_preview: txt.replace(/\s+/g, ' ').trim(), image_count: imgs, enqueued_at: Math.floor(Date.now() / 1000), position: ctx.queue.length + 1 };
+          ctx.queue.push(item);
+          return res(200, { client_msg_id: cid, state: 'queued', via: 'page', queue_id: qid, queue_position: item.position, wait_reason: ctx.queueWaitReason || 'working' });
+        }
         return res(200, { ok: true, state: 'dispatched' });
       }
-      ctx.sent.push(JSON.parse(opts.body));
+      const parsedBody = JSON.parse(opts.body);
+      ctx.sent.push(parsedBody);
+      if (ctx.sendOK) return res(200, ctx.sendOK);
+      if (ctx.queueOnSend) {
+        const qid = 'q-' + (++ctx.queueSeq);
+        const item = { id: qid, client_msg_id: parsedBody.client_msg_id, text_preview: String(parsedBody.text || '').replace(/\s+/g, ' ').trim(), image_count: 0, enqueued_at: Math.floor(Date.now() / 1000), position: ctx.queue.length + 1 };
+        ctx.queue.push(item);
+        return res(200, { client_msg_id: parsedBody.client_msg_id, state: 'queued', via: 'page', queue_id: qid, queue_position: item.position, wait_reason: ctx.queueWaitReason || 'working' });
+      }
       return res(200, { ok: true, state: 'sent' });
     }
     if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
@@ -477,7 +517,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.onStart = started;
   await press('Clear it');
   check('running shows its steps', ctx.posts === 2 && panelText().includes('Save its list, notes and a handoff: for ') && panelText().includes('Start a new conversation: next'));
-  check('no writing and no answers while it saves', els['msg-input'].disabled && els['send-btn'].disabled && els['clear-btn'].disabled && off(0) && off(1));
+  check('asks and clear button off while it saves, composer stays enabled for queueing', !els['msg-input'].disabled && els['clear-btn'].disabled && off(0) && off(1));
+  els['msg-input'].value = 'queued during clear';
+  els['msg-input'].on.input();
+  check('composer send button enables during clear when text is typed', els['send-btn'].disabled === false);
+  els['msg-input'].value = '';
+  els['msg-input'].on.input();
   ctx.clear = { ...ctx.clear, step: 'proof', offer: 7, miss: 'key fact 4 not restated' };
   await run('refreshAll(false)');
   check('after the /clear other asks are on, the picked one not', off(0) && !off(1) && textOf(card(0)).includes('You picked “Clear it”') && panelText().includes('key fact 4'));
@@ -556,7 +601,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run('ui.paired = true; ui.board = null; renderInbox()');
   check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
-  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'decisions-inbox', 'decisions-inbox-chip']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'decisions-inbox', 'decisions-inbox-chip', 'queue-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
   check('main chat no longer contains handoffs-bar', !html.includes('id="handoffs-bar"'));
   check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
 
@@ -1466,6 +1511,268 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('503 missing model preserves draft and displays server message in send-banner',
     els['msg-input'].value === 'Zachowaj szkic' && !banner.hidden && /Whisper model not found/.test(bannerText.textContent) &&
     activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-transcribing'));
+  // 9. Message Queue Bar (#818): enqueue while working/clearing/offline, FIFO list, image badges,
+  // wait-reason labels, single cancel & cancel-all DELETE with X-Dev-Page: 1, SSE drain/reason updates
+  // without wiping composer draft, empty queue hides bar, and 429 queue full preserves draft with error banner.
+  const qBar = els['queue-bar'];
+  const qCount = els['queue-count'];
+  const qReason = els['queue-reason'];
+  const qClearAll = els['queue-clear-all'];
+  const qList = els['queue-list'];
+  const managerSrc = fs.readFileSync(path.join(process.argv[2], 'manager.js'), 'utf8');
+  check('old Blocked — draft preserved behavior removed from manager.js', !managerSrc.includes('Blocked — draft preserved'));
+  check('queue bar hidden when queue is empty', qBar.hidden === true && qList.children.length === 0);
+
+  // Enqueue text + 2 images while manager is working -> clears composer & attachments and renders queue bar
+  ctx.managerStateName = 'working';
+  ctx.queue = [];
+  ctx.queueWaitReason = 'working';
+  ctx.queueOnSend = true;
+  ctx.sent = [];
+  ctx.sentMultipart = [];
+  ctx.queueDeletes = [];
+  ctx.queueClears = [];
+  await run('refreshAll(false)');
+  check('working state leaves composer input enabled and queue bar hidden when empty', !els['msg-input'].disabled && qBar.hidden === true);
+  await run('handleAttachFiles([{ name: "q-a.png", type: "image/png", size: 4096 }, { name: "q-b.png", type: "image/png", size: 4096 }])');
+  els['msg-input'].value = 'Sprawdź kontrast paska na iPhonie';
+  els['msg-input'].on.input();
+  check('composer ready to send with text + 2 images while manager working', els['send-btn'].disabled === false && strip.children.length === 2);
+  await fireKey({});
+  check('enqueue in working clears composer & attachments and shows queue bar with [2 obr.]',
+    els['msg-input'].value === '' &&
+    strip.children.length === 0 &&
+    strip.hidden === true &&
+    qBar.hidden === false &&
+    qBar.dataset.reason === 'working' &&
+    qCount.textContent === 'Kolejka · 1' &&
+    qReason.textContent === 'Manager pracuje — wyśle się automatycznie' &&
+    qClearAll.hidden === true &&
+    qList.children.length === 1 &&
+    textOf(qList.children[0]).includes('#1') &&
+    textOf(qList.children[0]).includes('Sprawdź kontrast paska na iPhonie') &&
+    textOf(qList.children[0]).includes('[2 obr.]') &&
+    els['send-status'].textContent === 'Dodano do kolejki (#1)');
+
+  // Enqueue 2nd item (image-only) -> shows Tylko obrazki, [1 obr.], and Anuluj wszystkie button
+  await run('handleAttachFiles([{ name: "only-q.png", type: "image/png", size: 2048 }])');
+  els['msg-input'].value = '';
+  els['msg-input'].on.input();
+  await fireKey({});
+  check('second queued image-only item shows Tylko obrazki, [1 obr.], and Anuluj wszystkie',
+    qBar.hidden === false &&
+    qCount.textContent === 'Kolejka · 2' &&
+    qClearAll.hidden === false &&
+    qList.children.length === 2 &&
+    textOf(qList.children[1]).includes('#2') &&
+    textOf(qList.children[1]).includes('Tylko obrazki') &&
+    textOf(qList.children[1]).includes('[1 obr.]'));
+
+  // Enqueue 3rd text item -> 3 items FIFO
+  els['msg-input'].value = 'Trzecia myśl po testach';
+  els['msg-input'].on.input();
+  await fireKey({});
+  check('third queued text item appends at #3 in FIFO order',
+    qCount.textContent === 'Kolejka · 3' &&
+    qList.children.length === 3 &&
+    textOf(qList.children[2]).includes('#3') &&
+    textOf(qList.children[2]).includes('Trzecia myśl po testach'));
+
+  // Verify all 5 queue_wait_reason Polish labels and data-reason attributes via SSE manager event WITHOUT wiping composer draft
+  els['msg-input'].value = 'Mój aktywny szkic w kompozytorze';
+  await run('handleAttachFiles([{ name: "draft.png", type: "image/png", size: 1024 }])');
+  run('connectSSE()');
+  const sseStream = ctx.streams.at(-1);
+  const reasonCases = [
+    ['working', 'Manager pracuje — wyśle się automatycznie'],
+    ['terminal_draft', 'Czeka na puste pole w terminalu'],
+    ['dialog', 'Czeka na zamknięcie dialogu w terminalu'],
+    ['clearing', 'Trwa czyszczenie kontekstu — wyśle się po nim'],
+    ['offline', 'Manager zamknięty — wyśle się po uruchomieniu'],
+  ];
+  for (let i = 0; i < reasonCases.length; i++) {
+    const [reasonKey, wantLabel] = reasonCases[i];
+    ctx.queueWaitReason = reasonKey;
+    ctx.offline = reasonKey === 'offline';
+    ctx.clear = reasonKey === 'clearing' ? { state: 'running', step: 'save', started: 200, step_at: 200 } : undefined;
+    sseStream.on.manager({ data: 'tick-reason-' + i });
+    await settle();
+    check(`SSE reason ${reasonKey} shows Polish label and preserves composer draft + attachment`,
+      qBar.hidden === false &&
+      qBar.dataset.reason === reasonKey &&
+      qReason.textContent === wantLabel &&
+      !els['msg-input'].disabled &&
+      els['msg-input'].value === 'Mój aktywny szkic w kompozytorze' &&
+      strip.children.length === 1);
+  }
+  ctx.offline = false;
+  ctx.clear = undefined;
+  ctx.queueWaitReason = 'working';
+
+  // SSE drain of item #1 updates queue bar (2 items left, renumbered) without clearing active composer draft
+  ctx.queue.shift();
+  sseStream.on.manager({ data: 'tick-drain-1' });
+  await settle();
+  check('SSE drain updates queue to 2 items without wiping active composer draft',
+    qCount.textContent === 'Kolejka · 2' &&
+    qList.children.length === 2 &&
+    textOf(qList.children[0]).includes('#1') &&
+    textOf(qList.children[0]).includes('Tylko obrazki') &&
+    textOf(qList.children[1]).includes('#2') &&
+    textOf(qList.children[1]).includes('Trzecia myśl po testach') &&
+    els['msg-input'].value === 'Mój aktywny szkic w kompozytorze' &&
+    strip.children.length === 1);
+
+  // Cancel single item (×) calls DELETE /v1/manager/queue/{id} with X-Dev-Page: 1 and hides Anuluj wszystkie when 1 remains
+  const firstId = ctx.queue[0].id;
+  const firstCancelBtn = qList.children[0].children.find(c => c?.className === 'queue-cancel');
+  check('queue item has × cancel button with aria-label', !!firstCancelBtn && firstCancelBtn.attrs['aria-label'] === 'Anuluj wiadomość #1');
+  firstCancelBtn.on.click();
+  await settle();
+  check('cancel single item calls DELETE /v1/manager/queue/{id} with X-Dev-Page: 1 and updates list',
+    ctx.queueDeletes.length === 1 &&
+    ctx.queueDeletes[0].id === firstId &&
+    ctx.queueDeletes[0].headers['X-Dev-Page'] === '1' &&
+    qCount.textContent === 'Kolejka · 1' &&
+    qList.children.length === 1 &&
+    qClearAll.hidden === true &&
+    textOf(qList.children[0]).includes('Trzecia myśl po testach') &&
+    els['msg-input'].value === 'Mój aktywny szkic w kompozytorze');
+
+  // Add one more item so Anuluj wszystkie shows, then click Anuluj wszystkie -> DELETE /v1/manager/queue with X-Dev-Page: 1
+  ctx.queue.push({ id: 'q-extra', client_msg_id: 'c-extra', text_preview: 'Czwarta myśl', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000), position: 2 });
+  sseStream.on.manager({ data: 'tick-readd-2' });
+  await settle();
+  check('queue with 2 items shows Anuluj wszystkie', qClearAll.hidden === false && qList.children.length === 2);
+  qClearAll.on.click();
+  await settle();
+  check('cancel all calls DELETE /v1/manager/queue with X-Dev-Page: 1 and hides queue bar',
+    ctx.queueClears.length === 1 &&
+    ctx.queueClears[0].headers['X-Dev-Page'] === '1' &&
+    qBar.hidden === true &&
+    qList.children.length === 0 &&
+    els['msg-input'].value === 'Mój aktywny szkic w kompozytorze');
+
+  // 429 Queue full preserves draft text, attachment, pendingMsgID, and displays error banner
+  ctx.sendStatus = 429;
+  ctx.sendBody = { error: 'manager message queue is full (limit 20)' };
+  await run('sendMessage({ preventDefault() {} })');
+  check('429 queue full preserves draft, attachment, pendingMsgID, and shows error banner',
+    els['msg-input'].value === 'Mój aktywny szkic w kompozytorze' &&
+    strip.children.length === 1 &&
+    run('ui.pendingMsgID').length > 0 &&
+    banner.hidden === false &&
+    banner.className.includes('err') &&
+    /limit 20|full/i.test(bannerText.textContent) &&
+    els['send-status'].textContent === '');
+  ctx.sendStatus = 200;
+  ctx.sendBody = null;
+
+  // Text typed while an enqueue POST is in flight (e.g. during context clear) is preserved on 200 queued
+  ctx.clear = { state: 'running', step: 'save', started: 200, step_at: 200 };
+  ctx.queueWaitReason = 'clearing';
+  ctx.queueOnSend = true;
+  ctx.queue = [];
+  await run('refreshAll(false)');
+  els['msg-input'].value = 'Wiadomość A z obrazkiem';
+  els['msg-input'].on.input();
+  let releaseSend;
+  ctx.sendGate = new Promise(r => { releaseSend = r; });
+  const inFlightSend = run('sendMessage({ preventDefault() {} })');
+  await settle();
+  check('enqueue POST is in flight while composer stays editable during clear',
+    run('ui.sending') === true && !els['msg-input'].disabled);
+  els['msg-input'].value = 'Kolejna myśl B w trakcie wysyłania';
+  els['msg-input'].on.input();
+  releaseSend();
+  await inFlightSend;
+  await settle();
+  check('successful enqueue preserves text typed while POST was in flight and clears submitted attachment',
+    ctx.queue.length === 1 &&
+    ctx.queue[0].text_preview === 'Wiadomość A z obrazkiem' &&
+    ctx.queue[0].image_count === 1 &&
+    els['msg-input'].value === 'Kolejna myśl B w trakcie wysyłania' &&
+    strip.children.length === 0 &&
+    run('ui.sending') === false);
+  // Text appended to the submitted draft while in flight keeps only the new part (no double send)
+  ctx.queue = [];
+  await run('refreshAll(false)');
+  els['msg-input'].value = 'Pierwsza';
+  els['msg-input'].on.input();
+  ctx.sendGate = new Promise(r => { releaseSend = r; });
+  const appendSend = run('sendMessage({ preventDefault() {} })');
+  await settle();
+  els['msg-input'].value = 'Pierwsza i dopisek';
+  els['msg-input'].on.input();
+  releaseSend();
+  await appendSend;
+  await settle();
+  check('text appended during in-flight enqueue keeps only the appended part',
+    ctx.queue.length === 1 && ctx.queue[0].text_preview === 'Pierwsza' && els['msg-input'].value === 'i dopisek');
+  // A word continued during the send is kept whole, not chopped
+  ctx.queue = [];
+  els['msg-input'].value = 'Pierwsza';
+  els['msg-input'].on.input();
+  ctx.sendGate = new Promise(r => { releaseSend = r; });
+  const wordSend = run('sendMessage({ preventDefault() {} })');
+  await settle();
+  els['msg-input'].value = 'Pierwszak';
+  els['msg-input'].on.input();
+  releaseSend();
+  await wordSend;
+  await settle();
+  check('word continued during in-flight enqueue keeps the whole draft', els['msg-input'].value === 'Pierwszak');
+  ctx.clear = undefined;
+  ctx.queueWaitReason = '';
+  ctx.queueOnSend = false;
+
+  // Failed cancel (500) keeps the row and shows the error; failed cancel-all keeps the bar
+  ctx.queueWaitReason = 'working';
+  ctx.queue = [
+    { id: 'q-f1', client_msg_id: 'c-f1', text_preview: 'Jeden', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) },
+    { id: 'q-f2', client_msg_id: 'c-f2', text_preview: 'Dwa', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) },
+  ];
+  await run('refreshAll(false)');
+  ctx.queueDeleteStatus = 500;
+  qList.children[0].children.find(c => c?.className === 'queue-cancel').on.click();
+  await settle();
+  check('failed cancel keeps the row, shows error, re-enables controls',
+    qList.children.length === 2 && !banner.hidden && banner.className.includes('err') && /boom/.test(bannerText.textContent) &&
+    run('ui.pendingQueueCancel.size') === 0 && !/Anulowano/.test(els['send-status'].textContent));
+  qClearAll.on.click();
+  await settle();
+  check('failed cancel-all keeps the bar and resets the button',
+    qBar.hidden === false && qList.children.length === 2 && /boom/.test(bannerText.textContent) &&
+    run('ui.queueClearingAll') === false && qClearAll.disabled === false);
+  ctx.queueDeleteStatus = 0;
+
+  // 404 on cancel: the drainer already sent it, so warn instead of claiming a cancel
+  ctx.queue = ctx.queue.filter(it => it.id !== 'q-f1');
+  qList.children[0].children.find(c => c?.className === 'queue-cancel').on.click();
+  await settle();
+  check('404 cancel removes the row and warns it was already sent',
+    qList.children.length === 1 && !banner.hidden && banner.className.includes('warn') && /nie ma już w kolejce/.test(bannerText.textContent));
+
+  // Cancel-all that removed fewer than shown warns about the delivered ones
+  ctx.queue.push({ id: 'q-f3', client_msg_id: 'c-f3', text_preview: 'Trzy', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) });
+  await run('refreshAll(false)');
+  ctx.queueClearRemoved = 1;
+  qClearAll.on.click();
+  await settle();
+  check('partial cancel-all warns that some were already sent',
+    qBar.hidden === true && banner.className.includes('warn') && /Anulowano 1 z 2/.test(bannerText.textContent));
+  ctx.queueClearRemoved = undefined;
+  ctx.queueWaitReason = '';
+
+  // state:"queued" without queue_id (Claude CLI queued it itself) adds no fake queue row
+  ctx.sendOK = { client_msg_id: 'x', state: 'queued' };
+  els['msg-input'].value = 'CLI kolejkuje sam';
+  els['msg-input'].on.input();
+  await run('sendMessage({ preventDefault() {} })');
+  await settle();
+  check('queued reply without queue_id shows delivery status, no queue row',
+    qBar.hidden === true && qList.children.length === 0 && els['msg-input'].value === '' && els['send-status'].textContent === 'Delivery: queued');
+  ctx.sendOK = null;
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });
