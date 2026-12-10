@@ -97,7 +97,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 	list := &cobra.Command{Use: "list", Short: "Print the list: the same as dev todo", Long: "Print the list, as dev todo does without a subcommand: see dev todo --help for --json's fields and --boss.", Args: cobra.NoArgs, RunE: cmd.RunE}
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
-	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss))
+	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss), newTodoDecisionsCmd(&boss), newTodoRateCmd(&boss))
 	return cmd
 }
 
@@ -411,7 +411,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 func newTodoAskCmd(boss *string) *cobra.Command {
 	var it todo.Item
 	var replaces int
-	var decided, handOnBoss, briefArg, briefFile, priority, start, due string
+	var decided, knew, basis, unless, basisRefRaw, handOnBoss, briefArg, briefFile, priority, start, due string
 	cmd := &cobra.Command{
 		Use:   "ask [<question>]",
 		Short: "Put a decision on the list for the user, with the options to pick from; prints its number",
@@ -456,8 +456,11 @@ with a new question warn too.`,
 				}
 			}
 			markObvious, markDecided := cmd.Flags().Changed("obvious"), cmd.Flags().Changed("decided")
+			hasReasonFlags := cmd.Flags().Changed("knew") || cmd.Flags().Changed("basis") || cmd.Flags().Changed("unless") || cmd.Flags().Changed("basis-ref")
 			marks := markObvious || markDecided
 			switch {
+			case hasReasonFlags && !markDecided:
+				return errors.New("--knew, --basis, --unless and --basis-ref go with --decided")
 			case marks && *boss != "":
 				return errors.New("only the list's own boss marks or decides its asks: leave out --boss")
 			case markObvious && markDecided:
@@ -473,8 +476,23 @@ with a new question warn too.`,
 				return errors.New("--obvious - removes the mark of an ask: only with --replaces")
 			case markObvious && it.Obvious == "":
 				return errors.New("--obvious needs why the ask is obvious (with --replaces, - removes the mark)")
-			case markDecided && decided == "":
-				return errors.New("--decided needs why the decision is easy")
+			}
+			var decideReason todo.DecisionReason
+			if markDecided {
+				basisRef, err := todo.ParseBasisRef(basisRefRaw)
+				if err != nil {
+					return err
+				}
+				decideReason, err = todo.CheckDecisionReason(todo.DecisionReason{
+					Knew:     knew,
+					Why:      decided,
+					Basis:    basis,
+					Unless:   unless,
+					BasisRef: basisRef,
+				}, "--decided", 0, !it.Quiet, it.Type)
+				if err != nil {
+					return err
+				}
 			}
 			if replace && cmd.Flags().Changed("for") && it.For == 0 {
 				it.For = todo.NoFor
@@ -531,21 +549,18 @@ with a new question warn too.`,
 			if err := parseScheduleFlags(cmd, &it, priority, start, due, replace, now); err != nil {
 				return err
 			}
-			if decided != "" {
+			if markDecided {
 				s, err := todoStore(*boss, true, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
 				if !it.Quiet && s.Boss() != todo.ViaManager {
-					if it.Type == "" {
-						return errors.New("--decided needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
-					}
 					if todo.IsManagerOnlyType(it.Type) {
 						return fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)
 					}
 				}
 				agentKind, model := deciderMeta(tmux.New(), os.Getenv("TMUX_PANE"))
-				id, err := s.WithJournalDecider(agentKind, model).Decide(it, decided, now)
+				id, err := s.WithJournalDecider(agentKind, model).Decide(it, decideReason, now)
 				if err != nil {
 					return err
 				}
@@ -627,7 +642,11 @@ with a new question warn too.`,
 	cmd.Flags().BoolVar(&it.Quiet, "quiet", false, quietHelp)
 	cmd.Flags().IntVar(&it.For, "for", 0, "open item n of this list that waits on this answer: its card and opened item show the ask's options (with --replaces, links it anew; 0 unlinks it)")
 	cmd.Flags().StringVar(&it.Obvious, "obvious", "", "why the ask is obvious, one line: the manager may settle it with its one recommended option (kept by a --replaces that keeps the question and options; - removes it)")
-	cmd.Flags().StringVar(&decided, "decided", "", "why the ask is an easy decision, one line: settled now by the boss with its one recommended option, ticked")
+	cmd.Flags().StringVar(&decided, "decided", "", "why this option was chosen, one line (<=300 chars): settled now by the boss with its one recommended option, ticked (requires --knew, --basis, --unless, --type)")
+	cmd.Flags().StringVar(&knew, "knew", "", "with --decided: the facts the decision rests on, one line (<=200 chars)")
+	cmd.Flags().StringVar(&basis, "basis", "", "with --decided: the rule, earlier decision or agreed plan, one line (<=150 chars)")
+	cmd.Flags().StringVar(&unless, "unless", "", "with --decided: what would change the choice, one line (<=200 chars)")
+	cmd.Flags().StringVar(&basisRefRaw, "basis-ref", "", "with --decided: optional link to an earlier decision or answer (<project>:<seq>)")
 	cmd.Flags().StringVar(&it.Type, "type", "", "what kind of decision it is, only by the list's own boss: "+strings.Join(todo.Types, ", "))
 	cmd.Flags().StringVar(&priority, "priority", "", "item priority: high, normal (default) or low")
 	cmd.Flags().StringVar(&start, "start", "", `defer from boss start list until local date/time: 2026-11-16 (00:00), "2026-11-16 09:00" or 15:30 (with --replaces, "" or - clears)`)
@@ -725,7 +744,7 @@ const quietHelp = "a test item: a TEST tag on the boards, left out of their tall
 const whyHelp = "why you picked it, kept in the OpenBot journal of a project with bot on"
 
 func newTodoAnswerCmd(boss *string) *cobra.Command {
-	var question, via, why, handOnSHA, chat string
+	var question, via, why, knew, basis, unless, basisRefRaw, handOnSHA, chat string
 	var handOnRev, ruleNum int
 	var handOnOptions []string
 	var recommended bool
@@ -776,7 +795,10 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 			} else {
 				reason = why
 			}
+			hasReasonFlags := cmd.Flags().Changed("knew") || cmd.Flags().Changed("basis") || cmd.Flags().Changed("unless") || cmd.Flags().Changed("basis-ref")
 			switch {
+			case hasReasonFlags && !recommended:
+				return errors.New("--knew, --basis, --unless and --basis-ref go with --recommended --via manager")
 			case via != "" && via != inbox.Manager:
 				return fmt.Errorf("--via %s: only --via %s", via, inbox.Manager)
 			case cmd.Flags().Changed("rule") && !recommended:
@@ -819,7 +841,21 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 				if _, err := strconv.Atoi(args[2]); err == nil {
 					return errors.New("--recommended: name the recommended option by its label, not its number (options may move)")
 				}
-				return settleAsk(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], why, ruleNum)
+				basisRef, err := todo.ParseBasisRef(basisRefRaw)
+				if err != nil {
+					return err
+				}
+				settleReason, err := todo.CheckDecisionReason(todo.DecisionReason{
+					Knew:     knew,
+					Why:      why,
+					Basis:    basis,
+					Unless:   unless,
+					BasisRef: basisRef,
+				}, "--why", ruleNum, false, "")
+				if err != nil {
+					return err
+				}
+				return settleAsk(c, cmd.OutOrStdout(), cmd.ErrOrStderr(), name, id, question, args[2], settleReason, ruleNum)
 			}
 			if chat != "" {
 				if _, err := strconv.Atoi(strings.TrimSpace(args[2])); err == nil {
@@ -912,7 +948,11 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 	cmd.Flags().StringVar(&chat, "chat", "", "with --via manager and --question: the user's quoted words from their latest chat message (typed, authenticated /manager page, or accepted suggestion) that name this card number and one option or custom answer")
 	cmd.Flags().BoolVar(&recommended, "recommended", false, "with --via manager: settle a boss's ask with its recommended option, as the manager (an unmarked one needs --why, or --rule <n> for an active approved rule)")
 	cmd.Flags().IntVar(&ruleNum, "rule", 0, "with --recommended --via manager: number of the active approved rule in ~/.config/dev/decisions/ authorizing this settlement (required for --type draft)")
-	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why an ask its boss didn't mark obvious is cheap, reversible and inside what the user agreed, one line (refused for a marked one)")
+	cmd.Flags().StringVar(&why, "why", "", whyHelp+"; with --recommended: why this option was chosen, one line (<=300 chars; required on all --recommended settles along with --knew, --basis, --unless)")
+	cmd.Flags().StringVar(&knew, "knew", "", "with --recommended: the facts the decision rests on, one line (<=200 chars)")
+	cmd.Flags().StringVar(&basis, "basis", "", "with --recommended: the rule, earlier decision or agreed plan, one line (<=150 chars)")
+	cmd.Flags().StringVar(&unless, "unless", "", "with --recommended: what would change the choice, one line (<=200 chars)")
+	cmd.Flags().StringVar(&basisRefRaw, "basis-ref", "", "with --recommended: optional link to an earlier decision or answer (<project>:<seq>)")
 	cmd.Flags().IntVar(&handOnRev, "hand-on-rev", 0, "the revision of the hand-on card's brief you were shown, as the popup sends it with --hand-on-sha (give both; with neither, the brief prints here)")
 	cmd.Flags().StringVar(&handOnSHA, "hand-on-sha", "", "the SHA-256 of that brief")
 	cmd.Flags().StringArrayVar(&handOnOptions, "hand-on-option", nil, "each option shown with the brief, in order")

@@ -1,0 +1,297 @@
+package cmd
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
+)
+
+func newTodoDecisionsCmd(boss *string) *cobra.Command {
+	var all, unrated, answers, asJSON bool
+	var days int
+	cmd := &cobra.Command{
+		Use:   "decisions [<project>]",
+		Short: "Read decision history (settled asks, reasons, overrules, and ratings)",
+		Long: `Read recorded decisions from project journals, newest first by timestamp.
+Shows each decision's seq, question, options, pick, who decided, the four reason fields (knew, why, basis, unless),
+optional basis_ref, type, overrule, and last rating (an overrule counts as a disagreement).
+--answers adds the user's own answers. --unrated shows only decisions without a rating or overrule.
+--days <n> limits output to the last n days. --json prints a JSON array including live overrulable status.
+The user and the manager may read every project; a boss may read only its own project.
+Works with the bot off and the boss closed, and creates no journal.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case *boss != "":
+				return errors.New("the project is decisions's argument: leave out --boss")
+			case all && len(args) > 0:
+				return errors.New("--all reads every project: leave out <project>")
+			case days < 0:
+				return fmt.Errorf("--days %d: must be 0 or more", days)
+			}
+			c := todoTmux()
+			canReadAll, ownProject, err := decisionsCallerScope(c)
+			if err != nil {
+				return err
+			}
+			socket, err := tmuxEnvSocket()
+			if err != nil {
+				return err
+			}
+			var projects []string
+			switch {
+			case all:
+				if !canReadAll {
+					return errors.New("a boss may read only its own project's decisions")
+				}
+				projects, err = todo.ListJournalProjects(socket)
+				if err != nil {
+					return err
+				}
+			case len(args) == 1:
+				project := args[0]
+				if !openbot.ValidProjectName(project) {
+					return fmt.Errorf("invalid project name %q", project)
+				}
+				if !canReadAll && project != ownProject {
+					return fmt.Errorf("boss-%s may read only project %q, not %q", ownProject, ownProject, project)
+				}
+				projects = []string{project}
+			default:
+				if !canReadAll {
+					projects = []string{ownProject}
+				} else {
+					projects, err = todo.ListJournalProjects(socket)
+					if err != nil {
+						return err
+					}
+				}
+			}
+
+			now := time.Now()
+			opts := todo.DecisionReadOptions{
+				Days:           days,
+				Unrated:        unrated,
+				IncludeAnswers: answers,
+				BossRunning:    bossRunningCheck(c),
+			}
+			records := make([]todo.DecisionRecord, 0)
+			for _, project := range projects {
+				s, err := todo.DecisionStore(project, socket)
+				if err != nil {
+					return err
+				}
+				recs, err := s.ReadDecisions(opts, now)
+				if err != nil {
+					return err
+				}
+				records = append(records, recs...)
+			}
+			slices.SortFunc(records, func(a, b todo.DecisionRecord) int {
+				return cmp.Or(
+					b.At.Compare(a.At),
+					cmp.Compare(b.Seq, a.Seq),
+					strings.Compare(a.Project, b.Project),
+				)
+			})
+			out := cmd.OutOrStdout()
+			if asJSON {
+				return printJSON(out, records)
+			}
+			for i, rec := range records {
+				if i > 0 {
+					fmt.Fprintln(out)
+				}
+				printDecisionRecord(out, rec)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "read decisions across all projects on this tmux server")
+	cmd.Flags().IntVar(&days, "days", 0, "only include decisions from the last n days (0 = all)")
+	cmd.Flags().BoolVar(&unrated, "unrated", false, "only include decisions without a rating or overrule")
+	cmd.Flags().BoolVar(&answers, "answers", false, "include the user's own answers alongside settled decisions")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print decisions as a JSON array (including live overrulable status)")
+	return cmd
+}
+
+func newTodoRateCmd(boss *string) *cobra.Command {
+	var whyNot, pick string
+	cmd := &cobra.Command{
+		Use:   "rate <project> <seq> agree|disagree",
+		Short: "Rate a settled decision in a project's journal (user only)",
+		Long: `Record a user rating (agree or disagree) for settled decision <seq> in <project>'s journal.
+--why-not (at most 500 characters) and --pick (the option you would have chosen) are allowed only with disagree.
+The last rating counts; earlier rating rows stay in the journal. Rating changes no item and undoes nothing.
+Works after the item left the list, after 24 hours, and with the boss closed. Refused in an agent's session.`,
+		Args: cobra.ExactArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case agent.InAgent():
+				return errors.New("refused in an agent's session: only the user rates decisions")
+			case *boss != "":
+				return errors.New("the project is rate's first argument: leave out --boss")
+			}
+			project := args[0]
+			if !openbot.ValidProjectName(project) {
+				return fmt.Errorf("invalid project name %q", project)
+			}
+			seq, err := strconv.ParseUint(args[1], 10, 64)
+			if err != nil || seq == 0 {
+				return fmt.Errorf("decision seq %q: must be a positive integer", args[1])
+			}
+			verdict := args[2]
+			if _, _, err := todo.CheckRating(verdict, whyNot, pick); err != nil {
+				return err
+			}
+			socket, err := tmuxEnvSocket()
+			if err != nil {
+				return err
+			}
+			s, err := todo.DecisionStore(project, socket)
+			if err != nil {
+				return err
+			}
+			ev, err := s.Rate(seq, verdict, whyNot, pick, "cli", nil, time.Now())
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "rated %s:%d %s (seq %d)\n", project, seq, verdict, ev.Seq)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&whyNot, "why-not", "", "with disagree: why you disagreed, one line (<=500 chars)")
+	cmd.Flags().StringVar(&pick, "pick", "", "with disagree: the option you would have taken (its label)")
+	return cmd
+}
+
+func decisionsCallerScope(c *tmux.Client) (canReadAll bool, ownProject string, err error) {
+	if !agent.InAgent() {
+		return true, "", nil
+	}
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return false, "", errors.New("only the user, the manager, or a project's own boss may read decision history")
+	}
+	self, ok, err := inbox.Coordinator(c, pane)
+	if err != nil {
+		return false, "", err
+	}
+	if !ok {
+		return false, "", errors.New("only the user, the manager, or a project's own boss may read decision history")
+	}
+	if self.Name == inbox.Manager {
+		return true, "", nil
+	}
+	if proj, ok := strings.CutPrefix(self.Name, "boss-"); ok && proj != "" {
+		return false, proj, nil
+	}
+	return false, "", errors.New("only the user, the manager, or a project's own boss may read decision history")
+}
+
+func bossRunningCheck(c *tmux.Client) func(project string) bool {
+	cache := make(map[string]bool)
+	return func(project string) bool {
+		if v, ok := cache[project]; ok {
+			return v
+		}
+		name := "boss-" + project
+		if project == sidebar.Manager {
+			name = sidebar.Manager
+		}
+		v := running(c, name)
+		cache[project] = v
+		return v
+	}
+}
+
+func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
+	meta := rec.Kind
+	if rec.Type != "" {
+		meta += "/" + rec.Type
+	}
+	who := rec.Who
+	if rec.Agent != "" {
+		if rec.Model != "" {
+			who += fmt.Sprintf(" (%s/%s)", rec.Agent, rec.Model)
+		} else {
+			who += fmt.Sprintf(" (%s)", rec.Agent)
+		}
+	}
+	itemPart := ""
+	if rec.Item != 0 {
+		itemPart = fmt.Sprintf(" #%d", rec.Item)
+	}
+	fmt.Fprintf(out, "%s:%d  %s  [%s]  by %s%s\n", rec.Project, rec.Seq, rec.At.Local().Format("2006-01-02 15:04"), meta, who, itemPart)
+	fmt.Fprintf(out, "  Q: %s\n", rec.Question)
+	if len(rec.Options) > 0 {
+		labels := make([]string, len(rec.Options))
+		for i, o := range rec.Options {
+			labels[i] = o.Label
+			if o.Recommended {
+				labels[i] += " (Recommended)"
+			}
+		}
+		fmt.Fprintf(out, "  options: %s\n", strings.Join(labels, " | "))
+	}
+	fmt.Fprintf(out, "  pick: %s\n", rec.Pick)
+	if rec.Knew != "" {
+		fmt.Fprintf(out, "  knew: %s\n", rec.Knew)
+	}
+	if rec.Why != "" {
+		fmt.Fprintf(out, "  why: %s\n", rec.Why)
+	}
+	if rec.Basis != "" || rec.BasisRef != nil {
+		line := rec.Basis
+		if rec.BasisRef != nil {
+			ref := fmt.Sprintf("%s:%d", rec.BasisRef.Project, rec.BasisRef.Seq)
+			if line != "" {
+				line += " (ref: " + ref + ")"
+			} else {
+				line = "ref: " + ref
+			}
+		}
+		fmt.Fprintf(out, "  basis: %s\n", line)
+	}
+	if rec.Unless != "" {
+		fmt.Fprintf(out, "  unless: %s\n", rec.Unless)
+	}
+	if rec.Rule != nil {
+		fmt.Fprintf(out, "  rule: #%d\n", rec.Rule.ID)
+	}
+	if rec.Overrule != nil {
+		extra := ""
+		if rec.Overrule.Reason != "" {
+			extra = " — " + rec.Overrule.Reason
+		}
+		fmt.Fprintf(out, "  overruled: %s%s\n", rec.Overrule.Pick, extra)
+	}
+	if rec.Rating != nil {
+		parts := []string{rec.Rating.Verdict}
+		if rec.Rating.Derived {
+			parts = append(parts, "(from overrule)")
+		}
+		if rec.Rating.Pick != "" {
+			parts = append(parts, "pick: "+rec.Rating.Pick)
+		}
+		if rec.Rating.WhyNot != "" {
+			parts = append(parts, "why not: "+rec.Rating.WhyNot)
+		}
+		fmt.Fprintf(out, "  rating: %s\n", strings.Join(parts, " · "))
+	}
+}

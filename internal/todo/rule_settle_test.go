@@ -86,18 +86,18 @@ func TestDraftTypeAndManagerOnlyRestrictions(t *testing.T) {
 	opts := []string{"Save draft | to drafts (Recommended)", "Ask user | manual"}
 
 	// Boss --decided without --type is refused even when bot = false.
-	if _, err := own.Decide(Item{Text: "Order?", Options: opts}, "easy", now); err == nil || !strings.Contains(err.Error(), "--decided needs --type") {
-		t.Fatalf("boss Decide without --type: got %v, want --decided needs --type", err)
+	if _, err := own.Decide(Item{Text: "Order?", Options: opts}, testReason("easy"), now); err == nil || !strings.Contains(err.Error(), "--type") {
+		t.Fatalf("boss Decide without --type: got %v, want missing --type", err)
 	}
 	// Technical --decided with --type succeeds.
 	for _, tech := range []string{"local_check", "work_order", "other"} {
-		if _, err := own.Decide(Item{Text: "Tech " + tech + "?", Options: opts, Type: tech}, "easy", now); err != nil {
+		if _, err := own.Decide(Item{Text: "Tech " + tech + "?", Options: opts, Type: tech}, testReason("easy"), now); err != nil {
 			t.Fatalf("boss Decide with --type %s: %v", tech, err)
 		}
 	}
 	// Communication and preferences types are always refused on --decided.
 	for _, restricted := range []string{"draft", "people", "taste"} {
-		if _, err := own.Decide(Item{Text: "Restricted " + restricted + "?", Options: opts, Type: restricted}, "easy", now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "--decided cannot be used") {
+		if _, err := own.Decide(Item{Text: "Restricted " + restricted + "?", Options: opts, Type: restricted}, testReason("easy"), now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "--decided cannot be used") {
 			t.Fatalf("boss Decide with --type %s: got %v, want Refused", restricted, err)
 		}
 		// --obvious is also refused on ManagerOnlyTypes.
@@ -157,32 +157,34 @@ func TestSettleWithRuleFailSafeAndJournalRecord(t *testing.T) {
 		{peopleID, "CC Alice?", "people"},
 		{tasteID, "Use short tone?", "taste"},
 	} {
-		if _, err := s.Settle(tc.id, tc.text, "Save draft", "looks safe", noHandOn, now); err == nil || !strings.Contains(err.Error(), "cannot be settled without an approved active rule") {
+		if _, err := s.Settle(tc.id, tc.text, "Save draft", testReason("looks safe"), noHandOn, now); err == nil || !strings.Contains(err.Error(), "cannot be settled without an approved active rule") {
 			t.Fatalf("Settle(%s) without rule: got %v, want refusal", tc.kind, err)
 		}
 	}
 
+	rule3Reason := DecisionReason{Knew: "draft checked against context", Why: "fits approved draft rule", Basis: "rule:3", Unless: "sender or facts differ"}
+
 	// Missing rule #3 -> refused.
-	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", "", 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "not found") {
+	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", rule3Reason, 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Fatalf("SettleWithRule missing rule: got %v", err)
 	}
 
 	// Waiting (unapproved) rule #3 -> refused.
 	ruleText := sampleDraftRuleText("draft")
 	sha := writeAndApproveRule(t, rs, rulesDir, "_all", "3.md", ruleText, false)
-	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", "", 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "waiting, not active") {
+	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", rule3Reason, 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "waiting, not active") {
 		t.Fatalf("SettleWithRule waiting rule: got %v", err)
 	}
 
 	// Wrong scope (beta rule on alpha project) -> refused even when active.
 	writeAndApproveRule(t, rs, rulesDir, "beta", "4.md", ruleText, true)
-	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", "", 4, noHandOn, now); err == nil || !strings.Contains(err.Error(), `applies to "beta", not project "alpha"`) {
+	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", testReason("rule 4"), 4, noHandOn, now); err == nil || !strings.Contains(err.Error(), `applies to "beta", not project "alpha"`) {
 		t.Fatalf("SettleWithRule wrong scope: got %v", err)
 	}
 
 	// Wrong type (work_order rule on draft ask) -> refused even when active.
 	writeAndApproveRule(t, rs, rulesDir, "_all", "1.md", sampleDraftRuleText("work_order"), true)
-	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", "", 1, noHandOn, now); err == nil || !strings.Contains(err.Error(), `is for type "work_order", not "draft"`) {
+	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", testReason("rule 1"), 1, noHandOn, now); err == nil || !strings.Contains(err.Error(), `is for type "work_order", not "draft"`) {
 		t.Fatalf("SettleWithRule wrong type: got %v", err)
 	}
 
@@ -195,7 +197,7 @@ func TestSettleWithRuleFailSafeAndJournalRecord(t *testing.T) {
 	if _, err := rs.Approve("_all", 3, sha, "test-cli"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SettleWithRule(oneOptID, "Only one option?", "Save draft", "", 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "has one option") {
+	if _, err := s.SettleWithRule(oneOptID, "Only one option?", "Save draft", rule3Reason, 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "has one option") {
 		t.Fatalf("SettleWithRule 1 option: got %v", err)
 	}
 
@@ -204,12 +206,19 @@ func TestSettleWithRuleFailSafeAndJournalRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SettleWithRule(untypedID, "No type?", "Save draft", "", 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "has no --type") {
+	if _, err := s.SettleWithRule(untypedID, "No type?", "Save draft", rule3Reason, 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "has no --type") {
 		t.Fatalf("SettleWithRule untyped: got %v", err)
 	}
 
+	// Mismatched rule: basis -> refused.
+	wrongBasis := rule3Reason
+	wrongBasis.Basis = "rule:9"
+	if _, err := s.SettleWithRule(draftID, "Reply to Bob?", "Save draft", wrongBasis, 3, noHandOn, now); err == nil || !strings.Contains(err.Error(), "must match --rule 3") {
+		t.Fatalf("SettleWithRule mismatched basis rule: got %v", err)
+	}
+
 	// Active rule #3 settles the draft ask and records {id, sha256} on Decided and in R2 journal.
-	settled, err := s.WithJournalDecider("claude", "opus").SettleWithRule(draftID, "Reply to Bob?", "Save draft", "", 3, noHandOn, now.Add(time.Minute))
+	settled, err := s.WithJournalDecider("claude", "opus").SettleWithRule(draftID, "Reply to Bob?", "Save draft", rule3Reason, 3, noHandOn, now.Add(time.Minute))
 	if err != nil {
 		t.Fatalf("SettleWithRule active rule #3: %v", err)
 	}
@@ -252,7 +261,7 @@ func TestSettleWithRuleFailSafeAndJournalRecord(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rulesDir, "_all", "3.md"), []byte(ruleText+"\nExtra.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SettleWithRule(draft2ID, "Reply to Carol?", "Save draft", "", 3, noHandOn, now.Add(4*time.Minute)); err == nil || !strings.Contains(err.Error(), "changed, not active") {
+	if _, err := s.SettleWithRule(draft2ID, "Reply to Carol?", "Save draft", rule3Reason, 3, noHandOn, now.Add(4*time.Minute)); err == nil || !strings.Contains(err.Error(), "changed, not active") {
 		t.Fatalf("SettleWithRule changed rule: got %v", err)
 	}
 
@@ -263,7 +272,7 @@ func TestSettleWithRuleFailSafeAndJournalRecord(t *testing.T) {
 	if _, err := rs.Withdraw("_all", 3, sha, "test-cli"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SettleWithRule(draft2ID, "Reply to Carol?", "Save draft", "", 3, noHandOn, now.Add(5*time.Minute)); err == nil || !strings.Contains(err.Error(), "withdrawn, not active") {
+	if _, err := s.SettleWithRule(draft2ID, "Reply to Carol?", "Save draft", rule3Reason, 3, noHandOn, now.Add(5*time.Minute)); err == nil || !strings.Contains(err.Error(), "withdrawn, not active") {
 		t.Fatalf("SettleWithRule withdrawn rule: got %v", err)
 	}
 
@@ -271,7 +280,7 @@ func TestSettleWithRuleFailSafeAndJournalRecord(t *testing.T) {
 	if err := os.WriteFile(rs.ApprovalsPath, []byte("{corrupt\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SettleWithRule(draft2ID, "Reply to Carol?", "Save draft", "", 3, noHandOn, now.Add(6*time.Minute)); err == nil || !errors.Is(err, rules.ErrApprovals) {
+	if _, err := s.SettleWithRule(draft2ID, "Reply to Carol?", "Save draft", rule3Reason, 3, noHandOn, now.Add(6*time.Minute)); err == nil || !errors.Is(err, rules.ErrApprovals) {
 		t.Fatalf("SettleWithRule corrupt approvals: got %v, want ErrApprovals", err)
 	}
 }
@@ -300,7 +309,7 @@ func TestSettleWithRuleDailyDraftCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s1.SettleWithRule(id, q, "Save draft", "", 3, noHandOn, day1.Add(time.Duration(i)*time.Minute+10*time.Second)); err != nil {
+		if _, err := s1.SettleWithRule(id, q, "Save draft", testReason("rule 3"), 3, noHandOn, day1.Add(time.Duration(i)*time.Minute+10*time.Second)); err != nil {
 			t.Fatalf("alpha settle #%d: %v", i+1, err)
 		}
 	}
@@ -310,7 +319,7 @@ func TestSettleWithRuleDailyDraftCap(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s2.SettleWithRule(id, q, "Save draft", "", 3, noHandOn, day1.Add(time.Duration(10+i)*time.Minute+10*time.Second)); err != nil {
+		if _, err := s2.SettleWithRule(id, q, "Save draft", testReason("rule 3"), 3, noHandOn, day1.Add(time.Duration(10+i)*time.Minute+10*time.Second)); err != nil {
 			t.Fatalf("beta settle #%d: %v", i+1, err)
 		}
 	}
@@ -320,13 +329,13 @@ func TestSettleWithRuleDailyDraftCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s1.SettleWithRule(id6, "Sixth draft?", "Save draft", "", 3, noHandOn, day1.Add(21*time.Minute)); err == nil || !strings.Contains(err.Error(), "daily limit of 5") {
+	if _, err := s1.SettleWithRule(id6, "Sixth draft?", "Save draft", testReason("rule 3"), 3, noHandOn, day1.Add(21*time.Minute)); err == nil || !strings.Contains(err.Error(), "daily limit of 5") {
 		t.Fatalf("6th draft same day: got %v, want daily limit of 5", err)
 	}
 
 	// Next calendar day: allowed again!
 	day2 := day1.Add(24 * time.Hour)
-	if _, err := s1.SettleWithRule(id6, "Sixth draft?", "Save draft", "", 3, noHandOn, day2); err != nil {
+	if _, err := s1.SettleWithRule(id6, "Sixth draft?", "Save draft", testReason("rule 3"), 3, noHandOn, day2); err != nil {
 		t.Fatalf("draft on next day: %v", err)
 	}
 
@@ -339,7 +348,7 @@ func TestSettleWithRuleDailyDraftCap(t *testing.T) {
 	if err := os.WriteFile(betaEvents, []byte("{broken json\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s1.SettleWithRule(id7, "Corrupt check?", "Save draft", "", 3, noHandOn, day2.Add(2*time.Minute)); err == nil || !strings.Contains(err.Error(), "cannot verify daily draft rule limit") {
+	if _, err := s1.SettleWithRule(id7, "Corrupt check?", "Save draft", testReason("rule 3"), 3, noHandOn, day2.Add(2*time.Minute)); err == nil || !strings.Contains(err.Error(), "cannot verify daily draft rule limit") {
 		t.Fatalf("corrupt journal check: got %v, want fail-closed error", err)
 	}
 }
@@ -371,7 +380,7 @@ func TestSettleWithRuleFailsClosedWhenJournalSkipped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.SettleWithRule(id, "Alias draft?", "Save draft", "", 3, noHandOn, now.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "shares journal directory") {
+		if _, err := s.SettleWithRule(id, "Alias draft?", "Save draft", testReason("rule 3"), 3, noHandOn, now.Add(time.Minute)); err == nil || !strings.Contains(err.Error(), "shares journal directory") {
 			t.Fatalf("SettleWithRule with project alias: got %v, want shares journal directory refusal", err)
 		}
 		l, err := s.Read(now.Add(2 * time.Minute))
@@ -404,7 +413,7 @@ func TestSettleWithRuleFailsClosedWhenJournalSkipped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s2.SettleWithRule(id2, "Server 2 draft?", "Save draft", "", 3, noHandOn, now.Add(2*time.Minute)); err == nil || !strings.Contains(err.Error(), "decision journal unavailable") {
+		if _, err := s2.SettleWithRule(id2, "Server 2 draft?", "Save draft", testReason("rule 3"), 3, noHandOn, now.Add(2*time.Minute)); err == nil || !strings.Contains(err.Error(), "decision journal unavailable") {
 			t.Fatalf("SettleWithRule with ErrSource: got %v, want decision journal unavailable refusal", err)
 		}
 		l, err := s2.Read(now.Add(3 * time.Minute))
@@ -434,7 +443,7 @@ func TestSettleWithRuleFailsClosedWhenJournalSkipped(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(eventsPath, 0o600) })
 
-		if _, err := s.SettleWithRule(id, "Read-only draft?", "Save draft", "", 3, noHandOn, now.Add(time.Minute)); err == nil || (!strings.Contains(err.Error(), "not writable") && !strings.Contains(err.Error(), "permission denied")) {
+		if _, err := s.SettleWithRule(id, "Read-only draft?", "Save draft", testReason("rule 3"), 3, noHandOn, now.Add(time.Minute)); err == nil || (!strings.Contains(err.Error(), "not writable") && !strings.Contains(err.Error(), "permission denied")) {
 			t.Fatalf("SettleWithRule with read-only journal: got %v, want write/permission refusal", err)
 		}
 		l, err := s.Read(now.Add(2 * time.Minute))
@@ -468,7 +477,7 @@ func TestObviousAndManagerSettleRequireTechnicalTypeOnBossLists(t *testing.T) {
 		t.Fatalf("ReplaceAsk --obvious on untyped ask: got %v, want --obvious needs --type", err)
 	}
 	// Manager Settle without --rule on an untyped boss ask is refused (closes --why bypass).
-	if _, err := s.Settle(untypedID, "Untyped ask?", "Run", "cheap", noHandOn, now.Add(2*time.Second)); err == nil || !strings.Contains(err.Error(), "has no --type") {
+	if _, err := s.Settle(untypedID, "Untyped ask?", "Run", testReason("cheap"), noHandOn, now.Add(2*time.Second)); err == nil || !strings.Contains(err.Error(), "has no --type") {
 		t.Fatalf("Settle untyped ask with --why: got %v, want has no --type refusal", err)
 	}
 	// Even a legacy untyped ask with Obvious already set cannot be settled without a technical --type.
@@ -476,7 +485,7 @@ func TestObviousAndManagerSettleRequireTechnicalTypeOnBossLists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Settle(legacyID, "Legacy obvious?", "Run", "", noHandOn, now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "has no --type") {
+	if _, err := s.Settle(legacyID, "Legacy obvious?", "Run", testReason("old"), noHandOn, now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "has no --type") {
 		t.Fatalf("Settle legacy untyped obvious ask: got %v, want has no --type refusal", err)
 	}
 
@@ -485,7 +494,7 @@ func TestObviousAndManagerSettleRequireTechnicalTypeOnBossLists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Add --obvious with technical type: %v", err)
 	}
-	if _, err := s.Settle(typedID, "Typed obvious?", "Run", "", noHandOn, now.Add(6*time.Second)); err != nil {
+	if _, err := s.Settle(typedID, "Typed obvious?", "Run", testReason("known flake"), noHandOn, now.Add(6*time.Second)); err != nil {
 		t.Fatalf("Settle typed obvious ask: %v", err)
 	}
 }

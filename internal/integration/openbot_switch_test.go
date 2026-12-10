@@ -149,7 +149,7 @@ func TestOpenBotPrivateSwitch(t *testing.T) {
 			relay = "alias lookup"
 		}
 		refused(manager, relay, "todo", "answer", "boss-active", "1", "Keep", "--via", "manager", "--question", question)
-		refused(manager, toBot, "todo", "answer", "boss-active", "1", "Keep", "--via", "manager", "--recommended", "--question", question)
+		refused(manager, toBot, "todo", "answer", "boss-active", "1", "Keep", "--via", "manager", "--recommended", "--question", question, "--knew", "facts", "--why", "obvious", "--basis", "plan", "--unless", "changed")
 		refused(active, "give it --type", "todo", "ask", "Untyped?", "--option", "Yes", "--option", "No")
 	}
 	if out := call(manager, "", 0, "todo", "--all", "--json"); strings.Contains(out, question) {

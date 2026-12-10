@@ -241,9 +241,9 @@ func tellAbove(c *tmux.Client, pane string, it todo.Item, note inbox.Note, warn 
 }
 
 // settleAsk settles ask id of boss name's list, reading question, with its recommended option pick as the manager
-// (todo.Store.SettleWithRule; an unmarked ask needs why unless settled by an active --rule) and sends the boss the
+// (todo.Store.SettleWithRule; requires all four structured reason fields) and sends the boss the
 // note; only from the manager's coordinator pane.
-func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, question, pick, why string, ruleNum int) error {
+func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, question, pick string, reason todo.DecisionReason, ruleNum int) error {
 	if err := inManagerPane(c); err != nil {
 		return err
 	}
@@ -263,7 +263,7 @@ func settleAsk(c *tmux.Client, out, stderr io.Writer, name string, id int, quest
 		return err
 	}
 	agentKind, model := deciderMeta(c, os.Getenv("TMUX_PANE"))
-	it, err := s.WithJournalDecider(agentKind, model).SettleWithRule(id, question, pick, why, ruleNum, handOnAsk, time.Now())
+	it, err := s.WithJournalDecider(agentKind, model).SettleWithRule(id, question, pick, reason, ruleNum, handOnAsk, time.Now())
 	if err != nil {
 		return err
 	}

@@ -269,7 +269,7 @@ func TestPausedBoardAnswerAndSettlementBlockedByReopenOrOverrule(t *testing.T) {
 		}
 
 		// Manager settles on list, then pauses before queuing AnswerSettled.
-		settled, err := store.SettleWithRule(id, "Ship?", "Yes", "", 0, handOnAsk, now)
+		settled, err := store.SettleWithRule(id, "Ship?", "Yes", todo.DecisionReason{Knew: "facts", Why: "safe", Basis: "plan", Unless: "changed"}, 0, handOnAsk, now)
 		if err != nil {
 			t.Fatalf("SettleWithRule: %v", err)
 		}
