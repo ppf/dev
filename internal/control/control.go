@@ -80,6 +80,9 @@ type Agent struct {
 	WorkersWorking int `json:"workers_working,omitempty"`
 	// HideCost is @dev_cost off: text output leaves the cost out, --json keeps cost_usd.
 	HideCost bool `json:"-"`
+	// ResumeAt and Note are raw @dev_resume_at and @dev_boss_note options for live boss status classification.
+	ResumeAt string `json:"-"`
+	Note     string `json:"-"`
 }
 
 // Question is one question (tab) of an agent's AskUserQuestion dialog.
@@ -203,6 +206,11 @@ func inputBox(c *tmux.Client, pane string) (screen.Input, bool, error) {
 	return in, ok, nil
 }
 
+// ListFast returns every session's agent without running git branch lookups or pane captures.
+func ListFast(c *tmux.Client) ([]Agent, error) {
+	return list(c)
+}
+
 // list is List without the branches and queued prompts, which cost a git run or a capture per agent.
 func list(c *tmux.Client) ([]Agent, error) {
 	rows, err := tmux.Query[row](c, "list-panes", "-a")
@@ -248,6 +256,7 @@ func list(c *tmux.Client) ([]Agent, error) {
 			Session: r.Session, Pane: a.Pane.ID, Label: a.Label, State: a.State,
 			Project: r.Project, Path: a.Pane.Path, StartedBy: names[r.StartedBy], Boss: r.Herd != "",
 			Outside: r.Outside != "", Model: r.Model, Effort: r.Effort, HideCost: sidebar.CostHidden(r.CostOpt),
+			ResumeAt: p.ResumeAt, Note: p.Note,
 		}
 		if ag.StartedBy == "" {
 			ag.starter = r.StartedBy

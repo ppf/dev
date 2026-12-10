@@ -128,8 +128,12 @@
               "Look first"
             ],
             "why": "flaky, see ~/ci.log",
+            "knew": "ci timed out",
+            "basis": "agreed retry",
+            "unless": "second fail",
             "at": 1700000000
           },
+          "type": "local_check",
           "reopenable": true,
           "column": "done",
           "assignee": {

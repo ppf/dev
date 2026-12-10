@@ -188,7 +188,7 @@ func TestRecordTrap2UnreadableConfigDoesNotLockManagerOut(t *testing.T) {
 				t.Fatal("BotOn returned true during outage for a bot-off recorded list")
 			}
 			// Manager can settle and answer during config outage, and both are recorded.
-			if _, err := s.Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now.Add(time.Second)); err != nil {
+			if _, err := s.Settle(1, "Go?", "Yes", testReason("cheap"), func(Item) bool { return false }, now.Add(time.Second)); err != nil {
 				t.Fatalf("manager settle refused during outage: %v", err)
 			}
 			id2, err := s.Add(Item{Text: "Next?", Options: ask.Options}, now.Add(2*time.Second))

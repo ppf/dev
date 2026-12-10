@@ -74,12 +74,13 @@ func SameProjectDir(a, b string) bool {
 }
 
 func sameServerSource(stored, source string) bool {
-	a, okA := sourceServerPrefix(stored)
-	b, okB := sourceServerPrefix(source)
+	a, okA := SourceServerPrefix(stored)
+	b, okB := SourceServerPrefix(source)
 	return okA && okB && a == b
 }
 
-func sourceServerPrefix(source string) (string, bool) {
+// SourceServerPrefix extracts the tmux server prefix from a list filename ("<server>-boss-<p>.json" or "<server>-manager.json").
+func SourceServerPrefix(source string) (string, bool) {
 	if p, ok := strings.CutSuffix(source, "-manager.json"); ok && p != "" {
 		return p, true
 	}
@@ -378,6 +379,21 @@ func (j *Journal) Recover(boxes ...*Outbox) error {
 		return f.Sync()
 	}
 	return nil
+}
+
+// Append appends a single event directly to j (used when no list file holds an outbox) and syncs it.
+func (j *Journal) Append(e Event) (Event, error) {
+	e.Seq = j.Tail() + 1
+	e.Project = j.project
+	box := Outbox{
+		Ack:     j.Tail(),
+		Digest:  j.digest,
+		Pending: []Event{e},
+	}
+	if err := j.Recover(&box); err != nil {
+		return Event{}, err
+	}
+	return e, nil
 }
 
 // WriteSnapshot syncs the file and its rename. beforeRename preserves the

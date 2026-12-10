@@ -73,7 +73,7 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 	enable(false)
 	original, err := s.Add(ask, now)
 	must(err)
-	_, err = s.Decide(Item{Text: "Historical?", Options: ask.Options}, "history reason", now.Add(time.Second))
+	_, err = s.Decide(Item{Text: "Historical?", Options: ask.Options, Type: "work_order"}, testReason("history reason"), now.Add(time.Second))
 	must(err)
 	enable(true)
 	rows := readBotRows(t, s, now.Add(2*time.Second), "ask", "settle")
@@ -94,7 +94,7 @@ func TestOpenBotJournalTransitions(t *testing.T) {
 	_, err = s.AnswerPick(reopened.ID, ask.Text, "Yes", "", ViaPage, 0, now.Add(9*time.Second))
 	must(err)
 
-	other, err := s.Decide(Item{Text: "Boss?", Options: ask.Options}, "pre-agreed", now.Add(10*time.Second))
+	other, err := s.Decide(Item{Text: "Boss?", Options: ask.Options, Type: "work_order"}, testReason("pre-agreed"), now.Add(10*time.Second))
 	must(err)
 	_, _, err = s.Overrule(other, "Boss?", "No", ViaPage, now.Add(12*time.Second))
 	must(err)
@@ -518,7 +518,7 @@ func TestOpenBotBaselineKeepsDecidingBossAfterDisabledTakeOver(t *testing.T) {
 	if _, err := old.Add(Item{Text: "Keep on the board"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := old.Decide(Item{Text: "Check first?", Options: []string{"Yes (Recommended)", "No"}}, "A quick check", now); err != nil {
+	if _, err := old.Decide(Item{Text: "Check first?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}, testReason("A quick check"), now); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate an unrecorded source list (e.g., written by v0.123.0 before R2) taken over by s.
@@ -593,7 +593,7 @@ func TestRecordBotOffAllTransitions(t *testing.T) {
 	}
 	// Boss decides with agent and model.
 	decID, err := s.WithJournalDecider("codex", "gpt-6.2-sol").
-		Decide(Item{Text: "Run tests?", Options: []string{"Run (Recommended)", "Skip"}, Type: "local_check"}, "cheap local check", now.Add(4*time.Second))
+		Decide(Item{Text: "Run tests?", Options: []string{"Run (Recommended)", "Skip"}, Type: "local_check"}, testReason("cheap local check"), now.Add(4*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +607,7 @@ func TestRecordBotOffAllTransitions(t *testing.T) {
 		t.Fatal(err)
 	}
 	settledIt, err := s.WithJournalDecider("claude", "opus").
-		Settle(mID, "Lint first?", "Lint", "", func(Item) bool { return false }, now.Add(7*time.Second))
+		Settle(mID, "Lint first?", "Lint", testReason("fast local check"), func(Item) bool { return false }, now.Add(7*time.Second))
 	if err != nil {
 		t.Fatalf("manager settle with bot off: %v", err)
 	}
@@ -672,7 +672,7 @@ func TestRecordManagerOwnList(t *testing.T) {
 
 	q := Item{Text: "Run nightly check?", Options: []string{"Run (Recommended)", "Skip"}, Type: "local_check"}
 	id, err := s.WithJournalCaller(func() (string, error) { return "manager", nil }).
-		WithJournalDecider("claude", "opus").Decide(q, "routine check", now)
+		WithJournalDecider("claude", "opus").Decide(q, testReason("routine check"), now)
 	if err != nil {
 		t.Fatal(err)
 	}

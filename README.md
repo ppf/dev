@@ -447,16 +447,19 @@ On `/manager` (under the same paired `manager`-scope guard as writing to the man
 
 ### Voice dictation (🎤) on `/manager`
 
-On `/manager`, browsers in a Secure Context (`https://…` or `localhost`) with `MediaRecorder` and `getUserMedia` show a microphone button next to the image attach button (hidden on plain HTTP or unsupported browsers). Audio is transcribed locally on your Mac via `ffmpeg` + `whisper.cpp` (`whisper-cli`) — audio never leaves your tailnet, temporary files (`0700`/`0600`) are deleted immediately on success or error, transcription text is never logged, and results are inserted at the cursor in the message box so you can review and edit before sending (never auto-sent).
+On `/manager`, browsers in a Secure Context (`https://…` or `localhost`) with `MediaRecorder` and `getUserMedia` show a microphone button next to the image attach button (hidden on plain HTTP or unsupported browsers). Audio is transcribed locally on your Mac via `ffmpeg` plus either **Parakeet Ultra** (auto-detected from OpenBot's local `sherpa-onnx.node` runtime and `parakeet-ultra-int8` model, kept warm in a persistent Node worker with idle shutdown and automatic PL+EN recognition without language switching) or `whisper.cpp` (`whisper-cli`, automatic fallback when OpenBot/Parakeet is not installed) — audio never leaves your tailnet, temporary files (`0700`/`0600`) are deleted immediately on success or error, transcription text is never logged, and results are inserted at the cursor in the message box so you can review and edit before sending (never auto-sent).
 
-- **Endpoint & limits:** `POST /v1/manager/transcribe` (guarded by `ManagerSendGuard` + `X-Dev-Page: 1`, `multipart/form-data` with field `audio` up to 25 MB and optional `lang`, default `pl`). Recordings cap at 5 minutes (`ffmpeg -t 300` + live UI timer) and run one at a time (concurrent requests receive `429`).
+- **Endpoint & limits:** `POST /v1/manager/transcribe` (guarded by `ManagerSendGuard` + `X-Dev-Page: 1`, `multipart/form-data` with field `audio` up to 25 MB and optional `lang`, default `pl` for `whisper-cli`; Parakeet Ultra detects PL+EN automatically). Recordings cap at 5 minutes (`ffmpeg -t 300` + live UI timer) and run one at a time (concurrent requests receive `429`).
 - **Tailscale HTTPS proxy support:** `dev serve` accepts `*.ts.net` `Host` headers and `https://<Host>` `Origin` headers only when arriving over loopback (`127.0.0.1` / `::1`) with `X-Forwarded-Proto: https` (preventing DNS rebinding and external header spoofing), and marks pairing cookies `Secure` on HTTPS requests.
-- **Configuration overrides:** `DEV_WHISPER_MODEL` (default `~/.local/share/whisper/ggml-large-v3-turbo.bin`), `DEV_WHISPER_BIN` (default `whisper-cli`), and `DEV_FFMPEG_BIN` (default `ffmpeg`).
+- **Configuration overrides:** `DEV_TRANSCRIBE_ENGINE` (`auto` default | `parakeet` | `whisper`), `DEV_FFMPEG_BIN` (default `ffmpeg`), `DEV_NODE_BIN` (default `node`), `DEV_PARAKEET_ADDON` (default `/Applications/OpenBot.app/Contents/Resources/voice/runtime/sherpa-onnx.node`), `DEV_PARAKEET_MODEL_DIR` (default `~/Library/Application Support/OpenBot/runtimes/parakeet-ultra-int8`), `DEV_WHISPER_MODEL` (default `~/.local/share/whisper/ggml-large-v3-turbo.bin`), and `DEV_WHISPER_BIN` (default `whisper-cli`).
 
 One-time Mac + iPhone setup:
 
 ```bash
-# 1. Install whisper.cpp and ffmpeg (if not already installed) and download a Whisper model
+# 1a. Recommended if OpenBot is installed with Parakeet Ultra: only ffmpeg + node are needed (auto-detected)
+brew install ffmpeg
+
+# 1b. Or fallback to whisper.cpp (if OpenBot's Parakeet Ultra model is not installed)
 brew install whisper-cpp ffmpeg
 mkdir -p ~/.local/share/whisper
 curl -L -o ~/.local/share/whisper/ggml-large-v3-turbo.bin \
@@ -477,6 +480,11 @@ dev serve pair --scope all
 - The page shows its step, then how it ended, for a day or until you close it: cleared, with the handoff and proof paths; or the reason, with what is left to do. A clear you run in a shell shows too, once its save began (`$XDG_STATE_HOME/dev/handoff/manager/status.json`; the output of one the page started is in `clear.log` there).
 - While it runs you can't write to the manager from the page, change its list or answer dev's offer (the clear's end settles it), nor, until the new conversation started, answer another ask or change a closed boss's item: it would stop the clear, or the handoff or proof would miss it.
 - `GET /v1/manager/clear` is the reasons and the context share, `POST /v1/manager/clear` starts it; its status is `clear` in `/v1/manager/state`.
+
+### Running bosses & readable permission prompts on `/manager`
+
+- **Running bosses side menu (`#657`):** `/v1/manager/state` includes a read-only `bosses` array (sorted alphabetically by name, states derived from `dev agent list` / `sidebar.WorkingLabel` so a resting boss with working workers shows `working · N workers`, never `idle`). Boss state changes invalidate `stream_version` and redraw only the sidebar list without reloading the chat.
+- **Full permission prompts (`#656` step 2a):** while tmux's `@agent_question` keeps its compact 300-character preview, `dev question` writes the full untruncated command (preserving spaces, quotes, and newlines) plus `command_sha256` and Claude auto-mode 2-minute countdown timestamps (`opened_at`/`expires_at`) to a `0600` file under `$XDG_STATE_HOME/dev/question-details/` that is deleted as soon as the dialog closes. `/manager` renders the full home-scrubbed command with wrap/expand/copy controls and a live remaining-time badge.
 
 ### Test mode (web checks without pairing)
 

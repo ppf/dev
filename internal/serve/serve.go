@@ -49,6 +49,8 @@ type Config struct {
 	// Overrule answers the user's ask id, decided for them in the last day, with option, one of those it was picked
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error
+	// Schedule updates priority, start_at and due on open item id while it still reads text.
+	Schedule func(boss string, id int, text, priority string, startAt, due int64) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
 	HasManagerScope       func(*http.Request) bool
 	ManagerAnswer         func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
@@ -140,8 +142,9 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/doing", cfg.Guard(fromPage(http.HandlerFunc(cfg.doing))))
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
+	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -259,12 +262,14 @@ func SameOrigin(next http.Handler) http.Handler {
 	})
 }
 
-// counts are the open items, test items left out: by the old status words, needing the user, the user's.
+// counts are the open items, test items left out: by the old status words, needing the user, the user's, overdue and scheduled.
 type counts struct {
-	Decide   int `json:"decide"`
-	Yours    int `json:"yours"`
-	NeedsYou int `json:"needs_you"`
-	Mine     int `json:"mine"`
+	Decide    int `json:"decide"`
+	Yours     int `json:"yours"`
+	NeedsYou  int `json:"needs_you"`
+	Mine      int `json:"mine"`
+	Overdue   int `json:"overdue,omitempty"`
+	Scheduled int `json:"scheduled,omitempty"`
 }
 
 // board is everything but generated, which the ETag leaves out so an unchanged board answers 304.
@@ -355,6 +360,8 @@ func (cfg Config) read() (board, string, error) {
 			Quiet    bool          `json:"quiet"`
 			Done     bool          `json:"done"`
 			NeedsYou bool          `json:"needs_you"`
+			Overdue  bool          `json:"overdue"`
+			StartAt  int64         `json:"start_at"`
 			Assignee todo.Assignee `json:"assignee"`
 		} `json:"items"`
 	}
@@ -371,6 +378,10 @@ func (cfg Config) read() (board, string, error) {
 	}
 	b := board{Version: cfg.Version, TestMode: cfg.TestMode, Statuses: todo.Statuses, Lists: lists, ManagerRuns: cfg.ManagerRuns != nil && cfg.ManagerRuns(),
 		ProjectColours: map[string]sidebar.ProjectColour{}, ProjectGroups: map[string]string{}, GroupsError: groupsErr}
+	nowUnix := time.Now().Unix()
+	if cfg.Now != nil {
+		nowUnix = cfg.Now().Unix()
+	}
 	for _, l := range statuses {
 		p := sidebar.BoardProject(l.Boss)
 		g := groups[p]
@@ -387,6 +398,11 @@ func (cfg Config) read() (board, string, error) {
 			}
 			if it.Assignee.Kind == sidebar.AssigneeYou {
 				b.Counts.Mine++
+			}
+			if it.StartAt != 0 && it.StartAt > nowUnix {
+				b.Counts.Scheduled++
+			} else if it.Overdue {
+				b.Counts.Overdue++
 			}
 			switch it.Status {
 			case todo.StatusDecide:

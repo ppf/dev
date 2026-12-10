@@ -109,7 +109,7 @@ func TestBoardGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Decided for the user: its why leaves the Mac scrubbed too
-	if _, err := s.Decide(todo.Item{Text: "Re-run CI?", Options: []string{"Re-run (Recommended)", "Look first"}}, "flaky, see "+home+"/ci.log", now); err != nil {
+	if _, err := s.Decide(todo.Item{Text: "Re-run CI?", Options: []string{"Re-run (Recommended)", "Look first"}, Type: "local_check"}, todo.DecisionReason{Knew: "ci timed out", Why: "flaky, see " + home + "/ci.log", Basis: "agreed retry", Unless: "second fail"}, now); err != nil {
 		t.Fatal(err)
 	}
 	b, err := todo.ForPane(c, tmux.SessionTarget("boss-b"))

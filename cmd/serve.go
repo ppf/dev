@@ -411,6 +411,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		Doing:                 pageDoing(stderr),
 		Reopen:                pageReopen(stderr),
 		Overrule:              pageOverrule(stderr),
+		Schedule:              pageSchedule(stderr),
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
 		ManagerStateWithLimit: stateWithLimitFn,
 		ManagerFeed:           managerFeedFn(tmux.New()),
@@ -534,22 +535,34 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 
 func managerDialogs(c *tmux.Client) func() ([]serve.LiveDialog, error) {
 	return func() ([]serve.LiveDialog, error) {
+		detailDir, _ := agent.QuestionDetailDir()
 		type paneRow struct {
 			Session  string `tmux:"session_name"`
 			Pane     string `tmux:"pane_id"`
 			Project  string `tmux:"@project"`
 			Question string `tmux:"@agent_question"`
+			Socket   string `tmux:"socket_path"`
+			Mode     string `tmux:"@agent_mode"`
+			Command  string `tmux:"pane_current_command"`
 		}
 		rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
 		if err != nil {
 			if tmux.IsNoServer(err) {
+				if sock := agent.TmuxSocketFromEnv(); detailDir != "" && sock != "" {
+					_ = agent.PruneQuestionDetails(detailDir, sock, nil)
+				}
 				return nil, nil
 			}
 			return nil, err
 		}
 		scrub := homeScrubber()
 		var out []serve.LiveDialog
+		active := map[string]string{}
+		socket := ""
 		for _, r := range rows {
+			if socket == "" && r.Socket != "" {
+				socket = r.Socket
+			}
 			if r.Question == "" {
 				continue
 			}
@@ -565,9 +578,35 @@ func managerDialogs(c *tmux.Client) func() ([]serve.LiveDialog, error) {
 			if !dok {
 				continue
 			}
-			var cmd, file, urlStr string
+			var cmd, cmdSHA, file, urlStr string
+			var openedAt, expiresAt int64
+			truncated := q.Truncated
 			if q.Shows(capture) {
-				cmd, file, urlStr = scrub(q.Command), scrub(q.File), scrub(q.URL)
+				active[r.Pane] = q.Nonce
+				sock := cmp.Or(r.Socket, socket)
+				if detail, hasDetail := agent.ReadQuestionDetail(detailDir, sock, r.Pane); hasDetail && detail.Nonce == q.Nonce && detail.Tool == q.Tool {
+					cmd, file, urlStr = scrub(detail.Command), scrub(detail.File), scrub(detail.URL)
+					cmdSHA = detail.CommandSHA256
+					openedAt = detail.OpenedAt
+					expiresAt = detail.ExpiresAt
+					if expiresAt == 0 && openedAt > 0 && detail.Event == "PermissionRequest" && strings.EqualFold(strings.TrimSpace(r.Mode), "auto") {
+						expiresAt = openedAt + int64(agent.ClaudeAutoModeTimeout.Seconds())
+					}
+					truncated = false
+				} else {
+					cmd, file, urlStr = scrub(q.Command), scrub(q.File), scrub(q.URL)
+					if q.Command != "" && !q.Truncated {
+						sum := sha256.Sum256([]byte(q.Command))
+						cmdSHA = hex.EncodeToString(sum[:])
+					}
+				}
+			}
+			agentLabel := "Claude Code"
+			switch {
+			case agent.AgyCommand(r.Command):
+				agentLabel = "Antigravity"
+			case agent.CodexCommand(r.Command):
+				agentLabel = "Codex"
 			}
 			keySum := sha256.Sum256([]byte(dv.Key))
 			var opts []serve.LiveDialogOption
@@ -583,15 +622,19 @@ func managerDialogs(c *tmux.Client) func() ([]serve.LiveDialog, error) {
 			out = append(out, serve.LiveDialog{
 				Session:         r.Session,
 				Project:         r.Project,
+				Agent:           agentLabel,
 				Tool:            q.Tool,
 				Nonce:           q.Nonce,
 				Key:             hex.EncodeToString(keySum[:8]),
 				Title:           scrub(dv.Title),
 				What:            scrub(dv.What),
 				Command:         cmd,
+				CommandSHA256:   cmdSHA,
 				File:            file,
 				URL:             urlStr,
-				Truncated:       q.Truncated,
+				Truncated:       truncated,
+				OpenedAt:        openedAt,
+				ExpiresAt:       expiresAt,
 				Options:         opts,
 				Multi:           dv.Multi,
 				Tabs:            dv.Tabs,
@@ -599,6 +642,9 @@ func managerDialogs(c *tmux.Client) func() ([]serve.LiveDialog, error) {
 				ReadOnly:        true,
 				GotoCmd:         "dev goto " + r.Session,
 			})
+		}
+		if detailDir != "" && socket != "" {
+			_ = agent.PruneQuestionDetails(detailDir, socket, active)
 		}
 		return out, nil
 	}
@@ -675,16 +721,9 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		if derr == nil {
 			st.UrgentDialogs = len(dlgs)
 		}
-		type sessRow struct {
-			Name string `tmux:"session_name"`
-			Herd string `tmux:"@dev_herd"`
-		}
-		if rows, err := tmux.Query[sessRow](c, "list-sessions"); err == nil {
-			for _, r := range rows {
-				if r.Herd != "" && r.Name != sidebar.Manager {
-					st.ActiveBosses++
-				}
-			}
+		if bosses, err := runningBosses(c); err == nil {
+			st.Bosses = bosses
+			st.ActiveBosses = len(bosses)
 		}
 		var err error
 		if st.Clear, err = clearStatus(time.Now()); err != nil {
@@ -730,11 +769,75 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		}
 		st.Queue, st.QueueWaitReason = managerQueueState(c, drainer)
 		sessions := managerSessions(c)
-		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Context, st.Clear)
+		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear)
 		ver := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
 		st.StreamVersion = serve.StreamVersionWithQueue(ver, st.Queue, st.QueueWaitReason)
 		return st, nil
 	}
+}
+
+// runningBosses returns all live dev boss sessions (excluding the manager itself), sorted alphabetically by name,
+// using control.ListFast and sidebar.WorkingLabel as the single source of truth for boss states (#657).
+func runningBosses(c *tmux.Client) ([]serve.RunningBoss, error) {
+	agents, err := control.ListFast(c)
+	if err != nil {
+		if tmux.IsNoServer(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return runningBossesFromAgents(agents), nil
+}
+
+func runningBossesFromAgents(agents []control.Agent) []serve.RunningBoss {
+	var bosses []serve.RunningBoss
+	for _, a := range agents {
+		if !a.Boss || a.Session == sidebar.Manager {
+			continue
+		}
+		bosses = append(bosses, runningBossFromAgent(a))
+	}
+	slices.SortFunc(bosses, func(a, b serve.RunningBoss) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	return bosses
+}
+
+func runningBossFromAgent(a control.Agent) serve.RunningBoss {
+	b := serve.RunningBoss{Name: a.Session}
+	switch {
+	case a.State == "error" || (a.State != agent.Working && sidebar.NoteKind(a.Note) == sidebar.NoteFailed):
+		b.State = "error"
+		b.Label = "error"
+	case strings.TrimSpace(a.ResumeAt) != "" || a.State == "rate_limited":
+		b.State = "limit"
+		b.Label = formatLimitLabel(a.ResumeAt)
+	case a.Deciding:
+		b.State = "waiting"
+		b.Label = "waiting · prompt"
+	case a.State == agent.Working:
+		b.State = "working"
+		b.Label = "working"
+	case a.WorkersWorking > 0:
+		b.State = "working"
+		b.Label = sidebar.WorkingLabel(a.WorkersWorking)
+		b.WorkersWorking = a.WorkersWorking
+	case (a.Wait != nil && a.Wait.Held()) || a.State == agent.Waiting:
+		b.State = "waiting"
+		b.Label = "waiting"
+	default:
+		b.State = "idle"
+		b.Label = "idle"
+	}
+	return b
+}
+
+func formatLimitLabel(resumeAt string) string {
+	s := strings.TrimSpace(resumeAt)
+	if ts, err := strconv.ParseInt(s, 10, 64); err == nil && ts > 0 {
+		return "limit · reset " + time.Unix(ts, 0).Format("15:04")
+	}
+	return "limit"
 }
 
 // activeManagerModel resolves the active model for the manager pane, preferring live runtime state
@@ -962,6 +1065,9 @@ func startScreenshotCleanup(ctx context.Context, interval time.Duration, now fun
 // the file changed since checked): it serves again and watches again. An exec that fails serves again and watches no
 // more. The socket stays bound throughout: only the exec closes it.
 func serveReloading(parent context.Context, ln net.Listener, cfg serve.Config, o selfreload.Options, args func() ([]string, error), out, stderr io.Writer) error {
+	if cfg.ManagerTranscribe != nil {
+		defer cfg.ManagerTranscribe.Close()
+	}
 	var actions atomic.Int64
 	lastHeld := ""
 	hold := func(version, why string) bool {
@@ -1018,6 +1124,9 @@ func serveReloading(parent context.Context, ln net.Listener, cfg serve.Config, o
 			hold(r.Version, "a phone action is still running")
 		default:
 			stop() // a signal from here on ends the process: the exec can't be called off
+			if cfg.ManagerTranscribe != nil {
+				cfg.ManagerTranscribe.Close()
+			}
 			fmt.Fprintf(out, "↻ dev serve: reloading into %s\n", r.Version)
 			if err := os.Setenv(envServeReexec, fmt.Sprintf("%d %d", os.Getpid(), caffeinate.Load())); err != nil {
 				return err

@@ -522,7 +522,7 @@ func TestOpenBotListWritesWhenMessageReservationsAreUnreadable(t *testing.T) {
 	m, list, _, now := botMessageFixture(t)
 	decide := func(text string) int {
 		t.Helper()
-		id, err := list.Decide(todo.Item{Text: text, Options: []string{"Yes (Recommended)", "No"}}, "Agreed", now)
+		id, err := list.Decide(todo.Item{Text: text, Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, todo.DecisionReason{Knew: "facts", Why: "Agreed", Basis: "plan", Unless: "changed"}, now)
 		mustBotTest(t, err)
 		return id
 	}

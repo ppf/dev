@@ -160,7 +160,11 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	fmt.Fprintf(out, "bosses: %s, %s\n", sidebar.Manager, testBossSession)
 
 	var actions atomic.Int64
-	_, _, err = listenAndServe(ctx, stop, ln, serveTestConfig(tm, stderr), &actions, nil, nil)
+	cfg := serveTestConfig(tm, stderr)
+	if cfg.ManagerTranscribe != nil {
+		defer cfg.ManagerTranscribe.Close()
+	}
+	_, _, err = listenAndServe(ctx, stop, ln, cfg, &actions, nil, nil)
 	return err
 }
 
@@ -505,6 +509,9 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		},
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return pageOverruleWith(c, stderr, boss, id, text, option, reason, device)
+		},
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
+			return pageScheduleWith(c, stderr, boss, id, text, priority, startAt, due)
 		},
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
 		ManagerStateWithLimit: stateWithLimitFn,

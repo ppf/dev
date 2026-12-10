@@ -38,32 +38,32 @@ func TestTally(t *testing.T) {
 
 	_, err = s.Answer(ask("Answered?", "", now), "Answered?", "1", 0, now)
 	must(err)
-	_, err = s.Decide(Item{Text: "Boss settled?", Options: tallyOptions}, "easy", now)
+	_, err = s.Decide(Item{Text: "Boss settled?", Options: tallyOptions, Type: "work_order"}, testReason("easy"), now)
 	must(err)
-	_, err = s.Settle(ask("Marked?", "known", now), "Marked?", "1", "", noHandOn, now)
+	_, err = s.Settle(ask("Marked?", "known", now), "Marked?", "1", testReason("known"), noHandOn, now)
 	must(err)
-	_, err = s.Settle(ask("Unmarked?", "", now), "Unmarked?", "1", "cheap", noHandOn, now)
+	_, err = s.Settle(ask("Unmarked?", "", now), "Unmarked?", "1", testReason("cheap"), noHandOn, now)
 	must(err)
 
 	// Overruled, one of each kind
-	id, err := s.Decide(Item{Text: "Boss overruled?", Options: tallyOptions}, "easy", now)
+	id, err := s.Decide(Item{Text: "Boss overruled?", Options: tallyOptions, Type: "work_order"}, testReason("easy"), now)
 	must(err)
 	_, _, err = s.Overrule(id, "Boss overruled?", "2", "", now)
 	must(err)
 	id = ask("Marked overruled?", "known", now)
-	_, err = s.Settle(id, "Marked overruled?", "1", "", noHandOn, now)
+	_, err = s.Settle(id, "Marked overruled?", "1", testReason("known"), noHandOn, now)
 	must(err)
 	_, _, err = s.Overrule(id, "Marked overruled?", "2", "", now)
 	must(err)
 	id = ask("Unmarked overruled?", "", now)
-	_, err = s.Settle(id, "Unmarked overruled?", "1", "cheap", noHandOn, now)
+	_, err = s.Settle(id, "Unmarked overruled?", "1", testReason("cheap"), noHandOn, now)
 	must(err)
 	_, _, err = s.Overrule(id, "Unmarked overruled?", "2", "", now)
 	must(err)
 
 	// Nothing: a refusal, a test item, a trial store
-	if _, err := s.Settle(ask("Refused?", "", now), "Refused?", "1", "", noHandOn, now); err == nil {
-		t.Fatal("unmarked settle without a why passed")
+	if _, err := s.Settle(ask("Refused?", "", now), "Refused?", "1", DecisionReason{}, noHandOn, now); err == nil {
+		t.Fatal("settle without reason passed")
 	}
 	quiet, err := s.Add(Item{Text: "Test?", Options: tallyOptions, Quiet: true}, now)
 	must(err)

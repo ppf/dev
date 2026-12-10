@@ -24,7 +24,10 @@ func TestTodoAnswerRecommendedRefused(t *testing.T) {
 		{[]string{"boss-dev", "1", "Merge", "--recommended", "--via", "manager"}, "needs --question"},
 		{[]string{"boss-dev", "1", "1", "--recommended", "--question", "Q?", "--via", "manager"}, "by its label, not its number"},
 		{[]string{"manager", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager"}, "never the manager's own"},
-		{[]string{"boss-dev", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager"}, "only in the manager's coordinator pane"},
+		{[]string{"boss-dev", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager"}, "missing --knew, --why, --basis, --unless"},
+		{[]string{"boss-dev", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager", "--knew", "facts", "--why", "cheap", "--basis", "plan", "--unless", "changed"}, "only in the manager's coordinator pane"},
+		{[]string{"boss-dev", "1", "Merge", "--recommended", "--question", "Q?", "--via", "manager", "--knew", "facts", "--why", "cheap", "--basis", "rule:3", "--unless", "changed"}, `refused without an active approved --rule`},
+		{[]string{"boss-dev", "1", "Merge", "--knew", "facts", "--question", "Q?", "--via", "manager"}, "go with --recommended --via manager"},
 		{[]string{"boss-dev", "1", "Merge", "--rule", "3", "--question", "Q?", "--via", "manager"}, "--rule goes with --recommended --via manager"},
 		{[]string{"boss-dev", "1", "Merge", "--recommended", "--rule", "0", "--question", "Q?", "--via", "manager"}, "rule number must be 1 or more"},
 		{[]string{"boss-dev", "1"}, "no answer: give an option"},
@@ -50,7 +53,8 @@ func TestTodoAskObvious(t *testing.T) {
 		{[]string{"--obvious", "flake", "--option", "A (Recommended)", "--option", "B (Recommended)"}, "it has 2"},
 		{[]string{"--obvious", " ", "--option", "A (Recommended)"}, "--obvious needs why the ask is obvious"},
 		{[]string{"--obvious", "-", "--option", "A (Recommended)"}, "only with --replaces"},
-		{[]string{"--decided", "", "--option", "A (Recommended)"}, "--decided needs why the decision is easy"},
+		{[]string{"--decided", "", "--option", "A (Recommended)"}, "missing --knew, --decided, --basis, --unless, --type"},
+		{[]string{"--knew", "facts", "--option", "A (Recommended)"}, "go with --decided"},
 		{[]string{"--obvious", "flake", "--decided", "flake", "--option", "A (Recommended)"}, "give one"},
 		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--for", "1"}, "no item waits on its answer: run it again without --for"},
 		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--replaces", "4"}, "run this without --replaces, with the question and options, then tick that one (dev todo done 4)"},
@@ -83,15 +87,15 @@ func TestTodoAskObvious(t *testing.T) {
 	if got := run(t, "", "todo"); !strings.Contains(got, "\tobvious: known flake") {
 		t.Errorf("dev todo = %q, want the mark", got)
 	}
-	if got := run(t, "", "todo", "ask", "Parser first?", "--option", "Parser first (Recommended)", "--option", "Export first", "--type", "work_order", "--decided", "the export needs it"); got != "decided 4 · to do 1\n" {
+	if got := run(t, "", "todo", "ask", "Parser first?", "--option", "Parser first (Recommended)", "--option", "Export first", "--type", "work_order", "--knew", "export depends on parser", "--decided", "the export needs it", "--basis", "agreed plan", "--unless", "export dropped"); got != "decided 4 · to do 1\n" {
 		t.Errorf("ask --decided = %q", got)
 	}
 	// --decided without --type is refused, and communication/preferences types are refused on --decided and --obvious.
-	if _, _, err := execute(t, "", "todo", "ask", "Missing type?", "--option", "A (Recommended)", "--option", "B", "--decided", "easy"); err == nil || !strings.Contains(err.Error(), "--decided needs --type") {
-		t.Errorf("ask --decided without --type = %v, want --decided needs --type", err)
+	if _, _, err := execute(t, "", "todo", "ask", "Missing type?", "--option", "A (Recommended)", "--option", "B", "--knew", "facts", "--decided", "easy", "--basis", "plan", "--unless", "changed"); err == nil || !strings.Contains(err.Error(), "missing --type") {
+		t.Errorf("ask --decided without --type = %v, want missing --type", err)
 	}
 	for _, restricted := range []string{"draft", "people", "taste"} {
-		if _, _, err := execute(t, "", "todo", "ask", "Restricted?", "--option", "A (Recommended)", "--option", "B", "--type", restricted, "--decided", "easy"); err == nil || !strings.Contains(err.Error(), "--decided cannot be used") {
+		if _, _, err := execute(t, "", "todo", "ask", "Restricted?", "--option", "A (Recommended)", "--option", "B", "--type", restricted, "--knew", "facts", "--decided", "easy", "--basis", "plan", "--unless", "changed"); err == nil || !strings.Contains(err.Error(), "--decided cannot be used") {
 			t.Errorf("ask --decided --type %s = %v, want refusal", restricted, err)
 		}
 		if _, _, err := execute(t, "", "todo", "ask", "Restricted?", "--option", "A (Recommended)", "--option", "B", "--type", restricted, "--obvious", "easy"); err == nil || !strings.Contains(err.Error(), "--obvious cannot be used") {
@@ -148,7 +152,7 @@ func TestTodoDraftUncheckedByManagerIndicator(t *testing.T) {
 func TestTodoSimilarAfterDeciding(t *testing.T) {
 	todoEnv(t)
 	run(t, "", "todo", "ask", "Merge PR #377 into main now?", "--option", "Yes", "--details", "x")
-	_, stderr, err := execute(t, "", "todo", "ask", "Merge PR #377 into main today?", "--option", "Yes (Recommended)", "--option", "No", "--type", "work_order", "--decided", "Checks passed")
+	_, stderr, err := execute(t, "", "todo", "ask", "Merge PR #377 into main today?", "--option", "Yes (Recommended)", "--option", "No", "--type", "work_order", "--knew", "CI green", "--decided", "Checks passed", "--basis", "agreed merge plan", "--unless", "review open")
 	if err != nil || !strings.Contains(stderr, "looks like open ask #1") || !strings.Contains(stderr, "dev todo done 1") {
 		t.Fatalf("decided warning: %q, %v", stderr, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -176,4 +177,51 @@ func compareUrgency(a, b Shown) int {
 		}
 	}
 	return 0
+}
+
+// Deadline is the item's earliest deadline between Due and Until (0 for none).
+func (it Shown) Deadline() int64 { return it.deadline() }
+
+// CompareUrgency orders active items by urgency:
+// overdue (earliest deadline first) -> priority (high -> normal -> low) -> nearest upcoming deadline -> 0.
+func CompareUrgency(a, b Shown) int { return compareUrgency(a, b) }
+
+// SetSchedule updates priority, start_at and due on open item id while its text still matches text.
+// Empty priority leaves priority unchanged; "normal" resets it to default.
+// startAt or due == 0 leaves the field unchanged; ClearDate clears it; positive unix seconds sets it.
+func (s Store) SetSchedule(id int, text, priority string, startAt, due int64, now time.Time) error {
+	return s.update(now, refusing(func(f *file) error {
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
+		switch {
+		case i < 0:
+			return fmt.Errorf("no open item %d", id)
+		case f.Items[i].Text != text:
+			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, f.Items[i].Text, text)
+		}
+		it := f.Items[i]
+		if priority != "" {
+			p, err := ParsePriority(priority)
+			if err != nil {
+				return err
+			}
+			it.Priority = p
+		}
+		switch {
+		case startAt == ClearDate:
+			it.StartAt = 0
+		case startAt != 0:
+			it.StartAt = startAt
+		}
+		switch {
+		case due == ClearDate:
+			it.Due = 0
+		case due != 0:
+			it.Due = due
+		}
+		if err := it.normalizeSchedule(); err != nil {
+			return err
+		}
+		f.Items[i] = it
+		return nil
+	}))
 }

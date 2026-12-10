@@ -320,7 +320,7 @@ func TestOpenBotDoesNotSeedDecisionsAgain(t *testing.T) {
 	s, enable := botProjectFixture(t, "trial")
 	enable(true)
 	now := time.Now()
-	if _, err := s.Decide(Item{Text: "Once?", Options: []string{"Yes (Recommended)", "No"}}, "Agreed", now); err != nil {
+	if _, err := s.Decide(Item{Text: "Once?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("Agreed"), now); err != nil {
 		t.Fatal(err)
 	}
 	readBotRows(t, s, now, "settle")
@@ -435,7 +435,9 @@ func TestOpenBotWriteFirstReenrolmentAndClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.Text = "Historical?"
-	if _, err := s.Decide(q, "Agreed", now); err != nil {
+	qDec := q
+	qDec.Type = "work_order"
+	if _, err := s.Decide(qDec, testReason("Agreed"), now); err != nil {
 		t.Fatal(err)
 	}
 	enable(true)
@@ -577,7 +579,9 @@ func TestOpenBotReenrolsOnlyOpenAsksAfterOffChanges(t *testing.T) {
 	if _, err := s.AnswerPick(answer, "Answer?", "Yes", "", ViaPage, 0, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Decide(ask("Decide?"), "Resolved while off", now); err != nil {
+	decItem := ask("Decide?")
+	decItem.Type = "work_order"
+	if _, err := s.Decide(decItem, testReason("Resolved while off"), now); err != nil {
 		t.Fatal(err)
 	}
 	add("New?")
@@ -654,7 +658,7 @@ func TestOpenBotRebasesPendingOverruleAfterLegacyOverwrite(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	id, err := s.Decide(Item{Text: "While offline?", Options: []string{"Yes (Recommended)", "No"}}, "Agreed", now)
+	id, err := s.Decide(Item{Text: "While offline?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("Agreed"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,7 +706,9 @@ func TestOpenBotLiveSettleOccursAfterItsAsk(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled := start.Add(600 * time.Millisecond)
-	if _, err := s.Decide(q, "Agreed", settled); err != nil {
+	qDec := q
+	qDec.Type = "work_order"
+	if _, err := s.Decide(qDec, testReason("Agreed"), settled); err != nil {
 		t.Fatal(err)
 	}
 	rows := readBotRows(t, s, settled, "ask", "settle")
@@ -720,18 +726,18 @@ func TestRecordBotOffNeverBlocksOnFaults(t *testing.T) {
 		if _, err := noPane.Add(Item{Text: "No pane?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
 			t.Fatalf("bot off refused untyped ask without pane: %v", err)
 		}
-		if _, err := noPane.Decide(Item{Text: "No pane decide?", Options: []string{"Yes (Recommended)", "No"}}, "ok", now); err != nil {
-			t.Fatalf("bot off refused untyped decide without pane: %v", err)
+		if _, err := noPane.Decide(Item{Text: "No pane decide?", Options: []string{"Yes (Recommended)", "No"}}, testReason("ok"), now); err == nil || !strings.Contains(err.Error(), "missing --type") {
+			t.Fatalf("untyped decide without pane: want missing --type, got %v", err)
 		}
 		// Typed asks keep explicit type-ownership refusal when caller cannot be verified as the list's own boss.
 		typed := Item{Text: "Typed no pane?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}
 		if _, err := noPane.Add(typed, now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "only the list's own boss") {
 			t.Fatalf("typed ask without pane: want Refused type ownership, got %v", err)
 		}
-		if _, err := noPane.Decide(typed, "ok", now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "only the list's own boss") {
+		if _, err := noPane.Decide(typed, testReason("ok"), now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "only the list's own boss") {
 			t.Fatalf("typed decide without pane: want Refused type ownership, got %v", err)
 		}
-		rows := readOffRows(t, s, now, "ask", "settle")
+		rows := readOffRows(t, s, now, "ask")
 		if rows[0].Actor != "unknown" {
 			t.Fatalf("actor = %q, want unknown", rows[0].Actor)
 		}
@@ -810,7 +816,7 @@ func TestRecordBotOffNeverBlocksOnFaults(t *testing.T) {
 		if err := os.WriteFile(msgPath, []byte("{broken json"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Decide(Item{Text: "Proceed?", Options: []string{"Yes (Recommended)", "No"}}, "agreed", now); err != nil {
+		if _, err := s.Decide(Item{Text: "Proceed?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("agreed"), now); err != nil {
 			t.Fatalf("corrupt message outbox blocked bot-off Decide: %v", err)
 		}
 		readOffRows(t, s, now, "settle")
@@ -862,7 +868,7 @@ func TestRecordCatchUpBesideLegacyWriter(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
 	// 1. New dev records a boss decision and a user answer.
-	decID, err := s.Decide(Item{Text: "First decision?", Options: []string{"Yes (Recommended)", "No"}}, "agreed", now)
+	decID, err := s.Decide(Item{Text: "First decision?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("agreed"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -965,7 +971,7 @@ func TestRecordTakeOverBotOff(t *testing.T) {
 			if _, err := old.Add(Item{Text: "Still open?", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := old.Decide(Item{Text: "Earlier decision?", Options: []string{"Yes (Recommended)", "No"}}, "done", now.Add(time.Second)); err != nil {
+			if _, err := old.Decide(Item{Text: "Earlier decision?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("done"), now.Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
 			if tc.inDone {
@@ -1017,7 +1023,7 @@ func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 	enable(false)
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
-	id, err := s.Decide(Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}}, "ready", now)
+	id, err := s.Decide(Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("ready"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1072,11 +1078,12 @@ func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 		t1 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 		t2 := t1.Add(time.Second)
 		q := Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}}
-		id1, err := s.Decide(q, "first", t1)
+		q.Type = "work_order"
+		id1, err := s.Decide(q, testReason("first"), t1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		id2, err := s.Decide(q, "second", t2)
+		id2, err := s.Decide(q, testReason("second"), t2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1157,11 +1164,12 @@ func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 				enable(false)
 				t1 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 				q := Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}}
-				id1, err := s.Decide(q, "first", t1)
+				q.Type = "work_order"
+				id1, err := s.Decide(q, testReason("first"), t1)
 				if err != nil {
 					t.Fatal(err)
 				}
-				id2, err := s.Decide(q, "second", t1)
+				id2, err := s.Decide(q, testReason("second"), t1)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1228,10 +1236,11 @@ func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 		t1 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 		t2 := t1.Add(time.Second)
 		q := Item{Text: "Repeat check?", Options: []string{"Run (Recommended)", "Skip"}}
-		if _, err := s.Decide(q, "first", t1); err != nil {
+		q.Type = "work_order"
+		if _, err := s.Decide(q, testReason("first"), t1); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Decide(q, "second", t2); err != nil {
+		if _, err := s.Decide(q, testReason("second"), t2); err != nil {
 			t.Fatal(err)
 		}
 		origRows := readOffRows(t, s, t2, "settle", "settle")
@@ -1294,7 +1303,7 @@ func TestRecordOutageOverruleAfterLegacyOverwriteDoesNotDuplicateSettle(t *testi
 	enable(false)
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 
-	id, err := s.Decide(Item{Text: "Ship it?", Options: []string{"Yes (Recommended)", "No"}}, "agreed", now)
+	id, err := s.Decide(Item{Text: "Ship it?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"}, testReason("agreed"), now)
 	if err != nil {
 		t.Fatal(err)
 	}

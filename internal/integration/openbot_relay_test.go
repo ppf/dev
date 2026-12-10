@@ -82,7 +82,7 @@ func TestOpenBotPrivateRelay(t *testing.T) {
 	}
 
 	one, two := ask(trial, "trial", "Run checks?"), ask(other, "other", "Run checks?")
-	call(manager, "1", "", "", 1, "todo", "answer", "boss-trial", "1", "Run", "--via", "manager", "--recommended", "--question", "Run checks?", "--why", "cheap")
+	call(manager, "1", "", "", 1, "todo", "answer", "boss-trial", "1", "Run", "--via", "manager", "--recommended", "--question", "Run checks?", "--knew", "facts", "--why", "cheap", "--basis", "plan", "--unless", "changed")
 	check(t, "a stale revision", call("", "", "1", "", 3, "bot", "relay", "trial", "--ask", one.AskKey, "--rev", "9", "--pick", "Run", "--quote", "Yes"),
 		"{\"error\":\"stale ask\",\"committed\":false}\n")
 	const queued = "{\"seq\":2,\"delivery\":\"queued\"}\n"

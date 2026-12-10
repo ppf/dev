@@ -26,10 +26,11 @@ const state = {
   seq: 0, // the latest board request: an older one's answer is dropped
   picks: {}, // item key → {option, text}: kept across polls
   more: false, // To do shown whole, past TODO_SHOWN
+  showFuture: true, // future --start cards visible under the Scheduled divider in To do
   lane: 'todo', // the phone's column in view
   allWho: false, // every assignee chip shown, past WHO_SHOWN
   scroll: {}, // column key → its cards' scroll, kept across redraws
-  filter: { project: '', who: [], needs: false, origin: '' }, // model.js matches
+  filter: { project: '', who: [], needs: false, origin: '', priority: '' }, // model.js matches
   note: '', errors: {}, // item key → the server's last refusal
   pending: {}, // item key → an answer or tick on its way
   moves: {}, // item key → {to, act, after} a card dropped on column to, shown there until the board read after its call (seq > after)
@@ -61,18 +62,55 @@ function el(tag, attrs, ...kids) {
 
 const pad = n => String(n).padStart(2, '0');
 const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const isMidnight = d => d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
+function formatDateInput(unix, isDue = false) {
+  if (!unix) return '';
+  const d = new Date(unix * 1000);
+  if (isDue && isMidnight(d)) d.setDate(d.getDate() - 1);
+  return ymd(d);
+}
+function formatStartLabel(unix) {
+  const d = new Date(unix * 1000);
+  return isMidnight(d) ? ymd(d) : ymd(d) + ' ' + hhmm(d);
+}
+function formatDueLabel(unix) {
+  const d = new Date(unix * 1000);
+  if (isMidnight(d)) {
+    d.setDate(d.getDate() - 1);
+    return ymd(d);
+  }
+  return ymd(d) + ' ' + hhmm(d);
+}
 function when(unix) {
   const d = new Date(unix * 1000), now = new Date();
   if (d.toDateString() === now.toDateString()) return 'today ' + hhmm(d);
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hhmm(d);
 }
 const DAY = 86400;
-// due is the chip for an item's --until time: red once overdue, amber within 12 h
-function due(unix, overdue) {
-  const left = unix - Date.now() / 1000;
-  if (overdue || left < 0) return el('span', { class: 'tag hot' }, '⏱ overdue' + (left < 0 ? ' ' + age(unix) : ''));
-  const d = new Date(unix * 1000), at = d.toDateString() === new Date().toDateString() ? hhmm(d) : when(unix);
-  return el('span', { class: 'tag' + (left < DAY / 2 ? ' wait' : '') }, '⏱ ' + at);
+const prioTag = it => it.priority === 'high' ? el('span', { class: 'tag prio-high' }, '↑ high')
+  : it.priority === 'low' ? el('span', { class: 'tag prio-low' }, '↓ low') : null;
+const startTag = it => isFutureStart(it) ? el('span', { class: 'tag start' }, '▸ od ' + formatStartLabel(it.start_at)) : null;
+// dueTag is the calmed chip for an item's --due or --until deadline: muted red once overdue, neutral gray when upcoming.
+function dueTag(it) {
+  const dl = deadlineOf(it);
+  if (!dl) return null;
+  const nowSec = Date.now() / 1000;
+  if (isOverdue(it)) {
+    return el('span', { class: 'tag overdue' }, '⏱ overdue' + (dl < nowSec ? ' ' + age(dl) : ''));
+  }
+  if (it.due) {
+    const d = new Date(it.due * 1000), mid = isMidnight(d);
+    if (mid) d.setDate(d.getDate() - 1);
+    const today = new Date(), tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    let label = ymd(d);
+    if (d.toDateString() === today.toDateString()) label = 'today' + (mid ? '' : ' ' + hhmm(d));
+    else if (d.toDateString() === tomorrow.toDateString()) label = 'tomorrow' + (mid ? '' : ' ' + hhmm(d));
+    else if (!mid) label += ' ' + hhmm(d);
+    return el('span', { class: 'tag due-neutral' }, '⏱ ' + label);
+  }
+  const d = new Date(it.until * 1000), at = d.toDateString() === new Date().toDateString() ? hhmm(d) : when(it.until);
+  return el('span', { class: 'tag due-neutral' }, '⏱ ' + at);
 }
 const statusClass = s => 's-' + s.replace(/\s+/g, '-');
 const hash = s => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
@@ -373,6 +411,12 @@ const offIt = (list, it) => itemCall('/v1/doing', list, it, { stop: true, seen: 
 const doneKey = (boss, id) => 'done:' + key(boss, id);
 const reopen = (list, it) => itemCall('/v1/reopen', list, it, {}, 'Reopened: ', doneKey(list.boss, it.id));
 const overrule = (list, it, option) => itemCall('/v1/overrule', list, it, { option }, 'Overruled: ', doneKey(list.boss, it.id));
+async function setSchedule(list, it, patch) {
+  const k = key(list.boss, it.id);
+  delete state.errors[k];
+  const res = await post('/v1/schedule', { boss: list.boss, id: it.id, text: it.text, ...patch }, k);
+  if (res) load();
+}
 // What each verdict act calls: the sheet's buttons' own; stop doing and reopen have no button yet
 const ACTS = { tick, start, doing: onIt, stop: offIt, reopen };
 
@@ -499,13 +543,14 @@ const movingBand = x => x.moving && el('div', { class: 'flag pend' }, MOVING[x.m
 
 function openCard(x) {
   const { list, it } = x, m = marks(x), h = itemHash(list.boss, it.id), k = key(list.boss, it.id), mine = whoOf(x) === ME;
-  const added = it.created || it.added, old = added && Date.now() / 1000 - added > DAY && mine;
-  const startBtn = startable(list, it, managerRuns()) && el('button', { class: 'btn-s', type: 'button', 'data-f': h + '/start', disabled: !state.reachable || state.pending[k] || !!x.moving,
+  const fut = isFutureStart(it), ov = isOverdue(it);
+  const added = it.created || it.added, old = added && Date.now() / 1000 - added > DAY && mine && !fut;
+  const startBtn = !fut && startable(list, it, managerRuns()) && el('button', { class: 'btn-s', type: 'button', 'data-f': h + '/start', disabled: !state.reachable || state.pending[k] || !!x.moving,
     onclick: e => { e.currentTarget.disabled = true; start(list, it); } }, 'Start');
   const [title, rest] = lead(it.text), line = m.line || (it.doing && mine ? 'on it' : ''), ask = waitsOn(list, it), prog = !ask && progressOf(it);
   // The flag says what a red band or chip would: needs you, and why
   const said = tone => m.red && tone === 'red';
-  return el('article', { class: 'card' + (mine ? ' mine' : '') + (m.red ? ' need' : '') + (it.updated_from ? ' updated' : '') + (x.moving ? ' moving' : '') },
+  return el('article', { class: 'card' + (mine ? ' mine' : '') + (m.red ? ' need' : '') + (ov ? ' overdue-card' : '') + (fut ? ' scheduled' : '') + (it.updated_from ? ' updated' : '') + (x.moving ? ' moving' : '') },
     movingBand(x), m.red && !x.moving && flag(it),
     el('div', { class: 'clab' }, where(list, x.group), el('span', { class: 'id' }, '#' + it.id),
       m.word && el('span', { class: 'st ' + statusClass(it.status || m.word) }, m.word),
@@ -522,16 +567,20 @@ function openCard(x) {
     ask && answerable(list, ask) && el('div', { class: 'quick' }, choices(ask).map((c, i) =>
       el('button', { type: 'button', class: c.rec ? 'rec' : '', 'data-f': h + '/' + ask.id + '/' + c.value, onclick: () => pick(list, ask, c.value, it.id) },
         el('span', { class: 'k' }, String(i + 1)), c.label, c.detail && el('small', null, c.detail)))),
-    m.parked && !ask && el('div', { class: 'now parked' }, el('b', null, 'Parked'), el('span', null, parkedLine(x))),
+    m.parked && !ask && !fut && el('div', { class: 'now parked' }, el('b', null, 'Parked'), el('span', null, parkedLine(x))),
     answerable(list, it) && el('div', { class: 'quick' }, choices(it).map((c, i) =>
       el('button', { type: 'button', class: c.rec ? 'rec' : '', 'data-f': h + '/' + c.value, onclick: () => pick(list, it, c.value) },
         el('span', { class: 'k' }, String(i + 1)), c.label, c.detail && el('small', null, c.detail)))),
     el('div', { class: 'foot' },
+      ov && dueTag(it),
+      prioTag(it),
+      !ov && dueTag(it),
+      startTag(it),
       m.band && !said(m.band[1]) && el('span', { class: 'tag ' + TAGS[m.band[1]] }, m.band[0]),
       m.chips.filter(([, tone]) => !said(tone)).map(([text, tone]) => el('span', { class: 'tag' + (tone ? ' ' + TAGS[tone] : '') }, text)),
       it.quiet && el('span', { class: 'tag test' }, 'TEST'), originTag(it),
       !answerable(list, it) && it.options?.length > 0 && el('span', { class: 'tag' }, it.options.length + ' options'),
-      it.until && due(it.until, it.overdue), prChip(it),
+      prChip(it),
       startBtn, assignee(x)));
 }
 
@@ -559,10 +608,10 @@ function doneRow(x) {
   // Focusable, so a card ticked from the keyboard keeps focus
   return el('article', { class: 'card done' + (it.decided || it.done_by === 'dev' || closedByOf(it) && it.result ? ' has-dec' : '') + (x.moving ? ' moving' : ''), title: named, 'aria-label': named, tabindex: '-1', 'data-f': 'done:' + itemHash(list.boss, it.id) },
     movingBand(x), el('span', { class: 'ok', 'aria-hidden': 'true' }, '✓'), where(list, x.group), el('span', { class: 'num' }, '#' + it.id),
-    el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), originTag(it), closedTag(it), prChip(it),
+    el('a', { class: 't row', href: doneHash(list.boss, it), 'data-f': doneHash(list.boss, it) }, it.text), it.quiet && el('span', { class: 'tag test' }, 'TEST'), prioTag(it), originTag(it), closedTag(it), prChip(it),
     it.done_at && el('span', { class: 'age' }, age(it.done_at)), avatar(who, kindOf(x), true, 'sm'),
-    it.decided && el('span', { class: 'tag wait dec' }, 'decided for you: ' + it.decided.by),
-    (it.done_by === 'dev' || closedByOf(it)) && it.result && el('span', { class: 'tag wait dec' }, it.result));
+    it.decided && el('span', { class: 'tag dec' }, 'decided for you: ' + it.decided.by),
+    (it.done_by === 'dev' || closedByOf(it)) && it.result && el('span', { class: 'tag dec' }, it.result));
 }
 
 // filters are the Project chips (a menu on the phone; projectsOf's choices: a group's chip then its projects' without a
@@ -586,12 +635,17 @@ function filters(projects, ws, kinds, origins) {
       el('option', { value: '', selected: f.project === '' }, 'All projects'), options));
   const shown = state.allWho ? ws : ws.filter(([who], i) => i < WHO_SHOWN || f.who.includes(who)); // a pressed chip stays shown
   const setOrigin = v => { f.origin = v; refilter(); };
+  const setPriority = v => { f.priority = v; refilter(); };
+  const priorityFilter = el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Priority'), el('div', { class: 'seg', role: 'group', 'aria-label': 'Priority' },
+    [['', 'All'], ['overdue', 'Overdue'], ['high', 'High'], ['normal', 'Normal'], ['low', 'Low']].map(([k, lbl]) =>
+      el('button', { type: 'button', 'data-f': 'priority:' + k, 'aria-pressed': String((f.priority || '') === k),
+        onclick: () => setPriority(k) }, lbl))));
   // Shown only while a card has an origin: the usual board has none. Hidden, not left out: redraw swaps the strip's
   // parts by position
   const originFilter = origins.length === 0 ? el('div', { class: 'filter', hidden: true }) : el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Origin'), el('div', { class: 'seg origin', role: 'group', 'aria-label': 'Origin' },
     el('button', { type: 'button', 'data-f': 'origin:', 'aria-pressed': String(f.origin === ''), onclick: () => setOrigin('') }, 'All'),
     origins.map(o => el('button', { type: 'button', 'data-f': 'origin:' + o, 'aria-pressed': String(f.origin === o), onclick: () => setOrigin(f.origin === o ? '' : o) }, o))));
-  return el('div', { class: 'filters' }, projectFilter, originFilter,
+  return el('div', { class: 'filters' }, projectFilter, priorityFilter, originFilter,
     el('div', { class: 'filter' }, el('span', { class: 'flabel' }, 'Assignee'), el('div', { class: 'avs', role: 'group', 'aria-label': 'Assignee' },
       shown.map(([who, n]) => {
         const name = who === ME ? 'Me' : who;
@@ -631,13 +685,16 @@ function redraw(view, next) {
 
 const hidden = n => n > 0 && n + ' hidden by the filters';
 
-// head is a column's square, title and count, its meta (In progress: blocked · working) at the end.
+// head is a column's square, title and count, its meta (To do: overdue; In progress: blocked · working) at the end.
 function head(l) {
   let meta = null;
   if (l.key === 'progress' && l.xs.length) {
     const n = s => l.xs.filter(x => x.it.status === s).length;
     const blocked = n('blocked');
     meta = el('span', { class: 'meta' }, blocked > 0 && [el('b', null, blocked + ' blocked'), ' · '], n('working') + ' working');
+  } else if (l.key === 'todo') {
+    const ov = l.xs.filter(x => isOverdue(x.it)).length;
+    if (ov > 0) meta = el('span', { class: 'meta' }, el('b', null, ov + ' overdue'));
   }
   return el('h2', { class: 'ch' }, el('span', { class: 'tt' }, el('span', { class: 'sq sq-' + l.key }), l.title, el('span', { class: 'cnt' }, l.xs.length)), meta);
 }
@@ -647,10 +704,12 @@ const WAIT_ON_YOU = 'Asks to answer, your PRs that moved, starts not picked up, 
 const hotCount = l => l.xs.filter(x => needsYou(x) && !x.it.quiet).length;
 
 function body(l) {
-  // To do shows its first cards, and every one that needs the user, until opened whole
-  const n = Math.max(TODO_SHOWN, l.xs.filter(needsYou).length), capped = l.key === 'todo' && l.xs.length > n;
+  const active = l.key === 'todo' ? l.xs.filter(x => !isFutureStart(x.it)) : l.xs;
+  const future = l.key === 'todo' ? l.xs.filter(x => isFutureStart(x.it)) : [];
+  // To do shows its first active cards, and every one that needs the user, until opened whole
+  const n = Math.max(TODO_SHOWN, active.filter(needsYou).length), capped = l.key === 'todo' && active.length > n;
   // and a card just dropped there wherever it sorts
-  const xs = capped && !state.more ? [...l.xs.slice(0, n), ...l.xs.slice(n).filter(x => x.moving)] : l.xs;
+  const xs = capped && !state.more ? [...active.slice(0, n), ...active.slice(n).filter(x => x.moving)] : active;
   // Opened, focus goes to the first card it showed: the toggle moves past them
   const more = capped && el('button', { type: 'button', class: 'more', 'data-f': 'more', onclick: () => {
     state.more = !state.more;
@@ -660,8 +719,15 @@ function body(l) {
     render();
     if (state.more) document.querySelectorAll('#view .stack[data-k="todo"] a.title')[n]?.focus();
   } },
-    state.more ? 'Show fewer' : 'Show ' + (l.xs.length - xs.length) + ' more');
-  return [el('div', { class: 'stack', 'data-k': l.key }, xs.map(card), more),
+    state.more ? 'Show fewer' : 'Show ' + (active.length - xs.length) + ' more');
+  const schedSep = future.length > 0 && el('div', { class: 'sched-sep' },
+    el('button', { type: 'button', 'data-f': 'sched-toggle', onclick: () => {
+      state.showFuture = !state.showFuture;
+      clearTimeout(settling);
+      settling = 0;
+      render();
+    } }, 'Scheduled (' + future.length + ') ' + (state.showFuture ? '▾' : '▸')));
+  return [el('div', { class: 'stack', 'data-k': l.key }, xs.map(card), more, schedSep, state.showFuture && future.map(card)),
     !l.xs.length && !l.hidden && el('div', { class: 'cfoot' }, 'none'),
     l.hidden > 0 && el('div', { class: 'cfoot' }, hidden(l.hidden))];
 }
@@ -836,9 +902,52 @@ function topicsBlock(list, it, open) {
     open && el('p', { class: 'hint' }, 'Ticking #' + it.id + ' leaves its topics open: they are separate items.'));
 }
 
+function sheetTags(it) {
+  const ov = isOverdue(it), tags = [
+    ov && dueTag(it),
+    prioTag(it),
+    !ov && dueTag(it),
+    startTag(it),
+  ].filter(Boolean);
+  return tags.length ? el('div', { class: 'sh-tags' }, tags) : null;
+}
+
+function scheduleEditBox(list, it) {
+  if (desktop(list)) return null;
+  const k = key(list.boss, it.id), busy = !state.reachable || !!state.pending[k] || !!state.moves[k];
+  const prio = priorityOf(it), startVal = formatDateInput(it.start_at, false), dueVal = formatDateInput(it.due, true);
+  return el('section', { class: 'edit-box', 'aria-label': 'Priority and dates' },
+    el('h3', null, 'Priority & dates'),
+    el('div', { class: 'edit-row' },
+      el('label', null, 'Priority'),
+      el('div', { class: 'seg', role: 'group', 'aria-label': 'Item priority' },
+        ['high', 'normal', 'low'].map(p => el('button', {
+          type: 'button', 'aria-pressed': String(prio === p), disabled: busy,
+          onclick: () => { if (prio !== p) setSchedule(list, it, { priority: p }); },
+        }, p)))),
+    el('div', { class: 'edit-row' },
+      el('label', { for: 'ed-start' }, 'Start'),
+      el('div', { class: 'edit-dates' },
+        el('input', { id: 'ed-start', type: 'date', value: startVal, disabled: busy,
+          onchange: e => setSchedule(list, it, { start: e.currentTarget.value }) }),
+        el('button', { type: 'button', class: 'edit-clear', disabled: busy || !it.start_at,
+          onclick: () => setSchedule(list, it, { start: '' }) }, 'Clear'))),
+    el('div', { class: 'edit-row' },
+      el('label', { for: 'ed-due' }, 'Due'),
+      el('div', { class: 'edit-dates' },
+        el('input', { id: 'ed-due', type: 'date', value: dueVal, disabled: busy,
+          onchange: e => setSchedule(list, it, { due: e.currentTarget.value }) }),
+        el('button', { type: 'button', class: 'edit-clear', disabled: busy || !it.due,
+          onclick: () => setSchedule(list, it, { due: '' }) }, 'Clear'))));
+}
+
 function facts(x, live = false, session = false) {
   const { list, it } = x;
   const rows = [...whoRows(x), ['List', list.boss + (list.closed ? ' (closed)' : '')]];
+  const p = priorityOf(it);
+  if (p !== 'normal') rows.push(['Priority', prioTag(it)]);
+  if (it.start_at) rows.push(['Start', isFutureStart(it) ? el('span', { class: 'tag start' }, 'od ' + formatStartLabel(it.start_at) + ' (scheduled)') : formatStartLabel(it.start_at)]);
+  if (it.due) rows.push(['Due', isOverdue(it) ? el('span', { class: 'tag overdue' }, 'overdue · ' + formatDueLabel(it.due)) : formatDueLabel(it.due)]);
   if (it.link) rows.push(linkRow(it.link));
   if (it.check && it.check.kind !== 'boss closed' && !session) rows.push(['Check', it.check.kind + (it.check.pr ? ' · PR #' + it.check.pr : '')]);
   if (it.now && !live) rows.push(['Now', it.now]);
@@ -852,7 +961,7 @@ function facts(x, live = false, session = false) {
     rows.push(['Updated', when(it.added)]);
   }
   if (it.started) rows.push(['Started', 'sent to ' + it.started.to + ' ' + when(it.started.at)]);
-  if (it.until) rows.push(['Till', it.overdue ? el('span', { class: 'tag hot' }, 'overdue · ' + when(it.until)) : when(it.until)]);
+  if (it.until) rows.push(['Till', it.overdue && !it.due ? el('span', { class: 'tag overdue' }, 'overdue · ' + when(it.until)) : when(it.until)]);
   if (it.added) rows.push(['Added', when(it.created || it.added)]);
   return el('dl', { class: 'facts' }, rows.map(([k, v]) => el('div', null, el('dt', null, k), el('dd', null, v))));
 }
@@ -1045,6 +1154,9 @@ function doneSheet(boss, id, at, batchKey = '') {
   const rows = [];
   if (ticked) rows.push(['Ticked', ticked]);
   if (whoOf(x) !== ME) rows.push(['Was on', whoOf(x)]);
+  if (priorityOf(it) !== 'normal') rows.push(['Priority', prioTag(it)]);
+  if (it.start_at) rows.push(['Start', formatStartLabel(it.start_at)]);
+  if (it.due) rows.push(['Due', formatDueLabel(it.due)]);
   if (it.from) rows.push(['From', itemRef(list, it.from, it.from_key, it, true, false)]);
   if (it.updated_from) rows.push(['Updated', [it.updated_at ? when(it.updated_at) + ' ' : '', 'from ', itemRef(list, it.updated_from, it.updated_from_key, it, true, true)]]);
   rows.push(['List', list.boss + (list.closed ? ' (closed)' : '')]);
@@ -1075,6 +1187,8 @@ function item(boss, id, at, batchKey = '') {
   // The title, or the body when there is none, names the sheet
   if (title) out.push(el('p', { class: 'sh-text', id: 'sheet-text' }, title));
   if (rest) out.push(el('p', { class: 'sh-body', id: !title && 'sheet-text' }, rest));
+  const stags = sheetTags(it);
+  if (stags) out.push(stags);
   const lv = liveBlock(x);
   if (lv) out.push(lv);
   const topics = topicsBlock(list, it, true);
@@ -1109,6 +1223,8 @@ function item(boss, id, at, batchKey = '') {
     out.push(el('p', { class: 'hint' }, it.status === 'asks' ? list.boss + ' answers. If it hands the question up, it shows in NEEDS YOU on your Mac.'
       : onWorker(x) ? 'On ' + owner(x) + ': follow it in its session on your Mac.' : 'Waits on ' + owner(x) + '.'));
   }
+  const ed = scheduleEditBox(list, it);
+  if (ed) out.push(ed);
   out.push(facts(x, !!lv, !!lv && !(it.on === 'boss' && !it.session)));
   return out;
 }
@@ -1217,15 +1333,22 @@ function render() {
     // What needs the user: a shortcut to those cards, again to all
     const need = el('button', { type: 'button', class: 'need' + (t.need ? ' on' : ''), 'aria-pressed': String(f.needs), 'data-f': 'needs',
       title: WAIT_ON_YOU, onclick: () => { f.needs = !f.needs; refilter(f.needs); } }, el('b', null, String(t.need)), 'wait on you');
-    top.append(need, n(t.mine, 'mine'), n(t.open, 'open'));
-    if (focused) need.focus({ preventScroll: true });
+    const ov = (t.overdue > 0 || f.priority === 'overdue') && el('button', { type: 'button', class: 'ov' + (t.overdue ? ' on-overdue' : ''),
+      'aria-pressed': String(f.priority === 'overdue'), 'data-f': 'overdue',
+      onclick: () => { f.priority = f.priority === 'overdue' ? '' : 'overdue'; refilter(f.priority === 'overdue'); } }, el('b', null, String(t.overdue)), 'overdue');
+    const openSpan = t.scheduled > 0
+      ? el('span', null, el('b', null, String(t.open - t.scheduled)), ' active · ', el('b', null, String(t.scheduled)), ' scheduled')
+      : n(t.open, 'open');
+    top.append(need, ...(ov ? [ov] : []), n(t.mine, 'mine'), openSpan);
+    if (focused === 'needs') need.focus({ preventScroll: true });
+    else if (focused === 'overdue' && ov) ov.focus({ preventScroll: true });
     line.append('live · updated ' + hhmm(state.asOf));
     if (state.newVersion) line.append(' · ', el('button', { class: 'reload', type: 'button', onclick: reload }, 'New version: reload'));
   }
 
   // Redraw the board only when what it shows changed (ages: each minute), so a poll or the sheet keeps its scroll.
   // The pair screen keeps what was typed: it is drawn once per visit.
-  const sig = r.name === 'pair' ? 'pair' : [state.reachable, state.unpaired, state.etag, state.note, JSON.stringify(state.filter), state.more, state.allWho, wide.matches,
+  const sig = r.name === 'pair' ? 'pair' : [state.reachable, state.unpaired, state.etag, state.note, JSON.stringify(state.filter), state.more, state.showFuture, state.allWho, wide.matches,
     JSON.stringify(state.moves), Math.floor(Date.now() / 60000)].join('\n');
   // A card lifted or pressed holds the board as it was: a redraw would drop it from under the pointer
   if (sig !== state.sig && !((settling || drag?.lifted || held) && b && r.name !== 'pair')) {

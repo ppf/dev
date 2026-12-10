@@ -12,6 +12,15 @@ var obviousOptions = []string{"Re-run the job | known flake (Recommended)", "Loo
 
 func noHandOn(Item) bool { return false }
 
+func testReason(why string) DecisionReason {
+	return DecisionReason{
+		Knew:   "facts checked",
+		Why:    why,
+		Basis:  "agreed plan",
+		Unless: "conditions change",
+	}
+}
+
 // The manager settles an ask its boss didn't mark only with a why: decided by the manager for that why, the user
 // overrules it as any settled ask; refused without a why, a too long one, for no one recommended option, one option, a
 // hand-on question (marked too, before any why), a why on a marked ask and an answered item, changing nothing.
@@ -39,36 +48,43 @@ func TestSettleUnmarked(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
-		name, question, why string
-		id                  int
-		want                string
+		name, question string
+		reason         DecisionReason
+		id             int
+		want           string
 	}{
-		{"no why", "Rebuild the dev server?", "", ask, "settle it with --why"},
-		{"long why", "Rebuild the dev server?", strings.Repeat("x", MaxResult+1), ask, "--why is"},
-		{"no recommended option", "Which port?", "local only", none, "no one recommended option"},
-		{"two recommended options", "Which file?", "local only", two, "no one recommended option"},
-		{"one option", "Rebuild it?", "local only", lone, "none to overrule it with"},
-		{"hand-on without a why", "Hand on to boss-dev?", "", gate, "is a hand-on question"},
-		{"hand-on", "Hand on to boss-dev?", "the user said so", gate, "is a hand-on question"},
-		{"marked hand-on", "Hand on to boss-dev?", "", markedGate, "is a hand-on question"},
-		{"marked with a why", "Re-run CI?", "cheap", marked, "leave out --why"},
-		{"answered", "Keep the draft?", "reversible", answered, `the user answered "Look into it first"`},
+		{"missing all fields", "Rebuild the dev server?", DecisionReason{}, ask, "missing --knew, --why, --basis, --unless"},
+		{"long why", "Rebuild the dev server?", testReason(strings.Repeat("x", MaxResult+1)), ask, "--why is"},
+		{"long knew", "Rebuild the dev server?", DecisionReason{Knew: strings.Repeat("k", MaxKnew+1), Why: "ok", Basis: "plan", Unless: "u"}, ask, "--knew is"},
+		{"long basis", "Rebuild the dev server?", DecisionReason{Knew: "k", Why: "ok", Basis: strings.Repeat("b", MaxBasis+1), Unless: "u"}, ask, "--basis is"},
+		{"long unless", "Rebuild the dev server?", DecisionReason{Knew: "k", Why: "ok", Basis: "plan", Unless: strings.Repeat("u", MaxUnless+1)}, ask, "--unless is"},
+		{"rule basis without --rule", "Rebuild the dev server?", DecisionReason{Knew: "k", Why: "ok", Basis: "rule:3", Unless: "u"}, ask, `refused without an active approved --rule`},
+		{"no recommended option", "Which port?", testReason("local only"), none, "no one recommended option"},
+		{"two recommended options", "Which file?", testReason("local only"), two, "no one recommended option"},
+		{"one option", "Rebuild it?", testReason("local only"), lone, "none to overrule it with"},
+		{"hand-on", "Hand on to boss-dev?", testReason("the user said so"), gate, "is a hand-on question"},
+		{"marked hand-on", "Hand on to boss-dev?", testReason("agreed"), markedGate, "is a hand-on question"},
+		{"answered", "Keep the draft?", testReason("reversible"), answered, `the user answered "Look into it first"`},
 	} {
-		if _, err := s.Settle(tt.id, tt.question, "1", tt.why, handOn, now); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if _, err := s.Settle(tt.id, tt.question, "1", tt.reason, handOn, now); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want %q", tt.name, err, tt.want)
 		}
 	}
+	// Manager settles a marked (--obvious) ask with all four reason fields too (keeps Unmarked: false).
+	if mIt, err := s.Settle(marked, "Re-run CI?", "1", testReason("known flake"), handOn, now); err != nil || mIt.Decided == nil || mIt.Decided.Unmarked {
+		t.Fatalf("settle marked with 4 fields: %+v, %v", mIt, err)
+	}
 	for _, it := range read(t, s, now).Items {
-		if it.Decided != nil || (it.Done && it.ID != answered) {
+		if (it.Decided != nil && it.ID != marked) || (it.Done && it.ID != answered && it.ID != marked) {
 			t.Errorf("a refused settle wrote: %+v", it)
 		}
 	}
 
-	it, err := s.Settle(ask, "Rebuild the dev server?", "Re-run the job", "local, rebuilt in a minute", handOn, now)
+	it, err := s.Settle(ask, "Rebuild the dev server?", "Re-run the job", testReason("local, rebuilt in a minute"), handOn, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Decided{By: DecidedManager, Pick: obviousOptions[0], Over: obviousOptions[1:], Why: "local, rebuilt in a minute", At: now.Unix(), Unmarked: true}
+	want := &Decided{By: DecidedManager, Pick: obviousOptions[0], Over: obviousOptions[1:], Why: "local, rebuilt in a minute", Knew: "facts checked", Basis: "agreed plan", Unless: "conditions change", At: now.Unix(), Unmarked: true}
 	if it.Answer != "Re-run the job" || it.Via != ViaManager || !reflect.DeepEqual(it.Decided, want) {
 		t.Fatalf("settled = %+v, decided %+v", it, it.Decided)
 	}
@@ -90,11 +106,11 @@ func TestSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	it, err := s.Settle(id, "Re-run CI on #301?", "1", "", noHandOn, now.Add(time.Minute))
+	it, err := s.Settle(id, "Re-run CI on #301?", "1", testReason("known flake, 2 of 10 runs"), noHandOn, now.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Decided{By: DecidedManager, Pick: obviousOptions[0], Over: obviousOptions[1:], Why: "known flake, 2 of 10 runs", At: now.Add(time.Minute).Unix()}
+	want := &Decided{By: DecidedManager, Pick: obviousOptions[0], Over: obviousOptions[1:], Why: "known flake, 2 of 10 runs", Knew: "facts checked", Basis: "agreed plan", Unless: "conditions change", At: now.Add(time.Minute).Unix()}
 	if it.Done == 0 || it.Answer != "Re-run the job" || it.Via != ViaManager || it.DoneBy != DecidedManager || !reflect.DeepEqual(it.Decided, want) {
 		t.Fatalf("settled = %+v, decided %+v", it, it.Decided)
 	}
@@ -109,11 +125,11 @@ func TestSettle(t *testing.T) {
 	if _, err := s.Add(Item{Text: "next"}, now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Settle(id, "Re-run CI on #301?", "1", "", noHandOn, now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "decided for the user by the manager") {
+	if _, err := s.Settle(id, "Re-run CI on #301?", "1", testReason("known flake"), noHandOn, now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "decided for the user by the manager") {
 		t.Errorf("settle of a renumbered item: %v", err)
 	}
 	// Settled again or answered by the user once it left the list: refused, naming who decided
-	if _, err := s.Settle(id, "Re-run CI on #301?", "1", "", noHandOn, now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "decided for the user by the manager") {
+	if _, err := s.Settle(id, "Re-run CI on #301?", "1", testReason("known flake"), noHandOn, now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "decided for the user by the manager") {
 		t.Errorf("settle after it left the list: %v", err)
 	}
 	if _, err := s.Answer(id, "Re-run CI on #301?", "2", 0, now.Add(2*time.Hour)); err == nil || !strings.Contains(err.Error(), "decided for the user by the manager") {
@@ -138,7 +154,7 @@ func TestSettleRefused(t *testing.T) {
 	plain := add(Item{Text: "Review the plan"})
 	worker := add(Item{Text: "Pick a port?", Options: obviousOptions, Obvious: "only one free", On: "dev-x"})
 	marked := add(Item{Text: "Re-run CI?", Options: obviousOptions, Obvious: "known flake"})
-	if _, err := s.Settle(marked, "Re-run CI?", "1", "", noHandOn, now); err != nil {
+	if _, err := s.Settle(marked, "Re-run CI?", "1", testReason("known flake"), noHandOn, now); err != nil {
 		t.Fatal(err)
 	}
 	// The user answered a marked ask first: the manager's settle is refused, naming their answer
@@ -146,24 +162,25 @@ func TestSettleRefused(t *testing.T) {
 	if _, err := s.Answer(answered, "Bump the dep?", "Look into it first", 0, now); err != nil {
 		t.Fatal(err)
 	}
-	if it, err := s.Settle(answered, "Bump the dep?", "1", "", noHandOn, now); err == nil || !strings.Contains(err.Error(), `the user answered "Look into it first"`) || it.Decided != nil {
+	if it, err := s.Settle(answered, "Bump the dep?", "1", testReason("patch release"), noHandOn, now); err == nil || !strings.Contains(err.Error(), `the user answered "Look into it first"`) || it.Decided != nil {
 		t.Errorf("settle after the user's answer: %v", err)
 	}
 	for _, tt := range []struct {
 		name     string
 		id       int
 		question string
+		reason   DecisionReason
 		want     string
 	}{
-		{"unmarked", unmarked, "Merge #148?", "isn't marked obvious by its boss"},
-		{"plain", plain, "Review the plan", "is no question"},
-		{"on a worker", worker, "Pick a port?", "is on dev-x"},
-		{"changed text", unmarked, "Merge #149?", `is "Merge #148?" now`},
-		{"no text", unmarked, "", "needs its text"},
-		{"settled already", marked, "Re-run CI?", "decided for the user by the manager"},
-		{"no item", 9, "Merge #148?", "no open item 9"},
+		{"missing reason", unmarked, "Merge #148?", DecisionReason{}, "missing --knew, --why, --basis, --unless"},
+		{"plain", plain, "Review the plan", testReason("x"), "is no question"},
+		{"on a worker", worker, "Pick a port?", testReason("x"), "is on dev-x"},
+		{"changed text", unmarked, "Merge #149?", testReason("x"), `is "Merge #148?" now`},
+		{"no text", unmarked, "", testReason("x"), "needs its text"},
+		{"settled already", marked, "Re-run CI?", testReason("x"), "decided for the user by the manager"},
+		{"no item", 9, "Merge #148?", testReason("x"), "no open item 9"},
 	} {
-		if _, err := s.Settle(tt.id, tt.question, "1", "", noHandOn, now); err == nil || !strings.Contains(err.Error(), tt.want) {
+		if _, err := s.Settle(tt.id, tt.question, "1", tt.reason, noHandOn, now); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: %v, want %q", tt.name, err, tt.want)
 		}
 	}
@@ -172,7 +189,7 @@ func TestSettleRefused(t *testing.T) {
 	if _, err := s.ReplaceAsk(repicked, Item{Options: []string{"Re-run the job", "Look into it first (Recommended)"}, Obvious: "flake"}, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Settle(repicked, "Retry it?", "Re-run the job", "", noHandOn, now); err == nil || !strings.Contains(err.Error(), `recommended option is "Look into it first" now, not "Re-run the job"`) {
+	if _, err := s.Settle(repicked, "Retry it?", "Re-run the job", testReason("flake"), noHandOn, now); err == nil || !strings.Contains(err.Error(), `recommended option is "Look into it first" now, not "Re-run the job"`) {
 		t.Errorf("settle of a changed pick: %v", err)
 	}
 	if l := read(t, s, now); l.Items[len(l.Items)-1].Done || l.Items[len(l.Items)-1].Decided != nil {
@@ -183,7 +200,7 @@ func TestSettleRefused(t *testing.T) {
 	}
 	for _, options := range [][]string{{"A", "B"}, {"A (Recommended)", "B (Recommended)"}} {
 		it := Item{ID: 1, Options: options}
-		if err := it.decide(DecidedManager, DecidedManager, "why", now.Unix()); err == nil || !strings.Contains(err.Error(), "no one recommended option") {
+		if err := it.decide(DecidedManager, DecidedManager, testReason("why"), now.Unix()); err == nil || !strings.Contains(err.Error(), "no one recommended option") {
 			t.Errorf("decide %q: %v", options, err)
 		}
 	}
@@ -248,26 +265,28 @@ func TestObviousChecked(t *testing.T) {
 func TestDecide(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1_800_000_000, 0)
-	id, err := s.Decide(Item{Text: "Fix the parser first?", Options: []string{"Parser first | unblocks the export (Recommended)", "Export first"}, For: 3}, "the export test needs it", now)
+	id, err := s.Decide(Item{Text: "Fix the parser first?", Options: []string{"Parser first | unblocks the export (Recommended)", "Export first"}, Type: "work_order", For: 3}, testReason("the export test needs it"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	l := read(t, s, now)
 	it := l.Items[0]
-	want := &Decided{By: DecidedBoss, Pick: "Parser first | unblocks the export (Recommended)", Over: []string{"Export first"}, Why: "the export test needs it", At: now.Unix()}
+	want := &Decided{By: DecidedBoss, Pick: "Parser first | unblocks the export (Recommended)", Over: []string{"Export first"}, Why: "the export test needs it", Knew: "facts checked", Basis: "agreed plan", Unless: "conditions change", At: now.Unix()}
 	if it.ID != id || !it.Done || it.Answer != "Parser first" || it.DoneBy != Boss || it.For != 0 || !reflect.DeepEqual(it.Decided, want) {
 		t.Errorf("decided = %+v, %+v", it, it.Decided)
 	}
 	for _, tt := range []struct {
 		options []string
-		why     string
+		typ     string
+		reason  DecisionReason
 		want    string
 	}{
-		{[]string{"A", "B"}, "why", "it has 0"},
-		{obviousOptions, "", "needs why it is easy"},
+		{[]string{"A", "B"}, "work_order", testReason("why"), "it has 0"},
+		{obviousOptions, "work_order", DecisionReason{}, "missing --knew, --decided, --basis, --unless"},
+		{obviousOptions, "", testReason("why"), "missing --type"},
 	} {
-		if _, err := s.Decide(Item{Text: "Q?", Options: tt.options}, tt.why, now); err == nil || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("decide %q %q: %v, want %q", tt.options, tt.why, err, tt.want)
+		if _, err := s.Decide(Item{Text: "Q?", Options: tt.options, Type: tt.typ}, tt.reason, now); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("decide %q %+v: %v, want %q", tt.options, tt.reason, err, tt.want)
 		}
 	}
 }
@@ -280,7 +299,7 @@ func TestReopenSettled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Settle(id, "Re-run CI?", "1", "", noHandOn, now); err != nil {
+	if _, err := s.Settle(id, "Re-run CI?", "1", testReason("known flake"), noHandOn, now); err != nil {
 		t.Fatal(err)
 	}
 	it, err := s.Reopen(id, "Re-run CI?", now.Add(time.Minute))
@@ -290,9 +309,9 @@ func TestReopenSettled(t *testing.T) {
 	if it.Obvious != "" || it.Decided != nil || it.Answer != "" || it.Done != 0 {
 		t.Errorf("reopened = %+v", it)
 	}
-	_, err = s.Settle(id, "Re-run CI?", "1", "", noHandOn, now.Add(2*time.Minute))
-	if err == nil || !strings.Contains(err.Error(), "isn't marked obvious") {
-		t.Errorf("settle after reopen: %v", err)
+	_, err = s.Settle(id, "Re-run CI?", "1", DecisionReason{}, noHandOn, now.Add(2*time.Minute))
+	if err == nil || !strings.Contains(err.Error(), "missing --knew") {
+		t.Errorf("settle after reopen without reason: %v", err)
 	}
 	var a Answered
 	if errors.As(err, &a) {
@@ -309,7 +328,7 @@ func TestOverrule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Settle(id, "Re-run CI?", "1", "", noHandOn, now); err != nil {
+	if _, err := s.Settle(id, "Re-run CI?", "1", testReason("known flake"), noHandOn, now); err != nil {
 		t.Fatal(err)
 	}
 	it, was, err := s.Overrule(id, "Re-run CI?", "look into it first", ViaPage, now.Add(time.Minute))
@@ -326,7 +345,7 @@ func TestOverrule(t *testing.T) {
 	}
 
 	// A boss's own decision, overruled once it left the list for the finished items
-	id, err = s.Decide(Item{Text: "Parser first?", Options: []string{"Parser first (Recommended)", "Export first"}}, "unblocks", now)
+	id, err = s.Decide(Item{Text: "Parser first?", Options: []string{"Parser first (Recommended)", "Export first"}, Type: "work_order"}, testReason("unblocks"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -346,12 +365,12 @@ func TestOverrule(t *testing.T) {
 func TestOverruleNumberLabels(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1_800_000_000, 0)
-	id, err := s.Decide(Item{Text: "How many replicas?", Options: []string{"3 (Recommended)", "2", "1"}}, "the default", now)
+	id, err := s.Decide(Item{Text: "How many replicas?", Options: []string{"3 (Recommended)", "2", "1"}, Type: "work_order"}, testReason("the default"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The decided pick's own label is refused, not read as option 2's number
-	id2, err := s.Decide(Item{Text: "Shards?", Options: []string{"2 (Recommended)", "Wait"}}, "the default", now)
+	id2, err := s.Decide(Item{Text: "Shards?", Options: []string{"2 (Recommended)", "Wait"}, Type: "work_order"}, testReason("the default"), now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +392,7 @@ func TestOverruleRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Settle(settled, "Re-run CI?", "1", "", noHandOn, now); err != nil {
+	if _, err := s.Settle(settled, "Re-run CI?", "1", testReason("known flake"), noHandOn, now); err != nil {
 		t.Fatal(err)
 	}
 	answered, err := s.Add(Item{Text: "Merge?", Options: []string{"Merge", "Wait"}}, now)

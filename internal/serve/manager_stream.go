@@ -33,21 +33,33 @@ type LiveDialogOption struct {
 type LiveDialog struct {
 	Session         string             `json:"session"`
 	Project         string             `json:"project,omitempty"`
+	Agent           string             `json:"agent,omitempty"`
 	Tool            string             `json:"tool"`
 	Nonce           string             `json:"nonce,omitempty"`
 	Key             string             `json:"key,omitempty"`
 	Title           string             `json:"title,omitempty"`
 	What            string             `json:"what,omitempty"`
 	Command         string             `json:"command,omitempty"`
+	CommandSHA256   string             `json:"command_sha256,omitempty"`
 	File            string             `json:"file,omitempty"`
 	URL             string             `json:"url,omitempty"`
 	Truncated       bool               `json:"truncated,omitempty"`
+	OpenedAt        int64              `json:"opened_at,omitempty"`
+	ExpiresAt       int64              `json:"expires_at,omitempty"`
 	Options         []LiveDialogOption `json:"options,omitempty"`
 	Multi           bool               `json:"multi,omitempty"`
 	Tabs            []string           `json:"tabs,omitempty"`
 	HasDontAskAgain bool               `json:"has_dont_ask_again,omitempty"`
 	ReadOnly        bool               `json:"read_only"`
 	GotoCmd         string             `json:"goto_cmd"`
+}
+
+// RunningBoss is a read-only summary of one running dev boss session for the /manager side menu (#657).
+type RunningBoss struct {
+	Name           string `json:"name"`
+	State          string `json:"state"`
+	Label          string `json:"label"`
+	WorkersWorking int    `json:"workers_working,omitempty"`
 }
 
 // ManagerHandoffRating mirrors R2 (#705) decision rating fields for the /manager Decisions inbox.
@@ -132,16 +144,17 @@ type ManagerQueueDeleteResult struct {
 
 // ManagerState summarizes the live manager session and open user decisions.
 type ManagerState struct {
-	Running       bool   `json:"running"`
-	Agent         string `json:"agent,omitempty"`
-	Model         string `json:"model,omitempty"`
-	State         string `json:"state,omitempty"`
-	ResetAt       string `json:"reset_at,omitempty"`
-	SessionID     string `json:"session_id,omitempty"`
-	OpenQuestions int    `json:"open_questions"`
-	UrgentDialogs int    `json:"urgent_dialogs"`
-	ActiveBosses  int    `json:"active_bosses"`
-	StreamVersion string `json:"stream_version,omitempty"`
+	Running       bool          `json:"running"`
+	Agent         string        `json:"agent,omitempty"`
+	Model         string        `json:"model,omitempty"`
+	State         string        `json:"state,omitempty"`
+	ResetAt       string        `json:"reset_at,omitempty"`
+	SessionID     string        `json:"session_id,omitempty"`
+	OpenQuestions int           `json:"open_questions"`
+	UrgentDialogs int           `json:"urgent_dialogs"`
+	ActiveBosses  int           `json:"active_bosses"`
+	Bosses        []RunningBoss `json:"bosses,omitempty"`
+	StreamVersion string        `json:"stream_version,omitempty"`
 	// Context is the share of its context window in use, percent; nil when unknown
 	Context *int `json:"context,omitempty"`
 	// Clear is its latest clear, running or ended within a day; nil for none
@@ -354,8 +367,8 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 }
 
 // ComputeStreamVersion returns a lightweight version string for SSE manager invalidation ticks from file mtimes/sizes,
-// dialog identities, question counts, the manager's context share and its clear without decoding transcripts.
-func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs []LiveDialog, activeBosses int, state string, context *int, clearing *bossclear.Status) string {
+// dialog identities, question counts, running boss states, the manager's context share and its clear without decoding transcripts.
+func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs []LiveDialog, activeBosses int, bosses []RunningBoss, state string, context *int, clearing *bossclear.Status) string {
 	h := sha256.New()
 	if context != nil {
 		_, _ = fmt.Fprintf(h, "x:%d|", *context)
@@ -364,8 +377,11 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 		_, _ = fmt.Fprintf(h, "c:%+v|", *clearing)
 	}
 	_, _ = fmt.Fprintf(h, "%d|%d|%d|%s|", openQuestions, len(dialogs), activeBosses, state)
+	for _, b := range bosses {
+		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
+	}
 	for _, d := range dialogs {
-		_, _ = fmt.Fprintf(h, "d:%s:%s:%s|", d.Session, d.Nonce, d.Key)
+		_, _ = fmt.Fprintf(h, "d:%s:%s:%s:%s:%d|", d.Session, d.Nonce, d.Key, d.CommandSHA256, d.ExpiresAt)
 	}
 	for _, s := range sessions {
 		if info, err := os.Stat(s.TranscriptPath); err == nil {

@@ -37,7 +37,7 @@ func managerChanges(s Store, now time.Time) map[string]func() error {
 		"relay":           func() error { _, err := s.AnswerPick(1, "Go?", "Yes", "Yes", ViaManager, 0, now); return err },
 		"relay rewritten": func() error { _, err := s.AnswerPick(1, "Went?", "Yes", "Yes", ViaManager, 0, now); return err },
 		"settle": func() error {
-			_, err := s.Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now)
+			_, err := s.Settle(1, "Go?", "Yes", testReason("cheap"), func(Item) bool { return false }, now)
 			return err
 		},
 		"done":        func() error { return m.Done([]int{1}, now) },
@@ -137,7 +137,7 @@ func TestOpenBotTwoProjectsKeepTheirOwnAsks(t *testing.T) {
 		if _, err := s.Add(Item{Text: "Go?", Options: []string{"Yes (Recommended)", "No"}, Type: "local_check"}, now); err != nil {
 			t.Fatal(err)
 		}
-		_, err := s.Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now)
+		_, err := s.Settle(1, "Go?", "Yes", testReason("cheap"), func(Item) bool { return false }, now)
 		if on := name != "plain"; s.BotOn() != on || errors.Is(err, ErrBotAsk) != on || !on && err != nil {
 			t.Fatalf("%s: settle %v", name, err)
 		}
@@ -150,7 +150,7 @@ func TestOpenBotTwoProjectsKeepTheirOwnAsks(t *testing.T) {
 	}
 	botProjects(t, map[string]bool{"first": false, "second": true})
 	for name, want := range map[string]bool{"first": false, "second": true} {
-		_, err := stores[name].Settle(1, "Go?", "Yes", "cheap", func(Item) bool { return false }, now)
+		_, err := stores[name].Settle(1, "Go?", "Yes", testReason("cheap"), func(Item) bool { return false }, now)
 		if errors.Is(err, ErrBotAsk) != want {
 			t.Fatalf("%s once first is off: %v", name, err)
 		}
@@ -244,7 +244,7 @@ func TestOpenBotTypes(t *testing.T) {
 	if _, err := own.Add(q, now); err == nil || !strings.Contains(err.Error(), "--type") {
 		t.Fatalf("a boss's new ask with no type: %v", err)
 	}
-	if _, err := own.Decide(q, "Easy", now); err == nil || !strings.Contains(err.Error(), "--type") {
+	if _, err := own.Decide(q, testReason("Easy"), now); err == nil || !strings.Contains(err.Error(), "--type") {
 		t.Fatalf("a boss's decision with no type: %v", err)
 	}
 	quiet := q
@@ -260,7 +260,7 @@ func TestOpenBotTypes(t *testing.T) {
 		if _, err := as(s, actor).Add(typed, now); !errors.As(err, new(Refused)) {
 			t.Fatalf("%s gave a type: %v", actor, err)
 		}
-		if _, err := as(s, actor).Decide(typed, "Easy", now); !errors.As(err, new(Refused)) {
+		if _, err := as(s, actor).Decide(typed, testReason("Easy"), now); !errors.As(err, new(Refused)) {
 			t.Fatalf("%s decided with a type: %v", actor, err)
 		}
 		if _, err := as(s, actor).ReplaceAsk(1, Item{Type: "money"}, now); !errors.As(err, new(Refused)) {
@@ -279,7 +279,7 @@ func TestOpenBotTypes(t *testing.T) {
 		t.Fatal(err)
 	}
 	q.Type = "work_order"
-	if _, err := own.Decide(q, "Easy", now); err != nil {
+	if _, err := own.Decide(q, testReason("Easy"), now); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.WithJournalActor("user", "cli").AnswerPick(1, "Old?", "Yes", "", "", 0, now); err != nil {
@@ -314,7 +314,9 @@ func TestOpenBotReasons(t *testing.T) {
 			t.Fatal(err)
 		}
 		q.Text = fmt.Sprintf("Decided %d?", i)
-		if id, err = s.Decide(q, "Easy", now); err != nil {
+		qDec := q
+		qDec.Type = "work_order"
+		if id, err = s.Decide(qDec, testReason("Easy"), now); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := s.WithReason(reason).Overrule(id, q.Text, "No", "", now); err != nil {
