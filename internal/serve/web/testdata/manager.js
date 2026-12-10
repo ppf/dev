@@ -186,6 +186,11 @@ const ctx = {
       return res(ctx.transcribeStatus, ctx.transcribeBody);
     }
     if (p === '/v1/manager/send' && opts.method === 'POST') {
+      if (ctx.sendGate) {
+        const gate = ctx.sendGate;
+        ctx.sendGate = null;
+        await gate;
+      }
       if (ctx.sendStatus && ctx.sendStatus !== 200) {
         if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
           ctx.sentMultipart.push({ entries: opts.body.entries, headers: opts.headers });
@@ -1659,6 +1664,35 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     els['send-status'].textContent === '');
   ctx.sendStatus = 200;
   ctx.sendBody = null;
+
+  // Text typed while an enqueue POST is in flight (e.g. during context clear) is preserved on 200 queued
+  ctx.clear = { state: 'running', step: 'save', started: 200, step_at: 200 };
+  ctx.queueWaitReason = 'clearing';
+  ctx.queueOnSend = true;
+  ctx.queue = [];
+  await run('refreshAll(false)');
+  els['msg-input'].value = 'Wiadomość A z obrazkiem';
+  els['msg-input'].on.input();
+  let releaseSend;
+  ctx.sendGate = new Promise(r => { releaseSend = r; });
+  const inFlightSend = run('sendMessage({ preventDefault() {} })');
+  await settle();
+  check('enqueue POST is in flight while composer stays editable during clear',
+    run('ui.sending') === true && !els['msg-input'].disabled);
+  els['msg-input'].value = 'Kolejna myśl B w trakcie wysyłania';
+  els['msg-input'].on.input();
+  releaseSend();
+  await inFlightSend;
+  await settle();
+  check('successful enqueue preserves text typed while POST was in flight and clears submitted attachment',
+    ctx.queue.length === 1 &&
+    ctx.queue[0].text_preview === 'Wiadomość A z obrazkiem' &&
+    ctx.queue[0].image_count === 1 &&
+    els['msg-input'].value === 'Kolejna myśl B w trakcie wysyłania' &&
+    strip.children.length === 0 &&
+    run('ui.sending') === false);
+  ctx.clear = undefined;
+  ctx.queueWaitReason = '';
   ctx.queueOnSend = false;
 
   process.exit(0);

@@ -3231,8 +3231,10 @@ async function sendMessage(ev) {
   ev?.preventDefault();
   if (ui.sending || ui.attachPending > 0) return;
   const input = byId('msg-input');
-  const text = input.value.trim();
-  const hasImages = ui.attachments.length > 0;
+  const submittedRaw = input.value;
+  const text = submittedRaw.trim();
+  const submittedAttachments = ui.attachments.slice();
+  const hasImages = submittedAttachments.length > 0;
   if (!text && !hasImages) return;
 
   ui.sending = true;
@@ -3287,13 +3289,16 @@ async function sendMessage(ev) {
       return;
     }
     const sentClientID = ui.pendingMsgID;
-    const sentImgCount = ui.attachments.length;
+    const sentImgCount = submittedAttachments.length;
     ui.pendingMsgID = '';
     ui.pendingMsgKey = '';
-    input.value = '';
+    if (input.value === submittedRaw) {
+      input.value = '';
+    }
     if (hasImages) {
-      releaseAttachments(ui.attachments);
-      ui.attachments = [];
+      const submittedIds = new Set(submittedAttachments.map(a => a.id));
+      releaseAttachments(submittedAttachments);
+      ui.attachments = ui.attachments.filter(a => !submittedIds.has(a.id));
     }
     renderAttachments();
     renderComposerState();
