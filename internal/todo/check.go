@@ -126,16 +126,21 @@ func check(it Item, f fact, boss string, now time.Time) *sidebar.Check {
 		}
 	}
 	if it.stale(now) {
-		return &sidebar.Check{Kind: sidebar.CheckUnchanged, Since: it.Added, Waiting: it.waitingFor(boss)}
+		return &sidebar.Check{Kind: sidebar.CheckUnchanged, Since: max(it.Added, it.StartAt), Waiting: it.waitingFor(boss)}
 	}
 	return nil
 }
 
-// stale reports an open item unchanged for two days at now: not an ask, a dated item before its Until, nor the boss's
-// own while no one does it (OnBoss, not Doing; started too).
+// stale reports an open item unchanged for two days at now: not an ask, a dated item before its Until, a future-start
+// item (StartAt > now, with age counted from max(Added, StartAt) once started), nor the boss's own while no one does it
+// (OnBoss, not Doing; started too).
 func (it Item) stale(now time.Time) bool {
 	parked := OnBoss(it.On, it.Session) && it.Doing == nil
-	return it.Added != 0 && now.Sub(time.Unix(it.Added, 0)) >= unchanged && len(it.Options) == 0 && it.Until <= now.Unix() && !parked
+	if it.StartAt > now.Unix() {
+		return false
+	}
+	since := max(it.Added, it.StartAt)
+	return it.Added != 0 && now.Sub(time.Unix(since, 0)) >= unchanged && len(it.Options) == 0 && it.Until <= now.Unix() && !parked
 }
 
 // waitingFor reports an item that waits for a person (--waiting-for): on someone, no session of its own, not the
@@ -419,7 +424,7 @@ func (s Store) keepTold(old, it Item, overdueOnly bool) error {
 	told := maps.Clone(facts[old.key()].Told)
 	maps.DeleteFunc(told, func(reason string, _ int64) bool {
 		if reason == toldOverdue {
-			return it.Until != old.Until
+			return it.Until != old.Until || it.Due != old.Due
 		}
 		return overdueOnly
 	})
@@ -509,7 +514,11 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 				tell(toldGone, "its session is gone")
 			}
 			if it.overdue(boss, now) && fc.Told[toldOverdue] == 0 {
-				tell(toldOverdue, "overdue since "+time.Unix(it.Until, 0).Format(UntilLayout))
+				if it.dueOverdue(now) {
+					tell(toldOverdue, "overdue since "+FormatDue(it.Due, now.Location()))
+				} else {
+					tell(toldOverdue, "overdue since "+time.Unix(it.Until, 0).Format(UntilLayout))
+				}
 			}
 			// One waiting for a person is told once: no news since is no reason to tell again
 			// Its PR's state is news, as check puts it first: only an unchanged check left needs no action
@@ -520,9 +529,10 @@ func (s Store) Nudges(now time.Time, workers func() ([]Session, error), tell fun
 			if waitsOnUser(it, openItems) {
 				every = userWaits
 			}
-			age := now.Sub(time.Unix(it.Added, 0))
+			since := max(it.Added, it.StartAt)
+			age := now.Sub(time.Unix(since, 0))
 			if it.stale(now) && !Own(it.On, it.Session, s.boss) && age >= every && now.Sub(time.Unix(fc.Told[toldUnchanged], 0)) >= every && !(waiting && fc.Told[toldUnchanged] != 0) {
-				why := (&sidebar.Check{Kind: sidebar.CheckUnchanged, Since: it.Added, Waiting: waiting}).Long(now)
+				why := (&sidebar.Check{Kind: sidebar.CheckUnchanged, Since: since, Waiting: waiting}).Long(now)
 				if !waiting && s.boss != "" {
 					why = fmt.Sprintf("unchanged %s: dev todo show --print %s %d", sidebar.AgeSpan(age), tmux.ShellJoin(s.boss), it.ID)
 				}

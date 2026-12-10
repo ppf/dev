@@ -36,7 +36,7 @@ func newBotTodoCmd() *cobra.Command {
 }
 
 func newBotTodoAddCmd() *cobra.Command {
-	var rawBy, rawDetails, rawLink string
+	var rawBy, rawDetails, rawLink, rawPriority, rawStart, rawDue string
 	var rawContext []string
 	cmd := &cobra.Command{
 		Use:   "add <project> <title>",
@@ -77,7 +77,12 @@ func newBotTodoAddCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
-			return runBotTodoAdd(cmd, todoTmux(), args[0], title, by, details, link, ctxLines)
+			now := time.Now()
+			var sched todo.Item
+			if err := parseScheduleFlags(cmd, &sched, rawPriority, rawStart, rawDue, false, now); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return runBotTodoAddScheduled(cmd, todoTmux(), args[0], title, by, details, link, ctxLines, sched.Priority, sched.StartAt, sched.Due, now)
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
@@ -87,6 +92,9 @@ func newBotTodoAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&rawDetails, "details", "", "markdown details for the item (required; - reads stdin)")
 	cmd.Flags().StringVar(&rawLink, "link", "", "optional URL link for the item")
 	cmd.Flags().StringArrayVar(&rawContext, "context", nil, "optional line of context under the item, in order")
+	cmd.Flags().StringVar(&rawPriority, "priority", "", "optional item priority: high, normal (default) or low")
+	cmd.Flags().StringVar(&rawStart, "start", "", `optional start date/time to defer until: 2026-11-16, "2026-11-16 09:00" or 15:30`)
+	cmd.Flags().StringVar(&rawDue, "due", "", `optional true deadline (never auto-ticks): 15:30, 2026-11-16 or "2026-11-16 10:00"`)
 	return cmd
 }
 
@@ -106,6 +114,10 @@ func validateBotBy(raw string) (string, error) {
 }
 
 func runBotTodoAdd(cmd *cobra.Command, c *tmux.Client, project, title, by, details, link string, ctxLines []string) error {
+	return runBotTodoAddScheduled(cmd, c, project, title, by, details, link, ctxLines, "", 0, 0, time.Now())
+}
+
+func runBotTodoAddScheduled(cmd *cobra.Command, c *tmux.Client, project, title, by, details, link string, ctxLines []string, priority string, startAt, due int64, now time.Time) error {
 	if strings.EqualFold(strings.TrimSpace(project), sidebar.Manager) {
 		return botFailure(cmd, 3, errors.New("manager list is not open to bot todo add"))
 	}
@@ -130,13 +142,16 @@ func runBotTodoAdd(cmd *cobra.Command, c *tmux.Client, project, title, by, detai
 	s = s.WithJournalActor("bot:"+by, todo.ViaBot)
 	origin := &todo.Origin{Kind: "bot", Name: by}
 	id, err := s.AddBot(todo.Item{
-		Text:    title,
-		On:      todo.Boss,
-		Link:    link,
-		Context: ctxLines,
-		Details: details,
-		Origin:  origin,
-	}, time.Now())
+		Text:     title,
+		On:       todo.Boss,
+		Link:     link,
+		Context:  ctxLines,
+		Details:  details,
+		Origin:   origin,
+		Priority: priority,
+		StartAt:  startAt,
+		Due:      due,
+	}, now)
 	if err != nil {
 		var dup todo.DuplicateError
 		if errors.As(err, &dup) {
@@ -155,10 +170,17 @@ func runBotTodoAdd(cmd *cobra.Command, c *tmux.Client, project, title, by, detai
 		}
 		return botReadFailure(cmd, err)
 	}
+	storedPriority := priority
+	if storedPriority == todo.PriorityNormal {
+		storedPriority = ""
+	}
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		ID        int          `json:"id"`
 		Boss      string       `json:"boss"`
 		Origin    *todo.Origin `json:"origin"`
+		Priority  string       `json:"priority,omitempty"`
+		StartAt   int64        `json:"start_at,omitempty"`
+		Due       int64        `json:"due,omitempty"`
 		Committed bool         `json:"committed"`
-	}{id, s.Boss(), origin, true})
+	}{id, s.Boss(), origin, storedPriority, startAt, due, true})
 }
