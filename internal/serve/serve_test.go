@@ -2,6 +2,7 @@ package serve
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -358,5 +359,108 @@ func TestManagerLimits(t *testing.T) {
 	failed = errors.New("/Users/me/projects.toml: bad")
 	if code, body := get(); code != http.StatusInternalServerError || strings.Contains(body, "/Users/me") {
 		t.Errorf("failed limits = %d %s; want 500 without the error itself", code, body)
+	}
+}
+
+// Tailscale HTTPS reverse proxy support: ipHost allows *.ts.net ONLY over loopback with X-Forwarded-Proto: https,
+// and SameOrigin accepts https://<Host> only for trusted HTTPS (direct TLS or loopback proxy), rejecting spoofing and cross-origin.
+func TestTailscaleHTTPSProxyHostAndSameOrigin(t *testing.T) {
+	h := Handler(Config{
+		Version: "v1",
+		Now:     time.Now,
+		Lists:   func() (json.RawMessage, error) { return json.RawMessage(lists), nil },
+		Guard:   SameOrigin,
+		Pair:    http.NotFoundHandler(),
+	})
+
+	do := func(remote, host string, tlsOn bool, protoVals []string, origin, site string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, "/v1/board", nil)
+		r.RemoteAddr = remote
+		r.Host = host
+		if tlsOn {
+			r.TLS = &tls.ConnectionState{}
+		}
+		for _, v := range protoVals {
+			r.Header.Add("X-Forwarded-Proto", v)
+		}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if site != "" {
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+
+	// Trusted loopback proxy + valid *.ts.net Host + matching https:// Origin passes.
+	for _, tc := range []struct {
+		name   string
+		remote string
+		host   string
+		proto  []string
+		origin string
+		site   string
+	}{
+		{"ipv4 loopback ts.net", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", []string{"https"}, "https://mac-studio-1.tailff78fc.ts.net", "same-origin"},
+		{"ipv6 loopback ts.net", "[::1]:54321", "mac-studio-1.tailff78fc.ts.net", []string{"https"}, "https://mac-studio-1.tailff78fc.ts.net", "same-origin"},
+		{"ipv4 loopback ts.net with port", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net:8443", []string{"HTTPS"}, "https://mac-studio-1.tailff78fc.ts.net:8443", "same-origin"},
+		{"ipv4 loopback ts.net no origin", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", []string{"https"}, "", ""},
+	} {
+		if w := do(tc.remote, tc.host, false, tc.proto, tc.origin, tc.site); w.Code != http.StatusOK {
+			t.Errorf("%s: got %d %s, want 200", tc.name, w.Code, w.Body)
+		}
+	}
+
+	// Direct TLS with IP Host + matching https:// Origin passes.
+	if w := do("100.96.196.51:54321", "100.96.196.51:8417", true, nil, "https://100.96.196.51:8417", "same-origin"); w.Code != http.StatusOK {
+		t.Errorf("direct TLS IP: got %d %s, want 200", w.Code, w.Body)
+	}
+
+	// Host validation failures (421): non-loopback proxy spoof, missing proto, foreign/malformed domains, duplicate header.
+	for _, tc := range []struct {
+		name   string
+		remote string
+		host   string
+		proto  []string
+	}{
+		{"non-loopback spoofed xfp", "100.96.196.51:54321", "mac-studio-1.tailff78fc.ts.net", []string{"https"}},
+		{"public remote spoofed xfp", "192.0.2.1:1234", "mac-studio-1.tailff78fc.ts.net", []string{"https"}},
+		{"loopback missing xfp", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", nil},
+		{"loopback http xfp", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", []string{"http"}},
+		{"loopback duplicate xfp", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", []string{"https", "https"}},
+		{"loopback foreign domain", "127.0.0.1:54321", "evil.example", []string{"https"}},
+		{"loopback ts.net suffix spoof", "127.0.0.1:54321", "mac-studio-1.ts.net.evil.com", []string{"https"}},
+		{"loopback bare ts.net", "127.0.0.1:54321", "ts.net", []string{"https"}},
+		{"loopback leading dot ts.net", "127.0.0.1:54321", ".ts.net", []string{"https"}},
+		{"loopback double dot ts.net", "127.0.0.1:54321", "bad..ts.net", []string{"https"}},
+		{"loopback hyphen label ts.net", "127.0.0.1:54321", "-bad.ts.net", []string{"https"}},
+		{"loopback non-numeric port ts.net", "127.0.0.1:54321", "mac.tail.ts.net:abc", []string{"https"}},
+	} {
+		if w := do(tc.remote, tc.host, false, tc.proto, "", ""); w.Code != http.StatusMisdirectedRequest {
+			t.Errorf("%s: got %d %s, want 421", tc.name, w.Code, w.Body)
+		}
+	}
+
+	// SameOrigin refusals (403): scheme mismatch, cross-origin, and non-loopback X-Forwarded-Proto spoofing.
+	for _, tc := range []struct {
+		name   string
+		remote string
+		host   string
+		tlsOn  bool
+		proto  []string
+		origin string
+		site   string
+	}{
+		{"trusted https rejects http origin", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", false, []string{"https"}, "http://mac-studio-1.tailff78fc.ts.net", "same-origin"},
+		{"trusted https rejects other ts.net origin", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", false, []string{"https"}, "https://other.tailff78fc.ts.net", "same-origin"},
+		{"trusted https rejects cross-site Sec-Fetch-Site", "127.0.0.1:54321", "mac-studio-1.tailff78fc.ts.net", false, []string{"https"}, "https://mac-studio-1.tailff78fc.ts.net", "cross-site"},
+		{"non-loopback spoofed xfp rejects https origin", "100.96.196.51:54321", "100.96.196.51:8417", false, []string{"https"}, "https://100.96.196.51:8417", "same-origin"},
+		{"direct TLS rejects http origin", "100.96.196.51:54321", "100.96.196.51:8417", true, nil, "http://100.96.196.51:8417", "same-origin"},
+	} {
+		if w := do(tc.remote, tc.host, tc.tlsOn, tc.proto, tc.origin, tc.site); w.Code != http.StatusForbidden {
+			t.Errorf("%s: got %d %s, want 403", tc.name, w.Code, w.Body)
+		}
 	}
 }

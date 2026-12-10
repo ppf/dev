@@ -415,6 +415,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerFeed:           managerFeedFn(tmux.New()),
 		ManagerDialogs:        dialogsFn,
 		ManagerSend:           pageManagerSend,
+		ManagerTranscribe:     serve.NewTranscriber(serve.TranscribeConfig{}),
 		ManagerStopHandoff:    pageManagerStopHandoff,
 		ManagerRateHandoff:    pageManagerRateHandoff,
 		ManagerSetPolicy:      pageManagerSetPolicy,

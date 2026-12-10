@@ -14,6 +14,9 @@ const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'ima
 const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 const DEFAULT_DECISIONS_LIMIT = 4;
 const MAX_RATING_WHY_NOT = 500;
+const MAX_VOICE_SECONDS = 300;
+const TRANSCRIBE_TIMEOUT_MS = 180000;
+const VOICE_MIME_CANDIDATES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
 
 const ui = {
   paired: true,
@@ -66,6 +69,7 @@ const ui = {
   limitsTimer: 0,
   limitRows: [], // the table's, kept over a redraw with their focus and open details
   clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
+  voice: { state: 'idle', starting: false, seconds: 0, startedAt: 0, timer: 0, recorder: null, stream: null, chunks: [], mimeType: '' },
 };
 
 function el(tag, attrs, ...kids) {
@@ -1827,7 +1831,292 @@ function renderComposerState() {
     attachCount.textContent = `${n}/${MAX_IMAGES}`;
   }
   const hasContent = (input?.value || '').trim().length > 0 || n > 0;
-  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || !hasContent;
+  const voiceBusy = ui.voice.state === 'recording' || ui.voice.state === 'transcribing';
+  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || voiceBusy || !hasContent;
+  renderVoiceState();
+}
+
+function isVoiceDictationSupported() {
+  return !!globalThis.isSecureContext &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+    typeof globalThis.MediaRecorder !== 'undefined';
+}
+
+function pickVoiceMimeType(MR = globalThis.MediaRecorder) {
+  if (typeof MR?.isTypeSupported !== 'function') return '';
+  for (const mime of VOICE_MIME_CANDIDATES) {
+    try {
+      if (MR.isTypeSupported(mime)) return mime;
+    } catch {}
+  }
+  return '';
+}
+
+function voiceFileName(mimeType) {
+  const lower = String(mimeType || '').toLowerCase();
+  if (lower.includes('mp4')) return 'dictation.m4a';
+  if (lower.includes('webm')) return 'dictation.webm';
+  if (lower.includes('ogg')) return 'dictation.ogg';
+  return 'dictation.audio';
+}
+
+function formatVoiceDuration(sec) {
+  const clamped = Math.max(0, Math.min(MAX_VOICE_SECONDS, Math.floor(sec)));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${m}:${pad2(s)}`;
+}
+
+function stopVoiceTracks(stream) {
+  try {
+    const tracks = stream?.getTracks?.() || [];
+    for (const t of tracks) {
+      try { t.stop(); } catch {}
+    }
+  } catch {}
+}
+
+function clearVoiceTimer() {
+  if (ui.voice.timer) {
+    clearInterval(ui.voice.timer);
+    ui.voice.timer = 0;
+  }
+}
+
+function insertDictatedText(text, input = byId('msg-input')) {
+  const clean = String(text || '').trim();
+  if (!clean || !input) return;
+  const val = String(input.value || '');
+  let start = val.length;
+  let end = val.length;
+  if (typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+    start = Math.max(0, Math.min(val.length, input.selectionStart));
+    end = Math.max(start, Math.min(val.length, input.selectionEnd));
+  }
+  const before = val.slice(0, start);
+  const after = val.slice(end);
+  const lead = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const trail = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+  input.value = before + lead + clean + trail + after;
+  const caret = before.length + lead.length + clean.length;
+  if (typeof input.setSelectionRange === 'function') {
+    try { input.setSelectionRange(caret, caret); } catch {}
+  } else {
+    input.selectionStart = caret;
+    input.selectionEnd = caret;
+  }
+  renderComposerState();
+  input.focus?.();
+}
+
+function renderVoiceState() {
+  const btn = byId('mic-btn');
+  const label = byId('mic-label');
+  if (!btn) return;
+  const supported = isVoiceDictationSupported();
+  const state = ui.voice.state;
+  btn.hidden = !supported && state === 'idle';
+  btn.classList.toggle('is-recording', state === 'recording');
+  btn.classList.toggle('is-transcribing', state === 'transcribing');
+  btn.setAttribute('aria-pressed', String(state === 'recording'));
+  if (state === 'recording') {
+    btn.disabled = false;
+    btn.setAttribute('aria-label', 'Stop voice recording');
+    if (label) {
+      label.hidden = false;
+      label.textContent = `${formatVoiceDuration(ui.voice.seconds)} / ${formatVoiceDuration(MAX_VOICE_SECONDS)}`;
+    }
+    return;
+  }
+  if (state === 'transcribing') {
+    btn.disabled = true;
+    btn.setAttribute('aria-label', 'Transcribing voice recording');
+    if (label) {
+      label.hidden = false;
+      label.textContent = 'Transcribing…';
+    }
+    return;
+  }
+  btn.disabled = !supported || ui.voice.starting || !!clearing() || ui.sending || !ui.paired;
+  btn.setAttribute('aria-label', 'Voice dictation');
+  if (label) {
+    label.hidden = true;
+    label.textContent = '';
+  }
+}
+
+async function transcribeRecordedAudio(chunks, mimeType) {
+  ui.voice.state = 'transcribing';
+  renderComposerState();
+  try {
+    const type = mimeType || chunks[0]?.type || 'audio/mp4';
+    const blob = typeof globalThis.Blob === 'function'
+      ? new globalThis.Blob(chunks, { type })
+      : { size: chunks.reduce((n, c) => n + (c?.size || 0), 0), type, chunks };
+    if (!chunks.length || !blob.size) {
+      setSendBanner('No audio recorded. Please try again.', 'warn');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('audio', blob, voiceFileName(type));
+    fd.append('lang', 'pl');
+    const res = await apiFormData('POST', '/v1/manager/transcribe', fd, TRANSCRIBE_TIMEOUT_MS);
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized for voice dictation.', 'err');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Transcription failed (${res.status}).`, 'err');
+      return;
+    }
+    const text = String(res.data?.text || '').trim();
+    if (!text) {
+      setSendBanner('No speech recognized in the recording.', 'warn');
+      return;
+    }
+    setSendBanner('');
+    insertDictatedText(text);
+  } catch {
+    setSendBanner('Transcription timed out or Mac did not respond.', 'warn');
+  } finally {
+    ui.voice.state = 'idle';
+    ui.voice.seconds = 0;
+    renderComposerState();
+  }
+}
+
+function stopVoiceRecording() {
+  clearVoiceTimer();
+  const rec = ui.voice.recorder;
+  const stream = ui.voice.stream;
+  let stoppedRecorder = false;
+  try {
+    if (rec && rec.state !== 'inactive') {
+      ui.voice.state = 'transcribing';
+      renderComposerState();
+      rec.stop();
+      stoppedRecorder = true;
+    }
+  } catch {
+    setSendBanner('Could not stop audio recording cleanly.', 'err');
+  } finally {
+    if (!stoppedRecorder) {
+      stopVoiceTracks(stream);
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      ui.voice.state = 'idle';
+      ui.voice.seconds = 0;
+      renderComposerState();
+    }
+  }
+}
+
+async function startVoiceRecording() {
+  if (ui.voice.starting || ui.voice.state !== 'idle' || clearing() || ui.sending || !ui.paired) return;
+  if (!globalThis.isSecureContext) {
+    setSendBanner('Voice dictation requires a Secure Context (open /manager over Tailscale HTTPS).', 'warn');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof globalThis.MediaRecorder === 'undefined') {
+    setSendBanner('Voice dictation is not supported in this browser.', 'warn');
+    return;
+  }
+  setSendBanner('');
+  ui.voice.starting = true;
+  renderVoiceState();
+  let stream = null;
+  let started = false;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (clearing() || ui.sending || !ui.paired) return;
+    const MR = globalThis.MediaRecorder;
+    const mimeType = pickVoiceMimeType(MR);
+    const recorder = mimeType ? new MR(stream, { mimeType }) : new MR(stream);
+    const chunks = [];
+    ui.voice.state = 'recording';
+    ui.voice.seconds = 0;
+    ui.voice.startedAt = Date.now();
+    ui.voice.recorder = recorder;
+    ui.voice.stream = stream;
+    ui.voice.chunks = chunks;
+    ui.voice.mimeType = mimeType || recorder.mimeType || '';
+    recorder.ondataavailable = ev => {
+      if (ev?.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+    recorder.onerror = () => {
+      clearVoiceTimer();
+      stopVoiceTracks(stream);
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      ui.voice.state = 'idle';
+      ui.voice.seconds = 0;
+      setSendBanner('Audio recording failed. Please try again.', 'err');
+      renderComposerState();
+    };
+    recorder.onstop = () => {
+      clearVoiceTimer();
+      stopVoiceTracks(stream);
+      const recChunks = chunks.slice();
+      const recMime = recorder.mimeType || ui.voice.mimeType || '';
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      transcribeRecordedAudio(recChunks, recMime);
+    };
+    recorder.start();
+    started = true;
+    clearVoiceTimer();
+    ui.voice.timer = setInterval(() => {
+      if (ui.voice.state !== 'recording') {
+        clearVoiceTimer();
+        return;
+      }
+      const elapsed = Math.floor((Date.now() - ui.voice.startedAt) / 1000);
+      ui.voice.seconds = Math.min(MAX_VOICE_SECONDS, Math.max(ui.voice.seconds + 1, elapsed));
+      renderVoiceState();
+      if (ui.voice.seconds >= MAX_VOICE_SECONDS) {
+        stopVoiceRecording();
+      }
+    }, 1000);
+    renderComposerState();
+  } catch (err) {
+    const name = err?.name || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      setSendBanner('Microphone permission denied. Allow microphone access for this site in browser settings.', 'err');
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      setSendBanner('No microphone found on this device.', 'err');
+    } else if (name === 'NotReadableError') {
+      setSendBanner('Microphone is unavailable or in use by another app.', 'err');
+    } else {
+      setSendBanner(`Could not start voice recording: ${err?.message || 'unknown error'}`, 'err');
+    }
+  } finally {
+    ui.voice.starting = false;
+    if (!started) {
+      clearVoiceTimer();
+      stopVoiceTracks(stream);
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      ui.voice.state = 'idle';
+      ui.voice.seconds = 0;
+      renderComposerState();
+    }
+  }
+}
+
+function toggleVoiceDictation() {
+  if (ui.voice.starting || ui.voice.state === 'transcribing') return;
+  if (ui.voice.state === 'recording') {
+    stopVoiceRecording();
+    return;
+  }
+  return startVoiceRecording();
 }
 
 async function detectImageMime(file) {
@@ -2154,6 +2443,7 @@ byId('msg-input').addEventListener('paste', ev => {
   }
 });
 byId('attach-btn').addEventListener('click', () => byId('file-input').click());
+byId('mic-btn').addEventListener('click', () => { toggleVoiceDictation(); });
 byId('file-input').addEventListener('change', ev => {
   handleAttachFiles(ev.target.files);
   ev.target.value = '';
@@ -2223,6 +2513,25 @@ setInterval(() => {
 
 setInterval(() => { if (clearing()) renderClear(); }, 15000); // its minutes
 
+addEventListener('pagehide', () => {
+  if (ui.voice.stream) {
+    clearVoiceTimer();
+    try {
+      if (ui.voice.recorder && ui.voice.recorder.state !== 'inactive') {
+        ui.voice.recorder.onstop = null;
+        ui.voice.recorder.onerror = null;
+        ui.voice.recorder.stop();
+      }
+    } catch {}
+    stopVoiceTracks(ui.voice.stream);
+    ui.voice.recorder = null;
+    ui.voice.stream = null;
+    ui.voice.chunks = [];
+    ui.voice.state = 'idle';
+  }
+});
+
+renderComposerState();
 refreshAll(true).finally(() => {
   connectSSE();
   fetchLimits(LIMITS_SOON_MS);

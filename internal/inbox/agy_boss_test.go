@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func TestAgyBossHook(t *testing.T) {
@@ -116,13 +117,20 @@ func TestAgyBossHook(t *testing.T) {
 		t.Fatalf("Stop drained = %q, %v, %v", out, busy, err)
 	}
 
-	// Aborted Stop never continues even when awake notes exist.
+	// Aborted Stop (USER_CANCELED or limit termination reasons) never continues even when awake notes exist.
 	if added, err := box.Add(Note{Worker: "app-w3", Kind: Finished, Text: "queued", Key: "k3"}, time.Now()); err != nil || !added {
 		t.Fatalf("box.Add: added=%v err=%v", added, err)
 	}
-	canceled := `{"hookEventName":"Stop","conversationId":"conv-1","terminationReason":"USER_CANCELED"}`
-	if out, busy, err := AgyBossHook(c, "%1", []byte(canceled), nil); err != nil || busy || out != "" {
-		t.Fatalf("Stop canceled = %q, %v, %v", out, busy, err)
+	for _, reason := range []string{
+		"USER_CANCELED",
+		"MAX_INVOCATIONS",
+		"TERMINATION_REASON_MAX_FORCED_INVOCATIONS",
+		"EXECUTOR_TERMINATION_REASON_MAX_TOKEN_BUDGET_EXCEEDED",
+	} {
+		ev := `{"hookEventName":"Stop","conversationId":"conv-1","terminationReason":"` + reason + `"}`
+		if out, busy, err := AgyBossHook(c, "%1", []byte(ev), nil); err != nil || busy || out != "" {
+			t.Fatalf("Stop %s = %q, %v, %v", reason, out, busy, err)
+		}
 	}
 
 	// Missing rules file leaves @dev_agy_init unset so a subsequent PreInvocation can retry injecting rules.
@@ -148,5 +156,80 @@ func TestAgyBossHook(t *testing.T) {
 	}
 	if initID != "conv-restored" {
 		t.Fatalf("initID = %q, want conv-restored", initID)
+	}
+}
+
+func TestAgyBossSessionStartNoDuplicate(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	sock := filepath.Join(dir, "tmux-sock")
+	promptFile := filepath.Join(dir, "prompt.md")
+	if err := os.WriteFile(promptFile, []byte("Boss rules line."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	initID, version := "", ""
+	c := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, OptAgyInit):
+			return initID + "\t" + promptFile + "\n", nil
+		case args[0] == "set-option" && len(args) >= 4 && args[len(args)-2] == OptAgyInit:
+			initID = args[len(args)-1]
+			return "", nil
+		case args[0] == "set-option" && len(args) >= 4 && args[len(args)-2] == todo.OptVersion:
+			version = args[len(args)-1]
+			return "", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_pane"):
+			return "coordinator\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", "boss-app", "1", "", sock), nil
+		case args[0] == "display-message" && strings.Contains(joined, "session_id"):
+			return tmux.FormatRow(sock, "boss-app", "1", "$1", "100"), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow("boss-app", "1", "%1", dir, "t", "agy", "idle", "agy", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_clear_id"):
+			return "\t\n", nil
+		default:
+			return "", nil
+		}
+	})
+
+	box, err := Open(sock, "$1-100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added, err := box.Add(Note{Worker: "app-w1", Kind: Finished, Text: "queued note", Key: "k1"}, time.Now()); err != nil || !added {
+		t.Fatalf("box.Add: added=%v err=%v", added, err)
+	}
+
+	// SessionStart injects rules and records @dev_agy_init and @dev_version without draining inbox notes.
+	ss := `{"hookEventName":"SessionStart","conversationId":"conv-ss","cwd":"` + dir + `"}`
+	out, busy, err := AgyBossHook(c, "%1", []byte(ss), nil)
+	if err != nil || busy {
+		t.Fatalf("SessionStart = %q, %v, %v", out, busy, err)
+	}
+	if !strings.Contains(out, "Boss rules line.") || strings.Contains(out, "queued note") {
+		t.Fatalf("SessionStart output = %q; want rules only, not inbox note", out)
+	}
+	if initID != "conv-ss" {
+		t.Fatalf("initID = %q, want conv-ss", initID)
+	}
+	if version == "" {
+		t.Fatal("todo.OptVersion was not recorded on SessionStart")
+	}
+
+	// First PreInvocation drains the queued note without duplicating rules.
+	pre0 := `{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-ss","lastUserInput":"hi"}`
+	out, busy, err = AgyBossHook(c, "%1", []byte(pre0), nil)
+	if err != nil || busy {
+		t.Fatalf("PreInvocation #0 = %q, %v, %v", out, busy, err)
+	}
+	if strings.Contains(out, "Boss rules line.") {
+		t.Fatalf("PreInvocation #0 duplicated rules: %q", out)
+	}
+	if !strings.Contains(out, "app-w1 finished: queued note") {
+		t.Fatalf("PreInvocation #0 did not drain inbox note: %q", out)
 	}
 }

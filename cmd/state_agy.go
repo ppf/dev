@@ -20,35 +20,38 @@ import (
 )
 
 // agyState is what dev state --agy records for agy hook input on pane, whose hook line named state: rec=false
-// when the event only stamps activity. A question records its Question and waits; a tool call starts the check
-// for the permission prompt agy may draw for it (agy-dialog); a tool call's end while a decision waits records
-// working once agy's input box is back. Errors go to stderr, never stdout or the exit status.
-func agyState(cmd *cobra.Command, c *tmux.Client, pane string, input []byte, state string) (out []byte, resolved string, rec bool) {
+// when the event only stamps activity. SessionStart records idle with the session and transcript; a question records
+// its Question and waits; a tool call starts the check for the permission prompt agy may draw for it (agy-dialog);
+// a tool call's end while a decision waits records working once agy's input box is back; a Stop with fullyIdle:false
+// sets backgrounded=true. Errors go to stderr, never stdout or the exit status.
+func agyState(cmd *cobra.Command, c *tmux.Client, pane string, input []byte, state string) (out []byte, resolved string, rec, backgrounded bool) {
 	fail := func(err error) {
 		fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 	}
 	ev, err := agent.AgyHook(input)
 	if err != nil {
 		fail(err)
-		return nil, "", false
+		return nil, "", false, false
 	}
 	switch ev.Kind {
+	case agent.AgySessionStart:
+		return ev.Input, agent.Idle, true, false
 	case agent.AgyAsk:
 		if err := agent.RecordQuestion(c, pane, ev.Question); err != nil {
 			fail(err)
-			return nil, "", false
+			return nil, "", false, false
 		}
 		if err := inbox.CountDialog(c, pane, ev.Question, time.Now()); err != nil {
 			fail(err)
 		}
-		return ev.Input, agent.Waiting, true
+		return ev.Input, agent.Waiting, true, false
 	case agent.AgyToolDone:
 		st, err := control.ReadStatus(c, pane)
 		if err == nil && agent.Deciding(st.Trusted(), st.WaitingFor) {
 			var capture string
 			if capture, err = c.Run("capture-pane", "-p", "-t", pane); err == nil && screen.AgyBox(capture) {
 				// Its question answered or its permission prompt approved: the turn goes on
-				return ev.Input, agent.Working, true
+				return ev.Input, agent.Working, true, false
 			}
 			if err == nil {
 				// Not drawn again yet: control.ReadChecked settles it from its screen
@@ -63,7 +66,7 @@ func agyState(cmd *cobra.Command, c *tmux.Client, pane string, input []byte, sta
 			// Its turn still ends, its boss note without the reply
 			fail(ev.ReplyErr)
 		}
-		return ev.Input, state, true
+		return ev.Input, state, true, ev.Backgrounded
 	}
 	// Activity, not a turn's start or end
 	if err := agent.Touch(c, pane); err != nil {
@@ -74,7 +77,7 @@ func agyState(cmd *cobra.Command, c *tmux.Client, pane string, input []byte, sta
 			fail(err)
 		}
 	}
-	return nil, "", false
+	return nil, "", false, false
 }
 
 // startAgyDialog runs dev agy-dialog for pane in the background: the hook must return before agy draws the
