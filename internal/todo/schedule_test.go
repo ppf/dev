@@ -314,11 +314,11 @@ func TestScheduleLifecycleAndBackwardCompat(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.AddBot(Item{
-		Text:     "Invalid range",
-		Details:  "bad",
-		Origin:   origin,
-		StartAt:  due,
-		Due:      start,
+		Text:    "Invalid range",
+		Details: "bad",
+		Origin:  origin,
+		StartAt: due,
+		Due:     start,
 	}, now); err == nil {
 		t.Error("AddBot with StartAt > Due: want error")
 	}

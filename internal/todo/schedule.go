@@ -139,11 +139,6 @@ func (it Shown) Scheduled(now time.Time) bool {
 	return !it.Done && it.StartAt != 0 && it.StartAt > now.Unix()
 }
 
-// scheduled reports an open stored item whose StartAt is still in the future at now.
-func (it Item) scheduled(now time.Time) bool {
-	return it.Done == 0 && it.StartAt != 0 && it.StartAt > now.Unix()
-}
-
 // deadline is the item's earliest deadline between Due and Until (0 for none).
 func (it Shown) deadline() int64 {
 	if it.Due != 0 && it.Until != 0 {
