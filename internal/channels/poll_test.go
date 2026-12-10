@@ -74,6 +74,23 @@ func newPollRig(t *testing.T, answers ...scriptAnswer) *pollRig {
 		},
 		Warn: func(project, channel, text string) { r.warnings = append(r.warnings, project+"/"+channel+": "+text) },
 	}
+	// A started channel: its first poll delivers (the baseline tests clear this)
+	if err := r.poller.State.Update(func(sf *StateFile) error {
+		sf.Ensure("vitay", "orlen-mail").BaselineAt = &r.now
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// newFreshPollRig is a rig whose channel never had a successful poll.
+func newFreshPollRig(t *testing.T, answers ...scriptAnswer) *pollRig {
+	t.Helper()
+	r := newPollRig(t, answers...)
+	if err := r.poller.State.Save(NewStateFile()); err != nil {
+		t.Fatal(err)
+	}
 	return r
 }
 
@@ -667,5 +684,98 @@ func TestPollRevalidatesApprovalAfterSettleBeforeQueueing(t *testing.T) {
 	}
 	if r.state().Queued["b"] != nil {
 		t.Fatalf("withdrawn channel still queued new IDs: %+v", r.state().Queued)
+	}
+}
+
+// A channel's first successful poll takes the messages already there as seen, delivers none, and waits no debounce;
+// the next poll delivers only the new one.
+func TestPollFirstPollBaselinesThenDeliversOnlyNew(t *testing.T) {
+	r := newFreshPollRig(t,
+		scriptAnswer{ids: []string{"<m1@orlen.pl>", "<m2@orlen.pl>", "<m1@orlen.pl>"}},
+		scriptAnswer{ids: []string{"<m1@orlen.pl>", "<m2@orlen.pl>", "<m3@orlen.pl>"}})
+	var slept time.Duration
+	r.poller.Debounce, r.poller.Sleep = DefaultDebounce, func(d time.Duration) { slept += d }
+	if res := r.run(false); res[0].Outcome != OutcomeBaseline || res[0].Count != 2 {
+		t.Fatalf("first poll = %+v, want baseline of 2", res)
+	}
+	cs := r.state()
+	if len(r.delivered) != 0 || slept != 0 || r.driver.polls != 1 || cs.BaselineAt == nil || !cs.IsSeen("<m1@orlen.pl>") ||
+		!cs.IsSeen("<m2@orlen.pl>") || cs.DailyUsed(r.now) != 0 || cs.LastDeliveredAt != nil || cs.QueuedCount() != 0 {
+		t.Fatalf("after baseline: delivered %+v, slept %v, %d polls, state %+v", r.delivered, slept, r.driver.polls, cs)
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeDelivered || res[0].Count != 1 {
+		t.Fatalf("second poll = %+v, want delivered 1", res)
+	}
+	if len(r.delivered) != 1 || !reflect.DeepEqual(r.delivered[0].IDs, []string{"<m3@orlen.pl>"}) {
+		t.Fatalf("delivered = %+v, want only m3", r.delivered)
+	}
+}
+
+// A first poll with no matches still sets the start point: the first message to come later is delivered.
+func TestPollEmptyBaselineThenDelivers(t *testing.T) {
+	r := newFreshPollRig(t, scriptAnswer{}, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	if res := r.run(false); res[0].Outcome != OutcomeBaseline || res[0].Count != 0 || r.state().BaselineAt == nil {
+		t.Fatalf("first poll = %+v, state %+v; want baseline of 0", res, r.state())
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeDelivered || len(r.delivered) != 1 {
+		t.Fatalf("second poll = %+v, delivered %+v; want m1 delivered", res, r.delivered)
+	}
+}
+
+// A channel whose polls only failed so far (vitay/sii-mail before the fix) gets the baseline on its first success;
+// a state from before baseline_at with any trace of a success keeps delivering.
+func TestPollBaselineByExistingState(t *testing.T) {
+	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		cs   ChannelState
+		want Outcome
+	}{
+		{"only failures", ChannelState{LastStatus: StatusTimeout, LastError: StatusSummary(StatusTimeout), WarnedStatus: StatusTimeout,
+			ConsecutiveErrors: 3, LastCheckedAt: &at}, OutcomeBaseline},
+		{"seen IDs", ChannelState{SeenIDs: map[string]time.Time{"<m0@orlen.pl>": at}, LastStatus: StatusTimeout}, OutcomeDelivered},
+		{"last poll ok", ChannelState{LastStatus: StatusOK, LastCheckedAt: &at}, OutcomeDelivered},
+		{"delivered before", ChannelState{LastDeliveredAt: &at, LastStatus: StatusMailClosed}, OutcomeDelivered},
+		{"queued", ChannelState{Queued: map[string][]string{"": {"<m0@orlen.pl>"}}}, OutcomeDelivered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newFreshPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+			if err := r.poller.State.Update(func(sf *StateFile) error {
+				*sf.Ensure("vitay", "orlen-mail") = tc.cs
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			res := r.run(true)
+			if res[0].Outcome != tc.want {
+				t.Fatalf("poll = %+v, want %s", res, tc.want)
+			}
+			if got := len(r.delivered) > 0; got != (tc.want == OutcomeDelivered) {
+				t.Fatalf("delivered = %+v, want delivery %v", r.delivered, tc.want == OutcomeDelivered)
+			}
+		})
+	}
+}
+
+// A baseline that can't be saved fails the poll loudly and delivers nothing; the next poll that can save baselines.
+func TestPollBaselineSaveFailureFails(t *testing.T) {
+	r := newFreshPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	sf, lock := filepath.Join(r.poller.Dir, "state.json"), filepath.Join(r.poller.Dir, stateLockName)
+	// Reads take the lock read-only; a save opens it for writing
+	if err := os.Chmod(lock, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.poller.Run(context.Background(), []Entry{activeEntry(StateActive)}, true)
+	if err == nil || len(res) != 1 || res[0].Outcome != OutcomeFailed || len(r.delivered) != 0 {
+		t.Fatalf("poll with unsavable state = %+v, %v, delivered %+v; want failed with an error, none delivered", res, err, r.delivered)
+	}
+	if err := os.Chmod(lock, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(sf); err != nil || strings.Contains(string(data), "baseline_at") {
+		t.Fatalf("state after failure = %q, %v; want no baseline", data, err)
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeBaseline || len(r.delivered) != 0 {
+		t.Fatalf("next poll = %+v, delivered %+v; want baseline, none delivered", res, r.delivered)
 	}
 }

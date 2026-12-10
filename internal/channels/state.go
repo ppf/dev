@@ -85,6 +85,8 @@ type StateFile struct {
 // Only message IDs, counts, timestamps, and availability status codes are recorded.
 type ChannelState struct {
 	SeenIDs map[string]time.Time `json:"seen_ids,omitempty"`
+	// BaselineAt is when the channel's first successful poll took the messages already there as seen, undelivered
+	BaselineAt *time.Time `json:"baseline_at,omitempty"`
 	// Queued holds IDs waiting for a batch, by the approval (SHA256) they were found under: only the channel's current
 	// approval's are handed on, the others wait for theirs
 	Queued map[string][]string `json:"queued,omitempty"`
@@ -400,6 +402,28 @@ func (cs *ChannelState) PruneSeenOlderThan(cutoff time.Time) {
 			delete(cs.SeenIDs, id)
 		}
 	}
+}
+
+// NeedsBaseline reports a channel that never had a successful poll: its first one takes the messages already there as
+// seen. A state written before BaselineAt existed counts as started once it has any trace of a success.
+func (cs *ChannelState) NeedsBaseline() bool {
+	return cs == nil || cs.BaselineAt == nil && len(cs.SeenIDs) == 0 && len(cs.Queued) == 0 && len(cs.Batches) == 0 &&
+		cs.LastDeliveredAt == nil && cs.LastStatus != StatusOK
+}
+
+// Baseline records ids as seen without delivering them (no daily count) and the start point at now; it returns how
+// many it took.
+func (cs *ChannelState) Baseline(ids []string, now time.Time) int {
+	utc := now.UTC()
+	unseen := cs.FilterUnseen(ids)
+	if cs.SeenIDs == nil {
+		cs.SeenIDs = make(map[string]time.Time, len(unseen))
+	}
+	for _, id := range unseen {
+		cs.SeenIDs[id] = utc
+	}
+	cs.BaselineAt = &utc
+	return len(unseen)
 }
 
 // RecordSuccess marks a successful poll, clearing any active error/warning state.
