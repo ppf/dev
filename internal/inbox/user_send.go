@@ -916,8 +916,6 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	// - for picture sends, the prior transcript row must carry an image (or exact DeliveredSHA256) and non-empty user text.
 	accounted := make([]bool, len(all))
 	for _, row := range in.PriorHumans {
-		// The matching record sent closest to the row spends it, so one send never takes another's row
-		best, bestGap := -1, int64(0)
 		for i, r := range all {
 			if accounted[i] || r.ClaimedUUID != "" {
 				continue
@@ -956,19 +954,10 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			rowMatches := (r.TextSHA256 != "" && r.TextSHA256 == row.TextSHA256) ||
 				(r.Picture && r.DeliveredSHA256 != "" && r.DeliveredSHA256 == row.TextSHA256) ||
 				(r.Picture && row.StrippedTextSHA256 != "" && row.StrippedTextSHA256 != ExactSum("") && r.TextSHA256 != "" && r.TextSHA256 == row.StrippedTextSHA256)
-			if !rowMatches {
-				continue
+			if rowMatches {
+				accounted[i] = true
+				break
 			}
-			gap := int64(0)
-			if !row.At.IsZero() && r.At > 0 {
-				gap = max(row.At.Unix()-r.At, r.At-row.At.Unix())
-			}
-			if best < 0 || gap < bestGap {
-				best, bestGap = i, gap
-			}
-		}
-		if best >= 0 {
-			accounted[best] = true
 		}
 	}
 
