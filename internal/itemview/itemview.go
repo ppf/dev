@@ -961,6 +961,28 @@ func (m Model) facts(in int, now time.Time) []string {
 	if status := m.statusText(waiting, now); !it.Done && status != "" {
 		facts = append(facts, [2]string{"status", sidebar.StatusColours[it.Status] + status + reset})
 	}
+	switch it.Priority {
+	case todo.PriorityHigh:
+		facts = append(facts, [2]string{"priority", sidebar.Gold + bold + "high" + reset})
+	case todo.PriorityLow:
+		facts = append(facts, [2]string{"priority", sidebar.Muted + "low" + reset})
+	}
+	if it.StartAt != 0 {
+		s := todo.FormatStart(it.StartAt, now.Location())
+		if it.Scheduled(now) {
+			facts = append(facts, [2]string{"start", sidebar.Muted + s + " (scheduled · hidden from boss)" + reset})
+		} else {
+			facts = append(facts, [2]string{"start", s + " (active)"})
+		}
+	}
+	if it.Due != 0 {
+		d := todo.FormatDue(it.Due, now.Location())
+		if it.Overdue && !it.Scheduled(now) && now.Unix() >= it.Due {
+			facts = append(facts, [2]string{"due", sidebar.Red + bold + "overdue since " + d + " (kept open)" + reset})
+		} else {
+			facts = append(facts, [2]string{"due", d})
+		}
+	}
 	facts = append(facts, [2]string{"link", cmp.Or(it.Link, "—")}, [2]string{"list", list})
 	if b := it.Origin.Badge(); b != "" {
 		facts = append(facts, [2]string{"origin", b})
@@ -994,16 +1016,18 @@ func (m Model) facts(in int, now time.Time) []string {
 	if t := ticked(m.it, now); it.Done && t != "" {
 		facts = append(facts, [2]string{"ticked", t})
 	}
-	if it.Overdue {
-		facts = append(facts, [2]string{"until", sidebar.Gold + "overdue since " + wait.Clock(time.Unix(it.Until, 0), now) + reset})
-	} else if it.Until != 0 {
-		label := "ticks itself "
-		if it.Done {
-			label = ""
-		} else if todo.Own(it.On, it.Session, m.it.Boss) {
-			label = "overdue at "
+	if it.Until != 0 {
+		if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
+			facts = append(facts, [2]string{"until", sidebar.Gold + "overdue since " + wait.Clock(time.Unix(it.Until, 0), now) + reset})
+		} else {
+			label := "ticks itself "
+			if it.Done {
+				label = ""
+			} else if todo.Own(it.On, it.Session, m.it.Boss) {
+				label = "overdue at "
+			}
+			facts = append(facts, [2]string{"until", label + wait.Clock(time.Unix(it.Until, 0), now)})
 		}
-		facts = append(facts, [2]string{"until", label + wait.Clock(time.Unix(it.Until, 0), now)})
 	}
 	if it.Check != nil && it.Check.Kind != sidebar.CheckBossClosed && !session {
 		facts = append(facts, [2]string{"check", it.Check.Tone().Colour() + it.Check.Short(now) + reset})
