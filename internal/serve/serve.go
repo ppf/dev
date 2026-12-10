@@ -57,6 +57,7 @@ type Config struct {
 	ManagerFeed           func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs        func() ([]LiveDialog, error)
 	ManagerSend           func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
+	ManagerTranscribe     *Transcriber
 	ManagerStopHandoff    func(id string, device *openbot.Device) (ManagerStopResult, error)
 	ManagerRateHandoff    func(id, verdict, whyNot string, device *openbot.Device) (ManagerRateResult, error)
 	ManagerSetPolicy      func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
@@ -122,6 +123,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
+	mux.Handle("POST /v1/manager/transcribe", sendGuard(fromPage(http.HandlerFunc(cfg.managerTranscribe))))
 	mux.Handle("POST /v1/manager/handoffs/stop", sendGuard(fromPage(http.HandlerFunc(cfg.managerStopHandoff))))
 	mux.Handle("POST /v1/manager/handoffs/rate", rateGuard(fromPage(http.HandlerFunc(cfg.managerRateHandoff))))
 	mux.Handle("POST /v1/manager/handoffs/policy", sendGuard(fromPage(http.HandlerFunc(cfg.managerSetPolicy))))
@@ -135,7 +137,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -152,29 +154,94 @@ func Handler(cfg Config) http.Handler {
 	return ipHost(mux)
 }
 
-// ipHost refuses a request whose Host isn't an IP address or localhost: a site rebinding its name to this address
-// (DNS rebinding) would otherwise read the board as same-origin.
+// isLoopbackRemote reports whether the connection arrived from a loopback address (127.0.0.1 / ::1).
+func isLoopbackRemote(r *http.Request) bool {
+	if r == nil || r.RemoteAddr == "" {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	addr, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	return err == nil && addr.IsLoopback()
+}
+
+// isTrustedHTTPSProxy reports whether r arrived through a local loopback HTTPS reverse proxy
+// (such as tailscale serve) setting a single X-Forwarded-Proto: https header.
+func isTrustedHTTPSProxy(r *http.Request) bool {
+	if !isLoopbackRemote(r) {
+		return false
+	}
+	vals := r.Header.Values("X-Forwarded-Proto")
+	return len(vals) == 1 && strings.EqualFold(strings.TrimSpace(vals[0]), "https")
+}
+
+// isHTTPSRequest reports whether r is trusted HTTPS (direct TLS or via a local loopback HTTPS proxy).
+func isHTTPSRequest(r *http.Request) bool {
+	return r != nil && (r.TLS != nil || isTrustedHTTPSProxy(r))
+}
+
+// isTailscaleHost reports whether host (without port) is a syntactically valid *.ts.net DNS name.
+func isTailscaleHost(host string) bool {
+	h := strings.ToLower(host)
+	if len(h) > 253 || !strings.HasSuffix(h, ".ts.net") {
+		return false
+	}
+	prefix := strings.TrimSuffix(h, ".ts.net")
+	if prefix == "" {
+		return false
+	}
+	for _, label := range strings.Split(prefix, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// ipHost refuses a request whose Host isn't an IP address, localhost, or a *.ts.net name arriving
+// through a local loopback HTTPS reverse proxy (tailscale serve): a site rebinding its name to this
+// address (DNS rebinding) would otherwise read the board as same-origin.
 func ipHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		host, _, err := net.SplitHostPort(r.Host)
-		if err != nil {
+		host, port, err := net.SplitHostPort(r.Host)
+		hasPort := err == nil
+		if !hasPort {
 			host = r.Host
 		}
-		if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil && host != "localhost" {
-			writeError(w, http.StatusMisdirectedRequest, "open the page by the Mac's IP address, as dev serve prints it")
+		if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil || host == "localhost" {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+		if isTrustedHTTPSProxy(r) && isTailscaleHost(host) && (!hasPort || isDigits(port)) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		writeError(w, http.StatusMisdirectedRequest, "open the page by the Mac's IP address, as dev serve prints it")
 	})
 }
 
 // SameOrigin goes in front of a paired session on a loopback bind and on the manager routes: it refuses a request, reads too, that a
-// browser marks as another origin's (Sec-Fetch-Site) or whose Origin isn't http:// and the request's Host. A request
-// with neither header (not a browser's) passes.
+// browser marks as another origin's (Sec-Fetch-Site) or whose Origin isn't the request's scheme (https:// for trusted HTTPS, else
+// http://) and Host. A request with neither header (not a browser's) passes.
 func SameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		site, origin := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
-		if (site != "" && site != "same-origin" && site != "none") || (origin != "" && origin != "http://"+r.Host) {
+		expectedOrigin := "http://" + r.Host
+		if isHTTPSRequest(r) {
+			expectedOrigin = "https://" + r.Host
+		}
+		if (site != "" && site != "same-origin" && site != "none") || (origin != "" && origin != expectedOrigin) {
 			writeError(w, http.StatusForbidden, "another site's request: open the page at its own address")
 			return
 		}

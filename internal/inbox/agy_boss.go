@@ -34,20 +34,22 @@ type agyBossEvent struct {
 	Termination  string          `json:"terminationReason"`
 }
 
-// AgyBossHook drives a dev boss coordinator running on agy through PreInvocation and Stop hooks:
-//   - On the first PreInvocation for a conversationId, injects the coordinator rules file (@dev_agy_prompt)
-//     and startList via injectSteps.systemMessage.
+// AgyBossHook drives a dev boss coordinator running on agy through SessionStart, PreInvocation and Stop hooks:
+//   - On SessionStart (or the first PreInvocation for a conversationId when SessionStart is absent), injects the
+//     coordinator rules file (@dev_agy_prompt), manager CLAUDE.md, and startList via injectSteps.systemMessage
+//     and records @dev_agy_init (and @dev_version on startup) so PreInvocation does not duplicate startup injection.
 //   - On any PreInvocation (including subsequent tool invocations mid-turn), atomically drains arrived/pending inbox
 //     notes (and appends openList when notes were drained or invocation 0 received a pasted inbox header).
-//   - On Stop, unless aborted by an error or USER_CANCELED, atomically drains awake inbox notes (TakeAwake, never
-//     relying on agy's buggy continuationActive flag) and returns {"decision":"continue","reason":...} with busy=true.
+//   - On Stop, unless aborted by an error, limit stop reason, or USER_CANCELED, atomically drains awake inbox notes
+//     (TakeAwake, never relying on agy's buggy continuationActive flag) and returns {"decision":"continue","reason":...}
+//     with busy=true.
 //   - Non-coordinator panes, PreToolUse, PostToolUse, and malformed inputs return "", false, nil (or err).
 func AgyBossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string, busy bool, err error) {
 	var e agyBossEvent
 	if json.Unmarshal(input, &e) != nil {
 		return "", false, nil
 	}
-	if e.Event != "PreInvocation" && e.Event != "Stop" {
+	if e.Event != "SessionStart" && e.Event != "PreInvocation" && e.Event != "Stop" {
 		return "", false, nil
 	}
 	if hint == nil {
@@ -57,70 +59,98 @@ func AgyBossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out stri
 	if !ok || err != nil {
 		return "", false, err
 	}
-	if e.Event == "Stop" {
+	switch e.Event {
+	case "Stop":
 		return agyBossStop(c, pane, e)
+	case "SessionStart":
+		return agyBossSessionStart(c, pane, b, e, hint)
+	default:
+		return agyBossPreInvocation(c, pane, b, e, hint)
 	}
-	return agyBossPreInvocation(c, pane, b, e, hint)
+}
+
+func agyBossInit(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint) (parts []string, errs []error) {
+	if e.Conversation == "" {
+		return nil, nil
+	}
+	compactions, cerr := agyCompactions(e.Transcript)
+	if cerr != nil {
+		errs = append(errs, cerr)
+	}
+	meta, merr := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyInit+"}\t#{"+OptAgyPrompt+"}")
+	if merr != nil {
+		return nil, append(errs, merr)
+	}
+	initID, promptPath, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\t")
+	prevConv, seenCompactions, resumedPrefix := parseAgyInit(initID)
+	resumedInit := resumedPrefix && prevConv == e.Conversation
+	compacted := !resumedPrefix && prevConv == e.Conversation && compactions > seenCompactions
+	if prevConv != e.Conversation || resumedInit || compacted {
+		var promptErr error
+		if !resumedInit && promptPath != "" {
+			if rules, rerr := os.ReadFile(promptPath); rerr != nil {
+				promptErr = rerr
+			} else if s := strings.TrimSpace(string(rules)); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		if b.Name == Manager && !resumedInit {
+			if extra, merr := readManagerClaudeMD(compacted); merr != nil {
+				promptErr = errors.Join(promptErr, merr)
+			} else if extra != "" {
+				parts = append(parts, extra)
+			}
+		}
+		source := "startup"
+		switch {
+		case compacted:
+			source = "compact"
+		case initID != "":
+			source = "resume"
+		}
+		if rawStart, serr := startListFor(c, pane, source, e.Conversation, agent.Agy, !resumedInit, hint); serr != nil {
+			errs = append(errs, serr)
+			if ctxText := extractStartContext(rawStart); ctxText != "" {
+				parts = append(parts, ctxText)
+			}
+		} else if ctxText := extractStartContext(rawStart); ctxText != "" {
+			parts = append(parts, ctxText)
+		}
+		if promptErr != nil {
+			errs = append(errs, promptErr)
+		} else if _, uerr := c.Run("set-option", "-p", "-t", pane, OptAgyInit, formatAgyInit(e.Conversation, compactions)); uerr != nil {
+			// Mark initialized even on soft startListFor errors so subsequent invocations do not repeat startup.
+			errs = append(errs, uerr)
+		}
+	}
+	return parts, errs
+}
+
+func agyBossSessionStart(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint) (string, bool, error) {
+	parts, errs := agyBossInit(c, pane, b, e, hint)
+	text := strings.Join(parts, "\n\n")
+	if text == "" {
+		return "", false, errors.Join(errs...)
+	}
+	payload := map[string]any{
+		"injectSteps": []any{
+			map[string]any{
+				"systemMessage": map[string]string{
+					"systemMessage": text,
+				},
+			},
+		},
+	}
+	data, merr := json.Marshal(payload)
+	if merr != nil {
+		return "", false, errors.Join(append(errs, merr)...)
+	}
+	return string(data), false, errors.Join(errs...)
 }
 
 func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint) (string, bool, error) {
-	var parts []string
-	var errs []error
+	parts, errs := agyBossInit(c, pane, b, e, hint)
 	firstInv := e.Invocation != nil && *e.Invocation == 0
-
-	if e.Conversation != "" {
-		compactions, cerr := agyCompactions(e.Transcript)
-		if cerr != nil {
-			errs = append(errs, cerr)
-		}
-		meta, merr := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyInit+"}\t#{"+OptAgyPrompt+"}")
-		if merr != nil {
-			errs = append(errs, merr)
-		} else {
-			initID, promptPath, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\t")
-			prevConv, seenCompactions, resumedPrefix := parseAgyInit(initID)
-			resumedInit := resumedPrefix && prevConv == e.Conversation
-			compacted := !resumedPrefix && prevConv == e.Conversation && compactions > seenCompactions
-			if prevConv != e.Conversation || resumedInit || compacted {
-				var promptErr error
-				if !resumedInit && promptPath != "" {
-					if rules, rerr := os.ReadFile(promptPath); rerr != nil {
-						promptErr = rerr
-					} else if s := strings.TrimSpace(string(rules)); s != "" {
-						parts = append(parts, s)
-					}
-				}
-				if b.Name == Manager && !resumedInit {
-					if extra, merr := readManagerClaudeMD(compacted); merr != nil {
-						promptErr = errors.Join(promptErr, merr)
-					} else if extra != "" {
-						parts = append(parts, extra)
-					}
-				}
-				source := "startup"
-				switch {
-				case compacted:
-					source = "compact"
-				case initID != "":
-					source = "resume"
-				}
-				if rawStart, serr := startListFor(c, pane, source, e.Conversation, agent.Agy, !resumedInit, hint); serr != nil {
-					errs = append(errs, serr)
-					if ctxText := extractStartContext(rawStart); ctxText != "" {
-						parts = append(parts, ctxText)
-					}
-				} else if ctxText := extractStartContext(rawStart); ctxText != "" {
-					parts = append(parts, ctxText)
-				}
-				if promptErr != nil {
-					errs = append(errs, promptErr)
-				} else if _, uerr := c.Run("set-option", "-p", "-t", pane, OptAgyInit, formatAgyInit(e.Conversation, compactions)); uerr != nil {
-					// Mark initialized even on soft startListFor errors so subsequent invocations do not repeat startup.
-					errs = append(errs, uerr)
-				}
-			}
-		}
-	}
 
 	if firstInv {
 		if aerr := b.Box.Arrived(e.Prompt, time.Now()); aerr != nil {
@@ -331,6 +361,9 @@ func agyAborted(rawErr json.RawMessage, termination string) bool {
 	if s != "" && s != "null" && s != `""` && s != "false" {
 		return true
 	}
+	if _, failed := agent.AgyFailureReason(termination); failed {
+		return true
+	}
 	reason := strings.TrimPrefix(strings.TrimPrefix(termination, "EXECUTOR_TERMINATION_REASON_"), "TERMINATION_REASON_")
-	return reason == "ERROR" || reason == "USER_CANCELED"
+	return reason == "USER_CANCELED"
 }

@@ -325,37 +325,49 @@ func TestAgyHook(t *testing.T) {
 	const ask = `{"hookEventName":"PreToolUse","toolCall":{"name":"ask_question","args":{"questions":[{"is_multi_select":false,` +
 		`"options":["(Recommended) Red","Blue"],"question":"Do you prefer red or blue?"}]}},` + ids + `}`
 	tests := []struct {
-		input string
-		kind  AgyKind
-		want  string // its input in Claude's shape
+		input        string
+		kind         AgyKind
+		want         string // its input in Claude's shape
+		backgrounded bool
 	}{
+		{`{"hookEventName":"SessionStart",` + ids + `}`, AgySessionStart,
+			`{"cwd":"/w","hook_event_name":"SessionStart","prompt":"","session_id":"110c93f6-c88f","source":"startup","transcript_path":"/t.jsonl"}`, false},
 		{`{"hookEventName":"PreInvocation","invocationNum":0,"lastUserInput":"say ok",` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","hook_event_name":"UserPromptSubmit","prompt":"say ok",` + session + `}`},
+			`{"cwd":"/w","hook_event_name":"UserPromptSubmit","prompt":"say ok",` + session + `}`, false},
 		{`{"hookEventName":"Stop","fullyIdle":true,"lastUserInput":"say ok",` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","hook_event_name":"Stop","last_assistant_message":"","prompt":"say ok",` + session + `}`},
+			`{"cwd":"/w","hook_event_name":"Stop","last_assistant_message":"","prompt":"say ok",` + session + `}`, false},
+		{`{"hookEventName":"Stop","fullyIdle":false,"lastUserInput":"say ok",` + ids + `}`, AgyTurn,
+			`{"cwd":"/w","hook_event_name":"Stop","last_assistant_message":"","prompt":"say ok",` + session + `}`, true},
+		{`{"hookEventName":"Stop","lastUserInput":"say ok",` + ids + `}`, AgyTurn,
+			`{"cwd":"/w","hook_event_name":"Stop","last_assistant_message":"","prompt":"say ok",` + session + `}`, false},
 		{ask, AgyAsk, `{"cwd":"/w","hook_event_name":"Notification","message":"Do you prefer red or blue? ((Recommended) Red / Blue)",` +
-			`"notification_type":"permission_prompt","prompt":"",` + session + `}`},
+			`"notification_type":"permission_prompt","prompt":"",` + session + `}`, false},
 		{`{"hookEventName":"Stop","error":"quota exceeded","terminationReason":"ERROR",` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","error":"quota exceeded","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`},
+			`{"cwd":"/w","error":"quota exceeded","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
 		{`{"hookEventName":"Stop","error":"","terminationReason":"ERROR",` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","error":"ERROR","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`},
+			`{"cwd":"/w","error":"ERROR","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
 		{`{"hookEventName":"Stop","error":{"code":429},` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","error":"{\"code\":429}","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`},
+			`{"cwd":"/w","error":"{\"code\":429}","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
 		{`{"hookEventName":"Stop","error":null,"terminationReason":"TERMINATION_REASON_ERROR",` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","error":"ERROR","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`},
+			`{"cwd":"/w","error":"ERROR","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
+		{`{"hookEventName":"Stop","fullyIdle":false,"terminationReason":"MAX_INVOCATIONS",` + ids + `}`, AgyTurn,
+			`{"cwd":"/w","error":"MAX_INVOCATIONS","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
+		{`{"hookEventName":"Stop","terminationReason":"TERMINATION_REASON_MAX_FORCED_INVOCATIONS",` + ids + `}`, AgyTurn,
+			`{"cwd":"/w","error":"MAX_FORCED_INVOCATIONS","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
+		{`{"hookEventName":"Stop","terminationReason":"EXECUTOR_TERMINATION_REASON_MAX_TOKEN_BUDGET_EXCEEDED",` + ids + `}`, AgyTurn,
+			`{"cwd":"/w","error":"MAX_TOKEN_BUDGET_EXCEEDED","hook_event_name":"StopFailure","last_assistant_message":"","prompt":"",` + session + `}`, false},
 		{`{"hookEventName":"Stop","error":"","terminationReason":"USER_CANCELED",` + ids + `}`, AgyTurn,
-			`{"cwd":"/w","hook_event_name":"Stop","last_assistant_message":"","prompt":"",` + session + `}`},
+			`{"cwd":"/w","hook_event_name":"Stop","last_assistant_message":"","prompt":"",` + session + `}`, false},
 		{`{"hookEventName":"PostToolUse","toolCall":{"name":"ask_question"},` + ids + `}`, AgyToolDone,
-			`{"cwd":"/w","hook_event_name":"PostToolUse","prompt":"",` + session + `}`},
-		{`{"hookEventName":"PreToolUse","toolCall":{"name":"run_command"},` + ids + `}`, AgyTool, ""},
-		{`{"hookEventName":"PreInvocation","invocationNum":1,` + ids + `}`, AgyProgress, ""},
-		{`{"hookEventName":"PostInvocation","invocationNum":0,` + ids + `}`, AgyProgress, ""},
-		{`{"hookEventName":"SessionStart",` + ids + `}`, AgyProgress, ""},
+			`{"cwd":"/w","hook_event_name":"PostToolUse","prompt":"",` + session + `}`, false},
+		{`{"hookEventName":"PreToolUse","toolCall":{"name":"run_command"},` + ids + `}`, AgyTool, "", false},
+		{`{"hookEventName":"PreInvocation","invocationNum":1,` + ids + `}`, AgyProgress, "", false},
+		{`{"hookEventName":"PostInvocation","invocationNum":0,` + ids + `}`, AgyProgress, "", false},
 	}
 	for _, tt := range tests {
 		ev, err := AgyHook([]byte(tt.input))
-		if err != nil || ev.Kind != tt.kind || string(ev.Input) != tt.want {
-			t.Errorf("AgyHook(%s) = %v %s, %v; want %v %s", tt.input, ev.Kind, ev.Input, err, tt.kind, tt.want)
+		if err != nil || ev.Kind != tt.kind || string(ev.Input) != tt.want || ev.Backgrounded != tt.backgrounded {
+			t.Errorf("AgyHook(%s) = %v %s bg=%v, %v; want %v %s bg=%v", tt.input, ev.Kind, ev.Input, ev.Backgrounded, err, tt.kind, tt.want, tt.backgrounded)
 		}
 		if tt.want != "" && HookSession(ev.Input) != (Session{ID: "110c93f6-c88f", Transcript: "/t.jsonl"}) {
 			t.Errorf("AgyHook(%s): session %+v", tt.input, HookSession(ev.Input))

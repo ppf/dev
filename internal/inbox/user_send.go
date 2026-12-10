@@ -74,6 +74,36 @@ func CanonicalUserText(s string) string {
 	return strings.TrimRight(s, "\n")
 }
 
+// canonicalTextWithoutImages strips inline image markers ([Image #N], [image]) and parsed local image file paths
+// before canonicalizing user text so authenticated /manager text+image sends can still match when Claude or agy
+// rewrites appended image paths into markers or media attachments.
+func canonicalTextWithoutImages(s string) string {
+	cleaned := imageMarker.ReplaceAllString(s, "")
+	cleaned = strings.ReplaceAll(cleaned, "[image]", "")
+	cleaned = RedactImagePaths(cleaned, "")
+	return strings.Trim(CanonicalUserText(cleaned), " \t\n")
+}
+
+func pageRecordHasUserText(r UserSendRecord) bool {
+	return r.TextSum != "" && r.TextSHA256 != "" && r.TextSHA256 != ExactSum("")
+}
+
+func pageRecordExactMatch(r UserSendRecord, in PageMatchInput, exactCanon, exactStripped string) bool {
+	if !r.Picture {
+		return r.TextSHA256 != "" && r.TextSHA256 == exactCanon
+	}
+	if !in.AllowPageTextWithImage || !pageRecordHasUserText(r) {
+		return false
+	}
+	if r.TextSHA256 != "" && r.TextSHA256 == exactCanon {
+		return true
+	}
+	if r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon {
+		return true
+	}
+	return exactStripped != "" && exactStripped != ExactSum("") && r.TextSHA256 != "" && r.TextSHA256 == exactStripped
+}
+
 // NormalizeUserText strips pasted-content and image placeholders before hashing, matching typedgo normalization.
 func NormalizeUserText(s string) string {
 	cleaned := imageMarker.ReplaceAllString(pasted.ReplaceAllString(s, " "), " ")
@@ -679,6 +709,7 @@ type PageMatchInput struct {
 	PriorHumans            []HumanRowSummary // earlier human rows in the transcript before Offset
 	PageNonce              string            // per-delivery correlation nonce extracted from the transcript row (agy)
 	RequirePageCorrelation bool              // require per-delivery nonce, non-missing offset, and valid timestamps (agy)
+	AllowPageTextWithImage bool              // opt-in (--go/--command): allow authenticated /manager text+image sends; false for --chat
 }
 
 // ClaimPageUserSend resolves whether a transcript row originated from an authenticated /manager web composer send and
@@ -724,18 +755,24 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	}
 
 	exactCanon := ExactSum(CanonicalUserText(in.RawText))
+	exactStripped := ExactSum(canonicalTextWithoutImages(in.RawText))
 	collapsedRaw, normRaw := TextSum(in.RawText), NormalizeUserText(in.RawText)
 	collapsedClean, normClean := TextSum(in.CleanedText), NormalizeUserText(in.CleanedText)
 	maxSkew := int64(PageSendMaxSkew / time.Second)
 
-	// Account for earlier unclaimed non-picture page sends ONLY with positive delivery evidence:
+	// Account for earlier unclaimed page sends (including text+image sends with non-empty user text) ONLY with positive
+	// delivery evidence:
 	// - r.BeforeOffset MUST be present and <= row.Offset (an offset-less record NEVER gets accounted away by an
 	//   older terminal row that happened to share the same digest, which would let a rewritten web row fall through),
-	// - when both timestamps are known, row.At MUST fall in [r.At-60s, r.At+PageSendMaxSkew].
+	// - when both timestamps are known, row.At MUST fall in [r.At-60s, r.At+PageSendMaxSkew],
+	// - for picture sends, the prior transcript row must carry an image (or exact DeliveredSHA256) and non-empty user text.
 	accounted := make([]bool, len(all))
 	for _, row := range in.PriorHumans {
 		for i, r := range all {
-			if accounted[i] || r.ClaimedUUID != "" || r.Picture {
+			if accounted[i] || r.ClaimedUUID != "" {
+				continue
+			}
+			if r.Picture && (!pageRecordHasUserText(r) || (!row.HasImage && (r.DeliveredSHA256 == "" || r.DeliveredSHA256 != row.TextSHA256))) {
 				continue
 			}
 			if r.BeforeOffset == nil || *r.BeforeOffset > row.Offset {
@@ -765,7 +802,10 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			if r.State != UserSendDispatched && r.State != UserSendQueued {
 				continue
 			}
-			if r.TextSHA256 != "" && r.TextSHA256 == row.TextSHA256 {
+			rowMatches := (r.TextSHA256 != "" && r.TextSHA256 == row.TextSHA256) ||
+				(r.Picture && r.DeliveredSHA256 != "" && r.DeliveredSHA256 == row.TextSHA256) ||
+				(r.Picture && row.StrippedTextSHA256 != "" && row.StrippedTextSHA256 != ExactSum("") && r.TextSHA256 != "" && r.TextSHA256 == row.StrippedTextSHA256)
+			if rowMatches {
 				accounted[i] = true
 				break
 			}
@@ -787,28 +827,38 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		return in.MsgAt.Unix()-r.At > pruneAgeSec
 	}
 
-	// Pass 0: fail closed on both inline and path-form web pictures, consulting durable per-message and
-	// per-conversation provenance that survives the 7-day retry-log prune.
-	if in.HasImage {
-		if hasWebPictureConv(picStore.Convs, in.ConversationID) {
-			return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
-		}
-		for _, r := range slices.Backward(all) {
-			if !r.Picture {
-				continue
+	// Fail-closed guard for web pictures (consulting durable per-message and per-conversation provenance that survives
+	// the 7-day retry-log prune). When AllowPageTextWithImage is false (--chat), this runs first (Pass 0). When
+	// AllowPageTextWithImage is true (--go/--command), Pass 1 and Pass 2 run first so an authenticated text+image
+	// /manager send can match its exact UserSendRecord; if it fails to match, this guard still fails closed.
+	checkWebPictureRefusal := func() error {
+		if in.HasImage {
+			if hasWebPictureConv(picStore.Convs, in.ConversationID) {
+				return errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
 			}
-			if in.ConversationID == "" || r.ConversationID == "" || r.ConversationID == in.ConversationID || withinSkew(r) {
-				return nil, "", errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
+			for _, r := range slices.Backward(all) {
+				if !r.Picture {
+					continue
+				}
+				if in.ConversationID == "" || r.ConversationID == "" || r.ConversationID == in.ConversationID || withinSkew(r) {
+					return errors.New("a web image/picture was sent from /manager and stays on a hand-on approval card")
+				}
 			}
 		}
-	}
-	for _, m := range slices.Backward(picStore.Messages) {
-		if matchesDurableWebPicture(m, in, exactCanon, collapsedRaw, normRaw, collapsedClean, normClean) {
-			return nil, "", errors.New("this /manager message carries a web image/picture and stays on a hand-on approval card")
+		for _, m := range slices.Backward(picStore.Messages) {
+			if matchesDurableWebPicture(m, in, exactCanon, collapsedRaw, normRaw, collapsedClean, normClean) {
+				return errors.New("this /manager message carries a web image/picture and stays on a hand-on approval card")
+			}
 		}
+		if hasWebPictureConv(picStore.Convs, in.ConversationID) && ContainsImagePath(in.RawText) {
+			return errors.New("this /manager message carries a web image/picture and stays on a hand-on approval card")
+		}
+		return nil
 	}
-	if hasWebPictureConv(picStore.Convs, in.ConversationID) && ContainsImagePath(in.RawText) {
-		return nil, "", errors.New("this /manager message carries a web image/picture and stays on a hand-on approval card")
+	if !in.AllowPageTextWithImage {
+		if err := checkWebPictureRefusal(); err != nil {
+			return nil, "", err
+		}
 	}
 
 	// Pass 1: strict UUID binding — a transcript UUID already bound to a record never switches to another record,
@@ -819,7 +869,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 				continue
 			}
 			r := all[i]
-			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
+			exactMatch := pageRecordExactMatch(r, in, exactCanon, exactStripped)
 			if why := pageRecordRefusal(r, in, exactMatch, in.RequirePageCorrelation); why != "" {
 				return nil, "", errors.New(why)
 			}
@@ -859,8 +909,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		if !inWin && in.ConversationID != "" && r.ConversationID != "" && r.ConversationID != in.ConversationID {
 			continue
 		}
-		exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
+		exactMatch := pageRecordExactMatch(r, in, exactCanon, exactStripped)
 		looseMatch := exactMatch ||
+			(r.TextSHA256 != "" && r.TextSHA256 == exactCanon) ||
 			(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon) ||
 			(r.TextSum != "" && (r.TextSum == collapsedRaw || r.TextSum == collapsedClean)) ||
 			(r.NormSum != "" && ((normRaw != "" && r.NormSum == normRaw) || (normClean != "" && r.NormSum == normClean)))
@@ -915,16 +966,22 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			if !withinSkew(r) {
 				continue
 			}
-			exactMatch := r.TextSHA256 != "" && r.TextSHA256 == exactCanon
+			exactMatch := pageRecordExactMatch(r, in, exactCanon, exactStripped)
 			nonceMatch := r.PageNonce != "" && in.PageNonce != "" &&
 				subtle.ConstantTimeCompare([]byte(r.PageNonce), []byte(in.PageNonce)) == 1
 			looseMatch := exactMatch || nonceMatch ||
+				(r.TextSHA256 != "" && r.TextSHA256 == exactCanon) ||
 				(r.DeliveredSHA256 != "" && r.DeliveredSHA256 == exactCanon) ||
 				(r.TextSum != "" && (r.TextSum == collapsedRaw || r.TextSum == collapsedClean)) ||
 				(r.NormSum != "" && ((normRaw != "" && r.NormSum == normRaw) || (normClean != "" && r.NormSum == normClean)))
 			if looseMatch {
 				return nil, "", errors.New("this /manager message was already used for a send (replay refused)")
 			}
+		}
+	}
+	if in.AllowPageTextWithImage {
+		if err := checkWebPictureRefusal(); err != nil {
+			return nil, "", err
 		}
 	}
 	if candidateCount > 0 {
@@ -956,7 +1013,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 
 func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSkew bool) string {
 	switch {
-	case r.Picture:
+	case r.Picture && (!in.AllowPageTextWithImage || !pageRecordHasUserText(r)):
 		return "this /manager message carries a web image/picture and stays on a hand-on approval card"
 	case r.Via != "page":
 		return fmt.Sprintf("this web message came via %q, not /manager page", r.Via)
@@ -982,6 +1039,13 @@ func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSke
 		case strings.TrimSpace(in.PageNonce) == "" || strings.TrimSpace(r.PageNonce) == "" ||
 			subtle.ConstantTimeCompare([]byte(r.PageNonce), []byte(in.PageNonce)) != 1:
 			return "this /manager message is not correlated to this turn"
+		}
+	} else if r.Picture {
+		switch {
+		case in.Offset < 0 || r.BeforeOffset == nil:
+			return "this /manager message has no transcript offset evidence"
+		case *r.BeforeOffset > in.Offset:
+			return "this /manager message was recorded after this transcript turn"
 		}
 	} else if r.BeforeOffset != nil && in.Offset >= 0 && *r.BeforeOffset > in.Offset {
 		return "this /manager message was recorded after this transcript turn"
