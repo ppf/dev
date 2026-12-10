@@ -371,6 +371,13 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		args = append(args, cmd...)
 	}
 	_, err := c.Run(args...)
+	if state == Clear || slices.Contains(TurnBounds, h.Event) {
+		if sock := TmuxSocketFromEnv(); sock != "" {
+			if dir, derr := QuestionDetailDir(); derr == nil {
+				_ = RemoveQuestionDetail(dir, sock, pane)
+			}
+		}
+	}
 	return err
 }
 

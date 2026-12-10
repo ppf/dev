@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -48,18 +49,44 @@ question dialogs is counted by kind (dev todo tally). It never decides: nothing 
 				}
 				return nil
 			}
+			now := time.Now()
 			q, ok := agent.HookQuestion(input)
 			if !ok {
 				return nil
 			}
 			q.EnsureNonce()
+			detail, hasDetail := agent.HookQuestionDetail(input, now)
+			if hasDetail {
+				detail.Nonce = q.Nonce
+			}
 			c := tmux.New()
 			nested, err := agent.Nested(c, pane, os.Getenv("CLAUDE_PID"))
 			if err == nil && !nested {
-				err = errors.Join(agent.RecordQuestion(c, pane, q), inbox.AskingHandOn(c, pane, q))
+				var detailErr error
+				if hasDetail {
+					if dir, derr := agent.QuestionDetailDir(); derr == nil {
+						sock := agent.TmuxSocketFromEnv()
+						if sock == "" || (detail.Event == "PermissionRequest" && detail.PermissionMode == "") {
+							if raw, rerr := c.Run("display-message", "-p", "-t", pane, "#{socket_path}\x1f#{"+agent.OptMode+"}"); rerr == nil {
+								s, mode, _ := strings.Cut(strings.TrimSuffix(raw, "\n"), "\x1f")
+								if sock == "" {
+									sock = strings.TrimSpace(s)
+								}
+								if detail.PermissionMode == "" && strings.TrimSpace(mode) != "" {
+									detail.PermissionMode = strings.TrimSpace(mode)
+									if detail.Event == "PermissionRequest" && strings.EqualFold(detail.PermissionMode, "auto") && detail.ExpiresAt == 0 {
+										detail.ExpiresAt = now.Add(agent.ClaudeAutoModeTimeout).Unix()
+									}
+								}
+							}
+						}
+						detailErr = agent.WriteQuestionDetail(dir, sock, pane, detail)
+					}
+				}
+				err = errors.Join(agent.RecordQuestion(c, pane, q), detailErr, inbox.AskingHandOn(c, pane, q))
 				// Once a dialog: its PermissionRequest comes too
 				if agent.ParseHook(input).Event == "PreToolUse" {
-					err = errors.Join(err, inbox.CountDialog(c, pane, q, time.Now()))
+					err = errors.Join(err, inbox.CountDialog(c, pane, q, now))
 				}
 			}
 			if err != nil {

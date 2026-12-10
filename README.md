@@ -453,6 +453,11 @@ On `/manager` (under the same paired `manager`-scope guard as writing to the man
 - While it runs you can't write to the manager from the page, change its list or answer dev's offer (the clear's end settles it), nor, until the new conversation started, answer another ask or change a closed boss's item: it would stop the clear, or the handoff or proof would miss it.
 - `GET /v1/manager/clear` is the reasons and the context share, `POST /v1/manager/clear` starts it; its status is `clear` in `/v1/manager/state`.
 
+### Running bosses & readable permission prompts on `/manager`
+
+- **Running bosses side menu (`#657`):** `/v1/manager/state` includes a read-only `bosses` array (sorted alphabetically by name, states derived from `dev agent list` / `sidebar.WorkingLabel` so a resting boss with working workers shows `working · N workers`, never `idle`). Boss state changes invalidate `stream_version` and redraw only the sidebar list without reloading the chat.
+- **Full permission prompts (`#656` step 2a):** while tmux's `@agent_question` keeps its compact 300-character preview, `dev question` writes the full untruncated command (preserving spaces, quotes, and newlines) plus `command_sha256` and Claude auto-mode 2-minute countdown timestamps (`opened_at`/`expires_at`) to a `0600` file under `$XDG_STATE_HOME/dev/question-details/` that is deleted as soon as the dialog closes. `/manager` renders the full home-scrubbed command with wrap/expand/copy controls and a live remaining-time badge.
+
 ### Test mode (web checks without pairing)
 
 `dev serve --test` runs an isolated test server for checking `/` and `/manager` in a browser without pairing: loopback only (random port by default, never port `8417`), fresh scratch directory for state/config/home, its own private tmux server with stand-in `manager` and `boss-test` sessions (`@dev_notify off`, no real Claude/Codex/`agy`, no notifications, no self-reload, not recorded for `dev serve pair`, the sidebar or `dev boss`). Cross-origin requests stay refused, and the page shows a `TEST SERVER` banner.

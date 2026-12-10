@@ -40,6 +40,9 @@ const ui = {
   pendingRate: new Set(),
   pendingRateVerdict: {},
   expandedDecisions: new Set(),
+  expandedCmds: new Set(),
+  nowrapCmds: new Set(),
+  bossesDrawn: '',
   disagreeOpen: new Set(),
   disagreeDrafts: {},
   decisionsFilter: 'unrated', // 'unrated' | 'all'
@@ -278,7 +281,7 @@ function renderHeader() {
 
   const qs = collectQuestions();
   const openDecisions = qs.length + (ui.dialogs?.length || 0);
-  byId('bosses-pill').textContent = `${st?.active_bosses || 0} active bosses`;
+  renderBosses();
 
   const dec = byId('decisions-pill');
   dec.textContent = `${openDecisions} decisions`;
@@ -733,6 +736,109 @@ function togglePairCard() {
   byId('pair-code').focus();
 }
 
+const BOSS_STATES = new Set(['idle', 'working', 'waiting', 'limit', 'rate_limited', 'error', 'offline']);
+
+function normalizeBossState(raw) {
+  const s = String(raw || '').trim();
+  return BOSS_STATES.has(s) ? s : 'idle';
+}
+
+function renderBosses() {
+  const st = ui.managerState;
+  const bosses = Array.isArray(st?.bosses) ? st.bosses : [];
+  const count = bosses.length > 0 ? bosses.length : (st?.active_bosses || 0);
+  const pill = byId('bosses-pill');
+  if (pill) pill.textContent = `${count} active ${count === 1 ? 'boss' : 'bosses'}`;
+
+  const box = byId('bosses-box');
+  const listEl = byId('bosses-list');
+  const emptyEl = byId('bosses-empty');
+  const countEl = byId('bosses-count');
+  if (!box || !listEl || !emptyEl) return;
+
+  if (!ui.paired || !st) {
+    box.hidden = true;
+    ui.bossesDrawn = '';
+    return;
+  }
+  box.hidden = false;
+  if (countEl) countEl.textContent = String(bosses.length);
+
+  const sig = JSON.stringify(bosses.map(b => [b?.name || '', b?.state || '', b?.label || '', b?.workers_working || 0]));
+  if (sig === ui.bossesDrawn) return;
+  ui.bossesDrawn = sig;
+
+  listEl.replaceChildren();
+  if (bosses.length === 0) {
+    listEl.hidden = true;
+    emptyEl.hidden = false;
+    return;
+  }
+
+  listEl.hidden = false;
+  emptyEl.hidden = true;
+  for (const b of bosses) {
+    const name = String(b?.name || '');
+    const state = normalizeBossState(b?.state);
+    const label = String(b?.label || state);
+    const subClass =
+      state === 'working' ? 'sb-boss-sub is-working' :
+      state === 'error' ? 'sb-boss-sub is-error' :
+      (state === 'limit' || state === 'rate_limited') ? 'sb-boss-sub is-limit' : 'sb-boss-sub';
+    listEl.append(el('li', { class: 'sb-boss-item', title: `${name} — ${label}` },
+      el('div', { class: 'sb-boss-main' },
+        el('span', { class: 'sb-boss-name' }, name),
+        el('span', { class: subClass }, label)
+      ),
+      el('span', { class: 'state-badge state-' + state }, state.replace(/_/g, ' '))
+    ));
+  }
+}
+
+function dialogKey(d) {
+  return d.nonce || d.key || `${d.session || ''}:${d.tool || ''}`;
+}
+
+function formatCountdown(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${pad2(r)}`;
+}
+
+function dialogRemainingSec(d) {
+  const exp = Number(d?.expires_at || 0);
+  if (exp <= 0) return null;
+  return Math.max(0, Math.ceil(exp - Date.now() / 1000));
+}
+
+function formatPolishLines(n) {
+  if (n === 1) return 'wiersz';
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'wiersze';
+  return 'wierszy';
+}
+
+function tickDialogTimers() {
+  const box = byId('dialogs-list');
+  if (!box || !Array.isArray(ui.dialogs) || !ui.dialogs.some(d => Number(d?.expires_at || 0) > 0)) return;
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    const expAttr = node.getAttribute?.('data-expires-at');
+    if (expAttr) {
+      const exp = Number(expAttr);
+      if (exp > 0) {
+        const rem = Math.max(0, Math.ceil(exp - Date.now() / 1000));
+        node.textContent = rem > 0 ? `⏱ Pozostało ${formatCountdown(rem)}` : '⏱ Limit czasu upłynął';
+        node.classList?.toggle?.('is-urgent', rem <= 25);
+      }
+    }
+    for (const child of (node.children || [])) walk(child);
+  };
+  walk(box);
+}
+
 function renderDialogs() {
   const box = byId('dialogs-list');
   box.replaceChildren();
@@ -744,20 +850,88 @@ function renderDialogs() {
       el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Close' : 'Enter code')));
     return;
   }
+  const activeKeys = new Set();
   (ui.dialogs || []).forEach((d, idx) => {
+    const key = dialogKey(d);
+    activeKeys.add(key);
+    const rem = dialogRemainingSec(d);
+    const timerBadge = rem !== null
+      ? el('span', {
+          class: 'tag timer' + (rem <= 25 ? ' is-urgent' : ''),
+          'data-expires-at': String(d.expires_at),
+          title: 'Limit czasu Claude Code (2 min) — dev nie przedłuża limitu',
+        }, rem > 0 ? `⏱ Pozostało ${formatCountdown(rem)}` : '⏱ Limit czasu upłynął')
+      : null;
+
+    let cmdBlock = null;
+    if (d.command) {
+      const lines = d.command.split('\n').length;
+      const chars = d.command.length;
+      const expanded = ui.expandedCmds.has(key);
+      const nowrap = ui.nowrapCmds.has(key);
+      const canExpand = chars > 240 || lines > 6;
+      cmdBlock = el('div', { class: 'cmd-block' },
+        el('div', { class: 'cmd-bar' },
+          el('div', { class: 'cmd-bar-left' },
+            el('strong', null, d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść (bez obcinania)'),
+            el('span', { class: 'cmd-bar-meta' }, `${lines} ${formatPolishLines(lines)} · ${chars} znaków`)
+          ),
+          el('div', { class: 'cmd-bar-actions' },
+            el('button', {
+              type: 'button',
+              class: 'cmd-mini-btn',
+              'data-cmd-action': 'wrap',
+              onclick: () => {
+                if (ui.nowrapCmds.has(key)) ui.nowrapCmds.delete(key);
+                else ui.nowrapCmds.add(key);
+                renderDialogs();
+              }
+            }, nowrap ? 'Zawijaj' : 'Bez zawijania'),
+            canExpand && el('button', {
+              type: 'button',
+              class: 'cmd-mini-btn',
+              'data-cmd-action': 'expand',
+              onclick: () => {
+                if (ui.expandedCmds.has(key)) ui.expandedCmds.delete(key);
+                else ui.expandedCmds.add(key);
+                renderDialogs();
+              }
+            }, expanded ? 'Zwiń' : 'Rozwiń całość'),
+            el('button', {
+              type: 'button',
+              class: 'cmd-mini-btn',
+              'data-cmd-action': 'copy',
+              onclick: async ev => {
+                const btn = ev.currentTarget;
+                try {
+                  await navigator.clipboard?.writeText(d.command);
+                  btn.textContent = 'Skopiowano';
+                  setTimeout(() => { btn.textContent = 'Kopiuj'; }, 1200);
+                } catch {}
+              }
+            }, 'Kopiuj')
+          )
+        ),
+        el('pre', { class: 'cmd-pre' + (expanded ? ' is-expanded' : '') + (nowrap ? ' is-nowrap' : '') }, d.command)
+      );
+    }
+
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent' },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
+        d.agent && el('span', { class: 'tag' }, d.agent),
         d.project && el('span', { class: 'tag' }, d.project),
         el('span', { class: 'tag' }, d.session),
         d.truncated && el('span', { class: 'tag wait' }, 'Truncated — inspect in terminal'),
-        d.has_dont_ask_again && el('span', { class: 'tag hot' }, 'Has permanent option — terminal only')
+        d.has_dont_ask_again && el('span', { class: 'tag hot' }, 'Has permanent option — terminal only'),
+        el('span', { class: 'qhead-spacer' }),
+        timerBadge
       ),
       d.title && el('p', { class: 'qtitle' }, d.title),
       d.what && el('p', { class: 'qctx' }, d.what),
-      d.command && el('pre', { class: 'brief-box' }, d.command),
-      d.file && el('p', { class: 'hint' }, 'File: ' + d.file),
-      d.url && el('p', { class: 'hint' }, 'URL: ' + d.url),
+      d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
+      d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
+      cmdBlock,
       d.options?.length && el('ol', { class: 'dialog-ro-opts' },
         d.options.map(o => el('li', null, o.label + (o.desc ? ' — ' + o.desc : '')))
       ),
@@ -780,6 +954,8 @@ function renderDialogs() {
     );
     box.append(card);
   });
+  for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
+  for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
 }
 
 function renderQuestions() {
@@ -2222,6 +2398,7 @@ setInterval(() => {
 }, POLL_MS);
 
 setInterval(() => { if (clearing()) renderClear(); }, 15000); // its minutes
+setInterval(() => { if (document.visibilityState === 'visible') tickDialogTimers(); }, 1000);
 
 refreshAll(true).finally(() => {
   connectSSE();

@@ -55,6 +55,7 @@ const ctx = {
   location: { host: process.argv[3] },
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
+  bosses: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
@@ -67,7 +68,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy });
     }
     if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
@@ -988,6 +989,99 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const markerCount = (histPill?.children || []).filter(c => c?.className === 'msg-img-marker').length;
   check('chat history renders [image] badges without markdown formatting user text',
     markerCount === 2 && !hasTag(histPill, 'strong') && textOf(histPill).includes('**raw**'));
+
+  // 9. #657 Running bosses list in side menu: empty state, all states, live SSE update without reloading chat, XSS-safe
+  ctx.bosses = [];
+  await run('refreshAll(false)');
+  check('#657 empty bosses shows quiet empty row and count 0',
+    els['bosses-box'].hidden === false && els['bosses-list'].hidden === true &&
+    els['bosses-empty'].hidden === false && els['bosses-count'].textContent === '0' &&
+    els['bosses-pill'].textContent === '0 active bosses');
+
+  const feedNodeBeforeBossUpdate = els['feed'].children[0];
+  ctx.bosses = [
+    { name: 'boss-dev', state: 'working', label: 'working · 3 workers', workers_working: 3 },
+    { name: 'boss-idle', state: 'idle', label: 'idle' },
+    { name: 'boss-limit', state: 'limit', label: 'limit · reset 09:00' },
+    { name: 'boss-wait', state: 'waiting', label: 'waiting · prompt' },
+    { name: 'boss-xss<img src=x>', state: 'error', label: 'error' },
+  ];
+  const activeStream = ctx.streams.at(-1);
+  activeStream.on.manager({ data: 'boss-tick-1' });
+  await settle();
+  const bossRows = els['bosses-list'].children;
+  check('#657 populated bosses renders all 5 states, read-only, without reloading chat feed',
+    els['bosses-list'].hidden === false && els['bosses-empty'].hidden === true &&
+    bossRows.length === 5 && els['bosses-count'].textContent === '5' &&
+    els['bosses-pill'].textContent === '5 active bosses' &&
+    textOf(bossRows[0]).includes('boss-dev') && textOf(bossRows[0]).includes('working · 3 workers') &&
+    textOf(bossRows[2]).includes('limit · reset 09:00') &&
+    textOf(bossRows[4]).includes('boss-xss<img src=x>') && !hasTag(bossRows[4], 'img') &&
+    els['feed'].children[0] === feedNodeBeforeBossUpdate);
+
+  // Boss closes -> updates list without touching chat feed
+  ctx.bosses = [{ name: 'boss-dev', state: 'idle', label: 'idle' }];
+  activeStream.on.manager({ data: 'boss-tick-2' });
+  await settle();
+  check('#657 boss close updates list to 1 active boss without reloading chat',
+    els['bosses-list'].children.length === 1 && els['bosses-pill'].textContent === '1 active boss' &&
+    els['feed'].children[0] === feedNodeBeforeBossUpdate);
+
+  // 10. #656 Step 2a: Full >300-char permission prompt with spaces/newlines, countdown, expand/wrap/copy, no PR 2 buttons
+  const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';
+  dialogsStatus = 200;
+  dialogsBody = [{
+    session: 'boss-dev',
+    project: 'dev',
+    agent: 'Claude Code',
+    tool: 'Bash',
+    nonce: 'n-656-1',
+    key: 'k-656-1',
+    title: 'Allow Bash command?',
+    what: 'Auto mode paused before rm',
+    command: longCmd,
+    command_sha256: 'deadbeef01234567',
+    truncated: false,
+    opened_at: Math.floor(Date.now() / 1000) - 20,
+    expires_at: Math.floor(Date.now() / 1000) + 100,
+    read_only: true,
+    goto_cmd: 'dev goto boss-dev',
+  }];
+  await run('refreshAll(false)');
+  const dlgCard = els['dialogs-list'].children[0];
+  const dlgFullText = textOf(dlgCard);
+  const findByAttr = (n, attr, val) => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.getAttribute?.(attr) === val) return n;
+    for (const c of (n.children || [])) { const r = findByAttr(c, attr, val); if (r) return r; }
+    return null;
+  };
+  const findByTag = (n, tag) => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.tag === tag) return n;
+    for (const c of (n.children || [])) { const r = findByTag(c, tag); if (r) return r; }
+    return null;
+  };
+  const preEl = findByTag(dlgCard, 'pre');
+  check('#656 2a renders full >300-char command with preserved whitespace, countdown, and no Truncated or Raz/Nie buttons',
+    preEl && textOf(preEl) === longCmd &&
+    !dlgFullText.includes('Truncated') &&
+    dlgFullText.includes('Pełna treść (bez obcinania)') &&
+    /⏱ Pozostało \d+:\d{2}/.test(dlgFullText) &&
+    !dlgFullText.includes('Raz') && !dlgFullText.includes('allow_once'));
+
+  const expandBtn = findByAttr(dlgCard, 'data-cmd-action', 'expand');
+  const wrapBtn = findByAttr(dlgCard, 'data-cmd-action', 'wrap');
+  const copyCmdBtn = findByAttr(dlgCard, 'data-cmd-action', 'copy');
+  check('#656 2a renders expand, wrap, and copy buttons', !!(expandBtn && wrapBtn && copyCmdBtn));
+  expandBtn.on.click();
+  const expandedPre = findByTag(els['dialogs-list'].children[0], 'pre');
+  check('#656 2a expand toggles is-expanded class', expandedPre && expandedPre.className.includes('is-expanded'));
+  findByAttr(els['dialogs-list'].children[0], 'data-cmd-action', 'wrap').on.click();
+  const nowrapPre = findByTag(els['dialogs-list'].children[0], 'pre');
+  check('#656 2a wrap toggles is-nowrap class', nowrapPre && nowrapPre.className.includes('is-nowrap'));
+  await findByAttr(els['dialogs-list'].children[0], 'data-cmd-action', 'copy').on.click({ currentTarget: copyCmdBtn });
+  check('#656 2a copy button copies full command', ctx.navigator.clipboard.copied === longCmd);
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });
