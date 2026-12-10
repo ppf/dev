@@ -25,7 +25,7 @@ import (
 )
 
 func newHerdCmd() *cobra.Command {
-	var previews, background, adopt, noServe, channel bool
+	var previews, background, adopt, noServe, channel, autoStarted bool
 	var kind string
 	var timeout time.Duration
 	var start agent.Start
@@ -82,13 +82,23 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				}
 				return herd.Run(c, pane, exe, os.Args)
 			}
+			isManager := len(args) == 0 || (len(args) == 1 && args[0] == herd.Manager)
 			if adopt && !background {
 				return errors.New("--adopt needs --background: dev boss <project> --background --adopt")
+			}
+			if adopt && isManager {
+				return errors.New("--adopt needs a project: dev boss <project> --background --adopt")
+			}
+			if channel && isManager {
+				return errors.New("--channel needs a project: dev boss <project> --background --channel")
+			}
+			if autoStarted && (!background || len(args) != 1 || args[0] != herd.Manager) {
+				return errors.New("--auto-started only applies to dev boss manager --background")
 			}
 			if background && len(args) == 0 {
 				return errors.New("--background needs a project: dev boss <project> --background")
 			}
-			if kind == agent.Codex && len(args) == 0 {
+			if kind == agent.Codex && isManager {
 				return fmt.Errorf("the manager runs on Claude or agy: --agent %s needs a project", kind)
 			}
 			switch kind {
@@ -104,7 +114,14 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				}
 			}
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
-			if len(args) == 0 {
+			if isManager {
+				if background {
+					if err := openManagerBackground(cmd, c, kind, start, timeout, autoStarted); err != nil {
+						return err
+					}
+					autoServe(cmd.ErrOrStderr(), noServe)
+					return nil
+				}
 				if hasTerminal() {
 					if err := herd.Check(c, herd.Manager, kind, start); err != nil {
 						return err
@@ -195,6 +212,8 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	cmd.Flags().BoolVar(&adopt, "adopt", false, "with --background in the manager's pane: make an existing boss no live session started the manager's")
 	cmd.Flags().BoolVar(&channel, "channel", false, "with --background, run by dev channels poll: mark a boss this makes a channel's")
 	_ = cmd.Flags().MarkHidden("channel")
+	cmd.Flags().BoolVar(&autoStarted, "auto-started", false, "with dev boss manager --background: mark a manager this makes as auto-started for idle auto-close")
+	_ = cmd.Flags().MarkHidden("auto-started")
 	cmd.Flags().BoolVar(&noServe, "no-serve", false, "don't start dev serve (also DEV_NO_SERVE=1)")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "with --background or no terminal, give up when no Claude registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&kind, "agent", "", "agent a new boss's (or the manager's) coordinator runs: claude (default), codex (project boss only) or agy")
@@ -414,7 +433,7 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 		return herd.OpenManager(c, dir, kind, start)
 	}
 	began := time.Now()
-	if _, err := herd.OpenManagerBackground(c, dir, kind, start); err != nil {
+	if _, _, err := herd.OpenManagerBackground(c, dir, kind, start); err != nil {
 		return err
 	}
 	// An existing one too: "running" only once its agent is
@@ -426,6 +445,59 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "manager running: dev goto "+herd.Manager)
 	return nil
+}
+
+// openManagerBackground is dev boss manager --background: creates the manager detached (marking it
+// auto-started with control.OptAutoStartedManager only when newly created with autoStarted=true),
+// waits for its coordinator to register, and prints its session name.
+func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration, autoStarted bool) error {
+	dir, err := config.ManagerDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := checkManagerStart(kind); err != nil {
+		return err
+	}
+	began := time.Now()
+	created, ident, err := herd.OpenManagerBackground(c, dir, kind, start)
+	if err != nil {
+		return err
+	}
+	if created && autoStarted {
+		if err := markAutoStartedManager(c, ident); err != nil {
+			return err
+		}
+	}
+	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
+		return err
+	}
+	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), herd.Manager)
+	return nil
+}
+
+// markAutoStartedManager marks the exact manager session instance ident as auto-started
+// (control.OptAutoStartedManager = "<session_id>-<session_created>"), verifying session_created
+// so a manually opened or replaced manager never inherits the mark.
+func markAutoStartedManager(c *tmux.Client, ident herd.SessionIdentity) error {
+	if ident.ID == "" || ident.Created == "" {
+		return errors.New("cannot mark auto-started manager without session identity")
+	}
+	mark := ident.ID + "-" + ident.Created
+	got, err := c.Run("display-message", "-p", "-t", ident.ID, "#{session_id}-#{session_created}")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(got) != mark {
+		return fmt.Errorf("session %s identity changed (%q != %q): not marked", ident.ID, strings.TrimSpace(got), mark)
+	}
+	_, err = c.Run("set-option", "-t", ident.ID, control.OptAutoStartedManager, mark)
+	return err
 }
 
 // hasTerminal reports whether bare dev boss can attach: stdin and stdout are a terminal.

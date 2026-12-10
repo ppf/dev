@@ -99,6 +99,8 @@ The launchd agent (dev channels install) runs this every minute.`,
 				Warn: channelWarner(cmd.ErrOrStderr()),
 			}
 			results, err := p.Run(cmd.Context(), entries, force)
+			// Periodic launchd tick also wakes a closed manager when urgent or mature non-urgent notes wait in pending.
+			wakeManagerIfDue(cmd.Context(), c, cmd.ErrOrStderr())
 			if errors.Is(err, channels.ErrPollRunning) {
 				fmt.Fprintln(cmd.ErrOrStderr(), err)
 				return nil

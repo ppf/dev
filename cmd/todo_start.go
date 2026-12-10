@@ -73,7 +73,7 @@ func (e notStarted) Unwrap() error { return e.error }
 // a closed boss: the receiver's name. A note queued for a boss not resting says so on warn. On the manager's own list
 // only the user's own item starts.
 func startItem(c *tmux.Client, name string, id int, text string, warn io.Writer) (string, error) {
-	s, to, closed, err := startReceiver(c, name)
+	s, to, closed, mgrClosed, err := startReceiver(c, name)
 	if err != nil {
 		return "", err
 	}
@@ -90,7 +90,18 @@ func startItem(c *tmux.Client, name string, id int, text string, warn io.Writer)
 		return "", err
 	}
 	sh.Text = it.Text
-	queued, err := to.Send(c, control.RealClock, inbox.Started(name, sh, closed))
+	note := inbox.Started(name, sh, closed && name != inbox.Manager)
+	if mgrClosed {
+		socket, serr := inbox.Socket(c)
+		if serr != nil {
+			return "", errors.Join(fmt.Errorf("#%d not sent to %s: %w", id, inbox.Manager, serr), s.Unstart(id, it.Started.At, prev, time.Now()))
+		}
+		if aerr := inbox.AddPendingNote(socket, inbox.Manager, note); aerr != nil {
+			return "", errors.Join(fmt.Errorf("#%d not sent to %s: %w", id, inbox.Manager, aerr), s.Unstart(id, it.Started.At, prev, time.Now()))
+		}
+		return inbox.Manager, nil
+	}
+	queued, err := to.Send(c, control.RealClock, note)
 	switch {
 	case !queued:
 		return "", errors.Join(fmt.Errorf("#%d not sent to %s: %w", id, to.Name, err), s.Unstart(id, it.Started.At, prev, time.Now()))
@@ -123,28 +134,34 @@ func placed(c *tmux.Client, s todo.Store, name string, id int, closed bool, now 
 }
 
 // startReceiver is the list of dev boss name and the boss a start of its item goes to: name while its session runs,
-// else, for a closed boss's list (closed), the manager.
-func startReceiver(c *tmux.Client, name string) (s todo.Store, to inbox.Boss, closed bool, err error) {
+// else, for a closed boss's list (closed), the manager (or mgrClosed=true when the manager is closed and auto-start is enabled).
+func startReceiver(c *tmux.Client, name string) (s todo.Store, to inbox.Boss, closed, mgrClosed bool, err error) {
 	pane, err := control.BossPane(c, name)
 	if err == nil {
 		if to, err = inbox.Recipient(c, name); err != nil {
-			return s, to, false, notStarted{err}
+			return s, to, false, false, notStarted{err}
 		}
 		s, err = todo.ForPane(c, pane)
-		return s, to, false, err
+		return s, to, false, false, err
 	}
 	s, ok, cerr := todo.ClosedStore(c, name, time.Now(), false)
 	switch {
 	case cerr != nil:
-		return s, to, false, errors.Join(err, cerr)
+		return s, to, false, false, errors.Join(err, cerr)
 	case !ok:
-		return s, to, false, notStarted{err}
+		return s, to, false, false, notStarted{err}
 	case name == inbox.Manager:
-		return s, to, true, notStarted{errors.New("the manager is closed: dev boss reopens it")}
+		if managerAutoStartEnabled() {
+			return s, inbox.Boss{Name: inbox.Manager}, true, true, nil
+		}
+		return s, to, true, false, notStarted{errors.New("the manager is closed: dev boss reopens it")}
 	}
 	to, err = inbox.Recipient(c, inbox.Manager)
 	if err != nil {
-		return s, to, true, notStarted{fmt.Errorf("%s is closed and no manager takes it (%w): dev boss %s reopens it", name, err, strings.TrimPrefix(name, "boss-"))}
+		if errors.Is(err, inbox.ErrNoRecipient) && managerAutoStartEnabled() {
+			return s, inbox.Boss{Name: inbox.Manager}, true, true, nil
+		}
+		return s, to, true, false, notStarted{fmt.Errorf("%s is closed and no manager takes it (%w): dev boss %s reopens it", name, err, strings.TrimPrefix(name, "boss-"))}
 	}
-	return s, to, true, nil
+	return s, to, true, false, nil
 }

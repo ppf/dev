@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,7 +41,18 @@ const (
 	CheckEvery = time.Minute
 	// OfferQuestion is the ask Offer puts on the manager's own list, for the user.
 	OfferQuestion = "Clear the manager's context?"
+	// ManagerAutoCloseIdleEnv overrides IdleLimit for auto-started manager auto-close (for tests).
+	ManagerAutoCloseIdleEnv = "DEV_MANAGER_AUTO_CLOSE_IDLE"
 )
+
+func managerAutoCloseIdle() time.Duration {
+	if v := strings.TrimSpace(os.Getenv(ManagerAutoCloseIdleEnv)); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
+	return IdleLimit
+}
 
 // offerRow is what Offer reads of each pane of the boss session.
 type offerRow struct {
@@ -62,7 +74,8 @@ type offerRow struct {
 	Checked         string `tmux:"@dev_clear_checked"`    // OptChecked
 	Created         string `tmux:"session_created"`
 	Conversation    string `tmux:"@agent_session"`
-	ChannelBoss     string `tmux:"@dev_channel_boss"` // control.OptChannelBoss
+	ChannelBoss     string `tmux:"@dev_channel_boss"`         // control.OptChannelBoss
+	AutoManager     string `tmux:"@dev_auto_started_manager"` // control.OptAutoStartedManager
 	StartedBy       string `tmux:"@dev_started_by"`
 	SessionID       string `tmux:"session_id"`
 	Attached        string `tmux:"session_attached"`
@@ -99,6 +112,17 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		// Before any other check: an offer whose stretch ended goes whatever the manager does now
 		if err := withdrawOffer(c, r, now); err != nil {
 			return err
+		}
+		if r.AutoManager != "" {
+			if !control.AutoManagerOwned(r.AutoManager, r.SessionID, r.Created, r.Attached, r.LastAttached) {
+				// User attached (or restored/different session): hand over to manual ownership and unset mark.
+				if _, err := c.Run("set-option", "-u", "-t", tmux.SessionTarget(r.Session), control.OptAutoStartedManager); err != nil {
+					return err
+				}
+				r.AutoManager = ""
+			} else {
+				return autoManager(c, clk, r)
+			}
 		}
 	}
 	// Cheap checks first: this runs every watch round. Unset: no hook yet
@@ -315,6 +339,162 @@ func channelBoss(c *tmux.Client, clk control.Clock, r offerRow, st string, idle 
 		return err
 	}
 	return control.CloseChannelBoss(c, a, r.Since, free)
+}
+
+// autoManager closes an auto-started manager session (control.OptAutoStartedManager) once it has rested idle
+// for managerAutoCloseIdle() (default IdleLimit = 30m) with nobody attached, no open asks, no pending/urgent
+// notes, no active user conversation, no planned wait or resume ahead, and an empty input box.
+func autoManager(c *tmux.Client, clk control.Clock, r offerRow) error {
+	if r.Since == "" {
+		return nil
+	}
+	since, err := strconv.ParseInt(r.Since, 10, 64)
+	if err != nil {
+		return fmt.Errorf("%s @agent_since: %w", r.Session, err)
+	}
+	now := clk.Now()
+	idleLimit := managerAutoCloseIdle()
+	idle := now.Sub(time.Unix(since, 0))
+	st := agent.Trusted(r.State, r.StateCmd, r.Command)
+	if idle < idleLimit || st != agent.Idle {
+		return nil
+	}
+	checkEvery := min(CheckEvery, idleLimit)
+	if stretch, at, ok := strings.Cut(r.Checked, " "); ok && stretch == r.Since {
+		if t, err := strconv.ParseInt(at, 10, 64); err == nil && now.Sub(time.Unix(t, 0)) < checkEvery {
+			return nil
+		}
+	}
+	checked := func() error {
+		_, err := c.Run("set-option", "-p", "-t", r.Pane, OptChecked, r.Since+" "+strconv.FormatInt(now.Unix(), 10))
+		return err
+	}
+	a, err := control.Resolve(c, r.Session)
+	if err != nil {
+		return err
+	}
+	free := func() error {
+		v, err := tmux.Display[struct {
+			AutoManager  string `tmux:"@dev_auto_started_manager"`
+			SessionID    string `tmux:"session_id"`
+			Created      string `tmux:"session_created"`
+			Attached     string `tmux:"session_attached"`
+			LastAttached string `tmux:"session_last_attached"`
+			Since        string `tmux:"@agent_since"`
+		}](c, a.Pane)
+		if err != nil {
+			return err
+		}
+		if !control.AutoManagerOwned(v.AutoManager, v.SessionID, v.Created, v.Attached, v.LastAttached) {
+			return fmt.Errorf("%s not closed: taken over since", a.Session)
+		}
+		if v.Since != r.Since {
+			return fmt.Errorf("%s not closed: no longer at the same rest", a.Session)
+		}
+		why, err := autoManagerBlock(c, a, clk.Now(), idleLimit)
+		if err == nil && why != "" {
+			err = fmt.Errorf("%s not closed: %s", a.Session, why)
+		}
+		return err
+	}
+	why, err := autoManagerBlock(c, a, now, idleLimit)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		return checked()
+	}
+	b, _, err := Read(c, a, now)
+	if err != nil {
+		return err
+	}
+	if empty, err := restsEmpty(c, a, b); err != nil {
+		return err
+	} else if !empty {
+		return checked()
+	}
+	return control.CloseAutoManager(c, a, r.Since, free)
+}
+
+// autoManagerBlock returns why auto-started manager a must stay open, or "" when it is free to close.
+func autoManagerBlock(c *tmux.Client, a control.Agent, now time.Time, idleLimit time.Duration) (string, error) {
+	if held, err := inbox.ClearHeld(c, a.Pane); held || err != nil {
+		return "a clear is running", err
+	}
+	asks, err := hasOpenAsk(c, a, now)
+	if err != nil {
+		return "", err
+	}
+	if asks {
+		return "an open ask is on its list", nil
+	}
+	asking, err := inbox.ManagerAsking(c, now)
+	if err != nil {
+		return "", err
+	}
+	if len(asking) > 0 {
+		return "an ask dialog is up", nil
+	}
+	v, err := tmux.Display[struct {
+		Until  string `tmux:"@dev_wait_until"`  // wait.OptUntil
+		Reason string `tmux:"@dev_wait_reason"` // wait.OptReason
+	}](c, a.Pane)
+	if err != nil {
+		return "", err
+	}
+	if w := wait.FromOptions(v.Until, v.Reason); w.Held() {
+		return "it has a planned wait (" + w.Text(now) + ")", nil
+	}
+	if ahead, err := inbox.ResumeAhead(c, a.Pane, now); ahead || err != nil {
+		return "it has a resume ahead (rate limit or model outage)", err
+	}
+	open, err := inbox.OpenThreads(c, a.Session, now)
+	if err != nil {
+		return "", err
+	}
+	fresh, _ := inbox.FreshThreads(open, now)
+	for _, t := range fresh {
+		if t.Messages[0].From == a.Session {
+			return "a thread it started is open (" + t.Brief(a.Session) + ")", nil
+		}
+	}
+	box, ok, err := inbox.Coordinator(c, a.Pane)
+	if err != nil {
+		return "", err
+	}
+	if ok {
+		queued, err := box.Box.Pending()
+		if err != nil {
+			return "", err
+		}
+		if queued {
+			return "inbox notes wait for it", nil
+		}
+		prompt, err := box.Box.UserPrompt()
+		if err != nil {
+			return "", err
+		}
+		if prompt != nil && now.Sub(time.Unix(prompt.At, 0)) < idleLimit {
+			return "active user conversation", nil
+		}
+	}
+	if socket, serr := inbox.Socket(c); serr == nil && socket != "" {
+		sum, err := inbox.ManagerPending(socket, now)
+		if err != nil {
+			return "", err
+		}
+		if sum.Total > 0 {
+			return "pending notes wait for it", nil
+		}
+		recent, err := inbox.RecentUserSend(socket, now, idleLimit)
+		if err != nil {
+			return "", err
+		}
+		if recent {
+			return "active /manager conversation", nil
+		}
+	}
+	return "", nil
 }
 
 // ManagerLive reports the manager's coordinator running in a live pane.

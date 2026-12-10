@@ -448,6 +448,9 @@ func pageManagerSendWithDrainer(
 		savedPics.Keep()
 	}
 	d.Wake()
+	if r == screen.PanelOffline {
+		triggerManagerWake(c, socket, true, "page-send")
+	}
 	return serve.ManagerSendResult{
 		ClientMsgID:   enq.Item.ClientMsgID,
 		State:         inbox.UserSendQueued,

@@ -2,6 +2,8 @@ package inbox
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -672,7 +674,8 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		return err
 	}
 	if w.StartedBy == "" && !ok {
-		return unstartedHook(c, clk.Now(), pane, w.Herd != "", e, input)
+		uerr := unstartedHook(c, clk.Now(), pane, w.Herd != "", e, input)
+		return errors.Join(uerr, queueClosedManagerHook(c, pane, w, input))
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
 	if err != nil {
@@ -763,7 +766,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 			}
 			err = deliverNote(c, clk, b, w, n, e.Name)
 		} else {
-			err = recordAsked(c, pane, w, n, e.Name)
+			err = errors.Join(recordAsked(c, pane, w, n, e.Name), queueClosedManagerNote(c, pane, w, n))
 		}
 	}
 	// A finished note can run to maxFinished: the pane's preview keeps its first line's worth
@@ -773,6 +776,55 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
 	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+}
+
+// queueClosedManagerHook queues a boss's urgent hook note (Asks, Decision, Failed) to the closed
+// manager's pending queue via DeliverOnce, triggering wake when auto-start is enabled.
+func queueClosedManagerHook(c *tmux.Client, pane string, w workerView, input []byte) error {
+	if w.Herd == "" || w.Session == Manager || (w.StartedBy != "" && w.StartedBy != Manager) {
+		return nil
+	}
+	n, ok := FromHook(w.Session, input)
+	if !ok || !up(n.Kind) || !WakeUrgent(n) {
+		return nil
+	}
+	if n.Kind == Decision {
+		if text, _ := asked(c, w.Question, pane); text != "" {
+			n.Text, n.Key = text, Decision+"\x00"+text
+		}
+		n.Key += "\x00" + w.Since
+	}
+	return queueClosedManagerNote(c, pane, w, n)
+}
+
+// queueClosedManagerNote persists urgent note n from boss pane into the closed manager's pending
+// queue when the boss did not opt out (@dev_boss_inbox=off) and no manager session is currently running.
+func queueClosedManagerNote(c *tmux.Client, pane string, w workerView, n Note) error {
+	if w.Herd == "" || w.Session == Manager || (w.StartedBy != "" && w.StartedBy != Manager) {
+		return nil
+	}
+	if !up(n.Kind) || !WakeUrgent(n) {
+		return nil
+	}
+	if off, err := bossInboxOff(c, pane); err != nil || off {
+		return err
+	}
+	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(Manager)); err == nil {
+		// Manager is alive (so !ok meant its inbox is off): do not queue to pending.
+		return nil
+	}
+	socket, err := serverSocket(c)
+	if err != nil || socket == "" {
+		return err
+	}
+	sum := sha256.Sum256([]byte(w.Session + "\x00" + n.Kind + "\x00" + w.Since + "\x00" + n.Text))
+	deliveryID := "boss:" + w.Session + ":" + n.Kind + ":" + cmp.Or(w.Since, "0") + ":" + hex.EncodeToString(sum[:6])
+	n.DeliveryID = deliveryID
+	_, _, err = DeliverOnce(socket, Manager, "", deliveryID, func() (Fate, error) {
+		aerr := AddPendingNote(socket, Manager, n)
+		return Fate{Queued: aerr == nil}, aerr
+	})
+	return err
 }
 
 // recordAsked marks or clears, in the box of its boss whose inbox is off, that worker w ended on a question, queuing
@@ -980,8 +1032,51 @@ func setNote(c *tmux.Client, pane, summary string) error {
 // that boss's inbox, err then being its delivery's; noState why the note went without the item's state.
 func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string, options []string, news bool) (queued bool, noState, err error) {
 	b, w, ok, err := BossOf(c, pane)
-	if !ok || err != nil || w.Herd == "" {
+	if err != nil || w.Herd == "" {
 		return false, nil, err
+	}
+	if !ok {
+		if len(options) == 0 || w.Session == Manager || (w.StartedBy != "" && w.StartedBy != Manager) {
+			return false, nil, nil
+		}
+		if off, oerr := bossInboxOff(c, pane); oerr != nil || off {
+			return false, nil, oerr
+		}
+		if _, herr := c.Run("has-session", "-t", tmux.SessionTarget(Manager)); herr == nil {
+			return false, nil, nil
+		}
+		socket, serr := serverSocket(c)
+		if serr != nil || socket == "" {
+			return false, nil, serr
+		}
+		if todo.BotOn(w.Session, socket) {
+			return false, nil, nil
+		}
+		now, gist := clk.Now(), todo.Gist(text, options)
+		state, noState := itemState(c, pane, id, text, now)
+		askText := text + askOptions + strings.Join(options, " / ") + ")"
+		if state != "" {
+			state = clean(state) + ": "
+		}
+		askText = fmt.Sprintf("#%d %s", id, state) + clean(askText)
+		deliveryID := fmt.Sprintf("ask:%s:%d:%s", w.Session, id, TextSum(gist))
+		if news {
+			deliveryID += ":" + strconv.FormatInt(now.UnixNano(), 10)
+		}
+		n := Note{
+			Worker:     w.Session,
+			Kind:       WaitsOnYou,
+			Text:       askText,
+			Key:        WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10),
+			Outside:    w.Outside != "",
+			Item:       itemAsk,
+			DeliveryID: deliveryID,
+		}
+		f, _, derr := DeliverOnce(socket, Manager, "", deliveryID, func() (Fate, error) {
+			aerr := AddPendingNote(socket, Manager, n)
+			return Fate{Queued: aerr == nil}, aerr
+		})
+		return f.Queued, noState, derr
 	}
 	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
