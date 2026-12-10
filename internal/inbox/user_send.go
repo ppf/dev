@@ -541,6 +541,36 @@ func matchUserSend(all []UserSendRecord, clientMsgID, text string, imageHashes [
 	return all[i], true, nil
 }
 
+// RecentUserSend reports whether any /manager web send on socket occurred within window of now.
+func RecentUserSend(socket string, now time.Time, window time.Duration) (bool, error) {
+	if socket == "" {
+		return false, nil
+	}
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return false, err
+	}
+	cutoff := now.Add(-window).Unix()
+	for _, r := range all {
+		if r.At >= cutoff {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // BeginUserSend atomically records clientMsgID as queued under flock, returning (existing, false, nil) if already recorded.
 // Records created without device/manager-scope provenance stay refused for no-card hand-on.
 func BeginUserSend(socket, clientMsgID, conversationID, text, via string, now time.Time) (UserSendRecord, bool, error) {

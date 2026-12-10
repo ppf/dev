@@ -423,13 +423,12 @@ func OpenBackground(c *tmux.Client, project, dir, kind, bossEffort string, start
 }
 
 // OpenManagerBackground is OpenBackground for the Manager, as OpenManager makes it.
-func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) (created bool, err error) {
+func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) (created bool, ident SessionIdentity, err error) {
 	fresh := start
 	if kind != agent.Agy {
 		fresh = managerStart(start)
 	}
-	created, _, err = openDetached(c, Manager, Manager, dir, kind, start, fresh)
-	return created, err
+	return openDetached(c, Manager, Manager, dir, kind, start, fresh)
 }
 
 // openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.

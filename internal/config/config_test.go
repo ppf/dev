@@ -835,3 +835,57 @@ bot_todo_done = false
 		t.Error("an empty entry was taken")
 	}
 }
+
+func TestManagerAutoStart(t *testing.T) {
+	// Missing file -> defaults (enabled=true, claude -> agy)
+	got, err := ManagerAutoStart(filepath.Join(t.TempDir(), "none.toml"))
+	if err != nil || !got.Enabled || !reflect.DeepEqual(got.Agents, []string{"claude", "agy"}) {
+		t.Fatalf("missing file: %+v, %v", got, err)
+	}
+
+	// Unset keys -> defaults
+	path := write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\n")
+	got, err = ManagerAutoStart(path)
+	if err != nil || !got.Enabled || !reflect.DeepEqual(got.Agents, []string{"claude", "agy"}) {
+		t.Fatalf("unset: %+v, %v", got, err)
+	}
+
+	// Custom order (including codex for extensibility + deduplication) and opt-out
+	path = write(t, "projects.toml", `manager_auto_start = false
+manager_auto_start_agents = ["agy", "claude", "codex", "agy"]
+[[project]]
+name = "a"
+path = "/tmp/a"
+`)
+	got, err = ManagerAutoStart(path)
+	if err != nil || got.Enabled || !reflect.DeepEqual(got.Agents, []string{"agy", "claude", "codex"}) {
+		t.Fatalf("custom: %+v, %v", got, err)
+	}
+	// Load also accepts these top-level keys cleanly
+	if _, err := Load(path, nil); err != nil {
+		t.Fatalf("Load with manager_auto_start keys: %v", err)
+	}
+
+	// Empty list rejected
+	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start_agents = []\n")); err == nil {
+		t.Error("empty manager_auto_start_agents accepted")
+	}
+	// Unknown agent rejected
+	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start_agents = ['grok']\n")); err == nil {
+		t.Error("unknown agent accepted")
+	}
+	// Control character rejected
+	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start_agents = ['claude\\n']\n")); err == nil {
+		t.Error("control char accepted")
+	}
+	// Misplaced below [[project]] rejected in both ManagerAutoStart and Load
+	for _, key := range []string{"manager_auto_start = false", "manager_auto_start_agents = ['agy']"} {
+		misplaced := write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\n"+key+"\n")
+		if _, err := ManagerAutoStart(misplaced); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("misplaced %s: ManagerAutoStart = %v", key, err)
+		}
+		if _, err := Load(misplaced, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("misplaced %s: Load = %v", key, err)
+		}
+	}
+}

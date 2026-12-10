@@ -119,7 +119,7 @@ func TestOpenManagerAgyNoClaudeDefaults(t *testing.T) {
 			return "", nil
 		}
 	})
-	if _, err := OpenManagerBackground(c, t.TempDir(), agent.Agy, agent.Start{}); err != nil {
+	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Agy, agent.Start{}); err != nil {
 		t.Fatalf("OpenManagerBackground(agy): %v", err)
 	}
 	if agentSet != agent.Agy {

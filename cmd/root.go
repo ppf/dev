@@ -68,7 +68,7 @@ func newRootCmd() *cobra.Command {
 	}
 	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newManagerCmd())
 	return root
 }
 
@@ -98,6 +98,10 @@ func worktreeArg(args []string) (string, error) {
 func Execute() {
 	// Every close of a boss, whichever path, writes its last-session file
 	sidebar.BossEnding = inbox.BossClosing
+	// Any wake-urgent note added to a closed manager's pending queue triggers a non-blocking wake
+	inbox.OnManagerPendingWake = func(socket string, n inbox.Note) {
+		triggerManagerWake(tmux.New(), socket, false, n.Kind)
+	}
 	// A bad DEV_INBOX_COLLECT stops every command; its error is printed below, with the pause in a popup
 	err := parseCollect()
 	if err == nil {

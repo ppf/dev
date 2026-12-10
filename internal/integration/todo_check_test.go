@@ -74,7 +74,7 @@ esac`, "gh")
 		t.Errorf("❌ check of the closed list:\n%s", out)
 	}
 	out = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "todo", "done", "--boss", "boss-orbit", "--text", "Ask Mara for the API key", "2")
-	check(t, "done on the closed list", out, "⚠ dev todo: #2 ticked, no one told: no session manager\ndone 2 · to do 1, 1 on others\n") // its tick note has no manager to go to
+	check(t, "done on the closed list", out, "done 2 · to do 1, 1 on others\n") // its tick note is queued for the closed manager
 	fails := func(argv ...string) {
 		t.Helper()
 		cmd := exec.Command(devBin, argv...)
