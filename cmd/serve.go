@@ -1055,6 +1055,9 @@ func startScreenshotCleanup(ctx context.Context, interval time.Duration, now fun
 // the file changed since checked): it serves again and watches again. An exec that fails serves again and watches no
 // more. The socket stays bound throughout: only the exec closes it.
 func serveReloading(parent context.Context, ln net.Listener, cfg serve.Config, o selfreload.Options, args func() ([]string, error), out, stderr io.Writer) error {
+	if cfg.ManagerTranscribe != nil {
+		defer cfg.ManagerTranscribe.Close()
+	}
 	var actions atomic.Int64
 	lastHeld := ""
 	hold := func(version, why string) bool {
@@ -1111,6 +1114,9 @@ func serveReloading(parent context.Context, ln net.Listener, cfg serve.Config, o
 			hold(r.Version, "a phone action is still running")
 		default:
 			stop() // a signal from here on ends the process: the exec can't be called off
+			if cfg.ManagerTranscribe != nil {
+				cfg.ManagerTranscribe.Close()
+			}
 			fmt.Fprintf(out, "↻ dev serve: reloading into %s\n", r.Version)
 			if err := os.Setenv(envServeReexec, fmt.Sprintf("%d %d", os.Getpid(), caffeinate.Load())); err != nil {
 				return err

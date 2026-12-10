@@ -29,44 +29,81 @@ const (
 	transcribeWriteTimeout = 180 * time.Second
 	transcribeCmdTimeout   = 150 * time.Second
 
-	defaultWhisperBin   = "whisper-cli"
-	defaultFFmpegBin    = "ffmpeg"
-	defaultWhisperLang  = "pl"
-	defaultWhisperModel = "ggml-large-v3-turbo.bin"
+	defaultWhisperBin          = "whisper-cli"
+	defaultFFmpegBin           = "ffmpeg"
+	defaultWhisperLang         = "pl"
+	defaultWhisperModel        = "ggml-large-v3-turbo.bin"
+	defaultNodeBin             = "node"
+	defaultParakeetAddon       = "/Applications/OpenBot.app/Contents/Resources/voice/runtime/sherpa-onnx.node"
+	defaultParakeetModelSubdir = "parakeet-ultra-int8"
 
+	// EngineAuto prefers Parakeet Ultra when present and falls back to whisper-cli.
+	EngineAuto = "auto"
+	// EngineParakeet forces the persistent Node/sherpa-onnx Parakeet Ultra worker.
+	EngineParakeet = "parakeet"
+	// EngineWhisper forces whisper-cli.
+	EngineWhisper = "whisper"
+
+	// EnvTranscribeEngine selects the transcription backend: auto (default), parakeet, or whisper.
+	EnvTranscribeEngine = "DEV_TRANSCRIBE_ENGINE"
 	// EnvWhisperBin overrides the whisper-cli executable path.
 	EnvWhisperBin = "DEV_WHISPER_BIN"
 	// EnvFFmpegBin overrides the ffmpeg executable path.
 	EnvFFmpegBin = "DEV_FFMPEG_BIN"
 	// EnvWhisperModel overrides the GGML Whisper model file path.
 	EnvWhisperModel = "DEV_WHISPER_MODEL"
+	// EnvNodeBin overrides the node executable path for the Parakeet worker.
+	EnvNodeBin = "DEV_NODE_BIN"
+	// EnvParakeetAddon overrides the sherpa-onnx.node native addon path.
+	EnvParakeetAddon = "DEV_PARAKEET_ADDON"
+	// EnvParakeetModelDir overrides the Parakeet Ultra model directory.
+	EnvParakeetModelDir = "DEV_PARAKEET_MODEL_DIR"
 )
 
-var validTranscribeLang = regexp.MustCompile(`^(auto|[a-z]{2,3}(-[a-z]{2,4})?)$`)
+var (
+	validTranscribeLang = regexp.MustCompile(`^(auto|[a-z]{2,3}(-[a-z]{2,4})?)$`)
+	parakeetModelFiles  = []string{"encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"}
+)
 
-// TranscribeConfig configures local ffmpeg + whisper-cli voice transcription.
-// Empty fields fall back to DEV_WHISPER_BIN / DEV_FFMPEG_BIN / DEV_WHISPER_MODEL and defaults.
+// TranscribeConfig configures local ffmpeg + Parakeet Ultra / whisper-cli voice transcription.
+// Empty fields fall back to DEV_TRANSCRIBE_ENGINE / DEV_WHISPER_* / DEV_PARAKEET_* / DEV_NODE_BIN / DEV_FFMPEG_BIN and defaults.
 type TranscribeConfig struct {
-	WhisperBin string
-	FFmpegBin  string
-	ModelPath  string
-	TempParent string
-	MaxBytes   int64
-	Timeout    time.Duration
+	Engine              string
+	WhisperBin          string
+	FFmpegBin           string
+	ModelPath           string
+	NodeBin             string
+	ParakeetAddon       string
+	ParakeetModelDir    string
+	ParakeetIdleTimeout time.Duration
+	TempParent          string
+	MaxBytes            int64
+	Timeout             time.Duration
 }
 
 // Transcriber runs local audio-to-text transcription with a 1-slot non-blocking concurrency cap.
 type Transcriber struct {
-	cfg TranscribeConfig
-	sem chan struct{}
+	cfg      TranscribeConfig
+	sem      chan struct{}
+	parakeet *parakeetWorker
 }
 
-// NewTranscriber constructs a Transcriber with a 1-slot concurrency semaphore.
+// NewTranscriber constructs a Transcriber with a 1-slot concurrency semaphore and a lazy-started Parakeet worker.
 func NewTranscriber(cfg TranscribeConfig) *Transcriber {
 	return &Transcriber{
-		cfg: cfg,
-		sem: make(chan struct{}, 1),
+		cfg:      cfg,
+		sem:      make(chan struct{}, 1),
+		parakeet: newParakeetWorker(cfg.ParakeetIdleTimeout),
 	}
+}
+
+// Close gracefully stops any running persistent Parakeet worker process.
+// It is safe to call multiple times and before server reload.
+func (tr *Transcriber) Close() {
+	if tr == nil || tr.parakeet == nil {
+		return
+	}
+	tr.parakeet.Close()
 }
 
 func (tr *Transcriber) maxBytes() int64 {
@@ -83,7 +120,35 @@ func (tr *Transcriber) timeout() time.Duration {
 	return transcribeCmdTimeout
 }
 
-func (tr *Transcriber) resolvePaths() (ffmpegPath, whisperPath, modelPath string, errMsg string) {
+type resolvedBackend struct {
+	engine      string
+	ffmpegPath  string
+	whisperPath string
+	modelPath   string
+	nodePath    string
+	addonPath   string
+	modelDir    string
+}
+
+func expandHomePath(p, home string) string {
+	if strings.HasPrefix(p, "~/") && home != "" {
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}
+
+func scrubHomePath(p, home string) string {
+	if home == "" {
+		return p
+	}
+	cleanHome := filepath.Clean(home)
+	if strings.HasPrefix(p, cleanHome+string(filepath.Separator)) {
+		return "~" + p[len(cleanHome):]
+	}
+	return p
+}
+
+func (tr *Transcriber) resolveFFmpeg() (string, string) {
 	ffmpegBin := strings.TrimSpace(tr.cfg.FFmpegBin)
 	if ffmpegBin == "" {
 		ffmpegBin = strings.TrimSpace(os.Getenv(EnvFFmpegBin))
@@ -93,9 +158,65 @@ func (tr *Transcriber) resolvePaths() (ffmpegPath, whisperPath, modelPath string
 	}
 	ffmpegPath, err := exec.LookPath(ffmpegBin)
 	if err != nil {
-		return "", "", "", "ffmpeg not found on this Mac: install with `brew install ffmpeg` or set DEV_FFMPEG_BIN"
+		return "", "ffmpeg not found on this Mac: install with `brew install ffmpeg` or set DEV_FFMPEG_BIN"
+	}
+	return ffmpegPath, ""
+}
+
+func (tr *Transcriber) resolveParakeet() (nodePath, addonPath, modelDir, errMsg string) {
+	nodeBin := strings.TrimSpace(tr.cfg.NodeBin)
+	if nodeBin == "" {
+		nodeBin = strings.TrimSpace(os.Getenv(EnvNodeBin))
+	}
+	if nodeBin == "" {
+		nodeBin = defaultNodeBin
+	}
+	nodePath, err := exec.LookPath(nodeBin)
+	if err != nil {
+		return "", "", "", "node not found on this Mac: install Node.js or set DEV_NODE_BIN"
 	}
 
+	home, _ := os.UserHomeDir()
+	addonPath = strings.TrimSpace(tr.cfg.ParakeetAddon)
+	if addonPath == "" {
+		addonPath = strings.TrimSpace(os.Getenv(EnvParakeetAddon))
+	}
+	if addonPath == "" {
+		addonPath = defaultParakeetAddon
+	}
+	addonPath = expandHomePath(addonPath, home)
+	fi, err := os.Stat(addonPath)
+	if err != nil || fi.IsDir() || fi.Size() == 0 {
+		return "", "", "", fmt.Sprintf("Parakeet addon not found at %s — install OpenBot or set %s", scrubHomePath(addonPath, home), EnvParakeetAddon)
+	}
+
+	modelDir = strings.TrimSpace(tr.cfg.ParakeetModelDir)
+	if modelDir == "" {
+		modelDir = strings.TrimSpace(os.Getenv(EnvParakeetModelDir))
+	}
+	if modelDir == "" {
+		if home == "" {
+			return "", "", "", fmt.Sprintf("Parakeet model directory could not be resolved: set %s", EnvParakeetModelDir)
+		}
+		modelDir = filepath.Join(home, "Library", "Application Support", "OpenBot", "runtimes", defaultParakeetModelSubdir)
+	} else {
+		modelDir = expandHomePath(modelDir, home)
+	}
+	dirInfo, err := os.Stat(modelDir)
+	if err != nil || !dirInfo.IsDir() {
+		return "", "", "", fmt.Sprintf("Parakeet model directory not found at %s — download Parakeet Ultra in OpenBot or set %s", scrubHomePath(modelDir, home), EnvParakeetModelDir)
+	}
+	for _, name := range parakeetModelFiles {
+		fp := filepath.Join(modelDir, name)
+		mf, merr := os.Stat(fp)
+		if merr != nil || mf.IsDir() || mf.Size() == 0 {
+			return "", "", "", fmt.Sprintf("Parakeet model file %s not found in %s — download Parakeet Ultra in OpenBot or set %s", name, scrubHomePath(modelDir, home), EnvParakeetModelDir)
+		}
+	}
+	return nodePath, addonPath, modelDir, ""
+}
+
+func (tr *Transcriber) resolveWhisper() (whisperPath, modelPath, errMsg string) {
 	whisperBin := strings.TrimSpace(tr.cfg.WhisperBin)
 	if whisperBin == "" {
 		whisperBin = strings.TrimSpace(os.Getenv(EnvWhisperBin))
@@ -103,9 +224,9 @@ func (tr *Transcriber) resolvePaths() (ffmpegPath, whisperPath, modelPath string
 	if whisperBin == "" {
 		whisperBin = defaultWhisperBin
 	}
-	whisperPath, err = exec.LookPath(whisperBin)
+	whisperPath, err := exec.LookPath(whisperBin)
 	if err != nil {
-		return "", "", "", "whisper-cli not found on this Mac: install with `brew install whisper-cpp` or set DEV_WHISPER_BIN"
+		return "", "", "whisper-cli not found on this Mac: install with `brew install whisper-cpp` or set DEV_WHISPER_BIN"
 	}
 
 	modelPath = strings.TrimSpace(tr.cfg.ModelPath)
@@ -115,24 +236,80 @@ func (tr *Transcriber) resolvePaths() (ffmpegPath, whisperPath, modelPath string
 	home, _ := os.UserHomeDir()
 	if modelPath == "" {
 		if home == "" {
-			return "", "", "", "Whisper model path could not be resolved: set DEV_WHISPER_MODEL"
+			return "", "", "Whisper model path could not be resolved: set DEV_WHISPER_MODEL"
 		}
 		modelPath = filepath.Join(home, ".local", "share", "whisper", defaultWhisperModel)
-	} else if strings.HasPrefix(modelPath, "~/") && home != "" {
-		modelPath = filepath.Join(home, modelPath[2:])
+	} else {
+		modelPath = expandHomePath(modelPath, home)
 	}
 	fi, err := os.Stat(modelPath)
 	if err != nil || fi.IsDir() || fi.Size() == 0 {
-		display := modelPath
-		if home != "" {
-			cleanHome := filepath.Clean(home)
-			if strings.HasPrefix(display, cleanHome+string(filepath.Separator)) {
-				display = "~" + display[len(cleanHome):]
-			}
-		}
-		return "", "", "", fmt.Sprintf("Whisper model not found at %s — download %s into ~/.local/share/whisper/ or set DEV_WHISPER_MODEL (see README)", display, defaultWhisperModel)
+		return "", "", fmt.Sprintf("Whisper model not found at %s — download %s into ~/.local/share/whisper/ or set DEV_WHISPER_MODEL (see README)", scrubHomePath(modelPath, home), defaultWhisperModel)
 	}
-	return ffmpegPath, whisperPath, modelPath, ""
+	return whisperPath, modelPath, ""
+}
+
+func (tr *Transcriber) resolveBackend() (resolvedBackend, string) {
+	ffmpegPath, errMsg := tr.resolveFFmpeg()
+	if errMsg != "" {
+		return resolvedBackend{}, errMsg
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(tr.cfg.Engine))
+	if mode == "" {
+		mode = strings.ToLower(strings.TrimSpace(os.Getenv(EnvTranscribeEngine)))
+	}
+	if mode == "" {
+		mode = EngineAuto
+	}
+
+	switch mode {
+	case EngineAuto:
+		if nodePath, addonPath, modelDir, pErr := tr.resolveParakeet(); pErr == "" {
+			return resolvedBackend{
+				engine:     EngineParakeet,
+				ffmpegPath: ffmpegPath,
+				nodePath:   nodePath,
+				addonPath:  addonPath,
+				modelDir:   modelDir,
+			}, ""
+		}
+		whisperPath, modelPath, wErr := tr.resolveWhisper()
+		if wErr != "" {
+			return resolvedBackend{}, wErr
+		}
+		return resolvedBackend{
+			engine:      EngineWhisper,
+			ffmpegPath:  ffmpegPath,
+			whisperPath: whisperPath,
+			modelPath:   modelPath,
+		}, ""
+	case EngineParakeet:
+		nodePath, addonPath, modelDir, pErr := tr.resolveParakeet()
+		if pErr != "" {
+			return resolvedBackend{}, pErr
+		}
+		return resolvedBackend{
+			engine:     EngineParakeet,
+			ffmpegPath: ffmpegPath,
+			nodePath:   nodePath,
+			addonPath:  addonPath,
+			modelDir:   modelDir,
+		}, ""
+	case EngineWhisper:
+		whisperPath, modelPath, wErr := tr.resolveWhisper()
+		if wErr != "" {
+			return resolvedBackend{}, wErr
+		}
+		return resolvedBackend{
+			engine:      EngineWhisper,
+			ffmpegPath:  ffmpegPath,
+			whisperPath: whisperPath,
+			modelPath:   modelPath,
+		}, ""
+	default:
+		return resolvedBackend{}, fmt.Sprintf("invalid %s=%q: expected auto, parakeet, or whisper", EnvTranscribeEngine, mode)
+	}
 }
 
 func (cfg Config) managerTranscribe(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +361,7 @@ func (tr *Transcriber) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ffmpegPath, whisperPath, modelPath, missingMsg := tr.resolvePaths()
+	backend, missingMsg := tr.resolveBackend()
 	if missingMsg != "" {
 		writeError(w, http.StatusServiceUnavailable, missingMsg)
 		return
@@ -202,7 +379,7 @@ func (tr *Transcriber) handle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), tr.timeout())
 	defer cancel()
 
-	ffCmd := exec.CommandContext(ctx, ffmpegPath,
+	ffCmd := exec.CommandContext(ctx, backend.ffmpegPath,
 		"-nostdin",
 		"-y",
 		"-i", inPath,
@@ -229,34 +406,52 @@ func (tr *Transcriber) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wCmd := exec.CommandContext(ctx, whisperPath,
-		"-m", modelPath,
-		"-l", lang,
-		"-nt",
-		"-np",
-		"-f", wavPath,
-	)
-	var outBuf limitedBuffer
-	outBuf.limit = maxTranscribeOutputBytes
-	var wErr limitedBuffer
-	wErr.limit = 4 << 10
-	wCmd.Stdout = &outBuf
-	wCmd.Stderr = &wErr
-	if err := wCmd.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			log.Printf("dev serve: manager transcribe: whisper-cli timed out")
-			writeError(w, http.StatusGatewayTimeout, "transcription timed out")
+	var text string
+	if backend.engine == EngineParakeet {
+		text, err = tr.parakeet.Transcribe(ctx, backend.nodePath, backend.addonPath, backend.modelDir, wavPath)
+		if err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				log.Printf("dev serve: manager transcribe: parakeet timed out")
+				writeError(w, http.StatusGatewayTimeout, "transcription timed out")
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+			log.Printf("dev serve: manager transcribe: parakeet failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "transcription failed")
 			return
 		}
-		if r.Context().Err() != nil {
+	} else {
+		wCmd := exec.CommandContext(ctx, backend.whisperPath,
+			"-m", backend.modelPath,
+			"-l", lang,
+			"-nt",
+			"-np",
+			"-f", wavPath,
+		)
+		var outBuf limitedBuffer
+		outBuf.limit = maxTranscribeOutputBytes
+		var wErr limitedBuffer
+		wErr.limit = 4 << 10
+		wCmd.Stdout = &outBuf
+		wCmd.Stderr = &wErr
+		if err := wCmd.Run(); err != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				log.Printf("dev serve: manager transcribe: whisper-cli timed out")
+				writeError(w, http.StatusGatewayTimeout, "transcription timed out")
+				return
+			}
+			if r.Context().Err() != nil {
+				return
+			}
+			log.Printf("dev serve: manager transcribe: whisper-cli failed: %v", err)
+			writeError(w, http.StatusInternalServerError, "transcription failed")
 			return
 		}
-		log.Printf("dev serve: manager transcribe: whisper-cli failed: %v", err)
-		writeError(w, http.StatusInternalServerError, "transcription failed")
-		return
+		text = cleanTranscript(outBuf.String())
 	}
 
-	text := cleanTranscript(outBuf.String())
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{"text": text})
 }

@@ -161,7 +161,11 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 	fmt.Fprintf(out, "bosses: %s, %s\n", sidebar.Manager, testBossSession)
 
 	var actions atomic.Int64
-	_, _, err = listenAndServe(ctx, stop, ln, serveTestConfig(tm, stderr), &actions, nil, nil)
+	cfg := serveTestConfig(tm, stderr)
+	if cfg.ManagerTranscribe != nil {
+		defer cfg.ManagerTranscribe.Close()
+	}
+	_, _, err = listenAndServe(ctx, stop, ln, cfg, &actions, nil, nil)
 	return err
 }
 
