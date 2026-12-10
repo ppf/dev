@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/channels"
 	"github.com/ppf/dev/internal/control"
@@ -194,5 +195,22 @@ func TestInstallChannelsAgentWritesPlistOnly(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "launchctl bootstrap gui/501") {
 		t.Fatalf("output = %q", out.String())
+	}
+}
+
+// poll.log names a baseline with its count, 0 included.
+func TestPrintPollResultsBaseline(t *testing.T) {
+	var out bytes.Buffer
+	now := time.Date(2026, 12, 10, 21, 0, 0, 0, time.Local)
+	if err := printPollResults(&out, []channels.Result{
+		{Project: "vitay", Channel: "sii-mail", Outcome: channels.OutcomeBaseline, Count: 17},
+		{Project: "vitay", Channel: "other", Outcome: channels.OutcomeBaseline},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"vitay/sii-mail  start point: 17 existing messages skipped\n", "vitay/other     start point: 0 existing messages skipped\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output = %q, want %q", out.String(), want)
+		}
 	}
 }

@@ -124,7 +124,9 @@ func printPollResults(out io.Writer, results []channels.Result, now time.Time) e
 			continue
 		}
 		line := string(r.Outcome)
-		if r.Count > 0 {
+		if r.Outcome == channels.OutcomeBaseline {
+			line = fmt.Sprintf("start point: %d existing messages skipped", r.Count)
+		} else if r.Count > 0 {
 			line += fmt.Sprintf(" (%d)", r.Count)
 		}
 		if r.Status != "" {

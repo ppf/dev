@@ -54,10 +54,12 @@ type Delivery struct {
 type Outcome string
 
 const (
-	OutcomeInactive   Outcome = "inactive"
-	OutcomeNotDue     Outcome = "not due"
-	OutcomeFailed     Outcome = "failed"
-	OutcomeNoNew      Outcome = "no new messages"
+	OutcomeInactive Outcome = "inactive"
+	OutcomeNotDue   Outcome = "not due"
+	OutcomeFailed   Outcome = "failed"
+	OutcomeNoNew    Outcome = "no new messages"
+	// OutcomeBaseline is a channel's first successful poll: the messages already there are taken as seen, none delivered
+	OutcomeBaseline   Outcome = "start point: existing messages skipped"
 	OutcomeDailyLimit Outcome = "daily limit: queued"
 	OutcomeQuotaLow   Outcome = "Claude quota low: queued"
 	OutcomeUndeliver  Outcome = "delivery failed: queued"
@@ -173,8 +175,10 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	if still, err := p.stillActive(e); !still || err != nil {
 		return inactive(r, err)
 	}
+	cs := sf.Get(e.Project, e.Channel.Name)
 	ids, err := p.poll(ctx, e)
-	if err == nil && p.Debounce > 0 && len(sf.Get(e.Project, e.Channel.Name).FilterUnseen(ids)) > 0 {
+	// A baseline delivers nothing: no follow-ups to wait for
+	if err == nil && p.Debounce > 0 && !cs.NeedsBaseline() && len(cs.FilterUnseen(ids)) > 0 {
 		p.sleep(p.Debounce)
 		if still, err := p.stillActive(e); !still || err != nil {
 			return inactive(r, err)
@@ -207,9 +211,14 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 
 	// Queued under this approval first: a delivery that fails or dies half way loses nothing, and a later approval
 	// doesn't hand them on
-	canToday := false
+	canToday, baselined := false, false
 	if err := p.update(e, func(cs *ChannelState) {
+		baselined = cs.NeedsBaseline()
 		cs.RecordSuccess(p.now())
+		if baselined {
+			r.Count = cs.Baseline(ids, p.now())
+			return
+		}
 		cs.Queue(e.SHA256, ids)
 		r.Count = len(cs.PendingIDs(e.SHA256, nil))
 		if b := cs.OpenBatch(e.SHA256); b != nil {
@@ -217,9 +226,13 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 		}
 		canToday = cs.CanDeliverToday(p.now())
 	}); err != nil {
+		r.Outcome, r.Count = OutcomeFailed, 0
 		return r, err
 	}
 	switch {
+	case baselined:
+		r.Outcome = OutcomeBaseline
+		return r, nil
 	case r.Count == 0:
 		r.Outcome = OutcomeNoNew
 		return r, nil
