@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -520,6 +521,76 @@ func toServeRating(r *inbox.HandoffRating) *serve.ManagerHandoffRating {
 		Via:     r.Via,
 		At:      r.At,
 	}
+}
+
+// pageManagerRateDecision handles POST /v1/manager/decisions/rate (R2 decision rating from /manager).
+func pageManagerRateDecision(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (serve.ManagerDecisionRateResult, error) {
+	return pageManagerRateDecisionWith(tmux.New(), time.Now, project, seq, verdict, whyNot, pick, device)
+}
+
+func pageManagerRateDecisionWith(c *tmux.Client, nowFn func() time.Time, project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (serve.ManagerDecisionRateResult, error) {
+	if device == nil || (strings.TrimSpace(device.ID) == "" && strings.TrimSpace(device.Label) == "") {
+		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusForbidden, Err: inbox.ErrRatingUserOnly}
+	}
+	if !openbot.ValidProjectName(project) {
+		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: fmt.Errorf("invalid project name %q", project)}
+	}
+	if seq == 0 {
+		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: errors.New("decision seq must be 1 or more")}
+	}
+	cleanWhyNot, cleanPick, err := todo.CheckRating(verdict, whyNot, pick)
+	if err != nil {
+		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: err}
+	}
+	socket, err := decisionSocket(c)
+	if err != nil {
+		return serve.ManagerDecisionRateResult{}, err
+	}
+	s, err := todo.DecisionStore(project, socket)
+	if err != nil {
+		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: err}
+	}
+	ev, err := s.Rate(seq, verdict, cleanWhyNot, cleanPick, "web", device, nowFn())
+	if err != nil {
+		msg := err.Error()
+		switch {
+		case strings.Contains(msg, "not found") || strings.Contains(msg, "no decision journal"):
+			return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusNotFound, Err: err}
+		case strings.Contains(msg, "not a settled decision"):
+			return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
+		default:
+			return serve.ManagerDecisionRateResult{}, err
+		}
+	}
+	// Decode the stored rating data so any option-label normalization done by Store.Rate is reflected back.
+	var stored struct {
+		WhyNot string `json:"why_not"`
+		Pick   string `json:"pick"`
+	}
+	if json.Unmarshal(ev.Data, &stored) == nil {
+		cleanWhyNot = stored.WhyNot
+		cleanPick = stored.Pick
+	}
+	scrub := homeScrubber()
+	rating := &todo.DecisionRating{
+		Seq:     ev.Seq,
+		At:      ev.At,
+		Verdict: verdict,
+		WhyNot:  scrub(cleanWhyNot),
+		Pick:    scrub(cleanPick),
+		Via:     ev.Via,
+	}
+	msg := fmt.Sprintf("Zapisano ocenę „Zgadzam się” dla %s:%d.", project, seq)
+	if verdict == "disagree" {
+		msg = fmt.Sprintf("Zapisano ocenę „Nie zgadzam się” dla %s:%d.", project, seq)
+	}
+	return serve.ManagerDecisionRateResult{
+		OK:      true,
+		Project: project,
+		Seq:     seq,
+		Rating:  rating,
+		Message: msg,
+	}, nil
 }
 
 // pageManagerSetPolicy handles POST /v1/manager/handoffs/policy (manual card-requirement switch on /manager).

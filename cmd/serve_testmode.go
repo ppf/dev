@@ -527,6 +527,10 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerRateHandoff: func(id, verdict, whyNot string, device *openbot.Device) (serve.ManagerRateResult, error) {
 			return pageManagerRateHandoffWith(c, time.Now, id, verdict, whyNot, device)
 		},
+		ManagerDecisions: managerDecisionsFn(c),
+		ManagerRateDecision: func(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (serve.ManagerDecisionRateResult, error) {
+			return pageManagerRateDecisionWith(c, time.Now, project, seq, verdict, whyNot, pick, device)
+		},
 		ManagerSetPolicy: func(requireCards bool, device *openbot.Device) (serve.ManagerHandOnPolicy, error) {
 			return pageManagerSetPolicyWith(c, time.Now, requireCards, device)
 		},

@@ -60,6 +60,8 @@ type Config struct {
 	ManagerTranscribe     *Transcriber
 	ManagerStopHandoff    func(id string, device *openbot.Device) (ManagerStopResult, error)
 	ManagerRateHandoff    func(id, verdict, whyNot string, device *openbot.Device) (ManagerRateResult, error)
+	ManagerDecisions      func(ManagerDecisionsQuery) (ManagerDecisionsResponse, error)
+	ManagerRateDecision   func(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (ManagerDecisionRateResult, error)
 	ManagerSetPolicy      func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
@@ -126,6 +128,8 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/manager/transcribe", sendGuard(fromPage(http.HandlerFunc(cfg.managerTranscribe))))
 	mux.Handle("POST /v1/manager/handoffs/stop", sendGuard(fromPage(http.HandlerFunc(cfg.managerStopHandoff))))
 	mux.Handle("POST /v1/manager/handoffs/rate", rateGuard(fromPage(http.HandlerFunc(cfg.managerRateHandoff))))
+	mux.Handle("GET /v1/manager/decisions", mgrGuard(http.HandlerFunc(cfg.managerDecisions)))
+	mux.Handle("POST /v1/manager/decisions/rate", rateGuard(fromPage(http.HandlerFunc(cfg.managerRateDecision))))
 	mux.Handle("POST /v1/manager/handoffs/policy", sendGuard(fromPage(http.HandlerFunc(cfg.managerSetPolicy))))
 	mux.Handle("GET /v1/manager/clear", sendGuard(http.HandlerFunc(cfg.clearCheck)))
 	mux.Handle("POST /v1/manager/clear", sendGuard(fromPage(http.HandlerFunc(cfg.managerClear))))
@@ -137,7 +141,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -600,6 +604,87 @@ func (cfg Config) managerRateHandoff(w http.ResponseWriter, r *http.Request) {
 		}
 		log.Printf("dev serve: manager handoff rate: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not rate handoff")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) managerDecisions(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerDecisions == nil {
+		writeJSON(w, http.StatusOK, ManagerDecisionsResponse{Decisions: []todo.DecisionRecord{}})
+		return
+	}
+	q := ManagerDecisionsQuery{
+		Project: strings.TrimSpace(r.URL.Query().Get("project")),
+		Limit:   100,
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if strings.EqualFold(raw, "all") || raw == "0" {
+			q.Limit = 0
+		} else if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			q.Limit = n
+		}
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			q.Days = n
+		}
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("unrated")); raw == "1" || strings.EqualFold(raw, "true") {
+		q.Unrated = true
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("answers")); raw == "1" || strings.EqualFold(raw, "true") {
+		q.IncludeAnswers = true
+	}
+	res, err := cfg.ManagerDecisions(q)
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager decisions: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read decision history")
+		return
+	}
+	if res.Decisions == nil {
+		res.Decisions = []todo.DecisionRecord{}
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) managerRateDecision(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerRateDecision == nil {
+		writeError(w, http.StatusNotImplemented, "manager decision rating is not configured")
+		return
+	}
+	var req struct {
+		Project string `json:"project"`
+		Seq     uint64 `json:"seq"`
+		Verdict string `json:"verdict"`
+		WhyNot  string `json:"why_not"`
+		Pick    string `json:"pick"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, `send {"project":"dev","seq":1,"verdict":"agree"}`)
+		return
+	}
+	project := strings.TrimSpace(req.Project)
+	verdict := strings.TrimSpace(req.Verdict)
+	if project == "" || req.Seq == 0 || verdict == "" {
+		writeError(w, http.StatusBadRequest, `send {"project":"dev","seq":1,"verdict":"agree"}`)
+		return
+	}
+	res, err := cfg.ManagerRateDecision(project, req.Seq, verdict, strings.TrimSpace(req.WhyNot), strings.TrimSpace(req.Pick), pairedDevice(r))
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager decision rate: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not rate decision")
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
