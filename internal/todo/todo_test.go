@@ -615,10 +615,10 @@ func TestParseUntil(t *testing.T) {
 	}
 }
 
-// Reminder lists the open items with their number, who they wait on and until when; "" with none open.
+// Reminder lists the open items with their number, who they wait on and until when (dated before undated); "" with none open.
 func TestReminder(t *testing.T) {
 	l := List{Items: []Shown{{ID: 1, Text: "a", Details: "d"}, {ID: 2, Text: "b", Done: true}, {ID: 3, Text: "c", On: "Marek", Details: "d", Until: time.Date(2026, 11, 16, 10, 0, 0, 0, time.Local).Unix()}}}
-	want := "[dev todo] Your open to do list:\n1. a\n3. c (on Marek) (until 2026-11-16 10:00)\n" +
+	want := "[dev todo] Your open to do list:\n3. c (on Marek) (until 2026-11-16 10:00)\n1. a\n" +
 		`Tick what these notes closed (dev todo done <n>); an item they changed: dev todo add --replaces <n> "<new text>".` + whoLine
 	if got := l.Reminder(nil, time.Now()); got != want {
 		t.Errorf("Reminder = %q, want %q", got, want)

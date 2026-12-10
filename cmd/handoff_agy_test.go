@@ -13,6 +13,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -363,7 +364,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("web picture record refused on agy", func(t *testing.T) {
+	t.Run("web picture record without nonce refused on agy", func(t *testing.T) {
 		tmp := t.TempDir()
 		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
 		t.Setenv("TMUX_PANE", "%1")
@@ -381,8 +382,8 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := newAgyManagerFakeTmux(sock, transcript, "conv-pic", "agy", "agy")
-		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "dokończ to", false); err == nil || !strings.Contains(err.Error(), "image/picture") {
-			t.Fatalf("web picture on agy = %v, want image/picture refusal", err)
+		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "dokończ to", false); err == nil || !strings.Contains(err.Error(), "not correlated") {
+			t.Fatalf("web picture without nonce on agy = %v, want not correlated refusal", err)
 		}
 	})
 
@@ -653,6 +654,178 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		// Winner's handoff is persisted; another attempt on the same turn is refused.
 		if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "", "boss-c", "brief c", false); err == nil {
 			t.Fatal("subsequent --go after concurrent race succeeded, want replay refusal")
+		}
+	})
+}
+
+func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	pngBytes := []byte("\x89PNG\r\n\x1a\nfake-png-bytes")
+	img := serve.ManagerImage{Ext: ".png", SHA256: "deadbeef", Data: pngBytes}
+
+	t.Run("pageManagerSendWith embeds nonce on text+image, skips nonce on image-only, and passes --go/--command for kept-path and media forms", func(t *testing.T) {
+		for _, mode := range []string{"kept-path", "media-stripped"} {
+			t.Run(mode, func(t *testing.T) {
+				tmp := t.TempDir()
+				t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+				t.Setenv("TMUX_PANE", "%1")
+				sock := filepath.Join(tmp, "tmux.sock")
+				transcript := filepath.Join(tmp, "transcript_full.jsonl")
+				const convID = "conv-agy-img-" + "e2e"
+				if err := os.WriteFile(transcript, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				c := tmux.NewFake(func(args []string) (string, error) {
+					switch args[0] {
+					case "display-message":
+						fmtStr := args[len(args)-1]
+						switch {
+						case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
+							return convID + "\x1f" + transcript + "\n", nil
+						case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
+							return "manager\tagy\tagy\n", nil
+						case strings.Contains(fmtStr, "@agent_transcript"):
+							return strings.Join([]string{transcript, convID, "agy", "agy", "/tmp/manager-agy.md", convID}, "\x1f") + "\n", nil
+						case strings.Contains(fmtStr, "@dev_boss_inbox"):
+							return tmux.FormatRow("$1", "1700000000", "manager", "1", "", sock), nil
+						case strings.Contains(fmtStr, "#{session_id}-#{session_created}"):
+							return "$2-1700000001\n", nil
+						default:
+							return sock + "\n", nil
+						}
+					case "capture-pane":
+						return "────────────────────────────────────────\n>\n────────────────────────────────────────\n? for shortcuts\n", nil
+					case "list-panes":
+						set := map[string]string{
+							"#{pane_id}":              "%1",
+							"#{session_name}":         "manager",
+							"#{session_id}":           "$1",
+							"#{window_index}":         "1",
+							"#{pane_current_command}": "agy",
+							"#{@agent_cmd}":           "agy",
+							"#{@agent_state}":         "idle",
+							"#{@dev_herd}":            "1",
+						}
+						var row []string
+						for _, f := range strings.Split(args[len(args)-1], tmux.Sep) {
+							row = append(row, set[f])
+						}
+						return tmux.FormatRow(row[:len(row)-1]...), nil
+					case "show-options":
+						return "", nil
+					}
+					return "", nil
+				})
+				resolve := func(_ *tmux.Client, _ string) (control.Agent, error) {
+					return control.Agent{Pane: "%1", Label: "Agy"}, nil
+				}
+				var delivered []string
+				prompt := func(_ *tmux.Client, _ control.Clock, _ string, text string) (bool, error) {
+					delivered = append(delivered, text)
+					return false, nil
+				}
+				dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}
+
+				// 1. Text + image on Agy embeds correlation nonce.
+				const userText = "Napraw ten przycisk z ekranu"
+				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-go", userText, []serve.ManagerImage{img}, dev); err != nil {
+					t.Fatalf("pageManagerSendWith(text+image): %v", err)
+				}
+				if len(delivered) != 1 {
+					t.Fatalf("delivered = %v", delivered)
+				}
+				cleanDelivered, nonce := inbox.StripAgyPageMarker(delivered[0])
+				if len(nonce) != 32 || !strings.HasPrefix(cleanDelivered, userText+"\n\n") {
+					t.Fatalf("delivered[0] = %q -> clean=%q nonce=%q", delivered[0], cleanDelivered, nonce)
+				}
+
+				var row string
+				if mode == "kept-path" {
+					row = agyTestUserRow(t, 0, time.Now(), delivered[0], nil)
+				} else {
+					// agy moved the image path into media, leaving user text + marker in content.
+					row = agyTestUserRow(t, 0, time.Now(), inbox.AppendAgyPageMarker(userText, nonce), []map[string]string{{"mime_type": "image/png"}})
+				}
+				if err := os.WriteFile(transcript, []byte(row), 0o600); err != nil {
+					t.Fatal(err)
+				}
+
+				// --go passes with SourcePage, PageMsgID, and #H<n> + /stop notice.
+				g, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten przycisk", "", "", "e2e img", "boss-dev", "Napraw ten przycisk.", false)
+				if err != nil {
+					t.Fatalf("gateHandOnFull(--go text+image): %v", err)
+				}
+				if g.h.Source != inbox.SourcePage || g.h.PageMsgID != "web-img-go" || !strings.HasPrefix(g.h.ID, "H") {
+					t.Fatalf("g.h = %+v, want Source=page PageMsgID=web-img-go ID=H*", g.h)
+				}
+				var out bytes.Buffer
+				g.printNotice(&out)
+				if !strings.Contains(out.String(), "/stop "+g.h.ID) {
+					t.Fatalf("notice = %q, want /stop %s", out.String(), g.h.ID)
+				}
+				if err := g.done(true, time.Now()); err != nil {
+					t.Fatalf("g.done: %v", err)
+				}
+
+				// Replay on a new step with same nonce/text is refused.
+				rowReplay := agyTestUserRow(t, 2, time.Now().Add(time.Second), delivered[0], nil)
+				if err := os.WriteFile(transcript, []byte(row+rowReplay), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten przycisk", "", "", "", "boss-other", "brief", false); err == nil || !strings.Contains(err.Error(), "replay refused") {
+					t.Fatalf("replay err = %v, want replay refused", err)
+				}
+
+				// 2. --command on a fresh text+image send passes for two bosses.
+				const batchText = "Sprawdź i popraw oba serwisy"
+				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-cmd", batchText, []serve.ManagerImage{img}, dev); err != nil {
+					t.Fatalf("pageManagerSendWith(batch text+image): %v", err)
+				}
+				rowCmd := agyTestUserRow(t, 4, time.Now().Add(2*time.Second), delivered[1], nil)
+				if err := os.WriteFile(transcript, []byte(row+rowReplay+rowCmd), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				gA, err := gateHandOnFull(c, inbox.KindWork, "", "Sprawdź i popraw", "", "", "boss-a", "Sprawdź i popraw serwis A", false)
+				if err != nil {
+					t.Fatalf("gateHandOnFull(--command boss-a): %v", err)
+				}
+				if err := gA.done(true, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				gB, err := gateHandOnFull(c, inbox.KindWork, "", "Sprawdź i popraw", "", "", "boss-b", "Sprawdź i popraw serwis B", false)
+				if err != nil {
+					t.Fatalf("gateHandOnFull(--command boss-b): %v", err)
+				}
+				if gB.h.Source != inbox.SourcePage || gB.h.PageMsgID != "web-img-cmd" {
+					t.Fatalf("gB.h = %+v", gB.h)
+				}
+				if err := gB.done(true, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+
+				// 3. Image-only send on Agy does NOT get a correlation nonce.
+				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-only", "", []serve.ManagerImage{img}, dev); err != nil {
+					t.Fatalf("pageManagerSendWith(image-only): %v", err)
+				}
+				if _, onlyNonce := inbox.StripAgyPageMarker(delivered[2]); onlyNonce != "" {
+					t.Fatalf("image-only got unexpected nonce %q in %q", onlyNonce, delivered[2])
+				}
+			})
+		}
+	})
+
+	t.Run("tmux terminal text+image and wrong nonce refused on agy", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		t.Setenv("TMUX_PANE", "%1")
+		sock := filepath.Join(tmp, "tmux.sock")
+		transcript := filepath.Join(tmp, "transcript_full.jsonl")
+		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, now, "Napraw to\n\n/tmp/terminal.png", nil)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c := newAgyManagerFakeTmux(sock, transcript, "conv-term-img", "agy", "agy")
+		if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw to", "", "", "", "boss-dev", "Napraw to", false); err == nil || !strings.Contains(err.Error(), "only authenticated /manager page messages") {
+			t.Fatalf("tmux terminal text+image on agy = %v, want page-only refusal", err)
 		}
 	})
 }

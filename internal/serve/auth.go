@@ -688,7 +688,7 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("dev serve: paired device %q (scopes=%v)", device, scopes)
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: token, Path: "/", MaxAge: int(cookieAge.Seconds()),
-		HttpOnly: true, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: isHTTPSRequest(r), SameSite: http.SameSiteStrictMode})
 	if req.Bearer {
 		writeJSON(w, http.StatusOK, map[string]any{"device": device, "token": token, "scopes": scopes})
 		return

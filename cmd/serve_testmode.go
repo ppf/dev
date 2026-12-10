@@ -513,6 +513,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerSend: func(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
 			return pageManagerSendWith(c, control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
 		},
+		ManagerTranscribe: serve.NewTranscriber(serve.TranscribeConfig{}),
 		ManagerStopHandoff: func(id string, device *openbot.Device) (serve.ManagerStopResult, error) {
 			return pageManagerStopHandoffWith(c, time.Now, id, device)
 		},

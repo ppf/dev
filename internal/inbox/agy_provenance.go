@@ -323,12 +323,13 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 			if row.Source == "USER_EXPLICIT" && row.StepIndex != nil && rawOK && !devPrompt(rawText) {
 				lastHumanOffset = lineStart
 				allHumans = append(allHumans, HumanRowSummary{
-					UUID:       uuid,
-					Offset:     lineStart,
-					At:         at,
-					TextSHA256: ExactSum(CanonicalUserText(rawText)),
-					HasImage:   hasImg,
-					PageNonce:  pageNonce,
+					UUID:               uuid,
+					Offset:             lineStart,
+					At:                 at,
+					TextSHA256:         ExactSum(CanonicalUserText(rawText)),
+					StrippedTextSHA256: ExactSum(canonicalTextWithoutImages(rawText)),
+					HasImage:           hasImg,
+					PageNonce:          pageNonce,
 				})
 			}
 			// Each new USER_INPUT starts a fresh turn (no walk-back across turns on agy).
@@ -359,23 +360,26 @@ func judgeAgy(last agyTurnEntry, words string) (Go, string) {
 		return Go{}, "the user's latest message has no valid transcript offset"
 	case devPrompt(last.rawText):
 		return Go{}, "the latest message here is one dev typed, not the user's"
-	case last.hasImage:
-		return Go{}, "the user's latest message carries an image, which stays on a hand-on approval card"
 	}
-	// Strip <pasted_content> blocks and image markers before checking quoted words.
-	cleaned := pasted.ReplaceAllString(last.rawText, "\x00")
-	cleaned = imageMarker.ReplaceAllString(cleaned, "\x00")
-	cleaned = strings.ReplaceAll(cleaned, "[image]", "\x00")
+	// Strip <pasted_content> blocks, image markers, and local image paths before checking quoted words.
+	// Quotes must come strictly from user-typed text, never image filenames/paths.
+	cleaned := pasted.ReplaceAllString(last.rawText, " \x00 ")
+	cleaned = imageMarker.ReplaceAllString(cleaned, " \x00 ")
+	cleaned = strings.ReplaceAll(cleaned, "[image]", " \x00 ")
+	cleaned = RedactImagePaths(cleaned, " \x00 ")
 	typed := strings.TrimSpace(cleaned)
 	switch {
 	case strings.Trim(typed, "\x00 \t\n") == "":
+		if last.hasImage {
+			return Go{}, "the user's latest message carries an image without typed text, which stays on a hand-on approval card"
+		}
 		return Go{}, "the user's latest message is pasted text, not typed"
 	case !holds(fold(typed), fold(words)):
 		return Go{}, fmt.Sprintf("%q is not in the user's latest message", words)
 	}
 	return Go{
 		UUID:            last.uuid,
-		Text:            strings.ReplaceAll(typed, "\x00", " "),
+		Text:            strings.TrimSpace(strings.ReplaceAll(typed, "\x00", " ")),
 		RawText:         last.rawText,
 		At:              last.at,
 		HasImage:        last.hasImage,

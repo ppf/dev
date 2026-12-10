@@ -293,40 +293,49 @@ func TestLatestAgyGoFailClosedCases(t *testing.T) {
 			want:  "pasted text, not typed",
 		},
 		{
-			name:   "media field present refused",
+			name:   "image-only media field refused",
 			convID: "conv-1",
 			pathFn: func(t *testing.T) string {
-				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to", meta, []map[string]string{{"mime_type": "image/png"}}))
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "", meta, []map[string]string{{"mime_type": "image/png"}}))
 			},
 			words: "dokończ to",
-			want:  "carries an image",
+			want:  "carries an image without typed text",
 		},
 		{
-			name:   "[image] literal refused",
+			name:   "image-only [image] literal refused",
 			convID: "conv-1",
 			pathFn: func(t *testing.T) string {
-				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "[image] dokończ to", meta, nil))
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "[image]", meta, nil))
 			},
-			words: "dokończ to",
-			want:  "carries an image",
+			words: "image",
+			want:  "carries an image without typed text",
 		},
 		{
-			name:   "[Image #1] marker refused",
+			name:   "image-only [Image #1] marker refused",
 			convID: "conv-1",
 			pathFn: func(t *testing.T) string {
-				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "[Image #1] dokończ to", meta, nil))
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "[Image #1]", meta, nil))
 			},
-			words: "dokończ to",
-			want:  "carries an image",
+			words: "Image",
+			want:  "carries an image without typed text",
 		},
 		{
-			name:   "local image path refused",
+			name:   "image-only local image path refused",
 			convID: "conv-1",
 			pathFn: func(t *testing.T) string {
-				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to /tmp/shot.png", meta, nil))
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "/tmp/shot.png", meta, nil))
 			},
-			words: "dokończ to",
-			want:  "carries an image",
+			words: "shot",
+			want:  "carries an image without typed text",
+		},
+		{
+			name:   "quote from local image path refused",
+			convID: "conv-1",
+			pathFn: func(t *testing.T) string {
+				return writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", "dokończ to /tmp/secret-order.png", meta, nil))
+			},
+			words: "secret-order",
+			want:  "is not in the user's latest message",
 		},
 		{
 			name:   "no walk-back to earlier USER_INPUT",
@@ -738,6 +747,63 @@ func TestLatestAgyChatAnswer(t *testing.T) {
 			_, err := LatestAgyChatAnswer(p, tc.convID, tc.quoted)
 			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), chatStaysOpen) {
 				t.Fatalf("LatestAgyChatAnswer = %v, want %q + %q", err, tc.want, chatStaysOpen)
+			}
+		})
+	}
+}
+
+func TestLatestAgyGoTextWithImage(t *testing.T) {
+	meta := "\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+	nonce, err := NewPageNonce()
+	if err != nil {
+		t.Fatalf("NewPageNonce: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		body  string
+		media any
+		words string
+	}{
+		{
+			name:  "media attachment with user text",
+			body:  AppendAgyPageMarker("Napraw ten błąd z ekranu", nonce),
+			media: []map[string]string{{"mime_type": "image/png"}},
+			words: "Napraw ten błąd",
+		},
+		{
+			name:  "kept local image path with user text",
+			body:  AppendAgyPageMarker("Napraw ten błąd\n\n/tmp/web-msg1-1.png", nonce),
+			words: "Napraw ten błąd",
+		},
+		{
+			name:  "[Image #1] marker with user text",
+			body:  AppendAgyPageMarker("[Image #1] Napraw ten błąd", nonce),
+			words: "Napraw ten błąd",
+		},
+		{
+			name:  "[image] literal with user text",
+			body:  AppendAgyPageMarker("[image] Napraw ten błąd", nonce),
+			words: "Napraw ten błąd",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-09T20:00:00Z", tc.body, meta, tc.media))
+			g, err := LatestAgyGo(p, "conv-img", tc.words)
+			if err != nil {
+				t.Fatalf("LatestAgyGo: %v", err)
+			}
+			if !g.HasImage {
+				t.Errorf("HasImage = false, want true")
+			}
+			if g.PageNonce != nonce {
+				t.Errorf("PageNonce = %q, want %q", g.PageNonce, nonce)
+			}
+			if strings.Contains(g.Text, "/tmp/web-msg1-1.png") {
+				t.Errorf("Text still contains image path: %q", g.Text)
+			}
+			// --chat MUST still refuse messages with images.
+			if _, cerr := LatestAgyChatAnswer(p, "conv-img", tc.words); cerr == nil || !strings.Contains(cerr.Error(), "messages with images cannot close a card") {
+				t.Fatalf("LatestAgyChatAnswer = %v, want image refusal", cerr)
 			}
 		})
 	}
