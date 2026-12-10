@@ -669,13 +669,22 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 		}
 		return viaLoginShell(shell, dir, kind, argv), nil
 	case agent.Agy:
-		return viaLoginShell(shell, dir, kind, append([]string{agent.Agy}, args...)), nil
+		return viaLoginShell(shell, dir, kind, agyCoordinatorArgv(args...)), nil
 	}
 	argv, err := ptywrap.Argv(coordinatorArgv(session, exe, prompt, window, args...)...)
 	if err != nil {
 		return nil, err
 	}
 	return viaLoginShell(shell, dir, agent.Claude, argv), nil
+}
+
+// agyCoordinatorArgv is the coordinator agy's argv with args, with --remote-control unless under DEV_PROOF.
+func agyCoordinatorArgv(args ...string) []string {
+	argv := append([]string{agent.Agy}, args...)
+	if os.Getenv(agent.ProofEnv) == "" {
+		argv = append(argv, "--remote-control")
+	}
+	return argv
 }
 
 // posixShell reports whether shell takes `-l -i -c` with sh quoting.
