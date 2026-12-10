@@ -74,6 +74,8 @@ type DecisionRecord struct {
 	BasisRef       *DecisionRef      `json:"basis_ref,omitempty"`
 	Rule           *RuleRef          `json:"rule,omitempty"`
 	Baseline       bool              `json:"baseline,omitempty"`
+	Imported       bool              `json:"imported,omitempty"`
+	Superseded     bool              `json:"superseded,omitempty"`
 	Overrule       *DecisionOverrule `json:"overrule,omitempty"`
 	Rating         *DecisionRating   `json:"rating,omitempty"`
 	Overrulable    bool              `json:"overrulable"`
@@ -406,27 +408,29 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 			}
 			e := &entry{
 				rec: DecisionRecord{
-					Project:  ev.Project,
-					Seq:      ev.Seq,
-					At:       ev.At,
-					Kind:     "decision",
-					Item:     ev.Item,
-					Question: d.Snapshot.Question,
-					Options:  convertOptions(d.Snapshot.Options),
-					Pick:     d.Pick,
-					Who:      ev.Actor,
-					Via:      ev.Via,
-					Agent:    d.Agent,
-					Model:    d.Model,
-					Type:     derefStr(d.Snapshot.DecisionType),
-					Obvious:  d.Snapshot.Obvious,
-					Knew:     derefStr(d.Knew),
-					Why:      derefStr(d.Reason),
-					Basis:    derefStr(d.Basis),
-					Unless:   derefStr(d.Unless),
-					BasisRef: d.BasisRef,
-					Rule:     d.Rule,
-					Baseline: d.Baseline,
+					Project:    ev.Project,
+					Seq:        ev.Seq,
+					At:         ev.At,
+					Kind:       "decision",
+					Item:       ev.Item,
+					Question:   d.Snapshot.Question,
+					Options:    convertOptions(d.Snapshot.Options),
+					Pick:       d.Pick,
+					Who:        ev.Actor,
+					Via:        ev.Via,
+					Agent:      d.Agent,
+					Model:      d.Model,
+					Type:       derefStr(d.Snapshot.DecisionType),
+					Obvious:    d.Snapshot.Obvious,
+					Knew:       derefStr(d.Knew),
+					Why:        derefStr(d.Reason),
+					Basis:      derefStr(d.Basis),
+					Unless:     derefStr(d.Unless),
+					BasisRef:   d.BasisRef,
+					Rule:       d.Rule,
+					Baseline:   d.Baseline,
+					Imported:   d.Imported,
+					Superseded: d.Superseded,
 				},
 			}
 			all = append(all, e)
@@ -456,6 +460,8 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 					Obvious:        a.Snapshot.Obvious,
 					Why:            derefStr(a.Reason),
 					Baseline:       a.Baseline,
+					Imported:       a.Imported,
+					Superseded:     a.Superseded,
 					Overrulable:    false,
 					NotOverrulable: "user's own answer",
 				},
