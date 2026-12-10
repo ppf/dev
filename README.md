@@ -444,6 +444,30 @@ On `/manager` (under the same paired `manager`-scope guard as writing to the man
 - `POST /v1/manager/send` accepts both `application/json` (text-only) and `multipart/form-data` (`client_msg_id`, optional `text`, 1–4 `images`), reads and validates uploads before taking the paste lock, checks idempotency against both text and image bytes, writes validated files (`0700`/`0600`) under `~/.local/state/dev/screenshots/web-<hash>-<n>.<ext>`, and delivers them in a single paste. A send refused before pasting leaves no files on disk; an uncertain send keeps them. `dev serve` deletes files older than 7 days in `~/.local/state/dev/screenshots` automatically on startup and hourly (covering both `/manager` uploads and PR #409 terminal screenshots).
 - In the `/manager` chat history, dev's screenshot paths and inline image blocks appear as short `[image]` markers rather than local file paths. Any `/manager` message containing a picture (with or without text) always keeps the hand-on approval card (`--go`, `--command` and `--screenshot` refuse it).
 
+### Voice dictation (🎤) on `/manager`
+
+On `/manager`, browsers in a Secure Context (`https://…` or `localhost`) with `MediaRecorder` and `getUserMedia` show a microphone button next to the image attach button (hidden on plain HTTP or unsupported browsers). Audio is transcribed locally on your Mac via `ffmpeg` + `whisper.cpp` (`whisper-cli`) — audio never leaves your tailnet, temporary files (`0700`/`0600`) are deleted immediately on success or error, transcription text is never logged, and results are inserted at the cursor in the message box so you can review and edit before sending (never auto-sent).
+
+- **Endpoint & limits:** `POST /v1/manager/transcribe` (guarded by `ManagerSendGuard` + `X-Dev-Page: 1`, `multipart/form-data` with field `audio` up to 25 MB and optional `lang`, default `pl`). Recordings cap at 5 minutes (`ffmpeg -t 300` + live UI timer) and run one at a time (concurrent requests receive `429`).
+- **Tailscale HTTPS proxy support:** `dev serve` accepts `*.ts.net` `Host` headers and `https://<Host>` `Origin` headers only when arriving over loopback (`127.0.0.1` / `::1`) with `X-Forwarded-Proto: https` (preventing DNS rebinding and external header spoofing), and marks pairing cookies `Secure` on HTTPS requests.
+- **Configuration overrides:** `DEV_WHISPER_MODEL` (default `~/.local/share/whisper/ggml-large-v3-turbo.bin`), `DEV_WHISPER_BIN` (default `whisper-cli`), and `DEV_FFMPEG_BIN` (default `ffmpeg`).
+
+One-time Mac + iPhone setup:
+
+```bash
+# 1. Install whisper.cpp and ffmpeg (if not already installed) and download a Whisper model
+brew install whisper-cpp ffmpeg
+mkdir -p ~/.local/share/whisper
+curl -L -o ~/.local/share/whisper/ggml-large-v3-turbo.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+
+# 2. Expose local dev serve over Tailscale HTTPS (required by iPhone Safari for microphone access)
+tailscale serve --bg http://127.0.0.1:8417
+
+# 3. Pair iPhone Safari once on https://<your-mac>.<your-tailnet>.ts.net/manager
+dev serve pair --scope all
+```
+
 ### Clear the manager from the page
 
 `Clear context` by the message box of `/manager` runs `dev agent clear manager`, with all its checks and never `--force`, on a device paired with the `manager` scope (the guard of writing to the manager, on `127.0.0.1` too; not on a plain LAN address). The press first shows every reason it can't go now (the manager is working, a boss it started waits on a decision, notes wait in its inbox, …; bosses at work are none), checked again every 10 s; `Clear it` there starts it. `Clear it` on dev's own offer card does the same, on either page; a device paired for the board only, or on a plain LAN address, is refused and the card stays open. Picked in a terminal it is an answer like any other and clears nothing.
