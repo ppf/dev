@@ -106,6 +106,13 @@ refused as well.`, serve.DefaultPort),
 			if reloaded && kept > 2 {
 				closeKept(kept, alive, cmd.ErrOrStderr())
 			}
+			given, err := serve.GivePairIDs(dir)
+			if err != nil {
+				return fmt.Errorf("giving paired devices a pair_id: %w", err)
+			}
+			if given > 0 {
+				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "dev serve: gave %d paired device(s) a pair_id\n", given)
+			}
 			socket, err := tmuxEnvSocket()
 			if err != nil {
 				return err

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -103,7 +104,7 @@ func TestCodeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(fields))
-	if strings.Join(keys, ",") != "code_pbkdf2_sha256,expires,iterations,salt" {
+	if strings.Join(keys, ",") != "code_pbkdf2_sha256,expires,iterations,salt,track" {
 		t.Errorf("code file fields %v", keys)
 	}
 	var p pending
@@ -819,5 +820,85 @@ func TestPairSecureCookie(t *testing.T) {
 	cSpoof := pair("100.96.196.51:54321", "100.96.196.51:8417", false, "https")
 	if cSpoof.Secure {
 		t.Errorf("spoofed non-loopback X-Forwarded-Proto cookie = %+v, want Secure=false", cSpoof)
+	}
+}
+
+// Sessions paired before every pairing got a pair_id each get their own, the rest unchanged, once.
+func TestGivePairIDs(t *testing.T) {
+	dir := t.TempDir()
+	fixture := `[{"device":"iPhone","token_sha256":"aa","paired":1765380000,"scopes":["board","manager","dialogs"]},` +
+		`{"device":"iPad","token_sha256":"bb","paired":1765270000,"scopes":["board","manager"]},` +
+		`{"device":"Chrome on Mac","token_sha256":"cc","paired":1765260000,"scopes":["board"],"pair_id":"kept"}]`
+	if err := os.WriteFile(filepath.Join(dir, sessionFile), []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := GivePairIDs(dir); err != nil || n != 2 {
+		t.Fatalf("GivePairIDs = %d, %v, want 2", n, err)
+	}
+	got, err := readSessions(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old []session
+	if err := json.Unmarshal([]byte(fixture), &old); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[2].PairID != "kept" || got[0].PairID == "" || got[1].PairID == "" || got[0].PairID == got[1].PairID || len(got[0].PairID) != 32 {
+		t.Fatalf("sessions %+v, want two new distinct pair_ids and the kept one", got)
+	}
+	for i := range got {
+		got[i].PairID = old[i].PairID
+	}
+	if !reflect.DeepEqual(got, old) {
+		t.Errorf("other fields changed: %+v, want %+v", got, old)
+	}
+	before, _ := os.ReadFile(filepath.Join(dir, sessionFile))
+	if n, err := GivePairIDs(dir); err != nil || n != 0 {
+		t.Fatalf("second GivePairIDs = %d, %v, want 0", n, err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, sessionFile)); string(after) != string(before) {
+		t.Errorf("second run rewrote sessions:\n%s\nwant\n%s", after, before)
+	}
+	if n, err := GivePairIDs(t.TempDir()); err != nil || n != 0 {
+		t.Errorf("no sessions file: %d, %v", n, err)
+	}
+}
+
+// A plain code (dev serve pair with no flags) gives the session a pair_id too, as the popup's does.
+func TestPairAlwaysPairID(t *testing.T) {
+	s := newAuthed(t)
+	if w := s.pair(s.code(t), "iPhone"); w.Code != 200 {
+		t.Fatalf("pair: %d %s", w.Code, w.Body)
+	}
+	got, err := readSessions(s.dir)
+	if err != nil || len(got) != 1 || got[0].PairID == "" {
+		t.Fatalf("sessions %+v, %v, want one with a pair_id", got, err)
+	}
+}
+
+// A session given a pair_id by GivePairIDs comes out of the manager guard as a device with that ID.
+func TestGivePairIDsGuardDevice(t *testing.T) {
+	dir := t.TempDir()
+	const token = "legacy-token"
+	fixture := fmt.Sprintf(`[{"device":"iPhone","token_sha256":%q,"paired":1765380000,"scopes":["board","manager"]}]`, hash(token))
+	if err := os.WriteFile(filepath.Join(dir, sessionFile), []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GivePairIDs(dir); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := readSessions(dir)
+	if err != nil || len(stored) != 1 || stored[0].PairID == "" {
+		t.Fatalf("sessions %+v, %v", stored, err)
+	}
+	var device *openbot.Device
+	guarded := (&Auth{Dir: dir, BindKind: Tailnet, Now: time.Now}).SessionWithScope(ScopeManager, false)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		device = PairedDevice(r)
+	}))
+	r := httptest.NewRequest(http.MethodPost, "http://h:8417/v1/manager/send", nil)
+	r.AddCookie(&http.Cookie{Name: cookieName(r), Value: token})
+	guarded.ServeHTTP(httptest.NewRecorder(), r)
+	if device == nil || device.ID != stored[0].PairID || device.Label != "iPhone" {
+		t.Fatalf("device %+v, want iPhone with pair_id %q", device, stored[0].PairID)
 	}
 }

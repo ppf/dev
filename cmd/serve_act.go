@@ -385,7 +385,7 @@ func pageManagerAdmitLocked(
 	}
 
 	// Device provenance: POST /v1/manager/send is guarded by ScopeManager, so a paired device with a non-empty PairID
-	// gets ManagerScope=true; legacy sessions without PairID stay refused for no-card hand-on.
+	// (every pairing, and dev serve's start gives older sessions one) gets ManagerScope=true.
 	var pageDev inbox.PageDevice
 	if device != nil && strings.TrimSpace(device.ID) != "" {
 		pageDev = inbox.PageDevice{ID: device.ID, Label: device.Label, ManagerScope: true}

@@ -409,3 +409,86 @@ func TestClaimPageUserSendTextWithImage(t *testing.T) {
 		}
 	})
 }
+
+// A /manager page send recorded with no device (paired before every pairing got a pair_id) is spent once an earlier
+// transcript row shows it, refused with its own reason when it is this turn, and named with its window when unmatched.
+func TestClaimPageUserSendNoDeviceRecord(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	sent := time.Now().Truncate(time.Second).Add(-18 * time.Minute)
+	const pageText = "test if you start manager from web"
+	record := func(t *testing.T) string {
+		t.Helper()
+		sock := filepath.Join(t.TempDir(), "tmux.sock")
+		zero := int64(0)
+		if _, _, err := BeginUserSendFull(sock, "web-nodev", "conv-1", pageText, pageText, nil, "page", PageDevice{BeforeOffset: &zero}, sent); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "web-nodev", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		return sock
+	}
+	terminal := PageMatchInput{ConversationID: "conv-1", RawText: "I znowu to samo", CleanedText: "I znowu to samo", BaseUUID: "u-term",
+		MsgAt: sent.Add(18 * time.Minute), Offset: 400, AllowPageTextWithImage: true}
+
+	t.Run("shown in an earlier row: a terminal turn passes", func(t *testing.T) {
+		in := terminal
+		in.PriorHumans = []HumanRowSummary{{UUID: "u-page", Offset: 0, At: sent.Add(time.Second), TextSHA256: ExactSum(CanonicalUserText(pageText))}}
+		if rec, _, err := ClaimPageUserSend(record(t), in); rec != nil || err != nil {
+			t.Fatalf("ClaimPageUserSend = (%v, %v), want terminal provenance", rec, err)
+		}
+	})
+	t.Run("a text+picture send shown in an earlier image row: a terminal text turn passes", func(t *testing.T) {
+		sock := filepath.Join(t.TempDir(), "tmux.sock")
+		zero := int64(0)
+		const words, delivered = "Zobacz to", "Zobacz to\n\n/tmp/web-pic.png"
+		if _, _, err := BeginUserSendFull(sock, "web-pic", "conv-1", words, delivered, []string{"pic1"}, "page", PageDevice{BeforeOffset: &zero}, sent); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "web-pic", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		in := terminal
+		in.PriorHumans = []HumanRowSummary{{UUID: "u-pic", Offset: 0, At: sent.Add(time.Second), HasImage: true,
+			TextSHA256: ExactSum(CanonicalUserText(delivered)), StrippedTextSHA256: ExactSum(canonicalTextWithoutImages(delivered))}}
+		if rec, _, err := ClaimPageUserSend(sock, in); rec != nil || err != nil {
+			t.Fatalf("ClaimPageUserSend = (%v, %v), want terminal provenance", rec, err)
+		}
+	})
+	t.Run("this turn: refused for no device", func(t *testing.T) {
+		in := PageMatchInput{ConversationID: "conv-1", RawText: pageText, CleanedText: pageText, BaseUUID: "u-page",
+			MsgAt: sent.Add(time.Second), Offset: 0, AllowPageTextWithImage: true}
+		_, _, err := ClaimPageUserSend(record(t), in)
+		if want := noDeviceRefusal + " (at " + sent.Format("15:04") + " from no paired device)"; err == nil || err.Error() != want {
+			t.Fatalf("err = %v, want %q", err, want)
+		}
+	})
+	t.Run("two identical sends 1 s apart: the earlier row spends the earlier send", func(t *testing.T) {
+		sock := filepath.Join(t.TempDir(), "tmux.sock")
+		zero := int64(0)
+		for i, d := range []PageDevice{{ID: "pair-a", Label: "iPhone"}, {ID: "pair-b", Label: "iPad"}} {
+			d.ManagerScope, d.BeforeOffset = true, &zero
+			id := "web-" + d.Label
+			if _, _, err := BeginUserSendFull(sock, id, "conv-1", pageText, pageText, nil, "page", d, sent.Add(time.Duration(i)*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := FinishUserSend(sock, id, UserSendDispatched, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		second := PageMatchInput{ConversationID: "conv-1", RawText: pageText, CleanedText: pageText, BaseUUID: "u-second",
+			MsgAt: sent.Add(2 * time.Second), Offset: 100, AllowPageTextWithImage: true,
+			PriorHumans: []HumanRowSummary{{UUID: "u-first", Offset: 0, At: sent.Add(time.Second), TextSHA256: ExactSum(CanonicalUserText(pageText))}}}
+		if rec, _, err := ClaimPageUserSend(sock, second); err != nil || rec == nil || rec.ClientMsgID != "web-iPad" {
+			t.Fatalf("ClaimPageUserSend = (%v, %v), want web-iPad", rec, err)
+		}
+	})
+	t.Run("not shown: a terminal turn is refused naming the record and its window", func(t *testing.T) {
+		_, _, err := ClaimPageUserSend(record(t), terminal)
+		want := "an earlier /manager page send at " + sent.Format("15:04") + " from no paired device is not matched to a turn yet"
+		until := sent.Add(PageSendMaxSkew).Format("15:04") + " (30-minute window)"
+		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), until) {
+			t.Fatalf("err = %v, want %q … %q", err, want, until)
+		}
+	})
+}
