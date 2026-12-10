@@ -915,18 +915,10 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	// - when both timestamps are known, row.At MUST fall in [r.At-60s, r.At+PageSendMaxSkew],
 	// - for picture sends, the prior transcript row must carry an image (or exact DeliveredSHA256) and non-empty user text.
 	accounted := make([]bool, len(all))
-	// Records with a device first, so a no-device one never takes a row a device's record needs
-	order := make([]int, 0, len(all))
-	for _, withDevice := range []bool{true, false} {
-		for i, r := range all {
-			if (strings.TrimSpace(r.DeviceID) != "") == withDevice {
-				order = append(order, i)
-			}
-		}
-	}
 	for _, row := range in.PriorHumans {
-		for _, i := range order {
-			r := all[i]
+		// The matching record sent closest to the row spends it, so one send never takes another's row
+		best, bestGap := -1, int64(0)
+		for i, r := range all {
 			if accounted[i] || r.ClaimedUUID != "" {
 				continue
 			}
@@ -964,10 +956,19 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			rowMatches := (r.TextSHA256 != "" && r.TextSHA256 == row.TextSHA256) ||
 				(r.Picture && r.DeliveredSHA256 != "" && r.DeliveredSHA256 == row.TextSHA256) ||
 				(r.Picture && row.StrippedTextSHA256 != "" && row.StrippedTextSHA256 != ExactSum("") && r.TextSHA256 != "" && r.TextSHA256 == row.StrippedTextSHA256)
-			if rowMatches {
-				accounted[i] = true
-				break
+			if !rowMatches {
+				continue
 			}
+			gap := int64(0)
+			if !row.At.IsZero() && r.At > 0 {
+				gap = max(row.At.Unix()-r.At, r.At-row.At.Unix())
+			}
+			if best < 0 || gap < bestGap {
+				best, bestGap = i, gap
+			}
+		}
+		if best >= 0 {
+			accounted[best] = true
 		}
 	}
 
@@ -1088,7 +1089,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			} else if !in.RequirePageCorrelation {
 				eligibleOther = append(eligibleOther, i)
 			}
-		} else if looseMatch {
+		} else if looseMatch && !noDevice {
 			refusal = why + " (" + pageSendWho(r) + ")"
 			noDevice = exactMatch && why == noDeviceRefusal
 		} else if refusal == "" {
