@@ -183,18 +183,18 @@ type askSnapshot struct {
 }
 
 type decisionData struct {
-	Pick      string       `json:"pick"`
-	Reason    *string      `json:"reason"`
-	Knew      *string      `json:"knew,omitempty"`
-	Basis     *string      `json:"basis,omitempty"`
-	Unless    *string      `json:"unless,omitempty"`
-	BasisRef  *DecisionRef `json:"basis_ref,omitempty"`
-	Kind      string       `json:"kind"`
-	Snapshot  askSnapshot  `json:"snapshot"`
-	ItemAdded int64        `json:"item_added"`
-	ItemDone  int64        `json:"item_done"`
-	Agent     string       `json:"agent"`
-	Model     string       `json:"model"`
+	Pick       string       `json:"pick"`
+	Reason     *string      `json:"reason"`
+	Knew       *string      `json:"knew,omitempty"`
+	Basis      *string      `json:"basis,omitempty"`
+	Unless     *string      `json:"unless,omitempty"`
+	BasisRef   *DecisionRef `json:"basis_ref,omitempty"`
+	Kind       string       `json:"kind"`
+	Snapshot   askSnapshot  `json:"snapshot"`
+	ItemAdded  int64        `json:"item_added"`
+	ItemDone   int64        `json:"item_done"`
+	Agent      string       `json:"agent"`
+	Model      string       `json:"model"`
 	Rule       *RuleRef     `json:"rule,omitempty"`
 	Baseline   bool         `json:"baseline,omitempty"`
 	Imported   bool         `json:"imported,omitempty"`
