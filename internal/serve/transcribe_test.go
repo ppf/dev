@@ -181,7 +181,7 @@ for a in "$@"; do
   prev="$a"
 done
 dir=$(dirname "$in")
-stat -f '%Lp' "$dir" "$in" "$out" >> "`+permsLog+`" 2>/dev/null || stat -c '%a' "$dir" "$in" "$out" >> "`+permsLog+`"
+stat -c '%a' "$dir" "$in" "$out" >> "`+permsLog+`" 2>/dev/null || stat -f '%Lp' "$dir" "$in" "$out" >> "`+permsLog+`"
 printf 'RIFFfakewav' > "$out"
 `)
 	// Fake whisper-cli records its arguments and outputs Polish text with surrounding whitespace/newlines.
