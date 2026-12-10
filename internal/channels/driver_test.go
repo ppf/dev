@@ -391,7 +391,8 @@ function mockBox(name, list, opts) {
       if (!m) { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }
       return m[prop]();
     };
-    return { sender: read("sender"), messageId: read("messageId"), dateReceived: read("dateReceived"), source: read("source") };
+    return { sender: read("sender"), messageId: read("messageId"), dateReceived: read("dateReceived"), source: read("source"),
+      exists: () => list.some((x) => x.id() === id && !x.gone) };
   };
   return { name: () => name, messages };
 }
@@ -724,7 +725,7 @@ function Application() {
 
 	t.Run("a match removed after its sender recheck is skipped, the rest delivered", func(t *testing.T) {
 		fixture := siiFixtureJS(`mockBox("INBOX", [
-  { sender: () => "jan@orlen.pl", messageId: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }, dateReceived: at },
+  { gone: true, sender: () => "jan@orlen.pl", messageId: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }, dateReceived: at },
   { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
 ])`)
 		msgs, err := runJXA(t, fixture, baseCh, 4242)
@@ -738,7 +739,7 @@ function Application() {
 
 	t.Run("a headerless match removed before its source read is skipped, not unsupported", func(t *testing.T) {
 		fixture := siiFixtureJS(`mockBox("INBOX", [
-  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; } },
+  { gone: true, sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; } },
   { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
 ])`)
 		msgs, err := runJXA(t, fixture, baseCh, 4242)
@@ -747,6 +748,26 @@ function Application() {
 		}
 		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
 			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a -1728 on a match still there fails the poll, never skipped silently", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Can't get source."); e.errorNumber = -1728; throw e; } }
+])`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if err == nil {
+			t.Fatal("poll succeeded, want a failure for a message whose source can't be read")
+		}
+	})
+
+	t.Run("Mail quitting during a source read fails the poll as mail_closed", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Application isn't running."); e.errorNumber = -600; throw e; } }
+])`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusMailClosed {
+			t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
 		}
 	})
 

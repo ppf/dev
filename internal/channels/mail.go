@@ -477,8 +477,8 @@ function matchingMessages(box, keep) {
   const out = [];
   for (let i = 0; i < ids.length; i++) {
     if (!keep(senders[i])) continue;
+    const msg = box.messages.byId(ids[i]);
     try {
-      const msg = box.messages.byId(ids[i]);
       if (!keep(msg.sender())) continue;
       let recv = "";
       try {
@@ -499,7 +499,8 @@ function matchingMessages(box, keep) {
       }
       out.push({mid: mid, recv: recv, source: source});
     } catch (e) {
-      if (Number(e && e.errorNumber) !== -1728) throw e;
+      // -1728 on a message still there (e.g. source not downloaded) fails the poll, never skipped every time
+      if (Number(e && e.errorNumber) !== -1728 || msg.exists()) throw e;
     }
   }
   return out;
