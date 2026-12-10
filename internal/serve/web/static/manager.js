@@ -353,6 +353,9 @@ const limitSources = {
 };
 const limitFrom = (source, at) => `${limitSources[source] || source}, ${limitAge(at)}`;
 const limitHas = l => l.remaining_pct != null;
+// The panel leaves out what has no figure to show, dev limits still lists it
+const limitSays = l => l.state === 'out' || limitHas(l);
+const limitPool = p => p.out || p.error || limitSays(p.five_hour) || limitSays(p.week);
 // Rounded down: neither 0% with some left nor the threshold itself on a low one
 const limitPct = l => (l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%') + (l.state === 'low' ? ' low' : '');
 const limitTone = l => ({ out: 'hot', low: 'wait' })[l.state] || '';
@@ -364,14 +367,13 @@ const limitOutFigure = p => ({ source: p.out_source, at: p.out_at });
 function limitShort(p) {
   if (p.out) return [limitOut(p.out_until), 'hot', limitOutFigure(p)];
   const [l] = [p.five_hour, p.week].filter(limitHas).sort((a, b) => a.remaining_pct - b.remaining_pct);
-  if (!l) return ['no data', ''];
+  if (!l) return ['', ''];
   return [limitPct(l) + (l.state === 'low' ? ', ' : ' ') + (l === p.week ? 'week' : '5h'), limitTone(l), l];
 }
 
 function limitCell(label, l) {
   let body;
   if (l.state === 'out') body = el('span', { class: 'limits-say hot' }, limitOut(l.reset_at));
-  else if (!limitHas(l)) body = el('span', { class: 'limits-say limits-quiet' }, l.state === 'reset' ? 'no data since the reset, ' + limitClock(l.reset_at) : 'no data');
   else {
     const left = el('i');
     left.style.width = l.remaining_pct + '%'; // the page's CSP refuses a style attribute
@@ -387,6 +389,7 @@ function limitCell(label, l) {
 function limitWhy(l, other, others) {
   if (l.state === 'not_reported') return 'not reported by Claude now';
   if (l.state === 'disabled') return other.state === 'out' ? `agy gives no figure while the ${others} out` : 'agy gives no figure, it has this limit disabled';
+  if (l.state === 'reset') return 'no figure since the reset, ' + limitClock(l.reset_at);
   if (!l.at || !l.source) return 'no source gave a figure';
   return (l.state === 'unknown' ? 'last reading too old, ' : '') + limitFrom(l.source, l.at);
 }
@@ -440,7 +443,8 @@ function limitRow(name) {
 const limitWarn = p => p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error));
 
 function renderLimits() {
-  byId('limits').hidden = !ui.paired || (!ui.limits && !ui.limitsFailed);
+  const pools = (ui.limits || []).filter(limitPool);
+  byId('limits').hidden = !ui.paired || (!pools.length && !ui.limitsFailed);
   byId('limits-table').hidden = ui.limitsFailed;
   byId('limits-read').className = ui.limitsFailed ? 'wait' : '';
   if (ui.limitsFailed) {
@@ -450,7 +454,6 @@ function renderLimits() {
     ui.limitRows = [];
     return;
   }
-  const pools = ui.limits || [];
   byId('limits-line').replaceChildren(...pools.map(p => {
     const [text, tone, figure] = limitShort(p), read = limitRead(figure);
     return el('span', null, p.name + ' ', el('b', { class: tone }, text), read && ', ' + read, limitWarn(p));
@@ -471,8 +474,8 @@ function renderLimits() {
       limitOutside(p) && el('span', { class: 'limits-age hot' }, limitOut(p.out_until)),
     ].filter(Boolean));
     row.tip.replaceChildren(...limitDetails(p).map(([text, tone]) => el('span', { class: tone || '' }, text)));
-    row.five.replaceChildren(limitCell('5 hours', p.five_hour));
-    row.week.replaceChildren(limitCell('Week', p.week));
+    row.five.replaceChildren(...(limitSays(p.five_hour) ? [limitCell('5 hours', p.five_hour)] : []));
+    row.week.replaceChildren(...(limitSays(p.week) ? [limitCell('Week', p.week)] : []));
   });
   const oldest = limitOldest(fresh);
   byId('limits-read').textContent = oldest ? 'read ' + limitAge(oldest.at) : '';

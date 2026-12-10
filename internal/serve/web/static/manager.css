@@ -480,6 +480,7 @@ code, pre { font-family: var(--f-mono); }
   .limits-pool button { font-weight: 500; padding: 4px 0; }
   .limits-age { display: inline; margin-left: 8px; }
   .limits-table td { display: block; padding: 3px 0; }
+  .limits-table td:empty { display: none; }
   .limits-win { grid-template-columns: 50px minmax(40px, 1fr) 50px 126px; }
   .limits-label { display: block; }
   .limits-say { grid-column: 2 / -1; }
