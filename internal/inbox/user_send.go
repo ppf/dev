@@ -1345,3 +1345,190 @@ func anyUserSend(socket, conversationID string, match func(UserSendRecord) bool)
 	}
 	return false, nil
 }
+
+// OfflineUserSend holds an authenticated /manager web send persisted while the manager session was
+// offline, so a later successful manager start delivers it once with its original provenance without
+// requiring the client to resubmit.
+type OfflineUserSend struct {
+	ClientMsgID string     `json:"client_msg_id"`
+	Text        string     `json:"text,omitempty"`
+	ImagePaths  []string   `json:"image_paths,omitempty"`
+	ImageHashes []string   `json:"image_hashes,omitempty"`
+	Via         string     `json:"via"`
+	Device      PageDevice `json:"device,omitempty"`
+	At          int64      `json:"at"`
+}
+
+func offlineUserSendsPath(socket string) (string, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "inbox", "offline-user-sends-"+config.ServerKey(socket)+".json"), nil
+}
+
+func readOfflineUserSends(path string) ([]OfflineUserSend, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var all []OfflineUserSend
+	if err := json.Unmarshal(data, &all); err != nil {
+		return nil, fmt.Errorf("offline user sends %s: %w", path, err)
+	}
+	return all, nil
+}
+
+// QueueOfflineUserSend durably appends msg to the offline /manager queue on socket, deduplicated by
+// ClientMsgID. Returns added=false if ClientMsgID is already queued.
+func QueueOfflineUserSend(socket string, msg OfflineUserSend) (bool, error) {
+	msg.ClientMsgID = strings.TrimSpace(msg.ClientMsgID)
+	if msg.ClientMsgID == "" {
+		return false, errors.New("client_msg_id is required")
+	}
+	p, err := offlineUserSendsPath(socket)
+	if err != nil {
+		return false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readOfflineUserSends(p)
+	if err != nil {
+		return false, err
+	}
+	if slices.ContainsFunc(all, func(r OfflineUserSend) bool { return r.ClientMsgID == msg.ClientMsgID }) {
+		return false, nil
+	}
+	all = append(all, msg)
+	if err := writeJSON(p, all); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// OfflineUserSendCount reports how many offline /manager web sends are queued on socket.
+func OfflineUserSendCount(socket string) (int, error) {
+	if strings.TrimSpace(socket) == "" {
+		return 0, nil
+	}
+	p, err := offlineUserSendsPath(socket)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readOfflineUserSends(p)
+	if err != nil {
+		return 0, err
+	}
+	return len(all), nil
+}
+
+// PeekOfflineUserSends returns a copy of all queued offline /manager sends on socket in FIFO order.
+func PeekOfflineUserSends(socket string) ([]OfflineUserSend, error) {
+	if strings.TrimSpace(socket) == "" {
+		return nil, nil
+	}
+	p, err := offlineUserSendsPath(socket)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	return readOfflineUserSends(p)
+}
+
+// RemoveOfflineUserSend removes clientMsgID from the offline /manager queue on socket once delivered.
+func RemoveOfflineUserSend(socket, clientMsgID string) error {
+	if strings.TrimSpace(socket) == "" || strings.TrimSpace(clientMsgID) == "" {
+		return nil
+	}
+	p, err := offlineUserSendsPath(socket)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readOfflineUserSends(p)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(r OfflineUserSend) bool { return r.ClientMsgID == clientMsgID })
+	if i < 0 {
+		return nil
+	}
+	all = slices.Delete(all, i, i+1)
+	if len(all) == 0 {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return writeJSON(p, all)
+}
+
+// BindUserSendDelivery binds an existing queued UserSendRecord (recorded while the manager was offline)
+// to the live manager session's conversationID, transcript BeforeOffset, optional agy PageNonce,
+// DeliveredSHA256, and delivery timestamp right before pasting, preserving its original ClientMsgID,
+// text/image hashes, and device provenance.
+func BindUserSendDelivery(socket, clientMsgID, conversationID, deliveredText string, device PageDevice, now time.Time) error {
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(r UserSendRecord) bool { return r.ClientMsgID == clientMsgID })
+	if i < 0 {
+		return nil
+	}
+	all[i].ConversationID = conversationID
+	all[i].At = now.Unix()
+	if device.BeforeOffset != nil {
+		off := *device.BeforeOffset
+		all[i].BeforeOffset = &off
+	} else {
+		all[i].BeforeOffset = nil
+	}
+	if nonce := strings.TrimSpace(device.PageNonce); nonce != "" {
+		all[i].PageNonce = nonce
+	}
+	if deliveredText != "" {
+		dsha := ExactSum(CanonicalUserText(deliveredText))
+		if dsha != all[i].TextSHA256 {
+			all[i].DeliveredSHA256 = dsha
+		}
+	}
+	return writeJSON(p, all)
+}

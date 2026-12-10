@@ -16,6 +16,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
@@ -504,6 +505,7 @@ func CloseAutoManager(c *tmux.Client, a Agent, since string, free func() error) 
 		Created      string `tmux:"session_created"`
 		Attached     string `tmux:"session_attached"`
 		LastAttached string `tmux:"session_last_attached"`
+		Socket       string `tmux:"socket_path"`
 	}](c, a.Pane)
 	if err != nil {
 		return err
@@ -528,12 +530,14 @@ func CloseAutoManager(c *tmux.Client, a Agent, since string, free func() error) 
 	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
 		return err
 	}
-	if err := closable(); err != nil {
+	return managerwake.WithActivityLock(v.Socket, func() error {
+		if err := closable(); err != nil {
+			return err
+		}
+		_, err := sidebar.CloseUnasked(c, a.Session, sidebar.Ended{ClosedBy: ClosedByAutoManager,
+			Guard: &sidebar.Guard{Pane: a.Pane, If: autoManagerOwnedIf(v.Mark, since), Session: v.ID}})
 		return err
-	}
-	_, err = sidebar.CloseUnasked(c, a.Session, sidebar.Ended{ClosedBy: ClosedByAutoManager,
-		Guard: &sidebar.Guard{Pane: a.Pane, If: autoManagerOwnedIf(v.Mark, since), Session: v.ID}})
-	return err
+	})
 }
 
 // bossClosable refuses a working, deciding or hookless boss a, one whose input box isn't surely empty (boxEmpty), or

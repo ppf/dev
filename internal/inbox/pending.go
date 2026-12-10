@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -585,7 +586,15 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	}
 	n.Key = pendingKey(n.Key)
 	n.Socket, n.Boss = socket, boss
-	if err := changePendingChecked(p, check, func(all []Note) []Note { return append(all, n) }, nil); err != nil {
+	writePending := func() error {
+		return changePendingChecked(p, check, func(all []Note) []Note { return append(all, n) }, nil)
+	}
+	if boss == Manager {
+		err = managerwake.WithActivityLock(socket, writePending)
+	} else {
+		err = writePending()
+	}
+	if err != nil {
 		return err
 	}
 	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
@@ -655,6 +664,12 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 		} else if n.At == 0 || now.Sub(time.Unix(n.At, 0)) >= managerCollectWindow {
 			sum.Mature++
 		}
+	}
+	if offlineCount, err := OfflineUserSendCount(socket); err != nil {
+		return ManagerPendingSummary{}, err
+	} else if offlineCount > 0 {
+		sum.Total += offlineCount
+		sum.Urgent += offlineCount
 	}
 	return sum, nil
 }

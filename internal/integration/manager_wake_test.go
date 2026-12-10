@@ -251,16 +251,17 @@ func main() {
 	}
 }
 
-// TestManagerWakeErrorCooldown verifies that a failed start enters cooldown and a subsequent
-// wake does not loop or retry until the cooldown expires.
+// TestManagerWakeErrorCooldown verifies that a failed start with a live-but-unready agent
+// cleans up the stranded auto-started session without test-side cleanup, preserves closed-manager
+// queueing, enters cooldown, and does not retry until the cooldown expires.
 func TestManagerWakeErrorCooldown(t *testing.T) {
 	d := newDevServer(t, "set -g @dev_notify off\n")
 	stubs := filepath.SplitList(d.path)[0]
 	if err := os.Remove(filepath.Join(stubs, "claude")); err != nil {
 		t.Fatal(err)
 	}
-	// Failing claude stub: exits immediately without ever registering state.
-	writeFile(t, filepath.Join(stubs, "claude"), "#!/bin/sh\nexit 1\n")
+	// Live-but-unready claude stub: stays alive at a trust/setup prompt without registering state.
+	writeFile(t, filepath.Join(stubs, "claude"), "#!/bin/sh\nprintf 'Do you trust this folder? [y/N]\\n'\nsleep 600\n")
 	if err := os.Chmod(filepath.Join(stubs, "claude"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -278,15 +279,17 @@ func TestManagerWakeErrorCooldown(t *testing.T) {
 	env := slices.Clip(append(d.scriptEnv("XDG_CONFIG_HOME="+cfg, "DEV_MANAGER_AUTO_START=1", "DEV_MANAGER_WAKE_COOLDOWN=5m"), "TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT="))
 	out, _, st := runDev(env, "", "manager", "wake", "--json", "--timeout", "2s")
 	if st == "0" {
-		t.Fatalf("expected first wake to fail on broken claude stub, got exit 0: %s", out)
+		t.Fatalf("expected first wake to fail on unready claude stub, got exit 0: %s", out)
 	}
 	var res managerwake.Result
 	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Outcome != managerwake.OutcomeFailed {
 		t.Fatalf("first wake = (%+v, %v), want failed", res, err)
 	}
 
-	// Clean up dead manager session (if remain-on-exit kept it) so the second wake tests cooldown, not already_running.
-	_, _ = d.Try("kill-session", "-t", "=manager")
+	// Failed auto-start must have cleaned up its unready manager session automatically (no test-side kill-session).
+	if _, err := d.Try("has-session", "-t", "=manager:"); err == nil {
+		t.Fatal("stranded unready manager session was not cleaned up after readiness timeout")
+	}
 
 	out, errOut, st := runDev(env, "", "manager", "wake", "--json", "--timeout", "2s")
 	if st != "0" {

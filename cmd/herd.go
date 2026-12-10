@@ -466,19 +466,53 @@ func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, star
 	if err != nil {
 		return err
 	}
-	if created && autoStarted {
-		if err := markAutoStartedManager(c, ident); err != nil {
-			return err
+	marked := false
+	cleanup := func() {
+		if created && autoStarted {
+			_ = cleanupFailedAutoManager(c, ident, marked)
 		}
 	}
+	if created && autoStarted {
+		if err := markAutoStartedManager(c, ident); err != nil {
+			cleanup()
+			return err
+		}
+		marked = true
+	}
 	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
+		cleanup()
 		return err
 	}
 	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
+		cleanup()
 		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), herd.Manager)
 	return nil
+}
+
+// cleanupFailedAutoManager atomically kills the exact auto-started manager session instance ident
+// if it failed readiness, ONLY while its identity matches and no user has attached to or taken over
+// the session. A session a user attached to is retained.
+func cleanupFailedAutoManager(c *tmux.Client, ident herd.SessionIdentity, marked bool) error {
+	if ident.ID == "" || ident.Created == "" {
+		return nil
+	}
+	mark := ident.ID + "-" + ident.Created
+	all := []string{
+		"#{==:#{session_id}-#{session_created}," + mark + "}",
+		"#{==:#{session_attached},0}",
+		"#{||:#{==:#{session_last_attached},},#{==:#{session_last_attached},0}}",
+	}
+	if marked {
+		all = append(all, "#{==:#{"+control.OptAutoStartedManager+"},"+mark+"}")
+	}
+	cond := all[len(all)-1]
+	for i := len(all) - 2; i >= 0; i-- {
+		cond = "#{&&:" + all[i] + "," + cond + "}"
+	}
+	_, err := c.Run("if-shell", "-t", ident.ID, "-F", cond, "kill-session -t "+ident.ID)
+	return err
 }
 
 // markAutoStartedManager marks the exact manager session instance ident as auto-started

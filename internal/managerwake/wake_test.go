@@ -40,7 +40,7 @@ func TestWakeConcurrentRaceSpawnsOnce(t *testing.T) {
 			Now:         func() time.Time { return now },
 			IsRunning:   func() (bool, error) { return running.Load(), nil },
 			Pending:     func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Urgent: 1}, nil },
-			Start: func(context.Context, string) error {
+			Start: func(context.Context, string, string) error {
 				if starts.Add(1) == 1 {
 					close(startedCh)
 					<-releaseCh
@@ -112,7 +112,7 @@ func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
 				"agy-claude": {Known: true, RemainingPct: 60, FiveHour: win(60, now), Week: win(70, now)},
 			}), nil
 		},
-		Start: func(_ context.Context, a string) error {
+		Start: func(_ context.Context, a, _ string) error {
 			startedAgents = append(startedAgents, a)
 			return nil
 		},
@@ -173,7 +173,7 @@ func TestWakeCustomOrderAndUnsupportedCodex(t *testing.T) {
 		Now:       func() time.Time { return now },
 		IsRunning: func() (bool, error) { return false, nil },
 		Pending:   func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Mature: 1}, nil },
-		Start: func(_ context.Context, a string) error {
+		Start: func(_ context.Context, a, _ string) error {
 			picked = a
 			return nil
 		},
@@ -200,7 +200,7 @@ func TestWakeErrorCooldownAndBackoff(t *testing.T) {
 		Now:           func() time.Time { return now },
 		IsRunning:     func() (bool, error) { return false, nil },
 		Pending:       func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Urgent: 1}, nil },
-		Start: func(context.Context, string) error {
+		Start: func(context.Context, string, string) error {
 			starts++
 			if fail {
 				return errors.New("network unreachable")
@@ -267,7 +267,7 @@ func TestWakeDailyCapAndOptOutAndPendingGating(t *testing.T) {
 		Now:       func() time.Time { return now },
 		IsRunning: func() (bool, error) { return false, nil },
 		Pending:   func(time.Time) (PendingStatus, error) { return pending, nil },
-		Start: func(context.Context, string) error {
+		Start: func(context.Context, string, string) error {
 			starts++
 			return nil
 		},
@@ -307,5 +307,116 @@ func TestWakeDailyCapAndOptOutAndPendingGating(t *testing.T) {
 	now = now.Add(24 * time.Hour)
 	if res, err := w.Wake(context.Background(), false); err != nil || res.Outcome != OutcomeStarted || starts != 3 {
 		t.Fatalf("next day wake = (%+v, %v, starts=%d), want started/3", res, err, starts)
+	}
+}
+
+// Regression for review-466-r1 finding #3: failed launches reserve the daily attempt before Start
+// so repeated failures reach DailyCap, and cooldown is timestamped at failure completion.
+func TestWakeFailedLaunchesCountTowardDailyCapAndTimestampAtCompletion(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+	starts := 0
+	w := &Waker{
+		Dir:           dir,
+		ServerKey:     "srv-fail-cap",
+		Enabled:       true,
+		DailyCap:      2,
+		ErrorCooldown: 10 * time.Minute,
+		Now:           func() time.Time { return now },
+		IsRunning:     func() (bool, error) { return false, nil },
+		Pending:       func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Urgent: 1}, nil },
+		Start: func(context.Context, string, string) error {
+			starts++
+			// Simulate a 3-minute launch timeout before failing.
+			now = now.Add(3 * time.Minute)
+			return errors.New("readiness timeout")
+		},
+	}
+
+	// Failure #1 (runs 09:00 -> 09:03): cooldown must run 10m from 09:03 (until 09:13), not 09:00 (09:10).
+	if res, err := w.Wake(context.Background(), false); err == nil || res.Outcome != OutcomeFailed {
+		t.Fatalf("fail #1 = (%+v, %v), want failed", res, err)
+	}
+	now = now.Add(9 * time.Minute) // 09:12: 12m after start, 9m after completion -> still in 10m cooldown!
+	if res, err := w.Wake(context.Background(), false); err != nil || res.Outcome != OutcomeCooldown || starts != 1 {
+		t.Fatalf("at +9m post-failure = (%+v, %v, starts=%d), want cooldown/1", res, err, starts)
+	}
+
+	// At 09:13 (10m after completion) -> failure #2 (runs 09:13 -> 09:16), reaches DailyCap=2.
+	now = now.Add(1 * time.Minute)
+	if res, err := w.Wake(context.Background(), false); err == nil || res.Outcome != OutcomeFailed || starts != 2 {
+		t.Fatalf("fail #2 = (%+v, %v, starts=%d), want failed/2", res, err, starts)
+	}
+
+	// After 20m cooldown expires (09:36) -> must hit DailyCap, NOT retry a 3rd time!
+	now = now.Add(25 * time.Minute)
+	if res, err := w.Wake(context.Background(), false); err != nil || res.Outcome != OutcomeDailyCap || starts != 2 {
+		t.Fatalf("after cap reached on failures = (%+v, %v, starts=%d), want daily_cap/2", res, err, starts)
+	}
+}
+
+// Regression for review-466-r1 finding #4: mixed agy-gemini / agy-claude limits must constrain
+// the launch model to the healthy pool (or refuse if no model can be pinned) so agy never starts
+// unconstrained on a known depleted default pool.
+func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+	var gotAgent, gotModel string
+	w := &Waker{
+		Dir:       dir,
+		ServerKey: "srv-agy-mixed",
+		Enabled:   true,
+		Agents:    []string{agent.Claude, agent.Agy},
+		Now:       func() time.Time { return now },
+		IsRunning: func() (bool, error) { return false, nil },
+		Pending:   func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Urgent: 1}, nil },
+		ReadQuota: func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
+			return testSnapshot(now, map[string]selector.PoolQuota{
+				"claude":     {Known: true, RemainingPct: 2, FiveHour: win(2, now), Week: win(2, now)},
+				"agy-claude": {Known: true, RemainingPct: 3, FiveHour: win(3, now), Week: win(50, now)},
+				"agy-gemini": {Known: true, RemainingPct: 80, FiveHour: win(80, now), Week: win(85, now)},
+			}), nil
+		},
+		Start: func(_ context.Context, a, m string) error {
+			gotAgent, gotModel = a, m
+			return nil
+		},
+	}
+
+	// 1. Without AgyModelForPool (cannot pin agy-gemini): must refuse as quota_low rather than launching unconstrained.
+	res, err := w.Wake(context.Background(), false)
+	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
+		t.Fatalf("unpinned mixed agy = (%+v, %v, agent=%q), want quota_low and no start", res, err, gotAgent)
+	}
+
+	// 2. With AgyModelForPool returning a Gemini model: launches agy pinned to that Gemini model.
+	w.AgyModelForPool = func(_ context.Context, pool string) (string, error) {
+		if pool == "agy-gemini" {
+			return "gemini-4-neon-high", nil
+		}
+		if pool == "agy-claude" {
+			return "claude-opus-5-5-medium", nil
+		}
+		return "", errors.New("unexpected pool " + pool)
+	}
+	res, err = w.Wake(context.Background(), false)
+	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "gemini-4-neon-high" || res.Model != "gemini-4-neon-high" {
+		t.Fatalf("pinned agy-gemini = (%+v, %v, got=%s/%s), want started agy/gemini-4-neon-high", res, err, gotAgent, gotModel)
+	}
+
+	// 3. Reverse mix (agy-gemini depleted, agy-claude healthy): launches agy pinned to agy-claude model.
+	gotAgent, gotModel = "", ""
+	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
+		return testSnapshot(now, map[string]selector.PoolQuota{
+			"claude":     {Known: true, RemainingPct: 2, FiveHour: win(2, now), Week: win(2, now)},
+			"agy-gemini": {Known: true, RemainingPct: 4, FiveHour: win(4, now), Week: win(40, now)},
+			"agy-claude": {Known: true, RemainingPct: 75, FiveHour: win(75, now), Week: win(80, now)},
+		}), nil
+	}
+	res, err = w.Wake(context.Background(), false)
+	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "claude-opus-5-5-medium" || res.Model != "claude-opus-5-5-medium" {
+		t.Fatalf("pinned agy-claude = (%+v, %v, got=%s/%s), want started agy/claude-opus-5-5-medium", res, err, gotAgent, gotModel)
 	}
 }

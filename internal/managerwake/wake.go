@@ -55,6 +55,7 @@ const (
 type Result struct {
 	Outcome      Outcome `json:"outcome"`
 	Agent        string  `json:"agent,omitempty"`
+	Model        string  `json:"model,omitempty"`
 	Reason       string  `json:"reason,omitempty"`
 	PendingCount int     `json:"pending_count,omitempty"`
 	UrgentCount  int     `json:"urgent_count,omitempty"`
@@ -94,12 +95,13 @@ type Waker struct {
 	WaitForLock   bool // false: non-blocking flock (OutcomeLocked on contention); true: block until lock free
 	Now           func() time.Time
 
-	IsRunning     func() (bool, error)
-	Pending       func(now time.Time) (PendingStatus, error)
-	ReadQuota     func(ctx context.Context, agents []string, now time.Time) (*selector.QuotaSnapshot, error)
-	CanStartAgent func(agentKind string) error
-	Start         func(ctx context.Context, agentKind string) error
-	Warn          func(text string)
+	IsRunning       func() (bool, error)
+	Pending         func(now time.Time) (PendingStatus, error)
+	ReadQuota       func(ctx context.Context, agents []string, now time.Time) (*selector.QuotaSnapshot, error)
+	CanStartAgent   func(agentKind string) error
+	AgyModelForPool func(ctx context.Context, pool string) (string, error)
+	Start           func(ctx context.Context, agentKind, model string) error
+	Warn            func(text string)
 }
 
 func (w *Waker) now() time.Time {
@@ -223,7 +225,7 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 			return nil
 		}
 
-		picked, quotaLow, skipReasons := w.pickAgent(ctx, now)
+		picked, model, quotaLow, skipReasons := w.pickAgent(ctx, now)
 		if picked == "" {
 			reason := strings.Join(skipReasons, "; ")
 			if reason == "" {
@@ -242,7 +244,7 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 				return nil
 			}
 			// No supported/ready agent at all: record failure so cooldown prevents spinning.
-			utc := now.UTC()
+			utc := w.now().UTC()
 			st.ConsecutiveErrors++
 			st.LastError = clipReason(reason)
 			st.LastErrorAt = &utc
@@ -256,8 +258,18 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 			return errors.Join(errors.New(reason), werr)
 		}
 
-		if err := w.Start(ctx, picked); err != nil {
-			utc := now.UTC()
+		// Reserve the daily attempt durably before invoking the launcher so repeated launch failures
+		// cannot bypass the daily cap.
+		st.DailyDate = today
+		st.DailyCount++
+		if err := writeStateAt(dirFD, w.stateName(), st); err != nil {
+			res.Outcome, res.Agent, res.Model, res.Reason = OutcomeFailed, picked, model, "failed to persist wake attempt"
+			return err
+		}
+
+		if err := w.Start(ctx, picked, model); err != nil {
+			// Timestamp cooldown at failure completion so the launch timeout does not consume part of it.
+			utc := w.now().UTC()
 			st.ConsecutiveErrors++
 			st.LastError = clipReason(err.Error())
 			st.LastErrorAt = &utc
@@ -265,6 +277,7 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 			st.ErrorWarned = true
 			res.Outcome = OutcomeFailed
 			res.Agent = picked
+			res.Model = model
 			res.Reason = err.Error()
 			werr := writeStateAt(dirFD, w.stateName(), st)
 			if warn {
@@ -273,9 +286,7 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 			return errors.Join(err, werr)
 		}
 
-		utc := now.UTC()
-		st.DailyDate = today
-		st.DailyCount++
+		utc := w.now().UTC()
 		st.ConsecutiveErrors = 0
 		st.LastError = ""
 		st.LastErrorAt = nil
@@ -284,11 +295,12 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 		st.LastStartedAt = &utc
 		st.LastAgent = picked
 		if err := writeStateAt(dirFD, w.stateName(), st); err != nil {
-			res.Outcome, res.Agent, res.Reason = OutcomeStarted, picked, "started, but failed to persist wake state"
+			res.Outcome, res.Agent, res.Model, res.Reason = OutcomeStarted, picked, model, "started, but failed to persist wake state"
 			return err
 		}
 		res.Outcome = OutcomeStarted
 		res.Agent = picked
+		res.Model = model
 		return nil
 	})
 	if errors.Is(err, unix.EWOULDBLOCK) {
@@ -325,7 +337,7 @@ func errorBackoff(base time.Duration, consecutive int) time.Duration {
 	return min(d, MaxErrorCooldown)
 }
 
-func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked string, anyQuotaLow bool, reasons []string) {
+func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model string, anyQuotaLow bool, reasons []string) {
 	agents := w.Agents
 	if len(agents) == 0 {
 		agents = config.DefaultManagerAutoStartAgents
@@ -344,7 +356,7 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked string, an
 		candidates = append(candidates, a)
 	}
 	if len(candidates) == 0 {
-		return "", false, reasons
+		return "", "", false, reasons
 	}
 
 	var snap *selector.QuotaSnapshot
@@ -361,14 +373,73 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked string, an
 	}
 
 	for _, a := range candidates {
+		if a == agent.Agy {
+			healthyPool, depleted, why := agyPoolStatus(limits, floor)
+			if depleted {
+				anyQuotaLow = true
+				reasons = append(reasons, fmt.Sprintf("%s: %s", a, why))
+				continue
+			}
+			if healthyPool != "" {
+				// One agy pool is known depleted while the other is healthy: constrain the launch
+				// explicitly to a model in the healthy pool so agy cannot start on a depleted default.
+				if w.AgyModelForPool == nil {
+					anyQuotaLow = true
+					reasons = append(reasons, fmt.Sprintf("%s: %s (cannot pin %s model)", a, why, healthyPool))
+					continue
+				}
+				m, err := w.AgyModelForPool(ctx, healthyPool)
+				if err != nil || strings.TrimSpace(m) == "" || selector.Pool(agent.Agy, m) != healthyPool {
+					anyQuotaLow = true
+					if err != nil {
+						reasons = append(reasons, fmt.Sprintf("%s: %s (pin %s: %v)", a, why, healthyPool, err))
+					} else {
+						reasons = append(reasons, fmt.Sprintf("%s: %s (no %s model available)", a, why, healthyPool))
+					}
+					continue
+				}
+				return a, m, false, reasons
+			}
+			return a, "", false, reasons
+		}
 		if depleted, why := AgentQuotaDepleted(a, limits, floor); depleted {
 			anyQuotaLow = true
 			reasons = append(reasons, fmt.Sprintf("%s: %s", a, why))
 			continue
 		}
-		return a, false, reasons
+		return a, "", false, reasons
 	}
-	return "", anyQuotaLow, reasons
+	return "", "", anyQuotaLow, reasons
+}
+
+// agyPoolStatus inspects agy's two quota pools (agy-gemini and agy-claude):
+//   - both known depleted -> ("", true, reason)
+//   - only one known depleted -> (otherHealthyPool, false, depletedReason) so the caller must pin a model in that pool
+//   - neither known depleted -> ("", false, "")
+func agyPoolStatus(limits map[string]selector.PoolLimits, floor float64) (healthyPool string, depleted bool, reason string) {
+	if len(limits) == 0 {
+		return "", false, ""
+	}
+	gem, hasGem := limits["agy-gemini"]
+	cl, hasCl := limits["agy-claude"]
+	var gemLow, clLow bool
+	var gemWhy, clWhy string
+	if hasGem {
+		gemLow, gemWhy = poolDepleted(gem, floor)
+	}
+	if hasCl {
+		clLow, clWhy = poolDepleted(cl, floor)
+	}
+	switch {
+	case gemLow && clLow:
+		return "", true, fmt.Sprintf("agy-gemini (%s) and agy-claude (%s)", gemWhy, clWhy)
+	case clLow:
+		return "agy-gemini", false, fmt.Sprintf("agy-claude (%s)", clWhy)
+	case gemLow:
+		return "agy-claude", false, fmt.Sprintf("agy-gemini (%s)", gemWhy)
+	default:
+		return "", false, ""
+	}
 }
 
 // AgentQuotaDepleted reports whether agentKind's quota pool(s) are below floor or exhausted.
@@ -431,6 +502,24 @@ func clipReason(s string) string {
 		return string(r[:199]) + "…"
 	}
 	return s
+}
+
+// WithActivityLock serializes auto-close's final check + kill against admission of new manager
+// activity (web sends, manager asks, and closed-manager pending notes) on socket.
+// Lock ordering: WithActivityLock is always acquired outside todo, pending, and user-sends locks.
+func WithActivityLock(socket string, fn func() error) error {
+	if strings.TrimSpace(socket) == "" {
+		return fn()
+	}
+	stateDir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(stateDir, "manager")
+	lockName := "activity-" + config.ServerKey(socket) + ".lock"
+	return withDirLock(dir, lockName, unix.LOCK_EX, func(int) error {
+		return fn()
+	})
 }
 
 func withDirLock(dir, lockName string, flockFlags int, fn func(dirFD int) error) error {

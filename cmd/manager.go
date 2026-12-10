@@ -173,16 +173,61 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 			}
 			return checkManagerStart(kind)
 		},
-		Start: func(ctx context.Context, kind string) error {
-			return startAutoManager(ctx, kind, timeout)
+		AgyModelForPool: func(ctx context.Context, pool string) (string, error) {
+			return pickAgyManagerModel(ctx, pool, timeout)
+		},
+		Start: func(ctx context.Context, kind, model string) error {
+			return startAutoManager(ctx, kind, model, timeout)
 		},
 		Warn: managerWarner(warn),
 	}, nil
 }
 
-// startAutoManager runs `dev boss manager --background --agent <kind> --auto-started --no-serve`
+// pickAgyManagerModel selects an available agy model belonging to pool ("agy-gemini" or "agy-claude")
+// from `agy models`, preferring coordinator-grade models first.
+func pickAgyManagerModel(ctx context.Context, pool string, timeout time.Duration) (string, error) {
+	t := min(cmp.Or(timeout, 15*time.Second), 15*time.Second)
+	mctx, cancel := context.WithTimeout(ctx, t)
+	defer cancel()
+	out, err := exec.CommandContext(mctx, agent.Agy, "models").Output()
+	if err != nil {
+		return "", err
+	}
+	models := agent.AgyModels(string(out))
+	if len(models) == 0 {
+		return "", errors.New("agy models listed no models")
+	}
+	return selectAgyModelForPool(models, pool)
+}
+
+func selectAgyModelForPool(models []string, pool string) (string, error) {
+	var matching []string
+	for _, m := range models {
+		if selector.Pool(agent.Agy, m) == pool {
+			matching = append(matching, m)
+		}
+	}
+	if len(matching) == 0 {
+		return "", fmt.Errorf("no agy model found for pool %s", pool)
+	}
+	var preferred []string
+	switch pool {
+	case "agy-claude":
+		preferred = []string{"claude-opus-5-5-medium", "claude-opus-5-5-high"}
+	case "agy-gemini":
+		preferred = []string{"gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen-high"}
+	}
+	for _, want := range preferred {
+		if slices.Contains(matching, want) {
+			return want, nil
+		}
+	}
+	return matching[0], nil
+}
+
+// startAutoManager runs `dev boss manager --background --agent <kind> [--model <model>] --auto-started --no-serve`
 // in a clean agent-free environment while preserving the tmux server target (TMUX / TMUX_TMPDIR).
-func startAutoManager(ctx context.Context, kind string, timeout time.Duration) error {
+func startAutoManager(ctx context.Context, kind, model string, timeout time.Duration) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -192,6 +237,9 @@ func startAutoManager(ctx context.Context, kind string, timeout time.Duration) e
 	args := []string{"boss", herd.Manager, "--background", "--auto-started", "--no-serve", "--timeout", timeout.String()}
 	if kind != "" {
 		args = append(args, "--agent", kind)
+	}
+	if model != "" {
+		args = append(args, "--model", model)
 	}
 	run := exec.CommandContext(ctx, exe, args...)
 	run.Env = neutralWakeEnv(os.Environ(), "")

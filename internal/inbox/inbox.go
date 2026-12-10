@@ -1220,7 +1220,7 @@ func (s *state) due(now time.Time, hold, manager bool) bool {
 		window = managerCollectWindow
 	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
-		return !n.quiet() && (!hold || n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
+		return !n.quiet() && (!hold || n.urgentFor(manager) || WakeUrgent(n) || now.Sub(time.Unix(n.At, 0)) >= window)
 	})
 }
 
