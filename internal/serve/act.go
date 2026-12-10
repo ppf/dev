@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/ppf/dev/internal/todo"
 )
@@ -72,6 +73,22 @@ type doingReq struct {
 	Seen  *todo.Seen `json:"seen"`
 	Doing string     `json:"doing"`
 	Stop  bool       `json:"stop"`
+}
+
+type scheduleReq struct {
+	Boss     string  `json:"boss"`
+	ID       int     `json:"id"`
+	Text     string  `json:"text"`
+	Priority *string `json:"priority"`
+	Start    *string `json:"start"`
+	Due      *string `json:"due"`
+}
+
+func (req *scheduleReq) check() string {
+	if req.Priority == nil && req.Start == nil && req.Due == nil {
+		return "send at least one of priority, start or due"
+	}
+	return item(req.Boss, req.ID, req.Text)
 }
 
 // fromPage refuses a state-changing call without the page's X-Dev-Page: 1 header, which a cross-site form can't send.
@@ -163,6 +180,59 @@ func (cfg Config) doing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	act(w, cfg.Doing(req.Boss, req.ID, req.Text, *req.Seen, req.Doing, req.Stop))
+}
+
+func (cfg Config) schedule(w http.ResponseWriter, r *http.Request) {
+	if cfg.Schedule == nil {
+		writeError(w, http.StatusNotImplemented, "schedule editing is not configured")
+		return
+	}
+	var req scheduleReq
+	if !decode(w, r, &req, req.check) {
+		return
+	}
+	now := time.Now()
+	if cfg.Now != nil {
+		now = cfg.Now()
+	}
+	var priority string
+	if req.Priority != nil {
+		p, err := todo.ParsePriority(*req.Priority)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		priority = p
+	}
+	var startAt int64
+	if req.Start != nil {
+		s := strings.TrimSpace(*req.Start)
+		if s == "" {
+			startAt = todo.ClearDate
+		} else {
+			t, err := todo.ParseStart(s, now)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			startAt = t.Unix()
+		}
+	}
+	var due int64
+	if req.Due != nil {
+		s := strings.TrimSpace(*req.Due)
+		if s == "" {
+			due = todo.ClearDate
+		} else {
+			t, err := todo.ParseDue(s, now)
+			if err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			due = t.Unix()
+		}
+	}
+	act(w, cfg.Schedule(req.Boss, req.ID, req.Text, priority, startAt, due))
 }
 
 func (req *doingReq) check() string {

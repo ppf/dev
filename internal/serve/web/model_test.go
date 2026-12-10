@@ -129,7 +129,7 @@ say('project dev and boss-shop: none', names({ project: 'dev', who: ['boss-shop'
 say('needs you', names({ needs: true }), ['1 start late', '2a closed, PR moved', '3a ask', '3c own, PR moved', '7 blocked']);
 say('needs you and Me', names({ needs: true, who: [ME] }), ['2a closed, PR moved', '3a ask', '3c own, PR moved']);
 const quiet = { list: live, it: { id: 9, text: 'test', quiet: true, column: 'todo', assignee: you, needs_you: true }, done: false };
-say('tally: done and test items left out', tally([...all, quiet]), { need: 5, mine: 6, open: ROWS.length - 1 });
+say('tally: done and test items left out', tally([...all, quiet]), { need: 5, mine: 6, open: ROWS.length - 1, overdue: 0, scheduled: 0 });
 say('tally: needs you is what the needs filter shows', tally(all).need, names({ needs: true }).length);
 const opens = ws => ws.reduce((a, [, n]) => a + n, 0);
 say('whos: open count, Me first, then by count, then by name', whos(all).slice(0, 5), [[ME, 6], ['boss-dev', 8], ['boss-shop', 2], ['dev-ssl', 2], ['dev-api', 1]]);
@@ -163,6 +163,25 @@ say('closedByOf: none', closedByOf({}), '');
 say('origin filter: open and done', [...all, ...made].filter(x => matches(x, { project: '', who: [], needs: false, origin: 'bot · Planista' })).map(x => x.it.text), ['bot open', 'bot done']);
 say('origin filter off: all', names({ origin: '' }).length, ROWS.length);
 say('origin filter: the done card lands in Done', lanes(made.slice(0, 2))[4].xs.map(x => x.it.text), ['bot done']);
+
+// #696 urgency sorting, priority filter, and tally counts (overdue & scheduled).
+const sched = [
+  { list: live, it: { id: 1, text: 'future high', column: 'todo', assignee: boss, priority: 'high', start_at: t + 86400 * 5, added: t - 500 }, done: false },
+  { list: live, it: { id: 2, text: 'future sooner', column: 'todo', assignee: you, start_at: t + 86400 * 2, added: t - 100 }, done: false },
+  { list: live, it: { id: 3, text: 'low', column: 'todo', assignee: you, priority: 'low', added: t - 900 }, done: false },
+  { list: live, it: { id: 4, text: 'normal undated', column: 'todo', assignee: boss, added: t - 800 }, done: false },
+  { list: live, it: { id: 5, text: 'normal due', column: 'todo', assignee: boss, due: t + 7200, added: t - 200 }, done: false },
+  { list: live, it: { id: 6, text: 'high undated', column: 'todo', assignee: boss, priority: 'high', added: t - 300 }, done: false },
+  { list: live, it: { id: 7, text: 'high due', column: 'todo', assignee: boss, priority: 'high', due: t + 3600, added: t - 100 }, done: false },
+  { list: live, it: { id: 8, text: 'overdue boss', column: 'todo', assignee: boss, due: t - 3600, overdue: true, added: t - 400 }, done: false },
+  { list: live, it: { id: 9, text: 'decide ask', column: 'todo', assignee: you, needs_you: true, status: 'decide', added: t - 50 }, done: false },
+];
+say('lanes #696: To do urgency order', lanes(sched, now)[0].xs.map(x => x.it.text),
+  ['decide ask', 'overdue boss', 'high due', 'high undated', 'normal due', 'normal undated', 'low', 'future sooner', 'future high']);
+say('tally #696: overdue and scheduled counted', tally(sched, now), { need: 1, mine: 3, open: 9, overdue: 1, scheduled: 2 });
+say('priority filter: overdue', sched.filter(x => matches(x, { project: '', who: [], needs: false, origin: '', priority: 'overdue' }, now)).map(x => x.it.text), ['overdue boss']);
+say('priority filter: high', sched.filter(x => matches(x, { project: '', who: [], needs: false, origin: '', priority: 'high' }, now)).map(x => x.it.text), ['future high', 'high undated', 'high due']);
+say('priority filter: low', sched.filter(x => matches(x, { project: '', who: [], needs: false, origin: '', priority: 'low' }, now)).map(x => x.it.text), ['low']);
 `)
 }
 

@@ -410,6 +410,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		Doing:                 pageDoing(stderr),
 		Reopen:                pageReopen(stderr),
 		Overrule:              pageOverrule(stderr),
+		Schedule:              pageSchedule(stderr),
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
 		ManagerStateWithLimit: stateWithLimitFn,
 		ManagerFeed:           managerFeedFn(tmux.New()),

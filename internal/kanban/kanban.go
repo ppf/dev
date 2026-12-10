@@ -324,7 +324,7 @@ func (m Model) mouse(ms tea.MouseMsg, now time.Time) (tea.Model, tea.Cmd) {
 	if r < 0 || r >= 2+m.cardRows() {
 		return m, nil
 	}
-	cards := m.columns()
+	cards := m.columnsAt(now)
 	for _, sc := range m.shownCols() {
 		if x < sc.x || x >= sc.x+sc.w {
 			continue
@@ -400,8 +400,13 @@ func (m Model) cards() []card {
 }
 
 // columns are the cards by column, each in the web page's order: Done newest first; the others what needs the user
-// first, then (To do) the user's, then the soonest due, then the oldest.
+// first, then (To do) future --start at the bottom, then urgency (overdue -> priority -> nearest deadline),
+// then (To do) the user's, then the oldest.
 func (m Model) columns() [][]card {
+	return m.columnsAt(time.Now())
+}
+
+func (m Model) columnsAt(now time.Time) [][]card {
 	out := make([][]card, len(sidebar.Columns))
 	for _, c := range m.cards() {
 		i := c.column()
@@ -416,10 +421,25 @@ func (m Model) columns() [][]card {
 				return cmp.Compare(doneAt(b), doneAt(a))
 			case a.needsYou() != b.needsYou():
 				return boolRank(b.needsYou()) - boolRank(a.needsYou())
-			case i == todoCol && a.mine() != b.mine():
+			}
+			if i == todoCol {
+				fa, fb := a.it.Scheduled(now), b.it.Scheduled(now)
+				if fa != fb {
+					return boolRank(fa) - boolRank(fb)
+				}
+				if fa && fb {
+					if d := cmp.Compare(a.it.StartAt, b.it.StartAt); d != 0 {
+						return d
+					}
+				}
+			}
+			if u := todo.CompareUrgency(a.it, b.it); u != 0 {
+				return u
+			}
+			if i == todoCol && a.mine() != b.mine() {
 				return boolRank(b.mine()) - boolRank(a.mine())
 			}
-			return urgency(a.it, b.it)
+			return cmp.Compare(a.it.Added, b.it.Added)
 		})
 	}
 	return out
@@ -440,12 +460,9 @@ func boolRank(b bool) int {
 	return 0
 }
 
-// urgency orders by the soonest due first, then the oldest.
+// urgency orders by overdue -> priority -> nearest deadline -> oldest added.
 func urgency(a, b todo.Shown) int {
-	if (a.Until != 0) != (b.Until != 0) {
-		return boolRank(b.Until != 0) - boolRank(a.Until != 0)
-	}
-	return cmp.Or(cmp.Compare(a.Until, b.Until), cmp.Compare(a.Added, b.Added))
+	return cmp.Or(todo.CompareUrgency(a, b), cmp.Compare(a.Added, b.Added))
 }
 
 // projects are "" (all) then every list's project, sorted, a group's projects after its groupKey, sorted as one under
@@ -647,7 +664,7 @@ func (m Model) board(now time.Time) []string {
 		return nil
 	}
 	shown := fitCols(in)
-	cards := m.columns()
+	cards := m.columnsAt(now)
 	filter, _ := m.filterLine(len(sidebar.Columns), shown, in)
 	body := []string{filter, ""}
 	var head [][]string
@@ -920,6 +937,11 @@ func cardLines(c card, sel bool, cw int, now time.Time) []string {
 	}
 	lines = append(lines, ansi.Truncate(strings.Join(foot, sep), cw, "…"))
 	lines = append(lines, doing)
+	if !c.done && it.Scheduled(now) && !sel {
+		for i, l := range lines {
+			lines[i] = sidebar.Faint + strings.ReplaceAll(l, reset, reset+sidebar.Faint) + reset
+		}
+	}
 	if sel {
 		for i, l := range lines {
 			lines[i] = sidebar.SelectedBG + strings.ReplaceAll(padTo(l, cw), reset, reset+sidebar.SelectedBG) + reset

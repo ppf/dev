@@ -729,6 +729,41 @@ func TestOverdueFacts(t *testing.T) {
 	}
 }
 
+func TestScheduleFacts(t *testing.T) {
+	at := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	ovDue := Item{Boss: "boss-dev", Shown: todo.Shown{
+		ID: 798, Text: "Renew cert", On: "boss", Status: sidebar.StatusParked,
+		Priority: todo.PriorityHigh, Due: at.Add(-12 * time.Hour).Unix(), Overdue: true,
+	}}
+	raw := New(ovDue, (&recorder{}).actions(), false).View(Width, 40, at)
+	plain := ansi.Strip(raw)
+	if !strings.Contains(plain, "priority") {
+		t.Errorf("missing priority row:\n%s", plain)
+	}
+	if !strings.Contains(raw, sidebar.Gold+bold+"high") {
+		t.Errorf("priority high should be Gold bold:\n%s", raw)
+	}
+	if !strings.Contains(raw, sidebar.Red+bold+"overdue since 2026-12-09 18:00 (kept open)") {
+		t.Errorf("overdue due should be Red bold:\n%s", raw)
+	}
+	if strings.Contains(plain, "until   ") {
+		t.Errorf("should not show until row when only Due is set:\n%s", plain)
+	}
+
+	sched := Item{Boss: "boss-dev", Shown: todo.Shown{
+		ID: 815, Text: "Renew API key", On: "boss", Status: sidebar.StatusParked,
+		Priority: todo.PriorityLow, StartAt: time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC).Unix(),
+		Due: time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC).Unix(),
+	}}
+	schedPlain := ansi.Strip(New(sched, (&recorder{}).actions(), false).View(Width, 40, at))
+	if !strings.Contains(schedPlain, "2026-12-18 (scheduled · hidden from boss)") {
+		t.Errorf("scheduled start row missing:\n%s", schedPlain)
+	}
+	if !strings.Contains(schedPlain, "2026-12-22") {
+		t.Errorf("upcoming due row missing:\n%s", schedPlain)
+	}
+}
+
 func TestAddedClockKeepsOriginalTime(t *testing.T) {
 	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.Local)
 	it := ask

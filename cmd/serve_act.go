@@ -179,6 +179,31 @@ func pageOverruleWith(c *tmux.Client, stderr io.Writer, boss string, id int, tex
 	return refused(err)
 }
 
+// pageSchedule updates priority, start_at and due on an open item from the web page.
+func pageSchedule(stderr io.Writer) func(boss string, id int, text, priority string, startAt, due int64) error {
+	return func(boss string, id int, text, priority string, startAt, due int64) error {
+		return pageScheduleWith(tmux.New(), stderr, boss, id, text, priority, startAt, due)
+	}
+}
+
+func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, priority string, startAt, due int64) error {
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	s, _, err := listStore(boss, true, stderr)
+	switch {
+	case err != nil && !errors.As(err, new(unreadList)) && !running(c, boss):
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
+	case err != nil:
+		return err
+	}
+	if err := s.WithJournalActor("user", "page").SetSchedule(id, text, priority, startAt, due, time.Now()); err != nil {
+		return refused(err)
+	}
+	return nil
+}
+
 // running is whether boss's session is on c's server.
 func running(c *tmux.Client, boss string) bool {
 	_, err := c.Run("has-session", "-t", tmux.SessionTarget(boss))
