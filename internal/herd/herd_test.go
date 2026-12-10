@@ -1110,6 +1110,17 @@ func TestCoordinatorArgvProofEnv(t *testing.T) {
 	}
 }
 
+func TestAgyCoordinatorArgv(t *testing.T) {
+	t.Setenv(agent.ProofEnv, "")
+	if got := agyCoordinatorArgv("--model", "gemini-4-neon-high"); !slices.Equal(got, []string{"agy", "--model", "gemini-4-neon-high", "--remote-control"}) {
+		t.Errorf("without %s: %q", agent.ProofEnv, got)
+	}
+	t.Setenv(agent.ProofEnv, "1")
+	if got := agyCoordinatorArgv("--model", "gemini-4-neon-high"); !slices.Equal(got, []string{"agy", "--model", "gemini-4-neon-high"}) {
+		t.Errorf("under %s: %q", agent.ProofEnv, got)
+	}
+}
+
 // R2, R3, S1-S3 (26.11 and 27.11 analyses): each rule is in the prompt and in the skill, in step.
 func TestPromptSessionRules(t *testing.T) {
 	boss := []string{
