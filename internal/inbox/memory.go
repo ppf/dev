@@ -206,8 +206,8 @@ func agyCompactions(transcript string) (int, error) {
 	}
 }
 
-// AgyWorkerHook injects workerStart on a non-boss agy pane's PreInvocation: once per conversationId, and again after
-// each compaction. Coordinators get theirs via AgyBossHook.
+// AgyWorkerHook injects workerStart on a non-boss agy pane's SessionStart or PreInvocation: once per conversationId,
+// and again after each compaction. Coordinators get theirs via AgyBossHook.
 func AgyWorkerHook(c *tmux.Client, pane string, input []byte) (string, error) {
 	var e struct {
 		agyBossEvent
@@ -216,7 +216,7 @@ func AgyWorkerHook(c *tmux.Client, pane string, input []byte) (string, error) {
 	if json.Unmarshal(input, &e) != nil {
 		return "", nil
 	}
-	if e.Event != "PreInvocation" || e.Conversation == "" {
+	if (e.Event != "SessionStart" && e.Event != "PreInvocation") || e.Conversation == "" {
 		return "", nil
 	}
 	if isCoord, err := isCoordinatorPane(c, pane); isCoord || err != nil {

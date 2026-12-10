@@ -65,6 +65,8 @@ type AgyKind int
 const (
 	// AgyProgress is any other event (a later model call): activity only.
 	AgyProgress AgyKind = iota
+	// AgySessionStart is a session's start (SessionStart): records idle, session/transcript, and clears stale state.
+	AgySessionStart
 	// AgyTurn is a turn's start (its first model call, PreInvocation with invocationNum 0) or end (Stop).
 	AgyTurn
 	// AgyTool is a tool call about to run, other than a question: agy may draw a permission prompt for it, which
@@ -77,9 +79,24 @@ const (
 	AgyAsk
 )
 
-// agyTerminationError is the terminationReason of a Stop ending a turn on an error: agy's enum
-// TERMINATION_REASON_ERROR, sent without its prefix as NO_TOOL_CALL is (only NO_TOOL_CALL was seen).
-const agyTerminationError = "ERROR"
+// agyFailureReasons are the Stop terminationReason values (after stripping proto enum prefixes)
+// that mean a turn stopped due to an error or execution limit rather than finishing normally.
+var agyFailureReasons = []string{
+	"ERROR",
+	"MAX_INVOCATIONS",
+	"MAX_FORCED_INVOCATIONS",
+	"MAX_TOKEN_BUDGET_EXCEEDED",
+}
+
+// AgyFailureReason strips agy's proto enum prefixes from termination and reports whether it is
+// a failure or limit stop reason (ERROR, MAX_INVOCATIONS, MAX_FORCED_INVOCATIONS, MAX_TOKEN_BUDGET_EXCEEDED).
+func AgyFailureReason(termination string) (string, bool) {
+	reason := strings.TrimPrefix(strings.TrimPrefix(termination, "EXECUTOR_TERMINATION_REASON_"), "TERMINATION_REASON_")
+	if slices.Contains(agyFailureReasons, reason) {
+		return reason, true
+	}
+	return "", false
+}
 
 // agyError is a Stop's error field as text: the string (only "" was seen), else its JSON; "" for none.
 func agyError(raw json.RawMessage) string {
@@ -102,23 +119,29 @@ type AgyEvent struct {
 	Kind     AgyKind
 	Input    []byte
 	Question Question
+	// Backgrounded is true on a non-failed Stop whose fullyIdle is explicitly false: agy still has
+	// a background task or subagent running and will resume when it finishes.
+	Backgrounded bool
 	// ReplyErr is why a Stop's input has no last reply (AgyLastReply): it is still recorded
 	ReplyErr error
 }
 
-// AgyHook reads an agy hook's input (camelCase fields, its own events): a turn starts at its first model call
-// (PreInvocation with invocationNum 0), recorded as a UserPromptSubmit with its prompt, and ends at Stop (a
-// StopFailure when its error or terminationReason says it failed); a question (PreToolUse of ask_question) is a
-// permission_prompt Notification asking it, as Claude's questions are; the conversation is the session. Malformed
-// input is an error.
+// AgyHook reads an agy hook's input (camelCase fields, its own events): SessionStart records idle with the
+// conversation's session and transcript; a turn starts at its first model call (PreInvocation with invocationNum 0),
+// recorded as a UserPromptSubmit with its prompt, and ends at Stop (a StopFailure when its error or
+// terminationReason says it failed or hit a limit; Backgrounded when fullyIdle is explicitly false); a question
+// (PreToolUse of ask_question) is a permission_prompt Notification asking it, as Claude's questions are; the
+// conversation is the session. Malformed input is an error.
 func AgyHook(input []byte) (AgyEvent, error) {
 	var e struct {
 		Event        string          `json:"hookEventName"`
+		Source       string          `json:"source"`
 		Invocation   *int            `json:"invocationNum"`
 		Prompt       string          `json:"lastUserInput"`
 		Conversation string          `json:"conversationId"`
 		Transcript   string          `json:"transcriptPath"`
 		Cwd          string          `json:"cwd"`
+		FullyIdle    *bool           `json:"fullyIdle"`
 		Err          json.RawMessage `json:"error"`
 		Termination  string          `json:"terminationReason"`
 		Tool         struct {
@@ -138,6 +161,10 @@ func AgyHook(input []byte) (AgyEvent, error) {
 	ev := AgyEvent{Kind: AgyTurn}
 	fields := map[string]string{"hook_event_name": e.Event, "prompt": e.Prompt}
 	switch {
+	case e.Event == "SessionStart":
+		ev.Kind = AgySessionStart
+		fields["hook_event_name"] = "SessionStart"
+		fields["source"] = cmp.Or(e.Source, "startup")
 	case e.Event == "PreInvocation" && e.Invocation == nil:
 		// Else no turn would ever start, and prompt --wait would stall without a word
 		return AgyEvent{}, errors.New("agent: agy PreInvocation without invocationNum")
@@ -146,9 +173,13 @@ func AgyHook(input []byte) (AgyEvent, error) {
 	case e.Event == "Stop":
 		// agy's Stop carries no reply: its transcript has it, written before the hook runs
 		fields["last_assistant_message"], ev.ReplyErr = AgyLastReply(e.Transcript)
-		if why := agyError(e.Err); why != "" || strings.TrimPrefix(e.Termination, "TERMINATION_REASON_") == agyTerminationError {
-			// A turn ended on an error, as Claude's StopFailure: its boss note says failed
-			fields["hook_event_name"], fields["error"] = "StopFailure", cmp.Or(why, agyTerminationError)
+		why := agyError(e.Err)
+		reason, failed := AgyFailureReason(e.Termination)
+		if why != "" || failed {
+			// A turn ended on an error or limit, as Claude's StopFailure: its boss note says failed
+			fields["hook_event_name"], fields["error"] = "StopFailure", cmp.Or(why, reason)
+		} else if e.FullyIdle != nil && !*e.FullyIdle {
+			ev.Backgrounded = true
 		}
 	case e.Event == "PreToolUse" && e.Tool.Name == AgyQuestionTool:
 		ev.Kind, ev.Question = AgyAsk, Question{Tool: AskUserQuestion}
@@ -371,6 +402,13 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		args = append(args, cmd...)
 	}
 	_, err := c.Run(args...)
+	if state == Clear || slices.Contains(TurnBounds, h.Event) {
+		if sock := TmuxSocketFromEnv(); sock != "" {
+			if dir, derr := QuestionDetailDir(); derr == nil {
+				_ = RemoveQuestionDetail(dir, sock, pane)
+			}
+		}
+	}
 	return err
 }
 

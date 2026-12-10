@@ -248,7 +248,7 @@ func waitingFor(person, own, boss string, closed bool, stderr io.Writer) (string
 
 func newTodoAddCmd(boss *string) *cobra.Command {
 	var it todo.Item
-	var until, person string
+	var until, person, priority, start, due string
 	var replaces int
 	cmd := &cobra.Command{
 		Use:   "add <item>",
@@ -336,6 +336,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 				}
 				it.Until = t.Unix()
 			}
+			if err := parseScheduleFlags(cmd, &it, priority, start, due, cmd.Flags().Changed("replaces"), now); err != nil {
+				return err
+			}
 			var prev *todo.Shown
 			if cmd.Flags().Changed("replaces") {
 				prev = shownItem(s, replaces, now)
@@ -390,6 +393,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 	cmd.Flags().StringVar(&person, "waiting-for", "", "the person it waits for, no session (a reviewer, a teammate)")
 	cmd.Flags().StringVar(&it.Link, "link", "", "a link for it, e.g. its PR's URL")
 	cmd.Flags().StringVar(&until, "until", "", `local time: 15:30 (today), 2026-11-16 (that day's end), "2026-11-16 10:00"; an item the user does, or an ask, stays open as overdue and its boss gets one note, any other item ticks itself`)
+	cmd.Flags().StringVar(&priority, "priority", "", "item priority: high, normal (default) or low")
+	cmd.Flags().StringVar(&start, "start", "", `defer from boss start list and stale checks until local date/time: 2026-11-16 (00:00), "2026-11-16 09:00" or 15:30 (with --replaces, "" or - clears)`)
+	cmd.Flags().StringVar(&due, "due", "", `true deadline (never auto-ticks; marks overdue past time for any owner): 15:30, 2026-11-16 (that day's end) or "2026-11-16 10:00" (with --replaces, "" or - clears)`)
 	cmd.Flags().StringVar(&it.DoneOn, "done-on", "", "tick it by itself once its --link GitHub PR is merged, approved or green (checks passed), its first lookup included, and tell the boss; only this flag does, never the item's text")
 	cmd.Flags().StringVar(&it.Ends, "ends", "", "dev ticks it by itself once its own state shows it over, and tells the boss: restart:<version> once every running coordinator (the manager, each dev boss) started fresh on that dev version or later (a /clear or resume isn't one); test:<version> once a test:<newer version> item is on this list (the tick names it)")
 	cmd.Flags().StringArrayVar(&it.Context, "context", nil, "a line of context under the item, in order (with --replaces, replaces its context)")
@@ -405,7 +411,7 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 func newTodoAskCmd(boss *string) *cobra.Command {
 	var it todo.Item
 	var replaces int
-	var decided, knew, basis, unless, basisRefRaw, handOnBoss, briefArg, briefFile string
+	var decided, knew, basis, unless, basisRefRaw, handOnBoss, briefArg, briefFile, priority, start, due string
 	cmd := &cobra.Command{
 		Use:   "ask [<question>]",
 		Short: "Put a decision on the list for the user, with the options to pick from; prints its number",
@@ -435,8 +441,8 @@ with a new question warn too.`,
 				}
 			case !replace:
 				return errors.New("no question: only --replaces keeps the ask's question")
-			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file") && !cmd.Flags().Changed("type"):
-				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --type, --quiet, --obvious, --hand-on or --brief")
+			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file") && !cmd.Flags().Changed("type") && !cmd.Flags().Changed("priority") && !cmd.Flags().Changed("start") && !cmd.Flags().Changed("due"):
+				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --type, --priority, --start, --due, --quiet, --obvious, --hand-on or --brief")
 			}
 			if it.For < 0 {
 				return fmt.Errorf("--for %d: an item's number, or 0 to unlink", it.For)
@@ -540,6 +546,9 @@ with a new question warn too.`,
 				return err
 			}
 			now := time.Now()
+			if err := parseScheduleFlags(cmd, &it, priority, start, due, replace, now); err != nil {
+				return err
+			}
 			if markDecided {
 				s, err := todoStore(*boss, true, cmd.ErrOrStderr())
 				if err != nil {
@@ -639,6 +648,9 @@ with a new question warn too.`,
 	cmd.Flags().StringVar(&unless, "unless", "", "with --decided: what would change the choice, one line (<=200 chars)")
 	cmd.Flags().StringVar(&basisRefRaw, "basis-ref", "", "with --decided: optional link to an earlier decision or answer (<project>:<seq>)")
 	cmd.Flags().StringVar(&it.Type, "type", "", "what kind of decision it is, only by the list's own boss: "+strings.Join(todo.Types, ", "))
+	cmd.Flags().StringVar(&priority, "priority", "", "item priority: high, normal (default) or low")
+	cmd.Flags().StringVar(&start, "start", "", `defer from boss start list until local date/time: 2026-11-16 (00:00), "2026-11-16 09:00" or 15:30 (with --replaces, "" or - clears)`)
+	cmd.Flags().StringVar(&due, "due", "", `true deadline (never auto-ticks; marks overdue past time): 15:30, 2026-11-16 (that day's end) or "2026-11-16 10:00" (with --replaces, "" or - clears)`)
 	cmd.Flags().StringVar(&handOnBoss, "hand-on", "", "target boss session for a non-blocking hand-on approval card (requires --brief or --brief-file)")
 	cmd.Flags().StringVar(&briefArg, "brief", "", "exact immutable brief text for --hand-on (- reads stdin)")
 	cmd.Flags().StringVar(&briefFile, "brief-file", "", "path to file holding exact immutable brief text for --hand-on")
@@ -1147,12 +1159,10 @@ refused in an agent's session.`,
 				})
 			}
 			now := time.Now()
-			// The user's tick tells the list's owner; the owner's own tells no one
-			var ticked []todo.Shown
-			if byUser {
-				if ticked, err = openItems(s, ids, now); err != nil {
-					return err
-				}
+			// Read the open items before Done ticks them: for the user's tick (tellTicked) and a boss's own tick (tellWorkDone)
+			ticked, err := openItems(s, ids, now)
+			if err != nil {
+				return err
 			}
 			if text != "" {
 				err = s.DoneText(ids[0], text, now)
@@ -1162,7 +1172,11 @@ refused in an agent's session.`,
 			if err != nil {
 				return err
 			}
-			tellTicked(tmux.New(), cmp.Or(*boss, s.Boss()), closed, ticked, cmp.Or(where, whereShell), cmd.ErrOrStderr())
+			if byUser {
+				tellTicked(tmux.New(), cmp.Or(*boss, s.Boss()), closed, ticked, cmp.Or(where, whereShell), cmd.ErrOrStderr())
+			} else {
+				tellWorkDone(tmux.New(), cmp.Or(*boss, s.Boss()), ticked, result, now, cmd.ErrOrStderr())
+			}
 			return printCount(cmd.OutOrStdout(), s, "done "+strings.Join(args, " ")+" · ", now)
 		},
 	}
@@ -1831,7 +1845,20 @@ func todoLine(it todo.Shown, now time.Time) string {
 	case it.On != "":
 		parts = append(parts, "on "+it.On)
 	}
-	if it.Overdue {
+	if it.Priority == todo.PriorityHigh || it.Priority == todo.PriorityLow {
+		parts = append(parts, "priority "+it.Priority)
+	}
+	if it.StartAt != 0 && it.StartAt > now.Unix() {
+		parts = append(parts, "start "+todo.FormatStart(it.StartAt, now.Location()))
+	}
+	if it.Due != 0 {
+		if it.Overdue && now.Unix() >= it.Due {
+			parts = append(parts, "⚠ overdue (due "+todo.FormatDue(it.Due, now.Location())+")")
+		} else {
+			parts = append(parts, "due "+todo.FormatDue(it.Due, now.Location()))
+		}
+	}
+	if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
 		parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
 	} else if it.Until != 0 {
 		parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
@@ -1881,6 +1908,51 @@ func todoLine(it todo.Shown, now time.Time) string {
 		parts = append(parts, tag)
 	}
 	return strings.Join(parts, "\t")
+}
+
+// parseScheduleFlags parses --priority, --start and --due onto it.
+func parseScheduleFlags(cmd *cobra.Command, it *todo.Item, priority, start, due string, replace bool, now time.Time) error {
+	if cmd.Flags().Changed("priority") {
+		p, err := todo.ParsePriority(priority)
+		if err != nil {
+			return err
+		}
+		it.Priority = p
+	}
+	if cmd.Flags().Changed("start") {
+		s := strings.TrimSpace(start)
+		if s == "" || s == "-" {
+			if !replace {
+				return errors.New("--start - or empty clears the start date: only with --replaces")
+			}
+			it.StartAt = todo.ClearDate
+		} else {
+			t, err := todo.ParseStart(s, now)
+			if err != nil {
+				return err
+			}
+			it.StartAt = t.Unix()
+		}
+	}
+	if cmd.Flags().Changed("due") {
+		d := strings.TrimSpace(due)
+		if d == "" || d == "-" {
+			if !replace {
+				return errors.New("--due - or empty clears the due date: only with --replaces")
+			}
+			it.Due = todo.ClearDate
+		} else {
+			t, err := todo.ParseDue(d, now)
+			if err != nil {
+				return err
+			}
+			it.Due = t.Unix()
+		}
+	}
+	if it.StartAt > 0 && it.Due > 0 && it.StartAt > it.Due {
+		return fmt.Errorf("--start %s is after --due %s", todo.FormatStart(it.StartAt, now.Location()), todo.FormatDue(it.Due, now.Location()))
+	}
+	return nil
 }
 
 // decidedLine is an ask decided for the user as text: "decided for you: manager, Merge over Wait · Hold at 14:32".

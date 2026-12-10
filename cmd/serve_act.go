@@ -179,6 +179,31 @@ func pageOverruleWith(c *tmux.Client, stderr io.Writer, boss string, id int, tex
 	return refused(err)
 }
 
+// pageSchedule updates priority, start_at and due on an open item from the web page.
+func pageSchedule(stderr io.Writer) func(boss string, id int, text, priority string, startAt, due int64) error {
+	return func(boss string, id int, text, priority string, startAt, due int64) error {
+		return pageScheduleWith(tmux.New(), stderr, boss, id, text, priority, startAt, due)
+	}
+}
+
+func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, priority string, startAt, due int64) error {
+	if err := clearTold(c, boss); err != nil {
+		return err
+	}
+	s, _, err := listStore(boss, true, stderr)
+	switch {
+	case err != nil && !errors.As(err, new(unreadList)) && !running(c, boss):
+		log.Printf("dev serve: %v", err)
+		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
+	case err != nil:
+		return err
+	}
+	if err := s.WithJournalActor("user", "page").SetSchedule(id, text, priority, startAt, due, time.Now()); err != nil {
+		return refused(err)
+	}
+	return nil
+}
+
 // running is whether boss's session is on c's server.
 func running(c *tmux.Client, boss string) bool {
 	_, err := c.Run("has-session", "-t", tmux.SessionTarget(boss))
@@ -313,18 +338,22 @@ func pageManagerSendWith(
 		} else {
 			deliveredText = text + "\n\n" + joinedPaths
 		}
-	} else if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
+	}
+	recordedDelivered := deliveredText
+	if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
 		// On agy, terminal and web inputs share the exact same USER_INPUT transcript shape. Embed a per-delivery
-		// cryptographic correlation nonce so only this specific delivered turn can claim SourcePage.
+		// cryptographic correlation nonce (also for non-empty text + image(s), never image-only or slash commands)
+		// so only this specific delivered turn can claim SourcePage. DeliveredSHA256 hashes recordedDelivered before
+		// appending the marker so stripped-marker transcript matching works for both kept-path and media forms.
 		nonce, nerr := inbox.NewPageNonce()
 		if nerr != nil {
 			return serve.ManagerSendResult{}, nerr
 		}
 		pageDev.PageNonce = nonce
-		deliveredText = inbox.AppendAgyPageMarker(text, nonce)
+		deliveredText = inbox.AppendAgyPageMarker(deliveredText, nonce)
 	}
 
-	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, deliveredText, imageHashes, todo.ViaPage, pageDev, clk.Now())
+	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, recordedDelivered, imageHashes, todo.ViaPage, pageDev, clk.Now())
 	if err != nil {
 		if errors.Is(err, inbox.ErrUserSendConflict) {
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}

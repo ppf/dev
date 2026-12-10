@@ -1146,9 +1146,9 @@ func TestAddCapsQuietFirst(t *testing.T) {
 	}
 }
 
-// ParseCollect sets the window from DEV_INBOX_COLLECT, refusing a bad value with its name.
+// ParseCollect sets the windows from DEV_INBOX_COLLECT and DEV_MANAGER_COLLECT, refusing a bad value with its name.
 func TestParseCollect(t *testing.T) {
-	defer func(d time.Duration) { collectWindow = d }(collectWindow)
+	defer func(d, m time.Duration) { collectWindow, managerCollectWindow = d, m }(collectWindow, managerCollectWindow)
 	t.Setenv("DEV_INBOX_COLLECT", "60")
 	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT=\"60\"") || collectWindow != time.Minute {
 		t.Errorf("bad value: %v, window %s", err, collectWindow)
@@ -1156,6 +1156,14 @@ func TestParseCollect(t *testing.T) {
 	t.Setenv("DEV_INBOX_COLLECT", "3s")
 	if err := ParseCollect(); err != nil || collectWindow != 3*time.Second {
 		t.Errorf("3s: %v, window %s", err, collectWindow)
+	}
+	t.Setenv("DEV_MANAGER_COLLECT", "10")
+	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_MANAGER_COLLECT=\"10\"") || managerCollectWindow != 10*time.Minute {
+		t.Errorf("bad manager value: %v, window %s", err, managerCollectWindow)
+	}
+	t.Setenv("DEV_MANAGER_COLLECT", "45s")
+	if err := ParseCollect(); err != nil || managerCollectWindow != 45*time.Second || collectWindow != 3*time.Second {
+		t.Errorf("45s: %v, mgr %s, boss %s", err, managerCollectWindow, collectWindow)
 	}
 }
 

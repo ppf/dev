@@ -533,8 +533,8 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
-// Place queues n in b's inbox and delivers it. An answer, a message, a channel or a triage note is kept for b's next
-// session too, until this one got it (Boss.keep).
+// Place queues n in b's inbox and delivers it. An answer, a message, a channel, a triage or a work-done note is kept
+// for b's next session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	return b.PlaceIf(c, clk, n, nil)
 }
@@ -543,7 +543,7 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 // When check returns false without error, nothing is queued and ErrSuperseded is returned.
 func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (bool, error)) (Fate, error) {
 	now := clk.Now()
-	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage
+	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone
 	if keep {
 		n.Key = pendingKey(n.Key)
 	}
@@ -876,6 +876,21 @@ func UserReopened(boss string, id int, text string, newID int, closed, dropped b
 }
 
 func tickedKey(boss, text string) string { return "ticked " + boss + "\x00" + text }
+
+// WorkDoneNote is the note telling the manager that boss ticked item id (title) as done, with optional result.
+func WorkDoneNote(boss string, id int, title, result, deliveryID string) Note {
+	text := fmt.Sprintf("#%d %s", id, clean(title))
+	if r := clean(result); r != "" {
+		text += " — " + r
+	}
+	return Note{
+		Worker:     boss,
+		Kind:       WorkDone,
+		Key:        deliveryID,
+		DeliveryID: deliveryID,
+		Text:       text,
+	}
+}
 
 // ofClosed names boss in a note the Manager gets for its closed list.
 func ofClosed(boss string, closed bool) string {

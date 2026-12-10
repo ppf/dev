@@ -198,8 +198,14 @@ func TestAgentClear(t *testing.T) {
 	}
 	orphan, _ := boss("boss-orphan")
 	s.T("set-option", "-u", "-t", "=boss-orphan:", "@dev_started_by")
+	s.T("set-option", "-t", "=boss-orphan:", "@dev_boss_inbox", "off")
+	if _, e, st := dev(manager, "agent", "clear", "boss-orphan"); st == "0" || !strings.Contains(e, "@dev_boss_inbox=off") || opt(orphan, "@agent_session") != "s0" {
+		t.Errorf("❌ opted-out boss, from the manager: exit %s, %s", st, e)
+	}
+	s.T("set-option", "-u", "-t", "=boss-orphan:", "@dev_boss_inbox")
+	s.T("set-option", "-t", "=boss-orphan:", "@dev_started_by", "boss-app")
 	if _, e, st := dev(manager, "agent", "clear", "boss-orphan"); st == "0" || !strings.Contains(e, "cleared only by the manager") || opt(orphan, "@agent_session") != "s0" {
-		t.Errorf("❌ a boss nobody started, from the manager: exit %s, %s", st, e)
+		t.Errorf("❌ boss started by another boss, from the manager: exit %s, %s", st, e)
 	}
 
 	// handoff is a passing handoff of the boss whose files are in dir

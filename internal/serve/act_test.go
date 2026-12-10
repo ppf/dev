@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/openbot"
 
@@ -51,6 +52,11 @@ func actHandler(calls *[]call, err error) http.Handler {
 			*calls = append(*calls, call{boss, id, text, "overrule " + option})
 			return err
 		},
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
+			*calls = append(*calls, call{boss, id, text, "schedule " + priority})
+			return err
+		},
+		Now:   func() time.Time { return time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC) },
 		Guard: noGuard,
 		Pair:  http.NotFoundHandler(),
 	})
@@ -174,5 +180,45 @@ func TestActErrors(t *testing.T) {
 	w = post(actHandler(&calls, errors.New("boom")), "/v1/done", `{"boss":"b","id":1,"text":"T"}`, true)
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "boom") || !strings.Contains(logged.String(), "boom") {
 		t.Errorf("error = %d %s, log %q", w.Code, w.Body, logged)
+	}
+}
+
+func TestScheduleEndpoint(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	var gotBoss, gotText, gotPrio string
+	var gotID int
+	var gotStart, gotDue int64
+	h := Handler(Config{
+		Now:   func() time.Time { return now },
+		Guard: noGuard,
+		Pair:  http.NotFoundHandler(),
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
+			gotBoss, gotID, gotText, gotPrio, gotStart, gotDue = boss, id, text, priority, startAt, due
+			return nil
+		},
+	})
+	if w := post(h, "/v1/schedule", `{"boss":"boss-dev","id":7,"text":"Ship","priority":"high","start":"2026-12-15","due":"2026-12-20"}`, true); w.Code != http.StatusOK {
+		t.Fatalf("schedule set = %d %s", w.Code, w.Body)
+	}
+	wantStart := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC).Unix()
+	wantDue := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC).Unix()
+	if gotBoss != "boss-dev" || gotID != 7 || gotText != "Ship" || gotPrio != "high" || gotStart != wantStart || gotDue != wantDue {
+		t.Errorf("got (%q,%d,%q,%q,%d,%d), want (boss-dev,7,Ship,high,%d,%d)", gotBoss, gotID, gotText, gotPrio, gotStart, gotDue, wantStart, wantDue)
+	}
+	if w := post(h, "/v1/schedule", `{"boss":"boss-dev","id":7,"text":"Ship","start":"","due":""}`, true); w.Code != http.StatusOK {
+		t.Fatalf("schedule clear = %d %s", w.Code, w.Body)
+	}
+	if gotStart != todo.ClearDate || gotDue != todo.ClearDate {
+		t.Errorf("clear dates got (%d, %d), want (%d, %d)", gotStart, gotDue, todo.ClearDate, todo.ClearDate)
+	}
+	for _, bad := range []string{
+		`{"boss":"boss-dev","id":7,"text":"Ship"}`,
+		`{"boss":"boss-dev","id":7,"text":"Ship","priority":"urgent"}`,
+		`{"boss":"boss-dev","id":7,"text":"Ship","start":"not-a-date"}`,
+		`{"boss":"local_1","id":7,"text":"Ship","priority":"high"}`,
+	} {
+		if w := post(h, "/v1/schedule", bad, true); w.Code != http.StatusBadRequest {
+			t.Errorf("bad %s = %d, want 400", bad, w.Code)
+		}
 	}
 }

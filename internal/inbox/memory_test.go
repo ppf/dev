@@ -379,3 +379,27 @@ func TestWorkerRulesUnread(t *testing.T) {
 		t.Errorf("AgyWorkerHook = %q, %v, recorded %q; want an error, nothing recorded", out, err, started)
 	}
 }
+
+func TestAgyWorkerSessionStartNoDuplicate(t *testing.T) {
+	_, _, _, sock := setupMemoryHookEnv(t, true, false)
+	t.Setenv(agent.MarkerEnv, agent.Agy)
+	started := ""
+	c := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Agy, nil, &started, nil), "boss-app\t\n", nil)
+
+	out, err := AgyWorkerHook(c, "%2", []byte(`{"hookEventName":"SessionStart","conversationId":"c-ss"}`))
+	if err != nil {
+		t.Fatalf("SessionStart err: %v", err)
+	}
+	if !strings.Contains(out, "Standing rules") || !strings.Contains(out, "shared architecture note") {
+		t.Fatalf("SessionStart output = %q; want standing rules and shared memory", out)
+	}
+	if started != "c-ss 0" {
+		t.Fatalf("OptAgyMemInit = %q, want c-ss 0", started)
+	}
+
+	// First PreInvocation for the same conversation does not duplicate injection.
+	out, err = AgyWorkerHook(c, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c-ss"}`))
+	if err != nil || out != "" {
+		t.Fatalf("PreInvocation #0 after SessionStart = %q, %v; want empty", out, err)
+	}
+}

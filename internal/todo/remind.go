@@ -28,11 +28,15 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 		return withTicked(ticked, "[dev todo] Your open to do list:"+items+tickLine+whoLine+detailsLine(items)), shown
 	}
 	// New or changed (seenAs); one kept as "" was open past the start list's "+N more": not shown yet
-	changed, unshown, recheck := 0, 0, 0
+	changed, unshown, recheck, deferred := 0, 0, 0, 0
 	open, listed := map[int]bool{}, map[int]bool{}
 	for _, it := range l.Items {
 		listed[it.ID] = true
 		if it.Done {
+			continue
+		}
+		if it.Scheduled(now) {
+			deferred++
 			continue
 		}
 		open[it.ID] = true
@@ -60,6 +64,13 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 		}
 	}
 	if len(open) == 0 {
+		if deferred > 0 {
+			head := fmt.Sprintf("[dev todo] Your open to do list: 0 active, %d scheduled for later", deferred)
+			if len(left) > 0 {
+				head += ", " + strings.Join(left, ", ") + " left it"
+			}
+			return withTicked(ticked, head+" (dev todo lists them)."+tickLine), shown
+		}
 		if len(left) == 0 {
 			return tickedText(ticked), shown
 		}
@@ -75,6 +86,9 @@ func (l List) reminder(ticked []Ticked, seen map[int]string, now time.Time) (str
 	}
 	if recheck > 0 {
 		head += fmt.Sprintf(", %d to re-check as before", recheck)
+	}
+	if deferred > 0 {
+		head += fmt.Sprintf(", %d scheduled for later", deferred)
 	}
 	if len(left) > 0 {
 		head += ", " + strings.Join(left, ", ") + " left it"
@@ -152,7 +166,7 @@ func (s Store) StartRemind(l List, kept bool, age string, ticked []Ticked, conve
 		// One past startShown is kept as "": the next Remind lists it as not in the start list, not as changed
 		_, shown := l.linesSince(startShown, nil, now, false)
 		for _, it := range l.Items {
-			if _, ok := shown[it.ID]; !ok && !it.Done {
+			if _, ok := shown[it.ID]; !ok && !it.Done && !it.Scheduled(now) {
 				shown[it.ID] = ""
 			}
 		}

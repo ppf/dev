@@ -344,6 +344,10 @@ type botListItem struct {
 	Created  int64         `json:"created"`
 	Added    int64         `json:"added"`
 	Until    int64         `json:"until,omitempty"`
+	Priority string        `json:"priority,omitempty"`
+	StartAt  int64         `json:"start_at,omitempty"`
+	Due      int64         `json:"due,omitempty"`
+	Overdue  bool          `json:"overdue,omitempty"`
 	Origin   *todo.Origin  `json:"origin,omitempty"`
 	Closable bool          `json:"closable"`
 	WhyNot   string        `json:"why_not,omitempty"`
@@ -427,7 +431,7 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client) error {
 				continue
 			}
 			item := botListItem{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Details: it.Details,
-				Created: cmp.Or(it.Created, it.Added), Added: it.Added, Until: it.Until, Origin: it.Origin, Closable: true}
+				Created: cmp.Or(it.Created, it.Added), Added: it.Added, Until: it.Until, Priority: it.Priority, StartAt: it.StartAt, Due: it.Due, Overdue: it.Overdue, Origin: it.Origin, Closable: true}
 			if off[row.Project] {
 				item.Closable, item.WhyNot = false, fmt.Sprintf("bot_todo_done is off for project %q", row.Project)
 			} else if err := live.block(bl.Kind, bl.Name, it); err != nil {

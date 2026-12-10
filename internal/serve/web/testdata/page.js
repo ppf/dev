@@ -639,10 +639,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('Overrule sends the option as stored: ' + JSON.stringify(posts), posts.length === 1 && posts[0][0] === '/v1/overrule'
     && posts[0][1] === JSON.stringify({ boss: 'boss-a', id: 34, text: 'Re-run CI on #301?', option: 'Look first | a worker reads the log' }));
   const card34 = run("doneRow(findDone('boss-a', 34, " + at + '))');
-  check('Done card: "decided for you: manager" on a line of its own', /has-dec/.test(card34.className) && cls(/^tag wait dec$/)([card34]).map(textOf).join() === 'decided for you: manager');
+  check('Done card: "decided for you: manager" on a line of its own', /has-dec/.test(card34.className) && cls(/^tag dec$/)([card34]).map(textOf).join() === 'decided for you: manager');
   const devTicked = { id: 213, text: 'Check v0.83.0 on the iPad', assignee: { kind: 'you' }, done_at: at, done_by: 'dev', result: 'closed by dev: v0.93.0 replaced v0.83.0 (#310)' };
   const card213 = run("doneRow({ list: { boss: 'boss-a', items: [] }, it: " + JSON.stringify(devTicked) + ' })');
-  check('Done card: dev\'s rule on the line of "decided for you"', /has-dec/.test(card213.className) && cls(/^tag wait dec$/)([card213]).map(textOf).join() === 'closed by dev: v0.93.0 replaced v0.83.0 (#310)');
+  check('Done card: dev\'s rule on the line of "decided for you"', /has-dec/.test(card213.className) && cls(/^tag dec$/)([card213]).map(textOf).join() === 'closed by dev: v0.93.0 replaced v0.83.0 (#310)');
   // A bot's close: its badge (text, never markup) and reason on the row; on the sheet who and why, and Reopen though the
   // card was a worker's, a desktop app list's too; none once the server says it no longer reopens
   const evil = '<img src=x onerror=alert(1)>' + 'x'.repeat(12);
@@ -651,7 +651,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const card214 = run("doneRow({ list: { boss: 'boss-a', items: [] }, it: " + JSON.stringify(botClosed) + ' })');
   const badge214 = cls(/^tag origin$/)([card214]);
   check('Done card: a bot\'s close badged as text, its reason on a line of its own', /has-dec/.test(card214.className) && badge214.length === 1
-    && badge214[0].children.length === 1 && badge214[0].children[0] === 'closed by bot · ' + evil && cls(/^tag wait dec$/)([card214]).map(textOf).join() === 'stale: merged in #438'
+    && badge214[0].children.length === 1 && badge214[0].children[0] === 'closed by bot · ' + evil && cls(/^tag dec$/)([card214]).map(textOf).join() === 'stale: merged in #438'
     && card214.attrs['aria-label'].includes('closed by bot · ' + evil));
   for (const boss of ['boss-a', 'local_1']) {
     s = await sheetOf([{ boss, items: [], finished: [botClosed] }], "item('" + boss + "', 214, " + at + ')');

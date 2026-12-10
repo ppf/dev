@@ -40,6 +40,58 @@ func tellTicked(c *tmux.Client, name string, closed bool, items []todo.Shown, wh
 	}
 }
 
+// tellWorkDone tells the manager (via durable inbox.DeliverOnce: running inbox or pending queue when closed) that boss
+// name ticked completed items on its list. Skips the manager's own list, desktop lists, quiet items, and auto-adopted
+// bosses (no @dev_started_by) opted out via @dev_boss_inbox=off.
+func tellWorkDone(c *tmux.Client, name string, items []todo.Shown, result string, now time.Time, warn io.Writer) {
+	if name == "" || name == inbox.Manager || strings.HasPrefix(name, "local_") || len(items) == 0 {
+		return
+	}
+	if v, err := tmux.Display[struct {
+		StartedBy string `tmux:"@dev_started_by"`
+		InboxOff  string `tmux:"@dev_boss_inbox"`
+	}](c, tmux.SessionTarget(name)); err == nil && v.StartedBy == "" && v.InboxOff == "off" {
+		return
+	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		if tmux.IsNoServer(err) {
+			return
+		}
+		fmt.Fprintf(warn, "⚠ dev todo: work done not sent to %s: %v\n", inbox.Manager, err)
+		return
+	}
+	for _, it := range items {
+		if it.Quiet {
+			continue
+		}
+		deliveryID := fmt.Sprintf("workdone:%s:%d:%d", name, it.ID, now.UnixNano())
+		note := inbox.WorkDoneNote(name, it.ID, it.Text, result, deliveryID)
+		to, err := inbox.Recipient(c, inbox.Manager)
+		switch {
+		case err == nil:
+			f, _, derr := inbox.DeliverOnce(socket, inbox.Manager, to.Box.Session(), deliveryID, func() (inbox.Fate, error) {
+				return to.Place(c, control.RealClock, note)
+			})
+			if !f.Queued {
+				fmt.Fprintf(warn, "⚠ dev todo: #%d done, not sent to %s: %v\n", it.ID, inbox.Manager, derr)
+			}
+		case errors.Is(err, inbox.ErrInboxOff):
+			return
+		case errors.Is(err, inbox.ErrNoRecipient) || tmux.IsNoServer(err):
+			f, _, derr := inbox.DeliverOnce(socket, inbox.Manager, "", deliveryID, func() (inbox.Fate, error) {
+				aerr := inbox.AddPendingNote(socket, inbox.Manager, note)
+				return inbox.Fate{Queued: aerr == nil}, aerr
+			})
+			if !f.Queued {
+				fmt.Fprintf(warn, "⚠ dev todo: #%d done, not queued for %s: %v\n", it.ID, inbox.Manager, derr)
+			}
+		default:
+			fmt.Fprintf(warn, "⚠ dev todo: #%d done, not sent to %s: %v\n", it.ID, inbox.Manager, err)
+		}
+	}
+}
+
 // tellReopened tells the owner of boss name's list that the user reopened its item id as it, unless it is quiet.
 func tellReopened(c *tmux.Client, name string, closed bool, id int, it todo.Item, warn io.Writer) {
 	if it.Quiet {
