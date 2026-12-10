@@ -41,3 +41,23 @@ func TestStreamVersionWithHandoffsStoppableAndRating(t *testing.T) {
 		t.Errorf("StreamVersionWithHandoffs did not change when Rating was added (%q)", vDone)
 	}
 }
+
+func TestStreamVersionWithDecisions(t *testing.T) {
+	base := "base-v1"
+	if got := StreamVersionWithDecisions(base, nil); got != base {
+		t.Fatalf("empty stamps = %q, want %q", got, base)
+	}
+	v1 := StreamVersionWithDecisions(base, []DecisionJournalStamp{{Project: "dev", Size: 100, ModTimeNano: 1000, BossRunning: true}})
+	vSize := StreamVersionWithDecisions(base, []DecisionJournalStamp{{Project: "dev", Size: 220, ModTimeNano: 1000, BossRunning: true}})
+	vMtime := StreamVersionWithDecisions(base, []DecisionJournalStamp{{Project: "dev", Size: 100, ModTimeNano: 2000, BossRunning: true}})
+	vBoss := StreamVersionWithDecisions(base, []DecisionJournalStamp{{Project: "dev", Size: 100, ModTimeNano: 1000, BossRunning: false}})
+	if v1 == vSize {
+		t.Errorf("StreamVersionWithDecisions did not change when journal size changed (%q)", v1)
+	}
+	if v1 == vMtime {
+		t.Errorf("StreamVersionWithDecisions did not change when journal mtime changed (%q)", v1)
+	}
+	if v1 == vBoss {
+		t.Errorf("StreamVersionWithDecisions did not change when BossRunning flipped (%q)", v1)
+	}
+}

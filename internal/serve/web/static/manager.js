@@ -39,11 +39,20 @@ const ui = {
   pendingStop: new Set(),
   pendingRate: new Set(),
   pendingRateVerdict: {},
+  pendingOverrule: new Set(),
   expandedDecisions: new Set(),
   disagreeOpen: new Set(),
   disagreeDrafts: {},
+  disagreePickDrafts: {},
+  overruleOpen: new Set(),
+  overruleDrafts: {},
   decisionsFilter: 'unrated', // 'unrated' | 'all'
   decisionsError: '',
+  decisions: [],
+  decisionsTotal: 0,
+  decisionsHasMore: false,
+  decisionsLimit: 100,
+  decisionsSeq: 0,
   handoffsLimit: 100,
   loadingMoreHandoffs: false,
   stateSeq: 0,
@@ -866,11 +875,18 @@ function setDecisionsFilter(next) {
   renderDecisionsInbox();
 }
 
-// collectDecisionInboxItems normalizes items for the unified left-side Decisions inbox.
-// Etap 1 projects no-card handoffs here; Etap 2 appends R2 decision history items into the same list.
+function parseDecisionUnix(at) {
+  if (!at) return 0;
+  if (typeof at === 'number') return at > 1e12 ? Math.floor(at / 1000) : Math.floor(at);
+  const ms = Date.parse(String(at));
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+
+// collectDecisionInboxItems normalizes items for the unified left-side Decisions inbox,
+// combining no-card handoffs (Etap 1) and R2 decision history records (Etap 2), newest first.
 function collectDecisionInboxItems() {
   const recent = ui.managerState?.recent_handoffs || [];
-  return recent.map((h, idx) => {
+  const handoffItems = recent.map((h, idx) => {
     const id = String(h?.id || '').trim();
     const cs = String(h?.cancel_state || '');
     const falseStart = !!h?.false_start;
@@ -879,6 +895,7 @@ function collectDecisionInboxItems() {
       kind: 'handoff',
       key: id ? `handoff:${id}` : `handoff:legacy:${h?.at || 0}:${idx}`,
       id,
+      seq: 0,
       handoffKind: String(h?.kind || '').trim(),
       target: h?.boss || '',
       title: h?.line || '',
@@ -895,6 +912,58 @@ function collectDecisionInboxItems() {
       raw: h,
     };
   });
+
+  const decisionItems = (ui.decisions || []).map(d => {
+    const project = String(d?.project || '').trim();
+    const seq = Number(d?.seq) || 0;
+    const key = `decision:${project}:${seq}`;
+    const rating = d?.rating ? {
+      ...d.rating,
+      at: parseDecisionUnix(d.rating.at),
+    } : null;
+    const overrule = d?.overrule ? {
+      ...d.overrule,
+      at: parseDecisionUnix(d.overrule.at),
+    } : null;
+    return {
+      kind: 'decision',
+      key,
+      project,
+      seq,
+      item: Number(d?.item) || 0,
+      recordKind: String(d?.kind || 'decision'),
+      question: String(d?.question || ''),
+      options: Array.isArray(d?.options) ? d.options : [],
+      pick: String(d?.pick || ''),
+      who: String(d?.who || ''),
+      via: String(d?.via || ''),
+      agent: String(d?.agent || ''),
+      model: String(d?.model || ''),
+      decisionType: String(d?.type || ''),
+      knew: String(d?.knew || ''),
+      why: String(d?.why || d?.reason || ''),
+      basis: String(d?.basis || ''),
+      unless: String(d?.unless || ''),
+      basisRef: d?.basis_ref || null,
+      rule: d?.rule || null,
+      overrule,
+      overrulable: !!d?.overrulable,
+      notOverrulable: String(d?.not_overrulable_reason || ''),
+      rating,
+      at: parseDecisionUnix(d?.at),
+      raw: d,
+    };
+  });
+
+  if (decisionItems.length === 0) return handoffItems;
+  if (handoffItems.length === 0) return decisionItems;
+  const combined = [...handoffItems, ...decisionItems];
+  combined.sort((a, b) => {
+    if ((b.at || 0) !== (a.at || 0)) return (b.at || 0) - (a.at || 0);
+    if ((b.seq || 0) !== (a.seq || 0)) return (b.seq || 0) - (a.seq || 0);
+    return String(a.key).localeCompare(String(b.key));
+  });
+  return combined;
 }
 
 function formatHandoffDelivery(delivery) {
@@ -903,6 +972,16 @@ function formatHandoffDelivery(delivery) {
     case 'prompt_queued': return 'prompt_queued (w kolejce)';
     case 'message': return 'message (skrzynka)';
     default: return delivery || '';
+  }
+}
+
+function formatNotOverrulable(reason) {
+  switch (reason) {
+    case 'already overruled': return 'już zmieniono';
+    case 'older than 24 hours': return 'starsza niż 24 godz.';
+    case 'boss closed': return 'boss zamknięty';
+    case "user's own answer": return 'Twoja odpowiedź';
+    default: return reason || '';
   }
 }
 
@@ -918,12 +997,27 @@ function toggleDisagreeForm(id) {
   if (ui.disagreeOpen.has(id)) {
     ui.disagreeOpen.delete(id);
   } else {
+    ui.overruleOpen.delete(id);
     ui.disagreeOpen.add(id);
   }
   renderDecisionsInbox();
 }
 
+function toggleOverruleForm(key) {
+  if (!key) return;
+  if (ui.overruleOpen.has(key)) {
+    ui.overruleOpen.delete(key);
+  } else {
+    ui.disagreeOpen.delete(key);
+    ui.overruleOpen.add(key);
+  }
+  renderDecisionsInbox();
+}
+
 function isDefaultDecisionItem(item) {
+  if (item.kind === 'decision') {
+    return item.recordKind !== 'answer' && !item.rating && !item.overrule;
+  }
   if (item.falseStart) return (item.cancelState === 'requested' || (item.cancelState === 'unverified' && item.stoppable)) && !!item.id;
   return !!item.id && !item.rating;
 }
@@ -1126,6 +1220,337 @@ function renderDecisionHandoffRow(item) {
   );
 }
 
+function renderDecisionRecordDetails(item) {
+  const fields = [];
+  const hasAnyReason = !!(item.knew || item.why || item.basis || item.unless || item.basisRef);
+  if (item.knew) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Co było wiadomo (knew)'),
+      el('div', { class: 'decision-detail-val' }, item.knew)
+    ));
+  }
+  if (item.why) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Dlaczego ta opcja (why)'),
+      el('div', { class: 'decision-detail-val' }, item.why)
+    ));
+  }
+  if (item.basis || item.basisRef) {
+    const refText = item.basisRef ? `${item.basisRef.project}:${item.basisRef.seq}` : '';
+    const basisText = [item.basis, refText ? `(ref: ${refText})` : ''].filter(Boolean).join(' ');
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Na jakiej podstawie (basis)'),
+      el('div', { class: 'decision-detail-val' }, basisText)
+    ));
+  }
+  if (item.unless) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Kiedy inaczej (unless)'),
+      el('div', { class: 'decision-detail-val' }, item.unless)
+    ));
+  }
+  if (!hasAnyReason) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Uzasadnienie'),
+      el('div', { class: 'decision-brief-empty' }, 'Brak zapisanych pól uzasadnienia (starszy wpis).')
+    ));
+  }
+  if (item.options.length > 0) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Opcje'),
+      el('ul', { class: 'decision-options-list' },
+        item.options.map(opt => {
+          const isPicked = opt.label === item.pick;
+          const isOverruledTo = item.overrule && opt.label === item.overrule.pick;
+          return el('li', { class: 'decision-option-item' + (isOverruledTo ? ' is-overruled' : isPicked ? ' is-picked' : '') },
+            el('span', { class: 'decision-option-label' }, opt.label),
+            opt.recommended && el('span', { class: 'tag ok' }, 'zalecana'),
+            isPicked && el('span', { class: 'tag act' }, 'wybrano'),
+            isOverruledTo && el('span', { class: 'tag hot' }, 'zmieniono na'),
+            opt.detail && el('span', { class: 'decision-option-detail' }, ` — ${opt.detail}`)
+          );
+        })
+      )
+    ));
+  }
+  if (item.overrule) {
+    const ovText = item.overrule.reason
+      ? `${item.overrule.pick} — ${item.overrule.reason}`
+      : item.overrule.pick;
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Zmiana decyzji (Overrule)'),
+      el('div', { class: 'decision-detail-val' }, ovText)
+    ));
+  }
+  if (!item.overrulable && item.notOverrulable && item.recordKind !== 'answer') {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Status zmiany'),
+      el('div', { class: 'decision-brief-empty' }, `Nie można zmienić: ${formatNotOverrulable(item.notOverrulable)}`)
+    ));
+  }
+  if (item.rating && (item.rating.why_not || item.rating.pick)) {
+    const parts = [];
+    if (item.rating.pick) parts.push(`Wybrałbym: ${item.rating.pick}`);
+    if (item.rating.why_not) parts.push(item.rating.why_not);
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, item.rating.derived ? 'Ocena (z Overrule)' : 'Powód oceny „Nie zgadzam się”'),
+      el('div', { class: 'decision-detail-val' }, parts.join(' — '))
+    ));
+  }
+  const facts = [];
+  if (item.who) {
+    const whoDetail = item.agent ? `${item.who} (${item.model ? `${item.agent}/${item.model}` : item.agent})` : item.who;
+    facts.push(`Kto: ${whoDetail}`);
+  }
+  if (item.item > 0) facts.push(`Pozycja: #${item.item}`);
+  if (item.decisionType) facts.push(`Typ: ${item.decisionType}`);
+  if (item.rule?.id) facts.push(`Reguła: #${item.rule.id}`);
+  if (item.rating?.via) facts.push(`Ocena via: ${item.rating.via}`);
+  if (item.at) facts.push(`Czas: ${formatDateTime(item.at)}`);
+  if (facts.length > 0) {
+    fields.push(el('div', { class: 'decision-detail-facts' }, facts.join(' · ')));
+  }
+  return el('div', { class: 'decision-details decision-details-scroll', 'data-decision-scroll': 'details' }, fields);
+}
+
+function renderDecisionRecordRow(item) {
+  const rateBusy = ui.pendingRate.has(item.key);
+  const overruleBusy = ui.pendingOverrule.has(item.key);
+  const busy = rateBusy || overruleBusy;
+  const verdict = item.rating?.verdict || '';
+  const expanded = ui.expandedDecisions.has(item.key);
+  const altOptions = item.options.filter(o => o?.label && o.label !== item.pick);
+  const canRate = item.recordKind !== 'answer';
+  const canOverrule = canRate && item.overrulable && item.item > 0 && altOptions.length > 0;
+  const showDisagreeForm = canRate && !item.overrule && ui.disagreeOpen.has(item.key);
+  const showOverruleForm = canOverrule && ui.overruleOpen.has(item.key);
+
+  let statusTag = null;
+  if (item.overrule) {
+    statusTag = el('span', { class: 'tag hot' }, 'Zmieniono');
+  } else if (verdict === 'agree') {
+    statusTag = el('span', { class: 'tag ok' }, 'Zgadzam się');
+  } else if (verdict === 'disagree') {
+    statusTag = el('span', { class: 'tag hot' }, 'Nie zgadzam się');
+  } else if (item.recordKind === 'answer') {
+    statusTag = el('span', { class: 'tag' }, 'Twoja odpowiedź');
+  } else {
+    statusTag = el('span', { class: 'tag act' }, 'Do oceny');
+  }
+
+  const metaParts = [item.who || '', formatTime(item.at)];
+  if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
+  const meta = metaParts.filter(Boolean).join(' · ');
+
+  const actions = [];
+  actions.push(el('button', {
+    type: 'button',
+    class: 'btn small subtle',
+    'data-decision-action': 'details',
+    'aria-expanded': String(expanded),
+    onclick: () => toggleDecisionDetails(item.key),
+  }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
+
+  if (canRate && !item.overrule && verdict !== 'agree') {
+    actions.push(el('button', {
+      type: 'button',
+      class: 'btn small good',
+      'data-decision-action': 'rate-agree',
+      disabled: busy,
+      onclick: () => rateDecision(item.project, item.seq, 'agree'),
+    }, rateBusy && ui.pendingRateVerdict[item.key] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
+  }
+  if (canRate && !item.overrule && (verdict !== 'disagree' || !item.rating?.why_not)) {
+    actions.push(el('button', {
+      type: 'button',
+      class: 'btn small warn',
+      'data-decision-action': 'rate-disagree',
+      'aria-expanded': String(showDisagreeForm),
+      disabled: busy,
+      onclick: () => toggleDisagreeForm(item.key),
+    }, verdict === 'disagree' ? 'Dodaj „Dlaczego nie”' : 'Nie zgadzam się'));
+  }
+  if (canOverrule) {
+    actions.push(el('button', {
+      type: 'button',
+      class: 'btn small danger',
+      'data-decision-action': 'overrule',
+      'aria-expanded': String(showOverruleForm),
+      disabled: busy,
+      onclick: () => toggleOverruleForm(item.key),
+    }, overruleBusy ? 'Zmienianie…' : 'Zmień (Overrule)'));
+  }
+
+  let disagreeForm = null;
+  if (showDisagreeForm) {
+    const draftVal = ui.disagreeDrafts[item.key] ?? item.rating?.why_not ?? '';
+    const countEl = el('span', { class: 'decision-why-not-count' }, `${[...draftVal].length}/${MAX_RATING_WHY_NOT}`);
+    const textarea = el('textarea', {
+      class: 'decision-why-not-input decision-why-not-textarea',
+      rows: '2',
+      maxlength: String(MAX_RATING_WHY_NOT),
+      placeholder: 'Dlaczego nie? (opcjonalnie, maks. 500 znaków)…',
+      'aria-label': `Dlaczego nie dla ${item.project}:${item.seq}`,
+      'data-decision-action': 'why-not-input',
+      disabled: busy,
+      oninput: ev => {
+        const val = ev.currentTarget.value;
+        ui.disagreeDrafts[item.key] = val;
+        countEl.textContent = `${[...val].length}/${MAX_RATING_WHY_NOT}`;
+      },
+      onkeydown: ev => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ui.disagreeOpen.delete(item.key);
+          renderDecisionsInbox();
+        }
+      },
+    });
+    textarea.value = draftVal;
+
+    let pickSelect = null;
+    if (altOptions.length > 0) {
+      const savedPick = ui.disagreePickDrafts[item.key] ?? item.rating?.pick ?? '';
+      pickSelect = el('select', {
+        class: 'decision-pick-select',
+        'aria-label': `Opcja, którą wybrałbyś dla ${item.project}:${item.seq}`,
+        'data-decision-action': 'why-not-pick',
+        disabled: busy,
+        onchange: ev => { ui.disagreePickDrafts[item.key] = ev.currentTarget.value; },
+      },
+        el('option', { value: '' }, 'Inna opcja (opcjonalnie)…'),
+        altOptions.map(o => el('option', { value: o.label, selected: o.label === savedPick }, o.label))
+      );
+      pickSelect.value = savedPick;
+    }
+
+    disagreeForm = el('form', {
+      class: 'decision-disagree-form',
+      onsubmit: ev => {
+        ev.preventDefault();
+        rateDecision(item.project, item.seq, 'disagree', textarea.value, pickSelect ? pickSelect.value : '');
+      },
+    },
+      textarea,
+      pickSelect,
+      el('div', { class: 'decision-disagree-actions' },
+        el('button', {
+          type: 'submit',
+          class: 'btn small warn',
+          'data-decision-action': 'disagree-submit',
+          disabled: busy,
+        }, rateBusy && ui.pendingRateVerdict[item.key] === 'disagree' ? 'Zapisywanie…' : 'Zapisz ocenę'),
+        el('button', {
+          type: 'button',
+          class: 'btn small subtle',
+          'data-decision-action': 'disagree-cancel',
+          disabled: busy,
+          onclick: () => {
+            ui.disagreeOpen.delete(item.key);
+            renderDecisionsInbox();
+          },
+        }, 'Anuluj'),
+        countEl
+      )
+    );
+  }
+
+  let overruleForm = null;
+  if (showOverruleForm) {
+    const reasonInput = el('input', {
+      type: 'text',
+      class: 'decision-why-not-input',
+      maxlength: String(MAX_RATING_WHY_NOT),
+      placeholder: 'Opcjonalny powód zmiany…',
+      'aria-label': `Powód zmiany decyzji ${item.project}:${item.seq}`,
+      'data-decision-action': 'overrule-reason',
+      disabled: busy,
+      oninput: ev => { ui.overruleDrafts[item.key] = ev.currentTarget.value; },
+      onkeydown: ev => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ui.overruleOpen.delete(item.key);
+          renderDecisionsInbox();
+        }
+      },
+    });
+    if (ui.overruleDrafts[item.key]) reasonInput.value = ui.overruleDrafts[item.key];
+    overruleForm = el('div', { class: 'decision-overrule-form' },
+      reasonInput,
+      el('div', { class: 'decision-overrule-opts' },
+        altOptions.map(o => el('button', {
+          type: 'button',
+          class: 'btn small danger',
+          'data-decision-action': 'overrule-opt',
+          disabled: busy,
+          onclick: () => overruleDecision(item, o.label, reasonInput.value),
+        }, o.label))
+      ),
+      el('div', { class: 'decision-disagree-actions' },
+        el('button', {
+          type: 'button',
+          class: 'btn small subtle',
+          'data-decision-action': 'overrule-cancel',
+          disabled: busy,
+          onclick: () => {
+            ui.overruleOpen.delete(item.key);
+            renderDecisionsInbox();
+          },
+        }, 'Anuluj')
+      )
+    );
+  }
+
+  const pickLine = item.pick
+    ? el('div', { class: 'decision-pick' },
+        el('span', { class: 'decision-context-label' }, 'Wybrano: '),
+        el('strong', null, item.pick),
+        item.overrule && el('span', { class: 'decision-overruled-arrow' }, ' → '),
+        item.overrule && el('strong', { class: 'decision-overruled-pick' }, item.overrule.pick)
+      )
+    : null;
+
+  const collapsedContext = !expanded && item.why
+    ? el('div', { class: 'decision-context' },
+        el('span', { class: 'decision-context-label' }, 'Dlaczego: '),
+        item.why)
+    : null;
+
+  const savedWhyNotParts = [];
+  if (!expanded && verdict === 'disagree' && !item.overrule) {
+    if (item.rating?.pick) savedWhyNotParts.push(`Wybrałbym: ${item.rating.pick}`);
+    if (item.rating?.why_not) savedWhyNotParts.push(`Powód: ${item.rating.why_not}`);
+  }
+  const savedWhyNot = savedWhyNotParts.length > 0
+    ? el('div', { class: 'decision-rating-note' }, savedWhyNotParts.join(' · '))
+    : null;
+
+  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || item.recordKind === 'answer';
+  return el('article', {
+    class: 'decision-row decision-row-r2' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''),
+    'data-decision-key': item.key,
+  },
+    el('div', { class: 'decision-head' },
+      el('span', { class: 'tag' }, `${item.project}:${item.seq}`),
+      item.decisionType && el('span', { class: 'tag' }, item.decisionType),
+      statusTag
+    ),
+    item.question && el('div', { class: 'decision-line' }, item.question),
+    pickLine,
+    collapsedContext,
+    savedWhyNot,
+    expanded && renderDecisionRecordDetails(item),
+    meta && el('div', { class: 'decision-meta' }, meta),
+    actions.length > 0 && el('div', { class: 'decision-actions' }, actions),
+    disagreeForm,
+    overruleForm
+  );
+}
+
+function renderDecisionInboxRow(item) {
+  return item.kind === 'decision' ? renderDecisionRecordRow(item) : renderDecisionHandoffRow(item);
+}
+
 function renderDecisionsInbox() {
   const panel = byId('decisions-inbox');
   const list = byId('decisions-inbox-list');
@@ -1174,8 +1599,10 @@ function renderDecisionsInbox() {
   }
 
   const isAll = ui.decisionsFilter === 'all';
-  const totalCount = Math.max(items.length, Number(st?.recent_handoffs_total) || 0);
-  const hasMoreHistory = !!st?.handoffs_has_more || totalCount > items.length;
+  const handoffTotal = Math.max((st?.recent_handoffs || []).length, Number(st?.recent_handoffs_total) || 0);
+  const decisionTotal = Math.max((ui.decisions || []).length, Number(ui.decisionsTotal) || 0);
+  const totalCount = Math.max(items.length, handoffTotal + decisionTotal);
+  const hasMoreHistory = !!st?.handoffs_has_more || !!ui.decisionsHasMore || totalCount > items.length;
   if (fUnrated) {
     fUnrated.classList.toggle('is-active', !isAll);
     fUnrated.setAttribute('aria-selected', String(!isAll));
@@ -1184,7 +1611,7 @@ function renderDecisionsInbox() {
   if (fAll) {
     fAll.classList.toggle('is-active', isAll);
     fAll.setAttribute('aria-selected', String(isAll));
-    fAll.textContent = totalCount > 0 ? `Wszystkie (${totalCount})` : 'Wszystkie';
+    fAll.textContent = totalCount > 0 ? `Historia (${totalCount})` : 'Historia';
   }
 
   let focusKey = null;
@@ -1242,11 +1669,14 @@ function renderDecisionsInbox() {
 
   setDecisionsBanner(ui.decisionsError);
 
-  const findDecisionBriefEl = node => {
+  const sbScrollEl = panel.parentNode;
+  const savedSidebarScroll = sbScrollEl && typeof sbScrollEl.scrollTop === 'number' ? sbScrollEl.scrollTop : null;
+
+  const findDecisionScrollEl = node => {
     if (!node || typeof node !== 'object') return null;
-    if (node.getAttribute?.('data-decision-scroll') === 'brief') return node;
+    if (node.getAttribute?.('data-decision-scroll')) return node;
     for (const child of (node.children || [])) {
-      const found = findDecisionBriefEl(child);
+      const found = findDecisionScrollEl(child);
       if (found) return found;
     }
     return null;
@@ -1255,25 +1685,28 @@ function renderDecisionsInbox() {
   for (const existingRow of (list.children || [])) {
     const key = existingRow?.getAttribute?.('data-decision-key');
     if (!key) continue;
-    const briefEl = findDecisionBriefEl(existingRow);
-    if (briefEl && typeof briefEl.scrollTop === 'number' && briefEl.scrollTop > 0) {
-      briefScroll.set(key, briefEl.scrollTop);
+    const scrollEl = findDecisionScrollEl(existingRow);
+    if (scrollEl && typeof scrollEl.scrollTop === 'number' && scrollEl.scrollTop > 0) {
+      briefScroll.set(key, scrollEl.scrollTop);
     }
   }
 
   const visible = isAll ? items : defaultItems.slice(0, DEFAULT_DECISIONS_LIMIT);
-  const rows = visible.map(renderDecisionHandoffRow);
+  const rows = visible.map(renderDecisionInboxRow);
   list.replaceChildren(...rows);
 
   if (briefScroll.size > 0) {
     for (const row of rows) {
       const key = row?.getAttribute?.('data-decision-key');
       if (!key || !briefScroll.has(key)) continue;
-      const briefEl = findDecisionBriefEl(row);
-      if (briefEl) {
-        briefEl.scrollTop = briefScroll.get(key);
+      const scrollEl = findDecisionScrollEl(row);
+      if (scrollEl) {
+        scrollEl.scrollTop = briefScroll.get(key);
       }
     }
+  }
+  if (savedSidebarScroll !== null && sbScrollEl) {
+    sbScrollEl.scrollTop = savedSidebarScroll;
   }
 
   if (focusKey && focusAction) {
@@ -1309,7 +1742,7 @@ function renderDecisionsInbox() {
       showAllBtn.hidden = !hasMoreToShow;
       showAllBtn.disabled = false;
       if (hasMoreToShow) {
-        showAllBtn.textContent = `Wszystkie (${totalCount})`;
+        showAllBtn.textContent = `Historia (${totalCount})`;
       }
     } else {
       showAllBtn.hidden = !hasMoreHistory;
@@ -1326,14 +1759,124 @@ function renderDecisionsInbox() {
 async function loadMoreHandoffs() {
   if (ui.loadingMoreHandoffs) return;
   ui.loadingMoreHandoffs = true;
-  ui.handoffsLimit = ui.handoffsLimit > 0 ? ui.handoffsLimit + 100 : 0;
+  if (ui.managerState?.handoffs_has_more) {
+    ui.handoffsLimit = ui.handoffsLimit > 0 ? ui.handoffsLimit + 100 : 0;
+  }
+  if (ui.decisionsHasMore) {
+    ui.decisionsLimit = ui.decisionsLimit > 0 ? ui.decisionsLimit + 100 : 0;
+  }
   renderDecisionsInbox();
   try {
-    await fetchState();
+    await Promise.all([fetchState(), fetchDecisions()]);
   } catch {
     setDecisionsBanner('No reply from your Mac while loading older decisions.');
   } finally {
     ui.loadingMoreHandoffs = false;
+    renderDecisionsInbox();
+  }
+}
+
+async function rateDecision(project, seq, verdict = 'agree', whyNot = '', pick = '') {
+  const key = `decision:${project}:${seq}`;
+  if (!project || !seq || ui.pendingRate.has(key)) return;
+  const cleanWhyNot = verdict === 'disagree' ? String(whyNot || '').trim() : '';
+  const cleanPick = verdict === 'disagree' ? String(pick || '').trim() : '';
+  if ([...cleanWhyNot].length > MAX_RATING_WHY_NOT) {
+    setDecisionsBanner(`Powód może mieć maksymalnie ${MAX_RATING_WHY_NOT} znaków.`);
+    return;
+  }
+  ui.pendingRate.add(key);
+  ui.pendingRateVerdict[key] = verdict;
+  setDecisionsBanner('');
+  renderDecisionsInbox();
+  try {
+    const payload = { project, seq, verdict };
+    if (cleanWhyNot) payload.why_not = cleanWhyNot;
+    if (cleanPick) payload.pick = cleanPick;
+    const res = await api('POST', '/v1/manager/decisions/rate', payload);
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to rate decisions.');
+      return;
+    }
+    if (!res.ok) {
+      setDecisionsBanner(res.data?.error || `Could not rate ${project}:${seq} (${res.status}).`);
+      return;
+    }
+    ui.decisionsSeq++;
+    ui.disagreeOpen.delete(key);
+    delete ui.disagreeDrafts[key];
+    delete ui.disagreePickDrafts[key];
+    const rating = res.data?.rating || {
+      verdict,
+      ...(cleanWhyNot ? { why_not: cleanWhyNot } : {}),
+      ...(cleanPick ? { pick: cleanPick } : {}),
+      via: 'web',
+      at: new Date().toISOString(),
+    };
+    ui.decisions = (ui.decisions || []).map(d =>
+      d.project === project && Number(d.seq) === Number(seq) ? { ...d, rating } : d
+    );
+    if (res.data?.message) byId('send-status').textContent = res.data.message;
+    renderDecisionsInbox();
+    await refreshAll(false);
+  } catch {
+    setDecisionsBanner('No reply from your Mac while saving rating.');
+  } finally {
+    ui.pendingRate.delete(key);
+    delete ui.pendingRateVerdict[key];
+    renderDecisionsInbox();
+  }
+}
+
+async function overruleDecision(item, option, reason = '') {
+  if (!item || !option || ui.pendingOverrule.has(item.key)) return;
+  const cleanReason = String(reason || '').trim();
+  const boss = item.project === 'manager' ? 'manager' : `boss-${item.project}`;
+  ui.pendingOverrule.add(item.key);
+  setDecisionsBanner('');
+  renderDecisionsInbox();
+  try {
+    const payload = {
+      boss,
+      id: item.item,
+      text: item.question,
+      option,
+      ...(cleanReason ? { reason: cleanReason } : {}),
+    };
+    const res = await api('POST', '/v1/overrule', payload);
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to overrule decisions.');
+      return;
+    }
+    if (!res.ok) {
+      setDecisionsBanner(res.data?.error || `Could not overrule ${item.project}:${item.seq} (${res.status}).`);
+      return;
+    }
+    ui.decisionsSeq++;
+    ui.overruleOpen.delete(item.key);
+    delete ui.overruleDrafts[item.key];
+    const nowIso = new Date().toISOString();
+    ui.decisions = (ui.decisions || []).map(d => {
+      if (d.project !== item.project || Number(d.seq) !== Number(item.seq)) return d;
+      return {
+        ...d,
+        overrulable: false,
+        not_overrulable_reason: 'already overruled',
+        overrule: { at: nowIso, pick: option, reason: cleanReason },
+        rating: { at: nowIso, verdict: 'disagree', why_not: cleanReason, pick: option, via: 'page', derived: true },
+      };
+    });
+    byId('send-status').textContent = `Zmieniono decyzję ${item.project}:${item.seq} na „${option}”.`;
+    renderDecisionsInbox();
+    await refreshAll(false);
+  } catch {
+    setDecisionsBanner('No reply from your Mac while overruling decision.');
+  } finally {
+    ui.pendingOverrule.delete(item.key);
     renderDecisionsInbox();
   }
 }
@@ -1639,11 +2182,35 @@ async function fetchMessages(reset = false) {
   }
 }
 
+async function fetchDecisions() {
+  const seq = ++ui.decisionsSeq;
+  const path = ui.decisionsLimit === 0
+    ? '/v1/manager/decisions?limit=all'
+    : ui.decisionsLimit > 100
+      ? `/v1/manager/decisions?limit=${ui.decisionsLimit}`
+      : '/v1/manager/decisions';
+  try {
+    const res = await api('GET', path);
+    if (seq !== ui.decisionsSeq) return;
+    if (res.status === 401) {
+      ui.paired = false;
+      return;
+    }
+    if (res.ok && res.data && Array.isArray(res.data.decisions)) {
+      ui.decisions = res.data.decisions;
+      ui.decisionsTotal = Number(res.data.total) || res.data.decisions.length;
+      ui.decisionsHasMore = !!res.data.has_more;
+    }
+  } catch {
+    // Keep last loaded R2 decisions on transient error.
+  }
+}
+
 async function refreshAll(resetFeed = false) {
   try {
     await fetchState();
     if (ui.paired) {
-      await Promise.all([fetchBoardAndDialogs(), fetchMessages(resetFeed)]);
+      await Promise.all([fetchBoardAndDialogs(), fetchMessages(resetFeed), fetchDecisions()]);
       ui.reachable = true;
     }
     if (ui.paired) setLine(ui.sseOpen ? 'Live' : 'Connected');

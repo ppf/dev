@@ -1230,7 +1230,81 @@ code, pre { font-family: var(--f-mono); }
 }
 .decision-why-not-input:focus {
   outline: none;
-  border-color: var(--accent);
+  border-color: var(--act);
+}
+.decision-why-not-textarea {
+  resize: vertical;
+  min-height: 48px;
+  line-height: 1.4;
+}
+.decision-why-not-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--meta);
+  font-variant-numeric: tabular-nums;
+}
+.decision-pick-select {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--edge-strong);
+  background: var(--well);
+  color: var(--ink);
+  border-radius: 7px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.decision-pick {
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+.decision-overruled-arrow {
+  color: var(--meta);
+}
+.decision-overruled-pick {
+  color: var(--hot);
+}
+.decision-details-scroll {
+  max-height: 280px;
+  overflow-y: auto;
+}
+.decision-options-list {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.decision-option-item {
+  line-height: 1.38;
+  color: var(--ink2);
+}
+.decision-option-item .tag {
+  margin-left: 5px;
+  font-size: 10.5px;
+  padding: 1px 5px;
+}
+.decision-option-label {
+  font-weight: 550;
+  color: var(--ink);
+}
+.decision-option-detail {
+  color: var(--meta);
+}
+.decision-overrule-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--edge);
+}
+.decision-overrule-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
 }
 .decision-disagree-actions {
   display: flex;

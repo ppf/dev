@@ -33,6 +33,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
@@ -417,6 +418,8 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerSend:           pageManagerSend,
 		ManagerStopHandoff:    pageManagerStopHandoff,
 		ManagerRateHandoff:    pageManagerRateHandoff,
+		ManagerDecisions:      managerDecisionsFn(tmux.New()),
+		ManagerRateDecision:   pageManagerRateDecision,
 		ManagerSetPolicy:      pageManagerSetPolicy,
 		ManagerLimits:         (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
 		ManagerClear:          func() error { return clearing.start(0) },
@@ -682,6 +685,10 @@ func managerStateWithLimitFn(c *tmux.Client, listsFn func() (json.RawMessage, er
 			// The rest of the state holds, and the next clear writes it anew
 			st.ClearError = homeScrubber()(err.Error())
 		}
+		var decisionStamps []serve.DecisionJournalStamp
+		if dsock, derr := decisionSocket(c); derr == nil {
+			decisionStamps = decisionJournalStamps(c, dsock)
+		}
 		if sock, serr := inbox.Socket(c); serr == nil {
 			if store, oerr := inbox.OpenHandoffs(sock); oerr == nil {
 				now := time.Now()
@@ -721,8 +728,143 @@ func managerStateWithLimitFn(c *tmux.Client, listsFn func() (json.RawMessage, er
 		}
 		sessions := managerSessions(c)
 		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.State, st.Context, st.Clear)
-		st.StreamVersion = serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
+		withHandoffs := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
+		st.StreamVersion = serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
 		return st, nil
+	}
+}
+
+func decisionJournalStamps(c *tmux.Client, socket string) []serve.DecisionJournalStamp {
+	stateDir, err := config.StateDir()
+	if err != nil || stateDir == "" {
+		return nil
+	}
+	projects, err := todo.ListJournalProjects(socket)
+	if err != nil || len(projects) == 0 {
+		return nil
+	}
+	checkRunning := bossRunningCheck(c)
+	stamps := make([]serve.DecisionJournalStamp, 0, len(projects))
+	for _, proj := range projects {
+		st := serve.DecisionJournalStamp{
+			Project:     proj,
+			BossRunning: checkRunning(proj),
+		}
+		if info, err := os.Stat(filepath.Join(stateDir, "openbot", proj, "events.jsonl")); err == nil {
+			st.Size = info.Size()
+			st.ModTimeNano = info.ModTime().UnixNano()
+		}
+		stamps = append(stamps, st)
+	}
+	return stamps
+}
+
+func decisionSocket(c *tmux.Client) (string, error) {
+	sock, err := inbox.Socket(c)
+	if err == nil {
+		return sock, nil
+	}
+	if tmux.IsNoServer(err) {
+		return tmuxEnvSocket()
+	}
+	return "", err
+}
+
+func managerDecisionsFn(c *tmux.Client) func(serve.ManagerDecisionsQuery) (serve.ManagerDecisionsResponse, error) {
+	return func(q serve.ManagerDecisionsQuery) (serve.ManagerDecisionsResponse, error) {
+		socket, err := decisionSocket(c)
+		if err != nil {
+			return serve.ManagerDecisionsResponse{}, err
+		}
+		return readManagerDecisionsWith(c, socket, q, time.Now())
+	}
+}
+
+func readManagerDecisionsWith(c *tmux.Client, socket string, q serve.ManagerDecisionsQuery, now time.Time) (serve.ManagerDecisionsResponse, error) {
+	var projects []string
+	var err error
+	if q.Project != "" {
+		if !openbot.ValidProjectName(q.Project) {
+			return serve.ManagerDecisionsResponse{}, serve.Refused{Code: http.StatusBadRequest, Err: fmt.Errorf("invalid project name %q", q.Project)}
+		}
+		projects = []string{q.Project}
+	} else {
+		projects, err = todo.ListJournalProjects(socket)
+		if err != nil {
+			return serve.ManagerDecisionsResponse{}, err
+		}
+	}
+	opts := todo.DecisionReadOptions{
+		Days:           q.Days,
+		Unrated:        q.Unrated,
+		IncludeAnswers: q.IncludeAnswers,
+		BossRunning:    bossRunningCheck(c),
+	}
+	scrub := homeScrubber()
+	records := make([]todo.DecisionRecord, 0)
+	for _, project := range projects {
+		s, err := todo.DecisionStore(project, socket)
+		if err != nil {
+			return serve.ManagerDecisionsResponse{}, err
+		}
+		recs, err := s.ReadDecisions(opts, now)
+		if err != nil {
+			return serve.ManagerDecisionsResponse{}, err
+		}
+		for i := range recs {
+			scrubDecisionRecord(&recs[i], scrub)
+		}
+		records = append(records, recs...)
+	}
+	slices.SortFunc(records, func(a, b todo.DecisionRecord) int {
+		return cmp.Or(
+			b.At.Compare(a.At),
+			cmp.Compare(b.Seq, a.Seq),
+			strings.Compare(a.Project, b.Project),
+		)
+	})
+	total := len(records)
+	unrated := 0
+	for _, r := range records {
+		if r.Kind == "decision" && r.Rating == nil && r.Overrule == nil {
+			unrated++
+		}
+	}
+	hasMore := false
+	if q.Limit > 0 && len(records) > q.Limit {
+		records = records[:q.Limit]
+		hasMore = true
+	}
+	return serve.ManagerDecisionsResponse{
+		Decisions: records,
+		Total:     total,
+		Unrated:   unrated,
+		HasMore:   hasMore,
+	}, nil
+}
+
+func scrubDecisionRecord(r *todo.DecisionRecord, scrub func(string) string) {
+	r.Question = scrub(r.Question)
+	r.Pick = scrub(r.Pick)
+	r.Knew = scrub(r.Knew)
+	r.Why = scrub(r.Why)
+	r.Basis = scrub(r.Basis)
+	r.Unless = scrub(r.Unless)
+	for i := range r.Options {
+		r.Options[i].Label = scrub(r.Options[i].Label)
+		r.Options[i].Detail = scrub(r.Options[i].Detail)
+	}
+	if r.Overrule != nil {
+		ov := *r.Overrule
+		ov.Pick = scrub(ov.Pick)
+		ov.Reason = scrub(ov.Reason)
+		r.Overrule = &ov
+	}
+	if r.Rating != nil {
+		rt := *r.Rating
+		rt.WhyNot = scrub(rt.WhyNot)
+		rt.Pick = scrub(rt.Pick)
+		r.Rating = &rt
 	}
 }
 

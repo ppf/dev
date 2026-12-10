@@ -18,6 +18,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // LiveDialogOption mirrors a selectable choice of an active terminal dialog.
@@ -85,6 +86,40 @@ type ManagerRateResult struct {
 	ID      string                `json:"id"`
 	Rating  *ManagerHandoffRating `json:"rating,omitempty"`
 	Message string                `json:"message,omitempty"`
+}
+
+// ManagerDecisionsQuery controls GET /v1/manager/decisions filtering and pagination.
+type ManagerDecisionsQuery struct {
+	Project        string
+	Days           int
+	Unrated        bool
+	IncludeAnswers bool
+	Limit          int // 0 = all
+}
+
+// ManagerDecisionsResponse is returned by GET /v1/manager/decisions.
+type ManagerDecisionsResponse struct {
+	Decisions []todo.DecisionRecord `json:"decisions"`
+	Total     int                   `json:"total"`
+	Unrated   int                   `json:"unrated"`
+	HasMore   bool                  `json:"has_more,omitempty"`
+}
+
+// ManagerDecisionRateResult is returned by POST /v1/manager/decisions/rate.
+type ManagerDecisionRateResult struct {
+	OK      bool                 `json:"ok"`
+	Project string               `json:"project"`
+	Seq     uint64               `json:"seq"`
+	Rating  *todo.DecisionRating `json:"rating,omitempty"`
+	Message string               `json:"message,omitempty"`
+}
+
+// DecisionJournalStamp is a lightweight per-project journal change marker for SSE invalidation.
+type DecisionJournalStamp struct {
+	Project     string
+	Size        int64
+	ModTimeNano int64
+	BossRunning bool
 }
 
 // ManagerHandOnPolicy summarizes selective card-skipping status and false-start counters for /manager.
@@ -369,6 +404,20 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 			rv, ra, rw = x.Rating.Verdict, x.Rating.At, x.Rating.WhyNot
 		}
 		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// StreamVersionWithDecisions folds lightweight R2 decision journal file stamps and boss-running state into
+// a base StreamVersion so SSE invalidates immediately when a decision is settled, rated, overruled, or a boss opens/closes.
+func StreamVersionWithDecisions(base string, stamps []DecisionJournalStamp) string {
+	if len(stamps) == 0 {
+		return base
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s|", base)
+	for _, s := range stamps {
+		_, _ = fmt.Fprintf(h, "j:%s:%d:%d:%v|", s.Project, s.Size, s.ModTimeNano, s.BossRunning)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

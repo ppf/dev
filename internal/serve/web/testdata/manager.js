@@ -55,6 +55,7 @@ const ctx = {
   location: { host: process.argv[3] },
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
+  decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
@@ -89,6 +90,45 @@ const ctx = {
       ctx.policyPosts.push(body.require_cards);
       ctx.handOnPolicy = { require_cards: !!body.require_cards, reason: body.require_cards ? 'manual' : '' };
       return res(200, ctx.handOnPolicy);
+    }
+    if (p === '/v1/manager/decisions' || p.startsWith('/v1/manager/decisions?')) {
+      let limit = 100;
+      const m = p.match(/[?&]limit=([^&]+)/);
+      if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
+      const total = ctx.decisions.length;
+      const sliced = limit > 0 ? ctx.decisions.slice(0, limit) : ctx.decisions.slice();
+      const unrated = ctx.decisions.filter(d => d.kind === 'decision' && !d.rating && !d.overrule).length;
+      return res(200, { decisions: sliced, total, unrated, has_more: sliced.length < total });
+    }
+    if (p === '/v1/manager/decisions/rate' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.decisionRatePosts.push(body);
+      if (ctx.decisionRateStatus && ctx.decisionRateStatus !== 200) return res(ctx.decisionRateStatus, { error: 'decision rate failed' });
+      const rating = {
+        seq: 99,
+        at: '2026-12-10T06:00:00Z',
+        verdict: body.verdict,
+        ...(body.why_not ? { why_not: body.why_not } : {}),
+        ...(body.pick ? { pick: body.pick } : {}),
+        via: 'web',
+      };
+      ctx.decisions = ctx.decisions.map(d => (d.project === body.project && d.seq === body.seq) ? { ...d, rating } : d);
+      const label = body.verdict === 'disagree' ? 'Nie zgadzam się' : 'Zgadzam się';
+      return res(200, { ok: true, project: body.project, seq: body.seq, rating, message: `Zapisano ocenę „${label}” dla ${body.project}:${body.seq}.` });
+    }
+    if (p === '/v1/overrule' && opts.method === 'POST') {
+      const body = JSON.parse(opts.body || '{}');
+      ctx.overrulePosts.push(body);
+      if (ctx.overruleStatus && ctx.overruleStatus !== 200) return res(ctx.overruleStatus, { error: 'overrule failed' });
+      const proj = body.boss === 'manager' ? 'manager' : body.boss.replace(/^boss-/, '');
+      ctx.decisions = ctx.decisions.map(d => (d.project === proj && d.item === body.id && d.question === body.text) ? {
+        ...d,
+        overrulable: false,
+        not_overrulable_reason: 'already overruled',
+        overrule: { seq: 100, at: '2026-12-10T06:05:00Z', pick: body.option, reason: body.reason || '' },
+        rating: { seq: 100, at: '2026-12-10T06:05:00Z', verdict: 'disagree', why_not: body.reason || '', pick: body.option, via: 'page', derived: true },
+      } : d);
+      return res(200, { ok: true });
     }
     if (p === '/v1/manager/clear' && opts.method === 'POST') { ctx.posts++; return res(...ctx.onStart()); }
     if (p === '/v1/manager/clear') return res(200, { reasons: ctx.reasons, context: 46 });
@@ -529,7 +569,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   check('decisions inbox visible on left when paired with handoffs', inbox.hidden === false && inboxChip.hidden === false && inboxChip.textContent === '5 do oceny');
   check('default view caps to 4 latest unrated/active items and hides 5th + ID-less legacy', inboxList.children.length === 4 && textOf(inboxList).includes('#H45') && textOf(inboxList).includes('#H42') && !textOf(inboxList).includes('#H41') && !textOf(inboxList).includes('legacy entry'));
-  check('show-all toggle button offers all 6 items', showAllBtn.hidden === false && showAllBtn.textContent === 'Wszystkie (6)');
+  check('show-all toggle button offers all 6 items', showAllBtn.hidden === false && showAllBtn.textContent === 'Historia (6)');
   check('live/stoppable H45 shows Szczegóły, Zgadzam się, Nie zgadzam się, and Zatrzymaj buttons',
     !!findBtn(inboxList.children[0], 'Szczegóły') && !!findBtn(inboxList.children[0], 'Zgadzam się') && !!findBtn(inboxList.children[0], 'Nie zgadzam się') && !!findBtn(inboxList.children[0], 'Zatrzymaj'));
   check('collapsed H45 displays manager why context line and hides full brief until expanded',
@@ -731,7 +771,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     };
   });
   await run('ui.handoffsLimit = 100; refreshAll(false)');
-  check('Wszystkie tab shows full server total (105) even when first page is 100', fAll.textContent === 'Wszystkie (105)');
+  check('Wszystkie tab shows full server total (105) even when first page is 100', fAll.textContent === 'Historia (105)');
   fAll.on.click();
   check('Wszystkie initially renders 100 items and shows Pokaż więcej (100/105)',
     inboxList.children.length === 100 && showAllBtn.hidden === false && showAllBtn.textContent === 'Pokaż więcej (100/105)');
@@ -988,6 +1028,171 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const markerCount = (histPill?.children || []).filter(c => c?.className === 'msg-img-marker').length;
   check('chat history renders [image] badges without markdown formatting user text',
     markerCount === 2 && !hasTag(histPill, 'strong') && textOf(histPill).includes('**raw**'));
+
+  // 9. Etap 2 (#676): R2 decision history alongside handoffs, 4 reason fields, Agree/Disagree+why_not+pick, Overrule, scroll/open preservation, XSS safety.
+  ctx.recentHandoffs = [
+    { id: 'H80', boss: 'boss-dev', line: 'handoff still works', brief: 'brief text', source: 'page', at: 1700005000, stoppable: false, false_start: false },
+  ];
+  ctx.decisions = [
+    {
+      project: 'dev',
+      seq: 12,
+      at: '2026-12-10T05:10:00Z',
+      kind: 'decision',
+      item: 7,
+      question: 'Use <b>sqlite</b> or jsonl?',
+      options: [
+        { label: 'jsonl', detail: 'append-only', recommended: true },
+        { label: 'sqlite', detail: 'single file' },
+      ],
+      pick: 'jsonl',
+      who: 'manager',
+      agent: 'claude',
+      model: 'opus',
+      type: 'storage',
+      knew: 'only small files <img src=x onerror=alert(1)>',
+      why: 'append-only matches git',
+      basis: 'ADR-04',
+      unless: 'queries exceed 100k rows',
+      basis_ref: { project: 'dev', seq: 3 },
+      overrulable: true,
+    },
+    {
+      project: 'matre',
+      seq: 5,
+      at: '2026-12-08T05:00:00Z',
+      kind: 'decision',
+      item: 2,
+      question: 'Keep old cache?',
+      options: [
+        { label: 'Yes', recommended: true },
+        { label: 'No' },
+      ],
+      pick: 'Yes',
+      who: 'boss-matre',
+      why: 'already warm',
+      overrulable: false,
+      not_overrulable_reason: 'older than 24 hours',
+    },
+  ];
+  ctx.decisionRatePosts = [];
+  ctx.overrulePosts = [];
+  fUnrated.on.click();
+  await run('refreshAll(false)');
+  check('R2 decisions render alongside #H80 handoff in Do oceny',
+    inboxList.children.length === 3 &&
+    inboxList.children.some(r => r.getAttribute('data-decision-key') === 'decision:dev:12') &&
+    inboxList.children.some(r => r.getAttribute('data-decision-key') === 'decision:matre:5') &&
+    inboxList.children.some(r => r.getAttribute('data-decision-key') === 'handoff:H80'));
+
+  const r2Row = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  const r2OldRow = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:matre:5');
+  check('overrulable decision shows Zmień (Overrule) button while >24h decision hides it',
+    !!findBtn(r2Row, 'Zmień (Overrule)') && !findBtn(r2OldRow, 'Zmień (Overrule)'));
+
+  // Expand Szczegóły and verify 4 reason fields, basis_ref, XSS safety, and open+scroll preservation across SSE refresh.
+  findBtn(r2Row, 'Szczegóły')?.on.click();
+  const r2Expanded = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  const r2Text = textOf(r2Expanded);
+  check('R2 Szczegóły displays all 4 structured reason fields and basis_ref as plain text',
+    r2Text.includes('Co było wiadomo (knew)') &&
+    r2Text.includes('only small files <img src=x onerror=alert(1)>') &&
+    r2Text.includes('Dlaczego ta opcja (why)') &&
+    r2Text.includes('append-only matches git') &&
+    r2Text.includes('Na jakiej podstawie (basis)') &&
+    r2Text.includes('ADR-04 (ref: dev:3)') &&
+    r2Text.includes('Kiedy inaczej (unless)') &&
+    r2Text.includes('queries exceed 100k rows') &&
+    !hasTag(r2Expanded, 'img') && !hasTag(r2Expanded, 'b'));
+
+  const findScroll = n => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.getAttribute?.('data-decision-scroll') === 'details') return n;
+    for (const c of (n.children || [])) { const f = findScroll(c); if (f) return f; }
+    return null;
+  };
+  const detailsBox = findScroll(r2Expanded);
+  if (detailsBox) detailsBox.scrollTop = 77;
+  await run('refreshAll(false)');
+  const r2AfterSSE = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  const detailsBoxAfter = findScroll(r2AfterSSE);
+  check('R2 Szczegóły open state and scrollTop survive SSE refreshAll(false)',
+    !!r2AfterSSE && !!findBtn(r2AfterSSE, 'Ukryj szczegóły') && detailsBoxAfter?.scrollTop === 77);
+
+  // Disagree with why_not + optional pick on dev:12.
+  findBtn(r2AfterSSE, 'Nie zgadzam się')?.on.click();
+  const r2WithForm = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  const findR2Action = (n, act) => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.getAttribute?.('data-decision-action') === act) return n;
+    for (const c of (n.children || [])) { const f = findR2Action(c, act); if (f) return f; }
+    return null;
+  };
+  const whyArea = findR2Action(r2WithForm, 'why-not-input');
+  const pickSel = findR2Action(r2WithForm, 'why-not-pick');
+  check('Nie zgadzam się opens textarea (maxlength=500) and optional option picker',
+    whyArea?.tag === 'textarea' && whyArea?.getAttribute('maxlength') === '500' && pickSel?.tag === 'select');
+
+  // Client-side >500 rune guard rejects and preserves draft.
+  whyArea.value = 'x'.repeat(501);
+  whyArea.on.input({ currentTarget: whyArea });
+  await run(`rateDecision('dev', 12, 'disagree', 'x'.repeat(501), 'sqlite')`);
+  check('>500 char why_not is refused client-side without POST',
+    ctx.decisionRatePosts.length === 0 && inboxBanner.hidden === false);
+
+  // Valid disagree with why_not + pick persists via POST /v1/manager/decisions/rate.
+  whyArea.value = 'Potrzebujemy indeksowania SQL';
+  whyArea.on.input({ currentTarget: whyArea });
+  pickSel.value = 'sqlite';
+  pickSel.on.change({ currentTarget: pickSel });
+  await run(`rateDecision('dev', 12, 'disagree', 'Potrzebujemy indeksowania SQL', 'sqlite')`);
+  await settle();
+  check('valid disagree posts project, seq, verdict, why_not, pick and removes dev:12 from Do oceny',
+    ctx.decisionRatePosts.length === 1 &&
+    ctx.decisionRatePosts[0].project === 'dev' &&
+    ctx.decisionRatePosts[0].seq === 12 &&
+    ctx.decisionRatePosts[0].verdict === 'disagree' &&
+    ctx.decisionRatePosts[0].why_not === 'Potrzebujemy indeksowania SQL' &&
+    ctx.decisionRatePosts[0].pick === 'sqlite' &&
+    !inboxList.children.some(r => r.getAttribute('data-decision-key') === 'decision:dev:12'));
+
+  // Agree on matre:5 posts agree without why_not/pick.
+  const matreRow = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:matre:5');
+  findBtn(matreRow, 'Zgadzam się')?.on.click();
+  await settle();
+  check('agree posts project, seq, verdict=agree and removes matre:5 from Do oceny',
+    ctx.decisionRatePosts.length === 2 &&
+    ctx.decisionRatePosts[1].project === 'matre' &&
+    ctx.decisionRatePosts[1].seq === 5 &&
+    ctx.decisionRatePosts[1].verdict === 'agree' &&
+    !ctx.decisionRatePosts[1].why_not && !ctx.decisionRatePosts[1].pick);
+
+  // Switch to Historia: both rated R2 decisions visible; dev:12 still overrulable -> test Overrule flow.
+  fAll.on.click();
+  const devHistRow = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  const matreHistRow = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:matre:5');
+  check('Historia shows rated R2 decisions with badges and why_not/pick',
+    !!devHistRow && hasTagExact(devHistRow, 'Nie zgadzam się') && textOf(devHistRow).includes('Potrzebujemy indeksowania SQL') && textOf(devHistRow).includes('sqlite') &&
+    !!matreHistRow && hasTagExact(matreHistRow, 'Zgadzam się'));
+
+  findBtn(devHistRow, 'Zmień (Overrule)')?.on.click();
+  const devOverruleRow = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  const ovReason = findR2Action(devOverruleRow, 'overrule-reason');
+  const ovOptBtn = findBtn(devOverruleRow, 'sqlite');
+  if (ovReason) {
+    ovReason.value = 'Switch to sqlite now';
+    ovReason.on.input({ currentTarget: ovReason });
+  }
+  ovOptBtn?.on.click();
+  await settle();
+  const devAfterOv = inboxList.children.find(r => r.getAttribute('data-decision-key') === 'decision:dev:12');
+  check('Overrule posts to /v1/overrule and updates row to Zmieniono without Overrule button',
+    ctx.overrulePosts.length === 1 &&
+    ctx.overrulePosts[0].boss === 'boss-dev' &&
+    ctx.overrulePosts[0].id === 7 &&
+    ctx.overrulePosts[0].option === 'sqlite' &&
+    ctx.overrulePosts[0].reason === 'Switch to sqlite now' &&
+    !!devAfterOv && hasTagExact(devAfterOv, 'Zmieniono') && !findBtn(devAfterOv, 'Zmień (Overrule)'));
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });
