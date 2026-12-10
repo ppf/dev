@@ -233,6 +233,7 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 	}
 
 	var written openbot.Event
+	var targetRule *RuleRef
 	err = s.locked(func() error {
 		stateDir := filepath.Dir(filepath.Dir(s.path))
 		hasJournal, err := openbot.HasJournal(stateDir, project)
@@ -269,10 +270,14 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 				return fmt.Errorf("row %s:%d is %s, not a settled decision", project, decisionSeq, target.Type)
 			}
 
-			// Normalize pick to the snapshot option's exact label if it matches case-insensitively.
-			if cleanPick != "" {
-				var dec decisionData
-				if json.Unmarshal(target.Data, &dec) == nil {
+			var dec decisionData
+			if json.Unmarshal(target.Data, &dec) == nil {
+				if dec.Rule != nil {
+					cp := *dec.Rule
+					targetRule = &cp
+				}
+				// Normalize pick to the snapshot option's exact label if it matches case-insensitively.
+				if cleanPick != "" {
 					for _, opt := range dec.Snapshot.Options {
 						if strings.EqualFold(opt.Label, cleanPick) {
 							cleanPick = opt.Label
@@ -324,6 +329,9 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 			return err
 		})
 	})
+	if err == nil && verdict == "disagree" && targetRule != nil {
+		s.pauseRuleOnFeedback(targetRule, "rating", cleanWhyNot, fmt.Sprintf("%s:%d", project, decisionSeq))
+	}
 	return written, err
 }
 

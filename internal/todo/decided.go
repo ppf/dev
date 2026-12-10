@@ -301,7 +301,7 @@ func (s Store) SettleWithRule(id int, question, pick string, reason DecisionReas
 				f.requireJournal = true
 			} else {
 				switch {
-				case IsManagerOnlyType(p.Type):
+				case IsBossRestrictedType(p.Type):
 					return fmt.Errorf("item %d has --type %s: cannot be settled without an approved active rule (--rule <n>); leave it to the user", id, p.Type)
 				case p.Type == "" && strings.HasPrefix(s.boss, "boss-"):
 					return fmt.Errorf("item %d has no --type: cannot settle without a technical --type (local_check, work_order, other); leave it to the user", id)

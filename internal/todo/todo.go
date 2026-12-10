@@ -1228,7 +1228,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			return err
 		}
 		if it.Obvious != "" {
-			if IsManagerOnlyType(it.Type) {
+			if IsBossRestrictedType(it.Type) {
 				return Refused{fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", it.Type, id)}
 			}
 			if it.Type == "" && !it.Quiet && s.boss != ViaManager {

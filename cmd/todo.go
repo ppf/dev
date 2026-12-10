@@ -451,7 +451,7 @@ with a new question warn too.`,
 				if *boss != "" {
 					return errors.New("only the list's own boss gives its asks a --type: leave out --boss")
 				}
-				if err := todo.CheckType(it.Type); err != nil {
+				if err := todo.CheckTypeWithStore(nil, "", it.Type); err != nil {
 					return err
 				}
 			}
@@ -555,8 +555,8 @@ with a new question warn too.`,
 					return err
 				}
 				if !it.Quiet && s.Boss() != todo.ViaManager {
-					if todo.IsManagerOnlyType(it.Type) {
-						return fmt.Errorf("--decided cannot be used for --type %s: communication and preference decisions go to the manager as an open dev todo ask", it.Type)
+					if todo.IsBossRestrictedType(it.Type) {
+						return fmt.Errorf("--decided cannot be used for --type %s: communication, preference, and custom-kind decisions go to the manager as an open dev todo ask", it.Type)
 					}
 				}
 				agentKind, model := deciderMeta(tmux.New(), os.Getenv("TMUX_PANE"))
@@ -595,7 +595,7 @@ with a new question warn too.`,
 					if effType == "" {
 						return errors.New("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
 					}
-					if todo.IsManagerOnlyType(effType) {
+					if todo.IsBossRestrictedType(effType) {
 						return fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask (or clear the mark with --replaces %d --obvious -)", effType, replaces)
 					}
 				}
@@ -616,7 +616,7 @@ with a new question warn too.`,
 				if it.Type == "" {
 					return errors.New("--obvious needs --type (technical: local_check, work_order, other; draft, people and taste go to the manager as a plain open ask)")
 				}
-				if todo.IsManagerOnlyType(it.Type) {
+				if todo.IsBossRestrictedType(it.Type) {
 					return fmt.Errorf("--obvious cannot be used with --type %s: submit as a plain ask so the manager checks an approved rule or escalates to the user", it.Type)
 				}
 			}

@@ -3,6 +3,7 @@ package todo
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -264,6 +265,24 @@ func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item,
 		p.Answer, p.Via = answerOf(p.Options, was.Over[i]), via
 		return was.kind(), nil
 	}, nil, now)
+	if (err == nil || errors.As(err, new(StillDone))) && was.Rule != nil {
+		decRef := ""
+		if proj, ok := s.recordProject(); ok {
+			decRef = fmt.Sprintf("%s:#%d", proj, id)
+			if events, jerr := s.ReadJournalReadOnly(now); jerr == nil {
+				for idx := len(events) - 1; idx >= 0; idx-- {
+					if events[idx].Type == "overrule" && events[idx].Item == id {
+						var ov overruleData
+						if json.Unmarshal(events[idx].Data, &ov) == nil && ov.DecisionSeq > 0 {
+							decRef = fmt.Sprintf("%s:%d", proj, ov.DecisionSeq)
+							break
+						}
+					}
+				}
+			}
+		}
+		s.pauseRuleOnFeedback(was.Rule, "overrule", s.reason, decRef)
+	}
 	return it, was, err
 }
 

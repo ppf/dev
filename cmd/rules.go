@@ -78,24 +78,28 @@ that project's rules and _all. Agents may read rules; only the user may approve 
 			}
 			if asJSON {
 				type listItem struct {
-					Number     int         `json:"number"`
-					Scope      string      `json:"scope"`
-					Name       string      `json:"name,omitempty"`
-					Type       string      `json:"type,omitempty"`
-					State      rules.State `json:"state"`
-					ApprovedAt *time.Time  `json:"approved_at,omitempty"`
-					Reason     string      `json:"reason,omitempty"`
+					Number       int                     `json:"number"`
+					Scope        string                  `json:"scope"`
+					Name         string                  `json:"name,omitempty"`
+					Type         string                  `json:"type,omitempty"`
+					State        rules.State             `json:"state"`
+					ApprovedAt   *time.Time              `json:"approved_at,omitempty"`
+					Reason       string                  `json:"reason,omitempty"`
+					PausedReason string                  `json:"paused_reason,omitempty"`
+					Proposal     *rules.RevisionProposal `json:"proposal,omitempty"`
 				}
 				items := make([]listItem, 0, len(list))
 				for _, r := range list {
 					items = append(items, listItem{
-						Number:     r.Number,
-						Scope:      r.Scope,
-						Name:       r.Name,
-						Type:       r.Type,
-						State:      r.State,
-						ApprovedAt: r.ApprovedAt,
-						Reason:     r.Reason,
+						Number:       r.Number,
+						Scope:        r.Scope,
+						Name:         r.Name,
+						Type:         r.Type,
+						State:        r.State,
+						ApprovedAt:   r.ApprovedAt,
+						Reason:       r.Reason,
+						PausedReason: r.PausedReason,
+						Proposal:     r.Proposal,
 					})
 				}
 				return writeJSON(cmd.OutOrStdout(), items)
@@ -119,6 +123,11 @@ that project's rules and _all. Agents may read rules; only the user may approve 
 				name := sanitizeTerminal(cmp.Or(r.Name, filepath.Base(r.Path), "-"))
 				if r.State == rules.StateInvalid && r.Reason != "" {
 					name += " (" + sanitizeTerminal(r.Reason) + ")"
+				} else if r.State == rules.StatePaused && r.PausedReason != "" {
+					name += " (paused: " + sanitizeTerminal(r.PausedReason) + ")"
+				}
+				if r.Proposal != nil {
+					name += fmt.Sprintf(" [proposed: %s]", sanitizeTerminal(r.Proposal.Direction))
 				}
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n",
 					num, sanitizeTerminal(cmp.Or(r.Scope, "-")), r.State, sanitizeTerminal(cmp.Or(r.Type, "-")), approved, name)
@@ -132,6 +141,13 @@ that project's rules and _all. Agents may read rules; only the user may approve 
 		newRulesShowCmd(),
 		newRulesApproveCmd(),
 		newRulesWithdrawCmd(),
+		newRulesEvidenceCmd(),
+		newRulesProposeCmd(),
+		newRulesDiscardCmd(),
+		newRulesKindsCmd(),
+		newRulesShowKindCmd(),
+		newRulesApproveKindCmd(),
+		newRulesDisableKindCmd(),
 	)
 	return cmd
 }
@@ -165,23 +181,27 @@ the difference from the last approved copy. Agents may run this command.
 			if asJSON {
 				type showItem struct {
 					rules.Rule
-					Diff string `json:"diff,omitempty"`
+					Diff         string `json:"diff,omitempty"`
+					ProposalDiff string `json:"proposal_diff,omitempty"`
 				}
-				if len(matches) == 1 {
-					r := matches[0]
+				makeItem := func(r rules.Rule) showItem {
 					d := ""
 					if r.State == rules.StateChanged {
 						d = rules.Diff(r.ApprovedText, r.Text)
 					}
-					return writeJSON(cmd.OutOrStdout(), showItem{Rule: r, Diff: d})
+					pd := ""
+					if r.Proposal != nil {
+						base := cmp.Or(r.ApprovedText, r.Text)
+						pd = rules.Diff(base, r.Proposal.ProposedText)
+					}
+					return showItem{Rule: r, Diff: d, ProposalDiff: pd}
+				}
+				if len(matches) == 1 {
+					return writeJSON(cmd.OutOrStdout(), makeItem(matches[0]))
 				}
 				items := make([]showItem, 0, len(matches))
 				for _, r := range matches {
-					d := ""
-					if r.State == rules.StateChanged {
-						d = rules.Diff(r.ApprovedText, r.Text)
-					}
-					items = append(items, showItem{Rule: r, Diff: d})
+					items = append(items, makeItem(r))
 				}
 				return writeJSON(cmd.OutOrStdout(), items)
 			}
@@ -215,6 +235,15 @@ func printRuleDetail(out io.Writer, r rules.Rule) {
 	if r.WithdrawnAt != nil {
 		fmt.Fprintf(out, "Withdrawn: %s (via %s)\n", r.WithdrawnAt.Local().Format("2006-01-02 15:04"), sanitizeTerminal(r.WithdrawnVia))
 	}
+	if r.PausedAt != nil {
+		fmt.Fprintf(out, "Paused: %s (via %s)\n", r.PausedAt.Local().Format("2006-01-02 15:04"), sanitizeTerminal(r.PausedVia))
+	}
+	if r.PausedDecision != "" {
+		fmt.Fprintf(out, "Paused decision: %s\n", sanitizeTerminal(r.PausedDecision))
+	}
+	if r.PausedReason != "" {
+		fmt.Fprintf(out, "Paused reason: %s\n", sanitizeTerminal(r.PausedReason))
+	}
 
 	switch {
 	case r.State == rules.StateChanged:
@@ -228,6 +257,9 @@ func printRuleDetail(out io.Writer, r rules.Rule) {
 	case r.Text != "":
 		fmt.Fprintln(out)
 		writeBlock(out, sanitizeTerminal(r.Text))
+	}
+	if r.Proposal != nil {
+		printProposalDetail(out, r, *r.Proposal)
 	}
 }
 
@@ -291,12 +323,36 @@ a terminal.
 				return fmt.Errorf("rule #%d (%s) is invalid: %s", r.Number, r.Scope, r.Reason)
 			}
 			out := cmd.OutOrStdout()
+			if r.Proposal != nil {
+				fmt.Fprintf(out, "Rule #%d (%s) — %s [%s]\n", r.Number, sanitizeTerminal(r.Scope), sanitizeTerminal(r.Name), sanitizeTerminal(r.Type))
+				printProposalDetail(out, r, *r.Proposal)
+				fmt.Fprintf(out, "\nType \"yes\" to approve proposed %s revision for rule #%d (%s): ", sanitizeTerminal(r.Proposal.Direction), r.Number, sanitizeTerminal(r.Scope))
+
+				line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				if err != nil && !errors.Is(err, io.EOF) {
+					return err
+				}
+				if strings.ToLower(strings.TrimSpace(line)) != "yes" {
+					return fmt.Errorf("not approved: rule #%d (%s) stays %s", r.Number, r.Scope, r.State)
+				}
+				if _, err := store.ApproveProposal(r.Scope, r.Number, r.Proposal.ProposedSHA256, "cli"); err != nil {
+					return err
+				}
+				fmt.Fprintf(out, "Approved proposed %s revision for rule #%d (%s).\n", sanitizeTerminal(r.Proposal.Direction), r.Number, sanitizeTerminal(r.Scope))
+				return nil
+			}
 			if r.State == rules.StateActive {
 				fmt.Fprintf(out, "Rule #%d (%s) is already active.\n", r.Number, sanitizeTerminal(r.Scope))
 				return nil
 			}
 
 			fmt.Fprintf(out, "Rule #%d (%s) — %s [%s]\n", r.Number, sanitizeTerminal(r.Scope), sanitizeTerminal(r.Name), sanitizeTerminal(r.Type))
+			if r.PausedDecision != "" {
+				fmt.Fprintf(out, "Paused decision: %s\n", sanitizeTerminal(r.PausedDecision))
+			}
+			if r.PausedReason != "" {
+				fmt.Fprintf(out, "Paused reason: %s\n", sanitizeTerminal(r.PausedReason))
+			}
 			if r.ApprovedText != "" && r.ApprovedText != r.Text {
 				fmt.Fprintln(out, "\nChanges from last approved copy:")
 				fmt.Fprint(out, sanitizeTerminal(rules.Diff(r.ApprovedText, r.Text)))

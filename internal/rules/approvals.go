@@ -26,6 +26,7 @@ type Action string
 const (
 	ActionApprove  Action = "approve"
 	ActionWithdraw Action = "withdraw"
+	ActionPause    Action = "pause"
 )
 
 // State is the computed status of a rule on read. Only StateActive may ever be used.
@@ -38,7 +39,7 @@ const (
 	StateWithdrawn State = "withdrawn"
 	StateDeleted   State = "deleted"
 	StateInvalid   State = "invalid"
-	// StatePaused is reserved for R1b/R2 (reversal or "Nie zgadzam się"). Never produced here.
+	// StatePaused marks a rule paused by a user's "Nie zgadzam się" rating, overrule, or disabled kind.
 	StatePaused State = "paused"
 )
 
@@ -59,34 +60,41 @@ var (
 
 // Record is one line in <state dir>/rules/approvals.jsonl.
 type Record struct {
-	At     time.Time `json:"at"`
-	Action Action    `json:"action"`
-	Scope  string    `json:"scope"`
-	Number int       `json:"number"`
-	SHA256 string    `json:"sha256"`
-	Text   string    `json:"text"`
-	Via    string    `json:"via"`
+	At          time.Time `json:"at"`
+	Action      Action    `json:"action"`
+	Scope       string    `json:"scope"`
+	Number      int       `json:"number"`
+	SHA256      string    `json:"sha256"`
+	Text        string    `json:"text"`
+	Via         string    `json:"via"`
+	Reason      string    `json:"reason,omitempty"`
+	DecisionRef string    `json:"decision_ref,omitempty"`
 }
 
 // Rule is the combined, read-time view of a rule file and its approval state.
 type Rule struct {
-	Number         int        `json:"number"`
-	Scope          string     `json:"scope"`
-	Name           string     `json:"name,omitempty"`
-	Type           string     `json:"type,omitempty"`
-	Pick           string     `json:"pick,omitempty"`
-	Summary        string     `json:"summary,omitempty"`
-	State          State      `json:"state"`
-	Reason         string     `json:"reason,omitempty"`
-	Path           string     `json:"path,omitempty"`
-	SHA256         string     `json:"sha256,omitempty"`
-	Text           string     `json:"text,omitempty"`
-	ApprovedAt     *time.Time `json:"approved_at,omitempty"`
-	ApprovedVia    string     `json:"approved_via,omitempty"`
-	ApprovedSHA256 string     `json:"approved_sha256,omitempty"`
-	ApprovedText   string     `json:"approved_text,omitempty"`
-	WithdrawnAt    *time.Time `json:"withdrawn_at,omitempty"`
-	WithdrawnVia   string     `json:"withdrawn_via,omitempty"`
+	Number         int               `json:"number"`
+	Scope          string            `json:"scope"`
+	Name           string            `json:"name,omitempty"`
+	Type           string            `json:"type,omitempty"`
+	Pick           string            `json:"pick,omitempty"`
+	Summary        string            `json:"summary,omitempty"`
+	State          State             `json:"state"`
+	Reason         string            `json:"reason,omitempty"`
+	Path           string            `json:"path,omitempty"`
+	SHA256         string            `json:"sha256,omitempty"`
+	Text           string            `json:"text,omitempty"`
+	ApprovedAt     *time.Time        `json:"approved_at,omitempty"`
+	ApprovedVia    string            `json:"approved_via,omitempty"`
+	ApprovedSHA256 string            `json:"approved_sha256,omitempty"`
+	ApprovedText   string            `json:"approved_text,omitempty"`
+	WithdrawnAt    *time.Time        `json:"withdrawn_at,omitempty"`
+	WithdrawnVia   string            `json:"withdrawn_via,omitempty"`
+	PausedAt       *time.Time        `json:"paused_at,omitempty"`
+	PausedVia      string            `json:"paused_via,omitempty"`
+	PausedReason   string            `json:"paused_reason,omitempty"`
+	PausedDecision string            `json:"paused_decision,omitempty"`
+	Proposal       *RevisionProposal `json:"proposal,omitempty"`
 }
 
 // Usable reports whether this rule may be used to settle a decision. Only StateActive is usable.
@@ -161,7 +169,14 @@ type approvalState struct {
 // If the approvals file is unreadable or damaged, Load fails closed: every returned rule is
 // marked invalid (never active) and a wrapped ErrApprovals is returned.
 func (s *Store) Load() ([]Rule, error) {
-	diskRules, err := scanRules(s.Dir)
+	loadedKinds, kindsErr := s.LoadKinds()
+	extraTypes := validKindNames(loadedKinds)
+	kindByName := make(map[string]Kind, len(loadedKinds))
+	for _, k := range loadedKinds {
+		kindByName[k.Kind] = k
+	}
+
+	diskRules, err := scanRules(s.Dir, extraTypes)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +194,8 @@ func (s *Store) Load() ([]Rule, error) {
 		return diskRules, approvalsErr
 	}
 
+	proposals, _ := s.loadProposals()
+
 	history := buildApprovalHistory(records)
 	seen := make(map[ruleKey]bool, len(diskRules))
 	for i := range diskRules {
@@ -189,9 +206,37 @@ func (s *Store) Load() ([]Rule, error) {
 			if h, ok := history[key]; ok {
 				applyApprovalHistory(r, h)
 			}
+			if prop, ok := proposals[key]; ok {
+				cp := prop
+				r.Proposal = &cp
+			}
 		}
 		if r.State == "" {
 			r.State = StateWaiting
+		}
+		// Enforce custom kind approval and project scope guardrails on read.
+		if r.State != StateInvalid && r.Type != "" && !IsBuiltinType(r.Type) {
+			if kindsErr != nil {
+				r.State = StateInvalid
+				r.Reason = kindsErr.Error()
+			} else if k, ok := kindByName[r.Type]; !ok {
+				r.State = StateInvalid
+				r.Reason = fmt.Sprintf("custom kind %q is not defined", r.Type)
+			} else if k.State == StateInvalid {
+				r.State = StateInvalid
+				r.Reason = fmt.Sprintf("custom kind %q is invalid: %s", k.Kind, k.Reason)
+			} else if r.Scope != AllScope && !k.AppliesTo(r.Scope) {
+				r.State = StateInvalid
+				r.Reason = fmt.Sprintf("rule scope %q is outside custom kind %q projects (%s)", r.Scope, k.Kind, strings.Join(k.Projects, ", "))
+			} else if !k.Usable() && r.State == StateActive {
+				if k.State == StateDisabled {
+					r.State = StatePaused
+					r.PausedReason = "kind disabled: " + k.Kind
+				} else {
+					r.State = StateWaiting
+					r.Reason = fmt.Sprintf("custom kind %q is %s, not active", k.Kind, k.State)
+				}
+			}
 		}
 	}
 
@@ -211,7 +256,7 @@ func (s *Store) Load() ([]Rule, error) {
 			ApprovedSHA256: h.last.SHA256,
 			ApprovedText:   h.last.Text,
 		}
-		if p, err := Parse([]byte(h.last.Text)); err == nil {
+		if p, err := ParseWithTypes([]byte(h.last.Text), extraTypes); err == nil {
 			dr.Name = p.Name
 			dr.Type = p.Type
 			dr.Pick = p.Pick
@@ -221,6 +266,14 @@ func (s *Store) Load() ([]Rule, error) {
 	}
 
 	sortRules(diskRules)
+	if kindsErr != nil {
+		// Only propagate kind-approvals failure if any custom kind or custom-kind rule exists.
+		for _, r := range diskRules {
+			if r.Type != "" && !IsBuiltinType(r.Type) {
+				return diskRules, kindsErr
+			}
+		}
+	}
 	return diskRules, nil
 }
 
@@ -277,7 +330,12 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 		if err != nil {
 			return err
 		}
-		diskRules, err := scanRules(s.Dir)
+		diskKinds, err := scanKinds(s.Dir)
+		if err != nil {
+			return err
+		}
+		extraTypes := validKindNames(diskKinds)
+		diskRules, err := scanRules(s.Dir, extraTypes)
 		if err != nil {
 			return err
 		}
@@ -297,6 +355,16 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 		if target.SHA256 != expectedSHA256 {
 			return fmt.Errorf("%w: rule #%d (%s) modified since it was shown", ErrChanged, number, scope)
 		}
+		if !IsBuiltinType(target.Type) {
+			kindRecs, kerr := readKindApprovalsAt(dirFD, kindApprovalsFileName, s.KindApprovalsPath())
+			if kerr != nil {
+				return kerr
+			}
+			loadedKinds := applyKindHistoryAll(s.Dir, diskKinds, kindRecs)
+			if err := ensureCustomKindApproved(target.Type, scope, loadedKinds); err != nil {
+				return err
+			}
+		}
 
 		history := buildApprovalHistory(records)
 		key := ruleKey{scope: scope, number: number}
@@ -313,7 +381,7 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 			Text:   target.Text,
 			Via:    via,
 		}
-		return appendRecordAt(dirFD, base, rec)
+		return appendJSONLineAt(dirFD, base, rec)
 	})
 	return rec, err
 }
@@ -359,9 +427,140 @@ func (s *Store) Withdraw(scope string, number int, expectedSHA256, via string) (
 			Text:   h.last.Text,
 			Via:    via,
 		}
-		return appendRecordAt(dirFD, base, rec)
+		return appendJSONLineAt(dirFD, base, rec)
 	})
 	return rec, err
+}
+
+// Pause records an immediate pause of the currently active approval for (scope, number),
+// e.g. after a "Nie zgadzam się" rating, an overrule, or disabling a custom kind.
+// When expectedSHA256 is non-empty, it must match the currently approved sha256.
+func (s *Store) Pause(scope string, number int, expectedSHA256, via, reason, decisionRef string) (Record, error) {
+	if err := ValidateScope(scope); err != nil {
+		return Record{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	if number < 1 {
+		return Record{}, fmt.Errorf("%w: rule number must be 1 or more", ErrInvalid)
+	}
+	if expectedSHA256 != "" && !isValidSHA256Hex(expectedSHA256) {
+		return Record{}, fmt.Errorf("%w: invalid expected sha256 %q", ErrInvalid, expectedSHA256)
+	}
+	if strings.TrimSpace(via) == "" {
+		return Record{}, fmt.Errorf("%w: pause source (via) is required", ErrInvalid)
+	}
+
+	var rec Record
+	err := s.withWriteLock(func(dirFD int, base string) error {
+		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
+		if err != nil {
+			return err
+		}
+		history := buildApprovalHistory(records)
+		key := ruleKey{scope: scope, number: number}
+		h, ok := history[key]
+		if !ok || h.last.Action != ActionApprove {
+			return fmt.Errorf("%w: rule #%d (%s)", ErrNotApproved, number, scope)
+		}
+		if expectedSHA256 != "" && h.last.SHA256 != expectedSHA256 {
+			return fmt.Errorf("%w: approval for rule #%d (%s) changed", ErrChanged, number, scope)
+		}
+		rec = Record{
+			At:          s.now(),
+			Action:      ActionPause,
+			Scope:       scope,
+			Number:      number,
+			SHA256:      h.last.SHA256,
+			Text:        h.last.Text,
+			Via:         via,
+			Reason:      strings.TrimSpace(reason),
+			DecisionRef: strings.TrimSpace(decisionRef),
+		}
+		return appendJSONLineAt(dirFD, base, rec)
+	})
+	return rec, err
+}
+
+// PauseByNumber pauses the currently active approval matching rule number (and expectedSHA256 when non-empty).
+// Idempotent: if no active approval matches (e.g. already paused, withdrawn, or superseded by a newer approval),
+// returns (Record{}, false, nil).
+func (s *Store) PauseByNumber(number int, expectedSHA256, via, reason, decisionRef string) (Record, bool, error) {
+	if number < 1 {
+		return Record{}, false, nil
+	}
+	if expectedSHA256 != "" && !isValidSHA256Hex(expectedSHA256) {
+		return Record{}, false, nil
+	}
+	if strings.TrimSpace(via) == "" {
+		return Record{}, false, fmt.Errorf("%w: pause source (via) is required", ErrInvalid)
+	}
+
+	var rec Record
+	paused := false
+	err := s.withWriteLock(func(dirFD int, base string) error {
+		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
+		if err != nil {
+			return err
+		}
+		history := buildApprovalHistory(records)
+		var keys []ruleKey
+		for key, h := range history {
+			if key.number != number || h.last.Action != ActionApprove {
+				continue
+			}
+			if expectedSHA256 != "" && h.last.SHA256 != expectedSHA256 {
+				continue
+			}
+			keys = append(keys, key)
+		}
+		if len(keys) == 0 {
+			return nil
+		}
+		slices.SortFunc(keys, func(a, b ruleKey) int { return strings.Compare(a.scope, b.scope) })
+		now := s.now()
+		for _, key := range keys {
+			h := history[key]
+			r := Record{
+				At:          now,
+				Action:      ActionPause,
+				Scope:       key.scope,
+				Number:      key.number,
+				SHA256:      h.last.SHA256,
+				Text:        h.last.Text,
+				Via:         via,
+				Reason:      strings.TrimSpace(reason),
+				DecisionRef: strings.TrimSpace(decisionRef),
+			}
+			if err := appendJSONLineAt(dirFD, base, r); err != nil {
+				return err
+			}
+			rec = r
+			paused = true
+		}
+		return nil
+	})
+	return rec, paused, err
+}
+
+func ensureCustomKindApproved(ruleType, scope string, loadedKinds []Kind) error {
+	if IsBuiltinType(ruleType) {
+		return nil
+	}
+	if IsForbiddenCustomKind(ruleType) {
+		return fmt.Errorf("%w: %q is forbidden", ErrKindForbidden, ruleType)
+	}
+	for _, k := range loadedKinds {
+		if k.Kind != ruleType {
+			continue
+		}
+		if !k.Usable() {
+			return fmt.Errorf("%w: custom kind %q is %s (approve it first with: dev rules approve-kind %s)", ErrKindNotApproved, k.Kind, k.State, k.Kind)
+		}
+		if scope != AllScope && !k.AppliesTo(scope) {
+			return fmt.Errorf("%w: rule scope %q is outside custom kind %q projects (%s)", ErrInvalid, scope, k.Kind, strings.Join(k.Projects, ", "))
+		}
+		return nil
+	}
+	return fmt.Errorf("%w: custom kind %q is not defined", ErrKindNotFound, ruleType)
 }
 
 // openRealDir opens path as a real directory (never following a symlink at path itself).
@@ -405,7 +604,7 @@ func readDirFromFD(fd int, name string) ([]os.DirEntry, error) {
 	return entries, nil
 }
 
-func scanRules(root string) ([]Rule, error) {
+func scanRules(root string, extraTypes []string) ([]Rule, error) {
 	rootFD, err := openRealDir(root)
 	if err != nil {
 		return nil, fmt.Errorf("read rules directory: %w", err)
@@ -423,7 +622,7 @@ func scanRules(root string) ([]Rule, error) {
 	var out []Rule
 	for _, entry := range entries {
 		name := entry.Name()
-		if strings.HasPrefix(name, ".") {
+		if strings.HasPrefix(name, ".") || name == KindsDirName {
 			continue
 		}
 		entryPath := filepath.Join(root, name)
@@ -518,7 +717,7 @@ func scanRules(root string) ([]Rule, error) {
 				continue
 			}
 			r.SHA256 = SHA256Hex(raw)
-			parsed, parseErr := Parse(raw)
+			parsed, parseErr := ParseWithTypes(raw, extraTypes)
 			if parseErr != nil {
 				r.State = StateInvalid
 				r.Reason = parseErr.Error()
@@ -592,12 +791,25 @@ func applyApprovalHistory(r *Rule, h approvalState) {
 		r.WithdrawnAt = &at
 		r.WithdrawnVia = h.last.Via
 	}
+	if h.last.Action == ActionPause {
+		at := h.last.At
+		r.PausedAt = &at
+		r.PausedVia = h.last.Via
+		r.PausedReason = h.last.Reason
+		r.PausedDecision = h.last.DecisionRef
+	}
 	if r.State == StateInvalid {
 		return
 	}
 	switch h.last.Action {
 	case ActionWithdraw:
 		r.State = StateWithdrawn
+	case ActionPause:
+		if r.SHA256 == h.last.SHA256 {
+			r.State = StatePaused
+		} else {
+			r.State = StateChanged
+		}
 	case ActionApprove:
 		if r.SHA256 == h.last.SHA256 {
 			r.State = StateActive
@@ -725,19 +937,19 @@ func readApprovalsAt(dirFD int, base, displayPath string) ([]Record, error) {
 			return nil, fmt.Errorf("%w: %s:%d: %v", ErrApprovals, displayPath, lineNum, err)
 		}
 
-		// Verify replay consistency: every withdrawal must match a preceding, outstanding approval
+		// Verify replay consistency: every withdrawal or pause must match a preceding, outstanding approval
 		// for the exact same scope, number, and sha256.
 		key := ruleKey{scope: rec.Scope, number: rec.Number}
 		switch rec.Action {
 		case ActionApprove:
 			outstanding[key] = rec.SHA256
-		case ActionWithdraw:
+		case ActionWithdraw, ActionPause:
 			wantSHA, ok := outstanding[key]
 			if !ok {
-				return nil, fmt.Errorf("%w: %s:%d: withdrawal for %s/#%d has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Scope, rec.Number)
+				return nil, fmt.Errorf("%w: %s:%d: %s for %s/#%d has no preceding outstanding approval", ErrApprovals, displayPath, lineNum, rec.Action, rec.Scope, rec.Number)
 			}
 			if rec.SHA256 != wantSHA {
-				return nil, fmt.Errorf("%w: %s:%d: withdrawal sha256 for %s/#%d does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Scope, rec.Number)
+				return nil, fmt.Errorf("%w: %s:%d: %s sha256 for %s/#%d does not match outstanding approval", ErrApprovals, displayPath, lineNum, rec.Action, rec.Scope, rec.Number)
 			}
 			delete(outstanding, key)
 		}
@@ -750,7 +962,7 @@ func validateRecord(rec Record) error {
 	if rec.At.IsZero() {
 		return errors.New("missing timestamp (at)")
 	}
-	if rec.Action != ActionApprove && rec.Action != ActionWithdraw {
+	if rec.Action != ActionApprove && rec.Action != ActionWithdraw && rec.Action != ActionPause {
 		return fmt.Errorf("invalid action %q", rec.Action)
 	}
 	if err := ValidateScope(rec.Scope); err != nil {
@@ -845,7 +1057,7 @@ func (s *Store) withWriteLock(fn func(dirFD int, base string) error) error {
 	return fn(dirFD, base)
 }
 
-func appendRecordAt(dirFD int, base string, rec Record) error {
+func appendJSONLineAt(dirFD int, base string, rec any) error {
 	line, err := json.Marshal(rec)
 	if err != nil {
 		return err
