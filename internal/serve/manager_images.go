@@ -214,13 +214,6 @@ func validateANMFChunk(payload []byte) bool {
 	return hasBitstream
 }
 
-// decodeWebPConfig strictly validates a RIFF/WEBP container and verifies that actual image or
-// animation bitstream data (VP8, VP8L, or VP8X+image/ANIM+ANMF) is present with valid geometry.
-func decodeWebPConfig(data []byte) (int, int, bool) {
-	w, h, _, ok := decodeWebPInfo(data)
-	return w, h, ok
-}
-
 func decodeWebPInfo(data []byte) (int, int, bool, bool) {
 	if len(data) < 20 || !bytes.Equal(data[0:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
 		return 0, 0, false, false
