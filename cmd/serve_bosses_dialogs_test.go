@@ -87,7 +87,7 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 		Truncated: true,
 		Command:   longCmd[:299] + "…",
 	})
-	now := time.Now().Unix()
+	now := time.Now().Add(-agent.QuestionDetailPruneGrace - time.Second).Unix()
 	if err := agent.WriteQuestionDetail(detailDir, sock, "%9", agent.QuestionDetail{
 		Tool:           "Bash",
 		Nonce:          "nonce-656",
@@ -168,7 +168,7 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 		t.Errorf("Agent=%q ReadOnly=%v, want Claude Code / true", d.Agent, d.ReadOnly)
 	}
 
-	// Dialog closes -> next managerDialogs call must prune the 0600 file immediately.
+	// Dialog closes (past prune grace period) -> next managerDialogs call must prune the 0600 file.
 	dialogOpen = false
 	dlgs2, err := dlgsFn()
 	if err != nil {

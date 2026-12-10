@@ -14,6 +14,11 @@ import (
 // ClaudeAutoModeTimeout is Claude Code's 2-minute permission prompt timeout in auto mode.
 const ClaudeAutoModeTimeout = 2 * time.Minute
 
+// QuestionDetailPruneGrace is the minimum age before an inactive detail file is pruned,
+// preventing a poll between cmd/question.go writing the detail file and the dialog rendering
+// from deleting the full command.
+const QuestionDetailPruneGrace = 30 * time.Second
+
 // QuestionDetail holds the full, untruncated permission/question payload for a single pane's active dialog.
 // It is stored in a 0600 file and deleted when the dialog closes so full commands do not linger on disk or bloat
 // tmux's @agent_question option.
@@ -201,7 +206,7 @@ func RemoveQuestionDetail(dir, socket, pane string) error {
 }
 
 // PruneQuestionDetails removes every detail file in dir for socket whose pane is not in active (map[paneID]nonce)
-// or whose stored nonce does not match the active dialog's nonce.
+// (once older than QuestionDetailPruneGrace) or whose stored nonce does not match the active dialog's nonce.
 func PruneQuestionDetails(dir, socket string, active map[string]string) error {
 	if dir == "" {
 		return nil
@@ -220,6 +225,7 @@ func PruneQuestionDetails(dir, socket string, active map[string]string) error {
 			normalized[id] = nonce
 		}
 	}
+	now := time.Now()
 	var errs []error
 	for _, entry := range entries {
 		if entry.IsDir() {
@@ -233,6 +239,12 @@ func PruneQuestionDetails(dir, socket string, active map[string]string) error {
 		fullPath := filepath.Join(dir, name)
 		wantNonce, ok := normalized[paneKey]
 		if !ok {
+			if data, rerr := os.ReadFile(fullPath); rerr == nil {
+				var d QuestionDetail
+				if json.Unmarshal(data, &d) == nil && d.OpenedAt > 0 && now.Sub(time.Unix(d.OpenedAt, 0)) < QuestionDetailPruneGrace {
+					continue
+				}
+			}
 			if err := os.Remove(fullPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, err)
 			}

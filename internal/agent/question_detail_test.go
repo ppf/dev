@@ -125,3 +125,42 @@ func TestQuestionDetailFileModeAndPrune(t *testing.T) {
 		t.Fatal("mismatched nonce %1 should be deleted after prune")
 	}
 }
+
+func TestPruneQuestionDetailsGracePeriod(t *testing.T) {
+	dir := t.TempDir()
+	sock := "/tmp/tmux-501/default"
+	now := time.Now()
+
+	fresh := QuestionDetail{
+		Tool:          "Bash",
+		Nonce:         "n-fresh",
+		Command:       "echo fresh",
+		CommandSHA256: "aaa",
+		OpenedAt:      now.Add(-5 * time.Second).Unix(),
+	}
+	stale := QuestionDetail{
+		Tool:          "Bash",
+		Nonce:         "n-stale",
+		Command:       "echo stale",
+		CommandSHA256: "bbb",
+		OpenedAt:      now.Add(-QuestionDetailPruneGrace - time.Second).Unix(),
+	}
+
+	if err := WriteQuestionDetail(dir, sock, "%10", fresh); err != nil {
+		t.Fatalf("WriteQuestionDetail fresh: %v", err)
+	}
+	if err := WriteQuestionDetail(dir, sock, "%11", stale); err != nil {
+		t.Fatalf("WriteQuestionDetail stale: %v", err)
+	}
+
+	// Prune with no active dialogs: fresh detail must survive the grace period, stale detail must be deleted.
+	if err := PruneQuestionDetails(dir, sock, nil); err != nil {
+		t.Fatalf("PruneQuestionDetails: %v", err)
+	}
+	if _, ok := ReadQuestionDetail(dir, sock, "%10"); !ok {
+		t.Fatal("fresh detail within grace period should survive prune")
+	}
+	if _, ok := ReadQuestionDetail(dir, sock, "%11"); ok {
+		t.Fatal("stale detail past grace period should be deleted by prune")
+	}
+}
