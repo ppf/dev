@@ -511,7 +511,12 @@ func cleanupFailedAutoManager(c *tmux.Client, ident herd.SessionIdentity, marked
 		cond = "#{&&:" + all[i] + "," + cond + "}"
 	}
 	// A carry that fails still kills: the next manager start carries the dead session's notes (carryPriorManager).
-	undo, cerr := inbox.BossClosing(c, herd.Manager, 0)
+	// Only the failed instance's notes: a manager opened since under the name keeps its own
+	var undo func() error
+	var cerr error
+	if id, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(herd.Manager), "#{session_id}"); err == nil && strings.TrimSpace(id) == ident.ID {
+		undo, cerr = inbox.BossClosing(c, herd.Manager, 0)
+	}
 	_, err := c.Run("if-shell", "-t", ident.ID, "-F", cond, "kill-session -t "+ident.ID)
 	if _, gone := c.Run("has-session", "-t", ident.ID); gone == nil && undo != nil {
 		err = errors.Join(err, undo())

@@ -567,8 +567,9 @@ func TestCleanupFailedAutoManagerReturnsNotes(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		survives  bool
+		holder    string
 		wantTotal int
-	}{{"killed", false, 1}, {"kept", true, 0}} {
+	}{{"killed", false, "$7", 1}, {"kept", true, "$7", 0}, {"replaced", false, "$9", 0}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			sock := filepath.Join(t.TempDir(), "tmux.sock")
@@ -583,6 +584,9 @@ func TestCleanupFailedAutoManagerReturnsNotes(t *testing.T) {
 			c := tmux.NewFake(func(args []string) (string, error) {
 				switch args[0] {
 				case "display-message":
+					if args[len(args)-1] == "#{session_id}" {
+						return tc.holder + "\n", nil
+					}
 					return "$7\x1f1700000000\x1fmanager\x1fmanager\x1f\x1f" + sock + "\x1f\n", nil
 				case "has-session":
 					if tc.survives {

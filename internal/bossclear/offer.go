@@ -413,20 +413,21 @@ func autoManager(c *tmux.Client, clk control.Clock, r offerRow) error {
 	} else if !empty {
 		return checked()
 	}
-	if err := control.CloseAutoManager(c, a, r.Since, free); err != nil {
-		return err
-	}
-	return wakeForCarried(c, now)
-}
-
-// wakeForCarried wakes the manager again when its close carried urgent notes that reached its inbox after the last check.
-func wakeForCarried(c *tmux.Client, now time.Time) error {
-	if inbox.OnManagerPendingWake == nil {
-		return nil
-	}
+	// Read before the close: killing the server's last session takes the server with it
 	socket, err := inbox.Socket(c)
 	if err != nil {
 		return err
+	}
+	if err := control.CloseAutoManager(c, a, r.Since, free); err != nil {
+		return err
+	}
+	return wakeForCarried(socket, now)
+}
+
+// wakeForCarried wakes the manager again when its close carried urgent notes that reached its inbox after the last check.
+func wakeForCarried(socket string, now time.Time) error {
+	if inbox.OnManagerPendingWake == nil {
+		return nil
 	}
 	sum, err := inbox.ManagerPending(socket, now)
 	if err != nil || sum.Urgent == 0 {
