@@ -35,11 +35,11 @@ const PageSendMaxSkew = 30 * time.Minute
 // PageDevice identifies the paired device that authenticated a /manager page send, plus the optional transcript byte
 // offset recorded right before pasting into the manager pane (independent of text).
 type PageDevice struct {
-	ID           string
-	Label        string
-	ManagerScope bool
-	BeforeOffset *int64
-	PageNonce    string
+	ID           string `json:"id,omitempty"`
+	Label        string `json:"label,omitempty"`
+	ManagerScope bool   `json:"manager_scope,omitempty"`
+	BeforeOffset *int64 `json:"before_offset,omitempty"`
+	PageNonce    string `json:"page_nonce,omitempty"`
 }
 
 // UserSendRecord records an authenticated message submitted from the Manager web/app composer.
@@ -500,6 +500,45 @@ func newClaimToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b[:]), nil
+}
+
+// LookupUserSend checks whether clientMsgID is already recorded in user-sends for socket.
+// When found, it verifies that text and imageHashes match; a mismatch returns (UserSendRecord{}, true, ErrUserSendConflict).
+func LookupUserSend(socket, clientMsgID, text string, imageHashes []string) (UserSendRecord, bool, error) {
+	clientMsgID = strings.TrimSpace(clientMsgID)
+	if clientMsgID == "" {
+		return UserSendRecord{}, false, errors.New("client_msg_id is required")
+	}
+	p, err := userSendsPath(socket)
+	if err != nil {
+		return UserSendRecord{}, false, err
+	}
+	lock, err := lockPath(p)
+	if err != nil {
+		return UserSendRecord{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := readUserSends(p)
+	if err != nil {
+		return UserSendRecord{}, false, err
+	}
+	return matchUserSend(all, clientMsgID, text, imageHashes)
+}
+
+func matchUserSend(all []UserSendRecord, clientMsgID, text string, imageHashes []string) (UserSendRecord, bool, error) {
+	i := slices.IndexFunc(all, func(r UserSendRecord) bool { return r.ClientMsgID == clientMsgID })
+	if i < 0 {
+		return UserSendRecord{}, false, nil
+	}
+	exact := ExactSum(CanonicalUserText(text))
+	var normHashes []string
+	if len(imageHashes) > 0 {
+		normHashes = slices.Clone(imageHashes)
+	}
+	if (all[i].TextSHA256 != "" && all[i].TextSHA256 != exact) || !slices.Equal(all[i].ImageHashes, normHashes) {
+		return UserSendRecord{}, true, ErrUserSendConflict
+	}
+	return all[i], true, nil
 }
 
 // BeginUserSend atomically records clientMsgID as queued under flock, returning (existing, false, nil) if already recorded.

@@ -315,8 +315,8 @@ func TestServeClearManager(t *testing.T) {
 	if _, body := p.do(p.browser, http.MethodGet, path, ""); !strings.Contains(body, "A clear runs already.") {
 		t.Errorf("❌ the check meanwhile: %s", body)
 	}
-	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/send", `{"client_msg_id":"m1","text":"hi"}`); code != http.StatusLocked {
-		t.Errorf("❌ a message meanwhile: %d %s", code, body)
+	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/send", `{"client_msg_id":"m1","text":"hi"}`); code != http.StatusOK || !strings.Contains(body, `"state": "queued"`) || !strings.Contains(body, `"wait_reason": "clearing"`) {
+		t.Errorf("❌ a message meanwhile: %d %s, want 200 queued clearing", code, body)
 	}
 	for _, route := range []string{"v1/answer", "v1/manager/answer"} {
 		if code, body := p.do(p.browser, http.MethodPost, route, answerBody(p.items()[0], "Yes")); code != http.StatusLocked {

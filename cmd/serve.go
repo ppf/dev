@@ -395,7 +395,8 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	}
 	listsFn := boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now)
 	dialogsFn := managerDialogs(tmux.New())
-	stateWithLimitFn := managerStateWithLimitFn(tmux.New(), listsFn, dialogsFn)
+	drainer := newManagerDrainer(tmux.New())
+	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
 	clearing := newManagerClear(tmux.New())
 	return serve.Config{
 		Version:               selfreload.Version(),
@@ -416,7 +417,10 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerStateWithLimit: stateWithLimitFn,
 		ManagerFeed:           managerFeedFn(tmux.New()),
 		ManagerDialogs:        dialogsFn,
-		ManagerSend:           pageManagerSend,
+		ManagerSend:           drainer.Send,
+		ManagerQueueRemove:    drainer.Remove,
+		ManagerQueueClear:     drainer.Clear,
+		ManagerDrainer:        drainer.Run,
 		ManagerTranscribe:     serve.NewTranscriber(serve.TranscribeConfig{}),
 		ManagerStopHandoff:    pageManagerStopHandoff,
 		ManagerRateHandoff:    pageManagerRateHandoff,
@@ -657,6 +661,10 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 }
 
 func managerStateWithLimitFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dialogsFn func() ([]serve.LiveDialog, error)) func(handoffsLimit int) (serve.ManagerState, error) {
+	return managerStateWithLimitAndDrainerFn(c, listsFn, dialogsFn, nil)
+}
+
+func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dialogsFn func() ([]serve.LiveDialog, error), drainer *managerDrainer) func(handoffsLimit int) (serve.ManagerState, error) {
 	return func(handoffsLimit int) (serve.ManagerState, error) {
 		st := serve.ManagerState{State: "offline"}
 		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
@@ -766,10 +774,12 @@ func managerStateWithLimitFn(c *tmux.Client, listsFn func() (json.RawMessage, er
 				}
 			}
 		}
+		st.Queue, st.QueueWaitReason = managerQueueState(c, drainer)
 		sessions := managerSessions(c)
 		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear)
 		withHandoffs := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
-		st.StreamVersion = serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
+		withDecisions := serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
+		st.StreamVersion = serve.StreamVersionWithQueue(withDecisions, st.Queue, st.QueueWaitReason)
 		return st, nil
 	}
 }
@@ -1299,6 +1309,14 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 			fmt.Fprintf(os.Stderr, "⚠ dev serve: prune screenshots: %v\n", err)
 		})
 	}
+	var drainerDone chan struct{}
+	if cfg.ManagerDrainer != nil {
+		drainerDone = make(chan struct{})
+		go func() {
+			defer close(drainerDone)
+			cfg.ManagerDrainer(base, actions)
+		}()
+	}
 	h := serve.Handler(cfg)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -1340,6 +1358,12 @@ wait:
 	shut, cancel := context.WithTimeout(context.Background(), shutdownWait)
 	defer cancel()
 	err := srv.Shutdown(shut)
+	if drainerDone != nil {
+		select {
+		case <-drainerDone:
+		case <-shut.Done():
+		}
+	}
 	if reload && ctx.Err() != nil {
 		reload = false
 	}

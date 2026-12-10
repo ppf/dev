@@ -522,8 +522,8 @@ func TestServeTestMode(t *testing.T) {
 	// 9. Isolation: message, live-item answer/start, and clear never reach `other`'s recognized manager, lists, logs, inbox, or handoff dir.
 	if r, b := doReq(client, http.MethodPost, testBase+"/v1/manager/send",
 		`{"client_msg_id":"m1","text":"hello live?"}`,
-		"Content-Type", "application/json", "X-Dev-Page", "1"); r.StatusCode != http.StatusNotFound {
-		t.Fatalf("POST /v1/manager/send: %d %s, want 404 (must not resolve other's recognized manager)", r.StatusCode, b)
+		"Content-Type", "application/json", "X-Dev-Page", "1"); r.StatusCode != http.StatusOK || !strings.Contains(b, `"state": "queued"`) || !strings.Contains(b, `"wait_reason": "offline"`) {
+		t.Fatalf("POST /v1/manager/send: %d %s, want 200 queued offline (must not resolve other's recognized manager)", r.StatusCode, b)
 	}
 	if r, b := doReq(client, http.MethodPost, testBase+"/v1/answer",
 		`{"boss":"boss-test","id":1,"question":"LIVE question?","option":"Keep"}`,
