@@ -1329,7 +1329,7 @@ first, so it can confirm the release rather than the others starting a new canar
 --local, for an origin that can't be reached, skips the fetch and the PR/MR lookup: instead it is refused when its
 HEAD has commits on no remote branch (as of the last fetch; without an origin remote, commits not in the main checkout's
 branch), as closing loses them, unless --force, which loses them and says how many.
-A boss (dev boss) is closed only by the manager that started or adopted it, as the sidebar's × closes it: refused
+A boss (dev boss) is closed only by the manager (unless opted out with @dev_boss_inbox=off), as the sidebar's × closes it: refused
 unless it is idle, its screen shows its input box with no typed text and no session it started is left; its list stays, open asks too. dev's watch loop notes the
 manager a boss of its that rested long enough with no workers and no open asks ("may be closed", dev agent clear
 --help), which the manager closes itself with the command the note names: --if-free <stretch> also refuses unless the

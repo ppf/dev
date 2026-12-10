@@ -1159,12 +1159,10 @@ refused in an agent's session.`,
 				})
 			}
 			now := time.Now()
-			// The user's tick tells the list's owner; the owner's own tells no one
-			var ticked []todo.Shown
-			if byUser {
-				if ticked, err = openItems(s, ids, now); err != nil {
-					return err
-				}
+			// Read the open items before Done ticks them: for the user's tick (tellTicked) and a boss's own tick (tellWorkDone)
+			ticked, err := openItems(s, ids, now)
+			if err != nil {
+				return err
 			}
 			if text != "" {
 				err = s.DoneText(ids[0], text, now)
@@ -1174,7 +1172,11 @@ refused in an agent's session.`,
 			if err != nil {
 				return err
 			}
-			tellTicked(tmux.New(), cmp.Or(*boss, s.Boss()), closed, ticked, cmp.Or(where, whereShell), cmd.ErrOrStderr())
+			if byUser {
+				tellTicked(tmux.New(), cmp.Or(*boss, s.Boss()), closed, ticked, cmp.Or(where, whereShell), cmd.ErrOrStderr())
+			} else {
+				tellWorkDone(tmux.New(), cmp.Or(*boss, s.Boss()), ticked, result, now, cmd.ErrOrStderr())
+			}
 			return printCount(cmd.OutOrStdout(), s, "done "+strings.Join(args, " ")+" · ", now)
 		},
 	}

@@ -150,6 +150,9 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		if !ok {
 			return errors.Join(channelBoss(c, clk, r, st, idle), checked())
 		}
+		if r.StartedBy == "" && r.Attached != "0" {
+			return nil
+		}
 	}
 	if held, err := inbox.ClearHeld(c, r.Pane); held || err != nil {
 		return err

@@ -85,7 +85,9 @@ func TestManagerAdoptClose(t *testing.T) {
 		}
 		return b.String()
 	}
-	check(t, "nothing up before the adopt", take(), "")
+	if got := take(); !strings.Contains(got, "boss-app waits on you: #1 ☐ on you: Before") {
+		t.Errorf("❌ auto-supervised boss before adopt:\n%s", got)
+	}
 
 	refused(manager, "--adopt needs --background", "boss", "app", "--adopt")
 	refused(hq, "--adopt runs only in the manager's pane", "boss", "app", "--background", "--adopt")

@@ -61,6 +61,9 @@ func TestTodoTickNote(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if err := inbox.HookPrinted(s.tmux, pane); err != nil {
+			t.Fatal(err)
+		}
 		return bt.String()
 	}
 	pane, manager, paneB := open("boss-a"), open("manager"), open("boss-b")
@@ -87,6 +90,12 @@ func TestTodoTickNote(t *testing.T) {
 		`- the user ticked #2 "Beta" on the board`+verify+"\n"+
 		`- the user ticked #3 "Gamma" on the sidebar`+verify+"\n"+
 		`- the user ticked #4 "Delta" on the web page`+verify)
+
+	// Auto-supervised bosses also send their waits-on-you and own work-done notes to the manager; drain them before
+	// testing the closed-boss tick note.
+	if got := notes(manager); !strings.Contains(got, "- boss-a work done: #5 Own") || !strings.Contains(got, "- boss-a work done: #9 Own text — sent") {
+		t.Errorf("❌ manager's work-done notes:\n%s", got)
+	}
 
 	// A closed boss's tick goes to the manager, naming the boss
 	s.T("kill-session", "-t", "=boss-b:")
