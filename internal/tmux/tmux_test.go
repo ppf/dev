@@ -123,6 +123,25 @@ func TestIsNoServer(t *testing.T) {
 	}
 }
 
+func TestIsNoTarget(t *testing.T) {
+	tests := []struct {
+		err  error
+		want bool
+	}{
+		{&Error{Args: []string{"has-session", "-t", "=boss-x:"}, Stderr: "can't find session: =boss-x:"}, true},
+		{fmt.Errorf("wrapped: %w", &Error{Stderr: "can't find window: b:"}), true},
+		{&Error{Args: []string{"has-session", "-t", "=boss-can't find session:"}, Stderr: "protocol version mismatch (client 8, server 7)"}, false},
+		{&Error{Stderr: "no server running on /tmp/tmux-501/default"}, false},
+		{errors.New("can't find session: x"), false},
+		{nil, false},
+	}
+	for _, tt := range tests {
+		if got := IsNoTarget(tt.err); got != tt.want {
+			t.Errorf("IsNoTarget(%v) = %v, want %v", tt.err, got, tt.want)
+		}
+	}
+}
+
 func TestIsNoSession(t *testing.T) {
 	tests := []struct {
 		err  error

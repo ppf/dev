@@ -43,6 +43,12 @@ func IsNoServer(err error) bool {
 		strings.Contains(e.Stderr, "error connecting") && strings.Contains(e.Stderr, "No such file or directory"))
 }
 
+// IsNoTarget reports a failed tmux call whose -t target names no session or window.
+func IsNoTarget(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && (strings.Contains(e.Stderr, "can't find session") || strings.Contains(e.Stderr, "can't find window"))
+}
+
 // IsNoSession reports a failed tmux call needing a current target on a server with no session (one still reading
 // its config, or kept up by exit-empty off): list-sessions answers it empty, list-panes -a fails.
 func IsNoSession(err error) bool {
