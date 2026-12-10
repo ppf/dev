@@ -915,8 +915,18 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	// - when both timestamps are known, row.At MUST fall in [r.At-60s, r.At+PageSendMaxSkew],
 	// - for picture sends, the prior transcript row must carry an image (or exact DeliveredSHA256) and non-empty user text.
 	accounted := make([]bool, len(all))
-	for _, row := range in.PriorHumans {
+	// Records with a device first, so a no-device one never takes a row a device's record needs
+	order := make([]int, 0, len(all))
+	for _, withDevice := range []bool{true, false} {
 		for i, r := range all {
+			if (strings.TrimSpace(r.DeviceID) != "") == withDevice {
+				order = append(order, i)
+			}
+		}
+	}
+	for _, row := range in.PriorHumans {
+		for _, i := range order {
+			r := all[i]
 			if accounted[i] || r.ClaimedUUID != "" {
 				continue
 			}
@@ -1020,7 +1030,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			r := all[i]
 			exactMatch := pageRecordExactMatch(r, in, exactCanon, exactStripped)
 			if why := pageRecordRefusal(r, in, exactMatch, in.RequirePageCorrelation); why != "" {
-				return nil, "", errors.New(why)
+				return nil, "", errors.New(why + " (" + pageSendWho(r) + ")")
 			}
 			tok, err := newClaimToken()
 			if err != nil {
@@ -1080,10 +1090,13 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			}
 		} else if looseMatch {
 			refusal = why + " (" + pageSendWho(r) + ")"
-			noDevice = why == noDeviceRefusal
+			noDevice = exactMatch && why == noDeviceRefusal
 		} else if refusal == "" {
-			refusal = fmt.Sprintf("an earlier /manager page send at %s is not matched to a turn yet (%s): no-card sends wait until %s (%d-minute window)",
-				pageSendWho(r), why, time.Unix(r.At, 0).Add(PageSendMaxSkew).Format("15:04"), int(PageSendMaxSkew/time.Minute))
+			refusal = fmt.Sprintf("an earlier /manager page send %s is not matched to a turn yet (%s)", pageSendWho(r), why)
+			if r.At > 0 {
+				refusal += fmt.Sprintf(": no-card sends wait until %s (%d-minute window)",
+					time.Unix(r.At, 0).Add(PageSendMaxSkew).Format("15:04"), int(PageSendMaxSkew/time.Minute))
+			}
 		}
 	}
 	if len(eligibleOffset) > 0 || len(eligibleOther) > 0 {
@@ -1176,7 +1189,10 @@ func pageSendWho(r UserSendRecord) string {
 	if strings.TrimSpace(r.DeviceID) != "" {
 		device = cmp.Or(strings.TrimSpace(r.DeviceLabel), "a paired device")
 	}
-	return time.Unix(r.At, 0).Format("15:04") + " from " + device
+	if r.At <= 0 {
+		return "from " + device
+	}
+	return "at " + time.Unix(r.At, 0).Format("15:04") + " from " + device
 }
 
 func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSkew bool) string {

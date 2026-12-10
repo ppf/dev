@@ -442,8 +442,23 @@ func TestClaimPageUserSendNoDeviceRecord(t *testing.T) {
 		in := PageMatchInput{ConversationID: "conv-1", RawText: pageText, CleanedText: pageText, BaseUUID: "u-page",
 			MsgAt: sent.Add(time.Second), Offset: 0, AllowPageTextWithImage: true}
 		_, _, err := ClaimPageUserSend(record(t), in)
-		if want := noDeviceRefusal + " (" + sent.Format("15:04") + " from no paired device)"; err == nil || err.Error() != want {
+		if want := noDeviceRefusal + " (at " + sent.Format("15:04") + " from no paired device)"; err == nil || err.Error() != want {
 			t.Fatalf("err = %v, want %q", err, want)
+		}
+	})
+	t.Run("a row matching both: the device's record is spent, the no-device one still holds", func(t *testing.T) {
+		sock := record(t)
+		zero := int64(0)
+		if _, _, err := BeginUserSendFull(sock, "web-dev", "conv-1", pageText, pageText, nil, "page", PageDevice{ID: "pair-1", Label: "iPad", ManagerScope: true, BeforeOffset: &zero}, sent.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "web-dev", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		in := terminal
+		in.PriorHumans = []HumanRowSummary{{UUID: "u-page", Offset: 0, At: sent.Add(time.Minute + time.Second), TextSHA256: ExactSum(CanonicalUserText(pageText))}}
+		if _, _, err := ClaimPageUserSend(sock, in); err == nil || !strings.Contains(err.Error(), "from no paired device is not matched") {
+			t.Fatalf("err = %v, want the no-device record named", err)
 		}
 	})
 	t.Run("not shown: a terminal turn is refused naming the record and its window", func(t *testing.T) {

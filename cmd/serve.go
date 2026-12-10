@@ -108,7 +108,7 @@ refused as well.`, serve.DefaultPort),
 			}
 			given, err := serve.GivePairIDs(dir)
 			if err != nil {
-				return err
+				return fmt.Errorf("giving paired devices a pair_id: %w", err)
 			}
 			if given > 0 {
 				_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "dev serve: gave %d paired device(s) a pair_id\n", given)

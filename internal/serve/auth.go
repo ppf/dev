@@ -87,6 +87,7 @@ type pending struct {
 	Expires int64    `json:"expires"`
 	Misses  int      `json:"misses,omitempty"`
 	Scopes  []string `json:"scopes,omitempty"`
+	Track   bool     `json:"track,omitempty"` // always set: a dev serve from before every pairing got a pair_id needs it to store one
 }
 
 type session struct {
@@ -94,7 +95,7 @@ type session struct {
 	Hash   string   `json:"token_sha256"`
 	Paired int64    `json:"paired"`
 	Scopes []string `json:"scopes,omitempty"`
-	PairID string   `json:"pair_id,omitempty"` // every pairing's own ID: the device a /manager page send names
+	PairID string   `json:"pair_id,omitempty"`
 }
 
 // NewCode writes a new one-time pairing code to dir without explicit scopes (keeping pair.json schema compatible), and returns it as "1234 5678".
@@ -122,7 +123,7 @@ func NewTrackedCode(dir string, scopes []string, now time.Time) (string, func() 
 		return "", nil, err
 	}
 	defer unlock()
-	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes)}
+	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes), Track: true}
 	if p.Hash, err = p.derive(code); err != nil {
 		return "", nil, err
 	}
@@ -422,8 +423,7 @@ func Unpair(dir, device string) ([]string, error) {
 	return dropped, writeFile(dir, sessionFile, kept)
 }
 
-// GivePairIDs gives each session paired before every pairing got a pair_id a random one, so its device counts on
-// /manager without re-pairing, and returns how many it gave.
+// GivePairIDs gives each session without a pair_id a random one, so it needs no re-pairing, and returns how many.
 func GivePairIDs(dir string) (int, error) {
 	unlock, err := lock(dir)
 	if err != nil {

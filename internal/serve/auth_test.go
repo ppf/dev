@@ -104,7 +104,7 @@ func TestCodeFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(fields))
-	if strings.Join(keys, ",") != "code_pbkdf2_sha256,expires,iterations,salt" {
+	if strings.Join(keys, ",") != "code_pbkdf2_sha256,expires,iterations,salt,track" {
 		t.Errorf("code file fields %v", keys)
 	}
 	var p pending
@@ -873,5 +873,32 @@ func TestPairAlwaysPairID(t *testing.T) {
 	got, err := readSessions(s.dir)
 	if err != nil || len(got) != 1 || got[0].PairID == "" {
 		t.Fatalf("sessions %+v, %v, want one with a pair_id", got, err)
+	}
+}
+
+// A session given a pair_id by GivePairIDs comes out of the manager guard as a device with that ID.
+func TestGivePairIDsGuardDevice(t *testing.T) {
+	dir := t.TempDir()
+	const token = "legacy-token"
+	fixture := fmt.Sprintf(`[{"device":"iPhone","token_sha256":%q,"paired":1765380000,"scopes":["board","manager"]}]`, hash(token))
+	if err := os.WriteFile(filepath.Join(dir, sessionFile), []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GivePairIDs(dir); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := readSessions(dir)
+	if err != nil || len(stored) != 1 || stored[0].PairID == "" {
+		t.Fatalf("sessions %+v, %v", stored, err)
+	}
+	var device *openbot.Device
+	guarded := (&Auth{Dir: dir, BindKind: Tailnet, Now: time.Now}).SessionWithScope(ScopeManager, false)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		device = PairedDevice(r)
+	}))
+	r := httptest.NewRequest(http.MethodPost, "http://h:8417/v1/manager/send", nil)
+	r.AddCookie(&http.Cookie{Name: cookieName(r), Value: token})
+	guarded.ServeHTTP(httptest.NewRecorder(), r)
+	if device == nil || device.ID != stored[0].PairID || device.Label != "iPhone" {
+		t.Fatalf("device %+v, want iPhone with pair_id %q", device, stored[0].PairID)
 	}
 }
