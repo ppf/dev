@@ -1928,6 +1928,14 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('onerror on queue thumbnail replaces it with Obraz wygasł pill',
     qExpired.length === 1 && textOf(qExpired[0]).includes('Obraz wygasł'));
 
+  ctx.queue = [
+    { id: 'q-thumb-2', client_msg_id: 'c-qt-2', text_preview: 'Częściowo', image_count: 3, images: [{ id: w1 }], enqueued_at: Math.floor(Date.now() / 1000), position: 1 },
+  ];
+  await run('refreshAll(false)');
+  const partialBadges = findAll(qList.children[0], n => n.className === 'queue-img-badge');
+  check('queue row with fewer thumbnails than image_count shows a +N badge',
+    partialBadges.length === 1 && textOf(partialBadges[0]).includes('[+2 obr.]'));
+
   ctx.queue = [];
   ctx.queueWaitReason = '';
 

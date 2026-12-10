@@ -881,3 +881,12 @@ func TestReadManagerFeedStructuredImages(t *testing.T) {
 		t.Errorf("agy step 1 = %+v", aFeed.Messages[1])
 	}
 }
+
+func TestManagerThumbnailSkipsHugeOriginals(t *testing.T) {
+	data := []byte("not decoded")
+	meta := managerImageMeta{Ext: ".png", ContentType: "image/png", Width: 5000, Height: 4000}
+	out, ct := makeManagerThumbnail(data, meta)
+	if !bytes.Equal(out, data) || ct != "image/png" {
+		t.Fatalf("huge original = %q %s, want the original bytes served as-is", out, ct)
+	}
+}

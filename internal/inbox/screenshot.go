@@ -152,7 +152,10 @@ func ReadWebScreenshot(id string) ([]byte, string, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, "", fs.ErrNotExist
 		}
-		return nil, "", fmt.Errorf("%w: %v", ErrUnsafeWebScreenshot, err)
+		if errors.Is(err, sysunix.ELOOP) || errors.Is(err, sysunix.ENOTDIR) {
+			return nil, "", fmt.Errorf("%w: %v", ErrUnsafeWebScreenshot, err)
+		}
+		return nil, "", err
 	}
 	defer func() { _ = sysunix.Close(dirFD) }()
 
@@ -238,7 +241,7 @@ func openScreenshotsDirFD(create bool) (dirFD int, dirPath string, err error) {
 			return -1, "", fs.ErrNotExist
 		}
 		if errors.Is(err, sysunix.ELOOP) || errors.Is(err, sysunix.ENOTDIR) {
-			return -1, "", fmt.Errorf("screenshots directory %s must be a real directory, not a symlink", filepath.Join(state, "screenshots"))
+			return -1, "", fmt.Errorf("screenshots directory %s must be a real directory, not a symlink: %w", filepath.Join(state, "screenshots"), err)
 		}
 		return -1, "", err
 	}

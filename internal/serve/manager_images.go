@@ -44,6 +44,7 @@ const (
 	maxManagerWebPDecodePixels = 32_000_000
 	managerThumbMaxSide        = 280
 	managerThumbJPEGQuality    = 82
+	managerThumbMaxPixels      = 16 << 20 // larger originals are served as-is, not decoded per request
 
 	managerSendReadTimeout  = 90 * time.Second
 	managerSendWriteTimeout = 120 * time.Second
@@ -355,7 +356,7 @@ func (cfg Config) managerImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func makeManagerThumbnail(data []byte, meta managerImageMeta) ([]byte, string) {
-	if meta.AnimatedWebP || (meta.Width <= managerThumbMaxSide && meta.Height <= managerThumbMaxSide) {
+	if meta.AnimatedWebP || (meta.Width <= managerThumbMaxSide && meta.Height <= managerThumbMaxSide) || meta.Width*meta.Height > managerThumbMaxPixels {
 		return data, meta.ContentType
 	}
 	var (
@@ -375,6 +376,7 @@ func makeManagerThumbnail(data []byte, meta managerImageMeta) ([]byte, string) {
 		return data, meta.ContentType
 	}
 	if err != nil || src == nil {
+		log.Printf("dev serve: manager thumbnail decode failed, serving original: %v", err)
 		return data, meta.ContentType
 	}
 	b := src.Bounds()
@@ -396,11 +398,13 @@ func makeManagerThumbnail(data []byte, meta managerImageMeta) ([]byte, string) {
 	var buf bytes.Buffer
 	if meta.Ext != ".jpg" && nrgbaHasAlpha(dst) {
 		if err := png.Encode(&buf, dst); err != nil {
+			log.Printf("dev serve: manager thumbnail encode failed, serving original: %v", err)
 			return data, meta.ContentType
 		}
 		return buf.Bytes(), "image/png"
 	}
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: managerThumbJPEGQuality}); err != nil {
+		log.Printf("dev serve: manager thumbnail encode failed, serving original: %v", err)
 		return data, meta.ContentType
 	}
 	return buf.Bytes(), "image/jpeg"

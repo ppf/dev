@@ -2851,8 +2851,10 @@ function renderQueue(enteringId = '') {
     }, preview || 'Tylko obrazki');
 
     let badgeEl = null;
-    if (!thumbsEl && imgCount > 0) {
-      badgeEl = el('span', { class: 'queue-img-badge' }, cloneImageIconSvg(), el('span', null, `[${imgCount} obr.]`));
+    const thumbCount = (Array.isArray(item?.images) ? item.images : []).filter(im => validWebImageID(String(im?.id || '').trim())).length;
+    if (imgCount > thumbCount) {
+      const label = thumbCount ? `[+${imgCount - thumbCount} obr.]` : `[${imgCount} obr.]`;
+      badgeEl = el('span', { class: 'queue-img-badge' }, cloneImageIconSvg(), el('span', null, label));
     }
 
     const ageText = formatQueueAge(item?.enqueued_at);
@@ -3597,7 +3599,6 @@ async function sendMessage(ev) {
           client_msg_id: sentClientID,
           text_preview: text.replace(/\s+/g, ' ').trim(),
           image_count: sentImgCount,
-          ...(Array.isArray(res.data?.images) && res.data.images.length ? { images: res.data.images } : {}),
           enqueued_at: Math.floor(Date.now() / 1000),
           position: qpos || (existing.length + 1),
         });
