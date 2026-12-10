@@ -154,6 +154,9 @@ func (s Store) checkType(f *file, it Item, added, decided bool) error {
 		if actor != "" && actor != own {
 			return Refused{errors.New("only the list's own boss gives its asks a --type")}
 		}
+		if decided && !slices.Contains(Types, it.Type) {
+			return Refused{fmt.Errorf("--decided cannot be used for custom kind --type %s: custom-kind decisions must be settled on a project boss's ask with an approved rule (--rule <n>)", it.Type)}
+		}
 		if decided && s.boss != ViaManager && IsBossRestrictedType(it.Type) {
 			return Refused{fmt.Errorf("--decided cannot be used for --type %s: communication, preference, and custom-kind decisions go to the manager as an open dev todo ask", it.Type)}
 		}

@@ -30,8 +30,9 @@ type RuleRef struct {
 	SHA256 string `json:"sha256"`
 }
 
-// withRuleSettleLock serializes rule-based settles across all boss lists so the daily cap cannot race.
-// Lock order: draft-rule.lock -> list.lock -> events.lock.
+// withRuleSettleLock serializes rule-based settles and negative feedback (disagree/overrule)
+// across all boss lists so daily caps and rule pauses cannot race with settlement commits.
+// Lock order: draft-rule.lock -> approvals.lock -> list.lock -> events.lock.
 func (s Store) withRuleSettleLock(fn func() error) error {
 	openbotRoot := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot")
 	if err := os.MkdirAll(openbotRoot, 0o700); err != nil {
@@ -60,7 +61,7 @@ func checkJournalWritable(stateDir, project string) error {
 	return f.Close()
 }
 
-func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time) (rules.Rule, error) {
+func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, rv *rules.ReadView, now time.Time) (rules.Rule, error) {
 	if ruleNum < 1 {
 		return rules.Rule{}, fmt.Errorf("--rule %d: rule number must be 1 or more", ruleNum)
 	}
@@ -81,15 +82,20 @@ func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time
 		return rules.Rule{}, fmt.Errorf("--rule %d settles only a project boss's ask (leave item %d to the user)", ruleNum, p.ID)
 	}
 
-	rs := s.rulesStore
-	if rs == nil {
-		var err error
-		rs, err = rules.DefaultStore()
-		if err != nil {
-			return rules.Rule{}, fmt.Errorf("cannot load rules store for --rule %d: %w", ruleNum, err)
+	var matched []rules.Rule
+	var err error
+	if rv != nil {
+		matched, err = rv.Find(ruleNum)
+	} else {
+		rs := s.rulesStore
+		if rs == nil {
+			rs, err = rules.DefaultStore()
+			if err != nil {
+				return rules.Rule{}, fmt.Errorf("cannot load rules store for --rule %d: %w", ruleNum, err)
+			}
 		}
+		matched, err = rs.Find(ruleNum)
 	}
-	matched, err := rs.Find(ruleNum)
 	if err != nil {
 		return rules.Rule{}, fmt.Errorf("cannot verify rule #%d: %w", ruleNum, err)
 	}
@@ -121,7 +127,20 @@ func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time
 			return rules.Rule{}, fmt.Errorf("daily limit of %d rule-settled drafts reached (%d today): leave item %d to the user", MaxDailyRuleDrafts, count, p.ID)
 		}
 	} else if !rules.IsBuiltinType(p.Type) {
-		k, found, kerr := rs.FindKind(p.Type)
+		var k rules.Kind
+		var found bool
+		var kerr error
+		if rv != nil {
+			k, found, kerr = rv.FindKind(p.Type)
+		} else {
+			rs := s.rulesStore
+			if rs == nil {
+				rs, kerr = rules.DefaultStore()
+			}
+			if kerr == nil {
+				k, found, kerr = rs.FindKind(p.Type)
+			}
+		}
 		if kerr != nil {
 			return rules.Rule{}, fmt.Errorf("cannot verify custom kind %q: %w", p.Type, kerr)
 		}

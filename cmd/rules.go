@@ -146,6 +146,8 @@ that project's rules and _all. Agents may read rules; only the user may approve 
 		newRulesDiscardCmd(),
 		newRulesKindsCmd(),
 		newRulesShowKindCmd(),
+		newRulesProposeKindCmd(),
+		newRulesDiscardKindCmd(),
 		newRulesApproveKindCmd(),
 		newRulesDisableKindCmd(),
 	)

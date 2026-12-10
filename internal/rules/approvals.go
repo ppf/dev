@@ -165,11 +165,118 @@ type approvalState struct {
 	lastApprove *Record
 }
 
+// ReadView is a consistent read-only view of a Store held under a shared approvals lock.
+// Callers (such as rule-based settlement) may hold WithReadLock across validation and commit
+// so concurrent DisableKind, Withdraw, or Pause operations cannot complete before commit finishes.
+type ReadView struct {
+	store *Store
+	dirFD int // -1 when approvals directory does not exist yet
+	base  string
+}
+
+// WithReadLock acquires a shared lock on approvals.lock (when the approvals directory and lock file exist)
+// and invokes fn with a ReadView that reads rule and kind approvals without re-acquiring the lock.
+func (s *Store) WithReadLock(fn func(v *ReadView) error) error {
+	dir := filepath.Dir(s.ApprovalsPath)
+	base := filepath.Base(s.ApprovalsPath)
+	dirFD, err := openRealDir(dir)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrApprovals, err)
+	}
+	if dirFD >= 0 {
+		defer func() { _ = unix.Close(dirFD) }()
+		lockFD, lerr := unix.Openat(dirFD, approvalsLockName, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+		if lerr == nil {
+			lockFile := os.NewFile(uintptr(lockFD), approvalsLockName)
+			defer func() { _ = lockFile.Close() }()
+			st, serr := lockFile.Stat()
+			if serr != nil || !st.Mode().IsRegular() {
+				return fmt.Errorf("%w: approvals lock is not a regular file", ErrApprovals)
+			}
+			if ferr := unix.Flock(int(lockFile.Fd()), unix.LOCK_SH); ferr != nil {
+				return fmt.Errorf("%w: lock approvals: %v", ErrApprovals, ferr)
+			}
+			defer func() { _ = unix.Flock(int(lockFile.Fd()), unix.LOCK_UN) }()
+		} else if !errors.Is(lerr, unix.ENOENT) {
+			if errors.Is(lerr, unix.ELOOP) {
+				return fmt.Errorf("%w: approvals lock must be a regular file, not a symlink", ErrApprovals)
+			}
+			return fmt.Errorf("%w: open approvals lock: %v", ErrApprovals, lerr)
+		}
+	}
+	return fn(&ReadView{store: s, dirFD: dirFD, base: base})
+}
+
+// LoadKinds reads every custom kind under the already-held read lock.
+func (v *ReadView) LoadKinds() ([]Kind, error) {
+	return v.store.loadKindsAt(v.dirFD)
+}
+
+// FindKind looks up a custom kind by exact name under the already-held read lock.
+func (v *ReadView) FindKind(name string) (Kind, bool, error) {
+	all, err := v.LoadKinds()
+	if err != nil {
+		return Kind{}, false, err
+	}
+	for _, k := range all {
+		if k.Kind == name {
+			return k, true, nil
+		}
+	}
+	return Kind{}, false, nil
+}
+
+// Load reads every rule under the already-held read lock.
+func (v *ReadView) Load() ([]Rule, error) {
+	return v.store.loadAt(v.dirFD, v.base)
+}
+
+// Find returns all rule entries matching number under the already-held read lock.
+func (v *ReadView) Find(number int) ([]Rule, error) {
+	all, err := v.Load()
+	if err != nil {
+		return nil, err
+	}
+	var out []Rule
+	for _, r := range all {
+		if r.Number == number {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
 // Load reads every rule file under s.Dir and computes its state against s.ApprovalsPath.
 // If the approvals file is unreadable or damaged, Load fails closed: every returned rule is
 // marked invalid (never active) and a wrapped ErrApprovals is returned.
 func (s *Store) Load() ([]Rule, error) {
-	loadedKinds, kindsErr := s.LoadKinds()
+	var rulesList []Rule
+	var loadErr error
+	err := s.WithReadLock(func(v *ReadView) error {
+		rulesList, loadErr = v.Load()
+		return nil
+	})
+	if err != nil {
+		// Fail closed: scan disk rules and mark them invalid with err.
+		diskKinds, _ := scanKinds(s.Dir)
+		diskRules, serr := scanRules(s.Dir, validKindNames(diskKinds))
+		if serr != nil {
+			return nil, err
+		}
+		for i := range diskRules {
+			if diskRules[i].State != StateInvalid {
+				diskRules[i].State = StateInvalid
+				diskRules[i].Reason = err.Error()
+			}
+		}
+		sortRules(diskRules)
+		return diskRules, err
+	}
+	return rulesList, loadErr
+}
+
+func (s *Store) loadAt(dirFD int, base string) ([]Rule, error) {
+	loadedKinds, kindsErr := s.loadKindsAt(dirFD)
 	extraTypes := validKindNames(loadedKinds)
 	kindByName := make(map[string]Kind, len(loadedKinds))
 	for _, k := range loadedKinds {
@@ -181,7 +288,11 @@ func (s *Store) Load() ([]Rule, error) {
 		return nil, err
 	}
 
-	records, approvalsErr := s.readApprovals()
+	var records []Record
+	var approvalsErr error
+	if dirFD >= 0 {
+		records, approvalsErr = readApprovalsAt(dirFD, base, s.ApprovalsPath)
+	}
 	if approvalsErr != nil {
 		// Fail closed: even if a caller inspects rules without checking err, no rule is active.
 		for i := range diskRules {
@@ -194,7 +305,7 @@ func (s *Store) Load() ([]Rule, error) {
 		return diskRules, approvalsErr
 	}
 
-	proposals, _ := s.loadProposals()
+	proposals, _ := s.loadProposalsAt(dirFD)
 
 	history := buildApprovalHistory(records)
 	seen := make(map[ruleKey]bool, len(diskRules))

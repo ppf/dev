@@ -81,12 +81,63 @@ func (r StreakReport) Refs() []string {
 
 // StreakOptions controls how EvaluateStreak filters and matches picks.
 type StreakOptions struct {
-	Project string // when non-empty, only evaluate records from this project
-	Type    string // when non-empty, only evaluate records with this decision type
+	Project  string   // when non-empty, only evaluate records from this project
+	Projects []string // when non-empty, only evaluate records from these projects (or "_all")
+	Type     string   // when non-empty, only evaluate records with this decision type
+	// OutsideExistingKinds restricts evaluation to cases outside existing specific kinds
+	// (untyped "" or generic "other"), used when proposing a new custom question kind.
+	OutsideExistingKinds bool
 	// Pick controls what counts as a matching pick:
 	// "" or "recommended" matches the ask's single "(Recommended)" option;
 	// any other non-empty string matches that option label case-insensitively.
 	Pick string
+}
+
+func recordMatchesStreakOptions(rec DecisionRecord, opts StreakOptions) bool {
+	if opts.Project != "" && rec.Project != opts.Project {
+		return false
+	}
+	if len(opts.Projects) > 0 && !slices.Contains(opts.Projects, "_all") && !slices.Contains(opts.Projects, rec.Project) {
+		return false
+	}
+	if opts.OutsideExistingKinds {
+		return rec.Type == "" || rec.Type == "other"
+	}
+	if opts.Type != "" && rec.Type != opts.Type {
+		return false
+	}
+	return true
+}
+
+// streakEventOrder returns the timestamp and sequence at which rec's effective streak event
+// was recorded: for decisions with user feedback (overrule or rating), this is the feedback's
+// own timestamp and sequence so late feedback resets or advances the streak when recorded.
+func streakEventOrder(rec DecisionRecord) (time.Time, uint64) {
+	if rec.Kind == "decision" {
+		if rec.Overrule != nil {
+			at := rec.Overrule.At
+			if at.IsZero() {
+				at = rec.At
+			}
+			seq := rec.Overrule.Seq
+			if seq == 0 {
+				seq = rec.Seq
+			}
+			return at, seq
+		}
+		if rec.Rating != nil {
+			at := rec.Rating.At
+			if at.IsZero() {
+				at = rec.At
+			}
+			seq := rec.Rating.Seq
+			if seq == 0 {
+				seq = rec.Seq
+			}
+			return at, seq
+		}
+	}
+	return rec.At, rec.Seq
 }
 
 // EvaluateStreak computes the current unbroken streak across records in chronological order.
@@ -96,52 +147,58 @@ type StreakOptions struct {
 //   - Settled decisions (Kind == "decision") rated "agree" by the user (and not overruled) matching the
 //     target pick add +1 AgreeRatings.
 //   - Unrated decisions (Rating == nil && Overrule == nil) do not count and do not reset the streak.
-//   - Overrules, "disagree" ratings, and different picks reset the streak to 0.
+//   - Overrules, "disagree" ratings, and different picks reset the streak to 0 at the time the
+//     feedback or answer was recorded.
 func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
-	filtered := make([]DecisionRecord, 0, len(records))
+	type orderedRecord struct {
+		rec DecisionRecord
+		at  time.Time
+		seq uint64
+	}
+	filtered := make([]orderedRecord, 0, len(records))
 	for _, rec := range records {
-		if opts.Project != "" && rec.Project != opts.Project {
+		if !recordMatchesStreakOptions(rec, opts) {
 			continue
 		}
-		if opts.Type != "" && rec.Type != opts.Type {
-			continue
-		}
-		filtered = append(filtered, rec)
+		at, seq := streakEventOrder(rec)
+		filtered = append(filtered, orderedRecord{rec: rec, at: at, seq: seq})
 	}
 
-	// Sort chronologically (oldest first) so resets apply in true event order.
-	slices.SortFunc(filtered, func(a, b DecisionRecord) int {
+	// Sort chronologically (oldest first) by effective event time so late feedback resets apply in true order.
+	slices.SortFunc(filtered, func(a, b orderedRecord) int {
 		return cmp.Or(
-			a.At.Compare(b.At),
-			cmp.Compare(a.Seq, b.Seq),
-			strings.Compare(a.Project, b.Project),
+			a.at.Compare(b.at),
+			cmp.Compare(a.seq, b.seq),
+			strings.Compare(a.rec.Project, b.rec.Project),
+			cmp.Compare(a.rec.Seq, b.rec.Seq),
 		)
 	})
 
 	rep := StreakReport{
 		Required: RequiredStreak,
 	}
-	reset := func(rec DecisionRecord, reason string) {
+	reset := func(item orderedRecord, reason string) {
 		rep.UserAnswers = 0
 		rep.AgreeRatings = 0
 		rep.Total = 0
 		rep.Items = nil
 		rep.LastReset = &StreakReset{
-			Project: rec.Project,
-			Seq:     rec.Seq,
-			At:      rec.At,
+			Project: item.rec.Project,
+			Seq:     item.seq,
+			At:      item.at,
 			Reason:  reason,
 		}
 	}
 
-	for _, rec := range filtered {
+	for _, item := range filtered {
+		rec := item.rec
 		switch rec.Kind {
 		case "answer":
 			if rec.Who != "user" {
 				continue
 			}
 			if !matchesTargetPick(rec, opts.Pick) {
-				reset(rec, "different_pick")
+				reset(item, "different_pick")
 				continue
 			}
 			rep.UserAnswers++
@@ -157,7 +214,7 @@ func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
 
 		case "decision":
 			if rec.Overrule != nil {
-				reset(rec, "overrule")
+				reset(item, "overrule")
 				continue
 			}
 			if rec.Rating == nil {
@@ -166,10 +223,10 @@ func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
 			}
 			switch rec.Rating.Verdict {
 			case "disagree":
-				reset(rec, "disagree")
+				reset(item, "disagree")
 			case "agree":
 				if !matchesTargetPick(rec, opts.Pick) {
-					reset(rec, "different_pick")
+					reset(item, "different_pick")
 					continue
 				}
 				rep.AgreeRatings++
@@ -194,7 +251,8 @@ func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
 }
 
 // VerifyEvidenceRefs resolves each ref in refs against records (failing on missing, duplicate,
-// or out-of-filter refs) and evaluates the chronological streak across those resolved records.
+// or out-of-filter refs), evaluates the full chronological stream for opts, and verifies that
+// every cited ref belongs to the current unbroken qualifying run (so cited refs cannot skip a reset).
 func VerifyEvidenceRefs(records []DecisionRecord, refs []DecisionRef, opts StreakOptions) (StreakReport, error) {
 	if len(refs) == 0 {
 		return StreakReport{}, errors.New("at least one decision reference (<project>:<seq>) is required")
@@ -205,7 +263,6 @@ func VerifyEvidenceRefs(records []DecisionRecord, refs []DecisionRef, opts Strea
 	}
 
 	seen := make(map[DecisionRef]bool, len(refs))
-	selected := make([]DecisionRecord, 0, len(refs))
 	for _, ref := range refs {
 		if seen[ref] {
 			return StreakReport{}, fmt.Errorf("duplicate decision reference %s:%d", ref.Project, ref.Seq)
@@ -218,12 +275,52 @@ func VerifyEvidenceRefs(records []DecisionRecord, refs []DecisionRef, opts Strea
 		if opts.Project != "" && rec.Project != opts.Project {
 			return StreakReport{}, fmt.Errorf("decision reference %s:%d is in project %q, want %q", ref.Project, ref.Seq, rec.Project, opts.Project)
 		}
-		if opts.Type != "" && rec.Type != opts.Type {
+		if len(opts.Projects) > 0 && !slices.Contains(opts.Projects, "_all") && !slices.Contains(opts.Projects, rec.Project) {
+			return StreakReport{}, fmt.Errorf("decision reference %s:%d is in project %q, outside %s", ref.Project, ref.Seq, rec.Project, strings.Join(opts.Projects, ", "))
+		}
+		if opts.OutsideExistingKinds {
+			if rec.Type != "" && rec.Type != "other" {
+				return StreakReport{}, fmt.Errorf("decision reference %s:%d has existing type %q (new-kind evidence must be outside existing kinds)", ref.Project, ref.Seq, rec.Type)
+			}
+		} else if opts.Type != "" && rec.Type != opts.Type {
 			return StreakReport{}, fmt.Errorf("decision reference %s:%d has type %q, want %q", ref.Project, ref.Seq, rec.Type, opts.Type)
 		}
-		selected = append(selected, rec)
 	}
-	return EvaluateStreak(selected, opts), nil
+
+	full := EvaluateStreak(records, opts)
+	inRun := make(map[DecisionRef]bool, len(full.Items))
+	for _, it := range full.Items {
+		inRun[DecisionRef{Project: it.Project, Seq: it.Seq}] = true
+	}
+	for _, ref := range refs {
+		if !inRun[ref] {
+			if full.LastReset != nil {
+				return StreakReport{}, fmt.Errorf("decision reference %s:%d is not in the current unbroken qualifying streak (reset by %s:%d: %s)",
+					ref.Project, ref.Seq, full.LastReset.Project, full.LastReset.Seq, full.LastReset.Reason)
+			}
+			return StreakReport{}, fmt.Errorf("decision reference %s:%d is not a qualifying evidence item", ref.Project, ref.Seq)
+		}
+	}
+
+	rep := StreakReport{
+		Required:       RequiredStreak,
+		SkippedUnrated: full.SkippedUnrated,
+		LastReset:      full.LastReset,
+	}
+	for _, it := range full.Items {
+		if !seen[DecisionRef{Project: it.Project, Seq: it.Seq}] {
+			continue
+		}
+		if it.Source == EvidenceSourceUserAnswer {
+			rep.UserAnswers++
+		} else if it.Source == EvidenceSourceAgreeRating {
+			rep.AgreeRatings++
+		}
+		rep.Items = append(rep.Items, it)
+	}
+	rep.Total = rep.UserAnswers + rep.AgreeRatings
+	rep.Met = rep.Total >= rep.Required
+	return rep, nil
 }
 
 func matchesTargetPick(rec DecisionRecord, wantPick string) bool {

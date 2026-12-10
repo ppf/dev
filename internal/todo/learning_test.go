@@ -36,9 +36,26 @@ func writeAndApproveKind(t *testing.T, rs *rules.Store, rulesDir, kindName, proj
 	}
 	sha := rules.SHA256Hex([]byte(doc))
 	if approve {
+		scope := strings.TrimSpace(strings.Split(projects, ",")[0])
+		if _, err := rs.ProposeKind(rules.KindProposal{
+			Kind:       kindName,
+			KindText:   doc,
+			RuleScope:  scope,
+			RuleNumber: 900,
+			RuleText:   sampleDraftRuleText(kindName),
+			ProposedBy: "manager",
+			Evidence: &rules.EvidenceSummary{
+				Total:       5,
+				UserAnswers: 5,
+				Refs:        []string{"alpha:1", "alpha:2", "alpha:3", "alpha:4", "alpha:5"},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := rs.ApproveKind(kindName, sha, "test-cli"); err != nil {
 			t.Fatal(err)
 		}
+		_ = os.Remove(filepath.Join(rulesDir, scope, "900.md"))
 	}
 	return sha
 }
@@ -353,4 +370,288 @@ func TestCustomKindGuardrailsAndDailyCapOf5(t *testing.T) {
 	if _, err := sAlpha.SettleWithRule(id0, "Retry #0?", "Retry", testReason("rule 10"), 10, noHandOn, day2.Add(time.Minute)); err == nil {
 		t.Fatal("SettleWithRule after DisableKind should be refused")
 	}
+}
+
+func TestManagerDirectDecideRejectsCustomKind(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	rs, rulesDir := setupRulesStore(t)
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.Local)
+	rs.Now = func() time.Time { return now }
+
+	writeAndApproveKind(t, rs, rulesDir, "ci_retry", "alpha", true)
+
+	mgr, err := DecisionStore("manager", "/tmp/test-sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr = mgr.WithRulesStore(rs).WithJournalActor(ViaManager, "cli")
+
+	opts := []string{"Retry (Recommended)", "Debug"}
+	_, err = mgr.Decide(Item{Text: "Retry CI directly?", Options: opts, Type: "ci_retry"}, testReason("direct custom kind"), now)
+	if err == nil {
+		t.Fatal("manager Decide with custom kind succeeded, want refusal")
+	}
+	if !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "custom kind") {
+		t.Fatalf("manager Decide with custom kind: got %v, want Refused custom kind error", err)
+	}
+
+	// Verify nothing was written to the manager's list.
+	recs, rerr := mgr.ReadDecisions(DecisionReadOptions{}, now.Add(time.Minute))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if len(recs) != 0 {
+		t.Fatalf("manager list recorded %d decisions after refused custom-kind Decide, want 0", len(recs))
+	}
+}
+
+func TestVerifyEvidenceRefsCannotSkipReset(t *testing.T) {
+	base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	opts := []DecisionOption{
+		{Label: "Retry CI", Recommended: true},
+		{Label: "Debug first"},
+	}
+	makeAnswer := func(seq uint64, offset time.Duration, pick string) DecisionRecord {
+		return DecisionRecord{
+			Project: "alpha", Seq: seq, At: base.Add(offset),
+			Kind: "answer", Who: "user", Type: "local_check",
+			Question: fmt.Sprintf("Retry #%d?", seq), Options: opts, Pick: pick,
+		}
+	}
+
+	// 3 matching answers (1,2,3), then a different_pick reset (4), then 5 matching answers (5..9).
+	records := []DecisionRecord{
+		makeAnswer(1, 1*time.Minute, "Retry CI"),
+		makeAnswer(2, 2*time.Minute, "Retry CI"),
+		makeAnswer(3, 3*time.Minute, "Retry CI"),
+		makeAnswer(4, 4*time.Minute, "Debug first"), // RESET!
+		makeAnswer(5, 5*time.Minute, "Retry CI"),
+		makeAnswer(6, 6*time.Minute, "Retry CI"),
+		makeAnswer(7, 7*time.Minute, "Retry CI"),
+		makeAnswer(8, 8*time.Minute, "Retry CI"),
+		makeAnswer(9, 9*time.Minute, "Retry CI"),
+	}
+
+	// Cherry-picking 5 matching refs that span across reset seq 4 MUST fail.
+	skipResetRefs := []DecisionRef{
+		{Project: "alpha", Seq: 1},
+		{Project: "alpha", Seq: 2},
+		{Project: "alpha", Seq: 3},
+		{Project: "alpha", Seq: 5},
+		{Project: "alpha", Seq: 6},
+	}
+	if _, err := VerifyEvidenceRefs(records, skipResetRefs, StreakOptions{Project: "alpha", Type: "local_check"}); err == nil || !strings.Contains(err.Error(), "alpha:4") {
+		t.Fatalf("VerifyEvidenceRefs skipping reset: got %v, want error citing reset alpha:4", err)
+	}
+
+	// Citing 5 refs all within the post-reset unbroken run (5..9) MUST succeed.
+	validRefs := []DecisionRef{
+		{Project: "alpha", Seq: 5},
+		{Project: "alpha", Seq: 6},
+		{Project: "alpha", Seq: 7},
+		{Project: "alpha", Seq: 8},
+		{Project: "alpha", Seq: 9},
+	}
+	rep, err := VerifyEvidenceRefs(records, validRefs, StreakOptions{Project: "alpha", Type: "local_check"})
+	if err != nil || !rep.Met || rep.Total != 5 || rep.UserAnswers != 5 {
+		t.Fatalf("VerifyEvidenceRefs valid post-reset refs = (%+v, %v), want met 5/5", rep, err)
+	}
+}
+
+func TestEvaluateStreakLateFeedbackResetsAtFeedbackTime(t *testing.T) {
+	base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	opts := []DecisionOption{
+		{Label: "Retry CI", Recommended: true},
+		{Label: "Debug first"},
+	}
+	makeAnswer := func(seq uint64, offset time.Duration) DecisionRecord {
+		return DecisionRecord{
+			Project: "alpha", Seq: seq, At: base.Add(offset),
+			Kind: "answer", Who: "user", Type: "local_check",
+			Question: fmt.Sprintf("Retry #%d?", seq), Options: opts, Pick: "Retry CI",
+		}
+	}
+
+	t.Run("late disagree rating after 5 later answers resets streak to 0", func(t *testing.T) {
+		lateAt := base.Add(20 * time.Minute)
+		records := []DecisionRecord{
+			{
+				Project: "alpha", Seq: 1, At: base.Add(1 * time.Minute),
+				Kind: "decision", Who: "manager", Type: "local_check",
+				Question: "Early settled?", Options: opts, Pick: "Retry CI",
+				Rating: &DecisionRating{Seq: 7, At: lateAt, Verdict: "disagree", WhyNot: "should not have retried"},
+			},
+			makeAnswer(2, 2*time.Minute),
+			makeAnswer(3, 3*time.Minute),
+			makeAnswer(4, 4*time.Minute),
+			makeAnswer(5, 5*time.Minute),
+			makeAnswer(6, 6*time.Minute),
+		}
+		rep := EvaluateStreak(records, StreakOptions{Project: "alpha", Type: "local_check"})
+		if rep.Met || rep.Total != 0 {
+			t.Fatalf("late disagree left streak intact: %+v", rep)
+		}
+		if rep.LastReset == nil || rep.LastReset.Seq != 7 || !rep.LastReset.At.Equal(lateAt) || rep.LastReset.Reason != "disagree" {
+			t.Fatalf("LastReset = %+v, want seq=7 at=%v reason=disagree", rep.LastReset, lateAt)
+		}
+	})
+
+	t.Run("late overrule after 5 later answers resets streak to 0", func(t *testing.T) {
+		lateAt := base.Add(25 * time.Minute)
+		records := []DecisionRecord{
+			{
+				Project: "alpha", Seq: 1, At: base.Add(1 * time.Minute),
+				Kind: "decision", Who: "manager", Type: "local_check",
+				Question: "Early settled?", Options: opts, Pick: "Retry CI",
+				Overrule: &DecisionOverrule{Seq: 8, At: lateAt, Pick: "Debug first"},
+				Rating:   &DecisionRating{Seq: 8, At: lateAt, Verdict: "disagree", Derived: true},
+			},
+			makeAnswer(2, 2*time.Minute),
+			makeAnswer(3, 3*time.Minute),
+			makeAnswer(4, 4*time.Minute),
+			makeAnswer(5, 5*time.Minute),
+			makeAnswer(6, 6*time.Minute),
+		}
+		rep := EvaluateStreak(records, StreakOptions{Project: "alpha", Type: "local_check"})
+		if rep.Met || rep.Total != 0 {
+			t.Fatalf("late overrule left streak intact: %+v", rep)
+		}
+		if rep.LastReset == nil || rep.LastReset.Seq != 8 || !rep.LastReset.At.Equal(lateAt) || rep.LastReset.Reason != "overrule" {
+			t.Fatalf("LastReset = %+v, want seq=8 at=%v reason=overrule", rep.LastReset, lateAt)
+		}
+	})
+}
+
+func TestRuleSettleSerializedWithDisableKindAndNegativeFeedback(t *testing.T) {
+	noHandOn := func(Item) bool { return false }
+	opts := []string{"Retry (Recommended)", "Debug"}
+
+	t.Run("DisableKind blocks until in-flight ReadLock releases and subsequent settle fails", func(t *testing.T) {
+		sAlpha, enableAlpha := botProjectFixture(t, "alpha")
+		enableAlpha(false)
+		rs, rulesDir := setupRulesStore(t)
+		now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.Local)
+		rs.Now = func() time.Time { return now }
+		sAlpha = sAlpha.WithRulesStore(rs)
+		ownAlpha := sAlpha.WithJournalActor("boss:boss-alpha", "cli")
+
+		writeAndApproveKind(t, rs, rulesDir, "ci_retry", "_all", true)
+		writeAndApproveRule(t, rs, rulesDir, "_all", "15.md", sampleDraftRuleText("ci_retry"), true)
+
+		id, err := ownAlpha.Add(Item{Text: "Retry?", Options: opts, Type: "ci_retry"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold WithReadLock (as SettleWithRule does across validation+commit) and verify DisableKind waits for it.
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		readDone := make(chan error, 1)
+		go func() {
+			readDone <- rs.WithReadLock(func(_ *rules.ReadView) error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+
+		disableDone := make(chan error, 1)
+		go func() {
+			_, _, derr := rs.DisableKind("ci_retry", "cli")
+			disableDone <- derr
+		}()
+
+		select {
+		case derr := <-disableDone:
+			t.Fatalf("DisableKind returned while ReadLock was held (err=%v); settlement commit could race!", derr)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		close(release)
+		if err := <-readDone; err != nil {
+			t.Fatalf("WithReadLock: %v", err)
+		}
+		if err := <-disableDone; err != nil {
+			t.Fatalf("DisableKind: %v", err)
+		}
+
+		// After DisableKind returns, SettleWithRule MUST fail.
+		if _, err := sAlpha.SettleWithRule(id, "Retry?", "Retry", testReason("rule 15"), 15, noHandOn, now.Add(time.Minute)); err == nil {
+			t.Fatal("SettleWithRule succeeded after DisableKind returned")
+		}
+	})
+
+	t.Run("Rate disagree serializes with cross-project SettleWithRule via rule settle lock", func(t *testing.T) {
+		sAlpha, enableAlpha := botProjectFixture(t, "alpha")
+		enableAlpha(false)
+		sBeta, ok := sAlpha.siblingStore("beta")
+		if !ok {
+			t.Fatal("siblingStore beta failed")
+		}
+		rs, rulesDir := setupRulesStore(t)
+		now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.Local)
+		rs.Now = func() time.Time { return now }
+		sAlpha = sAlpha.WithRulesStore(rs)
+		sBeta = sBeta.WithRulesStore(rs)
+		ownAlpha := sAlpha.WithJournalActor("boss:boss-alpha", "cli")
+		ownBeta := sBeta.WithJournalActor("boss:boss-beta", "cli")
+
+		writeAndApproveRule(t, rs, rulesDir, "_all", "16.md", sampleDraftRuleText("draft"), true)
+
+		idA, err := ownAlpha.Add(Item{Text: "Alpha draft?", Options: opts, Type: "draft"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := sAlpha.SettleWithRule(idA, "Alpha draft?", "Retry", testReason("rule 16"), 16, noHandOn, now.Add(time.Minute)); err != nil {
+			t.Fatalf("alpha SettleWithRule: %v", err)
+		}
+		recs, err := sAlpha.ReadDecisions(DecisionReadOptions{}, now.Add(2*time.Minute))
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("ReadDecisions alpha: %+v, %v", recs, err)
+		}
+		idB, err := ownBeta.Add(Item{Text: "Beta draft?", Options: opts, Type: "draft"}, now.Add(2*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Hold draft-rule.lock (as an in-flight SettleWithRule does) and verify Rate("disagree") waits for it.
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		lockDone := make(chan error, 1)
+		go func() {
+			lockDone <- sBeta.withRuleSettleLock(func() error {
+				close(entered)
+				<-release
+				return nil
+			})
+		}()
+		<-entered
+
+		rateDone := make(chan error, 1)
+		go func() {
+			_, rerr := sAlpha.Rate(recs[0].Seq, "disagree", "wrong draft", "", "cli", nil, now.Add(3*time.Minute))
+			rateDone <- rerr
+		}()
+
+		select {
+		case rerr := <-rateDone:
+			t.Fatalf("Rate(disagree) returned while rule settle lock was held (err=%v)", rerr)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		close(release)
+		if err := <-lockDone; err != nil {
+			t.Fatalf("withRuleSettleLock: %v", err)
+		}
+		if err := <-rateDone; err != nil {
+			t.Fatalf("Rate(disagree): %v", err)
+		}
+
+		// After Rate("disagree") returns, cross-project SettleWithRule on beta MUST fail.
+		if _, err := sBeta.SettleWithRule(idB, "Beta draft?", "Retry", testReason("rule 16"), 16, noHandOn, now.Add(4*time.Minute)); err == nil {
+			t.Fatal("beta SettleWithRule succeeded after alpha Rate(disagree) returned")
+		}
+	})
 }

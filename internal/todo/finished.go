@@ -243,45 +243,51 @@ func (s Store) AnswerCurrent(answered Item, now time.Time) (bool, error) {
 // Refused, changing nothing, for an item Reopen refuses (not the user's, ticked over a day ago), one not decided for the
 // user, or a pick not among the others. A StillDone error says it is answered all the same.
 func (s Store) Overrule(id int, text, pick, via string, now time.Time) (it Item, was Decided, err error) {
-	it, err = s.reopen(id, text, nil, func(p *Item, orig Item) (string, error) {
-		if orig.Decided == nil {
-			return "", Refused{fmt.Errorf("item %d wasn't decided for the user: reopen it to answer it again", id)}
-		}
-		was = *orig.Decided
-		want := Split(Clean(pick))
-		names := func(o string) bool {
-			c := Split(o)
-			return strings.EqualFold(c.Label, want.Label) && (want.Detail == "" || strings.EqualFold(c.Detail, want.Detail))
-		}
-		// As Pick reads it: an option's label, else its number in the ask, as its keys are
-		if n, err := strconv.Atoi(want.Label); !slices.ContainsFunc(p.Options, names) && err == nil && n >= 1 && n <= len(p.Options) {
-			want = Split(p.Options[n-1])
-		}
-		i := slices.IndexFunc(was.Over, names)
-		if i < 0 {
-			return "", Refused{fmt.Errorf("item %d's other options are %s, not %q", id, strings.Join(quoted(was.OverLabels()), ", "), pick)}
-		}
-		p.tick(now.Unix(), DoneByYou)
-		p.Answer, p.Via = answerOf(p.Options, was.Over[i]), via
-		return was.kind(), nil
-	}, nil, now)
-	if (err == nil || errors.As(err, new(StillDone))) && was.Rule != nil {
-		decRef := ""
-		if proj, ok := s.recordProject(); ok {
-			decRef = fmt.Sprintf("%s:#%d", proj, id)
-			if events, jerr := s.ReadJournalReadOnly(now); jerr == nil {
-				for idx := len(events) - 1; idx >= 0; idx-- {
-					if events[idx].Type == "overrule" && events[idx].Item == id {
-						var ov overruleData
-						if json.Unmarshal(events[idx].Data, &ov) == nil && ov.DecisionSeq > 0 {
-							decRef = fmt.Sprintf("%s:%d", proj, ov.DecisionSeq)
-							break
+	lockErr := s.withRuleSettleLock(func() error {
+		it, err = s.reopen(id, text, nil, func(p *Item, orig Item) (string, error) {
+			if orig.Decided == nil {
+				return "", Refused{fmt.Errorf("item %d wasn't decided for the user: reopen it to answer it again", id)}
+			}
+			was = *orig.Decided
+			want := Split(Clean(pick))
+			names := func(o string) bool {
+				c := Split(o)
+				return strings.EqualFold(c.Label, want.Label) && (want.Detail == "" || strings.EqualFold(c.Detail, want.Detail))
+			}
+			// As Pick reads it: an option's label, else its number in the ask, as its keys are
+			if n, err := strconv.Atoi(want.Label); !slices.ContainsFunc(p.Options, names) && err == nil && n >= 1 && n <= len(p.Options) {
+				want = Split(p.Options[n-1])
+			}
+			i := slices.IndexFunc(was.Over, names)
+			if i < 0 {
+				return "", Refused{fmt.Errorf("item %d's other options are %s, not %q", id, strings.Join(quoted(was.OverLabels()), ", "), pick)}
+			}
+			p.tick(now.Unix(), DoneByYou)
+			p.Answer, p.Via = answerOf(p.Options, was.Over[i]), via
+			return was.kind(), nil
+		}, nil, now)
+		if (err == nil || errors.As(err, new(StillDone))) && was.Rule != nil {
+			decRef := ""
+			if proj, ok := s.recordProject(); ok {
+				decRef = fmt.Sprintf("%s:#%d", proj, id)
+				if events, jerr := s.ReadJournalReadOnly(now); jerr == nil {
+					for idx := len(events) - 1; idx >= 0; idx-- {
+						if events[idx].Type == "overrule" && events[idx].Item == id {
+							var ov overruleData
+							if json.Unmarshal(events[idx].Data, &ov) == nil && ov.DecisionSeq > 0 {
+								decRef = fmt.Sprintf("%s:%d", proj, ov.DecisionSeq)
+								break
+							}
 						}
 					}
 				}
 			}
+			s.pauseRuleOnFeedback(was.Rule, "overrule", s.reason, decRef)
 		}
-		s.pauseRuleOnFeedback(was.Rule, "overrule", s.reason, decRef)
+		return nil
+	})
+	if lockErr != nil {
+		return Item{}, Decided{}, lockErr
 	}
 	return it, was, err
 }

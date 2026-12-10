@@ -297,6 +297,49 @@ func TestCustomKindsLifecycleAndGuardrails(t *testing.T) {
 	writeRuleFile(t, store.Dir, "alpha", "5.md", rCustom)
 	writeRuleFile(t, store.Dir, "alpha", "6.md", rBuiltin)
 
+	// Brand-new custom kind CANNOT be approved without a staged 5-case proposal (zero journal cases).
+	if _, err := store.ApproveKind("ci_retry", kSHA1, "cli"); !errors.Is(err, ErrNoKindProposal) {
+		t.Fatalf("ApproveKind without proposal: got %v, want ErrNoKindProposal", err)
+	}
+
+	// ProposeKind refuses <5 cases.
+	if _, err := store.ProposeKind(KindProposal{
+		Kind:       "ci_retry",
+		KindText:   k1v1,
+		RuleScope:  "alpha",
+		RuleNumber: 5,
+		RuleText:   rCustom,
+		Evidence: &EvidenceSummary{
+			Total:       4,
+			UserAnswers: 4,
+			Refs:        []string{"alpha:1", "alpha:2", "alpha:3", "alpha:4"},
+		},
+	}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("ProposeKind with 4 cases: got %v, want ErrInvalid", err)
+	}
+
+	// Stage a valid 5-case proposal linking ci_retry to its first rule #5.
+	kProp, err := store.ProposeKind(KindProposal{
+		Kind:       "ci_retry",
+		KindText:   k1v1,
+		RuleScope:  "alpha",
+		RuleNumber: 5,
+		RuleText:   rCustom,
+		ProposedBy: "manager",
+		Evidence: &EvidenceSummary{
+			Total:        5,
+			UserAnswers:  3,
+			AgreeRatings: 2,
+			Refs:         []string{"alpha:1", "alpha:2", "alpha:3", "alpha:4", "alpha:5"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ProposeKind: %v", err)
+	}
+	if kProp.KindSHA256 != kSHA1 {
+		t.Fatalf("kProp.KindSHA256 = %q, want %q", kProp.KindSHA256, kSHA1)
+	}
+
 	// Rule #5 cannot be approved while custom kind ci_retry is still waiting.
 	if _, err := store.Approve("alpha", 5, SHA256Hex([]byte(rCustom)), "cli"); !errors.Is(err, ErrKindNotApproved) {
 		t.Fatalf("Approve custom-kind rule before kind approved: got %v, want ErrKindNotApproved", err)
@@ -324,13 +367,17 @@ func TestCustomKindsLifecycleAndGuardrails(t *testing.T) {
 	}
 	_ = os.Remove(wrongProjPath)
 
-	// Approve custom kind ci_retry -> state active, max 5/day.
+	// Approve custom kind ci_retry -> state active, max 5/day; first rule #5 remains waiting until separately approved.
 	if _, err := store.ApproveKind("ci_retry", kSHA1, "cli"); err != nil {
 		t.Fatalf("ApproveKind: %v", err)
 	}
 	k, ok, err := store.FindKind("ci_retry")
-	if err != nil || !ok || !k.Usable() || k.MaxPerDay != MaxDailyCustomKindDecisions {
+	if err != nil || !ok || !k.Usable() || k.MaxPerDay != MaxDailyCustomKindDecisions || k.Proposal != nil {
 		t.Fatalf("FindKind after approve = (%+v, %v, %v)", k, ok, err)
+	}
+	r5s, err := store.Find(5)
+	if err != nil || len(r5s) != 1 || r5s[0].State != StateWaiting {
+		t.Fatalf("rule #5 must remain waiting until separately approved: %+v, err=%v", r5s, err)
 	}
 
 	// Now rule #5 can be approved and becomes active.
@@ -338,7 +385,7 @@ func TestCustomKindsLifecycleAndGuardrails(t *testing.T) {
 	if _, err := store.Approve("alpha", 5, SHA256Hex([]byte(rCustom)), "cli"); err != nil {
 		t.Fatalf("Approve rule #5 after kind approved: %v", err)
 	}
-	r5s, err := store.Find(5)
+	r5s, err = store.Find(5)
 	if err != nil || len(r5s) != 1 || !r5s[0].Usable() {
 		t.Fatalf("Find(5) after approve = (%+v, %v)", r5s, err)
 	}
@@ -408,5 +455,71 @@ func TestCustomKindsLifecycleAndGuardrails(t *testing.T) {
 		if kk.Usable() {
 			t.Fatalf("corrupt kind-approvals must fail closed: %+v", kk)
 		}
+	}
+}
+
+func TestDisableKindPausesRuleWithUnapprovedTypeEdit(t *testing.T) {
+	store, now := newClockStore(t)
+
+	kText := validKindText("ci_retry", "alpha", "Ponowienie CI", "Tylko timeouty CI.")
+	rOrig := validRuleText("ci_retry", "Auto-retry CI", "Powtarza CI po timeout.")
+	rEditedToBuiltin := validRuleText("local_check", "Auto-retry CI", "Powtarza CI po timeout.")
+
+	prop, err := store.ProposeKind(KindProposal{
+		Kind:       "ci_retry",
+		KindText:   kText,
+		RuleScope:  "alpha",
+		RuleNumber: 10,
+		RuleText:   rOrig,
+		ProposedBy: "manager",
+		Evidence: &EvidenceSummary{
+			Total:       5,
+			UserAnswers: 5,
+			Refs:        []string{"alpha:1", "alpha:2", "alpha:3", "alpha:4", "alpha:5"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("ProposeKind: %v", err)
+	}
+	if _, err := store.ApproveKind("ci_retry", prop.KindSHA256, "cli"); err != nil {
+		t.Fatalf("ApproveKind: %v", err)
+	}
+	*now = now.Add(time.Minute)
+	if _, err := store.Approve("alpha", 10, SHA256Hex([]byte(rOrig)), "cli"); err != nil {
+		t.Fatalf("Approve rule #10: %v", err)
+	}
+
+	// Unapproved edit on disk changes rule #10's type from custom kind "ci_retry" to built-in "local_check".
+	rulePath := filepath.Join(store.Dir, "alpha", "10.md")
+	if err := os.WriteFile(rulePath, []byte(rEditedToBuiltin), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// DisableKind must inspect the approved snapshot, NOT the edited file on disk, and pause rule #10.
+	*now = now.Add(time.Minute)
+	_, stopped, err := store.DisableKind("ci_retry", "cli")
+	if err != nil {
+		t.Fatalf("DisableKind: %v", err)
+	}
+	if len(stopped) != 1 || stopped[0].Number != 10 {
+		t.Fatalf("DisableKind stopped = %+v, want rule #10 paused despite unapproved disk edit", stopped)
+	}
+
+	// Restore the original approved bytes on disk and re-approve ONLY the custom kind.
+	if err := os.WriteFile(rulePath, []byte(rOrig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(time.Minute)
+	if _, err := store.ApproveKind("ci_retry", prop.KindSHA256, "cli"); err != nil {
+		t.Fatalf("re-approve kind: %v", err)
+	}
+
+	// Rule #10 must remain paused and require fresh rule approval!
+	r10s, err := store.Find(10)
+	if err != nil || len(r10s) != 1 {
+		t.Fatalf("Find(10) = (%+v, %v)", r10s, err)
+	}
+	if r10s[0].State != StatePaused || r10s[0].Usable() {
+		t.Fatalf("rule #10 reactivated on old approval after disable-kind! got state=%s usable=%v", r10s[0].State, r10s[0].Usable())
 	}
 }

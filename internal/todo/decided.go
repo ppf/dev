@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/rules"
 )
 
 // Reason field length limits, in runes (characters).
@@ -263,7 +264,7 @@ func (s Store) SettleWithRule(id int, question, pick string, reason DecisionReas
 		}
 		return other
 	}
-	run := func() error {
+	run := func(rv *rules.ReadView) error {
 		return s.update(now, refusing(func(f *file) error {
 			if err := s.keepManagerOut(f); err != nil {
 				return err
@@ -293,7 +294,7 @@ func (s Store) SettleWithRule(id int, question, pick string, reason DecisionReas
 			var ruleRef *RuleRef
 			marked := p.Obvious != ""
 			if ruleNum != 0 {
-				r, err := s.validateRuleForSettle(f, *p, ruleNum, now)
+				r, err := s.validateRuleForSettle(f, *p, ruleNum, rv, now)
 				if err != nil {
 					return err
 				}
@@ -332,9 +333,21 @@ func (s Store) SettleWithRule(id int, question, pick string, reason DecisionReas
 		}))
 	}
 	if ruleNum != 0 {
-		err = s.withRuleSettleLock(run)
+		rs := s.rulesStore
+		if rs == nil {
+			var rerr error
+			rs, rerr = rules.DefaultStore()
+			if rerr != nil {
+				return it, fmt.Errorf("cannot load rules store for --rule %d: %w", ruleNum, rerr)
+			}
+		}
+		err = s.withRuleSettleLock(func() error {
+			return rs.WithReadLock(func(rv *rules.ReadView) error {
+				return run(rv)
+			})
+		})
 	} else {
-		err = run()
+		err = run(nil)
 	}
 	if unread != nil {
 		// A failed read of the finished items is no refusal
