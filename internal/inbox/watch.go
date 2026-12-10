@@ -535,10 +535,6 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		errs = append(errs, remindManager(c, clk, b, m, holding))
 	}
 	errs = append(errs, firstRest(c, clk, b, rows), deliverPending(c, clk, b))
-	if b.Name == Manager && socket != "" {
-		_, derr := DeliverOfflineUserSends(c, clk, socket)
-		errs = append(errs, derr)
-	}
 	if len(due) > 0 {
 		errs = append(errs, checkPRs(c, clk, b, due))
 	}
@@ -557,106 +553,6 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		err = errors.Join(err, deliverPending(c, clk, b))
 	}
 	return errors.Join(append(errs, err)...)
-}
-
-// DeliverOfflineUserSends delivers the next queued offline /manager web send to the live manager
-// pane once it is idle with an empty input box, binding its UserSendRecord to the live session's
-// conversation ID, transcript offset, and optional agy nonce while preserving its original
-// ClientMsgID, attachments, and device provenance.
-func DeliverOfflineUserSends(c *tmux.Client, clk control.Clock, socket string) (int, error) {
-	return DeliverOfflineUserSendsWith(c, clk, socket, control.Resolve, control.Prompt)
-}
-
-// DeliverOfflineUserSendsWith is DeliverOfflineUserSends with injectable resolve and prompt hooks.
-func DeliverOfflineUserSendsWith(
-	c *tmux.Client,
-	clk control.Clock,
-	socket string,
-	resolveFn func(*tmux.Client, string) (control.Agent, error),
-	promptFn func(*tmux.Client, control.Clock, string, string) (bool, error),
-) (int, error) {
-	count, err := OfflineUserSendCount(socket)
-	if err != nil || count == 0 {
-		return 0, err
-	}
-	a, err := resolveFn(c, Manager)
-	if err != nil {
-		return 0, nil
-	}
-	if a.State != agent.Idle {
-		return 0, nil
-	}
-	if held, err := ClearHeld(c, a.Pane); held || err != nil {
-		return 0, err
-	}
-	capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
-	if err != nil {
-		return 0, nil
-	}
-	if !control.InputEmpty(a.Label, capture) {
-		return 0, nil
-	}
-	queued, err := PeekOfflineUserSends(socket)
-	if err != nil || len(queued) == 0 {
-		return 0, err
-	}
-	msg := queued[0]
-	paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
-	convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
-	convID := strings.TrimSpace(convRaw)
-	transcriptPath := strings.TrimSpace(transcriptRaw)
-
-	dev := msg.Device
-	dev.BeforeOffset = nil
-	dev.PageNonce = ""
-	if transcriptPath != "" {
-		if info, serr := os.Stat(transcriptPath); serr == nil {
-			off := info.Size()
-			dev.BeforeOffset = &off
-		} else if errors.Is(serr, fs.ErrNotExist) {
-			zero := int64(0)
-			dev.BeforeOffset = &zero
-		}
-	}
-
-	deliveredText := msg.Text
-	if len(msg.ImagePaths) > 0 {
-		joinedPaths := strings.Join(msg.ImagePaths, "\n")
-		if strings.TrimSpace(msg.Text) == "" {
-			deliveredText = joinedPaths
-		} else {
-			deliveredText = msg.Text + "\n\n" + joinedPaths
-		}
-	} else if a.Label == "Agy" && strings.TrimSpace(msg.Text) != "" && !strings.HasPrefix(strings.TrimSpace(msg.Text), "/") {
-		nonce, nerr := NewPageNonce()
-		if nerr != nil {
-			return 0, nerr
-		}
-		dev.PageNonce = nonce
-		deliveredText = AppendAgyPageMarker(msg.Text, nonce)
-	}
-
-	if err := BindUserSendDelivery(socket, msg.ClientMsgID, convID, deliveredText, dev, clk.Now()); err != nil {
-		return 0, err
-	}
-	wasQueued, err := promptFn(c, clk, a.Pane, deliveredText)
-	if err != nil {
-		if control.NotSent(err) {
-			return 0, nil
-		}
-		_ = FinishUserSend(socket, msg.ClientMsgID, UserSendUncertain, false)
-		_ = RemoveOfflineUserSend(socket, msg.ClientMsgID)
-		return 0, err
-	}
-	state := UserSendDispatched
-	if wasQueued {
-		state = UserSendQueued
-	}
-	_ = FinishUserSend(socket, msg.ClientMsgID, state, false)
-	if err := RemoveOfflineUserSend(socket, msg.ClientMsgID); err != nil {
-		return 1, err
-	}
-	return 1, nil
 }
 
 // handleCodexRateLimit stops a Codex worker showing Codex's usage-limit notice, logs the limit and queues a failed note.

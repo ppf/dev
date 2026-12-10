@@ -228,17 +228,20 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 	online := func(*tmux.Client, string) (control.Agent, error) {
 		return control.Agent{Session: sidebar.Manager, Pane: "%1", Label: "Claude", State: agent.Idle}, nil
 	}
-	n, err := inbox.DeliverOfflineUserSendsWith(c, clk, sock, online, prompt)
-	if err != nil || n != 1 {
-		t.Fatalf("DeliverOfflineUserSendsWith = (%d, %v), want (1, nil)", n, err)
+	drainer := &managerDrainer{c: c, clk: clk, resolveFn: online, promptFn: prompt, pickupGrace: time.Second}
+	if ok, err := drainer.DrainOnce(context.Background(), nil); err != nil || !ok {
+		t.Fatalf("DrainOnce = (%v, %v), want (true, nil)", ok, err)
 	}
 	if len(delivered) != 1 || !strings.HasPrefix(delivered[0], "check deploy\n\n") {
 		t.Fatalf("delivered = %q, want original text + saved image path", delivered)
 	}
 	// Second pass delivers nothing (exactly-once).
-	n2, err := inbox.DeliverOfflineUserSendsWith(c, clk, sock, online, prompt)
-	if err != nil || n2 != 0 || len(delivered) != 1 {
-		t.Fatalf("second delivery = (%d, %v, len=%d), want (0, nil, 1)", n2, err, len(delivered))
+	drainer.barrier = nil
+	if ok, err := drainer.DrainOnce(context.Background(), nil); err != nil || ok || len(delivered) != 1 {
+		t.Fatalf("second drain = (%v, %v, len=%d), want (false, nil, 1)", ok, err, len(delivered))
+	}
+	if sum, err := inbox.ManagerPending(sock, now); err != nil || sum.Total != 0 {
+		t.Fatalf("ManagerPending after drain = (%+v, %v), want Total=0", sum, err)
 	}
 	// Original picture provenance is preserved (ClaimPageUserSend enforces the web-picture approval card).
 	if _, _, cerr := inbox.ClaimPageUserSend(sock, inbox.PageMatchInput{
@@ -277,8 +280,9 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 	if resT, err := pageManagerSendWith(cText, clk, offline, prompt, "msg-wake-text", "run tests now", nil, dev); err != nil || resT.State != inbox.UserSendQueued {
 		t.Fatalf("offline text send = (%+v, %v), want queued", resT, err)
 	}
-	if nT, err := inbox.DeliverOfflineUserSendsWith(cText, clk, sockText, online, prompt); err != nil || nT != 1 {
-		t.Fatalf("DeliverOfflineUserSendsWith(text) = (%d, %v), want (1, nil)", nT, err)
+	drainerText := &managerDrainer{c: cText, clk: clk, resolveFn: online, promptFn: prompt, pickupGrace: time.Second}
+	if ok, err := drainerText.DrainOnce(context.Background(), nil); err != nil || !ok {
+		t.Fatalf("DrainOnce(text) = (%v, %v), want (true, nil)", ok, err)
 	}
 	rec, _, cerr := inbox.ClaimPageUserSend(sockText, inbox.PageMatchInput{
 		ConversationID: "conv-mgr-text",
@@ -483,8 +487,8 @@ func TestAutoCloseRaceWithWebSend(t *testing.T) {
 	if sendErr != nil || sendRes.State != inbox.UserSendQueued || !woke {
 		t.Fatalf("racing web send after close = (%+v, %v, woke=%v), want queued + wake", sendRes, sendErr, woke)
 	}
-	if count, err := inbox.OfflineUserSendCount(sockB); err != nil || count != 1 {
-		t.Fatalf("OfflineUserSendCount after lost race = (%d, %v), want 1", count, err)
+	if sum, err := inbox.ManagerPending(sockB, now); err != nil || sum.Total != 1 {
+		t.Fatalf("ManagerPending after lost race = (%+v, %v), want Total=1", sum, err)
 	}
 
 	// Subcase C: a newly persisted ask on the manager's todo list between CloseAutoManager's first

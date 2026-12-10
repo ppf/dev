@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/serve"
@@ -165,6 +166,19 @@ func (d *managerDrainer) DrainOnce(ctx context.Context, actions *atomic.Int64) (
 	if err != nil {
 		return false, err
 	}
+	if _, ok, err := q.Peek(); err != nil || !ok {
+		return false, err
+	}
+	var drained bool
+	err = managerwake.WithActivityLock(socket, func() (lerr error) {
+		drained, lerr = d.drainLocked(ctx, actions, socket, q)
+		return lerr
+	})
+	return drained, err
+}
+
+// drainLocked is DrainOnce's delivery under the activity lock, so an auto-started manager's idle close waits for it.
+func (d *managerDrainer) drainLocked(ctx context.Context, actions *atomic.Int64, socket string, q inbox.ManagerQueue) (bool, error) {
 	head, ok, err := q.Peek()
 	if err != nil || !ok {
 		return false, err

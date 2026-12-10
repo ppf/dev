@@ -610,8 +610,8 @@ type ManagerPendingSummary struct {
 	Mature int
 }
 
-// ManagerPending inspects the manager's pending queue (and any legacy pending file) on socket at now
-// without mutating it, counting total wakeable notes, immediately urgent notes, and non-urgent notes that
+// ManagerPending inspects the manager's pending queue (and any legacy pending file) plus its queued web sends on
+// socket at now without mutating them, counting total wakeable notes, immediately urgent notes, and non-urgent notes that
 // have waited at least managerCollectWindow.
 func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error) {
 	if socket == "" {
@@ -665,12 +665,17 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 			sum.Mature++
 		}
 	}
-	if offlineCount, err := OfflineUserSendCount(socket); err != nil {
+	// Queued /manager web sends wait on the manager: each wakes it and keeps auto-close off.
+	q, err := OpenManagerQueue(socket)
+	if err != nil {
 		return ManagerPendingSummary{}, err
-	} else if offlineCount > 0 {
-		sum.Total += offlineCount
-		sum.Urgent += offlineCount
 	}
+	queued, err := q.List()
+	if err != nil {
+		return ManagerPendingSummary{}, err
+	}
+	sum.Total += len(queued)
+	sum.Urgent += len(queued)
 	return sum, nil
 }
 
