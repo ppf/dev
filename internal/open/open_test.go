@@ -113,6 +113,32 @@ func TestAgentCommand(t *testing.T) {
 	if got, err := agentCommand("agy", "dev-x", wt, false, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
 		t.Errorf("agy non-worker in worktree = %q, %v; want bare agy", got, err)
 	}
+
+	// agy gets --remote-control ONLY for non-worker boss-* and manager sessions (unless under DEV_PROOF).
+	t.Setenv(agent.ProofEnv, "")
+	for _, tt := range []struct {
+		name    string
+		session string
+		worker  bool
+		proof   string
+		start   agent.Start
+		want    []string
+	}{
+		{"agy boss-dev", "boss-dev", false, "", agent.Start{}, []string{"agy", "--remote-control"}},
+		{"agy boss-dev with model", "boss-dev", false, "", agent.Start{Model: "gemini-4-neon-high"}, []string{"agy", "--model", "gemini-4-neon-high", "--remote-control"}},
+		{"agy manager", "manager", false, "", agent.Start{}, []string{"agy", "--remote-control"}},
+		{"agy boss-dev worker", "boss-dev", true, "", agent.Start{}, []string{"agy"}},
+		{"agy manager worker", "manager", true, "", agent.Start{}, []string{"agy"}},
+		{"agy plain session", "dev-x", false, "", agent.Start{}, []string{"agy"}},
+		{"agy boss-dev under DEV_PROOF", "boss-dev", false, "1", agent.Start{}, []string{"agy"}},
+		{"agy manager under DEV_PROOF", "manager", false, "1", agent.Start{}, []string{"agy"}},
+	} {
+		t.Setenv(agent.ProofEnv, tt.proof)
+		got, err := agentCommand("agy", tt.session, plain, tt.worker, "", tt.start)
+		if want := agyPrefix + tmux.ShellJoin(tt.want...); err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", tt.name, got, err, want)
+		}
+	}
 }
 
 func fixed(w, h string, ok bool) sizeSource {

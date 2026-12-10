@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/rules"
@@ -114,20 +113,6 @@ func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time
 		}
 	}
 	return r, nil
-}
-
-func truncateRunes(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
-	n := 0
-	for i := range s {
-		if n == max {
-			return s[:i]
-		}
-		n++
-	}
-	return s
 }
 
 func sameLocalDay(a, b time.Time) bool {

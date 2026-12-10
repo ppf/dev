@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
 )
 
@@ -55,6 +56,10 @@ func marksOf(c card, now time.Time) marks {
 			m.state, m.stateColour = "?", sidebar.Muted
 		case it.Assignee.Kind == sidebar.AssigneeWorker && slices.Contains([]string{sidebar.StatusWorking, sidebar.StatusIdle, sidebar.StatusWaiting}, it.Status):
 			m.state, m.stateColour = sidebar.ItemStatusWord(it.Status, it.WorkersWorking), sidebar.StatusColours[it.Status]
+		case it.Overdue && !it.Scheduled(now):
+			m.state, m.stateColour = "overdue", sidebar.Red
+		case it.Scheduled(now):
+			m.state, m.stateColour = "od "+time.Unix(it.StartAt, 0).In(now.Location()).Format("01-02"), sidebar.Muted
 		}
 	}
 	switch {
@@ -63,8 +68,20 @@ func marksOf(c card, now time.Time) marks {
 	case m.red && !it.StartLate && !strings.Contains(m.state, "needs you"):
 		m.chips = append(m.chips, chip{"needs you", sidebar.Red})
 	}
-	if it.Overdue {
-		m.chips = append(m.chips, chip{sidebar.OverdueAge(it.Until, now), sidebar.Gold})
+	if it.Overdue && !it.Scheduled(now) {
+		m.chips = append(m.chips, chip{sidebar.OverdueAge(it.Deadline(), now), sidebar.Red})
+	}
+	switch it.Priority {
+	case todo.PriorityHigh:
+		m.chips = append(m.chips, chip{"HIGH", sidebar.Gold})
+	case todo.PriorityLow:
+		m.chips = append(m.chips, chip{"low", sidebar.Muted})
+	}
+	if !it.Overdue && !it.Scheduled(now) && it.Due != 0 {
+		m.chips = append(m.chips, chip{"due " + formatDueShort(it.Due, now), sidebar.Muted})
+	}
+	if it.Scheduled(now) {
+		m.chips = append(m.chips, chip{"od " + todo.FormatStart(it.StartAt, now.Location()), sidebar.Muted})
 	}
 	if it.WaitingFor != "" {
 		text := "waiting for " + it.WaitingFor
@@ -111,10 +128,38 @@ func marksOf(c card, now time.Time) marks {
 		}
 	case it.Doing != nil:
 		m.line = it.Doing.Text
-	case it.Parked:
+	case it.Parked && !it.Scheduled(now):
 		m.line, m.lineColour = "parked · "+sidebar.ParkedLine(it.Assignee.Name), sidebar.Muted
 	}
 	return m
+}
+
+// formatDueShort formats an upcoming Due timestamp compactly for a kanban card foot.
+func formatDueShort(unix int64, now time.Time) string {
+	loc := now.Location()
+	t := time.Unix(unix, 0).In(loc)
+	midnight := t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0
+	day := t
+	if midnight {
+		day = t.AddDate(0, 0, -1)
+	}
+	y1, m1, d1 := day.Date()
+	y0, m0, d0 := now.Date()
+	yT, mT, dT := now.AddDate(0, 0, 1).Date()
+	switch {
+	case y1 == y0 && m1 == m0 && d1 == d0:
+		if midnight {
+			return "today"
+		}
+		return "today " + t.Format("15:04")
+	case y1 == yT && m1 == mT && d1 == dT:
+		if midnight {
+			return "tomorrow"
+		}
+		return "tomorrow " + t.Format("15:04")
+	default:
+		return todo.FormatDue(unix, loc)
+	}
 }
 
 // checkState is a PR's or a stale item's check: not a boss closed's (the chip says it), nor an unchanged one's on an item

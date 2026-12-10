@@ -943,18 +943,81 @@ func TestCheckState(t *testing.T) {
 	}
 }
 
-// An overdue item or ask gets a Gold "overdue ..." chip on its kanban card.
+// An overdue item or ask gets a Red "overdue ..." chip on its kanban card.
 func TestMarksOverdue(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	due := now.Add(-2 * time.Hour).Unix()
 	for _, it := range []todo.Shown{
 		{ID: 1, Text: "Send mail", Status: sidebar.StatusYours, Until: due, Overdue: true},
 		{ID: 2, Text: "Ship it?", Options: []string{"Yes", "No"}, Status: sidebar.StatusDecide, Until: due, Overdue: true},
+		{ID: 3, Text: "Boss deadline", Status: sidebar.StatusParked, On: "boss", Due: due, Overdue: true},
 	} {
 		m := marksOf(card{it: it}, now)
-		if !slices.Contains(m.chips, chip{"overdue 2h", sidebar.Gold}) {
-			t.Errorf("❌ item %d chips = %+v, want overdue 2h in Gold", it.ID, m.chips)
+		if !slices.Contains(m.chips, chip{"overdue 2h", sidebar.Red}) {
+			t.Errorf("❌ item %d chips = %+v, want overdue 2h in Red", it.ID, m.chips)
 		}
+	}
+}
+
+// #696 urgency sorting, priority/date chips, dimming of future --start, and narrow/wide rendering with origin/closed_by.
+func TestScheduleSortingAndBadges(t *testing.T) {
+	now := time.Date(2026, 12, 10, 6, 0, 0, 0, time.UTC)
+	you := todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeYou}}
+	boss := todo.Placement{Column: sidebar.ColumnTodo, Assignee: todo.Assignee{Kind: sidebar.AssigneeBoss, Name: "boss-dev"}}
+	m, _ := board(t, []List{{Boss: "boss-dev", Items: []todo.Shown{
+		{ID: 1, Text: "future high", Status: sidebar.StatusParked, Priority: todo.PriorityHigh, StartAt: now.AddDate(0, 0, 5).Unix(), Added: 10, Placement: boss, Origin: &todo.Origin{Kind: "bot", Name: "Planista"}},
+		{ID: 2, Text: "future sooner", StartAt: now.AddDate(0, 0, 2).Unix(), Added: 20, Placement: you},
+		{ID: 3, Text: "low item", Priority: todo.PriorityLow, Added: 5, Placement: you},
+		{ID: 4, Text: "normal undated", Added: 15, Placement: boss},
+		{ID: 5, Text: "normal due", Due: now.Add(24 * time.Hour).Unix(), Added: 30, Placement: boss},
+		{ID: 6, Text: "high undated", Priority: todo.PriorityHigh, Added: 25, Placement: boss},
+		{ID: 7, Text: "high due", Priority: todo.PriorityHigh, Due: now.Add(4 * time.Hour).Unix(), Added: 35, Placement: boss, Origin: &todo.Origin{Kind: "bot", Name: "Planista"}},
+		{ID: 8, Text: "overdue boss", Priority: todo.PriorityHigh, Due: now.Add(-3 * time.Hour).Unix(), Overdue: true, Added: 40, Placement: boss},
+		{ID: 9, Text: "decide ask", Options: []string{"Yes", "No"}, Status: sidebar.StatusDecide, Added: 50, Placement: todo.Placement{Column: sidebar.ColumnTodo, Assignee: you.Assignee, NeedsYou: true}},
+	}}}, 80, 30)
+	cols := m.columnsAt(now)
+	var got []int
+	for _, c := range cols[0] {
+		got = append(got, c.it.ID)
+	}
+	want := []int{9, 8, 7, 6, 5, 4, 3, 2, 1}
+	if !slices.Equal(got, want) {
+		t.Fatalf("To do order = %v, want %v", got, want)
+	}
+
+	// Badges on HIGH + due + Planista card at wide (36) and narrow (22) widths
+	highCard := cols[0][2]
+	mk := marksOf(highCard, now)
+	if !slices.Contains(mk.chips, chip{"HIGH", sidebar.Gold}) {
+		t.Errorf("high card chips = %+v, want HIGH in Gold", mk.chips)
+	}
+	if !slices.Contains(mk.chips, chip{"due today 10:00", sidebar.Muted}) {
+		t.Errorf("high card chips = %+v, want due today 10:00 in Muted", mk.chips)
+	}
+	for _, cw := range []int{22, 36} {
+		lines := cardLines(highCard, false, cw, now)
+		if len(lines) != cardH {
+			t.Errorf("cw=%d: got %d lines, want %d", cw, len(lines), cardH)
+		}
+		for i, l := range lines {
+			if w := ansi.StringWidth(l); w > cw {
+				t.Errorf("cw=%d line %d width %d > %d: %q", cw, i, w, cw, ansi.Strip(l))
+			}
+		}
+		foot := ansi.Strip(lines[3])
+		if !strings.Contains(foot, "bot · Planista") {
+			t.Errorf("cw=%d foot %q missing bot · Planista", cw, foot)
+		}
+	}
+
+	// Future --start card is dimmed and shows od date
+	futCard := cols[0][len(cols[0])-1]
+	futLines := cardLines(futCard, false, 36, now)
+	if !strings.Contains(futLines[0], sidebar.Faint) {
+		t.Errorf("future card should be dimmed with Faint: %q", futLines[0])
+	}
+	if !strings.Contains(ansi.Strip(futLines[0]), "od 12-15") {
+		t.Errorf("future card head %q missing od 12-15", ansi.Strip(futLines[0]))
 	}
 }
 

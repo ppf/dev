@@ -14,6 +14,9 @@ const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'ima
 const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 const DEFAULT_DECISIONS_LIMIT = 4;
 const MAX_RATING_WHY_NOT = 500;
+const MAX_VOICE_SECONDS = 300;
+const TRANSCRIBE_TIMEOUT_MS = 180000;
+const VOICE_MIME_CANDIDATES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
 
 const ui = {
   paired: true,
@@ -41,6 +44,9 @@ const ui = {
   pendingRateVerdict: {},
   pendingOverrule: new Set(),
   expandedDecisions: new Set(),
+  expandedCmds: new Set(),
+  nowrapCmds: new Set(),
+  bossesDrawn: '',
   disagreeOpen: new Set(),
   disagreeDrafts: {},
   disagreePickDrafts: {},
@@ -75,6 +81,7 @@ const ui = {
   limitsTimer: 0,
   limitRows: [], // the table's, kept over a redraw with their focus and open details
   clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
+  voice: { state: 'idle', starting: false, seconds: 0, startedAt: 0, timer: 0, recorder: null, stream: null, chunks: [], mimeType: '' },
 };
 
 function el(tag, attrs, ...kids) {
@@ -287,7 +294,7 @@ function renderHeader() {
 
   const qs = collectQuestions();
   const openDecisions = qs.length + (ui.dialogs?.length || 0);
-  byId('bosses-pill').textContent = `${st?.active_bosses || 0} active bosses`;
+  renderBosses();
 
   const dec = byId('decisions-pill');
   dec.textContent = `${openDecisions} decisions`;
@@ -742,6 +749,109 @@ function togglePairCard() {
   byId('pair-code').focus();
 }
 
+const BOSS_STATES = new Set(['idle', 'working', 'waiting', 'limit', 'rate_limited', 'error', 'offline']);
+
+function normalizeBossState(raw) {
+  const s = String(raw || '').trim();
+  return BOSS_STATES.has(s) ? s : 'idle';
+}
+
+function renderBosses() {
+  const st = ui.managerState;
+  const bosses = Array.isArray(st?.bosses) ? st.bosses : [];
+  const count = bosses.length > 0 ? bosses.length : (st?.active_bosses || 0);
+  const pill = byId('bosses-pill');
+  if (pill) pill.textContent = `${count} active ${count === 1 ? 'boss' : 'bosses'}`;
+
+  const box = byId('bosses-box');
+  const listEl = byId('bosses-list');
+  const emptyEl = byId('bosses-empty');
+  const countEl = byId('bosses-count');
+  if (!box || !listEl || !emptyEl) return;
+
+  if (!ui.paired || !st) {
+    box.hidden = true;
+    ui.bossesDrawn = '';
+    return;
+  }
+  box.hidden = false;
+  if (countEl) countEl.textContent = String(bosses.length);
+
+  const sig = JSON.stringify(bosses.map(b => [b?.name || '', b?.state || '', b?.label || '', b?.workers_working || 0]));
+  if (sig === ui.bossesDrawn) return;
+  ui.bossesDrawn = sig;
+
+  listEl.replaceChildren();
+  if (bosses.length === 0) {
+    listEl.hidden = true;
+    emptyEl.hidden = false;
+    return;
+  }
+
+  listEl.hidden = false;
+  emptyEl.hidden = true;
+  for (const b of bosses) {
+    const name = String(b?.name || '');
+    const state = normalizeBossState(b?.state);
+    const label = String(b?.label || state);
+    const subClass =
+      state === 'working' ? 'sb-boss-sub is-working' :
+      state === 'error' ? 'sb-boss-sub is-error' :
+      (state === 'limit' || state === 'rate_limited') ? 'sb-boss-sub is-limit' : 'sb-boss-sub';
+    listEl.append(el('li', { class: 'sb-boss-item', title: `${name} — ${label}` },
+      el('div', { class: 'sb-boss-main' },
+        el('span', { class: 'sb-boss-name' }, name),
+        el('span', { class: subClass }, label)
+      ),
+      el('span', { class: 'state-badge state-' + state }, state.replace(/_/g, ' '))
+    ));
+  }
+}
+
+function dialogKey(d) {
+  return d.nonce || d.key || `${d.session || ''}:${d.tool || ''}`;
+}
+
+function formatCountdown(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${pad2(r)}`;
+}
+
+function dialogRemainingSec(d) {
+  const exp = Number(d?.expires_at || 0);
+  if (exp <= 0) return null;
+  return Math.max(0, Math.ceil(exp - Date.now() / 1000));
+}
+
+function formatPolishLines(n) {
+  if (n === 1) return 'wiersz';
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return 'wiersze';
+  return 'wierszy';
+}
+
+function tickDialogTimers() {
+  const box = byId('dialogs-list');
+  if (!box || !Array.isArray(ui.dialogs) || !ui.dialogs.some(d => Number(d?.expires_at || 0) > 0)) return;
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    const expAttr = node.getAttribute?.('data-expires-at');
+    if (expAttr) {
+      const exp = Number(expAttr);
+      if (exp > 0) {
+        const rem = Math.max(0, Math.ceil(exp - Date.now() / 1000));
+        node.textContent = rem > 0 ? `⏱ Pozostało ${formatCountdown(rem)}` : '⏱ Limit czasu upłynął';
+        node.classList?.toggle?.('is-urgent', rem <= 25);
+      }
+    }
+    for (const child of (node.children || [])) walk(child);
+  };
+  walk(box);
+}
+
 function renderDialogs() {
   const box = byId('dialogs-list');
   box.replaceChildren();
@@ -753,20 +863,88 @@ function renderDialogs() {
       el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Close' : 'Enter code')));
     return;
   }
+  const activeKeys = new Set();
   (ui.dialogs || []).forEach((d, idx) => {
+    const key = dialogKey(d);
+    activeKeys.add(key);
+    const rem = dialogRemainingSec(d);
+    const timerBadge = rem !== null
+      ? el('span', {
+          class: 'tag timer' + (rem <= 25 ? ' is-urgent' : ''),
+          'data-expires-at': String(d.expires_at),
+          title: 'Limit czasu Claude Code (2 min) — dev nie przedłuża limitu',
+        }, rem > 0 ? `⏱ Pozostało ${formatCountdown(rem)}` : '⏱ Limit czasu upłynął')
+      : null;
+
+    let cmdBlock = null;
+    if (d.command) {
+      const lines = d.command.split('\n').length;
+      const chars = d.command.length;
+      const expanded = ui.expandedCmds.has(key);
+      const nowrap = ui.nowrapCmds.has(key);
+      const canExpand = chars > 240 || lines > 6;
+      cmdBlock = el('div', { class: 'cmd-block' },
+        el('div', { class: 'cmd-bar' },
+          el('div', { class: 'cmd-bar-left' },
+            el('strong', null, d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść (bez obcinania)'),
+            el('span', { class: 'cmd-bar-meta' }, `${lines} ${formatPolishLines(lines)} · ${chars} znaków`)
+          ),
+          el('div', { class: 'cmd-bar-actions' },
+            el('button', {
+              type: 'button',
+              class: 'cmd-mini-btn',
+              'data-cmd-action': 'wrap',
+              onclick: () => {
+                if (ui.nowrapCmds.has(key)) ui.nowrapCmds.delete(key);
+                else ui.nowrapCmds.add(key);
+                renderDialogs();
+              }
+            }, nowrap ? 'Zawijaj' : 'Bez zawijania'),
+            canExpand && el('button', {
+              type: 'button',
+              class: 'cmd-mini-btn',
+              'data-cmd-action': 'expand',
+              onclick: () => {
+                if (ui.expandedCmds.has(key)) ui.expandedCmds.delete(key);
+                else ui.expandedCmds.add(key);
+                renderDialogs();
+              }
+            }, expanded ? 'Zwiń' : 'Rozwiń całość'),
+            el('button', {
+              type: 'button',
+              class: 'cmd-mini-btn',
+              'data-cmd-action': 'copy',
+              onclick: async ev => {
+                const btn = ev.currentTarget;
+                try {
+                  await navigator.clipboard?.writeText(d.command);
+                  btn.textContent = 'Skopiowano';
+                  setTimeout(() => { btn.textContent = 'Kopiuj'; }, 1200);
+                } catch {}
+              }
+            }, 'Kopiuj')
+          )
+        ),
+        el('pre', { class: 'cmd-pre' + (expanded ? ' is-expanded' : '') + (nowrap ? ' is-nowrap' : '') }, d.command)
+      );
+    }
+
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent' },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
+        d.agent && el('span', { class: 'tag' }, d.agent),
         d.project && el('span', { class: 'tag' }, d.project),
         el('span', { class: 'tag' }, d.session),
         d.truncated && el('span', { class: 'tag wait' }, 'Truncated — inspect in terminal'),
-        d.has_dont_ask_again && el('span', { class: 'tag hot' }, 'Has permanent option — terminal only')
+        d.has_dont_ask_again && el('span', { class: 'tag hot' }, 'Has permanent option — terminal only'),
+        el('span', { class: 'qhead-spacer' }),
+        timerBadge
       ),
       d.title && el('p', { class: 'qtitle' }, d.title),
       d.what && el('p', { class: 'qctx' }, d.what),
-      d.command && el('pre', { class: 'brief-box' }, d.command),
-      d.file && el('p', { class: 'hint' }, 'File: ' + d.file),
-      d.url && el('p', { class: 'hint' }, 'URL: ' + d.url),
+      d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
+      d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
+      cmdBlock,
       d.options?.length && el('ol', { class: 'dialog-ro-opts' },
         d.options.map(o => el('li', null, o.label + (o.desc ? ' — ' + o.desc : '')))
       ),
@@ -789,6 +967,8 @@ function renderDialogs() {
     );
     box.append(card);
   });
+  for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
+  for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
 }
 
 function renderQuestions() {
@@ -2394,7 +2574,292 @@ function renderComposerState() {
     attachCount.textContent = `${n}/${MAX_IMAGES}`;
   }
   const hasContent = (input?.value || '').trim().length > 0 || n > 0;
-  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || !hasContent;
+  const voiceBusy = ui.voice.state === 'recording' || ui.voice.state === 'transcribing';
+  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || voiceBusy || !hasContent;
+  renderVoiceState();
+}
+
+function isVoiceDictationSupported() {
+  return !!globalThis.isSecureContext &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getUserMedia === 'function' &&
+    typeof globalThis.MediaRecorder !== 'undefined';
+}
+
+function pickVoiceMimeType(MR = globalThis.MediaRecorder) {
+  if (typeof MR?.isTypeSupported !== 'function') return '';
+  for (const mime of VOICE_MIME_CANDIDATES) {
+    try {
+      if (MR.isTypeSupported(mime)) return mime;
+    } catch {}
+  }
+  return '';
+}
+
+function voiceFileName(mimeType) {
+  const lower = String(mimeType || '').toLowerCase();
+  if (lower.includes('mp4')) return 'dictation.m4a';
+  if (lower.includes('webm')) return 'dictation.webm';
+  if (lower.includes('ogg')) return 'dictation.ogg';
+  return 'dictation.audio';
+}
+
+function formatVoiceDuration(sec) {
+  const clamped = Math.max(0, Math.min(MAX_VOICE_SECONDS, Math.floor(sec)));
+  const m = Math.floor(clamped / 60);
+  const s = clamped % 60;
+  return `${m}:${pad2(s)}`;
+}
+
+function stopVoiceTracks(stream) {
+  try {
+    const tracks = stream?.getTracks?.() || [];
+    for (const t of tracks) {
+      try { t.stop(); } catch {}
+    }
+  } catch {}
+}
+
+function clearVoiceTimer() {
+  if (ui.voice.timer) {
+    clearInterval(ui.voice.timer);
+    ui.voice.timer = 0;
+  }
+}
+
+function insertDictatedText(text, input = byId('msg-input')) {
+  const clean = String(text || '').trim();
+  if (!clean || !input) return;
+  const val = String(input.value || '');
+  let start = val.length;
+  let end = val.length;
+  if (typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+    start = Math.max(0, Math.min(val.length, input.selectionStart));
+    end = Math.max(start, Math.min(val.length, input.selectionEnd));
+  }
+  const before = val.slice(0, start);
+  const after = val.slice(end);
+  const lead = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+  const trail = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+  input.value = before + lead + clean + trail + after;
+  const caret = before.length + lead.length + clean.length;
+  if (typeof input.setSelectionRange === 'function') {
+    try { input.setSelectionRange(caret, caret); } catch {}
+  } else {
+    input.selectionStart = caret;
+    input.selectionEnd = caret;
+  }
+  renderComposerState();
+  input.focus?.();
+}
+
+function renderVoiceState() {
+  const btn = byId('mic-btn');
+  const label = byId('mic-label');
+  if (!btn) return;
+  const supported = isVoiceDictationSupported();
+  const state = ui.voice.state;
+  btn.hidden = !supported && state === 'idle';
+  btn.classList.toggle('is-recording', state === 'recording');
+  btn.classList.toggle('is-transcribing', state === 'transcribing');
+  btn.setAttribute('aria-pressed', String(state === 'recording'));
+  if (state === 'recording') {
+    btn.disabled = false;
+    btn.setAttribute('aria-label', 'Stop voice recording');
+    if (label) {
+      label.hidden = false;
+      label.textContent = `${formatVoiceDuration(ui.voice.seconds)} / ${formatVoiceDuration(MAX_VOICE_SECONDS)}`;
+    }
+    return;
+  }
+  if (state === 'transcribing') {
+    btn.disabled = true;
+    btn.setAttribute('aria-label', 'Transcribing voice recording');
+    if (label) {
+      label.hidden = false;
+      label.textContent = 'Transcribing…';
+    }
+    return;
+  }
+  btn.disabled = !supported || ui.voice.starting || !!clearing() || ui.sending || !ui.paired;
+  btn.setAttribute('aria-label', 'Voice dictation');
+  if (label) {
+    label.hidden = true;
+    label.textContent = '';
+  }
+}
+
+async function transcribeRecordedAudio(chunks, mimeType) {
+  ui.voice.state = 'transcribing';
+  renderComposerState();
+  try {
+    const type = mimeType || chunks[0]?.type || 'audio/mp4';
+    const blob = typeof globalThis.Blob === 'function'
+      ? new globalThis.Blob(chunks, { type })
+      : { size: chunks.reduce((n, c) => n + (c?.size || 0), 0), type, chunks };
+    if (!chunks.length || !blob.size) {
+      setSendBanner('No audio recorded. Please try again.', 'warn');
+      return;
+    }
+    const fd = new FormData();
+    fd.append('audio', blob, voiceFileName(type));
+    fd.append('lang', 'pl');
+    const res = await apiFormData('POST', '/v1/manager/transcribe', fd, TRANSCRIBE_TIMEOUT_MS);
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized for voice dictation.', 'err');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Transcription failed (${res.status}).`, 'err');
+      return;
+    }
+    const text = String(res.data?.text || '').trim();
+    if (!text) {
+      setSendBanner('No speech recognized in the recording.', 'warn');
+      return;
+    }
+    setSendBanner('');
+    insertDictatedText(text);
+  } catch {
+    setSendBanner('Transcription timed out or Mac did not respond.', 'warn');
+  } finally {
+    ui.voice.state = 'idle';
+    ui.voice.seconds = 0;
+    renderComposerState();
+  }
+}
+
+function stopVoiceRecording() {
+  clearVoiceTimer();
+  const rec = ui.voice.recorder;
+  const stream = ui.voice.stream;
+  let stoppedRecorder = false;
+  try {
+    if (rec && rec.state !== 'inactive') {
+      ui.voice.state = 'transcribing';
+      renderComposerState();
+      rec.stop();
+      stoppedRecorder = true;
+    }
+  } catch {
+    setSendBanner('Could not stop audio recording cleanly.', 'err');
+  } finally {
+    if (!stoppedRecorder) {
+      stopVoiceTracks(stream);
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      ui.voice.state = 'idle';
+      ui.voice.seconds = 0;
+      renderComposerState();
+    }
+  }
+}
+
+async function startVoiceRecording() {
+  if (ui.voice.starting || ui.voice.state !== 'idle' || clearing() || ui.sending || !ui.paired) return;
+  if (!globalThis.isSecureContext) {
+    setSendBanner('Voice dictation requires a Secure Context (open /manager over Tailscale HTTPS).', 'warn');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || typeof globalThis.MediaRecorder === 'undefined') {
+    setSendBanner('Voice dictation is not supported in this browser.', 'warn');
+    return;
+  }
+  setSendBanner('');
+  ui.voice.starting = true;
+  renderVoiceState();
+  let stream = null;
+  let started = false;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (clearing() || ui.sending || !ui.paired) return;
+    const MR = globalThis.MediaRecorder;
+    const mimeType = pickVoiceMimeType(MR);
+    const recorder = mimeType ? new MR(stream, { mimeType }) : new MR(stream);
+    const chunks = [];
+    ui.voice.state = 'recording';
+    ui.voice.seconds = 0;
+    ui.voice.startedAt = Date.now();
+    ui.voice.recorder = recorder;
+    ui.voice.stream = stream;
+    ui.voice.chunks = chunks;
+    ui.voice.mimeType = mimeType || recorder.mimeType || '';
+    recorder.ondataavailable = ev => {
+      if (ev?.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+    recorder.onerror = () => {
+      clearVoiceTimer();
+      stopVoiceTracks(stream);
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      ui.voice.state = 'idle';
+      ui.voice.seconds = 0;
+      setSendBanner('Audio recording failed. Please try again.', 'err');
+      renderComposerState();
+    };
+    recorder.onstop = () => {
+      clearVoiceTimer();
+      stopVoiceTracks(stream);
+      const recChunks = chunks.slice();
+      const recMime = recorder.mimeType || ui.voice.mimeType || '';
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      transcribeRecordedAudio(recChunks, recMime);
+    };
+    recorder.start();
+    started = true;
+    clearVoiceTimer();
+    ui.voice.timer = setInterval(() => {
+      if (ui.voice.state !== 'recording') {
+        clearVoiceTimer();
+        return;
+      }
+      const elapsed = Math.floor((Date.now() - ui.voice.startedAt) / 1000);
+      ui.voice.seconds = Math.min(MAX_VOICE_SECONDS, Math.max(ui.voice.seconds + 1, elapsed));
+      renderVoiceState();
+      if (ui.voice.seconds >= MAX_VOICE_SECONDS) {
+        stopVoiceRecording();
+      }
+    }, 1000);
+    renderComposerState();
+  } catch (err) {
+    const name = err?.name || '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      setSendBanner('Microphone permission denied. Allow microphone access for this site in browser settings.', 'err');
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      setSendBanner('No microphone found on this device.', 'err');
+    } else if (name === 'NotReadableError') {
+      setSendBanner('Microphone is unavailable or in use by another app.', 'err');
+    } else {
+      setSendBanner(`Could not start voice recording: ${err?.message || 'unknown error'}`, 'err');
+    }
+  } finally {
+    ui.voice.starting = false;
+    if (!started) {
+      clearVoiceTimer();
+      stopVoiceTracks(stream);
+      ui.voice.recorder = null;
+      ui.voice.stream = null;
+      ui.voice.chunks = [];
+      ui.voice.state = 'idle';
+      ui.voice.seconds = 0;
+      renderComposerState();
+    }
+  }
+}
+
+function toggleVoiceDictation() {
+  if (ui.voice.starting || ui.voice.state === 'transcribing') return;
+  if (ui.voice.state === 'recording') {
+    stopVoiceRecording();
+    return;
+  }
+  return startVoiceRecording();
 }
 
 async function detectImageMime(file) {
@@ -2721,6 +3186,7 @@ byId('msg-input').addEventListener('paste', ev => {
   }
 });
 byId('attach-btn').addEventListener('click', () => byId('file-input').click());
+byId('mic-btn').addEventListener('click', () => { toggleVoiceDictation(); });
 byId('file-input').addEventListener('change', ev => {
   handleAttachFiles(ev.target.files);
   ev.target.value = '';
@@ -2789,7 +3255,27 @@ setInterval(() => {
 }, POLL_MS);
 
 setInterval(() => { if (clearing()) renderClear(); }, 15000); // its minutes
+setInterval(() => { if (document.visibilityState === 'visible') tickDialogTimers(); }, 1000);
 
+addEventListener('pagehide', () => {
+  if (ui.voice.stream) {
+    clearVoiceTimer();
+    try {
+      if (ui.voice.recorder && ui.voice.recorder.state !== 'inactive') {
+        ui.voice.recorder.onstop = null;
+        ui.voice.recorder.onerror = null;
+        ui.voice.recorder.stop();
+      }
+    } catch {}
+    stopVoiceTracks(ui.voice.stream);
+    ui.voice.recorder = null;
+    ui.voice.stream = null;
+    ui.voice.chunks = [];
+    ui.voice.state = 'idle';
+  }
+});
+
+renderComposerState();
 refreshAll(true).finally(() => {
   connectSSE();
   fetchLimits(LIMITS_SOON_MS);

@@ -331,10 +331,28 @@ func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 		return err
 	}
 	own = strings.TrimSpace(own)
-	if a.StartedBy != own {
+	autoAdopted := own == sidebar.Manager && a.Session != sidebar.Manager && a.StartedBy == ""
+	if autoAdopted {
+		off, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(a.Session), "#{@dev_boss_inbox}")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(off) == "off" {
+			return fmt.Errorf("%s has @dev_boss_inbox=off (opted out of manager supervision): close it with × on its sidebar row", a.Session)
+		}
+	} else if a.StartedBy != own {
 		return fmt.Errorf("%s wasn't started or adopted by this session (%s), but by %q: close only your own bosses", a.Session, own, a.StartedBy)
 	}
 	closable := func() error {
+		if autoAdopted {
+			att, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(a.Session), "#{session_attached}")
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(att) != "0" {
+				return fmt.Errorf("%s has a client attached (user-opened boss): close it with × on its sidebar row or once detached", a.Session)
+			}
+		}
 		if free != nil {
 			if err := free(); err != nil {
 				return err

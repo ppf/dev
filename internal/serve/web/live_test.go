@@ -181,24 +181,30 @@ func TestDueOverdue(t *testing.T) {
 	script := `
 const appSrc = ` + string(mustJSON(t, string(app))) + `;
 new Function(appSrc);
-const m = appSrc.match(/function due\(unix, overdue\) \{[\s\S]*?\n\}/);
-if (!m) throw new Error('due() not found');
+const m = appSrc.match(/function dueTag\(it\) \{[\s\S]*?\n\}/);
+if (!m) throw new Error('dueTag() not found');
 const DAY = 86400;
 const pad = n => String(n).padStart(2, '0');
 const hhmm = d => pad(d.getHours()) + ':' + pad(d.getMinutes());
+const ymd = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const isMidnight = d => d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0;
 const when = () => 'today 10:00';
 const el = (tag, attrs, ...kids) => ({ tag, cls: attrs?.class || '', text: kids.join('') });
 ` + string(model) + `
-const due = eval('(' + m[0] + ')');
+const dueTag = eval('(' + m[0] + ')');
 const now = Math.floor(Date.now() / 1000);
-const past = due(now - 7200, true);
-if (past.cls !== 'tag hot' || !past.text.includes('overdue 2h')) throw new Error('past: ' + JSON.stringify(past));
-const flag = due(now + 10, true);
-if (flag.cls !== 'tag hot' || !flag.text.includes('overdue')) throw new Error('flag: ' + JSON.stringify(flag));
-const future = due(now + 3600, false);
-if (future.text.includes('overdue')) throw new Error('future: ' + JSON.stringify(future));
-if (!appSrc.includes('due(it.until, it.overdue)')) throw new Error('card missing due(it.until, it.overdue)');
-if (!appSrc.includes("it.overdue ? el('span', { class: 'tag hot' }, 'overdue")) throw new Error('facts missing overdue tag');
+const past = dueTag({ until: now - 7200, overdue: true });
+if (past.cls !== 'tag overdue' || !past.text.includes('overdue 2h')) throw new Error('past: ' + JSON.stringify(past));
+const pastDue = dueTag({ due: now - 3600, overdue: true });
+if (pastDue.cls !== 'tag overdue' || !pastDue.text.includes('overdue 1h')) throw new Error('pastDue: ' + JSON.stringify(pastDue));
+const flag = dueTag({ until: now + 10, overdue: true });
+if (flag.cls !== 'tag overdue' || !flag.text.includes('overdue')) throw new Error('flag: ' + JSON.stringify(flag));
+const future = dueTag({ until: now + 3600, overdue: false });
+if (future.cls !== 'tag due-neutral' || future.text.includes('overdue')) throw new Error('future: ' + JSON.stringify(future));
+const futureDue = dueTag({ due: now + 86400 * 3, overdue: false });
+if (futureDue.cls !== 'tag due-neutral' || futureDue.text.includes('overdue')) throw new Error('futureDue: ' + JSON.stringify(futureDue));
+if (!appSrc.includes('dueTag(it)')) throw new Error('card missing dueTag(it)');
+if (!appSrc.includes("el('span', { class: 'tag overdue' }, 'overdue")) throw new Error('facts missing overdue tag');
 `
 	if out, err := exec.Command(node(t), "-e", script).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
 		t.Errorf("%v\n%s", err, out)

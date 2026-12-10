@@ -21,7 +21,7 @@ func TestStreamVersionClear(t *testing.T) {
 		{&b, &bossclear.Status{State: bossclear.Running, Step: bossclear.StepProof}},
 		{&b, &bossclear.Status{State: bossclear.Passed, Step: bossclear.StepProof}},
 	} {
-		got := ComputeStreamVersion(nil, 0, nil, 0, "idle", v.context, v.clear)
+		got := ComputeStreamVersion(nil, 0, nil, 0, nil, "idle", v.context, v.clear)
 		if j, ok := seen[got]; ok {
 			t.Errorf("%d and %d have the same version", j, i)
 		}
@@ -59,5 +59,38 @@ func TestStreamVersionWithDecisions(t *testing.T) {
 	}
 	if v1 == vBoss {
 		t.Errorf("StreamVersionWithDecisions did not change when BossRunning flipped (%q)", v1)
+	}
+}
+
+func TestStreamVersionBossesAndDialogDetail(t *testing.T) {
+	vEmpty := ComputeStreamVersion(nil, 0, nil, 0, nil, "idle", nil, nil)
+	vIdle := ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-dev", State: "idle", Label: "idle"}}, "idle", nil, nil)
+	vWorking1 := ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-dev", State: "working", Label: "working · 1 worker", WorkersWorking: 1}}, "idle", nil, nil)
+	vWorking2 := ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-dev", State: "working", Label: "working · 2 workers", WorkersWorking: 2}}, "idle", nil, nil)
+	vRenamed := ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-api", State: "working", Label: "working · 2 workers", WorkersWorking: 2}}, "idle", nil, nil)
+
+	versions := map[string]string{
+		"empty":    vEmpty,
+		"idle":     vIdle,
+		"working1": vWorking1,
+		"working2": vWorking2,
+		"renamed":  vRenamed,
+	}
+	seen := map[string]string{}
+	for name, v := range versions {
+		if prev, dup := seen[v]; dup {
+			t.Errorf("boss states %q and %q produced identical StreamVersion %q", prev, name, v)
+		}
+		seen[v] = name
+	}
+
+	d1 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "aaa", ExpiresAt: 1000}}
+	d2 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "bbb", ExpiresAt: 1000}}
+	d3 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "bbb", ExpiresAt: 1120}}
+	vd1 := ComputeStreamVersion(nil, 0, d1, 0, nil, "idle", nil, nil)
+	vd2 := ComputeStreamVersion(nil, 0, d2, 0, nil, "idle", nil, nil)
+	vd3 := ComputeStreamVersion(nil, 0, d3, 0, nil, "idle", nil, nil)
+	if vd1 == vd2 || vd2 == vd3 || vd1 == vd3 {
+		t.Errorf("dialog detail changes must invalidate StreamVersion: %q %q %q", vd1, vd2, vd3)
 	}
 }

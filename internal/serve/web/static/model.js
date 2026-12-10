@@ -127,15 +127,35 @@ const closedByOf = it => originOf({ origin: it.closed_by });
 // originsOf are the Origin filter's choices for xs: each origin a card has, sorted.
 const originsOf = xs => [...new Set(xs.map(x => originOf(x.it)).filter(Boolean))].sort();
 
-// matches is whether x passes filter f: {project, who: assignee keys (none: anyone), needs: only what needs the user, as
-// the tally counts it, origin: only what that origin made ('' or none: anyone)}.
-const matches = (x, f) => inProject(x, f.project) && (!f.who.length || f.who.includes(whoOf(x))) && (!f.needs || (needsYou(x) && !x.it.quiet))
-  && (!f.origin || originOf(x.it) === f.origin);
+// isFutureStart reports an open item whose start_at is still in the future at now.
+const isFutureStart = (it, now = Date.now()) => !it.done && !!it.start_at && it.start_at > now / 1000;
+// deadlineOf is the item's earliest deadline between due and until (0 for none).
+const deadlineOf = it => (it.due && it.until) ? Math.min(it.due, it.until) : (it.due || it.until || 0);
+// isOverdue reports an open, non-future item that is overdue (from the Mac, or past its due deadline).
+const isOverdue = (it, now = Date.now()) => !it.done && !isFutureStart(it, now) && (!!it.overdue || (!!it.due && it.due <= now / 1000));
+// priorityOf normalizes item priority to 'high', 'normal', or 'low'.
+const priorityOf = it => it.priority === 'high' || it.priority === 'low' ? it.priority : 'normal';
+const prioRank = p => p === 'high' ? 0 : p === 'low' ? 2 : 1;
 
-// tally counts the open cards, test items left out: what needs the user, the user's, all.
-function tally(xs) {
+// matches is whether x passes filter f: {project, who: assignee keys (none: anyone), needs: only what needs the user, as
+// the tally counts it, origin: only what that origin made ('' or none: anyone), priority: ''|'all'|'overdue'|'high'|'normal'|'low'}.
+function matches(x, f, now = Date.now()) {
+  if (!inProject(x, f.project)) return false;
+  if (f.who.length && !f.who.includes(whoOf(x))) return false;
+  if (f.needs && !(needsYou(x) && !x.it.quiet)) return false;
+  if (f.origin && originOf(x.it) !== f.origin) return false;
+  const p = f.priority || '';
+  if (p === 'overdue') return !x.done && !x.it.quiet && isOverdue(x.it, now);
+  if (p === 'high' || p === 'normal' || p === 'low') return !x.done && priorityOf(x.it) === p;
+  return true;
+}
+
+// tally counts the open cards, test items left out: what needs the user, the user's, all, overdue, and scheduled.
+function tally(xs, now = Date.now()) {
   const open = xs.filter(x => !x.done && !x.it.quiet);
-  return { need: open.filter(needsYou).length, mine: open.filter(x => whoOf(x) === ME).length, open: open.length };
+  const scheduled = open.filter(x => isFutureStart(x.it, now)).length;
+  const overdue = open.filter(x => isOverdue(x.it, now)).length;
+  return { need: open.filter(needsYou).length, mine: open.filter(x => whoOf(x) === ME).length, open: open.length, overdue, scheduled };
 }
 
 // whos are the assignees with their open cards, as the tally counts them (done and test items left out) inside project
@@ -150,12 +170,27 @@ function whos(xs, proj = '') {
 }
 
 // lanes are xs by column, each in its order: Done newest first; the others what needs the user first, then (To do)
-// the user's, then the soonest due, then the oldest.
-function lanes(xs) {
+// future --start at the bottom, then urgency (overdue -> priority -> nearest deadline), then (To do) the user's, then oldest.
+function lanes(xs, now = Date.now()) {
   return COLUMNS.map(c => {
     const got = xs.filter(x => columnOf(x) === c.key);
     got.sort(c.key === 'done' ? (a, b) => doneAt(b) - doneAt(a)
-      : (a, b) => needsYou(b) - needsYou(a) || (c.key === 'todo' && (whoOf(b) === ME) - (whoOf(a) === ME)) || urgency(a.it, b.it));
+      : (a, b) => {
+          const ny = needsYou(b) - needsYou(a);
+          if (ny) return ny;
+          if (c.key === 'todo') {
+            const fa = isFutureStart(a.it, now), fb = isFutureStart(b.it, now);
+            if (fa !== fb) return fa - fb;
+            if (fa && fb && a.it.start_at !== b.it.start_at) return a.it.start_at - b.it.start_at;
+          }
+          const u = urgency(a.it, b.it, now);
+          if (u) return u;
+          if (c.key === 'todo') {
+            const m = (whoOf(b) === ME) - (whoOf(a) === ME);
+            if (m) return m;
+          }
+          return (a.it.added || 0) - (b.it.added || 0);
+        });
     return { ...c, xs: got };
   });
 }
@@ -163,8 +198,18 @@ function lanes(xs) {
 // doneAt is when a card was ticked; one still in its list's items (ticked under 5 s ago) has none yet: the newest.
 const doneAt = x => x.it.done_at || Infinity;
 
-// urgency orders by the soonest due first, then the oldest.
-const urgency = (a, b) => (!a.until - !b.until) || (a.until || 0) - (b.until || 0) || (a.added || 0) - (b.added || 0);
+// urgency orders by overdue (earliest deadline first) -> priority (high -> normal -> low) -> nearest upcoming deadline -> 0.
+function urgency(a, b, now = Date.now()) {
+  const oa = isOverdue(a, now), ob = isOverdue(b, now);
+  if (oa !== ob) return ob - oa;
+  const da = deadlineOf(a), db = deadlineOf(b);
+  if (oa && ob && da !== db) return da - db;
+  const pr = prioRank(a.priority) - prioRank(b.priority);
+  if (pr) return pr;
+  if (!!da !== !!db) return !!db - !!da;
+  if (da && db && da !== db) return da - db;
+  return 0;
+}
 
 const TICKABLE = ['yours', 'starting', 'check', 'boss closed'];
 // A desktop app boss's list is read here, never answered, ticked or started: the Mac refuses it.

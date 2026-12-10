@@ -14,6 +14,7 @@ function node() {
     append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
     focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
     getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
     toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
     style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
@@ -40,10 +41,28 @@ const ctx = {
     constructor() { this.entries = []; }
     append(k, v, name) { this.entries.push([k, v, name]); }
   },
+  Blob: class {
+    constructor(parts, opts) {
+      this.parts = parts || [];
+      this.type = opts?.type || '';
+      this.size = this.parts.reduce((sum, p) => sum + (p?.size || (typeof p === 'string' ? p.length : 0)), 0);
+    }
+  },
   createImageBitmap: async file => ({ width: file.width || 800, height: file.height || 600, closed: false, close() { this.closed = true; } }),
   encodeURIComponent, clearTimeout,
+  clearInterval: id => { if (ctx.voiceTimer && ctx.voiceTimer.id === id) ctx.voiceTimer.cleared = true; },
   // The limits' timers are only noted, and fired by hand
-  setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms), setInterval: () => 0,
+  setTimeout: (f, ms) => ms === 8000 || ms === 60000 ? void (ctx.limitsTimer = { f, ms }) : setTimeout(f, ms),
+  setInterval: (f, ms) => {
+    if (ms === 1000) {
+      const id = ++ctx.intervalSeq;
+      ctx.voiceTimer = { id, f, ms, cleared: false };
+      return id;
+    }
+    return 0;
+  },
+  intervalSeq: 0, voiceTimer: null, isSecureContext: false,
+  transcribePosts: [], transcribeStatus: 200, transcribeBody: { text: '' },
   document: {
     visibilityState: 'visible', activeElement: null,
     getElementById: id => els[id] ||= node(),
@@ -56,6 +75,7 @@ const ctx = {
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
+  bosses: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
@@ -68,7 +88,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: 0, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy });
     }
     if (p === '/v1/manager/handoffs/stop' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
@@ -145,6 +165,10 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/transcribe' && opts.method === 'POST') {
+      ctx.transcribePosts.push({ entries: opts.body?.entries || [], headers: opts.headers || {} });
+      return res(ctx.transcribeStatus, ctx.transcribeBody);
+    }
     if (p === '/v1/manager/send' && opts.method === 'POST') {
       if (ctx.sendStatus && ctx.sendStatus !== 200) {
         if (opts.body && typeof opts.body !== 'string' && Array.isArray(opts.body.entries)) {
@@ -1193,6 +1217,255 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.overrulePosts[0].option === 'sqlite' &&
     ctx.overrulePosts[0].reason === 'Switch to sqlite now' &&
     !!devAfterOv && hasTagExact(devAfterOv, 'Zmieniono') && !findBtn(devAfterOv, 'Zmień (Overrule)'));
+
+  // 10. #657 Running bosses list in side menu: empty state, all states, live SSE update without reloading chat, XSS-safe
+  ctx.bosses = [];
+  await run('refreshAll(false)');
+  check('#657 empty bosses shows quiet empty row and count 0',
+    els['bosses-box'].hidden === false && els['bosses-list'].hidden === true &&
+    els['bosses-empty'].hidden === false && els['bosses-count'].textContent === '0' &&
+    els['bosses-pill'].textContent === '0 active bosses');
+
+  const feedNodeBeforeBossUpdate = els['feed'].children[0];
+  ctx.bosses = [
+    { name: 'boss-dev', state: 'working', label: 'working · 3 workers', workers_working: 3 },
+    { name: 'boss-idle', state: 'idle', label: 'idle' },
+    { name: 'boss-limit', state: 'limit', label: 'limit · reset 09:00' },
+    { name: 'boss-wait', state: 'waiting', label: 'waiting · prompt' },
+    { name: 'boss-xss<img src=x>', state: 'error', label: 'error' },
+  ];
+  const activeStream = ctx.streams.at(-1);
+  activeStream.on.manager({ data: 'boss-tick-1' });
+  await settle();
+  const bossRows = els['bosses-list'].children;
+  check('#657 populated bosses renders all 5 states, read-only, without reloading chat feed',
+    els['bosses-list'].hidden === false && els['bosses-empty'].hidden === true &&
+    bossRows.length === 5 && els['bosses-count'].textContent === '5' &&
+    els['bosses-pill'].textContent === '5 active bosses' &&
+    textOf(bossRows[0]).includes('boss-dev') && textOf(bossRows[0]).includes('working · 3 workers') &&
+    textOf(bossRows[2]).includes('limit · reset 09:00') &&
+    textOf(bossRows[4]).includes('boss-xss<img src=x>') && !hasTag(bossRows[4], 'img') &&
+    els['feed'].children[0] === feedNodeBeforeBossUpdate);
+
+  // Boss closes -> updates list without touching chat feed
+  ctx.bosses = [{ name: 'boss-dev', state: 'idle', label: 'idle' }];
+  activeStream.on.manager({ data: 'boss-tick-2' });
+  await settle();
+  check('#657 boss close updates list to 1 active boss without reloading chat',
+    els['bosses-list'].children.length === 1 && els['bosses-pill'].textContent === '1 active boss' &&
+    els['feed'].children[0] === feedNodeBeforeBossUpdate);
+
+  // 10. #656 Step 2a: Full >300-char permission prompt with spaces/newlines, countdown, expand/wrap/copy, no PR 2 buttons
+  const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';
+  dialogsStatus = 200;
+  dialogsBody = [{
+    session: 'boss-dev',
+    project: 'dev',
+    agent: 'Claude Code',
+    tool: 'Bash',
+    nonce: 'n-656-1',
+    key: 'k-656-1',
+    title: 'Allow Bash command?',
+    what: 'Auto mode paused before rm',
+    command: longCmd,
+    command_sha256: 'deadbeef01234567',
+    truncated: false,
+    opened_at: Math.floor(Date.now() / 1000) - 20,
+    expires_at: Math.floor(Date.now() / 1000) + 100,
+    read_only: true,
+    goto_cmd: 'dev goto boss-dev',
+  }];
+  await run('refreshAll(false)');
+  const dlgCard = els['dialogs-list'].children[0];
+  const dlgFullText = textOf(dlgCard);
+  const findByAttr = (n, attr, val) => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.getAttribute?.(attr) === val) return n;
+    for (const c of (n.children || [])) { const r = findByAttr(c, attr, val); if (r) return r; }
+    return null;
+  };
+  const findByTag = (n, tag) => {
+    if (!n || typeof n !== 'object') return null;
+    if (n.tag === tag) return n;
+    for (const c of (n.children || [])) { const r = findByTag(c, tag); if (r) return r; }
+    return null;
+  };
+  const preEl = findByTag(dlgCard, 'pre');
+  check('#656 2a renders full >300-char command with preserved whitespace, countdown, and no Truncated or Raz/Nie buttons',
+    preEl && textOf(preEl) === longCmd &&
+    !dlgFullText.includes('Truncated') &&
+    dlgFullText.includes('Pełna treść (bez obcinania)') &&
+    /⏱ Pozostało \d+:\d{2}/.test(dlgFullText) &&
+    !dlgFullText.includes('Raz') && !dlgFullText.includes('allow_once'));
+
+  const expandBtn = findByAttr(dlgCard, 'data-cmd-action', 'expand');
+  const wrapBtn = findByAttr(dlgCard, 'data-cmd-action', 'wrap');
+  const copyCmdBtn = findByAttr(dlgCard, 'data-cmd-action', 'copy');
+  check('#656 2a renders expand, wrap, and copy buttons', !!(expandBtn && wrapBtn && copyCmdBtn));
+  expandBtn.on.click();
+  const expandedPre = findByTag(els['dialogs-list'].children[0], 'pre');
+  check('#656 2a expand toggles is-expanded class', expandedPre && expandedPre.className.includes('is-expanded'));
+  findByAttr(els['dialogs-list'].children[0], 'data-cmd-action', 'wrap').on.click();
+  const nowrapPre = findByTag(els['dialogs-list'].children[0], 'pre');
+  check('#656 2a wrap toggles is-nowrap class', nowrapPre && nowrapPre.className.includes('is-nowrap'));
+  await findByAttr(els['dialogs-list'].children[0], 'data-cmd-action', 'copy').on.click({ currentTarget: copyCmdBtn });
+  check('#656 2a copy button copies full command', ctx.navigator.clipboard.copied === longCmd);
+
+  // Voice dictation (#816): plain-HTTP degradation, Secure Context visibility, MIME priority (iOS Safari audio/mp4 first),
+  // start() without timeslice, track cleanup on stop/error/throw, cursor insert & append WITHOUT auto-send, and 5:00 auto-stop.
+  const micBtn = els['mic-btn'];
+  const micLabel = els['mic-label'];
+  check('mic-btn starts hidden in initial HTML', /id="mic-btn"[^>]* hidden/.test(html));
+  check('plain HTTP (!isSecureContext) hides mic-btn', micBtn.hidden === true && micBtn.disabled === true);
+  ctx.sent = [];
+  ctx.sentMultipart = [];
+  ctx.transcribePosts = [];
+  await run('toggleVoiceDictation()');
+  check('plain HTTP toggle shows HTTPS hint in send-banner and sends nothing',
+    !banner.hidden && /Secure Context|HTTPS/i.test(bannerText.textContent) && ctx.transcribePosts.length === 0 && ctx.sent.length === 0);
+
+  // MIME priority selection: audio/mp4 -> audio/webm;codecs=opus -> audio/webm -> ''
+  const mkMRClass = (supportedSet, opts = {}) => {
+    class FakeMediaRecorder {
+      static isTypeSupported(m) { return supportedSet.has(m); }
+      constructor(stream, cfg) {
+        if (opts.throwOnConstruct) throw new Error('recorder init failed');
+        this.stream = stream;
+        this.mimeType = cfg?.mimeType || '';
+        this.state = 'inactive';
+        this.startCalls = [];
+        FakeMediaRecorder.last = this;
+      }
+      start(...args) {
+        this.startCalls.push(args);
+        if (opts.throwOnStart) throw new Error('start failed');
+        this.state = 'recording';
+      }
+      stop() {
+        this.state = 'inactive';
+        if (opts.emitErrorOnStop) {
+          this.onerror?.(new Error('encode err'));
+          return;
+        }
+        if (!opts.emptyChunks) {
+          this.ondataavailable?.({ data: { size: 4096, type: this.mimeType || 'audio/mp4' } });
+        }
+        this.onstop?.();
+      }
+    }
+    return FakeMediaRecorder;
+  };
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm']));
+  check('MIME priority picks audio/mp4 first (iOS Safari)', run('pickVoiceMimeType()') === 'audio/mp4');
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/webm;codecs=opus', 'audio/webm']));
+  check('MIME priority falls back to audio/webm;codecs=opus', run('pickVoiceMimeType()') === 'audio/webm;codecs=opus');
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/webm']));
+  check('MIME priority falls back to audio/webm', run('pickVoiceMimeType()') === 'audio/webm');
+  ctx.MediaRecorder = mkMRClass(new Set());
+  check('MIME priority returns empty string for default when none supported', run('pickVoiceMimeType()') === '');
+
+  // Enable Secure Context + getUserMedia + MediaRecorder
+  let activeTracks = [];
+  const makeFakeStream = () => {
+    const t1 = { stopped: false, stop() { this.stopped = true; } };
+    const t2 = { stopped: false, stop() { this.stopped = true; } };
+    activeTracks = [t1, t2];
+    return { getTracks: () => activeTracks };
+  };
+  ctx.isSecureContext = true;
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4', 'audio/webm;codecs=opus']));
+  ctx.navigator.mediaDevices = { getUserMedia: async () => makeFakeStream() };
+  run('renderComposerState()');
+  check('Secure Context with MediaRecorder + getUserMedia reveals mic-btn', micBtn.hidden === false && micBtn.disabled === false);
+
+  // Full recording -> stop -> transcribe -> cursor insert (NO auto-send!)
+  els['msg-input'].value = 'Sprawdź testy';
+  els['msg-input'].selectionStart = 8;
+  els['msg-input'].selectionEnd = 8;
+  ctx.sent = [];
+  ctx.sentMultipart = [];
+  ctx.transcribePosts = [];
+  ctx.transcribeStatus = 200;
+  ctx.transcribeBody = { text: 'pilne teraz' };
+
+  await run('toggleVoiceDictation()');
+  const rec1 = ctx.MediaRecorder.last;
+  check('recording calls recorder.start() with no timeslice, shows red state and timer 0:00 / 5:00',
+    rec1 && rec1.mimeType === 'audio/mp4' && rec1.startCalls.length === 1 && rec1.startCalls[0].length === 0 &&
+    micBtn.classList.contains('is-recording') && micLabel.hidden === false && micLabel.textContent === '0:00 / 5:00' &&
+    els['send-btn'].disabled === true);
+
+  ctx.voiceTimer.f();
+  check('voice timer increments live mm:ss / 5:00', micLabel.textContent === '0:01 / 5:00');
+
+  micBtn.on.click();
+  await settle();
+  const tp = ctx.transcribePosts[0];
+  const audioEntry = tp?.entries.find(([k]) => k === 'audio');
+  const langEntry = tp?.entries.find(([k]) => k === 'lang');
+  check('stop stops all media tracks, posts multipart audio+lang with X-Dev-Page, inserts at cursor, focuses input, and NEVER auto-sends',
+    activeTracks.every(t => t.stopped) &&
+    ctx.transcribePosts.length === 1 && tp.headers['X-Dev-Page'] === '1' &&
+    audioEntry?.[2] === 'dictation.m4a' && langEntry?.[1] === 'pl' &&
+    els['msg-input'].value === 'Sprawdź pilne teraz testy' &&
+    els['msg-input'].selectionStart === 19 &&
+    ctx.document.activeElement === els['msg-input'] &&
+    els['send-btn'].disabled === false &&
+    !micBtn.classList.contains('is-recording') && !micBtn.classList.contains('is-transcribing') &&
+    ctx.sent.length === 0 && ctx.sentMultipart.length === 0);
+
+  // Append at end with space separator when selectionStart is not numeric
+  els['msg-input'].value = 'Pierwsze zdanie.';
+  delete els['msg-input'].selectionStart;
+  delete els['msg-input'].selectionEnd;
+  run('insertDictatedText("Drugie zdanie.")');
+  check('append without cursor adds space separator and does not auto-send',
+    els['msg-input'].value === 'Pierwsze zdanie. Drugie zdanie.' && ctx.sent.length === 0);
+
+  // Auto-stop at 5:00 (300 seconds)
+  ctx.transcribePosts = [];
+  ctx.transcribeBody = { text: 'limit pięciu minut' };
+  els['msg-input'].value = '';
+  await run('toggleVoiceDictation()');
+  run('ui.voice.seconds = 299');
+  ctx.voiceTimer.f();
+  await settle();
+  check('recording auto-stops at 5:00, stops tracks, and inserts transcribed text without sending',
+    activeTracks.every(t => t.stopped) && ctx.voiceTimer.cleared === true &&
+    ctx.transcribePosts.length === 1 && els['msg-input'].value === 'limit pięciu minut' && ctx.sent.length === 0);
+
+  // Track cleanup when MediaRecorder.start() throws
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4']), { throwOnStart: true });
+  await run('toggleVoiceDictation()');
+  check('recorder.start() error stops all tracks, resets idle, and shows banner',
+    activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-recording') && !banner.hidden);
+
+  // Track cleanup when recorder.onerror fires
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4']), { emitErrorOnStop: true });
+  await run('toggleVoiceDictation()');
+  micBtn.on.click();
+  await settle();
+  check('recorder.onerror stops all tracks, resets idle, and shows banner',
+    activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-recording') && !banner.hidden);
+
+  // Permission denied shows clear error in #send-banner
+  ctx.navigator.mediaDevices = { getUserMedia: async () => { const e = new Error('denied'); e.name = 'NotAllowedError'; throw e; } };
+  await run('toggleVoiceDictation()');
+  check('microphone permission denied shows clear banner error',
+    !banner.hidden && /permission denied/i.test(bannerText.textContent) && !micBtn.classList.contains('is-recording'));
+
+  // Server 503 missing model error keeps existing draft and shows server message in #send-banner
+  ctx.navigator.mediaDevices = { getUserMedia: async () => makeFakeStream() };
+  ctx.MediaRecorder = mkMRClass(new Set(['audio/mp4']));
+  ctx.transcribeStatus = 503;
+  ctx.transcribeBody = { error: 'Whisper model not found at ~/.local/share/whisper/ggml-large-v3-turbo.bin' };
+  els['msg-input'].value = 'Zachowaj szkic';
+  await run('toggleVoiceDictation()');
+  micBtn.on.click();
+  await settle();
+  check('503 missing model preserves draft and displays server message in send-banner',
+    els['msg-input'].value === 'Zachowaj szkic' && !banner.hidden && /Whisper model not found/.test(bannerText.textContent) &&
+    activeTracks.every(t => t.stopped) && !micBtn.classList.contains('is-transcribing'));
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

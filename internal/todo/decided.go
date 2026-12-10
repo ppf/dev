@@ -361,6 +361,9 @@ func (s Store) Decide(it Item, reason DecisionReason, now time.Time) (int, error
 			return 0, err
 		}
 	}
+	if err := it.normalizeSchedule(); err != nil {
+		return 0, err
+	}
 	var id int
 	err = s.update(now, func(f *file) error {
 		if err := s.checkType(f, it, true, true); err != nil {

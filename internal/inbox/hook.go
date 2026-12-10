@@ -671,7 +671,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	if err != nil {
 		return err
 	}
-	if w.StartedBy == "" {
+	if w.StartedBy == "" && !ok {
 		return unstartedHook(c, clk.Now(), pane, w.Herd != "", e, input)
 	}
 	rows, err := tmux.Query[paneRow](c, "list-panes", "-s", "-t", pane)
@@ -902,10 +902,15 @@ func ManagerOver(c *tmux.Client, boss string) (Boss, bool, error) {
 	return managerOver(c, Boss{Name: boss})
 }
 
-// managerOver is the Manager when it started or adopted boss b and is alive with its inbox on and its Claude running.
+// managerOver is the Manager when it started or adopted boss b, or b is an open non-manager boss without
+// @dev_started_by whose inbox isn't off, and the Manager is alive with its inbox on and its coordinator running.
 func managerOver(c *tmux.Client, b Boss) (Boss, bool, error) {
-	m, _, ok, err := BossOf(c, tmux.SessionTarget(b.Name))
-	if !ok || err != nil || m.Name != Manager {
+	if b.Name == "" || b.Name == Manager {
+		return Boss{}, false, nil
+	}
+	target := tmux.SessionTarget(b.Name)
+	m, w, ok, err := BossOf(c, target)
+	if !ok || err != nil || w.Herd == "" || m.Name != Manager {
 		return Boss{}, false, err
 	}
 	a, err := control.Resolve(c, Manager)
