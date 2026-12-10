@@ -440,6 +440,7 @@ For a phone, run `dev serve` by hand (beside the autostarted one: each `dev serv
 - `--awake` (default on): holds a no-sleep assertion (`caffeinate -s`) while serving, which macOS honours on mains power only; on battery it says the Mac may sleep. A closed laptop lid still sleeps.
 - `dev serve --install [--addr ip:port]` writes `~/Library/LaunchAgents/dev.serve.plist` so it runs at each login (on tmux's default server), and prints the `launchctl` line to start it now; `dev serve --uninstall` removes it and prints the `launchctl bootout` line. It picks its address when it starts (a reload keeps it): when the Mac's address changes (another Wi-Fi, Tailscale up later), or after updating a `dev serve` from before it reloaded itself, run the printed line again.
 - `dev serve unpair [device]` drops one paired device's session, or every one, at once.
+- Every pairing, a plain `dev serve pair` as well as the manager's `--popup`, gives its device its own ID (`pair_id`), so the device's `/manager` messages count as sent from a paired device with manager scope (they can skip a hand-on card, as above); `dev serve` gives sessions paired before that one when it starts, with no re-pairing. When a no-card send is refused, dev names the page message behind it: its time and device, and until when it holds such sends (30 minutes after it); a page message already shown in an earlier turn no longer holds them.
 
 ### Pictures in the `/manager` message box
 

@@ -87,7 +87,6 @@ type pending struct {
 	Expires int64    `json:"expires"`
 	Misses  int      `json:"misses,omitempty"`
 	Scopes  []string `json:"scopes,omitempty"`
-	Track   bool     `json:"track,omitempty"`
 }
 
 type session struct {
@@ -95,7 +94,7 @@ type session struct {
 	Hash   string   `json:"token_sha256"`
 	Paired int64    `json:"paired"`
 	Scopes []string `json:"scopes,omitempty"`
-	PairID string   `json:"pair_id,omitempty"`
+	PairID string   `json:"pair_id,omitempty"` // every pairing's own ID: the device a /manager page send names
 }
 
 // NewCode writes a new one-time pairing code to dir without explicit scopes (keeping pair.json schema compatible), and returns it as "1234 5678".
@@ -105,16 +104,12 @@ func NewCode(dir string, now time.Time) (string, error) {
 
 // NewScopedCode writes a new one-time pairing code granting explicit scopes (nil omits "scopes" in pair.json).
 func NewScopedCode(dir string, scopes []string, now time.Time) (string, error) {
-	code, _, err := newScopedCode(dir, scopes, now, false)
+	code, _, err := NewTrackedCode(dir, scopes, now)
 	return code, err
 }
 
 // NewTrackedCode also returns a lookup for the session created by this particular code.
 func NewTrackedCode(dir string, scopes []string, now time.Time) (string, func() (string, error), error) {
-	return newScopedCode(dir, scopes, now, true)
-}
-
-func newScopedCode(dir string, scopes []string, now time.Time, track bool) (string, func() (string, error), error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(100_000_000))
 	if err != nil {
 		return "", nil, err
@@ -127,7 +122,7 @@ func newScopedCode(dir string, scopes []string, now time.Time, track bool) (stri
 		return "", nil, err
 	}
 	defer unlock()
-	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes), Track: track}
+	p := pending{Salt: hex.EncodeToString(salt), Iter: codeIter, Expires: now.Add(CodeTTL).Unix(), Scopes: slices.Clone(scopes)}
 	if p.Hash, err = p.derive(code); err != nil {
 		return "", nil, err
 	}
@@ -427,6 +422,33 @@ func Unpair(dir, device string) ([]string, error) {
 	return dropped, writeFile(dir, sessionFile, kept)
 }
 
+// GivePairIDs gives each session paired before every pairing got a pair_id a random one, so its device counts on
+// /manager without re-pairing, and returns how many it gave.
+func GivePairIDs(dir string) (int, error) {
+	unlock, err := lock(dir)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return 0, err
+	}
+	given := 0
+	for i := range sessions {
+		if sessions[i].PairID == "" {
+			id := make([]byte, 16)
+			_, _ = rand.Read(id) // never fails: it crashes instead
+			sessions[i].PairID = hex.EncodeToString(id)
+			given++
+		}
+	}
+	if given == 0 {
+		return 0, nil
+	}
+	return given, writeFile(dir, sessionFile, sessions)
+}
+
 // Session is a Guard for any scope: the request carries a paired device's session cookie, else 401 (500
 // if sessions can't be read).
 // It reads sessions.json without the lock: writeFile replaces it by a rename.
@@ -673,10 +695,7 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 	} else if len(scopes) == 0 {
 		scopes = []string{ScopeBoard, ScopeManager}
 	}
-	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix(), Scopes: scopes}}
-	if p.Track {
-		kept[0].PairID = p.Salt
-	}
+	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix(), Scopes: scopes, PairID: p.Salt}}
 	for _, s := range sessions {
 		if s.Device != device {
 			kept = append(kept, s)

@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"cmp"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -940,7 +941,8 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 					continue
 				}
 			}
-			if r.Via != "page" || !r.ManagerScope || strings.TrimSpace(r.DeviceID) == "" {
+			// No device check: a page send already shown in an earlier row is spent even if it can't skip a card
+			if r.Via != "page" {
 				continue
 			}
 			if in.ConversationID == "" || r.ConversationID != in.ConversationID {
@@ -1038,6 +1040,7 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	var eligibleOffset, eligibleOther []int
 	candidateCount := 0
 	looseCandidate := false
+	noDevice := false // refusal is this turn's own record having no device
 	refusal := ""
 	for i, r := range all {
 		if r.ClaimedUUID != "" || accounted[i] {
@@ -1075,8 +1078,12 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			} else if !in.RequirePageCorrelation {
 				eligibleOther = append(eligibleOther, i)
 			}
-		} else if refusal == "" || looseMatch {
-			refusal = why
+		} else if looseMatch {
+			refusal = why + " (" + pageSendWho(r) + ")"
+			noDevice = why == noDeviceRefusal
+		} else if refusal == "" {
+			refusal = fmt.Sprintf("an earlier /manager page send at %s is not matched to a turn yet (%s): no-card sends wait until %s (%d-minute window)",
+				pageSendWho(r), why, time.Unix(r.At, 0).Add(PageSendMaxSkew).Format("15:04"), int(PageSendMaxSkew/time.Minute))
 		}
 	}
 	if len(eligibleOffset) > 0 || len(eligibleOther) > 0 {
@@ -1126,6 +1133,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 			}
 		}
 	}
+	if noDevice {
+		return nil, "", errors.New(refusal) // the real cause, which the picture rule's wording would hide
+	}
 	if in.AllowPageTextWithImage {
 		if err := checkWebPictureRefusal(); err != nil {
 			return nil, "", err
@@ -1158,6 +1168,17 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 	return nil, "", nil
 }
 
+const noDeviceRefusal = "this /manager message has no paired device with manager scope"
+
+// pageSendWho names a page record by its send time and device, as refusals show it.
+func pageSendWho(r UserSendRecord) string {
+	device := "no paired device"
+	if strings.TrimSpace(r.DeviceID) != "" {
+		device = cmp.Or(strings.TrimSpace(r.DeviceLabel), "a paired device")
+	}
+	return time.Unix(r.At, 0).Format("15:04") + " from " + device
+}
+
 func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSkew bool) string {
 	switch {
 	case r.Picture && (!in.AllowPageTextWithImage || !pageRecordHasUserText(r)):
@@ -1165,7 +1186,7 @@ func pageRecordRefusal(r UserSendRecord, in PageMatchInput, exactMatch, checkSke
 	case r.Via != "page":
 		return fmt.Sprintf("this web message came via %q, not /manager page", r.Via)
 	case !r.ManagerScope || strings.TrimSpace(r.DeviceID) == "":
-		return "this /manager message has no paired device with manager scope"
+		return noDeviceRefusal
 	case in.ConversationID == "" || r.ConversationID != in.ConversationID:
 		return "this /manager message is not bound to the current conversation"
 	case r.State != UserSendDispatched && r.State != UserSendQueued:
