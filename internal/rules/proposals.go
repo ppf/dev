@@ -144,6 +144,9 @@ func (s *Store) ProposeRevision(p RevisionProposal) (RevisionProposal, error) {
 		baseText := target.Text
 		baseSHA := target.SHA256
 		if hasHist && h.lastApprove != nil {
+			if target.SHA256 != h.lastApprove.SHA256 {
+				return fmt.Errorf("%w: rule #%d (%s) has an unapproved edit: the user approves or reverts it first", ErrChanged, p.Number, p.Scope)
+			}
 			baseText = h.lastApprove.Text
 			baseSHA = h.lastApprove.SHA256
 		}
@@ -251,13 +254,17 @@ func (s *Store) ApproveProposal(scope string, number int, expectedProposedSHA256
 		if err != nil {
 			return err
 		}
+		unchanged := false
 		for _, r := range diskRules {
 			if r.Number == number && r.Scope != scope {
 				return fmt.Errorf("%w: duplicate rule number %d", ErrInvalid, number)
 			}
-			if r.Number == number && r.SHA256 != prop.BaseSHA256 {
-				return fmt.Errorf("%w: rule #%d (%s) changed since the revision was proposed: discard it and propose again", ErrChanged, number, scope)
+			if r.Number == number {
+				unchanged = r.SHA256 == prop.BaseSHA256
 			}
+		}
+		if !unchanged {
+			return fmt.Errorf("%w: rule #%d (%s) changed or was removed since the revision was proposed: discard it and propose again", ErrChanged, number, scope)
 		}
 
 		if err := writeRuleFileSafe(s.Dir, scope, number, []byte(prop.ProposedText)); err != nil {

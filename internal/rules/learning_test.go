@@ -223,6 +223,16 @@ func TestRevisionProposalNarrowAndBroadenGates(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(store.Dir, "alpha", "1.md")); err != nil || string(got) != vUser {
 		t.Fatalf("user edit overwritten: %q, %v", got, err)
 	}
+	// An unapproved edit on disk refuses a new proposal instead of being overwritten later.
+	if _, err := store.ProposeRevision(RevisionProposal{
+		Scope:        "alpha",
+		Number:       1,
+		Direction:    DirectionNarrow,
+		ProposedText: vNarrow,
+		DecisionRef:  "alpha:21",
+	}); !errors.Is(err, ErrChanged) {
+		t.Fatalf("propose over unapproved edit: got %v, want ErrChanged", err)
+	}
 	writeRuleFile(t, store.Dir, "alpha", "1.md", v1)
 
 	// ApproveProposal with exact SHA atomically updates file on disk, approves rule, and clears proposal.

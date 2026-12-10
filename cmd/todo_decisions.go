@@ -215,7 +215,9 @@ Works after the item left the list, after 24 hours, and with the boss closed. Re
 				return err
 			}
 			ev, err := s.Rate(seq, verdict, whyNot, pick, "cli", nil, time.Now())
-			if err != nil {
+			if errors.As(err, new(todo.StillDone)) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev todo: %v\n", err)
+			} else if err != nil {
 				return err
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "rated %s:%d %s (seq %d)\n", project, seq, verdict, ev.Seq)

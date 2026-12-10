@@ -616,7 +616,10 @@ func pageManagerRateDecisionWith(c *tmux.Client, nowFn func() time.Time, project
 		return serve.ManagerDecisionRateResult{}, serve.Refused{Code: http.StatusBadRequest, Err: err}
 	}
 	ev, err := s.Rate(seq, verdict, cleanWhyNot, cleanPick, "web", device, nowFn())
-	if err != nil {
+	if errors.As(err, new(todo.StillDone)) {
+		// Saved all the same: a retry would only add another rating
+		log.Printf("dev serve: %v", err)
+	} else if err != nil {
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "not found") || strings.Contains(msg, "no decision journal"):

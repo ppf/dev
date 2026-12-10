@@ -288,14 +288,21 @@ func TestRulePauseImmediateOnDisagreeAndOverrule(t *testing.T) {
 		}
 
 		// The pause record cannot be written.
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file modes")
+		}
 		if err := os.Chmod(rs.ApprovalsPath, 0o444); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(rs.ApprovalsPath, 0o644) })
 
 		now = now.Add(3 * time.Minute)
-		if _, err := s.Rate(recs[0].Seq, "disagree", "wrong", "", "cli", nil, now); err == nil || !strings.Contains(err.Error(), "could not be paused") {
-			t.Fatalf("Rate disagree with unwritable approvals: got %v, want pause failure", err)
+		ev, err := s.Rate(recs[0].Seq, "disagree", "wrong", "", "cli", nil, now)
+		if !errors.As(err, new(StillDone)) || !strings.Contains(err.Error(), "could not be paused") {
+			t.Fatalf("Rate disagree with unwritable approvals: got %v, want StillDone pause failure", err)
+		}
+		if ev.Type != "rating" {
+			t.Fatalf("Rate disagree: rating not returned as saved: %+v", ev)
 		}
 		now = now.Add(time.Minute)
 		if _, err := s.Rate(recs[0].Seq, "agree", "", "", "cli", nil, now); err != nil {
