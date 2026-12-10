@@ -369,9 +369,7 @@ cursor_style = "opaque"
 	}
 }
 
-// mockBoxJS builds a mock Mail mailbox whose messages element answers bulk reads (messages.sender(), messages.id())
-// and messages.byId() like JXA; a message's from is its sender in the bulk read only, and opts.senders/opts.ids
-// override what the bulk reads return on their nth call.
+// mockBoxJS is a JXA-like mailbox: bulk messages.sender()/id() (from: bulk-only sender; opts override the nth read), byId.
 const mockBoxJS = `
 function mockBox(name, list, opts) {
   opts = opts || {};
@@ -386,10 +384,14 @@ function mockBox(name, list, opts) {
     idReads++;
     return opts.ids ? opts.ids(idReads, list) : list.map((m) => m.id());
   };
+  // Lazy like JXA: a missing message fails on its first property read, not on byId
   messages.byId = (id) => {
-    const m = list.find((x) => x.id() === id);
-    if (!m) { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }
-    return m;
+    const read = (prop) => () => {
+      const m = list.find((x) => x.id() === id);
+      if (!m) { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }
+      return m[prop]();
+    };
+    return { sender: read("sender"), messageId: read("messageId"), dateReceived: read("dateReceived"), source: read("source") };
   };
   return { name: () => name, messages };
 }
@@ -701,6 +703,46 @@ function Application() {
 		}
 		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
 			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("one arrival and one removal between reads, same length, is read again", func(t *testing.T) {
+		// 1st round: IDs [1,2] then [2,3] around the sender read; 2nd round stable
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "<1@orlen.pl>", dateReceived: at },
+  { sender: () => "x@other.pl", messageId: () => "<x@other.pl>", dateReceived: at },
+  { sender: () => "ewa@orlen.pl", messageId: () => "<3@orlen.pl>", dateReceived: at }
+], { ids: (n) => n === 1 ? [1, 2] : [2, 3], senders: (n) => n === 1 ? ["jan@orlen.pl", "x@other.pl"] : ["x@other.pl", "ewa@orlen.pl"] })`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<3@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<3@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("a match removed after its sender recheck is skipped, the rest delivered", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; }, dateReceived: at },
+  { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
+])`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
+	t.Run("Mail quitting during the recheck fails the poll as mail_closed, not as no mail", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { from: "jan@orlen.pl", sender: () => { const e = new Error("Application isn't running."); e.errorNumber = -600; throw e; }, messageId: () => "<1@orlen.pl>", dateReceived: at }
+])`)
+		_, err := runJXA(t, fixture, baseCh, 4242)
+		if StatusOfError(err) != StatusMailClosed {
+			t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
 		}
 	})
 }
