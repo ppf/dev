@@ -438,6 +438,23 @@ func TestClaimPageUserSendNoDeviceRecord(t *testing.T) {
 			t.Fatalf("ClaimPageUserSend = (%v, %v), want terminal provenance", rec, err)
 		}
 	})
+	t.Run("a text+picture send shown in an earlier image row: a terminal text turn passes", func(t *testing.T) {
+		sock := filepath.Join(t.TempDir(), "tmux.sock")
+		zero := int64(0)
+		const words, delivered = "Zobacz to", "Zobacz to\n\n/tmp/web-pic.png"
+		if _, _, err := BeginUserSendFull(sock, "web-pic", "conv-1", words, delivered, []string{"pic1"}, "page", PageDevice{BeforeOffset: &zero}, sent); err != nil {
+			t.Fatal(err)
+		}
+		if err := FinishUserSend(sock, "web-pic", UserSendDispatched, false); err != nil {
+			t.Fatal(err)
+		}
+		in := terminal
+		in.PriorHumans = []HumanRowSummary{{UUID: "u-pic", Offset: 0, At: sent.Add(time.Second), HasImage: true,
+			TextSHA256: ExactSum(CanonicalUserText(delivered)), StrippedTextSHA256: ExactSum(canonicalTextWithoutImages(delivered))}}
+		if rec, _, err := ClaimPageUserSend(sock, in); rec != nil || err != nil {
+			t.Fatalf("ClaimPageUserSend = (%v, %v), want terminal provenance", rec, err)
+		}
+	})
 	t.Run("this turn: refused for no device", func(t *testing.T) {
 		in := PageMatchInput{ConversationID: "conv-1", RawText: pageText, CleanedText: pageText, BaseUUID: "u-page",
 			MsgAt: sent.Add(time.Second), Offset: 0, AllowPageTextWithImage: true}
