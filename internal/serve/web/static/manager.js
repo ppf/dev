@@ -17,6 +17,13 @@ const MAX_RATING_WHY_NOT = 500;
 const MAX_VOICE_SECONDS = 300;
 const TRANSCRIBE_TIMEOUT_MS = 180000;
 const VOICE_MIME_CANDIDATES = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
+const QUEUE_REASON_LABELS = {
+  working: 'Manager pracuje — wyśle się automatycznie',
+  terminal_draft: 'Czeka na puste pole w terminalu',
+  dialog: 'Czeka na zamknięcie dialogu w terminalu',
+  clearing: 'Trwa czyszczenie kontekstu — wyśle się po nim',
+  offline: 'Manager zamknięty — wyśle się po uruchomieniu',
+};
 
 const ui = {
   paired: true,
@@ -41,6 +48,9 @@ const ui = {
   pendingAnswer: new Set(),
   pendingStop: new Set(),
   pendingRate: new Set(),
+  pendingQueueCancel: new Set(),
+  queueClearingAll: false,
+  statusTimer: 0,
   pendingRateVerdict: {},
   pendingOverrule: new Set(),
   expandedDecisions: new Set(),
@@ -306,6 +316,7 @@ function renderHeader() {
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
+  renderQueue();
   renderDecisionsInbox();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
@@ -631,8 +642,8 @@ function clearView() {
       body: [
         el('ol', null, CLEAR_STEPS.map(([, text], i) => el('li', null, `${text}: ${i < at ? 'done' : i > at ? 'next' : since(s.step_at)}`))),
         s.miss && p('Sent back once to fix: ' + s.miss),
-        p(`Started at ${formatTime(s.started)}. You can close this page, it goes on. You can’t write to the manager until it ends` +
-          (s.step === 'proof' ? '. Answers to asks reach it then.' : ', or answer asks until the new conversation starts.')),
+        p(`Started at ${formatTime(s.started)}. You can close this page, it goes on. Messages you send now queue automatically` +
+          (s.step === 'proof' ? '. Answers to asks reach it now.' : '; answers to asks wait until the new conversation starts.')),
       ],
       actions: [],
     };
@@ -654,7 +665,7 @@ function clearView() {
       title: 'Clear the manager’s context?',
       body: [
         p(`Its context is ${c.check.context}% full and nothing is in the way. It saves a handoff, starts a new conversation and proves it knows the key facts.`),
-        p('This takes a few minutes. Until it ends you can’t write to it or stop it from here.'),
+        p('This takes a few minutes. Messages you send while it runs will queue automatically.'),
         error,
       ],
       actions: [button(c.starting ? 'Starting…' : 'Clear it', startClear, true, c.starting), button('Not now', closeClear, false, c.starting)],
@@ -722,8 +733,8 @@ function renderClear() {
   btn.textContent = run ? 'Clearing…' : st?.context != null ? `Clear context · ${st.context}%` : 'Clear context';
 
   const input = byId('msg-input');
-  input.disabled = !!run;
-  input.placeholder = run ? 'You can write again when the clear ends' : MSG_PLACEHOLDER;
+  input.disabled = false;
+  input.placeholder = MSG_PLACEHOLDER;
   renderComposerState();
 
   const v = ui.paired ? clearView() : null; // also how a clear ended that the manager didn't outlive
@@ -2467,18 +2478,219 @@ function fmtBytes(n) {
   return Math.max(1, Math.round(n / 1024)) + ' KB';
 }
 
+function cloneImageIconSvg() {
+  const tpl = byId('img-marker-svg');
+  if (!tpl?.cloneNode) return null;
+  const icon = tpl.cloneNode(true);
+  icon.removeAttribute?.('id');
+  icon.removeAttribute?.('hidden');
+  icon.hidden = false;
+  return icon;
+}
+
 function makeImageMarkerEl() {
   const span = el('span', { class: 'msg-img-marker' });
-  const tpl = byId('img-marker-svg');
-  if (tpl?.cloneNode) {
-    const icon = tpl.cloneNode(true);
-    icon.removeAttribute?.('id');
-    icon.removeAttribute?.('hidden');
-    icon.hidden = false;
-    span.append(icon);
-  }
+  const icon = cloneImageIconSvg();
+  if (icon) span.append(icon);
   span.append('[image]');
   return span;
+}
+
+function flashSendStatus(text, clearAfterMs = 0) {
+  clearTimeout(ui.statusTimer);
+  ui.statusTimer = 0;
+  const statusEl = byId('send-status');
+  if (!statusEl) return;
+  const msg = text || '';
+  statusEl.textContent = msg;
+  if (msg && clearAfterMs > 0) {
+    ui.statusTimer = setTimeout(() => {
+      ui.statusTimer = 0;
+      if (statusEl.textContent === msg) statusEl.textContent = '';
+    }, clearAfterMs);
+  }
+}
+
+function formatQueueAge(unix) {
+  if (!unix) return '';
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - unix));
+  if (sec < 5) return 'teraz';
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  return `${hr}h`;
+}
+
+function queueWaitInfo(rawReason) {
+  const reason = String(rawReason || '').trim();
+  if (Object.prototype.hasOwnProperty.call(QUEUE_REASON_LABELS, reason)) {
+    return { reason, label: QUEUE_REASON_LABELS[reason] };
+  }
+  if (!reason) {
+    return { reason: 'working', label: 'Wysyłanie kolejnej wiadomości…' };
+  }
+  return { reason, label: reason };
+}
+
+function renderQueue(enteringId = '') {
+  const bar = byId('queue-bar');
+  const countEl = byId('queue-count');
+  const reasonEl = byId('queue-reason');
+  const clearAllBtn = byId('queue-clear-all');
+  const listEl = byId('queue-list');
+  if (!bar || !listEl) return;
+
+  const items = ui.paired && Array.isArray(ui.managerState?.queue) ? ui.managerState.queue : [];
+  const count = items.length;
+  if (count === 0) {
+    bar.hidden = true;
+    bar.removeAttribute?.('data-reason');
+    if (bar.dataset) delete bar.dataset.reason;
+    if (clearAllBtn) clearAllBtn.hidden = true;
+    listEl.replaceChildren();
+    return;
+  }
+
+  let focusCancelId = '';
+  const activeEl = document.activeElement;
+  if (activeEl && typeof activeEl.getAttribute === 'function') {
+    focusCancelId = activeEl.getAttribute('data-queue-cancel') || '';
+  }
+
+  const { reason, label } = queueWaitInfo(ui.managerState?.queue_wait_reason);
+  bar.hidden = false;
+  if (bar.dataset) bar.dataset.reason = reason;
+  bar.setAttribute?.('data-reason', reason);
+  if (countEl) countEl.textContent = `Kolejka · ${count}`;
+  if (reasonEl) reasonEl.textContent = label;
+  if (clearAllBtn) {
+    clearAllBtn.hidden = count < 2;
+    clearAllBtn.disabled = ui.queueClearingAll;
+    clearAllBtn.textContent = ui.queueClearingAll ? 'Anulowanie…' : 'Anuluj wszystkie';
+  }
+
+  const rows = [];
+  let refocusBtn = null;
+  items.forEach((item, idx) => {
+    const pos = Number(item?.position) > 0 ? Number(item.position) : (idx + 1);
+    const id = String(item?.id || '');
+    const preview = String(item?.text_preview || '').trim();
+    const imgCount = Number(item?.image_count) || 0;
+    const busy = ui.queueClearingAll || (!!id && ui.pendingQueueCancel.has(id));
+
+    const textEl = el('span', {
+      class: 'queue-text' + (!preview ? ' is-img-only' : ''),
+      title: preview || 'Wiadomość zawierająca tylko obrazki',
+    }, preview || 'Tylko obrazki');
+
+    let badgeEl = null;
+    if (imgCount > 0) {
+      badgeEl = el('span', { class: 'queue-img-badge' }, cloneImageIconSvg(), el('span', null, `[${imgCount} obr.]`));
+    }
+
+    const ageText = formatQueueAge(item?.enqueued_at);
+    const ageEl = ageText ? el('span', { class: 'queue-age' }, ageText) : null;
+
+    const cancelBtn = el('button', {
+      type: 'button',
+      class: 'queue-cancel',
+      disabled: busy,
+      'data-queue-cancel': id,
+      'aria-label': `Anuluj wiadomość #${pos}`,
+      title: `Anuluj wiadomość #${pos}`,
+      onclick: () => cancelQueuedItem(id, pos),
+    }, '×');
+    if (focusCancelId && id === focusCancelId && !busy) refocusBtn = cancelBtn;
+
+    rows.push(el('li', {
+      class: 'queue-item' + (enteringId && id === enteringId ? ' is-entering' : ''),
+      'data-id': id,
+    },
+      el('span', { class: 'queue-pos' }, `#${pos}`),
+      textEl,
+      badgeEl,
+      ageEl,
+      cancelBtn
+    ));
+  });
+  listEl.replaceChildren(...rows);
+  if (refocusBtn) refocusBtn.focus?.({ preventScroll: true });
+}
+
+async function cancelQueuedItem(id, pos) {
+  if (!id || ui.pendingQueueCancel.has(id) || ui.queueClearingAll) return;
+  ui.pendingQueueCancel.add(id);
+  setSendBanner('');
+  renderQueue();
+  try {
+    const res = await api('DELETE', '/v1/manager/queue/' + encodeURIComponent(id));
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to cancel queued messages.', 'err');
+      return;
+    }
+    if (!res.ok && res.status !== 404) {
+      setSendBanner(res.data?.error || `Nie udało się anulować wiadomości (${res.status}).`, 'err');
+      return;
+    }
+    ui.stateSeq++;
+    let remaining = 0;
+    if (Array.isArray(ui.managerState?.queue)) {
+      const next = ui.managerState.queue
+        .filter(it => it?.id !== id)
+        .map((it, i) => ({ ...it, position: i + 1 }));
+      ui.managerState = {
+        ...ui.managerState,
+        queue: next,
+        ...(next.length === 0 ? { queue_wait_reason: '' } : {}),
+      };
+      remaining = next.length;
+    }
+    renderQueue();
+    if (res.ok) {
+      flashSendStatus(remaining === 0 ? 'Kolejka pusta' : `Anulowano wpis #${pos}`, 3500);
+    }
+    await refreshAll(false);
+  } catch {
+    setSendBanner('Brak odpowiedzi z Maca podczas anulowania wiadomości.', 'warn');
+  } finally {
+    ui.pendingQueueCancel.delete(id);
+    renderQueue();
+  }
+}
+
+async function cancelAllQueued() {
+  if (ui.queueClearingAll) return;
+  ui.queueClearingAll = true;
+  setSendBanner('');
+  renderQueue();
+  try {
+    const res = await api('DELETE', '/v1/manager/queue');
+    if (res.status === 401 || res.status === 403) {
+      ui.paired = false;
+      renderHeader();
+      setSendBanner(res.data?.error || 'Session not authorized to clear message queue.', 'err');
+      return;
+    }
+    if (!res.ok) {
+      setSendBanner(res.data?.error || `Nie udało się wyczyścić kolejki (${res.status}).`, 'err');
+      return;
+    }
+    ui.stateSeq++;
+    if (ui.managerState) {
+      ui.managerState = { ...ui.managerState, queue: [], queue_wait_reason: '' };
+    }
+    renderQueue();
+    flashSendStatus('Anulowano wszystkie wpisy', 3500);
+    await refreshAll(false);
+  } catch {
+    setSendBanner('Brak odpowiedzi z Maca podczas czyszczenia kolejki.', 'warn');
+  } finally {
+    ui.queueClearingAll = false;
+    renderQueue();
+  }
 }
 
 function renderUserPillContent(text) {
@@ -2519,7 +2731,7 @@ function renderAttachments() {
   if (!strip) return;
   strip.replaceChildren();
   strip.hidden = ui.attachments.length === 0;
-  const busy = !!clearing() || ui.sending;
+  const busy = ui.sending;
   for (const item of ui.attachments) {
     const tile = el('div', {
       class: 'attach-tile',
@@ -2543,7 +2755,7 @@ function renderAttachments() {
       disabled: busy,
       'aria-label': `Remove ${item.name}`,
       onclick: () => {
-        if (clearing() || ui.sending) return;
+        if (ui.sending) return;
         const removed = ui.attachments.filter(a => a.id === item.id);
         ui.attachments = ui.attachments.filter(a => a.id !== item.id);
         releaseAttachments(removed);
@@ -2562,12 +2774,11 @@ function renderComposerState() {
   const sendBtn = byId('send-btn');
   const attachBtn = byId('attach-btn');
   const attachCount = byId('attach-count');
-  const run = !!clearing();
   const busyAttach = ui.attachPending > 0;
   const n = ui.attachments.length;
   if (attachBtn) {
     attachBtn.classList.toggle('has-files', n > 0);
-    attachBtn.disabled = run || ui.sending || busyAttach || n >= MAX_IMAGES;
+    attachBtn.disabled = ui.sending || busyAttach || n >= MAX_IMAGES;
   }
   if (attachCount) {
     attachCount.hidden = n === 0;
@@ -2575,7 +2786,7 @@ function renderComposerState() {
   }
   const hasContent = (input?.value || '').trim().length > 0 || n > 0;
   const voiceBusy = ui.voice.state === 'recording' || ui.voice.state === 'transcribing';
-  if (sendBtn) sendBtn.disabled = run || ui.sending || busyAttach || voiceBusy || !hasContent;
+  if (sendBtn) sendBtn.disabled = ui.sending || busyAttach || voiceBusy || !hasContent;
   renderVoiceState();
 }
 
@@ -2953,13 +3164,13 @@ async function prepareImageFile(file, mime) {
 let attachQueue = Promise.resolve();
 
 function handleAttachFiles(fileList) {
-  if (clearing() || ui.sending) return Promise.resolve();
+  if (ui.sending) return Promise.resolve();
   const files = Array.from(fileList || []);
   if (!files.length) return Promise.resolve();
   ui.attachPending++;
   renderComposerState();
   const run = async () => {
-    if (clearing() || ui.sending) return;
+    if (ui.sending) return;
     let lastErr = '';
     let added = 0;
     for (const f of files) {
@@ -3018,7 +3229,7 @@ function onMsgInputKeydown(ev) {
 
 async function sendMessage(ev) {
   ev?.preventDefault();
-  if (ui.sending || ui.attachPending > 0 || clearing()) return;
+  if (ui.sending || ui.attachPending > 0) return;
   const input = byId('msg-input');
   const text = input.value.trim();
   const hasImages = ui.attachments.length > 0;
@@ -3028,7 +3239,7 @@ async function sendMessage(ev) {
   renderAttachments();
   renderComposerState();
   setSendBanner('');
-  byId('send-status').textContent = hasImages ? 'Uploading…' : 'Sending…';
+  flashSendStatus(hasImages ? 'Uploading…' : 'Sending…');
   const msgKey = hasImages
     ? 'm:' + text + '|' + ui.attachments.map(a => a.id).join(',')
     : 't:' + text;
@@ -3056,25 +3267,27 @@ async function sendMessage(ev) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized for sending to Manager.', 'err');
-      byId('send-status').textContent = '';
+      flashSendStatus('');
       return;
     }
-    if (res.status === 409) {
-      setSendBanner(res.data?.error || 'Manager terminal has an unsent draft. Finish or clear it in tmux before sending.', 'warn');
-      byId('send-status').textContent = 'Blocked — draft preserved';
+    if (res.status === 429) {
+      setSendBanner(res.data?.error || 'Kolejka wiadomości jest pełna (limit 20). Twoja wiadomość została zachowana.', 'err');
+      flashSendStatus('');
       return;
     }
     if (!res.ok) {
       setSendBanner(res.data?.error || `Delivery failed (${res.status}).`, 'err');
-      byId('send-status').textContent = '';
+      flashSendStatus('');
       return;
     }
     if (res.status === 202 || res.data?.state === 'uncertain') {
       setSendBanner('Delivery is uncertain — check the Manager stream before retrying. Your text and images are kept.', 'warn');
-      byId('send-status').textContent = 'Delivery: uncertain';
+      flashSendStatus('Delivery: uncertain');
       await refreshAll(false);
       return;
     }
+    const sentClientID = ui.pendingMsgID;
+    const sentImgCount = ui.attachments.length;
     ui.pendingMsgID = '';
     ui.pendingMsgKey = '';
     input.value = '';
@@ -3082,12 +3295,42 @@ async function sendMessage(ev) {
       releaseAttachments(ui.attachments);
       ui.attachments = [];
     }
-    byId('send-status').textContent = res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent');
+    renderAttachments();
+    renderComposerState();
+    if (res.data?.state === 'queued') {
+      const qid = String(res.data.queue_id || '');
+      const qpos = Number(res.data.queue_position) || 0;
+      const wreason = typeof res.data.wait_reason === 'string' ? res.data.wait_reason : '';
+      ui.stateSeq++;
+      const curState = ui.managerState || { running: false, state: 'offline' };
+      const existing = Array.isArray(curState.queue) ? curState.queue.slice() : [];
+      if (!qid || !existing.some(it => it?.id === qid)) {
+        existing.push({
+          id: qid || sentClientID,
+          client_msg_id: sentClientID,
+          text_preview: text.replace(/\s+/g, ' ').trim(),
+          image_count: sentImgCount,
+          enqueued_at: Math.floor(Date.now() / 1000),
+          position: qpos || (existing.length + 1),
+        });
+      }
+      ui.managerState = {
+        ...curState,
+        queue: existing,
+        queue_wait_reason: wreason || curState.queue_wait_reason || '',
+      };
+      renderQueue(qid);
+      const displayPos = qpos || existing.length;
+      flashSendStatus(`Dodano do kolejki (#${displayPos})`, 3500);
+      await refreshAll(false);
+      return;
+    }
+    flashSendStatus(res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent'), 3500);
     await refreshAll(false);
     scrollToBottomNow();
   } catch {
     setSendBanner('No reply from your Mac. Check Manager stream before retrying.', 'warn');
-    byId('send-status').textContent = '';
+    flashSendStatus('');
   } finally {
     ui.sending = false;
     renderAttachments();
@@ -3171,6 +3414,7 @@ byId('nav-view-chat').addEventListener('click', () => setView('chat'));
 byId('nav-view-board').addEventListener('click', () => setView('board'));
 
 byId('composer').addEventListener('submit', sendMessage);
+byId('queue-clear-all')?.addEventListener('click', cancelAllQueued);
 byId('clear-btn').addEventListener('click', openClear);
 byId('msg-input').addEventListener('input', renderComposerState);
 byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
@@ -3200,13 +3444,13 @@ const hasDragFiles = ev => {
   return types.length === 0 || types.includes('Files');
 };
 composerCard.addEventListener('dragenter', ev => {
-  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  if (ui.sending || !hasDragFiles(ev)) return;
   ev.preventDefault();
   composerDragDepth++;
   composerCard.classList.add('is-dragover');
 });
 composerCard.addEventListener('dragover', ev => {
-  if (clearing() || ui.sending || !hasDragFiles(ev)) return;
+  if (ui.sending || !hasDragFiles(ev)) return;
   ev.preventDefault();
 });
 composerCard.addEventListener('dragleave', () => {
@@ -3218,7 +3462,7 @@ composerCard.addEventListener('drop', ev => {
   ev.preventDefault();
   composerDragDepth = 0;
   composerCard.classList.remove('is-dragover');
-  if (clearing() || ui.sending) return;
+  if (ui.sending) return;
   handleAttachFiles(ev.dataTransfer?.files);
 });
 byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
@@ -3254,8 +3498,11 @@ setInterval(() => {
   if (document.visibilityState === 'visible' && (!ui.sseOpen || !ui.reachable)) refreshAll(false);
 }, POLL_MS);
 
-setInterval(() => { if (clearing()) renderClear(); }, 15000); // its minutes
 setInterval(() => { if (document.visibilityState === 'visible') tickDialogTimers(); }, 1000);
+setInterval(() => {
+  if (clearing()) renderClear();
+  if (ui.managerState?.queue?.length) renderQueue();
+}, 15000); // its minutes & queue ages
 
 addEventListener('pagehide', () => {
   if (ui.voice.stream) {
