@@ -94,6 +94,7 @@ const ctx = {
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
       ctx.queueDeletes.push({ id, headers: opts.headers });
+      if (ctx.queueDeleteStatus) return res(ctx.queueDeleteStatus, { error: 'boom' });
       const before = ctx.queue.length;
       ctx.queue = ctx.queue.filter(it => it.id !== id);
       if (ctx.queue.length === before) return res(404, { error: 'queued message not found' });
@@ -101,7 +102,8 @@ const ctx = {
     }
     if (p === '/v1/manager/queue' && opts.method === 'DELETE') {
       ctx.queueClears.push({ headers: opts.headers });
-      const removed = ctx.queue.length;
+      if (ctx.queueDeleteStatus) return res(ctx.queueDeleteStatus, { error: 'boom' });
+      const removed = ctx.queueClearRemoved ?? ctx.queue.length;
       ctx.queue = [];
       ctx.queueWaitReason = '';
       return res(200, { ok: true, removed });
@@ -212,6 +214,7 @@ const ctx = {
       }
       const parsedBody = JSON.parse(opts.body);
       ctx.sent.push(parsedBody);
+      if (ctx.sendOK) return res(200, ctx.sendOK);
       if (ctx.queueOnSend) {
         const qid = 'q-' + (++ctx.queueSeq);
         const item = { id: qid, client_msg_id: parsedBody.client_msg_id, text_preview: String(parsedBody.text || '').replace(/\s+/g, ' ').trim(), image_count: 0, enqueued_at: Math.floor(Date.now() / 1000), position: ctx.queue.length + 1 };
@@ -1691,9 +1694,72 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     els['msg-input'].value === 'Kolejna myśl B w trakcie wysyłania' &&
     strip.children.length === 0 &&
     run('ui.sending') === false);
+  // Text appended to the submitted draft while in flight keeps only the new part (no double send)
+  ctx.queue = [];
+  await run('refreshAll(false)');
+  els['msg-input'].value = 'Pierwsza';
+  els['msg-input'].on.input();
+  ctx.sendGate = new Promise(r => { releaseSend = r; });
+  const appendSend = run('sendMessage({ preventDefault() {} })');
+  await settle();
+  els['msg-input'].value = 'Pierwsza i dopisek';
+  els['msg-input'].on.input();
+  releaseSend();
+  await appendSend;
+  await settle();
+  check('text appended during in-flight enqueue keeps only the appended part',
+    ctx.queue.length === 1 && ctx.queue[0].text_preview === 'Pierwsza' && els['msg-input'].value === 'i dopisek');
   ctx.clear = undefined;
   ctx.queueWaitReason = '';
   ctx.queueOnSend = false;
+
+  // Failed cancel (500) keeps the row and shows the error; failed cancel-all keeps the bar
+  ctx.queueWaitReason = 'working';
+  ctx.queue = [
+    { id: 'q-f1', client_msg_id: 'c-f1', text_preview: 'Jeden', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) },
+    { id: 'q-f2', client_msg_id: 'c-f2', text_preview: 'Dwa', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) },
+  ];
+  await run('refreshAll(false)');
+  ctx.queueDeleteStatus = 500;
+  qList.children[0].children.find(c => c?.className === 'queue-cancel').on.click();
+  await settle();
+  check('failed cancel keeps the row, shows error, re-enables controls',
+    qList.children.length === 2 && !banner.hidden && banner.className.includes('err') && /boom/.test(bannerText.textContent) &&
+    run('ui.pendingQueueCancel.size') === 0 && !/Anulowano/.test(els['send-status'].textContent));
+  qClearAll.on.click();
+  await settle();
+  check('failed cancel-all keeps the bar and resets the button',
+    qBar.hidden === false && qList.children.length === 2 && /boom/.test(bannerText.textContent) &&
+    run('ui.queueClearingAll') === false && qClearAll.disabled === false);
+  ctx.queueDeleteStatus = 0;
+
+  // 404 on cancel: the drainer already sent it, so warn instead of claiming a cancel
+  ctx.queue = ctx.queue.filter(it => it.id !== 'q-f1');
+  qList.children[0].children.find(c => c?.className === 'queue-cancel').on.click();
+  await settle();
+  check('404 cancel removes the row and warns it was already sent',
+    qList.children.length === 1 && !banner.hidden && banner.className.includes('warn') && /już wysłana/.test(bannerText.textContent));
+
+  // Cancel-all that removed fewer than shown warns about the delivered ones
+  ctx.queue.push({ id: 'q-f3', client_msg_id: 'c-f3', text_preview: 'Trzy', image_count: 0, enqueued_at: Math.floor(Date.now() / 1000) });
+  await run('refreshAll(false)');
+  ctx.queueClearRemoved = 1;
+  qClearAll.on.click();
+  await settle();
+  check('partial cancel-all warns that some were already sent',
+    qBar.hidden === true && banner.className.includes('warn') && /Anulowano 1 z 2/.test(bannerText.textContent));
+  ctx.queueClearRemoved = undefined;
+  ctx.queueWaitReason = '';
+
+  // state:"queued" without queue_id (Claude CLI queued it itself) adds no fake queue row
+  ctx.sendOK = { client_msg_id: 'x', state: 'queued' };
+  els['msg-input'].value = 'CLI kolejkuje sam';
+  els['msg-input'].on.input();
+  await run('sendMessage({ preventDefault() {} })');
+  await settle();
+  check('queued reply without queue_id shows delivery status, no queue row',
+    qBar.hidden === true && qList.children.length === 0 && els['msg-input'].value === '' && els['send-status'].textContent === 'Delivery: queued');
+  ctx.sendOK = null;
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

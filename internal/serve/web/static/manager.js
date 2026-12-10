@@ -643,7 +643,7 @@ function clearView() {
         el('ol', null, CLEAR_STEPS.map(([, text], i) => el('li', null, `${text}: ${i < at ? 'done' : i > at ? 'next' : since(s.step_at)}`))),
         s.miss && p('Sent back once to fix: ' + s.miss),
         p(`Started at ${formatTime(s.started)}. You can close this page, it goes on. Messages you send now queue automatically` +
-          (s.step === 'proof' ? '. Answers to asks reach it now.' : '; answers to asks wait until the new conversation starts.')),
+          (s.step === 'proof' ? '. Answers to asks reach it now.' : '; asks can be answered once the new conversation starts.')),
       ],
       actions: [],
     };
@@ -2651,6 +2651,9 @@ async function cancelQueuedItem(id, pos) {
     renderQueue();
     if (res.ok) {
       flashSendStatus(remaining === 0 ? 'Kolejka pusta' : `Anulowano wpis #${pos}`, 3500);
+    } else {
+      // 404: the drainer took it first, so the manager got it
+      setSendBanner(`Za późno — wiadomość #${pos} została już wysłana do Managera.`, 'warn');
     }
     await refreshAll(false);
   } catch {
@@ -2664,6 +2667,7 @@ async function cancelQueuedItem(id, pos) {
 async function cancelAllQueued() {
   if (ui.queueClearingAll) return;
   ui.queueClearingAll = true;
+  const shown = ui.managerState?.queue?.length || 0;
   setSendBanner('');
   renderQueue();
   try {
@@ -2683,7 +2687,12 @@ async function cancelAllQueued() {
       ui.managerState = { ...ui.managerState, queue: [], queue_wait_reason: '' };
     }
     renderQueue();
-    flashSendStatus('Anulowano wszystkie wpisy', 3500);
+    const removed = Number(res.data?.removed);
+    if (Number.isFinite(removed) && removed < shown) {
+      setSendBanner(`Anulowano ${removed} z ${shown} — pozostałe zostały już wysłane do Managera.`, 'warn');
+    } else {
+      flashSendStatus('Anulowano wszystkie wpisy', 3500);
+    }
     await refreshAll(false);
   } catch {
     setSendBanner('Brak odpowiedzi z Maca podczas czyszczenia kolejki.', 'warn');
@@ -2892,7 +2901,7 @@ function renderVoiceState() {
     }
     return;
   }
-  btn.disabled = !supported || ui.voice.starting || !!clearing() || ui.sending || !ui.paired;
+  btn.disabled = !supported || ui.voice.starting || ui.sending || !ui.paired;
   btn.setAttribute('aria-label', 'Voice dictation');
   if (label) {
     label.hidden = true;
@@ -2970,7 +2979,7 @@ function stopVoiceRecording() {
 }
 
 async function startVoiceRecording() {
-  if (ui.voice.starting || ui.voice.state !== 'idle' || clearing() || ui.sending || !ui.paired) return;
+  if (ui.voice.starting || ui.voice.state !== 'idle' || ui.sending || !ui.paired) return;
   if (!globalThis.isSecureContext) {
     setSendBanner('Voice dictation requires a Secure Context (open /manager over Tailscale HTTPS).', 'warn');
     return;
@@ -2986,7 +2995,7 @@ async function startVoiceRecording() {
   let started = false;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (clearing() || ui.sending || !ui.paired) return;
+    if (ui.sending || !ui.paired) return;
     const MR = globalThis.MediaRecorder;
     const mimeType = pickVoiceMimeType(MR);
     const recorder = mimeType ? new MR(stream, { mimeType }) : new MR(stream);
@@ -3273,8 +3282,13 @@ async function sendMessage(ev) {
       return;
     }
     if (res.status === 429) {
-      setSendBanner(res.data?.error || 'Kolejka wiadomości jest pełna (limit 20). Twoja wiadomość została zachowana.', 'err');
+      setSendBanner(res.data?.error || 'Kolejka wiadomości jest pełna. Twoja wiadomość została zachowana.', 'err');
       flashSendStatus('');
+      return;
+    }
+    if (res.status === 409) {
+      setSendBanner(res.data?.error || 'Manager terminal changed before delivery. Your text and images are kept — try again.', 'warn');
+      flashSendStatus('Not sent — draft kept');
       return;
     }
     if (!res.ok) {
@@ -3292,8 +3306,8 @@ async function sendMessage(ev) {
     const sentImgCount = submittedAttachments.length;
     ui.pendingMsgID = '';
     ui.pendingMsgKey = '';
-    if (input.value === submittedRaw) {
-      input.value = '';
+    if (input.value.startsWith(submittedRaw)) {
+      input.value = input.value.slice(submittedRaw.length).trimStart();
     }
     if (hasImages) {
       const submittedIds = new Set(submittedAttachments.map(a => a.id));
@@ -3302,8 +3316,8 @@ async function sendMessage(ev) {
     }
     renderAttachments();
     renderComposerState();
-    if (res.data?.state === 'queued') {
-      const qid = String(res.data.queue_id || '');
+    if (res.data?.state === 'queued' && res.data.queue_id) {
+      const qid = String(res.data.queue_id);
       const qpos = Number(res.data.queue_position) || 0;
       const wreason = typeof res.data.wait_reason === 'string' ? res.data.wait_reason : '';
       ui.stateSeq++;
