@@ -142,6 +142,28 @@ func TestAgyBoss(t *testing.T) {
 	stop2, _ := hook("idle", `{"hookEventName":"Stop","conversationId":"conv-agy-boss","continuationActive":false,"terminationReason":"NO_TOOL_CALL","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
 	check(t, "Stop empty after drain", stop2, "")
 	check(t, "boss settles idle once drained", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+
+	// Coordinator Stop with fullyIdle:false still settles idle (unlike a worker) so Deliver can paste notes.
+	hook("working", `{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-agy-boss","lastUserInput":"wait","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	stopBG, _ := hook("idle", `{"hookEventName":"Stop","fullyIdle":false,"conversationId":"conv-agy-boss","terminationReason":"NO_TOOL_CALL","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	check(t, "coordinator fullyIdle:false empty when inbox drained", stopBG, "")
+	check(t, "coordinator stays idle on fullyIdle:false", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+
+	// Fresh SessionStart on a new conversation records idle, session, transcript, @dev_version, and injects rules without PreInvocation duplicating them.
+	d.T("set-option", "-pu", "-t", pane, "@dev_agy_init")
+	d.T("set-option", "-pu", "-t", pane, "@dev_version")
+	ssOut, _ := hook("idle", `{"hookEventName":"SessionStart","conversationId":"conv-agy-ss","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	if !strings.Contains(ssOut, "You run on agy") {
+		t.Fatalf("SessionStart unexpected: %q", ssOut)
+	}
+	check(t, "SessionStart state", d.T("show-option", "-pqv", "-t", pane, "@agent_state"), "idle")
+	check(t, "SessionStart session", d.T("show-option", "-pqv", "-t", pane, "@agent_session"), "conv-agy-ss")
+	check(t, "SessionStart init", d.T("show-option", "-pqv", "-t", pane, "@dev_agy_init"), "conv-agy-ss")
+	if d.T("show-option", "-pqv", "-t", pane, "@dev_version") == "" {
+		t.Fatal("SessionStart did not record @dev_version")
+	}
+	preAfterSS, _ := hook("working", `{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-agy-ss","lastUserInput":"hi","transcriptPath":"`+transcript+`","cwd":"`+repo+`"}`)
+	check(t, "PreInvocation after SessionStart does not duplicate rules", preAfterSS, "")
 }
 
 // TestAgyManager verifies dev boss --agent agy: hook requirement, single-manager guard,
