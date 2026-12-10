@@ -578,11 +578,7 @@ func convertOptions(opts []askOption) []DecisionOption {
 	}
 	out := make([]DecisionOption, len(opts))
 	for i, o := range opts {
-		out[i] = DecisionOption{
-			Label:       o.Label,
-			Detail:      o.Detail,
-			Recommended: o.Recommended,
-		}
+		out[i] = DecisionOption(o)
 	}
 	return out
 }

@@ -1165,7 +1165,7 @@ func TestRecordCatchUpLegacyOverruleLinkedToOriginalSettle(t *testing.T) {
 				t1 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 				q := Item{Text: "Launch now?", Options: []string{"Yes (Recommended)", "No"}}
 				q.Type = "work_order"
-		id1, err := s.Decide(q, testReason("first"), t1)
+				id1, err := s.Decide(q, testReason("first"), t1)
 				if err != nil {
 					t.Fatal(err)
 				}

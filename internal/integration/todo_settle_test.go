@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// The manager settles a boss's ask with dev todo answer --recommended --via manager: only from its coordinator pane, an
-// unmarked ask only with --why, never a permission prompt; the item shows who decided and the boss gets the note.
+// The manager settles a boss's ask with dev todo answer --recommended --via manager: only from its coordinator pane,
+// requires all four structured reason fields, never a permission prompt; the item shows who decided and the boss gets the note.
 func TestTodoAnswerRecommended(t *testing.T) {
 	tmp := t.TempDir()
 	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+filepath.Join(tmp, "state"))
@@ -55,12 +55,12 @@ func TestTodoAnswerRecommended(t *testing.T) {
 		}
 	}
 
-	// Refusals: outside the manager's pane, an unmarked ask, a worker's permission prompt
+	// Refusals: outside the manager's pane, missing structured reason fields, a worker's permission prompt
 	if _, stderr, err := settle(pane["boss-a"], "boss-a", "1", "Re-run", "Re-run CI on #301?"); err == nil || !strings.Contains(stderr, "only in the manager's coordinator pane") {
 		t.Errorf("❌ from boss-a's pane: %v %q", err, stderr)
 	}
-	if _, stderr, err := settle(pane["manager"], "boss-a", "2", "Rebuild", "Rebuild the dev server?"); err == nil || !strings.Contains(stderr, "isn't marked obvious by its boss") {
-		t.Errorf("❌ an unmarked ask: %v %q", err, stderr)
+	if _, stderr, err := dev(claude(pane["manager"]), "", "todo", "answer", "boss-a", "2", "Rebuild", "--recommended", "--question", "Rebuild the dev server?", "--via", "manager"); err == nil || !strings.Contains(stderr, "missing --knew, --why, --basis, --unless") {
+		t.Errorf("❌ missing reason fields: %v %q", err, stderr)
 	}
 	permission := `{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf build"}}`
 	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["w"]}, permission, "question"); err != nil {
@@ -90,7 +90,7 @@ func TestTodoAnswerRecommended(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, stderr)
 	}
-	for _, want := range []string{`"by": "manager"`, `"pick": "Re-run | known flake (Recommended)"`, `"over": [`, `"why": "known flake, 2 of 10 runs"`} {
+	for _, want := range []string{`"by": "manager"`, `"pick": "Re-run | known flake (Recommended)"`, `"over": [`, `"why": "known flake"`} {
 		if !strings.Contains(list, want) {
 			t.Errorf("❌ %s missing from dev todo --all --json:\n%s", want, list)
 		}
