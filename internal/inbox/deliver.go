@@ -49,6 +49,7 @@ func (v sessionView) boss() (Boss, bool, error) {
 		}
 	}
 	box, err := Open(v.Socket, sessionKey)
+	box.manager = v.Name == Manager
 	return Boss{Name: v.Name, Box: box, socket: v.Socket}, err == nil, err
 }
 
@@ -63,7 +64,8 @@ type workerView struct {
 	Herd       string `tmux:"@dev_herd"` // set when the worker is itself a boss
 }
 
-// BossOf is the boss that started pane's session (@dev_started_by), and the worker pane itself.
+// BossOf is the boss that started pane's session (@dev_started_by), or the manager for an open non-manager boss whose
+// inbox isn't off, and the worker pane itself.
 func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err error) {
 	return bossOf(c, pane, false)
 }
@@ -71,10 +73,19 @@ func BossOf(c *tmux.Client, pane string) (b Boss, w workerView, ok bool, err err
 // bossOf is BossOf; with inboxOff it gives a boss whose inbox is off too.
 func bossOf(c *tmux.Client, pane string, inboxOff bool) (b Boss, w workerView, ok bool, err error) {
 	w, err = tmux.Display[workerView](c, pane)
-	if err != nil || w.StartedBy == "" {
+	if err != nil {
 		return Boss{}, w, false, err
 	}
 	target := w.StartedBy
+	if target == "" {
+		if w.Herd == "" || w.Session == Manager {
+			return Boss{}, w, false, nil
+		}
+		if off, err := bossInboxOff(c, pane); err != nil || off {
+			return Boss{}, w, false, err
+		}
+		target = Manager
+	}
 	if !sidebar.IsSessionID(target) {
 		target = tmux.SessionTarget(target)
 	}
@@ -89,8 +100,23 @@ func bossOf(c *tmux.Client, pane string, inboxOff bool) (b Boss, w workerView, o
 	if inboxOff {
 		v.Off = ""
 	}
+	if w.StartedBy == "" && v.Name != Manager {
+		return Boss{}, w, false, nil
+	}
 	b, ok, err = v.boss()
 	return b, w, ok, err
+}
+
+// bossInboxOff reports whether target's boss session opted out of supervision via @dev_boss_inbox=off.
+func bossInboxOff(c *tmux.Client, target string) (bool, error) {
+	v, err := view(c, target)
+	if err != nil {
+		if strings.Contains(err.Error(), "can't find session") {
+			return false, nil
+		}
+		return false, err
+	}
+	return v.Off == "off", nil
 }
 
 // Self is the boss whose own pane (the coordinator) pane is, ok=false for any other pane.

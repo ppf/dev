@@ -76,9 +76,10 @@ type paneRow struct {
 	WaitPrompts string `tmux:"@dev_wait_prompts"`
 	Note        string `tmux:"@dev_boss_note"`    // OptNote
 	NotifySince string `tmux:"@dev_notify_since"` // notify.OptNotifiedSince
-	Project     string `tmux:"@project"`
-	Model       string `tmux:"@dev_model"`
-	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
+	Project    string `tmux:"@project"`
+	Model      string `tmux:"@dev_model"`
+	CodexLimit string `tmux:"@dev_codex_limit"` // optCodexLimit
+	InboxOff   string `tmux:"@dev_boss_inbox"`  // "off" opts a boss out of manager supervision
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent
@@ -354,7 +355,10 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, err)
 	for _, r := range rows {
-		if !sidebar.Names(r.StartedBy, id, b.Name, true) {
+		if b.Name == Manager && r.Herd != "" && r.InboxOff == "off" {
+			continue
+		}
+		if !sidebar.Names(r.StartedBy, id, b.Name, true) && !(b.Name == Manager && r.StartedBy == "" && r.Herd != "" && r.Session != Manager) {
 			continue
 		}
 		live[r.Session] = true

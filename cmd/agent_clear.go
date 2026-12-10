@@ -21,7 +21,7 @@ func newAgentClearCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "clear <boss> [--facts <file>] [--force]",
 		Short: "Clear an idle boss's context safely: it saves a handoff, dev verifies it, clears it, and the fresh boss proves it",
-		Long: fmt.Sprintf(`Clear an idle boss's context, for the session that started or adopted it (its manager), or the user in a shell.
+		Long: fmt.Sprintf(`Clear an idle boss's context, for the manager (or the session that started it), or the user in a shell.
 A boss never clears itself, and in a Claude Code session only that session runs it. It takes minutes (each turn up
 to --timeout): from an agent's Bash tool, run it in the background.
 Refused, naming every failed check, unless the boss's hook records its session and transcript, it is idle with an
@@ -133,8 +133,18 @@ func clearCaller(c *tmux.Client, a control.Agent) error {
 		return err
 	}
 	own = strings.TrimSpace(own)
+	if own == inbox.Manager && a.Session != inbox.Manager && (a.StartedBy == "" || a.StartedBy == own) {
+		off, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(a.Session), "#{@dev_boss_inbox}")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(off) == "off" {
+			return fmt.Errorf("%s has @dev_boss_inbox=off (opted out of manager supervision): clear it from the user's shell", a.Session)
+		}
+		return nil
+	}
 	if a.StartedBy == "" || own != a.StartedBy {
-		return fmt.Errorf("%s is cleared only by the manager that started or adopted it (%q), or by the user in a shell; not from %s",
+		return fmt.Errorf("%s is cleared only by the manager (or the session that started it, %q), or by the user in a shell; not from %s",
 			a.Session, a.StartedBy, own)
 	}
 	return nil

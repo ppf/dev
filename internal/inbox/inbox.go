@@ -64,6 +64,8 @@ const (
 	Channel = "channel"
 	// Triage is to the manager: a bot's batch of uncertain cards waiting for its verdicts (dev bot triage send)
 	Triage = "triage batch"
+	// WorkDone is to the manager: a boss ticked a completed item on its list (dev todo done)
+	WorkDone = "work done"
 )
 
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
@@ -89,7 +91,7 @@ func up(kind string) bool {
 // wrong, a decision or question a worker waits on, and the user's own answers and moves. Other notes wait collectWindow for more (due).
 func urgent(kind string) bool {
 	switch kind {
-	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel:
+	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Triage:
 		return true
 	}
 	return false
@@ -760,6 +762,7 @@ type Box struct {
 	path    string
 	socket  string
 	session string
+	manager bool // true for the manager's inbox: non-urgent notes wait managerCollectWindow
 }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -999,8 +1002,8 @@ func (s *state) add(n Note, now time.Time) bool {
 		}
 	}
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
-	// key would spoil that worker's dedupe; nor would a clear or close offer's (once per stretch by itself, bossclear.Offer)
-	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt {
+	// key would spoil that worker's dedupe; nor would a clear, close or work-done note's (keyed by stretch or deliveryID)
+	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt && n.Kind != WorkDone {
 		if s.Last[n.Worker] == n.Key {
 			return false
 		}
@@ -1152,34 +1155,55 @@ func (s state) awake() bool {
 // take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests: ParseCollect.
 var collectWindow = time.Minute
 
-// ParseCollect sets collectWindow from DEV_INBOX_COLLECT when set; dev runs it at start, a bad value stopping it.
+// managerCollectWindow is collectWindow for the manager's inbox: non-urgent notes (WorkDone, ClearIt, CloseIt,
+// non-urgent WaitsOnYou) batch over 10m while urgent notes go at once. DEV_MANAGER_COLLECT overrides it.
+var managerCollectWindow = 10 * time.Minute
+
+// ParseCollect sets collectWindow from DEV_INBOX_COLLECT and managerCollectWindow from DEV_MANAGER_COLLECT when set;
+// dev runs it at start, a bad value stopping it.
 func ParseCollect() error {
-	v, ok := os.LookupEnv("DEV_INBOX_COLLECT")
-	if !ok {
-		return nil
+	bossWin := collectWindow
+	if v, ok := os.LookupEnv("DEV_INBOX_COLLECT"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return fmt.Errorf("DEV_INBOX_COLLECT=%q is not a duration of 0 or more (such as 30s): unset or fix it", v)
+		}
+		bossWin = d
 	}
-	d, err := time.ParseDuration(v)
-	if err != nil || d < 0 {
-		return fmt.Errorf("DEV_INBOX_COLLECT=%q is not a duration of 0 or more (such as 30s): unset or fix it", v)
+	mgrWin := managerCollectWindow
+	if v, ok := os.LookupEnv("DEV_MANAGER_COLLECT"); ok {
+		d, err := time.ParseDuration(v)
+		if err != nil || d < 0 {
+			return fmt.Errorf("DEV_MANAGER_COLLECT=%q is not a duration of 0 or more (such as 10m): unset or fix it", v)
+		}
+		mgrWin = d
 	}
-	collectWindow = d
+	collectWindow = bossWin
+	managerCollectWindow = mgrWin
 	return nil
 }
 
-// Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least collectWindow ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
-func (b Box) Due(now time.Time, hold bool) (bool, error) {
-	s, err := b.locked()
-	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold), err
+func (b Box) collectWindow() time.Duration {
+	if b.manager {
+		return managerCollectWindow
+	}
+	return collectWindow
 }
 
-func (s *state) due(now time.Time, hold bool) bool {
+// Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
+// one queued at least b.collectWindow() ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
+func (b Box) Due(now time.Time, hold bool) (bool, error) {
+	s, err := b.locked()
+	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold, b.collectWindow()), err
+}
+
+func (s *state) due(now time.Time, hold bool, window time.Duration) bool {
 	if hold && len(s.Notes) >= maxNotes && s.awake() {
 		// A full inbox goes before the cap drops any
 		return true
 	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
-		return !n.quiet() && (!hold || urgent(n.Kind) || now.Sub(time.Unix(n.At, 0)) >= collectWindow)
+		return !n.quiet() && (!hold || urgent(n.Kind) || now.Sub(time.Unix(n.At, 0)) >= window)
 	})
 }
 
@@ -1193,7 +1217,7 @@ const pasteGap = 10 * time.Second
 func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if s.Held != nil || !s.due(now, hold) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || !s.due(now, hold, b.collectWindow()) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		pending := slices.ContainsFunc(s.Notes, sure)
@@ -1247,7 +1271,7 @@ const flightTimeout = 5 * time.Minute
 // a lost batch (PasteNext).
 func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || s.Held != nil || !s.due(now, hold) {
+		if s.InFlight != nil || s.Held != nil || !s.due(now, hold, b.collectWindow()) {
 			return nil
 		}
 		if s.PasteNext {
