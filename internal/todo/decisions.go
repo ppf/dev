@@ -249,15 +249,8 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 			return err
 		}
 		return s.withJournal(project, f, false, func(j *openbot.Journal) error {
-			// Check published journal rows first without publishing pending rows; a pending settle has no published seq yet.
-			if hasList && f.OpenBot != nil {
-				if err := s.recoverJournal(j, &f, false); err != nil {
-					return err
-				}
-			} else {
-				if err := j.Recover(nil); err != nil {
-					return err
-				}
+			if err := s.recoverJournal(j, &f, false); err != nil {
+				return err
 			}
 			var target *openbot.Event
 			for _, ev := range j.Events(0, int(j.Tail())) {
@@ -353,23 +346,13 @@ func (s Store) ReadJournalReadOnly(now time.Time) ([]openbot.Event, error) {
 		if err != nil || !hasJournal {
 			return err
 		}
-		hasList, err := s.hasListFiles()
-		if err != nil {
-			return err
-		}
 		f, err := s.read()
 		if err != nil {
 			return err
 		}
 		return s.withJournal(project, f, false, func(j *openbot.Journal) error {
-			if hasList && f.OpenBot != nil {
-				if err := s.recoverJournal(j, &f, false); err != nil {
-					return err
-				}
-			} else {
-				if err := j.Recover(nil); err != nil {
-					return err
-				}
+			if err := s.recoverJournal(j, &f, false); err != nil {
+				return err
 			}
 			events = j.Events(0, int(j.Tail()))
 			return nil

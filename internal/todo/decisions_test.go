@@ -372,3 +372,124 @@ func TestReadDecisionsCreatesNoJournalAndAcceptsUnknownTypes(t *testing.T) {
 		t.Fatalf("BuildDecisionRecords = %+v", got)
 	}
 }
+
+func TestRateAndReadRecoverMessageOutbox(t *testing.T) {
+	writePendingMessage := func(t *testing.T, s Store, project string, seq uint64, at time.Time) {
+		t.Helper()
+		msgData, err := json.Marshal(openbot.MessageData{
+			ID:        "m1",
+			Thread:    "m1",
+			From:      "boss-" + project,
+			To:        openbot.MessagePeer,
+			Text:      "status update",
+			RequestID: "req-1",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(struct {
+			OpenBot map[string]*openbot.Outbox `json:"openbot"`
+		}{
+			OpenBot: map[string]*openbot.Outbox{
+				project: {
+					Enabled: true,
+					Pending: []openbot.Event{{
+						Seq:     seq,
+						At:      at.UTC(),
+						Type:    "message",
+						Project: project,
+						Actor:   "boss:boss-" + project,
+						Via:     "cli",
+						Data:    msgData,
+					}},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgPath := openbot.MessagePath(filepath.Dir(filepath.Dir(s.path)), "tmp_test-socket")
+		if err := os.MkdirAll(filepath.Dir(msgPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(msgPath, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name       string
+		removeList bool
+	}{
+		{name: "stripped openbot list", removeList: false},
+		{name: "no list file", removeList: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, enable := botProjectFixture(t, "alpha")
+			enable(false)
+			now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+			if _, err := s.Decide(
+				Item{Text: "Run tests?", Options: []string{"Yes (Recommended)", "No"}, Type: "work_order"},
+				testReason("safe check"),
+				now,
+			); err != nil {
+				t.Fatal(err)
+			}
+			const tail uint64 = 1
+
+			if tc.removeList {
+				if err := os.Remove(s.path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(s.path, []byte(`{"items":[],"updated":1,"next":10}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writePendingMessage(t, s, "alpha", tail+1, now.Add(time.Second))
+
+			rating, err := s.Rate(tail, "agree", "", "", "cli", nil, now.Add(2*time.Second))
+			if err != nil {
+				t.Fatalf("Rate with pending message outbox: %v", err)
+			}
+			if rating.Seq != tail+2 {
+				t.Fatalf("rating seq = %d, want %d", rating.Seq, tail+2)
+			}
+
+			events, err := s.ReadJournalReadOnly(now.Add(3 * time.Second))
+			if err != nil {
+				t.Fatalf("ReadJournalReadOnly: %v", err)
+			}
+			if len(events) != int(tail+2) {
+				t.Fatalf("events len = %d, want %d: %+v", len(events), tail+2, events)
+			}
+			if events[tail].Seq != tail+1 || events[tail].Type != "message" {
+				t.Fatalf("event[%d] = %+v, want message at seq %d", tail, events[tail], tail+1)
+			}
+			if events[tail+1].Seq != tail+2 || events[tail+1].Type != "rating" {
+				t.Fatalf("event[%d] = %+v, want rating at seq %d", tail+1, events[tail+1], tail+2)
+			}
+
+			// A later recoverJournal stays clean.
+			var recovered []openbot.Event
+			if err := s.locked(func() error {
+				f, err := s.read()
+				if err != nil {
+					return err
+				}
+				return s.withJournal("alpha", f, false, func(j *openbot.Journal) error {
+					if err := s.recoverJournal(j, &f, false); err != nil {
+						return err
+					}
+					recovered = j.Events(0, int(j.Tail()))
+					return nil
+				})
+			}); err != nil {
+				t.Fatalf("subsequent recoverJournal failed: %v", err)
+			}
+			if len(recovered) != int(tail+2) {
+				t.Fatalf("recovered len = %d, want %d", len(recovered), tail+2)
+			}
+		})
+	}
+}
