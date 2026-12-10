@@ -736,6 +736,20 @@ function Application() {
 		}
 	})
 
+	t.Run("a headerless match removed before its source read is skipped, not unsupported", func(t *testing.T) {
+		fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error("Can't get message."); e.errorNumber = -1728; throw e; } },
+  { sender: () => "jan@orlen.pl", messageId: () => "<2@orlen.pl>", dateReceived: at }
+])`)
+		msgs, err := runJXA(t, fixture, baseCh, 4242)
+		if err != nil {
+			t.Fatalf("runJXA: %v", err)
+		}
+		if got := ids(msgs); !reflect.DeepEqual(got, []string{"<2@orlen.pl>"}) {
+			t.Fatalf("IDs = %v, want [<2@orlen.pl>]", got)
+		}
+	})
+
 	t.Run("Mail quitting during the recheck fails the poll as mail_closed, not as no mail", func(t *testing.T) {
 		fixture := siiFixtureJS(`mockBox("INBOX", [
   { from: "jan@orlen.pl", sender: () => { const e = new Error("Application isn't running."); e.errorNumber = -600; throw e; }, messageId: () => "<1@orlen.pl>", dateReceived: at }

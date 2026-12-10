@@ -492,7 +492,10 @@ function matchingMessages(box, keep) {
       if (!mid) {
         try {
           source = String(msg.source() || "");
-        } catch (_) {}
+        } catch (e) {
+          const code = Number(e && e.errorNumber);
+          if (code === -1728 || code === -600 || code === -609) throw e;
+        }
       }
       out.push({mid: mid, recv: recv, source: source});
     } catch (e) {
