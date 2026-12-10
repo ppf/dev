@@ -85,7 +85,8 @@ type StateFile struct {
 // Only message IDs, counts, timestamps, and availability status codes are recorded.
 type ChannelState struct {
 	SeenIDs map[string]time.Time `json:"seen_ids,omitempty"`
-	// BaselineAt is when the channel's first successful poll took the messages already there as seen, undelivered
+	// BaselineAt is the channel's first successful poll (or the first since it was added), which took the messages
+	// already there as seen, undelivered; any later success keeps it
 	BaselineAt *time.Time `json:"baseline_at,omitempty"`
 	// Queued holds IDs waiting for a batch, by the approval (SHA256) they were found under: only the channel's current
 	// approval's are handed on, the others wait for theirs
@@ -426,10 +427,13 @@ func (cs *ChannelState) Baseline(ids []string, now time.Time) int {
 	return len(unseen)
 }
 
-// RecordSuccess marks a successful poll, clearing any active error/warning state.
+// RecordSuccess marks a successful poll, the channel started (BaselineAt), clearing any active error/warning state.
 func (cs *ChannelState) RecordSuccess(now time.Time) {
 	utc := now.UTC()
 	cs.LastCheckedAt = &utc
+	if cs.BaselineAt == nil {
+		cs.BaselineAt = &utc
+	}
 	cs.LastStatus = StatusOK
 	cs.LastError = ""
 	cs.WarnedStatus = ""

@@ -737,6 +737,7 @@ func TestPollBaselineByExistingState(t *testing.T) {
 		{"last poll ok", ChannelState{LastStatus: StatusOK, LastCheckedAt: &at}, OutcomeDelivered},
 		{"delivered before", ChannelState{LastDeliveredAt: &at, LastStatus: StatusMailClosed}, OutcomeDelivered},
 		{"queued", ChannelState{Queued: map[string][]string{"": {"<m0@orlen.pl>"}}}, OutcomeDelivered},
+		{"open batch", ChannelState{Batches: []*Batch{{ID: "b0", SHA256: "old", IDs: []string{"<m0@orlen.pl>"}}}}, OutcomeDelivered},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newFreshPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
@@ -759,6 +760,9 @@ func TestPollBaselineByExistingState(t *testing.T) {
 
 // A baseline that can't be saved fails the poll loudly and delivers nothing; the next poll that can save baselines.
 func TestPollBaselineSaveFailureFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only lock")
+	}
 	r := newFreshPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
 	sf, lock := filepath.Join(r.poller.Dir, "state.json"), filepath.Join(r.poller.Dir, stateLockName)
 	// Reads take the lock read-only; a save opens it for writing
@@ -777,5 +781,27 @@ func TestPollBaselineSaveFailureFails(t *testing.T) {
 	}
 	if res := r.run(true); res[0].Outcome != OutcomeBaseline || len(r.delivered) != 0 {
 		t.Fatalf("next poll = %+v, delivered %+v; want baseline, none delivered", res, r.delivered)
+	}
+}
+
+// A state from before baseline_at whose polls worked but found nothing is marked started by its next success: a
+// failure after that doesn't make the mail come meanwhile a baseline.
+func TestPollOldChannelSuccessMarksStarted(t *testing.T) {
+	at := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	r := newFreshPollRig(t, scriptAnswer{}, scriptAnswer{err: errors.New("down")}, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	if err := r.poller.State.Update(func(sf *StateFile) error {
+		*sf.Ensure("vitay", "orlen-mail") = ChannelState{LastStatus: StatusOK, LastCheckedAt: &at}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeNoNew || r.state().BaselineAt == nil {
+		t.Fatalf("first poll = %+v, state %+v; want no new, started", res, r.state())
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeFailed {
+		t.Fatalf("second poll = %+v, want failed", res)
+	}
+	if res := r.run(true); res[0].Outcome != OutcomeDelivered || len(r.delivered) != 1 {
+		t.Fatalf("third poll = %+v, delivered %+v; want m1 delivered", res, r.delivered)
 	}
 }

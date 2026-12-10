@@ -226,7 +226,7 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 		}
 		canToday = cs.CanDeliverToday(p.now())
 	}); err != nil {
-		r.Outcome = OutcomeFailed
+		r.Outcome, r.Count = OutcomeFailed, 0
 		return r, err
 	}
 	switch {
