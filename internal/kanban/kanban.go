@@ -460,11 +460,6 @@ func boolRank(b bool) int {
 	return 0
 }
 
-// urgency orders by overdue -> priority -> nearest deadline -> oldest added.
-func urgency(a, b todo.Shown) int {
-	return cmp.Or(todo.CompareUrgency(a, b), cmp.Compare(a.Added, b.Added))
-}
-
 // projects are "" (all) then every list's project, sorted, a group's projects after its groupKey, sorted as one under
 // the group's name.
 func (m Model) projects() []string {
