@@ -417,34 +417,23 @@ const mailQueryJXA = `function run(argv) {
       return JSON.stringify({error: "account_unavailable"});
     }
 
+    const keep = (sender) => matchSender(extractEmail(sender));
     const out = [];
     const seen = {};
     for (let b = 0; b < matchedBoxes.length; b++) {
-      const msgs = matchedBoxes[b].messages();
+      const msgs = matchingMessages(matchedBoxes[b], keep);
+      if (msgs === null) {
+        return JSON.stringify({error: "error"});
+      }
       for (let m = 0; m < msgs.length; m++) {
-        const msg = msgs[m];
-        const senderAddr = extractEmail(msg.sender());
-        if (!matchSender(senderAddr)) {
-          continue;
-        }
-        let recv = "";
-        try {
-          const dt = msg.dateReceived();
-          if (dt && typeof dt.toISOString === "function") {
-            recv = dt.toISOString();
-          }
-        } catch (_) {}
-        let mid = String(msg.messageId() || "").trim();
+        const recv = msgs[m].recv;
+        let mid = msgs[m].mid;
         let isFallback = false;
         if (!mid) {
-          let rawSource = "";
-          try {
-            rawSource = String(msg.source() || "");
-          } catch (_) {}
-          if (!rawSource) {
+          if (!msgs[m].source) {
             return JSON.stringify({error: "unsupported_message_id"});
           }
-          mid = "fallback:sha256:" + sha256Hex("source\u0000" + targetAccount + "\u0000" + rawSource);
+          mid = "fallback:sha256:" + sha256Hex("source\u0000" + targetAccount + "\u0000" + msgs[m].source);
           isFallback = true;
         }
         if (seen[mid]) {
@@ -472,5 +461,48 @@ const mailQueryJXA = `function run(argv) {
     }
     return JSON.stringify({error: "error"});
   }
+}
+
+// matchingMessages reads senders in bulk (one Apple Event per message took 107 s on 10,536), IDs before and after
+// proving no shift, then each match by Mail ID, sender rechecked; null if box kept changing, a match moved away skipped.
+function matchingMessages(box, keep) {
+  let ids = [], senders = [];
+  for (let tries = 0; ; tries++) {
+    ids = box.messages.id();
+    senders = box.messages.sender();
+    const after = box.messages.id();
+    if (senders.length === ids.length && after.length === ids.length && after.every((id, i) => id === ids[i])) break;
+    if (tries === 2) return null;
+  }
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    if (!keep(senders[i])) continue;
+    const msg = box.messages.byId(ids[i]);
+    try {
+      if (!keep(msg.sender())) continue;
+      let recv = "";
+      try {
+        const dt = msg.dateReceived();
+        if (dt && typeof dt.toISOString === "function") {
+          recv = dt.toISOString();
+        }
+      } catch (_) {}
+      const mid = String(msg.messageId() || "").trim();
+      let source = "";
+      if (!mid) {
+        try {
+          source = String(msg.source() || "");
+        } catch (e) {
+          const code = Number(e && e.errorNumber);
+          if (code === -1728 || code === -600 || code === -609) throw e;
+        }
+      }
+      out.push({mid: mid, recv: recv, source: source});
+    } catch (e) {
+      // -1728 on a message still there (e.g. source not downloaded) fails the poll, never skipped every time
+      if (Number(e && e.errorNumber) !== -1728 || msg.exists()) throw e;
+    }
+  }
+  return out;
 }
 `
