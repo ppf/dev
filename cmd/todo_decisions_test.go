@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -138,5 +139,76 @@ func TestTodoDecisionsAndRateCLI(t *testing.T) {
 	}
 	if len(unrated) != 1 || unrated[0].Project != "beta" {
 		t.Fatalf("unrated = %+v, want only beta", unrated)
+	}
+}
+
+func TestTodoDecisionsImportCLI(t *testing.T) {
+	stateDir := t.TempDir()
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("CLAUDECODE", "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	t.Setenv("DEV_AGENT", "")
+
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBase := config.ServerKey(socket) + "-boss-histproj.json"
+
+	copiesDir := t.TempDir()
+	copy1 := filepath.Join(copiesDir, "20261208-1100")
+	if err := os.MkdirAll(copy1, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"boss":"boss-histproj","items":[{"id":1,"text":"Old choice?","options":["A (Recommended)","B"],"added":1765200000,"done":1765200060,"done_by":"you","answer":"A"}]}`
+	if err := os.WriteFile(filepath.Join(copy1, listBase), []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Agent sessions are refused.
+	t.Setenv("CLAUDECODE", "1")
+	if _, _, err := execute(t, "", "todo", "decisions", "import", copiesDir); err == nil || !strings.Contains(err.Error(), "refused in an agent's session") {
+		t.Fatalf("agent import = %v, want agent refusal", err)
+	}
+	t.Setenv("CLAUDECODE", "")
+
+	// --boss flag is refused.
+	if _, _, err := execute(t, "", "todo", "decisions", "import", copiesDir, "--boss", "boss-histproj"); err == nil || !strings.Contains(err.Error(), "leave out --boss") {
+		t.Fatalf("import with --boss = %v, want refusal", err)
+	}
+
+	// User import succeeds.
+	out1, _, err := execute(t, "", "todo", "decisions", "import", copiesDir)
+	if err != nil {
+		t.Fatalf("decisions import run 1: %v", err)
+	}
+	if !strings.Contains(out1, "imported 1 rows across 1 projects") {
+		t.Errorf("import run 1 output = %q", out1)
+	}
+
+	// Second import is idempotent (0 new rows, 1 duplicate).
+	out2, _, err := execute(t, "", "todo", "decisions", "import", copiesDir)
+	if err != nil {
+		t.Fatalf("decisions import run 2: %v", err)
+	}
+	if !strings.Contains(out2, "imported 0 rows across 1 projects (1 already in journal") {
+		t.Errorf("import run 2 output = %q", out2)
+	}
+
+	// decisions --answers --json reads the imported row.
+	gotJSON, _, err := execute(t, "", "todo", "decisions", "histproj", "--answers", "--json")
+	if err != nil {
+		t.Fatalf("decisions histproj --answers --json: %v", err)
+	}
+	var recs []todo.DecisionRecord
+	if err := json.Unmarshal([]byte(gotJSON), &recs); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, gotJSON)
+	}
+	if len(recs) != 1 || recs[0].Question != "Old choice?" || !recs[0].Baseline || !recs[0].Imported || recs[0].Superseded {
+		t.Fatalf("recs = %+v", recs)
 	}
 }
