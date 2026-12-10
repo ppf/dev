@@ -76,10 +76,10 @@ type paneRow struct {
 	WaitPrompts string `tmux:"@dev_wait_prompts"`
 	Note        string `tmux:"@dev_boss_note"`    // OptNote
 	NotifySince string `tmux:"@dev_notify_since"` // notify.OptNotifiedSince
-	Project    string `tmux:"@project"`
-	Model      string `tmux:"@dev_model"`
-	CodexLimit string `tmux:"@dev_codex_limit"` // optCodexLimit
-	InboxOff   string `tmux:"@dev_boss_inbox"`  // "off" opts a boss out of manager supervision
+	Project     string `tmux:"@project"`
+	Model       string `tmux:"@dev_model"`
+	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
+	InboxOff    string `tmux:"@dev_boss_inbox"`  // "off" opts a boss out of manager supervision
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent

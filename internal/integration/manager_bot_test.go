@@ -15,11 +15,11 @@ import (
 )
 
 // PR 1 (#714):
-// - A manually opened boss (no --adopt, no @dev_started_by) ticking a todo item (dev todo done --result) delivers a
-//   WorkDone note to the manager via DeliverOnce, batched in the manager's collect window (DEV_MANAGER_COLLECT).
-// - An urgent note from that boss arrives immediately, taking any waiting WorkDone note along.
-// - With the manager closed, WorkDone is persisted in pending and delivered exactly once when the manager starts.
-// - Setting @dev_boss_inbox=off opts a boss out of ManagerOver and WorkDone delivery.
+//   - A manually opened boss (no --adopt, no @dev_started_by) ticking a todo item (dev todo done --result) delivers a
+//     WorkDone note to the manager via DeliverOnce, batched in the manager's collect window (DEV_MANAGER_COLLECT).
+//   - An urgent note from that boss arrives immediately, taking any waiting WorkDone note along.
+//   - With the manager closed, WorkDone is persisted in pending and delivered exactly once when the manager starts.
+//   - Setting @dev_boss_inbox=off opts a boss out of ManagerOver and WorkDone delivery.
 func TestManagerBotWorkDoneAndAutoSupervision(t *testing.T) {
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")

@@ -149,8 +149,13 @@ func TestWorkerDecisionToManager(t *testing.T) {
 
 	s.T("set-option", "-u", "-t", "=boss-app:", "@dev_started_by")
 	decide()
-	check(t, "a boss the user opened relays it", take(app), plain)
-	check(t, "nothing for the manager", take(manager), "")
+	check(t, "a boss the user opened leaves it to the manager", take(app), plain+"; the manager asks the user: leave it to the manager")
+	check(t, "auto-supervised boss's worker goes to the manager", take(manager), "[dev boss inbox] 1 worker update(s):\n- app-w (boss-app's worker) needs a decision: "+
+		"Claude needs your permission to use Bash; ask the user, then send-keys only their pick to app-w yourself (its boss leaves it to you)")
+	s.T("set-option", "-t", "=boss-app:", inbox.OptOff, "off")
+	decide()
+	check(t, "opted-out boss: nothing for the manager", take(manager), "")
+	s.T("set-option", "-u", "-t", "=boss-app:", inbox.OptOff)
 
 	boss("boss-hq", "")
 	s.T("set-option", "-t", "=boss-app:", "@dev_started_by", "boss-hq")
