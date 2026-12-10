@@ -1,0 +1,534 @@
+package cmd
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/bossclear"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/screen"
+	"github.com/ppf/dev/internal/serve"
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
+)
+
+const (
+	defaultDrainerPollInterval = time.Second
+	defaultDrainerPickupGrace  = 2 * time.Second
+	maxQueuePreviewRunes       = 140
+)
+
+// turnBarrier enforces strict 1-by-1 FIFO draining: after item #1 is delivered, item #2 waits
+// until item #1 is observed working and back to ready, or positive prompt/transcript pickup evidence
+// is seen, or pickupGrace elapses with an idle empty input box.
+type turnBarrier struct {
+	pane           string
+	promptsBefore  string
+	transcriptPath string
+	beforeOffset   int64
+	deliveredAt    time.Time
+	seenWorking    bool
+}
+
+// managerDrainer coordinates single-flight FIFO draining of queued /manager messages together
+// with the fast send path, sharing managerSendMu and a reload-drain actions counter.
+type managerDrainer struct {
+	c            *tmux.Client
+	clk          control.Clock
+	resolveFn    func(*tmux.Client, string) (control.Agent, error)
+	promptFn     func(*tmux.Client, control.Clock, string, string) (bool, error)
+	pollInterval time.Duration
+	pickupGrace  time.Duration
+	wake         chan struct{}
+
+	// barrier and lastWarn are guarded by managerSendMu.
+	barrier  *turnBarrier
+	lastWarn string
+}
+
+func newManagerDrainer(c *tmux.Client) *managerDrainer {
+	return &managerDrainer{
+		c:            c,
+		clk:          control.RealClock,
+		resolveFn:    control.Resolve,
+		promptFn:     control.Prompt,
+		pollInterval: defaultDrainerPollInterval,
+		pickupGrace:  defaultDrainerPickupGrace,
+		wake:         make(chan struct{}, 1),
+	}
+}
+
+// Wake nudges the background drainer loop immediately (non-blocking).
+func (d *managerDrainer) Wake() {
+	if d == nil || d.wake == nil {
+		return
+	}
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
+}
+
+// Send handles POST /v1/manager/send through this drainer (fast path or FIFO enqueue + wake).
+func (d *managerDrainer) Send(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
+	return pageManagerSendWithDrainer(d, d.c, d.clk, d.resolveFn, d.promptFn, clientMsgID, text, images, device)
+}
+
+// Remove cancels a single queued message by ID and immediately removes its attached screenshots.
+func (d *managerDrainer) Remove(id string, _ *openbot.Device) (serve.ManagerQueueDeleteResult, error) {
+	return pageManagerQueueRemoveWith(d.c, d, id)
+}
+
+// Clear cancels all queued messages and immediately removes all attached screenshots.
+func (d *managerDrainer) Clear(_ *openbot.Device) (serve.ManagerQueueDeleteResult, error) {
+	return pageManagerQueueClearWith(d.c, d)
+}
+
+// WaitReason returns the current queue wait reason ("" when ready), respecting any active post-delivery turnBarrier.
+func (d *managerDrainer) WaitReason() string {
+	managerSendMu.Lock()
+	r, _, _, err := d.effectiveReadinessLocked()
+	managerSendMu.Unlock()
+	if err != nil {
+		return ""
+	}
+	if r == screen.PanelReady {
+		d.Wake()
+	}
+	return r.WaitReason()
+}
+
+// LastWarning returns the latest uncertain-delivery warning recorded by this drainer.
+func (d *managerDrainer) LastWarning() string {
+	managerSendMu.Lock()
+	defer managerSendMu.Unlock()
+	return d.lastWarn
+}
+
+// Run polls and wakes to drain queued /manager messages 1-by-1 until ctx ends.
+// actions is incremented across every active paste+Enter so serveReloading waits before re-execing.
+func (d *managerDrainer) Run(ctx context.Context, actions *atomic.Int64) {
+	interval := d.pollInterval
+	if interval <= 0 {
+		interval = defaultDrainerPollInterval
+	}
+	// Resume draining immediately on startup / after reload without waiting for the first tick.
+	if ctx.Err() == nil {
+		_, _ = d.DrainOnce(ctx, actions)
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.wake:
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = d.DrainOnce(ctx, actions)
+		case <-t.C:
+			if ctx.Err() != nil {
+				return
+			}
+			_, _ = d.DrainOnce(ctx, actions)
+		}
+	}
+}
+
+// DrainOnce attempts to deliver at most 1 queued item (the FIFO head) if and only if the manager
+// panel is ready and no prior turnBarrier is still pending.
+func (d *managerDrainer) DrainOnce(ctx context.Context, actions *atomic.Int64) (bool, error) {
+	managerSendMu.Lock()
+	defer managerSendMu.Unlock()
+
+	if ctx.Err() != nil {
+		return false, nil
+	}
+	socket, err := managerSocket(d.c)
+	if err != nil {
+		return false, err
+	}
+	q, err := inbox.OpenManagerQueue(socket)
+	if err != nil {
+		return false, err
+	}
+	head, ok, err := q.Peek()
+	if err != nil || !ok {
+		return false, err
+	}
+	r, a, st, err := d.effectiveReadinessLocked()
+	if err != nil || r != screen.PanelReady {
+		return false, err
+	}
+
+	// Hold serveReloading across the active paste+Enter; re-check ctx after incrementing actions
+	// so shutdown cannot race past us into re-exec while we are delivering.
+	if actions != nil {
+		actions.Add(1)
+		defer actions.Add(-1)
+	}
+	if ctx.Err() != nil {
+		return false, nil
+	}
+
+	// Re-verify head under lock in case anything external mutated the file.
+	head, ok, err = q.Peek()
+	if err != nil || !ok {
+		return false, err
+	}
+
+	res, err := deliverManagerMessage(
+		d.c, d.clk, d.promptFn, socket, a, st,
+		head.ClientMsgID, head.Text, head.ImagePaths(), head.ImageHashes(),
+		head.Device, nil,
+	)
+	if res.alreadyRecorded {
+		// Crash-idempotency: already recorded in user-sends before a restart; drop from queue without duplicating.
+		_, _, _ = q.Consume(head.ID)
+		return true, nil
+	}
+	if res.notSent {
+		// Nothing reached the pane: keep head in the queue and retry once the panel is ready again.
+		return false, nil
+	}
+	if err != nil && res.state == inbox.UserSendUncertain {
+		// Uncertain delivery (paste entered, Enter/ack uncertain): remove from queue, never auto-retry/duplicate.
+		_, _, _ = q.Consume(head.ID)
+		d.lastWarn = fmt.Sprintf("manager queue item %s (%s) had uncertain delivery: %v", head.ID, head.ClientMsgID, err)
+		log.Printf("dev serve: %s", d.lastWarn)
+		d.barrier = res.barrier
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	// Delivered cleanly: remove head from queue (preserving saved screenshot files on disk for the manager)
+	// and arm the strict 1-by-1 FIFO barrier until this turn is picked up and finishes.
+	if _, _, cerr := q.Consume(head.ID); cerr != nil {
+		log.Printf("dev serve: consume drained manager queue item %s: %v", head.ID, cerr)
+	}
+	d.barrier = res.barrier
+	return true, nil
+}
+
+func (d *managerDrainer) effectiveReadinessLocked() (screen.PanelReadiness, control.Agent, control.Status, error) {
+	r, a, st, err := classifyManagerPanel(d.c, d.resolveFn)
+	if err != nil || d.barrier == nil {
+		return r, a, st, err
+	}
+	if r == screen.PanelOffline || r == screen.PanelClearing || a.Pane != d.barrier.pane {
+		d.barrier = nil
+		return r, a, st, nil
+	}
+	if r == screen.PanelWorking {
+		d.barrier.seenWorking = true
+		return screen.PanelWorking, a, st, nil
+	}
+	if r != screen.PanelReady {
+		return r, a, st, nil
+	}
+	if d.barrier.seenWorking {
+		d.barrier = nil
+		return screen.PanelReady, a, st, nil
+	}
+	if st.Prompts != "" && st.Prompts != d.barrier.promptsBefore {
+		d.barrier = nil
+		return screen.PanelReady, a, st, nil
+	}
+	if d.barrier.transcriptPath != "" {
+		if info, serr := os.Stat(d.barrier.transcriptPath); serr == nil && info.Size() > d.barrier.beforeOffset {
+			d.barrier = nil
+			return screen.PanelReady, a, st, nil
+		}
+	}
+	grace := d.pickupGrace
+	if grace <= 0 {
+		grace = defaultDrainerPickupGrace
+	}
+	if d.clk.Now().Sub(d.barrier.deliveredAt) >= grace {
+		d.barrier = nil
+		return screen.PanelReady, a, st, nil
+	}
+	return screen.PanelWorking, a, st, nil
+}
+
+func managerSocket(c *tmux.Client) (string, error) {
+	if sock, err := inbox.Socket(c); err == nil && strings.TrimSpace(sock) != "" {
+		return strings.TrimSpace(sock), nil
+	}
+	return tmuxEnvSocket()
+}
+
+func isManagerClearing() bool {
+	s, err := bossclear.ReadStatus(sidebar.Manager)
+	if err != nil {
+		log.Printf("dev serve: the manager's clear: %v", err)
+		return false
+	}
+	return s != nil && s.State == bossclear.Running
+}
+
+func isTmuxGone(err error) bool {
+	if err == nil {
+		return false
+	}
+	if tmux.IsNoServer(err) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "can't find pane") ||
+		strings.Contains(msg, "can't find session") ||
+		strings.Contains(msg, "no server running")
+}
+
+// classifyManagerPanel returns the exact manager panel readiness state:
+// ready | working | terminal_draft | dialog | clearing | offline.
+func classifyManagerPanel(c *tmux.Client, resolveFn func(*tmux.Client, string) (control.Agent, error)) (screen.PanelReadiness, control.Agent, control.Status, error) {
+	if isManagerClearing() {
+		return screen.PanelClearing, control.Agent{}, control.Status{}, nil
+	}
+	a, err := resolveFn(c, sidebar.Manager)
+	if err != nil {
+		return screen.PanelOffline, control.Agent{}, control.Status{}, nil
+	}
+	st, serr := control.ReadChecked(c, a.Pane)
+	if serr != nil {
+		if isTmuxGone(serr) {
+			return screen.PanelOffline, control.Agent{}, control.Status{}, nil
+		}
+		st = control.Status{}
+	}
+	hookState := st.Trusted()
+	if hookState == "" {
+		hookState = a.State
+	}
+	waitingFor := st.WaitingFor
+	if waitingFor == "" && a.Deciding {
+		waitingFor = agent.PermissionPrompt
+	}
+	capture, cerr := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
+	if cerr != nil {
+		if isTmuxGone(cerr) {
+			return screen.PanelOffline, control.Agent{}, control.Status{}, nil
+		}
+		return screen.PanelOffline, control.Agent{}, control.Status{}, cerr
+	}
+	return screen.ClassifyPanel(a.Label, hookState, waitingFor, capture), a, st, nil
+}
+
+type deliveryOutcome struct {
+	state           string
+	existing        inbox.UserSendRecord
+	alreadyRecorded bool
+	notSent         bool
+	barrier         *turnBarrier
+}
+
+// deliverManagerMessage captures fresh delivery-time provenance (ConversationID, BeforeOffset,
+// PageNonce, deliveredText, At) right before pasting into the manager pane, calling
+// BeginUserSendFull + promptFn + FinishUserSend.
+func deliverManagerMessage(
+	c *tmux.Client,
+	clk control.Clock,
+	promptFn func(*tmux.Client, control.Clock, string, string) (bool, error),
+	socket string,
+	a control.Agent,
+	st control.Status,
+	clientMsgID, text string,
+	imagePaths, imageHashes []string,
+	device inbox.PageDevice,
+	picsToSave []inbox.Picture,
+) (deliveryOutcome, error) {
+	paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
+	convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
+	convID := strings.TrimSpace(convRaw)
+	transcriptPath := strings.TrimSpace(transcriptRaw)
+
+	pageDev := inbox.PageDevice{
+		ID:           strings.TrimSpace(device.ID),
+		Label:        strings.TrimSpace(device.Label),
+		ManagerScope: device.ManagerScope,
+	}
+	var beforeOff int64
+	if transcriptPath != "" {
+		if info, serr := os.Stat(transcriptPath); serr == nil {
+			off := info.Size()
+			beforeOff = off
+			pageDev.BeforeOffset = &off
+		} else if errors.Is(serr, fs.ErrNotExist) {
+			zero := int64(0)
+			pageDev.BeforeOffset = &zero
+		}
+	}
+
+	deliveredText := text
+	if len(imagePaths) > 0 {
+		joinedPaths := strings.Join(imagePaths, "\n")
+		if strings.TrimSpace(text) == "" {
+			deliveredText = joinedPaths
+		} else {
+			deliveredText = text + "\n\n" + joinedPaths
+		}
+	} else if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
+		// On agy, embed a fresh per-delivery cryptographic correlation nonce at actual delivery time.
+		nonce, nerr := inbox.NewPageNonce()
+		if nerr != nil {
+			return deliveryOutcome{}, nerr
+		}
+		pageDev.PageNonce = nonce
+		deliveredText = inbox.AppendAgyPageMarker(text, nonce)
+	}
+
+	now := clk.Now()
+	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, deliveredText, imageHashes, todo.ViaPage, pageDev, now)
+	if err != nil {
+		return deliveryOutcome{}, err
+	}
+	if !created {
+		return deliveryOutcome{alreadyRecorded: true, existing: rec, state: rec.State}, nil
+	}
+
+	var savedPics *inbox.SavedWebPictures
+	if len(picsToSave) > 0 {
+		savedPics, err = inbox.SaveWebPictures(clientMsgID, picsToSave, now)
+		if err != nil {
+			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
+			return deliveryOutcome{}, err
+		}
+		defer savedPics.Keep()
+	}
+
+	queued, err := promptFn(c, clk, a.Pane, deliveredText)
+	barrier := &turnBarrier{
+		pane:           a.Pane,
+		promptsBefore:  st.Prompts,
+		transcriptPath: transcriptPath,
+		beforeOffset:   beforeOff,
+		deliveredAt:    clk.Now(),
+	}
+	if err != nil {
+		if control.NotSent(err) {
+			if savedPics != nil {
+				savedPics.Remove()
+			}
+			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
+			return deliveryOutcome{notSent: true}, err
+		}
+		// Uncertain delivery (paste succeeded, Enter/ack failed): keep savedPics on disk because the agent may have them.
+		_ = inbox.FinishUserSend(socket, clientMsgID, inbox.UserSendUncertain, false)
+		return deliveryOutcome{state: inbox.UserSendUncertain, barrier: barrier}, err
+	}
+	state := inbox.UserSendDispatched
+	if queued {
+		state = inbox.UserSendQueued
+	}
+	if ferr := inbox.FinishUserSend(socket, clientMsgID, state, false); ferr != nil {
+		log.Printf("dev serve: record manager send state %s: %v", clientMsgID, ferr)
+	}
+	return deliveryOutcome{state: state, barrier: barrier}, nil
+}
+
+func pageManagerQueueRemoveWith(c *tmux.Client, drainer *managerDrainer, id string) (serve.ManagerQueueDeleteResult, error) {
+	managerSendMu.Lock()
+	defer managerSendMu.Unlock()
+
+	socket, err := managerSocket(c)
+	if err != nil {
+		return serve.ManagerQueueDeleteResult{}, err
+	}
+	q, err := inbox.OpenManagerQueue(socket)
+	if err != nil {
+		return serve.ManagerQueueDeleteResult{}, err
+	}
+	if _, err := q.Remove(id); err != nil {
+		if errors.Is(err, inbox.ErrManagerQueueNotFound) {
+			return serve.ManagerQueueDeleteResult{}, serve.Refused{Code: http.StatusNotFound, Err: err}
+		}
+		return serve.ManagerQueueDeleteResult{}, err
+	}
+	drainer.Wake()
+	return serve.ManagerQueueDeleteResult{OK: true, ID: id, Removed: 1}, nil
+}
+
+func pageManagerQueueClearWith(c *tmux.Client, drainer *managerDrainer) (serve.ManagerQueueDeleteResult, error) {
+	managerSendMu.Lock()
+	defer managerSendMu.Unlock()
+
+	socket, err := managerSocket(c)
+	if err != nil {
+		return serve.ManagerQueueDeleteResult{}, err
+	}
+	q, err := inbox.OpenManagerQueue(socket)
+	if err != nil {
+		return serve.ManagerQueueDeleteResult{}, err
+	}
+	n, err := q.Clear()
+	if err != nil {
+		return serve.ManagerQueueDeleteResult{}, err
+	}
+	drainer.Wake()
+	return serve.ManagerQueueDeleteResult{OK: true, Removed: n}, nil
+}
+
+// managerQueueState builds the public queue snapshot and wait reason for ManagerState.
+// It never leaks local filesystem paths for attached screenshots.
+func managerQueueState(c *tmux.Client, drainer *managerDrainer) ([]serve.ManagerQueueItem, string) {
+	socket, err := managerSocket(c)
+	if err != nil {
+		return nil, ""
+	}
+	q, err := inbox.OpenManagerQueue(socket)
+	if err != nil {
+		return nil, ""
+	}
+	items, err := q.List()
+	if err != nil || len(items) == 0 {
+		return nil, ""
+	}
+	scrub := homeScrubber()
+	out := make([]serve.ManagerQueueItem, len(items))
+	for i, it := range items {
+		out[i] = serve.ManagerQueueItem{
+			ID:          it.ID,
+			ClientMsgID: it.ClientMsgID,
+			TextPreview: queueTextPreview(it.Text, scrub),
+			ImageCount:  len(it.Images),
+			EnqueuedAt:  it.EnqueuedAt,
+			Position:    i + 1,
+		}
+	}
+	var waitReason string
+	if drainer != nil {
+		waitReason = drainer.WaitReason()
+	} else if r, _, _, rerr := classifyManagerPanel(c, control.Resolve); rerr == nil {
+		waitReason = r.WaitReason()
+	}
+	return out, waitReason
+}
+
+func queueTextPreview(text string, scrub func(string) string) string {
+	s := inbox.RedactImagePaths(text, "[image]")
+	if scrub != nil {
+		s = scrub(s)
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > maxQueuePreviewRunes {
+		return string(runes[:maxQueuePreviewRunes-1]) + "…"
+	}
+	return s
+}

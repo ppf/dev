@@ -172,6 +172,11 @@ func openScreenshotsDirFD(create bool) (dirFD int, dirPath string, err error) {
 }
 
 func pruneScreenshotsFD(dirFD int, now time.Time) error {
+	protected, err := queuedScreenshotNames()
+	if err != nil {
+		// Fail closed: if any manager queue file is unreadable, do not risk deleting a queued screenshot.
+		return nil
+	}
 	listFD, err := sysunix.Openat(dirFD, ".", sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
@@ -183,7 +188,7 @@ func pruneScreenshotsFD(dirFD int, now time.Time) error {
 		return err
 	}
 	for _, name := range names {
-		if !isDevScreenshotName(name) {
+		if !isDevScreenshotName(name) || protected[name] {
 			continue
 		}
 		var st sysunix.Stat_t
@@ -198,6 +203,34 @@ func pruneScreenshotsFD(dirFD int, now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// RemoveWebPictureFiles unlinks dev-owned screenshot files inside the pinned screenshots directory.
+// Paths outside ScreenshotsDir or with non-dev filenames are ignored.
+func RemoveWebPictureFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	dirFD, dir, err := openScreenshotsDirFD(false)
+	if err != nil {
+		return
+	}
+	defer func() { _ = sysunix.Close(dirFD) }()
+	cleanDir := filepath.Clean(dir)
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		cleanP := filepath.Clean(p)
+		if filepath.Dir(cleanP) != cleanDir {
+			continue
+		}
+		name := filepath.Base(cleanP)
+		if !isDevScreenshotName(name) {
+			continue
+		}
+		_ = sysunix.Unlinkat(dirFD, name, 0)
+	}
 }
 
 func writeFileAtFD(dirFD int, name string, data []byte, exclusive bool) error {

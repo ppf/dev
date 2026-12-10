@@ -4,6 +4,7 @@ package serve
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ppf/dev/internal/openbot"
@@ -55,6 +57,9 @@ type Config struct {
 	ManagerFeed           func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs        func() ([]LiveDialog, error)
 	ManagerSend           func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
+	ManagerQueueRemove    func(id string, device *openbot.Device) (ManagerQueueDeleteResult, error)
+	ManagerQueueClear     func(device *openbot.Device) (ManagerQueueDeleteResult, error)
+	ManagerDrainer        func(ctx context.Context, actions *atomic.Int64)
 	ManagerStopHandoff    func(id string, device *openbot.Device) (ManagerStopResult, error)
 	ManagerRateHandoff    func(id, verdict, whyNot string, device *openbot.Device) (ManagerRateResult, error)
 	ManagerSetPolicy      func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
@@ -120,6 +125,8 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
+	mux.Handle("DELETE /v1/manager/queue/{id}", sendGuard(fromPage(http.HandlerFunc(cfg.managerQueueRemove))))
+	mux.Handle("DELETE /v1/manager/queue", sendGuard(fromPage(http.HandlerFunc(cfg.managerQueueClear))))
 	mux.Handle("POST /v1/manager/handoffs/stop", sendGuard(fromPage(http.HandlerFunc(cfg.managerStopHandoff))))
 	mux.Handle("POST /v1/manager/handoffs/rate", rateGuard(fromPage(http.HandlerFunc(cfg.managerRateHandoff))))
 	mux.Handle("POST /v1/manager/handoffs/policy", sendGuard(fromPage(http.HandlerFunc(cfg.managerSetPolicy))))
@@ -136,6 +143,12 @@ func Handler(cfg Config) http.Handler {
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
+		})
+	}
+	for _, route := range []string{"/v1/manager/queue", "/v1/manager/queue/{id}"} {
+		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Allow", http.MethodDelete)
+			writeError(w, http.StatusMethodNotAllowed, "DELETE only")
 		})
 	}
 	if cfg.Page != nil {
@@ -460,6 +473,49 @@ func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusAccepted
 	}
 	writeJSON(w, code, res)
+}
+
+func (cfg Config) managerQueueRemove(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerQueueRemove == nil {
+		writeError(w, http.StatusNotImplemented, "manager queue is not configured")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeError(w, http.StatusBadRequest, "queue item id is required")
+		return
+	}
+	res, err := cfg.ManagerQueueRemove(id, pairedDevice(r))
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager queue remove %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "could not cancel queued message")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) managerQueueClear(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerQueueClear == nil {
+		writeError(w, http.StatusNotImplemented, "manager queue is not configured")
+		return
+	}
+	res, err := cfg.ManagerQueueClear(pairedDevice(r))
+	if err != nil {
+		var ref Refused
+		if errorAsRefused(err, &ref) {
+			writeError(w, ref.Code, ref.Err.Error())
+			return
+		}
+		log.Printf("dev serve: manager queue clear: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not clear message queue")
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (cfg Config) managerStopHandoff(w http.ResponseWriter, r *http.Request) {

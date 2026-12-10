@@ -1362,14 +1362,20 @@ func TestPageManagerSendSafety(t *testing.T) {
 
 	dev := &openbot.Device{ID: "pair-phone", Label: "Phone"}
 
-	// Unsent draft must return 409 without calling promptFn.
-	_, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello", nil, dev)
-	var ref serve.Refused
-	if !errors.As(err, &ref) || ref.Code != http.StatusConflict {
-		t.Fatalf("unsent draft err = %v, want 409 Refused", err)
+	// Unsent draft must queue with wait_reason=terminal_draft without calling promptFn or overwriting the draft.
+	draftRes, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-draft", "hello", nil, dev)
+	if err != nil {
+		t.Fatalf("unsent draft err = %v, want queued", err)
+	}
+	if draftRes.State != inbox.UserSendQueued || draftRes.QueueID == "" || draftRes.QueuePosition != 1 || draftRes.WaitReason != "terminal_draft" {
+		t.Fatalf("unsent draft res = %+v, want queued terminal_draft pos 1", draftRes)
 	}
 	if calls != 0 {
 		t.Fatalf("promptFn called %d times on unsent draft", calls)
+	}
+	// Cancel queued draft item so fast path can run next.
+	if _, err := pageManagerQueueRemoveWith(c, nil, draftRes.QueueID); err != nil {
+		t.Fatalf("remove queued draft item: %v", err)
 	}
 
 	// Blank input box dispatches and records idempotent result with authenticated device provenance.
@@ -1391,7 +1397,7 @@ func TestPageManagerSendSafety(t *testing.T) {
 		t.Fatalf("idempotent send = %+v, calls=%d", res2, calls)
 	}
 
-	// While the manager is cleared a delivered message's retry keeps its result; a new one is refused and can go later.
+	// While the manager is cleared a delivered message's retry keeps its result; a new one queues with wait_reason=clearing and can drain later.
 	lock, err := bossclear.Lock(sidebar.Manager)
 	if err != nil {
 		t.Fatal(err)
@@ -1402,12 +1408,15 @@ func TestPageManagerSendSafety(t *testing.T) {
 	if res3, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-1", "check status", nil, dev); err != nil || res3 != res {
 		t.Errorf("retry while cleared = %+v, %v", res3, err)
 	}
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", nil, dev); !errors.As(err, &ref) || ref.Code != http.StatusLocked || calls != 1 {
-		t.Errorf("new message while cleared = %v, calls=%d, want 423", err, calls)
+	clearQueued, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", nil, dev)
+	if err != nil || clearQueued.State != inbox.UserSendQueued || clearQueued.WaitReason != "clearing" || calls != 1 {
+		t.Errorf("new message while cleared = %+v, %v, calls=%d, want queued clearing", clearQueued, err, calls)
 	}
 	_ = lock.Close()
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "msg-3", "hello", nil, dev); err != nil || calls != 2 {
-		t.Errorf("sent again after the clear = %v, calls=%d", err, calls)
+	// After clear ends, drainer delivers the queued item.
+	drainer := &managerDrainer{c: c, clk: clk, resolveFn: resolve, promptFn: prompt, pickupGrace: time.Second}
+	if drained, derr := drainer.DrainOnce(context.Background(), nil); derr != nil || !drained || calls != 2 {
+		t.Errorf("drain after clear = drained=%v err=%v calls=%d, want true nil 2", drained, derr, calls)
 	}
 
 	// Stop safety (m1910): ordinary sentences with "stop"/"anuluj"/"cofnij" are sent as normal chat messages and NEVER stop an active handoff;
@@ -1461,13 +1470,13 @@ func TestPageManagerSendSafety(t *testing.T) {
 		t.Fatalf("explicit /stop %s did not mark false_start: %+v", h.ID, hs)
 	}
 
-	// Offline manager returns 404.
+	// Offline manager queues with wait_reason=offline without calling promptFn.
 	offline := func(*tmux.Client, string) (control.Agent, error) {
 		return control.Agent{}, errors.New("not running")
 	}
-	_, err = pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello", nil, dev)
-	if !errors.As(err, &ref) || ref.Code != http.StatusNotFound {
-		t.Fatalf("offline err = %v, want 404 Refused", err)
+	offRes, err := pageManagerSendWith(c, clk, offline, prompt, "msg-2", "hello", nil, dev)
+	if err != nil || offRes.State != inbox.UserSendQueued || offRes.WaitReason != "offline" || offRes.QueueID == "" {
+		t.Fatalf("offline send = %+v, %v; want queued offline", offRes, err)
 	}
 }
 
@@ -1654,14 +1663,22 @@ func TestPageManagerSendImagesCleanupAndConcurrency(t *testing.T) {
 		t.Fatalf("4 pics delivered text = %q", pasted[1])
 	}
 
-	// 5. Draft in terminal (409) leaves NO files on disk for that client_msg_id.
+	// 5. Draft in terminal queues with wait_reason=terminal_draft, saves the image on disk,
+	// and cancelling immediately deletes the saved file.
 	capture = rule + "❯ unsent draft\n" + rule
 	draftPaths, _ := inbox.WebPicturePaths("img-draft", []string{".png"})
-	if _, err := pageManagerSendWith(c, clk, resolve, prompt, "img-draft", "hi", []serve.ManagerImage{imgA}, dev); !errors.As(err, &ref) || ref.Code != http.StatusConflict {
-		t.Fatalf("draft with image err = %v, want 409", err)
+	draftImgRes, err := pageManagerSendWith(c, clk, resolve, prompt, "img-draft", "hi", []serve.ManagerImage{imgA}, dev)
+	if err != nil || draftImgRes.State != inbox.UserSendQueued || draftImgRes.WaitReason != "terminal_draft" || draftImgRes.QueueID == "" {
+		t.Fatalf("draft with image = %+v, %v; want queued terminal_draft", draftImgRes, err)
+	}
+	if _, err := os.Stat(draftPaths[0]); err != nil {
+		t.Fatalf("queued draft image missing on disk: %v", err)
+	}
+	if _, err := pageManagerQueueRemoveWith(c, nil, draftImgRes.QueueID); err != nil {
+		t.Fatalf("cancel queued draft image: %v", err)
 	}
 	if _, err := os.Stat(draftPaths[0]); !os.IsNotExist(err) {
-		t.Fatalf("draft refusal left image file on disk: %v", err)
+		t.Fatalf("cancelled draft image still on disk: %v", err)
 	}
 	capture = rule + "❯\u00a0\n" + rule
 

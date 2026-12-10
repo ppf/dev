@@ -112,6 +112,24 @@ type ManagerStopResult struct {
 	Message         string              `json:"message"`
 }
 
+// ManagerQueueItem is the public view of a FIFO-queued /manager message in ManagerState.
+// It never exposes local filesystem image paths.
+type ManagerQueueItem struct {
+	ID          string `json:"id"`
+	ClientMsgID string `json:"client_msg_id"`
+	TextPreview string `json:"text_preview"`
+	ImageCount  int    `json:"image_count"`
+	EnqueuedAt  int64  `json:"enqueued_at"`
+	Position    int    `json:"position"`
+}
+
+// ManagerQueueDeleteResult is returned by DELETE /v1/manager/queue/{id} and DELETE /v1/manager/queue.
+type ManagerQueueDeleteResult struct {
+	OK      bool   `json:"ok"`
+	ID      string `json:"id,omitempty"`
+	Removed int    `json:"removed"`
+}
+
 // ManagerState summarizes the live manager session and open user decisions.
 type ManagerState struct {
 	Running       bool   `json:"running"`
@@ -138,6 +156,10 @@ type ManagerState struct {
 	HandoffsHasMore bool `json:"handoffs_has_more,omitempty"`
 	// HandOnPolicy is the selective card-skipping policy and false-start counter summary.
 	HandOnPolicy *ManagerHandOnPolicy `json:"hand_on_policy,omitempty"`
+	// Queue lists FIFO-queued /manager messages waiting for delivery (never contains local file paths).
+	Queue []ManagerQueueItem `json:"queue,omitempty"`
+	// QueueWaitReason explains why queued messages are waiting: working | terminal_draft | dialog | clearing | offline | "".
+	QueueWaitReason string `json:"queue_wait_reason,omitempty"`
 	// TestMode marks an isolated dev serve --test process.
 	TestMode bool `json:"test_mode,omitempty"`
 }
@@ -179,11 +201,14 @@ type ManagerFeed struct {
 
 // ManagerSendResult reports delivery status for POST /v1/manager/send.
 type ManagerSendResult struct {
-	ClientMsgID string `json:"client_msg_id"`
-	State       string `json:"state"` // queued | dispatched | uncertain | stopped | stop_unverified | policy_updated
-	CancelState string `json:"cancel_state,omitempty"`
-	Via         string `json:"via"`
-	Message     string `json:"message,omitempty"`
+	ClientMsgID   string `json:"client_msg_id"`
+	State         string `json:"state"` // queued | dispatched | uncertain | stopped | stop_unverified | policy_updated
+	CancelState   string `json:"cancel_state,omitempty"`
+	Via           string `json:"via"`
+	Message       string `json:"message,omitempty"`
+	QueueID       string `json:"queue_id,omitempty"`
+	QueuePosition int    `json:"queue_position,omitempty"`
+	WaitReason    string `json:"wait_reason,omitempty"`
 }
 
 const maxFeedReadBytes = 2 << 20
@@ -369,6 +394,20 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 			rv, ra, rw = x.Rating.Verdict, x.Rating.At, x.Rating.WhyNot
 		}
 		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// StreamVersionWithQueue folds queued manager messages and their wait reason into a StreamVersion
+// so SSE /v1/events pushes live updates on enqueue, wait-reason transitions, drain, and cancel.
+func StreamVersionWithQueue(base string, queue []ManagerQueueItem, waitReason string) string {
+	if len(queue) == 0 && waitReason == "" {
+		return base
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%s|qw:%s|", base, waitReason)
+	for _, q := range queue {
+		_, _ = fmt.Fprintf(h, "q:%s:%s:%d:%d:%d:%s|", q.ID, q.ClientMsgID, q.Position, q.ImageCount, q.EnqueuedAt, q.TextPreview)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

@@ -28,6 +28,65 @@ func CodexIdle(capture string) bool {
 	return false
 }
 
+// CodexInputEmpty reports Codex's empty input box without a user draft (undimmed typing) or paste/image chip.
+func CodexInputEmpty(capture string) bool {
+	if !CodexIdle(capture) {
+		return false
+	}
+	lines := strings.Split(capture, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		plain := strings.TrimSpace(ansi.Strip(lines[i]))
+		if !strings.HasPrefix(plain, "›") {
+			continue
+		}
+		_, after, _ := strings.Cut(lines[i], "›")
+		if strings.TrimSpace(undimmed(after)) != "" {
+			return false
+		}
+		text := strings.TrimSpace(ansi.Strip(after))
+		return !strings.HasPrefix(text, "[Pasted text") && !strings.HasPrefix(text, "[Image")
+	}
+	return false
+}
+
+// CodexWorking reports Codex actively working while its input box is still shown
+// (e.g. "• Working (12s • esc to interrupt)" above the input box or "esc to interrupt" in its footer).
+func CodexWorking(capture string) bool {
+	if !CodexBox(capture) {
+		return false
+	}
+	lines := codexLines(capture)
+	boxIdx, ok := codexInputBoxStart(lines)
+	if !ok {
+		return false
+	}
+	isCodexInterruptHint := func(l string) bool {
+		return strings.Contains(l, "• esc to interrupt") ||
+			strings.Contains(l, "· esc to interrupt") ||
+			strings.Contains(l, "(esc to interrupt)")
+	}
+	for _, l := range lines[boxIdx+1:] {
+		if strings.Contains(l, "esc to interrupt") {
+			return true
+		}
+	}
+	seen := 0
+	for i := boxIdx - 1; i >= 0 && seen < 5; i-- {
+		l := lines[i]
+		if l == "" || strings.Trim(l, "─") == "" {
+			continue
+		}
+		if strings.HasPrefix(l, "› ") || strings.HasPrefix(l, "■ ") {
+			break
+		}
+		if isCodexInterruptHint(l) {
+			return true
+		}
+		seen++
+	}
+	return false
+}
+
 // CodexBox reports Codex's input box at the bottom of its captured screen (capture-pane -e), empty, with a draft of any
 // height or while it works: no menu in its place. A menu marks its picked row with the box's own "›" ("› 1. Update now"),
 // but in one style with the row's number, where the box ends its bold after the "›". Below the box only its draft and

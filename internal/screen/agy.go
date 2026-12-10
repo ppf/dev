@@ -55,6 +55,15 @@ func AgyIdle(capture string) bool {
 	return ok
 }
 
+// AgyWorking reports agy's input box while agy is actively processing a turn ("esc to cancel" in its footer).
+func AgyWorking(capture string) bool {
+	plain := plainScreen(capture)
+	if _, bottom, ok := AgyBoxAt(plain); ok {
+		return slices.ContainsFunc(plain[bottom+1:], func(l string) bool { return strings.HasPrefix(l, "esc to cancel") })
+	}
+	return len(plain) > 1 && isRule(plain[len(plain)-2]) && strings.HasPrefix(plain[len(plain)-1], "esc to cancel")
+}
+
 // AgyModel reads the active model (and effort, when shown) from agy's bottom footer line
 // (e.g. "? for shortcuts ... auto · Gemini 3.8 Flash · low" -> "Gemini 3.8 Flash · low"); "" when absent.
 func AgyModel(capture string) string {

@@ -4,10 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +16,6 @@ import (
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/serve"
-	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -199,10 +196,10 @@ func refused(err error) error {
 var managerSendMu sync.Mutex
 
 // pageManagerSend dispatches an authenticated prompt (with optional validated images) from /manager directly to the
-// running manager pane (never batched into [dev boss inbox]), idempotently keyed by clientMsgID and rejecting if tmux
-// has an unsent typed draft. Upload reading and image validation happen before acquiring managerSendMu.
-// Explicit "/stop" or "/stop <id>" commands (when no images are attached) execute StopHandoff directly (m1910: plain
-// "stop"/"anuluj"/"cofnij" in ordinary sentences never trigger a stop).
+// running manager pane when the queue is empty and the panel is ready, or enqueues it FIFO on disk otherwise
+// (working, terminal_draft, dialog, clearing, offline) without ever overwriting a terminal draft.
+// Upload reading and image validation happen before acquiring managerSendMu.
+// Explicit "/stop", "/stop <id>", and "wracamy do kart" (when no images are attached) bypass the queue immediately.
 func pageManagerSend(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
 	return pageManagerSendWith(tmux.New(), control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
 }
@@ -216,12 +213,25 @@ func pageManagerSendWith(
 	images []serve.ManagerImage,
 	device *openbot.Device,
 ) (serve.ManagerSendResult, error) {
+	return pageManagerSendWithDrainer(nil, c, clk, resolveFn, promptFn, clientMsgID, text, images, device)
+}
+
+func pageManagerSendWithDrainer(
+	d *managerDrainer,
+	c *tmux.Client,
+	clk control.Clock,
+	resolveFn func(*tmux.Client, string) (control.Agent, error),
+	promptFn func(*tmux.Client, control.Clock, string, string) (bool, error),
+	clientMsgID, text string,
+	images []serve.ManagerImage,
+	device *openbot.Device,
+) (serve.ManagerSendResult, error) {
 	managerSendMu.Lock()
 	defer managerSendMu.Unlock()
 
 	if len(images) == 0 {
 		if stopID, isStop := inbox.ParseStopCommand(text); isStop {
-			socket, err := inbox.Socket(c)
+			socket, err := managerSocket(c)
 			if err != nil {
 				return serve.ManagerSendResult{}, err
 			}
@@ -245,7 +255,7 @@ func pageManagerSendWith(
 			}, nil
 		}
 		if strings.EqualFold(strings.TrimSpace(text), "wracamy do kart") {
-			socket, err := inbox.Socket(c)
+			socket, err := managerSocket(c)
 			if err != nil {
 				return serve.ManagerSendResult{}, err
 			}
@@ -260,42 +270,19 @@ func pageManagerSendWith(
 		}
 	}
 
-	a, err := resolveFn(c, sidebar.Manager)
-	if err != nil {
-		return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusNotFound, Err: errors.New("manager session is not running")}
-	}
-	socket, err := inbox.Socket(c)
+	socket, err := managerSocket(c)
 	if err != nil {
 		return serve.ManagerSendResult{}, err
 	}
-	paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
-	convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
-	convID := strings.TrimSpace(convRaw)
-	transcriptPath := strings.TrimSpace(transcriptRaw)
-
-	// Device provenance: POST /v1/manager/send is guarded by ScopeManager, so a paired device with a non-empty PairID
-	// gets ManagerScope=true; legacy sessions without PairID stay refused for no-card hand-on.
-	// BeforeOffset records the transcript byte offset right before delivery so the gate binds this web send to the
-	// resulting transcript row independently of text (even when Claude rewrites a pasted picture path into an image block).
-	var pageDev inbox.PageDevice
-	if device != nil && strings.TrimSpace(device.ID) != "" {
-		pageDev = inbox.PageDevice{ID: device.ID, Label: device.Label, ManagerScope: true}
-	}
-	if transcriptPath != "" {
-		if info, serr := os.Stat(transcriptPath); serr == nil {
-			off := info.Size()
-			pageDev.BeforeOffset = &off
-		} else if errors.Is(serr, fs.ErrNotExist) {
-			zero := int64(0)
-			pageDev.BeforeOffset = &zero
-		}
+	q, err := inbox.OpenManagerQueue(socket)
+	if err != nil {
+		return serve.ManagerSendResult{}, err
 	}
 
-	deliveredText := text
-	var imageHashes []string
+	var exts, imageHashes []string
 	var pics []inbox.Picture
 	if len(images) > 0 {
-		exts := make([]string, len(images))
+		exts = make([]string, len(images))
 		imageHashes = make([]string, len(images))
 		pics = make([]inbox.Picture, len(images))
 		for i, img := range images {
@@ -303,95 +290,155 @@ func pageManagerSendWith(
 			imageHashes[i] = img.SHA256
 			pics[i] = inbox.NewPicture(img.Ext, img.Data)
 		}
-		targetPaths, perr := inbox.WebPicturePaths(clientMsgID, exts)
-		if perr != nil {
-			return serve.ManagerSendResult{}, perr
-		}
-		joinedPaths := strings.Join(targetPaths, "\n")
-		if strings.TrimSpace(text) == "" {
-			deliveredText = joinedPaths
-		} else {
-			deliveredText = text + "\n\n" + joinedPaths
-		}
-	} else if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
-		// On agy, terminal and web inputs share the exact same USER_INPUT transcript shape. Embed a per-delivery
-		// cryptographic correlation nonce so only this specific delivered turn can claim SourcePage.
-		nonce, nerr := inbox.NewPageNonce()
-		if nerr != nil {
-			return serve.ManagerSendResult{}, nerr
-		}
-		pageDev.PageNonce = nonce
-		deliveredText = inbox.AppendAgyPageMarker(text, nonce)
 	}
 
-	rec, created, err := inbox.BeginUserSendFull(socket, clientMsgID, convID, text, deliveredText, imageHashes, todo.ViaPage, pageDev, clk.Now())
+	chk, err := q.CheckSend(clientMsgID, text, imageHashes)
 	if err != nil {
 		if errors.Is(err, inbox.ErrUserSendConflict) {
 			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 		}
 		return serve.ManagerSendResult{}, err
 	}
-	if !created {
-		return serve.ManagerSendResult{ClientMsgID: rec.ClientMsgID, State: rec.State, Via: rec.Via}, nil
+	if chk.ExistingSend != nil {
+		return serve.ManagerSendResult{
+			ClientMsgID: chk.ExistingSend.ClientMsgID,
+			State:       chk.ExistingSend.State,
+			Via:         chk.ExistingSend.Via,
+		}, nil
 	}
-	if err := clearRuns("Not sent: the manager is being cleared. Write to it when that ended.", ""); err != nil {
-		_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
-		return serve.ManagerSendResult{}, err
-	}
-
-	capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
-	if err != nil {
-		_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
-		return serve.ManagerSendResult{}, err
-	}
-	empty := false
-	switch a.Label {
-	case "Codex":
-		empty = screen.CodexIdle(capture)
-	case "Agy":
-		empty = screen.AgyInputEmpty(capture)
-	default:
-		empty = inbox.InputEmpty(capture)
-	}
-	if !empty {
-		_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
-		return serve.ManagerSendResult{}, serve.Refused{
-			Code: http.StatusConflict,
-			Err:  errors.New("manager terminal has an unsent draft: clear or submit it there first"),
+	if chk.ExistingQueue != nil {
+		var r screen.PanelReadiness
+		if d != nil {
+			r, _, _, _ = d.effectiveReadinessLocked()
+		} else {
+			r, _, _, _ = classifyManagerPanel(c, resolveFn)
 		}
+		return serve.ManagerSendResult{
+			ClientMsgID:   chk.ExistingQueue.ClientMsgID,
+			State:         inbox.UserSendQueued,
+			Via:           todo.ViaPage,
+			QueueID:       chk.ExistingQueue.ID,
+			QueuePosition: chk.QueuePosition,
+			WaitReason:    r.WaitReason(),
+		}, nil
 	}
 
+	var (
+		r  screen.PanelReadiness
+		a  control.Agent
+		st control.Status
+	)
+	if d != nil {
+		r, a, st, err = d.effectiveReadinessLocked()
+	} else {
+		r, a, st, err = classifyManagerPanel(c, resolveFn)
+	}
+	if err != nil {
+		return serve.ManagerSendResult{}, err
+	}
+
+	// Device provenance: POST /v1/manager/send is guarded by ScopeManager, so a paired device with a non-empty PairID
+	// gets ManagerScope=true; legacy sessions without PairID stay refused for no-card hand-on.
+	var pageDev inbox.PageDevice
+	if device != nil && strings.TrimSpace(device.ID) != "" {
+		pageDev = inbox.PageDevice{ID: device.ID, Label: device.Label, ManagerScope: true}
+	}
+
+	// Fast path: queue is empty AND panel is ready -> deliver immediately with zero added latency.
+	if chk.QueueLen == 0 && r == screen.PanelReady {
+		var targetPaths []string
+		if len(images) > 0 {
+			targetPaths, err = inbox.WebPicturePaths(clientMsgID, exts)
+			if err != nil {
+				return serve.ManagerSendResult{}, err
+			}
+		}
+		out, derr := deliverManagerMessage(c, clk, promptFn, socket, a, st, clientMsgID, text, targetPaths, imageHashes, pageDev, pics)
+		if derr != nil {
+			if errors.Is(derr, inbox.ErrUserSendConflict) {
+				return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: derr}
+			}
+			if out.notSent {
+				return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: derr}
+			}
+			if out.state == inbox.UserSendUncertain {
+				if d != nil {
+					d.barrier = out.barrier
+				}
+				return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
+			}
+			return serve.ManagerSendResult{}, derr
+		}
+		if out.alreadyRecorded {
+			return serve.ManagerSendResult{ClientMsgID: out.existing.ClientMsgID, State: out.existing.State, Via: out.existing.Via}, nil
+		}
+		if d != nil {
+			d.barrier = out.barrier
+		}
+		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: out.state, Via: todo.ViaPage}, nil
+	}
+
+	// Queue path: save validated images (0700/0600, O_CREAT|O_EXCL, pinned dirFD), enqueue FIFO, wake drainer.
+	if chk.QueueLen >= inbox.MaxManagerQueue {
+		return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusTooManyRequests, Err: inbox.ErrManagerQueueFull}
+	}
 	var savedPics *inbox.SavedWebPictures
+	var qImages []inbox.ManagerQueueImage
 	if len(pics) > 0 {
 		savedPics, err = inbox.SaveWebPictures(clientMsgID, pics, clk.Now())
 		if err != nil {
-			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
 			return serve.ManagerSendResult{}, err
 		}
-		defer savedPics.Keep()
-	}
-
-	queued, err := promptFn(c, clk, a.Pane, deliveredText)
-	if err != nil {
-		if control.NotSent(err) {
-			if savedPics != nil {
-				savedPics.Remove()
+		qImages = make([]inbox.ManagerQueueImage, len(images))
+		for i, img := range images {
+			qImages[i] = inbox.ManagerQueueImage{
+				Path:   savedPics.Paths[i],
+				Ext:    img.Ext,
+				SHA256: img.SHA256,
+				Bytes:  len(img.Data),
 			}
-			_ = inbox.FinishUserSend(socket, clientMsgID, "", true)
-			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
 		}
-		// Uncertain delivery (paste succeeded, Enter/ack failed): keep savedPics on disk because Claude may have them.
-		_ = inbox.FinishUserSend(socket, clientMsgID, inbox.UserSendUncertain, false)
-		return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
 	}
-	state := inbox.UserSendDispatched
-	if queued {
-		state = inbox.UserSendQueued
+	enq, err := q.Enqueue(clientMsgID, text, qImages, pageDev, clk.Now())
+	if err != nil {
+		if savedPics != nil {
+			savedPics.Remove()
+		}
+		switch {
+		case errors.Is(err, inbox.ErrManagerQueueFull):
+			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusTooManyRequests, Err: err}
+		case errors.Is(err, inbox.ErrUserSendConflict):
+			return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: err}
+		default:
+			return serve.ManagerSendResult{}, err
+		}
 	}
-	if ferr := inbox.FinishUserSend(socket, clientMsgID, state, false); ferr != nil {
-		log.Printf("dev serve: record manager send state %s: %v", clientMsgID, ferr)
+	if enq.ExistingSend != nil {
+		if savedPics != nil {
+			savedPics.Remove()
+		}
+		return serve.ManagerSendResult{
+			ClientMsgID: enq.ExistingSend.ClientMsgID,
+			State:       enq.ExistingSend.State,
+			Via:         enq.ExistingSend.Via,
+		}, nil
 	}
-	return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: state, Via: todo.ViaPage}, nil
+	if !enq.Created {
+		if savedPics != nil {
+			savedPics.Remove()
+		}
+	} else if savedPics != nil {
+		savedPics.Keep()
+	}
+	d.Wake()
+	return serve.ManagerSendResult{
+		ClientMsgID:   enq.Item.ClientMsgID,
+		State:         inbox.UserSendQueued,
+		Via:           todo.ViaPage,
+		QueueID:       enq.Item.ID,
+		QueuePosition: enq.Position,
+		WaitReason:    r.WaitReason(),
+	}, nil
 }
 
 // pageManagerStopHandoff handles POST /v1/manager/handoffs/stop (UI "Zatrzymaj" button).

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/bossclear"
-	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
@@ -476,7 +475,8 @@ func removeDirContentsFD(dirFD int) {
 func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 	listsFn := boardLists(c, &unrepeated{w: stderr, now: time.Now}, time.Now)
 	dialogsFn := managerDialogs(c)
-	stateWithLimitFn := managerStateWithLimitFn(c, listsFn, dialogsFn)
+	drainer := newManagerDrainer(c)
+	stateWithLimitFn := managerStateWithLimitAndDrainerFn(c, listsFn, dialogsFn, drainer)
 	return serve.Config{
 		Version:     selfreload.Version(),
 		TestMode:    true,
@@ -510,9 +510,10 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerStateWithLimit: stateWithLimitFn,
 		ManagerFeed:           managerFeedFn(c),
 		ManagerDialogs:        dialogsFn,
-		ManagerSend: func(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
-			return pageManagerSendWith(c, control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
-		},
+		ManagerSend:           drainer.Send,
+		ManagerQueueRemove:    drainer.Remove,
+		ManagerQueueClear:     drainer.Clear,
+		ManagerDrainer:        drainer.Run,
 		ManagerStopHandoff: func(id string, device *openbot.Device) (serve.ManagerStopResult, error) {
 			return pageManagerStopHandoffWith(c, time.Now, id, device)
 		},
