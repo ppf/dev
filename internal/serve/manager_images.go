@@ -9,15 +9,20 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
+	"io/fs"
+	"log"
 	"mime"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/inbox"
+	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/vp8"
 	"golang.org/x/image/vp8l"
 	"golang.org/x/image/webp"
@@ -37,6 +42,9 @@ const (
 	maxManagerImageDim         = 32768
 	maxManagerImagePixels      = 64_000_000
 	maxManagerWebPDecodePixels = 32_000_000
+	managerThumbMaxSide        = 280
+	managerThumbJPEGQuality    = 82
+	managerThumbMaxPixels      = 16 << 20 // larger originals are served as-is, not decoded per request
 
 	managerSendReadTimeout  = 90 * time.Second
 	managerSendWriteTimeout = 120 * time.Second
@@ -49,55 +57,70 @@ type ManagerImage struct {
 	Data   []byte
 }
 
-// ValidateManagerImage verifies raw image bytes strictly by content (magic bytes + config decode),
-// never by filename or client Content-Type. Accepts PNG, JPEG, GIF, and WebP only.
-func ValidateManagerImage(data []byte) (ManagerImage, error) {
+type managerImageMeta struct {
+	Ext          string
+	ContentType  string
+	Width        int
+	Height       int
+	AnimatedWebP bool
+}
+
+// inspectManagerImage verifies raw image bytes strictly by magic bytes, config decode, and pixel-budget guards.
+func inspectManagerImage(data []byte) (managerImageMeta, error) {
 	if len(data) == 0 {
-		return ManagerImage{}, errors.New("image file is empty")
+		return managerImageMeta{}, errors.New("image file is empty")
 	}
 	if len(data) > MaxManagerImageBytes {
-		return ManagerImage{}, errors.New("image exceeds 5 MB limit")
+		return managerImageMeta{}, errors.New("image exceeds 5 MB limit")
 	}
 	if isHEIF(data) {
-		return ManagerImage{}, errors.New("HEIC/HEIF images are not supported by Claude; convert to JPEG or PNG")
+		return managerImageMeta{}, errors.New("HEIC/HEIF images are not supported by Claude; convert to JPEG or PNG")
 	}
-	var ext string
-	var w, h int
+	var meta managerImageMeta
 	switch {
 	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil || format != "png" {
-			return ManagerImage{}, errors.New("corrupt or invalid PNG image")
+			return managerImageMeta{}, errors.New("corrupt or invalid PNG image")
 		}
-		ext, w, h = ".png", cfg.Width, cfg.Height
+		meta = managerImageMeta{Ext: ".png", ContentType: "image/png", Width: cfg.Width, Height: cfg.Height}
 	case bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}):
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil || format != "jpeg" {
-			return ManagerImage{}, errors.New("corrupt or invalid JPEG image")
+			return managerImageMeta{}, errors.New("corrupt or invalid JPEG image")
 		}
-		ext, w, h = ".jpg", cfg.Width, cfg.Height
+		meta = managerImageMeta{Ext: ".jpg", ContentType: "image/jpeg", Width: cfg.Width, Height: cfg.Height}
 	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
 		cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 		if err != nil || format != "gif" {
-			return ManagerImage{}, errors.New("corrupt or invalid GIF image")
+			return managerImageMeta{}, errors.New("corrupt or invalid GIF image")
 		}
-		ext, w, h = ".gif", cfg.Width, cfg.Height
+		meta = managerImageMeta{Ext: ".gif", ContentType: "image/gif", Width: cfg.Width, Height: cfg.Height}
 	case len(data) >= 12 && bytes.Equal(data[0:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
-		var ok bool
-		w, h, ok = decodeWebPConfig(data)
+		w, h, animated, ok := decodeWebPInfo(data)
 		if !ok {
-			return ManagerImage{}, errors.New("corrupt or invalid WebP image")
+			return managerImageMeta{}, errors.New("corrupt or invalid WebP image")
 		}
-		ext = ".webp"
+		meta = managerImageMeta{Ext: ".webp", ContentType: "image/webp", Width: w, Height: h, AnimatedWebP: animated}
 	default:
-		return ManagerImage{}, errors.New("unsupported image format; use PNG, JPEG, GIF, or WebP")
+		return managerImageMeta{}, errors.New("unsupported image format; use PNG, JPEG, GIF, or WebP")
 	}
-	if !validImageDims(w, h) {
-		return ManagerImage{}, errors.New("invalid image dimensions")
+	if !validImageDims(meta.Width, meta.Height) {
+		return managerImageMeta{}, errors.New("invalid image dimensions")
+	}
+	return meta, nil
+}
+
+// ValidateManagerImage verifies raw image bytes strictly by content (magic bytes + config decode),
+// never by filename or client Content-Type. Accepts PNG, JPEG, GIF, and WebP only.
+func ValidateManagerImage(data []byte) (ManagerImage, error) {
+	meta, err := inspectManagerImage(data)
+	if err != nil {
+		return ManagerImage{}, err
 	}
 	sum := sha256.Sum256(data)
 	return ManagerImage{
-		Ext:    ext,
+		Ext:    meta.Ext,
 		SHA256: hex.EncodeToString(sum[:]),
 		Data:   data,
 	}, nil
@@ -192,98 +215,209 @@ func validateANMFChunk(payload []byte) bool {
 	return hasBitstream
 }
 
-// decodeWebPConfig strictly validates a RIFF/WEBP container and verifies that actual image or
-// animation bitstream data (VP8, VP8L, or VP8X+image/ANIM+ANMF) is present with valid geometry.
-func decodeWebPConfig(data []byte) (int, int, bool) {
+func decodeWebPInfo(data []byte) (int, int, bool, bool) {
 	if len(data) < 20 || !bytes.Equal(data[0:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	riffSize := int64(binary.LittleEndian.Uint32(data[4:8]))
 	end := 8 + riffSize
 	if riffSize < 12 || end > int64(len(data)) {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	fourCC := string(data[12:16])
 	chunkSize := int64(binary.LittleEndian.Uint32(data[16:20]))
 	if chunkSize < 0 || 20+chunkSize > end {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
 	payload := data[20 : 20+chunkSize]
 	switch fourCC {
 	case "VP8 ":
-		return validateVP8Chunk(payload)
+		w, h, ok := validateVP8Chunk(payload)
+		return w, h, false, ok
 	case "VP8L":
-		return validateVP8LChunk(payload)
+		w, h, ok := validateVP8LChunk(payload)
+		return w, h, false, ok
 	case "VP8X":
 		// Extended: chunk size must be 10; reserved bits 0, 6, 7 must be zero; canvas dims > 0;
 		// and subsequent chunks must contain actual VP8/VP8L image data or ANIM+ANMF frames.
 		if len(payload) != 10 || payload[0]&0xc1 != 0 {
-			return 0, 0, false
+			return 0, 0, false, false
 		}
 		canvasW := int(uint32(payload[4])|uint32(payload[5])<<8|uint32(payload[6])<<16) + 1
 		canvasH := int(uint32(payload[7])|uint32(payload[8])<<8|uint32(payload[9])<<16) + 1
 		if !validWebPDims(canvasW, canvasH) {
-			return 0, 0, false
+			return 0, 0, false, false
 		}
 		isAnim := payload[0]&0x02 != 0
 		hasImage, hasAnim, hasFrame := false, false, false
 		for off := int64(30); off < end; {
 			if off+8 > end {
-				return 0, 0, false
+				return 0, 0, false, false
 			}
 			cc := string(data[off : off+4])
 			cSize := int64(binary.LittleEndian.Uint32(data[off+4 : off+8]))
 			if cSize < 0 || off+8+cSize > end {
-				return 0, 0, false
+				return 0, 0, false, false
 			}
 			cData := data[off+8 : off+8+cSize]
 			switch cc {
 			case "VP8 ":
 				if isAnim {
-					return 0, 0, false
+					return 0, 0, false, false
 				}
 				if w, h, ok := validateVP8Chunk(cData); !ok || w > canvasW || h > canvasH {
-					return 0, 0, false
+					return 0, 0, false, false
 				}
 				hasImage = true
 			case "VP8L":
 				if isAnim {
-					return 0, 0, false
+					return 0, 0, false, false
 				}
 				if w, h, ok := validateVP8LChunk(cData); !ok || w > canvasW || h > canvasH {
-					return 0, 0, false
+					return 0, 0, false, false
 				}
 				hasImage = true
 			case "ANIM":
 				if len(cData) < 6 {
-					return 0, 0, false
+					return 0, 0, false, false
 				}
 				hasAnim = true
 			case "ANMF":
 				if !isAnim || !validateANMFChunk(cData) {
-					return 0, 0, false
+					return 0, 0, false, false
 				}
 				hasFrame = true
 			}
 			off += 8 + cSize + (cSize & 1)
 		}
 		if isAnim {
-			return canvasW, canvasH, hasAnim && hasFrame
+			return canvasW, canvasH, true, hasAnim && hasFrame
 		}
 		if !hasImage {
-			return 0, 0, false
+			return 0, 0, false, false
 		}
 		cfg, err := webp.DecodeConfig(bytes.NewReader(data))
 		if err != nil || !validWebPDims(cfg.Width, cfg.Height) {
-			return 0, 0, false
+			return 0, 0, false, false
 		}
 		if _, err := webp.Decode(bytes.NewReader(data)); err != nil {
-			return 0, 0, false
+			return 0, 0, false, false
 		}
-		return canvasW, canvasH, true
+		return canvasW, canvasH, false, true
 	default:
-		return 0, 0, false
+		return 0, 0, false, false
 	}
+}
+
+// managerImage serves GET /v1/manager/images/{id} (with optional ?thumb=1) under mgrGuard.
+// No X-Dev-Page header is required so native <img> tags work with the SameSite=Strict session cookie.
+func (cfg Config) managerImage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !inbox.ValidWebScreenshotID(id) {
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusBadRequest, "invalid image id")
+		return
+	}
+	data, _, err := inbox.ReadWebScreenshot(id)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			writeError(w, http.StatusNotFound, "image not found")
+		case errors.Is(err, inbox.ErrInvalidWebScreenshotID):
+			writeError(w, http.StatusBadRequest, "invalid image id")
+		case errors.Is(err, inbox.ErrUnsafeWebScreenshot):
+			log.Printf("dev serve: manager image %s refused: %v", id, err)
+			writeError(w, http.StatusNotFound, "image not found")
+		default:
+			log.Printf("dev serve: manager image %s: %v", id, err)
+			writeError(w, http.StatusInternalServerError, "could not read image")
+		}
+		return
+	}
+	meta, err := inspectManagerImage(data)
+	if err != nil {
+		log.Printf("dev serve: manager image %s invalid content: %v", id, err)
+		w.Header().Set("Cache-Control", "no-store")
+		writeError(w, http.StatusNotFound, "image not found")
+		return
+	}
+	out, contentType := data, meta.ContentType
+	if q := r.URL.Query().Get("thumb"); q == "1" || q == "true" {
+		out, contentType = makeManagerThumbnail(data, meta)
+	}
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
+	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(out)
+}
+
+func makeManagerThumbnail(data []byte, meta managerImageMeta) ([]byte, string) {
+	if meta.AnimatedWebP || (meta.Width <= managerThumbMaxSide && meta.Height <= managerThumbMaxSide) || meta.Width*meta.Height > managerThumbMaxPixels {
+		return data, meta.ContentType
+	}
+	var (
+		src image.Image
+		err error
+	)
+	switch meta.Ext {
+	case ".png":
+		src, err = png.Decode(bytes.NewReader(data))
+	case ".jpg":
+		src, err = jpeg.Decode(bytes.NewReader(data))
+	case ".gif":
+		src, err = gif.Decode(bytes.NewReader(data))
+	case ".webp":
+		src, err = webp.Decode(bytes.NewReader(data))
+	default:
+		return data, meta.ContentType
+	}
+	if err != nil || src == nil {
+		log.Printf("dev serve: manager thumbnail decode failed, serving original: %v", err)
+		return data, meta.ContentType
+	}
+	b := src.Bounds()
+	sw, sh := b.Dx(), b.Dy()
+	if sw <= 0 || sh <= 0 || (sw <= managerThumbMaxSide && sh <= managerThumbMaxSide) {
+		return data, meta.ContentType
+	}
+	var dw, dh int
+	if sw >= sh {
+		dw = managerThumbMaxSide
+		dh = max(1, (sh*managerThumbMaxSide+sw/2)/sw)
+	} else {
+		dh = managerThumbMaxSide
+		dw = max(1, (sw*managerThumbMaxSide+sh/2)/sh)
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, dw, dh))
+	xdraw.BiLinear.Scale(dst, dst.Bounds(), src, b, xdraw.Over, nil)
+
+	var buf bytes.Buffer
+	if meta.Ext != ".jpg" && nrgbaHasAlpha(dst) {
+		if err := png.Encode(&buf, dst); err != nil {
+			log.Printf("dev serve: manager thumbnail encode failed, serving original: %v", err)
+			return data, meta.ContentType
+		}
+		return buf.Bytes(), "image/png"
+	}
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: managerThumbJPEGQuality}); err != nil {
+		log.Printf("dev serve: manager thumbnail encode failed, serving original: %v", err)
+		return data, meta.ContentType
+	}
+	return buf.Bytes(), "image/jpeg"
+}
+
+func nrgbaHasAlpha(img *image.NRGBA) bool {
+	pix := img.Pix
+	for i := 3; i < len(pix); i += 4 {
+		if pix[i] != 0xff {
+			return true
+		}
+	}
+	return false
 }
 
 func hasUnsupportedControlChars(s string) bool {

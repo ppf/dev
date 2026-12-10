@@ -1774,5 +1774,170 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     qBar.hidden === true && qList.children.length === 0 && els['msg-input'].value === '' && els['send-status'].textContent === 'Delivery: queued');
   ctx.sendOK = null;
 
+  // 10. Image thumbnails in chat history & queue bar + shared lightbox (#821)
+  const findAll = (n, pred, out = []) => {
+    if (!n || typeof n !== 'object') return out;
+    if (pred(n)) out.push(n);
+    for (const c of (n.children || [])) findAll(c, pred, out);
+    return out;
+  };
+  const w1 = 'web-a4f8c102e9b34d7a1209f3e8c4567b12-1.png';
+  const w2 = 'web-a4f8c102e9b34d7a1209f3e8c4567b12-2.webp';
+  const w3 = 'web-a4f8c102e9b34d7a1209f3e8c4567b12-3.jpg';
+  const w4 = 'web-a4f8c102e9b34d7a1209f3e8c4567b12-4.gif';
+  run(`mergeFeedMessages(${JSON.stringify([
+    { id: 'img-1', role: 'user', text: 'One shot', images: [{ id: w1 }], timestamp: 1700001000 },
+    { id: 'img-3', role: 'user', text: 'Three shots', images: [{ id: w1 }, { id: w2 }, { id: w3 }], timestamp: 1700001001 },
+    { id: 'img-4', role: 'user', text: '', images: [{ id: w1 }, { id: w2 }, { id: w3 }, { id: w4 }], timestamp: 1700001002 },
+    { id: 'img-bad', role: 'user', text: 'Safe text', images: [{ id: '../evil.png' }], timestamp: 1700001003 },
+  ])}, true); renderFeed(false);`);
+
+  const row1 = els['feed'].children[0];
+  const grid1 = findAll(row1, n => n.className === 'msg-img-grid')[0];
+  const imgs1 = findAll(row1, n => n.tag === 'img');
+  check('1-image chat pill renders grid data-count=1 with ?thumb=1, lazy & async',
+    !!grid1 && grid1.attrs['data-count'] === '1' &&
+    imgs1.length === 1 &&
+    imgs1[0].attrs.src === `/v1/manager/images/${w1}?thumb=1` &&
+    imgs1[0].attrs.loading === 'lazy' &&
+    imgs1[0].attrs.decoding === 'async' &&
+    textOf(row1).includes('One shot'));
+
+  const row3 = els['feed'].children[1];
+  const grid3 = findAll(row3, n => n.className === 'msg-img-grid')[0];
+  const thumbs3 = findAll(row3, n => n.className === 'msg-thumb');
+  const imgs3 = findAll(row3, n => n.tag === 'img');
+  check('3-image chat pill renders 3 lazy thumbnails in grid data-count=3',
+    !!grid3 && grid3.attrs['data-count'] === '3' && thumbs3.length === 3 && imgs3.length === 3 &&
+    imgs3.every(im => im.attrs.loading === 'lazy' && im.attrs.decoding === 'async' && im.attrs.src.endsWith('?thumb=1')));
+
+  const row4 = els['feed'].children[2];
+  const grid4 = findAll(row4, n => n.className === 'msg-img-grid')[0];
+  check('4-image image-only chat pill renders grid data-count=4 without empty text div',
+    !!grid4 && grid4.attrs['data-count'] === '4' &&
+    findAll(row4, n => n.className === 'msg-thumb').length === 4 &&
+    findAll(row4, n => n.className === 'msg-user-text').length === 0);
+
+  const rowBad = els['feed'].children[3];
+  check('invalid image ID is rejected client-side and renders no <img>',
+    findAll(rowBad, n => n.tag === 'img').length === 0 && textOf(rowBad).includes('Safe text'));
+
+  // Lightbox: open on thumbnail click (loads full-size without ?thumb=1), navigate ←/→ & Arrow keys, counter, close via × / backdrop / Esc
+  const lb = ctx.document.getElementById('lightbox');
+  const lbImg = ctx.document.getElementById('lb-img');
+  const lbCounter = ctx.document.getElementById('lb-counter');
+  const lbPrev = ctx.document.getElementById('lb-prev');
+  const lbNext = ctx.document.getElementById('lb-next');
+  const lbClose = ctx.document.getElementById('lb-close');
+  const lbStage = ctx.document.getElementById('lb-stage');
+
+  thumbs3[0].on.click();
+  check('clicking 1st of 3 thumbnails opens lightbox with full-size image, 1 / 3 counter, scroll lock, and close focus',
+    lb.hidden === false &&
+    lb.classList.contains('is-open') &&
+    els['scroll-lane'].classList.contains('is-locked') &&
+    ctx.document.activeElement === lbClose &&
+    lbImg.attrs.src === `/v1/manager/images/${w1}` &&
+    !lbImg.attrs.src.includes('thumb=1') &&
+    lbCounter.hidden === false &&
+    lbCounter.textContent === '1 / 3' &&
+    lbPrev.disabled === true &&
+    lbNext.disabled === false);
+
+  lbNext.on.click({ stopPropagation() {} });
+  check('lightbox next button advances to 2 / 3 with 2nd full-size image',
+    lbCounter.textContent === '2 / 3' &&
+    lbImg.attrs.src === `/v1/manager/images/${w2}` &&
+    lbPrev.disabled === false &&
+    lbNext.disabled === false);
+
+  ctx.document.on.keydown({ key: 'ArrowRight', preventDefault() {} });
+  check('ArrowRight key advances to 3 / 3 and disables next at end',
+    lbCounter.textContent === '3 / 3' &&
+    lbImg.attrs.src === `/v1/manager/images/${w3}` &&
+    lbNext.disabled === true);
+
+  ctx.document.on.keydown({ key: 'ArrowLeft', preventDefault() {} });
+  check('ArrowLeft key steps back to 2 / 3',
+    lbCounter.textContent === '2 / 3' && lbImg.attrs.src === `/v1/manager/images/${w2}`);
+
+  ctx.document.on.keydown({ key: 'Escape', preventDefault() {} });
+  check('Escape closes lightbox, clears src, unlocks scroll, and restores focus to trigger',
+    lb.hidden === true &&
+    !lb.classList.contains('is-open') &&
+    !els['scroll-lane'].classList.contains('is-locked') &&
+    lbImg.src === '' &&
+    ctx.document.activeElement === thumbs3[0]);
+
+  // Single-image lightbox hides counter & arrows; closes via backdrop click and × button
+  const thumb1 = findAll(row1, n => n.className === 'msg-thumb')[0];
+  thumb1.on.click();
+  check('single-image lightbox hides counter and nav buttons',
+    lb.hidden === false && lbCounter.hidden === true && lbPrev.hidden === true && lbNext.hidden === true);
+  lb.on.click({ target: lbStage });
+  check('backdrop click on lb-stage closes lightbox', lb.hidden === true);
+
+  thumb1.on.click();
+  lbClose.on.click();
+  check('× close button closes lightbox', lb.hidden === true);
+
+  // onerror replaces broken chat thumbnail with muted "Obraz wygasł" tile and removes it from lightbox list
+  imgs3[1].on.error();
+  const expiredTiles = findAll(grid3, n => n.className === 'msg-img-expired');
+  const remainingThumbs3 = findAll(grid3, n => n.className === 'msg-thumb');
+  check('onerror on chat thumbnail replaces it with Obraz wygasł tile (no broken img)',
+    expiredTiles.length === 1 &&
+    textOf(expiredTiles[0]).includes('Obraz wygasł') &&
+    remainingThumbs3.length === 2);
+  remainingThumbs3[0].on.click();
+  check('lightbox skips expired image in same message (counter 1 / 2)',
+    lb.hidden === false && lbCounter.textContent === '1 / 2' && lbImg.attrs.src === `/v1/manager/images/${w1}`);
+  lbNext.on.click({ stopPropagation() {} });
+  check('lightbox next jumps directly to 3rd valid image (2 / 2)',
+    lbCounter.textContent === '2 / 2' && lbImg.attrs.src === `/v1/manager/images/${w3}`);
+  lbClose.on.click();
+
+  // Queue bar (#818 + #821): inline 36x36 clickable thumbnails replace [N obr.] badge, open lightbox, and handle onerror
+  ctx.queue = [
+    { id: 'q-thumb-1', client_msg_id: 'c-qt-1', text_preview: 'Sprawdź diff CSS', image_count: 2, images: [{ id: w1 }, { id: w2 }], enqueued_at: Math.floor(Date.now() / 1000), position: 1 },
+  ];
+  ctx.queueWaitReason = 'working';
+  await run('refreshAll(false)');
+  const qRow = qList.children[0];
+  const qThumbs = findAll(qRow, n => n.className === 'queue-thumb');
+  const qThumbImgs = findAll(qRow, n => n.tag === 'img');
+  const qBadges = findAll(qRow, n => n.className === 'queue-img-badge');
+  check('queue bar renders 36x36 clickable thumbnails instead of [N obr.] when images[] present',
+    qBar.hidden === false &&
+    qThumbs.length === 2 &&
+    qBadges.length === 0 &&
+    qThumbImgs.length === 2 &&
+    qThumbImgs[0].attrs.src === `/v1/manager/images/${w1}?thumb=1` &&
+    qThumbImgs[0].attrs.loading === 'lazy' &&
+    qThumbImgs[0].attrs.decoding === 'async');
+
+  qThumbs[1].on.click();
+  check('clicking 2nd queue thumbnail opens shared lightbox at 2 / 2 with full-size URL',
+    lb.hidden === false &&
+    lbCounter.textContent === '2 / 2' &&
+    lbImg.attrs.src === `/v1/manager/images/${w2}`);
+  lbClose.on.click();
+
+  qThumbImgs[0].on.error();
+  const qExpired = findAll(qRow, n => n.className === 'queue-thumb-expired');
+  check('onerror on queue thumbnail replaces it with Obraz wygasł pill',
+    qExpired.length === 1 && textOf(qExpired[0]).includes('Obraz wygasł'));
+
+  ctx.queue = [
+    { id: 'q-thumb-2', client_msg_id: 'c-qt-2', text_preview: 'Częściowo', image_count: 3, images: [{ id: w1 }], enqueued_at: Math.floor(Date.now() / 1000), position: 1 },
+  ];
+  await run('refreshAll(false)');
+  const partialBadges = findAll(qList.children[0], n => n.className === 'queue-img-badge');
+  check('queue row with fewer thumbnails than image_count shows a +N badge',
+    partialBadges.length === 1 && textOf(partialBadges[0]).includes('[+2 obr.]'));
+
+  ctx.queue = [];
+  ctx.queueWaitReason = '';
+
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

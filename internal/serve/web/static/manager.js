@@ -11,6 +11,7 @@ const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_LONG_SIDE = 2576;
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const WEB_IMAGE_ID_RE = /^web-[0-9a-f]{32}-[1-4]\.(?:png|jpg|webp|gif)$/;
 const MSG_PLACEHOLDER = 'Ask Manager anything, paste (⌘V) or drop images…';
 const DEFAULT_DECISIONS_LIMIT = 4;
 const MAX_RATING_WHY_NOT = 500;
@@ -92,6 +93,7 @@ const ui = {
   limitRows: [], // the table's, kept over a redraw with their focus and open details
   clear: { open: false, check: null, error: '', startError: '', starting: false, drawn: '', timer: 0 },
   voice: { state: 'idle', starting: false, seconds: 0, startedAt: 0, timer: 0, recorder: null, stream: null, chunks: [], mimeType: '' },
+  lightbox: { open: false, items: [], index: 0, triggerEl: null },
 };
 
 function el(tag, attrs, ...kids) {
@@ -2255,8 +2257,15 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
     }
     if (m.role === 'user') {
       const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : ''].filter(Boolean).join(' · ');
+      const imgGrid = renderChatImageGrid(m.images, m.text);
+      const pill = imgGrid
+        ? el('div', { class: 'msg-user-pill has-images' },
+            imgGrid,
+            String(m.text || '').trim() && el('div', { class: 'msg-user-text' }, renderUserPillContent(m.text))
+          )
+        : el('div', { class: 'msg-user-pill' }, renderUserPillContent(m.text));
       feed.append(el('div', { class: 'msg-row user' },
-        el('div', { class: 'msg-user-pill' }, renderUserPillContent(m.text)),
+        pill,
         meta && el('div', { class: 'msg-foot' }, meta)
       ));
       continue;
@@ -2478,8 +2487,8 @@ function fmtBytes(n) {
   return Math.max(1, Math.round(n / 1024)) + ' KB';
 }
 
-function cloneImageIconSvg() {
-  const tpl = byId('img-marker-svg');
+function cloneSvgTemplate(id) {
+  const tpl = byId(id);
   if (!tpl?.cloneNode) return null;
   const icon = tpl.cloneNode(true);
   icon.removeAttribute?.('id');
@@ -2488,12 +2497,267 @@ function cloneImageIconSvg() {
   return icon;
 }
 
+function cloneImageIconSvg() {
+  return cloneSvgTemplate('img-marker-svg');
+}
+
 function makeImageMarkerEl() {
   const span = el('span', { class: 'msg-img-marker' });
   const icon = cloneImageIconSvg();
   if (icon) span.append(icon);
   span.append('[image]');
   return span;
+}
+
+function validWebImageID(id) {
+  return typeof id === 'string' && WEB_IMAGE_ID_RE.test(id);
+}
+
+function managerImageURL(id, thumb = false) {
+  return `/v1/manager/images/${encodeURIComponent(id)}${thumb ? '?thumb=1' : ''}`;
+}
+
+function replaceNode(oldNode, newNode) {
+  if (!oldNode) return;
+  if (typeof oldNode.replaceWith === 'function') {
+    oldNode.replaceWith(newNode);
+    return;
+  }
+  const parent = oldNode.parentNode;
+  if (!parent) return;
+  if (typeof parent.replaceChild === 'function') {
+    parent.replaceChild(newNode, oldNode);
+    return;
+  }
+  const idx = (parent.children || []).indexOf(oldNode);
+  if (idx >= 0) {
+    newNode.parentNode = parent;
+    parent.children[idx] = newNode;
+  }
+}
+
+function makeExpiredImageTile(id) {
+  const pill = el('span', { class: 'msg-img-expired-pill' },
+    cloneSvgTemplate('img-expired-svg'),
+    el('span', null, 'Obraz wygasł')
+  );
+  return el('div', {
+    class: 'msg-img-expired',
+    role: 'status',
+    title: id ? `Obraz ${id} wygasł lub został usunięty` : 'Obraz wygasł',
+  }, pill);
+}
+
+function makeExpiredQueuePill(id) {
+  return el('span', {
+    class: 'queue-thumb-expired',
+    role: 'status',
+    title: id ? `Obraz ${id} wygasł lub został usunięty` : 'Obraz wygasł',
+  }, cloneSvgTemplate('img-expired-svg'), el('span', null, 'Obraz wygasł'));
+}
+
+function renderChatImageGrid(rawImages, captionText = '') {
+  const valid = (Array.isArray(rawImages) ? rawImages : [])
+    .map(im => String(im?.id || '').trim())
+    .filter(validWebImageID);
+  if (valid.length === 0) return null;
+
+  const caption = String(captionText || '').replace(/\s+/g, ' ').trim();
+  const entries = valid.map((id, i) => ({
+    id,
+    title: valid.length > 1 ? `Załączony obraz ${i + 1} z ${valid.length}` : 'Załączony obraz',
+    caption,
+    expired: false,
+  }));
+
+  const countAttr = String(Math.min(entries.length, 4));
+  const grid = el('div', { class: 'msg-img-grid', 'data-count': countAttr });
+  if (grid.dataset) grid.dataset.count = countAttr;
+
+  entries.forEach((entry, idx) => {
+    const btn = el('button', {
+      type: 'button',
+      class: 'msg-thumb',
+      'data-image-id': entry.id,
+      'aria-label': `Powiększ obraz ${idx + 1} z ${entries.length}`,
+      onclick: () => {
+        const live = entries.filter(e => !e.expired);
+        const liveIdx = live.indexOf(entry);
+        if (liveIdx >= 0) openLightbox(live, liveIdx, btn);
+      },
+    });
+    const imgEl = el('img', {
+      src: managerImageURL(entry.id, true),
+      alt: entry.title,
+      loading: 'lazy',
+      decoding: 'async',
+      onerror: () => {
+        if (entry.expired) return;
+        entry.expired = true;
+        replaceNode(btn, makeExpiredImageTile(entry.id));
+      },
+    });
+    const zoomHint = el('span', { class: 'msg-thumb-zoom', 'aria-hidden': 'true' }, cloneSvgTemplate('img-zoom-svg'));
+    btn.append(imgEl, zoomHint);
+    grid.append(btn);
+  });
+
+  return grid;
+}
+
+function renderQueueThumbnails(rawImages, pos, previewText = '') {
+  const valid = (Array.isArray(rawImages) ? rawImages : [])
+    .map(im => String(im?.id || '').trim())
+    .filter(validWebImageID);
+  if (valid.length === 0) return null;
+
+  const caption = String(previewText || '').trim();
+  const entries = valid.map((id, i) => ({
+    id,
+    title: `Załącznik ${i + 1} z kolejki #${pos}`,
+    caption: caption || `Kolejka #${pos}`,
+    expired: false,
+  }));
+
+  const wrap = el('div', {
+    class: 'queue-thumbs',
+    'aria-label': `Załączone obrazy (${entries.length})`,
+  });
+
+  entries.forEach((entry, idx) => {
+    const tBtn = el('button', {
+      type: 'button',
+      class: 'queue-thumb',
+      'data-image-id': entry.id,
+      'aria-label': `Podgląd załącznika ${idx + 1} z kolejki #${pos}`,
+      title: entry.title,
+      onclick: () => {
+        const live = entries.filter(e => !e.expired);
+        const liveIdx = live.indexOf(entry);
+        if (liveIdx >= 0) openLightbox(live, liveIdx, tBtn);
+      },
+    });
+    const imgEl = el('img', {
+      src: managerImageURL(entry.id, true),
+      alt: entry.title,
+      loading: 'lazy',
+      decoding: 'async',
+      onerror: () => {
+        if (entry.expired) return;
+        entry.expired = true;
+        replaceNode(tBtn, makeExpiredQueuePill(entry.id));
+      },
+    });
+    tBtn.append(imgEl);
+    wrap.append(tBtn);
+  });
+
+  return wrap;
+}
+
+function updateLightboxView() {
+  const lb = ui.lightbox;
+  const item = lb.items[lb.index];
+  if (!item) return;
+
+  const lbImg = byId('lb-img');
+  const lbErr = byId('lb-error');
+  const lbTitle = byId('lb-title');
+  const lbCounter = byId('lb-counter');
+  const lbCaption = byId('lb-caption');
+  const lbId = byId('lb-id');
+  const lbPrev = byId('lb-prev');
+  const lbNext = byId('lb-next');
+
+  if (lbErr) lbErr.hidden = true;
+  if (lbImg) {
+    lbImg.hidden = false;
+    const fullSrc = managerImageURL(item.id, false);
+    lbImg.src = fullSrc;
+    lbImg.setAttribute?.('src', fullSrc);
+    lbImg.alt = item.title || 'Podgląd obrazka';
+    lbImg.setAttribute?.('alt', item.title || 'Podgląd obrazka');
+  }
+  if (lbTitle) lbTitle.textContent = item.title || 'Podgląd obrazka';
+  if (lbCaption) lbCaption.textContent = item.caption || '';
+  if (lbId) lbId.textContent = item.id || '';
+
+  const total = lb.items.length;
+  if (total > 1) {
+    if (lbCounter) {
+      lbCounter.hidden = false;
+      lbCounter.textContent = `${lb.index + 1} / ${total}`;
+    }
+    if (lbPrev) {
+      lbPrev.hidden = false;
+      lbPrev.disabled = lb.index === 0;
+    }
+    if (lbNext) {
+      lbNext.hidden = false;
+      lbNext.disabled = lb.index === total - 1;
+    }
+  } else {
+    if (lbCounter) lbCounter.hidden = true;
+    if (lbPrev) lbPrev.hidden = true;
+    if (lbNext) lbNext.hidden = true;
+  }
+}
+
+function openLightbox(items, index = 0, triggerEl = null) {
+  const list = (Array.isArray(items) ? items : []).filter(it => it && validWebImageID(it.id) && !it.expired);
+  if (list.length === 0) return;
+  const lbEl = byId('lightbox');
+  if (!lbEl) return;
+
+  ui.lightbox.open = true;
+  ui.lightbox.items = list;
+  ui.lightbox.index = Math.max(0, Math.min(Number(index) || 0, list.length - 1));
+  ui.lightbox.triggerEl = triggerEl || null;
+
+  updateLightboxView();
+  byId('scroll-lane')?.classList?.add('is-locked');
+  document.body?.classList?.add('lb-open');
+  lbEl.hidden = false;
+  lbEl.classList?.add('is-open');
+  byId('lb-close')?.focus?.();
+}
+
+function closeLightbox() {
+  if (!ui.lightbox.open) return;
+  const trigger = ui.lightbox.triggerEl;
+  ui.lightbox.open = false;
+  ui.lightbox.items = [];
+  ui.lightbox.index = 0;
+  ui.lightbox.triggerEl = null;
+
+  const lbEl = byId('lightbox');
+  if (lbEl) {
+    lbEl.classList?.remove('is-open');
+    lbEl.hidden = true;
+  }
+  const lbImg = byId('lb-img');
+  if (lbImg) {
+    lbImg.removeAttribute?.('src');
+    lbImg.src = '';
+    lbImg.hidden = false;
+  }
+  const lbErr = byId('lb-error');
+  if (lbErr) lbErr.hidden = true;
+
+  byId('scroll-lane')?.classList?.remove('is-locked');
+  document.body?.classList?.remove('lb-open');
+  if (trigger && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+
+function stepLightbox(delta) {
+  if (!ui.lightbox.open || ui.lightbox.items.length <= 1) return;
+  const next = ui.lightbox.index + delta;
+  if (next >= 0 && next < ui.lightbox.items.length) {
+    ui.lightbox.index = next;
+    updateLightboxView();
+  }
 }
 
 function flashSendStatus(text, clearAfterMs = 0) {
@@ -2579,14 +2843,18 @@ function renderQueue(enteringId = '') {
     const imgCount = Number(item?.image_count) || 0;
     const busy = ui.queueClearingAll || (!!id && ui.pendingQueueCancel.has(id));
 
+    const thumbsEl = renderQueueThumbnails(item?.images, pos, preview);
+
     const textEl = el('span', {
       class: 'queue-text' + (!preview ? ' is-img-only' : ''),
       title: preview || 'Wiadomość zawierająca tylko obrazki',
     }, preview || 'Tylko obrazki');
 
     let badgeEl = null;
-    if (imgCount > 0) {
-      badgeEl = el('span', { class: 'queue-img-badge' }, cloneImageIconSvg(), el('span', null, `[${imgCount} obr.]`));
+    const thumbCount = (Array.isArray(item?.images) ? item.images : []).filter(im => validWebImageID(String(im?.id || '').trim())).length;
+    if (imgCount > thumbCount) {
+      const label = thumbCount ? `[+${imgCount - thumbCount} obr.]` : `[${imgCount} obr.]`;
+      badgeEl = el('span', { class: 'queue-img-badge' }, cloneImageIconSvg(), el('span', null, label));
     }
 
     const ageText = formatQueueAge(item?.enqueued_at);
@@ -2608,6 +2876,7 @@ function renderQueue(enteringId = '') {
       'data-id': id,
     },
       el('span', { class: 'queue-pos' }, `#${pos}`),
+      thumbsEl,
       textEl,
       badgeEl,
       ageEl,
@@ -3456,6 +3725,36 @@ byId('file-input').addEventListener('change', ev => {
   ev.target.value = '';
 });
 byId('banner-close').addEventListener('click', () => setSendBanner(''));
+
+byId('lb-close')?.addEventListener('click', closeLightbox);
+byId('lb-prev')?.addEventListener('click', ev => { ev?.stopPropagation?.(); stepLightbox(-1); });
+byId('lb-next')?.addEventListener('click', ev => { ev?.stopPropagation?.(); stepLightbox(1); });
+byId('lb-img')?.addEventListener('error', () => {
+  if (!ui.lightbox.open) return;
+  const imgEl = byId('lb-img');
+  const errEl = byId('lb-error');
+  if (imgEl) imgEl.hidden = true;
+  if (errEl) errEl.hidden = false;
+});
+byId('lightbox')?.addEventListener('click', ev => {
+  const t = ev?.target;
+  if (t === byId('lightbox') || t === byId('lb-stage') || t === byId('lb-img-wrap')) {
+    closeLightbox();
+  }
+});
+document.addEventListener('keydown', ev => {
+  if (!ui.lightbox.open) return;
+  if (ev.key === 'Escape') {
+    ev.preventDefault?.();
+    closeLightbox();
+  } else if (ev.key === 'ArrowLeft') {
+    ev.preventDefault?.();
+    stepLightbox(-1);
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault?.();
+    stepLightbox(1);
+  }
+});
 
 let composerDragDepth = 0;
 const composerCard = byId('composer');
