@@ -233,97 +233,117 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 	}
 
 	var written openbot.Event
-	err = s.locked(func() error {
-		stateDir := filepath.Dir(filepath.Dir(s.path))
-		hasJournal, err := openbot.HasJournal(stateDir, project)
-		if err != nil {
-			return err
-		}
-		if !hasJournal {
-			return fmt.Errorf("no decision journal for project %q", project)
-		}
-		hasList, err := s.hasListFiles()
-		if err != nil {
-			return err
-		}
-		f, err := s.read()
-		if err != nil {
-			return err
-		}
-		return s.withJournal(project, f, false, func(j *openbot.Journal) error {
-			if err := s.recoverJournal(j, &f, false); err != nil {
-				return err
-			}
-			var target *openbot.Event
-			for _, ev := range j.Events(0, int(j.Tail())) {
-				if ev.Seq == decisionSeq {
-					e := ev
-					target = &e
-					break
-				}
-			}
-			if target == nil {
-				return fmt.Errorf("decision %s:%d not found", project, decisionSeq)
-			}
-			if target.Type != "settle" {
-				return fmt.Errorf("row %s:%d is %s, not a settled decision", project, decisionSeq, target.Type)
-			}
-
-			// Normalize pick to the snapshot option's exact label if it matches case-insensitively.
-			if cleanPick != "" {
-				var dec decisionData
-				if json.Unmarshal(target.Data, &dec) == nil {
-					for _, opt := range dec.Snapshot.Options {
-						if strings.EqualFold(opt.Label, cleanPick) {
-							cleanPick = opt.Label
-							break
-						}
-					}
-				}
-			}
-
-			raw, err := json.Marshal(ratingData{
-				DecisionSeq: target.Seq,
-				Verdict:     verdict,
-				WhyNot:      cleanWhyNot,
-				Pick:        cleanPick,
-			})
+	var targetRule *RuleRef
+	doRate := func() error {
+		if err := s.locked(func() error {
+			stateDir := filepath.Dir(filepath.Dir(s.path))
+			hasJournal, err := openbot.HasJournal(stateDir, project)
 			if err != nil {
 				return err
 			}
-			ev := openbot.Event{
-				At:      now.UTC(),
-				Type:    "rating",
-				Project: project,
-				Actor:   "user",
-				Via:     cmp.Or(via, "cli"),
-				Device:  device,
-				AskKey:  target.AskKey,
-				Rev:     target.Rev,
-				Item:    target.Item,
-				Data:    raw,
+			if !hasJournal {
+				return fmt.Errorf("no decision journal for project %q", project)
 			}
-
-			if hasList {
-				if f.OpenBot == nil {
-					f.OpenBot = &journalState{}
-					j.Acknowledge(&f.OpenBot.Outbox)
-				}
-				f.OpenBot.stage(project, j.Tail(), []openbot.Event{ev})
-				staged := f.OpenBot.Pending[len(f.OpenBot.Pending)-1]
-				if err := s.writeList(f, true); err != nil {
-					return err
-				}
+			hasList, err := s.hasListFiles()
+			if err != nil {
+				return err
+			}
+			f, err := s.read()
+			if err != nil {
+				return err
+			}
+			return s.withJournal(project, f, false, func(j *openbot.Journal) error {
 				if err := s.recoverJournal(j, &f, false); err != nil {
 					return err
 				}
-				written = staged
-				return nil
-			}
-			written, err = j.Append(ev)
+				var target *openbot.Event
+				for _, ev := range j.Events(0, int(j.Tail())) {
+					if ev.Seq == decisionSeq {
+						e := ev
+						target = &e
+						break
+					}
+				}
+				if target == nil {
+					return fmt.Errorf("decision %s:%d not found", project, decisionSeq)
+				}
+				if target.Type != "settle" {
+					return fmt.Errorf("row %s:%d is %s, not a settled decision", project, decisionSeq, target.Type)
+				}
+
+				var dec decisionData
+				if json.Unmarshal(target.Data, &dec) == nil {
+					if dec.Rule != nil {
+						cp := *dec.Rule
+						targetRule = &cp
+					}
+					// Normalize pick to the snapshot option's exact label if it matches case-insensitively.
+					if cleanPick != "" {
+						for _, opt := range dec.Snapshot.Options {
+							if strings.EqualFold(opt.Label, cleanPick) {
+								cleanPick = opt.Label
+								break
+							}
+						}
+					}
+				}
+
+				raw, err := json.Marshal(ratingData{
+					DecisionSeq: target.Seq,
+					Verdict:     verdict,
+					WhyNot:      cleanWhyNot,
+					Pick:        cleanPick,
+				})
+				if err != nil {
+					return err
+				}
+				ev := openbot.Event{
+					At:      now.UTC(),
+					Type:    "rating",
+					Project: project,
+					Actor:   "user",
+					Via:     cmp.Or(via, "cli"),
+					Device:  device,
+					AskKey:  target.AskKey,
+					Rev:     target.Rev,
+					Item:    target.Item,
+					Data:    raw,
+				}
+
+				if hasList {
+					if f.OpenBot == nil {
+						f.OpenBot = &journalState{}
+						j.Acknowledge(&f.OpenBot.Outbox)
+					}
+					f.OpenBot.stage(project, j.Tail(), []openbot.Event{ev})
+					staged := f.OpenBot.Pending[len(f.OpenBot.Pending)-1]
+					if err := s.writeList(f, true); err != nil {
+						return err
+					}
+					if err := s.recoverJournal(j, &f, false); err != nil {
+						return err
+					}
+					written = staged
+					return nil
+				}
+				written, err = j.Append(ev)
+				return err
+			})
+		}); err != nil {
 			return err
-		})
-	})
+		}
+		if verdict == "disagree" && targetRule != nil {
+			if err := s.pauseRuleOnFeedback(targetRule, "rating", cleanWhyNot, fmt.Sprintf("%s:%d", project, decisionSeq)); err != nil {
+				return StillDone{err}
+			}
+		}
+		return nil
+	}
+	if verdict == "disagree" {
+		err = s.withRuleSettleLock(doRate)
+	} else {
+		err = doRate()
+	}
 	return written, err
 }
 

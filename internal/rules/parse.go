@@ -134,9 +134,16 @@ func SHA256Hex(raw []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// Parse validates raw rule bytes against the R1 format, length, control-character, and secret rules.
+// Parse validates raw rule bytes against the R1 format, length, control-character, and secret rules,
+// accepting only built-in rule types.
 // The SHA256 digest is computed on the exact raw bytes before any line-ending normalization.
 func Parse(raw []byte) (Parsed, error) {
+	return ParseWithTypes(raw, nil)
+}
+
+// ParseWithTypes validates raw rule bytes like Parse, also accepting approved/defined custom kinds
+// named in extraTypes while unconditionally refusing always-user kinds and generic "other".
+func ParseWithTypes(raw []byte, extraTypes []string) (Parsed, error) {
 	if !utf8.Valid(raw) {
 		return Parsed{}, errors.New("rule file is not valid UTF-8")
 	}
@@ -154,11 +161,11 @@ func Parse(raw []byte) (Parsed, error) {
 	normalized := strings.ReplaceAll(text, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
-	ruleType, pick, bodyStart, err := parseFrontmatter(lines)
+	ruleType, pick, bodyStart, err := parseFrontmatter(lines, extraTypes)
 	if err != nil {
 		return Parsed{}, err
 	}
-	name, summary, sections, err := parseBody(lines[bodyStart:])
+	name, summary, sections, err := parseBody(lines[bodyStart:], Sections)
 	if err != nil {
 		return Parsed{}, err
 	}
@@ -216,7 +223,7 @@ func checkControlChars(text string) error {
 	return nil
 }
 
-func parseFrontmatter(lines []string) (ruleType, pick string, bodyStart int, err error) {
+func parseFrontmatter(lines []string, extraTypes []string) (ruleType, pick string, bodyStart int, err error) {
 	if len(lines) == 0 || lines[0] != "---" {
 		return "", "", 0, errors.New("missing frontmatter (file must start with '---')")
 	}
@@ -263,8 +270,17 @@ func parseFrontmatter(lines []string) (ruleType, pick string, bodyStart int, err
 	if ruleType == "" {
 		return "", "", 0, errors.New("missing frontmatter key \"type\"")
 	}
-	if !slices.Contains(Types, ruleType) {
-		return "", "", 0, fmt.Errorf("unsupported type %q (allowed: %s)", ruleType, strings.Join(Types, ", "))
+	if IsForbiddenCustomKind(ruleType) {
+		return "", "", 0, fmt.Errorf("unsupported type %q: always-user kinds and generic \"other\" cannot be automated by rules", ruleType)
+	}
+	if !slices.Contains(Types, ruleType) && !slices.Contains(extraTypes, ruleType) {
+		allowed := slices.Clone(Types)
+		for _, t := range extraTypes {
+			if !slices.Contains(allowed, t) && !IsForbiddenCustomKind(t) {
+				allowed = append(allowed, t)
+			}
+		}
+		return "", "", 0, fmt.Errorf("unsupported type %q (allowed: %s)", ruleType, strings.Join(allowed, ", "))
 	}
 	if pick == "" {
 		return "", "", 0, errors.New("missing frontmatter key \"pick\"")
@@ -275,7 +291,7 @@ func parseFrontmatter(lines []string) (ruleType, pick string, bodyStart int, err
 	return ruleType, pick, end + 1, nil
 }
 
-func parseBody(lines []string) (name, summary string, sections []Section, err error) {
+func parseBody(lines []string, requiredSections []string) (name, summary string, sections []Section, err error) {
 	idx := 0
 	for idx < len(lines) && strings.TrimSpace(lines[idx]) == "" {
 		idx++
@@ -436,7 +452,7 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 
 	seen := make(map[string]bool, len(rawSections))
 	for _, s := range rawSections {
-		if !slices.Contains(Sections, s.Title) {
+		if !slices.Contains(requiredSections, s.Title) {
 			return "", "", nil, fmt.Errorf("unexpected section %q", s.Title)
 		}
 		if seen[s.Title] {
@@ -444,12 +460,12 @@ func parseBody(lines []string) (name, summary string, sections []Section, err er
 		}
 		seen[s.Title] = true
 	}
-	for _, want := range Sections {
+	for _, want := range requiredSections {
 		if !seen[want] {
 			return "", "", nil, fmt.Errorf("missing section %q", want)
 		}
 	}
-	for i, want := range Sections {
+	for i, want := range requiredSections {
 		if rawSections[i].Title != want {
 			return "", "", nil, fmt.Errorf("section %q out of order (expected %q)", rawSections[i].Title, want)
 		}

@@ -3,6 +3,7 @@ package todo
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +22,18 @@ import (
 // MaxDailyRuleDrafts is the daily cap on rule-settled asks of type "draft" across all projects.
 const MaxDailyRuleDrafts = 5
 
+// MaxDailyCustomKindDecisions is the daily cap on rule-settled asks per custom kind across all projects.
+const MaxDailyCustomKindDecisions = rules.MaxDailyCustomKindDecisions
+
 // RuleRef identifies the exact approved rule file used to settle an ask.
 type RuleRef struct {
 	ID     int    `json:"id"`
 	SHA256 string `json:"sha256"`
 }
 
-// withRuleSettleLock serializes rule-based settles across all boss lists so the daily cap cannot race.
-// Lock order: draft-rule.lock -> list.lock -> events.lock.
+// withRuleSettleLock serializes rule-based settles and negative feedback (disagree/overrule)
+// across all boss lists so daily caps and rule pauses cannot race with settlement commits.
+// Lock order: draft-rule.lock -> approvals.lock -> list.lock -> events.lock.
 func (s Store) withRuleSettleLock(fn func() error) error {
 	openbotRoot := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot")
 	if err := os.MkdirAll(openbotRoot, 0o700); err != nil {
@@ -57,30 +62,41 @@ func checkJournalWritable(stateDir, project string) error {
 	return f.Close()
 }
 
-func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time) (rules.Rule, error) {
+func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, rv *rules.ReadView, now time.Time) (rules.Rule, error) {
 	if ruleNum < 1 {
 		return rules.Rule{}, fmt.Errorf("--rule %d: rule number must be 1 or more", ruleNum)
 	}
 	if len(p.Options) < 2 {
 		return rules.Rule{}, fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", p.ID)
 	}
+	if recommended(p.Options) != 1 {
+		return rules.Rule{}, fmt.Errorf("item %d has no one recommended option: the user answers it", p.ID)
+	}
 	if p.Type == "" {
 		return rules.Rule{}, fmt.Errorf("item %d has no --type: cannot settle with --rule %d (leave it to the user)", p.ID, ruleNum)
+	}
+	if rules.IsForbiddenCustomKind(p.Type) {
+		return rules.Rule{}, fmt.Errorf("item %d has forbidden --type %q: always-user kinds and generic \"other\" cannot be settled by rule (leave it to the user)", p.ID, p.Type)
 	}
 	project, ok := strings.CutPrefix(s.boss, "boss-")
 	if !ok || project == "" || !openbot.ValidProjectName(project) {
 		return rules.Rule{}, fmt.Errorf("--rule %d settles only a project boss's ask (leave item %d to the user)", ruleNum, p.ID)
 	}
 
-	rs := s.rulesStore
-	if rs == nil {
-		var err error
-		rs, err = rules.DefaultStore()
-		if err != nil {
-			return rules.Rule{}, fmt.Errorf("cannot load rules store for --rule %d: %w", ruleNum, err)
+	var matched []rules.Rule
+	var err error
+	if rv != nil {
+		matched, err = rv.Find(ruleNum)
+	} else {
+		rs := s.rulesStore
+		if rs == nil {
+			rs, err = rules.DefaultStore()
+			if err != nil {
+				return rules.Rule{}, fmt.Errorf("cannot load rules store for --rule %d: %w", ruleNum, err)
+			}
 		}
+		matched, err = rs.Find(ruleNum)
 	}
-	matched, err := rs.Find(ruleNum)
 	if err != nil {
 		return rules.Rule{}, fmt.Errorf("cannot verify rule #%d: %w", ruleNum, err)
 	}
@@ -111,8 +127,136 @@ func (s Store) validateRuleForSettle(f *file, p Item, ruleNum int, now time.Time
 		if count >= MaxDailyRuleDrafts {
 			return rules.Rule{}, fmt.Errorf("daily limit of %d rule-settled drafts reached (%d today): leave item %d to the user", MaxDailyRuleDrafts, count, p.ID)
 		}
+	} else if !rules.IsBuiltinType(p.Type) {
+		var k rules.Kind
+		var found bool
+		var kerr error
+		if rv != nil {
+			k, found, kerr = rv.FindKind(p.Type)
+		} else {
+			rs := s.rulesStore
+			if rs == nil {
+				rs, kerr = rules.DefaultStore()
+			}
+			if kerr == nil {
+				k, found, kerr = rs.FindKind(p.Type)
+			}
+		}
+		if kerr != nil {
+			return rules.Rule{}, fmt.Errorf("cannot verify custom kind %q: %w", p.Type, kerr)
+		}
+		if !found {
+			return rules.Rule{}, fmt.Errorf("custom kind %q is not defined: leave item %d to the user", p.Type, p.ID)
+		}
+		if !k.Usable() {
+			return rules.Rule{}, fmt.Errorf("custom kind %q is %s, not active: leave item %d to the user", k.Kind, k.State, p.ID)
+		}
+		if !k.AppliesTo(project) {
+			return rules.Rule{}, fmt.Errorf("custom kind %q applies to %s, not project %q: leave item %d to the user", k.Kind, strings.Join(k.Projects, ", "), project, p.ID)
+		}
+		count, err := s.countDailyRuleDecisions(f, p.Type, now)
+		if err != nil {
+			return rules.Rule{}, fmt.Errorf("cannot verify daily custom kind limit for %q: %w", p.Type, err)
+		}
+		if count >= MaxDailyCustomKindDecisions {
+			return rules.Rule{}, fmt.Errorf("daily limit of %d rule-settled decisions for custom kind %q reached (%d today): leave item %d to the user", MaxDailyCustomKindDecisions, p.Type, count, p.ID)
+		}
+	}
+	if r.ApprovedAt != nil {
+		paused, why, perr := s.hasRuleFeedbackPause(r.Number, r.SHA256, *r.ApprovedAt)
+		if perr != nil {
+			return rules.Rule{}, fmt.Errorf("cannot verify feedback history for rule #%d: %w", r.Number, perr)
+		}
+		if paused {
+			return rules.Rule{}, fmt.Errorf("rule #%d (%s) is paused after negative user feedback (%s): leave item %d to the user", r.Number, r.Scope, why, p.ID)
+		}
 	}
 	return r, nil
+}
+
+// pauseRuleOnFeedback immediately pauses the active rule referenced by ref after a user's
+// "disagree" rating or overrule. No-op if the rule is not currently active with ref.SHA256.
+func (s Store) pauseRuleOnFeedback(ref *RuleRef, via, reason, decisionRef string) error {
+	if ref == nil || ref.ID < 1 {
+		return nil
+	}
+	rs := s.rulesStore
+	if rs == nil {
+		var err error
+		if rs, err = rules.DefaultStore(); err != nil {
+			return fmt.Errorf("feedback saved, but rule #%d could not be paused: %w", ref.ID, err)
+		}
+	}
+	if _, _, err := rs.PauseByNumber(ref.ID, ref.SHA256, via, reason, decisionRef); err != nil {
+		return fmt.Errorf("feedback saved, but rule #%d could not be paused: %w", ref.ID, err)
+	}
+	return nil
+}
+
+// hasRuleFeedbackPause scans project journals for any overrule or effective "disagree" rating
+// recorded after approvedAt against a decision settled with (ruleID, ruleSHA).
+func (s Store) hasRuleFeedbackPause(ruleID int, ruleSHA string, approvedAt time.Time) (bool, string, error) {
+	type projSeq struct {
+		project string
+		seq     uint64
+	}
+	openbotRoot := filepath.Join(filepath.Dir(filepath.Dir(s.path)), "openbot")
+	entries, err := os.ReadDir(openbotRoot)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, "", nil
+		}
+		return false, "", fmt.Errorf("read journal directory %s: %w", openbotRoot, err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasPrefix(name, ".") || !entry.IsDir() {
+			continue
+		}
+		projDir := filepath.Join(openbotRoot, name)
+		matchedSettles := make(map[projSeq]bool)
+		// A later "agree" re-rating does not lift a pause: only a fresh approval does, as with a recorded pause.
+		var pauseWhy string
+		err := scanProjectJournal(projDir, func(ev openbot.Event) error {
+			if pauseWhy != "" {
+				return nil
+			}
+			switch ev.Type {
+			case "settle":
+				var d decisionData
+				if err := json.Unmarshal(ev.Data, &d); err != nil {
+					return fmt.Errorf("corrupt settle row in journal %q: %w", ev.Project, err)
+				}
+				if d.Rule != nil && d.Rule.ID == ruleID && d.Rule.SHA256 == ruleSHA {
+					matchedSettles[projSeq{project: ev.Project, seq: ev.Seq}] = true
+				}
+			case "overrule":
+				var ov overruleData
+				if err := json.Unmarshal(ev.Data, &ov); err != nil {
+					return fmt.Errorf("corrupt overrule row in journal %q: %w", ev.Project, err)
+				}
+				if matchedSettles[projSeq{project: ev.Project, seq: ov.DecisionSeq}] && ev.At.After(approvedAt) {
+					pauseWhy = "overrule"
+				}
+			case "rating":
+				var rt ratingData
+				if err := json.Unmarshal(ev.Data, &rt); err != nil {
+					return fmt.Errorf("corrupt rating row in journal %q: %w", ev.Project, err)
+				}
+				if rt.Verdict == "disagree" && matchedSettles[projSeq{project: ev.Project, seq: rt.DecisionSeq}] && ev.At.After(approvedAt) {
+					pauseWhy = cmp.Or(rt.WhyNot, "disagree rating")
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return false, "", err
+		}
+		if pauseWhy != "" {
+			return true, pauseWhy, nil
+		}
+	}
+	return false, "", nil
 }
 
 func sameLocalDay(a, b time.Time) bool {
