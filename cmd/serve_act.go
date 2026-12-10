@@ -195,15 +195,6 @@ func refused(err error) error {
 
 var managerSendMu sync.Mutex
 
-// pageManagerSend dispatches an authenticated prompt (with optional validated images) from /manager directly to the
-// running manager pane when the queue is empty and the panel is ready, or enqueues it FIFO on disk otherwise
-// (working, terminal_draft, dialog, clearing, offline) without ever overwriting a terminal draft.
-// Upload reading and image validation happen before acquiring managerSendMu.
-// Explicit "/stop", "/stop <id>", and "wracamy do kart" (when no images are attached) bypass the queue immediately.
-func pageManagerSend(clientMsgID, text string, images []serve.ManagerImage, device *openbot.Device) (serve.ManagerSendResult, error) {
-	return pageManagerSendWith(tmux.New(), control.RealClock, control.Resolve, control.Prompt, clientMsgID, text, images, device)
-}
-
 func pageManagerSendWith(
 	c *tmux.Client,
 	clk control.Clock,
