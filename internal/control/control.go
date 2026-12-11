@@ -1011,10 +1011,10 @@ func SendText(c *tmux.Client, pane, text string) error {
 }
 
 // openCodePrompt sends text to the session of OpenCode worker pane (opencode.OptSession) as dev's prompt; a slash
-// command is refused, as the server would hand it to the model as text. Any error is notSent: a prompt the server
-// took is answered in full, so a reply that broke off is the one case it may have it (sent again, it comes twice).
+// command is refused, as the server would hand it to the model as text. An error is notSent unless the server may
+// have taken the prompt (opencode.Unsent).
 func openCodePrompt(c *tmux.Client, pane, text string) error {
-	if strings.HasPrefix(strings.TrimSpace(text), "/") {
+	if slashCommand(text) {
 		return notSent{errors.New("OpenCode takes no slash commands through dev: its server would hand them to the model as text; type it in its TUI")}
 	}
 	id, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptSession+"}")
@@ -1024,10 +1024,11 @@ func openCodePrompt(c *tmux.Client, pane, text string) error {
 	if id = strings.TrimSpace(id); id == "" {
 		return notSent{errors.New("OpenCode pane names no session (" + opencode.OptSession + "): was it started by dev agent start?")}
 	}
-	if err := opencode.New().Prompt(id, text); err != nil {
+	err = opencode.New().Prompt(id, text)
+	if opencode.Unsent(err) {
 		return notSent{err}
 	}
-	return nil
+	return err
 }
 
 // OpenCodeReplies are the answers 1-3 pick in an OpenCode permission prompt, OpenCodeOptions their labels, as its TUI
@@ -1052,4 +1053,10 @@ func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
 		return errors.New("the OpenCode worker waits on no permission request")
 	}
 	return opencode.New().Reply(session, req, OpenCodeReplies[n-1])
+}
+
+// slashCommand reports text starting with a slash command, not a path.
+func slashCommand(text string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(text), " ")
+	return len(first) > 1 && strings.HasPrefix(first, "/") && strings.Count(first, "/") == 1
 }

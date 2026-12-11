@@ -175,19 +175,23 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			}()
 			tick := time.NewTicker(bridgeTick)
 			defer tick.Stop()
+			// Read once the worker is ready: an event before would be recorded while its TUI doesn't run yet
+			var stream <-chan opencode.Event
 			for {
 				select {
 				case first := <-connected:
 					if first {
-						if err := fx.ready(api, parent); err != nil {
-							// No standing rules or no TUI: no state, so dev agent start times out naming this log
+						if err := fx.ready(api, parent, logf); err != nil {
+							// No TUI: no state, so dev agent start times out naming this log
 							logf(err)
 							return nil
 						}
 					}
-					// Events may have been missed meanwhile, or the TUI came back to a session that runs
+					// Events may have been missed meanwhile, or the TUI came back to a session that runs; those the
+					// stream gives again after it change nothing (Bridge.Handle)
 					logf(resync(api, b))
-				case e := <-events:
+					stream = events
+				case e := <-stream:
 					logf(b.Handle(e, time.Now()))
 				case now := <-tick.C:
 					if os.Getppid() != parent {
@@ -211,20 +215,24 @@ type openCodeEffects struct {
 
 // resync gives b the server's word on what runs and waits in the worker's sessions.
 func resync(api *opencode.Client, b *opencode.Bridge) error {
+	kids, err := api.Children(b.Root)
+	if err != nil {
+		return err
+	}
 	running, err := api.Active()
 	if err != nil {
 		return err
 	}
-	pending, err := api.PendingOf(b.Sessions())
+	pending, err := api.PendingOf(append(kids, b.Root))
 	if err != nil {
 		return err
 	}
-	return b.Resync(running, pending)
+	return b.Resync(kids, running, pending)
 }
 
 // ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
 // hook dev could print it from, then records it idle with its session once its TUI runs.
-func (fx *openCodeEffects) ready(api *opencode.Client, tui int) error {
+func (fx *openCodeEffects) ready(api *opencode.Client, tui int, logf func(error)) error {
 	// Recorded before the TUI runs, the state would name dev's process, not OpenCode's (agent.Trusted)
 	for start := time.Now(); ; time.Sleep(tuiPoll) {
 		out, err := fx.c.Run("display-message", "-p", "-t", fx.pane, "#{pane_current_command}")
@@ -238,14 +246,14 @@ func (fx *openCodeEffects) ready(api *opencode.Client, tui int) error {
 			return fmt.Errorf("the OpenCode TUI didn't start within %s: pane runs %q", tuiWait, strings.TrimSpace(out))
 		}
 	}
+	// Given before the worker is recorded idle, so no prompt comes first; failed, it runs without them rather than
+	// untracked
 	text, err := inbox.WorkerStart(fx.c, fx.pane, agent.OpenCode)
-	if err != nil {
-		return err
+	if err == nil && text != "" {
+		err = api.Instruct(fx.session, "dev-worker", text)
 	}
-	if text != "" {
-		if err := api.Instruct(fx.session, "dev-worker", text); err != nil {
-			return err
-		}
+	if err != nil {
+		logf(fmt.Errorf("no standing rules for the worker: %w", err))
 	}
 	return fx.record(agent.Idle, map[string]string{"hook_event_name": "SessionStart", "source": "startup"}, false)
 }
@@ -253,9 +261,7 @@ func (fx *openCodeEffects) ready(api *opencode.Client, tui int) error {
 // record writes state with the hook input fields on the pane, and with tell the input goes to the boss's inbox and
 // the user's notifications.
 func (fx *openCodeEffects) record(state string, fields map[string]string, tell bool) error {
-	// Its TUI gone (the bridge ends within bridgeTick), the state would name the shell's command, taken for a Claude's
-	out, err := fx.c.Run("display-message", "-p", "-t", fx.pane, "#{pane_current_command}")
-	if err != nil || !agent.OpenCodeCommand(strings.TrimSpace(out)) {
+	if live, err := fx.live(); !live {
 		return err
 	}
 	fields["session_id"] = fx.session
@@ -280,6 +286,9 @@ func (fx *openCodeEffects) Started() error {
 }
 
 func (fx *openCodeEffects) Asked(p opencode.Permission) error {
+	if live, err := fx.live(); !live {
+		return err
+	}
 	q := agent.OpenCodeQuestion(p.Action, p.Resources)
 	if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
 		return err
@@ -312,6 +321,9 @@ func (fx *openCodeEffects) Interrupted() error {
 }
 
 func (fx *openCodeEffects) ended(fields map[string]string, tell bool) error {
+	if live, err := fx.live(); !live {
+		return err
+	}
 	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
 		return err
 	}
@@ -333,4 +345,11 @@ func openCodeReady(c *tmux.Client, a control.Agent, timeout time.Duration) (cont
 			return control.Agent{}, fmt.Errorf("%w after %s: OpenCode runs but dev opencode-bridge recorded no state: see %s in dev's state directory", control.ErrTimeout, timeout, openCodeLog)
 		}
 	}
+}
+
+// live reports the worker's TUI still running in its pane: gone (the bridge ends within bridgeTick), a state recorded
+// would name the shell's command, taken for a Claude's.
+func (fx *openCodeEffects) live() (bool, error) {
+	out, err := fx.c.Run("display-message", "-p", "-t", fx.pane, "#{pane_current_command}")
+	return err == nil && agent.OpenCodeCommand(strings.TrimSpace(out)), err
 }

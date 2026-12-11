@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -118,9 +120,12 @@ func (c *Client) call(method, path string, body, out any) error {
 	defer cancel()
 	req, err := c.request(ctx, method, path, body)
 	if err != nil {
-		return err
+		return unsent{err}
 	}
 	resp, err := c.HTTP.Do(req)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return unsent{fmt.Errorf("opencode: %s %s: %w", method, path, err)}
+	}
 	if err != nil {
 		return fmt.Errorf("opencode: %s %s: %w", method, path, err)
 	}
@@ -130,7 +135,7 @@ func (c *Client) call(method, path string, body, out any) error {
 		return fmt.Errorf("opencode: %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("opencode: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))
+		return unsent{fmt.Errorf("opencode: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
 	}
 	if out == nil || len(data) == 0 {
 		return nil
@@ -198,7 +203,7 @@ const PromptMeta = "dev"
 // Prompt sends text to session id as the user's prompt, marked as dev's: the server queues it while a turn runs.
 func (c *Client) Prompt(id, text string) error {
 	if strings.TrimSpace(text) == "" {
-		return errors.New("empty prompt")
+		return unsent{errors.New("empty prompt")}
 	}
 	return c.call(http.MethodPost, "/api/session/"+id+"/prompt", map[string]any{"text": text, "metadata": map[string]bool{PromptMeta: true}}, &struct{}{})
 }
@@ -305,4 +310,34 @@ func (c *Client) PendingOf(ids []string) ([]Permission, error) {
 		all = append(all, p...)
 	}
 	return all, nil
+}
+
+// Children lists the sessions under session id, theirs too: the subagents' of a worker.
+func (c *Client) Children(id string) ([]string, error) {
+	var out []struct {
+		ID string `json:"id"`
+	}
+	if err := c.call(http.MethodGet, "/api/session?parentID="+url.QueryEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	var all []string
+	for _, s := range out {
+		under, err := c.Children(s.ID)
+		if err != nil {
+			return nil, err
+		}
+		all = append(append(all, s.ID), under...)
+	}
+	return all, nil
+}
+
+// unsent is an error of a call the server didn't act on: it was never sent, or the server refused it.
+type unsent struct{ error }
+
+func (e unsent) Unwrap() error { return e.error }
+
+// Unsent reports err a call's the server didn't act on; any other may have reached it before it broke off.
+func Unsent(err error) bool {
+	var u unsent
+	return errors.As(err, &u)
 }

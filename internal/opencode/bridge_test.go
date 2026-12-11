@@ -113,7 +113,7 @@ func TestBridgeBackgroundSubagent(t *testing.T) {
 		ev("session.text.ended", map[string]any{"sessionID": "ses_root", "text": "FIN"}),
 		ev("session.execution.succeeded", sid("ses_root")),
 	)
-	want := []string{"started", "asked per_2 edit", "answered", "started", "finished FIN"}
+	want := []string{"started", "asked per_2 edit", "answered", "finished FIN"}
 	if !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
 	}
@@ -203,7 +203,7 @@ func TestBridgeResync(t *testing.T) {
 	}
 	for i, st := range steps {
 		fx.got = nil
-		if err := b.Resync(st.running, st.pending); err != nil {
+		if err := b.Resync(nil, st.running, st.pending); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(fx.got, st.want) {
@@ -309,5 +309,69 @@ func TestRulesAskByDefault(t *testing.T) {
 		if r.Effect == "allow" && slices.Contains([]string{"edit", "subagent", "*"}, r.Action) {
 			t.Errorf("rule %+v allows a change", r)
 		}
+	}
+}
+
+func TestBridgeResyncGap(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("permission.asked", map[string]any{"id": "per_r", "sessionID": "ses_root", "action": "shell"}),
+	)
+	// A subagent started while the stream was down, and asks too: the one shown stays first
+	fx.got = nil
+	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_root": true, "ses_kid": true},
+		[]Permission{{ID: "per_k", SessionID: "ses_kid"}, {ID: "per_r", SessionID: "ses_root"}}); err != nil {
+		t.Fatal(err)
+	}
+	if fx.got != nil || b.Pending()[0].ID != "per_r" || len(b.Pending()) != 2 {
+		t.Fatalf("got %q pending %v", fx.got, b.Pending())
+	}
+	// The worker's turn ended with the subagent running: its end, after the grace, ends the turn
+	run(t, b,
+		ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_r"}),
+		ev("session.execution.succeeded", sid("ses_root")),
+	)
+	if err := b.Resync(nil, map[string]bool{"ses_kid": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	run(t, b, ev("session.execution.succeeded", sid("ses_kid")))
+	if err := b.Tick(t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"asked per_k ", "answered", "finished "}
+	if !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+	// A turn a resync started isn't started again by its event
+	fx.got = nil
+	if err := b.Resync(nil, map[string]bool{"ses_root": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	if want := []string{"started"}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+// Events the stream gives again after a resync took them change nothing.
+func TestBridgeReplayAfterResync(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	if err := b.Resync(nil, map[string]bool{"ses_root": true}, []Permission{{ID: "per_1", SessionID: "ses_root", Action: "edit"}}); err != nil {
+		t.Fatal(err)
+	}
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_root", "action": "edit"}),
+	)
+	if err := b.Resync(nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	run(t, b, ev("session.execution.succeeded", sid("ses_root")))
+	want := []string{"started", "asked per_1 edit", "finished "}
+	if !slices.Equal(fx.got, want) || len(b.Pending()) != 0 {
+		t.Fatalf("got %q pending %v, want %q", fx.got, b.Pending(), want)
 	}
 }

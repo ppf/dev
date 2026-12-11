@@ -1104,4 +1104,9 @@ func TestOpenCodePromptRefusesSlashCommands(t *testing.T) {
 	if err == nil || !NotSent(err) {
 		t.Fatalf("openCodePrompt(/clear) = %v, want a notSent refusal", err)
 	}
+	for text, want := range map[string]bool{"/compact now": true, "/Users/x/a.go fails, fix it": false, "/": false, "fix /clear": false} {
+		if got := slashCommand(text); got != want {
+			t.Errorf("slashCommand(%q) = %v, want %v", text, got, want)
+		}
+	}
 }

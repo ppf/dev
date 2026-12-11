@@ -1,6 +1,7 @@
 package opencode
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,8 +85,8 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		b.running[d.SessionID], b.endDue = true, time.Time{}
 		if root {
 			b.ended, b.last = false, ""
-			return b.fx.Started()
 		}
+		// Not again for a turn a resync started, or one the server starts again after its subagents
 		if !wasBusy {
 			return b.fx.Started()
 		}
@@ -98,6 +99,10 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		if err := json.Unmarshal(e.Data, &p); err != nil || p.ID == "" {
 			return fmt.Errorf("opencode: permission.asked without a request: %s", e.Data)
 		}
+		if slices.ContainsFunc(b.pending, func(q Permission) bool { return q.ID == p.ID }) {
+			// A resync took it
+			return nil
+		}
 		b.pending = append(b.pending, p)
 		if len(b.pending) > 1 {
 			// Shown once the one before it is answered
@@ -107,6 +112,10 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 	case "permission.replied":
 		return b.drop(func(p Permission) bool { return p.ID == d.RequestID })
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
+		if !b.running[d.SessionID] {
+			// Ended by a resync already, or begun before the bridge followed it
+			return nil
+		}
 		delete(b.running, d.SessionID)
 		if !root {
 			// A stopped turn takes its pending requests along, without a reply event, while the worker's turn goes on
@@ -180,9 +189,12 @@ func (b *Bridge) show(shown string) error {
 func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
 
 // Resync takes the server's word, after the event stream broke or when the worker's TUI comes back to its session:
-// running, the worker's sessions that run a turn now, and pending, their permission requests. A turn that ended
-// meanwhile ends, one that started starts.
-func (b *Bridge) Resync(running map[string]bool, pending []Permission) error {
+// sessions, the worker's session's subagents', running, the sessions that run a turn now, and pending, their
+// permission requests. A turn that ended meanwhile ends, one that started starts.
+func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission) error {
+	for _, id := range sessions {
+		b.tree[id] = true
+	}
 	wasBusy := b.busy()
 	now := map[string]bool{}
 	for id := range b.tree {
@@ -198,14 +210,23 @@ func (b *Bridge) Resync(running map[string]bool, pending []Permission) error {
 		err = b.fx.Started()
 	}
 	b.running = now
-	if len(now) > 0 {
-		b.ended, b.endDue = false, time.Time{}
+	// Its turn ended, the worker's subagents may run on: the last one's end starts the grace
+	b.endDue = time.Time{}
+	if now[b.Root] {
+		b.ended = false
 	}
-	shown := ""
+	shown, known := "", map[string]int{}
+	for i, p := range b.pending {
+		known[p.ID] = i + 1
+	}
 	if len(b.pending) > 0 {
 		shown = b.pending[0].ID
 	}
 	b.pending = slices.DeleteFunc(pending, func(p Permission) bool { return !b.tree[p.SessionID] })
+	// Those known keep their order, oldest first; the new ones come after
+	slices.SortStableFunc(b.pending, func(x, y Permission) int {
+		return cmp.Compare(cmp.Or(known[x.ID], len(known)+1), cmp.Or(known[y.ID], len(known)+1))
+	})
 	return errors.Join(err, b.show(shown))
 }
 

@@ -145,3 +145,33 @@ func TestReadService(t *testing.T) {
 		t.Errorf("ReadService = %+v, %v", s, err)
 	}
 }
+
+func TestChildrenAndUnsent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("parentID") {
+		case "ses_root":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a"},{"id":"ses_b"}]}`))
+		case "ses_a":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a1"}]}`))
+		case "":
+			http.Error(w, "no", http.StatusBadRequest)
+		default:
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewFor(Service{URL: srv.URL, Password: "pw"})
+	if got, err := c.Children("ses_root"); err != nil || !slices.Equal(got, []string{"ses_a", "ses_a1", "ses_b"}) {
+		t.Fatalf("Children = %q, %v", got, err)
+	}
+	if err := c.Prompt("ses_x", "hi"); !Unsent(err) {
+		t.Errorf("a refused prompt: %v, want unsent", err)
+	}
+	if err := c.Prompt("ses_x", " "); !Unsent(err) {
+		t.Errorf("an empty prompt: %v, want unsent", err)
+	}
+	srv.Close()
+	if err := c.Prompt("ses_x", "hi"); !Unsent(err) {
+		t.Errorf("no server: %v, want unsent", err)
+	}
+}
