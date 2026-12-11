@@ -743,8 +743,12 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		// Any started worker's, its boss gone or not
 		limited, logErr := logRateLimit(w.Session, ownRow, e.Error)
 		resumeErr = errors.Join(resumeErr, logErr)
-		if limited && ok && agent.AgyCommand(ownRow.Command) {
+		switch {
+		case !limited || !ok:
+		case agent.AgyCommand(ownRow.Command):
 			n.Text += "; next: " + nextFallbackForProject(ownRow.Project, selector.Pool(agent.Agy, ownRow.Model), clk.Now())
+		case agent.OpenCodeCommand(ownRow.Command):
+			n.Text += "; next: " + nextFallbackForProject(ownRow.Project, selector.Pool(agent.OpenCode, ownRow.Model), clk.Now())
 		}
 	}
 	var spillErr error
@@ -853,7 +857,7 @@ func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool,
 	switch {
 	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
 		entry.Agent, entry.Model = agent.Agy, r.Model
-	case agent.OpenCodeCommand(r.Command) && isRateLimitError(raw):
+	case agent.OpenCodeCommand(r.Command) && openCodeLimit(raw):
 		entry.Agent, entry.Model = agent.OpenCode, r.Model
 	case string(raw) != `"rate_limit"`:
 		return false, nil
@@ -1165,4 +1169,16 @@ func withdrawClosedManagerAsk(c *tmux.Client, worker string, id int) error {
 			return n.Worker == worker && n.Kind == WaitsOnYou && n.Item == itemAsk && strings.HasPrefix(n.Text, num)
 		}), nil
 	})
+}
+
+// openCodeLimit reports an OpenCode worker's failed turn (its bridge gives status, type and message) at a limit: its
+// 429, or words only a limit's text has; not a bare 429 or "quota", which an id or a context error may hold.
+func openCodeLimit(raw json.RawMessage) bool {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return false
+	}
+	s = strings.ToLower(s)
+	return strings.HasPrefix(s, "429 ") || slices.ContainsFunc([]string{"rate_limit", "rate limit", "resource_exhausted", "usage limit", "allowance", "quota_exceeded", "quota exceeded"},
+		func(w string) bool { return strings.Contains(s, w) })
 }

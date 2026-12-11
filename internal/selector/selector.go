@@ -284,6 +284,9 @@ func ParseOption(spec string) (Option, error) {
 		if effort == "" {
 			return Option{}, fmt.Errorf("invalid selector option %q: empty trailing effort", spec)
 		}
+		if a == "opencode" {
+			return Option{}, fmt.Errorf("invalid selector option %q: OpenCode runs the plan model's own level, give no effort", spec)
+		}
 	}
 	if model == "" {
 		return Option{}, fmt.Errorf("invalid selector option %q: missing model", spec)
@@ -326,6 +329,7 @@ var ReviewOptions = []Option{
 	{"agy", "gemini-4-neon-high", ""},
 	{"codex", "gpt-6.2-sol", "medium"},
 	{"agy", "gemini-4-hydrogen-high", ""},
+	{"opencode", "gemini-4-hydrogen", ""},
 }
 
 // ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents, allowed models and quota pools.
@@ -386,7 +390,7 @@ func AuthorFamily(author string) (string, error) {
 	case "agy":
 		return "", fmt.Errorf("--review-of %q: agy runs several model families; pass agy:<model> (or google/gemini)", author)
 	default:
-		return "", fmt.Errorf("unknown --review-of %q, want claude, codex, gemini, or agent:model", author)
+		return "", fmt.Errorf("unknown --review-of %q, want claude, codex, gemini, opencode, or agent:model", author)
 	}
 }
 
@@ -501,7 +505,8 @@ func Resolve(r Request) (Result, error) {
 	// Resolve omitted --agent / --effort-only model against the unfiltered row default (defaultPick) so flag parsing
 	// never flips meaning with transient quota.
 	given := Option{Agent: cmp.Or(r.Agent, defaultPick.Agent), Model: r.Model, Effort: r.Effort}
-	if other := modelAgent(table, r.Model); other != "" && other != given.Agent {
+	// A name both run (gemini-4-neon: OpenCode's model, agy's family) is the given agent's
+	if other := modelAgent(table, r.Model); other != "" && other != given.Agent && !isKnownModel(table, given.Agent, r.Model) {
 		return Result{}, fmt.Errorf("--model %s is %s's, not %s's: pass --agent %s", r.Model, other, given.Agent, other)
 	}
 	if r.Agent == "" && r.Model == "" {
@@ -672,9 +677,10 @@ func codexFallbackRank(pool string) int {
 	switch pool {
 	case "agy-gemini":
 		return 0
-	case "opencode":
-		return 1
 	case "claude":
+		return 1
+	case "opencode":
+		// Blind: a used-up month shows only as a fresh limit hit each hour
 		return 2
 	case "agy-claude":
 		return 3
@@ -738,9 +744,9 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 	var order []string
 	switch exhaustedPool {
 	case "codex":
-		order = []string{"agy-gemini", "opencode", "claude", "agy-claude"}
+		order = []string{"agy-gemini", "claude", "opencode", "agy-claude"}
 	case "agy-gemini":
-		order = []string{"codex", "opencode", "claude", "agy-claude"}
+		order = []string{"codex", "claude", "opencode", "agy-claude"}
 	case "agy-claude":
 		order = []string{"claude", "codex", "agy-gemini", "opencode"}
 	case "opencode":

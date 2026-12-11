@@ -140,7 +140,7 @@ func TestTable(t *testing.T) {
 			if !slices.Contains(known, o.Agent) || o.Model == "" {
 				t.Errorf("%s: option %v", row.Kind, o)
 			}
-			if o.Agent == "agy" && o.Effort != "" {
+			if (o.Agent == "agy" || o.Agent == "opencode") && o.Effort != "" {
 				t.Errorf("%s: agy's effort is in its model slug, not %q", row.Kind, o.Effort)
 			}
 			efforts := agent.Efforts
@@ -414,9 +414,9 @@ func TestSelectorFallbackOrder(t *testing.T) {
 			wantSkip:  "codex",
 		},
 		{
-			name:      "named codex on feature, codex and gemini out, opencode allowed: Google's OpenCode before claude",
+			name:      "named codex on feature, codex and gemini out, opencode allowed: claude before the blind OpenCode",
 			req:       Request{Kind: Feature, Agents: []string{"codex", "agy", "opencode"}, Agent: "codex", Quota: qCodexAndGeminiOut, Now: now},
-			wantStart: Option{"opencode", "gemini-4-hydrogen", ""},
+			wantStart: opusMedium,
 			wantNote:  []string{"codex", "agy-gemini"},
 			wantSkip:  "agy-gemini",
 		},
@@ -810,11 +810,41 @@ func TestNamedAgentsOtherOption(t *testing.T) {
 
 func TestNextFallbackOpenCode(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}}}
+	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}, "claude": {RemainingPct: 3, Known: true}}}
 	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, q, 10, now); got != "opencode" {
 		t.Errorf("NextFallback(codex) = %q, want opencode", got)
 	}
 	if got := NextFallback("opencode", []string{"claude", "codex"}, nil, q, 10, now); got != "codex" {
 		t.Errorf("NextFallback(opencode) = %q, want codex", got)
+	}
+}
+
+// gemini-4-neon names OpenCode's model and agy's family: with --agent agy it stays agy's.
+func TestSharedModelNameKeepsGivenAgent(t *testing.T) {
+	res, err := Resolve(Request{Kind: Notes, Agents: []string{"agy", "opencode"}, Agent: "agy", Model: "gemini-4-neon-medium"})
+	if err != nil || res.Start.Agent != "agy" {
+		t.Fatalf("agy gemini-4-neon-medium = %+v, %v", res.Start, err)
+	}
+	if _, err := Resolve(Request{Kind: Notes, Agents: []string{"agy", "opencode"}, Agent: "agy", Model: "gemini-4-neon", Override: "family"}); err != nil && strings.Contains(err.Error(), "opencode's") {
+		t.Fatalf("agy gemini-4-neon refused as opencode's: %v", err)
+	}
+}
+
+func TestOpenCodeOptionNoEffort(t *testing.T) {
+	if _, err := ParseOption("opencode:gemini-4-hydrogen:high"); err == nil {
+		t.Error("opencode with an effort taken")
+	}
+	if o, err := ParseOption("opencode:gemini-4-hydrogen"); err != nil || o.Agent != "opencode" {
+		t.Errorf("ParseOption = %v, %v", o, err)
+	}
+}
+
+// A project allowing OpenCode reviews Claude's code on it when Codex and agy's Gemini are low.
+func TestReviewerOpenCode(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": {RemainingPct: 0, Known: true}, "agy-gemini": {RemainingPct: 2, Known: true}}}
+	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: []string{"codex", "agy", "opencode"}, Quota: q, Now: now})
+	if err != nil || res.Start.Agent != "opencode" {
+		t.Fatalf("reviewer = %+v, %v", res.Start, err)
 	}
 }
