@@ -606,8 +606,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if from == "" && len(args) == 0 {
 				return errors.New("requires <project> [worktree], or --from <worker>")
 			}
-			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Agy}, agentCmd) {
-				return fmt.Errorf("unknown --agent %q, want claude, codex or agy", agentCmd)
+			if !slices.Contains([]string{agent.Claude, agent.Codex, agent.Agy, agent.OpenCode}, agentCmd) {
+				return fmt.Errorf("unknown --agent %q, want claude, codex, agy or opencode", agentCmd)
+			}
+			if agentCmd == agent.OpenCode && cmd.Flags().Changed("effort") {
+				return errors.New("--effort: OpenCode workers run the plan model's own level; give --model alone")
 			}
 			if cmd.Flags().Changed("kind") && kind == "" {
 				return fmt.Errorf("--kind needs a kind: %s", kindList())
@@ -791,7 +794,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
-	cmd.Flags().StringVar(&agentCmd, "agent", agent.Claude, "agent a new session starts: claude, codex or agy")
+	cmd.Flags().StringVar(&agentCmd, "agent", agent.Claude, "agent a new session starts: claude, codex, agy or opencode (workers only)")
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
@@ -1245,6 +1248,9 @@ func timeLeft(timeout time.Duration, began time.Time) time.Duration {
 // finishNonClaudeReady records an agy or Codex with no state idle at its input box; again is the command to run after a screen left
 // to the user. A reused Codex without hooks only gets the warning: its box may stay full for the whole timeout.
 func finishNonClaudeReady(cmd *cobra.Command, c *tmux.Client, a control.Agent, trustAgy, reused bool, again string, timeout time.Duration) (control.Agent, error) {
+	if a.State == "" && a.Label == "OpenCode" {
+		return openCodeReady(c, a, timeout)
+	}
 	if a.State != "" || a.Label != "Agy" && a.Label != "Codex" {
 		return a, nil
 	}

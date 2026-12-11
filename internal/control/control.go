@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -608,6 +609,10 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	if err := checkCodexBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
+	if agent.OpenCodeCommand(st.Command) {
+		// Through its server: nothing is typed into its TUI, where an Enter could pick a dialog's answer
+		return st.Trusted() == agent.Working, openCodePrompt(c, pane, text)
+	}
 	claude := agent.ClaudeCommand(st.Command)
 	queued = st.Trusted() == agent.Working && claude
 	if queued && claude {
@@ -996,4 +1001,36 @@ func SendText(c *tmux.Client, pane, text string) error {
 	// "--": text starting with "-" would be taken for flags
 	_, err := c.Run("send-keys", "-t", pane, "-l", "--", text)
 	return err
+}
+
+// openCodePrompt sends text to the session of OpenCode worker pane (opencode.OptSession) as dev's prompt.
+func openCodePrompt(c *tmux.Client, pane, text string) error {
+	id, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptSession+"}")
+	if err != nil {
+		return notSent{err}
+	}
+	if id = strings.TrimSpace(id); id == "" {
+		return notSent{errors.New("OpenCode pane names no session (" + opencode.OptSession + "): was it started by dev agent start?")}
+	}
+	return opencode.New().Prompt(id, text)
+}
+
+// OpenCodeReplies are the answers 1-3 pick in an OpenCode permission prompt, as its TUI lists them.
+var OpenCodeReplies = []string{opencode.ReplyOnce, opencode.ReplyAlways, opencode.ReplyReject}
+
+// AnswerOpenCode answers the permission request OpenCode worker pane waits on (opencode.OptAsk) with option n
+// (1-based) of OpenCodeReplies, through its server.
+func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
+	if n < 1 || n > len(OpenCodeReplies) {
+		return fmt.Errorf("OpenCode's permission prompt has options 1-%d", len(OpenCodeReplies))
+	}
+	ask, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptAsk+"}")
+	if err != nil {
+		return err
+	}
+	session, req, ok := strings.Cut(strings.TrimSpace(ask), " ")
+	if !ok {
+		return errors.New("the OpenCode worker waits on no permission request")
+	}
+	return opencode.New().Reply(session, req, OpenCodeReplies[n-1])
 }

@@ -305,6 +305,9 @@ func TestDetect(t *testing.T) {
 		{"claude beats earlier agy", []Pane{{Window: 1, ID: "%6", Command: "agy"}, claude}, "%0", "%2", "Claude", Waiting},
 		{"agy beats earlier codex", []Pane{{Window: 1, ID: "%3", Command: "codex"}, {Window: 1, ID: "%6", Command: "agy"}}, "%0", "%6", "Agy", ""},
 		{"agy beats later codex", []Pane{{Window: 1, ID: "%6", Command: "agy"}, {Window: 1, ID: "%3", Command: "codex"}}, "%0", "%6", "Agy", ""},
+		{"opencode", []Pane{{Window: 1, ID: "%7", Command: "opencode", State: Waiting, StateCmd: "opencode"}}, "%0", "%7", "OpenCode", Waiting},
+		{"opencode before its bridge recorded", []Pane{{Window: 1, ID: "%7", Command: "opencode", State: Idle, StateCmd: "dev"}}, "%0", "%7", "OpenCode", ""},
+		{"opencode is never claude", []Pane{{Window: 1, ID: "%7", Command: "opencode", State: Idle, StateCmd: "opencode"}, {Window: 1, ID: "%3", Command: "codex"}}, "%0", "%7", "OpenCode", Idle},
 		{"first agy wins", []Pane{{Window: 1, ID: "%6", Command: "agy"}, {Window: 1, ID: "%7", Command: "agy"}}, "%0", "%6", "Agy", ""},
 		{"claude beats both earlier agents", []Pane{{Window: 1, ID: "%3", Command: "codex"}, {Window: 1, ID: "%6", Command: "agy"}, claude}, "%0", "%2", "Claude", Waiting},
 		{"agyx is not agy", []Pane{{Window: 1, ID: "%6", Command: "agyx"}}, "%0", "", "", ""},
@@ -1124,5 +1127,27 @@ func TestAgyWorktreeSettings(t *testing.T) {
 		if got, err := agyWorktreeSettings(f, wtDir, gitDirs); err == nil || got != nil {
 			t.Errorf("%s settings.json: got (%v, %v), want (nil, non-nil error)", tc.name, got, err)
 		}
+	}
+}
+
+func TestOpenCodeQuestion(t *testing.T) {
+	for _, tt := range []struct {
+		action    string
+		resources []string
+		want      Question
+		ask       string
+	}{
+		{"edit", []string{"hello.txt"}, Question{Tool: "edit", File: "hello.txt"}, "allow edit: hello.txt"},
+		{"shell", []string{"env", "which dev"}, Question{Tool: "shell", Command: "env · which dev"}, "allow shell: env · which dev"},
+		{"subagent", []string{"general"}, Question{Tool: "subagent", Description: "general"}, "allow subagent: general"},
+		{"webfetch", []string{"https://x.test"}, Question{Tool: "webfetch", URL: "https://x.test"}, "allow webfetch: https://x.test"},
+	} {
+		q := OpenCodeQuestion(tt.action, tt.resources)
+		if !reflect.DeepEqual(q, tt.want) || q.Ask() != tt.ask {
+			t.Errorf("OpenCodeQuestion(%q, %q) = %+v %q, want %+v %q", tt.action, tt.resources, q, q.Ask(), tt.want, tt.ask)
+		}
+	}
+	if ClaudeCommand(OpenCode) {
+		t.Error("ClaudeCommand(opencode) = true")
 	}
 }

@@ -1,0 +1,315 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/notify"
+	"github.com/ppf/dev/internal/opencode"
+	"github.com/ppf/dev/internal/tmux"
+)
+
+// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors go to.
+const openCodeLog = "opencode-bridge.log"
+
+func newOpenCodeRunCmd() *cobra.Command {
+	var model string
+	cmd := &cobra.Command{
+		Use:   "opencode-run <dir>",
+		Short: "OpenCode worker pane: make (or reuse) its session with dev's permission rules, follow it, run the TUI on it",
+		Long: `Run in an OpenCode worker's pane: creates an OpenCode session in <dir> on OpenCode's background server, with
+dev's permission rules and the Google AI Ultra plan's model (--model), or reuses the one the pane ran; starts
+dev opencode-bridge for it, then runs the OpenCode TUI on that session in its place.`,
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pane := os.Getenv("TMUX_PANE")
+			if pane == "" {
+				return errors.New("dev opencode-run runs in a tmux pane")
+			}
+			dir, err := filepath.Abs(args[0])
+			if err != nil {
+				return err
+			}
+			path, err := exec.LookPath(opencode.Command)
+			if err != nil {
+				return err
+			}
+			c, api := tmux.New(), opencode.New()
+			id, err := openCodeSession(c, api, pane, dir, model)
+			if err != nil {
+				return err
+			}
+			if err := startOpenCodeBridge(id); err != nil {
+				return err
+			}
+			// Its bridge's parent from here: the bridge ends once the TUI exits
+			return syscall.Exec(path, []string{opencode.Command, "-s", id, dir}, os.Environ())
+		},
+	}
+	cmd.Flags().StringVar(&model, "model", "", "Google AI Ultra plan model a new session runs (default "+opencode.WorkerModel.ID+")")
+	return cmd
+}
+
+// openCodeSession is the id of the session pane's TUI shows: the one it showed before, while the server still
+// has it, else a new one in dir.
+func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model string) (string, error) {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}\t#{"+opencode.OptSession+"}")
+	if err != nil {
+		return "", err
+	}
+	name, id, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+	if id != "" {
+		ok, err := api.SessionExists(id)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			return id, nil
+		}
+	}
+	m := opencode.WorkerModel
+	if model != "" {
+		m.ID = model
+	}
+	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.Rules()})
+	if err != nil {
+		return "", err
+	}
+	_, err = c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id)
+	return id, err
+}
+
+// startOpenCodeBridge starts dev opencode-bridge for session id in its own process group, its errors going to
+// openCodeLog in dev's state directory.
+func startOpenCodeBridge(id string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	log, err := os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = log.Close() }()
+	bg := exec.Command(self, "opencode-bridge", id)
+	bg.Stdout, bg.Stderr = log, log
+	bg.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := bg.Start(); err != nil {
+		return err
+	}
+	return bg.Process.Release()
+}
+
+// bridgeRetry is how long dev opencode-bridge waits before it follows the server's events again once they broke,
+// and bridgeTick how often it checks its TUI is still there and ends a turn its subagents held.
+const (
+	bridgeRetry = 3 * time.Second
+	bridgeTick  = time.Second
+)
+
+// tuiWait is how long dev opencode-bridge waits for the TUI to run in its pane, polled every tuiPoll.
+const (
+	tuiWait = 30 * time.Second
+	tuiPoll = 100 * time.Millisecond
+)
+
+func newOpenCodeBridgeCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "opencode-bridge <session>",
+		Short:  "OpenCode worker helper: record its session's turns and permission requests on its pane, tell its boss",
+		Hidden: true,
+		Args:   cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			pane := os.Getenv("TMUX_PANE")
+			if pane == "" {
+				return errors.New("dev opencode-bridge runs in a tmux pane")
+			}
+			id, parent := args[0], os.Getppid()
+			logf := func(err error) {
+				if err != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
+				}
+			}
+			c, api := tmux.New(), opencode.New()
+			fx := &openCodeEffects{c: c, pane: pane, session: id}
+			b := opencode.NewBridge(id, fx)
+			events := make(chan opencode.Event, 64)
+			connected := make(chan bool, 1)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				first := true
+				for ctx.Err() == nil {
+					err := api.Events(ctx, func() { connected <- first; first = false }, func(e opencode.Event) { events <- e })
+					if ctx.Err() != nil {
+						return
+					}
+					logf(err)
+					select {
+					case <-ctx.Done():
+					case <-time.After(bridgeRetry):
+					}
+				}
+			}()
+			tick := time.NewTicker(bridgeTick)
+			defer tick.Stop()
+			for {
+				select {
+				case first := <-connected:
+					if first {
+						logf(fx.ready(api, parent))
+						continue
+					}
+					// Events may have been missed meanwhile
+					pending, err := api.Pending(id)
+					if err == nil {
+						err = b.Sync(pending)
+					}
+					logf(err)
+				case e := <-events:
+					logf(b.Handle(e, time.Now()))
+				case now := <-tick.C:
+					if os.Getppid() != parent {
+						// Its TUI exited
+						return nil
+					}
+					logf(b.Tick(now))
+				}
+			}
+		},
+	}
+}
+
+// openCodeEffects records an OpenCode worker's state on its pane and tells its boss and the user, as the hooks of
+// Claude's do: each with the hook input Claude would give.
+type openCodeEffects struct {
+	c       *tmux.Client
+	pane    string
+	session string
+}
+
+// ready records the worker idle with its session, once dev follows its events, and gives it its start text
+// (standing rules, shared memory) as an instruction entry: OpenCode runs no hook dev could print it from.
+func (fx *openCodeEffects) ready(api *opencode.Client, tui int) error {
+	// Recorded before the TUI runs, the state would name dev's process, not OpenCode's (agent.Trusted)
+	for start := time.Now(); ; time.Sleep(tuiPoll) {
+		out, err := fx.c.Run("display-message", "-p", "-t", fx.pane, "#{pane_current_command}")
+		if err != nil {
+			return err
+		}
+		if agent.OpenCodeCommand(strings.TrimSpace(out)) {
+			break
+		}
+		if time.Since(start) > tuiWait || os.Getppid() != tui {
+			return fmt.Errorf("the OpenCode TUI didn't start within %s: pane runs %q", tuiWait, strings.TrimSpace(out))
+		}
+	}
+	err := fx.record(agent.Idle, map[string]string{"hook_event_name": "SessionStart", "source": "startup"}, false)
+	text, terr := inbox.WorkerStart(fx.c, fx.pane, agent.OpenCode)
+	if text != "" {
+		terr = errors.Join(terr, api.Instruct(fx.session, "dev-worker", text))
+	}
+	return errors.Join(err, terr)
+}
+
+// record writes state with the hook input fields on the pane, and with tell the input goes to the boss's inbox and
+// the user's notifications.
+func (fx *openCodeEffects) record(state string, fields map[string]string, tell bool) error {
+	fields["session_id"] = fx.session
+	input, err := json.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	if err := agent.Record(fx.c, fx.pane, state, agent.Session{ID: fx.session}, agent.ParseHook(input)); err != nil {
+		return err
+	}
+	if !tell {
+		return nil
+	}
+	return errors.Join(
+		notify.Run(fx.c, fx.pane, input, os.Getenv("__CFBundleIdentifier")),
+		inbox.WorkerHook(fx.c, control.RealClock, fx.pane, input),
+	)
+}
+
+func (fx *openCodeEffects) Started() error {
+	return fx.record(agent.Working, map[string]string{"hook_event_name": "UserPromptSubmit"}, true)
+}
+
+func (fx *openCodeEffects) Asked(p opencode.Permission) error {
+	q := agent.OpenCodeQuestion(p.Action, p.Resources)
+	if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
+		return err
+	}
+	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptAsk, p.SessionID+" "+p.ID); err != nil {
+		return err
+	}
+	return fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
+		"title": "Needs approval", "message": q.Ask()}, true)
+}
+
+func (fx *openCodeEffects) Answered() error {
+	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, agent.OptQuestion, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
+		return err
+	}
+	return fx.record(agent.Working, map[string]string{"hook_event_name": "PostToolUse"}, false)
+}
+
+func (fx *openCodeEffects) Finished(last string) error {
+	return fx.ended(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last}, true)
+}
+
+func (fx *openCodeEffects) Failed(why, last string) error {
+	return fx.ended(map[string]string{"hook_event_name": "StopFailure", "error": why, "last_assistant_message": last}, true)
+}
+
+// Interrupted: as Claude's Esc, no note.
+func (fx *openCodeEffects) Interrupted() error {
+	return fx.ended(map[string]string{"hook_event_name": "Stop"}, false)
+}
+
+func (fx *openCodeEffects) ended(fields map[string]string, tell bool) error {
+	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
+		return err
+	}
+	return fx.record(agent.Idle, fields, tell)
+}
+
+// openCodeReady waits, up to timeout, for the bridge of OpenCode worker a to record it idle.
+func openCodeReady(c *tmux.Client, a control.Agent, timeout time.Duration) (control.Agent, error) {
+	clk := control.RealClock
+	for start := clk.Now(); ; clk.Sleep(tuiPoll) {
+		st, err := control.ReadStatus(c, a.Pane)
+		if err != nil {
+			return control.Agent{}, err
+		}
+		if st.Trusted() != "" {
+			return control.Resolve(c, a.Session)
+		}
+		if clk.Now().Sub(start) >= timeout {
+			return control.Agent{}, fmt.Errorf("%w after %s: OpenCode runs but dev opencode-bridge recorded no state: see %s in dev's state directory", control.ErrTimeout, timeout, openCodeLog)
+		}
+	}
+}

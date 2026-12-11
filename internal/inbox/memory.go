@@ -252,3 +252,11 @@ func AgyWorkerHook(c *tmux.Client, pane string, input []byte) (string, error) {
 	})
 	return string(data), errors.Join(cerr, err)
 }
+
+// WorkerStart is workerStart as plain text, for an agent taking it through no hook (OpenCode): "" for a coordinator pane.
+func WorkerStart(c *tmux.Client, pane, agentKind string) (string, error) {
+	if isCoord, err := isCoordinatorPane(c, pane); isCoord || err != nil {
+		return "", err
+	}
+	return workerStart(c, pane, agentKind)
+}

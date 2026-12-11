@@ -205,6 +205,10 @@ func (m Model) handleKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.msg = info("1-9 answer a waiting worker's dialog or a question's options; " + t.sess.Name + " has neither (m to reply)")
 			return m, nil
 		}
+		if t.sess.Agent == "OpenCode" {
+			// Through its server: its TUI's keys for the prompt's options aren't digits
+			return m, m.action(func() error { return control.AnswerOpenCode(m.c, t.pane, int(key[0]-'0')) })
+		}
 		if t.pick != nil {
 			// Through the picker: checked against the screen, one answer at a time
 			m.open(t)

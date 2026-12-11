@@ -25,7 +25,7 @@ path = "~/code/shop-agent-platform"
 group = "shop-agent"
 ```
 
-`agents = ["codex", "agy"]` names the agents besides Claude a project's workers may run (`codex`, `agy`); without it, Claude only. `dev agent start --kind` and `dev agent pick` refuse any other agent there, `--override` or not, and an unknown name or the drafts mode (`codex:drafts`, not in dev yet).
+`agents = ["codex", "agy"]` names the agents besides Claude a project's workers may run (`codex`, `agy`, `opencode`); without it, Claude only. `dev agent start --kind` and `dev agent pick` refuse any other agent there, `--override` or not, and an unknown name or the drafts mode (`codex:drafts`, not in dev yet).
 
 ```bash
 dev                         # picker: ⏎ opens or attaches the project's boss (see Coordinator view), ctrl-o its plain session
@@ -104,6 +104,10 @@ What only you run (`dev todo answer`, `start`, `doing` on your item, `reopen`, `
 
 In the `workspace-write` sandbox a Codex worker commits without an approval: dev starts it with the repository's git directory and its worktree's own one as `sandbox_workspace_write.writable_roots` (in place of your own list in `~/.codex/config.toml`). The sandbox mode stays yours (in `read-only` this changes nothing). So a worker can also change that repository's git hooks and config, which run outside the sandbox the next time you or another agent use git there.
 
+## OpenCode workers
+
+`dev agent start <project> <worktree> --agent opencode [--model <plan model>]` starts an OpenCode worker (workers only: never a boss or the manager; only where the project's `agents` entry allows `opencode`) on the Google AI Ultra plan (`google-ai-plan`; `--model` one of its models, default `gemini-4-hydrogen`; no `--effort`). Sign OpenCode in to the plan yourself (`/connect` in OpenCode); dev never runs a sign-in. The pane runs `dev opencode-run`, which makes the worker's session on OpenCode's background server (its URL and password from `$XDG_STATE_HOME/opencode/service.json`) with dev's permission rules (`internal/opencode/rules.json`: OpenCode's own default allows every tool call, so a worker's session asks for all but reading and searching the project and a few read-only commands), records its id as the pane's `@opencode_session`, starts `dev opencode-bridge` and runs the OpenCode TUI on that session (`opencode -s <id>`) in its place, so you watch and type in the same session. The bridge follows the server's events (`/api/event`): a turn's start records `working` (and counts the prompt for `prompt --wait`), a permission request (its own or a subagent's) `waiting` with its question (`allow edit: hello.txt`), a needs-a-decision note to its boss, NEEDS YOU on the boards, its end `idle` with a finished (or failed) note carrying OpenCode's last text; Esc (an interrupted turn) records `idle` with no note. A turn whose background subagent still runs stays `working` until the server's next turn after it ends. Its standing rules and shared memory go in as the session's instruction entry. `prompt` sends through the server, never typed into the TUI; the boards' 1-3 on a waiting OpenCode worker answer its permission prompt through the server as once, always (for that session) and reject. Its errors go to `opencode-bridge.log` in dev's state directory; the bridge ends once its TUI exits. Not covered: a session you open yourself in the TUI runs on OpenCode's allow-all default, and a tmux restore doesn't restart an OpenCode worker.
+
 ## agy state
 
 Hooks of agy (Antigravity's CLI) give agy panes the same sidebar state, notifications, decisions and boss notes. agy runs hooks in the pane's own process, so `dev state --agy` finds the pane through `TMUX_PANE`. agy fires no hook per prompt: a turn starts at its first model call (`PreInvocation` with `invocationNum` 0, which also counts the prompt for `prompt --wait`) and ends at `Stop`. The conversation (`conversationId`, `transcriptPath`) is recorded on the pane and resumed by `dev resurrect` (`agy --resume <id>`). Add these to `~/.gemini/config/hooks.json` yourself (dev doesn't write it; a hook set in a workspace's `.agents/hooks.json` loads only once you trust that folder):
@@ -145,6 +149,7 @@ dev agent list --mine                          # only the workers this session s
 dev agent start <project> [<worktree>]         # open detached, return once its Claude registered
 dev agent start <project> [<worktree>] --agent codex  # a new session runs codex; returns once its input box shows, recorded idle (with the Codex hooks)
 dev agent start <project> [<worktree>] --agent agy [--model <slug>] [--effort high]  # agy; returns once its input box shows, or (exit 0, ⚠ on stderr) on a screen it leaves to you
+dev agent start <project> <worktree> --agent opencode [--model gemini-4-neon]  # OpenCode worker on the Google AI Ultra plan; returns once its bridge recorded it idle
 dev agent start <project> [<worktree>] --model sonnet --effort medium  # a new session's Claude starts with them
 dev agent start <project> [<worktree>] --agent codex --model gpt-6.2-sol --effort high  # a new session's codex too
 dev agent pick <project> --kind scoped-code [--json]   # agent, model and effort dev's one table picks for this kind of work here

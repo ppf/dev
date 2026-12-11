@@ -794,10 +794,11 @@ func InAgent() bool {
 // Claude is the agent kind whose sessions `dev state` records.
 const Claude = "claude"
 
-// Codex and Agy (Antigravity's CLI) are the other agent kinds dev agent start can open.
+// Codex, Agy (Antigravity's CLI) and OpenCode (workers only) are the other agent kinds dev agent start can open.
 const (
-	Codex = "codex"
-	Agy   = "agy"
+	Codex    = "codex"
+	Agy      = "agy"
+	OpenCode = "opencode"
 )
 
 // ClaudeArgv is claude's argv with args, its Remote Control session named session. Not --name: that pins
@@ -1183,7 +1184,7 @@ type Pane struct {
 // Agent is a session's detected agent pane.
 type Agent struct {
 	Pane  Pane
-	Label string // "Claude", "Codex" or "Agy"
+	Label string // "Claude", "Codex", "Agy" or "OpenCode"
 	State string // hook state, only when @agent_cmd matches the pane's command; else ""
 	// Cost is @agent_cost in USD, only for a hook-registered Claude pane (@agent_cmd ties it to the process)
 	Cost   float64
@@ -1191,9 +1192,9 @@ type Agent struct {
 }
 
 // Detect finds the agent among one session's panes: in window 1, excluding sidebarPane, the pane whose
-// command equals its @agent_cmd (hook-registered Claude), else agy, else one whose command is codex or codex-*.
+// command equals its @agent_cmd (hook-registered Claude), else agy, else OpenCode, else one whose command is codex or codex-*.
 func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
-	var codex, agy *Pane
+	var codex, agy, opencode *Pane
 	for i := range panes {
 		p := &panes[i]
 		if p.Window != 1 || p.ID == sidebarPane {
@@ -1202,6 +1203,12 @@ func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
 		if AgyCommand(p.Command) {
 			if agy == nil {
 				agy = p
+			}
+			continue
+		}
+		if OpenCodeCommand(p.Command) {
+			if opencode == nil {
+				opencode = p
 			}
 			continue
 		}
@@ -1220,6 +1227,9 @@ func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
 	if agy != nil {
 		return Agent{Pane: *agy, Label: "Agy", State: Trusted(agy.State, agy.StateCmd, agy.Command)}, true
 	}
+	if opencode != nil {
+		return Agent{Pane: *opencode, Label: "OpenCode", State: Trusted(opencode.State, opencode.StateCmd, opencode.Command)}, true
+	}
 	if codex == nil {
 		return Agent{}, false
 	}
@@ -1228,8 +1238,11 @@ func Detect(panes []Pane, sidebarPane string) (Agent, bool) {
 
 // ClaudeCommand excludes other agents from Claude screen reading and hook state.
 func ClaudeCommand(command string) bool {
-	return !isCodex(command) && !AgyCommand(command) && !isGrok(command)
+	return !isCodex(command) && !AgyCommand(command) && !OpenCodeCommand(command) && !isGrok(command)
 }
+
+// OpenCodeCommand reports a pane running OpenCode's TUI.
+func OpenCodeCommand(command string) bool { return command == OpenCode }
 
 // isGrok matches a pane dev treats as plain: an older dev state may have left hook state on it.
 func isGrok(command string) bool {

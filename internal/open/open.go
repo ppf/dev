@@ -31,7 +31,7 @@ type Options struct {
 	Name     string // project key: session base name and @project
 	Worktree string // worktree name under .claude/worktrees; empty = main checkout
 	Detach   bool   // dev agent start: create the session if missing; no restore, title or attach
-	Agent    string // agent.Claude, agent.Codex or agent.Agy, typed into the Agent pane; empty = claude
+	Agent    string // agent.Claude, agent.Codex, agent.Agy or agent.OpenCode, typed into the Agent pane; empty = claude
 	// Mark marks a session Run made, before its layout, as a coordinator's worker (dev agent start from a tmux pane or
 	// with --boss), whose claude starts without Remote Control; a session that exists by then is refused. nil for the
 	// user's own and a reused one.
@@ -338,6 +338,19 @@ func bareCommand(kind, session, dir string, worker bool, rules string, start age
 			line += ` -c "developer_instructions=$(command cat ` + tmux.ShellJoin(rules) + `)"`
 		}
 		return line, nil
+	case agent.OpenCode:
+		if !worker {
+			return "", errors.New("OpenCode runs workers only: start it from a boss (dev agent start)")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		args := []string{exe, "opencode-run", dir}
+		if start.Model != "" {
+			args = append(args, "--model", start.Model)
+		}
+		return tmux.ShellJoin(args...), nil
 	case agent.Claude:
 		exe := ""
 		if worker {
@@ -352,7 +365,7 @@ func bareCommand(kind, session, dir string, worker bool, rules string, start age
 		}
 		return tmux.ShellJoin(argv...), nil
 	default:
-		return "", fmt.Errorf("unknown agent %q, want claude, codex or agy", kind)
+		return "", fmt.Errorf("unknown agent %q, want claude, codex, agy or opencode", kind)
 	}
 }
 

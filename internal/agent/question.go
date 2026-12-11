@@ -500,3 +500,21 @@ func ParseQuestion(v string) (Question, bool) {
 	}
 	return q, true
 }
+
+// OpenCodeQuestion is the permission question of an OpenCode request: what it asks to do (action: edit, shell,
+// subagent …) on its resources (files, commands).
+func OpenCodeQuestion(action string, resources []string) Question {
+	what := cut(strings.Join(resources, " · "))
+	q := Question{Tool: action}
+	switch action {
+	case "edit", "read", "write":
+		q.File = what
+	case "shell":
+		q.Command = what
+	case "webfetch":
+		q.URL = what
+	default:
+		q.Description = what
+	}
+	return q
+}
