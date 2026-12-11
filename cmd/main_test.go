@@ -13,7 +13,7 @@ import (
 // of the tests: a test that wants one writes its own (withConfig).
 func TestMain(m *testing.M) {
 	// A run from an agent's session is none of a test's: each sets the marks it needs
-	for _, mark := range []string{"CLAUDECODE", "DEV_AGENT"} {
+	for _, mark := range []string{"CLAUDECODE", "DEV_AGENT", "OPENBOT_AGENT_PROCESS", "DEV_BOT_PROCESS"} {
 		if err := os.Unsetenv(mark); err != nil {
 			panic(err)
 		}
