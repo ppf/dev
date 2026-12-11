@@ -12,8 +12,7 @@ type Rule struct {
 	Effect   string `json:"effect"`
 }
 
-// rulesJSON is dev's rule file for its OpenCode workers: OpenCode's own default allows every tool call, so a worker's
-// session asks for anything but reading and searching the project and a few read-only commands.
+// rulesJSON is dev's rule file for its OpenCode workers (README: OpenCode workers): ask unless plainly read-only.
 //
 //go:embed rules.json
 var rulesJSON []byte

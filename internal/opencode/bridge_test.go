@@ -3,7 +3,9 @@ package opencode
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -399,5 +401,43 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	run(t, b, ev("session.execution.started", sid("ses_root")))
 	if want := []string{"started"}; !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+// decide is the effect of rules on a shell command, last match winning, as OpenCode matches: backslashes taken as
+// slashes, "*" any text, "?" any character, a trailing " *" also the bare command.
+func decide(rules []Rule, command string) string {
+	effect := ""
+	for _, r := range rules {
+		pattern := regexp.QuoteMeta(strings.ReplaceAll(r.Resource, `\`, "/"))
+		pattern = strings.ReplaceAll(strings.ReplaceAll(pattern, `\*`, ".*"), `\?`, ".")
+		if strings.HasSuffix(pattern, " .*") {
+			pattern = strings.TrimSuffix(pattern, " .*") + "( .*)?"
+		}
+		if (r.Action == "*" || r.Action == "shell") && regexp.MustCompile("(?s)^"+pattern+"$").MatchString(strings.ReplaceAll(command, `\`, "/")) {
+			effect = r.Effect
+		}
+	}
+	return effect
+}
+
+// Shell allows name whole commands: any wildcard would let quoting, a backslash or a short flag past an ask.
+func TestRulesShell(t *testing.T) {
+	rules := Rules()
+	for _, r := range rules {
+		if r.Action == "shell" && r.Effect == "allow" && strings.ContainsAny(r.Resource, "*?") {
+			t.Errorf("shell allow %q has a wildcard", r.Resource)
+		}
+	}
+	for command, want := range map[string]string{
+		"git status": "allow", "git log --oneline": "allow", "git diff": "allow", "ls": "allow", "go vet ./...": "allow", "go test ./...": "allow",
+		"git log -1 --format=x > f": "ask", "git diff --outp=f": "ask", "git diff --o''utput=/tmp/x": "ask", "git show --text\\conv HEAD": "ask",
+		"git difftool -y -x 'sh -c x' HEAD": "ask", "go test -exec /usr/bin/true ./...": "ask", "go build -o /tmp/x ./...": "ask",
+		"git show HEAD:.env": "ask", "git log -p -- .en?": "ask", "git diff --no-index /dev/null /x": "ask", "ls -la ~/.ssh": "ask",
+		"git log `rm -rf internal`": "ask", "rm -rf internal": "ask",
+	} {
+		if got := decide(rules, command); got != want {
+			t.Errorf("%q: %s, want %s", command, got, want)
+		}
 	}
 }

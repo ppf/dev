@@ -208,14 +208,13 @@ func (c *Client) Prompt(id, text string) error {
 	return c.call(http.MethodPost, "/api/session/"+id+"/prompt", map[string]any{"text": text, "metadata": map[string]bool{PromptMeta: true}}, &struct{}{})
 }
 
-// Replies are the answers OpenCode takes for a permission request.
+// Replies are the answers dev gives a permission request; not OpenCode's "always", which it saves for the whole project.
 const (
 	ReplyOnce   = "once"
-	ReplyAlways = "always"
 	ReplyReject = "reject"
 )
 
-// Reply answers permission request req of session id with decision (ReplyOnce, ReplyAlways or ReplyReject).
+// Reply answers permission request req of session id with decision (ReplyOnce or ReplyReject).
 func (c *Client) Reply(id, req, decision string) error {
 	return c.call(http.MethodPost, "/api/session/"+id+"/permission/"+req+"/reply", map[string]string{"decision": decision}, nil)
 }
