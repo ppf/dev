@@ -26,8 +26,12 @@ func TestOpenBotFlagErrors(t *testing.T) {
 		{"todo add --bogus", "unknown flag: --bogus"},
 	} {
 		t.Run(row.args, func(t *testing.T) {
-			for _, mark := range []string{"", "1"} {
-				t.Setenv(agent.OpenBotMarkerEnv, mark)
+			for _, mark := range []string{"", agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+				t.Setenv(agent.OpenBotMarkerEnv, "")
+				t.Setenv(agent.BotMarkerEnv, "")
+				if mark != "" {
+					t.Setenv(mark, "1")
+				}
 				want, code := row.want, 1
 				if mark != "" {
 					want, code = errOpenBotAccess.Error()+" ("+want+")", 3
@@ -67,7 +71,14 @@ func TestOpenBotVersionAndHelp(t *testing.T) {
 }
 
 func TestOpenBotCommandTree(t *testing.T) {
-	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	for _, marker := range []string{agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+		t.Run(marker, func(t *testing.T) { botCommandTree(t, marker) })
+	}
+}
+
+// botCommandTree checks that under marker only dev bot, the allowed reads and the quiet hooks pass the root gate.
+func botCommandTree(t *testing.T, marker string) {
+	useBotMarker(t, marker)
 	root := newRootCmd()
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

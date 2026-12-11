@@ -18,6 +18,7 @@ func clearAgentEnv(t *testing.T) {
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv(agent.MarkerEnv, "")
 	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	t.Setenv("DEV_BOT_PROCESS", "")
 }
 
 func writeProjectsTOML(t *testing.T, dir, content string) string {
@@ -209,6 +210,7 @@ type = "fake"
 		{agent.MarkerEnv, agent.Codex},
 		{agent.MarkerEnv, agent.Agy},
 		{"OPENBOT_AGENT_PROCESS", "1"},
+		{"DEV_BOT_PROCESS", "1"},
 	} {
 		t.Run(env.k+"="+env.v, func(t *testing.T) {
 			clearAgentEnv(t)

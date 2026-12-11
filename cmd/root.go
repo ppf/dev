@@ -32,7 +32,7 @@ func newRootCmd() *cobra.Command {
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if agent.InOpenBot() && !inBotCommand(cmd) {
+			if agent.InBot() && !inBotCommand(cmd) {
 				if openBotNoopHook(cmd) {
 					cmd.RunE = func(*cobra.Command, []string) error { return nil }
 					return nil
@@ -50,7 +50,7 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
-		if agent.InOpenBot() && !inBotCommand(cmd) && !openBotNoopHook(cmd) {
+		if agent.InBot() && !inBotCommand(cmd) && !openBotNoopHook(cmd) {
 			return botExit{3, fmt.Errorf("%w (%w)", errOpenBotAccess, err)}
 		}
 		return err

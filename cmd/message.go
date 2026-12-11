@@ -247,7 +247,7 @@ at in unix seconds.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := tmux.New()
 			pane := ""
-			if !agent.InOpenBot() {
+			if !agent.BotCaller() {
 				pane = os.Getenv("TMUX_PANE")
 			}
 			viewer, socket, err := inbox.Viewer(c, pane)

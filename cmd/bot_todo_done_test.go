@@ -136,20 +136,23 @@ func TestBotTodoDoneGuards(t *testing.T) {
 		{"question", done(n(ask), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Proceed?", "--reason", "stale now"), 3, "question with options"},
 		{"opted out", done(n(optID), "--list", "boss-optout", "--by", "Czyściciel", "--text", "Opted out", "--reason", "stale now"), 3, "bot_todo_done is off"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out, _, err := execute(t, "", tc.args...)
-			if got := botErr(t, out, err, tc.code); !strings.Contains(got, tc.want) {
-				t.Errorf("error %q, want %q", got, tc.want)
-			}
-		})
+		for _, marker := range []string{agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+			t.Run(marker+"/"+tc.name, func(t *testing.T) {
+				useBotMarker(t, marker)
+				out, _, err := execute(t, "", tc.args...)
+				if got := botErr(t, out, err, tc.code); !strings.Contains(got, tc.want) {
+					t.Errorf("error %q, want %q", got, tc.want)
+				}
+			})
+		}
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "todo", "desktop-local_ghost.json.lock")); err == nil {
 		t.Error("a missing list's lock file was made")
 	}
 	t.Setenv(agent.OpenBotMarkerEnv, "")
 	out, _, err := execute(t, "", done(n(plain), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Old task", "--reason", "stale now")...)
-	if got := botErr(t, out, err, 3); !strings.Contains(got, "OPENBOT_AGENT_PROCESS") {
-		t.Errorf("without OpenBot: %q", got)
+	if got := botErr(t, out, err, 3); !strings.Contains(got, "requires a bot caller") {
+		t.Errorf("without a bot marker: %q", got)
 	}
 }
 

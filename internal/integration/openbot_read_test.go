@@ -43,10 +43,11 @@ bot = false
 	s.T("set-option", "-p", "-t", pane, "@agent_cmd", s.T("display", "-p", "-t", pane, "#{pane_current_command}"))
 	plainPane := s.T("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "plain", "-c", dir, "bash", script, "Non-agent pane text", filepath.Join(dir, "plain-input.log"))
 
+	markerKey := "OPENBOT_AGENT_PROCESS" // the bot marker call sets
 	call := func(t *testing.T, mark, from string, code int, want string, args ...string) string {
 		t.Helper()
 		cmd := exec.Command(devBin, args...)
-		env := []string{"TMUX_PANE=" + from, "OPENBOT_AGENT_PROCESS=" + mark, "CLAUDECODE=", "DEV_AGENT=", "CODEX_HOME=" + filepath.Join(dir, "codex")}
+		env := []string{"TMUX_PANE=" + from, "OPENBOT_AGENT_PROCESS=", "DEV_BOT_PROCESS=", markerKey + "=" + mark, "CLAUDECODE=", "DEV_AGENT=", "CODEX_HOME=" + filepath.Join(dir, "codex")}
 		if args[0] == "limits" {
 			env = append(env, "PATH=/usr/bin:/bin") // no real accounts or quota probes in this fixture
 		}
@@ -117,12 +118,15 @@ bot = false
 		{"%999999", []string{"agent", "messages", "--json"}},
 		{pane, []string{"agent", "messages"}},
 	} {
-		messages := call(t, "1", row.from, 0, "Other thread", row.args...)
-		if !strings.Contains(messages, "Boss thread") || strings.Contains(messages, "Expired example") {
-			t.Fatalf("dev %v from pane %q: %s", row.args, row.from, messages)
+		for _, markerKey = range []string{"OPENBOT_AGENT_PROCESS", "DEV_BOT_PROCESS"} {
+			messages := call(t, "1", row.from, 0, "Other thread", row.args...)
+			if !strings.Contains(messages, "Boss thread") || strings.Contains(messages, "Expired example") {
+				t.Fatalf("%s: dev %v from pane %q: %s", markerKey, row.args, row.from, messages)
+			}
+			assertState(t)
 		}
-		assertState(t)
 	}
+	markerKey = "OPENBOT_AGENT_PROCESS"
 	for _, row := range []struct {
 		args []string
 		want string
@@ -167,7 +171,7 @@ bot = false
 		{"todo", "answer", "boss-alpha", "1", "Yes"},
 		{"boss", "alpha", "--background"},
 	} {
-		call(t, "1", pane, 3, "OpenBot callers may only use dev bot", args...)
+		call(t, "1", pane, 3, "bot callers may only use dev bot", args...)
 		assertState(t)
 	}
 

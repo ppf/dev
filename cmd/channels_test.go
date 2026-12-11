@@ -23,6 +23,7 @@ func setupChannelsEnv(t *testing.T, toml string) (cfgPath, stateDir string) {
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv(agent.MarkerEnv, "")
 	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	t.Setenv("DEV_BOT_PROCESS", "")
 	cfgDir := filepath.Join(cfgRoot, "dev")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)

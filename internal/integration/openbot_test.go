@@ -180,10 +180,16 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	if out := call(manager, "1", "", "todo", "--all"); strings.Contains(out, "Settle it?") {
 		t.Fatalf("the manager still finds the ask:\n%s", out)
 	}
-	cmd := exec.Command(devBin, "todo", "--all")
-	cmd.Env = s.scriptEnv("TMUX_PANE="+manager, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=1")
-	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "Settle it?") {
-		t.Fatalf("OpenBot's own read lacks the ask: %v\n%s", err, out)
+	// OpenBot's marker reads the ask anywhere; the neutral one only outside a dev agent, never in the manager's session
+	for _, row := range []struct {
+		claude, marker string
+		sees           bool
+	}{{"1", "OPENBOT_AGENT_PROCESS=1", true}, {"", "DEV_BOT_PROCESS=1", true}, {"1", "DEV_BOT_PROCESS=1", false}} {
+		cmd := exec.Command(devBin, "todo", "--all")
+		cmd.Env = s.scriptEnv("TMUX_PANE="+manager, "CLAUDECODE="+row.claude, "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=", "DEV_BOT_PROCESS=", row.marker)
+		if out, err := cmd.CombinedOutput(); err != nil || strings.Contains(string(out), "Settle it?") != row.sees {
+			t.Fatalf("CLAUDECODE=%q %s: sees the ask %v, want %v: %v\n%s", row.claude, row.marker, !row.sees, row.sees, err, out)
+		}
 	}
 	if out := user("todo", "--all"); !strings.Contains(out, "Settle it?") {
 		t.Fatalf("the user's list lacks the ask:\n%s", out)

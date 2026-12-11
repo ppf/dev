@@ -863,16 +863,50 @@ func TestClaudeArgvProofEnv(t *testing.T) {
 	}
 }
 
-// Any agent dev knows marks its pane: Claude Code's own variable, or the marker dev sets for the rest.
+// Any agent dev knows marks its pane: Claude Code's own variable, or the marker dev sets for the rest; a bot marker
+// counts too.
 func TestInAgent(t *testing.T) {
 	for _, tt := range []struct {
-		claude, marker string
-		want           bool
-	}{{"1", "", true}, {"", "codex", true}, {"", "", false}} {
+		claude, marker, openBot, bot string
+		want                         bool
+	}{
+		{"1", "", "", "", true}, {"", "codex", "", "", true}, {"", "", "", "", false},
+		{"", "", "1", "", true}, {"", "", "", "1", true},
+	} {
 		t.Setenv("CLAUDECODE", tt.claude)
 		t.Setenv(MarkerEnv, tt.marker)
+		t.Setenv(OpenBotMarkerEnv, tt.openBot)
+		t.Setenv(BotMarkerEnv, tt.bot)
 		if got := InAgent(); got != tt.want {
-			t.Errorf("CLAUDECODE=%q %s=%q: %v, want %v", tt.claude, MarkerEnv, tt.marker, got, tt.want)
+			t.Errorf("CLAUDECODE=%q %s=%q %s=%q %s=%q: %v, want %v", tt.claude, MarkerEnv, tt.marker,
+				OpenBotMarkerEnv, tt.openBot, BotMarkerEnv, tt.bot, got, tt.want)
+		}
+	}
+}
+
+// Bot-only commands take OpenBot's marker anywhere, the neutral one only outside a dev agent's session.
+func TestBotCaller(t *testing.T) {
+	for _, tt := range []struct {
+		claude, marker, openBot, bot string
+		want                         bool
+	}{
+		{"", "", "", "", false},
+		{"", "", "", "1", true},
+		{"1", "", "", "1", false},
+		{"", "codex", "", "1", false},
+		{"", "", "1", "", true},
+		{"1", "", "1", "", true},
+		{"", "codex", "1", "", true},
+		{"1", "", "", "", false},
+		{"1", "codex", "1", "1", true},
+	} {
+		t.Setenv("CLAUDECODE", tt.claude)
+		t.Setenv(MarkerEnv, tt.marker)
+		t.Setenv(OpenBotMarkerEnv, tt.openBot)
+		t.Setenv(BotMarkerEnv, tt.bot)
+		if got := BotCaller(); got != tt.want {
+			t.Errorf("CLAUDECODE=%q %s=%q %s=%q %s=%q: %v, want %v", tt.claude, MarkerEnv, tt.marker,
+				OpenBotMarkerEnv, tt.openBot, BotMarkerEnv, tt.bot, got, tt.want)
 		}
 	}
 }

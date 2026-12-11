@@ -250,6 +250,7 @@ func popup(c *tmux.Client, client, w, h, guard, command string) error {
 		"-e", "CLAUDECODE=",
 		"-e", agent.MarkerEnv+"=",
 		"-e", agent.OpenBotMarkerEnv+"=",
+		"-e", agent.BotMarkerEnv+"=",
 		"--", command)
 	// display-popup exits with the view's status, and the view, or the error that stopped it (Execute waits for a key),
 	// showed in the popup
