@@ -773,7 +773,7 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
-// OpenBotMarkerEnv is OpenBot's own bot marker, kept for it as before: BotMarkerEnv is the neutral one.
+// OpenBotMarkerEnv is OpenBot's own bot marker; BotMarkerEnv is the neutral one.
 const OpenBotMarkerEnv = "OPENBOT_AGENT_PROCESS"
 
 func InOpenBot() bool { return os.Getenv(OpenBotMarkerEnv) != "" }
@@ -787,9 +787,9 @@ func InBot() bool { return os.Getenv(BotMarkerEnv) != "" || InOpenBot() }
 // InDevAgent reports running under Claude Code or an agent dev started.
 func InDevAgent() bool { return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" }
 
-// BotCaller reports a caller that bot-only commands accept: OpenBot's marker as before, or BotMarkerEnv outside a dev
+// BotCaller reports a caller that bot-only commands accept: OpenBot's marker anywhere, or BotMarkerEnv outside a dev
 // agent's session.
-func BotCaller() bool { return InOpenBot() || os.Getenv(BotMarkerEnv) != "" && !InDevAgent() }
+func BotCaller() bool { return InOpenBot() || (os.Getenv(BotMarkerEnv) != "" && !InDevAgent()) }
 
 // Marked is the shell line running cmd with MarkerEnv set for it alone: the shell's own is emptied first, as a tmux
 // server an agent started hands every pane its marker (export, not unset, is fish's too).

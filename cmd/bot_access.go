@@ -26,6 +26,9 @@ func botCallerErr(cmd *cobra.Command) error {
 	return fmt.Errorf("%s requires a bot caller (%s set)", cmd.CommandPath(), agent.BotMarkerEnv)
 }
 
+// botCallerHelp is the help line of the commands botCallerErr guards.
+const botCallerHelp = "Runs only for a bot: DEV_BOT_PROCESS set outside a dev agent's session (no CLAUDECODE or DEV_AGENT), or OpenBot's OPENBOT_AGENT_PROCESS."
+
 type botReadRule struct {
 	flags []string
 	check func(*cobra.Command) bool
@@ -104,6 +107,3 @@ func newBotProjectsCmd() *cobra.Command {
 		},
 	}
 }
-
-// botCallerHelp is the help line of the commands botCallerErr guards.
-const botCallerHelp = "Runs only for a bot: DEV_BOT_PROCESS set outside a dev agent's session (no CLAUDECODE or DEV_AGENT), or OpenBot's OPENBOT_AGENT_PROCESS."

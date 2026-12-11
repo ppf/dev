@@ -17,7 +17,7 @@ func useBotMarker(t *testing.T, marker string) {
 }
 
 // Every bot-only command: DEV_BOT_PROCESS opens it outside a dev agent's session, projects.toml deciding the rest; no
-// marker, or DEV_BOT_PROCESS in a dev agent's session, is refused; OPENBOT_AGENT_PROCESS opens it as before, also there.
+// marker, or DEV_BOT_PROCESS in a dev agent's session, is refused; OPENBOT_AGENT_PROCESS opens it, also there.
 func TestBotCallerGate(t *testing.T) {
 	botDoneEnv(t, nil, nil)
 	withConfig(t, botDoneConfig+`
