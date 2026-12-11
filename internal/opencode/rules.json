@@ -12,7 +12,12 @@
   {"action": "shell", "resource": "git diff*", "effect": "allow"},
   {"action": "shell", "resource": "git log*", "effect": "allow"},
   {"action": "shell", "resource": "git show*", "effect": "allow"},
-  {"action": "shell", "resource": "go build *", "effect": "allow"},
-  {"action": "shell", "resource": "go vet *", "effect": "allow"},
-  {"action": "shell", "resource": "go test *", "effect": "allow"}
+  {"action": "shell", "resource": "go build ./...", "effect": "allow"},
+  {"action": "shell", "resource": "go vet ./...", "effect": "allow"},
+  {"action": "shell", "resource": "go test ./...", "effect": "allow"},
+  {"action": "shell", "resource": "*>*", "effect": "ask"},
+  {"action": "shell", "resource": "*--output*", "effect": "ask"},
+  {"action": "shell", "resource": "*--ext-diff*", "effect": "ask"},
+  {"action": "shell", "resource": "*--textconv*", "effect": "ask"},
+  {"action": "shell", "resource": "*exec*", "effect": "ask"}
 ]
