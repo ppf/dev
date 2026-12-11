@@ -853,6 +853,8 @@ func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool,
 	switch {
 	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
 		entry.Agent, entry.Model = agent.Agy, r.Model
+	case agent.OpenCodeCommand(r.Command) && isRateLimitError(raw):
+		entry.Agent, entry.Model = agent.OpenCode, r.Model
 	case string(raw) != `"rate_limit"`:
 		return false, nil
 	}
@@ -894,7 +896,7 @@ func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, e boss
 	return errors.Join(err, outageErr)
 }
 
-// isRateLimitError reports a StopFailure error payload indicating a quota or rate limit (used for agy Stop errors).
+// isRateLimitError reports a StopFailure error payload indicating a quota or rate limit (used for agy and OpenCode errors).
 func isRateLimitError(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false

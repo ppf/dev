@@ -411,3 +411,20 @@ func TestIsRateLimitError(t *testing.T) {
 		}
 	}
 }
+
+// An OpenCode worker's failed turn at a limit (its bridge gives status, type and message) counts for its pool.
+func TestLogRateLimitOpenCode(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	r := paneRow{Session: "dev-o", Command: "opencode", Model: "gemini-4-hydrogen"}
+	if limited, err := logRateLimit(r.Session, r, json.RawMessage(`"server_error boom"`)); limited || err != nil {
+		t.Fatalf("another error: %v, %v", limited, err)
+	}
+	if limited, err := logRateLimit(r.Session, r, json.RawMessage(`"429 api too many requests"`)); !limited || err != nil {
+		t.Fatalf("a limit: %v, %v", limited, err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "dev", "selector.jsonl"))
+	if err != nil || !strings.Contains(string(data), `"agent":"opencode"`) || strings.Count(string(data), "\n") != 1 {
+		t.Fatalf("selector.jsonl = %q, %v", data, err)
+	}
+}

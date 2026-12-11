@@ -30,8 +30,10 @@ const (
 	quotaCacheTTL       = 5 * time.Minute
 	claudeRateWindow    = 15 * time.Minute
 	codexRateCooldown   = 15 * time.Minute
-	agyUsageTimeout     = 5 * time.Second
-	codexUsageTimeout   = 5 * time.Second
+	// openCodeRateCooldown: an OpenCode limit hit names no reset (a burst, or the month's allowance used up)
+	openCodeRateCooldown = time.Hour
+	agyUsageTimeout      = 5 * time.Second
+	codexUsageTimeout    = 5 * time.Second
 	// codexLoginAge leaves a login's refresh to the user's own Codex (its token lasts 10 days): one killed halfway loses the login
 	codexLoginAge     = 7 * 24 * time.Hour
 	maxRolloutReadEnd = 256 * 1024
@@ -80,13 +82,16 @@ type QuotaSnapshot struct {
 	Pools     map[string]PoolQuota `json:"pools"`
 }
 
-// Pool returns the quota pool ID for an option: "claude", "codex", "agy-claude", "agy-gemini", or "" if untracked.
+// Pool returns the quota pool ID for an option: "claude", "codex", "agy-claude", "agy-gemini", "opencode" (the Google
+// AI Ultra plan's allowance for other apps), or "" if untracked.
 func Pool(agent, model string) string {
 	switch agent {
 	case "claude":
 		return "claude"
 	case "codex":
 		return "codex"
+	case "opencode":
+		return "opencode"
 	case "agy":
 		if strings.HasPrefix(model, "claude-") || strings.HasPrefix(model, "gpt-") {
 			return "agy-claude"
@@ -128,7 +133,7 @@ type QuotaReader struct {
 	RunCodex  func(context.Context, string) ([]byte, error)
 }
 
-// ReadQuota gathers the 4-pool quota snapshot ("claude", "codex", "agy-gemini", "agy-claude").
+// ReadQuota gathers the pools' quota snapshot ("claude", "codex", "agy-gemini", "agy-claude", "opencode").
 // When Allowed is non-empty, only pools for allowed agents are probed so Claude-only projects never invoke agy usage
 // or query Codex. On an agy read error, the available quotas are still returned.
 func ReadQuota(ctx context.Context, r QuotaReader) (*QuotaSnapshot, error) {
@@ -157,6 +162,9 @@ func ReadQuota(ctx context.Context, r QuotaReader) (*QuotaSnapshot, error) {
 	var err error
 	if probe("agy") {
 		err = readAgyPools(ctx, r, now, snap)
+	}
+	if r.StateDir != "" && probe("opencode") {
+		snap.Pools["opencode"] = openCodePool(r.StateDir, now)
 	}
 	snap.Pools["codex"] = <-codexQ
 	return snap, err
@@ -810,6 +818,18 @@ func readFileTail(path string, maxBytes int64) ([]byte, error) {
 	return buf, nil
 }
 
+// openCodeBlind is the opencode pool's note: Google gives no meter for the plan's allowance yet, so dev counts the pool
+// out only after a limit hit.
+const openCodeBlind = "no meter: Google shows none for the plan yet; out only after a limit hit"
+
+// openCodePool is the opencode pool: blind (openCodeBlind), out after a limit hit until its reset, or for
+// openCodeRateCooldown when the hit named none.
+func openCodePool(stateDir string, now time.Time) PoolQuota {
+	_, q := latestRateLimit(stateDir, "opencode", now)
+	q.Error = openCodeBlind
+	return q
+}
+
 // ClaudeQuota reports Claude quota as 0% during a short cooldown after a recent Claude rate_limit event in
 // selector.jsonl; otherwise Known is false (fail-open). Reads only the tail of selector.jsonl.
 func ClaudeQuota(stateDir string, now time.Time) PoolQuota {
@@ -849,8 +869,11 @@ func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota
 		return latest.Time, PoolQuota{}
 	}
 	window := claudeRateWindow
-	if pool == "codex" {
+	switch pool {
+	case "codex":
 		window = codexRateCooldown
+	case "opencode":
+		window = openCodeRateCooldown
 	}
 	if now.Sub(latest.Time) >= 0 && now.Sub(latest.Time) < window {
 		until := latest.Time.Add(window)

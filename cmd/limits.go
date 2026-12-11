@@ -22,8 +22,9 @@ func newLimitsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "limits",
 		Short: "Show what is left of Claude, Codex and Gemini for the 5 hours and the week, and when each resets",
-		Long: `Show what is left of each usage limit, one line per pool, and when it resets: Claude, Codex, and Antigravity's two
-(Gemini; Claude and GPT). It asks no model and spends no tokens. Each figure has its source and age;
+		Long: `Show what is left of each usage limit, one line per pool, and when it resets: Claude, Codex, Antigravity's two
+(Gemini; Claude and GPT), and OpenCode's (the Google AI Ultra plan's monthly allowance for other apps, which Google
+gives no meter for yet: dev counts it out for an hour after a limit hit, and knows nothing else). It asks no model and spends no tokens. Each figure has its source and age;
 "low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
 (dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only
 by a Claude limit hit in the last 15 minutes.

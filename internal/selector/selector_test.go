@@ -414,6 +414,13 @@ func TestSelectorFallbackOrder(t *testing.T) {
 			wantSkip:  "codex",
 		},
 		{
+			name:      "named codex on feature, codex and gemini out, opencode allowed: Google's OpenCode before claude",
+			req:       Request{Kind: Feature, Agents: []string{"codex", "agy", "opencode"}, Agent: "codex", Quota: qCodexAndGeminiOut, Now: now},
+			wantStart: Option{"opencode", "gemini-4-hydrogen", ""},
+			wantNote:  []string{"codex", "agy-gemini"},
+			wantSkip:  "agy-gemini",
+		},
+		{
 			name:      "named codex on codex-only project (no agy allowed) falls back to claude",
 			req:       Request{Kind: ScopedCode, Agents: []string{"codex"}, Agent: "codex", Quota: qCodexOut, Now: now},
 			wantStart: sonnetMedium,
@@ -798,5 +805,16 @@ func TestNamedAgentsOtherOption(t *testing.T) {
 	got, err := Resolve(Request{Kind: Feature, Agents: []string{"codex", "agy"}, Agent: "agy", Quota: out, Now: now})
 	if err != nil || got.Start.Model != "gemini-4-neon-high" || !strings.Contains(got.FallbackLine(), "agy-claude 0%") {
 		t.Errorf("= %v, %q, %v; want agy gemini-4-neon-high", got.Start, got.FallbackLine(), err)
+	}
+}
+
+func TestNextFallbackOpenCode(t *testing.T) {
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}}}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, q, 10, now); got != "opencode" {
+		t.Errorf("NextFallback(codex) = %q, want opencode", got)
+	}
+	if got := NextFallback("opencode", []string{"claude", "codex"}, nil, q, 10, now); got != "codex" {
+		t.Errorf("NextFallback(opencode) = %q, want codex", got)
 	}
 }
