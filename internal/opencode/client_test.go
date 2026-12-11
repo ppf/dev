@@ -1,0 +1,178 @@
+package opencode
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fakeServer answers like OpenCode's server: basic auth user opencode with password pw, replies wrapped in data.
+func fakeServer(t *testing.T, pw string, handle func(w http.ResponseWriter, r *http.Request, body []byte)) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if u, p, ok := r.BasicAuth(); !ok || u != "opencode" || p != pw {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		handle(w, r, body)
+	}))
+	t.Cleanup(srv.Close)
+	return NewFor(Service{URL: srv.URL, Password: pw})
+}
+
+func TestCreateSession(t *testing.T) {
+	var got map[string]any
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, body []byte) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/session" {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(w, `{"data":{"id":"ses_new","title":"dev-x"}}`)
+	})
+	id, err := c.CreateSession(NewSession{Title: "dev-x", Directory: "/wt", Model: WorkerModel, Rules: Rules()})
+	if err != nil || id != "ses_new" {
+		t.Fatalf("CreateSession = %q, %v", id, err)
+	}
+	if got["title"] != "dev-x" || got["location"].(map[string]any)["directory"] != "/wt" {
+		t.Errorf("body %v", got)
+	}
+	if m := got["model"].(map[string]any); m["providerID"] != "google-ai-plan" || m["id"] != WorkerModel.ID {
+		t.Errorf("model %v, want the plan's", m)
+	}
+	if rules := got["permissions"].([]any); len(rules) != len(Rules()) {
+		t.Errorf("%d rules sent, want %d", len(rules), len(Rules()))
+	}
+}
+
+func TestPromptReplyErrors(t *testing.T) {
+	var calls []string
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, body []byte) {
+		calls = append(calls, r.Method+" "+r.URL.Path+" "+string(body))
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/prompt"):
+			fmt.Fprint(w, `{"data":{"id":"msg_1"}}`)
+		case strings.HasSuffix(r.URL.Path, "/reply"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"error":"no session"}`)
+		}
+	})
+	if err := c.Prompt("ses_1", "do it"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Prompt("ses_1", "  "); err == nil {
+		t.Error("an empty prompt was sent")
+	}
+	if err := c.Reply("ses_1", "per_1", ReplyOnce); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Interrupt("ses_gone"); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("Interrupt on a 404 = %v, want the status", err)
+	}
+	if ok, err := c.SessionExists("ses_gone"); ok || err != nil {
+		t.Errorf("SessionExists on a 404 = %v, %v, want false, nil", ok, err)
+	}
+	want := []string{
+		`POST /api/session/ses_1/prompt {"metadata":{"dev":true},"text":"do it"}`,
+		`POST /api/session/ses_1/permission/per_1/reply {"decision":"once"}`,
+		`POST /api/session/ses_gone/interrupt `,
+		`GET /api/session/ses_gone `,
+	}
+	if !slices.Equal(calls, want) {
+		t.Errorf("calls %q, want %q", calls, want)
+	}
+}
+
+func TestWrongPassword(t *testing.T) {
+	c := fakeServer(t, "right", func(w http.ResponseWriter, r *http.Request, body []byte) {})
+	s, err := c.service()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Password = "wrong"
+	if _, err := NewFor(s).Pending("ses_1"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Errorf("Pending with a wrong password = %v, want 401", err)
+	}
+}
+
+func TestEvents(t *testing.T) {
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, body []byte) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"id\":\"evt_1\",\"type\":\"server.connected\",\"data\":{}}\n\n")
+		fmt.Fprint(w, "data: not json\n\n")
+		fmt.Fprint(w, "data: {\"id\":\"evt_2\",\"type\":\"session.execution.succeeded\",\"data\":{\"sessionID\":\"ses_1\"}}\n\n")
+	})
+	var types []string
+	connected := false
+	err := c.Events(context.Background(), func() { connected = true }, func(e Event) { types = append(types, e.Type) })
+	if err == nil || !strings.Contains(err.Error(), "EOF") {
+		t.Errorf("Events at the stream's end = %v, want EOF", err)
+	}
+	if !connected || !slices.Equal(types, []string{"server.connected", "session.execution.succeeded"}) {
+		t.Errorf("connected %v, events %q", connected, types)
+	}
+}
+
+func TestReadService(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	if _, err := ReadService(); err == nil || !strings.Contains(err.Error(), "opencode service start") {
+		t.Errorf("no service file: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "opencode", "service.json"), []byte(`{"url":"http://127.0.0.1:1","password":"p","pid":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadService()
+	if err != nil || s != (Service{URL: "http://127.0.0.1:1", Password: "p"}) {
+		t.Errorf("ReadService = %+v, %v", s, err)
+	}
+}
+
+func TestChildrenAndUnsent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("parentID") {
+		case "ses_root":
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a","parentID":"ses_root"},{"id":"ses_b","parentID":"ses_root"},{"id":"ses_root"}]}`))
+		case "ses_a":
+			// One that ignored the filter
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a1","parentID":"ses_a"},{"id":"ses_root"},{"id":"ses_a","parentID":"ses_root"}]}`))
+		case "":
+			http.Error(w, "no", http.StatusBadRequest)
+		default:
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		}
+	}))
+	defer srv.Close()
+	c := NewFor(Service{URL: srv.URL, Password: "pw"})
+	if got, err := c.Children("ses_root"); err != nil || !slices.Equal(got, []string{"ses_a", "ses_b", "ses_a1"}) {
+		t.Fatalf("Children = %q, %v", got, err)
+	}
+	if err := c.Prompt("ses_x", "hi"); !Unsent(err) {
+		t.Errorf("a refused prompt: %v, want unsent", err)
+	}
+	if err := c.Prompt("ses_x", " "); !Unsent(err) {
+		t.Errorf("an empty prompt: %v, want unsent", err)
+	}
+	srv.Close()
+	if err := c.Prompt("ses_x", "hi"); !Unsent(err) {
+		t.Errorf("no server: %v, want unsent", err)
+	}
+}

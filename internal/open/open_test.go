@@ -59,6 +59,16 @@ func TestAgentCommand(t *testing.T) {
 	if got, _ := agentCommand("codex", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'" {
 		t.Errorf("codex with an effort = %q", got)
 	}
+	exe, eerr := os.Executable()
+	if eerr != nil {
+		t.Fatal(eerr)
+	}
+	if got, _ := agentCommand("opencode", "dev-x", plain, true, "", agent.Start{Model: "gemini-4-neon"}); got != "export DEV_AGENT= && DEV_AGENT=opencode "+tmux.ShellJoin(exe, "opencode-run", plain, "--model", "gemini-4-neon") {
+		t.Errorf("opencode worker = %q, want dev opencode-run with its model", got)
+	}
+	if got, err := agentCommand("opencode", "boss-dev", plain, false, "", agent.Start{}); err == nil || got != "" {
+		t.Errorf("opencode non-worker = %q, %v, want an error: workers only", got, err)
+	}
 	if got, err := agentCommand("unknown", "dev-x", plain, false, "", agent.Start{}); err == nil || got != "" {
 		t.Errorf("unknown agent command = %q, %v, want an error and no command", got, err)
 	}

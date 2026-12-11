@@ -63,7 +63,7 @@ var Table = []Row{
 }
 
 // known are the agents a project's agents entry may name; claude is always allowed.
-var known = []string{"claude", "codex", "agy"}
+var known = []string{"claude", "codex", "agy", "opencode"}
 
 // Kinds are the table's kinds, in its order.
 func Kinds() []string {

@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -138,6 +139,8 @@ func (m Model) listRows() []needRow {
 			switch {
 			case r.Kind == sidebar.NeedDialog && t.pick != nil:
 				n.Text, n.Options, dialog = statusText(t, needsYouSection), pickOptions(t.pick), t.pick.d.key()
+			case r.Kind == sidebar.NeedDialog && openCodeAsks(t):
+				n.Text, n.Options = statusText(t, needsYouSection), control.OpenCodeOptions
 			case r.Kind == sidebar.NeedAsk:
 				n.Text, n.Options = statusText(t, needsYouSection), t.options()
 			}
@@ -196,7 +199,7 @@ func (m Model) answerable(r needRow) bool {
 	case sidebar.NeedListAsk:
 		return true
 	case sidebar.NeedDialog:
-		return r.tile >= 0 && m.snap.tiles[r.tile].pick != nil
+		return r.tile >= 0 && (m.snap.tiles[r.tile].pick != nil || openCodeAsks(m.snap.tiles[r.tile]))
 	case sidebar.NeedAsk:
 		return r.tile >= 0
 	}
@@ -391,7 +394,7 @@ func (m Model) replyNeed(r needRow) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	t := m.snap.tiles[r.tile]
-	if r.Kind == sidebar.NeedDialog {
+	if r.Kind == sidebar.NeedDialog && t.pick != nil {
 		m.openPicker(t)
 	} else {
 		m.open(t)
@@ -445,10 +448,16 @@ func (m Model) sendNeed(r needRow, n int, k tea.KeyMsg) (Model, tea.Cmd) {
 		return next.(Model), cmd
 	}
 	t := m.snap.tiles[r.tile]
+	if openCodeAsks(t) {
+		return m, m.action(func() error { return control.AnswerOpenCode(m.c, t.pane, n+1) })
+	}
 	m.openPicker(t)
 	next, cmd := m.typePick(k, t.pick)
 	return next.(Model), cmd
 }
+
+// openCodeAsks reports t an OpenCode worker on a permission prompt, which its board answers through its server.
+func openCodeAsks(t tile) bool { return t.sess.Agent == "OpenCode" && t.deciding }
 
 // boardBosses are the bosses the board shows: this one and those under it; none (every boss's) on the manager's.
 func (m Model) boardBosses() []string {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -608,6 +609,13 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	if err := checkCodexBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
+	if agent.OpenCodeCommand(st.Command) {
+		// Through its server: nothing is typed into its TUI, where an Enter could pick a dialog's answer
+		if err := openCodePrompt(c, pane, text); err != nil {
+			return false, err
+		}
+		return st.Trusted() == agent.Working, nil
+	}
 	claude := agent.ClaudeCommand(st.Command)
 	queued = st.Trusted() == agent.Working && claude
 	if queued && claude {
@@ -823,7 +831,11 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	if reset && (before.Session == "" || agent.AgyCommand(before.Command)) {
 		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait")}
 	}
-	err = paste(c, clk, pane, text, agent.AgyCommand(before.Command))
+	if agent.OpenCodeCommand(before.Command) {
+		err = openCodePrompt(c, pane, text)
+	} else {
+		err = paste(c, clk, pane, text, agent.AgyCommand(before.Command))
+	}
 	if !NotSent(err) {
 		sent()
 	}
@@ -996,4 +1008,55 @@ func SendText(c *tmux.Client, pane, text string) error {
 	// "--": text starting with "-" would be taken for flags
 	_, err := c.Run("send-keys", "-t", pane, "-l", "--", text)
 	return err
+}
+
+// openCodePrompt sends text to the session of OpenCode worker pane (opencode.OptSession) as dev's prompt; a slash
+// command is refused, as the server would hand it to the model as text. An error is notSent unless the server may
+// have taken the prompt (opencode.Unsent).
+func openCodePrompt(c *tmux.Client, pane, text string) error {
+	if slashCommand(text) {
+		return notSent{errors.New("OpenCode takes no slash commands through dev: its server would hand them to the model as text; type it in its TUI")}
+	}
+	id, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptSession+"}")
+	if err != nil {
+		return notSent{err}
+	}
+	if id = strings.TrimSpace(id); id == "" {
+		return notSent{errors.New("OpenCode pane names no session (" + opencode.OptSession + "): was it started by dev agent start?")}
+	}
+	err = opencode.New().Prompt(id, text)
+	if opencode.Unsent(err) {
+		return notSent{err}
+	}
+	return err
+}
+
+// OpenCodeReplies are the answers 1-3 pick in an OpenCode permission prompt, OpenCodeOptions their labels, as its TUI
+// lists them.
+var (
+	OpenCodeReplies = []string{opencode.ReplyOnce, opencode.ReplyAlways, opencode.ReplyReject}
+	OpenCodeOptions = []string{"Allow once", "Always allow", "Reject"}
+)
+
+// AnswerOpenCode answers the permission request OpenCode worker pane waits on (opencode.OptAsk) with option n
+// (1-based) of OpenCodeReplies, through its server: its TUI's keys for the options aren't digits.
+func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
+	if n < 1 || n > len(OpenCodeReplies) {
+		return fmt.Errorf("OpenCode's permission prompt has options 1-%d", len(OpenCodeReplies))
+	}
+	ask, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptAsk+"}")
+	if err != nil {
+		return err
+	}
+	session, req, ok := strings.Cut(strings.TrimSpace(ask), " ")
+	if !ok {
+		return errors.New("the OpenCode worker waits on no permission request")
+	}
+	return opencode.New().Reply(session, req, OpenCodeReplies[n-1])
+}
+
+// slashCommand reports text starting with a slash command, not a path.
+func slashCommand(text string) bool {
+	first, _, _ := strings.Cut(strings.TrimSpace(text), " ")
+	return len(first) > 1 && strings.HasPrefix(first, "/") && strings.Count(first, "/") == 1
 }
