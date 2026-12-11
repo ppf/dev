@@ -570,3 +570,38 @@ func TestCodexCacheThreshold(t *testing.T) {
 		t.Errorf("%v, then %v after the reset; want 20, 100", first, second)
 	}
 }
+
+// OpenCode's pool is blind: never counted out without a limit hit, out for an hour after one.
+func TestOpenCodePool(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	devStateDir := filepath.Join(stateDir, "dev")
+	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	read := func(at time.Time) PoolQuota {
+		t.Helper()
+		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, Allowed: []string{"opencode"}, Now: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap.Pools["opencode"]
+	}
+	if q := read(now); q.Known || q.Error != openCodeBlind {
+		t.Fatalf("no hit: %+v, want unknown and blind", q)
+	}
+	if err := Log(Entry{Event: "rate_limit", Session: "dev-o", Agent: "opencode", Model: "gemini-4-hydrogen", Time: now}); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, Allowed: []string{"opencode"}, Now: now.Add(59 * time.Minute)})
+	if p, ok := snap.Remaining("opencode", now.Add(59*time.Minute)); !ok || p != 0 || snap.Pools["opencode"].Error != openCodeBlind {
+		t.Errorf("after a hit = %v, %v, %+v; want out and blind", p, ok, snap.Pools["opencode"])
+	}
+	if q := read(now.Add(time.Hour)); q.Known {
+		t.Errorf("an hour after the hit: %+v, want unknown", q)
+	}
+	if Pool("opencode", "gemini-4-neon") != "opencode" || ModelFamily(Option{Agent: "opencode", Model: "gemini-4-hydrogen"}) != "google" {
+		t.Error("opencode is its own pool, of Google's family")
+	}
+	if f, err := AuthorFamily("opencode"); err != nil || f != "google" {
+		t.Errorf("AuthorFamily(opencode) = %q, %v", f, err)
+	}
+}

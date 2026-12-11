@@ -201,6 +201,7 @@ type PoolLimits struct {
 
 var poolNames = []struct{ pool, name string }{
 	{"claude", "Claude"}, {"codex", "Codex"}, {"agy-gemini", "Gemini (agy)"}, {"agy-claude", "Claude/GPT (agy)"},
+	{"opencode", "Gemini (OpenCode, Ultra plan)"},
 }
 
 // Limits is every pool's limits at now; low is below minPct (0: DefaultMinRemainingPct; negative: never).

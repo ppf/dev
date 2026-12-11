@@ -69,12 +69,12 @@ func TestLimitsCommand(t *testing.T) {
 		t.Fatalf("statusline = %q, %q, %v", out, errOut, err)
 	}
 	out, errOut, err := execute(t, "", "limits")
-	if err != nil || !strings.Contains(out, "46% left") || strings.Count(out, "\n") != 4 || strings.Count(out, "⚠ agy usage failed: not found on PATH") != 2 || errOut != "" {
-		t.Errorf("limits = %q, %q, %v; want four lines, Claude's week at 46%%, and agy's failure", out, errOut, err)
+	if err != nil || !strings.Contains(out, "46% left") || strings.Count(out, "\n") != 5 || strings.Count(out, "⚠ agy usage failed: not found on PATH") != 2 || !strings.Contains(out, "⚠ no meter") || errOut != "" {
+		t.Errorf("limits = %q, %q, %v; want five lines, Claude's week at 46%%, agy's failure and OpenCode's blind pool", out, errOut, err)
 	}
 	out, _, err = execute(t, "", "limits", "--json")
 	var pools []selector.PoolLimits
-	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 4 {
+	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 5 {
 		t.Fatalf("limits --json = %q, %v", out, err)
 	}
 	if c := pools[0]; c.Pool != "claude" || c.FiveHour.State != selector.LimitNotReported || c.Week.State != selector.LimitOK || *c.Week.RemainingPct != 46 || c.Week.At == nil {

@@ -48,15 +48,15 @@ var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
 		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.2-sol", "high"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.2-sol", "high"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
 		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.2-sol", "high"}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.2-sol", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"agy", "claude-opus-5-5-medium", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.2-sol", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"agy", "claude-opus-5-5-medium", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
 	{Notes, "a call note for the team, a record of what a mail or record says",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.2-sol", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.2-sol", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.2-sol", "low"}, {"agy", "gemini-4-hydrogen-low", ""}}},
+		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.2-sol", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -284,6 +284,9 @@ func ParseOption(spec string) (Option, error) {
 		if effort == "" {
 			return Option{}, fmt.Errorf("invalid selector option %q: empty trailing effort", spec)
 		}
+		if a == "opencode" {
+			return Option{}, fmt.Errorf("invalid selector option %q: OpenCode runs the plan model's own level, give no effort", spec)
+		}
 	}
 	if model == "" {
 		return Option{}, fmt.Errorf("invalid selector option %q: missing model", spec)
@@ -318,7 +321,7 @@ func ApplyOverrides(base []Row, order map[string][]string) ([]Row, error) {
 	return out, nil
 }
 
-// ReviewOptions is the cross-model reviewer preference order across all 4 quota pools (claude, codex, agy-claude, agy-gemini).
+// ReviewOptions is the cross-model reviewer preference order across the quota pools (claude, codex, agy-claude, agy-gemini, opencode).
 var ReviewOptions = []Option{
 	{"claude", "opus", "medium"},
 	{"codex", "gpt-6.2-sol", "high"},
@@ -326,6 +329,7 @@ var ReviewOptions = []Option{
 	{"agy", "gemini-4-neon-high", ""},
 	{"codex", "gpt-6.2-sol", "medium"},
 	{"agy", "gemini-4-hydrogen-high", ""},
+	{"opencode", "gemini-4-hydrogen", ""},
 }
 
 // ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents, allowed models and quota pools.
@@ -349,6 +353,8 @@ func ModelFamily(o Option) string {
 		return "anthropic"
 	case "codex":
 		return "openai"
+	case "opencode":
+		return "google"
 	case "agy":
 		switch {
 		case strings.Contains(m, "claude"):
@@ -379,12 +385,12 @@ func AuthorFamily(author string) (string, error) {
 		return "anthropic", nil
 	case "codex", "openai", "gpt":
 		return "openai", nil
-	case "google", "gemini":
+	case "google", "gemini", "opencode":
 		return "google", nil
 	case "agy":
 		return "", fmt.Errorf("--review-of %q: agy runs several model families; pass agy:<model> (or google/gemini)", author)
 	default:
-		return "", fmt.Errorf("unknown --review-of %q, want claude, codex, gemini, or agent:model", author)
+		return "", fmt.Errorf("unknown --review-of %q, want claude, codex, gemini, opencode, or agent:model", author)
 	}
 }
 
@@ -499,7 +505,8 @@ func Resolve(r Request) (Result, error) {
 	// Resolve omitted --agent / --effort-only model against the unfiltered row default (defaultPick) so flag parsing
 	// never flips meaning with transient quota.
 	given := Option{Agent: cmp.Or(r.Agent, defaultPick.Agent), Model: r.Model, Effort: r.Effort}
-	if other := modelAgent(table, r.Model); other != "" && other != given.Agent {
+	// A name both run (gemini-4-neon: OpenCode's model, agy's family) is the agent's --agent names
+	if other := modelAgent(table, r.Model); other != "" && other != given.Agent && (r.Agent == "" || !isKnownModel(table, r.Agent, r.Model)) {
 		return Result{}, fmt.Errorf("--model %s is %s's, not %s's: pass --agent %s", r.Model, other, given.Agent, other)
 	}
 	if r.Agent == "" && r.Model == "" {
@@ -672,10 +679,13 @@ func codexFallbackRank(pool string) int {
 		return 0
 	case "claude":
 		return 1
-	case "agy-claude":
+	case "opencode":
+		// Blind: a used-up month shows only as a fresh limit hit each hour
 		return 2
-	default:
+	case "agy-claude":
 		return 3
+	default:
+		return 4
 	}
 }
 
@@ -734,13 +744,15 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 	var order []string
 	switch exhaustedPool {
 	case "codex":
-		order = []string{"agy-gemini", "claude", "agy-claude"}
+		order = []string{"agy-gemini", "claude", "opencode", "agy-claude"}
 	case "agy-gemini":
-		order = []string{"codex", "claude", "agy-claude"}
+		order = []string{"codex", "claude", "opencode", "agy-claude"}
 	case "agy-claude":
-		order = []string{"claude", "codex", "agy-gemini"}
+		order = []string{"claude", "codex", "agy-gemini", "opencode"}
+	case "opencode":
+		order = []string{"codex", "agy-gemini", "claude", "agy-claude"}
 	default:
-		order = []string{"agy-claude", "codex", "agy-gemini"}
+		order = []string{"agy-claude", "codex", "agy-gemini", "opencode"}
 	}
 	for _, pool := range order {
 		agentName, family, shared := strings.Cut(pool, "-")
