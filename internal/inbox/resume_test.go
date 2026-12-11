@@ -417,18 +417,18 @@ func TestLogRateLimitOpenCode(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", dir)
 	r := paneRow{Session: "dev-o", Command: "opencode", Model: "gemini-4-hydrogen"}
-	for _, other := range []string{`"server_error boom"`, `"500 server_error upstream id 7f429"`, `"context exceeds model quota"`} {
+	for _, other := range []string{`"server_error boom"`, `"500 server_error upstream id 7f429"`, `"context exceeds model quota"`, `"400 invalid_request prompt exceeds the model's token allowance"`} {
 		if limited, err := logRateLimit(r.Session, r, json.RawMessage(other)); limited || err != nil {
 			t.Fatalf("another error %s: %v, %v", other, limited, err)
 		}
 	}
-	for _, limit := range []string{`"429 api too many requests"`, `"api_error rate limit exceeded"`} {
+	for _, limit := range []string{`"429 api too many requests"`, `"api_error rate limit exceeded"`, `"api You exceeded your current quota"`} {
 		if limited, err := logRateLimit(r.Session, r, json.RawMessage(limit)); !limited || err != nil {
 			t.Fatalf("a limit %s: %v, %v", limit, limited, err)
 		}
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "dev", "selector.jsonl"))
-	if err != nil || !strings.Contains(string(data), `"agent":"opencode"`) || strings.Count(string(data), "\n") != 2 {
+	if err != nil || !strings.Contains(string(data), `"agent":"opencode"`) || strings.Count(string(data), "\n") != 3 {
 		t.Fatalf("selector.jsonl = %q, %v", data, err)
 	}
 }

@@ -141,7 +141,7 @@ func TestTable(t *testing.T) {
 				t.Errorf("%s: option %v", row.Kind, o)
 			}
 			if (o.Agent == "agy" || o.Agent == "opencode") && o.Effort != "" {
-				t.Errorf("%s: agy's effort is in its model slug, not %q", row.Kind, o.Effort)
+				t.Errorf("%s: %s takes no effort (agy's is in its model slug), not %q", row.Kind, o.Agent, o.Effort)
 			}
 			efforts := agent.Efforts
 			if o.Agent == agent.Codex {
@@ -819,14 +819,15 @@ func TestNextFallbackOpenCode(t *testing.T) {
 	}
 }
 
-// gemini-4-neon names OpenCode's model and agy's family: with --agent agy it stays agy's.
-func TestSharedModelNameKeepsGivenAgent(t *testing.T) {
-	res, err := Resolve(Request{Kind: Notes, Agents: []string{"agy", "opencode"}, Agent: "agy", Model: "gemini-4-neon-medium"})
-	if err != nil || res.Start.Agent != "agy" {
-		t.Fatalf("agy gemini-4-neon-medium = %+v, %v", res.Start, err)
+// gemini-4-neon names OpenCode's model and agy's family: with --agent agy it stays agy's; without --agent it is
+// OpenCode's, named in the refusal.
+func TestSharedModelName(t *testing.T) {
+	res, err := Resolve(Request{Kind: Notes, Agents: []string{"agy", "opencode"}, Agent: "agy", Model: "gemini-4-neon", Override: "family"})
+	if err != nil || res.Start != (Option{"agy", "gemini-4-neon", ""}) {
+		t.Fatalf("--agent agy --model gemini-4-neon = %+v, %v", res.Start, err)
 	}
-	if _, err := Resolve(Request{Kind: Notes, Agents: []string{"agy", "opencode"}, Agent: "agy", Model: "gemini-4-neon", Override: "family"}); err != nil && strings.Contains(err.Error(), "opencode's") {
-		t.Fatalf("agy gemini-4-neon refused as opencode's: %v", err)
+	if _, err := Resolve(Request{Kind: Notes, Agents: []string{"agy", "opencode"}, Model: "gemini-4-neon"}); err == nil || !strings.Contains(err.Error(), "pass --agent opencode") {
+		t.Fatalf("--model gemini-4-neon = %v, want the --agent opencode hint", err)
 	}
 }
 

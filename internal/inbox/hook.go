@@ -1179,6 +1179,7 @@ func openCodeLimit(raw json.RawMessage) bool {
 		return false
 	}
 	s = strings.ToLower(s)
-	return strings.HasPrefix(s, "429 ") || slices.ContainsFunc([]string{"rate_limit", "rate limit", "resource_exhausted", "usage limit", "allowance", "quota_exceeded", "quota exceeded"},
+	return strings.HasPrefix(s, "429 ") || slices.ContainsFunc([]string{"rate_limit", "rate limit", "resource_exhausted", "resource has been exhausted", "usage limit",
+		"too many requests", "exceeded your current quota", "quota_exceeded", "quota exceeded", "allowance exceeded", "allowance used"},
 		func(w string) bool { return strings.Contains(s, w) })
 }

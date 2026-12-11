@@ -321,7 +321,7 @@ func ApplyOverrides(base []Row, order map[string][]string) ([]Row, error) {
 	return out, nil
 }
 
-// ReviewOptions is the cross-model reviewer preference order across all 4 quota pools (claude, codex, agy-claude, agy-gemini).
+// ReviewOptions is the cross-model reviewer preference order across the quota pools (claude, codex, agy-claude, agy-gemini, opencode).
 var ReviewOptions = []Option{
 	{"claude", "opus", "medium"},
 	{"codex", "gpt-6.2-sol", "high"},
@@ -505,8 +505,8 @@ func Resolve(r Request) (Result, error) {
 	// Resolve omitted --agent / --effort-only model against the unfiltered row default (defaultPick) so flag parsing
 	// never flips meaning with transient quota.
 	given := Option{Agent: cmp.Or(r.Agent, defaultPick.Agent), Model: r.Model, Effort: r.Effort}
-	// A name both run (gemini-4-neon: OpenCode's model, agy's family) is the given agent's
-	if other := modelAgent(table, r.Model); other != "" && other != given.Agent && !isKnownModel(table, given.Agent, r.Model) {
+	// A name both run (gemini-4-neon: OpenCode's model, agy's family) is the agent's --agent names
+	if other := modelAgent(table, r.Model); other != "" && other != given.Agent && (r.Agent == "" || !isKnownModel(table, r.Agent, r.Model)) {
 		return Result{}, fmt.Errorf("--model %s is %s's, not %s's: pass --agent %s", r.Model, other, given.Agent, other)
 	}
 	if r.Agent == "" && r.Model == "" {

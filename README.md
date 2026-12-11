@@ -153,7 +153,7 @@ dev agent start <project> <worktree> --agent opencode [--model gemini-4-neon]  #
 dev agent start <project> [<worktree>] --model sonnet --effort medium  # a new session's Claude starts with them
 dev agent start <project> [<worktree>] --agent codex --model gpt-6.2-sol --effort high  # a new session's codex too
 dev agent pick <project> --kind scoped-code [--json]   # agent, model and effort dev's one table picks for this kind of work here
-dev agent pick <project> --review-of claude [--json]   # cross-model reviewer for <claude|codex|gemini|agent:model> across all 4 quota pools (pass agy:<model> for agy)
+dev agent pick <project> --review-of claude [--json]   # cross-model reviewer for <claude|codex|gemini|agent:model> across the quota pools (pass agy:<model> for agy)
 dev limits [--json]   # what is left of Claude, Codex and Gemini for the 5 hours and the week, and when each resets; no model asked
 dev agent start <project> <worktree> --kind scoped-code --item 12  # start the pick; --agent/--model/--effort choose another option of the row, --override "<why>" leaves it
 dev agent prompt <target> --wait "Fix the test" # paste + Enter; --wait returns when the turn ends (supports --approval <id>)
