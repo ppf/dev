@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -24,6 +23,7 @@ func newBotTodoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "todo",
 		Short: "Add a parked To Do item to an opted-in project's boss list, or close one no longer needed",
+		Long:  "Add a parked To Do item to an opted-in project's boss list, or close one no longer needed. " + botCallerHelp,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return botFailure(cmd, 2, errors.New("use dev bot todo add, done or lists"))
 		},
@@ -48,8 +48,8 @@ func newBotTodoAddCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if !agent.InOpenBot() {
-				return botFailure(cmd, 3, errors.New("OpenBot todo add requires OPENBOT_AGENT_PROCESS"))
+			if err := botCallerErr(cmd); err != nil {
+				return botFailure(cmd, 3, err)
 			}
 			title := todo.Clean(args[1])
 			if title == "" {

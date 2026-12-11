@@ -23,6 +23,7 @@ func newBotTriageCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "triage",
 		Short: "Hand the manager a batch of uncertain To Do cards and read its verdicts",
+		Long:  "Hand the manager a batch of uncertain To Do cards and read its verdicts. " + botCallerHelp,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return botFailure(cmd, 2, errors.New("use dev bot triage send, get or list"))
 		},
@@ -76,7 +77,8 @@ why_uncertain; due and done_when may be "") as a pending batch, and put one shor
 next start's, when it is closed) naming the batch. The same --request-id again returns the same batch and delivers the
 note only if it wasn't, and none once the batch is answered or expired (dropped 14 days after get read its verdicts,
 its request id kept); other cards under it are refused. Prints batch_id, status, count, again, delivery (queued,
-pending: at the manager's next start, none, failed) and committed. --by must be in projects.toml's bot_todo_done_agents.`,
+pending: at the manager's next start, none, failed) and committed. --by must be in projects.toml's bot_todo_done_agents.
+` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)

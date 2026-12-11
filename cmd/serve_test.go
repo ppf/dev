@@ -1780,6 +1780,7 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("DEV_AGENT", "")
 	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	t.Setenv("DEV_BOT_PROCESS", "")
 	sock := "/tmp/tmux-rate-test/default"
 	now := time.Unix(1700010000, 0)
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -1817,7 +1818,7 @@ func TestPageManagerRateHandoffAndState(t *testing.T) {
 		t.Fatalf("empty device err = %v, want 403 Refused", err)
 	}
 	dev := &openbot.Device{ID: "dev-1", Label: "Chrome on Mac"}
-	for _, env := range []struct{ k, v string }{{"CLAUDECODE", "1"}, {"DEV_AGENT", "codex"}, {"OPENBOT_AGENT_PROCESS", "1"}} {
+	for _, env := range []struct{ k, v string }{{"CLAUDECODE", "1"}, {"DEV_AGENT", "codex"}, {"OPENBOT_AGENT_PROCESS", "1"}, {"DEV_BOT_PROCESS", "1"}} {
 		t.Setenv(env.k, env.v)
 		if _, err := pageManagerRateHandoffWith(c, func() time.Time { return now }, h1.ID, inbox.RatingAgree, "", dev); !errors.As(err, &ref) || ref.Code != http.StatusForbidden {
 			t.Fatalf("agent env %s=%s err = %v, want 403 Refused", env.k, env.v, err)
@@ -1909,6 +1910,7 @@ func TestManagerStateHandoffsPagination(t *testing.T) {
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("DEV_AGENT", "")
 	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	t.Setenv("DEV_BOT_PROCESS", "")
 	sock := "/tmp/tmux-page-handoffs/default"
 	now := time.Unix(1700020000, 0)
 	c := tmux.NewFake(func(args []string) (string, error) {

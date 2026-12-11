@@ -167,7 +167,7 @@ bot = false
 		{"todo", "answer", "boss-alpha", "1", "Yes"},
 		{"boss", "alpha", "--background"},
 	} {
-		call(t, "1", pane, 3, "OpenBot callers may only use dev bot", args...)
+		call(t, "1", pane, 3, "bot callers may only use dev bot", args...)
 		assertState(t)
 	}
 

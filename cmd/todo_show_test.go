@@ -59,6 +59,7 @@ func TestShowPrints(t *testing.T) {
 		t.Setenv("CLAUDECODE", "")
 		t.Setenv(agent.MarkerEnv, "")
 		t.Setenv(agent.OpenBotMarkerEnv, "")
+		t.Setenv(agent.BotMarkerEnv, "")
 		t.Setenv(showGuard, "")
 	}
 	clearAgent(t)
@@ -77,6 +78,7 @@ func TestShowPrints(t *testing.T) {
 		{agent.MarkerEnv, agent.Agy},
 		{agent.MarkerEnv, agent.Codex},
 		{agent.OpenBotMarkerEnv, "1"},
+		{agent.BotMarkerEnv, "1"},
 	} {
 		t.Run(mark.key+"="+mark.val, func(t *testing.T) {
 			clearAgent(t)
@@ -147,6 +149,7 @@ func TestPopupClearsAgentMarkers(t *testing.T) {
 		"-e", "CLAUDECODE=",
 		"-e", agent.MarkerEnv + "=",
 		"-e", agent.OpenBotMarkerEnv + "=",
+		"-e", agent.BotMarkerEnv + "=",
 		"--", "'/bin/dev' 'todo' 'show'",
 	}
 	if !slices.Equal(got, want) {

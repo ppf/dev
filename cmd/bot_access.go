@@ -3,14 +3,28 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/todo"
 )
 
-var errOpenBotAccess = errors.New("OpenBot callers may only use dev bot and these reads: agent list, agent get, agent read, agent messages, limits, todo and todo list with --all or --boss boss-…, todo show --print")
+var errOpenBotAccess = errors.New("bot callers may only use dev bot and these reads: agent list, agent get, agent read, agent messages, limits, todo and todo list with --all or --boss boss-…, todo show --print")
+
+// botCallerErr is why cmd, a bot-only command, refuses its caller: nil for a bot caller (agent.BotCaller).
+func botCallerErr(cmd *cobra.Command) error {
+	if agent.BotCaller() {
+		return nil
+	}
+	if os.Getenv(agent.BotMarkerEnv) != "" {
+		return fmt.Errorf("%s is not for dev agents (CLAUDECODE or %s set)", cmd.CommandPath(), agent.MarkerEnv)
+	}
+	return fmt.Errorf("%s requires a bot caller (%s set)", cmd.CommandPath(), agent.BotMarkerEnv)
+}
 
 type botReadRule struct {
 	flags []string
@@ -90,3 +104,6 @@ func newBotProjectsCmd() *cobra.Command {
 		},
 	}
 }
+
+// botCallerHelp is the help line of the commands botCallerErr guards.
+const botCallerHelp = "Runs only for a bot: DEV_BOT_PROCESS set outside a dev agent's session (no CLAUDECODE or DEV_AGENT), or OpenBot's OPENBOT_AGENT_PROCESS."

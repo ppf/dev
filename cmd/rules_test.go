@@ -42,6 +42,7 @@ func setupRulesEnv(t *testing.T) (rulesDir, stateDir string) {
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("DEV_AGENT", "")
 	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	t.Setenv("DEV_BOT_PROCESS", "")
 	return filepath.Join(cfg, "dev", "decisions"), filepath.Join(state, "dev")
 }
 

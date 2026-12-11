@@ -1416,7 +1416,7 @@ func printAll(out, stderr io.Writer, c *tmux.Client, asJSON bool) error {
 // with nothing gone; for anyone else lists as they are.
 func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
 	pane := os.Getenv("TMUX_PANE")
-	if pane == "" || !agent.InAgent() || agent.InOpenBot() {
+	if pane == "" || !agent.InAgent() || agent.InBot() {
 		return lists, nil
 	}
 	on := make([]bool, len(lists))

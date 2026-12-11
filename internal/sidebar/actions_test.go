@@ -496,6 +496,7 @@ func TestUserEnv(t *testing.T) {
 		"CLAUDECODE=1",
 		agent.MarkerEnv + "=agy",
 		agent.OpenBotMarkerEnv + "=1",
+		agent.BotMarkerEnv + "=1",
 		"TMUX=/tmp/tmux-1/default,1,0",
 	}
 	inCopy := slices.Clone(in)

@@ -1095,6 +1095,7 @@ func TestRateNoCard(t *testing.T) {
 	t.Setenv("CLAUDECODE", "")
 	t.Setenv("DEV_AGENT", "")
 	t.Setenv("OPENBOT_AGENT_PROCESS", "")
+	t.Setenv("DEV_BOT_PROCESS", "")
 	sock := "/tmp/tmux-676-rate/default"
 	now := time.Unix(1700003000, 0)
 	s, err := OpenHandoffs(sock)
@@ -1115,7 +1116,7 @@ func TestRateNoCard(t *testing.T) {
 		t.Fatalf("page rate without device err = %v, want ErrRatingUserOnly", err)
 	}
 	// Agent callers refused for BOTH cli and page via.
-	for _, env := range []struct{ k, v string }{{"CLAUDECODE", "1"}, {"DEV_AGENT", "codex"}, {"OPENBOT_AGENT_PROCESS", "1"}} {
+	for _, env := range []struct{ k, v string }{{"CLAUDECODE", "1"}, {"DEV_AGENT", "codex"}, {"OPENBOT_AGENT_PROCESS", "1"}, {"DEV_BOT_PROCESS", "1"}} {
 		t.Setenv(env.k, env.v)
 		if _, err := s.RateNoCard(h.ID, RatingAgree, "", "user", "cli", "", now); !errors.Is(err, ErrRatingUserOnly) {
 			t.Fatalf("agent CLI (%s) rate err = %v, want ErrRatingUserOnly", env.k, err)

@@ -67,7 +67,14 @@ func TestOpenBotVersionAndHelp(t *testing.T) {
 }
 
 func TestOpenBotCommandTree(t *testing.T) {
-	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	for _, marker := range []string{agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+		t.Run(marker, func(t *testing.T) { botCommandTree(t, marker) })
+	}
+}
+
+// botCommandTree checks that under marker only dev bot, the allowed reads and the quiet hooks pass the root gate.
+func botCommandTree(t *testing.T, marker string) {
+	useBotMarker(t, marker)
 	root := newRootCmd()
 	root.InitDefaultHelpCmd()
 	root.InitDefaultCompletionCmd()

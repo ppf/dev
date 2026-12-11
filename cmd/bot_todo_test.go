@@ -62,10 +62,10 @@ func TestBotTodoAddGuardsAndValidation(t *testing.T) {
 		args  []string
 	}{
 		{
-			name: "missing OPENBOT_AGENT_PROCESS",
+			name: "missing bot marker",
 			mark: "",
 			code: 3,
-			want: "OPENBOT_AGENT_PROCESS",
+			want: "requires a bot caller",
 			args: []string{"bot", "todo", "add", "dev", "Add feature", "--by", "Planista", "--details", "Details"},
 		},
 		{

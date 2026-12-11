@@ -14,7 +14,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/herd"
@@ -32,11 +31,11 @@ var botDesktopStates = func(ids []string) (map[string]desktop.State, error) {
 	return desktop.States(desktop.DefaultPaths(home, os.Getenv("CLAUDE_CONFIG_DIR")), ids)
 }
 
-// botDoneAgent is --by, validated, when OpenBot runs it and projects.toml's bot_todo_done_agents names it; else the
+// botDoneAgent is --by, validated, when a bot runs it and projects.toml's bot_todo_done_agents names it; else the
 // botFailure written.
 func botDoneAgent(cmd *cobra.Command, rawBy string) (string, error) {
-	if !agent.InOpenBot() {
-		return "", botFailure(cmd, 3, fmt.Errorf("dev %s requires OPENBOT_AGENT_PROCESS", strings.TrimPrefix(cmd.CommandPath(), "dev ")))
+	if err := botCallerErr(cmd); err != nil {
+		return "", botFailure(cmd, 3, err)
 	}
 	by, err := validateBotBy(rawBy)
 	if err != nil {
@@ -67,7 +66,8 @@ One item a call, only while it reads --text exactly; --reason (5–300 character
 --list is the name as dev bot todo lists prints it, exactly. Refused: the manager's list, a list with no file, a
 question with options, an item in progress (started, someone doing it, its GitHub PR open now or not looked up now, a
 worker on it running: linked, named by --on or started with --item, or not known to be stopped). Its boss isn't told;
-the user can reopen it within a day (dev todo reopen).`,
+the user can reopen it within a day (dev todo reopen).
+` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -313,7 +313,8 @@ func newBotTodoListsCmd() *cobra.Command {
 		Long: `Print one JSON object: lists, each with list (boss-<project> or local_…), kind (tmux or desktop), project ("" unknown),
 state (running, closed, stopped or unknown), error (when not read) and items: each open item with id, text, on, session,
 link, details, created, added, until (unix seconds), origin, closable and why_not (why dev bot todo done refuses it now).
-Never the manager's list. --by must be in projects.toml's bot_todo_done_agents.`,
+Never the manager's list. --by must be in projects.toml's bot_todo_done_agents.
+` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)

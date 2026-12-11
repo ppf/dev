@@ -69,7 +69,8 @@ func userEnv(env []string) []string {
 	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		return strings.HasPrefix(kv, "CLAUDECODE=") ||
 			strings.HasPrefix(kv, agent.MarkerEnv+"=") ||
-			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=")
+			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=") ||
+			strings.HasPrefix(kv, agent.BotMarkerEnv+"=")
 	})
 }
 
