@@ -91,7 +91,7 @@ func TestBridgeFailed(t *testing.T) {
 		ev("session.execution.started", sid("ses_root")),
 		ev("session.execution.failed", map[string]any{"sessionID": "ses_root", "error": map[string]any{"type": "quota", "message": "monthly allowance used up"}}),
 	)
-	want := []string{"started", "failed monthly allowance used up"}
+	want := []string{"started", "failed quota monthly allowance used up"}
 	if !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
 	}
@@ -174,21 +174,125 @@ func TestBridgeNextPendingShown(t *testing.T) {
 	}
 }
 
-func TestBridgeSync(t *testing.T) {
+func TestBridgeResync(t *testing.T) {
 	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
 	run(t, b,
 		ev("session.execution.started", sid("ses_root")),
-		ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_root", "action": "shell"}),
+		ev("session.created", map[string]any{"sessionID": "ses_kid", "parentID": "ses_root"}),
+		ev("session.execution.started", sid("ses_kid")),
+		ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_kid", "action": "shell"}),
 	)
-	if err := b.Sync(nil); err != nil {
-		t.Fatal(err)
+	if got := b.Sessions(); !slices.Equal(got, []string{"ses_kid", "ses_root"}) {
+		t.Fatalf("Sessions = %q", got)
 	}
-	if err := b.Sync([]Permission{{ID: "per_x", SessionID: "ses_other"}}); err != nil {
-		t.Fatal(err)
+	steps := []struct {
+		running map[string]bool
+		pending []Permission
+		want    []string
+	}{
+		// The same request still pending, another session's left out: nothing new to tell
+		{map[string]bool{"ses_root": true, "ses_kid": true, "ses_other": true}, []Permission{{ID: "per_1", SessionID: "ses_kid"}, {ID: "per_x", SessionID: "ses_other"}}, nil},
+		// Answered meanwhile, and another asked
+		{map[string]bool{"ses_root": true}, []Permission{{ID: "per_2", SessionID: "ses_root", Action: "edit"}}, []string{"asked per_2 edit"}},
+		{map[string]bool{"ses_root": true}, nil, []string{"answered"}},
+		// The turn ended meanwhile
+		{nil, nil, []string{"finished "}},
+		// A turn started meanwhile
+		{map[string]bool{"ses_root": true}, nil, []string{"started"}},
 	}
-	want := []string{"started", "asked per_1 shell", "answered"}
+	for i, st := range steps {
+		fx.got = nil
+		if err := b.Resync(st.running, st.pending); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(fx.got, st.want) {
+			t.Fatalf("step %d: got %q, want %q", i, fx.got, st.want)
+		}
+	}
+}
+
+func TestBridgeTextPerTurn(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.text.ended", map[string]any{"sessionID": "ses_root", "text": "Merge PR #5?"}),
+		ev("session.execution.succeeded", sid("ses_root")),
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.execution.succeeded", sid("ses_root")),
+	)
+	want := []string{"started", "finished Merge PR #5?", "started", "finished "}
 	if !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+// A subagent starting in the grace after the last one ended keeps the worker's turn going.
+func TestBridgeSubagentInGrace(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.created", map[string]any{"sessionID": "ses_a", "parentID": "ses_root"}),
+		ev("session.created", map[string]any{"sessionID": "ses_b", "parentID": "ses_root"}),
+		ev("session.execution.started", sid("ses_a")),
+		ev("session.execution.succeeded", sid("ses_root")),
+		ev("session.execution.succeeded", sid("ses_a")),
+		ev("session.execution.started", sid("ses_b")),
+	)
+	if err := b.Tick(t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"started"}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+// A root turn that fails while a subagent's request waits asks nothing more.
+func TestBridgeRootFailsWithSubagentAsk(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.created", map[string]any{"sessionID": "ses_kid", "parentID": "ses_root"}),
+		ev("permission.asked", map[string]any{"id": "per_r", "sessionID": "ses_root", "action": "shell"}),
+		ev("permission.asked", map[string]any{"id": "per_k", "sessionID": "ses_kid", "action": "edit"}),
+		ev("session.execution.interrupted", sid("ses_root")),
+	)
+	want := []string{"started", "asked per_r shell", "interrupted"}
+	if !slices.Equal(fx.got, want) || len(b.Pending()) != 0 {
+		t.Fatalf("got %q pending %v, want %q none", fx.got, b.Pending(), want)
+	}
+}
+
+func TestBridgeUnreadable(t *testing.T) {
+	b := NewBridge("ses_root", &fakeFx{})
+	if err := b.Handle(Event{Type: "session.execution.failed", Data: []byte(`[1]`)}, t0); err == nil {
+		t.Error("an unreadable event of the worker's was taken silently")
+	}
+	if err := b.Handle(Event{Type: "tui.toast.show", Data: []byte(`[1]`)}, t0); err != nil {
+		t.Errorf("an event the bridge doesn't read: %v", err)
+	}
+	if err := b.Handle(ev("permission.asked", map[string]any{"sessionID": "ses_root"}), t0); err == nil {
+		t.Error("a permission.asked without a request was taken silently")
+	}
+	fx := &fakeFx{}
+	b = NewBridge("ses_root", fx)
+	run(t, b, ev("session.execution.started", sid("ses_root")), ev("session.execution.failed", map[string]any{"sessionID": "ses_root", "error": "rate limited"}))
+	if want := []string{"started", "failed rate limited"}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+func TestBridgeFailedStatus(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.execution.failed", map[string]any{"sessionID": "ses_root", "error": map[string]any{"type": "api", "message": "too many requests", "status": 429}}),
+	)
+	if want := []string{"started", "failed 429 api too many requests"}; !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
 	}
 }

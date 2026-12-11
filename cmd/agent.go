@@ -492,7 +492,8 @@ func newAgentSendKeysCmd() *cobra.Command {
 Esc to a working Claude returns once its screen shows the turn interrupted (up to 3s), recording it idle:
 Claude fires no hook for that. A worker's decision dev handed to the manager (its note ends "leave it to the
 manager") takes a Claude's keys only from the manager's coordinator pane until it is answered, while the manager runs;
-the user's own, outside Claude Code, still pass.`,
+the user's own, outside Claude Code, still pass. A waiting OpenCode worker's permission prompt takes one digit, 1 to
+allow once, 2 always (for its session), 3 to reject, answered through its server.`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c := tmux.New()
@@ -502,6 +503,10 @@ the user's own, outside Claude Code, still pass.`,
 			}
 			if err := gateSendKeys(c, a); err != nil {
 				return err
+			}
+			if n, err := strconv.Atoi(args[1]); err == nil && len(args) == 2 && a.Label == "OpenCode" && a.State == agent.Waiting {
+				// Its permission prompt is answered through its server: its TUI's keys for the options aren't digits
+				return control.AnswerOpenCode(c, a.Pane, n)
 			}
 			if err := control.SendKeys(c, a.Pane, args[1:]); err != nil {
 				return err

@@ -280,3 +280,29 @@ func (c *Client) Events(ctx context.Context, connected func(), on func(Event)) e
 func (c *Client) Instruct(id, key, text string) error {
 	return c.call(http.MethodPut, "/api/experimental/session/"+id+"/instructions/entries/"+key, map[string]string{"value": text}, nil)
 }
+
+// Active is the sessions the server runs a turn of now.
+func (c *Client) Active() (map[string]bool, error) {
+	var out map[string]json.RawMessage
+	if err := c.call(http.MethodGet, "/api/session/active", nil, &out); err != nil {
+		return nil, err
+	}
+	active := make(map[string]bool, len(out))
+	for id := range out {
+		active[id] = true
+	}
+	return active, nil
+}
+
+// PendingOf lists the pending permission requests of sessions ids.
+func (c *Client) PendingOf(ids []string) ([]Permission, error) {
+	var all []Permission
+	for _, id := range ids {
+		p, err := c.Pending(id)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, p...)
+	}
+	return all, nil
+}

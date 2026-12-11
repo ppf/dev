@@ -2,7 +2,11 @@ package opencode
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -50,20 +54,20 @@ func NewBridge(root string, fx Effects) *Bridge {
 // Pending is the permission requests the worker waits on, oldest first.
 func (b *Bridge) Pending() []Permission { return slices.Clone(b.pending) }
 
-// Handle acts on event e at now.
+// Handle acts on event e at now; an event of the worker's it can't read is an error, so the bridge's log shows it.
 func (b *Bridge) Handle(e Event, now time.Time) error {
 	var d struct {
-		SessionID string `json:"sessionID"`
-		ParentID  string `json:"parentID"`
-		RequestID string `json:"requestID"`
-		Text      string `json:"text"`
-		Error     struct {
-			Type    string `json:"type"`
-			Message string `json:"message"`
-		} `json:"error"`
+		SessionID string          `json:"sessionID"`
+		ParentID  string          `json:"parentID"`
+		RequestID string          `json:"requestID"`
+		Text      string          `json:"text"`
+		Error     json.RawMessage `json:"error"`
 	}
-	if json.Unmarshal(e.Data, &d) != nil {
-		return nil
+	if err := json.Unmarshal(e.Data, &d); err != nil {
+		if !slices.Contains(handled, e.Type) {
+			return nil
+		}
+		return fmt.Errorf("opencode: %s event: %w", e.Type, err)
 	}
 	if e.Type == "session.created" && b.tree[d.ParentID] {
 		b.tree[d.SessionID] = true
@@ -73,12 +77,13 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		return nil
 	}
 	root := d.SessionID == b.Root
+	mine := func(p Permission) bool { return p.SessionID == d.SessionID }
 	switch e.Type {
 	case "session.execution.started":
 		wasBusy := b.busy()
-		b.running[d.SessionID] = true
+		b.running[d.SessionID], b.endDue = true, time.Time{}
 		if root {
-			b.ended, b.endDue = false, time.Time{}
+			b.ended, b.last = false, ""
 			return b.fx.Started()
 		}
 		if !wasBusy {
@@ -90,8 +95,8 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		}
 	case "permission.asked":
 		var p Permission
-		if json.Unmarshal(e.Data, &p) != nil || p.ID == "" {
-			return nil
+		if err := json.Unmarshal(e.Data, &p); err != nil || p.ID == "" {
+			return fmt.Errorf("opencode: permission.asked without a request: %s", e.Data)
 		}
 		b.pending = append(b.pending, p)
 		if len(b.pending) > 1 {
@@ -100,83 +105,128 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		}
 		return b.fx.Asked(p)
 	case "permission.replied":
-		return b.drop(func(p Permission) bool { return p.ID == d.RequestID }, true)
+		return b.drop(func(p Permission) bool { return p.ID == d.RequestID })
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
 		delete(b.running, d.SessionID)
-		// A stopped turn takes its pending requests along, without a reply event; a subagent's, while the worker's
-		// turn goes on
-		if err := b.drop(func(p Permission) bool { return p.SessionID == d.SessionID }, !root); err != nil {
-			return err
-		}
 		if !root {
+			// A stopped turn takes its pending requests along, without a reply event, while the worker's turn goes on
 			if b.ended && len(b.running) == 0 {
 				b.endDue = now.Add(subagentGrace)
 			}
-			return nil
+			return b.drop(mine)
 		}
 		switch e.Type {
 		case "session.execution.failed":
-			b.reset()
-			return b.fx.Failed(d.Error.Message, b.last)
+			return b.fx.Failed(failure(d.Error), b.end())
 		case "session.execution.interrupted":
-			b.reset()
+			b.end()
 			return b.fx.Interrupted()
 		}
 		if len(b.running) > 0 {
+			// Its subagents run on, and the server starts the worker's next turn once they ended
 			b.ended = true
-			return nil
+			return b.drop(mine)
 		}
-		b.reset()
-		return b.fx.Finished(b.last)
+		return b.fx.Finished(b.end())
 	}
 	return nil
 }
+
+// handled are the event types Handle reads.
+var handled = []string{"session.created", "session.execution.started", "session.text.ended", "permission.asked", "permission.replied",
+	"session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"}
 
 // Tick ends, at now, a turn the server didn't start again within subagentGrace after its last subagent ended.
 func (b *Bridge) Tick(now time.Time) error {
 	if b.endDue.IsZero() || now.Before(b.endDue) {
 		return nil
 	}
-	b.reset()
-	return b.fx.Finished(b.last)
+	return b.fx.Finished(b.end())
 }
 
 // busy reports a turn in the worker's tree running, or ended only for now.
 func (b *Bridge) busy() bool { return len(b.running) > 0 || b.ended }
 
-func (b *Bridge) reset() {
-	b.ended, b.endDue, b.running = false, time.Time{}, map[string]bool{}
-	b.pending = nil
+// end forgets the turn, returning its last text.
+func (b *Bridge) end() string {
+	last := b.last
+	b.ended, b.endDue, b.running, b.pending, b.last = false, time.Time{}, map[string]bool{}, nil, ""
+	return last
 }
 
-// drop removes the pending requests gone matches; answered, the last one's removal tells Effects.Answered, and
-// the removal of the one shown while others wait asks the next.
-func (b *Bridge) drop(gone func(Permission) bool, answered bool) error {
+// drop removes the pending requests gone matches: the last one's removal tells Effects.Answered, and the removal of
+// the one shown while others wait asks the next.
+func (b *Bridge) drop(gone func(Permission) bool) error {
 	if len(b.pending) == 0 {
 		return nil
 	}
 	shown := b.pending[0].ID
 	b.pending = slices.DeleteFunc(b.pending, gone)
+	return b.show(shown)
+}
+
+// show tells Effects of the request shown now, the one before being shown.
+func (b *Bridge) show(shown string) error {
 	switch {
-	case len(b.pending) == 0 && answered:
+	case len(b.pending) == 0 && shown != "":
 		return b.fx.Answered()
 	case len(b.pending) > 0 && b.pending[0].ID != shown:
-		// The next one is now the one shown
 		return b.fx.Asked(b.pending[0])
 	}
 	return nil
 }
 
-// Sync replaces the pending requests with those the server lists (after the event stream broke), telling Effects
-// what changed.
-func (b *Bridge) Sync(pending []Permission) error {
-	had := len(b.pending)
-	b.pending = slices.DeleteFunc(pending, func(p Permission) bool { return !b.tree[p.SessionID] })
-	switch {
-	case len(b.pending) > 0:
-		return b.fx.Asked(b.pending[0])
-	case had > 0:
-		return b.fx.Answered()
+// Sessions are the worker's session and its subagents'.
+func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
+
+// Resync takes the server's word, after the event stream broke or when the worker's TUI comes back to its session:
+// running, the worker's sessions that run a turn now, and pending, their permission requests. A turn that ended
+// meanwhile ends, one that started starts.
+func (b *Bridge) Resync(running map[string]bool, pending []Permission) error {
+	wasBusy := b.busy()
+	now := map[string]bool{}
+	for id := range b.tree {
+		if running[id] {
+			now[id] = true
+		}
 	}
-	return nil
+	if wasBusy && len(now) == 0 {
+		return b.fx.Finished(b.end())
+	}
+	var err error
+	if !wasBusy && len(now) > 0 {
+		err = b.fx.Started()
+	}
+	b.running = now
+	if len(now) > 0 {
+		b.ended, b.endDue = false, time.Time{}
+	}
+	shown := ""
+	if len(b.pending) > 0 {
+		shown = b.pending[0].ID
+	}
+	b.pending = slices.DeleteFunc(pending, func(p Permission) bool { return !b.tree[p.SessionID] })
+	return errors.Join(err, b.show(shown))
+}
+
+// failure is a failed turn's error in one line: its status (a limit's 429 tells it from another error), type and
+// message, or the error as given when it has another shape.
+func failure(raw json.RawMessage) string {
+	var e struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+		Status  int    `json:"status"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		var text string
+		if json.Unmarshal(raw, &text) != nil {
+			return strings.TrimSpace(string(raw))
+		}
+		return text
+	}
+	why := strings.TrimSpace(e.Type + " " + e.Message)
+	if e.Status != 0 {
+		why = fmt.Sprintf("%d %s", e.Status, why)
+	}
+	return why
 }

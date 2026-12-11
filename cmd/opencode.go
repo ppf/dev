@@ -179,15 +179,14 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 				select {
 				case first := <-connected:
 					if first {
-						logf(fx.ready(api, parent))
-						continue
+						if err := fx.ready(api, parent); err != nil {
+							// No standing rules or no TUI: no state, so dev agent start times out naming this log
+							logf(err)
+							return nil
+						}
 					}
-					// Events may have been missed meanwhile
-					pending, err := api.Pending(id)
-					if err == nil {
-						err = b.Sync(pending)
-					}
-					logf(err)
+					// Events may have been missed meanwhile, or the TUI came back to a session that runs
+					logf(resync(api, b))
 				case e := <-events:
 					logf(b.Handle(e, time.Now()))
 				case now := <-tick.C:
@@ -210,8 +209,21 @@ type openCodeEffects struct {
 	session string
 }
 
-// ready records the worker idle with its session, once dev follows its events, and gives it its start text
-// (standing rules, shared memory) as an instruction entry: OpenCode runs no hook dev could print it from.
+// resync gives b the server's word on what runs and waits in the worker's sessions.
+func resync(api *opencode.Client, b *opencode.Bridge) error {
+	running, err := api.Active()
+	if err != nil {
+		return err
+	}
+	pending, err := api.PendingOf(b.Sessions())
+	if err != nil {
+		return err
+	}
+	return b.Resync(running, pending)
+}
+
+// ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
+// hook dev could print it from, then records it idle with its session once its TUI runs.
 func (fx *openCodeEffects) ready(api *opencode.Client, tui int) error {
 	// Recorded before the TUI runs, the state would name dev's process, not OpenCode's (agent.Trusted)
 	for start := time.Now(); ; time.Sleep(tuiPoll) {
@@ -226,17 +238,26 @@ func (fx *openCodeEffects) ready(api *opencode.Client, tui int) error {
 			return fmt.Errorf("the OpenCode TUI didn't start within %s: pane runs %q", tuiWait, strings.TrimSpace(out))
 		}
 	}
-	err := fx.record(agent.Idle, map[string]string{"hook_event_name": "SessionStart", "source": "startup"}, false)
-	text, terr := inbox.WorkerStart(fx.c, fx.pane, agent.OpenCode)
-	if text != "" {
-		terr = errors.Join(terr, api.Instruct(fx.session, "dev-worker", text))
+	text, err := inbox.WorkerStart(fx.c, fx.pane, agent.OpenCode)
+	if err != nil {
+		return err
 	}
-	return errors.Join(err, terr)
+	if text != "" {
+		if err := api.Instruct(fx.session, "dev-worker", text); err != nil {
+			return err
+		}
+	}
+	return fx.record(agent.Idle, map[string]string{"hook_event_name": "SessionStart", "source": "startup"}, false)
 }
 
 // record writes state with the hook input fields on the pane, and with tell the input goes to the boss's inbox and
 // the user's notifications.
 func (fx *openCodeEffects) record(state string, fields map[string]string, tell bool) error {
+	// Its TUI gone (the bridge ends within bridgeTick), the state would name the shell's command, taken for a Claude's
+	out, err := fx.c.Run("display-message", "-p", "-t", fx.pane, "#{pane_current_command}")
+	if err != nil || !agent.OpenCodeCommand(strings.TrimSpace(out)) {
+		return err
+	}
 	fields["session_id"] = fx.session
 	input, err := json.Marshal(fields)
 	if err != nil {

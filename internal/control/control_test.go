@@ -1098,3 +1098,10 @@ func TestPromptCodexBox(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodePromptRefusesSlashCommands(t *testing.T) {
+	err := openCodePrompt(nil, "%1", " /clear")
+	if err == nil || !NotSent(err) {
+		t.Fatalf("openCodePrompt(/clear) = %v, want a notSent refusal", err)
+	}
+}
