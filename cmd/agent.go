@@ -493,7 +493,7 @@ Esc to a working Claude returns once its screen shows the turn interrupted (up t
 Claude fires no hook for that. A worker's decision dev handed to the manager (its note ends "leave it to the
 manager") takes a Claude's keys only from the manager's coordinator pane until it is answered, while the manager runs;
 the user's own, outside Claude Code, still pass. A waiting OpenCode worker's permission prompt takes one digit, 1 to
-allow once, 2 always (for its session), 3 to reject, answered through its server.`,
+allow once, 2 to reject, answered through its server (no "always": OpenCode would save it for the whole project).`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c := tmux.New()

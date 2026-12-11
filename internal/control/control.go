@@ -1031,11 +1031,11 @@ func openCodePrompt(c *tmux.Client, pane, text string) error {
 	return err
 }
 
-// OpenCodeReplies are the answers 1-3 pick in an OpenCode permission prompt, OpenCodeOptions their labels, as its TUI
-// lists them.
+// OpenCodeReplies are the answers 1-2 pick in an OpenCode permission prompt, OpenCodeOptions their labels. No "always":
+// OpenCode saves it for the whole project (every worktree of the repo), past dev's rules for every later worker.
 var (
-	OpenCodeReplies = []string{opencode.ReplyOnce, opencode.ReplyAlways, opencode.ReplyReject}
-	OpenCodeOptions = []string{"Allow once", "Always allow", "Reject"}
+	OpenCodeReplies = []string{opencode.ReplyOnce, opencode.ReplyReject}
+	OpenCodeOptions = []string{"Allow once", "Reject"}
 )
 
 // AnswerOpenCode answers the permission request OpenCode worker pane waits on (opencode.OptAsk) with option n

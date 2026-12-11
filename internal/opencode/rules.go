@@ -13,7 +13,9 @@ type Rule struct {
 }
 
 // rulesJSON is dev's rule file for its OpenCode workers: OpenCode's own default allows every tool call, so a worker's
-// session asks for anything but reading and searching the project and a few read-only commands.
+// session asks for anything but reading and searching the project, a few read-only commands and plain go
+// build|vet|test ./... (which run the project's code); the asks at its end override those for words that write a file,
+// run another program or show a secret.
 //
 //go:embed rules.json
 var rulesJSON []byte

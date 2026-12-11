@@ -3,7 +3,9 @@ package opencode
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -399,5 +401,41 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	run(t, b, ev("session.execution.started", sid("ses_root")))
 	if want := []string{"started"}; !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+// decide is the effect of rules on a shell command, last match winning, "*" matching any text (OpenCode's way).
+func decide(rules []Rule, command string) string {
+	effect := ""
+	for _, r := range rules {
+		pattern := "^" + strings.ReplaceAll(regexp.QuoteMeta(r.Resource), `\*`, ".*") + "$"
+		if (r.Action == "*" || r.Action == "shell") && regexp.MustCompile(pattern).MatchString(command) {
+			effect = r.Effect
+		}
+	}
+	return effect
+}
+
+func TestRulesShell(t *testing.T) {
+	rules := Rules()
+	for command, want := range map[string]string{
+		"git status": "allow", "git log -1 --oneline": "allow", "git diff HEAD~1": "allow", "git show HEAD": "allow",
+		"ls": "allow", "ls internal": "allow", "go vet ./...": "allow", "go test ./...": "allow",
+		"git log -1 --format=x > f":              "ask",
+		"git diff --output=f":                    "ask",
+		"git diff --outp=f":                      "ask",
+		"git diff --ext-diff":                    "ask",
+		"git show --textconv HEAD":               "ask",
+		"git difftool -y -x 'sh -c x' HEAD":      "ask",
+		"go vet -vettool=/usr/bin/touch ./...":   "ask",
+		"go build -toolexec /usr/bin/true ./...": "ask",
+		"go test -exec /usr/bin/true ./...":      "ask",
+		"go build -o /tmp/x ./...":               "ask",
+		"git show HEAD:.env":                     "ask",
+		"rm -rf internal":                        "ask",
+	} {
+		if got := decide(rules, command); got != want {
+			t.Errorf("%q: %s, want %s", command, got, want)
+		}
 	}
 }
