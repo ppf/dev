@@ -180,10 +180,12 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	if out := call(manager, "1", "", "todo", "--all"); strings.Contains(out, "Settle it?") {
 		t.Fatalf("the manager still finds the ask:\n%s", out)
 	}
-	cmd := exec.Command(devBin, "todo", "--all")
-	cmd.Env = s.scriptEnv("TMUX_PANE="+manager, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=1")
-	if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "Settle it?") {
-		t.Fatalf("OpenBot's own read lacks the ask: %v\n%s", err, out)
+	for _, marker := range []string{"OPENBOT_AGENT_PROCESS=1", "DEV_BOT_PROCESS=1"} {
+		cmd := exec.Command(devBin, "todo", "--all")
+		cmd.Env = s.scriptEnv("TMUX_PANE="+manager, "CLAUDECODE=1", "DEV_AGENT=", "OPENBOT_AGENT_PROCESS=", "DEV_BOT_PROCESS=", marker)
+		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "Settle it?") {
+			t.Fatalf("%s: a bot's own read lacks the ask: %v\n%s", marker, err, out)
+		}
 	}
 	if out := user("todo", "--all"); !strings.Contains(out, "Settle it?") {
 		t.Fatalf("the user's list lacks the ask:\n%s", out)

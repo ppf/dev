@@ -898,6 +898,7 @@ func TestBotCaller(t *testing.T) {
 		{"1", "", "1", "", true},
 		{"", "codex", "1", "", true},
 		{"1", "", "", "", false},
+		{"1", "codex", "1", "1", true},
 	} {
 		t.Setenv("CLAUDECODE", tt.claude)
 		t.Setenv(MarkerEnv, tt.marker)

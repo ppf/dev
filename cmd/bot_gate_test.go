@@ -88,6 +88,12 @@ func TestBotMarkerLimitsRoot(t *testing.T) {
 			t.Errorf("%v: stdout %q, stderr %q, error %v, want exit 3 with the bot access error", args, out, stderr, err)
 		}
 	}
+	// A dev agent carrying the marker gets the same limit: fail closed.
+	t.Setenv("CLAUDECODE", "1")
+	if out, _, err := execute(t, "", "list"); err == nil || exitCode(err) != 3 || !strings.Contains(err.Error(), errOpenBotAccess.Error()) || out != "" {
+		t.Errorf("list in Claude Code with the marker: stdout %q, error %v, want exit 3 with the bot access error", out, err)
+	}
+	t.Setenv("CLAUDECODE", "")
 	t.Setenv("TMUX_PANE", "%999999")
 	for _, args := range [][]string{{"state", "working"}, {"statusline"}, {"--version"}} {
 		if out, stderr, err := execute(t, "ignored", args...); err != nil || stderr != "" || (args[0] != "--version" && out != "") {
