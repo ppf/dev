@@ -314,19 +314,26 @@ func (c *Client) PendingOf(ids []string) ([]Permission, error) {
 
 // Children lists the sessions under session id, theirs too: the subagents' of a worker.
 func (c *Client) Children(id string) ([]string, error) {
-	var out []struct {
-		ID string `json:"id"`
-	}
-	if err := c.call(http.MethodGet, "/api/session?parentID="+url.QueryEscape(id), nil, &out); err != nil {
-		return nil, err
-	}
 	var all []string
-	for _, s := range out {
-		under, err := c.Children(s.ID)
-		if err != nil {
+	seen := map[string]bool{id: true}
+	for next := []string{id}; len(next) > 0; {
+		parent := next[0]
+		next = next[1:]
+		var out []struct {
+			ID       string `json:"id"`
+			ParentID string `json:"parentID"`
+		}
+		if err := c.call(http.MethodGet, "/api/session?parentID="+url.QueryEscape(parent), nil, &out); err != nil {
 			return nil, err
 		}
-		all = append(append(all, s.ID), under...)
+		for _, s := range out {
+			// A server that ignored the filter lists others too
+			if s.ParentID == parent && !seen[s.ID] {
+				seen[s.ID] = true
+				all = append(all, s.ID)
+				next = append(next, s.ID)
+			}
+		}
 	}
 	return all, nil
 }

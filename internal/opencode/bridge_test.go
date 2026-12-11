@@ -375,3 +375,29 @@ func TestBridgeReplayAfterResync(t *testing.T) {
 		t.Fatalf("got %q pending %v, want %q", fx.got, b.Pending(), want)
 	}
 }
+
+// The worker's turn ended during a gap with a subagent running on: that subagent's end ends it.
+func TestBridgeResyncOnlySubagent(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_kid": true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	run(t, b, ev("session.execution.succeeded", sid("ses_kid")))
+	if err := b.Tick(t0.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"started", "finished "}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+	// Idle, nothing running: it stays idle
+	fx.got = nil
+	if err := b.Resync(nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	if want := []string{"started"}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}

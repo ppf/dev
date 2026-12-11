@@ -150,9 +150,10 @@ func TestChildrenAndUnsent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Query().Get("parentID") {
 		case "ses_root":
-			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a"},{"id":"ses_b"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a","parentID":"ses_root"},{"id":"ses_b","parentID":"ses_root"},{"id":"ses_root"}]}`))
 		case "ses_a":
-			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a1"}]}`))
+			// One that ignored the filter
+			_, _ = w.Write([]byte(`{"data":[{"id":"ses_a1","parentID":"ses_a"},{"id":"ses_root"},{"id":"ses_a","parentID":"ses_root"}]}`))
 		case "":
 			http.Error(w, "no", http.StatusBadRequest)
 		default:
@@ -161,7 +162,7 @@ func TestChildrenAndUnsent(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := NewFor(Service{URL: srv.URL, Password: "pw"})
-	if got, err := c.Children("ses_root"); err != nil || !slices.Equal(got, []string{"ses_a", "ses_a1", "ses_b"}) {
+	if got, err := c.Children("ses_root"); err != nil || !slices.Equal(got, []string{"ses_a", "ses_b", "ses_a1"}) {
 		t.Fatalf("Children = %q, %v", got, err)
 	}
 	if err := c.Prompt("ses_x", "hi"); !Unsent(err) {

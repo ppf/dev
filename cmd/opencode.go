@@ -187,8 +187,12 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 							return nil
 						}
 					}
-					// Events may have been missed meanwhile, or the TUI came back to a session that runs; those the
-					// stream gives again after it change nothing (Bridge.Handle)
+					// Those the stream gave so far first, a turn's last text among them; then those missed meanwhile, or
+					// a turn of a session the TUI came back to. Those the stream gives again after change nothing
+					// (Bridge.Handle)
+					for len(events) > 0 {
+						logf(b.Handle(<-events, time.Now()))
+					}
 					logf(resync(api, b))
 					stream = events
 				case e := <-stream:

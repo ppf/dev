@@ -211,10 +211,7 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	}
 	b.running = now
 	// Its turn ended, the worker's subagents may run on: the last one's end starts the grace
-	b.endDue = time.Time{}
-	if now[b.Root] {
-		b.ended = false
-	}
+	b.endDue, b.ended = time.Time{}, len(now) > 0 && !now[b.Root]
 	shown, known := "", map[string]int{}
 	for i, p := range b.pending {
 		known[p.ID] = i + 1
