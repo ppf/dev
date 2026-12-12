@@ -152,7 +152,7 @@ type Decided struct {
 	At       int64        `json:"at"`
 	// Unmarked: the manager settled an ask its boss hadn't marked obvious; false for a boss's decision and for older manager decisions (all marked)
 	Unmarked bool `json:"unmarked,omitempty"`
-	// Agent, Model: what the decider ran on, kept for a journal row written later from the item
+	// Agent, Model: what the decider ran on, for its journal row, also one written later
 	Agent string `json:"agent,omitempty"`
 	Model string `json:"model,omitempty"`
 	// Rule: the approved rule (id + sha256) used when the manager settled the ask by rule (R3a+)

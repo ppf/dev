@@ -1182,7 +1182,6 @@ function formatNotOverrulable(reason) {
     case 'older than 24 hours': return 'starsza niż 24 godz.';
     case 'boss closed': return 'boss zamknięty';
     case "user's own answer": return 'Twoja odpowiedź';
-    case "user's answer, passed on by the manager": return 'Twoja odpowiedź przekazana przez managera';
     default: return reason || '';
   }
 }
@@ -1220,7 +1219,7 @@ function isRateable(item) {
   return item.recordKind !== 'answer' || item.relayed;
 }
 
-// missingReasonFields names the reason fields a settled decision lacks; none for an answer or an entry from before they existed.
+// missingReasonFields names the reason fields a settled decision lacks; none for an answer or a row written later from the list.
 function missingReasonFields(item) {
   if (item.recordKind === 'answer' || item.oldEntry) return [];
   return [

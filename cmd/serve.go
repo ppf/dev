@@ -996,7 +996,7 @@ func formatLimitLabel(resumeAt string) string {
 }
 
 // activeModel resolves the active model of the agent of kind in pane, preferring live runtime state
-// (agy screen footer / transcript, Claude transcript) over the launch-time @dev_model fallback.
+// (agy screen footer / transcript, Claude or Codex transcript) over the launch-time @dev_model fallback.
 func activeModel(c *tmux.Client, pane, kind, transcript, launchModel string) string {
 	switch kind {
 	case agent.Agy:

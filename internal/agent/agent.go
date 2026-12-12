@@ -607,7 +607,7 @@ func AgyLastReply(path string) (string, error) {
 	return "", nil
 }
 
-// agyTail is how much of an agy transcript's end AgyLastReply reads.
+// agyTail is how much of a transcript's end AgyLastReply and the *LastModel readers read.
 const agyTail = 1 << 20
 
 // AgyLastModel reads the model of the latest non-synthetic PLANNER_RESPONSE in agy's transcript (path), or "" if unavailable.

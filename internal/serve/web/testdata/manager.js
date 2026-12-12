@@ -135,7 +135,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.decisions.length;
       const sliced = limit > 0 ? ctx.decisions.slice(0, limit) : ctx.decisions.slice();
-      const unrated = ctx.decisions.filter(d => (d.kind === 'decision' || d.on_behalf_of === 'user') && !d.rating && !d.overrule).length;
+      const unrated = ctx.decisions.filter(d => (d.kind === 'decision' || (d.who === 'manager' && d.on_behalf_of === 'user')) && !d.rating && !d.overrule).length;
       return res(200, { decisions: sliced, total, unrated, has_more: sliced.length < total, hidden_journals: ctx.hiddenJournals });
     }
     if (p === '/v1/manager/decisions/rate' && opts.method === 'POST') {
@@ -1298,6 +1298,16 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('rating a passed on answer posts it and it leaves Do oceny',
     ctx.decisionRatePosts.length === 1 && ctx.decisionRatePosts[0].seq === 21 && !rowOf(21));
+  ctx.decisions = [
+    { ...settled, seq: 26, knew: '', why: '', basis: 'plan', unless: 'CI fails' },
+    { ...settled, seq: 27, basis_ref: { project: 'dev', seq: 3 }, unless: 'CI fails' },
+    { ...settled, seq: 28, knew: '', imported: true },
+  ];
+  await run('refreshAll(false)');
+  findBtn(rowOf(26), 'Szczegóły').on.click();
+  check('a missing knew or why warns; a basis_ref is a basis and an imported row is old',
+    hasTagExact(rowOf(26), 'Niepełny powód') && textOf(rowOf(26)).includes('co było wiadomo, dlaczego ta opcja') &&
+    [27, 28].every(s => !!rowOf(s) && !hasTagExact(rowOf(s), 'Niepełny powód')));
   check('no hidden journal, no warning', els['decisions-hidden'].hidden === true);
   const policyBefore = ctx.handOnPolicy;
   ctx.decisions = [];

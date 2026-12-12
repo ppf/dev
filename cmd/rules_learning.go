@@ -56,6 +56,7 @@ func newRulesEvidenceCmd() *cobra.Command {
 		Long: `Compute the current unbroken 5-in-a-row evidence streak across project decision journals.
 User answers and decisions rated "agree" by the user both count, with a clear breakdown of each.
 Unrated decisions do not count; a different pick, overrule, or "disagree" rating resets the streak.
+An answer the manager passed on adds nothing and resets nothing, rated or not.
 Pass --refs <project:seq,...> to verify a manager-selected set of similar cases.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -861,7 +862,7 @@ re-enabling requires fresh user approval in a terminal. Refused inside an agent 
 			}
 			var kindDecisions []todo.DecisionRecord
 			for _, rec := range allDecisions {
-				if rec.Type == kindName {
+				if rec.Kind == "decision" && rec.Type == kindName {
 					kindDecisions = append(kindDecisions, rec)
 				}
 			}

@@ -30,8 +30,9 @@ func newTodoDecisionsCmd(boss *string) *cobra.Command {
 		Long: `Read recorded decisions from project journals, newest first by timestamp.
 Shows each decision's seq, question, options, pick, who decided, the four reason fields (knew, why, basis, unless),
 optional basis_ref, type, overrule, and last rating (an overrule counts as a disagreement).
-An answer the manager passed on for the user (dev todo answer --via manager) is listed and rated too.
-A journal of another tmux server is named on stderr. --answers adds the user's own answers. --unrated shows only decisions without a rating or overrule.
+An answer the manager passed on for the user (dev todo answer --via manager) is listed and rated too, until its ask is opened again.
+A journal that can't be read here, such as one of another tmux server, is named on stderr when every project is read.
+--answers adds the other answers: the user's own, OpenBot's and those taken back. --unrated shows only rows still to rate.
 --days <n> limits output to the last n days. --json prints a JSON array including live overrulable status.
 The user and the manager may read every project; a boss may read only its own project.
 Works with the bot off and the boss closed, and creates no journal.`,
@@ -125,8 +126,8 @@ Works with the bot off and the boss closed, and creates no journal.`,
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "read decisions across all projects on this tmux server")
 	cmd.Flags().IntVar(&days, "days", 0, "only include decisions from the last n days (0 = all)")
-	cmd.Flags().BoolVar(&unrated, "unrated", false, "only include decisions without a rating or overrule")
-	cmd.Flags().BoolVar(&answers, "answers", false, "include the user's own answers alongside settled decisions")
+	cmd.Flags().BoolVar(&unrated, "unrated", false, "only include decisions and passed on answers without a rating or overrule")
+	cmd.Flags().BoolVar(&answers, "answers", false, "also include the user's own answers, OpenBot's and those taken back")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print decisions as a JSON array (including live overrulable status)")
 	cmd.AddCommand(newTodoDecisionsImportCmd(boss))
 	return cmd

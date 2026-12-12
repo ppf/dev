@@ -115,7 +115,7 @@ type ManagerDecisionsResponse struct {
 	Total     int                   `json:"total"`
 	Unrated   int                   `json:"unrated"`
 	HasMore   bool                  `json:"has_more,omitempty"`
-	// HiddenJournals are the projects whose decisions aren't in it, and why
+	// HiddenJournals are the projects whose decisions aren't in it, and why; only when every project is read
 	HiddenJournals []todo.HiddenJournal `json:"hidden_journals,omitempty"`
 }
 

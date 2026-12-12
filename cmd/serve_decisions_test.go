@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
@@ -191,6 +194,10 @@ func TestManagerRelayedAnswerRatedFromPageAndHiddenJournals(t *testing.T) {
 	if resp.Unrated != 1 || len(resp.Decisions) != 1 || resp.Decisions[0].Kind != "answer" {
 		t.Fatalf("response = %+v, want the relayed answer to rate", resp)
 	}
+	quoted := todo.DecisionRecord{Quote: "see " + os.Getenv("HOME") + "/notes"}
+	if scrubDecisionRecord(&quoted, homeScrubber()); quoted.Quote != "see ~/notes" {
+		t.Fatalf("home path not scrubbed in the quote: %q", quoted.Quote)
+	}
 	if len(resp.HiddenJournals) != 1 || resp.HiddenJournals[0].Project != "beta" {
 		t.Fatalf("hidden journals = %+v, want beta", resp.HiddenJournals)
 	}
@@ -205,5 +212,33 @@ func TestManagerRelayedAnswerRatedFromPageAndHiddenJournals(t *testing.T) {
 	var stderr strings.Builder
 	if projects, err := listJournalProjects(socket, &stderr); err != nil || len(projects) != 1 || !strings.Contains(stderr.String(), `decisions of "beta" not shown`) {
 		t.Fatalf("projects %v, stderr %q, %v", projects, stderr.String(), err)
+	}
+}
+
+func TestDeciderMeta(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, line string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	claude := write("claude.jsonl", `{"type":"assistant","message":{"role":"assistant","model":"claude-opus-5-5"}}`)
+	codex := write("codex.jsonl", `{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}`)
+	for name, tc := range map[string]struct {
+		out, agent, model string
+		err               error
+	}{
+		"claude transcript":  {out: "claude\x1fsonnet\x1f" + claude + "\x1f", agent: agent.Claude, model: "claude-opus-5-5"},
+		"codex transcript":   {out: "codex\x1fgpt-old\x1f" + claude + "\x1f" + codex, agent: agent.Codex, model: "gpt-6.2-sol"},
+		"start option":       {out: "claude\x1fsonnet\x1f\x1f", agent: agent.Claude, model: "sonnet"},
+		"no option set":      {out: "\x1f\x1f\x1f", agent: agent.Claude, model: unknownDecider},
+		"tmux doesn't reply": {err: errors.New("no server"), agent: unknownDecider, model: unknownDecider},
+	} {
+		c := tmux.NewFake(func([]string) (string, error) { return tc.out + "\n", tc.err })
+		if kind, model := deciderMeta(c, "%1"); kind != tc.agent || model != tc.model {
+			t.Errorf("%s: %q %q, want %q %q", name, kind, model, tc.agent, tc.model)
+		}
 	}
 }
