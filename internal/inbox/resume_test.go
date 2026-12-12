@@ -432,3 +432,39 @@ func TestLogRateLimitOpenCode(t *testing.T) {
 		t.Fatalf("selector.jsonl = %q, %v", data, err)
 	}
 }
+
+// A reset in the hour that comes twice as clocks go back is the first one, or the second once the first is over.
+func TestResetTimeRepeatedHour(t *testing.T) {
+	for _, tt := range []struct {
+		zone, clock, date string
+		first             time.Time // the first instant of clock; the second is an hour later
+	}{
+		{"Europe/Warsaw", "2:30am", "Oct 25", time.Date(2026, 10, 25, 0, 30, 0, 0, time.UTC)},
+		{"America/New_York", "1:30am", "Nov 1", time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC)},
+	} {
+		second := tt.first.Add(time.Hour)
+		for _, c := range []struct {
+			name      string
+			now, want time.Time
+		}{
+			{"hours before", tt.first.Add(-3 * time.Hour), tt.first},
+			{"minutes before the first", tt.first.Add(-20 * time.Minute), tt.first},
+			{"in the first's minute", tt.first.Add(30 * time.Second), tt.first},
+			{"after the first", tt.first.Add(20 * time.Minute), second},
+			{"minutes before the second", second.Add(-10 * time.Minute), second},
+			{"just past the second", second.Add(40 * time.Minute), second},
+		} {
+			for _, when := range []string{tt.clock, tt.date + " at " + tt.clock} {
+				got, ok := ResetTime("resets "+when+" ("+tt.zone+")", c.now)
+				if !ok || !got.Equal(c.want) {
+					t.Errorf("%s, %s, %s = %v, %v; want %v", tt.zone, when, c.name, got.UTC(), ok, c.want)
+				}
+			}
+		}
+		dayBefore := tt.first.Add(-24 * time.Hour)
+		got, ok := ResetTime("resets "+tt.clock+" ("+tt.zone+")", dayBefore)
+		if !ok || !got.Equal(dayBefore) {
+			t.Errorf("%s the day before = %v, %v; want %v", tt.zone, got.UTC(), ok, dayBefore)
+		}
+	}
+}
