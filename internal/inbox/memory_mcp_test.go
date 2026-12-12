@@ -79,6 +79,7 @@ func TestServeMemory(t *testing.T) {
 		{"a misspelt argument", note("b", `,"scope":"other"`), "unknown field", ""},
 		{"an empty project", note("c", `,"project":""`), "project needs a name", ""},
 		{"a null project", note("c", `,"project":null`), "project needs a name", ""},
+		{"two suffixes", note("a.md.md", ""), "more than one .md", ""},
 		{"no body", `{"topic":"c","description":"d"}`, "needs a description and a body", ""},
 	} {
 		// A refusal doesn't end the server
@@ -93,7 +94,6 @@ func TestServeMemory(t *testing.T) {
 		}
 	}
 
-	// An index past Claude's limit is said
 	index := filepath.Join(cfg, "dev", "memory", "own", "MEMORY.md")
 	if err := os.WriteFile(index, []byte(strings.Repeat("- x\n", 200)), 0o644); err != nil {
 		t.Fatal(err)

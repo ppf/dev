@@ -82,6 +82,10 @@ func ValidateTopic(name string) error {
 	if err := validateComponent(base, "topic"); err != nil {
 		return err
 	}
+	// Each normalization would strip one more and name another note
+	if strings.HasSuffix(base, ".md") {
+		return fmt.Errorf("memory: invalid topic %q: more than one .md", name)
+	}
 	if slices.Contains(reservedTopicBases, strings.ToLower(base)) {
 		return fmt.Errorf("memory: topic name %q is reserved", base)
 	}
