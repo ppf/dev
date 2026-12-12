@@ -23,7 +23,7 @@ func TestSelectorStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	agentStub(t, stubs, "claude")
-	if err := os.Rename(codexStubWith(t, `{"models":[{"slug":"gpt-6.2-sol","supported_reasoning_levels":[{"effort":"medium"}]}]}`), filepath.Join(stubs, "codex")); err != nil {
+	if err := os.Rename(codexStubWith(t, `{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"}]}]}`), filepath.Join(stubs, "codex")); err != nil {
 		t.Fatal(err)
 	}
 	pilot, plain := newRepo(t, "", ""), newRepo(t, "", "")
@@ -45,8 +45,8 @@ func TestSelectorStart(t *testing.T) {
 	}
 
 	w1 := start("pilot", "w1", "--kind", "scoped-code", "--item", "7")
-	check(t, "pilot's pick", fmt.Sprint(w1["agent"], " ", w1["model"], " ", w1["effort"]), "Codex gpt-6.2-sol medium")
-	if args := agentArgs(t, d, fmt.Sprint(w1["pane"])); !strings.Contains(args, "codex -m gpt-6.2-sol -c model_reasoning_effort=medium") {
+	check(t, "pilot's pick", fmt.Sprint(w1["agent"], " ", w1["model"], " ", w1["effort"]), "Codex gpt-6.3-astra medium")
+	if args := agentArgs(t, d, fmt.Sprint(w1["pane"])); !strings.Contains(args, "codex -m gpt-6.3-astra -c model_reasoning_effort=medium") {
 		t.Errorf("❌ codex not started with the pick: %q", args)
 	}
 	// --item marks the worker's session with its boss's list and item, for dev bot todo done
@@ -63,7 +63,7 @@ func TestSelectorStart(t *testing.T) {
 	check(t, "reused session against another pick", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--model", "opus")
 	check(t, "reused session against another pick's flags", status+" "+errOut,
-		"1 ❌ session pilot-w1 was started with --model gpt-6.2-sol, not opus: --model and --effort only apply to a new session\n")
+		"1 ❌ session pilot-w1 was started with --model gpt-6.3-astra, not opus: --model and --effort only apply to a new session\n")
 	// Refused before openProject, which would make the missing worktree again
 	gone := filepath.Join(pilot, ".claude", "worktrees", "w1")
 	if err := os.Rename(gone, gone+".away"); err != nil {
@@ -124,9 +124,9 @@ func TestSelectorStart(t *testing.T) {
 		lines = append(lines, line)
 	}
 	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
-		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick=codex item=7 reused=false",
+		"start pilot-w1 scoped-code codex gpt-6.3-astra medium pick=codex item=7 reused=false",
 		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
-		"start pilot-w1 scoped-code codex gpt-6.2-sol medium pick= item=0 reused=true",
+		"start pilot-w1 scoped-code codex gpt-6.3-astra medium pick= item=0 reused=true",
 		"close plain-w2     pick= item=0 reused=false delivered=false",
 		"takeover plain-w2 hardest claude fable medium pick=claude item=8 reused=false",
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",
@@ -140,10 +140,10 @@ func TestSelectorStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, projects, "[selector]\nmax_codex_workers = 1\n\n[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n"+string(entries))
+	writeFile(t, projects, "[selector]\nmax_codex_workers = 1\n\n[selector.models]\ncodex = [\"gpt-6.3-astra\"]\n\n"+string(entries))
 	start("pilot", "w1", "--agent", "codex")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex")
-	check(t, "a new session without a model", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
+	check(t, "a new session without a model", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.3-astra in "+projects+")\n")
 
 	// A wrong command line is named before the list and the cap
 	for _, tt := range []struct {
@@ -152,7 +152,7 @@ func TestSelectorStart(t *testing.T) {
 	}{
 		{"--effort for --agent codex needs --model: each model takes its own efforts", []string{"pilot", "w4", "--agent", "codex", "--effort", "high"}},
 		{"--effort for --agent codex needs --model: each model takes its own efforts", []string{"--from", "pilot-w1", "--agent", "codex", "--effort", "high"}},
-		{"--model gpt-6.2-sol doesn't take --effort high, want medium", []string{"pilot", "w4", "--agent", "codex", "--model", "gpt-6.2-sol", "--effort", "high"}},
+		{"--model gpt-6.3-astra doesn't take --effort high, want medium", []string{"pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "high"}},
 	} {
 		_, errOut, status = devAgent(env, "", append([]string{"start"}, tt.args...)...)
 		check(t, fmt.Sprint("usage error of ", tt.args), status+" "+errOut, "1 ❌ "+tt.want+"\n")
@@ -166,7 +166,7 @@ func TestSelectorStart(t *testing.T) {
 	for _, flags := range [][]string{nil, {"--kind", "scoped-code", "--override", "why"}} {
 		_, errOut, status = devAgent(env, "", append([]string{"start", "--from", "pilot-w1", "--agent", "codex", "--model", "gpt-6.2-astra"}, flags...)...)
 		check(t, "takeover off the list", status+" "+errOut,
-			"1 ❌ pilot: model \"gpt-6.2-astra\" for codex is not on the allowed models list (gpt-6.2-sol in "+projects+")\n")
+			"1 ❌ pilot: model \"gpt-6.2-astra\" for codex is not on the allowed models list (gpt-6.3-astra in "+projects+")\n")
 	}
 	// The stub runs no hooks: idle, as its start would record it
 	for k, v := range map[string]string{"@agent_state": "idle", "@agent_cmd": "codex"} {
@@ -204,5 +204,95 @@ func TestSelectorStart(t *testing.T) {
 			t.Errorf("❌ no line %s with its kind: %s", want, log)
 		}
 	}
-	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.2-sol medium")
+	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.3-astra medium")
+}
+
+// dev agent start --review-of starts the reviewer at the change's level, Codex on medium at most; high needs a reason,
+// which is logged, also for a takeover.
+func TestReviewStart(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	stubs := filepath.SplitList(d.path)[0]
+	if err := os.Remove(filepath.Join(stubs, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	agentStub(t, stubs, "claude")
+	if err := os.Rename(codexStubWith(t, `{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]}]}`), filepath.Join(stubs, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	config := t.TempDir()
+	writeFile(t, filepath.Join(config, "dev/projects.toml"), fmt.Sprintf("[selector]\nmax_codex_high = 2\nmax_codex_workers = 5\n\n[[project]]\nname = \"pilot\"\npath = %q\nagents = [\"codex\"]\n", newRepo(t, "", "")))
+	d.T("new-session", "-d", "-s", "coord", "sleep 600")
+	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
+	env := d.scriptEnv(append(gitEnv, "XDG_CONFIG_HOME="+config, "TMUX_PANE="+d.T("display", "-t", "=coord:", "-p", "#{pane_id}"))...)
+	review := []string{"start", "--timeout", "10s", "--review-of", "claude", "--change", "hard"}
+	run := func(want string, args ...string) {
+		t.Helper()
+		if _, errOut, status := devAgent(env, "", append(slices.Clone(review), args...)...); status != want {
+			t.Fatalf("❌ start %q: exit %s, want %s: %s", args, status, want, errOut)
+		}
+	}
+	run("0", "pilot", "r1")
+	run("0", "pilot", "r3", "--change", "simple")
+	run("1", "pilot", "r2", "--effort", "high")
+	run("0", "pilot", "r2", "--effort", "high", "--override", "access rights")
+	if _, errOut, status := devAgent(env, "", "start", "--timeout", "10s", "pilot", "c1"); status != "0" {
+		t.Fatalf("❌ start c1: exit %s: %s", status, errOut)
+	}
+	// Run again: a session that runs is reused only on the reviewer's model and effort
+	run("0", "pilot", "r1")
+	for _, args := range [][]string{{"pilot", "r2"}, {"pilot", "c1", "--review-of", "codex"}} {
+		if _, errOut, status := devAgent(env, "", append(slices.Clone(review), args...)...); status != "1" || !strings.Contains(errOut, "was started with") {
+			t.Errorf("❌ reuse %q: exit %s: %s", args, status, errOut)
+		}
+	}
+	if _, errOut, status := devAgent(env, "", append(slices.Clone(review), "--from", "pilot-c1", "--effort", "high")...); status != "1" || !strings.Contains(errOut, "medium at most") {
+		t.Errorf("❌ takeover on high without a reason: exit %s: %s", status, errOut)
+	}
+	run("0", "--from", "pilot-c1", "--effort", "high", "--override", "data loss")
+
+	raw, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var e struct{ Event, Session, Kind, Model, Effort, Override string }
+		if err := json.Unmarshal([]byte(l), &e); err != nil {
+			t.Fatalf("❌ log line %q: %v", l, err)
+		}
+		if e.Event != "close" {
+			lines = append(lines, fmt.Sprintf("%s %s %s %s %s %s", e.Event, e.Session, e.Kind, e.Model, e.Effort, e.Override))
+		}
+	}
+	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
+		"start pilot-r1 review-of:anthropic gpt-6.3-astra medium ",
+		"start pilot-r3 review-of:anthropic gpt-6.3-astra low ",
+		"start pilot-r2 review-of:anthropic gpt-6.3-astra high access rights",
+		"start pilot-c1 none   ",
+		"start pilot-r1 review-of:anthropic gpt-6.3-astra medium ",
+		"takeover pilot-c1 review-of:anthropic gpt-6.3-astra high data loss",
+	}, "\n"))
+}
+
+// A review start run again finds the agy reviewer it started, though the row names another agy model first.
+func TestReviewStartAgainOnAgy(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\nset -g @dev_restored 1\n")
+	agyStub(t, filepath.SplitList(d.path)[0])
+	repo := newRepo(t, "", "")
+	writeFile(t, filepath.Join(repo, ".agents/hooks.json"), `{"dev": {"PreInvocation": [{"type": "command", "command": "dev state --agy working"}], "Stop": [{"type": "command", "command": "dev state --agy idle"}]}}`)
+	git(t, repo, "add", ".agents")
+	git(t, repo, "commit", "-qm", "agy hooks")
+	git(t, repo, "push", "-q", "origin", "main")
+	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "repo", repo, "agy"))...),
+		"TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"), "DEV_STUB_MODELS=gemini-4-neon-medium\tNeon\n")
+	start := []string{"start", "repo", "r1", "--review-of", "codex", "--agent", "agy", "--timeout", "30s"}
+	if _, errOut, status := devAgent(env, "", append(slices.Clone(start), "--model", "gemini-4-neon-medium")...); status != "0" {
+		t.Fatalf("❌ start: exit %s: %s", status, errOut)
+	}
+	if _, errOut, status := devAgent(env, "", start...); status != "0" {
+		t.Errorf("❌ run again: exit %s: %s", status, errOut)
+	}
+	if _, errOut, status := devAgent(env, "", "start", "repo", "r1", "--review-of", "gemini", "--agent", "agy", "--timeout", "30s"); status != "1" {
+		t.Errorf("❌ reused for its own family's code: exit %s: %s", status, errOut)
+	}
 }
