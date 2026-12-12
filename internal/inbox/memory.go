@@ -92,7 +92,7 @@ func memorySave(agentKind, scope string) string {
 	case agentKind == agent.Agy && scope == Manager:
 		return "closed to you for writing"
 	case agentKind == agent.Agy:
-		return fmt.Sprintf("save with `dev memory set %s <topic>`, run with BypassSandbox:true at once, to this project only", scope)
+		return fmt.Sprintf("save with `dev memory set %s <topic> --desc <line> --body <text>`, run with BypassSandbox:true at once, to this project only", scope)
 	}
 	return ""
 }

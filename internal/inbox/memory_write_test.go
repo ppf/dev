@@ -247,3 +247,18 @@ func TestMemoryContextCodexNever(t *testing.T) {
 		t.Errorf("agy got %q, want vitay's notes", got)
 	}
 }
+
+// Each agent's start text says how it saves.
+func TestMemoryContextSave(t *testing.T) {
+	_, _, _, sock := setupMemoryHookEnv(t, true, false)
+	c := fakeMemoryTmux(sock, "app-w", "app", "", "", nil, nil, nil)
+	for kind, want := range map[string]string{
+		"codex":  "the save tool of the dev_memory MCP server):",
+		"agy":    "`dev memory set app <topic> --desc <line> --body <text>`, run with BypassSandbox:true",
+		"claude": "save with `dev memory set app <topic>`):",
+	} {
+		if got := memoryContextForPane(c, "%1", kind); !strings.Contains(got, want) {
+			t.Errorf("%s got %q, want %q", kind, got, want)
+		}
+	}
+}
