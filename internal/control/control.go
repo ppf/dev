@@ -81,11 +81,15 @@ type Agent struct {
 	// (sidebar.Rollup.OnWorkers): State stays as
 	// it is (idle, or waiting for Claude's idle reminder); omitted when none, and in its own turn, dialog, ask, planned wait or resume.
 	WorkersWorking int `json:"workers_working,omitempty"`
+	// AllWorking is WorkersWorking whatever the boss itself does (sidebar.Rollup.WorkingWorkers).
+	AllWorking int `json:"-"`
 	// HideCost is @dev_cost off: text output leaves the cost out, --json keeps cost_usd.
 	HideCost bool `json:"-"`
 	// ResumeAt and Note are raw @dev_resume_at and @dev_boss_note options for live boss status classification.
 	ResumeAt string `json:"-"`
 	Note     string `json:"-"`
+	// Since is when its state began, once ReadSince read it; zero when unknown.
+	Since time.Time `json:"-"`
 	// Exited marks a worker whose agent has ended, its pane back at its shell (ResolveExited only).
 	Exited bool `json:"-"`
 }
@@ -184,6 +188,18 @@ func (a *Agent) ReadQueued(c *tmux.Client) error {
 	}
 	a.Queued = err == nil && screen.ClaudeQueued(capture)
 	return err
+}
+
+// ReadSince sets Since from @agent_since.
+func (a *Agent) ReadSince(c *tmux.Client) error {
+	out, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_since}")
+	if err != nil {
+		return err
+	}
+	if sec, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64); err == nil && sec > 0 {
+		a.Since = time.Unix(sec, 0)
+	}
+	return nil
 }
 
 // ReadInput sets a Claude pane's Input from its screen; none without its input box (a dialog in its place).
@@ -291,7 +307,7 @@ func list(c *tmux.Client) (agents, without []Agent, err error) {
 	for i, a := range agents {
 		r := rolls[a.Session]
 		if r != nil {
-			agents[i].WorkersWorking = r.OnWorkers
+			agents[i].WorkersWorking, agents[i].AllWorking = r.OnWorkers, r.WorkingWorkers()
 		}
 		switch {
 		case r == nil:

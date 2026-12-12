@@ -818,8 +818,11 @@ func TestListWorkersWorking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]string{}
+	got, all := map[string]string{}, map[string]int{}
 	for _, a := range agents {
+		if a.Boss {
+			all[a.Session] = a.AllWorking
+		}
 		data, err := json.Marshal(a)
 		if err != nil {
 			t.Fatal(err)
@@ -831,6 +834,9 @@ func TestListWorkersWorking(t *testing.T) {
 		"w5": `"state":"working"`, "resuming": `"state":"idle"`, "w6": `"state":"working"`}
 	if !maps.Equal(got, want) {
 		t.Errorf("state and workers_working = %v, want %v", got, want)
+	}
+	if want := map[string]int{"boss": 2, "asking": 1, "deciding": 1, "resuming": 1}; !maps.Equal(all, want) {
+		t.Errorf("AllWorking = %v, want %v whatever the boss does", all, want)
 	}
 }
 

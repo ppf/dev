@@ -62,6 +62,7 @@ const ui = {
   expandedCmds: new Set(),
   nowrapCmds: new Set(),
   bossesDrawn: '',
+  bossesOpen: new Set(),
   disagreeOpen: new Set(),
   disagreeDrafts: {},
   disagreePickDrafts: {},
@@ -796,10 +797,13 @@ function renderBosses() {
   box.hidden = false;
   if (countEl) countEl.textContent = String(bosses.length);
 
-  const sig = JSON.stringify(bosses.map(b => [b?.name || '', b?.state || '', b?.label || '', b?.workers_working || 0]));
+  const sig = JSON.stringify(bosses.map(b => [b?.name || '', b?.state || '', b?.label || '', b?.workers_working || 0, b?.line || null]));
   if (sig === ui.bossesDrawn) return;
   ui.bossesDrawn = sig;
 
+  for (const name of ui.bossesOpen) if (!bosses.some(b => b?.name === name)) ui.bossesOpen.delete(name);
+  const focused = document.activeElement?.getAttribute?.('data-boss');
+  const scrolled = listEl.scrollTop;
   listEl.replaceChildren();
   if (bosses.length === 0) {
     listEl.hidden = true;
@@ -809,22 +813,52 @@ function renderBosses() {
 
   listEl.hidden = false;
   emptyEl.hidden = true;
+  let refocus = null;
   for (const b of bosses) {
-    const name = String(b?.name || '');
-    const state = normalizeBossState(b?.state);
-    const label = String(b?.label || state);
-    const subClass =
-      state === 'working' ? 'sb-boss-sub is-working' :
-      state === 'error' ? 'sb-boss-sub is-error' :
-      (state === 'limit' || state === 'rate_limited') ? 'sb-boss-sub is-limit' : 'sb-boss-sub';
-    listEl.append(el('li', { class: 'sb-boss-item', title: `${name} — ${label}` },
-      el('div', { class: 'sb-boss-main' },
-        el('span', { class: 'sb-boss-name' }, name),
-        el('span', { class: subClass }, label)
-      ),
-      el('span', { class: 'state-badge state-' + state }, state.replace(/_/g, ' '))
-    ));
+    const { row, button } = bossRow(b);
+    listEl.append(row);
+    if (button && focused === b.name) refocus = button;
   }
+  refocus?.focus({ preventScroll: true });
+  listEl.scrollTop = scrolled;
+}
+
+// A boss's row: its name, its state, and what it does in one cut line; a tap opens the full titles.
+function bossRow(b) {
+  const name = String(b?.name || '');
+  const state = normalizeBossState(b?.state);
+  const line = b?.line || (state === 'idle' ? null : { kind: 'state', text: String(b?.label || state) });
+  const titles = line?.titles || [];
+  const head = [
+    el('span', { class: 'sb-boss-name' }, name),
+    el('span', { class: 'state-badge state-' + state }, state.replace(/_/g, ' ')),
+    line && bossLine(line, state),
+  ];
+  if (titles.length === 0) return { row: el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head)) };
+
+  const full = el('ul', { class: 'sb-boss-full' }, titles.map(t => el('li', null, t)));
+  const button = el('button', { class: 'sb-boss-head', type: 'button', 'data-boss': name }, head);
+  const show = () => {
+    const open = ui.bossesOpen.has(name);
+    full.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+  };
+  button.addEventListener('click', () => {
+    if (!ui.bossesOpen.delete(name)) ui.bossesOpen.add(name);
+    show();
+  });
+  show();
+  return { row: el('li', { class: 'sb-boss-item' }, button, full), button };
+}
+
+function bossLine(line, state) {
+  const inline = (line.kind === 'working' || line.kind === 'done') && line.titles?.[0];
+  const tone = line.kind === 'asks' || line.kind === 'limit' ? ' is-wait' : state === 'error' ? ' is-error' : '';
+  return el('span', { class: 'sb-boss-line' + (line.kind === 'working' ? ' is-title' : '') },
+    line.text && el('span', { class: 'sb-boss-text' + tone }, line.text),
+    line.text && inline && el('span', { class: 'sb-boss-cut sb-boss-text' }, ' · '),
+    inline && el('span', { class: 'sb-boss-cut sb-boss-title' }, inline),
+    line.more > 0 && el('span', { class: 'sb-boss-cut sb-boss-text' }, ` · +${line.more}`));
 }
 
 function dialogKey(d) {
