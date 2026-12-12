@@ -277,6 +277,7 @@ function setView(nextView) {
     ui.boardLoaded = true;
   }
   if (wasBoard && !showBoard) {
+    if (ui.pendingScrollBottom === 'card' && !ui.newCards.some(rowOf)) ui.pendingScrollBottom = ''; // it went again
     if (ui.pendingScrollBottom) {
       scrollToBottomNow();
     } else {
@@ -2358,6 +2359,7 @@ function notePlace() {
 // browsers differ in it and none follows a redrawn card.
 function keepPlace(busy = readerBusy()) {
   const lane = byId('scroll-lane');
+  const before = ui.laneTop;
   const answering = ui.place.filter(p => p.key === answeringCard());
   const p = [...answering, ...ui.place].find(p => p.key && rowOf(p.key));
   if (p) moveLane(lane.scrollTop + rowOf(p.key).getBoundingClientRect().top - lane.getBoundingClientRect().top - p.top);
@@ -2366,7 +2368,7 @@ function keepPlace(busy = readerBusy()) {
     ui.hold = 'end';
     ui.followBottom = true;
   } else if (busy) { // the end moved away from them
-    if (ui.hold === 'end') ui.hold = '';
+    if (ui.hold === 'end' || Math.abs(ui.laneTop - before) >= 1) ui.hold = '';
     ui.followBottom &&= cardsOpen();
   }
 }
@@ -4075,6 +4077,7 @@ byId('scroll-lane').addEventListener('scroll', onLaneScroll);
 byId('scroll-lane').addEventListener('click', onLaneToggle);
 byId('scroll-lane').addEventListener('toggle', onLaneToggle, true);
 laneSizes.observe(byId('scroll-lane'));
+document.fonts.addEventListener('loadingdone', onLaneSizes); // the text wraps anew
 byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {

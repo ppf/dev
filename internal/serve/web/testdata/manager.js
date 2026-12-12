@@ -69,6 +69,7 @@ const ctx = {
     getElementById: id => els[id] ||= node(),
     createElement: tag => Object.assign(node(), { tag }),
     on: {},
+    fonts: { on: {}, addEventListener(k, f) { this.on[k] = f; } },
     addEventListener(k, f) { this.on[k] = f; },
   },
   selection: { isCollapsed: true, anchorNode: null }, getSelection: () => ctx.selection,
@@ -1360,6 +1361,29 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.olderMessages = null;
   run(`setView('chat')`);
   check('older history that brings a second message under the board: the first is in view', onScreen('w1') >= 0 && onScreen('w1') <= 100);
+
+  reset();
+  questions(['q1', 350]);
+  arrive('k1', 200);
+  typeIn('q1');
+  const replying = onScreen('ask:boss-a/q1');
+  dialogs(['k2', 900]);
+  ctx.document.activeElement = null;
+  run('renderFeed(false); renderInbox();');
+  check('a reply kept in place under a card that came above it stays there afterwards', onScreen('ask:boss-a/q1') === replying);
+  reset();
+  dialogs(['d1', 900]);
+  run(`setView('board')`);
+  dialogs(['d1', 900], ['gone', 200]);
+  dialogs(['d1', 900]);
+  run(`setView('chat')`);
+  check('a card that came and went under the board leaves the reader in place', onScreen('dialog:d1') === 16);
+  reset();
+  scrollAt(500);
+  heights.r2 = 130;
+  ctx.document.fonts.on.loadingdone?.();
+  check('scrolled up: a late font that wraps the text anew moves nothing', onScreen('r5') === 0);
+  delete heights.r2;
 
   // Unseen messages and cards, one after another
   reset();
