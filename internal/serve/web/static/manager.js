@@ -80,6 +80,7 @@ const ui = {
   decisions: [],
   decisionsTotal: 0,
   decisionsHasMore: false,
+  hiddenJournals: [], // projects whose decision journal the server couldn't offer: [{ project, why }]
   decisionsLimit: 100,
   decisionsSeq: 0,
   handoffsLimit: 100,
@@ -1139,6 +1140,10 @@ function collectDecisionInboxItems() {
       seq,
       item: Number(d?.item) || 0,
       recordKind: String(d?.kind || 'decision'),
+      // An answer the manager passed on for the user: rated as a decision is
+      relayed: d?.kind === 'answer' && d?.who === 'manager' && d?.on_behalf_of === 'user',
+      oldEntry: !!(d?.baseline || d?.imported),
+      quote: String(d?.quote || ''),
       question: String(d?.question || ''),
       options: Array.isArray(d?.options) ? d.options : [],
       pick: String(d?.pick || ''),
@@ -1221,9 +1226,24 @@ function toggleOverruleForm(key) {
   renderDecisionsInbox();
 }
 
+function isRateable(item) {
+  return item.recordKind !== 'answer' || item.relayed;
+}
+
+// missingReasonFields names the reason fields a settled decision lacks; none for an answer or a row written later from the list.
+function missingReasonFields(item) {
+  if (item.recordKind === 'answer' || item.oldEntry) return [];
+  return [
+    !item.knew && 'co było wiadomo',
+    !item.why && 'dlaczego ta opcja',
+    !(item.basis || item.basisRef) && 'na jakiej podstawie',
+    !item.unless && 'kiedy inaczej',
+  ].filter(Boolean);
+}
+
 function isDefaultDecisionItem(item) {
   if (item.kind === 'decision') {
-    return item.recordKind !== 'answer' && !item.rating && !item.overrule;
+    return isRateable(item) && !item.rating && !item.overrule;
   }
   if (item.falseStart) return (item.cancelState === 'requested' || (item.cancelState === 'unverified' && item.stoppable)) && !!item.id;
   return !!item.id && !item.rating;
@@ -1430,6 +1450,13 @@ function renderDecisionHandoffRow(item) {
 function renderDecisionRecordDetails(item) {
   const fields = [];
   const hasAnyReason = !!(item.knew || item.why || item.basis || item.unless || item.basisRef);
+  const missing = missingReasonFields(item);
+  if (item.quote) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Twoje słowa'),
+      el('div', { class: 'decision-detail-val' }, `„${item.quote}”`)
+    ));
+  }
   if (item.knew) {
     fields.push(el('div', { class: 'decision-detail-block' },
       el('div', { class: 'decision-detail-label' }, 'Co było wiadomo (knew)'),
@@ -1438,7 +1465,7 @@ function renderDecisionRecordDetails(item) {
   }
   if (item.why) {
     fields.push(el('div', { class: 'decision-detail-block' },
-      el('div', { class: 'decision-detail-label' }, 'Dlaczego ta opcja (why)'),
+      el('div', { class: 'decision-detail-label' }, item.relayed ? 'Skąd odpowiedź' : 'Dlaczego ta opcja (why)'),
       el('div', { class: 'decision-detail-val' }, item.why)
     ));
   }
@@ -1456,7 +1483,12 @@ function renderDecisionRecordDetails(item) {
       el('div', { class: 'decision-detail-val' }, item.unless)
     ));
   }
-  if (!hasAnyReason) {
+  if (missing.length > 0) {
+    fields.push(el('div', { class: 'decision-detail-block' },
+      el('div', { class: 'decision-detail-label' }, 'Brakujące pola powodu'),
+      el('div', { class: 'decision-detail-val' }, missing.join(', '))
+    ));
+  } else if (!hasAnyReason) {
     fields.push(el('div', { class: 'decision-detail-block' },
       el('div', { class: 'decision-detail-label' }, 'Uzasadnienie'),
       el('div', { class: 'decision-brief-empty' }, 'Brak zapisanych pól uzasadnienia (starszy wpis).')
@@ -1527,7 +1559,8 @@ function renderDecisionRecordRow(item) {
   const verdict = item.rating?.verdict || '';
   const expanded = ui.expandedDecisions.has(item.key);
   const altOptions = item.options.filter(o => o?.label && o.label !== item.pick);
-  const canRate = item.recordKind !== 'answer';
+  const canRate = isRateable(item);
+  const missing = missingReasonFields(item);
   const canOverrule = canRate && item.overrulable && item.item > 0 && altOptions.length > 0;
   const showDisagreeForm = canRate && !item.overrule && ui.disagreeOpen.has(item.key);
   const showOverruleForm = canOverrule && ui.overruleOpen.has(item.key);
@@ -1539,7 +1572,7 @@ function renderDecisionRecordRow(item) {
     statusTag = el('span', { class: 'tag ok' }, 'Zgadzam się');
   } else if (verdict === 'disagree') {
     statusTag = el('span', { class: 'tag hot' }, 'Nie zgadzam się');
-  } else if (item.recordKind === 'answer') {
+  } else if (!canRate) {
     statusTag = el('span', { class: 'tag' }, 'Twoja odpowiedź');
   } else {
     statusTag = el('span', { class: 'tag act' }, 'Do oceny');
@@ -1717,10 +1750,11 @@ function renderDecisionRecordRow(item) {
       )
     : null;
 
-  const collapsedContext = !expanded && item.why
+  const contextText = item.relayed ? (item.quote && `„${item.quote}”`) : item.why;
+  const collapsedContext = !expanded && contextText
     ? el('div', { class: 'decision-context' },
-        el('span', { class: 'decision-context-label' }, 'Dlaczego: '),
-        item.why)
+        el('span', { class: 'decision-context-label' }, item.relayed ? 'Twoje słowa: ' : 'Dlaczego: '),
+        contextText)
     : null;
 
   const savedWhyNotParts = [];
@@ -1732,7 +1766,7 @@ function renderDecisionRecordRow(item) {
     ? el('div', { class: 'decision-rating-note' }, savedWhyNotParts.join(' · '))
     : null;
 
-  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || item.recordKind === 'answer';
+  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || !canRate;
   return el('article', {
     class: 'decision-row decision-row-r2' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''),
     'data-decision-key': item.key,
@@ -1740,6 +1774,8 @@ function renderDecisionRecordRow(item) {
     el('div', { class: 'decision-head' },
       el('span', { class: 'tag' }, `${item.project}:${item.seq}`),
       item.decisionType && el('span', { class: 'tag' }, item.decisionType),
+      item.relayed && el('span', { class: 'tag' }, 'Przekazana przez managera'),
+      missing.length > 0 && el('span', { class: 'tag wait' }, 'Niepełny powód'),
       statusTag
     ),
     item.question && el('div', { class: 'decision-line' }, item.question),
@@ -1774,9 +1810,16 @@ function renderDecisionsInbox() {
   const policy = st?.hand_on_policy || null;
   const items = collectDecisionInboxItems();
   const defaultItems = items.filter(isDefaultDecisionItem);
-  const show = ui.paired && (items.length > 0 || policy != null);
+  const hiddenJournals = ui.hiddenJournals || [];
+  const show = ui.paired && (items.length > 0 || policy != null || hiddenJournals.length > 0);
 
   panel.hidden = !show;
+  const hiddenEl = byId('decisions-hidden');
+  hiddenEl.hidden = hiddenJournals.length === 0;
+  hiddenEl.textContent = hiddenJournals.length > 0
+    ? `Bez decyzji z: ${hiddenJournals.map(h => h.project).join(', ')}. Ich dzienników nie da się tu odczytać, zwykle po zmianie serwera tmux.`
+    : '';
+  hiddenEl.title = hiddenJournals.map(h => `${h.project}: ${h.why}`).join('\n');
   if (chip) {
     chip.hidden = !show;
     if (show) {
@@ -2604,6 +2647,7 @@ async function fetchDecisions() {
       ui.decisions = res.data.decisions;
       ui.decisionsTotal = Number(res.data.total) || res.data.decisions.length;
       ui.decisionsHasMore = !!res.data.has_more;
+      ui.hiddenJournals = Array.isArray(res.data.hidden_journals) ? res.data.hidden_journals : [];
     }
   } catch {
     // Keep last loaded R2 decisions on transient error.

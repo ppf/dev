@@ -212,3 +212,19 @@ func TestTodoDecisionsImportCLI(t *testing.T) {
 		t.Fatalf("recs = %+v", recs)
 	}
 }
+
+func TestPrintDecisionRecordPassedOnAnswer(t *testing.T) {
+	rec := todo.DecisionRecord{Project: "alpha", Seq: 3, Kind: "answer", Who: "manager", OnBehalfOf: "user", Agent: "claude", Model: "opus", Pick: "Merge", Quote: "merge it"}
+	print := func() string {
+		var out strings.Builder
+		printDecisionRecord(&out, rec)
+		return out.String()
+	}
+	if got := print(); !strings.Contains(got, "[answer]  by manager (claude/opus) for the user") || !strings.Contains(got, "quote: merge it") {
+		t.Errorf("passed on answer:\n%s", got)
+	}
+	rec.TakenBack = true
+	if got := print(); !strings.Contains(got, "[answer, taken back]  by manager (claude/opus) for the user") {
+		t.Errorf("taken back answer:\n%s", got)
+	}
+}

@@ -1653,20 +1653,26 @@ func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.St
 	return todoJournalCaller(gone), true, nil
 }
 
+// unknownDecider stands in a decision row for an agent or model dev couldn't tell.
+const unknownDecider = "unknown"
+
+// deciderMeta is the agent in pane (Claude when none is set) and the model its screen, transcript or else start option names;
+// unknownDecider for what can't be told, both empty without a pane.
 func deciderMeta(c *tmux.Client, pane string) (agentKind, model string) {
 	if pane == "" {
 		return "", ""
 	}
-	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+herd.OptAgent+"}\t#{"+agent.OptModel+"}")
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+herd.OptAgent+"}\x1f#{"+agent.OptModel+"}\x1f#{@agent_transcript}\x1f#{"+inbox.OptCodexTranscript+"}")
 	if err != nil {
-		return "", ""
+		return unknownDecider, unknownDecider
 	}
-	kind, mod, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
-	kind = strings.TrimSpace(kind)
-	if kind == "" {
-		kind = agent.Claude
+	fields := append(strings.Split(strings.TrimSuffix(out, "\n"), "\x1f"), "", "", "")
+	kind := cmp.Or(strings.TrimSpace(fields[0]), agent.Claude)
+	transcript := fields[2]
+	if kind == agent.Codex {
+		transcript = fields[3]
 	}
-	return kind, strings.TrimSpace(mod)
+	return kind, cmp.Or(activeModel(c, pane, kind, strings.TrimSpace(transcript), strings.TrimSpace(fields[1])), unknownDecider)
 }
 
 func todoJournalCaller(s todo.Store) todo.Store {
