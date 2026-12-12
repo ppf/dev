@@ -20,6 +20,9 @@ import (
 type Permission struct {
 	Title, Head, Body, Note string
 	Options                 []PermissionOption
+	// Typing: the cursor isn't on a plain Yes or No, as while the user adds words to one (tab to amend): a digit would be
+	// one more letter there
+	Typing bool
 }
 
 type PermissionOption struct {
@@ -44,7 +47,8 @@ func ParsePermission(capture string) (Permission, bool) {
 	if !ok {
 		return Permission{}, false
 	}
-	p := Permission{Title: d.title}
+	cursor := d.option(d.cursor)
+	p := Permission{Title: d.title, Typing: cursor < 0 || d.opts[cursor].desc != "" || d.opts[cursor].label != "Yes" && d.opts[cursor].label != "No"}
 	width := screenWidth(capture)
 	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
 	if first := slices.IndexFunc(asks, frame); first < 0 {

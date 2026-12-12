@@ -167,7 +167,7 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	recorded = recorded && v.shown && detail.Nonce == q.Nonce && detail.Tool == q.Tool
 	prompt, whole := herd.ParsePermission(capture)
 	claude := agent.ClaudeCommand(r.Command) && agent.Trusted(agent.Claude, r.StateCmd, r.Command) != "" && runs(r.StatePID, detail.OpenedAt)
-	if claude && whole && recorded && detail.Event == "PermissionRequest" && q.Nonce != "" && prompt.Asks(detail) {
+	if claude && whole && recorded && detail.Event == "PermissionRequest" && q.Nonce != "" && prompt.Asks(detail) && !prompt.Typing {
 		v.dlg.Head, v.dlg.Body, v.dlg.Note = prompt.Head, prompt.Body, prompt.Note
 		v.dlg.CommandSHA256, v.dlg.OpenedAt = detail.CommandSHA256, detail.OpenedAt
 		setKeeps(v.dlg.Options, prompt.Options, detail.Always)

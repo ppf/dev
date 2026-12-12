@@ -38,7 +38,7 @@ func TestDialogReplyRoute(t *testing.T) {
 		{"no option", paired, `{"session":"w","nonce":"n","key":"k"}`, ReplySent, http.StatusBadRequest, 0},
 	} {
 		calls := 0
-		h := Handler(Config{Guard: open, Pair: http.NotFoundHandler(), AnswersGuard: tt.guard,
+		h := Handler(Config{Guard: paired, Pair: http.NotFoundHandler(), AnswersGuard: tt.guard,
 			ManagerDialogReply: func(r DialogReply, d *openbot.Device, _ func() bool) (DialogReplyResult, error) {
 				calls++
 				if r.Option != 2 || !r.Confirmed || d.Label != "iPhone" {

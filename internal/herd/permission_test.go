@@ -51,6 +51,12 @@ func TestParsePermission(t *testing.T) {
 	if o := bash.Options[1]; !strings.Contains(o.Label+"\n"+o.Desc, "b0\n9b") {
 		t.Errorf("wrapped option: %q, %q", o.Label, o.Desc)
 	}
+	for label, once := range map[string]bool{"Yes": true, "No": true, "Yes\n      for good": false, "Not now, and never again": false, "No, and block it for good": false} {
+		p, ok := ParsePermission(strings.Repeat("─", 60) + "\n Bash command\n ls\n\n Do you want to proceed?\n ❯ 1. " + label + "\n   2. No\n")
+		if !ok || p.Options[0].Permanent == once {
+			t.Errorf("option %q: %v %+v", label, ok, p)
+		}
+	}
 	fetch, ok := ParsePermission(golden(t, "claude-permission-fetch"))
 	if !ok || !fetch.Options[1].Permanent || fetch.Options[2].Permanent {
 		t.Errorf("fetch: %v %+v", ok, fetch)
@@ -58,7 +64,7 @@ func TestParsePermission(t *testing.T) {
 }
 
 func TestParsePermissionNotWhole(t *testing.T) {
-	const opts = "\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
 	rule := strings.Repeat("─", 60)
 	for name, capture := range map[string]string{
 		"a file too long for the pane":          golden(t, "claude-permission-write-long"),
@@ -111,6 +117,9 @@ func TestPermissionAsks(t *testing.T) {
 		{"a filler in an option", Permission{Body: "ls", Options: []PermissionOption{{DialogOption: DialogOption{Label: "Yes\u3164"}}}}, command("ls"), false},
 		{"a filler in an option's rest", Permission{Body: "ls", Options: []PermissionOption{{DialogOption: DialogOption{Desc: "\u115f"}}}}, command("ls"), false},
 		{"a filler in the title", Permission{Title: "Do you want\uffa0", Body: "ls"}, command("ls"), false},
+		{"a bidi mark in what it says of the command", Permission{Head: "Bash command\nRun \u202eit", Body: "ls"}, command("ls"), false},
+		{"a bidi mark in the note", Permission{Body: "ls", Note: "a\u202eb"}, command("ls"), false},
+		{"the command but another url", screen("ls"), agent.QuestionDetail{Command: "ls", URL: url}, false},
 		{"relative file", file("a/notes.txt", "1 hi"), agent.QuestionDetail{File: "/p/a/notes.txt", Cwd: "/p"}, true},
 		{"a file above Claude's folder", file("../notes.txt", "1 hi"), agent.QuestionDetail{File: "/p/notes.txt", Cwd: "/p/a"}, true},
 		{"the same name elsewhere", file("a/notes.txt", "1 hi"), agent.QuestionDetail{File: "/p/b/notes.txt", Cwd: "/p"}, false},

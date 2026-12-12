@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -181,6 +182,8 @@ func TestAnswersRefused(t *testing.T) {
 	}{
 		{"an agent's session", "iPhone" + at, "CLAUDECODE", "refused in an agent's session", true},
 		{"a worker dev started", "iPhone" + at, "DEV_AGENT", "refused in an agent's session", true},
+		{"OpenBot", "iPhone" + at, "OPENBOT_AGENT_PROCESS", "bot callers may only", true},
+		{"another bot", "iPhone" + at, "DEV_BOT_PROCESS", "bot callers may only", true},
 		{"no terminal", "iPhone" + at, "", "refused outside a terminal", false},
 		{"a Mac's browser", "Chrome on Mac" + at, "", "a browser on a Mac", true},
 		{"one that sees no prompts", "iPad" + at, "", "--scope all", true},
@@ -224,6 +227,29 @@ func TestAnswersNotPaired(t *testing.T) {
 		t.Fatalf("pair: %d %s", status, body)
 	}
 	if devices, err := serve.Devices(dir); err != nil || len(devices) != 1 || devices[0].Answers {
+		t.Errorf("devices %+v %v", devices, err)
+	}
+}
+
+// Two changes at once: neither undoes the other.
+func TestSetAnswersAtOnce(t *testing.T) {
+	setupRulesEnv(t)
+	srv, dir, _ := answersServer(t, serve.Loopback)
+	at := " (" + strings.TrimPrefix(srv.URL, "http://") + ")"
+	pairDevice(t, srv, dir, "iPhone", "all")
+	pairDevice(t, srv, dir, "iPad", "all")
+	var wg sync.WaitGroup
+	for _, device := range []string{"iPhone", "iPad"} {
+		wg.Go(func() {
+			for i := range 41 {
+				if err := serve.SetAnswers(dir, device+at, i%2 == 0); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if devices, err := serve.Devices(dir); err != nil || len(devices) != 2 || !devices[0].Answers || !devices[1].Answers {
 		t.Errorf("devices %+v %v", devices, err)
 	}
 }

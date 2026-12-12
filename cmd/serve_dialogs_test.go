@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 
 	"github.com/ppf/dev/internal/agent"
@@ -38,7 +39,7 @@ type promptPane struct {
 	stateCmd string // @agent_cmd
 	statePID string // @agent_pid
 	answered string // @dev_answered
-	inMode   bool
+	inMode   int    // how many modes deep
 	synced   bool
 	stays    bool             // the prompt doesn't take the key
 	fails    map[string]error // by tmux command
@@ -59,7 +60,7 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 		flag := map[bool]string{true: "1", false: "0"}
 		vals := map[string]string{"#{session_name}": "w", "#{session_id}": "$1", "#{pane_id}": pane, "#{@project}": "dev", "#{@agent_question}": p.question,
 			"#{socket_path}": "/tmp/s", "#{pane_current_command}": p.command, "#{@dev_started_by}": "boss-dev", "#{@agent_cmd}": p.stateCmd, "#{@agent_pid}": p.statePID,
-			"#{@dev_answered}": p.answered, "#{pane_in_mode}": flag[p.inMode], "#{pane_synchronized}": flag[p.synced]}
+			"#{@dev_answered}": p.answered, "#{pane_in_mode}": strconv.Itoa(p.inMode), "#{pane_synchronized}": flag[p.synced]}
 		var row []string
 		for _, f := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
 			row = append(row, vals[f])
@@ -85,6 +86,9 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 			}
 			return p.screen, nil
 		case "set-option":
+			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" {
+				t.Errorf("not the pane's option: %q", args)
+			}
 			if p.answered = args[len(args)-1]; args[1] == "-pu" {
 				p.answered = ""
 			}
@@ -286,8 +290,20 @@ func TestDialogNotAnswerable(t *testing.T) {
 		}, false},
 		{"Claude's pid not known", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.statePID = "" }, false},
 		{"no hook of Claude's yet", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.stateCmd = "" }, false},
-		{"agy", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command = "agy" }, false},
-		{"codex", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command = "codex" }, false},
+		{"an answer being amended in the terminal", "claude-permission-write", func() agent.QuestionDetail {
+			return agent.QuestionDetail{Tool: "Write", Nonce: "n1", Event: "PermissionRequest", File: "/p/notes.txt", Cwd: "/p", OpenedAt: readDir().OpenedAt}
+		}(), func(t *testing.T, p *promptPane) {
+			if d := p.shown(t); d.ReadOnly {
+				t.Fatalf("before: %+v", d)
+			}
+			p.screen = strings.Replace(ansi.Strip(p.screen), "1. Yes\n", "1. Yes, and tell Claude what to do next\n", 1)
+		}, false},
+		{"agy", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command, p.stateCmd = "agy", "agy" }, false},
+		{"codex", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command, p.stateCmd = "codex", "codex" }, false},
+		{"a record of an earlier prompt", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) {
+			p.question = strings.Replace(p.question, `"n1"`, `"n2"`, 1)
+		}, false},
+		{"another Claude since", "claude-permission-read-dir", func() agent.QuestionDetail { q := readDir(); q.OpenedAt = 1; return q }(), nil, false},
 		{"a question of Claude's", "claude-ask-single", agent.QuestionDetail{Tool: agent.AskUserQuestion, Nonce: "n1", Event: "PreToolUse"}, nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -344,10 +360,14 @@ func TestDialogReply(t *testing.T) {
 			p.screen = strings.Replace(p.screen, "Run shell command", "Run shell  command", 1)
 		}, result: serve.ReplyChanged},
 		{name: "Claude gone meanwhile", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.command = "zsh" }, refused: "answer it in the terminal"},
-		{name: "scrolled back", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.inMode = true }, refused: "scrolled back", answer: "Yes"},
+		{name: "scrolled back", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.inMode = 1 }, refused: "scrolled back", answer: "Yes"},
+		{name: "a second view over it", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.inMode = 2 }, refused: "scrolled back", answer: "Yes"},
 		{name: "keys shared with other panes", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.synced = true }, refused: "synchronize-panes", answer: "Yes"},
 		{name: "the key not sent", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
 			p.fails = map[string]error{"send-keys": errors.New("boom")}
+		}, refused: "nothing was sent: ", answer: "Yes"},
+		{name: "the answer not noted on the pane", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.fails = map[string]error{"set-option": errors.New("boom")}
 		}, refused: "nothing was sent: ", answer: "Yes"},
 		{name: "the panes not read", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
 			p.fails = map[string]error{"list-panes": errors.New("boom")}
