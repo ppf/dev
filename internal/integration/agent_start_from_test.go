@@ -130,6 +130,13 @@ func TestAgentStartFrom(t *testing.T) {
 	}
 	check(t, "refusals kept the worker", d.T("display", "-t", "=repo-fix:", "-p", "#{session_id}"), oldID)
 
+	// What dev agent close refuses, a takeover goes on with: a turn its limit stopped, a planned wait
+	d.T("set-option", "-p", "-t", old["pane"], "@dev_limit_stopped", "0", ";",
+		"set-option", "-p", "-t", old["pane"], "@dev_wait_until", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10), ";",
+		"set-option", "-p", "-t", old["pane"], "@dev_wait_reason", "CI")
+	if _, errOut, status := devAgent(env, "", "close", "repo-fix", "--local", "--force"); status != "1" {
+		t.Errorf("❌ close of a waiting repo-fix: exit %s, %q; want it refused", status, errOut)
+	}
 	out, errOut, status = devAgent(env, "", "start", "--from", "repo-fix", "--model", "opus", "--effort", "high", "--json", "--timeout", "30s")
 	if status != "0" {
 		t.Fatalf("❌ start --from repo-fix: exit %s: %s", status, errOut)
