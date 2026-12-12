@@ -537,6 +537,7 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none; /* manager.js keeps the reader's place */
   padding: 16px 20px 20px;
 }
 .scroll-lane.is-locked {
