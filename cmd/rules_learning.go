@@ -1003,6 +1003,9 @@ func readJournalRecordsForProjectList(projects []string, days int, includeAnswer
 	}
 	var targetProjects []string
 	if len(projects) == 0 || slices.Contains(projects, rules.AllScope) {
+		if err := todo.CheckJournalSources(); err != nil {
+			return nil, err
+		}
 		targetProjects, err = todo.ListJournalProjects(socket)
 		if err != nil {
 			return nil, err

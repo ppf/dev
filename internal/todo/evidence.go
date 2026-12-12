@@ -4,9 +4,15 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
 )
 
 // RequiredStreak is the number of consecutive matching user answers or 'agree'-rated decisions
@@ -248,6 +254,47 @@ func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
 	rep.Total = rep.UserAnswers + rep.AgreeRatings
 	rep.Met = rep.Total >= rep.Required
 	return rep
+}
+
+// CheckJournalSources fails when a journal can't be tied to a tmux server: ListJournalProjects leaves it out, but a
+// streak across all projects may be reset in it.
+func CheckJournalSources() error {
+	stateDir, err := config.StateDir()
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(filepath.Join(stateDir, "openbot"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || strings.HasPrefix(name, ".") || !openbot.ValidProjectName(name) {
+			continue
+		}
+		if err := checkJournalSource(stateDir, name); err != nil {
+			return fmt.Errorf("cannot tell which tmux server the journal of project %q belongs to: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func checkJournalSource(stateDir, project string) error {
+	has, err := openbot.HasJournal(stateDir, project)
+	if err != nil || !has {
+		return err
+	}
+	source, err := os.ReadFile(filepath.Join(stateDir, "openbot", project, "source"))
+	if err != nil {
+		return err
+	}
+	if _, ok := openbot.SourceServerPrefix(string(source)); !ok {
+		return fmt.Errorf("bad source %q", source)
+	}
+	return nil
 }
 
 // VerifyEvidenceRefs resolves each ref in refs against records (failing on missing, duplicate,

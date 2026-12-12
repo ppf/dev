@@ -205,6 +205,18 @@ func TestRulesKindDisabledReasonStaysVisible(t *testing.T) {
 	}
 }
 
+// breakSource makes project's journal source binding unreadable.
+func breakSource(t *testing.T, stateDir, project string) {
+	t.Helper()
+	p := filepath.Join(stateDir, "openbot", project, "source")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRulesApproveRefusesStaleBroadeningEvidence(t *testing.T) {
 	setup := func(t *testing.T) (socket string) {
 		rulesDir, _, socket := setupLearningEnv(t)
@@ -251,6 +263,34 @@ func TestRulesApproveRefusesStaleBroadeningEvidence(t *testing.T) {
 		err := root.Execute()
 		refused(t, out.String(), err)
 	})
+	for _, hidden := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reset in another project, its journal source unreadable %v", hidden), func(t *testing.T) {
+			rulesDir, stateDir, socket := setupLearningEnv(t)
+			withTerminal(t, true)
+			writeTestRule(t, rulesDir, "_all", "1.md", sampleRule("local_check", "Testy", "Sprawdzenia.", "Warunek 1."))
+			mustRun(t, "yes\n", "rules", "approve", "1")
+			answerAsks(t, "alpha", socket, "local_check", "Run", 5, time.Now().Add(-time.Hour))
+			mustRun(t, "", "rules", "propose", "1", "--direction", "broaden", "--file", tempFile(t, sampleRule("local_check", "Testy", "Sprawdzenia.", "Warunek 2.")))
+			answerAsks(t, "beta", socket, "local_check", "Skip", 1, time.Now().Add(-time.Minute))
+			if !hidden {
+				out, _, err := execute(t, "yes\n", "rules", "approve", "1")
+				refused(t, out, err)
+				return
+			}
+			breakSource(t, stateDir, "beta")
+			_, _, err := execute(t, "yes\n", "rules", "approve", "1")
+			if err == nil || !strings.Contains(err.Error(), `"beta"`) {
+				t.Fatalf("approval past beta's unreadable journal source = %v, want a refusal naming beta", err)
+			}
+			if show := mustRun(t, "", "rules", "show", "1"); !strings.Contains(show, "-Warunek 1.") {
+				t.Errorf("the rule changed:\n%s", show)
+			}
+			// The decision history still shows the other projects.
+			if out := mustRun(t, "", "todo", "decisions", "--all", "--answers"); !strings.Contains(out, "alpha:") {
+				t.Errorf("alpha's decisions are gone:\n%s", out)
+			}
+		})
+	}
 	t.Run("more matching answers", func(t *testing.T) {
 		socket := setup(t)
 		answerAsks(t, "alpha", socket, "local_check", "Run", 1, time.Now().Add(-time.Minute))
@@ -279,6 +319,22 @@ func TestRulesApproveKindRefusesStaleEvidence(t *testing.T) {
 		out, _, err := execute(t, "yes\n", "rules", "approve-kind", "ci_retry")
 		if err == nil || !strings.Contains(err.Error(), "evidence") || !strings.Contains(out, "Streak: 0/5") {
 			t.Fatalf("approve-kind on stale evidence = %v:\n%s", err, out)
+		}
+		if show := mustRun(t, "", "rules", "show-kind", "ci_retry"); !strings.Contains(show, "State: waiting") {
+			t.Errorf("the kind changed:\n%s", show)
+		}
+	})
+	t.Run("reset while the prompt is open", func(t *testing.T) {
+		socket := propose(t, "Run")
+		var out bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetIn(&mutatingReader{r: strings.NewReader("yes\n"), onRead: func() {
+			answerAsks(t, "alpha", socket, "other", "Skip", 1, time.Now().Add(-time.Minute))
+		}})
+		root.SetArgs([]string{"rules", "approve-kind", "ci_retry"})
+		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "evidence") || !strings.Contains(out.String(), "Streak: 0/5") {
+			t.Fatalf("approve-kind on evidence reset during the prompt = %v:\n%s", err, out.String())
 		}
 		if show := mustRun(t, "", "rules", "show-kind", "ci_retry"); !strings.Contains(show, "State: waiting") {
 			t.Errorf("the kind changed:\n%s", show)

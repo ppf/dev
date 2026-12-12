@@ -160,3 +160,37 @@ func TestDisableStopsRuleApprovedOnFasterClock(t *testing.T) {
 		t.Fatalf("rule is %s, want active", r.State)
 	}
 }
+
+func TestApproveProposalRefusedWhileClockIsBehindKindDisable(t *testing.T) {
+	store, now := newClockStore(t)
+	kindSHA, _ := activeKindRule(t, store, now)
+	approvedAt := *now
+	prop, err := store.ProposeRevision(RevisionProposal{
+		Scope:        "alpha",
+		Number:       10,
+		Direction:    DirectionNarrow,
+		DecisionRef:  "alpha:1",
+		ProposedText: validRuleText("ci_retry", "Auto-retry CI", "Powtarza CI po timeout, raz."),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	*now = approvedAt.Add(-time.Hour)
+	halfDisable(t, store, now)
+	if _, err := store.ApproveKind("ci_retry", kindSHA, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApproveProposal("alpha", 10, prop.ProposedSHA256, "cli"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("revision approval dated before the disable = %v, want ErrInvalid", err)
+	}
+	if r := ruleTen(t, store); r.Usable() || r.Proposal == nil {
+		t.Fatalf("rule after the refusal: state %s, proposal %v, want stopped with its proposal kept", r.State, r.Proposal)
+	}
+	*now = approvedAt.Add(time.Minute)
+	if _, err := store.ApproveProposal("alpha", 10, prop.ProposedSHA256, "cli"); err != nil {
+		t.Fatal(err)
+	}
+	if r := ruleTen(t, store); !r.Usable() {
+		t.Fatalf("rule is %s, want active", r.State)
+	}
+}
