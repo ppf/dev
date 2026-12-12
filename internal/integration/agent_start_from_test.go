@@ -212,11 +212,14 @@ func TestAgentStartFrom(t *testing.T) {
 		return err == nil
 	})
 	// control's exitedAfter: until then it may be a start
-	time.Sleep(11 * time.Second)
-	_, errOut, status = devAgent(env, "", "start", "repo", "late", "--timeout", "30s")
-	check(t, "start of an exited worker", status+" "+errOut, "1 ❌ repo-late's agent has exited: dev agent start --from repo-late starts a new one in its worktree, dev agent close repo-late closes it\n")
+	time.Sleep(31 * time.Second)
+	_, errOut, status = devAgent(env, "", "start", "repo", "late", "--timeout", "2s")
+	if want := "repo-late's agent has exited: dev agent start --from repo-late starts a new one in its worktree, dev agent close repo-late closes it\n"; status != "2" || !strings.HasSuffix(errOut, want) {
+		t.Errorf("❌ start of an exited worker: exit %s, %q; want 2 and %q", status, errOut, want)
+	}
+	writeFile(t, filepath.Join(late["path"], "notes.txt"), "notes")
 	out, errOut, status = devAgent(env, "", "start", "--from", "repo-late", "--json", "--timeout", "30s")
-	if status != "0" || !strings.Contains(out, `"session": "repo-late"`) {
+	if status != "0" || !strings.Contains(out, `"path": "`+late["path"]+`"`) || !strings.Contains(strings.Join(strings.Fields(out), ""), `"dirty":["notes.txt"]`) {
 		t.Fatalf("❌ --from of an exited worker: exit %s: %q %q", status, out, errOut)
 	}
 }

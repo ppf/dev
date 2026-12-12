@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -349,10 +350,20 @@ func Resolve(c *tmux.Client, target string) (Agent, error) {
 }
 
 // exitedAfter is how old a session must be for its shell to mean that its agent exited: a start's shell shows first too.
-const exitedAfter = 10 * time.Second
+const exitedAfter = 30 * time.Second
 
-// ResolveExited is Resolve that also finds a worker some coordinator started whose agent has exited, as Exited: its
-// agent pane runs tmux's default shell. Any other session without an agent may be the user's own, or its agent not registered.
+// stoppedOn reports a stopped process (Ctrl-Z) on terminal tty; tests replace it.
+var stoppedOn = func(tty string) (bool, error) {
+	out, err := exec.Command("ps", "-t", strings.TrimPrefix(tty, "/dev/"), "-o", "stat=").Output()
+	if err != nil {
+		return false, fmt.Errorf("ps -t %s: %w", tty, err)
+	}
+	return slices.ContainsFunc(strings.Fields(string(out)), func(stat string) bool { return strings.HasPrefix(stat, "T") }), nil
+}
+
+// ResolveExited is Resolve that also finds, by session name, a worker some coordinator started whose agent is taken as
+// exited (Exited): its agent pane runs tmux's default shell, with nothing suspended in it. Any other session without an
+// agent may be the user's own, or its agent not registered. Its Path is that shell's, wherever the user went with it.
 func ResolveExited(c *tmux.Client, target string) (Agent, error) {
 	a, without, noAgent := resolve(c, target)
 	if !NoAgent(noAgent) {
@@ -367,12 +378,16 @@ func ResolveExited(c *tmux.Client, target string) (Agent, error) {
 		Command string `tmux:"pane_current_command"`
 		Shell   string `tmux:"default-shell"`
 		Created int    `tmux:"session_created"`
+		TTY     string `tmux:"pane_tty"`
 	}](c, a.Pane)
 	if err != nil {
 		return Agent{}, err
 	}
 	if p.Command != filepath.Base(p.Shell) || now().Sub(time.Unix(int64(p.Created), 0)) < exitedAfter {
 		return Agent{}, noAgent
+	}
+	if stopped, err := stoppedOn(p.TTY); err != nil || stopped {
+		return Agent{}, cmp.Or(err, fmt.Errorf("%w: it may be suspended (Ctrl-Z), fg in its pane brings it back", noAgent))
 	}
 	a.Exited, a.Branch = true, sidebar.Branch(a.Path)
 	return a, nil
@@ -840,7 +855,7 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool) error {
 				break
 			}
 			if clk.Now().Sub(start) >= agyFooterWait {
-				return errors.New("pasted into agy's input box, but its box is gone (a dialog may have opened), Enter not pressed: read it and answer with send-keys, then submit or clear the draft")
+				return errors.New("pasted into agy's input box, but its box is gone (a dialog may have opened) or still has no footer, Enter not pressed: read it and answer with send-keys, then submit or clear the draft")
 			}
 		}
 	}

@@ -70,6 +70,10 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	if !ok {
 		return done, fmt.Errorf("%s isn't in a .claude/worktrees worktree (%s)", a.Session, a.Path)
 	}
+	// The user may have gone anywhere with an exited agent's shell, also into another worker's worktree
+	if name := strings.TrimPrefix(wt, mainRoot+"/.claude/worktrees/"); a.Exited && sidebar.SessionName(a.Project, name) != a.Session {
+		return done, fmt.Errorf("%s's agent has exited and its shell is in %s, not the session's own worktree: cd back in its pane first", a.Session, wt)
+	}
 	done.Worktree = wt
 	var base, head string
 	var origin bool  // false: no origin remote, base is the main checkout's branch

@@ -169,16 +169,20 @@ func TestResolveExited(t *testing.T) {
 		name, starter, herd, command string
 		age                          time.Duration
 		err                          string
+		stopped                      bool
 	}{
-		{"exited", "$boss", "", "zsh", time.Minute, ""},
-		{"exited, its starter gone", "$9", "", "zsh", time.Minute, ""},
-		{"just started, at its shell still", "$boss", "", "zsh", time.Second, none},
-		{"an agent not registered", "$boss", "", "node", time.Minute, none},
-		{"the user's own session", "", "", "zsh", time.Minute, none},
-		{"a boss", "$boss", "1", "zsh", time.Minute, none},
-		{"an agent runs", "$boss", "", "codex", time.Minute, ""},
+		{"exited", "$boss", "", "zsh", time.Minute, "", false},
+		{"exited, its starter gone", "$9", "", "zsh", time.Minute, "", false},
+		{"suspended", "$boss", "", "zsh", time.Minute, none + ": it may be suspended (Ctrl-Z), fg in its pane brings it back", true},
+		{"just started, at its shell still", "$boss", "", "zsh", exitedAfter - 5*time.Second, none, false},
+		{"an agent not registered", "$boss", "", "node", time.Minute, none, false},
+		{"the user's own session", "", "", "zsh", time.Minute, none, false},
+		{"a boss", "$boss", "1", "zsh", time.Minute, none, false},
+		{"an agent runs", "$boss", "", "codex", time.Minute, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			defer func(f func(string) (bool, error)) { stoppedOn = f }(stoppedOn)
+			stoppedOn = func(tty string) (bool, error) { return tt.stopped, nil }
 			pane := func(session, id, command, starter, herd string) string {
 				return tmux.FormatRow(session, "1", id, "/nonexistent/"+session, "", command, "", "", "", "app", "%0", "$"+session, starter, herd,
 					"", "", "", "", "", "", "", "", "", "", "", "", "")
@@ -192,7 +196,7 @@ func TestResolveExited(t *testing.T) {
 					if args[3] != "%1" {
 						t.Errorf("read pane %s, want its agent pane %%1", args[3])
 					}
-					return tmux.FormatRow(tt.command, "/bin/zsh", strconv.FormatInt(time.Now().Add(-tt.age).Unix(), 10)), nil
+					return tmux.FormatRow(tt.command, "/bin/zsh", strconv.FormatInt(time.Now().Add(-tt.age).Unix(), 10), "/dev/ttys1"), nil
 				}
 				return "", nil
 			})
@@ -1012,7 +1016,8 @@ func TestReadCheckedAgy(t *testing.T) {
 	}
 }
 
-// A permission prompt agy draws between the paste and its Enter doesn't get the Enter: no hook tells it.
+// A permission prompt agy draws between the paste and its Enter doesn't get the Enter: no hook tells it. A footer agy
+// hasn't drawn yet is waited for.
 func TestPromptAgyDialogBeforeEnter(t *testing.T) {
 	screen := func(name string) string {
 		raw, err := os.ReadFile("../screen/testdata/" + name + ".txt")

@@ -78,22 +78,30 @@ func TestAgentClose(t *testing.T) {
 	// Their agents exited before any hook ran (agy's "No, exit"), their panes back at the shell
 	exited := func(name string) string {
 		t.Helper()
+		session := "exited-" + name
 		wt := filepath.Join(root, ".claude", "worktrees", name)
 		git(t, root, "worktree", "add", "-q", "-b", name, wt, "origin/main")
-		d.T("new-session", "-d", "-s", name, "-c", wt, "/bin/bash --norc")
-		d.T("set-option", "-t", "="+name+":", "default-shell", "/bin/bash", ";", "set-option", "-t", "="+name+":", "@dev_started_by", coordID)
+		d.T("new-session", "-d", "-s", session, "-c", wt, "/bin/bash --norc")
+		d.T("set-option", "-t", "="+session+":", "default-shell", "/bin/bash", ";", "set-option", "-t", "="+session+":", "@project", "exited",
+			";", "set-option", "-t", "="+session+":", "@dev_started_by", coordID)
 		return wt
 	}
-	writeFile(t, filepath.Join(exited("exited-dirty"), ".gitignore"), "changed")
-	exitedAhead := exited("exited-ahead")
+	writeFile(t, filepath.Join(exited("changed"), ".gitignore"), "changed")
+	exitedAhead := exited("unmerged")
 	writeFile(t, filepath.Join(exitedAhead, "e.txt"), "e")
 	git(t, exitedAhead, "add", "e.txt")
 	git(t, exitedAhead, "commit", "-qm", "e")
-	exited("exited-user")
+	drifted := exited("user")
 	d.T("set-option", "-u", "-t", "=exited-user:", "@dev_started_by")
-	exitedDone := exited("exited")
+	exitedDone := exited("over")
+	// Its user went with the shell into another worktree, clean and delivered
+	exited("drift")
+	d.T("send-keys", "-t", "=exited-drift:", "cd "+drifted, "Enter")
+	// Its agent suspended (Ctrl-Z), not exited
+	exited("stopped")
+	d.T("send-keys", "-t", "=exited-stopped:", "sh -c 'kill -STOP $$'", "Enter")
 	// control's exitedAfter: until then it may be a start
-	time.Sleep(11 * time.Second)
+	time.Sleep(31 * time.Second)
 	// A Codex pane without its hooks: dev agent finds it, but can't tell whether it works
 	worker("codex", true, "", "")
 	d.T("respawn-pane", "-k", "-t", "=codex:", sleeper(t, "codex"), "600")
@@ -111,9 +119,11 @@ func TestAgentClose(t *testing.T) {
 		"nostate":  `session "nostate" has no agent pane`,
 		"codex":    "codex has no hook state",
 
-		"exited-dirty": "has uncommitted changes to tracked files",
-		"exited-ahead": "has commits that aren't in origin/main",
-		"exited-user":  `session "exited-user" has no agent pane`,
+		"exited-changed":  "has uncommitted changes to tracked files",
+		"exited-unmerged": "has commits that aren't in origin/main",
+		"exited-user":     `session "exited-user" has no agent pane`,
+		"exited-drift":    "its shell is in " + drifted + ", not the session's own worktree",
+		"exited-stopped":  "it may be suspended (Ctrl-Z)",
 	} {
 		out, err := devCmd(coord, "", "agent", "close", name)
 		if err == nil || !strings.Contains(out, want) {
@@ -122,16 +132,16 @@ func TestAgentClose(t *testing.T) {
 		if _, err := d.Try("has-session", "-t", "="+name+":"); err != nil {
 			t.Errorf("❌ refused close of %s killed it", name)
 		}
-		if wt := filepath.Join(root, ".claude", "worktrees", name); name != "coord" && name != "main" && !strings.Contains(git(t, root, "worktree", "list"), wt) {
+		if wt := filepath.Join(root, ".claude", "worktrees", strings.TrimPrefix(name, "exited-")); name != "coord" && name != "main" && !strings.Contains(git(t, root, "worktree", "list"), wt) {
 			t.Errorf("❌ refused close of %s removed its worktree", name)
 		}
 	}
 
-	if out, err := devCmd(coord, "", "agent", "close", "exited"); err != nil || !strings.Contains(out, "Closed exited, removed worktree "+exitedDone+" and branch exited") {
+	if out, err := devCmd(coord, "", "agent", "close", "exited-over"); err != nil || !strings.Contains(out, "Closed exited-over, removed worktree "+exitedDone+" and branch over") {
 		t.Errorf("❌ close exited = %v, %s", err, out)
 	}
-	if _, err := d.Try("has-session", "-t", "=exited:"); err == nil {
-		t.Error("❌ session exited still there")
+	if _, err := d.Try("has-session", "-t", "=exited-over:"); err == nil {
+		t.Error("❌ session exited-over still there")
 	}
 
 	// Its dialog answered No: no hook, but Claude's input box is back in place of the dialog

@@ -585,8 +585,8 @@ they start codex with -m and -c model_reasoning_effort= (efforts: ` + strings.Jo
 needs --model).
 
 --from <worker> hands a worker's half-done branch to a fresh agent (--agent or --kind): refused unless this session
-(or --boss's) started the worker, it is idle (or waiting only because it sat idle) and no other session has a pane
-in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
+(or --boss's) started the worker, it is idle (or waiting only because it sat idle) or its agent has exited, and no
+other session has a pane in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
 branch and uncommitted changes kept, and a new session of the same name starts there with the chosen agent, --model
 and --effort; its to do items stay linked to it. It takes no <project> or [worktree].
 
@@ -699,9 +699,6 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			agentChosen := cmd.Flags().Changed("agent") || sel != nil
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
-				if a, err := control.ResolveExited(c, session); err == nil && a.Exited {
-					return fmt.Errorf("%s's agent has exited: dev agent start --from %[1]s starts a new one in its worktree, dev agent close %[1]s closes it", session)
-				}
 				if sel != nil {
 					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below
 					if !cmd.Flags().Changed("model") {
@@ -780,6 +777,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			began := time.Now()
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
+				if b, gone := control.ResolveExited(c, session); gone == nil && b.Exited {
+					return fmt.Errorf("%w\n%s's agent has exited: dev agent start --from %[2]s starts a new one in its worktree, dev agent close %[2]s closes it", err, session)
+				}
 				return err
 			}
 			if missing == nil && agentChosen {
