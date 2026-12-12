@@ -354,7 +354,7 @@ func (cfg Config) managerImage(w http.ResponseWriter, r *http.Request) {
 	// no-cache: a browser asks before each reuse, so an unpaired one gets mgrGuard's refusal, not its old copy
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
-	if r.Header.Get("If-None-Match") == etag {
+	if matches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

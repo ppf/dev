@@ -630,6 +630,9 @@ func TestManagerImageEndpointAuthAndSecurity(t *testing.T) {
 		if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 || rec.Header().Get("Cache-Control") != "private, no-cache" {
 			t.Errorf("%s: paired reuse = %d, %d bytes, Cache-Control %q, want an empty 304 with private, no-cache", path, rec.Code, rec.Body.Len(), rec.Header().Get("Cache-Control"))
 		}
+		if rec := reuse(`"old", W/`+etag, mgrCookie); rec.Code != http.StatusNotModified {
+			t.Errorf("%s: reuse with a list of ETags = %d, want 304", path, rec.Code)
+		}
 		if rec := reuse(`"old"`, mgrCookie); rec.Code != http.StatusOK {
 			t.Errorf("%s: reuse of another picture = %d, want 200", path, rec.Code)
 		}
