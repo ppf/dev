@@ -43,8 +43,8 @@ on medium effort unless --effort or the project's boss_effort in projects.toml s
 still comes from its project's settings. --model and --effort start a new boss's coordinator with them
 (with a boss that exists they are an error unless they equal what it was started with); it keeps them
 when dev restarts it. --agent codex starts a project's boss on Codex, when the project's agents
-entry in projects.toml allows codex (the manager runs on Claude by default, or on agy with --agent agy): its rules as developer_instructions, the
-workspace-write sandbox with the repository's git directories, dev's state and tmux's socket writable, its inbox through
+entry in projects.toml allows codex (the manager runs on Claude by default, or on agy with --agent agy): its rules as developer_instructions, a
+sandbox writing the workspace, the repository's git directories, dev's state and config (not its memory) and tmux's socket, its inbox through
 codex queue and dev state --codex hooks; --agent agy starts a project's boss (when projects.toml allows agy) or the
 manager on Antigravity (agy), injecting its rules, ~/.config/dev/manager/CLAUDE.md (for the manager), memory, to-do list,
 and inbox via dev state --agy hooks (PreInvocation and Stop), and requiring hand-on cards for work hand-ons; with a boss

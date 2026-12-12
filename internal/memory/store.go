@@ -264,7 +264,7 @@ func SetTopic(root, scope string, t Topic, now time.Time) (path string, warnLine
 
 // SetTopicWithOptions atomically writes <root>/<scope>/<id>.md after running ValidateScope/ValidateTopic and CheckSecrets,
 // merging with existing topic fields unless opts.Replace is true, and updates MEMORY.md under a directory flock.
-// warnLines is > 0 when MEMORY.md exceeds IndexLineWarn lines.
+// warnLines is > 0 when MEMORY.md exceeds IndexLineWarn lines. An error with a path: the topic is written, its index line not.
 func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.Time) (path string, warnLines int, err error) {
 	dir, err := ScopeDir(root, scope)
 	if err != nil {
@@ -315,14 +315,12 @@ func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.
 		if err := atomicWriteFile(targetPath, []byte(content), 0o644); err != nil {
 			return err
 		}
+		path = targetPath
 		var uerr error
 		warnLines, uerr = upsertIndexLocked(dir, t)
 		return uerr
 	})
-	if err != nil {
-		return "", 0, err
-	}
-	return targetPath, warnLines, nil
+	return path, warnLines, err
 }
 
 // RemoveTopic deletes <root>/<scope>/<id>.md and its line in MEMORY.md under the scope lock.
