@@ -220,7 +220,7 @@ func TestReviewStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := t.TempDir()
-	writeFile(t, filepath.Join(config, "dev/projects.toml"), fmt.Sprintf("[selector]\nmax_codex_high = 2\n\n[[project]]\nname = \"pilot\"\npath = %q\nagents = [\"codex\"]\n", newRepo(t, "", "")))
+	writeFile(t, filepath.Join(config, "dev/projects.toml"), fmt.Sprintf("[selector]\nmax_codex_high = 2\nmax_codex_workers = 5\n\n[[project]]\nname = \"pilot\"\npath = %q\nagents = [\"codex\"]\n", newRepo(t, "", "")))
 	d.T("new-session", "-d", "-s", "coord", "sleep 600")
 	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
 	env := d.scriptEnv(append(gitEnv, "XDG_CONFIG_HOME="+config, "TMUX_PANE="+d.T("display", "-t", "=coord:", "-p", "#{pane_id}"))...)
@@ -232,6 +232,7 @@ func TestReviewStart(t *testing.T) {
 		}
 	}
 	run("0", "pilot", "r1")
+	run("0", "pilot", "r3", "--change", "simple")
 	run("1", "pilot", "r2", "--effort", "high")
 	run("0", "pilot", "r2", "--effort", "high", "--override", "access rights")
 	if _, errOut, status := devAgent(env, "", "start", "--timeout", "10s", "pilot", "c1"); status != "0" {
@@ -258,6 +259,7 @@ func TestReviewStart(t *testing.T) {
 	}
 	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
 		"start pilot-r1 review-of:anthropic gpt-6.3-astra medium ",
+		"start pilot-r3 review-of:anthropic gpt-6.3-astra low ",
 		"start pilot-r2 review-of:anthropic gpt-6.3-astra high access rights",
 		"start pilot-c1 none   ",
 		"takeover pilot-c1 review-of:anthropic gpt-6.3-astra high data loss",

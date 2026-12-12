@@ -604,11 +604,11 @@ is refused unless --override "<why>". An agent the project doesn't allow, or a m
 Codex worker cap).
 
 --review-of <author> [--change simple|normal|hard] starts a cross-model reviewer in place of --kind, the one dev agent pick
-shows for them; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
+shows for them unless the Codex worker cap, which only the start counts, is reached; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
 --effort high needs --override "<why>" (access, secrets, data loss).
 
 Each start and takeover writes a line to the selector log
-($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
+($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own: no pick or override then), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no

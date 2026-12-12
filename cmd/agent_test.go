@@ -744,6 +744,13 @@ agents = ["opencode"]
 		t.Errorf("pick --review-of claude both out = %v; want refusal with first reset: codex", err)
 	}
 
+	for _, extra := range [][]string{nil, {"--agent", "codex"}} {
+		args := append([]string{"agent", "start", "pilot", "w1", "--review-of", "claude"}, extra...)
+		if _, _, err := execute(t, "", args...); err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+			t.Errorf("%q both out = %v; want a refusal", args, err)
+		}
+	}
+
 	// Codex out alone with healthy Gemini: --review-of claude falls back from Codex to Google (agy gemini-4-neon-medium).
 	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
 		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":80,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
@@ -781,6 +788,7 @@ agents = ["opencode"]
 		{[]string{"agent", "start", "pilot", "--review-of", "claude", "--agent", "codex", "--change", "hard", "--effort", "high"}, `pilot: a Codex review runs on medium at most, whatever the change: for --effort high pass --override "<why>"`},
 		{[]string{"agent", "start", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
 		{[]string{"agent", "start", "pilot", "--kind", "feature", "--change", "hard"}, "--change goes with --review-of"},
+		{[]string{"agent", "start", "plan", "--review-of", "claude", "--effort", "high", "--override", "secrets"}, "--effort: OpenCode workers run the plan model's own level"},
 		{[]string{"agent", "start", "pilot", "--review-of", ""}, "--review-of needs the code's author"},
 		{[]string{"agent", "start", "app", "--agent", "codex"}, "app: the project doesn't allow codex"},
 		{[]string{"agent", "start", "app", "--agent", "agy"}, "app: the project doesn't allow agy"},
@@ -875,6 +883,10 @@ agy = ["gemini-4-hydrogen"]
 	_, stderrCap, _ := execute(t, "", "agent", "start", "pilot", "w4", "--kind", "scoped-code", "--agent", "codex")
 	if !strings.Contains(stderrCap, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrCap, "pilot-a, pilot-b, pilot-c") {
 		t.Errorf("start over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrCap)
+	}
+	_, stderrRev, _ := execute(t, "", "agent", "start", "pilot", "w4", "--review-of", "claude", "--change", "hard")
+	if !strings.Contains(stderrRev, "picked agy gemini-4-neon-high") || !strings.Contains(stderrRev, "pilot-a, pilot-b, pilot-c") {
+		t.Errorf("review over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrRev)
 	}
 	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-hydrogen-medium ") ||
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {

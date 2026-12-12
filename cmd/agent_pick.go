@@ -280,6 +280,9 @@ func (p startPick) resolve(cmd *cobra.Command, project string, start agent.Start
 			fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
 		}
 	}
+	if res.Start.Agent == agent.OpenCode && res.Start.Effort != "" {
+		return nil, errors.New("--effort: OpenCode workers run the plan model's own level; leave it out, or name another --agent")
+	}
 	if e := res.Start.Effort; e != "" && !slices.Contains(effortsOf(res.Start.Agent), e) {
 		return nil, fmt.Errorf("unknown --effort %q, want %s", e, strings.Join(effortsOf(res.Start.Agent), ", "))
 	}
