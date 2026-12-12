@@ -6,5 +6,5 @@
 // skips every test that needs it. TestMain builds the dev binary once; the parity tests run it side by
 // side with the bash scripts:
 //
-//	go test -tags integration -count=1 ./internal/integration/
+//	go test -tags integration -count=1 -timeout 20m ./internal/integration/
 package integration

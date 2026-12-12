@@ -21,7 +21,7 @@ func newLimitsCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "limits",
-		Short: "Show what is left of Claude, Codex and Gemini for the 5 hours and the week, and when each resets",
+		Short: "Show usage limits and known reset times for Claude, Codex, Antigravity and OpenCode",
 		Long: `Show what is left of each usage limit, one line per pool, and when it resets: Claude, Codex, Antigravity's two
 (Gemini; Claude and GPT), and OpenCode's (the Google AI Ultra plan's monthly allowance for other apps, which Google
 gives no meter for yet: dev counts it out for an hour after a limit hit, and knows nothing else). It asks no model and spends no tokens. Each figure has its source and age;
