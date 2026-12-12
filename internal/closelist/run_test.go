@@ -72,10 +72,9 @@ func TestRefusalNotes(t *testing.T) {
 	dir := isolate(t)
 	m, b := sessionFields("manager", "1", ""), sessionFields("boss-test", "2", "manager")
 	m["@dev_herd"], b["@dev_herd"], b["@agent_background"] = "1", "1", "1"
-	c := server(t, m, b)
 	// background, the same, typed text, has workers (a normal wait), background again: each reason once
 	child := sessionFields("child", "3", "")
-	c = server(t, m, b, child)
+	c := server(t, m, b, child)
 	for i := range 5 {
 		b["@agent_background"], b["capture"], child["@dev_started_by"] = "1", blank, ""
 		switch i {
