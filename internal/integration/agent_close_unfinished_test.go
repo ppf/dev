@@ -3,12 +3,15 @@
 package integration
 
 import (
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/control"
 )
 
 // dev agent close refuses a worker that is idle and delivered but not finished: in a planned wait, with a resume ahead,
@@ -91,6 +94,29 @@ func TestAgentCloseUnfinished(t *testing.T) {
 	must(limited, prompted, "state", "working")
 	must(limited, finished, "state", "idle")
 	closes("limited")
+
+	// One nobody started has no boss to resume it
+	unstarted := worker("unstarted", "sleep 600")
+	d.T("set-option", "-u", "-t", "=unstarted:", "@dev_started_by")
+	must(unstarted, limit(""), "state", "idle")
+	refused("unstarted", []string{"stopped at a usage limit"})
+
+	// Stopped while the close was under way
+	late := worker("late", "sleep 600")
+	a, err := control.Resolve(d.tmux, late)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks := 0
+	_, err = control.Close(d.tmux, coord, a, false, false, func() error {
+		if checks++; checks == 2 {
+			return errors.New("stopped meanwhile")
+		}
+		return nil
+	})
+	if _, gone := d.Try("has-session", "-t", "=late:"); err == nil || err.Error() != "stopped meanwhile" || gone != nil {
+		t.Errorf("❌ close of a worker stopped meanwhile = %v (session gone: %v); want it refused", err, gone)
+	}
 
 	// Codex runs no hook at its limit, and no watch round saw it yet: only its screen tells
 	codex := worker("codex", sleeper(t, "codex")+" 600")

@@ -36,8 +36,9 @@ func CheckFinished(c *tmux.Client, a control.Agent, stopped bool, now time.Time)
 	if stopped {
 		return nil
 	}
-	wayOn := fmt.Sprintf("prompt it to go on, take over with dev agent start --from %s, or close it all the same with --stopped", a.Session)
+	wayOn := fmt.Sprintf("take over with dev agent start --from %s, or close it all the same with --stopped", a.Session)
 	if !a.Exited {
+		wayOn = "prompt it to go on, " + wayOn
 		if ahead, err := ResumeAhead(c, a.Pane, now); ahead || err != nil {
 			return cmp.Or(err, fmt.Errorf("%s not closed: it has a resume ahead (rate limit or model outage): wait for it, %s", a.Session, wayOn))
 		}

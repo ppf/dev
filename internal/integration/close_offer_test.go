@@ -229,6 +229,19 @@ func TestCloseOffer(t *testing.T) {
 		s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
 	}
 
+	// The same with its close note not read yet: the clear takes it back
+	round("30", past)
+	if id, err = st.Add(todo.Item{Text: "Ship v4?", Options: []string{"Yes", "No"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	round("30", past)
+	check(t, "a refused close, its note unread: a clear, alone", take(),
+		"[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 31m, no worker running, context 30%: clear it? (dev agent clear boss-app, in the background)")
+	if _, err := st.Answer(id, "Ship v4?", "No", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+
 	// A thread it started and waits on blocks its close, unless idle over 24 h
 	msgs, err := inbox.OpenMessages(opt(app, "socket_path"))
 	if err != nil {

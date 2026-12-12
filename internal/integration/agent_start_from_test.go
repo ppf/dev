@@ -134,9 +134,15 @@ func TestAgentStartFrom(t *testing.T) {
 	d.T("set-option", "-p", "-t", old["pane"], "@dev_limit_stopped", "0", ";",
 		"set-option", "-p", "-t", old["pane"], "@dev_wait_until", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10), ";",
 		"set-option", "-p", "-t", old["pane"], "@dev_wait_reason", "CI")
-	if _, errOut, status := devAgent(env, "", "close", "repo-fix", "--local", "--force"); status != "1" {
-		t.Errorf("❌ close of a waiting repo-fix: exit %s, %q; want it refused", status, errOut)
+	git(t, wt, "checkout", "-q", ".gitignore") // close refuses its change first
+	for _, want := range []string{"it has a planned wait", "stopped at a usage limit"} {
+		if _, errOut, status := devAgent(env, "", "close", "repo-fix", "--local", "--force"); status != "1" || !strings.Contains(errOut, want) {
+			t.Errorf("❌ close of repo-fix: exit %s, %q; want %q", status, errOut, want)
+		}
+		d.T("set-option", "-p", "-t", old["pane"], "@dev_wait_prompts", "9") // its wait is over
 	}
+	d.T("set-option", "-pu", "-t", old["pane"], "@dev_wait_prompts")
+	writeFile(t, filepath.Join(wt, ".gitignore"), "changed")
 	out, errOut, status = devAgent(env, "", "start", "--from", "repo-fix", "--model", "opus", "--effort", "high", "--json", "--timeout", "30s")
 	if status != "0" {
 		t.Fatalf("❌ start --from repo-fix: exit %s: %s", status, errOut)

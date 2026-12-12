@@ -1346,7 +1346,7 @@ repository (on GitHub also origin's PR to its upstream) that is open, or merged 
 with --boss outside tmux is closed only that way, while its boss runs: a closed boss doesn't free it.
 It also refuses a worker that isn't finished: in a planned wait (end it with dev agent wait-until --cancel --on <worker>),
 with a resume ahead or a turn its usage limit stopped (prompt it, dev agent start --from <worker>, or --stopped when its
-work isn't wanted), or with typed text in its input box (send or clear it).
+work isn't wanted), or with typed text dev can read in its input box (not OpenCode's; send or clear it).
 Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/dev/results/<session>/ first. A
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
