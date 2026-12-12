@@ -82,6 +82,8 @@ var (
 	ErrKindNotApproved = errors.New("custom kind is not approved")
 	// ErrNoKindProposal reports that no evidence-backed proposal exists for a new custom kind.
 	ErrNoKindProposal = errors.New("no pending custom kind proposal")
+	// ErrKindFileExists reports a kind file with other text and no approval in a new custom kind's place.
+	ErrKindFileExists = errors.New("custom kind file already exists")
 )
 
 // IsBuiltinType reports whether kind is one of the built-in rule types.
@@ -557,6 +559,11 @@ func (s *Store) ProposeKind(p KindProposal) (KindProposal, error) {
 		if err != nil {
 			return err
 		}
+		if history[p.Kind].lastApprove == nil {
+			if err := s.CheckNewKindFile(p.Kind, parsedKind.SHA256); err != nil {
+				return err
+			}
+		}
 		diskRules, err := scanRules(s.Dir, append(validKindNames(diskKinds), p.Kind))
 		if err != nil {
 			return err
@@ -581,6 +588,17 @@ func (s *Store) ProposeKind(p KindProposal) (KindProposal, error) {
 		return nil
 	})
 	return saved, err
+}
+
+// CheckNewKindFile refuses a never-approved kind whose file is already on disk with other text.
+// It opens the path the approval writes, so a name in another case counts where the file system says so.
+func (s *Store) CheckNewKindFile(name, sha256 string) error {
+	path := filepath.Join(s.KindsDir(), name+".md")
+	raw, err := readRegularFileAt(unix.AT_FDCWD, path)
+	if errors.Is(err, unix.ENOENT) || (err == nil && SHA256Hex(raw) == sha256) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s has no approval of its own: move it away and try again (to use its text, pass that file as --kind-file to dev rules propose-kind)", ErrKindFileExists, path)
 }
 
 // DiscardKindProposal removes a staged custom-kind proposal without activating anything.
@@ -667,6 +685,9 @@ func (s *Store) ApproveKind(name, expectedSHA256, via string) (KindRecord, error
 
 			diskKinds, err := scanKinds(s.Dir)
 			if err != nil {
+				return err
+			}
+			if err := s.CheckNewKindFile(name, kp.KindSHA256); err != nil {
 				return err
 			}
 			diskRules, err := scanRules(s.Dir, append(validKindNames(diskKinds), name))
