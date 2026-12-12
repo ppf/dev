@@ -12,6 +12,15 @@ function node() {
     removeAttribute(k) { delete n.attrs[k]; },
     addEventListener(k, f, capture) { n.on[k] = f; if (capture) n.captures = k; },
     append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
+    remove() {
+      if (n.parentNode) n.parentNode.children.splice(n.parentNode.children.indexOf(n), 1);
+      n.parentNode = null;
+    },
+    insertBefore(c, next) {
+      c.remove();
+      c.parentNode = n;
+      n.children.splice(next ? n.children.indexOf(next) : n.children.length, 0, c);
+    },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
     focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
     setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
@@ -799,8 +808,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('pre-refresh focus is on Ponów zatrzymanie button', ctx.document.activeElement === stopBtnBefore);
   await run('refreshAll(false)');
   const stopBtnAfter = findBtn(inboxList.children[0], 'Ponów zatrzymanie');
-  check('unchanged background refresh preserves keyboard focus on replacement button',
-    !!stopBtnAfter && stopBtnAfter !== stopBtnBefore && ctx.document.activeElement === stopBtnAfter);
+  check('unchanged background refresh keeps the focused action button',
+    stopBtnAfter === stopBtnBefore && ctx.document.activeElement === stopBtnAfter);
 
   // Blocking #2: Delayed pre-rating fetchState() response must NOT overwrite a newer rating.
   ctx.recentHandoffs = [
@@ -1299,6 +1308,25 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   dialogs(['d1', 900], ['d2', 900]);
   dialogs(['d2', 900]);
   check('the held card gone, the next unseen one shows its start', onScreen('dialog:d2') === 16 && !dot());
+  const keptDialog = nodeOf('dialog:d2');
+  dialogs(['d0', 300], ['d2', 900]);
+  check('a dialog keeps its node and updates its navigation target',
+    nodeOf('dialog:d2') === keptDialog && keptDialog.getAttribute('id') === 'card-dialog-1');
+  questions(['q1', 300], ['q2', 300]);
+  const keptCards = cardKids();
+  const reply = nodeOf('ask:boss-a/q2').children.at(-1).children[0];
+  reply.focus();
+  reply.value = 'draft';
+  reply.on.input({ currentTarget: reply });
+  reply.setSelectionRange(1, 4);
+  for (let i = 0; i < 3; i++) {
+    questions(['q1', 300], ['q2', 300]);
+    check('equal refresh keeps all card nodes ' + i, keptCards.every((c, j) => cardKids()[j] === c));
+  }
+  run("ui.board.lists[0].items[0].text = 'Changed'; renderInbox()");
+  check('only the changed question is rebuilt', textOf(card(0)).includes('Changed') && card(1) === keptCards[3]);
+  check('the other reply keeps focus, draft and selection', ctx.document.activeElement === reply &&
+    card(1).contains(reply) && reply.value === 'draft' && reply.selectionStart === 1 && reply.selectionEnd === 4);
   reset();
   questions(['q1', 300]);
   const q1At = onScreen('ask:boss-a/q1');
@@ -1799,6 +1827,14 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   whyArea.on.input({ currentTarget: whyArea });
   pickSel.value = 'sqlite';
   pickSel.on.change({ currentTarget: pickSel });
+  whyArea.focus();
+  whyArea.setSelectionRange(2, 6);
+  await run('refreshAll(false)');
+  check('refresh keeps the open decision, selected alternative and typed reason',
+    r2WithForm.isConnected && findScroll(r2WithForm)?.scrollTop === 77 &&
+    findR2Action(r2WithForm, 'why-not-pick') === pickSel && pickSel.value === 'sqlite' &&
+    ctx.document.activeElement === whyArea && whyArea.selectionStart === 2 && whyArea.selectionEnd === 6 &&
+    whyArea.value === 'Potrzebujemy indeksowania SQL');
   await run(`rateDecision('dev', 12, 'disagree', 'Potrzebujemy indeksowania SQL', 'sqlite')`);
   await settle();
   check('valid disagree posts project, seq, verdict, why_not, pick and removes dev:12 from Do oceny',

@@ -882,11 +882,26 @@ function tickDialogTimers() {
   walk(box);
 }
 
+// Compare the data that built a card, not the live controls the reader is editing.
+const cardState = new WeakMap();
+
+function previousCards(box) {
+  return new Map(Array.from(box.children, row => [row.dataset.key || row.dataset.decisionKey, row]));
+}
+
+function placeCards(box, rows) {
+  // Remove obsolete rows first so replacing a sibling never detaches a focused card.
+  const keep = new Set(rows);
+  for (const row of Array.from(box.children)) if (!keep.has(row)) row.remove();
+  rows.forEach((row, i) => {
+    if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+  });
+}
+
 function renderDialogs() {
   const box = byId('dialogs-list');
-  box.replaceChildren();
   if (ui.dialogsDenied && ui.paired) {
-    box.append(el('p', { class: 'hint' },
+    box.replaceChildren(el('p', { class: 'hint' },
       'This device can’t show permission prompts. Pair it again with ',
       el('code', null, pairCommand),
       ' ',
@@ -894,9 +909,19 @@ function renderDialogs() {
     return;
   }
   const activeKeys = new Set();
+  const previous = previousCards(box);
+  const rows = [];
   (ui.dialogs || []).forEach((d, idx) => {
     const key = dialogKey(d);
     activeKeys.add(key);
+    const state = JSON.stringify([d, ui.expandedCmds.has(key), ui.nowrapCmds.has(key)]);
+    const old = previous.get('dialog:' + key);
+    if (cardState.get(old) === state) {
+      const id = 'card-dialog-' + idx;
+      if (old.getAttribute('id') !== id) old.setAttribute('id', id);
+      rows.push(old);
+      return;
+    }
     const rem = dialogRemainingSec(d);
     const timerBadge = rem !== null
       ? el('span', {
@@ -995,8 +1020,10 @@ function renderDialogs() {
         }, 'Copy command')
       )
     );
-    box.append(card);
+    cardState.set(card, state);
+    rows.push(card);
   });
+  placeCards(box, rows);
   for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
   for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
 }
@@ -1008,7 +1035,8 @@ function renderQuestions() {
   const selStart = typeof activeEl?.selectionStart === 'number' ? activeEl.selectionStart : null;
   const selEnd = typeof activeEl?.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
-  box.replaceChildren();
+  const previous = previousCards(box);
+  const rows = [];
   const qs = collectQuestions();
   const run = clearing();
   let refocusInput = null;
@@ -1017,6 +1045,12 @@ function renderQuestions() {
     const picked = run && item.clear_offer && run.offer === item.id;
     // Until the /clear the handoff would miss an answer, and the clear's end settles dev's offer: the Mac refuses both
     const busy = ui.pendingAnswer.has(k) || !!run && (item.clear_offer || run.step !== 'proof');
+    const state = JSON.stringify([item, busy, picked && run.started]);
+    const old = previous.get('ask:' + k);
+    if (cardState.get(old) === state) {
+      rows.push(old);
+      continue;
+    }
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
     const input = el('input', {
@@ -1062,8 +1096,10 @@ function renderQuestions() {
       picked && el('p', { class: 'hint' }, `You picked “Clear it” at ${formatTime(run.started)}. This card goes away once the manager is cleared. If it isn’t, the card stays with the reason.`),
       customForm
     );
-    box.append(card);
+    cardState.set(card, state);
+    rows.push(card);
   }
+  placeCards(box, rows);
   if (refocusInput) {
     refocusInput.focus({ preventScroll: true });
     if (selStart !== null && selEnd !== null) {
@@ -1944,8 +1980,19 @@ function renderDecisionsInbox() {
   }
 
   const visible = isAll ? items : defaultItems.slice(0, DEFAULT_DECISIONS_LIMIT);
-  const rows = visible.map(renderDecisionInboxRow);
-  list.replaceChildren(...rows);
+  const previous = previousCards(list);
+  const rows = visible.map(item => {
+    const id = item.kind === 'handoff' ? item.id : item.key;
+    const state = JSON.stringify([item.raw, ui.expandedDecisions.has(item.key), ui.disagreeOpen.has(id),
+      ui.overruleOpen.has(item.key), ui.pendingStop.has(id), ui.pendingRate.has(id),
+      ui.pendingRateVerdict[id], ui.pendingOverrule.has(item.key)]);
+    const old = previous.get(item.key);
+    if (cardState.get(old) === state) return old;
+    const row = renderDecisionInboxRow(item);
+    cardState.set(row, state);
+    return row;
+  });
+  placeCards(list, rows);
 
   if (briefScroll.size > 0) {
     for (const row of rows) {
@@ -1973,7 +2020,7 @@ function renderDecisionsInbox() {
     };
     const matchRow = rows.find(r => r.getAttribute?.('data-decision-key') === focusKey);
     const matchBtn = matchRow ? findActionBtn(matchRow) : null;
-    if (matchBtn && !matchBtn.disabled) {
+    if (matchBtn && matchBtn !== document.activeElement && !matchBtn.disabled) {
       matchBtn.focus?.({ preventScroll: true });
       if (focusSelStart !== null && focusSelEnd !== null && typeof matchBtn.setSelectionRange === 'function') {
         try { matchBtn.setSelectionRange(focusSelStart, focusSelEnd); } catch {}
