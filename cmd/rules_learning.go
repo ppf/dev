@@ -813,6 +813,11 @@ session and without a terminal.
 			if k.State == rules.StateDeleted {
 				return fmt.Errorf("custom kind %q file is missing (deleted)", kindName)
 			}
+			if k.Proposal != nil && k.ApprovedAt == nil {
+				if err := store.CheckNewKindFile(k.Kind, k.Proposal.KindSHA256); err != nil {
+					return err
+				}
+			}
 			if k.State == rules.StateInvalid {
 				return fmt.Errorf("custom kind %q is invalid: %s", kindName, k.Reason)
 			}

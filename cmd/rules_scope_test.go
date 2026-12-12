@@ -365,3 +365,23 @@ func TestRulesApproveKindRefusesStaleEvidence(t *testing.T) {
 		mustRun(t, "yes\n", "rules", "approve-kind", "ci_retry")
 	})
 }
+
+func TestRulesApproveKindRefusesUnapprovedFileBeforePrompt(t *testing.T) {
+	rulesDir, _, socket := setupLearningEnv(t)
+	withTerminal(t, true)
+	answerAsks(t, "alpha", socket, "other", "Run", 5, time.Now().Add(-time.Hour))
+	mustRun(t, "", "rules", "propose-kind", "ci_retry", "--rule-number", "12", "--pick", "Run",
+		"--refs", strings.Join(answerRefs(t, "alpha", socket, "other"), ","),
+		"--kind-file", tempFile(t, sampleKindDoc("ci_retry", "alpha", "Ponowienie CI", "")),
+		"--rule-file", tempFile(t, sampleRule("ci_retry", "Retry", "Ponawia.", "")))
+	for _, text := range []string{"moje notatki\n", sampleKindDoc("ci_retry", "alpha", "Moje ponowienia", "")} {
+		path := writeTestKind(t, rulesDir, "ci_retry.md", text)
+		out, _, err := execute(t, "yes\n", "rules", "approve-kind", "ci_retry")
+		if err == nil || !strings.Contains(err.Error(), "move it away") || strings.Contains(out, "Type \"yes\"") {
+			t.Errorf("approve-kind over %q = %v, want a refusal before the prompt:\n%s", text, err, out)
+		}
+		if got, rerr := os.ReadFile(path); rerr != nil || string(got) != text {
+			t.Errorf("file = %q, %v, want it untouched", got, rerr)
+		}
+	}
+}
