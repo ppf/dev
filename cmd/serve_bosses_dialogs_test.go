@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -96,7 +97,6 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 		Command:        longCmd,
 		CommandSHA256:  wantSHA,
 		OpenedAt:       now,
-		ExpiresAt:      now + 120,
 	}); err != nil {
 		t.Fatalf("WriteQuestionDetail: %v", err)
 	}
@@ -112,13 +112,17 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 
 	dialogOpen := true
 	fake := tmux.NewFake(func(args []string) (string, error) {
-		if len(args) >= 2 && args[0] == "list-panes" {
+		if i := slices.Index(args, ";"); args[0] == "list-panes" || args[0] == "display-message" {
 			qVal := ""
 			if dialogOpen {
 				qVal = string(qJSON)
 			}
-			fmtStr := args[len(args)-1]
+			fmtStr, screen := args[len(args)-1], ""
+			if i > 0 { // capture-pane after it
+				fmtStr, screen = args[i-1], capture
+			}
 			vals := map[string]string{
+				"#{pane_in_mode}":         "0",
 				"#{session_name}":         "boss-dev",
 				"#{pane_id}":              "%9",
 				"#{@project}":             "dev",
@@ -135,15 +139,12 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 				}
 				out = append(out, vals[f])
 			}
-			return tmux.FormatRow(out...), nil
-		}
-		if len(args) >= 1 && args[0] == "capture-pane" {
-			return capture, nil
+			return tmux.FormatRow(out...) + screen, nil
 		}
 		return "", nil
 	})
 
-	dlgsFn := managerDialogs(fake)
+	dlgsFn := newDialogs(fake, "").list
 	dlgs, err := dlgsFn()
 	if err != nil {
 		t.Fatalf("managerDialogs open: %v", err)
@@ -161,8 +162,8 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 	if d.CommandSHA256 != wantSHA {
 		t.Errorf("CommandSHA256 = %q, want %q", d.CommandSHA256, wantSHA)
 	}
-	if d.OpenedAt != now || d.ExpiresAt != now+120 {
-		t.Errorf("OpenedAt/ExpiresAt = %d/%d, want %d/%d", d.OpenedAt, d.ExpiresAt, now, now+120)
+	if d.OpenedAt != now {
+		t.Errorf("OpenedAt = %d, want %d", d.OpenedAt, now)
 	}
 	if d.Agent != "Claude Code" || !d.ReadOnly {
 		t.Errorf("Agent=%q ReadOnly=%v, want Claude Code / true", d.Agent, d.ReadOnly)

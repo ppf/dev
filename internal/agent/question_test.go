@@ -261,3 +261,11 @@ func TestHookPick(t *testing.T) {
 		}
 	}
 }
+
+// A command's own │ where the screen starts a line isn't Claude's bar.
+func TestQuestionShowsOwnBar(t *testing.T) {
+	q := Question{Tool: "Bash", Command: "awk -F '│' '{print $1}'"}
+	if !q.Shows(" awk -F '\n │' '{print $1}'\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n") {
+		t.Error("not shown")
+	}
+}

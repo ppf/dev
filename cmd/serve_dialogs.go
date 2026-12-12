@@ -1,0 +1,374 @@
+package cmd
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/serve"
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
+)
+
+// answersLog is the file in authDir with every answer sent, or refused, from the page: one JSON object a line.
+const answersLog = "answers.log"
+
+// optAnswered is the pane option with the nonce of the last prompt a key was sent to from the page: never a second one,
+// from another dev serve or after a restart neither.
+const optAnswered = "@dev_answered"
+
+// dialogs reads the prompts open on c's panes for /manager, and answers Claude's permission prompts there.
+type dialogs struct {
+	c   *tmux.Client
+	clk control.Clock
+	log string
+}
+
+func newDialogs(c *tmux.Client, log string) *dialogs {
+	return &dialogs{c: c, clk: control.Clock{Now: time.Now, Sleep: time.Sleep}, log: log}
+}
+
+type dialogPane struct {
+	Session   string `tmux:"session_name"`
+	SessionID string `tmux:"session_id"`
+	Pane      string `tmux:"pane_id"`
+	Project   string `tmux:"@project"`
+	Question  string `tmux:"@agent_question"`
+	Socket    string `tmux:"socket_path"`
+	Command   string `tmux:"pane_current_command"`
+	StartedBy string `tmux:"@dev_started_by"`
+	StateCmd  string `tmux:"@agent_cmd"`
+	StatePID  string `tmux:"@agent_pid"`
+	Answered  string `tmux:"@dev_answered"`
+	InMode    int    `tmux:"pane_in_mode"`
+	Synced    bool   `tmux:"pane_synchronized"`
+}
+
+// list is every open dialog, read-only where /manager can't answer it; full commands of closed ones are dropped.
+func (d *dialogs) list() ([]serve.LiveDialog, error) {
+	detailDir, _ := agent.QuestionDetailDir()
+	rows, err := tmux.Query[dialogPane](d.c, "list-panes", "-a")
+	if err != nil {
+		if tmux.IsNoServer(err) {
+			if sock := agent.TmuxSocketFromEnv(); detailDir != "" && sock != "" {
+				_ = agent.PruneQuestionDetails(detailDir, sock, nil)
+			}
+			return nil, nil
+		}
+		return nil, err
+	}
+	var out []serve.LiveDialog
+	active := map[string]string{}
+	socket := ""
+	for _, r := range rows {
+		socket = cmp.Or(socket, r.Socket)
+		if r.Question == "" {
+			continue
+		}
+		v, ok, err := d.read(r.Pane, detailDir)
+		if err != nil { // maybe still open: its record stays, whatever its nonce
+			active[r.Pane] = ""
+		}
+		if err != nil || !ok {
+			continue
+		}
+		if v.shown {
+			active[r.Pane] = v.dlg.Nonce
+		}
+		v.dlg.Boss = startedBy(rows, r.StartedBy)
+		out = append(out, v.dlg)
+	}
+	if detailDir != "" && socket != "" {
+		_ = agent.PruneQuestionDetails(detailDir, socket, active)
+	}
+	return out, nil
+}
+
+// startedBy is the name of the session v, a @dev_started_by value, names; "" for none or one gone.
+func startedBy(rows []dialogPane, v string) string {
+	if !sidebar.IsSessionID(v) {
+		return v
+	}
+	for _, r := range rows {
+		if r.SessionID == v {
+			return r.Session
+		}
+	}
+	return ""
+}
+
+// dialogView is a pane's dialog with the pane and screen it was read from, at one moment.
+type dialogView struct {
+	dlg     serve.LiveDialog
+	pane    dialogPane
+	capture string
+	shown   bool // the pane's question is the one on screen
+}
+
+// look is pane and its screen, read in one tmux command: nothing can change between the two.
+func (d *dialogs) look(pane string) (dialogPane, string, error) {
+	return tmux.DisplayThen[dialogPane](d.c, pane, "capture-pane", "-p", "-e", "-t", pane)
+}
+
+// read is the dialog on pane; ok=false for none. What it shows of an answerable one is the screen's own text, as it is:
+// the hook's record may be another call's, so it only has to match.
+func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error) {
+	r, capture, err := d.look(pane)
+	if err != nil {
+		return v, false, err
+	}
+	q, ok := agent.ParseQuestion(r.Question)
+	if !ok {
+		return v, false, nil
+	}
+	dv, ok := herd.ParseDialogView(capture)
+	if !ok {
+		return v, false, nil
+	}
+	keySum := sha256.Sum256([]byte(dv.Key))
+	v = dialogView{pane: r, capture: capture, shown: q.Shows(capture), dlg: serve.LiveDialog{
+		Session:  r.Session,
+		Project:  r.Project,
+		Agent:    "Claude Code",
+		Tool:     q.Tool,
+		Nonce:    q.Nonce,
+		Key:      hex.EncodeToString(keySum[:8]),
+		Title:    dv.Title,
+		Multi:    dv.Multi,
+		Tabs:     dv.Tabs,
+		ReadOnly: true,
+		GotoCmd:  "dev goto " + r.Session,
+	}}
+	for _, o := range dv.Options {
+		v.dlg.Options = append(v.dlg.Options, serve.LiveDialogOption{Num: o.Num, Label: o.Label, Desc: o.Desc, Checkbox: o.Checkbox, Checked: o.Checked})
+	}
+	switch {
+	case agent.AgyCommand(r.Command):
+		v.dlg.Agent = "Antigravity"
+	case agent.CodexCommand(r.Command):
+		v.dlg.Agent = "Codex"
+	}
+	detail, recorded := agent.ReadQuestionDetail(detailDir, r.Socket, r.Pane)
+	recorded = recorded && v.shown && detail.Nonce == q.Nonce && detail.Tool == q.Tool
+	prompt, whole := herd.ParsePermission(capture)
+	claude := agent.ClaudeCommand(r.Command) && agent.Trusted(agent.Claude, r.StateCmd, r.Command) != "" && runs(r.StatePID, detail.OpenedAt)
+	if claude && whole && recorded && detail.Event == "PermissionRequest" && q.Nonce != "" && prompt.Asks(detail) && !prompt.Typing {
+		v.dlg.Head, v.dlg.Body, v.dlg.Note = prompt.Head, prompt.Body, prompt.Note
+		v.dlg.CommandSHA256, v.dlg.OpenedAt = detail.CommandSHA256, detail.OpenedAt
+		setKeeps(v.dlg.Options, prompt.Options, detail.Always)
+		for i, o := range prompt.Options {
+			v.dlg.Options[i].Desc = o.Desc
+		}
+		v.dlg.Answered = r.Answered == q.Nonce
+		v.dlg.ReadOnly = v.dlg.Answered
+		return v, true, nil
+	}
+	v.dlg.Cut = claude && !whole && strings.HasPrefix(dv.Title, "Do you want")
+	scrub := homeScrubber()
+	switch {
+	case claude && whole: // the screen has all of it, and the record may be another call's
+	case recorded:
+		v.dlg.Command, v.dlg.File, v.dlg.URL = scrub(detail.Command), scrub(detail.File), scrub(detail.URL)
+		v.dlg.CommandSHA256, v.dlg.OpenedAt = detail.CommandSHA256, detail.OpenedAt
+	case v.shown:
+		v.dlg.Command, v.dlg.File, v.dlg.URL, v.dlg.Truncated = scrub(q.Command), scrub(q.File), scrub(q.URL), q.Truncated
+		if q.Command != "" && !q.Truncated {
+			sum := sha256.Sum256([]byte(q.Command))
+			v.dlg.CommandSHA256 = hex.EncodeToString(sum[:])
+		}
+	}
+	if v.dlg.Command == "" {
+		v.dlg.Body = scrub(dv.Above)
+	}
+	v.dlg.Title = scrub(v.dlg.Title)
+	for i, o := range v.dlg.Options {
+		v.dlg.Options[i].Label, v.dlg.Options[i].Desc = scrub(o.Label), scrub(o.Desc)
+	}
+	return v, true, nil
+}
+
+// runs is whether pid, the Claude that asked at since, still gets the pane's keys. A dead or suspended one leaves its
+// prompt on screen, and if a script started it tmux names the script's shell all along. One started later reused the pid.
+func runs(pid string, since int64) bool {
+	n, err := strconv.Atoi(pid)
+	if err != nil || n <= 0 {
+		return false
+	}
+	started, ok := desktop.ProcReads(n)
+	return ok && (since == 0 || started.Unix() <= since) // 0: nothing recorded, so no buttons anyway
+}
+
+// setKeeps marks which of opts, the prompt's options from, allow more than the one call, and how long each holds. always
+// is where the suggested rules go (QuestionDetail.Always): with two lasting options dev can't tell whose it is.
+func setKeeps(opts []serve.LiveDialogOption, from []herd.PermissionOption, always string) {
+	lasting := 0
+	for _, o := range from {
+		if o.Permanent && !o.Mode {
+			lasting++
+		}
+	}
+	for i, o := range from {
+		opts[i].Permanent = o.Permanent
+		switch {
+		case o.Mode:
+			opts[i].Keeps = serve.KeepsMode
+		case !o.Permanent || lasting != 1: // nothing kept, or dev can't tell
+		case always == agent.AlwaysProject:
+			opts[i].Keeps = serve.KeepsProject
+		case always == agent.AlwaysSession:
+			opts[i].Keeps = serve.KeepsSession
+		}
+	}
+}
+
+// answerEntry is a line of answersLog. The command is only a hash, and an option that quotes it only its number.
+type answerEntry struct {
+	At            string `json:"at"`
+	DeviceID      string `json:"device_id"`
+	Device        string `json:"device"`
+	Session       string `json:"session"`
+	Tool          string `json:"tool,omitempty"`
+	CommandSHA256 string `json:"command_sha256,omitempty"`
+	Option        int    `json:"option"`
+	Answer        string `json:"answer,omitempty"` // the option's words, or "permanent"
+	Confirmed     bool   `json:"confirmed,omitempty"`
+	Result        string `json:"result"`
+	Error         string `json:"error,omitempty"`
+}
+
+// nothingSent is the refusal for a failure before the key: what dev couldn't do, err only in the server's output.
+func nothingSent(what string, err error) error {
+	log.Printf("dev serve: answer to a permission prompt, nothing was sent: %s: %v", what, err)
+	return serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: " + what)}
+}
+
+// reply answers the prompt req was shown with the option picked there. The prompt on screen is read again right before
+// the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
+// too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
+// checks the device's right again after that wait.
+func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
+	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return res, nothingSent("can't write the log of answers", err)
+	}
+	defer func() { _ = file.Close() }()
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX); err != nil {
+		return res, nothingSent("can't write the log of answers", err)
+	}
+	entry := answerEntry{DeviceID: device.ID, Device: device.Label, Session: req.Session, CommandSHA256: req.CommandSHA256, Option: req.Option, Confirmed: req.Confirmed}
+	defer func() {
+		entry.At, entry.Result = d.clk.Now().Format(time.RFC3339), res.Result
+		if err != nil {
+			entry.Error = err.Error()
+			entry.Result = cmp.Or(entry.Result, "refused")
+		}
+		line, lerr := json.Marshal(entry)
+		if lerr == nil {
+			_, lerr = file.Write(append(line, '\n'))
+		}
+		if lerr != nil { // the answer's own result stands
+			log.Printf("dev serve: the log of answers: %v: %s", lerr, line)
+		}
+	}()
+
+	detailDir, err := agent.QuestionDetailDir()
+	if err != nil {
+		return res, nothingSent("can't read the prompt's record", err)
+	}
+	rows, err := tmux.Query[struct { // no question: an error quotes the row, and goes into the server's output
+		Session string `tmux:"session_name"`
+		Pane    string `tmux:"pane_id"`
+	}](d.c, "list-panes", "-a")
+	if err != nil && !tmux.IsNoServer(err) {
+		return res, nothingSent("can't read the panes", err)
+	}
+	gone := serve.ReplyGone
+	for _, r := range rows {
+		if r.Session != req.Session {
+			continue
+		}
+		v, ok, err := d.read(r.Pane, detailDir)
+		if err != nil && !tmux.IsNoTarget(err) && !strings.Contains(err.Error(), "can't find pane") {
+			return res, nothingSent("can't read the worker's pane", err)
+		}
+		if err != nil || !ok {
+			continue
+		}
+		if v.dlg.Nonce != req.Nonce || v.dlg.Key != req.Key || v.dlg.CommandSHA256 != req.CommandSHA256 {
+			gone = serve.ReplyChanged
+			continue
+		}
+		entry.Tool = v.dlg.Tool
+		if !may() {
+			return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
+		}
+		return d.press(v, req, &entry)
+	}
+	res.Result = gone
+	return res, nil
+}
+
+// press sends req's option to v, the dialog req was shown, just read.
+func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry) (serve.DialogReplyResult, error) {
+	var res serve.DialogReplyResult
+	refuse := func(code int, why string) (serve.DialogReplyResult, error) {
+		return res, serve.Refused{Code: code, Err: errors.New(why)}
+	}
+	dlg, pane := v.dlg, v.pane.Pane
+	switch {
+	case dlg.Answered:
+		return refuse(http.StatusConflict, "answered from the page already: check the worker")
+	case dlg.ReadOnly:
+		return refuse(http.StatusConflict, "this prompt can't be answered from the page: answer it in the terminal")
+	case req.Option < 1 || req.Option > len(dlg.Options):
+		return refuse(http.StatusBadRequest, "no such option")
+	}
+	opt := dlg.Options[req.Option-1]
+	if entry.Answer = opt.Label; opt.Permanent {
+		entry.Answer = "permanent"
+		if !req.Confirmed {
+			return refuse(http.StatusBadRequest, "this option allows more than this one call: confirm it first")
+		}
+	}
+	switch {
+	case v.pane.InMode > 0: // a count
+		return refuse(http.StatusConflict, "the worker's pane is scrolled back in tmux, so the key wouldn't reach the prompt: leave that view (q) or answer there")
+	case v.pane.Synced:
+		return refuse(http.StatusConflict, "the worker's pane shares its keys with others (synchronize-panes): answer it in the terminal")
+	}
+	key, err := herd.OptionKey(v.capture, req.Option)
+	if err != nil {
+		return res, nothingSent("the option has no key", err)
+	}
+	if _, err := d.c.Run("set-option", "-p", "-t", pane, optAnswered, dlg.Nonce, ";", "send-keys", "-t", pane, "-l", key); err != nil {
+		if _, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnswered); uerr != nil {
+			err = errors.Join(err, uerr)
+		}
+		return res, nothingSent("the key didn't reach the pane", err)
+	}
+	res.Result = serve.ReplySent
+	err = herd.AwaitAnswer(d.c, d.clk, pane, v.capture)
+	if errors.Is(err, herd.ErrStillOpen) {
+		// Maybe the next one, word for word the same
+		now, _, lerr := d.look(pane)
+		if q, ok := agent.ParseQuestion(now.Question); lerr != nil || !ok || q.Nonce == dlg.Nonce {
+			res.Result = serve.ReplyOpen
+		}
+		return res, nil
+	}
+	return res, err
+}

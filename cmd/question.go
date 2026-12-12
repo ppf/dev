@@ -74,9 +74,6 @@ question dialogs is counted by kind (dev todo tally). It never decides: nothing 
 								}
 								if detail.PermissionMode == "" && strings.TrimSpace(mode) != "" {
 									detail.PermissionMode = strings.TrimSpace(mode)
-									if detail.Event == "PermissionRequest" && strings.EqualFold(detail.PermissionMode, "auto") && detail.ExpiresAt == 0 {
-										detail.ExpiresAt = now.Add(agent.ClaudeAutoModeTimeout).Unix()
-									}
 								}
 							}
 						}

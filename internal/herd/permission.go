@@ -1,0 +1,227 @@
+package herd
+
+import (
+	"errors"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/tmux"
+)
+
+// Permission is Claude's permission prompt: what it asks (Title), what it shows above (Head), in (Body) and under (Note)
+// its frame, its options.
+type Permission struct {
+	Title, Head, Body, Note string
+	Options                 []PermissionOption
+	// Typing: the cursor isn't on a plain Yes or No; the user may be adding words (tab to amend), and a digit would join them
+	Typing bool
+}
+
+type PermissionOption struct {
+	DialogOption
+	// Permanent: it allows more than the one call, or may: everything but a plain Yes or No
+	Permanent bool
+	// Mode: it switches Claude's permission mode
+	Mode bool
+}
+
+// moreLines is Claude's mark under a dialog too tall for its pane: some of it is scrolled out.
+var moreLines = regexp.MustCompile(`^\s*[↑↓].*\bmore lines?\b`)
+
+// ParsePermission is the permission prompt at the bottom of a captured screen; ok=false for none, another dialog, or
+// one not wholly on screen.
+func ParsePermission(capture string) (Permission, bool) {
+	d, ok := parseDialog(capture)
+	if !ok || d.multi || len(d.tabs) > 0 || !strings.HasPrefix(d.title, "Do you want") {
+		return Permission{}, false
+	}
+	asks, ok := asked(capture, d)
+	if !ok {
+		return Permission{}, false
+	}
+	cursor := d.option(d.cursor)
+	p := Permission{Title: d.title, Typing: cursor < 0 || d.opts[cursor].desc != "" || d.opts[cursor].label != "Yes" && d.opts[cursor].label != "No"}
+	width := screenWidth(capture)
+	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
+	if first := slices.IndexFunc(asks, frame); first < 0 {
+		p.Body = block(asks)
+	} else {
+		last := len(asks) - 1
+		for !frame(asks[last]) {
+			last--
+		}
+		p.Head, p.Note = block(asks[:first]), block(asks[last+1:])
+		if last > first {
+			p.Body = block(unbarred(asks[first+1 : last]))
+		}
+	}
+	for _, o := range d.opts {
+		low := strings.ToLower(o.label)
+		once := o.desc == "" && (low == "yes" || low == "no") || strings.HasPrefix(low, "no, and tell claude")
+		p.Options = append(p.Options, PermissionOption{
+			DialogOption: DialogOption{Num: o.num, Label: o.label, Desc: strings.Join(o.rest, "\n")},
+			Permanent:    !once,
+			Mode:         strings.HasPrefix(low, "yes, and switch to "),
+		})
+	}
+	return p, true
+}
+
+// asked is the lines of d, capture's dialog, from its top rule to its title; ok=false when some are off screen. The
+// rule starts at the left edge and is as wide as the screen: a line of a file's or command's own ─ is indented, and the
+// tail of one that tmux draws wider than Claude thinks is short, so neither can hide what is above it.
+func asked(capture string, d dialog) ([]string, bool) {
+	width := screenWidth(capture)
+	lines := screenLines(capture)
+	for i, l := range lines {
+		lines[i] = strings.TrimRight(ansi.Strip(l), " ")
+	}
+	if slices.ContainsFunc(lines[d.titleAt:], moreLines.MatchString) {
+		return nil, false
+	}
+	for i := d.titleAt - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], "─") && isTopRule(lines[i]) && ansi.StringWidth(lines[i]) >= width {
+			return lines[i+1 : d.titleAt], true
+		}
+	}
+	return nil, false
+}
+
+// screenWidth is the width of capture's widest line.
+func screenWidth(capture string) int {
+	width := 0
+	for _, l := range screenLines(capture) {
+		width = max(width, ansi.StringWidth(strings.TrimRight(ansi.Strip(l), " ")))
+	}
+	return width
+}
+
+// unbarred is a frame's lines without the │ Claude draws down the left of a command that takes more than one.
+func unbarred(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		rest, ok := strings.CutPrefix(strings.TrimLeft(l, " "), "│")
+		if !ok && l != "" {
+			return lines
+		}
+		out[i] = rest
+	}
+	return out
+}
+
+// block is lines as one text, the blank ones around it and the indent they share dropped.
+func block(lines []string) string {
+	blank := func(l string) bool { return strings.TrimSpace(l) == "" }
+	for len(lines) > 0 && blank(lines[0]) {
+		lines = lines[1:]
+	}
+	for len(lines) > 0 && blank(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
+	shared := -1
+	for _, l := range lines {
+		if n := indent(l); !blank(l) && (shared < 0 || n < shared) {
+			shared = n
+		}
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = l[min(len(l), max(shared, 0)):]
+	}
+	return strings.Join(out, "\n")
+}
+
+// Asks is whether p is the prompt for q's whole command, file and URL, all that q has of them and at least one: with two
+// calls at once the hook's record may be the other one's. A prompt with characters a reader can't see is none to answer
+// from afar.
+func (p Permission) Asks(q agent.QuestionDetail) bool {
+	if q.Command == "" && q.File == "" && q.URL == "" {
+		return false
+	}
+	texts := []string{q.Command, q.File, q.URL, p.Title, p.Head, p.Body, p.Note}
+	for _, o := range p.Options {
+		texts = append(texts, o.Label, o.Desc)
+	}
+	text := strings.Join(texts, "\n")
+	if strings.ContainsFunc(text, unseen) || plainVariant.MatchString(text) || strings.Contains(q.Command+q.File+q.URL, "\u00a0") {
+		return false
+	}
+	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File, q.Cwd))
+}
+
+// plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen; a keycap (1, selector, U+20E3) can.
+var plainVariant = regexp.MustCompile(`[\x00-"$-)+-/:-\x7f]\x{fe0f}|[0-9#*]\x{fe0f}(?:[^\x{20e3}]|$)`)
+
+// unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
+func unseen(r rune) bool {
+	switch r {
+	case '\n', '\t', '\u00a0', '\ufe0f': // the last one is in many emoji
+		return false
+	case '\u2800': // a braille cell without dots
+		return true
+	}
+	return !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// wraps is whether body is text as a screen wraps it: the same words, a gap wherever text has one. Only a line's end may
+// also stand for none, in a word cut at the edge.
+func wraps(body, text string) bool {
+	words := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	rest := words(text)
+	for line := range strings.Lines(body) {
+		var ok bool
+		if rest, ok = strings.CutPrefix(rest, words(line)); !ok {
+			return false
+		}
+		rest = strings.TrimPrefix(rest, " ")
+	}
+	return rest == ""
+}
+
+// fetches is whether p's frame starts with url and has only the fetch's prompt after it: one line, or more with a bar.
+func (p Permission) fetches(url string) bool {
+	lines := strings.Split(p.Body, "\n")
+	if len(lines) == 2 && strings.HasPrefix(lines[1], "prompt: ") {
+		return lines[0] == "url: "+url
+	}
+	return lines[0] == "url: "+url && !slices.ContainsFunc(lines[1:], func(l string) bool { return !strings.HasPrefix(l, "│") })
+}
+
+// names is whether the path under p's kind is file: whole, or from cwd, Claude's folder.
+func (p Permission) names(file, cwd string) bool {
+	_, shown, _ := strings.Cut(p.Head, "\n")
+	shown = strings.ReplaceAll(shown, "\n", "")
+	if shown != "" && cwd != "" && !filepath.IsAbs(shown) {
+		shown = filepath.Join(cwd, shown)
+	}
+	return shown == file
+}
+
+// ErrStillOpen: an answer's key was sent, but its dialog stayed on screen.
+var ErrStillOpen = errors.New("keys sent, but the dialog didn't change: check the worker")
+
+// OptionKey is the key that picks option num of capture's single-choice dialog.
+func OptionKey(capture string, num int) (string, error) {
+	d, ok := parseDialog(capture)
+	if !ok || d.multi || num < 1 || num > len(d.opts) {
+		return "", errors.New("no such option on screen")
+	}
+	keys, err := digit(d.opts[num-1])
+	if err != nil {
+		return "", err
+	}
+	return keys[0].key, nil
+}
+
+// AwaitAnswer waits for capture's dialog to leave pane once its OptionKey was sent; ErrStillOpen when it stays.
+func AwaitAnswer(c *tmux.Client, clk control.Clock, pane, capture string) error {
+	d, _ := parseDialog(capture)
+	return await(c, clk, pane, d, changed)
+}

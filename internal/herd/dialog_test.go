@@ -59,6 +59,11 @@ func TestParseDialogGolden(t *testing.T) {
 				t.Errorf("titleAt %d is %q, want the title's first line", got.titleAt, ansi.Strip(screenLines(screen)[got.titleAt]))
 			}
 			got.top, got.titleAt = 0, 0
+			for i, o := range got.opts {
+				if got.opts[i].rest = nil; strings.Join(o.rest, " ") != o.desc {
+					t.Errorf("option %d: rest %q, desc %q", o.num, o.rest, o.desc)
+				}
+			}
 			if !ok || !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parseDialog = %v %+v\nwant %+v", ok, got, tt.want)
 			}
@@ -113,7 +118,7 @@ func TestParseDialogView(t *testing.T) {
 	if !ok {
 		t.Fatal("ParseDialogView = false")
 	}
-	if !v.HasDontAskAgain || len(v.Options) != 3 || v.Key == "" {
+	if len(v.Options) != 3 || v.Key == "" {
 		t.Fatalf("ParseDialogView = %+v", v)
 	}
 	fileAccess := "File access\n──────────────────────────────────────\n\nRead:\n/Users/storm/PhpstormProjects/ppf/dev/.claude/worktrees/serve-test-mode/.git\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
@@ -121,7 +126,7 @@ func TestParseDialogView(t *testing.T) {
 	if !ok {
 		t.Fatal("ParseDialogView(fileAccess) = false")
 	}
-	if fv.Title != "Allow access to this file?" || len(fv.Options) != 2 || fv.Options[0].Label != "Yes, allow access" || fv.Options[1].Label != "No, deny access" || !strings.Contains(fv.What, ".git") {
+	if fv.Title != "Allow access to this file?" || len(fv.Options) != 2 || fv.Options[0].Label != "Yes, allow access" || fv.Options[1].Label != "No, deny access" || fv.Above != "Read:\n/Users/storm/PhpstormProjects/ppf/dev/.claude/worktrees/serve-test-mode/.git" {
 		t.Fatalf("ParseDialogView(fileAccess) = %+v", fv)
 	}
 }
