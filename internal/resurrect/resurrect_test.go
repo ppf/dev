@@ -650,6 +650,33 @@ func TestRestoreAgents(t *testing.T) {
 	fresh := func(session, id string) []string {
 		return warned(session + ":1.2: conversation " + id + " not resumed (directory changed or transcript gone), fresh agent")
 	}
+	// An agy worker's linked worktree, and one whose git directory is gone
+	t.Setenv("HOME", t.TempDir())
+	repo, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, broken := filepath.Join(repo, "wt"), filepath.Join(repo, "broken")
+	for _, args := range [][]string{{"init", "-q"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"},
+		{"worktree", "add", "-q", wt}, {"worktree", "add", "-q", broken}} {
+		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.RemoveAll(filepath.Join(repo, ".git/worktrees/broken")); err != nil {
+		t.Fatal(err)
+	}
+	_, brokenErr := agent.AgyWorktreeSettings(broken)
+	if brokenErr == nil {
+		t.Fatal("no error for a worktree whose git directory is gone")
+	}
+	agySettings := tmux.ShellJoin("--settings", `{"permissions":{"allow":["read_file(`+repo+`/.git)","read_file(`+wt+`/.git)"]}}`)
+	agyLine := func(path string) string {
+		return strings.TrimSuffix(line("devt", "agy", "a1", transcript, path), "\n") + "\ta1 2\n:started_by\tdevt\tboss-p\n"
+	}
+	agySend := func(cmd string) string {
+		return "send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy " + cmd + " ; send-keys -t %2 Enter"
+	}
 	argv, err := ptywrap.ClosingArgv()
 	if err != nil {
 		t.Fatal(err)
@@ -770,6 +797,39 @@ func TestRestoreAgents(t *testing.T) {
 				"set-option -t =devt: @dev_model gemini-4-neon-medium": "",
 			}),
 			want: []string{procs, slotQuery("devt"), "set-option -p -t %2 @dev_agy_mem_init a1 2", "send-keys -t %2 -l export DEV_AGENT= && DEV_AGENT=agy 'agy' '--resume' 'a1' '--model' 'gemini-4-neon-medium' ; send-keys -t %2 Enter", "has-session -t =devt", "set-option -t =devt: @dev_model gemini-4-neon-medium"},
+		},
+		{
+			name:  "an agy worker in a linked worktree gets its --settings again",
+			state: agyLine(wt),
+			replies: with(map[string]any{
+				slotQuery("devt"):      "zsh" + tmux.Sep + "%2" + tmux.Sep + wt + "\n",
+				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
+				"set-option -p -t %2 @dev_agy_mem_init a1 2":    "",
+				agySend("'agy' '--resume' 'a1' " + agySettings): "",
+			}),
+			want: []string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
+				"set-option -p -t %2 @dev_agy_mem_init a1 2", agySend("'agy' '--resume' 'a1' " + agySettings)},
+		},
+		{
+			name:  "an agy worker whose worktree is gone, its pane back outside a repository, starts fresh without --settings",
+			state: agyLine(wt),
+			replies: with(map[string]any{
+				slotQuery("devt"):      "zsh" + tmux.Sep + "%2" + tmux.Sep + os.Getenv("HOME") + "\n",
+				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
+				agySend("'agy'"): "",
+			}),
+			want: slices.Concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt")},
+				fresh("devt", "a1"), []string{agySend("'agy'")}),
+		},
+		{
+			name:  "an agy worker whose --settings can't be built is warned, not started, as at a start",
+			state: agyLine(broken),
+			replies: with(map[string]any{
+				slotQuery("devt"):      "zsh" + tmux.Sep + "%2" + tmux.Sep + broken + "\n",
+				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
+			}),
+			want: slices.Concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt")},
+				warned("devt:1.2: "+brokenErr.Error()+", not restarted")),
 		},
 		{
 			name:    "resurrect restarting every process",

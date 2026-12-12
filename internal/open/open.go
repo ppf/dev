@@ -307,11 +307,7 @@ func bareCommand(kind, session, dir string, worker bool, rules string, start age
 			args = append(args, "--remote-control")
 		}
 		if worker {
-			dirs, err := worktree.GitDirs(dir)
-			if err != nil {
-				return "", err
-			}
-			wtArgs, err := agent.AgyWorktreeSettings(dir, dirs)
+			wtArgs, err := agent.AgyWorktreeSettings(dir)
 			if err != nil {
 				return "", err
 			}

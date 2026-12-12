@@ -222,6 +222,7 @@ func TestResumeCommand(t *testing.T) {
 	settings := `{"hooks":{"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
 	noRC := tmux.ShellJoin("--settings", settings)
 	both := Start{Model: "sonnet", Effort: "medium"}
+	dir := t.TempDir()
 	tests := []struct {
 		name, kind, id, transcript string
 		worker                     bool
@@ -250,9 +251,9 @@ func TestResumeCommand(t *testing.T) {
 			if tt.worker {
 				exe = "/bin/dev"
 			}
-			got, resumed, ok := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", exe, tt.start)
-			if got != tt.want || resumed != tt.resumed || ok != tt.ok {
-				t.Errorf("ResumeCommand = %q, %v, %v; want %q, %v, %v", got, resumed, ok, tt.want, tt.resumed, tt.ok)
+			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, tt.start)
+			if got != tt.want || resumed != tt.resumed || (err == nil) != tt.ok {
+				t.Errorf("ResumeCommand = %q, %v, %v; want %q, %v, ok %v", got, resumed, err, tt.want, tt.resumed, tt.ok)
 			}
 		})
 	}

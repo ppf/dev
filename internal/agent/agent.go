@@ -24,6 +24,7 @@ import (
 
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
+	"github.com/ppf/dev/internal/worktree"
 )
 
 // Hook states passed to `dev state`.
@@ -939,13 +940,14 @@ func IsWorktreeGitFile(path string) bool {
 }
 
 // AgyWorktreeSettings are agy's session-scoped --settings args granting read-only access to a linked worktree's
-// shared git directory (gitDirs[0], so sandboxed git status/diff/log work) and its 1-line .git pointer file
+// shared git directory (so sandboxed git status/diff/log work) and its 1-line .git pointer file
 // (so read_file on <worktree>/.git does not trigger agy's built-in .git prompt). Because agy's --settings replaces
 // permissions.allow from ~/.gemini/antigravity-cli/settings.json rather than merging it, existing permissions from
-// settings.json are preserved in the emitted payload. Returns nil outside a linked worktree (len(gitDirs) < 2).
-func AgyWorktreeSettings(dir string, gitDirs []string) ([]string, error) {
-	if len(gitDirs) < 2 {
-		return nil, nil
+// settings.json are preserved in the emitted payload. Returns nil outside a linked worktree.
+func AgyWorktreeSettings(dir string) ([]string, error) {
+	gitDirs, err := worktree.GitDirs(dir)
+	if err != nil {
+		return nil, err
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -1086,20 +1088,28 @@ func (s Start) CheckExisting(c *tmux.Client, session string) error {
 
 // ResumeCommand is the shell command that restarts an agent of kind in session, without Remote Control
 // for a Claude worker (workerExe set, see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
-// for agy, --model and --effort even when resumed): resumed, its conversation id when the id is safe to type
-// and the conversation's transcript still exists, else a fresh agent. ok=false for an unknown kind.
-func ResumeCommand(kind, id, transcript, session, workerExe string, start Start) (cmd string, resumed, ok bool) {
+// for agy, --model and --effort even when resumed, and a worker's AgyWorktreeSettings for dir): resumed, its
+// conversation id when the id is safe to type and the conversation's transcript still exists, else a fresh agent.
+func ResumeCommand(kind, id, transcript, session, dir, workerExe string, start Start) (cmd string, resumed bool, err error) {
 	switch kind {
 	case Claude:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
-		return tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...), resumed, true
+		return tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...), resumed, nil
 	case Agy:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
-		return tmux.ShellJoin(append([]string{Agy}, append(args, start.Args(false)...)...)...), resumed, true
+		args = append(args, start.Args(false)...)
+		if workerExe != "" {
+			settings, err := AgyWorktreeSettings(dir)
+			if err != nil {
+				return "", false, err
+			}
+			args = append(args, settings...)
+		}
+		return tmux.ShellJoin(append([]string{Agy}, args...)...), resumed, nil
 	default:
-		return "", false, false
+		return "", false, fmt.Errorf("unknown agent %s", kind)
 	}
 }
 

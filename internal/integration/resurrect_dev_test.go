@@ -170,3 +170,50 @@ func TestResurrectDev(t *testing.T) {
 	check(t, "manual restore leaves live panes alone", strings.Join(gone, "\n"), "")
 	check(t, "no manual restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")
 }
+
+// An agy worker in a worktree comes back resuming its conversation with the --settings it started with.
+func TestResurrectAgyWorker(t *testing.T) {
+	home := tmuxHome(t)
+	restore := filepath.Join(home, "plugins/tmux-resurrect/scripts/restore.sh")
+	save := filepath.Join(home, "plugins/tmux-resurrect/scripts/save.sh")
+	requireFiles(t, restore, save, filepath.Join(home, "plugins/tmux-resurrect/scripts/helpers.sh"))
+	d := newDevServer(t, resurrectConf(tempDir(t))+"set -g @dev_notify off\n")
+	agyStub(t, filepath.SplitList(d.path)[0])
+	repo := newRepo(t, "", "")
+	// Committed, so the worktree has them: dev records no state for an agy without its hooks
+	writeFile(t, filepath.Join(repo, ".agents/hooks.json"), `{"dev": {"PreInvocation": [{"type": "command", "command": "dev state --agy working"}], "Stop": [{"type": "command", "command": "dev state --agy idle"}]}}`)
+	git(t, repo, "add", ".agents")
+	git(t, repo, "commit", "-qm", "agy hooks")
+	git(t, repo, "push", "-q", "origin", "main")
+	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "repo", repo, "agy"))...), "TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"))
+	starts := func() []string {
+		log, _ := os.ReadFile(d.stubLog)
+		var lines []string
+		for l := range strings.Lines(string(log)) {
+			if strings.HasPrefix(l, "agy ") {
+				lines = append(lines, strings.TrimSpace(l))
+			}
+		}
+		return lines
+	}
+	d.T("set-option", "-t", "=boot:", "@dev_herd", "1") // a worker's mark is saved by its boss's name
+	const args = "--model gemini-3.8-flash-low --effort high --settings "
+	if _, errOut, status := devAgent(env, "", "start", "repo", "w1", "--agent", "agy", "--model", "gemini-3.8-flash-low", "--effort", "high", "--timeout", "30s"); status != "0" {
+		t.Fatalf("start agy: exit %s: %s", status, errOut)
+	}
+	started := starts()
+	if len(started) != 1 || !strings.HasPrefix(started[0], "agy "+args) {
+		t.Fatalf("agy started as %q, want it with %s", started, args)
+	}
+	// Its conversation is recorded by its first turn's hooks
+	if out, errOut, status := devAgent(env, "", "prompt", "repo-w1", "--wait", "say ok", "--timeout", "30s"); status != "0" {
+		t.Fatalf("prompt: exit %s: %s%s", status, out, errOut)
+	}
+	d.T("run-shell", save+" quiet")
+
+	d.kill()
+	d.T("start-server", ";", "set-option", "-g", "@dev_restored", "1", ";", "run-shell", restore)
+	waitFor(t, "agy restarted", func() bool { return len(starts()) == 2 })
+	check(t, "resumed with the same arguments", starts()[1], strings.Replace(started[0], "agy ", "agy --resume c1 ", 1))
+	check(t, "no restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")
+}
