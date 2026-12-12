@@ -595,8 +595,18 @@ func (s *Store) ProposeKind(p KindProposal) (KindProposal, error) {
 func (s *Store) CheckNewKindFile(name, sha256 string) error {
 	path := filepath.Join(s.KindsDir(), name+".md")
 	raw, err := readRegularFileAt(unix.AT_FDCWD, path)
-	if errors.Is(err, unix.ENOENT) || (err == nil && SHA256Hex(raw) == sha256) {
+	if errors.Is(err, unix.ENOENT) {
 		return nil
+	}
+	if err == nil && SHA256Hex(raw) == sha256 {
+		// A rename keeps the other case, and scanKinds would not find the approved kind under it.
+		files, err := os.ReadDir(s.KindsDir())
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(files, func(f fs.DirEntry) bool { return f.Name() == name+".md" }) {
+			return nil
+		}
 	}
 	return fmt.Errorf("%w: %s has no approval of its own: move it away and try again (to use its text, pass the moved file as --kind-file to dev rules propose-kind)", ErrKindFileExists, path)
 }

@@ -31,6 +31,8 @@ func TestNewKindNeverOverwritesUnapprovedFile(t *testing.T) {
 		{"unparsable file", "ci_retry.md", "moje notatki\n"},
 		{"name in another case", "CI_Retry.md", "moje notatki\n"},
 		{"extension in another case", "ci_retry.MD", "moje notatki\n"},
+		{"the proposed text, name in another case", "CI_Retry.md", proposed},
+		{"the proposed text, extension in another case", "ci_retry.MD", proposed},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			wantRefusal := func(step string, err error, path string) {
