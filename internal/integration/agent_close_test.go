@@ -76,14 +76,17 @@ func TestAgentClose(t *testing.T) {
 	// Its agent pane runs claude, but no hook registered it: dev agent finds no agent
 	worker("nostate", true, "", "")
 	// Their agents exited before any hook ran (agy's "No, exit"), their panes back at the shell
-	exited := func(name string) string {
+	exitedIn := func(session, dir string) {
 		t.Helper()
-		session := "exited-" + name
-		wt := filepath.Join(root, ".claude", "worktrees", name)
-		git(t, root, "worktree", "add", "-q", "-b", name, wt, "origin/main")
-		d.T("new-session", "-d", "-s", session, "-c", wt, "/bin/bash --norc")
+		d.T("new-session", "-d", "-s", session, "-c", dir, "/bin/bash --norc")
 		d.T("set-option", "-t", "="+session+":", "default-shell", "/bin/bash", ";", "set-option", "-t", "="+session+":", "@project", "exited",
 			";", "set-option", "-t", "="+session+":", "@dev_started_by", coordID)
+	}
+	exited := func(name string) string {
+		t.Helper()
+		wt := filepath.Join(root, ".claude", "worktrees", name)
+		git(t, root, "worktree", "add", "-q", "-b", name, wt, "origin/main")
+		exitedIn("exited-"+name, wt)
 		return wt
 	}
 	writeFile(t, filepath.Join(exited("changed"), ".gitignore"), "changed")
@@ -95,8 +98,10 @@ func TestAgentClose(t *testing.T) {
 	d.T("set-option", "-u", "-t", "=exited-user:", "@dev_started_by")
 	exitedDone := exited("over")
 	// Its user went with the shell into another worktree, clean and delivered
-	exited("drift")
-	d.T("send-keys", "-t", "=exited-drift:", "cd "+drifted, "Enter")
+	d.T("send-keys", "-t", "=exited-over:", "cd "+drifted, "Enter")
+	waitFor(t, "exited-over's shell moved", func() bool { return d.T("display", "-t", "=exited-over:", "-p", "#{pane_current_path}") == drifted })
+	// Restored there
+	exitedIn("exited-moved", drifted)
 	// Its agent suspended (Ctrl-Z), not exited
 	exited("stopped")
 	d.T("send-keys", "-t", "=exited-stopped:", "sh -c 'kill -STOP $$'", "Enter")
@@ -122,7 +127,7 @@ func TestAgentClose(t *testing.T) {
 		"exited-changed":  "has uncommitted changes to tracked files",
 		"exited-unmerged": "has commits that aren't in origin/main",
 		"exited-user":     `session "exited-user" has no agent pane`,
-		"exited-drift":    "its shell is in " + drifted + ", not the session's own worktree",
+		"exited-moved":    "its pane was started in " + drifted + ", not the session's own worktree",
 		"exited-stopped":  "it may be suspended (Ctrl-Z)",
 	} {
 		out, err := devCmd(coord, "", "agent", "close", name)
@@ -132,7 +137,7 @@ func TestAgentClose(t *testing.T) {
 		if _, err := d.Try("has-session", "-t", "="+name+":"); err != nil {
 			t.Errorf("❌ refused close of %s killed it", name)
 		}
-		if wt := filepath.Join(root, ".claude", "worktrees", strings.TrimPrefix(name, "exited-")); name != "coord" && name != "main" && !strings.Contains(git(t, root, "worktree", "list"), wt) {
+		if wt := filepath.Join(root, ".claude", "worktrees", strings.TrimPrefix(name, "exited-")); name != "coord" && name != "main" && name != "exited-moved" && !strings.Contains(git(t, root, "worktree", "list"), wt) {
 			t.Errorf("❌ refused close of %s removed its worktree", name)
 		}
 	}
@@ -143,6 +148,7 @@ func TestAgentClose(t *testing.T) {
 	if _, err := d.Try("has-session", "-t", "=exited-over:"); err == nil {
 		t.Error("❌ session exited-over still there")
 	}
+	check(t, "the worktree its shell was in kept", boolStr(strings.Contains(git(t, root, "worktree", "list"), drifted)), "1")
 
 	// Its dialog answered No: no hook, but Claude's input box is back in place of the dialog
 	rule := strings.Repeat("─", 40)

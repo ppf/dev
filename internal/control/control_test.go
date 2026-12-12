@@ -196,12 +196,12 @@ func TestResolveExited(t *testing.T) {
 					if args[3] != "%1" {
 						t.Errorf("read pane %s, want its agent pane %%1", args[3])
 					}
-					return tmux.FormatRow(tt.command, "/bin/zsh", strconv.FormatInt(time.Now().Add(-tt.age).Unix(), 10), "/dev/ttys1"), nil
+					return tmux.FormatRow(tt.command, "/bin/zsh", strconv.FormatInt(time.Now().Add(-tt.age).Unix(), 10), "/dev/ttys1", "/nonexistent/started"), nil
 				}
 				return "", nil
 			})
 			a, err := ResolveExited(c, "w")
-			if errString(err) != tt.err || err == nil && (a.Pane != "%1" || a.Exited != (tt.command == "zsh")) {
+			if errString(err) != tt.err || err == nil && (a.Pane != "%1" || a.Exited != (tt.command == "zsh") || a.Exited && a.Path != "/nonexistent/started") {
 				t.Fatalf("ResolveExited = %+v, %v; want error %q", a, err, tt.err)
 			}
 			if _, err := Resolve(c, "w"); a.Exited && !NoAgent(err) {

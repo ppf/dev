@@ -363,7 +363,8 @@ var stoppedOn = func(tty string) (bool, error) {
 
 // ResolveExited is Resolve that also finds, by session name, a worker some coordinator started whose agent is taken as
 // exited (Exited): its agent pane runs tmux's default shell, with nothing suspended in it. Any other session without an
-// agent may be the user's own, or its agent not registered. Its Path is that shell's, wherever the user went with it.
+// agent may be the user's own, or its agent not registered. Its Path is
+// where its pane was started: the user may have gone anywhere with the shell.
 func ResolveExited(c *tmux.Client, target string) (Agent, error) {
 	a, without, noAgent := resolve(c, target)
 	if !NoAgent(noAgent) {
@@ -379,6 +380,7 @@ func ResolveExited(c *tmux.Client, target string) (Agent, error) {
 		Shell   string `tmux:"default-shell"`
 		Created int    `tmux:"session_created"`
 		TTY     string `tmux:"pane_tty"`
+		Start   string `tmux:"pane_start_path"`
 	}](c, a.Pane)
 	if err != nil {
 		return Agent{}, err
@@ -389,7 +391,8 @@ func ResolveExited(c *tmux.Client, target string) (Agent, error) {
 	if stopped, err := stoppedOn(p.TTY); err != nil || stopped {
 		return Agent{}, cmp.Or(err, fmt.Errorf("%w: it may be suspended (Ctrl-Z), fg in its pane brings it back", noAgent))
 	}
-	a.Exited, a.Branch = true, sidebar.Branch(a.Path)
+	a.Exited, a.Path = true, p.Start
+	a.Branch = sidebar.Branch(a.Path)
 	return a, nil
 }
 
