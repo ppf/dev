@@ -165,6 +165,15 @@ func ValidateModels(models map[string][]string, table []Row) (warnings []string,
 	return warnings, nil
 }
 
+// knownExtraModels are real models an agent offers outside Table and ReviewOptions, so [selector.models]
+// can allow them without ValidateModels warning "unknown model" and without adding them to any kind's row.
+var knownExtraModels = []Option{
+	{Agent: "agy", Model: "claude-sonnet-5-5-low"},
+	{Agent: "agy", Model: "claude-sonnet-5-5-medium"},
+	{Agent: "agy", Model: "claude-sonnet-5-5-high"},
+	{Agent: "codex", Model: "gpt-6.3-astra"},
+}
+
 func isKnownModel(table []Row, agentName, entry string) bool {
 	for _, row := range table {
 		for _, o := range row.Options {
@@ -174,6 +183,11 @@ func isKnownModel(table []Row, agentName, entry string) bool {
 		}
 	}
 	for _, o := range ReviewOptions {
+		if o.Agent == agentName && modelMatches(entry, o.Model) {
+			return true
+		}
+	}
+	for _, o := range knownExtraModels {
 		if o.Agent == agentName && modelMatches(entry, o.Model) {
 			return true
 		}
@@ -789,11 +803,16 @@ func poolAllowedByModels(models map[string][]string, agentName, pool string) boo
 	})
 }
 
-// modelAgent is the agent whose table options name model, "" for none.
+// modelAgent is the agent whose table or known models name model, "" for none.
 func modelAgent(table []Row, model string) string {
 	for _, row := range table {
 		if i := slices.IndexFunc(row.Options, func(o Option) bool { return o.Model == model }); i >= 0 {
 			return row.Options[i].Agent
+		}
+	}
+	for _, o := range knownExtraModels {
+		if o.Model == model {
+			return o.Agent
 		}
 	}
 	return ""
