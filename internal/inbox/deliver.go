@@ -395,9 +395,18 @@ func ResumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 // it runs the same conversation (else resume drops it once due) and a boss with its inbox on is there to resume it;
 // after a model outage a boss's own previews do.
 func resumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
+	ahead, needsBoss, err := scheduledResume(c, pane, now)
+	if err != nil || !needsBoss {
+		return ahead, err
+	}
+	_, _, ok, err := BossOf(c, pane)
+	return ok, err
+}
+
+func scheduledResume(c *tmux.Client, pane string, now time.Time) (aheadSoon, needsBoss bool, err error) {
 	r, err := tmux.Display[resumeView](c, pane)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	ahead := func(at, prompts, session string) bool {
 		return unix(at)+int64(resumeGrace/time.Second) > now.Unix() && r.Prompts == prompts && r.Session == session
@@ -405,11 +414,10 @@ func resumeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	// One being sent counts until its hook counts the prompt: a batch pasted meanwhile would join it in the input box
 	outage := ahead(r.OutageAt, r.OutagePrompts, r.OutageSession) || ahead(r.OutageSent, r.OutagePrompts, r.OutageSession)
 	if outage && r.Herd != "" {
-		return true, nil
+		return true, false, nil
 	}
 	if !outage && !ahead(r.At, r.ResumePrompts, r.ResumeSession) {
-		return false, nil
+		return false, false, nil
 	}
-	_, _, ok, err := BossOf(c, pane)
-	return ok, err
+	return true, true, nil
 }

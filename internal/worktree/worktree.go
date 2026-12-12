@@ -158,6 +158,8 @@ func Remove(c *tmux.Client, mainRoot, wtPath string) error {
 	return err
 }
 
+var ErrServerInside = errors.New("the tmux server works in")
+
 // ServerOutside refuses wt when the tmux server's working directory is in it.
 func ServerOutside(c *tmux.Client, wt string) error {
 	dir, err := c.ServerDir()
@@ -177,7 +179,7 @@ func ServerOutside(c *tmux.Client, wt string) error {
 		return err
 	}
 	if dir == resolved || strings.HasPrefix(dir, resolved+string(filepath.Separator)) {
-		return fmt.Errorf("the tmux server works in %s (started there, or stayed after a pane failed to start): removing it breaks every new pane; restart tmux, then git worktree remove it", dir)
+		return fmt.Errorf("%w %s (started there, or stayed after a pane failed to start): removing it breaks every new pane; restart tmux, then git worktree remove it", ErrServerInside, dir)
 	}
 	return nil
 }
@@ -185,7 +187,7 @@ func ServerOutside(c *tmux.Client, wt string) error {
 // Dirty reports whether wt has changes to tracked files, staged or not.
 func Dirty(wt string) (bool, error) {
 	// Submodule edits count even where .gitmodules says to ignore them
-	out, err := gitOutput(wt, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none")
+	out, err := gitOutput(wt, "--no-optional-locks", "status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none")
 	return out != "", err
 }
 

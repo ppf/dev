@@ -214,15 +214,17 @@ func AgyHook(input []byte) (AgyEvent, error) {
 // as running while idle.
 var resumers = []string{"subagent", "workflow", "shell", "MCP task", "cloud session"}
 
+type backgroundTask struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
 // Backgrounded reports a Claude Stop with background tasks (subagents, shells) still running or pending:
 // Claude resumes when they finish, so it isn't a finished turn.
 func Backgrounded(input []byte) bool {
 	var e struct {
-		Event string `json:"hook_event_name"`
-		Tasks []struct {
-			Type   string `json:"type"`
-			Status string `json:"status"`
-		} `json:"background_tasks"`
+		Event string           `json:"hook_event_name"`
+		Tasks []backgroundTask `json:"background_tasks"`
 	}
 	if json.Unmarshal(input, &e) != nil || e.Event != "Stop" {
 		return false
@@ -257,6 +259,7 @@ func Deciding(state, waitingFor string) bool {
 
 // Hook is the part of a hook's input Record needs besides the Session.
 type Hook struct {
+	Background       string `json:"-"`
 	Event            string `json:"hook_event_name"`
 	NotificationType string `json:"notification_type"`
 	Prompt           string `json:"prompt"`
@@ -296,6 +299,40 @@ func ParseHook(input []byte) Hook {
 	var h Hook
 	_ = json.Unmarshal(input, &h)
 	return h
+}
+
+// BackgroundCount includes scheduled wakeups, monitors and teammates even though they don't
+// resume Claude. Missing evidence is different from an empty task list.
+func BackgroundCount(input []byte) string {
+	var h struct {
+		Tasks     []backgroundTask `json:"background_tasks"`
+		FullyIdle *bool            `json:"fullyIdle"`
+		// Wakeups Claude scheduled for itself (/loop, cron)
+		Crons []json.RawMessage `json:"session_crons"`
+	}
+	if json.Unmarshal(input, &h) != nil {
+		return ""
+	}
+	if h.FullyIdle != nil {
+		if !*h.FullyIdle {
+			return "1"
+		}
+		return "0"
+	}
+	if h.Tasks == nil {
+		return ""
+	}
+	count := len(h.Crons)
+	for _, task := range h.Tasks {
+		switch task.Status {
+		case "running", "pending":
+			count++
+		case "completed", "failed", "killed", "stopped", "cancelled":
+		default:
+			return ""
+		}
+	}
+	return strconv.Itoa(count)
 }
 
 // Session is the conversation a hook event belongs to.
@@ -389,6 +426,12 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 			// without one, keeps the last)
 			cmds = append(cmds, unset(OptMode))
 		}
+	}
+	switch h.Event {
+	case "Stop":
+		cmds = append(cmds, set("@agent_background", h.Background))
+	case "SessionStart", "UserPromptSubmit", "StopFailure", "SessionEnd":
+		cmds = append(cmds, unset("@agent_background"))
 	}
 	if s.ID == "" {
 		cmds = append(cmds, unset("@agent_session"), unset("@agent_transcript"))

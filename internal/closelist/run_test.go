@@ -1,0 +1,177 @@
+package closelist
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/inbox"
+)
+
+func TestTwoServersOneObservationAndNoClose(t *testing.T) {
+	dir := isolate(t)
+	wt := checkout(t)
+	boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
+	boss["@dev_herd"], w["pane_current_path"] = "1", wt
+	c := server(t, boss, w)
+	link(t, c, "%1", "w", true, "")
+	path := filepath.Join(dir, "close-list.json")
+	before := git(t, wt, "worktree", "list", "--porcelain")
+	preview := func(at time.Time, want string) {
+		t.Helper()
+		rows, err := List(c, at)
+		if err != nil || len(rows) != 2 || rows[1].Verdict != want {
+			t.Fatalf("rows %+v, %v, want %s", rows, err, want)
+		}
+	}
+	preview(now, later)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("preview advanced history")
+	}
+	tick := func(at time.Time) {
+		t.Helper()
+		if err := Tick(c, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- Tick(c, now) }()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	tick(now.Add(Interval - time.Second))
+	first, err := read(path)
+	if err != nil || !first.At.Equal(now) || first.Sessions["w"].Confirmed {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	tick(now.Add(Interval))
+	preview(now.Add(Interval+time.Minute), would)
+	tick(now.Add(2 * Interval))
+	data, err := os.ReadFile(path + "l")
+	if err != nil || strings.Count(string(data), "\n") != 3 {
+		t.Fatalf("want two initial rows and one change: %s %v", data, err)
+	}
+	tick(now.Add(12 * time.Hour))
+	preview(now.Add(12*time.Hour), later)
+	if after := git(t, wt, "worktree", "list", "--porcelain"); before != after {
+		t.Fatalf("worktrees changed: %s", after)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "inbox")); !os.IsNotExist(err) {
+		t.Fatal("unexpected inbox write")
+	}
+}
+
+func TestRefusalNotes(t *testing.T) {
+	dir := isolate(t)
+	m, b := sessionFields("manager", "1", ""), sessionFields("boss-test", "2", "manager")
+	m["@dev_herd"], b["@dev_herd"], b["@agent_background"] = "1", "1", "1"
+	// background, the same, typed text, has workers (a normal wait), background again: each reason once
+	child := sessionFields("child", "3", "")
+	c := server(t, m, b, child)
+	for i := range 5 {
+		b["@agent_background"], b["capture"], child["@dev_started_by"] = "1", blank, ""
+		switch i {
+		case 2:
+			b["@agent_background"], b["capture"] = "0", rule+"❯ draft\n"+rule
+		case 3:
+			child["@dev_started_by"] = "boss-test"
+		}
+		if err := Tick(c, now.Add(time.Duration(i)*Interval)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// In the running manager's own inbox, where its watch delivers it while it rests
+	box, err := inbox.Open(socket, "$1-1799980000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "inbox", box.Base()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Notes []inbox.Note }
+	if err := json.Unmarshal(data, &got); err != nil || len(got.Notes) != 2 || got.Notes[0].Quiet || !strings.Contains(got.Notes[0].Text, "background") || !strings.Contains(got.Notes[1].Text, "typed") {
+		t.Fatalf("want one per reason, got %s, %v", data, err)
+	}
+}
+
+func TestSwitch(t *testing.T) {
+	dir := isolate(t)
+	for _, tt := range []struct {
+		config  string
+		want    bool
+		problem string
+	}{
+		{"", true, ""},
+		{`auto_close = "list"`, true, ""},
+		{`auto_close = "off"`, false, ""},
+		{`auto_close = "on"`, false, "not built yet"},
+		{`auto_close = "bad"`, false, "off or list"},
+		{"[section]\nauto_close = \"off\"", false, "top"},
+	} {
+		write(t, filepath.Join(dir, "config.toml"), tt.config)
+		on, err := enabled()
+		if on != tt.want || (err != nil) != (tt.problem != "") || err != nil && !strings.Contains(err.Error(), tt.problem) {
+			t.Errorf("%q: enabled %v err %v", tt.config, on, err)
+		}
+		if !on && err == nil {
+			if err := Tick(nil, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func TestNoteKeepsManagerClosed(t *testing.T) {
+	isolate(t)
+	w := sessionFields("w", "2", "boss-gone")
+	w["pane_current_path"] = checkout(t)
+	c := server(t, w)
+	if err := Tick(c, now); err != nil {
+		t.Fatal(err)
+	}
+	// Past the wait after which a note starts a closed manager
+	sum, err := inbox.ManagerPending(socket, now.Add(time.Hour))
+	if err != nil || sum.Total != 0 {
+		t.Fatalf("would wake the manager: %+v %v", sum, err)
+	}
+	path, err := inbox.PendingPath(socket, "manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "no live supervising boss") {
+		t.Fatalf("no note kept for the manager: %s %v", data, err)
+	}
+}
+
+func TestSameRest(t *testing.T) {
+	r := observation{Result: Result{Session: "w", IdleSince: now.Add(-time.Hour)}, Identity: "a", Prompts: "3"}
+	for _, tt := range []struct {
+		name   string
+		change func(*observation)
+		gap    time.Duration
+		want   bool
+	}{
+		{"same", func(*observation) {}, Interval, true},
+		{"too soon", func(*observation) {}, Interval - time.Second, false},
+		{"missed round", func(*observation) {}, 2 * Interval, false},
+		{"another session", func(o *observation) { o.Identity = "b" }, Interval, false},
+		{"another rest", func(o *observation) { o.IdleSince = o.IdleSince.Add(-time.Minute) }, Interval, false},
+		{"another prompt", func(o *observation) { o.Prompts = "2" }, Interval, false},
+		{"failed check", func(o *observation) { o.Verdict = failed }, Interval, false},
+	} {
+		last := r
+		tt.change(&last)
+		h := history{At: now.Add(-tt.gap), Sessions: map[string]observation{"w": last}}
+		if got := h.sameRest(r, now); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
+	}
+}
