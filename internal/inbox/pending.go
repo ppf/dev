@@ -307,8 +307,7 @@ func (snap todoSnapshot) matchesAnswerNote(n Note) bool {
 	return false
 }
 
-// pendingObsolete reports a note pending for boss that no longer holds: an answer taken back (pendingAnswerWithdrawn)
-// or an ask no longer open (pendingAskGone).
+// pendingObsolete reports a note pending for boss that no longer holds: an answer taken back or an ask no longer open.
 func pendingObsolete(stateDir, socket, boss string, n Note, now time.Time) bool {
 	return pendingAnswerWithdrawn(stateDir, socket, boss, n, now) || pendingAskGone(stateDir, socket, n)
 }
@@ -316,10 +315,10 @@ func pendingObsolete(stateDir, socket, boss string, n Note, now time.Time) bool 
 // pendingAskGone reports an ask whose worker's list no longer has it open, or has another question under its number.
 // A list that is missing, unreadable or moved says nothing: the ask stays.
 func pendingAskGone(stateDir, socket string, n Note) bool {
-	var id int
 	if socket == "" || n.Worker == "" || !n.ofAsk() {
 		return false
 	}
+	var id int
 	if _, err := fmt.Sscanf(n.Text, "#%d ", &id); err != nil {
 		return false
 	}

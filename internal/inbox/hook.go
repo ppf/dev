@@ -1068,7 +1068,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 		if todo.BotOn(w.Session, socket) {
 			return false, nil, nil
 		}
-		now, gist, raw := clk.Now(), todo.Gist(text, options), text
+		now, gist := clk.Now(), todo.Gist(text, options)
 		state, noState := itemState(c, pane, id, text, now)
 		askText := text + askOptions + strings.Join(options, " / ") + ")"
 		if state != "" {
@@ -1090,7 +1090,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 			DeliveryID: deliveryID,
 		}
 		if noState == nil {
-			n.AskText = raw
+			n.AskText = text
 		}
 		f, _, derr := DeliverOnce(socket, Manager, "", deliveryID, func() (Fate, error) {
 			aerr := AddPendingNote(socket, Manager, n)
