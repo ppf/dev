@@ -1220,3 +1220,25 @@ func TestOpenCodeQuestion(t *testing.T) {
 		t.Error("ClaudeCommand(opencode) = true")
 	}
 }
+
+// CodexMemory's server saves without a prompt and gets the directories dev uses.
+func TestCodexMemory(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := func(env string) []string {
+		return []string{"-c", `mcp_servers.dev_memory={command="` + exe + `",args=["memory", "mcp", "x", "x-fix"],default_tools_approval_mode="approve"` + env + "}"}
+	}
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	if got, err := CodexMemory("x", "x-fix"); err != nil || !slices.Equal(got, server("")) {
+		t.Errorf("CodexMemory = %q, %v; want %q", got, err, server(""))
+	}
+	t.Setenv("XDG_CONFIG_HOME", "/c")
+	t.Setenv("XDG_STATE_HOME", "/s")
+	want := server(`,env={XDG_CONFIG_HOME="/c",XDG_STATE_HOME="/s"}`)
+	if got, err := CodexMemory("x", "x-fix"); err != nil || !slices.Equal(got, want) {
+		t.Errorf("CodexMemory = %q, %v; want %q", got, err, want)
+	}
+}

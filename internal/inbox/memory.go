@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -83,6 +84,20 @@ func projectShare(scope string) (projectDir string, shareMemory bool, err error)
 	return dir, p.ShareMemory, err
 }
 
+// memorySave tells agentKind how to save to scope, its own; "" for dev memory set as it is.
+func memorySave(agentKind, scope string) string {
+	switch {
+	// One the user starts has no save tool
+	case agentKind == agent.Codex && os.Getenv(agent.MarkerEnv) == agent.Codex:
+		return "save with the save tool of the " + agent.CodexMemoryServer + " MCP server"
+	case agentKind == agent.Agy && scope == Manager:
+		return "closed to you for writing"
+	case agentKind == agent.Agy:
+		return fmt.Sprintf("save with `dev memory set %s <topic> --desc <line> --body <text>`, run with BypassSandbox:true at once, to this project only", scope)
+	}
+	return ""
+}
+
 func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 	if agentKind == "" {
 		// Fail closed: unknown agent kind must never bypass share_memory checks.
@@ -126,6 +141,7 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 	text, err := memory.RenderContext(memRoot, scope, memory.ContextOptions{
 		IncludeGlobal: true,
 		LinkedClaude:  linkedClaude,
+		Save:          memorySave(agentKind, scope),
 	})
 	if err != nil {
 		return ""

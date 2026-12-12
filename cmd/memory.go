@@ -36,6 +36,7 @@ func newMemoryCmd() *cobra.Command {
 		newMemoryContextCmd(),
 		newMemoryMigrateCmd(),
 		newMemoryDoctorCmd(),
+		newMemoryMCPCmd(),
 	)
 	return cmd
 }
@@ -209,15 +210,11 @@ func newMemorySetCmd() *cobra.Command {
 			if source == "" {
 				source = cmp.Or(os.Getenv(agent.MarkerEnv), "user")
 			}
-			memRoot, err := config.MemoryDir()
-			if err != nil {
-				return err
-			}
 			id, err := memory.TopicID(topicArg)
 			if err != nil {
 				return err
 			}
-			path, warnLines, err := memory.SetTopicWithOptions(memRoot, scope, memory.Topic{
+			path, warnLines, err := writer.Save(scope, memory.Topic{
 				ID:          id,
 				Name:        name,
 				Description: desc,
@@ -231,11 +228,6 @@ func newMemorySetCmd() *cobra.Command {
 				TypeSet: cmd.Flags().Changed("type"),
 				BodySet: bodySet,
 			}, time.Now())
-			if path != "" {
-				if rerr := writer.Record(scope, id, time.Now()); rerr != nil {
-					err = errors.Join(err, fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, id, rerr))
-				}
-			}
 			if err != nil {
 				return err
 			}
@@ -255,6 +247,27 @@ func newMemorySetCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&global, "global", false, "write into _global")
 	cmd.Flags().BoolVar(&replace, "replace", false, "overwrite the entire topic instead of merging unspecified fields")
 	return cmd
+}
+
+// newMemoryMCPCmd is the server dev gives each Codex it starts (agent.CodexMemory).
+func newMemoryMCPCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "mcp <project> <session>",
+		Short:  "MCP server on stdin and stdout with which a Codex session saves to shared memory",
+		Args:   cobra.ExactArgs(2),
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// Not a way around what dev memory set refuses agy and OpenCode
+			by, err := inbox.CurrentMemoryWriter(tmux.New(), os.Getenv("TMUX_PANE"))
+			if err != nil {
+				return err
+			}
+			if by.Kind != "" && by.Kind != agent.Codex {
+				return fmt.Errorf("dev memory mcp is for Codex, not %s: save with dev memory set", by.Kind)
+			}
+			return inbox.ServeMemory(inbox.MemoryWriter{Kind: agent.Codex, Project: args[0], Session: args[1]}, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
 }
 
 func newMemoryRmCmd() *cobra.Command {
