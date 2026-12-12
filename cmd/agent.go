@@ -287,7 +287,7 @@ mandatory cards after 3 false starts in the last 20 no-card handoffs or 2 consec
 --require-cards); permission prompts and dialogs stay untouched. The manager judges semantic exclusions (cost, access/secrets, sending
 to people, hard-to-reverse steps, large/multi-message scope like #194, and non-orders like conditions/prohibitions/quotes/withdrawals)
 and keeps those on hand-on cards. Every no-card handoff gets an ID (#H<n>) that the user can stop in one move with /stop, /stop <id>,
-dev agent stop [id], or the /manager UI "Zatrzymaj" button. Close an open card with dev todo done only after
+dev agent stop [id], or the /manager UI "Zatrzymaj" button. Close an open card with dev todo done <n> --result only after
 the send reaches the boss. A refused send leaves it open.
 With --screenshot, dev uses the user's latest picture-only message once for a draft (refusing web pictures per #652 and accepted
 suggestions), writing the order and saving the pictures

@@ -104,6 +104,11 @@ func TestTodoAnswerViaManager(t *testing.T) {
 		t.Errorf("❌ --via boss-b: %v %q", err, stderr)
 	}
 
+	// Its bare tick would lose the answer: refused, naming the relay
+	if _, stderr, err := dev(claude(pane["manager"]), "", "todo", "--boss", "boss-a", "done", "1"); err == nil ||
+		!strings.Contains(stderr, `nothing ticked: #1 "Merge #148?" is an open question`) || !strings.Contains(stderr, "dev todo answer boss-a 1 '<option|text>' --via manager") {
+		t.Errorf("❌ the manager's bare tick of an ask: %v %q", err, stderr)
+	}
 	ask("boss-a #1: Merge #148?", `,"answers":{"boss-a #1: Merge #148?":"Merge"}`)
 	// The user's typed lines after their pick, widening it, don't stop the pick
 	prompt("yes merge it, and tell the API team")

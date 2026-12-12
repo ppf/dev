@@ -303,7 +303,7 @@ dev todo ask "Hand on to boss-dev?" --hand-on boss-dev --brief-file brief.md --o
 dev todo answer boss-dev 5 1                          # answer it: option 1, its label or your own words
 dev todo add "Send the reminder" --details -          # its longer text from stdin (up to 4000 characters, add or ask; --replaces keeps it); add refuses an item the user does without details (none given, none kept by --replaces) unless --no-details (stored on the item while the user does it without details: never marked or counted missing); one a person owes, or an ask, without details warns on stderr (not --on <worker>, not --quiet), and the boss's start list marks it "(no details)"
 dev todo done 2 3                                     # tick by number
-dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick one, saying what was done (one line, up to 300 characters)
+dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick one, saying what was done (one line, up to 300 characters); an agent's tick of an ask needs it: the user's answer, or why it is moot
 dev todo clear                                        # empty: no block
 dev todo [--json] [--boss <session|local_id>]         # print it
 dev todo --all [--json]                               # every dev boss's list on this tmux server

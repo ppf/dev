@@ -442,7 +442,7 @@ var ErrNotBoss = errors.New("not a boss session (dev boss): the to do list is it
 type Store struct {
 	path, boss, socket                     string
 	trial                                  bool
-	details                                bool
+	details, askResult                     bool
 	result, by, reason                     string
 	name                                   string
 	created                                int64
@@ -482,6 +482,13 @@ func (s Store) WithReason(reason string) Store {
 // NeedDetails is s refusing, on Add and Replace, an item the user does without details (ErrNoDetails), unless quiet or NoDetails.
 func (s Store) NeedDetails() Store {
 	s.details = true
+	return s
+}
+
+// NeedAskResult is s refusing, on Done, an open ask ticked without a result (WithResult): an agent's tick must say the
+// user's answer or why the ask is moot.
+func (s Store) NeedAskResult() Store {
+	s.askResult = true
 	return s
 }
 
@@ -1375,16 +1382,21 @@ func (s Store) SetContext(id int, text string, context []string, now time.Time) 
 }
 
 // Done ticks the open items ids, by its boss unless ByUser, with s's result (WithResult) for one; an id that isn't one
-// changes nothing and is an error.
+// changes nothing and is an error, as is an ask without a result under NeedAskResult.
 func (s Store) Done(ids []int, now time.Time) error {
 	if s.result != "" && len(ids) != 1 {
 		return errors.New("a result ticks one item")
 	}
 	return s.update(now, func(f *file) error {
+		var asks []Item
 		for _, id := range ids {
 			i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
 			if i < 0 {
 				return fmt.Errorf("no open item %d", id)
+			}
+			if s.askResult && s.result == "" && len(f.Items[i].Options) > 0 {
+				asks = append(asks, f.Items[i])
+				continue
 			}
 			f.Items[i].tick(now.Unix(), cmp.Or(s.by, s.boss, Boss))
 			f.Items[i].Result = s.result
@@ -1392,11 +1404,40 @@ func (s Store) Done(ids []int, now time.Time) error {
 				f.note(s, f.Items[i], TallyBotDone, "", now)
 			}
 		}
+		if len(asks) > 0 {
+			return s.refuseBareAsks(f, asks)
+		}
 		if s.by != DoneByYou && s.journalHooks != nil && s.journalHooks.bossTick != nil {
 			f.workTicks = ids
 		}
 		return nil
 	})
+}
+
+// refuseBareAsks is NeedAskResult's refusal of asks, naming how to close one; the manager on a list whose asks go to
+// OpenBot gets ErrBotAsk, as neither way is its own there.
+func (s Store) refuseBareAsks(f *file, asks []Item) error {
+	if s.botOn(f) {
+		if actor, err := s.caller(); err != nil {
+			return err
+		} else if actor == "manager" {
+			return Refused{ErrBotAsk}
+		}
+	}
+	names := make([]string, len(asks))
+	for i, it := range asks {
+		names[i] = fmt.Sprintf("#%d %q", it.ID, it.Text)
+	}
+	n, are, each := strconv.Itoa(asks[0].ID), "is an open question", ""
+	if len(asks) > 1 {
+		n, are, each = "<n>", "are open questions", " each on its own"
+	}
+	answer := ""
+	if s.boss != "" {
+		answer = fmt.Sprintf("; the manager records the user's answer with dev todo answer %s %s '<option|text>' --via manager --question '<its text>' --chat '<their words>'", s.boss, n)
+	}
+	return Refused{fmt.Errorf("nothing ticked: %s %s, close it%s with the user's answer or why it is moot: dev todo done %s --result '<answer or why>'%s",
+		strings.Join(names, ", "), are, each, n, answer)}
 }
 
 // DoneText ticks the user's own open item id, by the user, with s's result (WithResult), only while it still reads

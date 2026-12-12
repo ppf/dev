@@ -458,7 +458,10 @@ func TestOpenBotAutomaticAndRepeatedTicks(t *testing.T) {
 	if err := boss.Trial().Done([]int{work}, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := boss.Done([]int{ask}, now); err != nil {
+	if err := boss.NeedAskResult().Done([]int{ask}, now); !errors.As(err, new(Refused)) {
+		t.Fatalf("a bare tick of an ask: %v, want it refused", err)
+	}
+	if err := boss.NeedAskResult().WithResult("Moot: merged").Done([]int{ask}, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := boss.WithResult("First tick").Done([]int{work}, now); err != nil {
@@ -471,6 +474,9 @@ func TestOpenBotAutomaticAndRepeatedTicks(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := readBotRows(t, s, now.Add(3*time.Second), "ask", "ask_changed", "done", "done")
+	if !strings.Contains(string(rows[1].Data), `"reason":"Moot: merged"`) {
+		t.Fatalf("the ask's tick lost its result: %s", rows[1].Data)
+	}
 	if rows[2].Item != rows[3].Item || !strings.Contains(string(rows[2].Data), `"result":"First tick"`) ||
 		!strings.Contains(string(rows[3].Data), `"result":null`) {
 		t.Fatalf("repeat ticks: %+v", rows[2:])
