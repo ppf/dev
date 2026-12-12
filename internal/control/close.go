@@ -42,7 +42,7 @@ type Closed struct {
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody
 // started, or whose starter is closed: starterClosed), archiving its untracked files. It refuses a worker another
-// session started, and unless a is idle (or waiting only because it sat idle) and a's worktree (under .claude/worktrees, used by no other session) has no
+// session started, and unless a is idle (or waiting only because it sat idle) or Exited and a's worktree (under .claude/worktrees, used by no other session) has no
 // tracked changes and its HEAD is in origin's default branch (without origin, the main checkout's branch), or is the head of a PR/MR that is open (into any branch), or merged into that branch.
 //
 // With local (origin unreachable) it skips the fetch and the PR lookup: a worker with commits on no remote branch
@@ -69,6 +69,10 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 	mainRoot, wt, ok := worktree.SessionWorktree(a.Path)
 	if !ok {
 		return done, fmt.Errorf("%s isn't in a .claude/worktrees worktree (%s)", a.Session, a.Path)
+	}
+	// A restored pane starts where its shell was saved, maybe in another worker's worktree
+	if name := strings.TrimPrefix(wt, mainRoot+"/.claude/worktrees/"); a.Exited && sidebar.SessionName(a.Project, name) != a.Session {
+		return done, fmt.Errorf("%s's agent has exited and its pane was started in %s, not the session's own worktree: leave it to the user (× on its sidebar row)", a.Session, wt)
 	}
 	done.Worktree = wt
 	var base, head string
@@ -305,8 +309,14 @@ func takeable(c *tmux.Client, a Agent, wt string) error {
 	return nil
 }
 
-// settled refuses a working, deciding or hookless agent.
+// settled refuses a working, deciding or hookless agent, or one that came back since it was resolved Exited.
 func settled(c *tmux.Client, a Agent) error {
+	if a.Exited {
+		if b, err := ResolveExited(c, a.Session); err != nil || !b.Exited {
+			return cmp.Or(err, fmt.Errorf("an agent runs in %s again: wait for it first", a.Session))
+		}
+		return nil
+	}
 	st, err := ReadChecked(c, a.Pane)
 	if err != nil {
 		return err

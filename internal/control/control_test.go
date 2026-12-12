@@ -161,6 +161,61 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// Only a worker some coordinator started counts as exited, once its agent pane is back at tmux's default shell and
+// its session is older than a start takes; any other session without an agent keeps Resolve's error.
+func TestResolveExited(t *testing.T) {
+	const none = `session "w" has no agent pane`
+	for _, tt := range []struct {
+		name, starter, herd, command string
+		age                          time.Duration
+		err                          string
+		stats                        string // ps states on its terminal
+	}{
+		{"exited", "$boss", "", "zsh", time.Minute, "", "Ss+ S"},
+		{"exited, its starter gone", "$9", "", "zsh", time.Minute, "", "Ss+ S"},
+		{"suspended", "$boss", "", "zsh", time.Minute, none + ": it may be suspended (Ctrl-Z), fg in its pane brings it back", "Ss+ T"},
+		{"a command run by the shell (sh -c)", "$boss", "", "zsh", time.Minute, none, "Ss+ S+"},
+		{"just started, at its shell still", "$boss", "", "zsh", exitedAfter - 5*time.Second, none, "Ss+ S"},
+		{"an agent not registered", "$boss", "", "node", time.Minute, none, "Ss+ S"},
+		{"the user's own session", "", "", "zsh", time.Minute, none, "Ss+ S"},
+		{"a boss", "$boss", "1", "zsh", time.Minute, none, "Ss+ S"},
+		{"an agent runs", "$boss", "", "codex", time.Minute, "", "Ss+ S"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			defer func(f func(string) ([]string, error)) { ttyStats = f }(ttyStats)
+			ttyStats = func(string) ([]string, error) { return strings.Fields(tt.stats), nil }
+			pane := func(session, id, command, starter, herd string) string {
+				return tmux.FormatRow(session, "1", id, "/nonexistent/"+session, "", command, "", "", "", "app", "%0", "$"+session, starter, herd,
+					"", "", "", "", "", "", "", "", "", "", "", "", "")
+			}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "list-panes":
+					return pane("boss", "%9", "codex", "", "1") + pane("w", "%0", "dev", tt.starter, tt.herd) +
+						pane("w", "%1", tt.command, tt.starter, tt.herd) + pane("w", "%2", "lazygit", tt.starter, tt.herd), nil
+				case "display-message":
+					if args[3] != "%1" {
+						t.Errorf("read pane %s, want its agent pane %%1", args[3])
+					}
+					return tmux.FormatRow(tt.command, "/bin/zsh", strconv.FormatInt(time.Now().Add(-tt.age).Unix(), 10), "/dev/ttys1", "/nonexistent/started"), nil
+				}
+				return "", nil
+			})
+			a, err := ResolveExited(c, "w")
+			if errString(err) != tt.err || err == nil && (a.Pane != "%1" || a.Exited != (tt.command == "zsh") || a.Exited && a.Path != "/nonexistent/started") {
+				t.Fatalf("ResolveExited = %+v, %v; want error %q", a, err, tt.err)
+			}
+			if _, err := Resolve(c, "w"); a.Exited && !NoAgent(err) {
+				t.Errorf("Resolve = %v, want no agent pane", err)
+			}
+			// Its agent back since: no longer closable as exited
+			if err := settled(c, Agent{Session: "w", Pane: "%1", Exited: true}); (err == nil) != a.Exited {
+				t.Errorf("settled = %v, exited %v", err, a.Exited)
+			}
+		})
+	}
+}
+
 func TestRead(t *testing.T) {
 	var calls [][]string
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -718,7 +773,7 @@ func TestListStartedByAndHerd(t *testing.T) {
 		}
 		return "", nil
 	})
-	agents, err := list(c)
+	agents, _, err := list(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +814,7 @@ func TestListWorkersWorking(t *testing.T) {
 		line("asking", "$5", "idle", "", "1", opts{note: "asks: VPN?"}) + line("w4", "$6", "working", "$5", "", opts{}) +
 		line("deciding", "$7", "waiting", "", "1", opts{waitingFor: "permission_prompt"}) + line("w5", "$8", "working", "$7", "", opts{}) +
 		line("resuming", "$9", "idle", "", "1", opts{resume: held}) + line("w6", "$10", "working", "$9", "", opts{})
-	agents, err := list(tmux.NewFake(func([]string) (string, error) { return out, nil }))
+	agents, _, err := list(tmux.NewFake(func([]string) (string, error) { return out, nil }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +891,7 @@ func TestListCostTotal(t *testing.T) {
 		tmux.FormatRow("w", "1", "%2", "/nonexistent/w", "t", "claude", "idle", "claude", "4", "", "", "$2", "boss", "", "", "", "", "", "", "", "", "", "/s", "200", "c-w", "", "")
 	list := func() string {
 		t.Helper()
-		got, err := list(tmux.NewFake(func([]string) (string, error) { return rows, nil }))
+		got, _, err := list(tmux.NewFake(func([]string) (string, error) { return rows, nil }))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -962,7 +1017,8 @@ func TestReadCheckedAgy(t *testing.T) {
 	}
 }
 
-// A permission prompt agy draws between the paste and its Enter doesn't get the Enter: no hook tells it.
+// A permission prompt agy draws between the paste and its Enter doesn't get the Enter: no hook tells it. A footer agy
+// hasn't drawn yet is waited for.
 func TestPromptAgyDialogBeforeEnter(t *testing.T) {
 	screen := func(name string) string {
 		raw, err := os.ReadFile("../screen/testdata/" + name + ".txt")
@@ -973,15 +1029,21 @@ func TestPromptAgyDialogBeforeEnter(t *testing.T) {
 	}
 	idle := Status{Command: "agy", State: "idle", StateCmd: "agy", Prompts: "1"}
 	for _, tt := range []struct {
-		name   string
-		screen string
-		enter  bool
+		name    string
+		screens []string // after the paste, the last one repeated
+		enter   bool
 	}{
-		{"its input box still there: Enter", "agy-idle", true},
-		{"a permission prompt drawn meanwhile: no Enter", "agy-permission", false},
+		{"its input box still there: Enter", []string{"agy-idle"}, true},
+		{"just started, its footer not drawn yet: Enter once it is", []string{"agy-banner-blank-footer", "agy-banner-blank-footer", "agy-banner-draft"}, true},
+		{"its footer never drawn: no Enter", []string{"agy-banner-blank-footer"}, false},
+		{"a permission prompt drawn meanwhile: no Enter", []string{"agy-permission"}, false},
+		{"a permission prompt drawn instead of its footer: no Enter", []string{"agy-banner-blank-footer", "agy-permission"}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			r := &promptRig{statuses: []Status{idle}, screens: []string{screen("agy-idle"), screen(tt.screen)}}
+			r := &promptRig{statuses: []Status{idle}, screens: []string{screen("agy-idle")}}
+			for _, name := range tt.screens {
+				r.screens = append(r.screens, screen(name))
+			}
 			_, err := Prompt(r.client(), fakeClock(), "%1", "go on")
 			entered := slices.Contains(r.cmds, "send-keys -t %1 Enter")
 			if entered != tt.enter || (err == nil) != tt.enter || r.pasted != "go on" || err != nil && NotSent(err) {
