@@ -379,7 +379,7 @@ func Restore(c *tmux.Client) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fail(c, "cannot check closed projects, restore refused", err)
 	}
-	closed := map[string]bool{}
+	closed, closedDirs := map[string]bool{}, []string(nil)
 	for _, p := range projects {
 		if !p.ClosedCodex {
 			continue
@@ -390,14 +390,10 @@ func Restore(c *tmux.Client) error {
 		if err != nil {
 			return fail(c, "cannot check closed projects, restore refused", err)
 		}
+		closedDirs = append(closedDirs, dir)
 		for _, a := range agents {
 			if within(dir, a.Path) {
 				closed[a.Session] = true
-			}
-		}
-		for _, b := range bosses {
-			if within(dir, b.CodexPath) {
-				closed[b.Session] = true
 			}
 		}
 	}
@@ -420,7 +416,7 @@ func Restore(c *tmux.Client) error {
 		if slices.Contains(liveSessions, b.Session) {
 			continue
 		}
-		tried, err := restoreBoss(c, b, agents, starts[b.Session], shell)
+		tried, err := restoreBoss(c, b, agents, starts[b.Session], shell, closedDirs)
 		if err != nil {
 			warn(c, b.Session+": "+err.Error())
 			errs = append(errs, err)
@@ -682,7 +678,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 // restoreBoss makes b's session a boss again when its coordinator and previews panes came back as bare
 // shells: the coordinator resumes its saved conversation (Codex's in b, else agents, by position) when it can, else
 // starts fresh, either way with start's args. tried reports that its coordinator isn't to be resumed as a plain agent.
-func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string) (tried bool, err error) {
+func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string, closedDirs []string) (tried bool, err error) {
 	target := tmux.SessionTarget(b.Session)
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {
 		return false, nil
@@ -700,6 +696,10 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 			warn(c, b.Session+":"+pos+" is not the boss's bare shell, boss not restored")
 			return kind == agent.Codex, nil
 		}
+	}
+	if slices.ContainsFunc(closedDirs, func(dir string) bool { return within(dir, paths[0]) }) {
+		warn(c, b.Session+": closed project, restore refused: kill this session, then start a fresh Codex worker")
+		return true, nil
 	}
 	if kind == agent.Codex {
 		var args []string

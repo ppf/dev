@@ -1410,3 +1410,24 @@ func TestClosedRestore(t *testing.T) {
 		t.Fatalf("restore calls %q", f.calls)
 	}
 }
+
+// A boss saved under the project's old name, its directory known only from its restored shell.
+func TestClosedRestoreBossDirectory(t *testing.T) {
+	restoreFixture(t, ":boss\tboss-old\t1.2\t1.3\tcodex\n")
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev/projects.toml"), "[[project]]\nname='box'\npath='/dir'\nclosed_codex=true\n")
+	slot := func(pos string) string {
+		return "display-message -t =boss-old:" + pos + " -p #{pane_current_command}" + tmux.Sep + "#{pane_id}" + tmux.Sep + "#{pane_current_path}"
+	}
+	f := &fakeServer{replies: map[string]any{
+		"show-option -gv default-shell": "zsh", "has-session -t =boss-old": "",
+		slot("1.2"): "zsh" + tmux.Sep + "%7" + tmux.Sep + "/dir\n", slot("1.3"): "zsh" + tmux.Sep + "%8" + tmux.Sep + "/dir\n",
+	}}
+	if err := Restore(f.client()); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"show-option -gv default-shell", "has-session -t =boss-old", slot("1.2"), slot("1.3")},
+		warned("boss-old: closed project, restore refused: kill this session, then start a fresh Codex worker")...)
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("restore calls %q", f.calls)
+	}
+}

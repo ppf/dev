@@ -514,7 +514,7 @@ allow once, 2 to reject, answered through its server (no "always": OpenCode woul
 				return err
 			}
 			if a.Label == "Codex" && !slices.Equal(args[1:], []string{"esc"}) {
-				if err := control.CheckClosed(c, a.Pane); err != nil {
+				if err := control.CheckClosedKeys(c, a.Pane); err != nil {
 					return err
 				}
 			}

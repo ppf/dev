@@ -695,7 +695,7 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	if err := checkAgyBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
-	if err := checkCodexBox(c, pane, st, text); err != nil {
+	if text, err = checkCodexBox(c, pane, st, text); err != nil {
 		return false, notSent{err}
 	}
 	if agent.OpenCodeCommand(st.Command) {
@@ -762,41 +762,55 @@ func checkAgyBox(c *tmux.Client, pane string, st Status) error {
 // OptClosed is the pane option of a closed project's Codex, set before it starts.
 const OptClosed = "@dev_closed"
 
-// CheckClosed refuses a closed project's Codex pane: a "!" prompt runs outside its sandbox, and a slash command or
-// a key can switch its permissions.
-func CheckClosed(c *tmux.Client, pane string) error {
+// closedPrompt starts each prompt dev sends a closed project's Codex: it attaches a picture whose path is all of the
+// pasted text, from outside its sandbox too.
+const closedPrompt = "Prompt from dev:\n"
+
+func isClosed(c *tmux.Client, pane string) (bool, error) {
 	out, err := c.Run("show-options", "-pqv", "-t", pane, OptClosed)
-	if err != nil {
-		return err
+	return strings.TrimSpace(out) != "", err
+}
+
+// CheckClosedKeys refuses keys for a closed project's Codex: they can switch its permissions.
+func CheckClosedKeys(c *tmux.Client, pane string) error {
+	closed, err := isClosed(c, pane)
+	if err == nil && closed {
+		err = errors.New("closed project: dev presses no key but esc in its Codex, others can leave its sandbox; use its pane")
 	}
-	if strings.TrimSpace(out) != "" {
-		return errors.New("closed project: dev sends its Codex no ! or / prompt and no key but esc, they can leave its sandbox")
-	}
-	return nil
+	return err
 }
 
 // checkCodexBox refuses a Codex pane whose screen shows no input box: in a menu (an update, trust or its rate-limit
-// switch), which no hook tells, a prompt's Enter would pick an answer.
-func checkCodexBox(c *tmux.Client, pane string, st Status, text string) error {
+// switch), which no hook tells, a prompt's Enter would pick an answer. It returns the text to
+// paste, for a closed project's Codex with closedPrompt, refusing what would run outside its sandbox.
+func checkCodexBox(c *tmux.Client, pane string, st Status, text string) (string, error) {
 	if !agent.CodexCommand(st.Command) {
-		return nil
+		return text, nil
 	}
-	if t := strings.TrimSpace(text); strings.HasPrefix(t, "!") || strings.HasPrefix(t, "/") {
-		if err := CheckClosed(c, pane); err != nil {
-			return err
-		}
+	closed, err := isClosed(c, pane)
+	if err != nil {
+		return "", err
+	}
+	if t := strings.TrimSpace(text); closed && (strings.HasPrefix(t, "!") || strings.HasPrefix(t, "/")) {
+		return "", errors.New("closed project: dev sends its Codex no ! or / prompt, they can leave its sandbox")
 	}
 	capture, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if screen.CodexRateLimitDialog(capture) {
-		return errors.New("codex is showing its rate-limit switch dialog: read it and answer with send-keys, or take over with dev agent start --from")
+		return "", errors.New("codex is showing its rate-limit switch dialog: read it and answer with send-keys, or take over with dev agent start --from")
 	}
 	if !screen.CodexBox(capture) {
-		return errors.New("codex's screen shows no input box: a menu (an update, a trust question) may be open; read it and answer with send-keys")
+		return "", errors.New("codex's screen shows no input box: a menu (an update, a trust question) may be open; read it and answer with send-keys")
 	}
-	return nil
+	if !closed {
+		return text, nil
+	}
+	if !screen.CodexInputEmpty(capture) {
+		return "", errors.New("closed project: its Codex is working or its input box holds a draft, which the prompt would submit too")
+	}
+	return closedPrompt + text, nil
 }
 
 // squash is s without whitespace, so a command wrapped in the input box still matches.
@@ -938,7 +952,7 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	if err := checkAgyBox(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
-	if err := checkCodexBox(c, pane, before, text); err != nil {
+	if text, err = checkCodexBox(c, pane, before, text); err != nil {
 		return before, notSent{err}
 	}
 	// Claude Code's aliases of /clear too
