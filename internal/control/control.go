@@ -1112,18 +1112,27 @@ func openCodePrompt(c *tmux.Client, pane, text string) error {
 	if slashCommand(text) {
 		return notSent{errors.New("OpenCode takes no slash commands through dev: its server would hand them to the model as text; type it in its TUI")}
 	}
-	id, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptSession+"}")
+	id, err := openCodeSession(c, pane)
 	if err != nil {
 		return notSent{err}
 	}
-	if id = strings.TrimSpace(id); id == "" {
-		return notSent{errors.New("OpenCode pane names no session (" + opencode.OptSession + "): was it started by dev agent start?")}
-	}
-	err = opencode.New().Prompt(id, text)
+	err = opencode.New(id).Prompt(id, text)
 	if opencode.Unsent(err) {
 		return notSent{err}
 	}
 	return err
+}
+
+// openCodeSession is the id of OpenCode worker pane's session, which its server is recorded under.
+func openCodeSession(c *tmux.Client, pane string) (string, error) {
+	id, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptSession+"}")
+	if err != nil {
+		return "", err
+	}
+	if id = strings.TrimSpace(id); id == "" {
+		return "", errors.New("OpenCode pane names no session (" + opencode.OptSession + "): was it started by dev agent start?")
+	}
+	return id, nil
 }
 
 // OpenCodeReplies are the answers 1-2 pick in an OpenCode permission prompt, OpenCodeOptions their labels. No "always":
@@ -1147,7 +1156,12 @@ func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
 	if !ok {
 		return errors.New("the OpenCode worker waits on no permission request")
 	}
-	return opencode.New().Reply(session, req, OpenCodeReplies[n-1])
+	// The request may be a subagent's session's, on the worker's server all the same
+	worker, err := openCodeSession(c, pane)
+	if err != nil {
+		return err
+	}
+	return opencode.New(worker).Reply(session, req, OpenCodeReplies[n-1])
 }
 
 // slashCommand reports text starting with a slash command, not a path.

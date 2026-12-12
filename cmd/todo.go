@@ -182,11 +182,11 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, action string, now time
 			fmt.Fprintf(stderr, "⚠ #%d looks like open ask #%d %q: one ask per decision: ", id, it.ID, it.Text)
 			switch action {
 			case "decided":
-				fmt.Fprintf(stderr, "if it is the same decision, tick the open duplicate (dev todo done %d) and tell the user what was decided\n", it.ID)
+				fmt.Fprintf(stderr, "if it is the same decision, tick the open duplicate (dev todo done %d --result 'decided in #%d') and tell the user what was decided\n", it.ID, id)
 			case "replaced":
 				fmt.Fprintf(stderr, "if it is the same decision, keep the current question on one item and tick the duplicate\n")
 			default:
-				fmt.Fprintf(stderr, "if it is the same one, put the new question in its place (dev todo ask --replaces %d) and tick #%d (dev todo done %d)\n", it.ID, id, id)
+				fmt.Fprintf(stderr, "if it is the same one, put the new question in its place (dev todo ask --replaces %d) and tick #%d (dev todo done %d --result 'asked in #%d')\n", it.ID, id, id, it.ID)
 			}
 		}
 	}
@@ -215,7 +215,7 @@ func hintSimilar(s todo.Store, stderr io.Writer, id int, action string, now time
 				fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, check whether that answer still holds before acting on the new decision\n", id, f.ID, f.Text, how, f.Answer, ago)
 				return
 			}
-			fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, ask again only if that answer no longer holds, else tick #%d (dev todo done %d) and act on it\n", id, f.ID, f.Text, how, f.Answer, ago, id, id)
+			fmt.Fprintf(stderr, "⚠ #%d looks like ask #%d %q, %s %q %s ago: if it is the same decision, ask again only if that answer no longer holds, else tick #%d (dev todo done %d --result 'settled in #%d') and act on it\n", id, f.ID, f.Text, how, f.Answer, ago, id, id, f.ID)
 			return
 		}
 	}
@@ -466,7 +466,7 @@ with a new question warn too.`,
 			case markObvious && markDecided:
 				return errors.New("--obvious leaves the ask to the manager, --decided settles it now: give one")
 			case markDecided && replace:
-				return fmt.Errorf("--decided settles a new ask, not open ask %d: run this without --replaces, with the question and options, then tick that one (dev todo done %d)", replaces, replaces)
+				return fmt.Errorf("--decided settles a new ask, not open ask %d: run this without --replaces, with the question and options, then tick that one (dev todo done %d --result '<what was decided>')", replaces, replaces)
 			case markDecided && cmd.Flags().Changed("for"):
 				return errors.New("--decided settles the ask now, so no item waits on its answer: run it again without --for")
 			}
@@ -1104,8 +1104,8 @@ func newTodoDoneCmd(boss *string) *cobra.Command {
 		Use:   "done <n>...",
 		Short: "Tick items by number: they show ticked for a few seconds, then leave",
 		Long: `Tick items by number: they show ticked for a few seconds, then leave. Run by a boss, the tick is its own (--result
-says what was done); run by the user, it is theirs and the list's boss is told. --text, the user's tick from a board, is
-refused in an agent's session.`,
+says what was done; an ask needs it: the user's answer, or why it is moot); run by the user, it is theirs and the list's
+boss is told. --text, the user's tick from a board, is refused in an agent's session.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ids := make([]int, len(args))
@@ -1149,7 +1149,7 @@ refused in an agent's session.`,
 				s = s.ByUser().WithJournalActor("user", "cli")
 			} else {
 				target := s.Boss()
-				s = s.WithBossTick(func() (bool, error) {
+				s = s.NeedAskResult(*boss).WithBossTick(func() (bool, error) {
 					pane := os.Getenv("TMUX_PANE")
 					if pane == "" {
 						return false, nil
@@ -1181,7 +1181,7 @@ refused in an agent's session.`,
 		},
 	}
 	cmd.Flags().StringVar(&text, "text", "", "the item's text: refuse when item n reads otherwise or is on someone else (a board's tick, the user's only)")
-	cmd.Flags().StringVar(&result, "result", "", "what was done, one line of at most 300 characters, kept on the ticked item: what, to whom, when, the id or link that proves it")
+	cmd.Flags().StringVar(&result, "result", "", "what was done, one line of at most 300 characters, kept on the ticked item: what, to whom, when, the id or link that proves it; on an ask, the user's answer or why it is moot (an agent's tick needs it)")
 	cmd.Flags().StringVar(&where, "where", "", "the board or the sidebar running it for the user (their tick's note says so)")
 	_ = cmd.Flags().MarkHidden("where")
 	return cmd

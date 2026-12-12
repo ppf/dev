@@ -16,5 +16,6 @@
   {"action": "shell", "resource": "git log --oneline", "effect": "allow"},
   {"action": "shell", "resource": "go build ./...", "effect": "allow"},
   {"action": "shell", "resource": "go vet ./...", "effect": "allow"},
-  {"action": "shell", "resource": "go test ./...", "effect": "allow"}
+  {"action": "shell", "resource": "go test ./...", "effect": "allow"},
+  {"action": "skill", "resource": "*", "effect": "deny"}
 ]

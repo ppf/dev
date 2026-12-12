@@ -57,7 +57,7 @@ func TestTodoAskObvious(t *testing.T) {
 		{[]string{"--knew", "facts", "--option", "A (Recommended)"}, "go with --decided"},
 		{[]string{"--obvious", "flake", "--decided", "flake", "--option", "A (Recommended)"}, "give one"},
 		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--for", "1"}, "no item waits on its answer: run it again without --for"},
-		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--replaces", "4"}, "run this without --replaces, with the question and options, then tick that one (dev todo done 4)"},
+		{[]string{"--decided", "flake", "--option", "A (Recommended)", "--replaces", "4"}, "run this without --replaces, with the question and options, then tick that one (dev todo done 4 --result '<what was decided>')"},
 		{[]string{"--obvious", "flake", "--option", "A (Recommended)", "--boss", "boss-x"}, "leave out --boss"},
 	} {
 		args := append([]string{"todo", "ask", "Re-run CI?"}, tt.args...)
@@ -79,11 +79,11 @@ func TestTodoAskObvious(t *testing.T) {
 	if _, _, err := execute(t, "", "todo", "ask", "--replaces", "3", "--obvious", "easy"); err == nil || !strings.Contains(err.Error(), "--obvious needs --type") {
 		t.Errorf("ask --replaces --obvious on untyped = %v, want --obvious needs --type", err)
 	}
-	run(t, "", "todo", "done", "3")
+	run(t, "", "todo", "done", "3", "--result", "moot")
 	if got := run(t, "", "todo"); !strings.Contains(got, "\tobvious: patch release") {
 		t.Errorf("dev todo = %q, want the mark on an existing ask", got)
 	}
-	run(t, "", "todo", "done", "2")
+	run(t, "", "todo", "done", "2", "--result", "moot")
 	if got := run(t, "", "todo"); !strings.Contains(got, "\tobvious: known flake") {
 		t.Errorf("dev todo = %q, want the mark", got)
 	}
@@ -153,7 +153,7 @@ func TestTodoSimilarAfterDeciding(t *testing.T) {
 	todoEnv(t)
 	run(t, "", "todo", "ask", "Merge PR #377 into main now?", "--option", "Yes", "--details", "x")
 	_, stderr, err := execute(t, "", "todo", "ask", "Merge PR #377 into main today?", "--option", "Yes (Recommended)", "--option", "No", "--type", "work_order", "--knew", "CI green", "--decided", "Checks passed", "--basis", "agreed merge plan", "--unless", "review open")
-	if err != nil || !strings.Contains(stderr, "looks like open ask #1") || !strings.Contains(stderr, "dev todo done 1") {
+	if err != nil || !strings.Contains(stderr, "looks like open ask #1") || !strings.Contains(stderr, "dev todo done 1 --result 'decided in #2'") {
 		t.Fatalf("decided warning: %q, %v", stderr, err)
 	}
 }

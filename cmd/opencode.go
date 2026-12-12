@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -31,12 +32,13 @@ func newOpenCodeRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "opencode-run <dir>",
 		Short: "OpenCode worker pane: make (or reuse) its session with dev's permission rules, follow it, run the TUI on it",
-		Long: `Run in an OpenCode worker's pane: creates an OpenCode session in <dir> on OpenCode's background server, with
-dev's permission rules and the Google AI Ultra plan's model (--model), or reuses the one the pane ran; starts
-dev opencode-bridge for it, then runs the OpenCode TUI on that session in its place.`,
+		Long: `Run in an OpenCode worker's pane: starts an OpenCode server of the worker's own, which loads none of your
+global files (~/.claude, ~/.config/opencode), creates a session in <dir> on it, with dev's permission rules and the
+Google AI Ultra plan's model (--model), or reuses the one the pane ran; starts dev opencode-bridge for it, then runs
+the OpenCode TUI on that session in its place. The bridge stops the server once the TUI exits.`,
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			pane := os.Getenv("TMUX_PANE")
 			if pane == "" {
 				return errors.New("dev opencode-run runs in a tmux pane")
@@ -49,16 +51,42 @@ dev opencode-bridge for it, then runs the OpenCode TUI on that session in its pl
 			if err != nil {
 				return err
 			}
-			c, api := tmux.New(), opencode.New()
-			id, err := openCodeSession(c, api, pane, dir, model)
+			// Its server is in no terminal's reach: closing the pane or Ctrl-C must end it from here until its bridge runs
+			ctx, reset := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer reset()
+			server, err := opencode.StartServer(ctx, path)
 			if err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, server.Stop()) }()
+			api := opencode.NewFor(server)
+			if err := api.SignedIn(dir); err != nil {
+				return err
+			}
+			id, err := openCodeSession(tmux.New(), api, pane, dir, model)
+			if err != nil {
+				return err
+			}
+			// Left by a bridge that was killed; its record, the only trace of it, stays while it can't be stopped
+			if old, err := opencode.ReadService(id); err == nil {
+				if err := old.Stop(); err != nil {
+					return fmt.Errorf("the session's last server, process %d, may still run: %w", old.PID, err)
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := server.Save(id); err != nil {
 				return err
 			}
 			if err := startOpenCodeBridge(id); err != nil {
 				return err
 			}
+			if err := os.Setenv(opencode.PasswordEnv, server.Password); err != nil {
+				return err
+			}
 			// Its bridge's parent from here: the bridge ends once the TUI exits
-			return syscall.Exec(path, []string{opencode.Command, "-s", id, dir}, os.Environ())
+			return syscall.Exec(path, []string{opencode.Command, "--server", server.URL, "-s", id, dir}, os.Environ())
 		},
 	}
 	cmd.Flags().StringVar(&model, "model", "", "Google AI Ultra plan model a new session runs (default "+opencode.WorkerModel.ID+")")
@@ -152,13 +180,26 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
 				}
 			}
-			c, api := tmux.New(), opencode.New()
+			// Caught until the server is stopped, as only this process ends it
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer cancel()
+			// Held from here: a TUI started in the pane after this one has a server of its own
+			server, err := opencode.ReadService(id)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				err := server.Stop()
+				if err == nil {
+					err = server.Forget(id)
+				}
+				logf(err)
+			}()
+			c, api := tmux.New(), opencode.NewFor(server)
 			fx := &openCodeEffects{c: c, pane: pane, session: id}
 			b := opencode.NewBridge(id, fx)
 			events := make(chan opencode.Event, 64)
-			connected := make(chan bool, 1)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
+			connected, gone := make(chan bool, 1), make(chan struct{})
 			go func() {
 				first := true
 				for ctx.Err() == nil {
@@ -167,6 +208,11 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 						return
 					}
 					logf(err)
+					if errors.Is(err, syscall.ECONNREFUSED) {
+						// Nothing starts it again
+						close(gone)
+						return
+					}
 					select {
 					case <-ctx.Done():
 					case <-time.After(bridgeRetry):
@@ -195,6 +241,14 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					}
 					logf(resync(api, b))
 					stream = events
+				case <-ctx.Done():
+					return nil
+				case <-gone:
+					for len(events) > 0 {
+						logf(b.Handle(<-events, time.Now()))
+					}
+					logf(fx.Failed("OpenCode's server ended: close the worker and start it again", ""))
+					return nil
 				case e := <-stream:
 					logf(b.Handle(e, time.Now()))
 				case now := <-tick.C:

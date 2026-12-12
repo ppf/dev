@@ -58,6 +58,48 @@ func TestUserOnlyRefused(t *testing.T) {
 	}
 }
 
+// An agent's bare tick of an open ask is refused, ticking nothing beside it either, and names both ways to close it;
+// with a result it ticks. Plain items tick bare, and the user's own tick of an ask needs none.
+func TestAgentAskTickNeedsResult(t *testing.T) {
+	for _, mark := range []string{"CLAUDECODE", "DEV_AGENT"} {
+		t.Run(mark, func(t *testing.T) {
+			todoEnv(t)
+			t.Setenv("TMUX", "")
+			t.Setenv("TMUX_TMPDIR", t.TempDir())
+			run(t, "", "todo", "add", "--no-details", "plain")
+			for _, q := range []string{"Merge it?", "Release now?", "Paint it?"} {
+				run(t, "", "todo", "ask", q, "--option", "Yes (Recommended)", "--option", "No", "--details", "x")
+			}
+			t.Setenv(mark, "1")
+			before := run(t, "", "todo", "--json")
+			for _, tt := range []struct{ args, want []string }{
+				{[]string{"2"}, []string{`nothing ticked: #2 "Merge it?" is an open question`, "dev todo done 2 --result '<answer or why>'"}},
+				{[]string{"1", "2", "3"}, []string{`nothing ticked: #2 "Merge it?", #3 "Release now?" are open questions`, "each on its own", "dev todo done <n> --result"}},
+			} {
+				_, _, err := execute(t, "", append([]string{"todo", "done"}, tt.args...)...)
+				for _, want := range tt.want {
+					if err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("dev todo done %v: %v, want %q", tt.args, err, want)
+					}
+				}
+			}
+			if after := run(t, "", "todo", "--json"); after != before {
+				t.Errorf("the refused ticks changed the list:\n%s\nwas\n%s", after, before)
+			}
+			run(t, "", "todo", "done", "1")
+			run(t, "", "todo", "done", "2", "--result", "moot: merged already")
+			if out := run(t, "", "todo", "--json"); !strings.Contains(out, `"result": "moot: merged already"`) {
+				t.Errorf("an ask ticked with a result:\n%s", out)
+			}
+			t.Setenv(mark, "")
+			run(t, "", "todo", "done", "3", "4")
+			if out := run(t, "", "todo", "--json"); strings.Contains(out, `"done": false`) || !strings.Contains(out, `"done_by": "you"`) {
+				t.Errorf("the user's own tick of asks:\n%s", out)
+			}
+		})
+	}
+}
+
 // The person's pick on the desktop board reaches the worker's question once the mark is empty, as the mod runs it.
 func TestDesktopAnswerPerson(t *testing.T) {
 	desktopHome(t)

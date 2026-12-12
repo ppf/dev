@@ -182,9 +182,11 @@ func isKnownModel(table []Row, agentName, entry string) bool {
 			}
 		}
 	}
-	for _, o := range ReviewOptions {
-		if o.Agent == agentName && modelMatches(entry, o.Model) {
-			return true
+	for _, opts := range ReviewOptions {
+		for _, o := range opts {
+			if o.Agent == agentName && modelMatches(entry, o.Model) {
+				return true
+			}
 		}
 	}
 	for _, o := range knownExtraModels {
@@ -262,6 +264,8 @@ type Result struct {
 	Alternatives []Option        `json:"alternatives,omitempty"`
 	Skipped      []SkippedOption `json:"skipped,omitempty"`
 	QuotaNote    string          `json:"quota_note,omitempty"`
+	Change       string          `json:"change,omitempty"` // a review's level
+	Note         string          `json:"note,omitempty"`
 	Allowed      []string        `json:"allowed"`
 	What         string          `json:"what"`
 	Override     string          `json:"override,omitempty"`
@@ -335,22 +339,39 @@ func ApplyOverrides(base []Row, order map[string][]string) ([]Row, error) {
 	return out, nil
 }
 
-// ReviewOptions is the cross-model reviewer preference order across the quota pools (claude, codex, agy-claude, agy-gemini, opencode).
-var ReviewOptions = []Option{
-	{"claude", "opus", "medium"},
-	{"codex", "gpt-6.2-sol", "high"},
-	{"agy", "claude-opus-5-5-medium", ""},
-	{"agy", "gemini-4-neon-high", ""},
-	{"codex", "gpt-6.2-sol", "medium"},
-	{"agy", "gemini-4-hydrogen-high", ""},
-	{"opencode", "gemini-4-hydrogen", ""},
+// How hard a reviewed change is, which sets the review's effort.
+const (
+	Simple = "simple"
+	Normal = "normal"
+	Hard   = "hard"
+)
+
+// Changes are the levels --change takes, easiest first.
+var Changes = []string{Simple, Normal, Hard}
+
+// ReviewOptions is the cross-model reviewer preference order for each of Changes, so a fallback keeps the level.
+var ReviewOptions = map[string][]Option{
+	Simple: reviewers("low"),
+	Normal: reviewers("medium"),
+	Hard:   reviewers("high"),
+}
+
+func reviewers(effort string) []Option {
+	return []Option{
+		{"claude", "opus", effort},
+		{"codex", "gpt-6.2-sol", effort},
+		{"agy", "claude-opus-5-5-" + effort, ""},
+		{"agy", "gemini-4-neon-" + effort, ""},
+		{"agy", "gemini-4-hydrogen-" + effort, ""},
+		{"opencode", "gemini-4-hydrogen", ""},
+	}
 }
 
 // ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents, allowed models and quota pools.
 type ReviewRequest struct {
 	Author          string
+	Change          string // one of Changes, "" is Normal
 	Agents          []string
-	Options         []Option            // nil uses ReviewOptions
 	Models          map[string][]string // nil leaves all models allowed
 	ModelsSource    string              // config path shown in refusal messages
 	Quota           *QuotaSnapshot      // nil skips quota filtering
@@ -420,9 +441,10 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	base := r.Options
-	if base == nil {
-		base = ReviewOptions
+	change := cmp.Or(r.Change, Normal)
+	base, ok := ReviewOptions[change]
+	if !ok {
+		return Result{}, fmt.Errorf("unknown --change %q, want %s", r.Change, strings.Join(Changes, ", "))
 	}
 	var opts []Option
 	for _, o := range base {
@@ -432,8 +454,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	}
 	if len(opts) == 0 {
 		if len(r.Models) > 0 {
-			return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s (project allows %s, restricted by allowed models in %s)",
-				r.Author, strings.Join(allowed, ", "), cmp.Or(r.ModelsSource, "projects.toml"))
+			return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s, %s change (project allows %s, restricted by allowed models in %s)",
+				r.Author, change, strings.Join(allowed, ", "), cmp.Or(r.ModelsSource, "projects.toml"))
 		}
 		return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s (project allows %s; add another agent to projects.toml)",
 			r.Author, strings.Join(allowed, ", "))
@@ -441,7 +463,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	res := Result{
 		Kind:    "review-of:" + authorFam,
 		Allowed: allowed,
-		What:    "cross-model review for " + authorFam + " code",
+		What:    "cross-model review for " + authorFam + " code, " + change + " change",
+		Change:  change,
 	}
 	now := r.Now
 	if now.IsZero() {
@@ -455,6 +478,9 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		}
 		return Result{}, fmt.Errorf("no cross-model reviewer for %s code has quota left (%s; %s excluded as author's family; %s); pass --no-quota to pick anyway",
 			authorFam, formatSkippedPools(res.Skipped), authorFam, resetInfo)
+	}
+	if res.Pick.Agent == "opencode" {
+		res.Note = "OpenCode has no effort setting: it reviews a " + change + " change at the model's own level"
 	}
 	return res, nil
 }
