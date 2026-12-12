@@ -339,14 +339,12 @@ func (s *Store) loadAt(dirFD int, base string) ([]Rule, error) {
 			} else if r.Scope != AllScope && !k.AppliesTo(r.Scope) {
 				r.State = StateInvalid
 				r.Reason = fmt.Sprintf("rule scope %q is outside custom kind %q projects (%s)", r.Scope, k.Kind, strings.Join(k.Projects, ", "))
-			} else if !k.Usable() && r.State == StateActive {
-				if k.State == StateDisabled {
-					r.State = StatePaused
-					r.PausedReason = "kind disabled: " + k.Kind
-				} else {
-					r.State = StateWaiting
-					r.Reason = fmt.Sprintf("custom kind %q is %s, not active", k.Kind, k.State)
-				}
+			} else if r.State == StateActive && k.stopped(*r.ApprovedAt) {
+				at := k.lastDisabled
+				r.State, r.PausedAt, r.PausedVia, r.PausedReason = StatePaused, &at, PausedByKind, kindDisabledReason(k.Kind)
+			} else if r.State == StateActive && !k.Usable() {
+				r.State = StateWaiting
+				r.Reason = fmt.Sprintf("custom kind %q is %s, not active", k.Kind, k.State)
 			}
 		}
 	}
@@ -466,25 +464,28 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 		if target.SHA256 != expectedSHA256 {
 			return fmt.Errorf("%w: rule #%d (%s) modified since it was shown", ErrChanged, number, scope)
 		}
+		at := s.now()
+		h := buildApprovalHistory(records)[ruleKey{scope: scope, number: number}]
+		stopped := false
 		if !IsBuiltinType(target.Type) {
 			kindRecs, kerr := readKindApprovalsAt(dirFD, kindApprovalsFileName, s.KindApprovalsPath())
 			if kerr != nil {
 				return kerr
 			}
 			loadedKinds := applyKindHistoryAll(s.Dir, diskKinds, kindRecs)
-			if err := ensureCustomKindApproved(target.Type, scope, loadedKinds); err != nil {
+			k, err := ensureCustomKindApproved(target.Type, scope, loadedKinds, at)
+			if err != nil {
 				return err
 			}
+			stopped = k.stopped(h.last.At)
 		}
 
-		history := buildApprovalHistory(records)
-		key := ruleKey{scope: scope, number: number}
-		if h, ok := history[key]; ok && h.last.Action == ActionApprove && h.last.SHA256 == target.SHA256 {
+		if h.last.Action == ActionApprove && h.last.SHA256 == target.SHA256 && !stopped {
 			return fmt.Errorf("%w: rule #%d (%s)", ErrAlreadyApproved, number, scope)
 		}
 
 		rec = Record{
-			At:     s.now(),
+			At:     at,
 			Action: ActionApprove,
 			Scope:  scope,
 			Number: number,
@@ -652,26 +653,31 @@ func (s *Store) PauseByNumber(number int, expectedSHA256, via, reason, decisionR
 	return rec, paused, err
 }
 
-func ensureCustomKindApproved(ruleType, scope string, loadedKinds []Kind) error {
+// ensureCustomKindApproved returns ruleType's active custom kind covering scope (the zero Kind for a built-in type),
+// for a rule approval dated at.
+func ensureCustomKindApproved(ruleType, scope string, loadedKinds []Kind, at time.Time) (Kind, error) {
 	if IsBuiltinType(ruleType) {
-		return nil
+		return Kind{}, nil
 	}
 	if IsForbiddenCustomKind(ruleType) {
-		return fmt.Errorf("%w: %q is forbidden", ErrKindForbidden, ruleType)
+		return Kind{}, fmt.Errorf("%w: %q is forbidden", ErrKindForbidden, ruleType)
 	}
 	for _, k := range loadedKinds {
 		if k.Kind != ruleType {
 			continue
 		}
 		if !k.Usable() {
-			return fmt.Errorf("%w: custom kind %q is %s (approve it first with: dev rules approve-kind %s)", ErrKindNotApproved, k.Kind, k.State, k.Kind)
+			return Kind{}, fmt.Errorf("%w: custom kind %q is %s (approve it first with: dev rules approve-kind %s)", ErrKindNotApproved, k.Kind, k.State, k.Kind)
 		}
 		if scope != AllScope && !k.AppliesTo(scope) {
-			return fmt.Errorf("%w: rule scope %q is outside custom kind %q projects (%s)", ErrInvalid, scope, k.Kind, strings.Join(k.Projects, ", "))
+			return Kind{}, fmt.Errorf("%w: rule scope %q is outside custom kind %q projects (%s)", ErrInvalid, scope, k.Kind, strings.Join(k.Projects, ", "))
 		}
-		return nil
+		if k.stopped(at) {
+			return Kind{}, fmt.Errorf("%w: the clock is behind custom kind %q's last disable (%s): approve the rule after that time", ErrInvalid, k.Kind, k.lastDisabled.Format(time.RFC3339))
+		}
+		return k, nil
 	}
-	return fmt.Errorf("%w: custom kind %q is not defined", ErrKindNotFound, ruleType)
+	return Kind{}, fmt.Errorf("%w: custom kind %q is not defined", ErrKindNotFound, ruleType)
 }
 
 // openRealDir opens path as a real directory (never following a symlink at path itself).

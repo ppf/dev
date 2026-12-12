@@ -61,6 +61,8 @@ func newRulesCmd() *cobra.Command {
 		Long: `List decision rules from ~/.config/dev/decisions/<scope>/<number>.md with each rule's
 number, scope, name, type, computed state, and date of approval. With --project <p>, lists
 that project's rules and _all. Agents may read rules; only the user may approve or withdraw.
+The user's feedback reasons and decision references show only to the user, the manager and the
+boss of the project they come from.
 
 ` + rulesLimitHelp,
 		Args: cobra.NoArgs,
@@ -75,6 +77,10 @@ that project's rules and _all. Agents may read rules; only the user may approve 
 			list, err := store.List(project)
 			if err != nil {
 				return err
+			}
+			scope := rulesFeedbackScope()
+			for i := range list {
+				list[i] = scope.rule(list[i])
 			}
 			if asJSON {
 				type listItem struct {
@@ -179,6 +185,10 @@ the difference from the last approved copy. Agents may run this command.
 			}
 			if len(matches) == 0 {
 				return fmt.Errorf("rule #%d not found", num)
+			}
+			scope := rulesFeedbackScope()
+			for i := range matches {
+				matches[i] = scope.rule(matches[i])
 			}
 			if asJSON {
 				type showItem struct {
@@ -328,6 +338,15 @@ a terminal.
 			if r.Proposal != nil {
 				fmt.Fprintf(out, "Rule #%d (%s) — %s [%s]\n", r.Number, sanitizeTerminal(r.Scope), sanitizeTerminal(r.Name), sanitizeTerminal(r.Type))
 				printProposalDetail(out, r, *r.Proposal)
+				checkEvidence := func() error {
+					if r.Proposal.Direction != rules.DirectionBroaden {
+						return nil
+					}
+					return requireCurrentEvidence(out, r.Proposal.Evidence, broadenStreak(r), fmt.Sprintf("discard %d", r.Number))
+				}
+				if err := checkEvidence(); err != nil {
+					return err
+				}
 				fmt.Fprintf(out, "\nType \"yes\" to approve proposed %s revision for rule #%d (%s): ", sanitizeTerminal(r.Proposal.Direction), r.Number, sanitizeTerminal(r.Scope))
 
 				line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
@@ -336,6 +355,10 @@ a terminal.
 				}
 				if strings.ToLower(strings.TrimSpace(line)) != "yes" {
 					return fmt.Errorf("not approved: rule #%d (%s) stays %s", r.Number, r.Scope, r.State)
+				}
+				// An answer given while the prompt was open counts too.
+				if err := checkEvidence(); err != nil {
+					return err
 				}
 				if _, err := store.ApproveProposal(r.Scope, r.Number, r.Proposal.ProposedSHA256, "cli"); err != nil {
 					return err
