@@ -23,4 +23,5 @@ const agyManagerRules = `You run on agy (Antigravity CLI), not Claude Code: wher
 	`/clear and Claude's hooks don't apply — dev's own PreInvocation and Stop hooks inject these rules, ~/.config/dev/manager/CLAUDE.md, ` +
 	`your manager memory, your open to do list, notes, and boss inbox updates automatically (and re-inject them after compaction). ` +
 	`Invoke all dev CLI commands with BypassSandbox:true immediately without trying in the sandbox first — ` +
-	`dev connects to the tmux unix socket and accesses ~/.config/dev and ~/.local/state/dev, which fail with EPERM in the agy terminal sandbox.`
+	`dev connects to the tmux unix socket and accesses ~/.config/dev and ~/.local/state/dev, which fail with EPERM in the agy terminal sandbox. ` +
+	`The manager's memory is closed to you for writing (dev memory set refuses): put what must last on your list as a note.`

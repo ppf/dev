@@ -57,7 +57,14 @@ func newStateCmd() *cobra.Command {
 			rawInput := input
 			var agyBackgrounded bool
 			if agy {
-				// agy reads a hook's stdout as its decision ({} on PreToolUse denies the tool call): only runAgyHooks' output goes there
+				// agy reads a hook's stdout as its decision ({} on PreToolUse denies the tool call): only runAgyHooks' output and
+				// the memory refusal go there. Before the pane is read: a failing tmux must not let the call through
+				if deny, err := inbox.AgyMemoryDeny(input); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: memory: "+err.Error())
+				} else if deny != "" {
+					fmt.Fprintln(cmd.OutOrStdout(), deny)
+					return nil
+				}
 				command, err := c.Run("display-message", "-p", "-t", pane, "#{pane_current_command}")
 				if err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())

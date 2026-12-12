@@ -222,7 +222,7 @@ func TestCodexBoss(t *testing.T) {
 	}
 	started := strings.Split(read("env"), "\n")
 	check(t, "marker", started[0], "codex")
-	if !slices.Contains(started, "workspace-write") || !slices.ContainsFunc(started, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
+	if !slices.Contains(started, `default_permissions="dev-boss"`) || !slices.ContainsFunc(started, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
 		t.Errorf("❌ codex argv %q lacks its sandbox or rules", started)
 	}
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "claude", "--no-serve")

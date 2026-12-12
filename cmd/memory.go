@@ -172,8 +172,15 @@ func newMemorySetCmd() *cobra.Command {
 		Short: "Create or update a memory topic (with secret guard and MEMORY.md index update)",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			writer, err := inbox.CurrentMemoryWriter(tmux.New(), os.Getenv("TMUX_PANE"))
+			if err != nil {
+				return err
+			}
 			scope, topicArg, err := parseScopeAndTopic(cmd, args, global)
 			if err != nil {
+				return err
+			}
+			if err := writer.CheckSave(scope); err != nil {
 				return err
 			}
 			if body != "" && bodyFile != "" {
@@ -224,6 +231,11 @@ func newMemorySetCmd() *cobra.Command {
 				TypeSet: cmd.Flags().Changed("type"),
 				BodySet: bodySet,
 			}, time.Now())
+			if path != "" {
+				if rerr := writer.Record(scope, id, time.Now()); rerr != nil {
+					err = errors.Join(err, fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, id, rerr))
+				}
+			}
 			if err != nil {
 				return err
 			}
@@ -253,8 +265,15 @@ func newMemoryRmCmd() *cobra.Command {
 		Short:   "Remove a memory topic and its MEMORY.md index line",
 		Args:    cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			writer, err := inbox.CurrentMemoryWriter(tmux.New(), os.Getenv("TMUX_PANE"))
+			if err != nil {
+				return err
+			}
 			scope, topicArg, err := parseScopeAndTopic(cmd, args, global)
 			if err != nil {
+				return err
+			}
+			if err := writer.CheckOwn(scope); err != nil {
 				return err
 			}
 			memRoot, err := config.MemoryDir()
@@ -381,6 +400,15 @@ func newMemoryMigrateCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			effectiveDryRun := !apply || dryRun
+			if !effectiveDryRun {
+				writer, err := inbox.CurrentMemoryWriter(tmux.New(), os.Getenv("TMUX_PANE"))
+				if err != nil {
+					return err
+				}
+				if writer.Kind != "" {
+					return fmt.Errorf("dev memory migrate --apply writes every project's memory: not from %s", writer.Kind)
+				}
+			}
 
 			claudeDir, err := config.ClaudeConfigDir()
 			if err != nil {
