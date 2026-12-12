@@ -498,9 +498,7 @@ func TestClearOfferWithdrawn(t *testing.T) {
 	t.Log("✅ a fresh offer follows a withdrawn one")
 }
 
-// Short rests at about the same context share put the manager's offer on its list once: after 2 quiet minutes it comes
-// again only once the share moved by OfferStep, up or down (a compaction), or in a new conversation. A long rest still
-// offers.
+// Short rests offer the manager's clear again only once its share moved by OfferStep or in a new conversation; a long rest always does.
 func TestClearOfferManagerRepeats(t *testing.T) {
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

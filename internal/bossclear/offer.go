@@ -89,9 +89,10 @@ type offerRow struct {
 }
 
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
-// has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up; the manager itself: again only once its share moved by OfferStep) and Check passes without --force: a note to the
-// manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run it from a paired web page or a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
+// has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up; the manager itself:
+// again only once its share moved by OfferStep) and Check passes without --force: a note to the manager that started
+// or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU shows (they run it
+// from a paired web page or a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
 // its manager for a close instead, once it has rested IdleLimit, whatever its context share or agent; its early clear
 // waits for that. One offered a close that then would be refused (a new ask) is still offered its clear.
 // None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
