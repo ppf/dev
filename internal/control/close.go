@@ -261,6 +261,8 @@ func localHead(wt, base string, origin, force bool) (string, int, error) {
 
 const resultFile = "RESULT.md"
 
+var errUnsavedResult = errors.New("holds a RESULT.md that git ignores")
+
 // resultSaved refuses a RESULT.md in wt that git ignores, so Close wouldn't archive it, unless results/<session>/
 // holds the same text: removing the worktree would lose it.
 func resultSaved(wt, session string) error {
@@ -286,8 +288,8 @@ func resultSaved(wt, session string) error {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
-	return fmt.Errorf("%s holds a %s that git ignores and %s lacks: save it there first (mkdir -p %s && cp %s %s), then close again",
-		wt, resultFile, dir, dir, filepath.Join(wt, resultFile), filepath.Join(dir, resultFile))
+	return fmt.Errorf("%s %w and %s lacks: save it there first (mkdir -p %s && cp %s %s), then close again",
+		wt, errUnsavedResult, dir, dir, filepath.Join(wt, resultFile), filepath.Join(dir, resultFile))
 }
 
 // closable refuses a working, deciding or hookless worker, one with typed text in its input box (noDraft), or a shared or
@@ -595,8 +597,15 @@ func noDraft(c *tmux.Client, a Agent) error {
 	if err != nil {
 		return err
 	}
+	if draft(a.Label, capture) {
+		return fmt.Errorf("%s's input box holds text, maybe the user's draft: send or clear it (look with dev agent read %s), then close again", a.Session, a.Session)
+	}
+	return nil
+}
+
+func draft(label, capture string) bool {
 	var typed bool
-	switch a.Label {
+	switch label {
 	case "Codex":
 		typed = screen.CodexBox(capture) && !screen.CodexInputEmpty(capture)
 	case "Agy":
@@ -605,10 +614,7 @@ func noDraft(c *tmux.Client, a Agent) error {
 		in, ok := screen.InputBox(capture)
 		typed = ok && in.Text != "" && !in.Suggestion
 	}
-	if typed {
-		return fmt.Errorf("%s's input box holds text, maybe the user's draft: send or clear it (look with dev agent read %s), then close again", a.Session, a.Session)
-	}
-	return nil
+	return typed
 }
 
 // InputEmpty reports whether the input box of an agent labelled label is readable in capture (capture-pane -p -e) and
@@ -732,6 +738,10 @@ func prDelivered(wt, base, head string) (change, error) {
 	if err != nil {
 		return change{}, err
 	}
+	return matchingChange(kind, changes, base, head)
+}
+
+func matchingChange(kind string, changes []change, base, head string) (change, error) {
 	branch := strings.TrimPrefix(base, "origin/")
 	var why []string
 	for _, c := range changes {

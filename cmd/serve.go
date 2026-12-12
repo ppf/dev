@@ -161,6 +161,11 @@ refused as well.`, serve.DefaultPort),
 				return err
 			}
 			stderr := cmd.ErrOrStderr()
+			if filepath.Base(socket) == "default" && os.Getenv(agent.ProofEnv) != "1" {
+				ctx, cancel := context.WithCancel(cmd.Context())
+				defer cancel()
+				go serveCloseList(ctx, stderr)
+			}
 			o := selfreload.Options{Exe: exe, Own: selfreload.Version(), Tmux: tmux.New(), Keep: alive, // no dev boss sees none running meanwhile
 				Warn: func(err error) { fmt.Fprintln(stderr, "⚠ dev serve: "+err.Error()) }}
 			bound := ln.Addr().(*net.TCPAddr).AddrPort()

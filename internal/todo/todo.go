@@ -691,6 +691,19 @@ func paneSession(c *tmux.Client, pane string) (session, error) {
 // ForPane is the list of the dev boss session pane is in, keyed by socket and session name so a boss reopened
 // under its name gets it back; a list under its earlier key (session id and creation time) moves to it.
 func ForPane(c *tmux.Client, pane string) (Store, error) {
+	return forPane(c, pane, true)
+}
+
+// Snapshot reads a boss's list without migrating an older list or ticking items.
+func Snapshot(c *tmux.Client, pane string, now time.Time) (List, error) {
+	s, err := forPane(c, pane, false)
+	if err != nil {
+		return List{}, err
+	}
+	return s.Read(now)
+}
+
+func forPane(c *tmux.Client, pane string, migrate bool) (Store, error) {
 	s, err := paneSession(c, pane)
 	if err != nil {
 		return Store{}, err
@@ -716,6 +729,10 @@ func ForPane(c *tmux.Client, pane string) (Store, error) {
 	}
 	if _, err := os.Stat(old.path); err != nil {
 		return st, ignoreMissing(err)
+	}
+	if !migrate {
+		old.boss, old.name, old.socket, old.created = st.boss, st.name, st.socket, st.created
+		return old, nil
 	}
 	_, err = st.take(old)
 	return st, err

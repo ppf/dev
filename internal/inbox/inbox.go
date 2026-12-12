@@ -65,7 +65,8 @@ const (
 	// Triage is to the manager: a bot's batch of uncertain cards waiting for its verdicts (dev bot triage send)
 	Triage = "triage batch"
 	// WorkDone is to the manager: a boss ticked a completed item on its list (dev todo done)
-	WorkDone = "work done"
+	WorkDone    = "work done"
+	IdleRefusal = "still idle"
 )
 
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
@@ -1016,7 +1017,7 @@ func (s *state) add(n Note, now time.Time) bool {
 	}
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear, close or work-done note's (keyed by stretch or deliveryID)
-	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt && n.Kind != WorkDone {
+	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt && n.Kind != WorkDone && n.Kind != IdleRefusal {
 		if s.Last[n.Worker] == n.Key {
 			return false
 		}
@@ -1631,11 +1632,40 @@ func (b Box) workers() (map[string]*health, error) {
 // Unanswered reports whether worker's last turn ended asking a question not answered yet (its next prompt clears it).
 func (b Box) Unanswered(worker string) (bool, error) {
 	ws, err := b.workers()
+	return unanswered(ws[worker]), err
+}
+
+func unanswered(h *health) bool {
+	return h != nil && (h.Question != "" || h.AskedOff)
+}
+
+// RestNotes reads atomic snapshots without taking delivery locks or pulling
+// pending notes into a live inbox. An empty worker checks the boss's own inbox.
+func (b Box) RestNotes(boss, worker string) (string, error) {
+	s, err := b.read()
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	h, ok := ws[worker]
-	return ok && (h.Question != "" || h.AskedOff), nil
+	if worker != "" && unanswered(s.Workers[worker]) {
+		return "unanswered question", nil
+	}
+	path, err := pendingPath(b.socket, boss)
+	if err != nil {
+		return "", err
+	}
+	pending, err := readPending(path)
+	if err != nil {
+		return "", err
+	}
+	waits := func(n Note) bool {
+		return !n.Gone && (worker == "" || n.Worker == worker && n.Kind != IdleRefusal)
+	}
+	if slices.ContainsFunc(s.Notes, waits) || slices.ContainsFunc(pending, waits) ||
+		s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, waits) ||
+		s.Held != nil && slices.ContainsFunc(s.Held.Notes, waits) {
+		return "undelivered note", nil
+	}
+	return "", nil
 }
 
 // Pending reports whether notes other than quiet ones wait, or a sent batch waits to be shown.

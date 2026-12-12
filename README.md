@@ -166,6 +166,7 @@ dev agent wait-until --cancel [--on <worker>]  # end it without a prompt
 dev agent read <target> [--lines 50]           # the pane's screen (plus scrollback, if any)
 dev agent send-keys <target> esc|enter|ctrl+c|1|…
 dev agent close <target> [--json]              # close a finished worker: session, worktree, branch
+dev agent close-list [--json]                  # preview the default server's sessions, without sending notes
 dev agent clear <boss> [--facts <file>] [--force]  # clear an idle boss's context: handoff, verify, /clear, proof
 dev agent message <boss> "text" [--fyi] [--approval <id>] # message another boss (or manager); prints its id (m12); "-" reads the text from stdin (reply too)
 dev agent reply <id> "text" [--more] [--approval <id>]    # reply in its thread; closes it unless --more
@@ -177,6 +178,10 @@ dev agent skill dev-agents-manager             # that manager section, which the
 dev agent skill worker-rules                   # a worker's standing rules (a Claude's: worker-rules-claude), for a brief to one dev gives none
 dev agent skill desktop-boss > ~/.claude/skills/desktop-boss/SKILL.md   # its desktop-app twin (start_session, SendMessage)
 ```
+
+`dev agent close-list` shows every session on the default tmux server. It never closes a session, writes a note or advances the schedule. A worker needs a ticked linked item, no open items, a clean worktree and verified delivery. A boss needs a live manager and a known empty background task list. Both need at least 30 minutes idle and two checks of the same rest. A failed check is shown separately.
+
+`dev serve` checks about every 30 minutes. Its copies share a lock and the last check in `$XDG_STATE_HOME/dev/close-list.json` (by default under `~/.local/state`). Changes go to `close-list.jsonl` beside it. An idle refusal goes to the boss or manager once per reason, excluding planned waits, limits and open PRs. A worker held only by an open item gets a reminder after two hours. Set `auto_close = "off"` at the top of `~/.config/dev/config.toml` to stop the periodic check. The default is `"list"`. `"on"` is refused.
 
 When OpenBot is enabled for a project, OpenBot and its boss can use the same message threads without an OpenBot tmux session. OpenBot runs its commands with `OPENBOT_AGENT_PROCESS` set. Its project boss sends from the coordinator pane.
 

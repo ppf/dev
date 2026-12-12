@@ -635,16 +635,10 @@ func closeBlock(c *tmux.Client, a control.Agent, m *inbox.Boss, now time.Time) (
 			return "the question its last turn ended on is unanswered", nil
 		}
 	}
-	open, err := inbox.OpenThreads(c, a.Session, now)
-	if err != nil {
+	if t, err := OpenThread(c, a.Session, now); err != nil {
 		return "", err
-	}
-	// Old ones are often never closed: they would block every close for good
-	fresh, _ := inbox.FreshThreads(open, now)
-	for _, t := range fresh {
-		if t.Messages[0].From == a.Session {
-			return "a thread it started is open (" + t.Brief(a.Session) + ")", nil
-		}
+	} else if t != nil {
+		return "a thread it started is open (" + t.Brief(a.Session) + ")", nil
 	}
 	// Its inbox switched off still keeps what was queued
 	box, ok, err := inbox.Coordinator(c, a.Pane)
@@ -716,7 +710,26 @@ func hasOpenAsk(c *tmux.Client, a control.Agent, now time.Time) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 && !it.Quiet }), nil
+	return OpenAsk(l), nil
+}
+
+func OpenAsk(l todo.List) bool {
+	return slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done && len(it.Options) > 0 && !it.Quiet })
+}
+
+// OpenThread finds a fresh open thread the boss started, as for --if-free.
+func OpenThread(c *tmux.Client, session string, now time.Time) (*inbox.Thread, error) {
+	open, err := inbox.OpenThreads(c, session, now)
+	if err != nil {
+		return nil, err
+	}
+	fresh, _ := inbox.FreshThreads(open, now)
+	for _, t := range fresh {
+		if t.Messages[0].From == session {
+			return &t, nil
+		}
+	}
+	return nil, nil
 }
 
 const clearIt = "Clear it"

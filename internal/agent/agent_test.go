@@ -591,10 +591,32 @@ func TestRecordHook(t *testing.T) {
 					want += " ; set-option -pu -t %1 @agent_mode"
 				}
 			}
+			switch tt.hook.Event {
+			case "SessionStart", "UserPromptSubmit":
+				want += " ; set-option -pu -t %1 @agent_background"
+			case "Stop":
+				want += " ; set-option -p -t %1 @agent_background "
+			}
 			if err := Record(c, "%1", tt.state, Session{}, tt.hook); err != nil || got != want+noSession {
 				t.Errorf("Record ran %q, %v; want %q", got, err, tt.want)
 			}
 		})
+	}
+}
+
+func TestBackgroundCount(t *testing.T) {
+	for input, want := range map[string]string{
+		`{}`:                      "",
+		`{"background_tasks":[]}`: "0",
+		`{"background_tasks":[{"type":"monitor","status":"running"}]}`:                                                                         "1",
+		`{"background_tasks":[{"type":"shell","status":"pending"},{"type":"shell","status":"running"},{"type":"shell","status":"completed"}]}`: "2",
+		`{"background_tasks":[{"type":"shell"}]}`:                                                                                              "",
+		`{"fullyIdle":true}`:  "0",
+		`{"fullyIdle":false}`: "1",
+	} {
+		if got := BackgroundCount([]byte(input)); got != want {
+			t.Errorf("%s: background = %q, want %q", input, got, want)
+		}
 	}
 }
 

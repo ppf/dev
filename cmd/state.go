@@ -121,6 +121,9 @@ func newStateCmd() *cobra.Command {
 				return nil
 			}
 			hook := agent.ParseHook(input)
+			if hook.Event == "Stop" {
+				hook.Background = agent.BackgroundCount(rawInput)
+			}
 			var session agent.Session
 			if !codex {
 				session = agent.HookSession(input)
