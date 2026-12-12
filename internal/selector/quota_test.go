@@ -45,6 +45,10 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 	if err != nil || !cl.Known || cl.RemainingPct != 5 || cl.ResetAt != nil {
 		t.Errorf("empty reset tighter window: claude = %+v, err = %v; want 5%% with no reset", cl, err)
 	}
+	_, cl, err = ParseAgyUsage(strings.Replace(raw, fiveHour, "0%\t", 1))
+	if err != nil || !cl.Known || cl.RemainingPct != 0 || cl.ResetAt != nil {
+		t.Errorf("empty reset on a used-up window: claude = %+v, err = %v; want 0%% with no reset", cl, err)
+	}
 	_, cl, err = ParseAgyUsage(strings.Replace(raw, fiveHour, "disabled\t", 1))
 	if err != nil || cl.RemainingPct != 50 || cl.FiveHour == nil || !cl.FiveHour.Disabled {
 		t.Errorf("5 hours disabled: claude = %+v, err = %v; want the week's 50%%", cl, err)

@@ -101,6 +101,8 @@ func TestResolveChoice(t *testing.T) {
 			want: Option{"agy", "gemini-4-hydrogen-high", ""}, override: true},
 		{name: "another agent's model without --agent", req: Request{Kind: Feature, Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's: pass --agent codex"},
 		{name: "another agent's model with --agent", req: Request{Kind: Feature, Agent: "claude", Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's"},
+		{name: "an extra known model without --agent", req: Request{Kind: Feature, Model: "gpt-6.3-astra", Override: "try it"}, wantErr: "--model gpt-6.3-astra is codex's, not claude's: pass --agent codex"},
+		{name: "another agent's extra known model with --agent", req: Request{Kind: Feature, Agent: "claude", Model: "claude-sonnet-5-5-low", Override: "try it"}, wantErr: "--model claude-sonnet-5-5-low is agy's, not claude's"},
 		{name: "override for a choice inside the row", req: Request{Kind: Feature, Agent: "claude", Model: "opus", Override: "why"}, wantErr: "inside the feature row"},
 		{name: "blank override", req: Request{Kind: Feature, Model: "fable", Override: "  "}, wantErr: "--override needs a reason"},
 		{name: "unknown kind", req: Request{Kind: "chores"}, wantErr: `unknown --kind "chores"`},

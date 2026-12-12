@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -174,10 +175,15 @@ func (s *starter) ensure(stderr io.Writer) error {
 		fmt.Fprintf(stderr, "⚠ dev serve runs but doesn't answer on its address (see %s or %s): not starting another\n", logPath, agentLog)
 		return nil
 	}
-	// One it can't read or parse may be on want: as before, it's the agent's
+	// One it can't read or parse may be on want: as before, it's the agent's. No bootout for it: that could stop a
+	// working agent, and bootstrap can't load a broken plist
 	if plist, err := os.ReadFile(serve.PlistPath(s.home)); !errors.Is(err, fs.ErrNotExist) {
 		agent, perr := agentAddr(plist)
-		if !loopback || err != nil || perr != nil || agent == want {
+		if err := cmp.Or(err, perr); err != nil {
+			fmt.Fprintf(stderr, "⚠ dev serve: launchd agent installed, its plist unusable (%v): write it again: dev serve --install [--addr ip:port]\n", err)
+			return nil
+		}
+		if !loopback || agent == want {
 			fmt.Fprintf(stderr, "⚠ dev serve: launchd agent installed but not answering: launchctl bootout gui/%[1]d/%[2]s 2>/dev/null; sleep 1; launchctl bootstrap gui/%[1]d %[3]q\n",
 				s.uid, serve.Label, serve.PlistPath(s.home))
 			return nil
