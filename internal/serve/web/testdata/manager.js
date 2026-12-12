@@ -10,7 +10,7 @@ function node() {
     setAttribute(k, v) { n.attrs[k] = v; if (k.startsWith('data-')) n.dataset[k.slice(5).replace(/-(.)/g, (_, c) => c.toUpperCase())] = v; },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(n.attrs, k) ? n.attrs[k] : null; },
     removeAttribute(k) { delete n.attrs[k]; },
-    addEventListener(k, f) { n.on[k] = f; },
+    addEventListener(k, f, capture) { n.on[k] = f; if (capture) n.captures = k; },
     append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
     focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
@@ -939,33 +939,33 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: '40px incoming' }]); renderFeed(false);`);
   check('40px above bottom: incoming does not snap down and shows dot', lane.scrollTop === 560 && sbBtn.hidden === false && sbDot.hidden === false);
 
-  // A small layout: rows of the feed, 18px of its padding, then the cards. The lane clamps its scrollTop as a browser does.
+  // Feed rows, 18px padding, cards, 30px padding. As in a browser, scrollTop is clamped and a covered lane has no size.
   const heights = {}, plain = { scrollTop: lane.scrollTop, scrollHeight: 1000, clientHeight: 400, rect: lane.rect };
   let laneTop = 0, laneH = 400;
   const cardKids = () => [...els['dialogs-list'].children, ...els['questions-list'].children];
   const rowsH = kids => kids.reduce((sum, n) => sum + heightOf(n), 0);
-  const heightOf = n => heights[n.dataset.card ?? run('ui.messages')[els.feed.children.indexOf(n)]?.id] ?? 100;
+  const heightOf = n => heights[n.dataset.key ?? run('ui.messages')[els.feed.children.indexOf(n)]?.id] ?? 100;
   const feedH = () => rowsH(els.feed.children) + 18;
   const topOf = n => {
     const i = els.feed.children.indexOf(n);
     return i >= 0 ? rowsH(els.feed.children.slice(0, i)) : feedH() + rowsH(cardKids().slice(0, cardKids().indexOf(n)));
   };
-  const maxTop = () => Math.max(0, feedH() + rowsH(cardKids()) - laneH);
+  const maxTop = () => Math.max(0, feedH() + rowsH(cardKids()) + 30 - laneH);
   Object.defineProperties(lane, {
-    scrollTop: { configurable: true, get: () => laneTop = Math.min(laneTop, maxTop()), set: v => { laneTop = Math.max(0, v); } },
-    scrollHeight: { configurable: true, get: () => Math.max(laneH, feedH() + rowsH(cardKids())) },
-    clientHeight: { configurable: true, get: () => laneH },
-    rect: { configurable: true, get: () => ({ top: 50, bottom: 50 + laneH }) },
+    scrollTop: { configurable: true, get: () => laneTop = lane.hidden ? 0 : Math.min(laneTop, maxTop()), set: v => { laneTop = Math.max(0, v); } },
+    scrollHeight: { configurable: true, get: () => lane.hidden ? 0 : Math.max(laneH, feedH() + rowsH(cardKids()) + 30) },
+    clientHeight: { configurable: true, get: () => lane.hidden ? 0 : laneH },
+    rect: { configurable: true, get: () => lane.hidden ? { top: 0, bottom: 0 } : { top: 50, bottom: 50 + laneH } },
   });
-  Object.defineProperty(els.feed, 'rect', { configurable: true, get: () => ({ top: 50 - lane.scrollTop, bottom: 50 + feedH() - lane.scrollTop }) });
+  Object.defineProperty(els.feed, 'rect', { configurable: true, get: () => lane.hidden ? { top: 0, bottom: 0 } : { top: 50 - lane.scrollTop, bottom: 50 + feedH() - lane.scrollTop } });
   const createElement = ctx.document.createElement;
   ctx.document.createElement = tag => {
     const n = createElement(tag);
-    Object.defineProperty(n, 'rect', { get: () => { const top = 50 + topOf(n) - lane.scrollTop; return { top, bottom: top + heightOf(n) }; } });
+    Object.defineProperty(n, 'rect', { get: () => { if (lane.hidden) return { top: 0, bottom: 0 }; const top = 50 + topOf(n) - lane.scrollTop; return { top, bottom: top + heightOf(n) }; } });
     return n;
   };
   // onScreen is where a message or a card is in the lane
-  const nodeOf = k => cardKids().find(c => c.dataset.card === k) || els.feed.children[run('ui.messages').findIndex(m => m.id === k)];
+  const nodeOf = k => cardKids().find(c => c.dataset.key === k) || els.feed.children[run('ui.messages').findIndex(m => m.id === k)];
   const onScreen = k => nodeOf(k).rect.top - 50;
   const scrollAt = top => { lane.scrollTop = top; lane.on.scroll(); };
   const atEnd = () => lane.scrollTop === maxTop();
@@ -1002,7 +1002,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   // At the end, everything new is followed
   reset();
-  check('the layout starts at the end', lane.scrollTop === 1618 && atEnd() && sbBtn.hidden === true);
+  check('the layout starts at the end', lane.scrollTop === 1648 && atEnd() && sbBtn.hidden === true);
   arrive('n1');
   check('at the end: a new message is followed', atEnd());
   dialogs(['d1', 200]);
@@ -1157,10 +1157,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   reset();
   select('r18');
   arrive('s1');
-  check('selecting text: a message moves nothing and shows the dot', onScreen('r18') === 182 && dot());
+  check('selecting text: a message moves nothing and shows the dot', onScreen('r18') === 152 && dot());
   dialogs(['s2', 200]);
   resize(300);
-  check('selecting text: a card and a smaller window move nothing', onScreen('r18') === 182 && dot());
+  check('selecting text: a card and a smaller window move nothing', onScreen('r18') === 152 && dot());
   reset();
   ctx.selection = { isCollapsed: false, anchorNode: els['msg-input'] };
   arrive('s3');
@@ -1171,7 +1171,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   heights.r19 = 900;
   lane.on.toggle();
   resize(350);
-  check('a row the reader opened stays where it is', onScreen('r19') === 282);
+  check('a row the reader opened stays where it is', onScreen('r19') === 252);
   delete heights.r19;
 
   // The board covers the lane
@@ -1192,6 +1192,167 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   scrollAt(maxTop());
   run(`setView('board'); renderFeed(false); renderInbox(); setView('chat');`);
   check('back from the board with nothing new, the reader is where they were', atEnd());
+
+  // States the checks above don't start from
+  reset();
+  scrollAt(500);
+  scrollAt(maxTop());
+  heights.r19 = 300;
+  resize();
+  check('a reader who scrolled back to the end is followed again', atEnd());
+  delete heights.r19;
+  reset();
+  ctx.selection = { isCollapsed: true, anchorNode: nodeOf('r18') };
+  arrive('c1');
+  check('a plain click on text doesn’t hold the page', atEnd());
+  reset();
+  select('r18');
+  const r18 = onScreen('r18');
+  resize(300);
+  check('selecting text: a smaller window alone moves nothing', onScreen('r18') === r18);
+  ctx.selection = { isCollapsed: true, anchorNode: null };
+  run('renderInbox()');
+  check('nor does the next refresh once the selection is gone', onScreen('r18') === r18);
+  reset();
+  questions(['q1', 300]);
+  typeIn('q1');
+  const typed = onScreen('ask:boss-a/q1');
+  heights.r19 = 300;
+  resize();
+  check('typing just started: a late image leaves the card in place', onScreen('ask:boss-a/q1') === typed);
+  delete heights.r19;
+  reset();
+  questions(['q1', 200]);
+  typeIn('q1');
+  const first = onScreen('ask:boss-a/q1');
+  questions(['q1', 200], ['q2', 300]);
+  questions(['q1', 200], ['q2', 600]);
+  ctx.document.activeElement = null;
+  resize();
+  check('a card that came while typing doesn’t pull the reader once they stop', onScreen('ask:boss-a/q1') === first);
+  reset();
+  questions(['q1', 600]);
+  typeIn('q1');
+  arrive('t9');
+  scrollAt(maxTop() - 2);
+  check('a bounce at the cards’ end keeps the dot of an unseen message', dot());
+  ctx.document.activeElement = null;
+  run('renderFeed(false); renderInbox();');
+  check('and so does a refresh with nothing new', dot());
+  reset();
+  dialogs(['d1', 200]);
+  dialogs(['d1', 350]);
+  check('at the end: a card that grows is followed', atEnd());
+  reset();
+  lane.scrollTop = 1000;
+  arrive('late');
+  check('a scroll whose event is still to come isn’t undone', lane.scrollTop === 1000 && dot());
+  reset();
+  lane.scrollTop = 1000;
+  resize();
+  check('nor by a change of size', lane.scrollTop === 1000);
+  reset();
+  dialogs(['d1', 500], ['d2', 900]);
+  scrollAt(topOf(nodeOf('dialog:d2')) - 100);
+  dialogs(['d1', 500]);
+  resize(300);
+  check('a reader who landed at the end as a card went is followed', atEnd());
+  reset();
+  dialogs(['d1', 700]);
+  scrollAt(1618);
+  select('r18');
+  dialogs();
+  check('selecting text: the last card going moves nothing', lane.scrollTop === 1618);
+  ctx.selection = { isCollapsed: true, anchorNode: null };
+
+  // Unseen messages and cards, one after another
+  reset();
+  dialogs(['d1', 700]);
+  scrollAt(500);
+  arrive('y1', 150);
+  arrive('y2', 150);
+  sbBtn.on.click();
+  check('the dot leads to the first message not seen yet', onScreen('y1') === 16 && !dot());
+  scrollAt(500);
+  arrive('y3');
+  scrollAt(topOf(nodeOf('dialog:d1')) - 300);
+  check('reaching the messages’ end by hand clears the dot', sbDot.hidden === true && sbBtn.hidden === false);
+  sbBtn.on.click();
+  check('with nothing unread, the button leads to the cards’ end', atEnd());
+  reset();
+  scrollAt(500);
+  dialogs(['d1', 900]);
+  dialogs(['d2', 900]);
+  check('a card that came as the last unseen one went keeps the dot', dot());
+  dialogs(['d2', 900], ['d3', 900]);
+  sbBtn.on.click();
+  check('two unseen cards: the first one, the dot stays', onScreen('dialog:d2') === 16 && dot());
+  sbBtn.on.click();
+  check('then the second', onScreen('dialog:d3') === 16 && !dot());
+  reset();
+  dialogs(['d1', 900], ['d2', 900]);
+  check('at the end, two tall cards at once: the first one, with the dot for the second', onScreen('dialog:d1') === 16 && dot());
+  reset();
+  dialogs(['d1', 500], ['d2', 900]);
+  scrollAt(topOf(nodeOf('dialog:d2')) + 100);
+  dialogs(['d0', 300], ['d1', 500], ['d2', 900]);
+  check('a card coming above the view shows the dot by itself', onScreen('dialog:d2') === -100 && dot());
+  reset();
+  heights.both = 100;
+  run(`mergeFeedMessages([{ id: 'both', role: 'manager', text: 'x' }]); renderFeed(false);`);
+  dialogs(['d1', 900]);
+  check('a message and a tall card in one refresh: the card, with the dot for the message', onScreen('dialog:d1') === 16 && dot() && sbBtn.attrs['aria-label'] === 'Jump to new messages');
+  reset();
+  questions(['tall', 900]);
+  lane.on.click();
+  questions(['tall', 900], ['tall2', 900]);
+  check('a click that changes nothing doesn’t stop the following', onScreen('ask:boss-a/tall2') === 16);
+  reset();
+  scrollAt(500);
+  dialogs(['d1', 900]);
+  const [statusThen, bodyThen, listsThen] = [dialogsStatus, dialogsBody, ctx.lists];
+  [dialogsStatus, dialogsBody] = [200, [{ nonce: 'd1', session: 'w1', tool: 'Bash' }]];
+  ctx.lists = [];
+  els['msg-input'].value = 'hi';
+  await run('sendMessage({ preventDefault() {} })');
+  check('a send goes to the end, not to an unseen card', atEnd());
+  ctx.lists = listsThen;
+  [dialogsStatus, dialogsBody] = [statusThen, bodyThen];
+
+  // What sits above the reader
+  reset();
+  scrollAt(500);
+  run(`mergeFeedMessages([...Array.from({ length: 10 }, (_, i) => ({ id: 'o' + i, role: 'manager', text: 'x' })), ...ui.messages], true); renderFeed(false, false);`);
+  check('scrolled up: older history loaded leaves the reader at the same message', onScreen('r5') === 0 && !dot());
+  reset();
+  dialogs(['d1', 500]);
+  const held = onScreen('dialog:d1');
+  run(`mergeFeedMessages([{ id: 'old', role: 'manager', text: 'x' }, ...ui.messages], true); renderFeed(false, false);`);
+  check('at a card: older history loaded leaves it in place', onScreen('dialog:d1') === held);
+  reset();
+  dialogs(['d1', 500], ['d2', 500]);
+  scrollAt(topOf(nodeOf('dialog:d2')) - 100);
+  run(`setView('board')`);
+  resize();
+  arrive('bd');
+  run(`setView('chat')`);
+  check('back from the board, a message above leaves the card being read in place', onScreen('dialog:d2') === 100 && dot());
+  reset();
+  questions(['tall', 900]);
+  run(`setView('board')`);
+  resize();
+  run(`setView('chat')`);
+  resize();
+  check('the board covering the lane isn’t a change of its size', onScreen('ask:boss-a/tall') === 16);
+  for (const [name, order] of [['a message, then a card', ['m', 'c']], ['a card, then a message', ['c', 'm']]]) {
+    reset();
+    run(`setView('board')`);
+    for (const x of order) x === 'm' ? arrive('bm') : dialogs(['bc', 900]);
+    run(`setView('chat')`);
+    check('back from the board after ' + name + ': the message is in view', onScreen('bm') >= 0 && onScreen('bm') <= 300);
+  }
+  check('toggle doesn’t bubble: the lane captures it', lane.captures === 'toggle');
+  check('the lane leaves scroll anchoring to manager.js', /\n\.scroll-lane \{[^}]*overflow-anchor: none/.test(fs.readFileSync(path.join(process.argv[2], 'manager.css'), 'utf8')));
 
   // Sending
   const [dialogsWas, listsWas, sentWas] = [[dialogsStatus, dialogsBody], ctx.lists, ctx.sent.length];
@@ -1218,6 +1379,18 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('cards open from the start: the last messages are in view', lane.scrollTop === 1618 && !dot());
   arrive('f1');
   check('and a new message is followed', onScreen('f1') >= 0 && onScreen('f1') <= 300 && !dot());
+  for (const unread of ['dialogs', 'board']) {
+    reset();
+    run(`ui.cardKeys = null; ui.${unread} = null;`);
+    unread === 'dialogs' ? questions(['q1', 700]) : dialogs(['d1', 700]);
+    unread === 'dialogs' ? dialogs(['d1', 100]) : questions(['q1', 100]);
+    check('cards drawn before the ' + unread + ' were read aren’t news either', onScreen('r19') >= 0 && onScreen('r19') <= 300 && !dot());
+  }
+  reset();
+  run('ui.cardKeys = null;');
+  scrollAt(500);
+  dialogs(['d1', 700]);
+  check('nor do they move a reader who scrolled up', lane.scrollTop === 500 && !dot());
   reset();
   ctx.document.createElement = createElement;
   run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: 'x' }], true); renderFeed(true);`);
