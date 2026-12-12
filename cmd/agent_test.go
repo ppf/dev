@@ -695,8 +695,12 @@ agents = ["codex:drafts"]
 		t.Errorf("pick --no-quota = %q, %v", outNoQ, err)
 	}
 	revOut, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--no-quota")
-	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.2-sol high") {
+	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.2-sol medium (cross-model review for anthropic code, normal change)") {
 		t.Errorf("pick --review-of claude = %q, %v", revOut, err)
+	}
+	revLow, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--no-quota")
+	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic: codex gpt-6.2-sol low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
+		t.Errorf("pick --review-of claude --change simple = %q, %v", revLow, err)
 	}
 	revJSON, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "agy:gemini-4-neon-medium", "--no-quota", "--json")
 	if err != nil || !strings.Contains(revJSON, `"kind": "review-of:google"`) {
@@ -732,7 +736,7 @@ agents = ["codex:drafts"]
 		t.Errorf("pick --review-of claude both out = %v; want refusal with first reset: codex", err)
 	}
 
-	// Codex out alone with healthy Gemini: --review-of claude falls back from Codex to Google (agy gemini-4-neon-high).
+	// Codex out alone with healthy Gemini: --review-of claude falls back from Codex to Google (agy gemini-4-neon-medium).
 	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
 		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":80,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
 		time.Now().UTC().Format(time.RFC3339),
@@ -740,9 +744,9 @@ agents = ["codex:drafts"]
 		t.Fatal(err)
 	}
 	revGem, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude")
-	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic: agy gemini-4-neon-high ") ||
-		!strings.Contains(revGem, "skipped: codex gpt-6.2-sol high") {
-		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-high skipping codex", revGem, err)
+	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic: agy gemini-4-neon-medium ") ||
+		!strings.Contains(revGem, "skipped: codex gpt-6.2-sol medium") {
+		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-medium skipping codex", revGem, err)
 	}
 
 	// The fallback from codex to agy (no effort) must not fail the validation of --effort.
@@ -760,6 +764,8 @@ agents = ["codex:drafts"]
 	}{
 		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
+		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--change", "hard"}, "--change goes with --review-of"},
+		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--change", "easy"}, `pilot: unknown --change "easy", want simple, normal, hard`},
 		{[]string{"agent", "pick", "pilot", "--review-of", "agy"}, `pilot: --review-of "agy": agy runs several model families; pass agy:<model>`},
 		{[]string{"agent", "pick", "app", "--review-of", "claude"}, `app: no allowed cross-model reviewer`},
 		{[]string{"agent", "pick", "nope", "--kind", "feature"}, `unknown project "nope": not in `},
