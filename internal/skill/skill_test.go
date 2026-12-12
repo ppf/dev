@@ -347,6 +347,8 @@ func TestAnalysisRules(t *testing.T) {
 			"**A saved draft is `requested`,** never `replaced` or `sent`: re-read the thread in the same turn you save it, and save no draft while a pick on that item is open.",
 			// P11, P15: owed Codex reviews
 			"**A release, and the ask put for it, names every owed Codex review still open**",
+			// A planned wait wakes only a Claude with a boss
+			"end your turn: dev wakes you then. No background `sleep` for it. If it refuses your agent, end your turn and tell your boss the time to resume.",
 			"> If Codex refuses a review at its 5-hour limit, wait for the reset it names with `dev agent wait-until` (at most 4h at a time; if it refuses your agent, end your turn and tell your boss the reset time), then retry. At its weekly limit, end your turn naming the reviewer `dev agent pick <project> --review-of <your agent:model>` shows: your boss starts that review. Only when all reviewers are out and every other condition holds, merge and say \"Codex review owed (usage limit)\" in a PR comment and your final note.",
 			`"Codex review owed (usage limit)"`,
 			// P12: one restart item
