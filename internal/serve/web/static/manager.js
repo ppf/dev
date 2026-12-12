@@ -2245,7 +2245,10 @@ function renderInbox() {
   renderHeader();
   const cards = takeNewCards();
   ui.newCards.push(...cards);
-  if (ui.hold === 'card' && !rowOf(ui.heldCard)) cards.push(...ui.newCards.filter(rowOf));
+  if (ui.hold === 'card' && !rowOf(ui.heldCard)) { // on to the next one, also if it was partly in view
+    const inView = lane.hidden ? [] : ui.place.filter(p => p.top >= 0 && ui.cardKeys?.has(p.key)).map(p => p.key);
+    cards.unshift(...inView, ...ui.newCards.filter(rowOf));
+  }
   if (lane.hidden) {
     if (cards.length && follow) ui.pendingScrollBottom ||= 'card';
   } else if (cards.length && follow) {
@@ -2407,8 +2410,12 @@ function onLaneSizes() {
   const lane = byId('scroll-lane');
   if (lane.hidden) return;
   if (!isNearBottom(lane)) onLaneScroll(); // at the end it may be the browser's clamping
-  if (ui.hold && !readerBusy()) scrollLane(ui.hold);
-  else keepPlace();
+  if (ui.hold && !readerBusy()) {
+    scrollLane(ui.hold);
+  } else {
+    keepPlace();
+    if (ui.hold === 'news' && !isNearBottom(lane)) ui.hold = '';
+  }
   updateScrollBottomBtn();
 }
 
@@ -2540,7 +2547,7 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
   const added = ui.drawn > prevDrawn;
   if (prevDrawn && added && !ui.unreadBelow && ui.pendingScrollBottom !== 'news') ui.newID = ui.messages[prevDrawn].id;
   if (added && lane.hidden) {
-    if (follow) ui.pendingScrollBottom = 'news';
+    if (follow && markUnread) ui.pendingScrollBottom = 'news';
     else ui.unreadBelow ||= markUnread;
   } else if (added && follow && markUnread) {
     scrollLane('news');
@@ -4084,7 +4091,7 @@ byId('load-older').addEventListener('click', async () => {
     mergeFeedMessages(res.data.messages, true);
     const tailIdx = prevTailID ? ui.messages.findIndex(m => m.id === prevTailID) : -1;
     const hasNewTail = ui.messages.length > 0 && (!prevTailID || tailIdx !== ui.messages.length - 1);
-    if (hasNewTail && !ui.unreadBelow) ui.newID = ui.messages[tailIdx + 1].id;
+    if (hasNewTail && !ui.unreadBelow && ui.pendingScrollBottom !== 'news') ui.newID = ui.messages[tailIdx + 1].id;
     renderFeed(false, hasNewTail);
   }
 });
