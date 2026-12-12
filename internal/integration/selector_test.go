@@ -238,6 +238,13 @@ func TestReviewStart(t *testing.T) {
 	if _, errOut, status := devAgent(env, "", "start", "--timeout", "10s", "pilot", "c1"); status != "0" {
 		t.Fatalf("❌ start c1: exit %s: %s", status, errOut)
 	}
+	// Run again: a session that runs is reused only on the reviewer's model and effort
+	run("0", "pilot", "r1")
+	for _, args := range [][]string{{"pilot", "r2"}, {"pilot", "c1", "--review-of", "codex"}} {
+		if _, errOut, status := devAgent(env, "", append(slices.Clone(review), args...)...); status != "1" || !strings.Contains(errOut, "was started with") {
+			t.Errorf("❌ reuse %q: exit %s: %s", args, status, errOut)
+		}
+	}
 	if _, errOut, status := devAgent(env, "", append(slices.Clone(review), "--from", "pilot-c1", "--effort", "high")...); status != "1" || !strings.Contains(errOut, "medium at most") {
 		t.Errorf("❌ takeover on high without a reason: exit %s: %s", status, errOut)
 	}
@@ -262,6 +269,7 @@ func TestReviewStart(t *testing.T) {
 		"start pilot-r3 review-of:anthropic gpt-6.3-astra low ",
 		"start pilot-r2 review-of:anthropic gpt-6.3-astra high access rights",
 		"start pilot-c1 none   ",
+		"start pilot-r1 review-of:anthropic gpt-6.3-astra medium ",
 		"takeover pilot-c1 review-of:anthropic gpt-6.3-astra high data loss",
 	}, "\n"))
 }

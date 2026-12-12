@@ -702,8 +702,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			agentChosen := cmd.Flags().Changed("agent") || sel != nil
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
-				if sel != nil {
-					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below
+				if sel != nil && reviewOf == "" {
+					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below.
+					// A review's are all compared: its model may be the author's family, its effort over the limit
 					if !cmd.Flags().Changed("model") {
 						start.Model = ""
 					}
