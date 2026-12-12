@@ -302,7 +302,7 @@ func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.
 				}
 			}
 		}
-		if err := CheckSecrets(t.Name + "\n" + t.Description + "\n" + t.Body); err != nil {
+		if err := CheckSecrets(strings.Join([]string{t.ID, t.Name, t.Description, t.Source, t.Body}, "\n")); err != nil {
 			return err
 		}
 		if t.Name == "" {

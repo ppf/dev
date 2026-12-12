@@ -244,6 +244,10 @@ func TestMemoryWriters(t *testing.T) {
 		ok(session+" rm own", in, "rm", "own", "note")
 	}
 	shut := append(slices.Clone(env), "TMUX_PANE="+pane("closed-agy", "closed", "agy", false))
+	// Codex's save server is no way around it
+	mcp := []string{"mcp", "--project", "own", "--session", "x"}
+	refused("the save server in an agy pane", "is for Codex, not agy", shut, mcp...)
+	refused("the save server by an agy without its pane", "no TMUX_PANE", append(slices.Clone(env), "DEV_AGENT=agy"), mcp...)
 	refused("share_memory off", "share_memory isn't on", shut, "set", "closed", "bad", "--desc", "d")
 	refused("a pane that is gone", "no such pane", append(slices.Clone(env), "TMUX_PANE=%999"), "set", "own", "bad", "--desc", "d")
 	refused("Codex whose shell lost TMUX_PANE", "no TMUX_PANE", append(slices.Clone(env), "DEV_AGENT=codex"), "set", "own", "bad", "--desc", "d")

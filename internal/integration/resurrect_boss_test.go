@@ -93,6 +93,11 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 		!slices.Contains(args, `default_permissions="dev-boss"`) || !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
 		t.Errorf("restored Codex command: %.300q", data)
 	}
+	if !slices.ContainsFunc(args, func(a string) bool {
+		return strings.HasPrefix(a, "mcp_servers.dev_memory=") && strings.Contains(a, `"--project", "app", "--session", "boss-app"`)
+	}) {
+		t.Errorf("restored Codex has no memory server: %.2000q", data)
+	}
 	check(t, "no Codex restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")
 }
 

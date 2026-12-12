@@ -652,7 +652,11 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 	}
 	switch kind {
 	case agent.Codex:
-		argv, err := codexArgv(c, dir, prompt, args...)
+		memory, err := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
+		if err != nil {
+			return nil, err
+		}
+		argv, err := codexArgv(c, dir, prompt, slices.Concat(args, memory)...)
 		if err != nil {
 			return nil, err
 		}
