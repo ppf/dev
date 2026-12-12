@@ -86,7 +86,7 @@ func ResetTime(msg string, now time.Time) (time.Time, bool) {
 }
 
 // clockTime is time.Date, which may give either instant of a time that comes twice as clocks go back: the first one,
-// or the second once the first's minute is over.
+// or the second once the first's minute is over (later, a resume that comes too early would repeat until maxResumes).
 func clockTime(year int, month time.Month, day, hour, minute int, loc *time.Location, now time.Time) time.Time {
 	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
 	_, offset := t.Zone()

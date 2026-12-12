@@ -74,6 +74,7 @@ func TestInherited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = other.Close() }()
 	if _, err := Lock("manager"); err != nil {
 		t.Fatal(err)
 	}
