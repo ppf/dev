@@ -342,7 +342,7 @@ a terminal.
 					if r.Proposal.Direction != rules.DirectionBroaden {
 						return nil
 					}
-					return requireCurrentEvidence(out, r.Proposal.Evidence, broadenStreak(r), fmt.Sprintf("discard %d", r.Number))
+					return requireCurrentEvidence(out, cmd.ErrOrStderr(), r.Proposal.Evidence, broadenStreak(r), fmt.Sprintf("discard %d", r.Number))
 				}
 				if err := checkEvidence(); err != nil {
 					return err

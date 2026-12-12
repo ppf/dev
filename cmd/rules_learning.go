@@ -56,6 +56,7 @@ func newRulesEvidenceCmd() *cobra.Command {
 		Long: `Compute the current unbroken 5-in-a-row evidence streak across project decision journals.
 User answers and decisions rated "agree" by the user both count, with a clear breakdown of each.
 Unrated decisions do not count; a different pick, overrule, or "disagree" rating resets the streak.
+An answer the manager passed on adds nothing and resets nothing, rated or not.
 Pass --refs <project:seq,...> to verify a manager-selected set of similar cases.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -100,7 +101,7 @@ Pass --refs <project:seq,...> to verify a manager-selected set of similar cases.
 			if project != "" {
 				projects = []string{project}
 			}
-			records, err := readEvidenceRecords(projects, days)
+			records, err := readEvidenceRecords(projects, days, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -177,11 +178,11 @@ func newKindStreak(projects []string, pick string) todo.StreakOptions {
 // requireCurrentEvidence refuses a proposal whose cited cases are no longer all in the current streak of opts, after
 // printing that streak; discard is the dev rules command that drops the proposal. It takes list locks, which other
 // writers hold while they read the rules: never call it under the approvals lock.
-func requireCurrentEvidence(out io.Writer, ev *rules.EvidenceSummary, opts todo.StreakOptions, discard string) error {
+func requireCurrentEvidence(out, stderr io.Writer, ev *rules.EvidenceSummary, opts todo.StreakOptions, discard string) error {
 	if ev == nil {
 		return errors.New("not approved: the proposal cites no evidence")
 	}
-	records, err := readEvidenceRecords(opts.Projects, 0)
+	records, err := readEvidenceRecords(opts.Projects, 0, stderr)
 	if err != nil {
 		return fmt.Errorf("not approved: cannot check the proposal's evidence: %w", err)
 	}
@@ -300,7 +301,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					if r.Scope != rules.AllScope && ref.Project != r.Scope {
 						return fmt.Errorf("--decision %s:%d is in project %q, outside rule #%d scope %q", ref.Project, ref.Seq, ref.Project, r.Number, r.Scope)
 					}
-					records, err := readJournalRecordsForProjects(ref.Project, []todo.DecisionRef{*ref}, 0, false)
+					records, err := readJournalRecordsForProjects(ref.Project, []todo.DecisionRef{*ref}, 0, false, cmd.ErrOrStderr())
 					if err != nil {
 						return err
 					}
@@ -354,7 +355,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					}
 				}
 				opts := broadenStreak(r)
-				records, err := readEvidenceRecords(opts.Projects, 0)
+				records, err := readEvidenceRecords(opts.Projects, 0, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -685,7 +686,7 @@ and then its first rule (dev rules approve <rule-number>) in a terminal.`,
 				refs = append(refs, *ref)
 			}
 
-			records, err := readEvidenceRecords(parsedKind.Projects, 0)
+			records, err := readEvidenceRecords(parsedKind.Projects, 0, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -849,7 +850,7 @@ session and without a terminal.
 				if k.Proposal == nil {
 					return nil
 				}
-				return requireCurrentEvidence(out, k.Proposal.Evidence, newKindStreak(k.Proposal.Projects, k.Proposal.Pick), "discard-kind "+k.Kind)
+				return requireCurrentEvidence(out, cmd.ErrOrStderr(), k.Proposal.Evidence, newKindStreak(k.Proposal.Projects, k.Proposal.Pick), "discard-kind "+k.Kind)
 			}
 			if err := checkEvidence(); err != nil {
 				return err
@@ -916,13 +917,13 @@ re-enabling requires fresh user approval in a terminal. Refused inside an agent 
 			}
 
 			// List recent decisions made under this custom kind across project journals for review.
-			allDecisions, derr := readJournalRecordsForProjects("", nil, days, false)
+			allDecisions, derr := readJournalRecordsForProjects("", nil, days, false, cmd.ErrOrStderr())
 			if derr != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not list recent decisions for %q: %v\n", kindName, derr)
 			}
 			var kindDecisions []todo.DecisionRecord
 			for _, rec := range allDecisions {
-				if rec.Type == kindName {
+				if rec.Kind == "decision" && rec.Type == kindName {
 					kindDecisions = append(kindDecisions, rec)
 				}
 			}
@@ -998,15 +999,16 @@ re-enabling requires fresh user approval in a terminal. Refused inside an agent 
 // readJournalRecordsForProjects loads DecisionRecords from project journals without creating any journal.
 // When project != "", only that project is read; when project == "", all journal projects on the tmux server
 // are read so full chronological streams (including intervening resets across projects) are always evaluated.
-func readJournalRecordsForProjects(project string, refs []todo.DecisionRef, days int, includeAnswers bool) ([]todo.DecisionRecord, error) {
+func readJournalRecordsForProjects(project string, refs []todo.DecisionRef, days int, includeAnswers bool, stderr io.Writer) ([]todo.DecisionRecord, error) {
 	if project != "" {
-		return readJournalRecordsForProjectList([]string{project}, days, includeAnswers)
+		return readJournalRecordsForProjectList([]string{project}, days, includeAnswers, stderr)
 	}
-	return readJournalRecordsForProjectList(nil, days, includeAnswers)
+	return readJournalRecordsForProjectList(nil, days, includeAnswers, stderr)
 }
 
-// readEvidenceRecords reads the journals a streak over projects is evaluated on, and fails rather than leave one out.
-func readEvidenceRecords(projects []string, days int) ([]todo.DecisionRecord, error) {
+// readEvidenceRecords reads the journals a streak over projects is evaluated on, and fails on one it can't tie to a
+// tmux server; those of another server are named on stderr.
+func readEvidenceRecords(projects []string, days int, stderr io.Writer) ([]todo.DecisionRecord, error) {
 	var checked []string // none: every project
 	if !slices.Contains(projects, rules.AllScope) {
 		checked = projects
@@ -1014,17 +1016,17 @@ func readEvidenceRecords(projects []string, days int) ([]todo.DecisionRecord, er
 	if err := todo.CheckJournalSources(checked...); err != nil {
 		return nil, err
 	}
-	return readJournalRecordsForProjectList(projects, days, true)
+	return readJournalRecordsForProjectList(projects, days, true, stderr)
 }
 
-func readJournalRecordsForProjectList(projects []string, days int, includeAnswers bool) ([]todo.DecisionRecord, error) {
+func readJournalRecordsForProjectList(projects []string, days int, includeAnswers bool, stderr io.Writer) ([]todo.DecisionRecord, error) {
 	socket, err := tmuxEnvSocket()
 	if err != nil {
 		return nil, err
 	}
 	var targetProjects []string
 	if len(projects) == 0 || slices.Contains(projects, rules.AllScope) {
-		targetProjects, err = todo.ListJournalProjects(socket)
+		targetProjects, err = listJournalProjects(socket, stderr)
 		if err != nil {
 			return nil, err
 		}

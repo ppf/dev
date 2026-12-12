@@ -131,6 +131,7 @@ type Item struct {
 	Answer         string      `json:"answer,omitempty"`
 	Via            string      `json:"via,omitempty"`              // where the user answered it: ViaPage, ViaManager, ViaBot, "" for a shell, sidebar or board
 	ViaChannel     string      `json:"via_channel,omitempty"`      // provenance channel for chat-closed manager answers: "typed", "page", or "suggestion"
+	Relayer        *Relayer    `json:"relayer,omitempty"`          // what the manager that passed on the user's answer ran on
 	Added          int64       `json:"added,omitempty"`            // when it was added or last replaced, unix seconds
 	Created        int64       `json:"created,omitempty"`          // its original added time, unix seconds
 	DoneOn         string      `json:"done_on,omitempty"`          // the state of its linked PR that ticks it by itself (DoneOns)
@@ -168,6 +169,12 @@ type Item struct {
 	Priority     string        `json:"priority,omitempty"`      // "high", "low", or "" (normal)
 	StartAt      int64         `json:"start_at,omitempty"`      // defer from boss start list and stale checks until unix seconds
 	Due          int64         `json:"due,omitempty"`           // true deadline, unix seconds: never auto-ticks, marks Overdue past time
+}
+
+// Relayer is the agent and model of the manager that passed on the user's answer (Item.Via ViaManager).
+type Relayer struct {
+	Agent string `json:"agent"`
+	Model string `json:"model"`
 }
 
 // ChatDelivery records the provenance and delivery state of a chat-closed card atomically alongside closure so
@@ -1754,6 +1761,7 @@ func (s Store) AnswerPickWithApproval(id int, question, arg, picked, via string,
 			p.HandOn.ApprovalID = approvalID
 		}
 		if via == ViaManager {
+			p.Relayer = s.relayer()
 			f.answerQuote = picked
 		}
 		f.note(s, *p, TallyAnswered, "", now)
@@ -1930,6 +1938,7 @@ func (s Store) AnswerChat(id int, in ChatAnswer, now time.Time) (Item, error) {
 		}
 		p.tick(now.Unix(), DoneByYou)
 		p.Answer, p.Via, p.ViaChannel, p.Earlier = answer, ViaManager, in.Channel, nil
+		p.Relayer = s.relayer()
 		if in.MsgUUID != "" {
 			p.ChatDelivery = &ChatDelivery{
 				MsgUUID:   in.MsgUUID,

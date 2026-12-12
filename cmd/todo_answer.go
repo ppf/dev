@@ -49,6 +49,9 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, reason, v
 		}
 	}
 	a.store = a.store.WithReason(reason).WithJournalActor("user", via).WithJournalDevice(device)
+	if via == todo.ViaManager {
+		a.store = a.store.WithJournalDecider(deciderMeta(c, os.Getenv("TMUX_PANE")))
+	}
 	a.item, err = a.store.AnswerPickWithApproval(id, question, answer, picked, via, before, expect, time.Now(),
 		func(it todo.Item) (string, error) { return issueHandOn(c, it) })
 	var already todo.Answered
@@ -612,7 +615,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	// (strict lock order: user-sends -> manager.Box -> todo store), revalidating latest input both immediately before
 	// and immediately after the list write while still holding all locks.
 	var it todo.Item
-	a.store = a.store.WithJournalActor("user", todo.ViaManager)
+	a.store = a.store.WithJournalActor("user", todo.ViaManager).WithJournalDecider(deciderMeta(c, pane))
 	bounds := inbox.CommitBounds{Offset: msg.Offset, MsgAt: msg.At, ClaimedPageMsgID: pageMsgID}
 	commitErr := inbox.WithCommitOrder(socket, convID, manager.Box, commitSnap, bounds, func(verifyNoNewerInput func() error) error {
 		checkLatest := func() error {

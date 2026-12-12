@@ -198,6 +198,8 @@ func (env *chatTestEnv) clientWithBossDev(overrideID, overrideCreated string) *t
 				return env.sock + "\n", nil
 			case fmtStr == "#{pane_id}\t#{@dev_herd}":
 				return sel.pane + "\t1\n", nil
+			case strings.Contains(fmtStr, "@dev_boss_agent") && strings.Contains(fmtStr, "@agent_transcript"):
+				return strings.Join([]string{bossAg, "", env.transcript, ""}, "\x1f") + "\n", nil
 			case strings.Contains(fmtStr, "@dev_boss_agent"):
 				return sel.name + "\t" + bossAg + "\t" + cmdName + "\n", nil
 			case strings.Contains(fmtStr, "@agent_transcript"):
@@ -256,7 +258,7 @@ func chatUserRow(uuid string, at time.Time, source, text string) string {
 func chatAsstRow(at time.Time, text string) string {
 	b, _ := json.Marshal(map[string]any{
 		"type": "assistant", "uuid": "a1", "timestamp": at.UTC().Format(time.RFC3339Nano),
-		"message": map[string]any{"content": []map[string]string{{"type": "text", "text": text}}},
+		"message": map[string]any{"model": "claude-opus-5-5", "content": []map[string]string{{"type": "text", "text": text}}},
 	})
 	return string(b)
 }
@@ -337,6 +339,11 @@ func TestAnswerFromChatEndToEnd(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "#1 answered (via page)") {
 		t.Fatalf("stdout = %q, want #1 answered (via page)", out.String())
+	}
+	recs, err := vitayStore.ReadDecisions(todo.DecisionReadOptions{Unrated: true}, time.Now())
+	if err != nil || len(recs) != 1 || recs[0].Kind != "answer" || recs[0].OnBehalfOf != "user" || recs[0].Agent != "claude" || recs[0].Model != "claude-opus-5-5" ||
+		recs[0].Quote != "ten tekst, wyślij" || !strings.Contains(recs[0].Why, "manager chat (page)") {
+		t.Fatalf("chat answer to rate = %+v, %v", recs, err)
 	}
 	// Verify boss-vitay inbox note contains ONLY derived "ten tekst, wyślij", NOT caller prefix or follow-up text.
 	vitayBox, err := inbox.Open(env.sock, "$2-1700000000")

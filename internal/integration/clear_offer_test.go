@@ -297,7 +297,7 @@ func TestClearOfferManagerBig(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.T("set-option", "-pu", "-t", manager, bossclear.OptOffered)
-	if items := round("45", bossclear.QuietFor+time.Minute); len(items) != 1 {
+	if items := round("70", bossclear.QuietFor+time.Minute); len(items) != 1 || !items[0].Done {
 		t.Fatalf("❌ asked again at once after Not now: %+v", items)
 	}
 	t.Log("✅ the manager's clear is offered by size after a quiet moment")
@@ -496,6 +496,65 @@ func TestClearOfferWithdrawn(t *testing.T) {
 		t.Fatalf("❌ the next stretch: %+v, want a fresh offer", items)
 	}
 	t.Log("✅ a fresh offer follows a withdrawn one")
+}
+
+// Short rests offer the manager's clear again only once its share moved by OfferStep or in a new conversation; a long rest always does.
+func TestClearOfferManagerRepeats(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(tmp, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+stateDir)
+	stub := clearStub(t, filepath.Join(tmp, "bin"))
+	s.T("new-session", "-d", "-s", "manager", "-e", "STUB_DIR="+tmp, stub)
+	s.T("set-option", "-t", "=manager:", "@dev_herd", "1")
+	manager := s.T("display", "-t", "=manager:", "-p", "#{pane_id}")
+	s.T("set-option", "-p", "-t", manager, "@dev_boss_pane", "coordinator")
+	waitFor(t, "manager registered", func() bool { return s.T("display", "-t", manager, "-p", "#{@agent_session}") == "s0" })
+	st, err := todo.ForPane(s.tmux, manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	// Stretches start an hour apart, past the wait after the last offer; each ends the one before, withdrawing its offer
+	for i, step := range []struct {
+		what, conversation, context string
+		rest                        time.Duration
+		offers                      bool
+	}{
+		{"the first short rest", "s0", "58", bossclear.QuietFor, true},
+		{"a short rest, 4 points on", "s0", "62", bossclear.QuietFor, false},
+		{"a short rest, 19 points on", "s0", "77", bossclear.QuietFor, false},
+		{"a short rest, 20 points on", "s0", "78", bossclear.QuietFor, true},
+		{"a long rest, 10 points on", "s0", "88", bossclear.IdleLimit, true},
+		{"a short rest, 10 points after the long one's", "s0", "98", bossclear.QuietFor, false},
+		{"a short rest after a compaction", "s0", "45", bossclear.QuietFor, true},
+		{"too small after a compaction", "s0", "12", bossclear.QuietFor, false},
+		{"a short rest, grown back", "s0", "50", bossclear.QuietFor, true},
+		{"a short rest after a clear", "s1", "51", bossclear.QuietFor, true},
+	} {
+		since := start.Add(time.Duration(i) * time.Hour)
+		s.T("set-option", "-p", "-t", manager, "@agent_since", strconv.FormatInt(since.Unix(), 10))
+		s.T("set-option", "-p", "-t", manager, "@agent_session", step.conversation)
+		s.T("set-option", "-p", "-t", manager, "@agent_context", step.context)
+		at := since.Add(step.rest)
+		clk := control.Clock{Now: func() time.Time { return at }, Sleep: time.Sleep}
+		if err := bossclear.Offer(s.tmux, clk, manager); err != nil {
+			t.Fatal(err)
+		}
+		l, err := st.Read(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The withdrawn ones stay a moment, then leave the list
+		open := slices.DeleteFunc(l.Items, func(it todo.Shown) bool { return it.Done })
+		if got := len(open) == 1; got != step.offers {
+			t.Fatalf("❌ %s (context %s%%): offered = %t, want %t", step.what, step.context, got, step.offers)
+		}
+	}
+	t.Log("✅ short rests offer the manager's clear again only once its context moved")
 }
 
 // A manager started after its offer was put (a new session, @agent_since not yet set) withdraws it at once.

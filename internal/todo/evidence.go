@@ -153,6 +153,7 @@ func streakEventOrder(rec DecisionRecord) (time.Time, uint64) {
 //   - User's own answers (Kind == "answer", Who == "user") matching the target pick add +1 UserAnswers.
 //   - Settled decisions (Kind == "decision") rated "agree" by the user (and not overruled) matching the
 //     target pick add +1 AgreeRatings.
+//   - Answers the manager passed on never count and never reset the streak, rated or not.
 //   - Unrated decisions (Rating == nil && Overrule == nil) do not count and do not reset the streak.
 //   - Overrules, "disagree" ratings, and different picks reset the streak to 0 at the time the
 //     feedback or answer was recorded.
