@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
-	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -636,7 +635,7 @@ func pendingKey(key string) string {
 // sure reports a pending note: dev tells whether the coordinator got it.
 func sure(n Note) bool { return strings.Contains(n.Key, pendingMark) }
 
-// OnManagerPendingWake is called by AddPendingNoteIf whenever a wake-urgent note is added to the closed
+// OnManagerPendingWake is called by wakeClosed whenever a wake-urgent note is added to the closed
 // manager's pending queue. Set by cmd at process startup to trigger a non-blocking `dev manager wake`.
 var OnManagerPendingWake func(socket string, n Note)
 
@@ -660,18 +659,18 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	writePending := func() error {
 		return changePendingChecked(p, check, func(all []Note) []Note { return append(all, n) }, nil)
 	}
-	if boss == Manager {
-		err = managerwake.WithActivityLock(socket, writePending)
-	} else {
-		err = writePending()
-	}
-	if err != nil {
+	if err := (Boss{Name: boss, socket: socket}).underActivity(writePending); err != nil {
 		return err
 	}
+	wakeClosed(socket, boss, n)
+	return nil
+}
+
+// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent.
+func wakeClosed(socket, boss string, n Note) {
 	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
 		OnManagerPendingWake(socket, n)
 	}
-	return nil
 }
 
 // ManagerPendingSummary summarizes non-quiet, non-withdrawn notes waiting in the manager's pending queue.

@@ -1178,8 +1178,18 @@ func AnsweredUp(c *tmux.Client, clk control.Clock, pane string, it todo.Item, an
 		noState = fmt.Errorf("the note doesn't start with %q", num)
 	}
 	key := AskAnswered + "\x00" + strconv.FormatInt(clk.Now().UnixNano(), 10)
-	queued, err = b.Send(c, clk, Note{Worker: w.Session, Kind: AskAnswered, Text: text, Key: key})
-	return queued, noState, err
+	gone, err := b.admit(c, func() error {
+		_, err := b.Box.Add(Note{Worker: w.Session, Kind: AskAnswered, Text: text, Key: key}, clk.Now())
+		return err
+	})
+	if err != nil {
+		return false, noState, err
+	}
+	if gone {
+		return false, nil, withdrawClosedManagerAsk(c, w.Session, it.ID)
+	}
+	_, err = b.flush(c, clk)
+	return true, noState, err
 }
 
 // withdrawClosedManagerAsk drops worker's ask #id from the closed manager's pending queue once answered elsewhere.

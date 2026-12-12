@@ -113,7 +113,45 @@ func TestNoteRacingManagerCloseWakes(t *testing.T) {
 		}
 		return err
 	}
+	answer := func(c *tmux.Client) error {
+		b, _, _, err := BossOf(c, "%5")
+		if err != nil {
+			return err
+		}
+		queued, err := b.Send(c, control.RealClock, Answer(1, "Ship?", "Yes"))
+		if err == nil && !queued {
+			err = errors.New("not queued")
+		}
+		return err
+	}
+	triage := func(c *tmux.Client) error {
+		b, _, _, err := BossOf(c, "%5")
+		if err != nil {
+			return err
+		}
+		queued, err := b.Send(c, control.RealClock, Note{Kind: Triage, Text: "Ship?", Key: "t"})
+		if err == nil && !queued {
+			err = errors.New("not queued")
+		}
+		return err
+	}
+	overrule := func(c *tmux.Client) error {
+		b, _, _, err := BossOf(c, "%5")
+		if err != nil {
+			return err
+		}
+		queued, err := b.SendOverruled(c, control.RealClock, Answer(1, "Ship?", "No"), 1, "Ship?")
+		if err == nil && !queued {
+			err = errors.New("not queued")
+		}
+		return err
+	}
 	for name, send := range map[string]func(c *tmux.Client) error{
+		"triage":                              triage,
+		"answer":                              answer,
+		"answer, the server's last session":   answer,
+		"overrule":                            overrule,
+		"overrule, the server's last session": overrule,
 		"ask": func(c *tmux.Client) error {
 			s, err := todo.ForPane(c, "%5")
 			if err != nil {
@@ -165,6 +203,23 @@ func TestNoteRacingManagerCloseWakes(t *testing.T) {
 				t.Errorf("the next manager gets %q", got)
 			}
 		})
+	}
+}
+
+// An ask's answer racing the manager's close drops the ask still pending for it and wakes nobody.
+func TestAnsweredUpRacingManagerClose(t *testing.T) {
+	m, woken := managerRaceFixture(t)
+	if err := AddPendingNote(m.sock, Manager, Note{Worker: "boss-app", Kind: WaitsOnYou, Item: itemAsk, Text: "#1 ☐ on you: Ship?", Key: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	*woken = 0
+	m.onView = func() { m.gone.Store(true) }
+	queued, _, err := AnsweredUp(m.client(), control.RealClock, "%5", todo.Item{ID: 1, Text: "Ship?"}, Note{Text: "#1 Ship?: Yes"})
+	if queued || err != nil || *woken != 0 {
+		t.Errorf("AnsweredUp = (%v, %v), woken %d, want false, nil, 0", queued, err, *woken)
+	}
+	if got := pendingTexts(t, m.sock); len(got) != 0 {
+		t.Errorf("the next manager gets %q", got)
 	}
 }
 

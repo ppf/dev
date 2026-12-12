@@ -204,15 +204,31 @@ func (b Boss) admit(c *tmux.Client, add func() error) (gone bool, err error) {
 	if b.Name != Manager {
 		return false, add()
 	}
-	err = managerwake.WithActivityLock(b.socket, func() error {
-		// Its server ends with it when it was the last session
-		if same, serr := sameSession(c, tmux.SessionTarget(Manager), b); tmux.IsNoServer(serr) || serr == nil && !same {
-			gone = true
+	err = b.underActivity(func() error {
+		if gone = b.gone(c); gone {
 			return nil
 		}
 		return add()
 	})
 	return gone, err
+}
+
+// gone reports that b's session ended since b was looked up; on doubt false.
+func (b Boss) gone(c *tmux.Client) bool {
+	if c == nil || b.Name == "" || b.Box.session == "" {
+		return false
+	}
+	same, err := sameSession(c, tmux.SessionTarget(b.Name), b)
+	// Its server ends with it when it was the last session
+	return tmux.IsNoServer(err) || err == nil && !same
+}
+
+// underActivity runs fn under the activity lock when b is the manager.
+func (b Boss) underActivity(fn func() error) error {
+	if b.Name != Manager {
+		return fn()
+	}
+	return managerwake.WithActivityLock(b.socket, fn)
 }
 
 // deliver is Deliver without withdrawStale; collecting reports a resting coordinator whose notes wait for more

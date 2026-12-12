@@ -557,26 +557,24 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 	}
 	var unread error
 	if keep {
-		if c != nil && b.Name != "" && b.Box.session != "" {
-			if same, serr := sameSession(c, tmux.SessionTarget(b.Name), b); serr == nil && !same {
+		var gone, kept bool
+		err := b.underActivity(func() (err error) {
+			if gone = b.gone(c); gone {
 				// b refers to a stale/closed session instance: queue only into pending without touching
 				// b.Box or regressing any existing pending notes' session ownership.
 				n.Socket, n.Boss = b.socket, b.Name
-				err := changePendingChecked(b.pendingPath(), check, func(all []Note) []Note {
-					return append(all, n)
-				}, nil)
-				if err != nil {
-					if errors.Is(err, ErrSuperseded) {
-						return Fate{}, err
-					}
-					return Fate{}, err
-				}
-				return Fate{Queued: true, Waits: keptForNext}, nil
+				return changePendingChecked(b.pendingPath(), check, func(all []Note) []Note { return append(all, n) }, nil)
 			}
+			kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
+			return err
+		})
+		if gone {
+			if err != nil {
+				return Fate{}, err
+			}
+			wakeClosed(b.socket, b.Name, n)
+			return Fate{Queued: true, Waits: keptForNext}, nil
 		}
-		var kept bool
-		var err error
-		kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
 		if err != nil {
 			if errors.Is(err, ErrSuperseded) {
 				return Fate{}, err
@@ -779,52 +777,63 @@ func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, t
 // SendOverruledIf is SendOverruled, verifying check (when non-nil) under the pending file lock before writing.
 func (b Boss) SendOverruledIf(c *tmux.Client, clk control.Clock, n Note, id int, text string, check func() (bool, error)) (queued bool, err error) {
 	n.Key = pendingKey(n.Key)
-	if c != nil && b.Name != "" && b.Box.session != "" {
-		if same, serr := sameSession(c, tmux.SessionTarget(b.Name), b); serr == nil && !same {
-			n.Socket, n.Boss = b.socket, b.Name
-			var gone Note
-			p := b.pendingPath()
-			err := changePendingChecked(p, check, func(all []Note) []Note {
-				if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
-					gone = all[i]
-					all = slices.Delete(all, i, i+1)
-				}
-				return append(all, n)
-			}, func() error {
-				if gone.Box == "" || !boxMatchesSocket(gone.Box, b.socket, "") {
-					return nil
-				}
-				return Box{path: filepath.Join(filepath.Dir(p), filepath.Base(gone.Box))}.update(func(s *state) error {
-					s.drop(gone.Key)
-					return nil
-				})
-			})
-			if err != nil {
-				return false, err
+	var gone bool
+	var unread error
+	err = b.underActivity(func() (err error) {
+		if gone = b.gone(c); gone {
+			return b.overruleClosed(n, id, text, check)
+		}
+		var settled string
+		_, unread, err = b.keepChecked(clk.Now(), check, func(all []Note) []Note {
+			if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+				settled = all[i].Key
+				all = slices.Delete(all, i, i+1)
 			}
-			return true, nil
+			return append(all, n)
+		}, func(s *state) {
+			if settled == "" {
+				// An older dev's is in the inbox only
+				s.withdrawSettled(id, text)
+				return
+			}
+			s.drop(settled)
+		}, true)
+		return err
+	})
+	if gone {
+		if err != nil {
+			return false, err
 		}
+		wakeClosed(b.socket, b.Name, n)
+		return true, nil
 	}
-	var settled string
-	_, unread, err := b.keepChecked(clk.Now(), check, func(all []Note) []Note {
-		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
-			settled = all[i].Key
-			all = slices.Delete(all, i, i+1)
-		}
-		return append(all, n)
-	}, func(s *state) {
-		if settled == "" {
-			// An older dev's is in the inbox only
-			s.withdrawSettled(id, text)
-			return
-		}
-		s.drop(settled)
-	}, true)
 	if err != nil {
 		return false, errors.Join(unread, err)
 	}
 	_, err = b.flush(c, clk)
 	return true, errors.Join(unread, err)
+}
+
+// overruleClosed is SendOverruledIf's write for b's closed session: pending only.
+func (b Boss) overruleClosed(n Note, id int, text string, check func() (bool, error)) error {
+	n.Socket, n.Boss = b.socket, b.Name
+	var settled Note
+	p := b.pendingPath()
+	return changePendingChecked(p, check, func(all []Note) []Note {
+		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+			settled = all[i]
+			all = slices.Delete(all, i, i+1)
+		}
+		return append(all, n)
+	}, func() error {
+		if settled.Box == "" || !boxMatchesSocket(settled.Box, b.socket, "") {
+			return nil
+		}
+		return Box{path: filepath.Join(filepath.Dir(p), filepath.Base(settled.Box))}.update(func(s *state) error {
+			s.drop(settled.Key)
+			return nil
+		})
+	})
 }
 
 // AnswerPage is Answer given on the web page.
