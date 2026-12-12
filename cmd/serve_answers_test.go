@@ -262,7 +262,7 @@ func TestScrubHomeWrapped(t *testing.T) {
 		"rm /Users/anna/x":             "rm ~/x",
 		"rm /Users/an\n      na/x":     "rm ~\n      /x",
 		"│ rm /Us\n│ ers/anna/x":       "│ rm ~\n│ /x",
-		"make /Users/an na/x?":         "make ~ /x?",
+		"rm -rf /Users/an na/x":        "rm -rf /Users/an na/x", // two folders, neither home
 		"rm /Users/anna":               "rm ~",
 		"rm /Users/annabel/x\nls /tmp": "rm /Users/annabel/x\nls /tmp",
 	} {

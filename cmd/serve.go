@@ -455,9 +455,8 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 
 func homeScrubber() func(string) string { return scrubHome("") }
 
-// screenHomeScrubber is homeScrubber for text off the screen, which may wrap home anywhere; a title's wrapped lines are
-// joined with spaces.
-func screenHomeScrubber() func(string) string { return scrubHome(`\n[\s│]*| `) }
+// screenHomeScrubber is homeScrubber for text off the screen, which may wrap home anywhere.
+func screenHomeScrubber() func(string) string { return scrubHome(`\n[\s│]*`) }
 
 // scrubHome shortens home to ~. It may have wrap, a regexp, between its characters: that stays, after the ~, so that a
 // command cut in two doesn't look whole.
