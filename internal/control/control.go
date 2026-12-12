@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,6 +86,8 @@ type Agent struct {
 	// ResumeAt and Note are raw @dev_resume_at and @dev_boss_note options for live boss status classification.
 	ResumeAt string `json:"-"`
 	Note     string `json:"-"`
+	// Exited marks a worker whose agent has ended, its pane back at its shell (ResolveExited only).
+	Exited bool `json:"-"`
 }
 
 // Question is one question (tab) of an agent's AskUserQuestion dialog.
@@ -156,7 +160,7 @@ type row struct {
 
 // List returns every session's agent, in tmux's session order; sessions without one are left out.
 func List(c *tmux.Client) ([]Agent, error) {
-	agents, err := list(c)
+	agents, _, err := list(c)
 	if err != nil {
 		return nil, err
 	}
@@ -209,14 +213,16 @@ func inputBox(c *tmux.Client, pane string) (screen.Input, bool, error) {
 
 // ListFast returns every session's agent without running git branch lookups or pane captures.
 func ListFast(c *tmux.Client) ([]Agent, error) {
-	return list(c)
+	agents, _, err := list(c)
+	return agents, err
 }
 
-// list is List without the branches and queued prompts, which cost a git run or a capture per agent.
-func list(c *tmux.Client) ([]Agent, error) {
+// list is List without the branches and queued prompts, which cost a git run or a capture per agent. without are the
+// sessions with no agent detected, their Pane the first of window 1 but the sidebar, where dev starts the agent.
+func list(c *tmux.Client) (agents, without []Agent, err error) {
 	rows, err := tmux.Query[row](c, "list-panes", "-a")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var first []row // each session's first row: session options are the same on all its rows
 	panes := map[string][]agent.Pane{}
@@ -236,16 +242,27 @@ func list(c *tmux.Client) ([]Agent, error) {
 			Title: r.Title, Command: r.Command, State: r.State, StateCmd: r.StateCmd, Cost: r.Cost,
 		})
 	}
-	agents := []Agent{}
+	agents = []Agent{}
 	// As the sidebar reads them, for the bosses' totals
 	sessions := make([]sidebar.Session, 0, len(first))
 	created, socket := map[string]string{}, ""
 	for _, r := range first {
 		s := sidebar.Session{Name: r.Session, Group: sidebar.Group(r.Session, r.Project), ID: r.SessionID, Boss: r.Herd != "", StartedBy: r.StartedBy}
 		created[r.SessionID], socket = r.Created, r.Socket
+		ag := Agent{
+			Session: r.Session, Project: r.Project, StartedBy: names[r.StartedBy], Boss: r.Herd != "",
+			Outside: r.Outside != "", Model: r.Model, Effort: r.Effort, HideCost: sidebar.CostHidden(r.CostOpt),
+		}
+		if ag.StartedBy == "" {
+			ag.starter = r.StartedBy
+		}
 		a, ok := agent.Detect(panes[r.Session], r.Sidebar)
 		if !ok {
 			sessions = append(sessions, s)
+			if i := slices.IndexFunc(panes[r.Session], func(p agent.Pane) bool { return p.Window == 1 && p.ID != r.Sidebar }); i >= 0 {
+				ag.Pane, ag.Path = panes[r.Session][i].ID, panes[r.Session][i].Path
+				without = append(without, ag)
+			}
 			continue
 		}
 		p := byID[a.Pane.ID]
@@ -253,15 +270,8 @@ func list(c *tmux.Client) ([]Agent, error) {
 		// As the sidebar reads them, so the roll-ups' counts agree
 		s.Deciding, s.Note, s.Resume, s.Wait = agent.Deciding(a.State, p.WaitingFor), p.Note, p.ResumeAt != "", wait.FromOptions(p.WaitUntil, p.WaitReason)
 		sessions = append(sessions, s)
-		ag := Agent{
-			Session: r.Session, Pane: a.Pane.ID, Label: a.Label, State: a.State,
-			Project: r.Project, Path: a.Pane.Path, StartedBy: names[r.StartedBy], Boss: r.Herd != "",
-			Outside: r.Outside != "", Model: r.Model, Effort: r.Effort, HideCost: sidebar.CostHidden(r.CostOpt),
-			ResumeAt: p.ResumeAt, Note: p.Note,
-		}
-		if ag.StartedBy == "" {
-			ag.starter = r.StartedBy
-		}
+		ag.Pane, ag.Path, ag.Label, ag.State = a.Pane.ID, a.Pane.Path, a.Label, a.State
+		ag.ResumeAt, ag.Note = p.ResumeAt, p.Note
 		ag.Deciding = agent.Deciding(a.State, byID[a.Pane.ID].WaitingFor)
 		if p := byID[a.Pane.ID]; p.Question != "" {
 			ag.Questions = dialogQuestions(a.State, p.WaitingFor, p.Question)
@@ -275,7 +285,7 @@ func list(c *tmux.Client) ([]Agent, error) {
 		agents = append(agents, ag)
 	}
 	if err := sidebar.LoadSpent(sessions, socket, created); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rolls := sidebar.Subtree(sidebar.Order(sessions), nil)
 	for i, a := range agents {
@@ -294,7 +304,7 @@ func list(c *tmux.Client) ([]Agent, error) {
 			}
 		}
 	}
-	return agents, nil
+	return agents, without, nil
 }
 
 // BossPane is a pane of boss session session (its active one, maybe not the coordinator's): callers only read its session.
@@ -335,23 +345,83 @@ func StartedBy(c *tmux.Client, agents []Agent, pane string) ([]Agent, error) {
 
 // Resolve finds the agent a target names: a session name (exact) or an agent pane id (%N).
 func Resolve(c *tmux.Client, target string) (Agent, error) {
-	agents, err := list(c)
+	a, _, err := resolve(c, target)
+	return a, err
+}
+
+// exitedAfter is how old a session must be for its shell to mean that its agent exited: a start's shell shows first too.
+const exitedAfter = 15 * time.Second
+
+// ttyStats are the ps states of the processes on terminal tty ("+" for one in its foreground); tests replace it.
+var ttyStats = func(tty string) ([]string, error) {
+	out, err := exec.Command("ps", "-t", strings.TrimPrefix(tty, "/dev/"), "-o", "stat=").Output()
+	if err != nil {
+		return nil, fmt.Errorf("ps -t %s: %w", tty, err)
+	}
+	return strings.Fields(string(out)), nil
+}
+
+// ResolveExited is Resolve that also finds, by session name, a worker some coordinator started whose agent is taken as
+// exited (Exited): its agent pane is at tmux's default shell, alone in the foreground (not sh -c of a command) and nothing suspended. Any other session without an
+// agent may be the user's own, or its agent not registered. Its Path is
+// where its pane was started: the user may have gone anywhere with the shell.
+func ResolveExited(c *tmux.Client, target string) (Agent, error) {
+	a, without, noAgent := resolve(c, target)
+	if !NoAgent(noAgent) {
+		return a, noAgent
+	}
+	i := slices.IndexFunc(without, func(a Agent) bool { return a.Session == target })
+	if i < 0 || without[i].Boss || without[i].StartedBy == "" && without[i].starter == "" {
+		return a, noAgent
+	}
+	a = without[i]
+	p, err := tmux.Display[struct {
+		Command string `tmux:"pane_current_command"`
+		Shell   string `tmux:"default-shell"`
+		Created int    `tmux:"session_created"`
+		TTY     string `tmux:"pane_tty"`
+		Start   string `tmux:"pane_start_path"`
+	}](c, a.Pane)
 	if err != nil {
 		return Agent{}, err
+	}
+	if p.Command != filepath.Base(p.Shell) || now().Sub(time.Unix(int64(p.Created), 0)) < exitedAfter {
+		return Agent{}, noAgent
+	}
+	stats, err := ttyStats(p.TTY)
+	if err != nil {
+		return Agent{}, err
+	}
+	if slices.ContainsFunc(stats, func(stat string) bool { return strings.HasPrefix(stat, "T") }) {
+		return Agent{}, fmt.Errorf("%w: it may be suspended (Ctrl-Z), fg in its pane brings it back", noAgent)
+	}
+	if strings.Count(strings.Join(stats, " "), "+") != 1 {
+		return Agent{}, noAgent
+	}
+	a.Exited, a.Path = true, p.Start
+	a.Branch = sidebar.Branch(a.Path)
+	return a, nil
+}
+
+// resolve is Resolve, with list's sessions without an agent.
+func resolve(c *tmux.Client, target string) (a Agent, without []Agent, err error) {
+	agents, without, err := list(c)
+	if err != nil {
+		return Agent{}, nil, err
 	}
 	for _, a := range agents {
 		if a.Session == target || a.Pane == target {
 			a.Branch = sidebar.Branch(a.Path)
-			return a, nil
+			return a, nil, nil
 		}
 	}
 	if strings.HasPrefix(target, "%") {
-		return Agent{}, fmt.Errorf("pane %s is not an agent pane", target)
+		return Agent{}, nil, fmt.Errorf("pane %s is not an agent pane", target)
 	}
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(target)); err != nil {
-		return Agent{}, fmt.Errorf("no session %q", target)
+		return Agent{}, nil, fmt.Errorf("no session %q", target)
 	}
-	return Agent{}, fmt.Errorf("session %q %w", target, errNoAgentPane)
+	return Agent{}, without, fmt.Errorf("session %q %w", target, errNoAgentPane)
 }
 
 // NoAgent reports Resolve's error for a session with no agent registered in it.
@@ -587,6 +657,9 @@ func poll(c *tmux.Client, clk Clock, pane string, timeout time.Duration, clearin
 	}
 }
 
+// agyFooterWait is how long paste waits for agy's footer under the pasted draft, seen blank for 1.3 s after its start.
+const agyFooterWait = 5 * time.Second
+
 // enterDelay separates the paste from Enter, so the agent doesn't take Enter as part of the paste.
 const enterDelay = 150 * time.Millisecond
 
@@ -781,13 +854,19 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool) error {
 	clk.Sleep(enterDelay)
 	if agy {
 		// agy records no hook for a permission prompt: one drawn since checkAgyBox would take the Enter as its pick.
-		// This narrows that window to the capture's; it can't close it
-		capture, err := c.Run("capture-pane", "-p", "-t", pane)
-		if err != nil {
-			return fmt.Errorf("pasted into agy's input box, Enter not pressed: %w", err)
-		}
-		if !screen.AgyBoxBottom(capture) {
-			return errors.New("pasted into agy's input box, but its box is gone (a dialog may have opened), Enter not pressed: read it and answer with send-keys, then submit or clear the draft")
+		// This narrows that window to the capture's; it can't close it. Just started, agy leaves the footer under a
+		// draft blank until it has loaded its model
+		for start := clk.Now(); ; clk.Sleep(pollInterval) {
+			capture, err := c.Run("capture-pane", "-p", "-t", pane)
+			if err != nil {
+				return fmt.Errorf("pasted into agy's input box, Enter not pressed: %w", err)
+			}
+			if screen.AgyBoxBottom(capture) {
+				break
+			}
+			if clk.Now().Sub(start) >= agyFooterWait {
+				return errors.New("pasted into agy's input box, but its box is gone (a dialog may have opened) or still has no footer, Enter not pressed: read it and answer with send-keys, then submit or clear the draft")
+			}
 		}
 	}
 	_, err = c.Run("send-keys", "-t", pane, "Enter")

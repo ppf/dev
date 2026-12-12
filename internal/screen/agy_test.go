@@ -8,7 +8,8 @@ import (
 
 // agy 1.5.16's screens (tmux capture-pane -p -e), from the live runs of 2026-11-24: its trust dialog in a new
 // folder and in a worktree, its input box idle (empty, a placeholder, after a question), a pasted draft, working,
-// after a declined permission prompt and after Esc, and a permission prompt and question open.
+// after a declined permission prompt and after Esc, and a permission prompt and question open. agy-banner-draft is
+// 1.5.30's box 38 columns wide, with the news banner of 2026-12-07 put in from that day's screen.
 func TestAgyScreensGolden(t *testing.T) {
 	const probe = "/private/tmp/claude-503/-Users-storm-PhpstormProjects-ppf-dev--claude-worktrees-agy-probe/6e301bb9-f540-49d3-8085-e35b5c363da1/scratchpad/agyws"
 	tests := []struct {
@@ -22,6 +23,7 @@ func TestAgyScreensGolden(t *testing.T) {
 		{"agy-idle-placeholder", true, false, ""},
 		{"agy-after-question", true, false, ""},
 		{"agy-draft", true, false, ""},
+		{"agy-banner-draft", true, false, ""},
 		{"agy-working", false, false, ""},
 		{"agy-esc", true, true, ""},
 		{"agy-declined", true, true, ""},
@@ -35,7 +37,7 @@ func TestAgyScreensGolden(t *testing.T) {
 			if got := AgyIdle(capture); got != tt.idle {
 				t.Errorf("AgyIdle = %v, want %v", got, tt.idle)
 			}
-			if got, want := AgyInputEmpty(capture), tt.idle && tt.file != "agy-draft"; got != want {
+			if got, want := AgyInputEmpty(capture), tt.idle && !strings.HasSuffix(tt.file, "-draft"); got != want {
 				t.Errorf("AgyInputEmpty = %v, want %v", got, want)
 			}
 			if got, want := AgyBox(capture), tt.idle || tt.file == "agy-working"; got != want {

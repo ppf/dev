@@ -221,7 +221,16 @@ func outsideBoss(boss string) bool {
 // resolveOther resolves target and refuses this process's own pane: a coordinator waiting on itself
 // would never see its turn end.
 func resolveOther(c *tmux.Client, target string) (control.Agent, error) {
-	a, err := control.Resolve(c, target)
+	return notOwn(control.Resolve, c, target)
+}
+
+// resolveWorker is resolveOther that also finds a worker whose agent has exited (control.ResolveExited).
+func resolveWorker(c *tmux.Client, target string) (control.Agent, error) {
+	return notOwn(control.ResolveExited, c, target)
+}
+
+func notOwn(resolve func(*tmux.Client, string) (control.Agent, error), c *tmux.Client, target string) (control.Agent, error) {
+	a, err := resolve(c, target)
 	if err == nil && a.Pane == os.Getenv("TMUX_PANE") {
 		return a, fmt.Errorf("%s is this agent's own pane", target)
 	}
@@ -576,8 +585,8 @@ they start codex with -m and -c model_reasoning_effort= (efforts: ` + strings.Jo
 needs --model).
 
 --from <worker> hands a worker's half-done branch to a fresh agent (--agent or --kind): refused unless this session
-(or --boss's) started the worker, it is idle (or waiting only because it sat idle) and no other session has a pane
-in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
+(or --boss's) started the worker, it is idle (or waiting only because it sat idle) or its agent has exited, and no
+other session has a pane in its worktree. Its session is closed without dev agent close's delivered and changes checks, its worktree,
 branch and uncommitted changes kept, and a new session of the same name starts there with the chosen agent, --model
 and --effort; its to do items stay linked to it. It takes no <project> or [worktree].
 
@@ -768,6 +777,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			began := time.Now()
 			a, err := control.AwaitAgent(c, control.RealClock, session, timeout)
 			if err != nil {
+				if b, gone := control.ResolveExited(c, session); gone == nil && b.Exited {
+					return fmt.Errorf("%w\n%s's agent has exited: dev agent start --from %[2]s starts a new one in its worktree, dev agent close %[2]s closes it", err, session)
+				}
 				return err
 			}
 			if missing == nil && agentChosen {
@@ -1046,7 +1058,7 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	if pane == "" {
 		return errors.New("--from takes over workers of the session it runs in: run it inside tmux, or pass --boss <session>")
 	}
-	a, err := resolveOther(c, from)
+	a, err := resolveWorker(c, from)
 	if err != nil {
 		return err
 	}
@@ -1327,7 +1339,7 @@ started (from a plain terminal or the desktop app) is closed by any coordinator,
 is closed: a plain session that is gone, or a boss dev recorded the close of since its last start. One another running
 session started is refused, and so is one whose boss is missing without a recorded close, or may be running renamed.
 From a plain terminal, clients watching it are detached.
-Refused, naming the failed check, unless the worker is idle (or waiting only because it sat idle), its worktree has
+Refused, naming the failed check, unless the worker is idle (or waiting only because it sat idle) or its agent has exited, its worktree has
 no changes to tracked files and its HEAD is in origin's default branch (fetched first; without an origin remote, the
 branch checked out in the main checkout), or is the head commit of a PR (gh) or MR (glab) found through origin's
 repository (on GitHub also origin's PR to its upstream) that is open, or merged into that branch. A worker started
@@ -1361,7 +1373,7 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			if err != nil {
 				return err
 			}
-			a, err := resolveOther(c, args[0])
+			a, err := resolveWorker(c, args[0])
 			if err != nil {
 				return err
 			}
