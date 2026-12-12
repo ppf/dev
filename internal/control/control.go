@@ -350,19 +350,19 @@ func Resolve(c *tmux.Client, target string) (Agent, error) {
 }
 
 // exitedAfter is how old a session must be for its shell to mean that its agent exited: a start's shell shows first too.
-const exitedAfter = 30 * time.Second
+const exitedAfter = 15 * time.Second
 
-// stoppedOn reports a stopped process (Ctrl-Z) on terminal tty; tests replace it.
-var stoppedOn = func(tty string) (bool, error) {
+// ttyStats are the ps states of the processes on terminal tty ("+" for one in its foreground); tests replace it.
+var ttyStats = func(tty string) ([]string, error) {
 	out, err := exec.Command("ps", "-t", strings.TrimPrefix(tty, "/dev/"), "-o", "stat=").Output()
 	if err != nil {
-		return false, fmt.Errorf("ps -t %s: %w", tty, err)
+		return nil, fmt.Errorf("ps -t %s: %w", tty, err)
 	}
-	return slices.ContainsFunc(strings.Fields(string(out)), func(stat string) bool { return strings.HasPrefix(stat, "T") }), nil
+	return strings.Fields(string(out)), nil
 }
 
 // ResolveExited is Resolve that also finds, by session name, a worker some coordinator started whose agent is taken as
-// exited (Exited): its agent pane runs tmux's default shell, with nothing suspended in it. Any other session without an
+// exited (Exited): its agent pane is at tmux's default shell, alone in the foreground (not sh -c of a command) and nothing suspended. Any other session without an
 // agent may be the user's own, or its agent not registered. Its Path is
 // where its pane was started: the user may have gone anywhere with the shell.
 func ResolveExited(c *tmux.Client, target string) (Agent, error) {
@@ -388,8 +388,15 @@ func ResolveExited(c *tmux.Client, target string) (Agent, error) {
 	if p.Command != filepath.Base(p.Shell) || now().Sub(time.Unix(int64(p.Created), 0)) < exitedAfter {
 		return Agent{}, noAgent
 	}
-	if stopped, err := stoppedOn(p.TTY); err != nil || stopped {
-		return Agent{}, cmp.Or(err, fmt.Errorf("%w: it may be suspended (Ctrl-Z), fg in its pane brings it back", noAgent))
+	stats, err := ttyStats(p.TTY)
+	if err != nil {
+		return Agent{}, err
+	}
+	if slices.ContainsFunc(stats, func(stat string) bool { return strings.HasPrefix(stat, "T") }) {
+		return Agent{}, fmt.Errorf("%w: it may be suspended (Ctrl-Z), fg in its pane brings it back", noAgent)
+	}
+	if strings.Count(strings.Join(stats, " "), "+") != 1 {
+		return Agent{}, noAgent
 	}
 	a.Exited, a.Path = true, p.Start
 	a.Branch = sidebar.Branch(a.Path)

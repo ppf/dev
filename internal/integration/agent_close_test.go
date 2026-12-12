@@ -105,13 +105,14 @@ func TestAgentClose(t *testing.T) {
 	// Its agent suspended (Ctrl-Z), not exited
 	exited("stopped")
 	d.T("send-keys", "-t", "=exited-stopped:", "sh -c 'kill -STOP $$'", "Enter")
-	// control's exitedAfter: until then it may be a start
-	time.Sleep(31 * time.Second)
+	exitedAt := time.Now()
 	// A Codex pane without its hooks: dev agent finds it, but can't tell whether it works
 	worker("codex", true, "", "")
 	d.T("respawn-pane", "-k", "-t", "=codex:", sleeper(t, "codex"), "600")
 	waitFor(t, "codex running", func() bool { return d.T("display", "-t", "=codex:", "-p", "#{pane_current_command}") == "codex" })
 
+	// control's exitedAfter: until then it may be a start
+	time.Sleep(time.Until(exitedAt.Add(16 * time.Second)))
 	for name, want := range map[string]string{
 		"other":    `other was started by "rival", not by this session (coord)`,
 		"dirty":    "has uncommitted changes to tracked files",

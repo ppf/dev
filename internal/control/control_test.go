@@ -169,20 +169,21 @@ func TestResolveExited(t *testing.T) {
 		name, starter, herd, command string
 		age                          time.Duration
 		err                          string
-		stopped                      bool
+		stats                        string // ps states on its terminal
 	}{
-		{"exited", "$boss", "", "zsh", time.Minute, "", false},
-		{"exited, its starter gone", "$9", "", "zsh", time.Minute, "", false},
-		{"suspended", "$boss", "", "zsh", time.Minute, none + ": it may be suspended (Ctrl-Z), fg in its pane brings it back", true},
-		{"just started, at its shell still", "$boss", "", "zsh", exitedAfter - 5*time.Second, none, false},
-		{"an agent not registered", "$boss", "", "node", time.Minute, none, false},
-		{"the user's own session", "", "", "zsh", time.Minute, none, false},
-		{"a boss", "$boss", "1", "zsh", time.Minute, none, false},
-		{"an agent runs", "$boss", "", "codex", time.Minute, "", false},
+		{"exited", "$boss", "", "zsh", time.Minute, "", "Ss+ S"},
+		{"exited, its starter gone", "$9", "", "zsh", time.Minute, "", "Ss+ S"},
+		{"suspended", "$boss", "", "zsh", time.Minute, none + ": it may be suspended (Ctrl-Z), fg in its pane brings it back", "Ss+ T"},
+		{"a command run by the shell (sh -c)", "$boss", "", "zsh", time.Minute, none, "Ss+ S+"},
+		{"just started, at its shell still", "$boss", "", "zsh", exitedAfter - 5*time.Second, none, "Ss+ S"},
+		{"an agent not registered", "$boss", "", "node", time.Minute, none, "Ss+ S"},
+		{"the user's own session", "", "", "zsh", time.Minute, none, "Ss+ S"},
+		{"a boss", "$boss", "1", "zsh", time.Minute, none, "Ss+ S"},
+		{"an agent runs", "$boss", "", "codex", time.Minute, "", "Ss+ S"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			defer func(f func(string) (bool, error)) { stoppedOn = f }(stoppedOn)
-			stoppedOn = func(tty string) (bool, error) { return tt.stopped, nil }
+			defer func(f func(string) ([]string, error)) { ttyStats = f }(ttyStats)
+			ttyStats = func(string) ([]string, error) { return strings.Fields(tt.stats), nil }
 			pane := func(session, id, command, starter, herd string) string {
 				return tmux.FormatRow(session, "1", id, "/nonexistent/"+session, "", command, "", "", "", "app", "%0", "$"+session, starter, herd,
 					"", "", "", "", "", "", "", "", "", "", "", "", "")

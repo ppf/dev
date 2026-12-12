@@ -33,6 +33,15 @@ func TestAgentStartFrom(t *testing.T) {
 	coordID := d.T("display", "-t", "=coord:", "-p", "#{session_id}")
 	env := d.scriptEnv(append(gitEnv, writeProjects(t, [2]string{"repo", root}), "TMUX_PANE="+coord)...)
 
+	// A worker whose agent exited, its pane back at the shell; used last, once older than control's exitedAfter
+	gone := filepath.Join(root, ".claude", "worktrees", "gone")
+	git(t, root, "worktree", "add", "-q", "-b", "gone", gone, "origin/main")
+	writeFile(t, filepath.Join(gone, "notes.txt"), "notes")
+	d.T("new-session", "-d", "-s", "repo-gone", "-c", gone, "/bin/bash --norc")
+	d.T("set-option", "-t", "=repo-gone:", "default-shell", "/bin/bash", ";", "set-option", "-t", "=repo-gone:", "@project", "repo",
+		";", "set-option", "-t", "=repo-gone:", "@dev_started_by", coordID)
+	goneAt := time.Now()
+
 	out, errOut, status := devAgent(env, "", "start", "repo", "fix", "--model", "sonnet", "--effort", "medium", "--json", "--timeout", "30s")
 	if status != "0" {
 		t.Fatalf("❌ start repo fix: exit %s: %s", status, errOut)
@@ -204,22 +213,14 @@ func TestAgentStartFrom(t *testing.T) {
 	}
 	check(t, "retry", late["path"]+" "+late["branch"]+" "+late["started_by"], filepath.Join(root, ".claude", "worktrees", "late")+" late coord")
 
-	// Its Claude exits, the pane back at its shell: a plain start names the takeover, which puts a new one back
-	d.T("set-option", "-t", "=repo-late:", "default-shell", "/bin/bash")
-	// Again when macOS fails to reuse the killed pane's terminal ("fork failed: Device not configured")
-	waitFor(t, "late's pane at a shell", func() bool {
-		_, err := d.Try("respawn-pane", "-k", "-t", late["pane"], "/bin/bash --norc")
-		return err == nil
-	})
-	// control's exitedAfter: until then it may be a start
-	time.Sleep(31 * time.Second)
-	_, errOut, status = devAgent(env, "", "start", "repo", "late", "--timeout", "2s")
-	if want := "repo-late's agent has exited: dev agent start --from repo-late starts a new one in its worktree, dev agent close repo-late closes it\n"; status != "2" || !strings.HasSuffix(errOut, want) {
+	// An exited worker: a plain start names the takeover, which puts a new agent in its worktree
+	time.Sleep(time.Until(goneAt.Add(16 * time.Second)))
+	_, errOut, status = devAgent(env, "", "start", "repo", "gone", "--timeout", "2s")
+	if want := "repo-gone's agent has exited: dev agent start --from repo-gone starts a new one in its worktree, dev agent close repo-gone closes it\n"; status != "2" || !strings.HasSuffix(errOut, want) {
 		t.Errorf("❌ start of an exited worker: exit %s, %q; want 2 and %q", status, errOut, want)
 	}
-	writeFile(t, filepath.Join(late["path"], "notes.txt"), "notes")
-	out, errOut, status = devAgent(env, "", "start", "--from", "repo-late", "--json", "--timeout", "30s")
-	if status != "0" || !strings.Contains(out, `"path": "`+late["path"]+`"`) || !strings.Contains(strings.Join(strings.Fields(out), ""), `"dirty":["notes.txt"]`) {
+	out, errOut, status = devAgent(env, "", "start", "--from", "repo-gone", "--json", "--timeout", "30s")
+	if status != "0" || !strings.Contains(out, `"path": "`+gone+`"`) || !strings.Contains(strings.Join(strings.Fields(out), ""), `"dirty":["notes.txt"]`) {
 		t.Fatalf("❌ --from of an exited worker: exit %s: %q %q", status, out, errOut)
 	}
 }
