@@ -17,6 +17,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -24,13 +25,13 @@ import (
 
 // Read reads what Check needs of boss a, but its context share (readContext), and of the workers it started.
 func Read(c *tmux.Client, a control.Agent, now time.Time) (Boss, []Pane, error) {
-	b := Boss{IsBoss: a.Boss}
+	b := Boss{IsBoss: a.Boss, Agent: a.Label}
 	p, conversation, err := readPane(c, a, now)
 	if err != nil {
 		return b, nil, err
 	}
 	b.Pane, b.Conversation = p, conversation
-	if b.InputEmpty, err = inputEmpty(c, a.Pane); err != nil {
+	if b.InputEmpty, err = inputEmpty(c, a.Label, a.Pane); err != nil {
 		return b, nil, err
 	}
 	// Its inbox switched off still keeps what was queued
@@ -250,13 +251,26 @@ func Run(c *tmux.Client, clk control.Clock, a control.Agent, o Options) (r Resul
 	proof := ProofPrompt(r.Handoff, r.Proof)
 	manual := fmt.Sprintf("handoff %s, old transcript %s; the proof prompt to send by hand first (its held inbox notes reach it once this "+
 		"command ends): %s", r.Handoff, r.Transcript, proof)
-	if _, err := control.PromptWait(c, clk, a.Pane, "/clear", o.Stall, o.Timeout); err != nil {
+	if err := clearSession(c, clk, a, o.Stall, o.Timeout); err != nil {
 		return r, fmt.Errorf("/clear: %w; once dev agent read %s shows a fresh conversation, %s", err, a.Session, manual)
 	}
-	fmt.Fprintf(o.Out, "Cleared: %s runs a new conversation; it writes its proof to %s\n", a.Session, r.Proof)
+	if a.Label == "Agy" {
+		fmt.Fprintf(o.Out, "Sent /clear to %s (agy); sending proof prompt to start the fresh conversation and write %s\n", a.Session, r.Proof)
+	} else {
+		fmt.Fprintf(o.Out, "Cleared: %s runs a new conversation; it writes its proof to %s\n", a.Session, r.Proof)
+	}
 
 	if err := prompt(c, clk, a, proof, o); err != nil {
 		return r, fmt.Errorf("proof: %w; %s", err, manual)
+	}
+	if a.Label == "Agy" {
+		newConv, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}")
+		if err != nil {
+			return r, fmt.Errorf("checking new agy conversation: %w; %s", err, manual)
+		}
+		if strings.TrimSpace(newConv) == "" || strings.TrimSpace(newConv) == conversation {
+			return r, fmt.Errorf("/clear did not start a new agy conversation (still %s); %s", conversation, manual)
+		}
 	}
 	miss, err = verifyProof(c, a, r, h, clk.Now())
 	if err != nil {
@@ -318,7 +332,7 @@ func unchanged(c *tmux.Client, a control.Agent, conversation, saved string) erro
 	if strings.TrimSpace(now) != strings.TrimSpace(saved) {
 		return fmt.Errorf("%s had a turn since its handoff passed", a.Session)
 	}
-	empty, err := inputEmpty(c, a.Pane)
+	empty, err := inputEmpty(c, a.Label, a.Pane)
 	if err != nil || !empty {
 		return cmp.Or(err, fmt.Errorf("%s's input box holds text, maybe the user's draft", a.Session))
 	}
@@ -365,7 +379,7 @@ func check(c *tmux.Client, a control.Agent, force bool, now time.Time) error {
 // prompt sends text to boss a once it is idle with an empty input box, and waits for its turn to end; a turn ending
 // on a decision (a permission prompt, a question) is an error: that stays the user's.
 func prompt(c *tmux.Client, clk control.Clock, a control.Agent, text string, o Options) error {
-	empty, err := inputEmpty(c, a.Pane)
+	empty, err := inputEmpty(c, a.Label, a.Pane)
 	if err != nil {
 		return err
 	}
@@ -382,13 +396,51 @@ func prompt(c *tmux.Client, clk control.Clock, a control.Agent, text string, o O
 	return nil
 }
 
-// inputEmpty reports pane's input box empty, a dim suggestion counting as empty.
-func inputEmpty(c *tmux.Client, pane string) (bool, error) {
+// inputEmpty reports pane's input box empty for agent label, a dim suggestion counting as empty.
+func inputEmpty(c *tmux.Client, label, pane string) (bool, error) {
 	shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
 		return false, err
 	}
-	return inbox.InputEmpty(shot), nil
+	return control.InputEmpty(label, shot), nil
+}
+
+// clearCommand returns the slash command that starts a fresh conversation for agent label.
+func clearCommand(label string) string {
+	switch label {
+	case "Agy":
+		return "/clear"
+	default:
+		return "/clear"
+	}
+}
+
+// clearSession sends the agent's clear command and waits until the agent is ready for the proof turn.
+// Claude starts a fresh session immediately via SessionStart; agy fires no hook on /clear itself, so we wait for its
+// empty input box and confirm the new conversation ID after ProofPrompt runs.
+func clearSession(c *tmux.Client, clk control.Clock, a control.Agent, stall, timeout time.Duration) error {
+	cmd := clearCommand(a.Label)
+	if a.Label != "Agy" {
+		_, err := control.PromptWait(c, clk, a.Pane, cmd, stall, timeout)
+		return err
+	}
+	if _, err := control.Prompt(c, clk, a.Pane, cmd); err != nil {
+		return err
+	}
+	const poll = 250 * time.Millisecond
+	clk.Sleep(poll)
+	for start := clk.Now(); ; clk.Sleep(poll) {
+		capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
+		if err == nil && screen.AgyInputEmpty(capture) {
+			return nil
+		}
+		if clk.Now().Sub(start) >= stall {
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("agy did not return to an empty input box within %s after %s", stall, cmd)
+		}
+	}
 }
 
 // list is boss a's list as read at now.

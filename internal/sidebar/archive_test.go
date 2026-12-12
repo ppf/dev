@@ -67,11 +67,53 @@ func TestArchive(t *testing.T) {
 			if err := json.Unmarshal(data, &e); err != nil {
 				t.Fatal(err)
 			}
-			if e.Session != "app/x" || e.Project != "app" || e.Path != "/app" || e.Conversation != tt.conversation || e.Transcript != tt.tr || e.Note != "n" {
+			if e.Session != "app/x" || e.Project != "app" || e.Path != "/app" || e.Conversation != tt.conversation || e.Transcript != tt.tr || e.Note != "n" || e.Agent != "claude" {
 				t.Errorf("record = %+v", e)
 			}
 		})
 	}
+	t.Run("agy manager archive records agy agent", func(t *testing.T) {
+		w := &actWorld{panes: []map[string]string{{
+			"session_name": "manager", "session_path": "/m", "@dev_herd": "1",
+			"@dev_boss_agent": "agy", "@agent_cmd": "agy", "@agent_session": "c1", "@agent_transcript": "/t/c1.jsonl",
+		}}}
+		dir, _, err := archive(w.client(), "manager", Ended{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, recordFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e Ended
+		if err := json.Unmarshal(data, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Agent != "agy" {
+			t.Errorf("e.Agent = %q, want agy", e.Agent)
+		}
+	})
+	t.Run("mixed panes keep agent of conversation pane", func(t *testing.T) {
+		w := &actWorld{panes: []map[string]string{
+			{"session_name": "manager", "session_path": "/m", "@dev_herd": "1", "@agent_cmd": "claude", "pane_current_command": "claude", "@agent_session": "s1", "@agent_transcript": "/t/s1.jsonl"},
+			{"session_name": "manager", "session_path": "/m", "@dev_herd": "1", "@agent_cmd": "agy", "pane_current_command": "agy"},
+		}}
+		dir, _, err := archive(w.client(), "manager", Ended{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, recordFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e Ended
+		if err := json.Unmarshal(data, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Agent != "claude" {
+			t.Errorf("e.Agent = %q, want claude", e.Agent)
+		}
+	})
 }
 
 // A session the kill leaves keeps no record.

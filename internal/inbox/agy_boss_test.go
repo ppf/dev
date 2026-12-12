@@ -150,3 +150,94 @@ func TestAgyBossHook(t *testing.T) {
 		t.Fatalf("initID = %q, want conv-restored", initID)
 	}
 }
+
+func TestAgyManagerClearAndAskHooks(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	sock := filepath.Join(dir, "tmux-sock")
+	promptFile := filepath.Join(dir, "manager-agy.md")
+	if err := os.WriteFile(promptFile, []byte("Manager agy rules."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handoffPath := filepath.Join(dir, "handoff.md")
+	initID := "conv-old"
+	endedID := ""
+	endedTr := ""
+	handoffHold := ClearValue("conv-old", handoffPath, time.Now().Add(time.Hour))
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, OptAgyInit):
+			return initID + "\t" + promptFile + "\t/tmp/conv-old.jsonl\n", nil
+		case args[0] == "set-option" && len(args) >= 4 && args[len(args)-2] == OptAgyInit:
+			initID = args[len(args)-1]
+			return "", nil
+		case args[0] == "set-option" && len(args) >= 4 && args[len(args)-2] == "@agent_ended_session":
+			endedID = args[len(args)-1]
+			return "", nil
+		case args[0] == "set-option" && len(args) >= 4 && args[len(args)-2] == "@agent_ended_transcript":
+			endedTr = args[len(args)-1]
+			return "", nil
+		case args[0] == "display-message" && strings.Contains(joined, OptHandoff):
+			return handoffHold + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_ended_session"):
+			return endedID + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_pane"):
+			return "coordinator\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			return tmux.FormatRow("$1", "100", Manager, "1", "", sock), nil
+		case args[0] == "display-message" && strings.Contains(joined, "session_id"):
+			return tmux.FormatRow(sock, Manager, "1", "$1", "100"), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow(Manager, "1", "%1", dir, "t", "agy", "idle", "agy", "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_clear_id"):
+			return "\t\n", nil
+		default:
+			return "", nil
+		}
+	})
+
+	box, err := Open(sock, "$1-100")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := box.SetAsking([]Asking{{Boss: "boss-app", ID: 1, Text: "Deploy?", At: time.Now().Unix()}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := box.Arrived("old prompt", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	// PostToolUse of ask_question on Manager clears asking marks without stdout.
+	out, busy, err := AgyBossHook(c, "%1", []byte(`{"hookEventName":"PostToolUse","toolCall":{"name":"ask_question"},"conversationId":"conv-old"}`), nil)
+	if err != nil || busy || out != "" {
+		t.Fatalf("PostToolUse(ask_question) = %q, %v, %v", out, busy, err)
+	}
+	if asking, err := box.Asking(time.Now()); err != nil || len(asking) != 0 {
+		t.Fatalf("Asking after PostToolUse = %+v, %v; want empty", asking, err)
+	}
+
+	// New conversationId after /clear records @agent_ended_session=conv-old, forgets prompt, and injects handoff.
+	preNew := `{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"conv-new","lastUserInput":"proof"}`
+	out, busy, err = AgyBossHook(c, "%1", []byte(preNew), nil)
+	if err != nil || busy {
+		t.Fatalf("PreInvocation after clear = %q, %v, %v", out, busy, err)
+	}
+	if endedID != "conv-old" {
+		t.Fatalf("endedID = %q, want conv-old", endedID)
+	}
+	if endedTr != "/tmp/conv-old.jsonl" {
+		t.Fatalf("endedTr = %q, want /tmp/conv-old.jsonl", endedTr)
+	}
+	if initID != "conv-new" {
+		t.Fatalf("initID = %q, want conv-new", initID)
+	}
+	if p, err := box.UserPrompt(); err != nil || p == nil || p.Text != "proof" {
+		t.Fatalf("UserPrompt after clear = %+v, %v; want Text=proof (old prompt forgotten)", p, err)
+	}
+	if !strings.Contains(out, "Manager agy rules.") || !strings.Contains(out, "Your handoff from before this /clear: "+handoffPath) {
+		t.Fatalf("PreInvocation after clear missing rules or handoff: %q", out)
+	}
+}

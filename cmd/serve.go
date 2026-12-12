@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -438,17 +437,17 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 			}
 			sessions = append(sessions, serve.ManagerSession{
 				SessionID:      id,
-				Agent:          agent.Claude,
+				Agent:          r.Agent,
 				TranscriptPath: r.Transcript,
 				ArchivedAt:     r.At.Unix(),
 			})
 		}
 	}
 	if a, err := control.Resolve(c, sidebar.Manager); err == nil {
-		raw, rerr := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}\x1f#{@agent_command}")
+		raw, rerr := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{@dev_boss_agent}")
 		if rerr == nil {
-			parts := strings.Split(strings.TrimSpace(raw), "\x1f")
-			var sid, tr, cmdName string
+			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
+			var sid, tr, agentCmd, paneCmd, bossAgent string
 			if len(parts) > 0 {
 				sid = parts[0]
 			}
@@ -456,7 +455,17 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 				tr = parts[1]
 			}
 			if len(parts) > 2 {
-				cmdName = parts[2]
+				agentCmd = parts[2]
+			}
+			if len(parts) > 3 {
+				paneCmd = parts[3]
+			}
+			if len(parts) > 4 {
+				bossAgent = parts[4]
+			}
+			kind := agent.Claude
+			if bossAgent == agent.Agy || agent.AgyCommand(agentCmd) || agent.AgyCommand(paneCmd) {
+				kind = agent.Agy
 			}
 			if sid != "" || tr != "" {
 				if sid == "" && tr != "" {
@@ -465,7 +474,7 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 				idx := slices.IndexFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == sid })
 				live := serve.ManagerSession{
 					SessionID:      sid,
-					Agent:          cmp.Or(cmdName, agent.Claude),
+					Agent:          kind,
 					TranscriptPath: tr,
 				}
 				if idx >= 0 {
@@ -556,24 +565,36 @@ func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dia
 		st := serve.ManagerState{State: "offline"}
 		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
 			st.Running = true
-			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_command}\x1f#{@agent_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}")
-			parts := strings.Split(strings.TrimSpace(raw), "\x1f")
+			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_cmd}\x1f#{@dev_boss_agent}\x1f#{@dev_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}\x1f#{pane_current_command}")
+			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
+			var agentCmd, bossAgent, paneCmd string
 			if len(parts) > 0 {
-				st.Agent = parts[0]
+				agentCmd = parts[0]
 			}
 			if len(parts) > 1 {
-				st.Model = parts[1]
+				bossAgent = parts[1]
 			}
-			if len(parts) > 2 && parts[2] != "" {
-				st.State = parts[2]
+			if len(parts) > 2 {
+				st.Model = parts[2]
+			}
+			if len(parts) > 3 && parts[3] != "" {
+				st.State = parts[3]
 			} else {
 				st.State = "idle"
 			}
-			if len(parts) > 3 {
-				st.ResetAt = parts[3]
-			}
 			if len(parts) > 4 {
-				st.SessionID = parts[4]
+				st.ResetAt = parts[4]
+			}
+			if len(parts) > 5 {
+				st.SessionID = parts[5]
+			}
+			if len(parts) > 6 {
+				paneCmd = parts[6]
+			}
+			if bossAgent == agent.Agy || agent.AgyCommand(agentCmd) || agent.AgyCommand(paneCmd) {
+				st.Agent = agent.Agy
+			} else {
+				st.Agent = agent.Claude
 			}
 		}
 		if raw, err := listsFn(); err == nil {

@@ -27,22 +27,27 @@ type agyBossEvent struct {
 	Conversation string          `json:"conversationId"`
 	Err          json.RawMessage `json:"error"`
 	Termination  string          `json:"terminationReason"`
+	Tool         struct {
+		Name string `json:"name"`
+	} `json:"toolCall"`
 }
 
-// AgyBossHook drives a dev boss coordinator running on agy through PreInvocation and Stop hooks:
+// AgyBossHook drives a dev boss coordinator running on agy through PreInvocation, PostToolUse, and Stop hooks:
 //   - On the first PreInvocation for a conversationId, injects the coordinator rules file (@dev_agy_prompt)
-//     and startList via injectSteps.systemMessage.
+//     and startList via injectSteps.systemMessage (including handoff after /clear when OptEndedSession matches).
 //   - On any PreInvocation (including subsequent tool invocations mid-turn), atomically drains arrived/pending inbox
 //     notes (and appends openList when notes were drained or invocation 0 received a pasted inbox header).
+//   - On PostToolUse of ask_question in the manager, clears stale "asked in manager now" marks.
 //   - On Stop, unless aborted by an error or USER_CANCELED, atomically drains awake inbox notes (TakeAwake, never
 //     relying on agy's buggy continuationActive flag) and returns {"decision":"continue","reason":...} with busy=true.
-//   - Non-coordinator panes, PreToolUse, PostToolUse, and malformed inputs return "", false, nil (or err).
+//   - Non-coordinator panes, other PostToolUse events, other PreToolUse events, and malformed inputs return "", false, nil (or err).
 func AgyBossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string, busy bool, err error) {
 	var e agyBossEvent
 	if json.Unmarshal(input, &e) != nil {
 		return "", false, nil
 	}
-	if e.Event != "PreInvocation" && e.Event != "Stop" {
+	postAsk := e.Event == "PostToolUse" && e.Tool.Name == agent.AgyQuestionTool
+	if e.Event != "PreInvocation" && e.Event != "Stop" && !postAsk {
 		return "", false, nil
 	}
 	if hint == nil {
@@ -51,6 +56,12 @@ func AgyBossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out stri
 	b, ok, err := Coordinator(c, pane)
 	if !ok || err != nil {
 		return "", false, err
+	}
+	if postAsk {
+		if b.Name == Manager {
+			return "", false, b.Box.ClearAsking()
+		}
+		return "", false, nil
 	}
 	if e.Event == "Stop" {
 		return agyBossStop(c, pane, e)
@@ -64,38 +75,76 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 	firstInv := e.Invocation != nil && *e.Invocation == 0
 
 	if e.Conversation != "" {
-		meta, merr := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyInit+"}\t#{"+OptAgyPrompt+"}")
+		meta, merr := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyInit+"}\t#{"+OptAgyPrompt+"}\t#{@agent_transcript}")
 		if merr != nil {
 			errs = append(errs, merr)
 		} else {
-			initID, promptPath, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\t")
+			metaParts := strings.SplitN(strings.TrimSuffix(meta, "\n"), "\t", 3)
+			initID, promptPath := metaParts[0], ""
+			if len(metaParts) > 1 {
+				promptPath = metaParts[1]
+			}
+			oldTranscript := ""
+			if len(metaParts) > 2 {
+				oldTranscript = metaParts[2]
+			}
 			if initID != e.Conversation {
 				resumedInit := initID == agyResumedPrefix+e.Conversation
+				var rulesText string
 				var promptErr error
 				if !resumedInit && promptPath != "" {
 					if rules, rerr := os.ReadFile(promptPath); rerr != nil {
 						promptErr = rerr
-					} else if s := strings.TrimSpace(string(rules)); s != "" {
-						parts = append(parts, s)
+					} else {
+						rulesText = strings.TrimSpace(string(rules))
 					}
-				}
-				source := "startup"
-				if initID != "" {
-					source = "resume"
-				}
-				if rawStart, serr := startListFor(c, pane, source, e.Conversation, agent.Agy, !resumedInit, hint); serr != nil {
-					errs = append(errs, serr)
-					if ctxText := extractStartContext(rawStart); ctxText != "" {
-						parts = append(parts, ctxText)
-					}
-				} else if ctxText := extractStartContext(rawStart); ctxText != "" {
-					parts = append(parts, ctxText)
 				}
 				if promptErr != nil {
+					// Defer reset/startList until the rules file can be read so retries mid-turn do not drop arrived prompts.
 					errs = append(errs, promptErr)
-				} else if _, uerr := c.Run("set-option", "-p", "-t", pane, OptAgyInit, e.Conversation); uerr != nil {
-					// Mark initialized even on soft startListFor errors so subsequent invocations do not repeat startup.
-					errs = append(errs, uerr)
+				} else {
+					if rulesText != "" {
+						parts = append(parts, rulesText)
+					}
+					var source string
+					switch {
+					case resumedInit:
+						source = "resume"
+						if cerr := b.Box.ClearAsking(); cerr != nil {
+							errs = append(errs, cerr)
+						}
+					case initID != "":
+						source = "clear"
+						prevID := strings.TrimPrefix(initID, agyResumedPrefix)
+						if _, eerr := c.Run("set-option", "-p", "-t", pane, agent.OptEndedSession, prevID); eerr != nil {
+							errs = append(errs, eerr)
+						}
+						if oldTranscript != "" {
+							if _, terr := c.Run("set-option", "-p", "-t", pane, agent.OptEndedTranscript, oldTranscript); terr != nil {
+								errs = append(errs, terr)
+							}
+						}
+						if ferr := b.Box.ForgetPrompt(); ferr != nil {
+							errs = append(errs, ferr)
+						}
+					default:
+						source = "startup"
+						if ferr := b.Box.ForgetPrompt(); ferr != nil {
+							errs = append(errs, ferr)
+						}
+					}
+					if rawStart, serr := startListFor(c, pane, source, e.Conversation, agent.Agy, !resumedInit, hint); serr != nil {
+						errs = append(errs, serr)
+						if ctxText := extractStartContext(rawStart); ctxText != "" {
+							parts = append(parts, ctxText)
+						}
+					} else if ctxText := extractStartContext(rawStart); ctxText != "" {
+						parts = append(parts, ctxText)
+					}
+					if _, uerr := c.Run("set-option", "-p", "-t", pane, OptAgyInit, e.Conversation); uerr != nil {
+						// Mark initialized even on soft startListFor errors so subsequent invocations do not repeat startup.
+						errs = append(errs, uerr)
+					}
 				}
 			}
 		}

@@ -344,8 +344,11 @@ func SessionName(project string) string {
 // Manager is the manager's session: a boss whose workers are bosses, with its own folder and managerPrompt.
 const Manager = inbox.Manager
 
-// managerStart is start with the manager's default model and effort where it leaves them unset.
-func managerStart(start agent.Start) agent.Start {
+// managerStart is start with the manager's default model and effort where it leaves them unset (Claude only).
+func managerStart(kind string, start agent.Start) agent.Start {
+	if kind != "" && kind != agent.Claude {
+		return start
+	}
 	if start.Model == "" {
 		start.Model = "opus"
 	}
@@ -356,16 +359,16 @@ func managerStart(start agent.Start) agent.Start {
 }
 
 // Open attaches to project's boss session, creating it in dir when missing: the sidebar (unless sidebars
-// are hidden), the coordinator (kind: agent.Codex, else Claude) with start's model and effort, then the previews. A
+// are hidden), the coordinator (kind: agent.Codex, agent.Agy, else Claude) with start's model and effort, then the previews. A
 // session of that name that isn't a boss is refused, and so is a start or kind other than the one a boss that exists
 // was started with.
 func Open(c *tmux.Client, project, dir, kind string, start agent.Start) error {
 	return openBoss(c, SessionName(project), project, dir, kind, start, start)
 }
 
-// OpenManager is Open for the Manager in dir, a new one on opus · medium unless start says otherwise.
-func OpenManager(c *tmux.Client, dir string, start agent.Start) error {
-	return openBoss(c, Manager, Manager, dir, "", start, managerStart(start))
+// OpenManager is Open for the Manager in dir, on kind (Claude on opus · medium when unset, else agy).
+func OpenManager(c *tmux.Client, dir, kind string, start agent.Start) error {
+	return openBoss(c, Manager, Manager, dir, kind, start, managerStart(kind, start))
 }
 
 // openBoss is Open of session, checked against kind and start when it exists, else created with fresh.
@@ -392,8 +395,8 @@ func OpenBackground(c *tmux.Client, project, dir, kind string, start agent.Start
 }
 
 // OpenManagerBackground is OpenBackground for the Manager, as OpenManager makes it.
-func OpenManagerBackground(c *tmux.Client, dir string, start agent.Start) (created bool, err error) {
-	return openDetached(c, Manager, Manager, dir, "", start, managerStart(start))
+func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) (created bool, err error) {
+	return openDetached(c, Manager, Manager, dir, kind, start, managerStart(kind, start))
 }
 
 // openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.
@@ -593,7 +596,7 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 		return nil, fmt.Errorf("tmux default-shell %q is not a POSIX shell (sh, bash, zsh, dash, ksh): dev boss can't start the coordinator through it: set default-shell to zsh or bash in tmux.conf", shell)
 	}
 	window := 0
-	if session == Manager {
+	if session == Manager && (kind == "" || kind == agent.Claude) {
 		path, err := config.DefaultPath()
 		if err != nil {
 			return nil, err
@@ -668,6 +671,8 @@ func coordinatorSettings(exe string, manager bool) string {
 func writePrompt(session, kind string) (string, error) {
 	role, prompt := "boss", coordinatorPrompt
 	switch {
+	case session == Manager && kind == agent.Agy:
+		role, prompt = "manager-agy", managerPrompt+"\n\n"+managerAgyRules
 	case session == Manager:
 		role, prompt = "manager", managerPrompt
 	case kind == agent.Codex:

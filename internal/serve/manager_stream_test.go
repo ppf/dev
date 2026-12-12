@@ -116,6 +116,87 @@ func TestReadManagerFeedFiltersAndCursors(t *testing.T) {
 	}
 }
 
+func TestReadManagerFeedAgy(t *testing.T) {
+	dir := t.TempDir()
+	home := "/Users/alice"
+	tr := filepath.Join(dir, "agy.jsonl")
+	lines := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-07T08:00:00Z","content":"<USER_REQUEST>\nCheck /Users/alice/dev status\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime: now\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nmodel\n</USER_SETTINGS_CHANGE>"}`,
+		`{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-07T08:00:02Z","thinking":"secret chain of thought","tool_calls":[{"name":"run_command","args":{"CommandLine":"cat /etc/passwd"}}],"content":""}`,
+		`{"step_index":2,"source":"MODEL","type":"GENERIC","created_at":"2026-12-07T08:00:03Z","content":"SECRET_OUTPUT=do_not_leak"}`,
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-07T08:00:04Z","content":"<USER_REQUEST>\n[dev boss inbox]\nboss-dev finished: PR #12 ready\n</USER_REQUEST>"}`,
+		`{"step_index":4,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-07T08:00:05Z","thinking":"more thinking","content":"Checking boss status in /Users/alice/dev.","tool_calls":[{"name":"run_command"},{"name":"read_file"}]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(tr, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Test auto-detection when Agent is empty, plus explicit Agent: "agy".
+	for _, agentKind := range []string{"", "agy"} {
+		feed, err := ReadManagerFeed([]ManagerSession{{SessionID: "conv-agy", Agent: agentKind, TranscriptPath: tr}}, "conv-agy:0", 50, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		joined, _ := jsonMarshalString(feed)
+		for _, forbidden := range []string{"SECRET_OUTPUT", "secret chain of thought", "cat /etc/passwd", "/Users/alice", "ADDITIONAL_METADATA", "USER_SETTINGS_CHANGE"} {
+			if strings.Contains(joined, forbidden) {
+				t.Fatalf("agent=%q leaked %q in %s", agentKind, forbidden, joined)
+			}
+		}
+		if len(feed.Messages) != 4 {
+			t.Fatalf("agent=%q got %d messages, want 4: %+v", agentKind, len(feed.Messages), feed.Messages)
+		}
+		if feed.Messages[0].Role != "user" || feed.Messages[0].Text != "Check ~/dev status" {
+			t.Fatalf("msg[0] = %+v", feed.Messages[0])
+		}
+		if feed.Messages[1].Role != "manager" || feed.Messages[1].ToolSummary != "1 tool call" || feed.Messages[1].Text != "" {
+			t.Fatalf("msg[1] = %+v", feed.Messages[1])
+		}
+		if feed.Messages[2].Role != "system" || feed.Messages[2].Kind != "inbox_pill" || feed.Messages[2].Text != "boss-dev finished: PR #12 ready" {
+			t.Fatalf("msg[2] = %+v", feed.Messages[2])
+		}
+		if feed.Messages[3].Role != "manager" || feed.Messages[3].ToolSummary != "2 tool calls" || feed.Messages[3].Text != "Checking boss status in ~/dev." {
+			t.Fatalf("msg[3] = %+v", feed.Messages[3])
+		}
+	}
+
+	// Incremental delta append.
+	feed, err := ReadManagerFeed([]ManagerSession{{SessionID: "conv-agy", Agent: "agy", TranscriptPath: tr}}, "conv-agy:0", 50, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"step_index":5,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-07T08:01:00Z","content":"Next?"}` + "\n")
+	_ = f.Close()
+
+	delta, err := ReadManagerFeed([]ManagerSession{{SessionID: "conv-agy", Agent: "agy", TranscriptPath: tr}}, feed.NextCursor, 50, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(delta.Messages) != 1 || delta.Messages[0].Text != "Next?" {
+		t.Fatalf("delta = %+v", delta)
+	}
+
+	// Truncated row missing </USER_REQUEST> must drop <truncated ...> and trailing </ADDITIONAL_METADATA>.
+	f, err = os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(`{"step_index":6,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-07T08:02:00Z","content":"<USER_REQUEST>\nKeep this prefix\n<truncated 500 bytes>secret_meta\n</ADDITIONAL_METADATA>"}` + "\n")
+	_ = f.Close()
+
+	truncDelta, err := ReadManagerFeed([]ManagerSession{{SessionID: "conv-agy", Agent: "agy", TranscriptPath: tr}}, delta.NextCursor, 50, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(truncDelta.Messages) != 1 || truncDelta.Messages[0].Text != "Keep this prefix" {
+		t.Fatalf("truncated delta = %+v", truncDelta)
+	}
+}
+
 func jsonMarshalString(v any) (string, error) {
 	b, err := json.Marshal(v)
 	return string(b), err

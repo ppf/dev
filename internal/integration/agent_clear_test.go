@@ -4,6 +4,7 @@ package integration
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -345,4 +346,166 @@ func TestAgentClear(t *testing.T) {
 		}
 		t.Log("✅ cleared; start hook named the handoff; proof fixed once")
 	})
+}
+
+// agyClearStub builds an agy binary stand-in for dev agent clear: draws agy's box, fires PreInvocation/Stop hooks,
+// increments conversationId s0 -> s1 on /clear without firing hooks on /clear itself, and copies save.md/proof.md.
+func agyClearStub(t *testing.T, dir string) string {
+	t.Helper()
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, "main.go"), `package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const dev = `+strconv.Quote(devBin)+`
+
+func copyOut(line, pat, name string) {
+	m := regexp.MustCompile(pat).FindStringSubmatch(line)
+	if len(m) < 2 {
+		return
+	}
+	if data, err := os.ReadFile(filepath.Join(os.Getenv("STUB_DIR"), name)); err == nil {
+		_ = os.WriteFile(m[1], data, 0o600)
+	}
+}
+
+func hook(state, event, prompt string, conv int) {
+	stubDir := os.Getenv("STUB_DIR")
+	tr := filepath.Join(stubDir, fmt.Sprintf("s%d.jsonl", conv))
+	_ = os.WriteFile(tr, []byte("{\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"content\":\"ok\"}\n"), 0o600)
+	in := fmt.Sprintf("{\"hookEventName\":%q,\"invocationNum\":0,\"lastUserInput\":%q,\"conversationId\":\"s%d\",\"transcriptPath\":%q,\"terminationReason\":\"NO_TOOL_CALL\"}",
+		event, prompt, conv, tr)
+	cmd := exec.Command(dev, "state", "--agy", state)
+	cmd.Stdin = strings.NewReader(in)
+	out, _ := cmd.Output()
+	if event == "PreInvocation" && len(out) > 0 {
+		_ = os.WriteFile(filepath.Join(stubDir, fmt.Sprintf("PreInvocation-%d.json", conv)), out, 0o600)
+	}
+}
+
+func main() {
+	echo := exec.Command("stty", "-echo", "-icanon")
+	echo.Stdin = os.Stdin
+	_ = echo.Run()
+	rule := strings.Repeat("─", 40)
+	box := rule + "\n> \n" + rule + "\n? for shortcuts\n"
+	fmt.Print("\033[?1049h\033[H\033[2J" + box)
+	conv := 0
+	in := bufio.NewReader(os.Stdin)
+	for {
+		line, err := in.ReadString('\n')
+		if err != nil {
+			time.Sleep(time.Hour)
+			return
+		}
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if line == "/clear" {
+			fmt.Print("\033[H\033[2J" + rule + "\n> /clear\n" + rule + "\nesc to cancel\n")
+			time.Sleep(100 * time.Millisecond)
+			conv++
+			fmt.Print("\033[H\033[2J" + box)
+			continue
+		}
+		hook("working", "PreInvocation", line, conv)
+		switch {
+		case strings.Contains(line, "Save for a clear"):
+			copyOut(line, `+"`write the handoff file ([^ ]+) with`"+`, "save.md")
+		case strings.Contains(line, "Before touching any worker"):
+			copyOut(line, `+"`Before touching any worker, write ([^ ]+) with`"+`, "proof.md")
+		}
+		fmt.Print("\033[H\033[2J" + box)
+		hook("idle", "Stop", line, conv)
+	}
+}
+`)
+	bin := filepath.Join(dir, "agy")
+	build := exec.Command("go", "build", "-o", bin, "main.go")
+	build.Dir = src
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build agy clear stub: %v\n%s", err, out)
+	}
+	return bin
+}
+
+// TestAgentClearAgy verifies dev agent clear on an agy manager: refuses without --force (unknown context),
+// sends /clear and waits for empty box, confirms the new conversation on ProofPrompt, and injects handoff via PreInvocation.
+func TestAgentClearAgy(t *testing.T) {
+	tmp, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir := filepath.Join(tmp, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n", "XDG_STATE_HOME="+stateDir)
+	stub := agyClearStub(t, filepath.Join(tmp, "bin"))
+	mgrDir := filepath.Join(tmp, "manager")
+	if err := os.MkdirAll(mgrDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	promptFile := filepath.Join(tmp, "manager-agy.md")
+	writeFile(t, promptFile, "Manager agy rules.")
+
+	s.T("new-session", "-d", "-s", "manager", "-c", mgrDir, "-e", "STUB_DIR="+mgrDir, stub)
+	s.T("set-option", "-t", "=manager:", "@dev_herd", "1")
+	s.T("set-option", "-t", "=manager:", "@dev_boss_agent", "agy")
+	pane := s.T("display", "-t", "=manager:", "-p", "#{pane_id}")
+	s.T("set-option", "-p", "-t", pane, "@dev_boss_pane", "coordinator")
+	s.T("set-option", "-p", "-t", pane, "@dev_agy_prompt", promptFile)
+	waitFor(t, "agy box shown", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", pane), "? for shortcuts") })
+	if left, err := control.AgyReady(s.tmux, control.RealClock, pane, false, true, 5*time.Second); err != nil || left != "" {
+		t.Fatalf("AgyReady = %q, %v", left, err)
+	}
+	env := slices.DeleteFunc(s.scriptEnv("XDG_STATE_HOME="+stateDir), func(v string) bool { return strings.HasPrefix(v, "CLAUDECODE=") })
+	if _, e, st := runDev(env, "", "agent", "prompt", "manager", "hello", "--wait"); st != "0" {
+		t.Fatalf("seed prompt: exit %s: %s", st, e)
+	}
+	waitFor(t, "s0 recorded", func() bool { return s.T("show-option", "-pqv", "-t", pane, "@agent_session") == "s0" })
+
+	// Without --force, agy reports unknown context share.
+	_, e, st := runDev(env, "", "agent", "clear", "manager")
+	if st == "0" || !strings.Contains(e, "agy reports no context percent") {
+		t.Fatalf("without --force: exit %s: %s", st, e)
+	}
+
+	s0Tr := filepath.Join(mgrDir, "s0.jsonl")
+	writeFile(t, filepath.Join(mgrDir, "save.md"), "# Handoff manager\n\n## Key facts\n1. All quiet. confirmed: said\n\n## Open asks\nNone.\n\n## Work in flight\nNone.\n\n## The user's standing words\nNone.\n\n## Roles\nManager relays asks.\n\n## Open risks\nNone.\n\n## Old transcript\n"+s0Tr+"\n")
+	writeFile(t, filepath.Join(mgrDir, "proof.md"), "# Proof\n\n## Key facts\n1. All quiet. confirmed: said\n\n## Open asks\nNone.\n\n## Roles\nManager relays asks.\n")
+
+	out, e, st := runDev(env, "", "agent", "clear", "manager", "--force")
+	if st != "0" {
+		t.Fatalf("agent clear manager --force: exit %s: %s\n%s", st, e, out)
+	}
+	check(t, "new agy conversation", s.T("show-option", "-pqv", "-t", pane, "@agent_session"), "s1")
+	check(t, "agy init updated", s.T("show-option", "-pqv", "-t", pane, "@dev_agy_init"), "s1")
+	check(t, "ended session recorded", s.T("show-option", "-pqv", "-t", pane, "@agent_ended_session"), "s0")
+
+	handoffs, _ := filepath.Glob(filepath.Join(stateDir, "dev", "handoff", "manager", "*.md"))
+	handoff := ""
+	for _, h := range handoffs {
+		if !strings.HasSuffix(h, "-proof.md") && !strings.HasSuffix(h, "-facts.md") {
+			handoff = h
+		}
+	}
+	if handoff == "" {
+		t.Fatalf("missing handoff file in %q", handoffs)
+	}
+	pre1, err := os.ReadFile(filepath.Join(mgrDir, "PreInvocation-1.json"))
+	if err != nil {
+		t.Fatalf("reading PreInvocation-1.json: %v", err)
+	}
+	if !strings.Contains(string(pre1), "Your handoff from before this /clear: "+handoff) {
+		t.Errorf("fresh agy PreInvocation missing handoff: %s", pre1)
+	}
 }

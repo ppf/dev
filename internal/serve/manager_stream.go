@@ -175,7 +175,7 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		if idx == startIdx {
 			fromOff = cOff
 		}
-		msgs, nextOff, err := readClaudeSessionDelta(sess.SessionID, sess.TranscriptPath, fromOff, seenUUID, scrub)
+		msgs, nextOff, err := readSessionDelta(sess.Agent, sess.SessionID, sess.TranscriptPath, fromOff, seenUUID, scrub)
 		if err != nil {
 			if os.IsNotExist(err) {
 				lastCursor = makeCursor(sess.SessionID, 0)
@@ -238,7 +238,32 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
-func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
+func readSessionDelta(agentKind, sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
+	if agentKind == "" {
+		agentKind = detectTranscriptAgent(path)
+	}
+	if agentKind == "agy" {
+		return readAgySessionDelta(sessionID, path, fromOff, seen, scrub)
+	}
+	return readClaudeSessionDelta(sessionID, path, fromOff, seen, scrub)
+}
+
+func detectTranscriptAgent(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return "claude"
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 4096)
+	n, _ := f.Read(buf)
+	head := buf[:n]
+	if bytes.Contains(head, []byte(`"USER_INPUT"`)) || bytes.Contains(head, []byte(`"PLANNER_RESPONSE"`)) || bytes.Contains(head, []byte(`"step_index"`)) {
+		return "agy"
+	}
+	return "claude"
+}
+
+func readJSONLDelta(path string, fromOff int64, parse func(line []byte, endOffset int64) (ManagerMessage, bool)) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -294,8 +319,33 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
+		if msg, ok := parse(line, endOffset); ok {
+			out = append(out, msg)
+		}
+	}
+	return out, nextOff, nil
+}
+
+func formatToolSummary(toolCount int) string {
+	switch toolCount {
+	case 0:
+		return ""
+	case 1:
+		return "1 tool call"
+	default:
+		return fmt.Sprintf("%d tool calls", toolCount)
+	}
+}
+
+func lineHashID(line []byte) string {
+	sum := sha256.Sum256(line)
+	return hex.EncodeToString(sum[:8])
+}
+
+func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
+	return readJSONLDelta(path, fromOff, func(line []byte, endOffset int64) (ManagerMessage, bool) {
 		if !bytes.Contains(line, []byte(`"type":"assistant"`)) && !bytes.Contains(line, []byte(`"type":"user"`)) {
-			continue
+			return ManagerMessage{}, false
 		}
 		var row struct {
 			Type             string `json:"type"`
@@ -312,14 +362,14 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 			} `json:"message"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
-			continue
+			return ManagerMessage{}, false
 		}
 		if row.IsSidechain || (row.Type != "assistant" && row.Type != "user") {
-			continue
+			return ManagerMessage{}, false
 		}
 		if row.UUID != "" {
 			if seen[row.UUID] {
-				continue
+				return ManagerMessage{}, false
 			}
 			seen[row.UUID] = true
 		}
@@ -331,11 +381,10 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 		}
 		id := row.UUID
 		if id == "" {
-			sum := sha256.Sum256(line)
-			id = hex.EncodeToString(sum[:8])
+			id = lineHashID(line)
 		}
 		if row.IsCompactSummary {
-			out = append(out, ManagerMessage{
+			return ManagerMessage{
 				ID:        id,
 				SessionID: sessionID,
 				Timestamp: ts,
@@ -343,25 +392,24 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 				Kind:      "divider",
 				Text:      "— Context compacted —",
 				endOffset: endOffset,
-			})
-			continue
+			}, true
 		}
 		text, toolCount, hasToolResult := extractSafeMessageText(row.Message.Content)
 		if hasToolResult && strings.TrimSpace(text) == "" {
-			continue
+			return ManagerMessage{}, false
 		}
 		if row.Type == "user" {
 			if row.IsMeta {
-				continue
+				return ManagerMessage{}, false
 			}
 			trimmed := strings.TrimSpace(text)
 			if trimmed == "" {
-				continue
+				return ManagerMessage{}, false
 			}
 			if isInboxBurst(trimmed) {
 				pill := summarizeInboxBurst(trimmed)
 				if pill != "" {
-					out = append(out, ManagerMessage{
+					return ManagerMessage{
 						ID:        id,
 						SessionID: sessionID,
 						Timestamp: ts,
@@ -369,12 +417,12 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 						Kind:      "inbox_pill",
 						Text:      scrub(pill),
 						endOffset: endOffset,
-					})
+					}, true
 				}
-				continue
+				return ManagerMessage{}, false
 			}
 			if row.Origin != nil && (row.Origin.Kind == "task-notification" || row.Origin.Kind == "peer") {
-				out = append(out, ManagerMessage{
+				return ManagerMessage{
 					ID:        id,
 					SessionID: sessionID,
 					Timestamp: ts,
@@ -382,10 +430,9 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 					Kind:      "inbox_pill",
 					Text:      scrub(firstLineClip(trimmed, 160)),
 					endOffset: endOffset,
-				})
-				continue
+				}, true
 			}
-			out = append(out, ManagerMessage{
+			return ManagerMessage{
 				ID:        id,
 				SessionID: sessionID,
 				Timestamp: ts,
@@ -393,24 +440,16 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 				Kind:      "chat",
 				Text:      scrub(trimmed),
 				endOffset: endOffset,
-			})
-			continue
+			}, true
 		}
 
 		// Assistant row: server filters tool inputs/outputs and only exposes concise tool count.
 		trimmed := strings.TrimSpace(text)
-		var toolSummary string
-		if toolCount > 0 {
-			if toolCount == 1 {
-				toolSummary = "1 tool call"
-			} else {
-				toolSummary = fmt.Sprintf("%d tool calls", toolCount)
-			}
-		}
+		toolSummary := formatToolSummary(toolCount)
 		if trimmed == "" && toolSummary == "" {
-			continue
+			return ManagerMessage{}, false
 		}
-		out = append(out, ManagerMessage{
+		return ManagerMessage{
 			ID:          id,
 			SessionID:   sessionID,
 			Timestamp:   ts,
@@ -419,9 +458,114 @@ func readClaudeSessionDelta(sessionID, path string, fromOff int64, seen map[stri
 			Text:        scrub(trimmed),
 			ToolSummary: toolSummary,
 			endOffset:   endOffset,
-		})
+		}, true
+	})
+}
+
+var (
+	agyAdditionalMetadataRe = regexp.MustCompile(`(?s)<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>`)
+	agySettingsChangeRe     = regexp.MustCompile(`(?s)<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>`)
+)
+
+func stripAgyUserTags(s string) string {
+	if _, after, ok := strings.Cut(s, "<USER_REQUEST>"); ok {
+		if inner, _, closed := strings.Cut(after, "</USER_REQUEST>"); closed {
+			return strings.TrimSpace(inner)
+		}
+		if before, _, cut := strings.Cut(after, "<truncated "); cut {
+			return strings.TrimSpace(before)
+		}
+		s = after
 	}
-	return out, nextOff, nil
+	s = agyAdditionalMetadataRe.ReplaceAllString(s, "")
+	s = agySettingsChangeRe.ReplaceAllString(s, "")
+	if before, _, cut := strings.Cut(s, "<truncated "); cut {
+		s = before
+	}
+	return strings.TrimSpace(s)
+}
+
+func readAgySessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub func(string) string) ([]ManagerMessage, int64, error) {
+	return readJSONLDelta(path, fromOff, func(line []byte, endOffset int64) (ManagerMessage, bool) {
+		if !bytes.Contains(line, []byte(`"USER_INPUT"`)) && !bytes.Contains(line, []byte(`"PLANNER_RESPONSE"`)) {
+			return ManagerMessage{}, false
+		}
+		var row struct {
+			StepIndex *int              `json:"step_index"`
+			Source    string            `json:"source"`
+			Type      string            `json:"type"`
+			CreatedAt string            `json:"created_at"`
+			Content   string            `json:"content"`
+			ToolCalls []json.RawMessage `json:"tool_calls"`
+		}
+		if err := json.Unmarshal(line, &row); err != nil {
+			return ManagerMessage{}, false
+		}
+		if row.Type != "USER_INPUT" && (row.Type != "PLANNER_RESPONSE" || row.Source != "MODEL") {
+			return ManagerMessage{}, false
+		}
+		id := ""
+		if row.StepIndex != nil {
+			id = fmt.Sprintf("%s:%d", sessionID, *row.StepIndex)
+			if seen[id] {
+				return ManagerMessage{}, false
+			}
+			seen[id] = true
+		} else {
+			id = lineHashID(line)
+		}
+		var ts int64
+		if row.CreatedAt != "" {
+			if parsed, perr := time.Parse(time.RFC3339Nano, row.CreatedAt); perr == nil {
+				ts = parsed.Unix()
+			}
+		}
+		if row.Type == "USER_INPUT" {
+			trimmed := stripAgyUserTags(row.Content)
+			if trimmed == "" {
+				return ManagerMessage{}, false
+			}
+			if isInboxBurst(trimmed) {
+				pill := summarizeInboxBurst(trimmed)
+				if pill != "" {
+					return ManagerMessage{
+						ID:        id,
+						SessionID: sessionID,
+						Timestamp: ts,
+						Role:      "system",
+						Kind:      "inbox_pill",
+						Text:      scrub(pill),
+						endOffset: endOffset,
+					}, true
+				}
+				return ManagerMessage{}, false
+			}
+			return ManagerMessage{
+				ID:        id,
+				SessionID: sessionID,
+				Timestamp: ts,
+				Role:      "user",
+				Kind:      "chat",
+				Text:      scrub(trimmed),
+				endOffset: endOffset,
+			}, true
+		}
+		trimmed := strings.TrimSpace(row.Content)
+		toolSummary := formatToolSummary(len(row.ToolCalls))
+		if trimmed == "" && toolSummary == "" {
+			return ManagerMessage{}, false
+		}
+		return ManagerMessage{
+			ID:          id,
+			SessionID:   sessionID,
+			Timestamp:   ts,
+			Role:        "manager",
+			Kind:        "chat",
+			Text:        scrub(trimmed),
+			ToolSummary: toolSummary,
+			endOffset:   endOffset,
+		}, true
+	})
 }
 
 func extractSafeMessageText(raw json.RawMessage) (text string, toolCount int, hasToolResult bool) {

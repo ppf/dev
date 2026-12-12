@@ -22,6 +22,7 @@ import (
 type Ended struct {
 	Session string `json:"session"`
 	Project string `json:"project,omitempty"`
+	Agent   string `json:"agent,omitempty"`
 	Boss    bool   `json:"boss,omitempty"` // a dev boss session
 	Path    string `json:"path,omitempty"`
 	// Conversation is its agent's last Claude conversation, to resume by hand (claude --resume)
@@ -62,6 +63,9 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		Created         string `tmux:"session_created"`
 		StartedBy       string `tmux:"@dev_started_by"`
 		Herd            string `tmux:"@dev_herd"`
+		BossAgent       string `tmux:"@dev_boss_agent"`
+		AgentCmd        string `tmux:"@agent_cmd"`
+		Command         string `tmux:"pane_current_command"`
 	}](c, "list-panes", "-s", "-t", tmux.SessionTarget(session))
 	if err != nil {
 		return "", nil, err
@@ -74,18 +78,39 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 	}
 	e.Session, e.At = session, time.Now()
 	var endedID, endedTranscript string
+	var liveAgent, endedAgent, bossAgent string
+	paneAgent := func(agentCmd, command string) string {
+		if agent.AgyCommand(agentCmd) || agent.AgyCommand(command) {
+			return agent.Agy
+		}
+		return ""
+	}
 	for _, p := range panes {
 		e.Project, e.Path, e.Socket = p.Project, p.Path, p.Socket
+		if bossAgent == "" && p.BossAgent != "" {
+			bossAgent = p.BossAgent
+		}
 		if e.Conversation == "" && p.ID != "" {
 			e.Conversation, e.Transcript = p.ID, p.Transcript
+			liveAgent = paneAgent(p.AgentCmd, p.Command)
 		}
 		if endedID == "" && p.EndedID != "" {
 			endedID, endedTranscript = p.EndedID, p.EndedTranscript
+			endedAgent = paneAgent(p.AgentCmd, p.Command)
 		}
 	}
 	// No live conversation: the one its agent's exit cleared
 	if e.Conversation == "" {
 		e.Conversation, e.Transcript = endedID, endedTranscript
+		liveAgent = endedAgent
+	}
+	switch {
+	case bossAgent == agent.Agy || bossAgent == agent.Codex || bossAgent == agent.Claude:
+		e.Agent = bossAgent
+	case liveAgent != "":
+		e.Agent = liveAgent
+	case e.Conversation != "":
+		e.Agent = agent.Claude
 	}
 	if len(panes) > 0 {
 		p := panes[0]

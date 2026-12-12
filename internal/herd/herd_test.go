@@ -915,13 +915,18 @@ func TestManagerArgvAndStart(t *testing.T) {
 	if got := coordinatorArgv(Manager, "/bin/dev", "/s/manager.md", 0); !slices.Equal(got, off) {
 		t.Errorf("manager argv, window 0: %q, want %q", got, off)
 	}
-	for _, tt := range []struct{ start, want agent.Start }{
-		{agent.Start{}, agent.Start{Model: "opus", Effort: "medium"}},
-		{agent.Start{Model: "sonnet"}, agent.Start{Model: "sonnet", Effort: "medium"}},
-		{agent.Start{Effort: "high"}, agent.Start{Model: "opus", Effort: "high"}},
+	for _, tt := range []struct {
+		kind        string
+		start, want agent.Start
+	}{
+		{"", agent.Start{}, agent.Start{Model: "opus", Effort: "medium"}},
+		{agent.Claude, agent.Start{Model: "sonnet"}, agent.Start{Model: "sonnet", Effort: "medium"}},
+		{"", agent.Start{Effort: "high"}, agent.Start{Model: "opus", Effort: "high"}},
+		{agent.Agy, agent.Start{}, agent.Start{}},
+		{agent.Agy, agent.Start{Model: "gemini-3.8-flash-high"}, agent.Start{Model: "gemini-3.8-flash-high"}},
 	} {
-		if got := managerStart(tt.start); got != tt.want {
-			t.Errorf("managerStart(%+v) = %+v, want %+v", tt.start, got, tt.want)
+		if got := managerStart(tt.kind, tt.start); got != tt.want {
+			t.Errorf("managerStart(%q, %+v) = %+v, want %+v", tt.kind, tt.start, got, tt.want)
 		}
 	}
 }
@@ -934,7 +939,11 @@ func TestWritePrompt(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "rel")
 	dir := filepath.Join(state, "rel", "dev", "prompts")
 	for _, tt := range []struct{ session, kind, want string }{
-		{Manager, "", managerPrompt}, {"boss-p", agent.Claude, coordinatorPrompt}, {"boss-p", agent.Codex, coordinatorPrompt + "\n\n" + codexRules},
+		{Manager, "", managerPrompt},
+		{Manager, agent.Agy, managerPrompt + "\n\n" + managerAgyRules},
+		{"boss-p", agent.Claude, coordinatorPrompt},
+		{"boss-p", agent.Codex, coordinatorPrompt + "\n\n" + codexRules},
+		{"boss-p", agent.Agy, coordinatorPrompt + "\n\n" + agyRules},
 	} {
 		session, want := tt.session, tt.want
 		path, err := writePrompt(session, tt.kind)
@@ -949,7 +958,7 @@ func TestWritePrompt(t *testing.T) {
 		}
 	}
 	// Counted by name, not by place: a boss-<hash> sorts before or after boss-codex- by its hash
-	for pattern, want := range map[string]int{"*": 3, "boss-*.md": 2, "boss-codex-*.md": 1, "manager-*.md": 1} {
+	for pattern, want := range map[string]int{"*": 5, "boss-*.md": 3, "boss-codex-*.md": 1, "boss-agy-*.md": 1, "manager-*.md": 2, "manager-agy-*.md": 1} {
 		if files, _ := filepath.Glob(filepath.Join(dir, pattern)); len(files) != want {
 			t.Errorf("prompts %s: %q, want %d", pattern, files, want)
 		}

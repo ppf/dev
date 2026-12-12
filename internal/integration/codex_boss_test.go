@@ -188,7 +188,7 @@ func TestCodexBoss(t *testing.T) {
 	_, errOut, status := runDev(env, "", "boss", "q", "--background", "--agent", "codex", "--no-serve")
 	check(t, "a project that doesn't allow codex", status+" "+errOut, "1 ❌ project q doesn't allow codex (its agents entry in projects.toml allows claude)\n")
 	_, errOut, status = runDev(env, "", "boss", "--agent", "codex")
-	check(t, "the manager", status+" "+errOut, "1 ❌ the manager runs on Claude only: --agent codex needs a project\n")
+	check(t, "the manager", status+" "+errOut, "1 ❌ the manager runs on Claude or agy only: --agent codex needs a project\n")
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--effort", "high", "--no-serve")
 	check(t, "an effort without a model", status+" "+errOut, "1 ❌ --effort for --agent codex needs --model: each model takes its own efforts\n")
 

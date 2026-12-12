@@ -1,6 +1,7 @@
 package bossclear
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,69 @@ func TestUnchanged(t *testing.T) {
 				t.Errorf("unchanged = %v, want %q", err, tt.want)
 			}
 		})
+	}
+	// Right before the /clear, an agy draft in its input box is caught via screen.AgyInputEmpty.
+	t.Run("agy draft", func(t *testing.T) {
+		const agyDraft = "────────────────────\n> half a sentence\n────────────────────\n? for shortcuts\n"
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "s0 4\n", nil
+			case "capture-pane":
+				return agyDraft, nil
+			}
+			return "", nil
+		})
+		err := unchanged(c, control.Agent{Session: "manager", Pane: "%1", Label: "Agy"}, "s0", "s0 4")
+		if err == nil || !strings.Contains(err.Error(), "input box holds text") {
+			t.Errorf("unchanged agy draft = %v, want input box holds text", err)
+		}
+	})
+}
+
+func TestClearSessionAgy(t *testing.T) {
+	const agyBox = "────────────────────\n> \n────────────────────\n? for shortcuts\n"
+	const agyBusy = "────────────────────\n> /clear\n────────────────────\nesc to cancel\n"
+	now := time.Unix(1000, 0)
+	clk := control.Clock{
+		Now:   func() time.Time { return now },
+		Sleep: func(d time.Duration) { now = now.Add(d) },
+	}
+	var captures int
+	var pasted []string
+	var keys []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			return tmux.FormatRow("agy", "idle", "agy", "1", "", "100", "s0", "100"), nil
+		case "capture-pane":
+			captures++
+			// First 2 captures are Prompt's checkAgyBox + paste's AgyBoxBottom, 3rd is busy clearing, 4th is clean empty box.
+			if captures == 3 {
+				return agyBusy, nil
+			}
+			return agyBox, nil
+		case "load-buffer":
+			data, err := os.ReadFile(args[len(args)-1])
+			if err != nil {
+				return "", err
+			}
+			pasted = append(pasted, string(data))
+			return "", nil
+		case "send-keys":
+			keys = append(keys, strings.Join(args, " "))
+			return "", nil
+		}
+		return "", nil
+	})
+	if err := clearSession(c, clk, control.Agent{Session: "manager", Pane: "%1", Label: "Agy"}, 2*time.Second, 10*time.Second); err != nil {
+		t.Fatalf("clearSession(Agy) = %v", err)
+	}
+	if len(pasted) != 1 || pasted[0] != "/clear" {
+		t.Errorf("pasted = %q, want [/clear]", pasted)
+	}
+	if len(keys) != 1 || !strings.Contains(keys[0], "Enter") {
+		t.Errorf("keys = %q, want Enter", keys)
 	}
 }
 

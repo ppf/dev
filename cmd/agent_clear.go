@@ -44,8 +44,10 @@ only into an empty input box, and a turn ending on a permission prompt or dialog
     word (merged, released, fixed, …) and no hedge (reported, not, may, pending, "?", …); "PR #41 is in main" or a
     hedge elsewhere in the fact passes, and a confirmed fact's source isn't checked.
  3. The checks again (a note that came in during the save refuses it), and right before the /clear: still the
-    conversation that saved, no turn since, its box empty. /clear is confirmed by the new session, whose start hook
-    gives it its list, notes and the handoff's path.
+    conversation that saved, no turn since, its box empty. For Claude, /clear is confirmed by the new session's
+    start hook, which gives it its list, notes and the handoff's path; for agy (Antigravity CLI, which reports no
+    context share so --force is needed), dev sends agy's /clear, waits for its empty input box, and confirms the
+    new conversation ID on the proof turn's hook.
  4. Proof: dev prompts it to write <time>-proof.md (%s) before touching any worker, and checks
     every section, each key fact restated under its number with its mark, no more facts than the handoff's, each
     open ask's number under Open asks and something under Roles; a miss prompts it once with what it missed.

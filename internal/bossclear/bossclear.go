@@ -40,6 +40,7 @@ type Pane struct {
 type Boss struct {
 	Pane
 	IsBoss       bool
+	Agent        string // "Claude", "Agy", "Codex", or ""
 	Conversation string // its hook's session id; "" when it records none
 	InputEmpty   bool
 	Context      *int // share of its context window in use, percent; nil when unknown
@@ -65,6 +66,8 @@ func Check(b Boss, workers []Pane, force bool) error {
 	failed := blocks(b, workers)
 	switch {
 	case force:
+	case b.Context == nil && b.Agent == "Agy":
+		failed = append(failed, "its context share is unknown (agy reports no context percent): --force clears it anyway")
 	case b.Context == nil:
 		failed = append(failed, "its context share is unknown (its status line doesn't run dev statusline): --force clears it anyway")
 	case *b.Context < MinContext:
