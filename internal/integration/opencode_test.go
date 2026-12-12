@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -102,10 +103,16 @@ func TestOpenCodeServer(t *testing.T) {
 	}
 	ended := func(t *testing.T, pid int) {
 		t.Helper()
+		if pid <= 0 {
+			t.Fatal("the server recorded no process")
+		}
 		waitFor(t, "the server to end", func() bool {
+			if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+				return true
+			}
 			// A zombie while its parent, the TUI, runs on
 			stat, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-			return err != nil || strings.HasPrefix(string(stat), "Z")
+			return err == nil && strings.HasPrefix(string(stat), "Z")
 		})
 	}
 	idle := func(s *server, pane string) func() bool {

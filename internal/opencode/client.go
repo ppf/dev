@@ -34,6 +34,8 @@ type Service struct {
 	URL      string `json:"url"`
 	Password string `json:"password"`
 	PID      int    `json:"pid"`
+	// Started is when PID started (processStart): the number may be another process's later
+	Started string `json:"started"`
 }
 
 // Client calls the API of a worker's server.

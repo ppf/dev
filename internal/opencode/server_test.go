@@ -3,9 +3,7 @@ package opencode
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,6 +169,7 @@ func TestService(t *testing.T) {
 	}
 }
 
+// Stop needs no answer from the server: one that hangs must end too.
 func TestStop(t *testing.T) {
 	// sh takes no notice of SIGTERM in the second
 	for _, script := range []string{"exec sleep 60", "trap '' TERM; while :; do sleep 0.1; done"} {
@@ -181,20 +180,21 @@ func TestStop(t *testing.T) {
 		ended := make(chan error, 1)
 		go func() { ended <- child.Wait() }()
 		t.Cleanup(func() { _ = child.Process.Kill() })
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if _, password, _ := r.BasicAuth(); r.URL.Path != "/api/info" || password != "pw" {
-				http.Error(w, "{}", http.StatusUnauthorized)
-				return
-			}
-			fmt.Fprintf(w, `{"pid":%d}`, child.Process.Pid)
-		}))
-		defer srv.Close()
-		if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid + 1}).Stop(); err == nil {
-			t.Error("Stop of a server whose port another process took: no error")
+		started, err := processStart(child.Process.Pid)
+		if err != nil || started == "" {
+			t.Fatalf("processStart = %q, %v", started, err)
 		}
 		// Let sh set its trap
 		time.Sleep(200 * time.Millisecond)
-		server := Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid}
+		if err := (Service{PID: child.Process.Pid, Started: "Thu Jan  1 00:00:00 1970"}).Stop(); err != nil {
+			t.Errorf("Stop of a server whose process number another one got: %v", err)
+		}
+		select {
+		case <-ended:
+			t.Fatal("Stop ended a process that isn't the server")
+		case <-time.After(200 * time.Millisecond):
+		}
+		server := Service{PID: child.Process.Pid, Started: started}
 		if err := server.Stop(); err != nil {
 			t.Fatal(err)
 		}
@@ -203,9 +203,37 @@ func TestStop(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Errorf("%q runs on after Stop", script)
 		}
-		srv.Close()
 		if err := server.Stop(); err != nil {
 			t.Errorf("Stop of a server gone: %v", err)
+		}
+	}
+	if err := (Service{}).Stop(); err == nil {
+		t.Error("Stop without a process: no error")
+	}
+}
+
+// A bridge that cleans up while its worker restarts must leave the new server's record.
+func TestForgetDuringSave(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	old, newer := Service{URL: "http://127.0.0.1:1", PID: 1}, Service{URL: "http://127.0.0.1:2", PID: 2}
+	for range 200 {
+		if err := old.Save("ses_1"); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if err := old.Forget("ses_1"); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Go(func() {
+			if err := newer.Save("ses_1"); err != nil {
+				t.Error(err)
+			}
+		})
+		wg.Wait()
+		if s, err := ReadService("ses_1"); err != nil || s != newer {
+			t.Fatalf("ReadService = %+v, %v, want %+v", s, err, newer)
 		}
 	}
 }

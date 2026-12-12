@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -98,6 +99,18 @@ func (c *Client) SignedIn(dir string) error {
 	}
 }
 
+// lockFile waits for the lock at path and returns what frees it.
+func lockFile(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, errors.Join(err, f.Close())
+	}
+	return func() { _ = f.Close() }, nil
+}
+
 var listening = regexp.MustCompile(`(?m)^server listening on (http://\S+)\n`)
 
 // StartServer starts an OpenCode server (the binary at path) of one worker's own, with Env, in its own process
@@ -112,14 +125,11 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 		return Service{}, err
 	}
 	// One start at a time: servers migrating the one database at once fail, all but the first
-	lock, err := os.OpenFile(filepath.Join(dir, "start.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	unlock, err := lockFile(filepath.Join(dir, "start.lock"))
 	if err != nil {
 		return Service{}, err
 	}
-	defer func() { _ = lock.Close() }()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return Service{}, err
-	}
+	defer unlock()
 	// A file, not a pipe: the server outlives this process
 	out, err := os.CreateTemp(dir, "server-*.log")
 	if err != nil {
@@ -143,7 +153,14 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 			return Service{}, errors.Join(err, cmd.Process.Kill())
 		}
 		if m := listening.FindSubmatch(said); m != nil {
-			return Service{URL: string(m[1]), Password: password, PID: cmd.Process.Pid}, nil
+			started, err := processStart(cmd.Process.Pid)
+			if err == nil && started == "" {
+				err = errors.New("opencode: the server ended as it started")
+			}
+			if err != nil {
+				return Service{}, errors.Join(err, cmd.Process.Kill())
+			}
+			return Service{URL: string(m[1]), Password: password, PID: cmd.Process.Pid, Started: started}, nil
 		}
 		select {
 		case err := <-exited:
@@ -159,39 +176,51 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 	}
 }
 
-// Stop ends the server; one gone already is no error, another process at its URL is.
+// Stop ends the server, one that hangs too; one gone already is no error.
 func (s Service) Stop() error {
-	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
-	defer cancel()
-	c := NewFor(s)
-	req, err := c.request(ctx, http.MethodGet, "/api/info", nil)
-	if err != nil {
+	if on, err := s.running(); err != nil || !on {
 		return err
 	}
-	resp, err := c.HTTP.Do(req)
-	if errors.Is(err, syscall.ECONNREFUSED) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("opencode: server %d not stopped: %w", s.PID, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	var info struct {
-		PID int `json:"pid"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || s.PID <= 0 || info.PID != s.PID {
-		return fmt.Errorf("opencode: server %d not stopped: %s answers %s as process %d (%v)", s.PID, s.URL, resp.Status, info.PID, err)
-	}
-	if err := syscall.Kill(s.PID, syscall.SIGTERM); err != nil {
+	if err := syscall.Kill(s.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
 	for start := time.Now(); time.Since(start) < stopWait; time.Sleep(serverPoll) {
-		if errors.Is(syscall.Kill(s.PID, 0), syscall.ESRCH) {
-			return nil
+		if on, err := s.running(); err != nil || !on {
+			return err
 		}
 	}
 	return syscall.Kill(s.PID, syscall.SIGKILL)
 }
+
+// running reports that process PID still is the server: another one that got its number started at another time.
+func (s Service) running() (bool, error) {
+	started, err := processStart(s.PID)
+	return started != "" && started == s.Started, err
+}
+
+// processStart is when process pid started, as ps prints it; empty for one that is gone or a zombie.
+func processStart(pid int) (string, error) {
+	if pid <= 0 {
+		return "", fmt.Errorf("opencode: no server process: %d", pid)
+	}
+	cmd := exec.Command("ps", "-o", "stat=,lstart=", "-p", strconv.Itoa(pid))
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
+	out, err := cmd.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && len(exit.Stderr) == 0 {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("opencode: server process %d: %w", pid, err)
+	}
+	stat, started, _ := strings.Cut(strings.TrimSpace(string(out)), " ")
+	if strings.HasPrefix(stat, "Z") {
+		return "", nil
+	}
+	return strings.TrimSpace(started), nil
+}
+
+// recordLock guards the workers' records: Forget must not remove one that Save puts there after it looked.
+const recordLock = "record.lock"
 
 // serviceFile is the file naming the server of the worker whose session is id.
 func serviceFile(id string) (string, error) {
@@ -215,6 +244,11 @@ func (s Service) Save(id string) error {
 	if err != nil {
 		return err
 	}
+	unlock, err := lockFile(filepath.Join(filepath.Dir(path), recordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
@@ -224,13 +258,17 @@ func (s Service) Save(id string) error {
 
 // Forget removes the record of s as session id's server, unless a newer one took its place.
 func (s Service) Forget(id string) error {
-	now, err := ReadService(id)
-	if err != nil || now != s {
-		return nil
-	}
 	path, err := serviceFile(id)
 	if err != nil {
 		return err
+	}
+	unlock, err := lockFile(filepath.Join(filepath.Dir(path), recordLock))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if now, err := ReadService(id); err != nil || now != s {
+		return nil
 	}
 	return os.Remove(path)
 }
