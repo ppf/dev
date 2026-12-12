@@ -1329,7 +1329,7 @@ func plural(n int, one string) string {
 func newAgentCloseCmd() *cobra.Command {
 	var asJSON bool
 	var boss string
-	var local, force bool
+	var local, force, stopped bool
 	var ifFree string
 	cmd := &cobra.Command{
 		Use:   "close <target>",
@@ -1344,6 +1344,9 @@ no changes to tracked files and its HEAD is in origin's default branch (fetched 
 branch checked out in the main checkout), or is the head commit of a PR (gh) or MR (glab) found through origin's
 repository (on GitHub also origin's PR to its upstream) that is open, or merged into that branch. A worker started
 with --boss outside tmux is closed only that way, while its boss runs: a closed boss doesn't free it.
+It also refuses a worker that isn't finished: in a planned wait (end it with dev agent wait-until --cancel --on <worker>),
+with a resume ahead or a turn its usage limit stopped (prompt it, dev agent start --from <worker>, or --stopped when its
+work isn't wanted), or with typed text dev can read in its input box (not OpenCode's; send or clear it).
 Its untracked, not ignored files (e.g. RESULT.md) are copied to $XDG_STATE_HOME/dev/results/<session>/ first. A
 RESULT.md that git ignores is refused unless that folder already holds the same text: copy it there, then close again.
 Then clients watching it move to this (or --boss's) session, its session is killed, its worktree removed and its
@@ -1387,12 +1390,15 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 				if local {
 					return errors.New("--local is for workers: a boss has no worktree")
 				}
+				if stopped {
+					return errors.New("--stopped is for workers")
+				}
 				return closeBoss(cmd, c, pane, a, ifFree, asJSON)
 			}
 			if ifFree != "" {
 				return fmt.Errorf("--if-free is for a boss's close offer: %s is a worker", a.Session)
 			}
-			done, closeErr := control.Close(c, pane, a, local, force)
+			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {
 				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Lost: done.Unpushed})
 			}
@@ -1424,6 +1430,7 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().BoolVar(&local, "local", false, "origin unreachable: skip the fetch and PR/MR lookup; refused when commits are on no remote branch")
 	cmd.Flags().BoolVar(&force, "force", false, "with --local, close despite commits on no remote branch, losing them")
+	cmd.Flags().BoolVar(&stopped, "stopped", false, "close a worker despite a resume ahead or a turn its usage limit stopped: its unfinished work isn't wanted")
 	cmd.Flags().StringVar(&ifFree, "if-free", "", "a boss's close offer: refused unless it still rests in this idle stretch and its close loses nothing")
 	addBossFlag(cmd, &boss)
 	return cmd

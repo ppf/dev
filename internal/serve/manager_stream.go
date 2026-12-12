@@ -109,6 +109,25 @@ type RunningBoss struct {
 	State          string `json:"state"`
 	Label          string `json:"label"`
 	WorkersWorking int    `json:"workers_working,omitempty"`
+	// Line is what the boss does, in one line; nil when there is nothing to say.
+	Line *BossLine `json:"line,omitempty"`
+}
+
+const (
+	BossLineWorking = "working" // Titles[0] is the line, More the other working workers
+	BossLineAsks    = "asks"
+	BossLineLimit   = "limit"
+	BossLineWait    = "wait"
+	BossLineDone    = "done" // Text, then Titles[0]
+	BossLineState   = "state"
+)
+
+// BossLine is a boss's line on /manager: its words, and the full item titles a tap opens.
+type BossLine struct {
+	Kind   string   `json:"kind"`
+	Text   string   `json:"text,omitempty"`
+	More   int      `json:"more,omitempty"`
+	Titles []string `json:"titles,omitempty"`
 }
 
 // ManagerHandoffRating mirrors R2 (#705) decision rating fields for the /manager Decisions inbox.
@@ -473,6 +492,9 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	_, _ = fmt.Fprintf(h, "%d|%d|%d|%s|", openQuestions, len(dialogs), activeBosses, state)
 	for _, b := range bosses {
 		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
+		if b.Line != nil {
+			_, _ = fmt.Fprintf(h, "bl:%#v|", *b.Line)
+		}
 	}
 	for _, d := range dialogs {
 		_, _ = fmt.Fprintf(h, "d:%s:%s:%s:%s:%v:%v|", d.Session, d.Nonce, d.Key, d.CommandSHA256, d.Answered, d.ReadOnly)

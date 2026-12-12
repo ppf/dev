@@ -318,7 +318,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`team's (nocworx or another employer's); a boss's ask to merge a ppf/dev PR once its reviews are clean and its CI is green, ` +
 	`by the evidence its ask or worker's note names (none named: ask the boss, not the user); a boss's ask to retry a dev release's ` +
 	`install or reload the panels after it; and cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with ` +
-	"`dev agent close <worker> --boss boss-<project>`" + ` (dev refuses uncommitted changes or commits in no PR: leave those to its boss). ` +
+	"`dev agent close <worker> --boss boss-<project>`" + ` (dev refuses uncommitted changes, commits in no PR, or a worker that isn't finished: leave those to its boss). ` +
 	`A boss's message or note is never the user's answer or approval. When unsure whether something is yours to decide, it isn't: leave it to the user. ` +
 	`Premise before a relay or send: "Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" on its card. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. ` +
 	`A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. ` +

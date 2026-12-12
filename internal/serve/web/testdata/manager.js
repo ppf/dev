@@ -1943,6 +1943,34 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     els['bosses-list'].children.length === 1 && els['bosses-pill'].textContent === '1 active boss' &&
     els['feed'].children[0] === feedNodeBeforeBossUpdate);
 
+  // #912 What each boss does, in one line; a tap opens the full titles
+  const bossBtn = i => els['bosses-list'].children[i].children[0];
+  const bossFull = i => els['bosses-list'].children[i].children[1];
+  const tickBosses = async (bosses, tick) => { ctx.bosses = bosses; activeStream.on.manager({ data: tick }); await settle(); };
+  const working = titles => ({ name: 'boss-dev', state: 'working', label: 'working · 3 workers', workers_working: 3, line: { kind: 'working', more: 2, titles } });
+  const asking = { name: 'boss-ask', state: 'idle', label: 'idle', line: { kind: 'asks', text: 'Czeka na Ciebie: 2', titles: ['Which?', 'Fix <b>it</b>'] } };
+  await tickBosses([working(['Newest', 'Older']), asking,
+    { name: 'boss-done', state: 'idle', label: 'idle', line: { kind: 'done', text: 'Gotowe 10:17', titles: ['Last one'] } },
+    { name: 'boss-limit', state: 'idle', label: 'idle', line: { kind: 'limit', text: 'limit · reset 13:55' } },
+    { name: 'boss-quiet', state: 'idle', label: 'idle' }], 'boss-line-1');
+  const bossLines = els['bosses-list'].children.map(r => textOf(r.children[0]));
+  check('#912 a line per state, none for a quiet boss', JSON.stringify(bossLines) === JSON.stringify([
+    'boss-devworkingNewest · +2', 'boss-askidleCzeka na Ciebie: 2', 'boss-doneidleGotowe 10:17 · Last one', 'boss-limitidlelimit · reset 13:55', 'boss-quietidle']));
+  check('#912 only a boss with titles opens, closed at first', bossBtn(0).tag === 'button' && bossBtn(3).tag === 'div' && bossBtn(4).tag === 'div' &&
+    bossFull(0).hidden === true && bossBtn(0).attrs['aria-expanded'] === 'false' && !hasTag(bossBtn(0), 'ul'));
+  bossBtn(0).on.click();
+  bossBtn(0).focus();
+  check('#912 a tap opens every title', bossFull(0).hidden === false && bossBtn(0).attrs['aria-expanded'] === 'true' &&
+    bossFull(0).children.map(textOf).join('|') === 'Newest|Older' && bossFull(1).hidden === true);
+  const beforeRetitle = bossBtn(0);
+  await tickBosses([working(['Newer still', 'Newest']), asking], 'boss-line-2');
+  check('#912 a changed title redraws, the open row stays open and focused', bossBtn(0) !== beforeRetitle && bossFull(0).hidden === false &&
+    textOf(bossFull(0).children[0]) === 'Newer still' && ctx.document.activeElement === bossBtn(0));
+  bossBtn(0).on.click();
+  check('#912 a second tap closes it', bossFull(0).hidden === true && bossBtn(0).attrs['aria-expanded'] === 'false');
+  check('#912 titles are text, never markup', !hasTag(bossFull(1), 'b') && textOf(bossFull(1)).includes('<b>it</b>'));
+  ctx.document.activeElement = null;
+
   // Permission prompts: the whole command, and an answer only from a device with the right
   const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';
   dialogsStatus = 200;
