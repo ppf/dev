@@ -1,6 +1,7 @@
 package selector
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -157,9 +158,11 @@ func TestTable(t *testing.T) {
 			}
 		}
 	}
-	for _, o := range ReviewOptions {
-		if o.Model == "gpt-6.2-astra" || o.Model == "gpt-6-luna" {
-			t.Errorf("ReviewOptions: banned model %s", o.Model)
+	for change, opts := range ReviewOptions {
+		for _, o := range opts {
+			if o.Model == "gpt-6.2-astra" || o.Model == "gpt-6-luna" {
+				t.Errorf("ReviewOptions[%s]: banned model %s", change, o.Model)
+			}
 		}
 	}
 }
@@ -470,9 +473,9 @@ func TestResolveReviewer(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	both := []string{"codex", "agy"}
 
-	// Claude author never receives Claude CLI or agy:claude-opus-5-5-medium; defaults to codex gpt-6.2-sol high with no quota snapshot
+	// Claude author never receives Claude CLI or agy:claude-opus-5-5-medium; defaults to codex gpt-6.2-sol medium with no quota snapshot
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: both})
-	if err != nil || res.Pick != codexSolHigh {
+	if err != nil || res.Pick != codexSol {
 		t.Fatalf("review-of claude = %+v, %v", res, err)
 	}
 	for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
@@ -491,7 +494,7 @@ func TestResolveReviewer(t *testing.T) {
 		},
 	}
 	res, err = ResolveReviewer(ReviewRequest{Author: "claude", Agents: both, Quota: qCodexLow, Now: now})
-	if err != nil || res.Pick != (Option{"agy", "gemini-4-neon-high", ""}) {
+	if err != nil || res.Pick != agyNeonMed {
 		t.Fatalf("review-of claude low codex = %+v, %v", res, err)
 	}
 
@@ -611,6 +614,66 @@ func TestResolveReviewer(t *testing.T) {
 	}
 }
 
+// TestReviewChange is the reviewer at each level for an author of each family.
+func TestReviewChange(t *testing.T) {
+	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+	out := func(pool string) *QuotaSnapshot {
+		q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{}}
+		for _, p := range []string{"claude", "codex", "agy-claude", "agy-gemini"} {
+			q.Pools[p] = PoolQuota{RemainingPct: 90, Known: true}
+		}
+		q.Pools[pool] = PoolQuota{RemainingPct: 1, Known: true}
+		return q
+	}
+	for change, effort := range map[string]string{"": "medium", Simple: "low", Normal: "medium", Hard: "high"} {
+		claude, codex := Option{"claude", "opus", effort}, Option{"codex", "gpt-6.2-sol", effort}
+		agyOpus := Option{"agy", "claude-opus-5-5-" + effort, ""}
+		neon, hydrogen := Option{"agy", "gemini-4-neon-" + effort, ""}, Option{"agy", "gemini-4-hydrogen-" + effort, ""}
+		noSol := map[string][]string{"codex": {"gpt-6.3-astra"}}
+		for _, tt := range []struct {
+			name, author string
+			quota        *QuotaSnapshot
+			models       map[string][]string
+			want         Option
+		}{
+			{"all full", "claude", out(""), nil, codex},
+			{"all full", "codex", out(""), nil, claude},
+			{"all full", "gemini", out(""), nil, claude},
+			{"codex out", "claude", out("codex"), nil, neon},
+			{"codex out", "codex", out("codex"), nil, claude},
+			{"codex out", "gemini", out("codex"), nil, claude},
+			{"gemini out", "claude", out("agy-gemini"), nil, codex},
+			{"gemini out", "codex", out("agy-gemini"), nil, claude},
+			{"gemini out", "gemini", out("agy-gemini"), nil, claude},
+			{"claude out", "codex", out("claude"), nil, agyOpus},
+			{"claude out", "gemini", out("claude"), nil, codex},
+			{"sol off the list", "claude", out(""), noSol, neon},
+			{"sol off the list", "gemini", out("claude"), noSol, agyOpus},
+			{"neon off the list", "claude", out("codex"), map[string][]string{"agy": {"gemini-4-hydrogen"}}, hydrogen},
+			{"opus off the list", "codex", out(""), map[string][]string{"claude": {"haiku"}, "agy": {"gemini-4-neon"}}, neon},
+		} {
+			res, err := ResolveReviewer(ReviewRequest{Author: tt.author, Change: change, Agents: []string{"codex", "agy", "opencode"}, Quota: tt.quota, Models: tt.models, Now: now})
+			if err != nil || res.Pick != tt.want || res.Note != "" {
+				t.Errorf("%q change by %s, %s = %+v, %v; want %v", change, tt.author, tt.name, res, err, tt.want)
+			}
+			for _, o := range append([]Option{res.Pick}, res.Alternatives...) {
+				if o.Agent != "opencode" && o.Effort != effort && !strings.HasSuffix(o.Model, "-"+effort) {
+					t.Errorf("%q change by %s, %s offers %v, not on %s", change, tt.author, tt.name, o, effort)
+				}
+			}
+		}
+
+		res, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: change, Agents: []string{"opencode"}})
+		level := cmp.Or(change, Normal)
+		if err != nil || res.Pick.Agent != "opencode" || res.Change != level || !strings.Contains(res.Note, "OpenCode has no effort setting: it reviews a "+level+" change") {
+			t.Errorf("%q change with only OpenCode left = %+v, %v; want it with a note", change, res, err)
+		}
+	}
+	if _, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: "easy", Agents: []string{"codex"}}); err == nil || !strings.Contains(err.Error(), `unknown --change "easy", want simple, normal, hard`) {
+		t.Errorf("unknown change err = %v", err)
+	}
+}
+
 func TestAllowedModelsAndCaps(t *testing.T) {
 	both := []string{"codex", "agy"}
 	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
@@ -714,16 +777,16 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	if err != nil || res.Pick != codexSolHigh {
 		t.Fatalf("Feature with claude out and agy-claude off list = %+v, %v; want codex gpt-6.2-sol high", res, err)
 	}
-	// Review filters out off-list agy claude-opus-5-5-medium and falls back to agy gemini-4-neon-high.
+	// Review filters out off-list agy claude-opus-5-5-medium and falls back to agy gemini-4-neon-medium.
 	res, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Models: models, Quota: qClaudeOut, Now: now})
-	if err != nil || res.Pick != (Option{"agy", "gemini-4-neon-high", ""}) {
-		t.Fatalf("review-of codex with claude out and agy-claude off list = %+v, %v; want agy gemini-4-neon-high", res, err)
+	if err != nil || res.Pick != agyNeonMed {
+		t.Fatalf("review-of codex with claude out and agy-claude off list = %+v, %v; want agy gemini-4-neon-medium", res, err)
 	}
 	// Review with no allowed models left returns error.
 	if _, err := ResolveReviewer(ReviewRequest{
 		Author: "claude", Agents: both,
 		Models: map[string][]string{"codex": {"gpt-other"}, "agy": {"gemini-other"}}, ModelsSource: "/p.toml",
-	}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer") {
+	}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer for claude, normal change") {
 		t.Fatalf("review with no allowed models left = %v", err)
 	}
 
@@ -930,7 +993,7 @@ func TestReviewerOpenCode(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": {RemainingPct: 0, Known: true}, "agy-gemini": {RemainingPct: 2, Known: true}}}
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: []string{"codex", "agy", "opencode"}, Quota: q, Now: now})
-	if err != nil || res.Start.Agent != "opencode" {
-		t.Fatalf("reviewer = %+v, %v", res.Start, err)
+	if err != nil || res.Start.Agent != "opencode" || res.Note == "" {
+		t.Fatalf("reviewer = %+v, %v; want OpenCode with a note", res, err)
 	}
 }
