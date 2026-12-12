@@ -178,7 +178,7 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 			}
 		}
 		if (s.State == agent.Idle || s.State == agent.Waiting) && s.Rank() == RankIdle {
-			r.OnWorkers = cmp.Or(r.Working-r.workingBosses, r.Working)
+			r.OnWorkers = r.WorkingWorkers()
 		}
 		r.ClosedUSD += s.SpentUSD
 		if r.ClosedUSD > 0 {
@@ -192,6 +192,9 @@ func Subtree(sessions []Session, lists map[string]ListCount) map[string]*Rollup 
 	}
 	return out
 }
+
+// WorkingWorkers counts the working workers under it whatever its own agent does, bosses only when no worker works.
+func (r *Rollup) WorkingWorkers() int { return cmp.Or(r.Working-r.workingBosses, r.Working) }
 
 // under is the sessions under sessions[i] in Order: a manager's whole group (its Root), else those after it at a
 // greater Depth.

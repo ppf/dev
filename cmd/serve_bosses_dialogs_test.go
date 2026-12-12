@@ -26,8 +26,8 @@ func TestRunningBossesFromAgentsAllStatesAndOrder(t *testing.T) {
 		{Session: sidebar.Manager, Boss: true, State: agent.Idle}, // excluded
 		{Session: "worker-1", Boss: false, State: agent.Working},  // excluded
 		{Session: "boss-z-error", Boss: true, State: agent.Idle, Note: "failed: exit 1"},
-		{Session: "boss-a-workers", Boss: true, State: agent.Idle, WorkersWorking: 3},
-		{Session: "boss-b-workers-wait", Boss: true, State: agent.Waiting, WorkersWorking: 1}, // idle reminder + worker working => working
+		{Session: "boss-a-workers", Boss: true, State: agent.Idle, AllWorking: 3},
+		{Session: "boss-b-workers-wait", Boss: true, State: agent.Waiting, AllWorking: 1}, // idle reminder + worker working => working
 		{Session: "boss-c-working", Boss: true, State: agent.Working},
 		{Session: "boss-d-deciding", Boss: true, State: agent.Waiting, Deciding: true},
 		{Session: "boss-e-wait", Boss: true, State: agent.Idle, Wait: heldWait},
@@ -35,7 +35,7 @@ func TestRunningBossesFromAgentsAllStatesAndOrder(t *testing.T) {
 		{Session: "boss-g-idle", Boss: true, State: agent.Idle},
 	}
 
-	got := runningBossesFromAgents(agents)
+	got := runningBossesFromAgents(agents, resetAt.Add(-time.Hour))
 	if len(got) != 8 {
 		t.Fatalf("len(bosses) = %d, want 8: %+v", len(got), got)
 	}

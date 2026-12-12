@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // dev agent close, run in a coordinator's pane, refuses a worker that isn't its own, is busy or awaiting
@@ -604,6 +606,6 @@ func (s *server) drawBox(session, text string) {
 	writeFile(s.t, s.T("display", "-t", "="+session+":", "-p", "#{pane_tty}"), "\x1b[2J\x1b[H"+rule+"\n❯ "+text+"\n"+rule+"\n  ? for shortcuts\n")
 	waitFor(s.t, session+"'s input box drawn", func() bool {
 		shot := s.T("capture-pane", "-p", "-t", "="+session+":")
-		return strings.Contains(shot, "? for shortcuts") && strings.Contains(shot, strings.TrimSpace("❯ "+text))
+		return strings.Contains(shot, "? for shortcuts") && strings.Contains(shot, strings.TrimSpace("❯ "+ansi.Strip(text)))
 	})
 }

@@ -192,9 +192,54 @@ func TestCloseOffer(t *testing.T) {
 	if _, err := st.Answer(id, "Ship v3?", "No", 0, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	round("30", past+2*time.Minute)
+	check(t, "closable again after both offers: none", take(), "")
 	s.T("set-option", "-p", "-t", app, bossclear.OptOffered, strconv.FormatInt(sec, 10)+" close")
 	round("30", past)
 	check(t, "closable again after its close offer: no second one, no clear", take(), "")
+	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+
+	// A clear offered while a thread it started was open: once that is closed, the same rest gets its close offer, once,
+	// which takes back a clear note the manager hasn't read
+	clearNote := "[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 31m, no worker running, context 45%: clear it? (dev agent clear boss-app, in the background)"
+	for _, read := range []bool{true, false} {
+		thread, err := inbox.OpenMessages(opt(app, "socket_path"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := thread.Post("boss-app", "boss-other", "Which branch?", false, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		round("45", past)
+		if read {
+			check(t, "an open thread: a clear", take(), clearNote)
+		}
+		round("45", past+time.Minute)
+		if read {
+			check(t, "still open: no second clear", take(), "")
+		}
+		if _, err := thread.Reply("boss-other", m.ID, "main", true, time.Now(), nil); err != nil {
+			t.Fatal(err)
+		}
+		round("45", past)
+		check(t, "thread closed after the clear offer: a close, alone", take(), closeNote)
+		round("45", past+time.Minute)
+		check(t, "both offered: nothing more", take(), "")
+		s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
+	}
+
+	// The same with its close note not read yet: the clear takes it back
+	round("30", past)
+	if id, err = st.Add(todo.Item{Text: "Ship v4?", Options: []string{"Yes", "No"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	round("30", past)
+	check(t, "a refused close, its note unread: a clear, alone", take(),
+		"[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 31m, no worker running, context 30%: clear it? (dev agent clear boss-app, in the background)")
+	if _, err := st.Answer(id, "Ship v4?", "No", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
 
 	// A thread it started and waits on blocks its close, unless idle over 24 h
