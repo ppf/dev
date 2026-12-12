@@ -27,7 +27,7 @@ allowed cross-model reviewer whose quota pool meets the threshold (unless --no-q
 while keeping the table's first picks when quota is left. For --review-of, the author's own model family is always
 excluded (for agy authors, pass agy:<model>); when every cross-model pool is below threshold, dev refuses and reports
 when the first pool resets. --change says how hard the reviewed change is, which sets the review's effort: simple low,
-normal medium (the default), hard high; a fallback to another agent keeps it. Kinds: ` + kindList() + `.`,
+normal medium (the default), hard high, but medium at most on Codex; a fallback to another agent keeps the level. Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -40,7 +40,7 @@ normal medium (the default), hard high; a fallback to another agent keeps it. Ki
 			var res selector.Result
 			var err error
 			if reviewOf != "" {
-				res, err = resolveReviewer(cmd, args[0], reviewOf, change, !noQuota)
+				res, err = resolveReviewer(cmd, args[0], selector.ReviewRequest{Author: reviewOf, Change: change}, !noQuota, nil, "")
 			} else {
 				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind}, !noQuota, tmux.New(), "")
 			}
@@ -71,10 +71,14 @@ normal medium (the default), hard high; a fallback to another agent keeps it. Ki
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools and pick purely from table order")
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "pick a cross-model reviewer for code by <claude|codex|gemini|agent:model>")
-	cmd.Flags().StringVar(&change, "change", selector.Normal, "with --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
+	addChangeFlag(cmd, &change)
 	addKindFlag(cmd, &kind)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	return cmd
+}
+
+func addChangeFlag(cmd *cobra.Command, change *string) {
+	cmd.Flags().StringVar(change, "change", selector.Normal, "with --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
 }
 
 func addKindFlag(cmd *cobra.Command, kind *string) {
@@ -229,25 +233,57 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 	return res, nil
 }
 
-func resolveReviewer(cmd *cobra.Command, project, author, change string, useQuota bool) (selector.Result, error) {
+// resolveReviewer is selector.ResolveReviewer of r with project's config; c and session as for resolveKind.
+func resolveReviewer(cmd *cobra.Command, project string, r selector.ReviewRequest, useQuota bool, c *tmux.Client, session string) (selector.Result, error) {
 	ctx, err := loadSelectorContext(cmd, project, useQuota)
 	if err != nil {
 		return selector.Result{}, err
 	}
-	req := selector.ReviewRequest{
-		Author:          author,
-		Change:          change,
-		Agents:          ctx.project.Agents,
-		Models:          ctx.models,
-		ModelsSource:    ctx.projectsPath,
-		MinRemainingPct: ctx.minPct,
-		Quota:           ctx.quota,
+	if c != nil {
+		if r.CodexCap, err = readCodexCap(c, ctx.cfg, session); err != nil {
+			return selector.Result{}, err
+		}
 	}
-	res, err := selector.ResolveReviewer(req)
+	r.Agents, r.Models, r.ModelsSource = ctx.project.Agents, ctx.models, ctx.projectsPath
+	r.MinRemainingPct, r.Quota = ctx.minPct, ctx.quota
+	res, err := selector.ResolveReviewer(r)
 	if err != nil {
 		return selector.Result{}, fmt.Errorf("%s: %w", project, err)
 	}
 	return res, nil
+}
+
+// startPick is what a start lets dev's table pick by: --kind, or --review-of and --change; agent is "" without --agent.
+type startPick struct {
+	kind, reviewOf, change, agent, override string
+	noQuota                                 bool
+}
+
+func (p startPick) given() bool { return p.kind != "" || p.reviewOf != "" }
+
+// resolve is the pick for start's flags, what it fell back from and its note said on stderr.
+func (p startPick) resolve(cmd *cobra.Command, project string, start agent.Start, useQuota bool, c *tmux.Client, session string) (*selector.Result, error) {
+	var res selector.Result
+	var err error
+	if p.reviewOf != "" {
+		res, err = resolveReviewer(cmd, project, selector.ReviewRequest{Author: p.reviewOf, Change: p.change,
+			Agent: p.agent, Model: start.Model, Effort: start.Effort, Override: p.override}, useQuota, c, session)
+	} else {
+		res, err = resolveKind(cmd, project, selector.Request{Kind: p.kind,
+			Agent: p.agent, Model: start.Model, Effort: start.Effort, Override: p.override}, useQuota, c, session)
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, line := range []string{res.FallbackLine(), res.Note} {
+		if line != "" {
+			fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
+		}
+	}
+	if e := res.Start.Effort; e != "" && !slices.Contains(effortsOf(res.Start.Agent), e) {
+		return nil, fmt.Errorf("unknown --effort %q, want %s", e, strings.Join(effortsOf(res.Start.Agent), ", "))
+	}
+	return &res, nil
 }
 
 // checkProjectAllowed checks project's allowed agents and models, and returns its SelectorConfig for the cap check. A running
