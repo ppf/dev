@@ -152,6 +152,9 @@ type Decided struct {
 	At       int64        `json:"at"`
 	// Unmarked: the manager settled an ask its boss hadn't marked obvious; false for a boss's decision and for older manager decisions (all marked)
 	Unmarked bool `json:"unmarked,omitempty"`
+	// Agent, Model: what the decider ran on, for its journal row, also one written later
+	Agent string `json:"agent,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Rule: the approved rule (id + sha256) used when the manager settled the ask by rule (R3a+)
 	Rule *RuleRef `json:"rule,omitempty"`
 }
@@ -322,6 +325,7 @@ func (s Store) SettleWithRule(id int, question, pick string, reason DecisionReas
 				return err
 			}
 			p.Decided.Unmarked = !marked
+			p.Decided.Agent, p.Decided.Model = s.journalDeciderAgent, s.journalDeciderMod
 			p.Decided.Rule = ruleRef
 			f.note(s, *p, p.Decided.kind(), "", now)
 			if p.Origin != nil {
@@ -396,6 +400,7 @@ func (s Store) Decide(it Item, reason DecisionReason, now time.Time) (int, error
 		if by == DecidedManager {
 			it.Decided.Unmarked = true
 		}
+		it.Decided.Agent, it.Decided.Model = s.journalDeciderAgent, s.journalDeciderMod
 		f.Items = append(f.Items, it)
 		f.note(s, it, it.Decided.kind(), "", now)
 		f.Next, id = it.ID+1, it.ID

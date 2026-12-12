@@ -185,6 +185,7 @@ type askSnapshot struct {
 type decisionData struct {
 	Pick       string       `json:"pick"`
 	Reason     *string      `json:"reason"`
+	OnBehalfOf string       `json:"on_behalf_of,omitempty"`
 	Knew       *string      `json:"knew,omitempty"`
 	Basis      *string      `json:"basis,omitempty"`
 	Unless     *string      `json:"unless,omitempty"`
@@ -269,6 +270,13 @@ func (s Store) WithJournalDevice(device *openbot.Device) Store {
 func (s Store) WithJournalDecider(agentKind, model string) Store {
 	s.journalDeciderAgent, s.journalDeciderMod = agentKind, model
 	return s
+}
+
+func (s Store) relayer() *Relayer {
+	if s.journalDeciderAgent == "" && s.journalDeciderMod == "" {
+		return nil
+	}
+	return &Relayer{Agent: s.journalDeciderAgent, Model: s.journalDeciderMod}
 }
 
 type journalHooks struct {
@@ -1176,25 +1184,22 @@ func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 	if baseline && !d.Unmarked && d.By == DecidedManager {
 		snap.Obvious = d.Why
 	}
-	var deciderAgent, deciderModel string
-	if !baseline {
-		deciderAgent, deciderModel = c.s.journalDeciderAgent, c.s.journalDeciderMod
-	}
 	ref.Decision = c.add("settle", actor, via, *it, at, decisionData{
-		Pick:      journalPick(*it, it.Answer),
-		Reason:    optionalText(d.Why),
-		Knew:      optionalText(d.Knew),
-		Basis:     optionalText(d.Basis),
-		Unless:    optionalText(d.Unless),
-		BasisRef:  d.BasisRef,
-		Kind:      kind,
-		Snapshot:  snap,
-		ItemAdded: it.Added,
-		ItemDone:  it.Done,
-		Agent:     deciderAgent,
-		Model:     deciderModel,
-		Rule:      d.Rule,
-		Baseline:  baseline,
+		Pick:       journalPick(*it, it.Answer),
+		Reason:     optionalText(d.Why),
+		OnBehalfOf: behalfOfUser,
+		Knew:       optionalText(d.Knew),
+		Basis:      optionalText(d.Basis),
+		Unless:     optionalText(d.Unless),
+		BasisRef:   d.BasisRef,
+		Kind:       kind,
+		Snapshot:   snap,
+		ItemAdded:  it.Added,
+		ItemDone:   it.Done,
+		Agent:      d.Agent,
+		Model:      d.Model,
+		Rule:       d.Rule,
+		Baseline:   baseline,
 	})
 	ref.Project = c.project
 	it.OpenBot = &ref
@@ -1204,22 +1209,9 @@ func (c *journalCapture) answerBaseline(it *Item) {
 	it.OpenBot = newAskRef()
 	ref := *it.OpenBot
 	via := cmp.Or(it.Via, "baseline")
-	actor, behalf := "user", ""
-	switch it.Via {
-	case ViaManager:
-		actor, behalf = "manager", "user"
-	case ViaBot:
-		actor, behalf = openbot.MessagePeer, "user"
-	}
-	c.add("answer", actor, via, *it, time.Unix(it.Done, 0), answerData{
-		Pick:       journalPick(*it, it.Answer),
-		Reason:     nil,
-		OnBehalfOf: behalf,
-		Snapshot:   snapshot(*it, "open"),
-		ItemAdded:  it.Added,
-		ItemDone:   it.Done,
-		Baseline:   true,
-	})
+	actor, data := answerRow(*it)
+	data.Baseline = true
+	c.add("answer", actor, via, *it, time.Unix(it.Done, 0), data)
 	ref.Project = c.project
 	it.OpenBot = &ref
 }
@@ -1659,26 +1651,13 @@ func (c *journalCapture) changes(before file, after *file) error {
 			c.settle(it, old.Obvious, false)
 		case wasOpen && it.Done != 0 && it.Answer != "":
 			via := cmp.Or(it.Via, "cli")
-			actor, behalf := "user", ""
-			switch via {
-			case ViaManager:
-				actor, behalf = "manager", "user"
-			case ViaBot:
-				actor, behalf = openbot.MessagePeer, "user"
+			actor, data := answerRow(*it)
+			if c.s.reason != "" {
+				data.Reason = &c.s.reason
 			}
-			snap := snapshot(*it, "open")
-			if snap.Obvious == "" {
-				snap.Obvious = old.Obvious
-			}
-			c.add("answer", actor, via, *it, c.now, answerData{
-				Pick:       journalPick(*it, it.Answer),
-				Reason:     optionalText(c.s.reason),
-				OnBehalfOf: behalf,
-				Quote:      after.answerQuote,
-				Snapshot:   snap,
-				ItemAdded:  it.Added,
-				ItemDone:   it.Done,
-			})
+			data.Quote = after.answerQuote
+			data.Snapshot.Obvious = cmp.Or(data.Snapshot.Obvious, old.Obvious)
+			c.add("answer", actor, via, *it, c.now, data)
 			if it.OpenBot != nil {
 				ref := *it.OpenBot
 				ref.Project = c.project
@@ -1730,10 +1709,42 @@ func (c *journalCapture) changes(before file, after *file) error {
 	return nil
 }
 
+// behalfOfUser is the on_behalf_of of a row someone else wrote for the user.
+const behalfOfUser = "user"
+
+// answerRow is who answered ticked ask it, and its journal row as the item tells it.
+func answerRow(it Item) (actor string, data answerData) {
+	data = answerData{
+		Pick:      journalPick(it, it.Answer),
+		Snapshot:  snapshot(it, "open"),
+		ItemAdded: it.Added,
+		ItemDone:  it.Done,
+	}
+	switch it.Via {
+	case ViaManager:
+		actor, data.OnBehalfOf = "manager", behalfOfUser
+		reason := "passed on the user's pick in the manager's dialog"
+		if it.ViaChannel != "" {
+			reason = "passed on the user's words in manager chat (" + it.ViaChannel + ")"
+		}
+		data.Reason = &reason
+		if it.Relayer != nil {
+			data.Agent, data.Model = it.Relayer.Agent, it.Relayer.Model
+		}
+	case ViaBot:
+		actor, data.OnBehalfOf = openbot.MessagePeer, behalfOfUser
+	default:
+		actor = "user"
+	}
+	return actor, data
+}
+
 type answerData struct {
 	Pick       string      `json:"pick"`
 	Reason     *string     `json:"reason"`
 	OnBehalfOf string      `json:"on_behalf_of,omitempty"`
+	Agent      string      `json:"agent,omitempty"`
+	Model      string      `json:"model,omitempty"`
 	Quote      string      `json:"quote,omitempty"`
 	Snapshot   askSnapshot `json:"snapshot"`
 	ItemAdded  int64       `json:"item_added"`
