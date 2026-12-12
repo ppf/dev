@@ -94,7 +94,7 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 		t.Errorf("restored Codex command: %.300q", data)
 	}
 	if !slices.ContainsFunc(args, func(a string) bool {
-		return strings.HasPrefix(a, "mcp_servers.dev_memory=") && strings.Contains(a, `"--project", "app", "--session", "boss-app"`)
+		return strings.HasPrefix(a, "mcp_servers.dev_memory=") && strings.Contains(a, `"memory", "mcp", "app", "boss-app"`)
 	}) {
 		t.Errorf("restored Codex has no memory server: %.2000q", data)
 	}

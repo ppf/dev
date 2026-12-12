@@ -940,7 +940,8 @@ const CodexMemoryServer = "dev_memory"
 
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
-// the directories dev uses are passed.
+// the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
+// over 1000 bytes on macOS.
 func CodexMemory(project, session string) ([]string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -950,7 +951,7 @@ func CodexMemory(project, session string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	args, err := TOMLValue([]string{"memory", "mcp", "--project", project, "--session", session})
+	args, err := TOMLValue([]string{"memory", "mcp", project, session})
 	if err != nil {
 		return nil, err
 	}

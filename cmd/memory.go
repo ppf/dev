@@ -251,13 +251,12 @@ func newMemorySetCmd() *cobra.Command {
 
 // newMemoryMCPCmd is the server dev gives each Codex it starts (agent.CodexMemory).
 func newMemoryMCPCmd() *cobra.Command {
-	writer := inbox.MemoryWriter{Kind: agent.Codex}
-	cmd := &cobra.Command{
-		Use:    "mcp",
+	return &cobra.Command{
+		Use:    "mcp <project> <session>",
 		Short:  "MCP server on stdin and stdout with which a Codex session saves to shared memory",
-		Args:   cobra.NoArgs,
+		Args:   cobra.ExactArgs(2),
 		Hidden: true,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			// Not a way around what dev memory set refuses agy and OpenCode
 			by, err := inbox.CurrentMemoryWriter(tmux.New(), os.Getenv("TMUX_PANE"))
 			if err != nil {
@@ -266,14 +265,9 @@ func newMemoryMCPCmd() *cobra.Command {
 			if by.Kind != "" && by.Kind != agent.Codex {
 				return fmt.Errorf("dev memory mcp is for Codex, not %s: save with dev memory set", by.Kind)
 			}
-			return inbox.ServeMemory(writer, cmd.InOrStdin(), cmd.OutOrStdout())
+			return inbox.ServeMemory(inbox.MemoryWriter{Kind: agent.Codex, Project: args[0], Session: args[1]}, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().StringVar(&writer.Project, "project", "", "the session's project")
-	cmd.Flags().StringVar(&writer.Session, "session", "", "the session, for the record of its saves")
-	_ = cmd.MarkFlagRequired("project")
-	_ = cmd.MarkFlagRequired("session")
-	return cmd
 }
 
 func newMemoryRmCmd() *cobra.Command {
