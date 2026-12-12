@@ -99,8 +99,8 @@ func (c *Client) SignedIn(dir string) error {
 	}
 }
 
-// lockFile waits for the lock called name in stateDir and returns what frees it.
-func lockFile(name string) (unlock func(), err error) {
+// lockFile waits, until ctx ends, for the lock called name in stateDir and returns what frees it.
+func lockFile(ctx context.Context, name string) (unlock func(), err error) {
 	dir, err := stateDir()
 	if err != nil {
 		return nil, err
@@ -109,10 +109,22 @@ func lockFile(name string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, errors.Join(err, f.Close())
+	for {
+		err := ctx.Err()
+		if err == nil {
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		}
+		if err == nil {
+			return func() { _ = f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.Join(err, f.Close())
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(serverPoll):
+		}
 	}
-	return func() { _ = f.Close() }, nil
 }
 
 var listening = regexp.MustCompile(`(?m)^server listening on (http://\S+)\n`)
@@ -129,7 +141,7 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 		return Service{}, err
 	}
 	// One start at a time: servers migrating the one database at once fail, all but the first
-	unlock, err := lockFile("start.lock")
+	unlock, err := lockFile(ctx, "start.lock")
 	if err != nil {
 		return Service{}, err
 	}
@@ -182,22 +194,34 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 
 // Stop ends the server, one that hangs too; one gone already is no error.
 func (s Service) Stop() error {
-	if on, err := s.running(); err != nil || !on {
-		return err
-	}
-	if err := syscall.Kill(s.PID, syscall.SIGTERM); err != nil && !errors.Is(err, syscall.ESRCH) {
+	if err := s.signal(syscall.SIGTERM); err != nil {
 		return err
 	}
 	for start := time.Now(); time.Since(start) < stopWait; time.Sleep(serverPoll) {
-		if on, err := s.running(); err != nil || !on {
-			return err
+		// An error doesn't say it ended: SIGKILL checks again
+		if on, err := s.running(); err == nil && !on {
+			return nil
 		}
 	}
-	return syscall.Kill(s.PID, syscall.SIGKILL)
+	return s.signal(syscall.SIGKILL)
+}
+
+// signal sends sig to the server if it still runs.
+func (s Service) signal(sig syscall.Signal) error {
+	if on, err := s.running(); err != nil || !on {
+		return err
+	}
+	if err := syscall.Kill(s.PID, sig); !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
 }
 
 // running reports that process PID still is the server: another one that got its number started at another time.
 func (s Service) running() (bool, error) {
+	if s.Started == "" {
+		return false, fmt.Errorf("opencode: server process %d has no start time recorded", s.PID)
+	}
 	started, err := processStart(s.PID)
 	return started != "" && started == s.Started, err
 }
@@ -209,8 +233,10 @@ func processStart(pid int) (string, error) {
 	}
 	cmd := exec.Command("ps", "-o", "stat=,lstart=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
+	// Out of the terminal's reach: a ps that Ctrl-C ends says nothing about pid
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out, err := cmd.Output()
-	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && len(exit.Stderr) == 0 {
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == 1 && len(exit.Stderr) == 0 {
 		return "", nil
 	}
 	if err != nil {
@@ -248,7 +274,7 @@ func (s Service) Save(id string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(recordLock)
+	unlock, err := lockFile(context.Background(), recordLock)
 	if err != nil {
 		return err
 	}
@@ -266,7 +292,7 @@ func (s Service) Forget(id string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(recordLock)
+	unlock, err := lockFile(context.Background(), recordLock)
 	if err != nil {
 		return err
 	}

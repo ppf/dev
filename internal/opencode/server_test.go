@@ -77,6 +77,12 @@ func TestStartServerEnv(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("server started with\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
+	if err := s.Stop(); err != nil {
+		t.Error(err)
+	}
+	if started, err := processStart(s.PID); err != nil || started != "" {
+		t.Errorf("after Stop the server runs since %q, %v", started, err)
+	}
 }
 
 func TestStartServerFails(t *testing.T) {
@@ -194,6 +200,11 @@ func TestStop(t *testing.T) {
 			t.Fatal("Stop ended a process that isn't the server")
 		case <-time.After(200 * time.Millisecond):
 		}
+		if err := (Service{PID: child.Process.Pid}).Stop(); err == nil {
+			t.Error("Stop of a server without its start time: no error")
+		}
+		// The Mac moved to another time zone since
+		t.Setenv("TZ", "Asia/Tokyo")
 		server := Service{PID: child.Process.Pid, Started: started}
 		if err := server.Stop(); err != nil {
 			t.Fatal(err)
@@ -207,8 +218,78 @@ func TestStop(t *testing.T) {
 			t.Errorf("Stop of a server gone: %v", err)
 		}
 	}
-	if err := (Service{}).Stop(); err == nil {
+	if err := (Service{Started: "x"}).Stop(); err == nil {
 		t.Error("Stop without a process: no error")
+	}
+}
+
+// A ps that fails, or is killed, doesn't say the server ended: Stop must not take it for gone.
+func TestStopWithoutPs(t *testing.T) {
+	for _, script := range []string{"kill -INT $$", "exit 2"} {
+		bin := t.TempDir()
+		if err := os.WriteFile(filepath.Join(bin, "ps"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", bin)
+		if err := (Service{PID: os.Getpid(), Started: "x"}).Stop(); err == nil {
+			t.Errorf("Stop with a ps that does %q: no error", script)
+		}
+	}
+}
+
+// A ps that fails while the server ends must not spare one that ignores SIGTERM.
+func TestStopPsFailsOnce(t *testing.T) {
+	real, err := exec.LookPath("ps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command("sh", "-c", "trap '' TERM; while :; do sleep 0.1; done")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- child.Wait() }()
+	t.Cleanup(func() { _ = child.Process.Kill() })
+	started, err := processStart(child.Process.Pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	bin := t.TempDir()
+	t.Setenv("COUNT", filepath.Join(bin, "count"))
+	// The second call fails
+	script := "#!/bin/sh\necho >> \"$COUNT\"\n[ $(wc -l < \"$COUNT\") -eq 2 ] && exit 2\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "ps"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := (Service{PID: child.Process.Pid, Started: started}).Stop(); err != nil {
+		t.Error(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Error("the server runs on")
+	}
+}
+
+// A worker closed while it waits for another's start must not start a server after.
+func TestStartServerWaitCancelled(t *testing.T) {
+	ran := filepath.Join(t.TempDir(), "ran")
+	t.Setenv("RAN", ran)
+	path, _ := fakeOpenCode(t, `touch "$RAN"`)
+	unlock, err := lockFile(t.Context(), "start.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := StartServer(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("StartServer = %v, want the context's error", err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Error("it started a server")
 	}
 }
 

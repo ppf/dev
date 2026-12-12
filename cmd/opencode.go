@@ -67,10 +67,10 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 			if err != nil {
 				return err
 			}
-			// Left by a bridge that was killed
+			// Left by a bridge that was killed; its record, the only trace of it, stays while it can't be stopped
 			if old, err := opencode.ReadService(id); err == nil {
 				if err := old.Stop(); err != nil {
-					fmt.Fprintln(cmd.ErrOrStderr(), err)
+					return fmt.Errorf("the session's last server, process %d, may still run: %w", old.PID, err)
 				}
 			}
 			if err := ctx.Err(); err != nil {
@@ -180,6 +180,9 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
 				}
 			}
+			// Caught until the server is stopped, as only this process ends it
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer cancel()
 			// Held from here: a TUI started in the pane after this one has a server of its own
 			server, err := opencode.ReadService(id)
 			if err != nil {
@@ -197,9 +200,6 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			b := opencode.NewBridge(id, fx)
 			events := make(chan opencode.Event, 64)
 			connected, gone := make(chan bool, 1), make(chan struct{})
-			// Caught, as only this process ends the server
-			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
-			defer cancel()
 			go func() {
 				first := true
 				for ctx.Err() == nil {
