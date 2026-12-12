@@ -561,7 +561,7 @@ func checkStart(cmd *cobra.Command, start agent.Start, efforts []string) error {
 
 func newAgentStartCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var agentCmd, boss, from, kind, override string
+	var agentCmd, boss, from, kind, reviewOf, change, override string
 	var item int
 	var start agent.Start
 	var timeout time.Duration
@@ -603,8 +603,12 @@ is refused unless --override "<why>". An agent the project doesn't allow, or a m
 --override or not, with or without --kind. Without --kind, the flags as given (subject to allowed agents, models and the
 Codex worker cap).
 
+--review-of <author> [--change simple|normal|hard] starts a cross-model reviewer in place of --kind, the one dev agent pick
+shows for them unless the Codex worker cap, which only the start counts, is reached; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
+--effort high needs --override "<why>" (access, secrets, data loss).
+
 Each start and takeover writes a line to the selector log
-($XDG_STATE_HOME/dev/selector.jsonl: kind, or none, the agent, model and effort it starts with (reused: true when the
+($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own: no pick or override then), the table's pick, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
@@ -629,23 +633,33 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if cmd.Flags().Changed("kind") && kind == "" {
 				return fmt.Errorf("--kind needs a kind: %s", kindList())
 			}
-			if cmd.Flags().Changed("override") && (kind == "" || strings.TrimSpace(override) == "") {
-				return errors.New(`--override "<why>" goes with --kind, and needs a reason`)
+			if cmd.Flags().Changed("review-of") && reviewOf == "" {
+				return errors.New("--review-of needs the code's author: claude, codex, gemini or agent:model")
+			}
+			if reviewOf == "" && cmd.Flags().Changed("change") {
+				return errors.New("--change goes with --review-of")
+			}
+			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, override: override, noQuota: noQuota}
+			if cmd.Flags().Changed("agent") {
+				pick.agent = agentCmd
+			}
+			if cmd.Flags().Changed("override") && (!pick.given() || strings.TrimSpace(override) == "") {
+				return errors.New(`--override "<why>" goes with --kind or --review-of, and needs a reason`)
 			}
 			if item < 0 {
 				return fmt.Errorf("--item %d: want a to do item's number", item)
 			}
 			efforts := effortsOf(agentCmd)
-			if kind != "" && !cmd.Flags().Changed("agent") {
-				// --kind may pick Codex: its levels hold Claude's; checked again for the resolved agent
+			if pick.given() && pick.agent == "" {
+				// The table may pick Codex: its levels hold Claude's; checked again for the resolved agent
 				efforts = agent.CodexEfforts
 			}
-			// The flags as given, before --kind fills them from its row
+			// The flags as given, before the pick fills them from its row
 			if err := checkStart(cmd, start, efforts); err != nil {
 				return err
 			}
 			if from != "" {
-				return startFrom(cmd, from, boss, agentCmd, kind, override, cmd.Flags().Changed("agent"), noQuota, item, start, timeout, asJSON)
+				return startFrom(cmd, from, boss, agentCmd, pick, item, start, timeout, asJSON)
 			}
 			wt, err := worktreeArg(args)
 			if err != nil {
@@ -657,36 +671,29 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
-			if missing != nil && kind == "" && agentCmd == agent.Codex {
+			if missing != nil && !pick.given() && agentCmd == agent.Codex {
 				if err := checkCodexEffort(start); err != nil {
 					return err
 				}
 			}
 			var sel *selector.Result
 			var plainCfg config.SelectorConfig
-			if kind != "" {
-				r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
-				if cmd.Flags().Changed("agent") {
-					r.Agent = agentCmd
-				}
+			if pick.given() {
 				useQuota, capped := !noQuota, c
-				if missing == nil && r.Agent != "" && override == "" {
+				if missing == nil && pick.agent != "" && override == "" {
 					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
-					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, r.Agent) {
+					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, pick.agent) {
 						useQuota, capped = false, nil
+						if reviewOf != "" && start.Model == "" {
+							// The fallback's, which must still be one of the reviewers
+							start.Model = a.Model
+						}
 					}
 				}
-				res, err := resolveKind(cmd, args[0], r, useQuota, capped, session)
-				if err != nil {
+				if sel, err = pick.resolve(cmd, args[0], start, useQuota, capped, session); err != nil {
 					return err
 				}
-				if line := res.FallbackLine(); line != "" {
-					fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
-				}
-				sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-				if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
-					return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
-				}
+				agentCmd, start = sel.Start.Agent, agent.Start{Model: sel.Start.Model, Effort: sel.Start.Effort}
 			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
 				return err
 			}
@@ -699,8 +706,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			agentChosen := cmd.Flags().Changed("agent") || sel != nil
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
-				if sel != nil {
-					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below
+				if sel != nil && reviewOf == "" {
+					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below.
+					// A review's are all compared: its model may be the author's family, its effort over the limit
 					if !cmd.Flags().Changed("model") {
 						start.Model = ""
 					}
@@ -815,8 +823,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().DurationVar(&timeout, "timeout", time.Minute, "give up when no agent registered, or no Codex or agy input box showed, within this (Codex's 5s check of its box may run past it)")
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
-	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind picks an agent")
-	cmd.Flags().StringVar(&override, "override", "", "with --kind, why the start leaves the kind's row (logged)")
+	cmd.Flags().StringVar(&reviewOf, "review-of", "", "start a cross-model reviewer, in place of --kind, for code by <claude|codex|gemini|agent:model>")
+	addChangeFlag(cmd, &change)
+	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
+	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind or --review-of picks an agent")
+	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row (logged)")
 	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log and dev bot todo done")
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
@@ -1049,7 +1060,7 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
 // keeping its worktree, and a fresh agent (Claude, Codex or agy) started in it under the same name, with the
 // worker's to do items.
-func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, agentChanged, noQuota bool, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
+func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
 	c := tmux.New()
 	pane, err := callerPane(c, boss)
 	if err != nil {
@@ -1067,22 +1078,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	}
 	var sel *selector.Result
 	var plainCfg config.SelectorConfig
-	if kind != "" {
-		r := selector.Request{Kind: kind, Model: start.Model, Effort: start.Effort, Override: override}
-		if agentChanged {
-			r.Agent = agentCmd
-		}
-		res, err := resolveKind(cmd, a.Project, r, !noQuota, c, a.Session)
-		if err != nil {
+	if pick.given() {
+		if sel, err = pick.resolve(cmd, a.Project, start, !pick.noQuota, c, a.Session); err != nil {
 			return err
 		}
-		if line := res.FallbackLine(); line != "" {
-			fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
-		}
-		sel, agentCmd, start = &res, res.Start.Agent, agent.Start{Model: res.Start.Model, Effort: res.Start.Effort}
-		if start.Effort != "" && !slices.Contains(effortsOf(agentCmd), start.Effort) {
-			return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(effortsOf(agentCmd), ", "))
-		}
+		agentCmd, start = sel.Start.Agent, agent.Start{Model: sel.Start.Model, Effort: sel.Start.Effort}
 	} else {
 		if agentCmd == agent.Codex {
 			if err := checkCodexEffort(start); err != nil {
@@ -1139,8 +1139,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 	// failed is err after the worker's session closed, naming the plain start that brings it back
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
-		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", kind}, {"--override", override}}
-		if kind != "" || agentCmd != agent.Claude {
+		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
+		if pick.reviewOf != "" {
+			flags = append(flags, [2]string{"--change", pick.change})
+		}
+		if pick.given() || agentCmd != agent.Claude {
 			flags = append(flags, [2]string{"--agent", agentCmd})
 		}
 		if item != 0 {
@@ -1151,7 +1154,7 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd, kind, override string, 
 				retry = append(retry, f[0], f[1])
 			}
 		}
-		if noQuota {
+		if pick.noQuota {
 			retry = append(retry, "--no-quota")
 		}
 		msg := fmt.Sprintf("closed %s and kept its worktree and %s, but the new session failed: retry with\n   %s", a.Session, branch, shellLine(retry))
