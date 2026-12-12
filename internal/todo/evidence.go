@@ -13,6 +13,7 @@ import (
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/sidebar"
 )
 
 // RequiredStreak is the number of consecutive matching user answers or 'agree'-rated decisions
@@ -256,27 +257,28 @@ func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
 	return rep
 }
 
-// CheckJournalSources fails when a journal can't be tied to a tmux server: ListJournalProjects leaves it out, but a
-// streak across all projects may be reset in it.
-func CheckJournalSources() error {
+// CheckJournalSources fails when the journal of one of projects (none: of any project) can't be tied to a tmux server:
+// reads take it for absent, but a streak may be reset in it.
+func CheckJournalSources(projects ...string) error {
 	stateDir, err := config.StateDir()
 	if err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(filepath.Join(stateDir, "openbot"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || strings.HasPrefix(name, ".") || !openbot.ValidProjectName(name) {
-			continue
+	if len(projects) == 0 {
+		entries, err := os.ReadDir(filepath.Join(stateDir, "openbot"))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
-		if err := checkJournalSource(stateDir, name); err != nil {
-			return fmt.Errorf("cannot tell which tmux server the journal of project %q belongs to: %w", name, err)
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() && !strings.HasPrefix(name, ".") && openbot.ValidProjectName(name) {
+				projects = append(projects, name)
+			}
+		}
+	}
+	for _, project := range projects {
+		if err := checkJournalSource(stateDir, project); err != nil {
+			return fmt.Errorf("cannot tell which tmux server the journal of project %q belongs to: %w", project, err)
 		}
 	}
 	return nil
@@ -291,7 +293,11 @@ func checkJournalSource(stateDir, project string) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := openbot.SourceServerPrefix(string(source)); !ok {
+	boss := "boss-" + project
+	if project == sidebar.Manager {
+		boss = sidebar.Manager
+	}
+	if server, ok := strings.CutSuffix(string(source), "-"+sessionKey(boss)+".json"); !ok || server == "" {
 		return fmt.Errorf("bad source %q", source)
 	}
 	return nil

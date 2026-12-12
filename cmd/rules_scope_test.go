@@ -302,19 +302,19 @@ func TestRulesApproveRefusesStaleBroadeningEvidence(t *testing.T) {
 }
 
 func TestRulesApproveKindRefusesStaleEvidence(t *testing.T) {
-	propose := func(t *testing.T, pick string) (socket string) {
-		_, _, socket = setupLearningEnv(t)
+	propose := func(t *testing.T, pick, projects string) (stateDir, socket string) {
+		_, stateDir, socket = setupLearningEnv(t)
 		withTerminal(t, true)
 		answerAsks(t, "alpha", socket, "other", pick, 5, time.Now().Add(-time.Hour))
-		mustRun(t, "", "rules", "propose-kind", "ci_retry", "--rule-number", "12", "--pick", pick,
+		mustRun(t, "", "rules", "propose-kind", "ci_retry", "--rule-number", "12", "--rule-scope", "alpha", "--pick", pick,
 			"--refs", strings.Join(answerRefs(t, "alpha", socket, "other"), ","),
-			"--kind-file", tempFile(t, sampleKindDoc("ci_retry", "alpha", "Ponowienie CI", "")),
+			"--kind-file", tempFile(t, sampleKindDoc("ci_retry", projects, "Ponowienie CI", "")),
 			"--rule-file", tempFile(t, sampleRule("ci_retry", "Retry", "Ponawia.", "")))
-		return socket
+		return stateDir, socket
 	}
 
 	t.Run("reset", func(t *testing.T) {
-		socket := propose(t, "Run")
+		_, socket := propose(t, "Run", "alpha")
 		answerAsks(t, "alpha", socket, "other", "Skip", 1, time.Now().Add(-time.Minute))
 		out, _, err := execute(t, "yes\n", "rules", "approve-kind", "ci_retry")
 		if err == nil || !strings.Contains(err.Error(), "evidence") || !strings.Contains(out, "Streak: 0/5") {
@@ -325,7 +325,7 @@ func TestRulesApproveKindRefusesStaleEvidence(t *testing.T) {
 		}
 	})
 	t.Run("reset while the prompt is open", func(t *testing.T) {
-		socket := propose(t, "Run")
+		_, socket := propose(t, "Run", "alpha")
 		var out bytes.Buffer
 		root := newRootCmd()
 		root.SetOut(&out)
@@ -340,9 +340,28 @@ func TestRulesApproveKindRefusesStaleEvidence(t *testing.T) {
 			t.Errorf("the kind changed:\n%s", show)
 		}
 	})
+	t.Run("a listed project's journal lost its source", func(t *testing.T) {
+		stateDir, socket := propose(t, "Run", "alpha, beta")
+		answerAsks(t, "beta", socket, "other", "Skip", 1, time.Now().Add(-time.Minute))
+		if err := os.Remove(filepath.Join(stateDir, "openbot", "beta", "source")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := execute(t, "yes\n", "rules", "approve-kind", "ci_retry"); err == nil || !strings.Contains(err.Error(), `"beta"`) {
+			t.Fatalf("approve-kind past beta's unbound journal = %v, want a refusal naming beta", err)
+		}
+	})
+	t.Run("disable-kind lists decisions past an unreadable journal", func(t *testing.T) {
+		stateDir, socket := propose(t, "Run", "alpha")
+		mustRun(t, "yes\n", "rules", "approve-kind", "ci_retry")
+		answerAsks(t, "beta", socket, "other", "Run", 1, time.Now().Add(-time.Minute))
+		breakSource(t, stateDir, "beta")
+		if out := mustRun(t, "", "rules", "disable-kind", "ci_retry"); strings.Contains(out, "unavailable") {
+			t.Errorf("no recent decisions after disabling:\n%s", out)
+		}
+	})
 	// The streak was of a pick other than the recommended one: the approval checks the same pick.
 	t.Run("own pick still holds", func(t *testing.T) {
-		propose(t, "Skip")
+		propose(t, "Skip", "alpha")
 		mustRun(t, "yes\n", "rules", "approve-kind", "ci_retry")
 	})
 }

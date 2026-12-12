@@ -96,7 +96,11 @@ Pass --refs <project:seq,...> to verify a manager-selected set of similar cases.
 				}
 			}
 
-			records, err := readJournalRecordsForProjects(project, refs, days, true)
+			projects := []string{rules.AllScope}
+			if project != "" {
+				projects = []string{project}
+			}
+			records, err := readEvidenceRecords(projects, days)
 			if err != nil {
 				return err
 			}
@@ -177,7 +181,7 @@ func requireCurrentEvidence(out io.Writer, ev *rules.EvidenceSummary, opts todo.
 	if ev == nil {
 		return errors.New("not approved: the proposal cites no evidence")
 	}
-	records, err := readJournalRecordsForProjectList(opts.Projects, 0, true)
+	records, err := readEvidenceRecords(opts.Projects, 0)
 	if err != nil {
 		return fmt.Errorf("not approved: cannot check the proposal's evidence: %w", err)
 	}
@@ -350,7 +354,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					}
 				}
 				opts := broadenStreak(r)
-				records, err := readJournalRecordsForProjectList(opts.Projects, 0, true)
+				records, err := readEvidenceRecords(opts.Projects, 0)
 				if err != nil {
 					return err
 				}
@@ -681,7 +685,7 @@ and then its first rule (dev rules approve <rule-number>) in a terminal.`,
 				refs = append(refs, *ref)
 			}
 
-			records, err := readJournalRecordsForProjectList(parsedKind.Projects, 0, true)
+			records, err := readEvidenceRecords(parsedKind.Projects, 0)
 			if err != nil {
 				return err
 			}
@@ -996,6 +1000,18 @@ func readJournalRecordsForProjects(project string, refs []todo.DecisionRef, days
 	return readJournalRecordsForProjectList(nil, days, includeAnswers)
 }
 
+// readEvidenceRecords reads the journals a streak over projects is evaluated on, and fails rather than leave one out.
+func readEvidenceRecords(projects []string, days int) ([]todo.DecisionRecord, error) {
+	var checked []string // none: every project
+	if !slices.Contains(projects, rules.AllScope) {
+		checked = projects
+	}
+	if err := todo.CheckJournalSources(checked...); err != nil {
+		return nil, err
+	}
+	return readJournalRecordsForProjectList(projects, days, true)
+}
+
 func readJournalRecordsForProjectList(projects []string, days int, includeAnswers bool) ([]todo.DecisionRecord, error) {
 	socket, err := tmuxEnvSocket()
 	if err != nil {
@@ -1003,9 +1019,6 @@ func readJournalRecordsForProjectList(projects []string, days int, includeAnswer
 	}
 	var targetProjects []string
 	if len(projects) == 0 || slices.Contains(projects, rules.AllScope) {
-		if err := todo.CheckJournalSources(); err != nil {
-			return nil, err
-		}
 		targetProjects, err = todo.ListJournalProjects(socket)
 		if err != nil {
 			return nil, err

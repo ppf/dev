@@ -43,11 +43,25 @@ func TestCheckJournalSources(t *testing.T) {
 			t.Errorf("%s = %v, want an error naming beta", what, err)
 		}
 	}
-	write("source", "")
-	refused("an empty source")
+	for what, source := range map[string]string{
+		"an empty source":          "",
+		"a trailing newline":       "other-server-boss-beta.json\n",
+		"a truncated source":       "other-server-boss-beta.j",
+		"another project's source": "other-server-boss-gamma.json",
+		"no server":                "-boss-beta.json",
+	} {
+		write("source", source)
+		refused(what)
+	}
+	if err := CheckJournalSources("alpha"); err != nil {
+		t.Errorf("alpha alone, beta's source broken: %v", err)
+	}
 	if err := os.Remove(filepath.Join(dir, "source")); err != nil {
 		t.Fatal(err)
 	}
 	write("events.jsonl", "{}\n")
 	refused("rows without a source")
+	if err := CheckJournalSources("alpha", "beta"); err == nil {
+		t.Error("a listed project's rows without a source passed")
+	}
 }
