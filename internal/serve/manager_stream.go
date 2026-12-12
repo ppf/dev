@@ -30,9 +30,8 @@ type LiveDialogOption struct {
 	Checked  bool   `json:"checked,omitempty"`
 	// Permanent: the option allows more than the one call, so the page asks once more and the reply must say so
 	Permanent bool `json:"permanent,omitempty"`
-	// Keeps is how long a permanent option holds (KeepsProject …) and Rules what it allows; "" and none: dev can't tell
-	Keeps string   `json:"keeps,omitempty"`
-	Rules []string `json:"rules,omitempty"`
+	// Keeps is how long a permanent option holds (KeepsProject …); "": dev can't tell
+	Keeps string `json:"keeps,omitempty"`
 }
 
 const (
@@ -50,7 +49,6 @@ type LiveDialog struct {
 	Nonce         string             `json:"nonce,omitempty"`
 	Key           string             `json:"key,omitempty"`
 	Title         string             `json:"title,omitempty"`
-	What          string             `json:"what,omitempty"`
 	Command       string             `json:"command,omitempty"`
 	CommandSHA256 string             `json:"command_sha256,omitempty"`
 	File          string             `json:"file,omitempty"`

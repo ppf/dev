@@ -11,7 +11,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 )
 
-// The claude-permission-read-dir, -rm, -write-long and -fetch goldens are Claude Code 2.1.346's screens.
+// The claude-permission-read-dir, -rm, -write-long, -fetch, -wrapped and -lines goldens are Claude Code 2.1.346's screens.
 func TestParsePermission(t *testing.T) {
 	type opt struct{ permanent, mode bool }
 	for _, tt := range []struct {
@@ -24,6 +24,14 @@ func TestParsePermission(t *testing.T) {
 			[]opt{{}, {true, false}, {true, true}, {}}},
 		{"claude-permission-rm", "Bash command\nDelete build/out and write the current date to build/d.txt", "rm -rf build/out && echo $(date) > build/d.txt",
 			"A nested command in this command can't be checked before it runs", []opt{{}, {true, true}, {}}},
+		{"claude-permission-wrapped", "Bash command\nCreate three directory and touch the listed files",
+			"mkdir -p three && touch three/first-file.txt three/second-file.txt three/third-file.txt && touch\n" +
+				" three/fourth-file-with-a-long-name.txt three/fifth-file-with-a-long-name.txt three/sixth-file-with-a-long-name.txt\n" +
+				" three/seventh-file-with-a-long-name.txt three/eighth-file-with-a-long-name.txt && touch three/ninth-file-with-a-long-name.txt\n" +
+				" three/tenth-file-with-a-long-name.txt three/eleventh.txt", "", []opt{{}, {true, false}, {true, true}, {}}},
+		{"claude-permission-lines", "Bash command\nRun the commands from cmd.sh.txt verbatim",
+			"set -eu\nfor f in a b; do\n  mkdir -p \"four/$f\"\n  printf '%s\\n' \"x\" > \"four/$f/out.txt\"\ndone\n\nls four | wc -l",
+			"A variable in this command can't be checked before it runs", []opt{{}, {true, true}, {}}},
 		{"claude-permission-write", "Create file\nnotes.txt", "1 hi there", "", []opt{{}, {true, true}, {}}},
 	} {
 		p, ok := ParsePermission(golden(t, tt.file))

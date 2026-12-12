@@ -985,8 +985,7 @@ function dialogConfirm(d, o) {
   return el('div', { class: 'confirm' },
     el('p', { id: 'dialog-confirm', class: 'qtitle', tabindex: '-1' }, words.title),
     el('dl', null,
-      row('Wybrana opcja', `${o.num}. ${o.label}`),
-      o.rules?.length && row('Na co pozwalasz', o.rules.map(r => el('code', { class: 'confirm-rule' }, r))),
+      row('Na co pozwalasz', o.label),
       row('Na jak długo', words.how)
     ),
     el('p', { class: 'ro-line' }, 'To coś więcej niż zgoda na ten jeden raz.'),
@@ -1086,7 +1085,7 @@ function renderDialogs() {
       !picked && d.title && el('p', { class: 'qtitle' }, d.title),
       d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
-      dialogText(d, key) || (!d.file && !d.url && d.what && el('p', { class: 'qctx' }, d.what)),
+      dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
       picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
       ui.pendingReply.has(dialogID(d)) && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')

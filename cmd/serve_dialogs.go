@@ -122,7 +122,6 @@ func (d *dialogs) read(r dialogPane, detailDir string) (dlg serve.LiveDialog, ca
 		Nonce:     q.Nonce,
 		Key:       hex.EncodeToString(keySum[:8]),
 		Title:     scrub(dv.Title),
-		What:      scrub(dv.What),
 		Truncated: q.Truncated,
 		Multi:     dv.Multi,
 		Tabs:      dv.Tabs,
@@ -180,15 +179,12 @@ func (d *dialogs) read(r dialogPane, detailDir string) (dlg serve.LiveDialog, ca
 		switch {
 		case o.Mode:
 			dlg.Options[i].Keeps = serve.KeepsMode
-		case o.Permanent && lasting == 1 && detail.Always != nil:
-			switch detail.Always.Destination {
+		case o.Permanent && lasting == 1:
+			switch detail.Always {
 			case agent.AlwaysProject:
 				dlg.Options[i].Keeps = serve.KeepsProject
 			case agent.AlwaysSession:
 				dlg.Options[i].Keeps = serve.KeepsSession
-			}
-			for _, rule := range detail.Always.Rules {
-				dlg.Options[i].Rules = append(dlg.Options[i].Rules, scrub(rule))
 			}
 		}
 	}

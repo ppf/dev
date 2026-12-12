@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -58,22 +57,21 @@ func TestHookQuestionDetailPreservesLongCommand(t *testing.T) {
 // The suggestions are those of Claude Code 2.1.346's real prompts.
 func TestHookQuestionDetailAlways(t *testing.T) {
 	for _, tt := range []struct {
-		name, suggestions string
-		want              *Always
+		name, suggestions, want string
 	}{
 		{"for good", `[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"mkdir -p a"},{"toolName":"Bash","ruleContent":"touch a/x"}],"behavior":"allow","destination":"localSettings"}]`,
-			&Always{Destination: AlwaysProject, Rules: []string{"Bash(mkdir -p a)", "Bash(touch a/x)"}}},
+			AlwaysProject},
 		{"this session", `[{"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//tmp/outside/**"}],"behavior":"allow","destination":"session"}]`,
-			&Always{Destination: AlwaysSession, Rules: []string{"Read(//tmp/outside/**)"}}},
+			AlwaysSession},
 		{"a whole tool", `[{"type":"addRules","rules":[{"toolName":"WebSearch"}],"behavior":"allow","destination":"localSettings"}]`,
-			&Always{Destination: AlwaysProject, Rules: []string{"WebSearch"}}},
-		{"a mode", `[{"type":"setMode","mode":"acceptEdits","destination":"session"}]`, nil},
-		{"two places", `[{"type":"addRules","rules":[{"toolName":"A"}],"behavior":"allow","destination":"session"},{"type":"addRules","rules":[{"toolName":"B"}],"behavior":"allow","destination":"localSettings"}]`, nil},
-		{"none", `[]`, nil},
+			AlwaysProject},
+		{"a mode", `[{"type":"setMode","mode":"acceptEdits","destination":"session"}]`, ""},
+		{"two places", `[{"type":"addRules","rules":[{"toolName":"A"}],"behavior":"allow","destination":"session"},{"type":"addRules","rules":[{"toolName":"B"}],"behavior":"allow","destination":"localSettings"}]`, ""},
+		{"none", `[]`, ""},
 	} {
 		d, ok := HookQuestionDetail([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","permission_suggestions":`+tt.suggestions+`}`), time.Now())
-		if !ok || !reflect.DeepEqual(d.Always, tt.want) {
-			t.Errorf("%s: ok %v, always %+v, want %+v", tt.name, ok, d.Always, tt.want)
+		if !ok || d.Always != tt.want {
+			t.Errorf("%s: ok %v, always %q, want %q", tt.name, ok, d.Always, tt.want)
 		}
 	}
 }

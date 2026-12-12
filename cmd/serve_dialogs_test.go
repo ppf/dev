@@ -102,7 +102,7 @@ var testPhone = &openbot.Device{ID: "id1", Label: "iPhone"}
 func readDir() agent.QuestionDetail {
 	return agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Event: "PermissionRequest", CommandSHA256: "sha1", OpenedAt: time.Now().Unix(),
 		Command: "cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt",
-		Always:  &agent.Always{Destination: agent.AlwaysSession, Rules: []string{"Read(//private/tmp/outside/**)"}}}
+		Always:  agent.AlwaysSession}
 }
 
 func (p *promptPane) logged(t *testing.T) []map[string]any {
@@ -132,14 +132,23 @@ func TestDialogCard(t *testing.T) {
 		t.Fatalf("card %+v", d)
 	}
 	// The option says "from this project"; Claude's hook says it holds for the session
-	if o := d.Options[1]; !o.Permanent || o.Keeps != serve.KeepsSession || len(o.Rules) != 1 {
+	if o := d.Options[1]; !o.Permanent || o.Keeps != serve.KeepsSession {
 		t.Errorf("option 2: %+v", o)
 	}
-	if o := d.Options[2]; !o.Permanent || o.Keeps != serve.KeepsMode || o.Rules != nil {
+	if o := d.Options[2]; !o.Permanent || o.Keeps != serve.KeepsMode {
 		t.Errorf("option 3: %+v", o)
 	}
 	if d.Options[0].Permanent || d.Options[3].Permanent {
 		t.Errorf("yes and no: %+v", d.Options)
+	}
+}
+
+// Claude draws a bar down the left of a command that takes more than one line.
+func TestDialogCardLines(t *testing.T) {
+	q := readDir()
+	q.Command = "set -eu\nfor f in a b; do\n  mkdir -p \"four/$f\"\n  printf '%s\\n' \"x\" > \"four/$f/out.txt\"\ndone\n\nls four | wc -l\n"
+	if d := newPromptPane(t, "claude-permission-lines", q).shown(t); d.ReadOnly || d.Cut || d.Command != q.Command || d.Note == "" {
+		t.Fatalf("card %+v", d)
 	}
 }
 

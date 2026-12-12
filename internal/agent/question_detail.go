@@ -20,20 +20,21 @@ const QuestionDetailPruneGrace = 30 * time.Second
 // It is stored in a 0600 file and deleted when the dialog closes so full commands do not linger on disk or bloat
 // tmux's @agent_question option.
 type QuestionDetail struct {
-	Tool           string  `json:"tool"`
-	Nonce          string  `json:"nonce"`
-	Event          string  `json:"event,omitempty"`
-	PermissionMode string  `json:"permission_mode,omitempty"`
-	Command        string  `json:"command,omitempty"`
-	CommandSHA256  string  `json:"command_sha256,omitempty"`
-	File           string  `json:"file,omitempty"`
-	URL            string  `json:"url,omitempty"`
-	Description    string  `json:"description,omitempty"`
-	OpenedAt       int64   `json:"opened_at,omitempty"`
-	Always         *Always `json:"always,omitempty"`
+	Tool           string `json:"tool"`
+	Nonce          string `json:"nonce"`
+	Event          string `json:"event,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
+	Command        string `json:"command,omitempty"`
+	CommandSHA256  string `json:"command_sha256,omitempty"`
+	File           string `json:"file,omitempty"`
+	URL            string `json:"url,omitempty"`
+	Description    string `json:"description,omitempty"`
+	OpenedAt       int64  `json:"opened_at,omitempty"`
+	Always         string `json:"always,omitempty"`
 }
 
-// Where Claude Code keeps the rules of an option that allows more than the one call (Always.Destination); it names others.
+// Where Claude Code keeps the rule of an option that allows more than the one call (QuestionDetail.Always); it names
+// others. Only the option's words say what it allows: the rules the hook suggests may be narrower than the one stored.
 const (
 	// AlwaysProject is the project's .claude/settings.local.json, the main checkout's for a git worktree: for good.
 	AlwaysProject = "localSettings"
@@ -41,43 +42,23 @@ const (
 	AlwaysSession = "session"
 )
 
-// Always is what a permission prompt's "don't ask again" option would store, as Claude Code's hook suggests it.
-type Always struct {
-	Destination string   `json:"destination"`
-	Rules       []string `json:"rules"` // as settings write them: Bash(git push), Read(//tmp/**)
-}
-
 // suggestion is one of a PermissionRequest hook's permission_suggestions.
 type suggestion struct {
 	Type        string `json:"type"`
 	Behavior    string `json:"behavior"`
 	Destination string `json:"destination"`
-	Rules       []struct {
-		Tool    string `json:"toolName"`
-		Content string `json:"ruleContent"`
-	} `json:"rules"`
 }
 
-// always is the rules suggested when they are all the hook suggests and go to one place, else nil: dev then can't tell.
-func always(suggested []suggestion) *Always {
-	var a Always
+// always is the one place the suggested rules go to when the hook suggests nothing else, else "": dev then can't tell.
+func always(suggested []suggestion) string {
+	to := ""
 	for i, s := range suggested {
-		if s.Type != "addRules" || s.Behavior != "allow" || i > 0 && s.Destination != a.Destination {
-			return nil
+		if s.Type != "addRules" || s.Behavior != "allow" || i > 0 && s.Destination != to {
+			return ""
 		}
-		a.Destination = s.Destination
-		for _, r := range s.Rules {
-			rule := r.Tool
-			if r.Content != "" {
-				rule += "(" + r.Content + ")"
-			}
-			a.Rules = append(a.Rules, rule)
-		}
+		to = s.Destination
 	}
-	if a.Destination == "" || len(a.Rules) == 0 {
-		return nil
-	}
-	return &a
+	return to
 }
 
 // HookQuestionDetail reads the full untruncated detail from a PermissionRequest or AskUserQuestion PreToolUse

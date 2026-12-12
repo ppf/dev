@@ -1956,7 +1956,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     boss: 'manager',
     title: 'Do you want to proceed?',
     note: 'A nested command can’t be checked before it runs',
-    options: [{ num: 1, label: 'Yes' }, { num: 2, label: 'Yes, and don’t ask again for rm commands', permanent: true, keeps: 'project', rules: ['Bash(rm:*)'] }, { num: 3, label: 'No' }],
+    options: [{ num: 1, label: 'Yes' }, { num: 2, label: 'Yes, and don’t ask again for rm commands', permanent: true, keeps: 'project' }, { num: 3, label: 'No' }],
     no_right: true,
     command: longCmd,
     command_sha256: 'deadbeef01234567',
@@ -2023,7 +2023,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   optBtns()[1].on.click();
   let cardText = textOf(dlgBox);
   check('an option for good is asked about once more, nothing sent',
-    ctx.replyPosts.length === 0 && optBtns().length === 0 && cardText.includes('Nie pytać więcej?') && cardText.includes('Bash(rm:*)') &&
+    ctx.replyPosts.length === 0 && optBtns().length === 0 && cardText.includes('Nie pytać więcej?') && cardText.includes('Na co pozwalaszYes, and don’t ask again for rm commands') &&
     cardText.includes('Na stałe i na projekt dev, także w innych worktree') && cardText.includes('To coś więcej niż zgoda na ten jeden raz.'));
   btn('Tak, nie pytaj więcej').on.click();
   await settle();

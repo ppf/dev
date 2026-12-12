@@ -1069,7 +1069,6 @@ body.lb-open {
 .confirm dl { margin: 0; display: grid; gap: 8px; font-size: 13.5px; }
 .confirm dt { color: var(--meta); font-size: 12.5px; }
 .confirm dd { margin: 0; color: var(--ink); }
-.confirm-rule { display: block; font-size: 12.5px; }
 .confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ro-line { margin: 0; font-size: 13px; color: var(--ink2); }
 .ro-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

@@ -55,7 +55,7 @@ func ParsePermission(capture string) (Permission, bool) {
 		}
 		p.Head, p.Note = block(asks[:first]), block(asks[last+1:])
 		if last > first {
-			p.Body = block(asks[first+1 : last])
+			p.Body = block(unbarred(asks[first+1 : last]))
 		}
 	}
 	for _, o := range d.opts {
@@ -86,6 +86,19 @@ func asked(capture string, d dialog) ([]string, bool) {
 		}
 	}
 	return nil, false
+}
+
+// unbarred is a frame's lines without the │ Claude draws down the left of a command that takes more than one.
+func unbarred(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		rest, ok := strings.CutPrefix(strings.TrimLeft(l, " "), "│")
+		if !ok && l != "" {
+			return lines
+		}
+		out[i] = rest
+	}
+	return out
 }
 
 // block is lines as one text, the blank ones around it and the indent they share dropped.
