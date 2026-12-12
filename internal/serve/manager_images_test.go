@@ -602,8 +602,40 @@ func TestManagerImageEndpointAuthAndSecurity(t *testing.T) {
 	if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'none'" {
 		t.Errorf("CSP = %q, want default-src 'none'", got)
 	}
-	if got := rec.Header().Get("Cache-Control"); got != "private, max-age=86400, immutable" {
-		t.Errorf("Cache-Control = %q, want private, max-age=86400, immutable", got)
+	if got := rec.Header().Get("Cache-Control"); got != "private, no-cache" {
+		t.Errorf("Cache-Control = %q, want private, no-cache", got)
+	}
+
+	// A browser's own copy is good only while its session is: 304 when paired, refused without one.
+	etags := map[string]bool{}
+	for _, path := range []string{imgID, imgID + "?thumb=1"} {
+		reuse := func(etag string, cookie *http.Cookie) *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8417/v1/manager/images/"+path, nil)
+			if etag != "" {
+				req.Header.Set("If-None-Match", etag)
+			}
+			if cookie != nil {
+				req.AddCookie(cookie)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
+		}
+		etag := reuse("", mgrCookie).Header().Get("ETag")
+		if etag == "" || etags[etag] {
+			t.Fatalf("%s: ETag = %q, want one of its own", path, etag)
+		}
+		etags[etag] = true
+		rec := reuse(etag, mgrCookie)
+		if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 || rec.Header().Get("Cache-Control") != "private, no-cache" {
+			t.Errorf("%s: paired reuse = %d, %d bytes, Cache-Control %q, want an empty 304 with private, no-cache", path, rec.Code, rec.Body.Len(), rec.Header().Get("Cache-Control"))
+		}
+		if rec := reuse(`"old"`, mgrCookie); rec.Code != http.StatusOK {
+			t.Errorf("%s: reuse of another picture = %d, want 200", path, rec.Code)
+		}
+		if rec := reuse(etag, nil); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s: unpaired reuse = %d, want 401", path, rec.Code)
+		}
 	}
 
 	// Path traversal, encoded slashes, terminal names, and invalid IDs are refused with 400/404.
@@ -720,7 +752,7 @@ func TestManagerImageThumbnailsAndExpired(t *testing.T) {
 	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/jpeg" {
 		t.Fatalf("opaque PNG thumb = %d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
 	}
-	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'" || rec.Header().Get("Cache-Control") != "private, max-age=86400, immutable" {
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Security-Policy") != "default-src 'none'" || rec.Header().Get("Cache-Control") != "private, no-cache" {
 		t.Fatalf("unexpected thumb headers: %+v", rec.Header())
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(rec.Body.Bytes()))

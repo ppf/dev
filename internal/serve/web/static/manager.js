@@ -39,17 +39,21 @@ const ui = {
   messages: [],
   drawn: 0, // how many of messages the feed already shows
   unreadBelow: false,
-  followBottom: true,
+  followBottom: true, // the reader's own scrolling sets it: a card or the queue bar only changes the lane's size
+  newRow: null, // first message row the reader hasn't been taken to
   savedScrollTop: null,
   pendingScrollBottom: false,
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
   sessionID: '',
+  sentDraft: '', // the draft being sent, or the last one sent
+  draftReplaced: false,
   pendingAnswer: new Set(),
   pendingStop: new Set(),
   pendingRate: new Set(),
   pendingQueueCancel: new Set(),
+  queueThumbs: new Map(), // queued item's id → its thumbnails
   queueClearingAll: false,
   statusTimer: 0,
   pendingRateVerdict: {},
@@ -244,7 +248,6 @@ function setView(nextView) {
   const showBoard = ui.view === 'board';
   const lane = byId('scroll-lane');
   if (!wasBoard && showBoard) {
-    ui.followBottom = isNearBottom(lane);
     ui.savedScrollTop = lane.scrollTop;
   }
   byId('board-pane').hidden = !showBoard;
@@ -265,7 +268,6 @@ function setView(nextView) {
   }
   if (wasBoard && !showBoard) {
     if (ui.pendingScrollBottom) {
-      ui.pendingScrollBottom = false;
       scrollToBottomNow();
     } else {
       if (ui.savedScrollTop != null) lane.scrollTop = ui.savedScrollTop;
@@ -2184,6 +2186,9 @@ function renderInbox() {
   renderDialogs();
   renderQuestions();
   renderHeader();
+  // The last card gone, or the line on no open questions shown: the lane's bottom moved
+  if (ui.followBottom && !cardsOpen()) scrollLaneTo(null);
+  updateScrollBottomBtn();
 }
 
 function mergeFeedMessages(msgs, replace = false) {
@@ -2205,13 +2210,39 @@ function isNearBottom(lane = byId('scroll-lane')) {
   return lane.scrollHeight - lane.scrollTop - lane.clientHeight <= SCROLL_BOTTOM_TOLERANCE;
 }
 
+// The cards sit under the feed in the same lane
+function cardsOpen() {
+  return byId('dialogs-list').children.length + byId('questions-list').children.length > 0;
+}
+
+function onLaneScroll() {
+  const lane = byId('scroll-lane');
+  if (lane.hidden) return;
+  const { top, bottom } = lane.getBoundingClientRect();
+  const feedEnd = byId('feed').getBoundingClientRect().bottom;
+  ui.followBottom = isNearBottom(lane) || (cardsOpen() && feedEnd > top && feedEnd <= bottom + SCROLL_BOTTOM_TOLERANCE);
+  updateScrollBottomBtn();
+}
+
+// scrollLaneTo shows row and what follows it, where cards under it would push it out of view at the lane's bottom.
+function scrollLaneTo(row) {
+  const lane = byId('scroll-lane');
+  let top = lane.scrollHeight;
+  if (row && cardsOpen() && !document.activeElement?.dataset?.askKey) {
+    const above = lane.getBoundingClientRect().top - lane.scrollTop;
+    const rowTop = row.getBoundingClientRect().top - above - 16;
+    const feedEnd = byId('feed').getBoundingClientRect().bottom - above;
+    top = Math.min(top, Math.max(rowTop, feedEnd - lane.clientHeight));
+  }
+  lane.scrollTop = top;
+}
+
 function updateScrollBottomBtn() {
   const lane = byId('scroll-lane');
   const btn = byId('scroll-bottom-btn');
   if (!btn || lane.hidden) return;
   const near = isNearBottom(lane);
-  ui.followBottom = near;
-  if (near) ui.unreadBelow = false;
+  if (near || ui.followBottom) ui.unreadBelow = false;
   btn.hidden = near;
   const dot = byId('scroll-bottom-dot');
   if (dot) dot.hidden = !ui.unreadBelow;
@@ -2219,8 +2250,7 @@ function updateScrollBottomBtn() {
 }
 
 function scrollToBottomNow() {
-  const lane = byId('scroll-lane');
-  lane.scrollTop = lane.scrollHeight;
+  scrollLaneTo(ui.unreadBelow || ui.pendingScrollBottom ? ui.newRow : null);
   ui.followBottom = true;
   ui.pendingScrollBottom = false;
   ui.unreadBelow = false;
@@ -2229,7 +2259,9 @@ function scrollToBottomNow() {
 
 function renderFeed(scrollToBottom = false, markUnread = true) {
   const lane = byId('scroll-lane');
-  const nearBottom = scrollToBottom || (lane.hidden ? ui.followBottom : isNearBottom(lane));
+  // Typing in a card, the reader is taken nowhere
+  const typing = !lane.hidden && document.activeElement?.dataset?.askKey;
+  const follow = scrollToBottom || (typing ? isNearBottom(lane) : ui.followBottom);
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -2295,15 +2327,18 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
   }
 
   ui.drawn = ui.messages.length;
-  if (nearBottom) {
+  const added = ui.drawn > prevDrawn;
+  if (!prevDrawn) ui.newRow = null;
+  else if (added && !ui.unreadBelow && !ui.pendingScrollBottom) ui.newRow = feed.children[prevDrawn];
+  if (follow) {
     if (lane.hidden) {
       ui.pendingScrollBottom = true;
-    } else {
-      lane.scrollTop = lane.scrollHeight;
+    } else if (added) {
+      scrollLaneTo(ui.newRow);
     }
     ui.followBottom = true;
     ui.unreadBelow = false;
-  } else if (markUnread && ui.messages.length > prevDrawn) {
+  } else if (markUnread && added) {
     ui.unreadBelow = true;
   }
   updateScrollBottomBtn();
@@ -2608,6 +2643,16 @@ function renderChatImageGrid(rawImages, captionText = '') {
   return grid;
 }
 
+// queueThumbnails keeps an item's thumbnails over the bar's redraws: new <img> nodes would ask the server for each one again.
+function queueThumbnails(item, pos, preview) {
+  const key = JSON.stringify([pos, preview, item?.images]);
+  const kept = ui.queueThumbs.get(item?.id);
+  if (kept?.key === key) return kept.node;
+  const node = renderQueueThumbnails(item?.images, pos, preview);
+  ui.queueThumbs.set(item?.id, { key, node });
+  return node;
+}
+
 function renderQueueThumbnails(rawImages, pos, previewText = '') {
   const valid = (Array.isArray(rawImages) ? rawImages : [])
     .map(im => String(im?.id || '').trim())
@@ -2649,6 +2694,7 @@ function renderQueueThumbnails(rawImages, pos, previewText = '') {
         if (entry.expired) return;
         entry.expired = true;
         replaceNode(tBtn, makeExpiredQueuePill(entry.id));
+        ui.queueThumbs.clear(); // the next redraw asks again
       },
     });
     tBtn.append(imgEl);
@@ -2815,6 +2861,7 @@ function renderQueue(enteringId = '') {
     bar.removeAttribute?.('data-reason');
     if (bar.dataset) delete bar.dataset.reason;
     if (clearAllBtn) clearAllBtn.hidden = true;
+    ui.queueThumbs.clear();
     listEl.replaceChildren();
     return;
   }
@@ -2846,7 +2893,7 @@ function renderQueue(enteringId = '') {
     const imgCount = Number(item?.image_count) || 0;
     const busy = ui.queueClearingAll || (!!id && ui.pendingQueueCancel.has(id));
 
-    const thumbsEl = renderQueueThumbnails(item?.images, pos, preview);
+    const thumbsEl = queueThumbnails(item, pos, preview);
 
     const textEl = el('span', {
       class: 'queue-text' + (!preview ? ' is-img-only' : ''),
@@ -3129,6 +3176,7 @@ function insertDictatedText(text, input = byId('msg-input')) {
     start = Math.max(0, Math.min(val.length, input.selectionStart));
     end = Math.max(start, Math.min(val.length, input.selectionEnd));
   }
+  noteDraftEdit();
   const before = val.slice(0, start);
   const after = val.slice(end);
   const lead = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
@@ -3493,6 +3541,12 @@ function handleAttachFiles(fileList) {
   return next;
 }
 
+// noteDraftEdit marks a draft edited inside the part being sent: its text alone can't tell a replacement from an append.
+function noteDraftEdit() {
+  const input = byId('msg-input');
+  if (input.selectionStart < ui.sentDraft.length || !input.value.startsWith(ui.sentDraft)) ui.draftReplaced = true;
+}
+
 function isCoarsePointer() {
   return typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 }
@@ -3512,13 +3566,14 @@ async function sendMessage(ev) {
   ev?.preventDefault();
   if (ui.sending || ui.attachPending > 0) return;
   const input = byId('msg-input');
-  const submittedRaw = input.value;
-  const text = submittedRaw.trim();
+  const text = input.value.trim();
   const submittedAttachments = ui.attachments.slice();
   const hasImages = submittedAttachments.length > 0;
   if (!text && !hasImages) return;
 
   ui.sending = true;
+  ui.sentDraft = input.value.trimEnd();
+  ui.draftReplaced = false;
   renderAttachments();
   renderComposerState();
   setSendBanner('');
@@ -3578,9 +3633,9 @@ async function sendMessage(ev) {
     const sentImgCount = submittedAttachments.length;
     ui.pendingMsgID = '';
     ui.pendingMsgKey = '';
-    const typedAfter = input.value.startsWith(submittedRaw) ? input.value.slice(submittedRaw.length) : null;
-    if (typedAfter === '' || /^\s/.test(typedAfter ?? '')) {
-      input.value = typedAfter.trimStart();
+    if (!ui.draftReplaced && input.value.startsWith(ui.sentDraft)) {
+      const typedAfter = input.value.slice(ui.sentDraft.length);
+      if (!typedAfter || /^\s/.test(typedAfter)) input.value = typedAfter.trimStart();
     }
     if (hasImages) {
       const submittedIds = new Set(submittedAttachments.map(a => a.id));
@@ -3619,7 +3674,7 @@ async function sendMessage(ev) {
     }
     flashSendStatus(res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent'), 3500);
     await refreshAll(false);
-    scrollToBottomNow();
+    if (!ui.followBottom) scrollToBottomNow();
   } catch {
     setSendBanner('No reply from your Mac. Check Manager stream before retrying.', 'warn');
     flashSendStatus('');
@@ -3708,7 +3763,11 @@ byId('nav-view-board').addEventListener('click', () => setView('board'));
 byId('composer').addEventListener('submit', sendMessage);
 byId('queue-clear-all')?.addEventListener('click', cancelAllQueued);
 byId('clear-btn').addEventListener('click', openClear);
-byId('msg-input').addEventListener('input', renderComposerState);
+byId('msg-input').addEventListener('beforeinput', noteDraftEdit);
+byId('msg-input').addEventListener('input', () => {
+  noteDraftEdit();
+  renderComposerState();
+});
 byId('msg-input').addEventListener('keydown', onMsgInputKeydown);
 byId('msg-input').addEventListener('paste', ev => {
   const items = Array.from(ev.clipboardData?.items || []);
@@ -3787,7 +3846,7 @@ composerCard.addEventListener('drop', ev => {
   if (ui.sending) return;
   handleAttachFiles(ev.dataTransfer?.files);
 });
-byId('scroll-lane').addEventListener('scroll', updateScrollBottomBtn);
+byId('scroll-lane').addEventListener('scroll', onLaneScroll);
 byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {

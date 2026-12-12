@@ -1084,8 +1084,9 @@ func ClaimPageUserSend(socket string, in PageMatchInput) (*UserSendRecord, strin
 		} else if refusal == "" {
 			refusal = fmt.Sprintf("an earlier /manager page send %s is not matched to a turn yet (%s)", pageSendWho(r), why)
 			if r.At > 0 {
-				refusal += fmt.Sprintf(": no-card sends wait until %s (%d-minute window)",
-					time.Unix(r.At, 0).Add(PageSendMaxSkew).Format("15:04"), int(PageSendMaxSkew/time.Minute))
+				// A turn keeps its own time, so waiting never clears it; the minute after the window's end is surely past it
+				refusal += fmt.Sprintf(": it doesn't hold back a message the user sends from %s on (%d-minute window), but this one stays refused",
+					time.Unix(r.At, 0).Add(PageSendMaxSkew+time.Minute).Format("15:04"), int(PageSendMaxSkew/time.Minute))
 			}
 		}
 	}

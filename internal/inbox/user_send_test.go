@@ -486,7 +486,7 @@ func TestClaimPageUserSendNoDeviceRecord(t *testing.T) {
 	t.Run("not shown: a terminal turn is refused naming the record and its window", func(t *testing.T) {
 		_, _, err := ClaimPageUserSend(record(t), terminal)
 		want := "an earlier /manager page send at " + sent.Format("15:04") + " from no paired device is not matched to a turn yet"
-		until := sent.Add(PageSendMaxSkew).Format("15:04") + " (30-minute window)"
+		until := "from " + sent.Add(PageSendMaxSkew+time.Minute).Format("15:04") + " on (30-minute window), but this one stays refused"
 		if err == nil || !strings.HasPrefix(err.Error(), want) || !strings.HasSuffix(err.Error(), until) {
 			t.Fatalf("err = %v, want %q … %q", err, want, until)
 		}
