@@ -604,9 +604,9 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session }) {
 			workerExe = exe
 		}
-		cmd, resumed, ok := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, workerExe, starts[a.Session])
-		if !ok {
-			warn(c, a.Session+":"+a.Pos+": unknown agent "+a.Kind+", not restarted")
+		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, starts[a.Session])
+		if err != nil {
+			warn(c, a.Session+":"+a.Pos+": "+err.Error()+", conversation "+a.ID+" not restarted")
 			continue
 		}
 		if !resumed {
