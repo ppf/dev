@@ -593,7 +593,6 @@ func TestAutoServeLaunchAgent(t *testing.T) {
 		{"its address mapped", "127.0.0.1:18417", "[::ffff:127.0.0.1]:18417"},
 		{"not loopback", "100.96.196.51:8417", "127.0.0.1:18417"},
 		{"not loopback, no --addr", "100.96.196.51:8417", ""},
-		{"an --addr it refuses", "127.0.0.1:18417", "0.0.0.0:18417"},
 	} {
 		f := &fakeStart{runs: -1, envValue: map[string]string{"DEV_SERVE_ADDR": tt.env}}
 		s := f.starter(t)
@@ -604,7 +603,7 @@ func TestAutoServeLaunchAgent(t *testing.T) {
 		if err := s.ensure(&out); err != nil || len(f.spawned) > 0 {
 			t.Fatalf("%s: err %v, spawned %q", tt.name, err, f.spawned)
 		}
-		if want := "⚠ dev serve: launchd agent installed but not answering: launchctl kickstart gui/501/dev.serve (not loaded: launchctl bootstrap gui/501 \"" + serve.PlistPath(s.home) + "\")\n"; out.String() != want {
+		if want := "⚠ dev serve: launchd agent installed but not answering: launchctl bootout gui/501/dev.serve 2>/dev/null; sleep 1; launchctl bootstrap gui/501 \"" + serve.PlistPath(s.home) + "\"\n"; out.String() != want {
 			t.Fatalf("%s: got %q, want %q", tt.name, out.String(), want)
 		}
 	}
@@ -779,10 +778,17 @@ func TestAutoServeKeepsNamedLog(t *testing.T) {
 	}
 }
 
-// A plist it can't read or parse may be on dev boss's address: the agent's, as before
+// A plist it can't read or parse may be on dev boss's address: the agent's, but no bootout, which could stop a working one
 func TestAutoServeAgentUnreadable(t *testing.T) {
-	for name, mode := range map[string]os.FileMode{"not XML": 0o644, "unreadable": 0} {
-		if mode == 0 && os.Getuid() == 0 {
+	for name, tt := range map[string]struct {
+		plist string
+		mode  os.FileMode
+	}{
+		"not XML":              {"bplist00", 0o644},
+		"unreadable":           {"bplist00", 0},
+		"an --addr it refuses": {"<plist><dict><key>ProgramArguments</key><array><string>serve</string><string>--addr</string><string>0.0.0.0:8417</string></array></dict></plist>", 0o644},
+	} {
+		if tt.mode == 0 && os.Getuid() == 0 {
 			continue
 		}
 		f := &fakeStart{runs: -1, envValue: map[string]string{}}
@@ -791,11 +797,11 @@ func TestAutoServeAgentUnreadable(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("bplist00"), mode); err != nil {
+		if err := os.WriteFile(path, []byte(tt.plist), tt.mode); err != nil {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := s.ensure(&out); err != nil || len(f.spawned) > 0 || !strings.HasPrefix(out.String(), "⚠ dev serve: launchd agent installed but not answering") {
+		if err := s.ensure(&out); err != nil || len(f.spawned) > 0 || !strings.Contains(out.String(), "dev serve --uninstall; dev serve --install (") || strings.Contains(out.String(), "launchctl") {
 			t.Errorf("%s: err %v, out %q, spawned %q", name, err, out.String(), f.spawned)
 		}
 	}
