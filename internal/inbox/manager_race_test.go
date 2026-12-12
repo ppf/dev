@@ -21,6 +21,7 @@ import (
 type closingManager struct {
 	sock   string
 	gone   atomic.Bool
+	last   bool // it was the server's last session, which ends with it
 	onView func()
 }
 
@@ -33,6 +34,9 @@ func (m *closingManager) client() *tmux.Client {
 			}
 		}
 		manager := strings.Contains(target, Manager)
+		if m.last && m.gone.Load() {
+			return "", &tmux.Error{Args: args, Stderr: "no server running on " + m.sock, Err: errors.New("exit status 1")}
+		}
 		if manager && m.gone.Load() {
 			return "", errors.New("can't find session: manager")
 		}
@@ -98,6 +102,17 @@ func pendingTexts(t *testing.T, sock string) []string {
 // An ask or a hook note whose sender found the manager just before its auto-close ended it wakes it again.
 func TestNoteRacingManagerCloseWakes(t *testing.T) {
 	now := time.Now()
+	doing := func(c *tmux.Client) error {
+		b, _, _, err := BossOf(c, "%5")
+		if err != nil {
+			return err
+		}
+		queued, err := b.Send(c, control.RealClock, UserDoing("boss-old", 1, "Ship?", "", false, true))
+		if err == nil && !queued {
+			err = errors.New("not queued")
+		}
+		return err
+	}
 	for name, send := range map[string]func(c *tmux.Client) error{
 		"ask": func(c *tmux.Client) error {
 			s, err := todo.ForPane(c, "%5")
@@ -132,20 +147,12 @@ func TestNoteRacingManagerCloseWakes(t *testing.T) {
 			}
 			return err
 		},
-		"user's doing": func(c *tmux.Client) error {
-			b, _, _, err := BossOf(c, "%5")
-			if err != nil {
-				return err
-			}
-			queued, err := b.Send(c, control.RealClock, UserDoing("boss-old", 1, "Ship?", "", false, true))
-			if err == nil && !queued {
-				err = errors.New("not queued")
-			}
-			return err
-		},
+		"user's doing": doing,
+		"user's doing, the server's last session": doing,
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, woken := managerRaceFixture(t)
+			m.last = strings.HasSuffix(name, "last session")
 			m.onView = func() { m.gone.Store(true) }
 			if err := send(m.client()); err != nil {
 				t.Errorf("send: %v", err)

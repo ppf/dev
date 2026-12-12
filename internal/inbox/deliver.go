@@ -205,7 +205,8 @@ func (b Boss) admit(c *tmux.Client, add func() error) (gone bool, err error) {
 		return false, add()
 	}
 	err = managerwake.WithActivityLock(b.socket, func() error {
-		if same, serr := sameSession(c, tmux.SessionTarget(Manager), b); serr == nil && !same {
+		// Its server ends with it when it was the last session
+		if same, serr := sameSession(c, tmux.SessionTarget(Manager), b); tmux.IsNoServer(serr) || serr == nil && !same {
 			gone = true
 			return nil
 		}

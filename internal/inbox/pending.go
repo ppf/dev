@@ -320,7 +320,8 @@ type askList struct {
 // readAskList is the list key's file, ok=false when it is missing or unreadable.
 func readAskList(stateDir, key string) (l askList, ok bool) {
 	data, err := os.ReadFile(filepath.Join(stateDir, "todo", key+".json"))
-	return l, err == nil && json.Unmarshal(data, &l) == nil
+	ok = err == nil && json.Unmarshal(data, &l) == nil
+	return l, ok
 }
 
 // askID is the number of the item a WaitsOnYou note is of, 0 when it names none.
