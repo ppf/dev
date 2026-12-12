@@ -513,6 +513,11 @@ allow once, 2 to reject, answered through its server (no "always": OpenCode woul
 			if err := gateSendKeys(c, a); err != nil {
 				return err
 			}
+			if a.Label == "Codex" && !slices.Equal(args[1:], []string{"esc"}) {
+				if err := control.CheckClosedKeys(c, a.Pane); err != nil {
+					return err
+				}
+			}
 			if n, err := strconv.Atoi(args[1]); err == nil && len(args) == 2 && a.Label == "OpenCode" && a.State == agent.Waiting {
 				// Its permission prompt is answered through its server: its TUI's keys for the options aren't digits
 				return control.AnswerOpenCode(c, a.Pane, n)
@@ -672,6 +677,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
 			if missing != nil && !pick.given() && agentCmd == agent.Codex {
+				if start, err = closedStart(cmd, args[0], start); err != nil {
+					return err
+				}
 				if err := checkCodexEffort(start); err != nil {
 					return err
 				}
@@ -1072,6 +1080,13 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	a, err := resolveWorker(c, from)
 	if err != nil {
 		return err
+	}
+	projects, _, err := loadProjects(cmd)
+	if err != nil {
+		return err
+	}
+	if p, _ := config.Find(projects, a.Project); p.ClosedCodex {
+		return errors.New("closed project: --from cannot verify a previous session, start a fresh worker")
 	}
 	if a.Outside && !outsideBoss(boss) {
 		return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)

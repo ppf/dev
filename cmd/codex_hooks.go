@@ -27,7 +27,8 @@ import (
 
 // codexConfig is what Codex's own config.toml says about hooks and projects.
 type codexConfig struct {
-	Hooks struct {
+	Servers map[string]toml.Primitive `toml:"mcp_servers"`
+	Hooks   struct {
 		State map[string]struct {
 			Enabled     *bool  `toml:"enabled"`
 			TrustedHash string `toml:"trusted_hash"`

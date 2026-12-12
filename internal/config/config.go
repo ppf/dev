@@ -69,7 +69,8 @@ type Project struct {
 	Group       string `toml:"group,omitempty"` // the panels show the project under this parent; "" for none
 	// Agents are the agents besides Claude its workers may run (codex, agy); none: Claude only. dev agent start
 	// --kind and dev agent pick check it (selector.Allowed).
-	Agents []string `toml:"agents,omitempty"`
+	Agents      []string `toml:"agents,omitempty"`
+	ClosedCodex bool     `toml:"closed_codex,omitempty"`
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
 	ShareMemory   bool      `toml:"share_memory,omitempty"`

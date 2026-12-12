@@ -27,6 +27,11 @@ group = "shop-agent"
 
 `agents = ["codex", "agy"]` names the agents besides Claude a project's workers may run (`codex`, `agy`, `opencode`); without it, Claude only. `dev agent start --kind` and `dev agent pick` refuse any other agent there, `--override` or not, and an unknown name or the drafts mode (`codex:drafts`, not in dev yet).
 
+For a closed project set `closed_codex = true`, `agents = ["codex"]` and leave `share_memory` off. Use a trusted directory outside Git with no local Codex config or hooks.
+From a coordinator run `dev agent start <project> --agent codex` for a fresh gpt-6.3-astra worker at medium effort. Bosses, reuse, restore, worktrees and overrides are refused.
+Before launch dev checks the active profile with an ephemeral thread. Sandbox network, approvals, MCP, apps, plugins and memories are off. System files and Homebrew remain readable. The check covers startup only.
+`dev agent prompt` refuses a `!` or `/` prompt to that Codex and `send-keys` any key but `esc`: they can leave the sandbox. Your own keys in the pane still can. Codex's built-in thread tools can still read your other Codex sessions: don't treat it as sealed.
+
 ```bash
 dev                         # picker: ⏎ opens or attaches the project's boss (see Coordinator view), ctrl-o its plain session
 dev <project>               # open the project's main checkout; attaches if the session exists

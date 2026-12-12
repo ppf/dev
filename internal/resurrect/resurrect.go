@@ -369,6 +369,44 @@ func Restore(c *tmux.Client) error {
 
 	liveSessions := strings.Split(string(liveData), "\n")
 	entries, agents, startedBy, bosses, starts, waits := parseState(string(data))
+	// Codex workers have no resume record. Also exclude old snapshots from
+	// before a project was closed, including bosses and other agents.
+	path, err := config.DefaultPath()
+	if err != nil {
+		return fail(c, "cannot check closed projects, restore refused", err)
+	}
+	projects, err := config.Load(path, nil)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fail(c, "cannot check closed projects, restore refused", err)
+	}
+	closed, closedDirs := map[string]bool{}, []string(nil)
+	for _, p := range projects {
+		if !p.ClosedCodex {
+			continue
+		}
+		closed[p.Name], closed[herd.SessionName(p.Name)] = true, true
+		// A snapshot from before the project was renamed holds its agents under another name
+		dir, err := p.Dir()
+		if err != nil {
+			return fail(c, "cannot check closed projects, restore refused", err)
+		}
+		closedDirs = append(closedDirs, dir)
+		for _, a := range agents {
+			if within(dir, a.Path) {
+				closed[a.Session] = true
+			}
+		}
+	}
+	for _, e := range entries {
+		p, _ := config.Find(projects, e.Project)
+		if p.ClosedCodex || closed[e.Session] {
+			closed[e.Session] = true
+			if !slices.Contains(liveSessions, e.Session) {
+				warn(c, e.Session+": closed project, restore refused: kill this session, then start a fresh Codex worker")
+			}
+		}
+	}
+	liveSessions = append(liveSessions, slices.Collect(maps.Keys(closed))...)
 	var errs []error
 	// First: rebuilding a sidebar renumbers its window's panes, and agents and bosses are saved by position.
 	// A coordinator restarts with its boss, or as a plain agent when the saved agent can resume on its own.
@@ -378,14 +416,16 @@ func Restore(c *tmux.Client) error {
 		if slices.Contains(liveSessions, b.Session) {
 			continue
 		}
-		tried, err := restoreBoss(c, b, agents, starts[b.Session], shell)
+		tried, err := restoreBoss(c, b, agents, starts[b.Session], shell, closedDirs)
 		if err != nil {
 			warn(c, b.Session+": "+err.Error())
 			errs = append(errs, err)
 		}
 		adopted[slot{b.Session, b.Coordinator}] = tried
 	}
-	agents = slices.DeleteFunc(agents, func(a agentEntry) bool { return adopted[slot{a.Session, a.Pos}] })
+	agents = slices.DeleteFunc(agents, func(a agentEntry) bool {
+		return adopted[slot{a.Session, a.Pos}] || closed[a.Session]
+	})
 	// Before its agent starts: a fresh one's first hook reads it
 	for _, w := range startedBy {
 		if slices.Contains(liveSessions, w.Session) {
@@ -638,7 +678,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 // restoreBoss makes b's session a boss again when its coordinator and previews panes came back as bare
 // shells: the coordinator resumes its saved conversation (Codex's in b, else agents, by position) when it can, else
 // starts fresh, either way with start's args. tried reports that its coordinator isn't to be resumed as a plain agent.
-func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string) (tried bool, err error) {
+func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.Start, shell string, closedDirs []string) (tried bool, err error) {
 	target := tmux.SessionTarget(b.Session)
 	if _, err := c.Run("has-session", "-t", "="+b.Session); err != nil {
 		return false, nil
@@ -656,6 +696,10 @@ func restoreBoss(c *tmux.Client, b bossEntry, agents []agentEntry, start agent.S
 			warn(c, b.Session+":"+pos+" is not the boss's bare shell, boss not restored")
 			return kind == agent.Codex, nil
 		}
+	}
+	if slices.ContainsFunc(closedDirs, func(dir string) bool { return within(dir, paths[0]) }) {
+		warn(c, b.Session+": closed project, restore refused: kill this session, then start a fresh Codex worker")
+		return true, nil
 	}
 	if kind == agent.Codex {
 		var args []string
@@ -798,6 +842,20 @@ type startedByEntry struct {
 type agentEntry struct {
 	Session, Pos, Kind, ID, Transcript, Path string
 	AgyStarted                               string // inbox.OptAgyMemInit of an agy pane
+}
+
+// within reports path being dir or below it, symlinks resolved where they exist.
+func within(dir, path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, p := range []*string{&dir, &path} {
+		if real, err := filepath.EvalSymlinks(*p); err == nil {
+			*p = real
+		}
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // parseState reads a .dev file's session, agent, started-by, boss, started-with (by session) and wait lines.

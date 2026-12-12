@@ -66,7 +66,7 @@ func newRootCmd() *cobra.Command {
 		}
 		return openProject(cmd, args[0], wt, false, nil, "", "", agent.Start{})
 	}
-	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
+	root.AddCommand(newClosedCodexCmd(), newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
 		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newManagerCmd())
 	return root
@@ -140,6 +140,9 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 	if err != nil || !res.Chosen {
 		return err
 	}
+	if res.Project.ClosedCodex {
+		return errClosedWorker
+	}
 	dir, err := res.Project.Dir()
 	if err != nil {
 		return err
@@ -177,6 +180,22 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 	if err != nil {
 		return err
 	}
+	if p.ClosedCodex {
+		if !detach || mark == nil || agentCmd != agent.Codex {
+			return errClosedWorker
+		}
+		if wt != "" || cmd.Flags().Changed("override") || cmd.Flags().Changed("from") {
+			return errors.New("closed project: no worktree, --from or --override")
+		}
+		if start.Model != "" && start.Model != closedModel || start.Effort != "" && start.Effort != "medium" {
+			return errors.New("closed project requires " + closedModel + " at medium effort")
+		}
+		start = agent.Start{Model: closedModel, Effort: "medium"}
+		dir, err = closedDirectory(p)
+		if err != nil {
+			return err
+		}
+	}
 	out := cmd.OutOrStdout()
 	if detach {
 		out = cmd.ErrOrStderr()
@@ -187,7 +206,7 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 	}
 	c := tmux.New()
 	rules := func(dir string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), dir) }
-	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, CodexRules: rules, Boss: boss, Start: start}, out)
+	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, CodexRules: rules, ClosedCodex: p.ClosedCodex, Boss: boss, Start: start}, out)
 }
 
 // printAvailable lists the project names.

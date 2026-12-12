@@ -81,7 +81,7 @@ func projectShare(scope string) (projectDir string, shareMemory bool, err error)
 		return "", false, nil
 	}
 	dir, err := p.Dir()
-	return dir, p.ShareMemory, err
+	return dir, p.ShareMemory && !p.ClosedCodex, err
 }
 
 // memorySave tells agentKind how to save to scope, its own; "" for dev memory set as it is.

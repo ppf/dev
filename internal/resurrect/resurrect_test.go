@@ -457,6 +457,7 @@ func TestPreRestore(t *testing.T) {
 func restoreFixture(t *testing.T, state string) string {
 	t.Helper()
 	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
 	dir := filepath.Join(tmp, "resurrect")
 	writeFile(t, filepath.Join(dir, "snap.txt"), "")
 	if state != "" {
@@ -1390,5 +1391,43 @@ func saveScript(t *testing.T, home, body string) {
 	}
 	if err := os.WriteFile(filepath.Join(scripts, "save.sh"), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClosedRestore(t *testing.T) {
+	restoreFixture(t, "box\tbox\t1.1\nboss-box\tbox\t1.1\nold\told\t1.1\n:agent\told\t1.2\tclaude\tid\t/file\t/dir/sub\n:boss\tboss-box\t1.2\t1.3\tcodex\n:agent\tbox\t1.2\tclaude\tid\t/file\t/dir\n")
+	file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev/projects.toml")
+	writeFile(t, file, "[[project]]\nname='box'\npath='/dir'\nclosed_codex=true\n")
+	f := &fakeServer{replies: map[string]any{"show-option -gv default-shell": "zsh"}}
+	if err := Restore(f.client()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"show-option -gv default-shell"}
+	for _, s := range []string{"box", "boss-box", "old"} {
+		want = append(want, warned(s+": closed project, restore refused: kill this session, then start a fresh Codex worker")...)
+	}
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("restore calls %q", f.calls)
+	}
+}
+
+// A boss saved under the project's old name, its directory known only from its restored shell.
+func TestClosedRestoreBossDirectory(t *testing.T) {
+	restoreFixture(t, ":boss\tboss-old\t1.2\t1.3\tcodex\n")
+	writeFile(t, filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev/projects.toml"), "[[project]]\nname='box'\npath='/dir'\nclosed_codex=true\n")
+	slot := func(pos string) string {
+		return "display-message -t =boss-old:" + pos + " -p #{pane_current_command}" + tmux.Sep + "#{pane_id}" + tmux.Sep + "#{pane_current_path}"
+	}
+	f := &fakeServer{replies: map[string]any{
+		"show-option -gv default-shell": "zsh", "has-session -t =boss-old": "",
+		slot("1.2"): "zsh" + tmux.Sep + "%7" + tmux.Sep + "/dir\n", slot("1.3"): "zsh" + tmux.Sep + "%8" + tmux.Sep + "/dir\n",
+	}}
+	if err := Restore(f.client()); err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"show-option -gv default-shell", "has-session -t =boss-old", slot("1.2"), slot("1.3")},
+		warned("boss-old: closed project, restore refused: kill this session, then start a fresh Codex worker")...)
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("restore calls %q", f.calls)
 	}
 }

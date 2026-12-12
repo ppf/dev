@@ -277,6 +277,7 @@ type promptRig struct {
 	cmds     []string
 	pasted   string
 	pasteErr error
+	closed   string // OptClosed
 }
 
 func (r *promptRig) client() *tmux.Client {
@@ -304,6 +305,8 @@ func (r *promptRig) client() *tmux.Client {
 			b, err := os.ReadFile(args[3])
 			r.pasted = string(b)
 			return "", err
+		case "show-options":
+			return r.closed, nil
 		}
 		r.cmds = append(r.cmds, strings.Join(args, " "))
 		if args[0] == "paste-buffer" && r.pasteErr != nil {
@@ -1167,6 +1170,45 @@ func TestPromptCodexBox(t *testing.T) {
 			if tt.sent && (err != nil || r.pasted != "keep going") || !tt.sent && (!NotSent(err) || r.pasted != "") {
 				t.Errorf("%s at its %s = %v, pasted %q; want sent %v", how, tt.name, err, r.pasted, tt.sent)
 			}
+		}
+	}
+}
+
+// In Codex a "!" prompt runs outside the sandbox, /permissions drops it, and a lone path attaches that picture.
+func TestPromptClosed(t *testing.T) {
+	idle := Status{Command: "codex", State: "idle", StateCmd: "codex", Prompts: "3"}
+	taken := idle
+	taken.Prompts = "4"
+	const empty, draft = "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  GPT-6.3-Astra medium · ~/x\n", "› !cat y\n\n  GPT-6.3-Astra medium · ~/x\n"
+	for _, tt := range []struct{ closed, screen, text, pasted string }{
+		{"1\n", empty, "!cat x", ""},
+		{"1\n", empty, " \n!cat x", ""},
+		{"1\n", empty, "/permissions", ""},
+		{"1\n", draft, "go on", ""},
+		{"1\n", empty, "../x.png", closedPrompt + "../x.png"},
+		{"", empty, "!cat x", "!cat x"},
+		{"", draft, "/permissions", "/permissions"},
+	} {
+		for _, wait := range []bool{false, true} {
+			r := &promptRig{statuses: []Status{idle, taken}, screen: tt.screen, closed: tt.closed}
+			var err error
+			if wait {
+				_, err = PromptWait(r.client(), fakeClock(), "%1", tt.text, time.Second, time.Second)
+			} else {
+				_, err = Prompt(r.client(), fakeClock(), "%1", tt.text)
+			}
+			if r.pasted != tt.pasted || (tt.pasted == "") != NotSent(err) || tt.pasted != "" && err != nil {
+				t.Errorf("closed %q, %q on %q (wait %v) = %v, pasted %q; want %q", tt.closed, tt.text, tt.screen, wait, err, r.pasted, tt.pasted)
+			}
+		}
+	}
+}
+
+func TestKeysClosed(t *testing.T) {
+	for _, closed := range []string{"", "1\n"} {
+		r := &promptRig{closed: closed}
+		if err := CheckClosedKeys(r.client(), "%1"); (err != nil) != (closed != "") {
+			t.Errorf("keys to closed %q = %v", closed, err)
 		}
 	}
 }
