@@ -71,7 +71,7 @@ func setBossLines(bosses []serve.RunningBoss, agents []control.Agent, lists []bo
 
 // bossLine is what boss b does, the first that holds: its own error or limit; its own dialog; working, by the titles of
 // the items its working workers are on; what waits on the user; a worker at a limit; a planned wait; the last finished
-// item. nil for none.
+// item; else its state, nil when idle.
 //
 // What waits on the user goes by the reason, not by an item's needs_you, which a limit, a late start and a moved PR set
 // too: asks, dialogs, questions no running boss answers, and workers a failure other than a limit stopped.
