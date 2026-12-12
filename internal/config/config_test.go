@@ -471,10 +471,10 @@ max_codex_workers = 4
 max_codex_high = 2
 
 [selector.order]
-scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"]
+scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.3-astra:medium"]
 
 [selector.models]
-codex = ["gpt-6.2-sol"]
+codex = ["gpt-6.3-astra"]
 agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 
 ` + project
@@ -491,11 +491,11 @@ agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 	if got.MaxCodexHigh == nil || *got.MaxCodexHigh != 2 {
 		t.Fatalf("MaxCodexHigh = %v, want 2", got.MaxCodexHigh)
 	}
-	wantOrder := map[string][]string{"scoped-code": {"agy:gemini-4-neon-medium", "codex:gpt-6.2-sol:medium"}}
+	wantOrder := map[string][]string{"scoped-code": {"agy:gemini-4-neon-medium", "codex:gpt-6.3-astra:medium"}}
 	if !reflect.DeepEqual(got.Order, wantOrder) {
 		t.Fatalf("Order = %+v, want %+v", got.Order, wantOrder)
 	}
-	wantModels := map[string][]string{"codex": {"gpt-6.2-sol"}, "agy": {"gemini-4-neon", "gemini-4-hydrogen"}}
+	wantModels := map[string][]string{"codex": {"gpt-6.3-astra"}, "agy": {"gemini-4-neon", "gemini-4-hydrogen"}}
 	if !reflect.DeepEqual(got.Models, wantModels) {
 		t.Fatalf("Models = %+v, want %+v", got.Models, wantModels)
 	}
@@ -505,10 +505,10 @@ name = "a"
 path = "/a"
 agents = ["codex", "agy"]
 [project.models]
-codex = ["gpt-6.2-sol"]
+codex = ["gpt-6.3-astra"]
 `
 	ps, err := Load(write(t, "proj-models.toml", projModelsToml), nil)
-	if err != nil || len(ps) != 1 || !reflect.DeepEqual(ps[0].Models, map[string][]string{"codex": {"gpt-6.2-sol"}}) {
+	if err != nil || len(ps) != 1 || !reflect.DeepEqual(ps[0].Models, map[string][]string{"codex": {"gpt-6.3-astra"}}) {
 		t.Fatalf("Load project.models = %+v, %v", ps, err)
 	}
 	if _, err := Load(write(t, "proj-empty-models.toml", "[[project]]\nname = \"a\"\npath = \"/a\"\n[project.models]\ncodex = []\n"), nil); err == nil {

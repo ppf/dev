@@ -199,7 +199,7 @@ func draw(text string) {
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "models" {
-		fmt.Print("gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\n")
+		fmt.Print("gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\n" + os.Getenv("DEV_STUB_MODELS"))
 		return
 	}
 	logf("agy " + strings.Join(os.Args[1:], " "))
