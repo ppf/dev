@@ -130,10 +130,10 @@ func (w *Waker) stateName() string { return "wake-state-" + w.serverKey() + ".js
 
 // DefaultCanStartAgent reports whether the manager currently supports running on agentKind.
 func DefaultCanStartAgent(agentKind string) error {
-	switch agentKind {
-	case agent.Claude, agent.Agy:
+	switch {
+	case config.ManagerRunsOn(agentKind):
 		return nil
-	case agent.Codex:
+	case agentKind == agent.Codex:
 		return errors.New("manager does not support codex yet")
 	default:
 		return fmt.Errorf("unknown agent %q", agentKind)
@@ -508,7 +508,7 @@ func clipReason(s string) string {
 }
 
 // WithActivityLock serializes auto-close's final check + kill against admission of new manager
-// activity (web sends, manager asks, and closed-manager pending notes) on socket.
+// activity (web sends, manager asks, notes to its inbox, and closed-manager pending notes) on socket.
 // Lock ordering: WithActivityLock is always acquired outside todo, pending, queue and user-sends locks, and inside
 // DeliverOnce's deliveries lock; never take the deliveries lock while holding it.
 func WithActivityLock(socket string, fn func() error) error {
