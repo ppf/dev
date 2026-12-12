@@ -2,6 +2,7 @@ package herd
 
 import (
 	"errors"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -44,7 +45,8 @@ func ParsePermission(capture string) (Permission, bool) {
 		return Permission{}, false
 	}
 	p := Permission{Title: d.title}
-	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) }
+	width := screenWidth(capture)
+	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
 	if first := slices.IndexFunc(asks, frame); first < 0 {
 		p.Body = block(asks)
 	} else {
@@ -61,7 +63,7 @@ func ParsePermission(capture string) (Permission, bool) {
 		low := strings.ToLower(o.label)
 		once := o.desc == "" && (low == "yes" || low == "no") || strings.HasPrefix(low, "no, and tell claude")
 		p.Options = append(p.Options, PermissionOption{
-			DialogOption: DialogOption{Num: o.num, Label: o.label, Desc: o.desc},
+			DialogOption: DialogOption{Num: o.num, Label: o.label, Desc: strings.Join(o.rest, "\n")},
 			Permanent:    !once,
 			Mode:         strings.HasPrefix(low, "yes, and switch to "),
 		})
@@ -70,8 +72,10 @@ func ParsePermission(capture string) (Permission, bool) {
 }
 
 // asked is the lines of d, capture's dialog, from its top rule to its title; ok=false when some are off screen. The
-// rule starts at the left edge: a line of a file's or command's own ─ is indented, so it can't hide what is above it.
+// rule starts at the left edge and is as wide as the screen: a line of a file's or command's own ─ is indented, and the
+// tail of one that tmux draws wider than Claude thinks is short, so neither can hide what is above it.
 func asked(capture string, d dialog) ([]string, bool) {
+	width := screenWidth(capture)
 	lines := screenLines(capture)
 	for i, l := range lines {
 		lines[i] = strings.TrimRight(ansi.Strip(l), " ")
@@ -80,11 +84,20 @@ func asked(capture string, d dialog) ([]string, bool) {
 		return nil, false
 	}
 	for i := d.titleAt - 1; i >= 0; i-- {
-		if strings.HasPrefix(lines[i], "─") && isTopRule(lines[i]) {
+		if strings.HasPrefix(lines[i], "─") && isTopRule(lines[i]) && ansi.StringWidth(lines[i]) >= width {
 			return lines[i+1 : d.titleAt], true
 		}
 	}
 	return nil, false
+}
+
+// screenWidth is the width of capture's widest line.
+func screenWidth(capture string) int {
+	width := 0
+	for _, l := range screenLines(capture) {
+		width = max(width, ansi.StringWidth(strings.TrimRight(ansi.Strip(l), " ")))
+	}
+	return width
 }
 
 // unbarred is a frame's lines without the │ Claude draws down the left of a command that takes more than one.
@@ -133,11 +146,15 @@ func (p Permission) Asks(q agent.QuestionDetail) bool {
 	for _, o := range p.Options {
 		texts = append(texts, o.Label, o.Desc)
 	}
-	if strings.ContainsFunc(strings.Join(texts, "\n"), unseen) {
+	text := strings.Join(texts, "\n")
+	if strings.ContainsFunc(text, unseen) || plainVariant.MatchString(text) || strings.Contains(q.Command+q.File+q.URL, "\u00a0") {
 		return false
 	}
-	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File))
+	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File, q.Cwd))
 }
+
+// plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen.
+var plainVariant = regexp.MustCompile(`[\x00-\x7f]\x{fe0f}`)
 
 // unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
 func unseen(r rune) bool {
@@ -171,14 +188,14 @@ func (p Permission) fetches(url string) bool {
 	return lines[0] == "url: "+url && !slices.ContainsFunc(lines[1:], func(l string) bool { return !strings.HasPrefix(l, "│") })
 }
 
-// names is whether the path under p's kind is file: whole, or relative to the project.
-func (p Permission) names(file string) bool {
+// names is whether the path under p's kind is file: whole, or from cwd, Claude's folder.
+func (p Permission) names(file, cwd string) bool {
 	_, shown, _ := strings.Cut(p.Head, "\n")
 	shown = strings.ReplaceAll(shown, "\n", "")
-	if strings.HasPrefix(shown, "/") {
-		return shown == file
+	if shown != "" && cwd != "" && !filepath.IsAbs(shown) {
+		shown = filepath.Join(cwd, shown)
 	}
-	return shown != "" && strings.HasSuffix(file, "/"+shown)
+	return shown == file
 }
 
 // ErrStillOpen: an answer's key was sent, but its dialog stayed on screen.

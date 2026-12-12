@@ -1065,7 +1065,7 @@ body.lb-open {
 
 .ask-who { margin: 0; font-size: 13px; color: var(--ink2); }
 .ask-who b { font-weight: 600; color: var(--ink); }
-.opt-label { font-weight: 600; font-size: 13.5px; }
+.opt-label { font-weight: 600; font-size: 13.5px; white-space: pre-line; }
 .cmd-more {
   display: block;
   width: 100%;
@@ -1083,7 +1083,7 @@ body.lb-open {
 .confirm .qtitle:focus { outline: none; }
 .confirm dl { margin: 0; display: grid; gap: 8px; font-size: 13.5px; }
 .confirm dt { color: var(--meta); font-size: 12.5px; }
-.confirm dd { margin: 0; color: var(--ink); }
+.confirm dd { margin: 0; color: var(--ink); white-space: pre-line; }
 .confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ro-line { margin: 0; font-size: 13px; color: var(--ink2); }
 .ro-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

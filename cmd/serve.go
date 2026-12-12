@@ -427,6 +427,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerDialogs:        dialogsFn,
 		MayAnswerDialogs:      auth.MayAnswer,
 		ManagerDialogReply:    dialogs.reply,
+		ScrubHome:             homeScrubber(),
 		ManagerSend:           drainer.Send,
 		ManagerQueueRemove:    drainer.Remove,
 		ManagerQueueClear:     drainer.Clear,

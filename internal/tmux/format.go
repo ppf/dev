@@ -53,6 +53,23 @@ func read[T any](c *Client, args ...string) (rows []T, err error) {
 	return rows, err
 }
 
+// DisplayThen is Display with the output of the tmux command then, both run in one call: nothing changes between them. An
+// error has none of what was read, as that may be a whole screen.
+func DisplayThen[T any](c *Client, target string, then ...string) (row T, rest string, err error) {
+	args := append([]string{"display-message", "-p", "-t", target, Format[T](), ";"}, then...)
+	for range cutReads {
+		out, err := c.Run(args...)
+		if err != nil {
+			return row, "", err
+		}
+		head, rest, _ := strings.Cut(out, rowEnd)
+		if rows, err := Parse[T](head + rowEnd); err == nil {
+			return rows[0], rest, nil
+		}
+	}
+	return row, "", fmt.Errorf("tmux: the row of %s can't be read", target)
+}
+
 // Format is T's -F row format, for commands Query and Display can't run (chained ones); rows parsed by hand aren't read again when cut.
 func Format[T any]() string {
 	var b strings.Builder

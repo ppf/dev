@@ -21,6 +21,7 @@ func TestHookQuestionDetailPreservesLongCommand(t *testing.T) {
 		"tool_name":       "Bash",
 		"tool_use_id":     "tu_long_1",
 		"permission_mode": "auto",
+		"cwd":             "/p",
 		"tool_input": map[string]any{
 			"command":     longCmd,
 			"description": "Clean snapshots and run checks",
@@ -32,6 +33,9 @@ func TestHookQuestionDetailPreservesLongCommand(t *testing.T) {
 	d, ok := HookQuestionDetail(payload, now)
 	if !ok {
 		t.Fatal("HookQuestionDetail returned ok=false")
+	}
+	if d.Cwd != "/p" {
+		t.Errorf("Cwd = %q", d.Cwd)
 	}
 	if d.Command != longCmd {
 		t.Fatalf("Command was altered:\ngot:  %q\nwant: %q", d.Command, longCmd)

@@ -39,7 +39,7 @@ func TestDialogReplyRoute(t *testing.T) {
 	} {
 		calls := 0
 		h := Handler(Config{Guard: open, Pair: http.NotFoundHandler(), AnswersGuard: tt.guard,
-			ManagerDialogReply: func(r DialogReply, d *openbot.Device) (DialogReplyResult, error) {
+			ManagerDialogReply: func(r DialogReply, d *openbot.Device, _ func() bool) (DialogReplyResult, error) {
 				calls++
 				if r.Option != 2 || !r.Confirmed || d.Label != "iPhone" {
 					t.Errorf("%s: got %+v from %+v", tt.name, r, d)

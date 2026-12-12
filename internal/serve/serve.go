@@ -59,8 +59,11 @@ type Config struct {
 	ManagerFeed           func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs        func() ([]LiveDialog, error)
 	// MayAnswerDialogs is whether the request's device may answer permission prompts; nil: none may.
-	MayAnswerDialogs    func(*http.Request) bool
-	ManagerDialogReply  func(DialogReply, *openbot.Device) (DialogReplyResult, error)
+	MayAnswerDialogs func(*http.Request) bool
+	// ManagerDialogReply answers a prompt; the func says whether the device still may, as the reply may have to wait.
+	ManagerDialogReply func(DialogReply, *openbot.Device, func() bool) (DialogReplyResult, error)
+	// ScrubHome shortens home in what a device that can't answer a prompt sees of it; nil: nothing does.
+	ScrubHome           func(string) string
 	ManagerSend         func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
 	ManagerQueueRemove  func(id string, device *openbot.Device) (ManagerQueueDeleteResult, error)
 	ManagerQueueClear   func(device *openbot.Device) (ManagerQueueDeleteResult, error)
@@ -562,7 +565,9 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if !cfg.mayAnswer(r) {
 		for i := range dialogs {
-			dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
+			if dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true; dialogs[i].NoRight && cfg.ScrubHome != nil {
+				dialogs[i].scrub(cfg.ScrubHome)
+			}
 		}
 	}
 	w.Header().Set("Cache-Control", "no-cache")
@@ -583,7 +588,7 @@ func (cfg Config) managerDialogReply(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	res, err := cfg.ManagerDialogReply(req, device)
+	res, err := cfg.ManagerDialogReply(req, device, func() bool { return cfg.mayAnswer(r) })
 	switch {
 	case err != nil:
 		act(w, err)

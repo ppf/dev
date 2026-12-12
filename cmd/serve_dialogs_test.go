@@ -3,15 +3,20 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/creack/pty"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
@@ -48,7 +53,7 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &promptPane{screen: strings.ReplaceAll(string(raw), `\x1b`, "\x1b"), command: "2.1.346", stateCmd: "2.1.346", statePID: strconv.Itoa(os.Getpid()), log: filepath.Join(t.TempDir(), "answers.log")}
+	p := &promptPane{screen: strings.ReplaceAll(string(raw), `\x1b`, "\x1b"), command: "2.1.346", stateCmd: "2.1.346", statePID: atTerminal(), log: filepath.Join(t.TempDir(), "answers.log")}
 	p.ask(t, q)
 	row := func(pane, format string) string {
 		flag := map[bool]string{true: "1", false: "0"}
@@ -147,10 +152,26 @@ func replyTo(d serve.LiveDialog, option int) serve.DialogReply {
 	return serve.DialogReply{Session: d.Session, Nonce: d.Nonce, Key: d.Key, CommandSHA256: d.CommandSHA256, Option: option}
 }
 
+func yes() bool { return true }
+
+// openTTYs stay open until the tests end: a closed one ends its process.
+var openTTYs []*os.File
+
+// atTerminal is a process that gets the keys of a terminal of its own, as a worker's Claude does.
+var atTerminal = sync.OnceValue(func() string {
+	cmd := exec.Command("sleep", "600")
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		panic(err)
+	}
+	openTTYs = append(openTTYs, tty)
+	return strconv.Itoa(cmd.Process.Pid)
+})
+
 var testPhone = &openbot.Device{ID: "id1", Label: "iPhone"}
 
 func readDir() agent.QuestionDetail {
-	return agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Event: "PermissionRequest", CommandSHA256: "sha1", OpenedAt: time.Now().Unix(),
+	return agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Event: "PermissionRequest", CommandSHA256: "sha1", OpenedAt: time.Now().Add(time.Minute).Unix(),
 		Command: "cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt",
 		Always:  agent.AlwaysSession}
 }
@@ -278,7 +299,7 @@ func TestDialogNotAnswerable(t *testing.T) {
 			if !d.ReadOnly || d.Cut != tt.cut {
 				t.Errorf("read only %v, cut %v", d.ReadOnly, d.Cut)
 			}
-			_, err := p.d.reply(replyTo(d, 1), testPhone)
+			_, err := p.d.reply(replyTo(d, 1), testPhone, yes)
 			if _, refused := errors.AsType[serve.Refused](err); !refused || len(p.keys) > 0 {
 				t.Errorf("reply: %v, keys %q", err, p.keys)
 			}
@@ -334,6 +355,9 @@ func TestDialogReply(t *testing.T) {
 		{name: "the screen not read", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
 			p.fails = map[string]error{"capture-pane": errors.New("boom")}
 		}, refused: "nothing was sent: "},
+		{name: "its pane just closed", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.fails = map[string]error{"display-message": &tmux.Error{Stderr: "can't find pane: %9", Err: errors.New("exit status 1")}}
+		}, result: serve.ReplyGone},
 		{name: "the next one looks the same", option: 1, edit: func(t *testing.T, p *promptPane, _ *serve.DialogReply) {
 			p.stays = true
 			p.onKey = func() {
@@ -354,7 +378,7 @@ func TestDialogReply(t *testing.T) {
 			if tt.edit != nil {
 				tt.edit(t, p, &req)
 			}
-			res, err := p.d.reply(req, testPhone)
+			res, err := p.d.reply(req, testPhone, yes)
 			if res.Result != tt.result || (err != nil) != (tt.refused != "") || err != nil && !strings.Contains(err.Error(), tt.refused) {
 				t.Errorf("result %q, %v", res.Result, err)
 			}
@@ -388,14 +412,14 @@ func TestDialogReplyOnce(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
 	p.stays = true
 	req := replyTo(p.shown(t), 1)
-	if res, err := p.d.reply(req, testPhone); err != nil || res.Result != serve.ReplyOpen {
+	if res, err := p.d.reply(req, testPhone, yes); err != nil || res.Result != serve.ReplyOpen {
 		t.Fatalf("first: %+v %v", res, err)
 	}
 	if d := p.shown(t); !d.ReadOnly || !d.Answered {
 		t.Errorf("card after the answer: %+v", d)
 	}
 	p.d = newDialogs(p.d.c, p.log) // another dev serve, or this one after a restart
-	if _, err := p.d.reply(req, testPhone); err == nil || len(p.keys) != 1 {
+	if _, err := p.d.reply(req, testPhone, yes); err == nil || len(p.keys) != 1 {
 		t.Errorf("second: %v, keys %q", err, p.keys)
 	}
 }
@@ -412,7 +436,7 @@ func TestDialogReplyTwoServers(t *testing.T) {
 			now := time.Unix(1796800000, 0)
 			return func() time.Time { now = now.Add(time.Second); return now }
 		}()
-		wg.Go(func() { _, _ = d.reply(req, testPhone) })
+		wg.Go(func() { _, _ = d.reply(req, testPhone, yes) })
 	}
 	wg.Wait()
 	if len(p.keys) != 1 || len(p.logged(t)) != 8 {
@@ -426,7 +450,7 @@ func TestDialogReplyUnread(t *testing.T) {
 	req := replyTo(p.shown(t), 1)
 	p.stays = true
 	p.onKey = func() { p.fails = map[string]error{"capture-pane": errors.New("boom")} }
-	_, err := p.d.reply(req, testPhone)
+	_, err := p.d.reply(req, testPhone, yes)
 	if _, refused := errors.AsType[serve.Refused](err); err == nil || refused {
 		t.Errorf("reply: %v", err)
 	}
@@ -434,7 +458,7 @@ func TestDialogReplyUnread(t *testing.T) {
 		t.Errorf("log %v", log)
 	}
 	p.fails = nil
-	if _, err := p.d.reply(req, testPhone); err == nil || len(p.keys) != 1 {
+	if _, err := p.d.reply(req, testPhone, yes); err == nil || len(p.keys) != 1 {
 		t.Errorf("second: %v, keys %q", err, p.keys)
 	}
 }
@@ -442,7 +466,7 @@ func TestDialogReplyUnread(t *testing.T) {
 func TestDialogReplyWithoutLog(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
 	p.d.log = filepath.Join(t.TempDir(), "none", "answers.log")
-	_, err := p.d.reply(replyTo(p.shown(t), 1), testPhone)
+	_, err := p.d.reply(replyTo(p.shown(t), 1), testPhone, yes)
 	if _, refused := errors.AsType[serve.Refused](err); !refused || len(p.keys) > 0 {
 		t.Errorf("reply: %v, keys %q", err, p.keys)
 	}
@@ -454,5 +478,58 @@ func TestSetKeepsTwoLasting(t *testing.T) {
 	setKeeps(opts, []herd.PermissionOption{{Permanent: true}, {Permanent: true}}, agent.AlwaysProject)
 	if opts[0].Keeps+opts[1].Keeps != "" || !opts[0].Permanent || !opts[1].Permanent {
 		t.Errorf("options %+v", opts)
+	}
+}
+
+// The right taken away while the reply waited for another one: no key.
+func TestDialogReplyRightGone(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	_, err := p.d.reply(replyTo(p.shown(t), 1), testPhone, func() bool { return false })
+	if refused, ok := errors.AsType[serve.Refused](err); !ok || refused.Code != http.StatusForbidden || len(p.keys) > 0 || p.answered != "" {
+		t.Errorf("reply: %v, keys %q", err, p.keys)
+	}
+	if log := p.logged(t); len(log) != 1 || log[0]["result"] != "refused" {
+		t.Errorf("log %v", log)
+	}
+}
+
+// One failed read doesn't cost an open prompt its record, and so its buttons.
+func TestDialogListKeepsRecord(t *testing.T) {
+	q := readDir()
+	q.OpenedAt = time.Now().Add(-time.Hour).Unix()
+	p := newPromptPane(t, "claude-permission-read-dir", q)
+	dir, _ := agent.QuestionDetailDir()
+	for _, failing := range []string{"display-message", "capture-pane"} {
+		p.fails = map[string]error{failing: errors.New("boom")}
+		if dlgs, err := p.d.list(); err != nil || len(dlgs) > 0 {
+			t.Errorf("%s: %+v %v", failing, dlgs, err)
+		}
+		if _, ok := agent.ReadQuestionDetail(dir, "/tmp/s", "%9"); !ok {
+			t.Fatalf("%s: the record is gone", failing)
+		}
+	}
+}
+
+func TestRuns(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("off macOS a pid is only alive or not")
+	}
+	cmd := exec.Command("sleep", "60")
+	tty, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait(); _ = tty.Close() })
+	pid, now := strconv.Itoa(cmd.Process.Pid), time.Now().Unix()
+	if !runs(pid, now) || runs(pid, now-60) || runs("", now) || runs("0", now) || runs("-1", now) {
+		t.Errorf("runs: %v, before it started %v", runs(pid, now), runs(pid, now-60))
+	}
+	if err := cmd.Process.Signal(syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); runs(pid, now); time.Sleep(10 * time.Millisecond) {
+		if time.Since(start) > 2*time.Second {
+			t.Fatal("a suspended one runs")
+		}
 	}
 }

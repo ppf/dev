@@ -36,6 +36,7 @@ const ui = {
   board: null,
   dialogs: null, // null: not read yet
   dialogsDenied: false,
+  dialogsSeq: 0,
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
   dialogResults: [],
@@ -891,12 +892,13 @@ function formatPolishLines(n) {
   return 'wierszy';
 }
 
-// optionText is a permission prompt's option whole: desc is the rest of a label the worker's screen wrapped
+// optionText is a permission prompt's option whole: desc is the rest of a label the worker's screen wrapped, its lines
+// kept, as a path cut at the edge would get a space it doesn't have
 function optionText(o) {
-  return o.label + (o.desc ? ' ' + o.desc : '');
+  return o.label + (o.desc ? '\n' + o.desc : '');
 }
 
-const DONT_ASK = /don[’']t ask again/i;
+const DONT_ASK = /don[’']t\s+ask\s+again/i;
 const REDRAWN_MS = 600; // a second tap meant for what a button replaced does nothing for this long
 
 function dialogID(d) {
@@ -965,7 +967,7 @@ function dialogText(d, key) {
       el('div', { class: 'cmd-bar-actions' },
         !whole && ui.expandedCmds.has(key) && el('button', { type: 'button', class: 'cmd-mini-btn', onclick: toggle(ui.expandedCmds) }, 'Zwiń'),
         el('button', { type: 'button', class: 'cmd-mini-btn', onclick: toggle(ui.nowrapCmds) }, nowrap ? 'Zawijaj' : 'Bez zawijania'),
-        copyButton(text, 'Kopiuj', 'cmd-mini-btn')
+        (d.command || lines === 1) && copyButton(text, 'Kopiuj', 'cmd-mini-btn') // the screen's wraps would cut a command in two
       )
     ),
     pre,
@@ -1087,6 +1089,7 @@ async function replyDialog(d, o) {
     else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
   } catch {} // no answer: unknown
   ui.pendingReply.delete(id);
+  ui.dialogsSeq++; // a list asked for before this has the prompt still open
   if (ui.confirming?.id === id) ui.confirming = null;
   const shown = () => (ui.dialogs || []).find(x => dialogID(x) === id); // a refresh may have replaced d
   if (result === 'open') {
@@ -2492,8 +2495,9 @@ function readerBusy() {
   return !!answeringCard() || (!sel.isCollapsed && lane.contains(sel.anchorNode));
 }
 
-function notePlace() {
+function notePlace(byReader = false) {
   const lane = byId('scroll-lane');
+  const was = new Map(ui.place.map(p => [p.key, p.top]));
   const { top, bottom } = lane.getBoundingClientRect();
   ui.laneHeight = lane.scrollHeight;
   ui.place = [];
@@ -2503,6 +2507,8 @@ function notePlace() {
     if (r.top >= bottom) break;
     ui.place.push({ key: node.dataset.key, inFeed: node.parentNode === byId('feed'), top: r.top - top });
   }
+  // The page moved a prompt, not the reader: a tap may be meant for what was there
+  if (!byReader && ui.place.some(p => p.key?.startsWith('dialog:') && !(Math.abs(was.get(p.key) - p.top) < 1))) ui.dialogsLaidAt = Date.now();
   // A picture in a message cut off at the top pushes the next ones down
   const [cut, next] = ui.place;
   if (cut?.top < 0 && cut.inFeed && next?.inFeed) ui.place.shift();
@@ -2538,7 +2544,7 @@ function noteReader() {
   const near = isNearBottom();
   ui.hold = near ? 'end' : '';
   ui.followBottom = near || feedEndAboveCards();
-  notePlace();
+  notePlace(true);
 }
 
 function onLaneScroll() {
@@ -2753,6 +2759,7 @@ async function fetchState() {
 }
 
 async function fetchBoardAndDialogs() {
+  const seq = ++ui.dialogsSeq;
   const [bRes, dRes] = await Promise.all([
     api('GET', '/v1/board'),
     api('GET', '/v1/manager/dialogs'),
@@ -2766,6 +2773,7 @@ async function fetchBoardAndDialogs() {
     return;
   }
   if (bRes.ok && bRes.data) ui.board = bRes.data;
+  if (seq !== ui.dialogsSeq) return;
   if (dRes.status === 403) {
     ui.dialogs = [];
     ui.dialogsDenied = true;

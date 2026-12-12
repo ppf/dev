@@ -74,6 +74,15 @@ type LiveDialog struct {
 	GotoCmd  string `json:"goto_cmd"`
 }
 
+// scrub puts all d shows of the prompt through f.
+func (d *LiveDialog) scrub(f func(string) string) {
+	d.Options = slices.Clone(d.Options)
+	for i := range d.Options {
+		d.Options[i].Label, d.Options[i].Desc = f(d.Options[i].Label), f(d.Options[i].Desc)
+	}
+	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
+}
+
 // DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
 type DialogReply struct {
 	Session       string `json:"session"`

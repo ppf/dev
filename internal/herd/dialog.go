@@ -37,8 +37,9 @@ type dialog struct {
 type option struct {
 	num      int
 	label    string
-	desc     string // the indented lines under it: a description, or the label's wrapped rest
-	checkbox bool   // a multi-select option; its question's other options (Chat about this) answer at once
+	desc     string   // the indented lines under it: a description, or the label's wrapped rest
+	rest     []string // desc by line: where the screen wraps, only it can say whether a space belongs there
+	checkbox bool     // a multi-select option; its question's other options (Chat about this) answer at once
 	checked  bool
 }
 
@@ -121,7 +122,8 @@ func parseDialog(capture string) (dialog, bool) {
 		if m == nil || digitCol(l) != col {
 			if len(d.opts) > 0 && !isRule(l) {
 				o := &d.opts[len(d.opts)-1]
-				o.desc = strings.TrimSpace(o.desc + " " + strings.TrimSpace(l))
+				o.rest = append(o.rest, strings.TrimSpace(l))
+				o.desc = strings.TrimSpace(strings.Join(o.rest, " "))
 			}
 			continue
 		}
@@ -288,8 +290,12 @@ func ParseDialogView(capture string) (DialogView, bool) {
 }
 
 func above(capture string, d dialog) string {
+	lines, ok := asked(capture, d)
+	if !ok { // d.top is at most maxWhat lines up
+		lines = screenLines(capture)[d.top:d.titleAt]
+	}
 	var out []string
-	for _, l := range screenLines(capture)[d.top:d.titleAt] {
+	for _, l := range lines {
 		if l = strings.TrimRight(ansi.Strip(l), " "); !isRule(l) && !tabRow(l) {
 			out = append(out, l)
 		}

@@ -27,6 +27,7 @@ type QuestionDetail struct {
 	Command        string `json:"command,omitempty"`
 	CommandSHA256  string `json:"command_sha256,omitempty"`
 	File           string `json:"file,omitempty"`
+	Cwd            string `json:"cwd,omitempty"` // Claude's folder: a prompt names a file in it from there
 	URL            string `json:"url,omitempty"`
 	Description    string `json:"description,omitempty"`
 	OpenedAt       int64  `json:"opened_at,omitempty"`
@@ -69,6 +70,7 @@ func HookQuestionDetail(input []byte, now time.Time) (QuestionDetail, bool) {
 		Tool           string `json:"tool_name"`
 		ToolUseID      string `json:"tool_use_id"`
 		PermissionMode string `json:"permission_mode"`
+		Cwd            string `json:"cwd"`
 		Input          struct {
 			Command     string `json:"command"`
 			File        string `json:"file_path"`
@@ -93,6 +95,7 @@ func HookQuestionDetail(input []byte, now time.Time) (QuestionDetail, bool) {
 		PermissionMode: strings.TrimSpace(e.PermissionMode),
 		Command:        e.Input.Command,
 		File:           e.Input.File,
+		Cwd:            e.Cwd,
 		URL:            e.Input.URL,
 		Description:    e.Input.Description,
 		OpenedAt:       now.Unix(),

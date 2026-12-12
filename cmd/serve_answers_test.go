@@ -20,11 +20,16 @@ func answersServer(t *testing.T, kind serve.Kind) (srv *httptest.Server, dir str
 	t.Helper()
 	dir = filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "serve")
 	cfg := serveConfig(io.Discard, dir, kind)
-	cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) { return []serve.LiveDialog{{Session: "w", Nonce: "n"}}, nil }
+	cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
+		return []serve.LiveDialog{{Session: "w", Nonce: "n", Body: "ls " + os.Getenv("HOME") + "/x", Options: []serve.LiveDialogOption{{Num: 1, Label: "Yes, in " + os.Getenv("HOME") + "/x"}}}}, nil
+	}
 	cfg.ManagerState = func() (serve.ManagerState, error) { return serve.ManagerState{}, nil }
 	cfg.ManagerStateWithLimit = nil
 	replies = new([]string)
-	cfg.ManagerDialogReply = func(r serve.DialogReply, d *openbot.Device) (serve.DialogReplyResult, error) {
+	cfg.ManagerDialogReply = func(r serve.DialogReply, d *openbot.Device, may func() bool) (serve.DialogReplyResult, error) {
+		if !may() {
+			t.Error("a device let in may not answer")
+		}
 		*replies = append(*replies, d.Label+" "+r.Session)
 		return serve.DialogReplyResult{Result: serve.ReplySent}, nil
 	}
@@ -89,7 +94,7 @@ func TestAnswersRight(t *testing.T) {
 	}
 	sees := func(c *http.Cookie, want bool) {
 		t.Helper()
-		if code, body := call(t, srv, http.MethodGet, "/v1/manager/dialogs", "", with(c)); code != http.StatusOK || strings.Contains(body, `"read_only": false`) != want {
+		if code, body := call(t, srv, http.MethodGet, "/v1/manager/dialogs", "", with(c)); code != http.StatusOK || strings.Contains(body, `"read_only": false`) != want || strings.Contains(body, os.Getenv("HOME")+"/x") != want {
 			t.Errorf("dialogs %d answerable != %v: %s", code, want, body)
 		}
 		if _, body := call(t, srv, http.MethodGet, "/v1/manager/state", "", with(c)); strings.Contains(body, `"answers_prompts": true`) != want {
@@ -163,6 +168,7 @@ func TestAnswersRefused(t *testing.T) {
 	at := " (" + strings.TrimPrefix(srv.URL, "http://") + ")"
 	pairDevice(t, srv, dir, "Chrome on Mac", "all")
 	pairDevice(t, srv, dir, "iPad", "manager")
+	pairDevice(t, srv, dir, "iPad 2", "manager,dialogs")
 	pairDevice(t, srv, dir, "iPhone", "all")
 	file := filepath.Join(dir, "sessions.json")
 	before, err := os.ReadFile(file)
@@ -178,6 +184,7 @@ func TestAnswersRefused(t *testing.T) {
 		{"no terminal", "iPhone" + at, "", "refused outside a terminal", false},
 		{"a Mac's browser", "Chrome on Mac" + at, "", "a browser on a Mac", true},
 		{"one that sees no prompts", "iPad" + at, "", "--scope all", true},
+		{"one that can't open the page", "iPad 2" + at, "", "--scope all", true},
 		{"no such device", "iPhone", "", "no paired device named", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -59,6 +59,11 @@ func TestParseDialogGolden(t *testing.T) {
 				t.Errorf("titleAt %d is %q, want the title's first line", got.titleAt, ansi.Strip(screenLines(screen)[got.titleAt]))
 			}
 			got.top, got.titleAt = 0, 0
+			for i, o := range got.opts {
+				if got.opts[i].rest = nil; strings.Join(o.rest, " ") != o.desc {
+					t.Errorf("option %d: rest %q, desc %q", o.num, o.rest, o.desc)
+				}
+			}
 			if !ok || !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("parseDialog = %v %+v\nwant %+v", ok, got, tt.want)
 			}

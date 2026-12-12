@@ -80,6 +80,10 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)
+		if err != nil { // maybe still open: its record stays
+			q, _ := agent.ParseQuestion(r.Question)
+			active[r.Pane] = q.Nonce
+		}
 		if err != nil || !ok {
 			continue
 		}
@@ -118,16 +122,7 @@ type dialogView struct {
 
 // look is pane and its screen, read in one tmux command: nothing can change between the two.
 func (d *dialogs) look(pane string) (dialogPane, string, error) {
-	out, err := d.c.Run("display-message", "-p", "-t", pane, tmux.Format[dialogPane](), ";", "capture-pane", "-p", "-e", "-t", pane)
-	if err != nil {
-		return dialogPane{}, "", err
-	}
-	row, capture, _ := strings.Cut(out, tmux.Sep+"\n")
-	rows, err := tmux.Parse[dialogPane](row + tmux.Sep + "\n")
-	if err != nil {
-		return dialogPane{}, "", err
-	}
-	return rows[0], capture, nil
+	return tmux.DisplayThen[dialogPane](d.c, pane, "capture-pane", "-p", "-e", "-t", pane)
 }
 
 // read is the dialog on pane; ok=false for none. What it shows of an answerable one is the screen's own text, as it is:
@@ -176,6 +171,9 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 		v.dlg.Head, v.dlg.Body, v.dlg.Note = prompt.Head, prompt.Body, prompt.Note
 		v.dlg.CommandSHA256, v.dlg.OpenedAt = detail.CommandSHA256, detail.OpenedAt
 		setKeeps(v.dlg.Options, prompt.Options, detail.Always)
+		for i, o := range prompt.Options {
+			v.dlg.Options[i].Desc = o.Desc
+		}
 		v.dlg.Answered = r.Answered == q.Nonce
 		v.dlg.ReadOnly = v.dlg.Answered
 		return v, true, nil
@@ -204,15 +202,16 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	return v, true, nil
 }
 
-// runs is whether pid, the Claude that asked at since, still runs. One that died leaves its prompt on screen, and where a
-// script started it tmux names the script's shell before and after. A process started since then is another one.
+// runs is whether pid, the Claude that asked at since, still gets the pane's keys. One that died or was suspended leaves
+// its prompt on screen, and where a script started it tmux names the script's shell before and after. A process started
+// since then is another one.
 func runs(pid string, since int64) bool {
 	n, err := strconv.Atoi(pid)
-	if err != nil || n <= 0 || syscall.Kill(n, 0) != nil {
+	if err != nil || n <= 0 {
 		return false
 	}
-	started, ok := desktop.ProcStart(n)
-	return !ok || since == 0 || started.Unix() <= since
+	started, ok := desktop.ProcReads(n)
+	return ok && (since == 0 || started.Unix() <= since) // 0: nothing recorded, so no buttons anyway
 }
 
 // setKeeps marks which of opts, the prompt's options from, allow more than the one call, and how long each holds. always
@@ -261,8 +260,9 @@ func nothingSent(what string, err error) error {
 
 // reply answers the prompt req was shown with the option picked there. The prompt on screen is read again right before
 // the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
-// too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it.
-func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device) (res serve.DialogReplyResult, err error) {
+// too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it, and a
+// reply that waited for it needs may, the device's right, still there.
+func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
 	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return res, nothingSent("can't write the log of answers", err)
@@ -291,17 +291,20 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device) (res serv
 	if err != nil {
 		return res, nothingSent("can't read the prompt's record", err)
 	}
-	rows, err := tmux.Query[dialogPane](d.c, "list-panes", "-a")
+	rows, err := tmux.Query[struct { // no question: an error quotes the row, and goes into the server's output
+		Session string `tmux:"session_name"`
+		Pane    string `tmux:"pane_id"`
+	}](d.c, "list-panes", "-a")
 	if err != nil && !tmux.IsNoServer(err) {
 		return res, nothingSent("can't read the panes", err)
 	}
 	gone := serve.ReplyGone
 	for _, r := range rows {
-		if r.Session != req.Session || r.Question == "" {
+		if r.Session != req.Session {
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)
-		if err != nil && !tmux.IsNoTarget(err) {
+		if err != nil && !tmux.IsNoTarget(err) && !strings.Contains(err.Error(), "can't find pane") {
 			return res, nothingSent("can't read the worker's pane", err)
 		}
 		if err != nil || !ok {
@@ -312,6 +315,9 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device) (res serv
 			continue
 		}
 		entry.Tool = v.dlg.Tool
+		if !may() {
+			return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
+		}
 		return d.press(v, req, &entry)
 	}
 	res.Result = gone

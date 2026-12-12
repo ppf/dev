@@ -474,8 +474,8 @@ func SetAnswers(dir, device string, on bool) error {
 		s.Scopes = slices.DeleteFunc(s.Scopes, func(v string) bool { return v == ScopeAnswers })
 	case onMac.MatchString(device):
 		return errors.New("refused: its name says it is a browser on a Mac")
-	case !sessionHasScope(*s, ScopeDialogs):
-		return errors.New("it doesn't see permission prompts: pair it again with dev serve pair --scope all, then give it the right")
+	case slices.ContainsFunc(AllScopes, func(scope string) bool { return !sessionHasScope(*s, scope) }):
+		return errors.New("it doesn't see /manager with its permission prompts: pair it again with dev serve pair --scope all, then give it the right")
 	default:
 		s.Scopes = append(s.Scopes, ScopeAnswers)
 	}
