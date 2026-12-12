@@ -13,6 +13,7 @@ function node() {
     addEventListener(k, f, capture) { n.on[k] = f; if (capture) n.captures = k; },
     append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
     remove() {
+      if (ctx.document && n.contains(ctx.document.activeElement)) ctx.document.activeElement = null;
       if (n.parentNode) n.parentNode.children.splice(n.parentNode.children.indexOf(n), 1);
       n.parentNode = null;
     },
@@ -254,6 +255,7 @@ vm.createContext(ctx);
 for (const [, f] of fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8').matchAll(/<script src="([^"]+)"/g)) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
 const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 20));
+const findBtnIn = (n, act) => n?.dataset?.decisionAction === act ? n : (n?.children || []).reduce((hit, c) => hit || findBtnIn(c, act), null);
 const check = (name, ok) => { if (!ok) console.log(name); };
 
 (async () => {
@@ -1309,6 +1311,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   dialogs(['d2', 900]);
   check('the held card gone, the next unseen one shows its start', onScreen('dialog:d2') === 16 && !dot());
   const keptDialog = nodeOf('dialog:d2');
+  check('the kept dialog is the first navigation target', keptDialog.getAttribute('id') === 'card-dialog-0');
   dialogs(['d0', 300], ['d2', 900]);
   check('a dialog keeps its node and updates its navigation target',
     nodeOf('dialog:d2') === keptDialog && keptDialog.getAttribute('id') === 'card-dialog-1');
@@ -1327,6 +1330,44 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('only the changed question is rebuilt', textOf(card(0)).includes('Changed') && card(1) === keptCards[3]);
   check('the other reply keeps focus, draft and selection', ctx.document.activeElement === reply &&
     card(1).contains(reply) && reply.value === 'draft' && reply.selectionStart === 1 && reply.selectionEnd === 4);
+  questions(['q1', 300], ['q2', 300]);
+  questions(['q2', 300], ['q1', 300]);
+  check('a kept card that moves keeps its focus', card(0) === keptCards[3] && ctx.document.activeElement === reply);
+  run("ui.board.lists[0].items[0].text = 'Newer'; renderInbox()");
+  const newReply = card(0).children.at(-1).children[0];
+  check('a question changed while answered keeps the focus, draft and selection', newReply !== reply && ctx.document.activeElement === newReply &&
+    newReply.value === 'draft' && newReply.selectionStart === 1 && newReply.selectionEnd === 4);
+  const otherCard = card(1);
+  card(0).children.at(-1).on.submit({ preventDefault() {} });
+  check('only the card being sent is off', off(0) && card(1) === otherCard && !off(1));
+  await settle();
+  check('a failed answer turns its card on again with the draft', !off(0) && card(0).children.at(-1).children[0].value === 'draft');
+  run("ui.dialogs = [{ nonce: 'd1', session: 's', command: 'old', expires_at: 1 }]; renderInbox();");
+  run("ui.dialogs = [{ nonce: 'd1', session: 's', command: 'new', expires_at: 1 }]; renderInbox();");
+  check('a prompt whose command changed shows the new one', textOf(nodeOf('dialog:d1')).includes('new') && !textOf(nodeOf('dialog:d1')).includes('old'));
+  {
+    run(`var inboxWas = [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter];
+      ui.paired = true; ui.decisionsFilter = 'all';
+      ui.decisions = [{ project: 'dev', seq: 5, item: 5, kind: 'decision', who: 'manager', question: 'q', pick: 'a', options: [{ label: 'a' }, { label: 'b' }], overrulable: true }];
+      ui.managerState = { ...ui.managerState, recent_handoffs: [{ id: 'H1', boss: 'a', line: 'x', at: 1, stoppable: true }] };
+      renderDecisionsInbox();`);
+    const row = k => els['decisions-inbox-list'].children.find(r => r.dataset.decisionKey === k);
+    const D = 'decision:dev:5', H = 'handoff:H1';
+    for (const [set, id, changed, kept, label] of [
+      ['pendingRate', D, D, H, 'Zapisywanie…'], ['pendingOverrule', D, D, H, 'Zmienianie…'],
+      ['pendingRate', 'H1', H, D, 'Zapisywanie…'], ['pendingStop', 'H1', H, D, 'Zatrzymywanie…'],
+    ]) {
+      const other = row(kept), name = set + ' of ' + changed;
+      if (set === 'pendingRate') run(`ui.pendingRateVerdict['${id}'] = 'agree'`);
+      run(`ui.${set}.add('${id}'); renderDecisionsInbox();`);
+      check(name + ' shows, the other row stays', textOf(row(changed)).includes(label) && row(kept) === other);
+      run(`ui.${set}.delete('${id}'); delete ui.pendingRateVerdict['${id}']; renderDecisionsInbox();`);
+      check(name + ' ends', !textOf(row(changed)).includes(label));
+    }
+    run(`ui.decisions = [{ ...ui.decisions[0], rating: { verdict: 'agree' } }]; ui.managerState.recent_handoffs = [{ ...ui.managerState.recent_handoffs[0], false_start: true, cancel_state: 'confirmed', stoppable: false }]; renderDecisionsInbox();`);
+    check('a decision rated and a handoff stopped elsewhere show it', !findBtnIn(row(D), 'rate-agree') && textOf(row(H)).includes('Zatrzymano') && !findBtnIn(row(H), 'stop'));
+    run('[ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter] = inboxWas; renderDecisionsInbox();');
+  }
   reset();
   questions(['q1', 300]);
   const q1At = onScreen('ask:boss-a/q1');

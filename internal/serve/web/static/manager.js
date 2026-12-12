@@ -1073,7 +1073,7 @@ function renderQuestions() {
   const rows = [];
   const qs = collectQuestions();
   const run = clearing();
-  let refocusInput = null;
+  let refocusInput = activeKey ? activeEl : null; // a kept card that moves loses the focus
   for (const { boss, item } of qs) {
     const k = `${boss}/${item.id}`;
     const picked = run && item.clear_offer && run.offer === item.id;
@@ -1134,7 +1134,7 @@ function renderQuestions() {
     rows.push(card);
   }
   placeCards(box, rows);
-  if (refocusInput) {
+  if (refocusInput?.isConnected && refocusInput !== document.activeElement) {
     refocusInput.focus({ preventScroll: true });
     if (selStart !== null && selEnd !== null) {
       try { refocusInput.setSelectionRange(selStart, selEnd); } catch {}
