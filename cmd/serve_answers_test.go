@@ -107,6 +107,9 @@ func TestAnswersRight(t *testing.T) {
 		t.Fatalf("answers on: %q %v", out, err)
 	}
 	sees(cookie, true)
+	if _, body := call(t, srv, http.MethodGet, "/v1/manager/dialogs", "", func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+cookie.Value) }); !strings.Contains(body, `"no_right": true`) {
+		t.Errorf("dialogs with a bearer: %s", body)
+	}
 	if code := reply(with(cookie)); code != http.StatusOK {
 		t.Errorf("reply with the right: %d", code)
 	}

@@ -18,7 +18,7 @@ func newServeAnswersCmd() *cobra.Command {
 		Long: `List the paired devices and whether each may answer Claude's permission prompts on /manager, with any option a prompt
 has. No pairing gives that right, not even --scope all: dev serve answers on <device> does, off takes it away, at once
 and without pairing again. It holds for that one pairing. Both are refused in an agent's session and outside a terminal:
-only the user does it. Every answer is logged in $XDG_STATE_HOME/dev/serve/answers.log.`,
+only the user does it. Every answer from a device with the right is logged in $XDG_STATE_HOME/dev/serve/answers.log.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return listAnswers(cmd.OutOrStdout()) },
 	}

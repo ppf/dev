@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,13 +112,17 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 
 	dialogOpen := true
 	fake := tmux.NewFake(func(args []string) (string, error) {
-		if len(args) >= 2 && args[0] == "list-panes" {
+		if i := slices.Index(args, ";"); args[0] == "list-panes" || args[0] == "display-message" {
 			qVal := ""
 			if dialogOpen {
 				qVal = string(qJSON)
 			}
-			fmtStr := args[len(args)-1]
+			fmtStr, screen := args[len(args)-1], ""
+			if i > 0 { // capture-pane after it
+				fmtStr, screen = args[i-1], capture
+			}
 			vals := map[string]string{
+				"#{pane_in_mode}":         "0",
 				"#{session_name}":         "boss-dev",
 				"#{pane_id}":              "%9",
 				"#{@project}":             "dev",
@@ -134,10 +139,7 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 				}
 				out = append(out, vals[f])
 			}
-			return tmux.FormatRow(out...), nil
-		}
-		if len(args) >= 1 && args[0] == "capture-pane" {
-			return capture, nil
+			return tmux.FormatRow(out...) + screen, nil
 		}
 		return "", nil
 	})

@@ -121,7 +121,7 @@ func TestParseDialogView(t *testing.T) {
 	if !ok {
 		t.Fatal("ParseDialogView(fileAccess) = false")
 	}
-	if fv.Title != "Allow access to this file?" || len(fv.Options) != 2 || fv.Options[0].Label != "Yes, allow access" || fv.Options[1].Label != "No, deny access" || !strings.Contains(fv.What, ".git") {
+	if fv.Title != "Allow access to this file?" || len(fv.Options) != 2 || fv.Options[0].Label != "Yes, allow access" || fv.Options[1].Label != "No, deny access" || fv.Above != "Read:\n/Users/storm/PhpstormProjects/ppf/dev/.claude/worktrees/serve-test-mode/.git" {
 		t.Fatalf("ParseDialogView(fileAccess) = %+v", fv)
 	}
 }

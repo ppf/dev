@@ -14,10 +14,11 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// Permission is Claude's permission prompt: what it shows above (Head), in (Body) and under (Note) its frame, its options.
+// Permission is Claude's permission prompt: what it asks (Title), what it shows above (Head), in (Body) and under (Note)
+// its frame, its options.
 type Permission struct {
-	Head, Body, Note string
-	Options          []PermissionOption
+	Title, Head, Body, Note string
+	Options                 []PermissionOption
 }
 
 type PermissionOption struct {
@@ -42,7 +43,7 @@ func ParsePermission(capture string) (Permission, bool) {
 	if !ok {
 		return Permission{}, false
 	}
-	var p Permission
+	p := Permission{Title: d.title}
 	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) }
 	if first := slices.IndexFunc(asks, frame); first < 0 {
 		p.Body = block(asks)
@@ -121,38 +122,83 @@ func block(lines []string) string {
 	return strings.Join(out, "\n")
 }
 
-// Asks is whether p is the prompt for q's whole command, file and URL: two calls at once may differ in a part
-// Question.Shows doesn't compare. One with characters a reader can't see (bidi marks) is none to answer from afar.
+// Asks is whether p is the prompt for q's whole command, file and URL, all that q has of them and at least one: with two
+// calls at once the hook's record may be the other one's. A prompt with characters a reader can't see is none to answer
+// from afar.
 func (p Permission) Asks(q agent.QuestionDetail) bool {
-	if strings.ContainsFunc(q.Command+q.File+q.URL+p.Head+p.Body+p.Note, func(r rune) bool {
-		return r != '\n' && r != '\t' && r != '\u00a0' && !unicode.IsPrint(r)
-	}) {
+	if q.Command == "" && q.File == "" && q.URL == "" {
 		return false
 	}
-	body := squeeze(p.Body)
-	if !strings.Contains(body, squeeze(q.Command)) || !strings.Contains(body, squeeze(q.URL)) {
+	texts := []string{q.Command, q.File, q.URL, p.Title, p.Head, p.Body, p.Note}
+	for _, o := range p.Options {
+		texts = append(texts, o.Label, o.Desc)
+	}
+	if strings.ContainsFunc(strings.Join(texts, "\n"), unseen) {
 		return false
 	}
-	if q.File == "" {
+	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File))
+}
+
+// unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
+func unseen(r rune) bool {
+	switch r {
+	case '\n', '\t', '\u00a0', '\ufe0f': // the last one is in many emoji
+		return false
+	case '\u2800': // a braille cell without dots
 		return true
 	}
-	// Under the prompt's kind, the file as Claude shows it: relative to the project, or whole
-	_, file, _ := strings.Cut(p.Head, "\n")
-	file = squeeze(file)
-	return file != "" && strings.HasSuffix("/"+squeeze(q.File), "/"+strings.TrimPrefix(file, "/"))
+	return !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// wraps is whether body is text as a screen wraps it: the same words, a gap wherever text has one. Only a line's end may
+// also stand for none, in a word cut at the edge.
+func wraps(body, text string) bool {
+	words := func(s string) string { return strings.Join(strings.Fields(s), " ") }
+	rest := words(text)
+	for line := range strings.Lines(body) {
+		var ok bool
+		if rest, ok = strings.CutPrefix(rest, words(line)); !ok {
+			return false
+		}
+		rest = strings.TrimPrefix(rest, " ")
+	}
+	return rest == ""
+}
+
+// fetches is whether p's frame starts with url and has only barred lines (the fetch's prompt) after it.
+func (p Permission) fetches(url string) bool {
+	lines := strings.Split(p.Body, "\n")
+	return lines[0] == "url: "+url && !slices.ContainsFunc(lines[1:], func(l string) bool { return !strings.HasPrefix(l, "│") })
+}
+
+// names is whether the path under p's kind is file: whole, or relative to the project.
+func (p Permission) names(file string) bool {
+	_, shown, _ := strings.Cut(p.Head, "\n")
+	shown = strings.ReplaceAll(shown, "\n", "")
+	if strings.HasPrefix(shown, "/") {
+		return shown == file
+	}
+	return shown != "" && strings.HasSuffix(file, "/"+shown)
 }
 
 // ErrStillOpen: an answer's key was sent, but its dialog stayed on screen.
 var ErrStillOpen = errors.New("keys sent, but the dialog didn't change: check the worker")
 
-// PressOption answers capture's single-choice dialog with option num and waits for it to go; sent holds also with an error.
-func PressOption(c *tmux.Client, clk control.Clock, pane, capture string, num int) (sent bool, err error) {
+// OptionKey is the key that picks option num of capture's single-choice dialog.
+func OptionKey(capture string, num int) (string, error) {
 	d, ok := parseDialog(capture)
 	if !ok || d.multi || num < 1 || num > len(d.opts) {
-		return false, errors.New("no such option on screen")
+		return "", errors.New("no such option on screen")
 	}
-	if _, err := digit(d.opts[num-1]); err != nil {
-		return false, err
+	keys, err := digit(d.opts[num-1])
+	if err != nil {
+		return "", err
 	}
-	return true, run(c, clk, pane, d, choose(num-1))
+	return keys[0].key, nil
+}
+
+// AwaitAnswer waits for capture's dialog to leave pane once its OptionKey was sent; ErrStillOpen when it stays.
+func AwaitAnswer(c *tmux.Client, clk control.Clock, pane, capture string) error {
+	d, _ := parseDialog(capture)
+	return await(c, clk, pane, d, changed)
 }

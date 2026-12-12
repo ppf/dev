@@ -423,6 +423,15 @@ func TestServeTestConfigNoAgentOrLimitsExec(t *testing.T) {
 		t.Fatalf("POST /v1/manager/clear: %d %s", w.Code, w.Body)
 	}
 
+	// Nobody answers a permission prompt on a test server.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:9431/v1/manager/dialogs/reply", strings.NewReader(replyBody))
+	req.Header.Set("X-Dev-Page", "1")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden || cfg.ManagerDialogReply != nil || cfg.MayAnswerDialogs != nil {
+		t.Fatalf("POST /v1/manager/dialogs/reply: %d %s", w.Code, w.Body)
+	}
+
 	// ManagerLimits returns 200 from cache only even with empty PATH (no codex/agy/claude spawned).
 	w = httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:9431/v1/manager/limits", nil))

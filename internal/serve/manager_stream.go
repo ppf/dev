@@ -475,7 +475,7 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
 	}
 	for _, d := range dialogs {
-		_, _ = fmt.Fprintf(h, "d:%s:%s:%s:%s:%v|", d.Session, d.Nonce, d.Key, d.CommandSHA256, d.Answered)
+		_, _ = fmt.Fprintf(h, "d:%s:%s:%s:%s:%v:%v|", d.Session, d.Nonce, d.Key, d.CommandSHA256, d.Answered, d.ReadOnly)
 	}
 	for _, s := range sessions {
 		if info, err := os.Stat(s.TranscriptPath); err == nil {

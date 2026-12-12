@@ -249,7 +249,7 @@ type DialogOption struct {
 type DialogView struct {
 	Key     string         `json:"key"`
 	Title   string         `json:"title"`
-	What    string         `json:"what,omitempty"`
+	Above   string         `json:"above,omitempty"` // the lines from its top rule to its title, rules and tabs left out
 	Options []DialogOption `json:"options,omitempty"`
 	Multi   bool           `json:"multi,omitempty"`
 	Tabs    []string       `json:"tabs,omitempty"`
@@ -264,7 +264,7 @@ func ParseDialogView(capture string) (DialogView, bool) {
 	out := DialogView{
 		Key:   d.sig(),
 		Title: d.title,
-		What:  d.what,
+		Above: above(capture, d),
 		Multi: d.multi,
 		Tabs:  append([]string(nil), d.tabs...),
 	}
@@ -279,12 +279,23 @@ func ParseDialogView(capture string) (DialogView, bool) {
 	}
 	// sig has the last maxWhat lines of what it asks and no option's wrapped rest
 	if asks, ok := asked(capture, d); ok {
-		out.Key += "\x00" + squeeze(strings.Join(asks, ""))
+		out.Key += "\x00" + strings.Join(asks, "\n")
 	}
 	for _, o := range d.opts {
 		out.Key += "\x00" + o.desc
 	}
 	return out, true
+}
+
+// above is what capture shows between d's top and its title.
+func above(capture string, d dialog) string {
+	var out []string
+	for _, l := range screenLines(capture)[d.top:d.titleAt] {
+		if l = strings.TrimRight(ansi.Strip(l), " "); !isRule(l) && !tabRow(l) {
+			out = append(out, l)
+		}
+	}
+	return block(out)
 }
 
 // parseTabs is a tab row's names, the box marks dropped.

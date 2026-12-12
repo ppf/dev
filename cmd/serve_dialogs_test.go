@@ -4,13 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
@@ -18,13 +23,21 @@ import (
 
 // promptPane is a fake tmux server with one worker, w, asking permission, and the keys sent to it.
 type promptPane struct {
+	mu       sync.Mutex
 	d        *dialogs
 	log      string
 	screen   string
+	other    string // the screen of another pane in w, %8, with the same question; "" for none
 	question string // @agent_question
-	late     string // what it is right before the key; "" for question
 	command  string // the pane's process
-	stays    bool   // the prompt doesn't take the key
+	stateCmd string // @agent_cmd
+	statePID string // @agent_pid
+	answered string // @dev_answered
+	inMode   bool
+	synced   bool
+	stays    bool             // the prompt doesn't take the key
+	fails    map[string]error // by tmux command
+	onKey    func()           // as the key arrives
 	keys     []string
 }
 
@@ -35,34 +48,71 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &promptPane{screen: strings.ReplaceAll(string(raw), `\x1b`, "\x1b"), command: "2.1.346", log: filepath.Join(t.TempDir(), "answers.log")}
+	p := &promptPane{screen: strings.ReplaceAll(string(raw), `\x1b`, "\x1b"), command: "2.1.346", stateCmd: "2.1.346", statePID: strconv.Itoa(os.Getpid()), log: filepath.Join(t.TempDir(), "answers.log")}
 	p.ask(t, q)
-	c := tmux.NewFake(func(args []string) (string, error) {
+	row := func(pane, format string) string {
+		flag := map[bool]string{true: "1", false: "0"}
+		vals := map[string]string{"#{session_name}": "w", "#{session_id}": "$1", "#{pane_id}": pane, "#{@project}": "dev", "#{@agent_question}": p.question,
+			"#{socket_path}": "/tmp/s", "#{pane_current_command}": p.command, "#{@dev_started_by}": "boss-dev", "#{@agent_cmd}": p.stateCmd, "#{@agent_pid}": p.statePID,
+			"#{@dev_answered}": p.answered, "#{pane_in_mode}": flag[p.inMode], "#{pane_synchronized}": flag[p.synced]}
+		var row []string
+		for _, f := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
+			row = append(row, vals[f])
+		}
+		return tmux.FormatRow(row...)
+	}
+	run := func(args []string) (string, error) {
+		if err := p.fails[args[0]]; err != nil {
+			return "", err
+		}
 		switch args[0] {
 		case "list-panes":
-			vals := map[string]string{"#{session_name}": "w", "#{session_id}": "$1", "#{pane_id}": "%9", "#{@project}": "dev", "#{@agent_question}": p.question,
-				"#{socket_path}": "/tmp/s", "#{pane_current_command}": p.command, "#{@dev_started_by}": "boss-dev"}
-			var row []string
-			for _, f := range strings.Split(strings.TrimSuffix(args[len(args)-1], tmux.Sep), tmux.Sep) {
-				row = append(row, vals[f])
+			format := args[len(args)-1]
+			if p.other != "" {
+				return row("%8", format) + row("%9", format), nil
 			}
-			return tmux.FormatRow(row...), nil
-		case "capture-pane":
-			return p.screen, nil
+			return row("%9", format), nil
 		case "display-message":
-			if p.late != "" {
-				return p.late + "\n", nil
+			return row(args[3], args[4]), nil
+		case "capture-pane":
+			if slices.Contains(args, "%8") {
+				return p.other, nil
 			}
-			return p.question + "\n", nil
+			return p.screen, nil
+		case "set-option":
+			if p.answered = args[len(args)-1]; args[1] == "-pu" {
+				p.answered = ""
+			}
+			return "", nil
 		case "send-keys":
 			p.keys = append(p.keys, strings.Join(args[1:], " "))
 			if !p.stays {
 				p.screen = "\n"
 			}
+			if p.onKey != nil {
+				p.onKey()
+			}
 			return "", nil
 		}
 		t.Errorf("tmux %q", args)
 		return "", nil
+	}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		var out strings.Builder
+		for len(args) > 0 {
+			end := slices.Index(args, ";")
+			if end < 0 {
+				end = len(args)
+			}
+			o, err := run(args[:end])
+			if out.WriteString(o); err != nil {
+				return out.String(), err
+			}
+			args = args[min(end+1, len(args)):]
+		}
+		return out.String(), nil
 	})
 	p.d = newDialogs(c, p.log)
 	now := time.Unix(1796800000, 0)
@@ -141,13 +191,39 @@ func TestDialogCard(t *testing.T) {
 	if d.Options[0].Permanent || d.Options[3].Permanent {
 		t.Errorf("yes and no: %+v", d.Options)
 	}
+	// Only the screen's words: the record stays here
+	if d.Body != readDir().Command || d.Head != "Bash command\nRun shell command" || d.Command != "" || d.CommandSHA256 != "sha1" {
+		t.Errorf("text: %+v", d)
+	}
+}
+
+// Home isn't shortened in a prompt with buttons: in a shell "~/x" in quotes is another path.
+func TestDialogCardUnscrubbed(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	t.Setenv("HOME", "/private/tmp/claude-503")
+	if d := p.shown(t); d.ReadOnly || d.Body != readDir().Command || !strings.Contains(d.Options[1].Label, "/private/tmp/claude-503/s/") {
+		t.Errorf("card %+v", d)
+	}
+	p.command = "zsh"
+	if d := p.shown(t); !d.ReadOnly || !strings.HasPrefix(d.Command, "cat ~/s/") || !strings.Contains(d.Options[1].Label, " ~/s/") {
+		t.Errorf("read only: %+v", d)
+	}
+}
+
+// A dialog without buttons shows what its screen says above the question.
+func TestDialogContext(t *testing.T) {
+	q := agent.QuestionDetail{Tool: agent.AskUserQuestion, Nonce: "n1", Event: "PreToolUse"}
+	d := newPromptPane(t, "claude-ask-review", q).shown(t)
+	if want := "Review your answers\n\n ● Which color should the theme use?\n   → Green\n ● Which extras do you want?\n   → Tests, Lint"; !d.ReadOnly || d.Body != want {
+		t.Errorf("body %q", d.Body)
+	}
 }
 
 // Claude draws a bar down the left of a command that takes more than one line.
 func TestDialogCardLines(t *testing.T) {
 	q := readDir()
 	q.Command = "set -eu\nfor f in a b; do\n  mkdir -p \"four/$f\"\n  printf '%s\\n' \"x\" > \"four/$f/out.txt\"\ndone\n\nls four | wc -l\n"
-	if d := newPromptPane(t, "claude-permission-lines", q).shown(t); d.ReadOnly || d.Cut || d.Command != q.Command || d.Note == "" {
+	if d := newPromptPane(t, "claude-permission-lines", q).shown(t); d.ReadOnly || d.Cut || d.Body != strings.TrimSpace(q.Command) || d.Note == "" {
 		t.Fatalf("card %+v", d)
 	}
 }
@@ -164,15 +240,31 @@ func TestDialogNotAnswerable(t *testing.T) {
 			q := readDir()
 			q.Command += strings.Repeat(" && echo x", 30)
 			return q
-		}(), nil, true},
+		}(), nil, false},
 		{"a file too long for the pane", "claude-permission-write-long", agent.QuestionDetail{Tool: "Write", Nonce: "n1", Event: "PermissionRequest", File: "/p/long.txt"}, nil, true},
 		{"no full command", "claude-permission-read-dir", readDir(), func(t *testing.T, p *promptPane) {
 			dir, _ := agent.QuestionDetailDir()
 			if err := agent.RemoveQuestionDetail(dir, "/tmp/s", "%9"); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
-		{"another prompt's question", "claude-permission-write", readDir(), nil, true},
+		}, false},
+		{"another prompt's question", "claude-permission-write", readDir(), nil, false},
+		{"the other of two calls, which the screen's begins with", "claude-permission-rm", func() agent.QuestionDetail {
+			q := readDir()
+			q.Command = "rm -rf build/out"
+			return q
+		}(), nil, false},
+		{"nothing recorded to tell it by", "claude-permission-read-dir", agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Event: "PermissionRequest"}, nil, false},
+		{"Claude gone, a shell in its place", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command = "zsh" }, false},
+		{"Claude gone, the script that ran it still there", "claude-permission-read-dir", readDir(), func(t *testing.T, p *promptPane) {
+			cmd := exec.Command("true")
+			if err := cmd.Run(); err != nil {
+				t.Fatal(err)
+			}
+			p.command, p.stateCmd, p.statePID = "bash", "bash", strconv.Itoa(cmd.Process.Pid)
+		}, false},
+		{"Claude's pid not known", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.statePID = "" }, false},
+		{"no hook of Claude's yet", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.stateCmd = "" }, false},
 		{"agy", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command = "agy" }, false},
 		{"codex", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) { p.command = "codex" }, false},
 		{"a question of Claude's", "claude-ask-single", agent.QuestionDetail{Tool: agent.AskUserQuestion, Nonce: "n1", Event: "PreToolUse"}, nil, false},
@@ -227,10 +319,32 @@ func TestDialogReply(t *testing.T) {
 			p.screen = strings.Replace(p.screen, "Run shell command", "Run another command", 1)
 			p.screen = strings.Replace(p.screen, "shell", "other", 1)
 		}, result: serve.ReplyChanged},
-		{name: "answered while dev read the screen", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.late = "\n" }, result: serve.ReplyGone, answer: "Yes"},
-		{name: "the next prompt came while dev read the screen", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
-			p.late = `{"tool":"Bash","nonce":"n2"}`
-		}, result: serve.ReplyChanged, answer: "Yes"},
+		{name: "another indent", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.screen = strings.Replace(p.screen, "Run shell command", "Run shell  command", 1)
+		}, result: serve.ReplyChanged},
+		{name: "Claude gone meanwhile", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.command = "zsh" }, refused: "answer it in the terminal"},
+		{name: "scrolled back", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.inMode = true }, refused: "scrolled back", answer: "Yes"},
+		{name: "keys shared with other panes", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) { p.synced = true }, refused: "synchronize-panes", answer: "Yes"},
+		{name: "the key not sent", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.fails = map[string]error{"send-keys": errors.New("boom")}
+		}, refused: "nothing was sent: ", answer: "Yes"},
+		{name: "the panes not read", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.fails = map[string]error{"list-panes": errors.New("boom")}
+		}, refused: "nothing was sent: "},
+		{name: "the screen not read", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.fails = map[string]error{"capture-pane": errors.New("boom")}
+		}, refused: "nothing was sent: "},
+		{name: "the next one looks the same", option: 1, edit: func(t *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.stays = true
+			p.onKey = func() {
+				q := readDir()
+				q.Nonce = "n2"
+				p.ask(t, q)
+			}
+		}, result: serve.ReplySent, keys: 1, answer: "Yes"},
+		{name: "in the session's second pane", option: 1, edit: func(_ *testing.T, p *promptPane, _ *serve.DialogReply) {
+			p.other = strings.Replace(p.screen, "outside/a.txt", "outside/b.txt", 1)
+		}, result: serve.ReplySent, keys: 1, answer: "Yes"},
 		{name: "another session", option: 1, edit: func(_ *testing.T, _ *promptPane, r *serve.DialogReply) { r.Session = "x" }, result: serve.ReplyGone},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -244,8 +358,14 @@ func TestDialogReply(t *testing.T) {
 			if res.Result != tt.result || (err != nil) != (tt.refused != "") || err != nil && !strings.Contains(err.Error(), tt.refused) {
 				t.Errorf("result %q, %v", res.Result, err)
 			}
-			if len(p.keys) != tt.keys {
-				t.Errorf("keys %q, want %d", p.keys, tt.keys)
+			if len(p.keys) > 0 && !strings.HasPrefix(p.keys[0], "-t %9 -l ") {
+				t.Errorf("key to another pane: %q", p.keys)
+			}
+			if len(p.keys) != tt.keys || (p.answered != "") != (tt.keys > 0) {
+				t.Errorf("keys %q, want %d; answered %q", p.keys, tt.keys, p.answered)
+			}
+			if _, refused := errors.AsType[serve.Refused](err); err != nil && !refused {
+				t.Errorf("%v isn't a refusal: the page would say it may have been sent", err)
 			}
 			log := p.logged(t)
 			want := tt.result
@@ -274,6 +394,47 @@ func TestDialogReplyOnce(t *testing.T) {
 	if d := p.shown(t); !d.ReadOnly || !d.Answered {
 		t.Errorf("card after the answer: %+v", d)
 	}
+	p.d = newDialogs(p.d.c, p.log) // another dev serve, or this one after a restart
+	if _, err := p.d.reply(req, testPhone); err == nil || len(p.keys) != 1 {
+		t.Errorf("second: %v, keys %q", err, p.keys)
+	}
+}
+
+// Two dev serves at once, both with the prompt on their page.
+func TestDialogReplyTwoServers(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	p.stays = true
+	req := replyTo(p.shown(t), 1)
+	var wg sync.WaitGroup
+	for range 8 {
+		d := newDialogs(p.d.c, p.log)
+		d.clk.Sleep = func(time.Duration) { time.Sleep(time.Millisecond) }
+		d.clk.Now = func() func() time.Time {
+			now := time.Unix(1796800000, 0)
+			return func() time.Time { now = now.Add(time.Second); return now }
+		}()
+		wg.Go(func() { _, _ = d.reply(req, testPhone) })
+	}
+	wg.Wait()
+	if len(p.keys) != 1 || len(p.logged(t)) != 8 {
+		t.Errorf("keys %q, %d lines", p.keys, len(p.logged(t)))
+	}
+}
+
+// The key went out, but the pane can't be read after it: no "nothing was sent", and no second key.
+func TestDialogReplyUnread(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	req := replyTo(p.shown(t), 1)
+	p.stays = true
+	p.onKey = func() { p.fails = map[string]error{"capture-pane": errors.New("boom")} }
+	_, err := p.d.reply(req, testPhone)
+	if _, refused := errors.AsType[serve.Refused](err); err == nil || refused {
+		t.Errorf("reply: %v", err)
+	}
+	if log := p.logged(t); log[0]["result"] != serve.ReplySent || log[0]["error"] == nil {
+		t.Errorf("log %v", log)
+	}
+	p.fails = nil
 	if _, err := p.d.reply(req, testPhone); err == nil || len(p.keys) != 1 {
 		t.Errorf("second: %v, keys %q", err, p.keys)
 	}
@@ -282,7 +443,17 @@ func TestDialogReplyOnce(t *testing.T) {
 func TestDialogReplyWithoutLog(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
 	p.d.log = filepath.Join(t.TempDir(), "none", "answers.log")
-	if _, err := p.d.reply(replyTo(p.shown(t), 1), testPhone); err == nil || len(p.keys) > 0 {
+	_, err := p.d.reply(replyTo(p.shown(t), 1), testPhone)
+	if _, refused := errors.AsType[serve.Refused](err); !refused || len(p.keys) > 0 {
 		t.Errorf("reply: %v, keys %q", err, p.keys)
+	}
+}
+
+// With two options that last dev can't tell which of them the hook's destination is for.
+func TestSetKeepsTwoLasting(t *testing.T) {
+	opts := make([]serve.LiveDialogOption, 2)
+	setKeeps(opts, []herd.PermissionOption{{Permanent: true}, {Permanent: true}}, agent.AlwaysProject)
+	if opts[0].Keeps+opts[1].Keeps != "" || !opts[0].Permanent || !opts[1].Permanent {
+		t.Errorf("options %+v", opts)
 	}
 }
