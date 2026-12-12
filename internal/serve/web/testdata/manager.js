@@ -1202,6 +1202,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a reader who scrolled back to the end is followed again', atEnd());
   delete heights.r19;
   reset();
+  scrollAt(0);
+  laneH = 2100; // no event of it yet
+  arrive('fits', 300);
+  check('a feed that came to fit without a scroll is followed', atEnd() && lane.scrollTop > 0);
+  reset();
   ctx.selection = { isCollapsed: true, anchorNode: nodeOf('r18') };
   arrive('c1');
   check('a plain click on text doesn’t hold the page', atEnd());
