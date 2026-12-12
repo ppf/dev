@@ -19,9 +19,9 @@ var textArgs = map[string][]string{
 }
 
 // ToolNamesRoot reports a tool call, its args as JSON, that names the memory folder at root in anything but text: a
-// path, or a word of a command, that leads into it from cwd, through a link too, or a command holding its name. It stops
-// a mistake, not a command built to get around it (a cd before a relative path, a pattern like mem*), nor one on a
-// folder above root.
+// path, or a word with a / in a command, that leads into it from cwd, through a link too, or a command holding its name.
+// It stops a mistake, not a command built to get around it (a cd before a relative path, a pattern like mem*), nor one on
+// a folder above root or on its bare name from there.
 func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 	var v any
 	if json.Unmarshal(args, &v) != nil {
@@ -52,19 +52,9 @@ func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 	named = func(v any) bool {
 		switch v := v.(type) {
 		case string:
-			if in(v) || in(expand(v, home)) {
-				return true
-			}
-			all := words(v, home)
-			for i, w := range all {
-				// dev memory set: the subcommand, no path
-				if w == "memory" && i > 0 && filepath.Base(all[i-1]) == "dev" {
-					continue
-				}
-				if in(w) {
-					return true
-				}
-			}
+			// A bare word of a command (dev memory set) is no path
+			return in(v) || in(expand(v, home)) ||
+				slices.ContainsFunc(words(v, home), func(w string) bool { return strings.Contains(w, "/") && in(w) })
 		case []any:
 			return slices.ContainsFunc(v, named)
 		case map[string]any:
