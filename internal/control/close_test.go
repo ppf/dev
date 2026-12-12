@@ -392,6 +392,7 @@ func TestBoxEmpty(t *testing.T) {
 		{"claude menu", "Claude", "Select model\n  1. Opus\n  2. Haiku\n", unread},
 		{"codex empty", "Codex", shot("codex-idle"), ""},
 		{"codex draft", "Codex", shot("codex-draft"), unread},
+		{"codex limit", "Codex", strings.Replace(shot("codex-limit"), "› Ask Codex to do anything", "› \x1b[2mAsk Codex to do anything\x1b[0m", 1), ""},
 		{"codex no box", "Codex", "Select model\n", unread},
 		{"agy empty", "Agy", shot("agy-idle"), ""},
 		{"agy draft", "Agy", shot("agy-draft"), draft},
@@ -401,6 +402,11 @@ func TestBoxEmpty(t *testing.T) {
 		err := boxEmpty(c, Agent{Session: "boss-a", Pane: "%1", Label: tt.label})
 		if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
 			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
+		}
+		// A worker's close refuses only text it reads
+		refused := strings.HasSuffix(tt.name, " draft")
+		if err := noDraft(c, Agent{Session: "w", Pane: "%1", Label: tt.label}); (err != nil) != refused {
+			t.Errorf("%s: noDraft = %v, want an error %v", tt.name, err, refused)
 		}
 	}
 }

@@ -743,6 +743,9 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		// Any started worker's, its boss gone or not
 		limited, logErr := logRateLimit(w.Session, ownRow, e.Error)
 		resumeErr = errors.Join(resumeErr, logErr)
+		if limited {
+			resumeErr = errors.Join(resumeErr, markLimited(c, pane))
+		}
 		switch {
 		case !limited || !ok:
 		case agent.AgyCommand(ownRow.Command):
@@ -882,7 +885,11 @@ func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, e boss
 	}
 	r := rows[i]
 	if e.Name == "StopFailure" {
-		_, err = logRateLimit(r.Session, r, e.Error)
+		limited, logErr := logRateLimit(r.Session, r, e.Error)
+		err = logErr
+		if limited {
+			err = errors.Join(err, markLimited(c, pane))
+		}
 	}
 	if !boss || teammates(rows)[pane] {
 		return err
