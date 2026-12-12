@@ -63,6 +63,9 @@ func TestTimedOut(t *testing.T) {
 }
 
 func TestAgentSkill(t *testing.T) {
+	if out, _, err := execute(t, "", "agent", "skill", "--help"); err != nil || !strings.Contains(out, "|draft-reply|") {
+		t.Errorf("agent skill --help = %q, %v, want draft-reply in usage", out, err)
+	}
 	for _, tt := range []struct {
 		args []string
 		name string
