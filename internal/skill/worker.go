@@ -19,7 +19,7 @@ const (
 		"your turn there and re-probe on wake" + networkNever
 
 	// dev agent wait-until wakes only a Claude
-	networkRuleOther = networkRetry + "wait 10 minutes in the same turn (a bounded foreground loop of short sleeps), then " +
+	networkRuleOther = networkRetry + "wait 10 minutes in the same turn (short sleeps, each its own command within your shell's time limit), then " +
 		"re-probe: dev wakes only Claude workers, so nothing may wake you once your turn ends" + networkNever
 
 	advisorRule = "Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before " +

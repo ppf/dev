@@ -205,9 +205,11 @@ func resume(c *tmux.Client, clk control.Clock, r paneRow) (ok bool, err error) {
 	return true, nil
 }
 
+const wakeEnd = " is over: continue where you left off."
+
 // WakePrompt is what dev sends a worker once its planned wait ended.
 func WakePrompt(w wait.Wait, now time.Time) string {
-	return "Your planned wait " + w.Phrase(now) + " is over: continue where you left off."
+	return "Your planned wait " + w.Phrase(now) + wakeEnd
 }
 
 // errDraft is why a due wake waits: a draft in the worker's input box.

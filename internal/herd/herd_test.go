@@ -866,7 +866,7 @@ func TestPromptAskRules(t *testing.T) {
 			`A saved draft is "requested", never "replaced" or "sent": re-read the thread in the same turn, save none while a pick on that item is open`,
 			"one item per list, its text bumped per release",
 			"a Codex review (unless the project's rules or the user's pick require it before any merge)",
-			`If Codex refuses a review at its 5-hour limit, use dev agent wait-until for the reset, then retry. At its weekly limit, run the review named by dev agent pick <project> --review-of <author>. Only when all reviewers are out and every other condition holds, merge and say "Codex review owed (usage limit)" in a PR comment and your final note.`,
+			`If Codex refuses a review at its 5-hour limit, wait for the reset it names with dev agent wait-until (at most 4h at a time; if it refuses your agent, end your turn and tell your boss the reset time), then retry. At its weekly limit, end your turn naming the reviewer dev agent pick <project> --review-of <your agent:model> shows: your boss starts that review. Only when all reviewers are out and every other condition holds, merge and say "Codex review owed (usage limit)" in a PR comment and your final note.`,
 			`an item "Codex review owed: PR #<n>" on your list until it ran; a release and its ask name those still open`,
 			"optional Approaches section: 3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk",
 			"its worker checks the premise against records or repo docs and cites the source line before drafting", "its writer subagent's prompt carries the project's writing rules word for word",

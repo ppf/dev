@@ -522,13 +522,15 @@ func TestArrivedUserPrompt(t *testing.T) {
 	if p, err := b.UserPrompt(); err != nil || p == nil || !reflect.DeepEqual(*p, Prompt{Text: "merge 148", At: at.Unix(), N: 1}) {
 		t.Errorf("UserPrompt = %+v, %v; want merge 148 at %d", p, err, at.Unix())
 	}
-	// The user quoting a batch is still their prompt
-	quote := "for " + Header + " #1 Merge?: merge"
-	if err := b.Arrived(quote, at.Add(time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	if p, err := b.UserPrompt(); err != nil || p == nil || p.Text != quote || p.N != 2 {
-		t.Errorf("UserPrompt = %+v, %v; want %q", p, err, quote)
+	// The user quoting a text of dev's, or starting like one, is still their prompt
+	for i, typed := range []string{"for " + Header + " #1 Merge?: merge", "[dev serve] is broken, hold off",
+		"Your planned wait is wrong, don't send that yet", "why did [dev agent clear] come up?"} {
+		if err := b.Arrived(typed, at.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if p, err := b.UserPrompt(); err != nil || p == nil || p.Text != typed || p.N != i+2 {
+			t.Errorf("UserPrompt = %+v, %v; want %q", p, err, typed)
+		}
 	}
 }
 
