@@ -147,7 +147,7 @@ func titlesOf(workers []control.Agent, list bossItems) []string {
 // workingTitles are the titles of the items the working workers are on, a boss among them working by its own workers too.
 func workingTitles(workers []control.Agent, list bossItems) []string {
 	return titlesOf(slices.DeleteFunc(slices.Clone(workers), func(w control.Agent) bool {
-		return rankOf(w) != sidebar.RankWorking && w.WorkersWorking == 0
+		return rankOf(w) != sidebar.RankWorking && w.AllWorking == 0
 	}), list)
 }
 
