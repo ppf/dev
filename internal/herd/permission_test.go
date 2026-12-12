@@ -114,6 +114,8 @@ func TestPermissionAsks(t *testing.T) {
 		{"an emoji's selector after a letter", screen("git\ufe0f status"), command("git\ufe0f status"), false},
 		{"a space that is none", screen("rm a b"), command("rm a\u00a0b"), false},
 		{"a letter with a selector at the end", screen("git\ufe0f"), command("git\ufe0f"), false},
+		{"a keycap on a letter", screen("echo a\ufe0f\u20e3 x"), command("echo a\ufe0f\u20e3 x"), false},
+		{"a digit with a selector", screen("echo 1\ufe0f x"), command("echo 1\ufe0f x"), false},
 		{"a keycap emoji", screen("echo 1\ufe0f\u20e3 x"), command("echo 1\ufe0f\u20e3 x"), true},
 		{"an emoji", screen("echo \u2714\ufe0f"), command("echo \u2714\ufe0f"), true},
 		{"a filler in an option", Permission{Body: "ls", Options: []PermissionOption{{DialogOption: DialogOption{Label: "Yes\u3164"}}}}, command("ls"), false},

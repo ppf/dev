@@ -158,7 +158,7 @@ func (p Permission) Asks(q agent.QuestionDetail) bool {
 }
 
 // plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen; a keycap (1, selector, U+20E3) can.
-var plainVariant = regexp.MustCompile(`[\x00-\x7f]\x{fe0f}(?:[^\x{20e3}]|$)`)
+var plainVariant = regexp.MustCompile(`[\x00-"$-)+-/:-\x7f]\x{fe0f}|[0-9#*]\x{fe0f}(?:[^\x{20e3}]|$)`)
 
 // unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
 func unseen(r rune) bool {

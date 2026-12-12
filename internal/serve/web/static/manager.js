@@ -2767,6 +2767,7 @@ async function fetchBoardAndDialogs() {
   ]);
   if (bRes.status === 401 || dRes.status === 401 || bRes.status === 403) {
     ui.paired = false;
+    ui.dialogsRead = ui.dialogsSeq;
     if (bRes.status === 403 && bRes.data?.error) {
       byId('pair-err').textContent = bRes.data.error;
       byId('pair-err').hidden = false;
