@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -50,13 +51,29 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 			if err != nil {
 				return err
 			}
-			server, err := opencode.StartServer(path)
+			// Its server is in no terminal's reach: closing the pane or Ctrl-C must end it from here until its bridge runs
+			ctx, reset := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+			defer reset()
+			server, err := opencode.StartServer(ctx, path)
 			if err != nil {
 				return err
 			}
 			defer func() { err = errors.Join(err, server.Stop()) }()
-			id, err := openCodeSession(tmux.New(), opencode.NewFor(server), pane, dir, model)
+			api := opencode.NewFor(server)
+			if err := api.SignedIn(dir); err != nil {
+				return err
+			}
+			id, err := openCodeSession(tmux.New(), api, pane, dir, model)
 			if err != nil {
+				return err
+			}
+			// Left by a bridge that was killed
+			if old, err := opencode.ReadService(id); err == nil {
+				if err := old.Stop(); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), err)
+				}
+			}
+			if err := ctx.Err(); err != nil {
 				return err
 			}
 			if err := server.Save(id); err != nil {
@@ -168,12 +185,18 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			defer func() { logf(errors.Join(server.Stop(), server.Forget(id))) }()
+			defer func() {
+				err := server.Stop()
+				if err == nil {
+					err = server.Forget(id)
+				}
+				logf(err)
+			}()
 			c, api := tmux.New(), opencode.NewFor(server)
 			fx := &openCodeEffects{c: c, pane: pane, session: id}
 			b := opencode.NewBridge(id, fx)
 			events := make(chan opencode.Event, 64)
-			connected := make(chan bool, 1)
+			connected, gone := make(chan bool, 1), make(chan struct{})
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			go func() {
@@ -184,6 +207,11 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 						return
 					}
 					logf(err)
+					if errors.Is(err, syscall.ECONNREFUSED) {
+						// Nothing starts it again
+						close(gone)
+						return
+					}
 					select {
 					case <-ctx.Done():
 					case <-time.After(bridgeRetry):
@@ -212,6 +240,12 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					}
 					logf(resync(api, b))
 					stream = events
+				case <-gone:
+					for len(events) > 0 {
+						logf(b.Handle(<-events, time.Now()))
+					}
+					logf(fx.Failed("OpenCode's server ended: close the worker and start it again", ""))
+					return nil
 				case e := <-stream:
 					logf(b.Handle(e, time.Now()))
 				case now := <-tick.C:

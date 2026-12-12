@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,24 +23,35 @@ import (
 // PasswordEnv gives OpenCode's server its password, and its TUI the one of the --server it connects to.
 const PasswordEnv = "OPENCODE_PASSWORD"
 
-// serverWait is how long StartServer waits for the server to say where it listens, polled every serverPoll.
+// serverWait is how long StartServer waits for the server to say where it listens, listWait how long SignedIn does
+// for it to list the plan's provider, both polled every serverPoll.
 const (
 	serverWait = 30 * time.Second
+	listWait   = 15 * time.Second
 	serverPoll = 50 * time.Millisecond
 )
 
-// Env is env without the user's global files: no ~/.claude (CLAUDE.md, skills), and configDir for ~/.config/opencode
-// (AGENTS.md, instructions). The switch drops a project's CLAUDE.md too, so the config names it: a relative name is
-// looked up in the project only. OpenCode reads these in its server, not its TUI.
-func Env(env []string, configDir string) []string {
+// Env is env for a worker's server, which keeps its files in dir, without the user's global files: no ~/.claude
+// (CLAUDE.md, skills), and dir's config for ~/.config/opencode (AGENTS.md, instructions). The switch drops a project's
+// CLAUDE.md too, so the config names it: a relative name is looked up in the project only. Its own database, as the
+// user's background server resumes every unfinished turn it finds in its own when it starts, global files and all.
+// OpenCode reads these in its server, not its TUI.
+func Env(env []string, dir string) []string {
 	return append(slices.Clip(env),
 		"OPENCODE_DISABLE_CLAUDE_CODE=1",
 		"OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1",
-		"OPENCODE_CONFIG_DIR="+configDir,
+		"OPENCODE_CONFIG_DIR="+filepath.Join(dir, "config"),
 		"OPENCODE_CONFIG=",
 		`OPENCODE_CONFIG_CONTENT={"instructions":["CLAUDE.md"]}`,
+		dbEnv+"="+filepath.Join(dir, dbFile),
 	)
 }
+
+// dbEnv names OpenCode's database, dbFile the workers' in stateDir: their sessions and the plan's sign-in.
+const (
+	dbEnv  = "OPENCODE_DB"
+	dbFile = "opencode.db"
+)
 
 // stateDir is dev's directory for its OpenCode servers, made private to the user.
 func stateDir() (string, error) {
@@ -51,18 +63,50 @@ func stateDir() (string, error) {
 	return dir, os.MkdirAll(dir, 0o700)
 }
 
-var listening = regexp.MustCompile(`(?m)^server listening on (http://\S+)$`)
+// SignedIn reports, as nil, that the workers' database holds a sign-in to WorkerModel's provider; the error of one
+// without names the command that makes it. dir is the worker's directory.
+func (c *Client) SignedIn(dir string) error {
+	path := "/api/integration?location%5Bdirectory%5D=" + url.QueryEscape(dir)
+	for start := time.Now(); ; time.Sleep(serverPoll) {
+		var all []struct {
+			ID          string            `json:"id"`
+			Connections []json.RawMessage `json:"connections"`
+		}
+		if err := c.call(http.MethodGet, path, nil, &all); err != nil {
+			return err
+		}
+		for _, i := range all {
+			if i.ID != WorkerModel.ProviderID {
+				continue
+			}
+			if len(i.Connections) > 0 {
+				return nil
+			}
+			state, err := stateDir()
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("opencode: dev's workers aren't signed in to %s (their database is apart from yours): run once in a plain terminal: %s='%s' %s --standalone auth login %s",
+				i.ID, dbEnv, filepath.Join(state, dbFile), Command, i.ID)
+		}
+		// A server just started lists none at first
+		if time.Since(start) > listWait {
+			return fmt.Errorf("opencode: the server lists no %s within %s", WorkerModel.ProviderID, listWait)
+		}
+	}
+}
+
+var listening = regexp.MustCompile(`(?m)^server listening on (http://\S+)\n`)
 
 // StartServer starts an OpenCode server (the binary at path) of one worker's own, with Env, in its own process
-// session, and returns it once it listens: the user's shared background server runs with whatever environment
-// started it, and can't be asked which files it loads.
-func StartServer(path string) (Service, error) {
+// session, and returns it once it listens, or ends it with ctx: the user's shared background server runs with
+// whatever environment started it, and can't be asked which files it loads.
+func StartServer(ctx context.Context, path string) (Service, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return Service{}, err
 	}
-	configDir := filepath.Join(dir, "config")
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o700); err != nil {
 		return Service{}, err
 	}
 	// A file, not a pipe: the server outlives this process
@@ -73,7 +117,7 @@ func StartServer(path string) (Service, error) {
 	defer func() { _ = out.Close(); _ = os.Remove(out.Name()) }()
 	password := rand.Text()
 	cmd := exec.Command(path, "serve", "--hostname", "127.0.0.1", "--port", "0")
-	cmd.Env = append(Env(os.Environ(), configDir), PasswordEnv+"="+password)
+	cmd.Env = append(Env(os.Environ(), dir), PasswordEnv+"="+password)
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
@@ -81,7 +125,8 @@ func StartServer(path string) (Service, error) {
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
-	for start := time.Now(); ; {
+	timeout := time.After(serverWait)
+	for {
 		said, err := os.ReadFile(out.Name())
 		if err != nil {
 			return Service{}, errors.Join(err, cmd.Process.Kill())
@@ -94,15 +139,16 @@ func StartServer(path string) (Service, error) {
 			// Read again: it may have said why since
 			said, _ = os.ReadFile(out.Name())
 			return Service{}, fmt.Errorf("opencode: the server ended (%v): %s", err, strings.TrimSpace(string(said)))
-		case <-time.After(serverPoll):
-		}
-		if time.Since(start) > serverWait {
+		case <-ctx.Done():
+			return Service{}, errors.Join(ctx.Err(), cmd.Process.Kill())
+		case <-timeout:
 			return Service{}, errors.Join(fmt.Errorf("opencode: the server didn't listen within %s: %s", serverWait, strings.TrimSpace(string(said))), cmd.Process.Kill())
+		case <-time.After(serverPoll):
 		}
 	}
 }
 
-// Stop ends the server, unless another process answers at its URL or none does.
+// Stop ends the server; one gone already is no error, another process at its URL is.
 func (s Service) Stop() error {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
@@ -123,7 +169,7 @@ func (s Service) Stop() error {
 		PID int `json:"pid"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || s.PID <= 0 || info.PID != s.PID {
-		return fmt.Errorf("opencode: server %d not stopped: process %d answers at %s (%v)", s.PID, info.PID, s.URL, err)
+		return fmt.Errorf("opencode: server %d not stopped: %s answers %s as process %d (%v)", s.PID, s.URL, resp.Status, info.PID, err)
 	}
 	return syscall.Kill(s.PID, syscall.SIGTERM)
 }

@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/spent"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -1170,5 +1174,40 @@ func TestOpenCodePromptRefusesSlashCommands(t *testing.T) {
 		if got := slashCommand(text); got != want {
 			t.Errorf("slashCommand(%q) = %v, want %v", text, got, want)
 		}
+	}
+}
+
+// A subagent's permission request is answered on its worker's server, recorded under the worker's session.
+func TestOpenCodeWorkersServer(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var got []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_, password, _ := r.BasicAuth()
+		got = append(got, password+" "+r.URL.Path+" "+string(body))
+		_, _ = w.Write([]byte(`{"data":{}}`))
+	}))
+	defer srv.Close()
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), opencode.OptAsk) {
+			return "ses_child per_1\n", nil
+		}
+		return "ses_root\n", nil
+	})
+	var unsent notSent
+	if err := openCodePrompt(c, "%1", "hi"); !errors.As(err, &unsent) {
+		t.Errorf("prompt without a server = %v, want it not sent", err)
+	}
+	if err := (opencode.Service{URL: srv.URL, Password: "pw", PID: 1}).Save("ses_root"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AnswerOpenCode(c, "%1", 2); err != nil {
+		t.Error(err)
+	}
+	if err := openCodePrompt(c, "%1", "hi"); err != nil {
+		t.Error(err)
+	}
+	if len(got) != 2 || got[0] != `pw /api/session/ses_child/permission/per_1/reply {"decision":"reject"}` || !strings.HasPrefix(got[1], "pw /api/session/ses_root/prompt ") {
+		t.Errorf("the worker's server got %q", got)
 	}
 }

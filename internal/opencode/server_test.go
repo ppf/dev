@@ -1,6 +1,8 @@
 package opencode
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,9 +10,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // fakeOpenCode is an opencode binary running script, in a state directory of the test's own.
@@ -27,13 +31,22 @@ func fakeOpenCode(t *testing.T, script string) (path, state string) {
 
 // The server, not the TUI, reads Env's variables: they must win over the user's own values.
 func TestStartServerEnv(t *testing.T) {
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "OPENCODE_") {
+			t.Setenv(name, "")
+			if err := os.Unsetenv(name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	dump := filepath.Join(t.TempDir(), "env")
 	t.Setenv("DUMP", dump)
 	t.Setenv("OPENCODE_DISABLE_CLAUDE_CODE", "0")
 	t.Setenv("OPENCODE_CONFIG", "/home/me/opencode.json")
 	t.Setenv("OPENCODE_CONFIG_DIR", "/home/me/opencode")
-	path, state := fakeOpenCode(t, `env > "$DUMP"; echo "args=$*" >> "$DUMP"; echo "server listening on http://127.0.0.1:4242"; exec sleep 60`)
-	s, err := StartServer(path)
+	t.Setenv("OPENCODE_DB", "/home/me/opencode.db")
+	path, state := fakeOpenCode(t, `env > "$DUMP"; echo "args=$*" >> "$DUMP"; printf "server listening on http://127.0.0.1:42"; sleep 0.3; echo 42; exec sleep 60`)
+	s, err := StartServer(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,6 +69,7 @@ func TestStartServerEnv(t *testing.T) {
 		"OPENCODE_CONFIG=",
 		"OPENCODE_CONFIG_CONTENT=" + `{"instructions":["CLAUDE.md"]}`,
 		"OPENCODE_CONFIG_DIR=" + filepath.Join(state, "dev", "opencode", "config"),
+		"OPENCODE_DB=" + filepath.Join(state, "dev", "opencode", "opencode.db"),
 		"OPENCODE_DISABLE_CLAUDE_CODE=1",
 		"OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1",
 		"OPENCODE_PASSWORD=" + s.Password,
@@ -68,8 +82,58 @@ func TestStartServerEnv(t *testing.T) {
 
 func TestStartServerFails(t *testing.T) {
 	path, _ := fakeOpenCode(t, "echo no database >&2; exit 3")
-	if _, err := StartServer(path); err == nil || !strings.Contains(err.Error(), "no database") {
+	if _, err := StartServer(t.Context(), path); err == nil || !strings.Contains(err.Error(), "no database") {
 		t.Errorf("StartServer of a server that ended = %v, want its output", err)
+	}
+}
+
+func TestStartServerCancelled(t *testing.T) {
+	pid := filepath.Join(t.TempDir(), "pid")
+	t.Setenv("PIDFILE", pid)
+	path, _ := fakeOpenCode(t, `echo $$ > "$PIDFILE"; exec sleep 60`)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := StartServer(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("StartServer = %v, want the context's error", err)
+	}
+	data, err := os.ReadFile(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for start := time.Now(); syscall.Kill(n, 0) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("the server still runs")
+		}
+	}
+}
+
+func TestSignedIn(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	reply, cold := `{"data":[{"id":"google","connections":[{}]},{"id":"google-ai-plan","connections":[]}]}`, true
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		if r.URL.Path != "/api/integration" || r.URL.Query().Get("location[directory]") != "/a b" {
+			t.Errorf("asked %s", r.URL)
+		}
+		if cold {
+			cold = false
+			_, _ = w.Write([]byte(`{"data":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(reply))
+	})
+	err := c.SignedIn("/a b")
+	if err == nil || !strings.Contains(err.Error(), "OPENCODE_DB='"+filepath.Join(state, "dev", "opencode", "opencode.db")+"' opencode --standalone auth login google-ai-plan") {
+		t.Errorf("not signed in: %v, want the sign-in command", err)
+	}
+	reply = `{"data":[{"id":"google-ai-plan","connections":[{}]}]}`
+	cold = true
+	if err := c.SignedIn("/a b"); err != nil {
+		t.Errorf("signed in: %v", err)
 	}
 }
 
@@ -113,20 +177,24 @@ func TestStop(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = child.Process.Kill() })
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, password, _ := r.BasicAuth(); r.URL.Path != "/api/info" || password != "pw" {
+			http.Error(w, "{}", http.StatusUnauthorized)
+			return
+		}
 		fmt.Fprintf(w, `{"pid":%d}`, child.Process.Pid)
 	}))
 	defer srv.Close()
-	if err := (Service{URL: srv.URL, PID: child.Process.Pid + 1}).Stop(); err == nil {
+	if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid + 1}).Stop(); err == nil {
 		t.Error("Stop of a server whose port another process took: no error")
 	}
-	if err := (Service{URL: srv.URL, PID: child.Process.Pid}).Stop(); err != nil {
+	if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid}).Stop(); err != nil {
 		t.Fatal(err)
 	}
 	if err := child.Wait(); err == nil || !strings.Contains(err.Error(), "terminated") {
 		t.Errorf("server after Stop: %v, want it terminated", err)
 	}
 	srv.Close()
-	if err := (Service{URL: srv.URL, PID: child.Process.Pid}).Stop(); err != nil {
+	if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid}).Stop(); err != nil {
 		t.Errorf("Stop of a server gone: %v", err)
 	}
 }
