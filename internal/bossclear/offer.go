@@ -37,6 +37,11 @@ const (
 	// OptOfferedAt is the coordinator pane option holding the unix time of the last offer: a boss's early offer
 	// (QuietFor) waits IdleLimit after it, so a "Not now" isn't asked again after the next turn.
 	OptOfferedAt = "@dev_clear_offered_at"
+	// OptOfferedContext is the manager's coordinator pane option holding "<conversation> <context share>" of its last
+	// offer, unset once the share moved by OfferStep or the conversation changed: no early offer (QuietFor) while set
+	OptOfferedContext = "@dev_clear_offered_context"
+	// OfferStep is how far (percent points) the manager's context share moves, up or (a compaction) down, before its next early offer.
+	OfferStep = 20
 	// CheckEvery is how often a stretch that could be offered nothing is read again
 	CheckEvery = time.Minute
 	// OfferQuestion is the ask Offer puts on the manager's own list, for the user.
@@ -69,9 +74,10 @@ type offerRow struct {
 	// CodexTranscript is a Codex coordinator's, which records no @agent_transcript
 	CodexTranscript string `tmux:"@dev_codex_transcript"` // inbox.OptCodexTranscript
 	Prompts         string `tmux:"@agent_prompts"`
-	Offered         string `tmux:"@dev_clear_offered"`    // OptOffered
-	OfferedAt       string `tmux:"@dev_clear_offered_at"` // OptOfferedAt
-	Checked         string `tmux:"@dev_clear_checked"`    // OptChecked
+	Offered         string `tmux:"@dev_clear_offered"`         // OptOffered
+	OfferedAt       string `tmux:"@dev_clear_offered_at"`      // OptOfferedAt
+	OfferedContext  string `tmux:"@dev_clear_offered_context"` // OptOfferedContext
+	Checked         string `tmux:"@dev_clear_checked"`         // OptChecked
 	Created         string `tmux:"session_created"`
 	Conversation    string `tmux:"@agent_session"`
 	ChannelBoss     string `tmux:"@dev_channel_boss"`         // control.OptChannelBoss
@@ -83,9 +89,10 @@ type offerRow struct {
 }
 
 // Offer, run by the watch loop of the boss session pane is in, offers once per idle stretch to clear its boss once it
-// has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up) and Check passes without --force: a note to the
-// manager that started or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU
-// shows (they run it from a paired web page or a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
+// has rested IdleLimit (at BigContext or more: QuietFor, unless the manager has one of its asks up; the manager itself:
+// again only once its share moved by OfferStep) and Check passes without --force: a note to the manager that started
+// or adopted it, or for the manager itself an ask on its own list, which the user's NEEDS YOU shows (they run it
+// from a paired web page or a shell). A boss whose close loses nothing (closeFree, restsEmpty) is noted to
 // its manager for a close instead, once it has rested IdleLimit, whatever its context share or agent; its early clear
 // waits for that. One offered a close that then would be refused (a new ask) is still offered its clear.
 // None for a boss without a live manager over it or a recorded transcript, or while a clear runs; a stretch is marked
@@ -125,6 +132,13 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 			}
 		}
 	}
+	// In every round, also at work: a compaction's low share may be gone by the next rest
+	if used, err := strconv.Atoi(r.Context); manager && err == nil && r.OfferedContext != "" && !offeredNear(r.OfferedContext, r.Conversation, used) {
+		if _, err := c.Run("set-option", "-pu", "-t", r.Pane, OptOfferedContext); err != nil {
+			return err
+		}
+		r.OfferedContext = ""
+	}
 	// Cheap checks first: this runs every watch round. Unset: no hook yet
 	if r.Since == "" || r.Offered == r.Since {
 		return nil
@@ -147,7 +161,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	}
 	if used != nil && r.Transcript != "" {
 		limit := IdleLimit
-		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); *used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) {
+		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); *used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) && r.OfferedContext == "" {
 			limit, early = QuietFor, true
 		}
 		mayClear = idle >= limit && *used >= MinContext
@@ -236,6 +250,11 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	if _, err := c.Run("set-option", "-p", "-t", r.Pane, OptOfferedAt, strconv.FormatInt(now.Unix(), 10)); err != nil {
 		return err
 	}
+	if manager {
+		if _, err := c.Run("set-option", "-p", "-t", r.Pane, OptOfferedContext, r.Conversation+" "+strconv.Itoa(*b.Context)); err != nil {
+			return err
+		}
+	}
 	offered := r.Since
 	if offerClose {
 		offered += closeOffered
@@ -244,6 +263,13 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 		return err
 	}
 	return inbox.Deliver(c, clk, m)
+}
+
+// offeredNear reports that last (OptOfferedContext) is an offer in conversation less than OfferStep from share used.
+func offeredNear(last, conversation string, used int) bool {
+	in, share, ok := strings.Cut(last, " ")
+	at, err := strconv.Atoi(share)
+	return ok && err == nil && in == conversation && max(used-at, at-used) < OfferStep
 }
 
 // stretch is the token a close offer names a boss's idle stretch by: its session's creation time, as a boss started
@@ -824,7 +850,7 @@ func offerUser(c *tmux.Client, pane, text string, now time.Time) error {
 		Text:    OfferQuestion,
 		Options: offerOptions,
 		Context: []string{text, "A web page paired for the manager runs it. Elsewhere: dev agent clear manager in a shell"},
-		Details: "dev offers this once per idle stretch (" + text + "). The clear saves a handoff, clears " +
+		Details: "dev offers this after a 30-minute rest, or after a short one once the context moved " + strconv.Itoa(OfferStep) + " points since the last offer (" + text + "). The clear saves a handoff, clears " +
 			"its context and checks a proof (dev agent clear --help); the manager never clears itself, so you run it: " +
 			"the pick or Clear context on a web page paired for the manager, or dev agent clear manager in a plain shell. Done when you cleared it or picked Not now.",
 		ClearOffer: true,
