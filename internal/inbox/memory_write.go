@@ -75,16 +75,19 @@ func (w MemoryWriter) CheckSave(scope string) error {
 	if w.Kind != agent.Codex {
 		return w.CheckOwn(scope)
 	}
-	if scope == memory.GlobalScope {
-		return nil
-	}
 	if scope == codexNever {
 		return fmt.Errorf("codex never saves to %s's memory", scope)
 	}
-	if dir, _ := projectShareAllowed(scope); scope == memory.ManagerScope || dir == "" {
-		return fmt.Errorf("codex saves to a project in projects.toml or to %s, not to %s", memory.GlobalScope, scope)
+	if scope != memory.GlobalScope {
+		dir, _, err := projectShare(scope)
+		if err != nil {
+			return err
+		}
+		if scope == memory.ManagerScope || dir == "" {
+			return fmt.Errorf("codex saves to a project in projects.toml or to %s, not to %s", memory.GlobalScope, scope)
+		}
 	}
-	return nil
+	return notLinked(scope)
 }
 
 // CheckOwn refuses scope to a Codex, agy or OpenCode unless it is its own project's, with share_memory.
@@ -92,12 +95,35 @@ func (w MemoryWriter) CheckOwn(scope string) error {
 	if w.Kind == "" {
 		return nil
 	}
-	// Unlike reading, where projectShareAllowed lets the manager on agy have its own
-	if scope != w.Project || scope == memory.GlobalScope || scope == memory.ManagerScope || w.Kind == agent.Codex && scope == codexNever {
+	if scope == memory.ManagerScope {
+		// Unlike reading, where projectShare lets the manager on agy have its own
+		return fmt.Errorf("the manager's memory is closed to %s: ask the user, or a Claude session", w.Kind)
+	}
+	if scope != w.Project || scope == memory.GlobalScope || w.Kind == agent.Codex && scope == codexNever {
 		return fmt.Errorf("%s may change only its own project's memory (%s), not %s's", w.Kind, cmp.Or(w.Project, "none here"), scope)
 	}
-	if _, shared := projectShareAllowed(scope); !shared {
+	_, shared, err := projectShare(scope)
+	if err != nil {
+		return err
+	}
+	if !shared {
 		return fmt.Errorf("%s can't change %s's memory: share_memory isn't on for it in projects.toml", w.Kind, scope)
+	}
+	return notLinked(scope)
+}
+
+// notLinked refuses a scope whose folder is a link: it may lead to another's memory.
+func notLinked(scope string) error {
+	root, err := config.MemoryDir()
+	if err != nil {
+		return err
+	}
+	dir, err := memory.ScopeDir(root, scope)
+	if err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s's memory folder is a link, so it stays closed to other agents than Claude", scope)
 	}
 	return nil
 }
@@ -137,7 +163,7 @@ func (w MemoryWriter) Record(scope, note string, now time.Time) error {
 
 // memoryClosed is why a tool call naming the memory folder is refused.
 const memoryClosed = "The shared memory folder is closed to your tools: read it with dev memory show or search, save to your own " +
-	"project's with dev memory set <topic> (it checks for secrets). To only mention the folder, leave its path out of the command."
+	"project's with dev memory set <topic> (it checks for secrets). To only mention the folder, write its path in a file's text, not in a command or path."
 
 // AgyMemoryDeny is agy's PreToolUse decision refusing a tool call that names the memory folder, "" for any other event.
 func AgyMemoryDeny(input []byte) (string, error) {

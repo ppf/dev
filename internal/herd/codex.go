@@ -23,7 +23,8 @@ const relayInPane = `, except relays: never put a permission prompt or menu on t
 const codexRules = `You run on Codex, not Claude Code: where these rules name AskUserQuestion, put the question with dev todo ask` + relayInPane +
 	`/clear and Claude's hooks don't apply, dev's own hooks bring your list and notes. Each inbox batch carries an id ` +
 	`("` + "[dev boss inbox] batch b<n>, ..." + `"). dev may deliver a batch again when it can't tell you got it: a batch whose ` +
-	`id you already acted on is done already, so don't act on it again; say so in one line.`
+	`id you already acted on is done already, so don't act on it again; say so in one line. ` +
+	`Your sandbox keeps the shared memory folder read-only, dev memory set included: have a Claude worker save a durable note.`
 
 // Kind is the agent boss session's coordinator runs: agent.Codex, or agent.Claude for one without OptAgent.
 func Kind(c *tmux.Client, session string) (string, error) {

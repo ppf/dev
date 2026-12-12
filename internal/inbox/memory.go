@@ -51,32 +51,36 @@ func isCoordinatorPane(c *tmux.Client, pane string) (bool, error) {
 	return isCoord, cerr
 }
 
+// projectShareAllowed is projectShare, a config that can't be read sharing nothing.
 func projectShareAllowed(scope string) (projectDir string, shareMemory bool) {
+	dir, share, err := projectShare(scope)
+	if err != nil {
+		return "", false
+	}
+	return dir, share
+}
+
+// projectShare is scope's project directory, "" for none in projects.toml, and whether its memory goes to other agents than Claude.
+func projectShare(scope string) (projectDir string, shareMemory bool, err error) {
 	if scope == Manager {
-		dir, err := config.ManagerDir()
-		if err != nil {
-			return "", false
-		}
 		// Manager on agy is an explicit opt-in (dev boss --agent agy) and manager is reserved in projects.toml.
-		return dir, true
+		dir, err := config.ManagerDir()
+		return dir, true, err
 	}
 	cfgPath, err := config.DefaultPath()
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	projects, err := config.Load(cfgPath, nil)
 	if err != nil {
-		return "", false
+		return "", false, err
 	}
 	p, ok := config.Find(projects, scope)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	dir, err := p.Dir()
-	if err != nil {
-		return "", false
-	}
-	return dir, p.ShareMemory
+	return dir, p.ShareMemory, err
 }
 
 func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
@@ -108,7 +112,7 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 	}
 	projectDir, shareMemory := projectShareAllowed(scope)
 	// Privacy gate: only send shared memory to OpenAI (Codex) or Google (agy) when explicitly enabled for the project.
-	if agentKind != agent.Claude && !shareMemory {
+	if agentKind != agent.Claude && !shareMemory || agentKind == agent.Codex && scope == codexNever {
 		return ""
 	}
 

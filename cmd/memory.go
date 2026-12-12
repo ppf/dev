@@ -231,13 +231,15 @@ func newMemorySetCmd() *cobra.Command {
 				TypeSet: cmd.Flags().Changed("type"),
 				BodySet: bodySet,
 			}, time.Now())
+			if path != "" {
+				if rerr := writer.Record(scope, id, time.Now()); rerr != nil {
+					err = errors.Join(err, fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, id, rerr))
+				}
+			}
 			if err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "Saved %s/%s -> %s\n", scope, id, path)
-			if err := writer.Record(scope, id, time.Now()); err != nil {
-				return fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, id, err)
-			}
 			if warnLines > 0 {
 				fmt.Fprintf(cmd.ErrOrStderr(), "⚠  %s MEMORY.md has %d lines (> %d Claude auto-load limit)\n", scope, warnLines, memory.IndexLineWarn)
 			}

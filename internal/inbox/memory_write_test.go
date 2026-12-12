@@ -126,6 +126,10 @@ func TestAgyMemoryDeny(t *testing.T) {
 		{"shell, ~", pre, "run_command", `{"CommandLine":"echo x >> ~/.config/dev/memory/own/a"}`, repo, true},
 		{"shell, quoted $HOME", pre, "run_command", `{"CommandLine":"echo x > \"$HOME\"/.config/dev/memory/own/a"}`, repo, true},
 		{"shell, doubled slash", pre, "run_command", `{"CommandLine":"rm -r ~/.config//dev/./memory"}`, repo, true},
+		{"shell, a link", pre, "run_command", `{"CommandLine":"echo x >> ~/link/a.md"}`, repo, true},
+		{"shell, relative from its Cwd", pre, "run_command", `{"CommandLine":"rm -r memory/own","Cwd":"` + filepath.Dir(mem) + `"}`, repo, true},
+		{"shell, pattern below it", pre, "run_command", `{"CommandLine":"cat ~/.config/dev/memory/*/a.md"}`, repo, true},
+		{"edits of an index", pre, "edit_file", `{"Path":"` + mem + `/own/MEMORY.md","Edits":[{"Target":"a","Replacement":"b"}]}`, repo, true},
 		{"shell, XDG", pre, "run_command", `{"CommandLine":"ls \"${XDG_CONFIG_HOME}/dev/memory\""}`, repo, true},
 		{"after dev's own save", pre, "run_command", `{"CommandLine":"dev memory set a --body x && echo x > ~/.config/dev/memory/other/a"}`, repo, true},
 		{"shell started in it", pre, "run_command", `{"CommandLine":"ls","Cwd":"` + mem + `"}`, repo, true},
@@ -135,6 +139,9 @@ func TestAgyMemoryDeny(t *testing.T) {
 		{"dev's save", pre, "run_command", `{"CommandLine":"dev memory set own a --desc d --body x"}`, repo, false},
 		{"text about it in a repo file", pre, "write_file", `{"Path":"` + repo + `/README.md","Content":"see ~/.config/dev/memory/own"}`, repo, false},
 		{"edit of such text", pre, "edit_file", `{"Path":"` + repo + `/README.md","Target":"~/.config/dev/memory/","Replacement":"` + mem + `"}`, repo, false},
+		{"several edits of such text", pre, "edit_file", `{"Path":"` + repo + `/README.md","Edits":[{"Target":"a","Replacement":"~/.config/dev/memory/"}]}`, repo, false},
+		{"a question about it", pre, "ask_question", `{"questions":[{"question":"Add it to ~/.config/dev/memory/_global?"}]}`, repo, false},
+		{"a dotfiles repo's copy", pre, "write_file", `{"Path":"` + repo + `/.config/dev/memory/README.md","Content":"x"}`, repo, false},
 		{"a repo's own memory package", pre, "run_command", `{"CommandLine":"go test ./internal/memory"}`, repo, false},
 		{"a neighbour", pre, "run_command", `{"CommandLine":"ls ~/.config/dev/memory-backup"}`, repo, false},
 		{"no args", pre, "run_command", ``, repo, false},
@@ -151,5 +158,66 @@ func TestAgyMemoryDeny(t *testing.T) {
 				t.Errorf("AgyMemoryDeny = %q, %v; want deny %v", got, err, tt.deny)
 			}
 		})
+	}
+}
+
+// A memory folder that is itself a link is named by its real path too.
+func TestAgyMemoryDenyLinkedRoot(t *testing.T) {
+	cfg, real := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	if err := errors.Join(os.MkdirAll(filepath.Join(cfg, "dev"), 0o755), os.Symlink(real, filepath.Join(cfg, "dev", "memory"))); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{real, filepath.Join(cfg, "dev", "memory")} {
+		got, err := AgyMemoryDeny([]byte(fmt.Sprintf(`{"hookEventName":"PreToolUse","cwd":"/","toolCall":{"name":"write_file","args":{"Path":"%s/own/a.md"}}}`, dir)))
+		if err != nil || got == "" {
+			t.Errorf("AgyMemoryDeny(%s) = %q, %v; want it denied", dir, got, err)
+		}
+	}
+}
+
+func TestMemoryWriterClosed(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	mem, projects := filepath.Join(cfg, "dev", "memory"), filepath.Join(cfg, "dev", "projects.toml")
+	if err := errors.Join(os.MkdirAll(filepath.Join(mem, "other"), 0o755), os.Symlink("other", filepath.Join(mem, "own")),
+		os.WriteFile(projects, []byte("[[project]]\nname = \"own\"\npath = \"/own\"\nshare_memory = true\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		for _, kind := range []string{"codex", "agy"} {
+			w := MemoryWriter{Kind: kind, Project: "own"}
+			for _, err := range []error{w.CheckSave("own"), w.CheckOwn("own")} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: %v, want %q", kind, err, want)
+				}
+			}
+		}
+	}
+	check("is a link")
+	if err := os.WriteFile(projects, []byte("not toml"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check("projects.toml")
+	if err := (MemoryWriter{}).CheckOwn("own"); err != nil {
+		t.Errorf("the user: %v, want no limit", err)
+	}
+}
+
+// Codex doesn't get vitay's memory at its start either, shared as it may be for agy.
+func TestMemoryContextCodexNever(t *testing.T) {
+	cfgRoot, projDir, _, sock := setupMemoryHookEnv(t, true, false)
+	dev := filepath.Join(cfgRoot, "dev")
+	if err := errors.Join(os.Rename(filepath.Join(dev, "memory", "app"), filepath.Join(dev, "memory", "vitay")),
+		os.WriteFile(filepath.Join(dev, "projects.toml"), []byte(fmt.Sprintf("[[project]]\nname = \"vitay\"\npath = %q\nshare_memory = true\n", projDir)), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	c := fakeMemoryTmux(sock, "vitay-w", "vitay", "", "", nil, nil, nil)
+	if got := memoryContextForPane(c, "%1", "codex"); got != "" {
+		t.Errorf("codex got %q", got)
+	}
+	if got := memoryContextForPane(c, "%1", "agy"); !strings.Contains(got, "shared architecture note") {
+		t.Errorf("agy got %q, want vitay's notes", got)
 	}
 }

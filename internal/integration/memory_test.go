@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -227,9 +228,17 @@ func TestMemoryWriters(t *testing.T) {
 			} else {
 				refused(session+" set "+scope, tt.kind, in, "set", scope, "bad", "--desc", "d", "--body", "b")
 			}
-			refused(session+" rm "+scope, "may change only its own project's memory (own)", in, "rm", scope, "kept")
+			closed := "may change only its own project's memory (own)"
+			if scope == "manager" {
+				closed = "the manager's memory is closed"
+			}
+			refused(session+" rm "+scope, closed, in, "rm", scope, "kept")
 		}
-		refused(session+" the rules file", "", in, "set", "--global", "AGENTS.md", "--replace", "--desc", "d", "--body", "b")
+		reserved := "is reserved"
+		if tt.kind == "agy" {
+			reserved = "not _global's"
+		}
+		refused(session+" the rules file", reserved, in, "set", "--global", "AGENTS.md", "--replace", "--desc", "d", "--body", "b")
 		refused(session+" migrate", "not from "+tt.kind, in, "migrate", "--apply")
 		ok(session+" migrate preview", in, "migrate")
 		ok(session+" rm own", in, "rm", "own", "note")
@@ -272,6 +281,21 @@ func TestMemoryWriters(t *testing.T) {
 		want = append(want, "agy "+s+" own note", "agy "+s+" own note")
 	}
 	check(t, "saves recorded", strings.Join(saves, "\n"), strings.Join(want, "\n"))
+
+	// A save is recorded though its index line fails, and one that can't be recorded says so
+	codex := append(slices.Clone(env), "TMUX_PANE="+d.T("display-message", "-t", "=own-codex:", "-p", "#{pane_id}"))
+	index, record := filepath.Join(mem, "other", "MEMORY.md"), filepath.Join(d.tmp, "state", "dev", "memory-saves.jsonl")
+	if err := errors.Join(os.Remove(index), os.Mkdir(index, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	refused("index line fails", "MEMORY.md", codex, "set", "other", "unindexed", "--desc", "d")
+	if data, err := os.ReadFile(record); err != nil || !strings.Contains(string(data), `"note":"unindexed"`) {
+		t.Errorf("a saved note whose index line failed isn't recorded: %v %s", err, data)
+	}
+	if err := errors.Join(os.Remove(record), os.Mkdir(record, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	refused("record fails", "own/late is saved, but not recorded", codex, "set", "own", "late", "--desc", "d")
 
 	hook := func(env []string, command string) string {
 		t.Helper()

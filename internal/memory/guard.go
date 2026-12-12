@@ -8,15 +8,19 @@ import (
 	"strings"
 )
 
-// editText are the arguments of agy's file tools holding a file's text, which may name the memory folder.
-var editText = map[string][]string{
-	"write_file": {"Content"},
-	"edit_file":  {"Target", "Replacement"},
+// textArgs are the arguments of agy's tools that hold text, not a place to read or write: it may name the memory folder.
+var textArgs = map[string][]string{
+	"write_file":   {"Content"},
+	"edit_file":    {"Target", "Replacement", "Edits"},
+	"run_command":  {"toolSummary"},
+	"ask_question": {"questions"},
+	"update_steps": {"steps"},
+	"schedule":     {"Prompt"},
 }
 
-// ToolNamesRoot reports a tool call, its args as JSON, that names the memory folder at root in anything but the text
-// it writes into another file; a path also when it leads there from cwd or through a link. It stops a mistake, not a
-// command built to get around it (cd next to the folder, then a relative path).
+// ToolNamesRoot reports a tool call, its args as JSON, that names the memory folder at root in anything but text: a
+// path, or a word of a command, that leads into it from cwd, through a link too. It stops a mistake, not a command
+// built to get around it (a cd before a relative path, a pattern like mem*), nor one on a folder above root.
 func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 	var v any
 	if json.Unmarshal(args, &v) != nil {
@@ -24,21 +28,28 @@ func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 		v = string(args)
 	}
 	if m, ok := v.(map[string]any); ok {
-		for _, k := range editText[tool] {
+		for _, k := range textArgs[tool] {
 			delete(m, k)
 		}
+		if dir, ok := m["Cwd"].(string); ok {
+			cwd = resolved(dir, cwd)
+		}
 	}
-	names := rootNames(root)
+	root = strings.ToLower(resolved(root, ""))
 	var named func(v any) bool
 	named = func(v any) bool {
 		switch v := v.(type) {
 		case string:
-			return namesAny(v, names) || !strings.Contains(v, "\n") && namesAny(resolved(v, cwd), names)
+			return slices.ContainsFunc(paths(v), func(p string) bool {
+				// In any case, as macOS's disks read it
+				p = strings.ToLower(resolved(p, cwd))
+				return p == root || strings.HasPrefix(p, root+"/")
+			})
 		case []any:
 			return slices.ContainsFunc(v, named)
 		case map[string]any:
-			for k, e := range v {
-				if namesAny(k, names) || named(e) {
+			for _, e := range v {
+				if named(e) {
 					return true
 				}
 			}
@@ -48,39 +59,26 @@ func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 	return named(v)
 }
 
-// rootNames are the ways a command or path spells root: itself, resolved, and below the home or config directory
-// (~, $HOME and $XDG_CONFIG_HOME before it).
-func rootNames(root string) []string {
-	names := []string{root, resolved(root, "")}
-	if home, err := os.UserHomeDir(); err == nil {
-		if rel, err := filepath.Rel(home, root); err == nil && !strings.HasPrefix(rel, "..") {
-			names = append(names, rel)
+// paths are what s, a path or a shell command, may name: s itself and its words, unquoted, the home and config
+// directories in place of ~, $HOME and $XDG_CONFIG_HOME.
+func paths(s string) []string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return []string{s}
+	}
+	config := os.Getenv("XDG_CONFIG_HOME")
+	if config == "" {
+		config = filepath.Join(home, ".config")
+	}
+	plain := strings.NewReplacer(`"`, "", `'`, "", `\`, "", "${HOME}", home, "$HOME", home,
+		"${XDG_CONFIG_HOME}", config, "$XDG_CONFIG_HOME", config).Replace(s)
+	all := append([]string{s}, strings.FieldsFunc(plain, func(r rune) bool { return strings.ContainsRune(" \t\r\n;|&<>()[]{}=,:*?`", r) })...)
+	for i, p := range all {
+		if rest, ok := strings.CutPrefix(p, "~"); ok && (rest == "" || rest[0] == '/') {
+			all[i] = home + rest
 		}
 	}
-	below := filepath.Join(filepath.Base(filepath.Dir(root)), filepath.Base(root))
-	return append(names, "$XDG_CONFIG_HOME/"+below, "${XDG_CONFIG_HOME}/"+below)
-}
-
-// namesAny reports s holding one of names as a whole path (not memory-backup), in any case, as macOS's disks read it.
-func namesAny(s string, names []string) bool {
-	s = strings.ToLower(strings.NewReplacer(`"`, "", `'`, "", `\`, "").Replace(s))
-	for strings.Contains(s, "//") || strings.Contains(s, "/./") {
-		s = strings.ReplaceAll(strings.ReplaceAll(s, "/./", "/"), "//", "/")
-	}
-	for _, name := range names {
-		name = strings.ToLower(name)
-		for rest := s; ; {
-			_, after, ok := strings.Cut(rest, name)
-			if !ok {
-				break
-			}
-			if after == "" || !strings.ContainsAny(after[:1], "abcdefghijklmnopqrstuvwxyz0123456789-_.") {
-				return true
-			}
-			rest = after
-		}
-	}
-	return false
+	return all
 }
 
 // resolved is path from cwd with the links of its existing part followed.
