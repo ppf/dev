@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
-	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -305,6 +304,77 @@ func (snap todoSnapshot) matchesAnswerNote(n Note) bool {
 	return false
 }
 
+// pendingObsolete reports a note of all, pending for boss, that no longer holds: an answer taken back or an ask no longer open.
+func pendingObsolete(stateDir, socket, boss string, n Note, all []Note, now time.Time) bool {
+	return pendingAnswerWithdrawn(stateDir, socket, boss, n, now) || pendingAskGone(stateDir, socket, n, all)
+}
+
+// askList is a list's file as pendingAskGone reads it.
+type askList struct {
+	Items     []todo.Item `json:"items"`
+	MovedTo   string      `json:"moved_to"`
+	TakenFrom string      `json:"taken_from"`
+}
+
+// readAskList is the list key's file, ok=false when it is missing or unreadable.
+func readAskList(stateDir, key string) (l askList, ok bool) {
+	data, err := os.ReadFile(filepath.Join(stateDir, "todo", key+".json"))
+	ok = err == nil && json.Unmarshal(data, &l) == nil
+	return l, ok
+}
+
+// askID is the number of the item a WaitsOnYou note is of, 0 when it names none.
+func (n Note) askID() (id int) {
+	_, _ = fmt.Sscanf(n.Text, "#%d ", &id)
+	return id
+}
+
+// pendingAskGone reports an ask no list has open: answered, ticked, or reworded with the new question's note in all. On
+// doubt (a list missing or unreadable, a new question nobody told the manager of) the ask stays.
+func pendingAskGone(stateDir, socket string, n Note, all []Note) bool {
+	id := n.askID()
+	if socket == "" || n.Worker == "" || !n.ofAsk() || id == 0 {
+		return false
+	}
+	key := config.ServerKey(socket) + "-" + todo.SessionKey(n.Worker)
+	l, ok := readAskList(stateDir, key)
+	if !ok {
+		return false
+	}
+	isOpen := func(it todo.Item) bool { return it.Done == 0 && len(it.Options) > 0 }
+	if i := slices.IndexFunc(l.Items, func(it todo.Item) bool { return it.ID == id && isOpen(it) }); i >= 0 {
+		text := l.Items[i].Text
+		reworded := n.AskText != "" && !todo.SameAsk(n.AskText, text) && slices.ContainsFunc(all, func(q Note) bool {
+			return q.Worker == n.Worker && q.ofAsk() && q.askID() == id && q.AskText != "" && todo.SameAsk(q.AskText, text)
+		})
+		if !reworded {
+			return false
+		}
+	}
+	// A take-over tells the manager nothing, and may renumber: the taker's list has the ask by its text
+	paths, err := filepath.Glob(filepath.Join(stateDir, "todo", "*.json"))
+	if err != nil {
+		return false
+	}
+	followed := l.MovedTo == ""
+	for _, p := range paths {
+		k := strings.TrimSuffix(filepath.Base(p), ".json")
+		if k == key {
+			continue
+		}
+		t, ok := readAskList(stateDir, k)
+		if k != l.MovedTo && t.TakenFrom != key {
+			continue
+		}
+		if !ok || t.MovedTo != "" || n.AskText == "" ||
+			slices.ContainsFunc(t.Items, func(it todo.Item) bool { return isOpen(it) && todo.SameAsk(n.AskText, it.Text) }) {
+			return false
+		}
+		followed = followed || k == l.MovedTo
+	}
+	return followed
+}
+
 // pendingAnswerWithdrawn reports whether a pending Answered note n is obsolete according to (socket, boss)'s
 // current todo store (e.g. reopened by an older v0.123.0 binary that only checked the legacy pending filename,
 // or superseded by a newer answer revision). Returns false when no todo store exists or cannot be read.
@@ -565,7 +635,7 @@ func pendingKey(key string) string {
 // sure reports a pending note: dev tells whether the coordinator got it.
 func sure(n Note) bool { return strings.Contains(n.Key, pendingMark) }
 
-// OnManagerPendingWake is called by AddPendingNoteIf whenever a wake-urgent note is added to the closed
+// OnManagerPendingWake is called by wakeClosed whenever a wake-urgent note is added to the closed
 // manager's pending queue. Set by cmd at process startup to trigger a non-blocking `dev manager wake`.
 var OnManagerPendingWake func(socket string, n Note)
 
@@ -589,18 +659,18 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	writePending := func() error {
 		return changePendingChecked(p, check, func(all []Note) []Note { return append(all, n) }, nil)
 	}
-	if boss == Manager {
-		err = managerwake.WithActivityLock(socket, writePending)
-	} else {
-		err = writePending()
-	}
-	if err != nil {
+	if err := (Boss{Name: boss, socket: socket}).underActivity(writePending); err != nil {
 		return err
 	}
+	wakeClosed(socket, boss, n)
+	return nil
+}
+
+// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent.
+func wakeClosed(socket, boss string, n Note) {
 	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
 		OnManagerPendingWake(socket, n)
 	}
-	return nil
 }
 
 // ManagerPendingSummary summarizes non-quiet, non-withdrawn notes waiting in the manager's pending queue.
@@ -655,7 +725,7 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 	}
 	var sum ManagerPendingSummary
 	for _, n := range notes {
-		if n.quiet() || pendingAnswerWithdrawn(stateDir, socket, Manager, n, now) {
+		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
 			continue
 		}
 		sum.Total++
@@ -985,7 +1055,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			if n.SkipSession != "" && b.Box.session != "" && n.SkipSession == b.Box.session {
 				continue
 			}
-			if pendingAnswerWithdrawn(stateDir, b.socket, b.Name, n, now) {
+			if pendingObsolete(stateDir, b.socket, b.Name, n, all, now) {
 				withdrawnIdx[i] = true
 			}
 		}

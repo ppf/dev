@@ -461,6 +461,15 @@ func TestRulesCustomKindsCLI(t *testing.T) {
 		t.Fatalf("SettleWithRule ci_retry: %v", err)
 	}
 
+	// The user's own answer, passed on by the manager, is no decision to review.
+	relayed, err := own.Add(todo.Item{Text: "Retry flaky lint?", Options: opts, Type: "ci_retry"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := own.AnswerPick(relayed, "Retry flaky lint?", "Retry", "Retry", todo.ViaManager, 0, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
 	// Agent cannot disable-kind.
 	t.Setenv("CLAUDECODE", "1")
 	if _, _, err := execute(t, "", "rules", "disable-kind", "ci_retry"); err == nil || !strings.Contains(err.Error(), "refused in an agent's session") {

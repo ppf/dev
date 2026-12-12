@@ -874,6 +874,13 @@ path = "/tmp/a"
 	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start_agents = ['grok']\n")); err == nil {
 		t.Error("unknown agent accepted")
 	}
+	// A list the manager can't start with rejected
+	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start_agents = ['codex']\n")); err == nil {
+		t.Error("codex as the only agent accepted")
+	}
+	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start = false\nmanager_auto_start_agents = ['codex']\n")); err != nil {
+		t.Errorf("codex as the only agent with auto-start off: %v", err)
+	}
 	// Control character rejected
 	if _, err := ManagerAutoStart(write(t, "projects.toml", "manager_auto_start_agents = ['claude\\n']\n")); err == nil {
 		t.Error("control char accepted")

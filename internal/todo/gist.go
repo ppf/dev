@@ -11,6 +11,9 @@ var count = regexp.MustCompile(`\(\d+\s+(\pL+)([);,:])`)
 
 const months = " january jan february feb march mar april apr may june jun july jul august aug september sep sept october oct november nov december dec stycznia sty lutego lut marca mar kwietnia kwi maja maj czerwca cze lipca lip sierpnia sie września wrz października paź listopada lis grudnia gru "
 
+// SameAsk reports texts a and b of one item asking the same but for their counts: no new question.
+func SameAsk(a, b string) bool { return sameBar(a, b) || Gist(a, nil) == Gist(b, nil) }
+
 // Gist is an item's text and options with its counts folded, so a note on it that only bumps one ("(6 mails)" → "(7
 // mails)") reads the same; a unit keeps all but its last 2 letters (at least 3), so a plural ending may change ("6
 // maili", "23 maile").

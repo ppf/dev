@@ -809,7 +809,7 @@ func drainPendingFor(socket, boss, session string, deliver func([]Note) error) e
 		for _, n := range all {
 			if session != "" && n.SkipSession == session {
 				held = append(held, n)
-			} else if pendingAnswerWithdrawn(stateDir, socket, boss, n, now) {
+			} else if pendingObsolete(stateDir, socket, boss, n, all, now) {
 				continue
 			} else {
 				eligible = append(eligible, n)
