@@ -287,7 +287,6 @@ func ParseDialogView(capture string) (DialogView, bool) {
 	return out, true
 }
 
-// above is what capture shows between d's top and its title.
 func above(capture string, d dialog) string {
 	var out []string
 	for _, l := range screenLines(capture)[d.top:d.titleAt] {

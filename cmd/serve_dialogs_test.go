@@ -400,7 +400,6 @@ func TestDialogReplyOnce(t *testing.T) {
 	}
 }
 
-// Two dev serves at once, both with the prompt on their page.
 func TestDialogReplyTwoServers(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
 	p.stays = true
