@@ -119,6 +119,42 @@ func TestOpenBotLeavesOtherWritesToManager(t *testing.T) {
 	}
 }
 
+func TestOpenBotBareAskTick(t *testing.T) {
+	s, enable := botProjectFixture(t, "trial")
+	enable(true)
+	now := time.Now()
+	ask := func(it Item) Item {
+		it.Text, it.Options, it.Type = "Go?", []string{"Yes", "No"}, "local_check"
+		return it
+	}
+	for _, it := range []Item{ask(Item{}), ask(Item{Quiet: true}), ask(Item{On: "worker"})} {
+		if _, err := s.Add(it, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unknown := errors.New("no pane")
+	failing := s.WithJournalCaller(func() (string, error) { return "", unknown })
+	if err := failing.NeedAskResult("").Done([]int{1}, now); !errors.Is(err, unknown) {
+		t.Fatalf("unverified agent: %v", err)
+	}
+	for _, c := range []struct {
+		actor string
+		id    int
+		bot   bool
+	}{{"manager", 1, true}, {"manager", 2, false}, {"manager", 3, false}, {"boss:boss-trial", 1, false}} {
+		err := as(s, c.actor).NeedAskResult("").Done([]int{c.id}, now)
+		if !errors.As(err, new(Refused)) || errors.Is(err, ErrBotAsk) != c.bot {
+			t.Fatalf("%s, ask %d: %v", c.actor, c.id, err)
+		}
+		if !c.bot && (!strings.Contains(err.Error(), "--result") || strings.Contains(err.Error(), "--via manager")) {
+			t.Fatalf("%s, ask %d: %v, want --result and no relay", c.actor, c.id, err)
+		}
+	}
+	if err := as(s, "manager").NeedAskResult("").WithResult("moot").Done([]int{2}, now); err != nil {
+		t.Fatalf("the manager's result on a quiet ask: %v", err)
+	}
+}
+
 func TestOpenBotTwoProjectsKeepTheirOwnAsks(t *testing.T) {
 	first, enable := botProjectFixture(t, "first")
 	enable(true)
