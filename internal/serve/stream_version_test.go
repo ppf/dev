@@ -84,9 +84,9 @@ func TestStreamVersionBossesAndDialogDetail(t *testing.T) {
 		seen[v] = name
 	}
 
-	d1 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "aaa", ExpiresAt: 1000}}
-	d2 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "bbb", ExpiresAt: 1000}}
-	d3 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "bbb", ExpiresAt: 1120}}
+	d1 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "aaa"}}
+	d2 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "bbb"}}
+	d3 := []LiveDialog{{Session: "boss-dev", Nonce: "n1", Key: "k1", CommandSHA256: "bbb", Answered: true}}
 	vd1 := ComputeStreamVersion(nil, 0, d1, 0, nil, "idle", nil, nil)
 	vd2 := ComputeStreamVersion(nil, 0, d2, 0, nil, "idle", nil, nil)
 	vd3 := ComputeStreamVersion(nil, 0, d3, 0, nil, "idle", nil, nil)

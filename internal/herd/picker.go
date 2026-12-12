@@ -307,7 +307,7 @@ func run(c *tmux.Client, clk control.Clock, pane string, now dialog, a answer) e
 			return nil
 		}
 		if clk.Now().Sub(start) >= answerTimeout {
-			return errors.New("keys sent, but the dialog didn't change: check the worker")
+			return ErrStillOpen
 		}
 	}
 }

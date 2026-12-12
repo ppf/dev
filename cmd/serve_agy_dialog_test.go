@@ -114,13 +114,13 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 			c := tmux.NewFake(func(args []string) (string, error) {
 				switch args[0] {
 				case "list-panes":
-					return tmux.FormatRow("dev-agy-w1", "%9", "dev", qJSON, "", "", "agy"), nil
+					return tmux.FormatRow("dev-agy-w1", "$1", "%9", "dev", qJSON, "", "agy", ""), nil
 				case "capture-pane":
 					return tt.capture, nil
 				}
 				return "", nil
 			})
-			got, err := managerDialogs(c)()
+			got, err := newDialogs(c, "").list()
 			if err != nil {
 				t.Fatalf("managerDialogs: %v", err)
 			}

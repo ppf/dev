@@ -5,12 +5,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestHookQuestionDetailPreservesLongCommandAndAutoTimeout(t *testing.T) {
+func TestHookQuestionDetailPreservesLongCommand(t *testing.T) {
 	now := time.Unix(1796800000, 0)
 	longCmd := "rm -rf \\\n  \"/Users/storm/project/tmp/old snapshots\" \\\n  && " + strings.Repeat("echo 'hello   world' && ", 20) + "true"
 	if len([]rune(longCmd)) <= maxDetail {
@@ -43,22 +44,6 @@ func TestHookQuestionDetailPreservesLongCommandAndAutoTimeout(t *testing.T) {
 	if d.OpenedAt != now.Unix() {
 		t.Fatalf("OpenedAt = %d, want %d", d.OpenedAt, now.Unix())
 	}
-	if d.ExpiresAt != now.Add(ClaudeAutoModeTimeout).Unix() {
-		t.Fatalf("ExpiresAt = %d, want %d", d.ExpiresAt, now.Add(ClaudeAutoModeTimeout).Unix())
-	}
-
-	// Non-auto mode should not set ExpiresAt.
-	payloadDefault, _ := json.Marshal(map[string]any{
-		"hook_event_name": "PermissionRequest",
-		"tool_name":       "Bash",
-		"permission_mode": "default",
-		"tool_input":      map[string]any{"command": "ls -la"},
-	})
-	d2, ok := HookQuestionDetail(payloadDefault, now)
-	if !ok || d2.ExpiresAt != 0 {
-		t.Fatalf("default mode: ok=%v ExpiresAt=%d, want ok=true ExpiresAt=0", ok, d2.ExpiresAt)
-	}
-
 	// Non-AskUserQuestion PreToolUse must be ignored.
 	payloadPre, _ := json.Marshal(map[string]any{
 		"hook_event_name": "PreToolUse",
@@ -70,12 +55,35 @@ func TestHookQuestionDetailPreservesLongCommandAndAutoTimeout(t *testing.T) {
 	}
 }
 
+// The suggestions are those of Claude Code 2.1.346's real prompts.
+func TestHookQuestionDetailAlways(t *testing.T) {
+	for _, tt := range []struct {
+		name, suggestions string
+		want              *Always
+	}{
+		{"for good", `[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"mkdir -p a"},{"toolName":"Bash","ruleContent":"touch a/x"}],"behavior":"allow","destination":"localSettings"}]`,
+			&Always{Destination: AlwaysProject, Rules: []string{"Bash(mkdir -p a)", "Bash(touch a/x)"}}},
+		{"this session", `[{"type":"addRules","rules":[{"toolName":"Read","ruleContent":"//tmp/outside/**"}],"behavior":"allow","destination":"session"}]`,
+			&Always{Destination: AlwaysSession, Rules: []string{"Read(//tmp/outside/**)"}}},
+		{"a whole tool", `[{"type":"addRules","rules":[{"toolName":"WebSearch"}],"behavior":"allow","destination":"localSettings"}]`,
+			&Always{Destination: AlwaysProject, Rules: []string{"WebSearch"}}},
+		{"a mode", `[{"type":"setMode","mode":"acceptEdits","destination":"session"}]`, nil},
+		{"two places", `[{"type":"addRules","rules":[{"toolName":"A"}],"behavior":"allow","destination":"session"},{"type":"addRules","rules":[{"toolName":"B"}],"behavior":"allow","destination":"localSettings"}]`, nil},
+		{"none", `[]`, nil},
+	} {
+		d, ok := HookQuestionDetail([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","permission_suggestions":`+tt.suggestions+`}`), time.Now())
+		if !ok || !reflect.DeepEqual(d.Always, tt.want) {
+			t.Errorf("%s: ok %v, always %+v, want %+v", tt.name, ok, d.Always, tt.want)
+		}
+	}
+}
+
 func TestQuestionDetailFileModeAndPrune(t *testing.T) {
 	dir := t.TempDir()
 	sockA := "/tmp/tmux-501/default"
 	sockB := "/tmp/tmux-501/other"
 
-	d1 := QuestionDetail{Tool: "Bash", Nonce: "n1", Command: "echo   'one'\necho   'two'", CommandSHA256: "abc", OpenedAt: 100, ExpiresAt: 220}
+	d1 := QuestionDetail{Tool: "Bash", Nonce: "n1", Command: "echo   'one'\necho   'two'", CommandSHA256: "abc", OpenedAt: 100}
 	d2 := QuestionDetail{Tool: "Bash", Nonce: "n2", Command: "rm -rf /tmp/x", CommandSHA256: "def", OpenedAt: 101}
 	dOther := QuestionDetail{Tool: "Bash", Nonce: "n3", Command: "keep me", CommandSHA256: "ghi", OpenedAt: 102}
 

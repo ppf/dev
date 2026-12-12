@@ -1,0 +1,50 @@
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude\x1b[0m \x1b[1mCode\x1b[0m \x1b[38;5;246mv2.1.346\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mHaiku\x1b[39m \x1b[38;5;246m5.5\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mClaude\x1b[39m \x1b[38;5;246mUltra\x1b[39m
+\x1b[38;5;174m ▝▝\x1b[39m   \x1b[38;5;174m▝▝\x1b[39m   \x1b[38;5;246m/private/tmp/claude-503/s/475599576970/scratchpad/probe/proj\x1b[39m
+
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mRun this exact bash command with the Bash tool: mkdir -p build/out && touch build/out/x.txt\x1b[39m
+
+\x1b[38;5;114m\x1b[49m⏺\x1b[39m \x1b[1mBash\x1b[0m(mkdir -p build/out && touch build/out/x.txt)
+\x1b[38;5;246m  ⎿  Done\x1b[39m
+
+\x1b[38;5;231m⏺\x1b[39m I ran \x1b[38;5;153mmkdir -p build/out && touch build/out/x.txt\x1b[39m from the project directory. It completed with no output, so \x1b[38;5;153mbuild/out/x.txt\x1b[39m
+  should now exist.
+
+\x1b[38;5;246m✻\x1b[39m \x1b[38;5;246mBrewed for 2s · done 1:14 PM\x1b[39m
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mRun this exact bash command with the Bash tool: mkdir -p build/other && touch build/other/y.txt\x1b[39m
+
+\x1b[38;5;211m\x1b[49m⏺\x1b[39m \x1b[1mBash\x1b[0m(mkdir -p build/other && touch build/other/y.txt)
+\x1b[38;5;246m  ⎿  Interrupted · What should Claude do instead?\x1b[39m
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mRun this exact bash command with the Bash tool: cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt\x1b[39m
+
+\x1b[38;5;246m\x1b[49m \x1b[39m Reading \x1b[1m1\x1b[0m file… \x1b[38;5;246m(ctrl+o to expand)\x1b[39m
+\x1b[38;5;246m  ⎿  $ cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt\x1b[39m
+
+\x1b[38;5;153m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m \x1b[1m\x1b[38;5;153mBash command\x1b[0m
+ \x1b[38;5;246mRun shell command\x1b[39m
+
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+\x1b[39m cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+\x1b[39m Do you want to proceed?
+ \x1b[38;5;153m❯\x1b[39m \x1b[38;5;246m1.\x1b[39m \x1b[38;5;153mYes\x1b[39m
+   \x1b[38;5;246m2.\x1b[39m Yes, allow reading from \x1b[1m/private/tmp/claude-503/s/475599576970/scratchpad/probe/outside\x1b[0m from this project
+   \x1b[38;5;246m3.\x1b[39m Yes, and switch to auto mode\x1b[38;5;246m ·\x1b[39m \x1b[38;5;246mauto\x1b[39m \x1b[38;5;246mmode\x1b[39m \x1b[38;5;246mhandles\x1b[39m \x1b[38;5;246mthese\x1b[39m \x1b[38;5;246mprompts\x1b[39m \x1b[38;5;246mfor\x1b[39m \x1b[38;5;246myou\x1b[39m
+   \x1b[38;5;246m4.\x1b[39m No
+
+ \x1b[38;5;246mtab\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mamend\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mctrl+x\x1b[39m \x1b[38;5;246mr\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mreport\x1b[39m \x1b[38;5;246munwanted\x1b[39m \x1b[38;5;246mprompt\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mesc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mcancel\x1b[39m
+
+
+
+
+
+
+
+
+
+

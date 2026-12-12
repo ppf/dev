@@ -96,7 +96,6 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 		Command:        longCmd,
 		CommandSHA256:  wantSHA,
 		OpenedAt:       now,
-		ExpiresAt:      now + 120,
 	}); err != nil {
 		t.Fatalf("WriteQuestionDetail: %v", err)
 	}
@@ -143,7 +142,7 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 		return "", nil
 	})
 
-	dlgsFn := managerDialogs(fake)
+	dlgsFn := newDialogs(fake, "").list
 	dlgs, err := dlgsFn()
 	if err != nil {
 		t.Fatalf("managerDialogs open: %v", err)
@@ -161,8 +160,8 @@ func TestManagerDialogsFullCommandAndCleanupOnClose(t *testing.T) {
 	if d.CommandSHA256 != wantSHA {
 		t.Errorf("CommandSHA256 = %q, want %q", d.CommandSHA256, wantSHA)
 	}
-	if d.OpenedAt != now || d.ExpiresAt != now+120 {
-		t.Errorf("OpenedAt/ExpiresAt = %d/%d, want %d/%d", d.OpenedAt, d.ExpiresAt, now, now+120)
+	if d.OpenedAt != now {
+		t.Errorf("OpenedAt = %d, want %d", d.OpenedAt, now)
 	}
 	if d.Agent != "Claude Code" || !d.ReadOnly {
 		t.Errorf("Agent=%q ReadOnly=%v, want Claude Code / true", d.Agent, d.ReadOnly)

@@ -247,13 +247,12 @@ type DialogOption struct {
 
 // DialogView is a read-only view of an active terminal dialog parsed from pane capture.
 type DialogView struct {
-	Key             string         `json:"key"`
-	Title           string         `json:"title"`
-	What            string         `json:"what,omitempty"`
-	Options         []DialogOption `json:"options,omitempty"`
-	Multi           bool           `json:"multi,omitempty"`
-	Tabs            []string       `json:"tabs,omitempty"`
-	HasDontAskAgain bool           `json:"has_dont_ask_again,omitempty"`
+	Key     string         `json:"key"`
+	Title   string         `json:"title"`
+	What    string         `json:"what,omitempty"`
+	Options []DialogOption `json:"options,omitempty"`
+	Multi   bool           `json:"multi,omitempty"`
+	Tabs    []string       `json:"tabs,omitempty"`
 }
 
 // ParseDialogView detects and parses an active dialog from a raw tmux pane capture.
@@ -277,10 +276,13 @@ func ParseDialogView(capture string) (DialogView, bool) {
 			Checkbox: o.checkbox,
 			Checked:  o.checked,
 		})
-		low := strings.ToLower(o.label)
-		if strings.Contains(low, "don't ask again") || strings.Contains(low, "dont ask again") || strings.Contains(low, "always allow") {
-			out.HasDontAskAgain = true
-		}
+	}
+	// sig has the last maxWhat lines of what it asks and no option's wrapped rest
+	if asks, ok := asked(capture, d); ok {
+		out.Key += "\x00" + squeeze(strings.Join(asks, ""))
+	}
+	for _, o := range d.opts {
+		out.Key += "\x00" + o.desc
 	}
 	return out, true
 }

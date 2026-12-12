@@ -3,8 +3,6 @@ package cmd
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +29,6 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
-	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
@@ -180,7 +177,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd())
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd())
 	return cmd
 }
 
@@ -400,8 +397,12 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	dialogsGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeDialogs, false)(next))
 	}
+	answersGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeAnswers, false)(next))
+	}
 	listsFn := boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now)
-	dialogsFn := managerDialogs(tmux.New())
+	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
+	dialogsFn := dialogs.list
 	drainer := newManagerDrainer(tmux.New())
 	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
 	clearing := newManagerClear(tmux.New())
@@ -424,6 +425,8 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerStateWithLimit: stateWithLimitFn,
 		ManagerFeed:           managerFeedFn(tmux.New()),
 		ManagerDialogs:        dialogsFn,
+		MayAnswerDialogs:      auth.MayAnswer,
+		ManagerDialogReply:    dialogs.reply,
 		ManagerSend:           drainer.Send,
 		ManagerQueueRemove:    drainer.Remove,
 		ManagerQueueClear:     drainer.Clear,
@@ -441,6 +444,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		Guard:                 guard,
 		ManagerGuard:          mgrGuard,
 		DialogsGuard:          dialogsGuard,
+		AnswersGuard:          answersGuard,
 		ManagerSendGuard:      mgrGuard,
 		ManagerRateGuard:      rateGuard,
 		Pair:                  http.HandlerFunc(auth.Pair),
@@ -541,123 +545,6 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 		}
 	}
 	return sessions
-}
-
-func managerDialogs(c *tmux.Client) func() ([]serve.LiveDialog, error) {
-	return func() ([]serve.LiveDialog, error) {
-		detailDir, _ := agent.QuestionDetailDir()
-		type paneRow struct {
-			Session  string `tmux:"session_name"`
-			Pane     string `tmux:"pane_id"`
-			Project  string `tmux:"@project"`
-			Question string `tmux:"@agent_question"`
-			Socket   string `tmux:"socket_path"`
-			Mode     string `tmux:"@agent_mode"`
-			Command  string `tmux:"pane_current_command"`
-		}
-		rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
-		if err != nil {
-			if tmux.IsNoServer(err) {
-				if sock := agent.TmuxSocketFromEnv(); detailDir != "" && sock != "" {
-					_ = agent.PruneQuestionDetails(detailDir, sock, nil)
-				}
-				return nil, nil
-			}
-			return nil, err
-		}
-		scrub := homeScrubber()
-		var out []serve.LiveDialog
-		active := map[string]string{}
-		socket := ""
-		for _, r := range rows {
-			if socket == "" && r.Socket != "" {
-				socket = r.Socket
-			}
-			if r.Question == "" {
-				continue
-			}
-			q, ok := agent.ParseQuestion(r.Question)
-			if !ok {
-				continue
-			}
-			capture, err := c.Run("capture-pane", "-p", "-e", "-t", r.Pane)
-			if err != nil {
-				continue
-			}
-			dv, dok := herd.ParseDialogView(capture)
-			if !dok {
-				continue
-			}
-			var cmd, cmdSHA, file, urlStr string
-			var openedAt, expiresAt int64
-			truncated := q.Truncated
-			if q.Shows(capture) {
-				active[r.Pane] = q.Nonce
-				sock := cmp.Or(r.Socket, socket)
-				if detail, hasDetail := agent.ReadQuestionDetail(detailDir, sock, r.Pane); hasDetail && detail.Nonce == q.Nonce && detail.Tool == q.Tool {
-					cmd, file, urlStr = scrub(detail.Command), scrub(detail.File), scrub(detail.URL)
-					cmdSHA = detail.CommandSHA256
-					openedAt = detail.OpenedAt
-					expiresAt = detail.ExpiresAt
-					if expiresAt == 0 && openedAt > 0 && detail.Event == "PermissionRequest" && strings.EqualFold(strings.TrimSpace(r.Mode), "auto") {
-						expiresAt = openedAt + int64(agent.ClaudeAutoModeTimeout.Seconds())
-					}
-					truncated = false
-				} else {
-					cmd, file, urlStr = scrub(q.Command), scrub(q.File), scrub(q.URL)
-					if q.Command != "" && !q.Truncated {
-						sum := sha256.Sum256([]byte(q.Command))
-						cmdSHA = hex.EncodeToString(sum[:])
-					}
-				}
-			}
-			agentLabel := "Claude Code"
-			switch {
-			case agent.AgyCommand(r.Command):
-				agentLabel = "Antigravity"
-			case agent.CodexCommand(r.Command):
-				agentLabel = "Codex"
-			}
-			keySum := sha256.Sum256([]byte(dv.Key))
-			var opts []serve.LiveDialogOption
-			for _, o := range dv.Options {
-				opts = append(opts, serve.LiveDialogOption{
-					Num:      o.Num,
-					Label:    scrub(o.Label),
-					Desc:     scrub(o.Desc),
-					Checkbox: o.Checkbox,
-					Checked:  o.Checked,
-				})
-			}
-			out = append(out, serve.LiveDialog{
-				Session:         r.Session,
-				Project:         r.Project,
-				Agent:           agentLabel,
-				Tool:            q.Tool,
-				Nonce:           q.Nonce,
-				Key:             hex.EncodeToString(keySum[:8]),
-				Title:           scrub(dv.Title),
-				What:            scrub(dv.What),
-				Command:         cmd,
-				CommandSHA256:   cmdSHA,
-				File:            file,
-				URL:             urlStr,
-				Truncated:       truncated,
-				OpenedAt:        openedAt,
-				ExpiresAt:       expiresAt,
-				Options:         opts,
-				Multi:           dv.Multi,
-				Tabs:            dv.Tabs,
-				HasDontAskAgain: dv.HasDontAskAgain,
-				ReadOnly:        true,
-				GotoCmd:         "dev goto " + r.Session,
-			})
-		}
-		if detailDir != "" && socket != "" {
-			_ = agent.PruneQuestionDetails(detailDir, socket, active)
-		}
-		return out, nil
-	}
 }
 
 func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dialogsFn func() ([]serve.LiveDialog, error)) func() (serve.ManagerState, error) {

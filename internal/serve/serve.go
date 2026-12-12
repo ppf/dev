@@ -58,16 +58,19 @@ type Config struct {
 	ManagerStateWithLimit func(handoffsLimit int) (ManagerState, error)
 	ManagerFeed           func(cursor string, limit int) (ManagerFeed, error)
 	ManagerDialogs        func() ([]LiveDialog, error)
-	ManagerSend           func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
-	ManagerQueueRemove    func(id string, device *openbot.Device) (ManagerQueueDeleteResult, error)
-	ManagerQueueClear     func(device *openbot.Device) (ManagerQueueDeleteResult, error)
-	ManagerDrainer        func(ctx context.Context, actions *atomic.Int64)
-	ManagerTranscribe     *Transcriber
-	ManagerStopHandoff    func(id string, device *openbot.Device) (ManagerStopResult, error)
-	ManagerRateHandoff    func(id, verdict, whyNot string, device *openbot.Device) (ManagerRateResult, error)
-	ManagerDecisions      func(ManagerDecisionsQuery) (ManagerDecisionsResponse, error)
-	ManagerRateDecision   func(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (ManagerDecisionRateResult, error)
-	ManagerSetPolicy      func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
+	// MayAnswerDialogs is whether the request's device may answer permission prompts; nil: none may.
+	MayAnswerDialogs    func(*http.Request) bool
+	ManagerDialogReply  func(DialogReply, *openbot.Device) (DialogReplyResult, error)
+	ManagerSend         func(clientMsgID, text string, images []ManagerImage, device *openbot.Device) (ManagerSendResult, error)
+	ManagerQueueRemove  func(id string, device *openbot.Device) (ManagerQueueDeleteResult, error)
+	ManagerQueueClear   func(device *openbot.Device) (ManagerQueueDeleteResult, error)
+	ManagerDrainer      func(ctx context.Context, actions *atomic.Int64)
+	ManagerTranscribe   *Transcriber
+	ManagerStopHandoff  func(id string, device *openbot.Device) (ManagerStopResult, error)
+	ManagerRateHandoff  func(id, verdict, whyNot string, device *openbot.Device) (ManagerRateResult, error)
+	ManagerDecisions    func(ManagerDecisionsQuery) (ManagerDecisionsResponse, error)
+	ManagerRateDecision func(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (ManagerDecisionRateResult, error)
+	ManagerSetPolicy    func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -83,6 +86,8 @@ type Config struct {
 	ManagerGuard func(http.Handler) http.Handler
 	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
 	DialogsGuard func(http.Handler) http.Handler
+	// AnswersGuard wraps POST /v1/manager/dialogs/reply; nil refuses every reply.
+	AnswersGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
 	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate (paired browser cookie session only); defaults to ManagerSendGuard when nil.
@@ -121,6 +126,14 @@ func Handler(cfg Config) http.Handler {
 		rateGuard = sendGuard
 	}
 	cfg.ManagerSendGuard = sendGuard // before a route below copies cfg
+	answersGuard := cfg.AnswersGuard
+	if answersGuard == nil { // no other guard stands in for it
+		answersGuard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeError(w, http.StatusForbidden, "this server takes no answers to permission prompts")
+			})
+		}
+	}
 
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
 	mux.Handle("GET /v1/events", cfg.Guard(cfg.events()))
@@ -133,6 +146,7 @@ func Handler(cfg Config) http.Handler {
 	})))
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
+	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
 	mux.Handle("DELETE /v1/manager/queue/{id}", sendGuard(fromPage(http.HandlerFunc(cfg.managerQueueRemove))))
@@ -153,7 +167,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -490,6 +504,7 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.TestMode = cfg.TestMode
+	st.AnswersPrompts = cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r)
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -531,7 +546,7 @@ func (cfg Config) managerMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, feed)
 }
 
-func (cfg Config) managerDialogs(w http.ResponseWriter, _ *http.Request) {
+func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	if cfg.ManagerDialogs == nil {
 		writeJSON(w, http.StatusOK, []LiveDialog{})
 		return
@@ -545,8 +560,34 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, _ *http.Request) {
 	if dialogs == nil {
 		dialogs = []LiveDialog{}
 	}
+	if may := cfg.MayAnswerDialogs; may == nil || !may(r) {
+		for i := range dialogs {
+			dialogs[i].ReadOnly = true
+		}
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, dialogs)
+}
+
+func (cfg Config) managerDialogReply(w http.ResponseWriter, r *http.Request) {
+	device := pairedDevice(r)
+	if device == nil || device.Test || cfg.ManagerDialogReply == nil {
+		writeError(w, http.StatusForbidden, "only a paired device given the right answers permission prompts")
+		return
+	}
+	var req DialogReply
+	if !decode(w, r, &req, req.check) {
+		return
+	}
+	res, err := cfg.ManagerDialogReply(req, device)
+	switch {
+	case err != nil:
+		act(w, err)
+	case res.Result == ReplyChanged || res.Result == ReplyGone:
+		writeJSON(w, http.StatusConflict, res)
+	default:
+		writeJSON(w, http.StatusOK, res)
+	}
 }
 
 func (cfg Config) managerSend(w http.ResponseWriter, r *http.Request) {

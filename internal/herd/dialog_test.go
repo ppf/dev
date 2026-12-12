@@ -113,7 +113,7 @@ func TestParseDialogView(t *testing.T) {
 	if !ok {
 		t.Fatal("ParseDialogView = false")
 	}
-	if !v.HasDontAskAgain || len(v.Options) != 3 || v.Key == "" {
+	if len(v.Options) != 3 || v.Key == "" {
 		t.Fatalf("ParseDialogView = %+v", v)
 	}
 	fileAccess := "File access\n──────────────────────────────────────\n\nRead:\n/Users/storm/PhpstormProjects/ppf/dev/.claude/worktrees/serve-test-mode/.git\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. No, deny access\n\n  ↑/↓ Navigate\nesc to cancel\n"
