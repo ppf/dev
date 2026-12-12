@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // dev agent start --from, run in a boss's pane, closes its idle worker and starts a fresh Claude of the same name
@@ -202,6 +203,22 @@ func TestAgentStartFrom(t *testing.T) {
 		t.Fatalf("❌ retry: exit %s, %v: %q %q", status, err, out, errOut)
 	}
 	check(t, "retry", late["path"]+" "+late["branch"]+" "+late["started_by"], filepath.Join(root, ".claude", "worktrees", "late")+" late coord")
+
+	// Its Claude exits, the pane back at its shell: a plain start names the takeover, which puts a new one back
+	d.T("set-option", "-t", "=repo-late:", "default-shell", "/bin/bash")
+	// Again when macOS fails to reuse the killed pane's terminal ("fork failed: Device not configured")
+	waitFor(t, "late's pane at a shell", func() bool {
+		_, err := d.Try("respawn-pane", "-k", "-t", late["pane"], "/bin/bash --norc")
+		return err == nil
+	})
+	// control's exitedAfter: until then it may be a start
+	time.Sleep(11 * time.Second)
+	_, errOut, status = devAgent(env, "", "start", "repo", "late", "--timeout", "30s")
+	check(t, "start of an exited worker", status+" "+errOut, "1 ❌ repo-late's agent has exited: dev agent start --from repo-late starts a new one in its worktree, dev agent close repo-late closes it\n")
+	out, errOut, status = devAgent(env, "", "start", "--from", "repo-late", "--json", "--timeout", "30s")
+	if status != "0" || !strings.Contains(out, `"session": "repo-late"`) {
+		t.Fatalf("❌ --from of an exited worker: exit %s: %q %q", status, out, errOut)
+	}
 }
 
 func TestAgentStartFromAgyTrust(t *testing.T) {

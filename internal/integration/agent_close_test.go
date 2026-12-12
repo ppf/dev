@@ -75,6 +75,25 @@ func TestAgentClose(t *testing.T) {
 	d.T("new-session", "-d", "-s", "shell", "-c", worker("shared", true, "idle", idle), "sleep 600")
 	// Its agent pane runs claude, but no hook registered it: dev agent finds no agent
 	worker("nostate", true, "", "")
+	// Their agents exited before any hook ran (agy's "No, exit"), their panes back at the shell
+	exited := func(name string) string {
+		t.Helper()
+		wt := filepath.Join(root, ".claude", "worktrees", name)
+		git(t, root, "worktree", "add", "-q", "-b", name, wt, "origin/main")
+		d.T("new-session", "-d", "-s", name, "-c", wt, "/bin/bash --norc")
+		d.T("set-option", "-t", "="+name+":", "default-shell", "/bin/bash", ";", "set-option", "-t", "="+name+":", "@dev_started_by", coordID)
+		return wt
+	}
+	writeFile(t, filepath.Join(exited("exited-dirty"), ".gitignore"), "changed")
+	exitedAhead := exited("exited-ahead")
+	writeFile(t, filepath.Join(exitedAhead, "e.txt"), "e")
+	git(t, exitedAhead, "add", "e.txt")
+	git(t, exitedAhead, "commit", "-qm", "e")
+	exited("exited-user")
+	d.T("set-option", "-u", "-t", "=exited-user:", "@dev_started_by")
+	exitedDone := exited("exited")
+	// control's exitedAfter: until then it may be a start
+	time.Sleep(11 * time.Second)
 	// A Codex pane without its hooks: dev agent finds it, but can't tell whether it works
 	worker("codex", true, "", "")
 	d.T("respawn-pane", "-k", "-t", "=codex:", sleeper(t, "codex"), "600")
@@ -91,6 +110,10 @@ func TestAgentClose(t *testing.T) {
 		"shared":   "another session has a pane in",
 		"nostate":  `session "nostate" has no agent pane`,
 		"codex":    "codex has no hook state",
+
+		"exited-dirty": "has uncommitted changes to tracked files",
+		"exited-ahead": "has commits that aren't in origin/main",
+		"exited-user":  `session "exited-user" has no agent pane`,
 	} {
 		out, err := devCmd(coord, "", "agent", "close", name)
 		if err == nil || !strings.Contains(out, want) {
@@ -102,6 +125,13 @@ func TestAgentClose(t *testing.T) {
 		if wt := filepath.Join(root, ".claude", "worktrees", name); name != "coord" && name != "main" && !strings.Contains(git(t, root, "worktree", "list"), wt) {
 			t.Errorf("❌ refused close of %s removed its worktree", name)
 		}
+	}
+
+	if out, err := devCmd(coord, "", "agent", "close", "exited"); err != nil || !strings.Contains(out, "Closed exited, removed worktree "+exitedDone+" and branch exited") {
+		t.Errorf("❌ close exited = %v, %s", err, out)
+	}
+	if _, err := d.Try("has-session", "-t", "=exited:"); err == nil {
+		t.Error("❌ session exited still there")
 	}
 
 	// Its dialog answered No: no hook, but Claude's input box is back in place of the dialog
