@@ -38,7 +38,7 @@ const (
 	// (QuietFor) waits IdleLimit after it, so a "Not now" isn't asked again after the next turn.
 	OptOfferedAt = "@dev_clear_offered_at"
 	// OptOfferedContext is the manager's coordinator pane option holding "<conversation> <context share>" of its last
-	// offer: an early one (QuietFor) comes again in that conversation only once the share moved by OfferStep
+	// offer, unset once the share moved by OfferStep or the conversation changed: no early offer (QuietFor) while set
 	OptOfferedContext = "@dev_clear_offered_context"
 	// OfferStep is how far (percent points) the manager's context share moves, up or (a compaction) down, before its next early offer.
 	OfferStep = 20
@@ -132,6 +132,13 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 			}
 		}
 	}
+	// In every round, also at work: a compaction's low share may be gone by the next rest
+	if used, err := strconv.Atoi(r.Context); manager && err == nil && r.OfferedContext != "" && !offeredNear(r.OfferedContext, r.Conversation, used) {
+		if _, err := c.Run("set-option", "-pu", "-t", r.Pane, OptOfferedContext); err != nil {
+			return err
+		}
+		r.OfferedContext = ""
+	}
 	// Cheap checks first: this runs every watch round. Unset: no hook yet
 	if r.Since == "" || r.Offered == r.Since {
 		return nil
@@ -154,8 +161,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	}
 	if used != nil && r.Transcript != "" {
 		limit := IdleLimit
-		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); *used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) &&
-			!(manager && offeredNear(r.OfferedContext, r.Conversation, *used)) {
+		if at, err := strconv.ParseInt(r.OfferedAt, 10, 64); *used >= BigContext && (err != nil || now.Sub(time.Unix(at, 0)) >= IdleLimit) && r.OfferedContext == "" {
 			limit, early = QuietFor, true
 		}
 		mayClear = idle >= limit && *used >= MinContext
@@ -844,7 +850,7 @@ func offerUser(c *tmux.Client, pane, text string, now time.Time) error {
 		Text:    OfferQuestion,
 		Options: offerOptions,
 		Context: []string{text, "A web page paired for the manager runs it. Elsewhere: dev agent clear manager in a shell"},
-		Details: "dev offers this after a 30-minute rest, or after a short one once the context moved 20 points since the last offer (" + text + "). The clear saves a handoff, clears " +
+		Details: "dev offers this after a 30-minute rest, or after a short one once the context moved " + strconv.Itoa(OfferStep) + " points since the last offer (" + text + "). The clear saves a handoff, clears " +
 			"its context and checks a proof (dev agent clear --help); the manager never clears itself, so you run it: " +
 			"the pick or Clear context on a web page paired for the manager, or dev agent clear manager in a plain shell. Done when you cleared it or picked Not now.",
 		ClearOffer: true,

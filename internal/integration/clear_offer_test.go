@@ -297,7 +297,7 @@ func TestClearOfferManagerBig(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.T("set-option", "-pu", "-t", manager, bossclear.OptOffered)
-	if items := round("45", bossclear.QuietFor+time.Minute); len(items) != 1 {
+	if items := round("70", bossclear.QuietFor+time.Minute); len(items) != 1 || !items[0].Done {
 		t.Fatalf("❌ asked again at once after Not now: %+v", items)
 	}
 	t.Log("✅ the manager's clear is offered by size after a quiet moment")
@@ -528,9 +528,12 @@ func TestClearOfferManagerRepeats(t *testing.T) {
 		{"a short rest, 4 points on", "s0", "62", bossclear.QuietFor, false},
 		{"a short rest, 19 points on", "s0", "77", bossclear.QuietFor, false},
 		{"a short rest, 20 points on", "s0", "78", bossclear.QuietFor, true},
-		{"a long rest at the same share", "s0", "78", bossclear.IdleLimit, true},
+		{"a long rest, 10 points on", "s0", "88", bossclear.IdleLimit, true},
+		{"a short rest, 10 points after the long one's", "s0", "98", bossclear.QuietFor, false},
 		{"a short rest after a compaction", "s0", "45", bossclear.QuietFor, true},
-		{"a short rest after a clear", "s1", "46", bossclear.QuietFor, true},
+		{"too small after a compaction", "s0", "12", bossclear.QuietFor, false},
+		{"a short rest, grown back", "s0", "50", bossclear.QuietFor, true},
+		{"a short rest after a clear", "s1", "51", bossclear.QuietFor, true},
 	} {
 		since := start.Add(time.Duration(i) * time.Hour)
 		s.T("set-option", "-p", "-t", manager, "@agent_since", strconv.FormatInt(since.Unix(), 10))
