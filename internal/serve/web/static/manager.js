@@ -39,10 +39,17 @@ const ui = {
   messages: [],
   drawn: 0, // how many of messages the feed already shows
   unreadBelow: false,
-  followBottom: true, // the reader's own scrolling sets it: a card or the queue bar only changes the lane's size
+  followBottom: true, // new messages are followed: the page holds a place, or the reader has the messages' end in view above cards
+  hold: 'end', // the place scrollLane put the reader at, kept until they scroll away from the end: 'end', 'news', 'card' or ''
+  heldCard: '', // the card of hold 'card'
   newID: '', // first message the reader hasn't been taken to
+  newCard: '', // first card the reader hasn't seen
+  cardKeys: null, // cards already shown; null: none read yet
+  place: [], // rows in view and where they were, to put them back when something above them changes
+  laneTop: 0, // where the page itself last scrolled to
+  laneHeight: 0, // the lane's scrollHeight then
   savedScrollTop: null,
-  pendingScrollBottom: false,
+  pendingScrollBottom: '', // '' | 'news' | 'card': came while the board covered the lane
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
@@ -271,6 +278,7 @@ function setView(nextView) {
       scrollToBottomNow();
     } else {
       if (ui.savedScrollTop != null) lane.scrollTop = ui.savedScrollTop;
+      keepPlace();
       updateScrollBottomBtn();
     }
   }
@@ -947,7 +955,7 @@ function renderDialogs() {
       );
     }
 
-    const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent' },
+    const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-card': 'dialog:' + key },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
         d.agent && el('span', { class: 'tag' }, d.agent),
@@ -1025,7 +1033,7 @@ function renderQuestions() {
       }
     }, input, el('button', { type: 'submit', class: 'btn small', disabled: busy }, 'Reply'));
 
-    const card = el('article', { id: `card-ask-${boss}-${item.id}`, class: 'qcard' + (ho ? ' handon' : '') },
+    const card = el('article', { id: `card-ask-${boss}-${item.id}`, class: 'qcard' + (ho ? ' handon' : ''), 'data-card': 'ask:' + k },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag ' + (ho ? 'act' : boss === 'manager' ? 'ok' : '') },
           ho ? `Hand-on → ${ho.target_boss}` : boss === 'manager' ? 'Manager ask' : boss),
@@ -2183,11 +2191,30 @@ async function setHandOnPolicy(requireCards) {
 }
 
 function renderInbox() {
+  const lane = byId('scroll-lane');
+  const busy = readerBusy();
+  if (!lane.hidden) notePlace();
+  const follow = !busy && (ui.hold || (!lane.hidden && isNearBottom(lane)));
   renderDialogs();
   renderQuestions();
   renderHeader();
-  // The last card gone, or the line on no open questions shown: the lane's bottom moved
-  if (ui.followBottom && !cardsOpen()) scrollLane(false);
+  const card = takeNewCard();
+  if (lane.hidden) {
+    if (card && follow) ui.pendingScrollBottom ||= 'card';
+    ui.newCard ||= card;
+  } else if (card && follow) {
+    scrollLane('card', card);
+  } else if (!busy && ui.hold) {
+    scrollLane(ui.hold);
+  } else if (!busy && ui.followBottom && !cardsOpen()) {
+    scrollLane('end');
+  } else {
+    keepPlace();
+    if (card) {
+      ui.newCard ||= card;
+      ui.hold = isNearBottom(lane) ? 'end' : '';
+    }
+  }
   updateScrollBottomBtn();
 }
 
@@ -2205,6 +2232,7 @@ function mergeFeedMessages(msgs, replace = false) {
 }
 
 const SCROLL_BOTTOM_TOLERANCE = 4;
+const ROW_GAP = 16; // kept free above a row or card the lane stops at
 
 function isNearBottom(lane = byId('scroll-lane')) {
   return lane.scrollHeight - lane.scrollTop - lane.clientHeight <= SCROLL_BOTTOM_TOLERANCE;
@@ -2215,31 +2243,149 @@ function cardsOpen() {
   return byId('dialogs-list').children.length + byId('questions-list').children.length > 0;
 }
 
+function cardNodes() {
+  return [...byId('dialogs-list').children, ...byId('questions-list').children].filter(c => c.dataset.card);
+}
+
+const cardNode = key => cardNodes().find(c => c.dataset.card === key);
+const newRow = () => byId('feed').children[ui.messages.findIndex(m => m.id === ui.newID)];
+
+// takeNewCard returns the first card not shown before. The cards a page opens with aren't news.
+function takeNewCard() {
+  if (!ui.board || !ui.dialogs) return '';
+  const known = ui.cardKeys;
+  ui.cardKeys = new Set(cardNodes().map(c => c.dataset.card));
+  if (known) return [...ui.cardKeys].find(k => !known.has(k)) || '';
+  if (ui.hold && cardsOpen()) ui.hold = 'news';
+  return '';
+}
+
 function feedEndAboveCards() {
   const { top, bottom } = byId('scroll-lane').getBoundingClientRect();
   const feedEnd = byId('feed').getBoundingClientRect().bottom;
   return cardsOpen() && feedEnd > top && feedEnd <= bottom + SCROLL_BOTTOM_TOLERANCE;
 }
 
+// newsInView: the messages from ui.newID on show in full
+function newsInView() {
+  const row = newRow();
+  const { top } = byId('scroll-lane').getBoundingClientRect();
+  return (cardsOpen() ? feedEndAboveCards() : isNearBottom()) && (!row || row.getBoundingClientRect().top >= top);
+}
+
+function answeringCard() {
+  const key = document.activeElement?.dataset?.askKey;
+  return key ? 'ask:' + key : '';
+}
+
+// Typing an answer in a card or selecting text, the reader is taken nowhere
+function readerBusy() {
+  const lane = byId('scroll-lane');
+  if (lane.hidden) return false;
+  const sel = getSelection();
+  return !!answeringCard() || (!sel.isCollapsed && lane.contains(sel.anchorNode));
+}
+
+function notePlace() {
+  const lane = byId('scroll-lane');
+  const { top, bottom } = lane.getBoundingClientRect();
+  ui.laneHeight = lane.scrollHeight;
+  ui.place = [];
+  for (const node of [...byId('feed').children, ...cardNodes()]) {
+    const r = node.getBoundingClientRect();
+    if (r.bottom <= top) continue;
+    if (r.top >= bottom) break;
+    const row = { node, card: node.dataset.card, top: r.top - top };
+    if (row.card && row.card === answeringCard()) ui.place.unshift(row);
+    else ui.place.push(row);
+  }
+  // A picture in a message cut off at the top pushes the next ones down
+  const [cut, next] = ui.place;
+  if (cut?.top < 0 && next && !cut.card && !next.card) ui.place.shift();
+}
+
+// keepPlace undoes what a change above the rows in view did to them. The lane has overflow-anchor: none, as
+// browsers differ in it and none follows a redrawn card.
+function keepPlace() {
+  const lane = byId('scroll-lane');
+  for (const p of ui.place) {
+    const node = p.card ? cardNode(p.card) : p.node.isConnected && p.node;
+    if (!node) continue;
+    moveLane(lane.scrollTop + node.getBoundingClientRect().top - lane.getBoundingClientRect().top - p.top);
+    return;
+  }
+  notePlace();
+}
+
+function moveLane(top) {
+  const lane = byId('scroll-lane');
+  if (Math.abs(lane.scrollTop - top) >= 1) lane.scrollTop = top; // setting it stops a touch scroll under way
+  ui.laneTop = lane.scrollTop;
+  notePlace();
+}
+
+// noteReader reads from the lane's position whether the reader is at its end.
+function noteReader() {
+  const near = isNearBottom();
+  ui.hold = near ? 'end' : '';
+  ui.followBottom = near || feedEndAboveCards();
+  notePlace();
+}
+
 function onLaneScroll() {
   const lane = byId('scroll-lane');
   if (lane.hidden) return;
-  ui.followBottom = isNearBottom(lane) || feedEndAboveCards();
+  if (lane.scrollTop !== ui.laneTop) {
+    ui.laneTop = lane.scrollTop;
+    noteReader();
+    if (ui.followBottom) ui.unreadBelow = false;
+  }
   updateScrollBottomBtn();
 }
 
-// scrollLane goes to the lane's bottom; toNews stops where cards there would push the new messages out of view.
-function scrollLane(toNews) {
+// What the reader opens or closes in the lane moves its end without a scroll
+function onLaneToggle() {
+  if (byId('scroll-lane').scrollHeight === ui.laneHeight) return;
+  noteReader();
+  updateScrollBottomBtn();
+}
+
+// A late image, a growing message box, a smaller window
+function onLaneSizes() {
+  if (byId('scroll-lane').hidden) return;
+  if (ui.hold && !readerBusy()) scrollLane(ui.hold);
+  else keepPlace();
+  updateScrollBottomBtn();
+}
+
+// scrollLane goes to the lane's 'end', to the 'news' above open cards, or to a 'card': its start, if it is taller than the lane.
+function scrollLane(to, card = ui.heldCard) {
   const lane = byId('scroll-lane');
-  let top = lane.scrollHeight;
-  if (toNews && cardsOpen()) {
-    const above = lane.getBoundingClientRect().top - lane.scrollTop;
+  const above = lane.getBoundingClientRect().top - lane.scrollTop;
+  const start = node => node.getBoundingClientRect().top - above - ROW_GAP;
+  let top = lane.scrollHeight - lane.clientHeight;
+  if (to === 'news' && cardsOpen()) {
     const feedEnd = byId('feed').getBoundingClientRect().bottom - above;
-    const row = byId('feed').children[ui.messages.findIndex(m => m.id === ui.newID)];
-    const rowTop = row ? row.getBoundingClientRect().top - above - 16 : 0;
-    top = Math.min(top, Math.max(rowTop, feedEnd - lane.clientHeight));
+    const row = newRow();
+    top = Math.min(top, Math.max(row ? start(row) : 0, feedEnd - lane.clientHeight));
+  } else if (to === 'card') {
+    const node = cardNode(card);
+    if (node) top = Math.min(top, start(node));
   }
-  lane.scrollTop = top;
+  moveLane(top);
+  ui.hold = to === 'news' && cardsOpen() ? 'news' : isNearBottom(lane) ? 'end' : to;
+  ui.heldCard = card;
+  ui.followBottom = true;
+}
+
+const laneSizes = new ResizeObserver(onLaneSizes);
+
+function newCardUnseen() {
+  const node = cardNode(ui.newCard);
+  if (!node) return false;
+  const lane = byId('scroll-lane').getBoundingClientRect();
+  const { top, bottom } = node.getBoundingClientRect();
+  return top >= lane.bottom || bottom <= lane.top;
 }
 
 function updateScrollBottomBtn() {
@@ -2247,26 +2393,33 @@ function updateScrollBottomBtn() {
   const btn = byId('scroll-bottom-btn');
   if (!btn || lane.hidden) return;
   const near = isNearBottom(lane);
-  if (near || ui.followBottom) ui.unreadBelow = false;
-  btn.hidden = near;
+  if (near && !cardsOpen()) ui.unreadBelow = false;
+  if (!newCardUnseen()) ui.newCard = '';
+  const news = ui.unreadBelow || !!ui.newCard;
+  btn.hidden = near && !news;
   const dot = byId('scroll-bottom-dot');
-  if (dot) dot.hidden = !ui.unreadBelow;
-  btn.setAttribute('aria-label', ui.unreadBelow ? 'Jump to new messages' : 'Scroll to bottom');
+  if (dot) dot.hidden = !news;
+  btn.setAttribute('aria-label', ui.unreadBelow ? 'Jump to new messages' : ui.newCard ? 'Jump to new question' : 'Scroll to bottom');
 }
 
 function scrollToBottomNow() {
-  scrollLane(ui.unreadBelow || ui.pendingScrollBottom);
-  ui.followBottom = true;
-  ui.pendingScrollBottom = false;
-  ui.unreadBelow = false;
+  if (ui.unreadBelow || ui.pendingScrollBottom === 'news') {
+    scrollLane('news');
+    ui.unreadBelow = false;
+  } else if (ui.newCard) {
+    scrollLane('card', ui.newCard);
+    ui.newCard = '';
+  } else {
+    scrollLane('end');
+  }
+  ui.pendingScrollBottom = '';
   updateScrollBottomBtn();
 }
 
 function renderFeed(scrollToBottom = false, markUnread = true) {
   const lane = byId('scroll-lane');
-  // Typing in a card, the reader is taken nowhere
-  const typing = !lane.hidden && document.activeElement?.dataset?.askKey;
-  const follow = scrollToBottom || (!lane.hidden && isNearBottom(lane)) || (!typing && ui.followBottom);
+  const follow = scrollToBottom || (!readerBusy() && (ui.followBottom || (!lane.hidden && isNearBottom(lane))));
+  if (!lane.hidden) notePlace();
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -2335,16 +2488,17 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
   const added = ui.drawn > prevDrawn;
   if (prevDrawn && added && !ui.unreadBelow && !ui.pendingScrollBottom) ui.newID = ui.messages[prevDrawn].id;
   if (follow) {
-    if (lane.hidden) {
-      if (added) ui.pendingScrollBottom = true;
-    } else if (added) {
-      scrollLane(!typing);
+    if (added) {
+      if (lane.hidden) ui.pendingScrollBottom = 'news';
+      else scrollLane('news');
     }
-    ui.followBottom = true;
     ui.unreadBelow = false;
-  } else if (markUnread && added) {
-    ui.followBottom = !lane.hidden && feedEndAboveCards(); // typing in a card, the reader may see the message already
-    ui.unreadBelow = !ui.followBottom;
+  } else if (added && lane.hidden) {
+    ui.unreadBelow ||= markUnread;
+  } else if (added) {
+    keepPlace();
+    noteReader();
+    if (markUnread) ui.unreadBelow = !newsInView();
   }
   updateScrollBottomBtn();
 }
@@ -2642,6 +2796,7 @@ function renderChatImageGrid(rawImages, captionText = '') {
     });
     const zoomHint = el('span', { class: 'msg-thumb-zoom', 'aria-hidden': 'true' }, cloneSvgTemplate('img-zoom-svg'));
     btn.append(imgEl, zoomHint);
+    laneSizes.observe(btn);
     grid.append(btn);
   });
 
@@ -3852,6 +4007,9 @@ composerCard.addEventListener('drop', ev => {
   handleAttachFiles(ev.dataTransfer?.files);
 });
 byId('scroll-lane').addEventListener('scroll', onLaneScroll);
+byId('scroll-lane').addEventListener('click', onLaneToggle);
+byId('scroll-lane').addEventListener('toggle', onLaneToggle, true);
+laneSizes.observe(byId('scroll-lane'));
 byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
