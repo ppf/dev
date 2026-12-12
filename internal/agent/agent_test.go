@@ -611,6 +611,7 @@ func TestBackgroundCount(t *testing.T) {
 		`{"background_tasks":[{"type":"monitor","status":"running"}]}`:                                                                         "1",
 		`{"background_tasks":[{"type":"shell","status":"pending"},{"type":"shell","status":"running"},{"type":"shell","status":"completed"}]}`: "2",
 		`{"background_tasks":[{"type":"shell"}]}`:                                                                                              "",
+		`{"background_tasks":[],"session_crons":[{"id":"a1"}]}`:                                                                                "1",
 		`{"fullyIdle":true}`:  "0",
 		`{"fullyIdle":false}`: "1",
 	} {

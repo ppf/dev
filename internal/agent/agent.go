@@ -301,12 +301,14 @@ func ParseHook(input []byte) Hook {
 	return h
 }
 
-// BackgroundCount includes monitors and teammates even though they don't
+// BackgroundCount includes scheduled wakeups, monitors and teammates even though they don't
 // resume Claude. Missing evidence is different from an empty task list.
 func BackgroundCount(input []byte) string {
 	var h struct {
 		Tasks     []backgroundTask `json:"background_tasks"`
 		FullyIdle *bool            `json:"fullyIdle"`
+		// Wakeups Claude scheduled for itself (/loop, cron)
+		Crons []json.RawMessage `json:"session_crons"`
 	}
 	if json.Unmarshal(input, &h) != nil {
 		return ""
@@ -320,7 +322,7 @@ func BackgroundCount(input []byte) string {
 	if h.Tasks == nil {
 		return ""
 	}
-	count := 0
+	count := len(h.Crons)
 	for _, task := range h.Tasks {
 		switch task.Status {
 		case "running", "pending":

@@ -78,7 +78,8 @@ func RestTree(c *tmux.Client, a Agent, wt string) (string, error) {
 		}
 	}
 	kind, changes, err := changesOf(wt, head)
-	if err != nil {
+	// GitHub's 422 for a commit never pushed: no PR has it
+	if err != nil && !strings.Contains(err.Error(), "No commit found for SHA") {
 		return "", errors.New("cannot check PRs for HEAD")
 	}
 	for _, pr := range changes {

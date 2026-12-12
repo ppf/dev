@@ -46,14 +46,14 @@ func TestTwoServersOneObservationAndNoClose(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	tick(now.Add(interval - time.Second))
+	tick(now.Add(Interval - time.Second))
 	first, err := read(path)
 	if err != nil || !first.At.Equal(now) || first.Sessions["w"].Confirmed {
 		t.Fatalf("first: %+v %v", first, err)
 	}
-	tick(now.Add(interval))
-	preview(now.Add(interval+time.Minute), would)
-	tick(now.Add(2 * interval))
+	tick(now.Add(Interval))
+	preview(now.Add(Interval+time.Minute), would)
+	tick(now.Add(2 * Interval))
 	data, err := os.ReadFile(path + "l")
 	if err != nil || strings.Count(string(data), "\n") != 3 {
 		t.Fatalf("want two initial rows and one change: %s %v", data, err)
@@ -73,12 +73,18 @@ func TestRefusalNotes(t *testing.T) {
 	m, b := sessionFields("manager", "1", ""), sessionFields("boss-test", "2", "manager")
 	m["@dev_herd"], b["@dev_herd"], b["@agent_background"] = "1", "1", "1"
 	c := server(t, m, b)
-	for i := range 4 {
-		if i == 2 {
-			b["@agent_background"] = "0"
-			b["session_attached"] = "1"
+	// background, the same, typed text, has workers (a normal wait), background again: each reason once
+	child := sessionFields("child", "3", "")
+	c = server(t, m, b, child)
+	for i := range 5 {
+		b["@agent_background"], b["capture"], child["@dev_started_by"] = "1", blank, ""
+		switch i {
+		case 2:
+			b["@agent_background"], b["capture"] = "0", rule+"❯ draft\n"+rule
+		case 3:
+			child["@dev_started_by"] = "boss-test"
 		}
-		if err := Tick(c, now.Add(time.Duration(i)*interval)); err != nil {
+		if err := Tick(c, now.Add(time.Duration(i)*Interval)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,7 +97,7 @@ func TestRefusalNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	var notes []inbox.Note
-	if err := json.Unmarshal(data, &notes); err != nil || len(notes) != 2 || !strings.Contains(notes[0].Text, "background") || !strings.Contains(notes[1].Text, "attached") {
+	if err := json.Unmarshal(data, &notes); err != nil || len(notes) != 2 || notes[0].Quiet || !strings.Contains(notes[0].Text, "background") || !strings.Contains(notes[1].Text, "typed") {
 		t.Fatalf("want one per reason, got %s, %v", data, err)
 	}
 }
@@ -120,5 +126,25 @@ func TestSwitch(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestNoteKeepsManagerClosed(t *testing.T) {
+	isolate(t)
+	c := server(t, sessionFields("w", "2", "boss-gone"))
+	if err := Tick(c, now); err != nil {
+		t.Fatal(err)
+	}
+	// Past the wait after which a note starts a closed manager
+	sum, err := inbox.ManagerPending(socket, now.Add(time.Hour))
+	if err != nil || sum.Total != 0 {
+		t.Fatalf("would wake the manager: %+v %v", sum, err)
+	}
+	path, err := inbox.PendingPath(socket, "manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "no live supervising boss") {
+		t.Fatalf("no note kept for the manager: %s %v", data, err)
 	}
 }

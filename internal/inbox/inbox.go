@@ -1658,7 +1658,7 @@ func (b Box) RestNotes(boss, worker string) (string, error) {
 		return "", err
 	}
 	waits := func(n Note) bool {
-		return !n.Gone && (worker == "" || n.Worker == worker && n.Kind != IdleRefusal)
+		return !n.Gone && !n.quiet() && (worker == "" || n.Worker == worker && n.Kind != IdleRefusal)
 	}
 	if slices.ContainsFunc(s.Notes, waits) || slices.ContainsFunc(pending, waits) ||
 		s.InFlight != nil && slices.ContainsFunc(s.InFlight.Notes, waits) ||

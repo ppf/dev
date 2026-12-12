@@ -51,9 +51,14 @@ func serveCloseList(ctx context.Context, stderr io.Writer) {
 	c := tmux.NewIsolated("default", "")
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	var failed time.Time
 	for {
-		if err := closelist.Tick(c, time.Now()); err != nil {
-			fmt.Fprintln(stderr, "dev serve: close-list:", err)
+		// A failed round may not have saved its time: retrying it each minute would repeat its GitHub calls and notes
+		if now := time.Now(); now.Sub(failed) >= closelist.Interval {
+			if err := closelist.Tick(c, now); err != nil {
+				failed = now
+				fmt.Fprintln(stderr, "dev serve: close-list:", err)
+			}
 		}
 		select {
 		case <-ctx.Done():

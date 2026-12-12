@@ -3,6 +3,7 @@ package closelist
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +19,9 @@ import (
 )
 
 const (
-	interval = bossclear.IdleLimit
+	// Interval is both the rest a close needs and the time between two checks.
+	Interval = bossclear.IdleLimit
+	unlinked = "no linked item"
 	would    = "would close"
 	later    = "not yet"
 	refused  = "refused"
@@ -38,11 +41,14 @@ type observation struct {
 	Identity  string
 	Prompts   string
 	Confirmed bool
-	Told      string
+	Told      []string // reasons already sent, each once
+	Linked    bool     // had a ticked item, also once the list no longer shows it (a day)
 	socket    string
 	recipient string
 	silent    bool
 	forgotten bool
+
+	managerClosed bool
 }
 
 type session struct {
@@ -100,6 +106,10 @@ func inspect(c *tmux.Client, now time.Time, previous history) ([]observation, er
 	rows := make([]observation, 0, len(sessions))
 	for _, v := range sessions {
 		r := observation{Result: Result{Session: v.Name}, Identity: v.Socket + "/" + v.ID + "/" + v.Created, socket: v.Socket}
+		_, manager := s.agents[sidebar.Manager]
+		r.managerClosed = !manager
+		last := previous.Sessions[v.Name]
+		r.Linked = last.Identity == r.Identity && last.Linked
 		r.Verdict, r.Reason = s.verdict(v, &r)
 		rows = append(rows, r)
 	}
@@ -162,8 +172,10 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 	case r.IdleSince.IsZero():
 		return refused, "no trusted hook state"
 	case a.Boss && v.Off == "off":
+		r.silent = true
 		return refused, "supervision switched off"
 	case a.Boss && a.StartedBy != sidebar.Manager:
+		r.silent = true
 		return refused, "no supervising manager"
 	}
 	owner, ok := s.agents[a.StartedBy]
@@ -189,18 +201,23 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		return failed, "invalid session creation time"
 	}
 	linked, item, links := linkedItems(list, v.Name, start)
-	if !a.Boss && !linked {
-		return report, "no linked item"
+	r.Linked = r.Linked || linked
+	if !a.Boss && !r.Linked {
+		return report, unlinked
 	}
 	if v.Attached != "0" || p.Attached != "0" {
+		r.silent = true
 		return refused, "user attached"
 	}
 	for _, other := range s.sessions {
 		if sidebar.Names(other.Starter, v.ID, v.Name, a.Boss) {
+			r.silent = true
 			return refused, "has workers"
 		}
 	}
-	if p.Background == "" && a.Boss {
+	// Codex sends no count: a worker's is read off its screen (RestInput)
+	if p.Background == "" && (a.Boss || a.Label != "Codex") {
+		r.silent = true
 		return refused, "background count unknown"
 	}
 	if p.Background != "" && p.Background != "0" {
@@ -211,15 +228,26 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 	} else if why != "" {
 		return refused, why
 	}
+	// The pane's own note outlives an inbox its reopened boss starts empty
+	switch kind, _, _ := strings.Cut(a.Note, ": "); kind {
+	case inbox.Asks:
+		r.silent = true
+		return refused, "unanswered question"
+	case inbox.Failed:
+		r.silent = true
+		return refused, "last turn failed"
+	}
 	if why, err := parent.notes(v.Name); err != nil {
 		return failed, "cannot read supervising inbox"
 	} else if why != "" {
+		r.silent = true
 		return refused, why
 	}
 	if a.Boss {
 		if why, err := v.notes(""); err != nil {
 			return failed, "cannot read inbox"
 		} else if why != "" {
+			r.silent = true
 			return refused, why
 		}
 		own, err := todo.Snapshot(s.c, a.Pane, s.now)
@@ -227,6 +255,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return failed, "cannot read own list"
 		}
 		if bossclear.OpenAsk(own) {
+			r.silent = true
 			return refused, "open ask"
 		}
 		thread, err := bossclear.OpenThread(s.c, a.Session, s.now)
@@ -237,10 +266,17 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return refused, "open thread"
 		}
 	}
-	if s.now.Sub(r.IdleSince) < interval {
+	if s.now.Sub(r.IdleSince) < Interval {
 		return later, "idle less than 30 minutes"
 	}
-	for _, link := range links {
+	stillOpen := fmt.Sprintf("item #%d still open", item)
+	// Before the GitHub calls, which most idle workers then never need
+	if item != 0 && !a.Boss && s.now.Sub(r.IdleSince) <= 2*time.Hour {
+		r.silent = true
+		return refused, stillOpen
+	}
+	slices.Sort(links)
+	for _, link := range slices.Compact(links) {
 		if !strings.HasPrefix(link, "https://github.com/") {
 			return failed, "cannot verify linked PR"
 		}
@@ -268,9 +304,8 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		return refused, "changed during check"
 	}
 	if item != 0 {
-		r.silent = !a.Boss && s.now.Sub(r.IdleSince) <= 2*time.Hour
-		r.forgotten = !a.Boss && !r.silent
-		return refused, fmt.Sprintf("item #%d still open", item)
+		r.forgotten = !a.Boss
+		return refused, stillOpen
 	}
 	if !r.Confirmed {
 		return later, "need a second check of the same rest"

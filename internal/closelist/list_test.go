@@ -107,11 +107,12 @@ func checkout(t *testing.T) string {
 	git(t, dir, "worktree", "add", "-b", "test", wt)
 	write(t, filepath.Join(dir, "gh"), `#!/bin/sh
 case "$1 $2" in
- "pr list") echo "${BRANCH_PRS:-[]}" ;;
+ "pr list") echo "$*" >> "${GH_LOG:-/dev/null}"; echo "${BRANCH_PRS:-[]}" ;;
  "pr view") echo '{"state":"OPEN"}' ;;
  api*) echo "${HEAD_PRS:-[]}" ;;
  *) exit 2 ;;
 esac
+[ -z "$GH_ERR" ] || { [ "$1" != api ] || { echo "$GH_ERR" >&2; exit 1; }; }
 exit "${GH_EXIT:-0}"
 `)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -142,7 +143,12 @@ func addItem(t *testing.T, c *tmux.Client, pane, name string, done bool, link st
 
 func check(t *testing.T, c *tmux.Client, session, verdict, why string) observation {
 	t.Helper()
-	prev := history{At: now.Add(-interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
+	return checkSeen(t, c, session, false, verdict, why)
+}
+
+func checkSeen(t *testing.T, c *tmux.Client, session string, linked bool, verdict, why string) observation {
+	t.Helper()
+	prev := history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Linked: linked, Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
 	rows, err := inspect(c, now, prev)
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +179,11 @@ func TestWorkerSafety(t *testing.T) {
 		{"no tree", "pane_current_path", t.TempDir(), report, "no worktree"},
 		{"attached", "session_attached", "1", refused, "attached"},
 		{"monitor", "@agent_background", "1", refused, "background"},
+		{"unknown", "@agent_background", "", refused, "count unknown"},
+		{"asked", "@dev_boss_note", "asks: continue?", refused, "unanswered question"},
+		{"failed turn", "@dev_boss_note", "failed: API error", refused, "last turn failed"},
+		{"quiet note", "", "", would, "finished"},
+		{"long done", "", "", would, "finished"},
 		{"typed", "capture", rule + "❯ draft\n" + rule, refused, "typed text"},
 		{"menu", "capture", "?", refused, "menu"},
 		{"wait", "@dev_wait_until", "1800009999", refused, "planned wait"},
@@ -198,6 +209,9 @@ func TestWorkerSafety(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)
+			ghLog := filepath.Join(dir, "gh.log")
+			write(t, filepath.Join(dir, "x"), "")
+			t.Setenv("GH_LOG", ghLog)
 			boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
 			boss["@dev_herd"] = "1"
 			w["pane_current_path"], w["@dev_wait_reason"], w["@dev_resume_prompts"] = wt, "later", "3"
@@ -213,7 +227,7 @@ func TestWorkerSafety(t *testing.T) {
 				boss["pane_dead"] = "1"
 			}
 			c := server(t, rows...)
-			if tt.name != "no item" {
+			if tt.name != "no item" && tt.name != "long done" {
 				link(t, c, "%1", "w", true, "")
 			}
 			b, err := inbox.Open(socket, "$1-1799980000")
@@ -234,6 +248,10 @@ func TestWorkerSafety(t *testing.T) {
 				if err := inbox.AddPendingNote(socket, "boss-test", inbox.Note{Worker: "w", Kind: inbox.Finished}); err != nil {
 					t.Fatal(err)
 				}
+			case "quiet note":
+				if err := inbox.AddPendingNote(socket, "boss-test", inbox.Note{Worker: "w", Kind: inbox.Context}); err != nil {
+					t.Fatal(err)
+				}
 			case "corrupt inbox":
 				write(t, path, "{")
 			case "branch PR":
@@ -243,13 +261,20 @@ func TestWorkerSafety(t *testing.T) {
 			case "gh failure":
 				t.Setenv("GH_EXIT", "1")
 			}
-			r := check(t, c, "w", tt.verdict, tt.why)
+			linked := tt.name == "long done"
+			r := checkSeen(t, c, "w", linked, tt.verdict, tt.why)
+			if _, err := os.Stat(ghLog); tt.name == "two hours" && err == nil {
+				t.Error("GitHub asked about a worker its open item holds anyway")
+			}
 			switch tt.name {
-			case "branch PR", "HEAD PR", "linked PR", "wait", "limit", "resume", "two hours":
+			case "branch PR", "HEAD PR", "linked PR", "wait", "limit", "resume", "two hours", "unknown", "asked", "failed turn", "unanswered", "in flight", "pending", "attached", "other worker":
 				if r.notice(now) != "" {
 					t.Error("normal wait or PR would notify boss")
 				}
 			case "open item":
+				if _, err := os.Stat(ghLog); err != nil {
+					t.Error("a forgotten item's open PR wasn't looked up")
+				}
 				if !strings.Contains(r.notice(now), "tick it or prompt") {
 					t.Error("forgotten item not reported")
 				}
@@ -269,6 +294,11 @@ func TestWorkerSafety(t *testing.T) {
 		check(t, c, "w", refused, "uncommitted")
 		git(t, wt, "commit", "-am", "local")
 		check(t, c, "w", refused, "commits outside")
+		t.Setenv("GH_ERR", "gh: No commit found for SHA: 1 (HTTP 422)")
+		check(t, c, "w", refused, "commits outside")
+		t.Setenv("GH_ERR", "gh: API rate limit exceeded (HTTP 403)")
+		check(t, c, "w", failed, "PRs for HEAD")
+		t.Setenv("GH_ERR", "")
 		sha := git(t, wt, "rev-parse", "HEAD")
 		for _, state := range []string{"closed", "merged"} {
 			t.Setenv("HEAD_PRS", fmt.Sprintf(`[{"number":1,"state":%q,"head":{"sha":%q},"base":{"ref":"other","repo":{"full_name":"example/project"}}}]`, state, sha))

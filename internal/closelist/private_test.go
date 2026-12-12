@@ -62,12 +62,12 @@ func TestPrivateCloseList(t *testing.T) {
 	run("set-option", "-p", "-t", "waiting", "@dev_wait_reason", "CI")
 	run("set-option", "-p", "-t", "limited", "@dev_limit_stopped", "1")
 	addItem(t, c, "boss-test", "finished", true, "", at)
-	for _, ts := range []time.Time{at, at.Add(interval)} {
+	for _, ts := range []time.Time{at, at.Add(Interval)} {
 		if err := Tick(c, ts); err != nil {
 			t.Fatal(err)
 		}
 	}
-	list, err := List(c, at.Add(interval))
+	list, err := List(c, at.Add(Interval))
 	if err != nil {
 		t.Fatal(err)
 	}

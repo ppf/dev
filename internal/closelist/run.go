@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +28,7 @@ func (h history) sameRest(r observation, now time.Time) bool {
 	last := h.Sessions[r.Session]
 	gap := now.Sub(h.At)
 	// Don't turn missed rounds (e.g. overnight sleep) into observations.
-	return gap >= 0 && gap < 2*interval && (gap >= interval || last.Confirmed) &&
+	return gap >= 0 && gap < 2*Interval && (gap >= Interval || last.Confirmed) &&
 		last.Identity == r.Identity && last.Prompts == r.Prompts && last.IdleSince.Equal(r.IdleSince) && last.Verdict != failed
 }
 
@@ -123,7 +124,7 @@ func Tick(c *tmux.Client, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	if age := now.Sub(h.At); age > -interval && age < interval {
+	if age := now.Sub(h.At); age > -Interval && age < Interval {
 		return nil
 	}
 	rows, err := inspect(c, now, h)
@@ -146,16 +147,15 @@ func Tick(c *tmux.Client, now time.Time) error {
 			lines.Write(line)
 			lines.WriteByte('\n')
 		}
-		if text := r.notice(now); text != "" {
-			if last.Identity == r.Identity && last.Told == r.Reason {
-				r.Told = last.Told
-			} else if err := r.notify(now, text); err != nil {
+		if last.Identity == r.Identity {
+			r.Told = last.Told
+		}
+		if text := r.notice(now); text != "" && !slices.Contains(r.Told, r.Reason) {
+			if err := r.notify(now, text); err != nil {
 				errs = append(errs, err)
 			} else {
-				r.Told = r.Reason
+				r.Told = append(r.Told, r.Reason)
 			}
-		} else if last.Identity == r.Identity && r.Verdict == failed {
-			r.Told = last.Told
 		}
 		next.Sessions[r.Session] = r
 	}
@@ -177,12 +177,15 @@ func Tick(c *tmux.Client, now time.Time) error {
 }
 
 func (r observation) notice(now time.Time) string {
-	if r.silent || r.IdleSince.IsZero() || now.Sub(r.IdleSince) < interval || r.Verdict != refused && r.Reason != "no linked item" {
+	if r.silent || r.IdleSince.IsZero() || now.Sub(r.IdleSince) < Interval || r.Verdict != refused && r.Reason != unlinked {
 		return ""
 	}
-	text := "idle since " + r.IdleSince.Format("2006-01-02 15:04") + ", " + r.Reason
-	if r.forgotten {
-		text += ", tick it or prompt the worker"
+	text := "since " + r.IdleSince.Format("2006-01-02 15:04") + ", " + r.Reason
+	switch {
+	case r.forgotten:
+		text += ": tick it or prompt the worker"
+	case r.Reason == unlinked:
+		text += ": close it if it is done"
 	}
 	return text
 }
@@ -195,5 +198,7 @@ func (r observation) notify(now time.Time, text string) error {
 	key := fmt.Sprintf("close-list/%s/%d/%s", r.Identity, r.IdleSince.Unix(), r.Reason)
 	return inbox.AddPendingNote(r.socket, recipient, inbox.Note{
 		Worker: r.Session, Kind: inbox.IdleRefusal, Text: text, Key: key, DeliveryID: key, At: now.Unix(),
+		// No reason to start a closed manager
+		Quiet: recipient == sidebar.Manager && r.managerClosed,
 	})
 }
