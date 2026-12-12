@@ -893,8 +893,8 @@ function formatPolishLines(n) {
   return 'wierszy';
 }
 
-// optionText is a permission prompt's option whole: desc is the rest of a label the worker's screen wrapped, its lines
-// kept, as a path cut at the edge would get a space it doesn't have
+// optionText is a permission prompt's option whole: desc is the rest of a label the worker's screen wrapped. Its lines
+// stay apart: a space would change a path cut there
 function optionText(o) {
   return o.label + (o.desc ? '\n' + o.desc : '');
 }

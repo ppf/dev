@@ -20,8 +20,7 @@ import (
 type Permission struct {
 	Title, Head, Body, Note string
 	Options                 []PermissionOption
-	// Typing: the cursor isn't on a plain Yes or No, as while the user adds words to one (tab to amend): a digit would be
-	// one more letter there
+	// Typing: the cursor isn't on a plain Yes or No; the user may be adding words (tab to amend), and a digit would join them
 	Typing bool
 }
 

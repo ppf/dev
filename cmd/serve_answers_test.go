@@ -254,7 +254,7 @@ func TestSetAnswersAtOnce(t *testing.T) {
 	}
 }
 
-// Home cut by the screen's wrap is shortened too for a device without the right.
+// Home cut by the screen's wrap is shortened too.
 func TestScrubHomeWrapped(t *testing.T) {
 	t.Setenv("HOME", "/Users/anna")
 	scrub := screenHomeScrubber()

@@ -38,7 +38,7 @@ type option struct {
 	num      int
 	label    string
 	desc     string   // the indented lines under it: a description, or the label's wrapped rest
-	rest     []string // desc by line: where the screen wraps, only it can say whether a space belongs there
+	rest     []string // desc by line: a wrap may cut a word, where desc gets a space it doesn't have
 	checkbox bool     // a multi-select option; its question's other options (Chat about this) answer at once
 	checked  bool
 }

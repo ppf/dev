@@ -27,7 +27,7 @@ type QuestionDetail struct {
 	Command        string `json:"command,omitempty"`
 	CommandSHA256  string `json:"command_sha256,omitempty"`
 	File           string `json:"file,omitempty"`
-	Cwd            string `json:"cwd,omitempty"` // Claude's folder: a prompt names a file in it from there
+	Cwd            string `json:"cwd,omitempty"` // Claude's folder: a prompt names files in it relative to it
 	URL            string `json:"url,omitempty"`
 	Description    string `json:"description,omitempty"`
 	OpenedAt       int64  `json:"opened_at,omitempty"`

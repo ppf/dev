@@ -458,7 +458,7 @@ func homeScrubber() func(string) string { return scrubHome("") }
 // screenHomeScrubber is homeScrubber for text off the screen, which may wrap home anywhere.
 func screenHomeScrubber() func(string) string { return scrubHome(`(?:\n[\s│]*)?`) }
 
-// scrubHome shortens home to ~, also with between (a regexp) between its characters.
+// scrubHome shortens home to ~; between is a regexp allowed between its characters.
 func scrubHome(between string) func(string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {

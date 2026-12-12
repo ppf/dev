@@ -80,7 +80,7 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)
-		if err != nil { // maybe still open: its record stays, of whichever prompt
+		if err != nil { // maybe still open: its record stays, whatever its nonce
 			active[r.Pane] = ""
 		}
 		if err != nil || !ok {
@@ -201,9 +201,8 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	return v, true, nil
 }
 
-// runs is whether pid, the Claude that asked at since, still gets the pane's keys. One that died or was suspended leaves
-// its prompt on screen, and where a script started it tmux names the script's shell before and after. A process started
-// since then is another one.
+// runs is whether pid, the Claude that asked at since, still gets the pane's keys. A dead or suspended one leaves its
+// prompt on screen, and if a script started it tmux names the script's shell all along. One started later reused the pid.
 func runs(pid string, since int64) bool {
 	n, err := strconv.Atoi(pid)
 	if err != nil || n <= 0 {
@@ -259,8 +258,8 @@ func nothingSent(what string, err error) error {
 
 // reply answers the prompt req was shown with the option picked there. The prompt on screen is read again right before
 // the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
-// too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it, and a
-// reply that waited for it needs may, the device's right, still there.
+// too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
+// checks the device's right again after that wait.
 func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
 	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
