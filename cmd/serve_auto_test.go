@@ -801,7 +801,7 @@ func TestAutoServeAgentUnreadable(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := s.ensure(&out); err != nil || len(f.spawned) > 0 || !strings.Contains(out.String(), "dev serve --install") || strings.Contains(out.String(), "launchctl") {
+		if err := s.ensure(&out); err != nil || len(f.spawned) > 0 || !strings.Contains(out.String(), "dev serve --uninstall; dev serve --install") || strings.Contains(out.String(), "launchctl") {
 			t.Errorf("%s: err %v, out %q, spawned %q", name, err, out.String(), f.spawned)
 		}
 	}

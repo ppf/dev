@@ -180,7 +180,7 @@ func (s *starter) ensure(stderr io.Writer) error {
 	if plist, err := os.ReadFile(serve.PlistPath(s.home)); !errors.Is(err, fs.ErrNotExist) {
 		agent, perr := agentAddr(plist)
 		if err := cmp.Or(err, perr); err != nil {
-			fmt.Fprintf(stderr, "⚠ dev serve: launchd agent installed, its plist unusable (%v): write it again: dev serve --install [--addr ip:port]\n", err)
+			fmt.Fprintf(stderr, "⚠ dev serve: launchd agent installed, its plist unusable (%v): write it again: dev serve --uninstall; dev serve --install [--addr ip:port]\n", err)
 			return nil
 		}
 		if !loopback || agent == want {
