@@ -296,9 +296,9 @@ func agentCommand(kind, project, session, dir string, worker bool, rules string,
 // effort, with --remote-control only for non-worker boss-* and manager sessions (unless under DEV_PROOF), a
 // linked-worktree worker also with session-scoped --settings allowing read-only access to the repo's shared .git
 // directory and the worktree's .git pointer file; codex with them and the marker set in its shells, which its
-// shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a worker's also with dir's git directories writable, so it commits in its
-// workspace-write sandbox without an approval, and the developer_instructions in the file rules (Options.CodexRules):
-// its hooks never carry them.
+// shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a
+// worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
+// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them.
 func bareCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:

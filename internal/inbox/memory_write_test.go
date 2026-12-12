@@ -248,7 +248,6 @@ func TestMemoryContextCodexNever(t *testing.T) {
 	}
 }
 
-// Each agent's start text says how it saves.
 func TestMemoryContextSave(t *testing.T) {
 	_, _, _, sock := setupMemoryHookEnv(t, true, false)
 	c := fakeMemoryTmux(sock, "app-w", "app", "", "", nil, nil, nil)

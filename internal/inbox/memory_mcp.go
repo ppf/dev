@@ -36,9 +36,11 @@ func ServeMemory(w MemoryWriter, in io.Reader, out io.Writer) error {
 			Method string          `json:"method"`
 			Params json.RawMessage `json:"params"`
 		}
-		if err := dec.Decode(&req); errors.Is(err, io.EOF) {
+		err := dec.Decode(&req)
+		if errors.Is(err, io.EOF) {
 			return nil
-		} else if err != nil {
+		}
+		if err != nil {
 			return fmt.Errorf("memory MCP server: %w", err)
 		}
 		// A notification

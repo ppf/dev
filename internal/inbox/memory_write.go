@@ -128,8 +128,8 @@ func notLinked(scope string) error {
 	return nil
 }
 
-// Save writes t to scope's memory and records it, when CheckSave lets w. An error with a path: the note is written, its index line
-// or record not. warnLines as memory.SetTopicWithOptions.
+// Save writes t to scope's memory and records it, when CheckSave lets w. An error with a path: the note is
+// written, its index line or record not. warnLines as memory.SetTopicWithOptions.
 func (w MemoryWriter) Save(scope string, t memory.Topic, opts memory.SetOptions, now time.Time) (path string, warnLines int, err error) {
 	if err := w.CheckSave(scope); err != nil {
 		return "", 0, err
