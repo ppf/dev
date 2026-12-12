@@ -132,7 +132,9 @@ func TestSwitch(t *testing.T) {
 
 func TestNoteKeepsManagerClosed(t *testing.T) {
 	isolate(t)
-	c := server(t, sessionFields("w", "2", "boss-gone"))
+	w := sessionFields("w", "2", "boss-gone")
+	w["pane_current_path"] = checkout(t)
+	c := server(t, w)
 	if err := Tick(c, now); err != nil {
 		t.Fatal(err)
 	}
@@ -147,5 +149,30 @@ func TestNoteKeepsManagerClosed(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "no live supervising boss") {
 		t.Fatalf("no note kept for the manager: %s %v", data, err)
+	}
+}
+
+func TestSameRest(t *testing.T) {
+	r := observation{Result: Result{Session: "w", IdleSince: now.Add(-time.Hour)}, Identity: "a", Prompts: "3"}
+	for _, tt := range []struct {
+		name   string
+		change func(*observation)
+		gap    time.Duration
+		want   bool
+	}{
+		{"same", func(*observation) {}, Interval, true},
+		{"too soon", func(*observation) {}, Interval - time.Second, false},
+		{"missed round", func(*observation) {}, 2 * Interval, false},
+		{"another session", func(o *observation) { o.Identity = "b" }, Interval, false},
+		{"another rest", func(o *observation) { o.IdleSince = o.IdleSince.Add(-time.Minute) }, Interval, false},
+		{"another prompt", func(o *observation) { o.Prompts = "2" }, Interval, false},
+		{"failed check", func(o *observation) { o.Verdict = failed }, Interval, false},
+	} {
+		last := r
+		tt.change(&last)
+		h := history{At: now.Add(-tt.gap), Sessions: map[string]observation{"w": last}}
+		if got := h.sameRest(r, now); got != tt.want {
+			t.Errorf("%s: %v", tt.name, got)
+		}
 	}
 }

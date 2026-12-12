@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -54,7 +56,16 @@ func server(t *testing.T, rows ...fields) *tmux.Client {
 			if target != "" && target != row["pane_id"] {
 				continue
 			}
+			if args[0] == "display-message" && strings.Contains(format, "@agent_background") && row["prompt later"] != "" {
+				row["@agent_prompts"], row["prompt later"] = row["prompt later"], ""
+				if row["seen"] == "" { // the first read still shows the old count
+					row["seen"], row["prompt later"], row["@agent_prompts"] = "1", "4", "3"
+				}
+			}
 			if args[0] == "capture-pane" {
+				if row["capture"] == "fail" {
+					return "", fmt.Errorf("no capture")
+				}
 				return row["capture"], nil
 			}
 			var vals []string
@@ -188,6 +199,19 @@ func TestWorkerSafety(t *testing.T) {
 		{"short", "@agent_since", "1799998201", later, "less than"},
 		{"no item", "", "", report, "no linked item"},
 		{"open item", "", "", refused, "item #2"},
+		{"named item", "", "", refused, "still open"},
+		{"prompted", "prompt later", "4", refused, "changed during check"},
+		{"linked PR failure", "", "", failed, "linked PR"},
+		{"no capture", "capture", "fail", failed, "input box"},
+		{"boss off", "", "", refused, "no live supervising boss"},
+		{"starter no boss", "", "", refused, "no live supervising boss"},
+		{"queued", "", "", refused, "undelivered note"},
+		{"held", "", "", refused, "undelivered note"},
+		{"asked off", "", "", refused, "unanswered question"},
+		{"future idle", "@agent_since", "1800000001", failed, "idle time"},
+		{"no idle time", "@agent_since", "0", failed, "idle time"},
+		{"codex", "pane_current_command", "codex", would, "finished"},
+		{"codex shell", "pane_current_command", "codex", refused, "background task"},
 		{"two hours", "@agent_since", "1799992800", refused, "item #2"},
 		{"new session", "session_created", "1800000000", report, "no linked item"},
 		{"supervisor exited", "", "", refused, "supervising boss exited"},
@@ -221,7 +245,23 @@ func TestWorkerSafety(t *testing.T) {
 			if tt.name == "supervisor exited" {
 				boss["pane_dead"] = "1"
 			}
+			switch tt.name {
+			case "boss off":
+				boss["@dev_boss_inbox"] = "off"
+			case "starter no boss":
+				boss["@dev_herd"] = ""
+			case "codex", "codex shell":
+				w["@agent_cmd"], w["@agent_background"] = "codex", ""
+				w["capture"] = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n"
+				if tt.name == "codex shell" {
+					w["capture"] = "  1 background terminal running · /ps to view\n" + w["capture"]
+				}
+			}
 			c := server(t, rows...)
+			if tt.name == "starter no boss" {
+				check(t, c, "w", tt.verdict, tt.why)
+				return
+			}
 			if !strings.HasPrefix(tt.name, "no item") {
 				link(t, c, "%1", "w", true, "")
 			}
@@ -235,6 +275,23 @@ func TestWorkerSafety(t *testing.T) {
 				link(t, c, "%1", "w", false, "")
 			case "linked PR":
 				link(t, c, "%1", "w", true, "https://github.com/example/project/pull/1")
+			case "linked PR failure":
+				link(t, c, "%1", "w", true, "https://github.com/example/project/pull/1")
+				t.Setenv("GH_EXIT", "1")
+			case "named item":
+				store, err := todo.ForPane(c, "%1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := store.Add(todo.Item{Text: "more work", On: "w"}, now); err != nil {
+					t.Fatal(err)
+				}
+			case "queued":
+				write(t, path, `{"notes":[{"worker":"w","kind":"finished"}]}`)
+			case "held":
+				write(t, path, `{"held":{"notes":[{"worker":"w","kind":"finished"}]}}`)
+			case "asked off":
+				write(t, path, `{"workers":{"w":{"asked_off":true}}}`)
 			case "unanswered":
 				write(t, path, `{"workers":{"w":{"question":"continue?"}}}`)
 			case "in flight":
@@ -319,9 +376,12 @@ func TestBossSafety(t *testing.T) {
 		{"ask", "", "", refused, "open ask"},
 		{"thread", "", "", refused, "open thread"},
 		{"inbox", "", "", refused, "undelivered note"},
+		{"corrupt inbox", "", "", failed, "cannot read inbox"},
+		{"corrupt list", "", "", failed, "own list"},
+		{"corrupt threads", "", "", failed, "open threads"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			isolate(t)
+			dir := isolate(t)
 			m, b := sessionFields("manager", "1", ""), sessionFields("boss-test", "2", "manager")
 			m["@dev_herd"], b["@dev_herd"] = "1", "1"
 			b[tt.key] = tt.value
@@ -349,6 +409,16 @@ func TestBossSafety(t *testing.T) {
 				if _, err := msgs.Post("boss-test", "manager", "please reply", false, now); err != nil {
 					t.Fatal(err)
 				}
+			case "corrupt inbox":
+				b, err := inbox.Open(socket, "$2-1799980000")
+				if err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(dir, "inbox", b.Base()), "{")
+			case "corrupt list":
+				write(t, filepath.Join(dir, "todo", config.ServerKey(socket)+"-boss-test.json"), "{")
+			case "corrupt threads":
+				write(t, openbot.MessagePath(dir, config.ServerKey(socket)), "{")
 			case "inbox":
 				if err := inbox.AddPendingNote(socket, "boss-test", inbox.Note{Kind: inbox.Message}); err != nil {
 					t.Fatal(err)

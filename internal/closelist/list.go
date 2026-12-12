@@ -324,6 +324,10 @@ func (v session) notes(worker string) (string, error) {
 // A tick from a previous session with the same name is no proof of completion.
 func linkedItems(list todo.List, name string, start int64) (linked bool, open int, links []string) {
 	for _, it := range list.Items {
+		// An open item naming it may have no session link (added before it started)
+		if it.Session == nil && it.On == name && !it.Done && open == 0 {
+			linked, open = true, it.ID
+		}
 		if it.Session == nil || it.Session.ID != name || it.Done && it.DoneAt < start {
 			continue
 		}
