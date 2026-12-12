@@ -156,12 +156,13 @@ func failureLines(capture string) string {
 // a status line.
 const failureRows = 4
 
-// unsetResume drops pane's scheduled resume, and its count of resumes in a row when all is set.
+// unsetResume drops pane's scheduled resume, and its count of resumes in a row and the turn its limit stopped
+// (optLimitStopped) when all is set.
 func unsetResume(c *tmux.Client, pane string, all bool) error {
 	args := []string{"set-option", "-pu", "-t", pane, OptResumeAt, ";", "set-option", "-pu", "-t", pane, OptResumePrompts,
 		";", "set-option", "-pu", "-t", pane, OptResumeSession}
 	if all {
-		args = append(args, ";", "set-option", "-pu", "-t", pane, OptResumes)
+		args = append(args, ";", "set-option", "-pu", "-t", pane, OptResumes, ";", "set-option", "-pu", "-t", pane, optLimitStopped)
 	}
 	_, err := c.Run(args...)
 	return err

@@ -65,7 +65,7 @@ that failed before the /clear leaves it open with the reason); the manager's als
 in one conversation again only once its context moved %d points since the last offer. A boss with
 no workers (idle ones count), no open asks on its list, no question of its last turn unanswered and no open message
 thread it started that was active in the last 24 h is offered a close instead, once it rested %s, whatever
-its context (its early clear waits for it): "may be closed: … close it? (dev agent close <boss> --if-free <stretch>)", which the manager
+its context (its early clear waits for it), also after a clear offer in the same rest: "may be closed: … close it? (dev agent close <boss> --if-free <stretch>)", which the manager
 runs itself.`,
 			bossclear.MinContext, bossclear.Headings(bossclear.Sections), bossclear.MaxFacts, bossclear.MaxFacts,
 			bossclear.Headings(bossclear.ProofSections), inbox.Span(bossclear.IdleLimit), inbox.Span(bossclear.QuietFor), bossclear.BigContext, bossclear.OfferStep,

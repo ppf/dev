@@ -47,7 +47,8 @@ type Closed struct {
 //
 // With local (origin unreachable) it skips the fetch and the PR lookup: a worker with commits on no remote branch
 // (without an origin remote, not in the main checkout's branch) is refused unless force, which loses them.
-func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, error) {
+// finished is the caller's own refusal, checked with the rest before and after the canary wait.
+func Close(c *tmux.Client, pane string, a Agent, local, force bool, finished func() error) (Closed, error) {
 	done := Closed{Session: a.Session}
 	own := ""
 	if pane != "" {
@@ -96,7 +97,13 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 			return done, err
 		}
 	}
-	if err := closable(c, a, wt, head); err != nil {
+	check := func() error {
+		if err := closable(c, a, wt, head); err != nil {
+			return err
+		}
+		return finished()
+	}
+	if err := check(); err != nil {
 		return done, err
 	}
 	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
@@ -132,7 +139,7 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool) (Closed, err
 		done.Results, done.Files = dir, files
 	}
 	// Again: the worker may have taken a prompt since, or its boss started again
-	if err := closable(c, a, wt, head); err != nil {
+	if err := check(); err != nil {
 		return done, err
 	}
 	if err := starterClosed(c, a); err != nil {
@@ -283,10 +290,13 @@ func resultSaved(wt, session string) error {
 		wt, resultFile, dir, dir, filepath.Join(wt, resultFile), filepath.Join(dir, resultFile))
 }
 
-// closable refuses a working, deciding or hookless worker, or a shared or dirty worktree, or one whose HEAD
-// moved from head, the one delivered checked.
+// closable refuses a working, deciding or hookless worker, one with typed text in its input box (noDraft), or a shared or
+// dirty worktree, or one whose HEAD moved from head, the one delivered checked.
 func closable(c *tmux.Client, a Agent, wt, head string) error {
 	if err := takeable(c, a, wt); err != nil {
+		return err
+	}
+	if err := noDraft(c, a); err != nil {
 		return err
 	}
 	if dirty, err := worktree.Dirty(wt); err != nil || dirty {
@@ -573,6 +583,32 @@ func boxEmpty(c *tmux.Client, a Agent) error {
 	}
 	return fmt.Errorf("%s shows no empty input box (a menu over it, or a draft dev can't read): look at it (dev agent read %s), "+
 		"have the user close the menu or send or clear the text, then close again", a.Session, a.Session)
+}
+
+// noDraft refuses worker a when its screen shows its input box with typed text. One dev reads no box on passes: unlike a
+// boss's (boxEmpty), its close is asked for by whoever gave it its work.
+func noDraft(c *tmux.Client, a Agent) error {
+	if a.Exited {
+		return nil
+	}
+	capture, err := c.Run("capture-pane", "-p", "-e", "-t", a.Pane)
+	if err != nil {
+		return err
+	}
+	var typed bool
+	switch a.Label {
+	case "Codex":
+		typed = screen.CodexBox(capture) && !screen.CodexInputEmpty(capture)
+	case "Agy":
+		typed = screen.AgyIdle(capture) && !screen.AgyInputEmpty(capture)
+	case "Claude":
+		in, ok := screen.InputBox(capture)
+		typed = ok && in.Text != "" && !in.Suggestion
+	}
+	if typed {
+		return fmt.Errorf("%s's input box holds text, maybe the user's draft: send or clear it (look with dev agent read %s), then close again", a.Session, a.Session)
+	}
+	return nil
 }
 
 // InputEmpty reports whether the input box of an agent labelled label is readable in capture (capture-pane -p -e) and
