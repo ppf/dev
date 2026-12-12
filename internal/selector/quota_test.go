@@ -35,7 +35,16 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 		t.Fatalf("window not running: claude = %+v, err = %v; want agy's own 5%% with no reset", cl, err)
 	}
 
+	// agy usage emits an empty reset field (trailing tab) when a 5-hour window is untouched (100%).
 	const fiveHour = "100%\t1970-01-01T00:00:00Z"
+	_, cl, err = ParseAgyUsage(strings.Replace(raw, fiveHour, "100%\t", 1))
+	if err != nil || !cl.Known || cl.RemainingPct != 50 || cl.FiveHour == nil || cl.FiveHour.RemainingPct != 100 || cl.FiveHour.ResetAt != nil {
+		t.Errorf("empty reset at 100%%: claude = %+v, err = %v; want 50%% weekly and 100%% five-hour with no reset", cl, err)
+	}
+	_, cl, err = ParseAgyUsage(strings.Replace(raw, fiveHour, "5%\t", 1))
+	if err != nil || !cl.Known || cl.RemainingPct != 5 || cl.ResetAt != nil {
+		t.Errorf("empty reset tighter window: claude = %+v, err = %v; want 5%% with no reset", cl, err)
+	}
 	_, cl, err = ParseAgyUsage(strings.Replace(raw, fiveHour, "disabled\t", 1))
 	if err != nil || cl.RemainingPct != 50 || cl.FiveHour == nil || !cl.FiveHour.Disabled {
 		t.Errorf("5 hours disabled: claude = %+v, err = %v; want the week's 50%%", cl, err)

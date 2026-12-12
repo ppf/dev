@@ -604,7 +604,7 @@ func TestAutoServeLaunchAgent(t *testing.T) {
 		if err := s.ensure(&out); err != nil || len(f.spawned) > 0 {
 			t.Fatalf("%s: err %v, spawned %q", tt.name, err, f.spawned)
 		}
-		if want := "⚠ dev serve: launchd agent installed but not answering: launchctl kickstart gui/501/dev.serve (not loaded: launchctl bootstrap gui/501 \"" + serve.PlistPath(s.home) + "\")\n"; out.String() != want {
+		if want := "⚠ dev serve: launchd agent installed but not answering: launchctl bootout gui/501/dev.serve 2>/dev/null; sleep 1; launchctl bootstrap gui/501 \"" + serve.PlistPath(s.home) + "\"\n"; out.String() != want {
 			t.Fatalf("%s: got %q, want %q", tt.name, out.String(), want)
 		}
 	}

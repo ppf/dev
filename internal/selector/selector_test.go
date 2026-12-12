@@ -658,6 +658,24 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	if err != nil || len(warns) != 1 || !strings.Contains(warns[0], "gpt-99-unknown") {
 		t.Fatalf("ValidateModels(unknown model) = warns %v, err %v; want 1 warning, nil error", warns, err)
 	}
+	// Real models outside Table/ReviewOptions are known without being added to any kind's row.
+	extra := map[string][]string{
+		"agy":   {"claude-sonnet-5-5", "claude-sonnet-5-5-low", "claude-sonnet-5-5-medium", "claude-sonnet-5-5-high"},
+		"codex": {"gpt-6.2-sol", "gpt-6.3-astra"},
+	}
+	if warns, err := ValidateModels(extra, Table); err != nil || len(warns) != 0 {
+		t.Fatalf("ValidateModels(extra known models) = warns %v, err %v; want none", warns, err)
+	}
+	if warns, err := ValidateModels(map[string][]string{"agy": {"claude-sonnet-5-5-xhigh"}}, Table); err != nil || len(warns) != 1 {
+		t.Fatalf("ValidateModels(unoffered effort slug) = warns %v, err %v; want 1 warning", warns, err)
+	}
+	for _, row := range Table {
+		for _, o := range row.Options {
+			if strings.HasPrefix(o.Model, "claude-sonnet-5-5") || o.Model == "gpt-6.3-astra" {
+				t.Errorf("%s: extra known model %s should not be in Table", row.Kind, o.Model)
+			}
+		}
+	}
 
 	// Off-list model is refused with message naming list and file, even with --override.
 	_, err = Resolve(Request{

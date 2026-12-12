@@ -178,7 +178,7 @@ func (s *starter) ensure(stderr io.Writer) error {
 	if plist, err := os.ReadFile(serve.PlistPath(s.home)); !errors.Is(err, fs.ErrNotExist) {
 		agent, perr := agentAddr(plist)
 		if !loopback || err != nil || perr != nil || agent == want {
-			fmt.Fprintf(stderr, "⚠ dev serve: launchd agent installed but not answering: launchctl kickstart gui/%[1]d/%[2]s (not loaded: launchctl bootstrap gui/%[1]d %[3]q)\n",
+			fmt.Fprintf(stderr, "⚠ dev serve: launchd agent installed but not answering: launchctl bootout gui/%[1]d/%[2]s 2>/dev/null; sleep 1; launchctl bootstrap gui/%[1]d %[3]q\n",
 				s.uid, serve.Label, serve.PlistPath(s.home))
 			return nil
 		}

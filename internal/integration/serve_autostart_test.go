@@ -78,7 +78,7 @@ func TestBossStartsServe(t *testing.T) {
 		"<plist><dict><key>ProgramArguments</key><array><string>serve</string><string>--addr</string><string>"+addr+"</string></array></dict></plist>")
 	out, errOut = run(append(env, "HOME="+home), "boss", "hq", "--background")
 	check(t, "launchd agent", out+errOut+strconv.Itoa(len(pids())),
-		"0 boss-hq\n⚠ dev serve: launchd agent installed but not answering: launchctl kickstart gui/"+strconv.Itoa(os.Getuid())+"/dev.serve (not loaded: launchctl bootstrap gui/"+strconv.Itoa(os.Getuid())+" \""+filepath.Join(home, "Library/LaunchAgents/dev.serve.plist")+"\")\n0")
+		"0 boss-hq\n⚠ dev serve: launchd agent installed but not answering: launchctl bootout gui/"+strconv.Itoa(os.Getuid())+"/dev.serve 2>/dev/null; sleep 1; launchctl bootstrap gui/"+strconv.Itoa(os.Getuid())+" \""+filepath.Join(home, "Library/LaunchAgents/dev.serve.plist")+"\"\n0")
 
 	out, errOut = run(env, "boss", "hq", "--background")
 	check(t, "started", out+errOut, "0 boss-hq\ndev serve started: http://"+addr+"/ (this Mac only; pair a browser: dev serve pair)\n")
