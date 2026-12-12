@@ -359,8 +359,7 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	geminiWindows, claudeWindows := map[string]PoolQuota{}, map[string]PoolQuota{}
 	for _, line := range strings.Split(raw, "\n") {
 		fields := strings.Split(strings.TrimSpace(line), "\t")
-		disabled := len(fields) == 3 && fields[2] == "disabled" // its reset is empty, and trimmed with its tab
-		if len(fields) != 4 && !disabled || (fields[1] != weekly && fields[1] != fiveHour) {
+		if (len(fields) != 3 && len(fields) != 4) || (fields[1] != weekly && fields[1] != fiveHour) {
 			continue
 		}
 		var windows map[string]PoolQuota
@@ -372,19 +371,24 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 		default:
 			continue
 		}
-		if disabled {
+		if len(fields) == 3 && fields[2] == "disabled" { // its reset is empty, and trimmed with its tab
 			windows[fields[1]] = PoolQuota{Source: SourceAgy}
 			continue
 		}
 		value, percent := strings.CutSuffix(fields[2], "%")
 		pct, pctErr := strconv.ParseFloat(value, 64)
-		reset, resetErr := time.Parse(time.RFC3339, fields[3])
-		if !percent || pctErr != nil || math.IsNaN(pct) || pct < 0 || pct > 100 || resetErr != nil {
+		if !percent || pctErr != nil || math.IsNaN(pct) || pct < 0 || pct > 100 {
 			continue
 		}
 		q := PoolQuota{RemainingPct: pct, Source: SourceAgy, Known: true}
-		if reset.Unix() != 0 { // the epoch marks a window not running
-			q.ResetAt = &reset
+		if len(fields) == 4 && fields[3] != "" {
+			reset, resetErr := time.Parse(time.RFC3339, fields[3])
+			if resetErr != nil {
+				continue
+			}
+			if reset.Unix() != 0 { // the epoch marks a window not running
+				q.ResetAt = &reset
+			}
 		}
 		windows[fields[1]] = q
 	}
