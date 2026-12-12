@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -272,8 +273,8 @@ type ruleEventKey struct {
 }
 
 // countDailyRuleDecisions counts non-baseline rule-settled decisions of decisionType on now's local calendar day
-// across all project R2 journals under the state directory plus any queued outbox rows on f.
-// Fails closed on unreadable or damaged journal files.
+// across all project R2 journals under the state directory, the outbox rows queued on f and those committed to another
+// project's list but not yet in its journal. Fails closed on unreadable or damaged journal and list files.
 func (s Store) countDailyRuleDecisions(f *file, decisionType string, now time.Time) (int, error) {
 	seen := make(map[ruleEventKey]bool)
 	count := 0
@@ -311,6 +312,16 @@ func (s Store) countDailyRuleDecisions(f *file, decisionType string, now time.Ti
 			continue
 		}
 		projDir := filepath.Join(openbotRoot, name)
+		// The list before the journal: a row published in between is then in the journal, never missed in both.
+		pending, err := s.pendingRows(projDir)
+		if err != nil {
+			return 0, err
+		}
+		for _, ev := range pending {
+			if err := consider(ev); err != nil {
+				return 0, err
+			}
+		}
 		if err := scanProjectJournal(projDir, consider); err != nil {
 			return 0, err
 		}
@@ -329,6 +340,30 @@ func (s Store) countDailyRuleDecisions(f *file, decisionType string, now time.Ti
 		}
 	}
 	return count, nil
+}
+
+// pendingRows reads the rows committed to projDir's list that its journal may not have yet; none for s's own list,
+// which the caller holds. It takes no lock: a list is replaced by a rename, so the read is never torn.
+func (s Store) pendingRows(projDir string) ([]openbot.Event, error) {
+	source, err := os.ReadFile(filepath.Join(projDir, "source"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read journal source: %w", err)
+	}
+	path := filepath.Join(filepath.Dir(s.path), filepath.Base(string(source)))
+	if path == s.path {
+		return nil, nil
+	}
+	f, err := Store{path: path}.read()
+	if err != nil {
+		return nil, fmt.Errorf("read pending decisions: %w", err)
+	}
+	if f.OpenBot == nil {
+		return nil, nil
+	}
+	return slices.Concat(f.OpenBot.Pending, f.OpenBot.Unnumbered), nil
 }
 
 func scanProjectJournal(projDir string, visit func(openbot.Event) error) error {

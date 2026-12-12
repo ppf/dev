@@ -675,7 +675,7 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 }
 
 // orderFallback orders healthy alternatives when from is out of quota: falling back from Codex prefers Google
-// (agy-gemini) before Claude (claude, then agy-claude), preserving row order within each pool.
+// (agy-gemini) before Claude (claude, then agy-claude), OpenCode last, preserving row order within each pool.
 func orderFallback(from Option, healthy []Option) []Option {
 	if Pool(from.Agent, from.Model) != "codex" {
 		return healthy
@@ -693,13 +693,13 @@ func codexFallbackRank(pool string) int {
 		return 0
 	case "claude":
 		return 1
+	case "agy-claude":
+		return 2
 	case "opencode":
 		// Blind: a used-up month shows only as a fresh limit hit each hour
-		return 2
-	case "agy-claude":
-		return 3
-	default:
 		return 4
+	default:
+		return 3
 	}
 }
 
@@ -758,9 +758,9 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 	var order []string
 	switch exhaustedPool {
 	case "codex":
-		order = []string{"agy-gemini", "claude", "opencode", "agy-claude"}
+		order = []string{"agy-gemini", "claude", "agy-claude", "opencode"}
 	case "agy-gemini":
-		order = []string{"codex", "claude", "opencode", "agy-claude"}
+		order = []string{"codex", "claude", "agy-claude", "opencode"}
 	case "agy-claude":
 		order = []string{"claude", "codex", "agy-gemini", "opencode"}
 	case "opencode":

@@ -38,7 +38,8 @@ const (
 var resetsAt = regexp.MustCompile(`resets (?:([A-Z][a-z]{2}) (\d{1,2}) at )?(\d{1,2})(?::(\d\d))?\s?([ap]m)(?: \(([^)]+)\))?`)
 
 // ResetTime is when the last reset in msg falls, in its time zone (else now's): the next such time from an
-// hour before now, as it is shown to the minute. ok=false without one, or with a zone or date Go can't read.
+// hour before now, as it is shown to the minute; of a time that comes twice, see clockTime. ok=false without one, or
+// with a zone or date Go can't read.
 func ResetTime(msg string, now time.Time) (time.Time, bool) {
 	all := resetsAt.FindAllStringSubmatch(msg, -1)
 	if all == nil {
@@ -66,9 +67,9 @@ func ResetTime(msg string, now time.Time) (time.Time, bool) {
 	from := now.Add(-time.Hour)
 	local := from.In(loc)
 	if m[1] == "" {
-		t := time.Date(local.Year(), local.Month(), local.Day(), hour, minute, 0, 0, loc)
+		t := clockTime(local.Year(), local.Month(), local.Day(), hour, minute, loc, now)
 		if t.Before(from) {
-			t = t.AddDate(0, 0, 1)
+			t = clockTime(local.Year(), local.Month(), local.Day()+1, hour, minute, loc, now)
 		}
 		return t, true
 	}
@@ -77,11 +78,32 @@ func ResetTime(msg string, now time.Time) (time.Time, bool) {
 	if err != nil || day < 1 || day > 31 {
 		return time.Time{}, false
 	}
-	t := time.Date(local.Year(), month.Month(), day, hour, minute, 0, 0, loc)
+	t := clockTime(local.Year(), month.Month(), day, hour, minute, loc, now)
 	if t.Before(from) {
-		t = t.AddDate(1, 0, 0)
+		t = clockTime(local.Year()+1, month.Month(), day, hour, minute, loc, now)
 	}
 	return t, true
+}
+
+// clockTime is time.Date, which may give either instant of a time that comes twice as clocks go back: the first one,
+// or the second once the first's minute is over (later, a resume that comes too early would repeat until maxResumes).
+func clockTime(year int, month time.Month, day, hour, minute int, loc *time.Location, now time.Time) time.Time {
+	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
+	_, offset := t.Zone()
+	first, second := t, t
+	start, end := t.ZoneBounds()
+	_, before := start.Add(-1).Zone()
+	if other := t.Add(time.Duration(offset-before) * time.Second); other.Before(start) {
+		first = other
+	}
+	_, after := end.Zone()
+	if other := t.Add(time.Duration(offset-after) * time.Second); !end.IsZero() && !other.Before(end) {
+		second = other
+	}
+	if first.Before(now.Truncate(time.Minute)) {
+		return second
+	}
+	return first
 }
 
 // scheduleResume records when dev resumes pane after a rate limit stopped its turn (a StopFailure of

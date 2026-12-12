@@ -31,6 +31,11 @@ const (
 	StateDisabled State = "disabled"
 )
 
+// PausedByKind is the Via of a pause that came from disabling the rule's custom kind, not from feedback.
+const PausedByKind = "disable-kind"
+
+func kindDisabledReason(name string) string { return "kind disabled: " + name }
+
 const (
 	kindApprovalsFileName = "kind-approvals.jsonl"
 	kindProposalsDirName  = "kind-proposals"
@@ -149,6 +154,7 @@ type KindProposal struct {
 	RuleNumber int              `json:"rule_number"`
 	RuleSHA256 string           `json:"rule_sha256"`
 	RuleText   string           `json:"rule_text"`
+	Pick       string           `json:"pick,omitempty"` // the pick the evidence was checked for; empty: the recommended option
 	ProposedAt time.Time        `json:"proposed_at"`
 	ProposedBy string           `json:"proposed_by"`
 	Evidence   *EvidenceSummary `json:"evidence"`
@@ -173,10 +179,18 @@ type Kind struct {
 	DisabledAt     *time.Time    `json:"disabled_at,omitempty"`
 	DisabledVia    string        `json:"disabled_via,omitempty"`
 	Proposal       *KindProposal `json:"proposal,omitempty"`
+
+	// lastDisabled is the kind's latest disable, kept once it is approved again: no older rule approval counts.
+	lastDisabled time.Time
 }
 
 // Usable reports whether this custom kind is approved and active.
 func (k Kind) Usable() bool { return k.State == StateActive }
+
+// stopped reports whether the kind's latest disable stopped a rule approved at approvedAt.
+func (k Kind) stopped(approvedAt time.Time) bool {
+	return !k.lastDisabled.IsZero() && !approvedAt.After(k.lastDisabled)
+}
 
 // AppliesTo reports whether this custom kind covers project.
 func (k Kind) AppliesTo(project string) bool {
@@ -322,8 +336,9 @@ func (s *Store) KindProposalsDir() string {
 }
 
 type kindApprovalState struct {
-	last        KindRecord
-	lastApprove *KindRecord
+	last         KindRecord
+	lastApprove  *KindRecord
+	lastDisabled time.Time
 }
 
 // LoadKinds reads every custom kind file under <s.Dir>/_kinds and computes its state against
@@ -728,7 +743,8 @@ func (s *Store) ApproveKind(name, expectedSHA256, via string) (KindRecord, error
 }
 
 // DisableKind disables custom kind name and immediately pauses all currently active rules of that kind.
-// Re-enabling requires fresh user approval of the kind and each stopped rule.
+// Re-enabling requires fresh user approval of the kind and each stopped rule. On an already disabled kind it only
+// completes the rule pauses an interrupted disable left out.
 func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 	if err := ValidateKindName(name); err != nil {
 		return KindRecord{}, nil, err
@@ -746,8 +762,9 @@ func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 		}
 		history := buildKindApprovalHistory(kindRecs)
 		h, ok := history[name]
-		if !ok || h.last.Action != KindActionApprove {
-			return fmt.Errorf("%w: custom kind %q is not approved", ErrKindNotApproved, name)
+		notApproved := fmt.Errorf("%w: custom kind %q is not approved", ErrKindNotApproved, name)
+		if !ok {
+			return notApproved
 		}
 
 		// Check rule approvals before mutating either log so a damaged approvals file fails cleanly.
@@ -767,19 +784,6 @@ func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 		}
 		ruleHistory := buildApprovalHistory(ruleRecs)
 
-		now := s.now()
-		krec = KindRecord{
-			At:     now,
-			Action: KindActionDisable,
-			Kind:   name,
-			SHA256: h.last.SHA256,
-			Text:   h.last.Text,
-			Via:    via,
-		}
-		if err := appendJSONLineAt(dirFD, kindApprovalsFileName, krec); err != nil {
-			return err
-		}
-
 		// Pause every currently approved rule whose approved snapshot belongs to this kind.
 		// Always parse the approved snapshot (rh.last.Text) rather than the current disk file so an
 		// unapproved edit changing the disk file's type cannot hide an outstanding approval from disable.
@@ -791,6 +795,8 @@ func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 		}
 
 		allowedTypes := append(slices.Clone(extraTypes), name)
+		now := s.now()
+		disabledAt := now
 		var keysToPause []ruleKey
 		for key, rh := range ruleHistory {
 			if rh.last.Action != ActionApprove {
@@ -801,12 +807,35 @@ func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 				continue
 			}
 			keysToPause = append(keysToPause, key)
+			// A clock that stepped back must not date the disable before an approval it stops.
+			if rh.last.At.After(disabledAt) {
+				disabledAt = rh.last.At
+			}
 		}
 		slices.SortFunc(keysToPause, func(a, b ruleKey) int {
 			return cmp.Or(cmp.Compare(a.number, b.number), strings.Compare(a.scope, b.scope))
 		})
 
-		reason := "kind disabled: " + name
+		if h.last.Action == KindActionDisable {
+			if len(keysToPause) == 0 {
+				return notApproved
+			}
+			krec = h.last
+		} else {
+			krec = KindRecord{
+				At:     disabledAt,
+				Action: KindActionDisable,
+				Kind:   name,
+				SHA256: h.last.SHA256,
+				Text:   h.last.Text,
+				Via:    via,
+			}
+			if err := appendJSONLineAt(dirFD, kindApprovalsFileName, krec); err != nil {
+				return err
+			}
+		}
+
+		reason := kindDisabledReason(name)
 		for _, key := range keysToPause {
 			rh := ruleHistory[key]
 			pauseRec := Record{
@@ -816,11 +845,11 @@ func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 				Number: key.number,
 				SHA256: rh.last.SHA256,
 				Text:   rh.last.Text,
-				Via:    "disable-kind",
+				Via:    PausedByKind,
 				Reason: reason,
 			}
 			if err := appendJSONLineAt(dirFD, rulesBase, pauseRec); err != nil {
-				return err
+				return fmt.Errorf("custom kind %q is disabled, but the pause of rule #%d (%s) was not recorded (disable it again to finish): %w", name, key.number, key.scope, err)
 			}
 			r := ruleByKey[key]
 			r.Number = key.number
@@ -831,7 +860,7 @@ func (s *Store) DisableKind(name, via string) (KindRecord, []Rule, error) {
 			}
 			r.State = StatePaused
 			r.PausedAt = &now
-			r.PausedVia = "disable-kind"
+			r.PausedVia = PausedByKind
 			r.PausedReason = reason
 			stopped = append(stopped, r)
 		}
@@ -945,6 +974,8 @@ func buildKindApprovalHistory(records []KindRecord) map[string]kindApprovalState
 		if rec.Action == KindActionApprove {
 			cp := rec
 			h.lastApprove = &cp
+		} else {
+			h.lastDisabled = rec.At
 		}
 		m[rec.Kind] = h
 	}
@@ -952,6 +983,7 @@ func buildKindApprovalHistory(records []KindRecord) map[string]kindApprovalState
 }
 
 func applyKindApprovalHistory(k *Kind, h kindApprovalState) {
+	k.lastDisabled = h.lastDisabled
 	if h.lastApprove != nil {
 		at := h.lastApprove.At
 		k.ApprovedAt = &at
