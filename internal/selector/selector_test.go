@@ -14,16 +14,16 @@ import (
 )
 
 var (
-	opusMedium   = Option{"claude", "opus", "medium"}
-	opusHigh     = Option{"claude", "opus", "high"}
-	sonnetMedium = Option{"claude", "sonnet", "medium"}
-	haiku        = Option{"claude", "haiku", ""}
-	codexSol     = Option{"codex", "gpt-6.3-astra", "medium"}
-	codexSolHigh = Option{"codex", "gpt-6.3-astra", "high"}
-	codexSolLow  = Option{"codex", "gpt-6.3-astra", "low"}
-	agyNeonMed   = Option{"agy", "gemini-4-neon-medium", ""}
-	agyNeonLow   = Option{"agy", "gemini-4-neon-low", ""}
-	agyHydMed    = Option{"agy", "gemini-4-hydrogen-medium", ""}
+	opusMedium     = Option{"claude", "opus", "medium"}
+	opusHigh       = Option{"claude", "opus", "high"}
+	sonnetMedium   = Option{"claude", "sonnet", "medium"}
+	haiku          = Option{"claude", "haiku", ""}
+	codexAstra     = Option{"codex", "gpt-6.3-astra", "medium"}
+	codexAstraHigh = Option{"codex", "gpt-6.3-astra", "high"}
+	codexAstraLow  = Option{"codex", "gpt-6.3-astra", "low"}
+	agyNeonMed     = Option{"agy", "gemini-4-neon-medium", ""}
+	agyNeonLow     = Option{"agy", "gemini-4-neon-low", ""}
+	agyHydMed      = Option{"agy", "gemini-4-hydrogen-medium", ""}
 )
 
 // TestResolvePick is each kind's pick on a project with no agents entry (Claude only) and on one allowing codex and agy.
@@ -42,7 +42,7 @@ func TestResolvePick(t *testing.T) {
 		{Hardest, both, opusHigh},
 		{ScopedCode, nil, sonnetMedium},
 		{ScopedCode, both, agyNeonMed},
-		{ScopedCode, []string{"codex"}, codexSol},
+		{ScopedCode, []string{"codex"}, codexAstra},
 		{ScopedCode, []string{"agy"}, agyNeonMed},
 		{Notes, nil, sonnetMedium},
 		{Notes, both, agyNeonMed},
@@ -79,9 +79,9 @@ func TestResolveChoice(t *testing.T) {
 		override bool
 		wantErr  string
 	}{
-		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexSolHigh},
-		{name: "codex alternative in hardest is sol high", req: Request{Kind: Hardest, Agents: both, Agent: "codex"}, want: codexSolHigh},
-		{name: "codex alternative in easy is sol low", req: Request{Kind: Easy, Agents: both, Agent: "codex"}, want: codexSolLow},
+		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexAstraHigh},
+		{name: "codex alternative in hardest is astra high", req: Request{Kind: Hardest, Agents: both, Agent: "codex"}, want: codexAstraHigh},
+		{name: "codex alternative in easy is astra low", req: Request{Kind: Easy, Agents: both, Agent: "codex"}, want: codexAstraLow},
 		{name: "agy alternative inside the row (hydrogen)", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy", Model: "gemini-4-hydrogen-medium"}, want: agyHydMed},
 		{name: "agy alternative inside the row defaults to row first agy", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy"}, want: agyNeonMed},
 		{name: "claude alternative to the agy pick", req: Request{Kind: ScopedCode, Agents: both, Agent: "claude"}, want: sonnetMedium},
@@ -221,8 +221,8 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 		t.Fatalf("ApplyOverrides: %v", err)
 	}
 	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Table: tbl})
-	if err != nil || res.Pick != codexSol {
-		t.Fatalf("override pick = %v, %v; want %v", res.Pick, err, codexSol)
+	if err != nil || res.Pick != codexAstra {
+		t.Fatalf("override pick = %v, %v; want %v", res.Pick, err, codexAstra)
 	}
 	if _, err := Resolve(Request{Kind: Feature, Agents: both, Agent: "claude", Model: "gemini-4-custom-pro", Override: "try", Table: tbl}); err == nil || !strings.Contains(err.Error(), "not claude's") {
 		t.Fatalf("modelAgent on overridden table = %v", err)
@@ -241,8 +241,8 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resolve quota: %v", err)
 	}
-	if res.Pick != codexSol || res.Start != codexSol {
-		t.Fatalf("quota fallback pick = %v; want %v", res.Pick, codexSol)
+	if res.Pick != codexAstra || res.Start != codexAstra {
+		t.Fatalf("quota fallback pick = %v; want %v", res.Pick, codexAstra)
 	}
 	if len(res.Skipped) != 2 || res.Skipped[0].Pool != "agy-gemini" || res.Skipped[1].Pool != "agy-gemini" {
 		t.Fatalf("Skipped = %+v, want both agy-gemini entries skipped", res.Skipped)
@@ -280,8 +280,8 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("all low: %v", err)
 	}
-	if res.Pick != codexSol || res.QuotaNote == "" {
-		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, codexSol)
+	if res.Pick != codexAstra || res.QuotaNote == "" {
+		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, codexAstra)
 	}
 
 	// Explicit --model without --agent falls back when its pool is out, unless --override is passed;
@@ -358,7 +358,7 @@ func TestSelectorFallbackOrder(t *testing.T) {
 		{
 			name:      "all left keeps overridden codex first pick",
 			req:       Request{Kind: ScopedCode, Agents: both, Table: codexFirstTbl, Quota: qAllLeft, Now: now},
-			wantStart: codexSol,
+			wantStart: codexAstra,
 		},
 		{
 			name:      "codex first table: codex out falls back to gemini before claude",
@@ -435,12 +435,12 @@ func TestSelectorFallbackOrder(t *testing.T) {
 		{
 			name:      "named codex with --no-quota (Quota nil) stays codex",
 			req:       Request{Kind: ScopedCode, Agents: both, Agent: "codex"},
-			wantStart: codexSol,
+			wantStart: codexAstra,
 		},
 		{
 			name:      "named codex with --override stays codex even when out",
 			req:       Request{Kind: ScopedCode, Agents: both, Agent: "codex", Override: "user wants codex", Quota: qCodexOut, Now: now},
-			wantStart: codexSol,
+			wantStart: codexAstra,
 			wantNote:  []string{"override", "codex"},
 		},
 	}
@@ -475,7 +475,7 @@ func TestResolveReviewer(t *testing.T) {
 
 	// Claude author never receives Claude CLI or agy:claude-opus-5-5-medium; defaults to codex gpt-6.3-astra medium with no quota snapshot
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: both})
-	if err != nil || res.Pick != codexSol {
+	if err != nil || res.Pick != codexAstra {
 		t.Fatalf("review-of claude = %+v, %v", res, err)
 	}
 	for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
@@ -817,7 +817,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	// Options off the model list are skipped as if not in the row (pick, fallback, and review).
 	hydrogenOnly := map[string][]string{"agy": {"gemini-4-hydrogen"}, "codex": {"gpt-6.3-astra"}}
 	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Models: hydrogenOnly, ModelsSource: "/p.toml"})
-	if err != nil || res.Pick != codexSol {
+	if err != nil || res.Pick != codexAstra {
 		t.Fatalf("ScopedCode without neon = %+v, %v; want codex gpt-6.3-astra medium", res, err)
 	}
 	// Kind with no option left after filtering returns an error that says so.
@@ -830,7 +830,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	// Fallback never picks an off-list model (agy claude-opus-5-5-medium filtered out by agy=[neon, hydrogen]).
 	qClaudeOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"claude": {RemainingPct: 0, Known: true}}}
 	res, err = Resolve(Request{Kind: Feature, Agents: both, Models: models, Quota: qClaudeOut, Now: now})
-	if err != nil || res.Pick != codexSolHigh {
+	if err != nil || res.Pick != codexAstraHigh {
 		t.Fatalf("Feature with claude out and agy-claude off list = %+v, %v; want codex gpt-6.3-astra high", res, err)
 	}
 	// Review filters out off-list agy claude-opus-5-5-medium and falls back to agy gemini-4-neon-medium.
@@ -869,16 +869,16 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 		t.Fatalf("codex high cap on hardest = %+v, %v; want claude opus high naming dev-feat", res, err)
 	}
 	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Agent: "codex", Models: models, CodexCap: capHigh})
-	if err != nil || res.Start != codexSol {
+	if err != nil || res.Start != codexAstra {
 		t.Fatalf("codex medium under total cap with 1 high running = %+v, %v; want codex gpt-6.3-astra medium", res, err)
 	}
 	res, err = Resolve(Request{Kind: Easy, Agents: both, Agent: "codex", Models: models, CodexCap: capHigh})
-	if err != nil || res.Start != codexSolLow {
+	if err != nil || res.Start != codexAstraLow {
 		t.Fatalf("codex low under total cap with 1 high running = %+v, %v; want codex gpt-6.3-astra low", res, err)
 	}
 	// Explicit --override still wins over cap when model is on the allowed list.
 	res, err = Resolve(Request{Kind: Feature, Agents: both, Agent: "codex", Override: "urgent", Models: models, CodexCap: capHigh})
-	if err != nil || res.Start != codexSolHigh || res.Override != "urgent" {
+	if err != nil || res.Start != codexAstraHigh || res.Override != "urgent" {
 		t.Fatalf("override over cap = %+v, %v; want codex gpt-6.3-astra high with override", res, err)
 	}
 

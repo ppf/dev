@@ -654,7 +654,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				// The table may pick Codex: its levels hold Claude's; checked again for the resolved agent
 				efforts = agent.CodexEfforts
 			}
-			// The flags as given, before --kind fills them from its row
+			// The flags as given, before the pick fills them from its row
 			if err := checkStart(cmd, start, efforts); err != nil {
 				return err
 			}
