@@ -652,6 +652,8 @@ func TestRestoreAgents(t *testing.T) {
 	}
 	// An agy worker's linked worktree, and one whose git directory is gone
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	repo, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -811,6 +813,15 @@ func TestRestoreAgents(t *testing.T) {
 				"set-option -p -t %2 @dev_agy_mem_init a1 2", agySend("'agy' '--resume' 'a1' " + agySettings)},
 		},
 		{
+			name:  "an agy in a linked worktree that isn't a worker gets no --settings, as at a start",
+			state: line("devt", "agy", "a1", transcript, wt),
+			replies: with(map[string]any{
+				slotQuery("devt"):                "zsh" + tmux.Sep + "%2" + tmux.Sep + wt + "\n",
+				agySend("'agy' '--resume' 'a1'"): "",
+			}),
+			want: []string{procs, slotQuery("devt"), agySend("'agy' '--resume' 'a1'")},
+		},
+		{
 			name:  "an agy worker whose worktree is gone, its pane back outside a repository, starts fresh without --settings",
 			state: agyLine(wt),
 			replies: with(map[string]any{
@@ -829,7 +840,7 @@ func TestRestoreAgents(t *testing.T) {
 				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
 			}),
 			want: slices.Concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt")},
-				warned("devt:1.2: "+brokenErr.Error()+", not restarted")),
+				warned("devt:1.2: "+brokenErr.Error()+", conversation a1 not restarted")),
 		},
 		{
 			name:    "resurrect restarting every process",
@@ -878,7 +889,7 @@ func TestRestoreAgents(t *testing.T) {
 			name:    "unknown agent kind",
 			state:   line("devt", "codex", "s1", transcript, "/repo"),
 			replies: slots,
-			want:    slices.Concat([]string{procs, slotQuery("devt")}, warned("devt:1.2: unknown agent codex, not restarted")),
+			want:    slices.Concat([]string{procs, slotQuery("devt")}, warned("devt:1.2: unknown agent codex, conversation s1 not restarted")),
 		},
 		{
 			name:    "send-keys failure is warned and returned, the next agent still starts",

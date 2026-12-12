@@ -606,7 +606,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		}
 		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, starts[a.Session])
 		if err != nil {
-			warn(c, a.Session+":"+a.Pos+": "+err.Error()+", not restarted")
+			warn(c, a.Session+":"+a.Pos+": "+err.Error()+", conversation "+a.ID+" not restarted")
 			continue
 		}
 		if !resumed {
