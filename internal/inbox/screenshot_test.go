@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	sysunix "golang.org/x/sys/unix"
 )
 
 func TestLatestScreenshot(t *testing.T) {
@@ -445,6 +447,25 @@ func TestReadWebScreenshotSafety(t *testing.T) {
 	}
 	if _, _, err := ReadWebScreenshot(dirID); !errors.Is(err, ErrUnsafeWebScreenshot) {
 		t.Fatalf("directory as screenshot err = %v, want ErrUnsafeWebScreenshot", err)
+	}
+
+	// A FIFO is refused without waiting for a writer.
+	fifoID := "web-44444444444444444444444444444444-1.png"
+	if err := sysunix.Mkfifo(filepath.Join(shotDir, fifoID), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused := make(chan error, 1)
+	go func() {
+		_, _, err := ReadWebScreenshot(fifoID)
+		refused <- err
+	}()
+	select {
+	case err := <-refused:
+		if !errors.Is(err, ErrUnsafeWebScreenshot) {
+			t.Fatalf("FIFO as screenshot err = %v, want ErrUnsafeWebScreenshot", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ReadWebScreenshot waits for a FIFO's writer")
 	}
 
 	// Oversized file (> MaxWebScreenshotBytes) is refused.

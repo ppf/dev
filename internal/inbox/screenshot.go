@@ -141,7 +141,7 @@ func webScreenshotContentType(id string) string {
 }
 
 // ReadWebScreenshot safely reads an allowlisted web screenshot via a pinned screenshots directory FD
-// using O_RDONLY|O_NOFOLLOW|O_CLOEXEC, verifying S_IFREG and size <= MaxWebScreenshotBytes.
+// using O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC, verifying S_IFREG and size <= MaxWebScreenshotBytes.
 // Returns fs.ErrNotExist when the directory or file does not exist.
 func ReadWebScreenshot(id string) ([]byte, string, error) {
 	if !ValidWebScreenshotID(id) {
@@ -159,7 +159,8 @@ func ReadWebScreenshot(id string) ([]byte, string, error) {
 	}
 	defer func() { _ = sysunix.Close(dirFD) }()
 
-	fd, err := sysunix.Openat(dirFD, id, sysunix.O_RDONLY|sysunix.O_NOFOLLOW|sysunix.O_CLOEXEC, 0)
+	// O_NONBLOCK: opening a FIFO would wait for a writer, before the type check below
+	fd, err := sysunix.Openat(dirFD, id, sysunix.O_RDONLY|sysunix.O_NOFOLLOW|sysunix.O_NONBLOCK|sysunix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, sysunix.ENOENT) {
 			return nil, "", fs.ErrNotExist
