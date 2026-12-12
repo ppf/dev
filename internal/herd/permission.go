@@ -14,14 +14,12 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// Permission is a permission prompt of Claude's with all it shows: what is above its frame (the kind, a file, a
-// description), in the frame (a command, a file's new content) and under it (why Claude asks), then its options.
+// Permission is Claude's permission prompt: what it shows above (Head), in (Body) and under (Note) its frame, its options.
 type Permission struct {
 	Head, Body, Note string
 	Options          []PermissionOption
 }
 
-// PermissionOption is one option of a Permission.
 type PermissionOption struct {
 	DialogOption
 	// Permanent: it allows more than the one call, or may: everything but a plain Yes or No
@@ -147,8 +145,7 @@ func (p Permission) Asks(q agent.QuestionDetail) bool {
 // ErrStillOpen: an answer's key was sent, but its dialog stayed on screen.
 var ErrStillOpen = errors.New("keys sent, but the dialog didn't change: check the worker")
 
-// PressOption answers the single-choice dialog on capture, pane's screen just now, with option num: its digit, then a
-// wait until the dialog is gone or another. sent is whether the key went out, also with an error.
+// PressOption answers capture's single-choice dialog with option num and waits for it to go; sent holds also with an error.
 func PressOption(c *tmux.Client, clk control.Clock, pane, capture string, num int) (sent bool, err error) {
 	d, ok := parseDialog(capture)
 	if !ok || d.multi || num < 1 || num > len(d.opts) {

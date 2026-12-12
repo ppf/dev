@@ -74,8 +74,7 @@ type LiveDialog struct {
 	GotoCmd  string `json:"goto_cmd"`
 }
 
-// DialogReply is POST /v1/manager/dialogs/reply: an option for the prompt the page showed, told by its session, nonce,
-// key and command hash.
+// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
 type DialogReply struct {
 	Session       string `json:"session"`
 	Nonce         string `json:"nonce"`
@@ -97,7 +96,7 @@ const (
 	ReplySent    = "sent"    // the prompt took the key
 	ReplyOpen    = "open"    // the key was sent, the prompt stayed
 	ReplyChanged = "changed" // the worker asks something else now
-	ReplyGone    = "gone"    // the prompt is closed
+	ReplyGone    = "gone"
 )
 
 type DialogReplyResult struct {

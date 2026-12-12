@@ -427,14 +427,12 @@ func Unpair(dir, device string) ([]string, error) {
 	return dropped, writeFile(dir, sessionFile, kept)
 }
 
-// PairedDeviceInfo is a paired device as dev serve answers lists it.
 type PairedDeviceInfo struct {
 	Device  string
 	Paired  time.Time
 	Answers bool
 }
 
-// Devices is every paired device in dir.
 func Devices(dir string) ([]PairedDeviceInfo, error) {
 	sessions, err := readSessions(dir)
 	if err != nil {

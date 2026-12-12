@@ -504,7 +504,7 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	st.TestMode = cfg.TestMode
-	st.AnswersPrompts = cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r)
+	st.AnswersPrompts = cfg.mayAnswer(r)
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -560,13 +560,17 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	if dialogs == nil {
 		dialogs = []LiveDialog{}
 	}
-	if may := cfg.MayAnswerDialogs; may == nil || !may(r) {
+	if !cfg.mayAnswer(r) {
 		for i := range dialogs {
 			dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
 		}
 	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, dialogs)
+}
+
+func (cfg Config) mayAnswer(r *http.Request) bool {
+	return cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r)
 }
 
 func (cfg Config) managerDialogReply(w http.ResponseWriter, r *http.Request) {

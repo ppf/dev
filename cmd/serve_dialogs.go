@@ -39,7 +39,6 @@ func newDialogs(c *tmux.Client, log string) *dialogs {
 	return &dialogs{c: c, clk: control.Clock{Now: time.Now, Sleep: time.Sleep}, log: log}
 }
 
-// dialogPane is a pane with a question, as tmux has it.
 type dialogPane struct {
 	Session   string `tmux:"session_name"`
 	SessionID string `tmux:"session_id"`
@@ -146,52 +145,56 @@ func (d *dialogs) read(r dialogPane, detailDir string) (dlg serve.LiveDialog, ca
 	}
 	dlg.Cut = claude && strings.HasPrefix(dv.Title, "Do you want")
 	if shown = q.Shows(capture); !shown {
-		return dlg, capture, shown, true
+		return dlg, capture, false, true
 	}
-	detail, full := agent.ReadQuestionDetail(detailDir, r.Socket, r.Pane)
-	if full = full && detail.Nonce == q.Nonce && detail.Tool == q.Tool; !full {
+	detail, ok := agent.ReadQuestionDetail(detailDir, r.Socket, r.Pane)
+	if !ok || detail.Nonce != q.Nonce || detail.Tool != q.Tool {
 		dlg.Command, dlg.File, dlg.URL = scrub(q.Command), scrub(q.File), scrub(q.URL)
 		if q.Command != "" && !q.Truncated {
 			sum := sha256.Sum256([]byte(q.Command))
 			dlg.CommandSHA256 = hex.EncodeToString(sum[:])
 		}
-		return dlg, capture, shown, true
+		return dlg, capture, true, true
 	}
 	dlg.Command, dlg.File, dlg.URL = scrub(detail.Command), scrub(detail.File), scrub(detail.URL)
 	dlg.CommandSHA256, dlg.OpenedAt, dlg.Truncated = detail.CommandSHA256, detail.OpenedAt, false
 	if !claude || detail.Event != "PermissionRequest" || q.Nonce == "" {
-		return dlg, capture, shown, true
+		return dlg, capture, true, true
 	}
 	p, whole := herd.ParsePermission(capture)
 	if !whole || !p.Asks(detail) {
-		return dlg, capture, shown, true
+		return dlg, capture, true, true
 	}
 	dlg.Cut = false
 	dlg.Head, dlg.Body, dlg.Note = scrub(p.Head), scrub(p.Body), scrub(p.Note)
+	setKeeps(dlg.Options, p.Options, detail.Always)
+	last, _ := d.answered.Load(r.Pane)
+	dlg.Answered = last == q.Nonce
+	dlg.ReadOnly = dlg.Answered
+	return dlg, capture, true, true
+}
+
+// setKeeps marks which of opts, the prompt's options from, allow more than the one call, and how long each holds. always
+// is where the suggested rules go (QuestionDetail.Always): with two lasting options dev can't tell whose it is.
+func setKeeps(opts []serve.LiveDialogOption, from []herd.PermissionOption, always string) {
 	lasting := 0
-	for _, o := range p.Options {
+	for _, o := range from {
 		if o.Permanent && !o.Mode {
 			lasting++
 		}
 	}
-	for i, o := range p.Options {
-		dlg.Options[i].Permanent = o.Permanent
+	for i, o := range from {
+		opts[i].Permanent = o.Permanent
 		switch {
 		case o.Mode:
-			dlg.Options[i].Keeps = serve.KeepsMode
-		case o.Permanent && lasting == 1:
-			switch detail.Always {
-			case agent.AlwaysProject:
-				dlg.Options[i].Keeps = serve.KeepsProject
-			case agent.AlwaysSession:
-				dlg.Options[i].Keeps = serve.KeepsSession
-			}
+			opts[i].Keeps = serve.KeepsMode
+		case !o.Permanent || lasting != 1: // nothing kept, or dev can't tell
+		case always == agent.AlwaysProject:
+			opts[i].Keeps = serve.KeepsProject
+		case always == agent.AlwaysSession:
+			opts[i].Keeps = serve.KeepsSession
 		}
 	}
-	last, _ := d.answered.Load(r.Pane)
-	dlg.Answered = last == q.Nonce
-	dlg.ReadOnly = dlg.Answered
-	return dlg, capture, shown, true
 }
 
 // answerEntry is a line of answersLog. The command is only a hash, and an option that quotes it only its number.

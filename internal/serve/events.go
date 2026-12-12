@@ -134,7 +134,7 @@ func (cfg Config) events() http.Handler {
 		defer beat.Stop()
 		var lastManager string
 		right := func() string {
-			if cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r) {
+			if cfg.mayAnswer(r) {
 				return "+answers"
 			}
 			return ""

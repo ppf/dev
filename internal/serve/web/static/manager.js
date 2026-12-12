@@ -38,7 +38,7 @@ const ui = {
   dialogsDenied: false,
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
-  dialogResults: [], // what the last answers led to
+  dialogResults: [],
   dialogDrawn: new Map(), // a dialog's id → when its buttons came to where they are
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
@@ -867,9 +867,11 @@ function dialogID(d) {
 function alwaysWords(d, o) {
   const project = d.project ? `projekt ${d.project}` : 'cały projekt';
   switch (o.keeps) {
-    case 'project':
-      return { how: `Na stałe i na ${project}, także w innych worktree. Cofniesz to w .claude/settings.local.json projektu.`, ...(DONT_ASK.test(o.label)
-        ? { title: 'Nie pytać więcej?', yes: 'Tak, nie pytaj więcej' } : { title: 'Pozwalać na to zawsze?', yes: 'Tak, zawsze pozwalaj' }) };
+    case 'project': {
+      const how = `Na stałe i na ${project}, także w innych worktree. Cofniesz to w .claude/settings.local.json projektu.`;
+      if (DONT_ASK.test(o.label)) return { title: 'Nie pytać więcej?', how, yes: 'Tak, nie pytaj więcej' };
+      return { title: 'Pozwalać na to zawsze?', how, yes: 'Tak, zawsze pozwalaj' };
+    }
     case 'session':
       return { title: 'Pozwalać na to do końca sesji?', how: 'Do końca tej sesji workera.', yes: 'Tak, do końca sesji' };
     case 'mode':
@@ -931,7 +933,6 @@ function dialogText(d, key) {
 
 let cmdBoxes = [];
 
-// markCutCommands says of each command taller than its box that only its start is in view
 function markCutCommands() {
   for (const { pre, more } of cmdBoxes) more.hidden = pre.scrollHeight - pre.clientHeight <= 1;
 }
@@ -953,18 +954,20 @@ function dialogTerminal(d) {
 
 // dialogButton acts once its place on the page is old enough to have been read
 function dialogButton(d, name, attrs, act, ...kids) {
+  const id = dialogID(d);
   return el('button', {
     type: 'button',
-    'data-dialog-btn': dialogID(d) + '\n' + name,
-    disabled: ui.pendingReply.has(dialogID(d)),
+    'data-dialog-btn': id + '\n' + name,
+    disabled: ui.pendingReply.has(id),
     ...attrs,
-    onclick: () => { if (Date.now() - ui.dialogDrawn.get(dialogID(d)) >= REDRAWN_MS) act(); },
+    onclick: () => { if (Date.now() - ui.dialogDrawn.get(id) >= REDRAWN_MS) act(); },
   }, ...kids);
 }
 
 function askAgain(d, num) {
-  ui.dialogDrawn.set(dialogID(d), Date.now());
-  ui.confirming = num ? { id: dialogID(d), num } : null;
+  const id = dialogID(d);
+  ui.dialogDrawn.set(id, Date.now());
+  ui.confirming = num ? { id, num } : null;
   renderInbox();
 }
 
@@ -1073,8 +1076,9 @@ function renderDialogs() {
   for (const id of ids) if (!ui.dialogDrawn.has(id)) ui.dialogDrawn.set(id, Date.now());
   (ui.dialogs || []).forEach((d, idx) => {
     const key = dialogKey(d);
+    const id = dialogID(d);
     activeKeys.add(key);
-    const picked = !d.read_only && ui.confirming?.id === dialogID(d) && d.options.find(o => o.num === ui.confirming.num);
+    const picked = !d.read_only && ui.confirming?.id === id && d.options.find(o => o.num === ui.confirming.num);
     box.append(el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-key': 'dialog:' + key },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
@@ -1088,7 +1092,7 @@ function renderDialogs() {
       dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
       picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
-      ui.pendingReply.has(dialogID(d)) && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
+      ui.pendingReply.has(id) && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     ));
   });
   if (ui.confirming && !ids.has(ui.confirming.id)) ui.confirming = null;
