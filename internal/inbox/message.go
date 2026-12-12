@@ -1062,7 +1062,7 @@ func (b Box) withdrawBotAsks() error {
 
 // doingKey is the boss and item id of a UserDoing note's key, "doing <boss> <id>".
 func doingKey(n Note) (boss string, id int, ok bool) {
-	rest, found := strings.CutPrefix(n.Key, "doing ")
+	rest, found := strings.CutPrefix(stripPendingMark(n.Key), "doing ")
 	i := strings.LastIndexByte(rest, ' ')
 	if n.Kind != UserOn || !found || i < 0 {
 		return "", 0, false

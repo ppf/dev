@@ -221,6 +221,15 @@ func TestAskWaitsForManagerClose(t *testing.T) {
 	urgent(1)
 }
 
+// A UserDoing note keeps naming its item once it waited in the pending queue, where its key gets a mark.
+func TestDoingKeyOfPendingNote(t *testing.T) {
+	n := UserDoing("boss-old", 12, "Ship?", "", false, true)
+	n.Key = pendingKey(n.Key)
+	if boss, id, ok := doingKey(n); boss != "boss-old" || id != 12 || !ok {
+		t.Errorf("doingKey(%q) = (%q, %d, %v)", n.Key, boss, id, ok)
+	}
+}
+
 // Only asks go by their item: other notes naming a number stay, whatever the list says of it.
 func TestPendingNotesOfNoAskStay(t *testing.T) {
 	m, _ := managerRaceFixture(t)
@@ -293,6 +302,11 @@ func TestPendingAskFollowsItsList(t *testing.T) {
 			takeOver(t, s, now)
 			writeLists(t, `{"items":[{"id":1,"text":"Other","on":"boss"}]}`)
 		}, []string{"Ship (3 mails)?"}},
+		{"taken over, its number asked anew", func(t *testing.T, s todo.Store, ask func(string, bool)) {
+			takeOver(t, s, now)
+			writeLists(t, `{"items":[{"id":1,"text":"Merge?","options":["Yes","No"]}]}`)
+			ask("Merge?", true)
+		}, []string{"Ship (3 mails)?", "Merge?"}},
 		{"taken over and answered", func(t *testing.T, s todo.Store, _ func(string, bool)) {
 			if _, err := takeOver(t, s, now).Answer(1, "Ship (3 mails)?", "Yes", 0, now); err != nil {
 				t.Fatal(err)

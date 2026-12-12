@@ -344,9 +344,12 @@ func pendingAskGone(stateDir, socket string, n Note, all []Note) bool {
 	isOpen := func(it todo.Item) bool { return it.Done == 0 && len(it.Options) > 0 }
 	if i := slices.IndexFunc(l.Items, func(it todo.Item) bool { return it.ID == id && isOpen(it) }); i >= 0 {
 		text := l.Items[i].Text
-		return n.AskText != "" && !todo.SameAsk(n.AskText, text) && slices.ContainsFunc(all, func(q Note) bool {
+		reworded := n.AskText != "" && !todo.SameAsk(n.AskText, text) && slices.ContainsFunc(all, func(q Note) bool {
 			return q.Worker == n.Worker && q.ofAsk() && q.askID() == id && q.AskText != "" && todo.SameAsk(q.AskText, text)
 		})
+		if !reworded {
+			return false
+		}
 	}
 	// A take-over tells the manager nothing, and may renumber: the taker's list has the ask by its text
 	paths, err := filepath.Glob(filepath.Join(stateDir, "todo", "*.json"))
