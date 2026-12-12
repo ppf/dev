@@ -102,7 +102,11 @@ func TestOpenCodeServer(t *testing.T) {
 	}
 	ended := func(t *testing.T, pid int) {
 		t.Helper()
-		waitFor(t, "the server to end", func() bool { return syscall.Kill(pid, 0) != nil })
+		waitFor(t, "the server to end", func() bool {
+			// A zombie while its parent, the TUI, runs on
+			stat, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+			return err != nil || strings.HasPrefix(string(stat), "Z")
+		})
 	}
 	idle := func(s *server, pane string) func() bool {
 		return func() bool { return s.T("show-option", "-pqv", "-t", pane, "@agent_state") == "idle" }
@@ -134,6 +138,23 @@ func TestOpenCodeServer(t *testing.T) {
 		s.T("send-keys", "-t", pane, "C-c")
 		ended(t, pid())
 		waitFor(t, "its record gone", func() bool { _, err := os.Stat(record); return os.IsNotExist(err) })
+	})
+
+	t.Run("ends with its bridge", func(t *testing.T) {
+		s, pane, _, _, pid := start(t, "")
+		waitFor(t, "the worker idle", idle(s, pane))
+		out, err := exec.Command("pgrep", "-P", s.T("display", "-t", pane, "-p", "#{pane_pid}"), "-f", "opencode-bridge").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		bridge, err := strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(bridge, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		ended(t, pid())
 	})
 
 	t.Run("ends when the start fails", func(t *testing.T) {

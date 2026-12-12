@@ -197,7 +197,8 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			b := opencode.NewBridge(id, fx)
 			events := make(chan opencode.Event, 64)
 			connected, gone := make(chan bool, 1), make(chan struct{})
-			ctx, cancel := context.WithCancel(context.Background())
+			// Caught, as only this process ends the server
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer cancel()
 			go func() {
 				first := true
@@ -240,6 +241,8 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					}
 					logf(resync(api, b))
 					stream = events
+				case <-ctx.Done():
+					return nil
 				case <-gone:
 					for len(events) > 0 {
 						logf(b.Handle(<-events, time.Now()))

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -171,32 +172,60 @@ func TestService(t *testing.T) {
 }
 
 func TestStop(t *testing.T) {
-	child := exec.Command("sleep", "60")
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = child.Process.Kill() })
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, password, _ := r.BasicAuth(); r.URL.Path != "/api/info" || password != "pw" {
-			http.Error(w, "{}", http.StatusUnauthorized)
-			return
+	// sh takes no notice of SIGTERM in the second
+	for _, script := range []string{"exec sleep 60", "trap '' TERM; while :; do sleep 0.1; done"} {
+		child := exec.Command("sh", "-c", script)
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
 		}
-		fmt.Fprintf(w, `{"pid":%d}`, child.Process.Pid)
-	}))
-	defer srv.Close()
-	if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid + 1}).Stop(); err == nil {
-		t.Error("Stop of a server whose port another process took: no error")
+		ended := make(chan error, 1)
+		go func() { ended <- child.Wait() }()
+		t.Cleanup(func() { _ = child.Process.Kill() })
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, password, _ := r.BasicAuth(); r.URL.Path != "/api/info" || password != "pw" {
+				http.Error(w, "{}", http.StatusUnauthorized)
+				return
+			}
+			fmt.Fprintf(w, `{"pid":%d}`, child.Process.Pid)
+		}))
+		defer srv.Close()
+		if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid + 1}).Stop(); err == nil {
+			t.Error("Stop of a server whose port another process took: no error")
+		}
+		// Let sh set its trap
+		time.Sleep(200 * time.Millisecond)
+		server := Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid}
+		if err := server.Stop(); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Errorf("%q runs on after Stop", script)
+		}
+		srv.Close()
+		if err := server.Stop(); err != nil {
+			t.Errorf("Stop of a server gone: %v", err)
+		}
 	}
-	if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid}).Stop(); err != nil {
-		t.Fatal(err)
+}
+
+// Servers migrating the one database at once fail.
+func TestStartServerOneAtATime(t *testing.T) {
+	t.Setenv("BUSY", filepath.Join(t.TempDir(), "busy"))
+	path, _ := fakeOpenCode(t, `mkdir "$BUSY" || exit 1; sleep 0.3; rmdir "$BUSY"; echo "server listening on http://127.0.0.1:1"; exec sleep 60`)
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Go(func() {
+			s, err := StartServer(t.Context(), path)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = syscall.Kill(s.PID, syscall.SIGKILL)
+		})
 	}
-	if err := child.Wait(); err == nil || !strings.Contains(err.Error(), "terminated") {
-		t.Errorf("server after Stop: %v, want it terminated", err)
-	}
-	srv.Close()
-	if err := (Service{URL: srv.URL, Password: "pw", PID: child.Process.Pid}).Stop(); err != nil {
-		t.Errorf("Stop of a server gone: %v", err)
-	}
+	wg.Wait()
 }
 
 // A skill not denied is named to the model, ~/.agents/skills too, which no switch turns off.

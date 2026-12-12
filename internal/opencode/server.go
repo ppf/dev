@@ -28,6 +28,8 @@ const PasswordEnv = "OPENCODE_PASSWORD"
 const (
 	serverWait = 30 * time.Second
 	listWait   = 15 * time.Second
+	// stopWait is how long Stop gives the server to end by itself
+	stopWait   = 5 * time.Second
 	serverPoll = 50 * time.Millisecond
 )
 
@@ -109,6 +111,15 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "config"), 0o700); err != nil {
 		return Service{}, err
 	}
+	// One start at a time: servers migrating the one database at once fail, all but the first
+	lock, err := os.OpenFile(filepath.Join(dir, "start.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return Service{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return Service{}, err
+	}
 	// A file, not a pipe: the server outlives this process
 	out, err := os.CreateTemp(dir, "server-*.log")
 	if err != nil {
@@ -171,7 +182,15 @@ func (s Service) Stop() error {
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || s.PID <= 0 || info.PID != s.PID {
 		return fmt.Errorf("opencode: server %d not stopped: %s answers %s as process %d (%v)", s.PID, s.URL, resp.Status, info.PID, err)
 	}
-	return syscall.Kill(s.PID, syscall.SIGTERM)
+	if err := syscall.Kill(s.PID, syscall.SIGTERM); err != nil {
+		return err
+	}
+	for start := time.Now(); time.Since(start) < stopWait; time.Sleep(serverPoll) {
+		if errors.Is(syscall.Kill(s.PID, 0), syscall.ESRCH) {
+			return nil
+		}
+	}
+	return syscall.Kill(s.PID, syscall.SIGKILL)
 }
 
 // serviceFile is the file naming the server of the worker whose session is id.
