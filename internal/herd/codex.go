@@ -1,8 +1,10 @@
 package herd
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
@@ -37,8 +39,8 @@ func Kind(c *tmux.Client, session string) (string, error) {
 
 // codexArgv is a Codex coordinator's argv in dir with args: its rules from the prompt file as developer_instructions,
 // read by sh from a file (20 KB inline outgrows tmux's command size; a -p profile is rewritten by Codex, which lost
-// the key in the trial); the workspace-write sandbox with network and writable roots for the repository's git
-// directories (worktrees, branches), dev's state and config, and tmux's socket; and the whole environment in its
+// the key in the trial); the sandbox of codexProfile, writing the repository's git directories (worktrees, branches),
+// dev's state and config but not its memory, and tmux's socket; and the whole environment in its
 // shells, so its dev commands see TMUX and TMUX_PANE, and agent.MarkerEnv set there (which a policy's exclude can't
 // drop). Any -c makes codex run embedded, without the shared app server, so its hooks get the pane's environment and
 // codex queue reaches it.
@@ -55,15 +57,43 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	if err != nil {
 		return nil, err
 	}
-	writable, err := agent.CodexWritable(roots)
+	profile, err := codexProfile(roots)
 	if err != nil {
 		return nil, err
 	}
 	argv := []string{"sh", "-c", `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`, file}
 	argv = append(argv, args...)
-	argv = append(argv, writable...)
-	return append(argv, "-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
-		"-c", `shell_environment_policy.inherit="all"`, "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex), nil
+	argv = append(argv, profile...)
+	return append(argv, "-c", `shell_environment_policy.inherit="all"`, "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex), nil
+}
+
+// codexProfile are codex's args for a workspace sandbox with network that also writes roots, but not the shared memory:
+// a permission profile, as writable_roots can't close a directory inside a root. Not beside -s or
+// sandbox_workspace_write, which Codex's docs let win over a profile.
+func codexProfile(roots []string) ([]string, error) {
+	mem, err := config.MemoryDir()
+	if err != nil {
+		return nil, err
+	}
+	access := map[string]string{}
+	for _, dir := range roots {
+		access[dir] = "write"
+	}
+	access[mem] = "read"
+	if real, err := filepath.EvalSymlinks(mem); err == nil {
+		access[real] = "read"
+	}
+	var entries []string
+	for _, dir := range slices.Sorted(maps.Keys(access)) {
+		key, err := agent.TOMLValue(dir)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, key+`="`+access[dir]+`"`)
+	}
+	return []string{"-c", `default_permissions="dev-boss"`, "-c", `permissions.dev-boss.extends=":workspace"`,
+		"-c", "permissions.dev-boss.filesystem={" + strings.Join(entries, ",") + "}",
+		"-c", "permissions.dev-boss.network.enabled=true"}, nil
 }
 
 // CodexInstructions writes text as a TOML value to a file named by role under the state directory, for

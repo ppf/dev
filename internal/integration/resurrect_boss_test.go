@@ -90,7 +90,7 @@ exec /bin/bash --noprofile --norc "$@"`, "bash"), "bash")
 	}
 	args := strings.Split(string(data), "\n")
 	if !strings.HasPrefix(string(data), "codex\nresume\nstub-thread\n-m\ngpt-a\n-c\nmodel_reasoning_effort=high\n") ||
-		!slices.Contains(args, "workspace-write") || !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
+		!slices.Contains(args, `default_permissions="dev-boss"`) || !slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
 		t.Errorf("restored Codex command: %.300q", data)
 	}
 	check(t, "no Codex restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")

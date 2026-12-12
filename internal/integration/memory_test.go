@@ -157,3 +157,137 @@ func TestMemoryEndToEnd(t *testing.T) {
 		t.Fatalf("expected unlinked Claude worker SessionStart injection, got %q", cwOut)
 	}
 }
+
+// TestMemoryWriters runs dev memory and the agy hook in a Codex and an agy pane: agy changes only its own project's
+// memory, with share_memory; Codex saves to every project's but vitay's and to _global, and removes as agy; whatever
+// DEV_AGENT and the directory say. Claude and the user keep every scope.
+func TestMemoryWriters(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\n")
+	cfg := filepath.Join(t.TempDir(), "xdg-cfg")
+	if err := os.MkdirAll(filepath.Join(cfg, "dev"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repos, toml := map[string]string{}, ""
+	for _, p := range []string{"own", "other", "closed", "vitay"} {
+		repos[p] = tempDir(t)
+		toml += fmt.Sprintf("[[project]]\nname = %q\npath = %q\nshare_memory = %t\n\n", p, repos[p], p != "closed")
+	}
+	writeFile(t, filepath.Join(cfg, "dev", "projects.toml"), toml)
+	mem := filepath.Join(cfg, "dev", "memory")
+	env := slices.Clip(append(d.scriptEnv("XDG_CONFIG_HOME="+cfg, "CLAUDE_CONFIG_DIR="+t.TempDir()), "TMUX_PANE=", "CLAUDECODE=", "DEV_AGENT="))
+
+	pane := func(session, project, command string, boss bool) string {
+		bin := sleeper(t, command)
+		d.T("new-session", "-d", "-s", session, "-c", repos[project], bin, "600")
+		d.T("set-option", "-t", "="+session+":", "@project", project)
+		id := d.T("display-message", "-t", "="+session+":", "-p", "#{pane_id}")
+		if boss {
+			d.T("set-option", "-p", "-t", id, "@dev_boss_pane", "coordinator")
+			d.T("set-option", "-t", "="+session+":", "@dev_boss_agent", command)
+		}
+		waitFor(t, command+" stub in front", func() bool {
+			return d.T("display-message", "-p", "-t", id, "#{pane_current_command}") == command
+		})
+		return id
+	}
+	ok := func(name string, env []string, args ...string) {
+		t.Helper()
+		_, errOut, st := runDev(env, "", append([]string{"memory"}, args...)...)
+		check(t, name, st+" "+errOut, "0 ")
+	}
+	refused := func(name, want string, env []string, args ...string) {
+		t.Helper()
+		_, errOut, st := runDev(env, "", append([]string{"memory"}, args...)...)
+		if st == "0" || !strings.Contains(errOut, want) {
+			t.Errorf("%s: status %s, %q; want it refused with %q", name, st, errOut, want)
+		}
+	}
+	scopes := []string{"own", "other", "closed", "vitay", "_global", "manager"}
+	for _, scope := range scopes {
+		ok("the user saves to "+scope, env, "set", scope, "kept", "--desc", "d", "--body", "b")
+	}
+
+	for _, tt := range []struct {
+		kind string
+		boss bool
+	}{{"codex", false}, {"codex", true}, {"agy", false}, {"agy", true}} {
+		session := "own-" + tt.kind
+		if tt.boss {
+			session = "boss-own-" + tt.kind
+		}
+		// DEV_AGENT lies: the pane counts
+		in := append(slices.Clone(env), "TMUX_PANE="+pane(session, "own", tt.kind, tt.boss), "DEV_AGENT=claude")
+		ok(session+" own", in, "set", "own", "note", "--desc", "d", "--body", "b")
+		ok(session+" own by its pane", in, "set", "note", "--desc", "d2")
+		refused(session+" password", "API secret key", in, "set", "own", "leak", "--desc", "d", "--body", "sk-0123456789"+"abcdefghij0123")
+		for _, scope := range []string{"other", "closed", "vitay", "_global", "manager"} {
+			if tt.kind == "codex" && scope != "vitay" && scope != "manager" {
+				ok(session+" set "+scope, in, "set", scope, "codex", "--desc", "d", "--body", "b")
+				ok("the user removes it", env, "rm", scope, "codex")
+			} else {
+				refused(session+" set "+scope, tt.kind, in, "set", scope, "bad", "--desc", "d", "--body", "b")
+			}
+			refused(session+" rm "+scope, "may change only its own project's memory (own)", in, "rm", scope, "kept")
+		}
+		refused(session+" the rules file", "", in, "set", "--global", "AGENTS.md", "--replace", "--desc", "d", "--body", "b")
+		refused(session+" migrate", "not from "+tt.kind, in, "migrate", "--apply")
+		ok(session+" migrate preview", in, "migrate")
+		ok(session+" rm own", in, "rm", "own", "note")
+	}
+	shut := append(slices.Clone(env), "TMUX_PANE="+pane("closed-agy", "closed", "agy", false))
+	refused("share_memory off", "share_memory isn't on", shut, "set", "closed", "bad", "--desc", "d")
+	refused("a pane that is gone", "no such pane", append(slices.Clone(env), "TMUX_PANE=%999"), "set", "own", "bad", "--desc", "d")
+	refused("Codex whose shell lost TMUX_PANE", "no TMUX_PANE", append(slices.Clone(env), "DEV_AGENT=codex"), "set", "own", "bad", "--desc", "d")
+	for _, scope := range scopes {
+		files, err := filepath.Glob(filepath.Join(mem, scope, "*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range files {
+			files[i] = filepath.Base(files[i])
+		}
+		check(t, "left in "+scope, strings.Join(files, " "), "MEMORY.md kept.md")
+	}
+
+	// For the review: a line for each save by them, none for the user's or a refused one
+	data, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "memory-saves.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saves []string
+	for line := range strings.Lines(string(data)) {
+		var r struct{ Time, Agent, Session, Project, Note string }
+		if err := json.Unmarshal([]byte(line), &r); err != nil || r.Time == "" {
+			t.Fatalf("save record %q: %v", line, err)
+		}
+		saves = append(saves, strings.Join([]string{r.Agent, r.Session, r.Project, r.Note}, " "))
+	}
+	var want []string
+	for _, s := range []string{"own-codex", "boss-own-codex"} {
+		for _, n := range []string{"own note", "own note", "other codex", "closed codex", "_global codex"} {
+			want = append(want, "codex "+s+" "+n)
+		}
+	}
+	for _, s := range []string{"own-agy", "boss-own-agy"} {
+		want = append(want, "agy "+s+" own note", "agy "+s+" own note")
+	}
+	check(t, "saves recorded", strings.Join(saves, "\n"), strings.Join(want, "\n"))
+
+	hook := func(env []string, command string) string {
+		t.Helper()
+		out, errOut, st := runDev(env, fmt.Sprintf(`{"hookEventName":"PreToolUse","cwd":%q,"conversationId":"c1","toolCall":{"name":"run_command","args":{"CommandLine":%q}}}`, repos["own"], command), "state", "--agy", "working")
+		check(t, "hook for "+command, st+" "+errOut, "0 ")
+		return strings.TrimSpace(out)
+	}
+	for _, session := range []string{"own-agy", "boss-own-agy"} {
+		in := append(slices.Clone(env), "TMUX_PANE="+d.T("display-message", "-t", "="+session+":", "-p", "#{pane_id}"))
+		if got := hook(in, "echo x > "+mem+"/_global/a.md"); !strings.HasPrefix(got, `{"decision":"deny"`) {
+			t.Errorf("%s: a shell write to the memory folder got %q, want it denied", session, got)
+		}
+		check(t, session+": dev's save", hook(in, "dev memory set note --desc d"), "")
+	}
+	// Any pane option or tmux failure leaves the refusal standing
+	if got := hook(append(slices.Clone(env), "TMUX_PANE=%999"), "cat "+mem+"/own/kept.md"); !strings.HasPrefix(got, `{"decision":"deny"`) {
+		t.Errorf("unreadable pane: %q, want it denied", got)
+	}
+}
