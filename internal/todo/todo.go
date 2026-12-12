@@ -1415,10 +1415,11 @@ func (s Store) Done(ids []int, now time.Time) error {
 	})
 }
 
-// refuseBareAsks is NeedAskResult's refusal of asks, naming how to close one; the manager on a list whose asks go to
-// OpenBot gets ErrBotAsk, as neither way is its own there.
+// refuseBareAsks is NeedAskResult's refusal of asks, naming how to close one; the manager gets ErrBotAsk for an ask
+// that goes to OpenBot, as neither way is its own there.
 func (s Store) refuseBareAsks(f *file, asks []Item) error {
-	if s.botOn(f) {
+	bot := s.botOn(f)
+	if bot && slices.ContainsFunc(asks, func(it Item) bool { return openAsk(it, s.boss) }) {
 		if actor, err := s.caller(); err != nil {
 			return err
 		} else if actor == "manager" {
@@ -1437,11 +1438,11 @@ func (s Store) refuseBareAsks(f *file, asks []Item) error {
 	if s.listFlag != "" {
 		done = "dev todo --boss " + s.listFlag + " done"
 	}
-	if s.boss != "" {
-		if s.listFlag != "" {
-			// A result there reaches no boss: the answer goes by the relay
-			result = "<why it is moot>"
-		}
+	if s.boss != "" && s.listFlag != "" {
+		// A result there reaches no boss: the answer goes by the relay
+		result = "<why it is moot>"
+	}
+	if s.boss != "" && !bot {
 		answer = fmt.Sprintf("; the manager records the user's answer with dev todo answer %s %s '<option|text>' --via manager --question '<its text>' --chat '<their words>'", s.boss, n)
 	}
 	return Refused{fmt.Errorf("nothing ticked: %s %s, close it%s with the user's answer or why it is moot: %s %s --result '%s'%s",
