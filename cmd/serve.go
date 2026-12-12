@@ -455,11 +455,13 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 
 func homeScrubber() func(string) string { return scrubHome("") }
 
-// screenHomeScrubber is homeScrubber for text off the screen, which may wrap home anywhere.
-func screenHomeScrubber() func(string) string { return scrubHome(`(?:\n[\s│]*)?`) }
+// screenHomeScrubber is homeScrubber for text off the screen, which may wrap home anywhere; a title's wrapped lines are
+// joined with spaces.
+func screenHomeScrubber() func(string) string { return scrubHome(`\n[\s│]*| `) }
 
-// scrubHome shortens home to ~; between is a regexp allowed between its characters.
-func scrubHome(between string) func(string) string {
+// scrubHome shortens home to ~. It may have wrap, a regexp, between its characters: that stays, after the ~, so that a
+// command cut in two doesn't look whole.
+func scrubHome(wrap string) func(string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return func(s string) string { return s }
@@ -468,8 +470,14 @@ func scrubHome(between string) func(string) string {
 	for _, r := range filepath.Clean(home) {
 		chars = append(chars, regexp.QuoteMeta(string(r)))
 	}
-	re := regexp.MustCompile(strings.Join(chars, between) + `(/|$|[^\w.-])`)
-	return func(s string) string { return re.ReplaceAllString(s, "~$1") }
+	re := regexp.MustCompile(`(` + strings.Join(chars, `(?:`+wrap+`)?`) + `)(/|$|[^\w.-])`)
+	wraps := regexp.MustCompile(wrap)
+	return func(s string) string {
+		return re.ReplaceAllStringFunc(s, func(m string) string {
+			parts := re.FindStringSubmatch(m)
+			return "~" + strings.Join(wraps.FindAllString(parts[1], -1), "") + parts[2]
+		})
+	}
 }
 
 func managerSessions(c *tmux.Client) []serve.ManagerSession {

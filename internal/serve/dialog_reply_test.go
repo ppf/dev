@@ -55,3 +55,12 @@ func TestDialogReplyRoute(t *testing.T) {
 		}
 	}
 }
+
+// Home cut between an option's label and its wrapped rest is shortened too for a device without the right.
+func TestDialogOptionScrubbedWhole(t *testing.T) {
+	d := LiveDialog{Options: []LiveDialogOption{{Label: "Yes, allow rm /Users/an", Desc: "na/x\nfor good"}, {Label: "No"}}}
+	d.scrub(func(s string) string { return strings.ReplaceAll(s, "/Users/an\nna", "~\n") })
+	if y, n := d.Options[0], d.Options[1]; y.Label != "Yes, allow rm ~" || y.Desc != "/x\nfor good" || n.Label != "No" || n.Desc != "" {
+		t.Errorf("got %+v", d.Options)
+	}
+}

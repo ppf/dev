@@ -260,8 +260,9 @@ func TestScrubHomeWrapped(t *testing.T) {
 	scrub := screenHomeScrubber()
 	for text, want := range map[string]string{
 		"rm /Users/anna/x":             "rm ~/x",
-		"rm /Users/an\n      na/x":     "rm ~/x",
-		"│ rm /Us\n│ ers/anna/x":       "│ rm ~/x",
+		"rm /Users/an\n      na/x":     "rm ~\n      /x",
+		"│ rm /Us\n│ ers/anna/x":       "│ rm ~\n│ /x",
+		"make /Users/an na/x?":         "make ~ /x?",
 		"rm /Users/anna":               "rm ~",
 		"rm /Users/annabel/x\nls /tmp": "rm /Users/annabel/x\nls /tmp",
 	} {

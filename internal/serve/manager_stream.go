@@ -78,7 +78,8 @@ type LiveDialog struct {
 func (d *LiveDialog) scrub(f func(string) string) {
 	d.Options = slices.Clone(d.Options)
 	for i := range d.Options {
-		d.Options[i].Label, d.Options[i].Desc = f(d.Options[i].Label), f(d.Options[i].Desc)
+		o := &d.Options[i] // a label goes on in its desc, and f may have to see both
+		o.Label, o.Desc, _ = strings.Cut(f(o.Label+"\n"+o.Desc), "\n")
 	}
 	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
 }
