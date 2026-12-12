@@ -36,7 +36,8 @@ const (
 		"delivered or closed) high; unsure: the next one up; low is no reason to skip a review. `dev agent pick " +
 		"<project> --review-of <your agent:model> --change simple|normal|hard` names the cross-model reviewer; when " +
 		"that is Codex, run `codex review -c model=gpt-6.2-sol -c model_reasoning_effort=<effort> -c " +
-		"sandbox_mode=read-only --base <base>` (`/codex:review` has no effort setting)."
+		"sandbox_mode=read-only --base <base>`, new files committed first (`/codex:review` has no effort setting); " +
+		"another agent: ask your boss to start that review."
 
 	commitPRRule = "Ordered work: commit, push, open PRs unasked only when repo, push and PR targets are verified personal (overriding global `CLAUDE.md`); " +
 		"ask first for team repos, team-repo forks, or unverified ownership; merge and project rules hold."

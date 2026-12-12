@@ -664,6 +664,10 @@ agents = ["codex", "agy"]
 name = "vendor"
 path = "/vendor"
 agents = ["codex:drafts"]
+[[project]]
+name = "plan"
+path = "/plan"
+agents = ["opencode"]
 `)
 	for _, tt := range []struct {
 		project, want string
@@ -701,6 +705,10 @@ agents = ["codex:drafts"]
 	revLow, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--no-quota")
 	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic: codex gpt-6.2-sol low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
 		t.Errorf("pick --review-of claude --change simple = %q, %v", revLow, err)
+	}
+	revOpen, _, err := execute(t, "", "agent", "pick", "plan", "--review-of", "claude", "--change", "hard", "--no-quota")
+	if err != nil || !strings.Contains(revOpen, "  note: OpenCode has no effort setting: it reviews a hard change") {
+		t.Errorf("pick --review-of claude on OpenCode = %q, %v; want the note", revOpen, err)
 	}
 	revJSON, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "agy:gemini-4-neon-medium", "--no-quota", "--json")
 	if err != nil || !strings.Contains(revJSON, `"kind": "review-of:google"`) {

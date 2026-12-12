@@ -454,8 +454,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	}
 	if len(opts) == 0 {
 		if len(r.Models) > 0 {
-			return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s (project allows %s, restricted by allowed models in %s)",
-				r.Author, strings.Join(allowed, ", "), cmp.Or(r.ModelsSource, "projects.toml"))
+			return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s, %s change (project allows %s, restricted by allowed models in %s)",
+				r.Author, change, strings.Join(allowed, ", "), cmp.Or(r.ModelsSource, "projects.toml"))
 		}
 		return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s (project allows %s; add another agent to projects.toml)",
 			r.Author, strings.Join(allowed, ", "))

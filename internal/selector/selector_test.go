@@ -1,6 +1,7 @@
 package selector
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -663,7 +664,8 @@ func TestReviewChange(t *testing.T) {
 		}
 
 		res, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: change, Agents: []string{"opencode"}})
-		if err != nil || res.Pick.Agent != "opencode" || !strings.Contains(res.Note, "OpenCode has no effort setting") {
+		level := cmp.Or(change, Normal)
+		if err != nil || res.Pick.Agent != "opencode" || res.Change != level || !strings.Contains(res.Note, "OpenCode has no effort setting: it reviews a "+level+" change") {
 			t.Errorf("%q change with only OpenCode left = %+v, %v; want it with a note", change, res, err)
 		}
 	}
@@ -784,7 +786,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	if _, err := ResolveReviewer(ReviewRequest{
 		Author: "claude", Agents: both,
 		Models: map[string][]string{"codex": {"gpt-other"}, "agy": {"gemini-other"}}, ModelsSource: "/p.toml",
-	}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer") {
+	}); err == nil || !strings.Contains(err.Error(), "no allowed cross-model reviewer for claude, normal change") {
 		t.Fatalf("review with no allowed models left = %v", err)
 	}
 
@@ -991,7 +993,7 @@ func TestReviewerOpenCode(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": {RemainingPct: 0, Known: true}, "agy-gemini": {RemainingPct: 2, Known: true}}}
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: []string{"codex", "agy", "opencode"}, Quota: q, Now: now})
-	if err != nil || res.Start.Agent != "opencode" {
-		t.Fatalf("reviewer = %+v, %v", res.Start, err)
+	if err != nil || res.Start.Agent != "opencode" || res.Note == "" {
+		t.Fatalf("reviewer = %+v, %v; want OpenCode with a note", res, err)
 	}
 }
