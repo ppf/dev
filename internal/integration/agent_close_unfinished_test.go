@@ -39,11 +39,11 @@ func TestAgentCloseUnfinished(t *testing.T) {
 	}
 	const prompted, finished = `{"hook_event_name":"UserPromptSubmit"}`, `{"hook_event_name":"Stop"}`
 	// worker is the coordinator's, idle after one turn, its worktree clean and in origin/main
-	worker := func(name, command string) (pane string) {
+	worker := func(name string, command ...string) (pane string) {
 		t.Helper()
 		wt := filepath.Join(root, ".claude", "worktrees", name)
 		git(t, root, "worktree", "add", "-q", "-b", name, wt, "origin/main")
-		d.T("new-session", "-d", "-s", name, "-c", wt, command)
+		d.T(append([]string{"new-session", "-d", "-s", name, "-c", wt}, command...)...)
 		d.T("set-option", "-t", "="+name+":", "@dev_started_by", "coord")
 		pane = d.T("display", "-t", "="+name+":", "-p", "#{pane_id}")
 		must(pane, prompted, "state", "working")
@@ -119,7 +119,7 @@ func TestAgentCloseUnfinished(t *testing.T) {
 	}
 
 	// Codex runs no hook at its limit, and no watch round saw it yet: only its screen tells
-	codex := worker("codex", sleeper(t, "codex")+" 600")
+	codex := worker("codex", sleeper(t, "codex"), "600")
 	waitFor(t, "codex running", func() bool { return d.T("display", "-t", codex, "-p", "#{pane_current_command}") == "codex" })
 	must(codex, finished, "state", "idle")
 	draw := func(text, want string) {
