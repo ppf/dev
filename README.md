@@ -571,10 +571,17 @@ dev memory migrate [--apply --link-claude]        # dry-run preview by default; 
 ## Development
 
 ```bash
-./scripts/lint.sh                                          # run CI's pinned golangci-lint
-go test ./...                                              # unit tests, never start tmux
-go test -tags integration -count=1 ./internal/integration/ # isolated tmux servers; needs tmux 3.8, tmux plugins + a ppf/terminal clone (CI skips its parity tests)
+./scripts/lint.sh  # run CI's pinned golangci-lint
+go vet ./...
+go vet -tags integration ./...
+go test ./...      # includes a private tmux server for the dev serve --test shutdown test
+
+# CI's integration suite uses tmux 3.8 and tmux-resurrect on isolated servers.
+go test -tags integration -count=1 -timeout 20m -v ./internal/integration/ ./internal/selfreload/
 ```
+
+For the Bash parity tests, see [the integration prerequisites](internal/integration/doc.go).
+Without a private ppf/terminal clone, prefix the integration command with `DEV_IT_NO_BASH_REF=1` to skip those tests as CI does.
 
 ## Previews TO DO
 
