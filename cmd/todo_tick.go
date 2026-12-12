@@ -42,8 +42,8 @@ func tellTicked(c *tmux.Client, name string, closed bool, items []todo.Shown, wh
 }
 
 // tellWorkDone tells the manager (via durable inbox.DeliverOnce: running inbox or pending queue when closed) that boss
-// name ticked completed items on its list. Skips the manager's own list, desktop lists, quiet items, and auto-adopted
-// bosses (no @dev_started_by) opted out via @dev_boss_inbox=off.
+// name ticked completed items on its list. Skips the manager's own list, desktop lists, quiet items, asks that go to
+// OpenBot, and auto-adopted bosses (no @dev_started_by) opted out via @dev_boss_inbox=off.
 func tellWorkDone(c *tmux.Client, name string, items []todo.Shown, result string, now time.Time, warn io.Writer) {
 	if name == "" || name == inbox.Manager || strings.HasPrefix(name, "local_") || len(items) == 0 {
 		return
@@ -63,7 +63,7 @@ func tellWorkDone(c *tmux.Client, name string, items []todo.Shown, result string
 		return
 	}
 	for _, it := range items {
-		if it.Quiet {
+		if it.Quiet || len(it.Options) > 0 && todo.Own(it.On, it.Session, name) && todo.BotOn(name, socket) {
 			continue
 		}
 		deliveryID := fmt.Sprintf("workdone:%s:%d:%d", name, it.ID, now.UnixNano())
