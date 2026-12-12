@@ -87,7 +87,8 @@ func projectShare(scope string) (projectDir string, shareMemory bool, err error)
 // memorySave tells agentKind how to save to scope, its own; "" for dev memory set as it is.
 func memorySave(agentKind, scope string) string {
 	switch {
-	case agentKind == agent.Codex:
+	// One the user starts has no save tool
+	case agentKind == agent.Codex && os.Getenv(agent.MarkerEnv) == agent.Codex:
 		return "save with the save tool of the " + agent.CodexMemoryServer + " MCP server"
 	case agentKind == agent.Agy && scope == Manager:
 		return "closed to you for writing"

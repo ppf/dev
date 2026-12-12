@@ -2,7 +2,6 @@ package inbox
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,7 +95,10 @@ func (w MemoryWriter) saveCall(params json.RawMessage) (string, error) {
 	if call.Name != "save" {
 		return "", fmt.Errorf("unknown tool %q", call.Name)
 	}
-	var a struct{ Topic, Description, Body, Type, Project string }
+	var a struct {
+		Topic, Description, Body, Type string
+		Project                        json.RawMessage
+	}
 	dec := json.NewDecoder(bytes.NewReader(call.Args))
 	// A misspelt project must not save to this session's
 	dec.DisallowUnknownFields()
@@ -106,11 +108,22 @@ func (w MemoryWriter) saveCall(params json.RawMessage) (string, error) {
 	if a.Description == "" || a.Body == "" {
 		return "", errors.New("a note needs a description and a body")
 	}
-	scope := cmp.Or(a.Project, w.Project)
-	path, _, err := w.Save(scope, memory.Topic{ID: a.Topic, Description: a.Description, Type: a.Type, Source: w.Kind, Body: a.Body},
+	scope := w.Project
+	if a.Project != nil {
+		// Given but null or empty: not a reason to save to this session's
+		scope = ""
+		if err := json.Unmarshal(a.Project, &scope); err != nil || scope == "" {
+			return "", errors.New("project needs a name; leave it out for this session's project")
+		}
+	}
+	path, warnLines, err := w.Save(scope, memory.Topic{ID: a.Topic, Description: a.Description, Type: a.Type, Source: w.Kind, Body: a.Body},
 		memory.SetOptions{DescSet: true, TypeSet: a.Type != "", BodySet: true}, time.Now())
 	if err != nil {
 		return "", err
 	}
-	return "Saved to " + scope + "'s memory: " + path, nil
+	text := "Saved to " + scope + "'s memory: " + path
+	if warnLines > 0 {
+		text += fmt.Sprintf("\nIts %s has %d lines (> %d, Claude's auto-load limit): tell the user", memory.IndexFile, warnLines, memory.IndexLineWarn)
+	}
+	return text, nil
 }

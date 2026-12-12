@@ -7,7 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -249,15 +252,23 @@ func TestMemoryContextCodexNever(t *testing.T) {
 }
 
 func TestMemoryContextSave(t *testing.T) {
-	_, _, _, sock := setupMemoryHookEnv(t, true, false)
+	cfgRoot, _, _, sock := setupMemoryHookEnv(t, true, false)
+	if _, _, err := memory.SetTopic(filepath.Join(cfgRoot, "dev", "memory"), Manager, memory.Topic{ID: "n", Body: "b"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := memoryContextForPane(fakeMemoryTmux(sock, Manager, "", "", "", nil, nil, nil), "%1", "agy"); !strings.Contains(got, "; closed to you for writing):") {
+		t.Errorf("the manager on agy got %q", got)
+	}
 	c := fakeMemoryTmux(sock, "app-w", "app", "", "", nil, nil, nil)
-	for kind, want := range map[string]string{
-		"codex":  "the save tool of the dev_memory MCP server):",
-		"agy":    "`dev memory set app <topic> --desc <line> --body <text>`, run with BypassSandbox:true",
-		"claude": "save with `dev memory set app <topic>`):",
+	for _, tt := range []struct{ kind, marker, want string }{
+		{"codex", "codex", "the save tool of the dev_memory MCP server):"},
+		{"codex", "", "save with `dev memory set app <topic>`):"},
+		{"agy", "agy", "`dev memory set app <topic> --desc <line> --body <text>`, run with BypassSandbox:true"},
+		{"claude", "claude", "save with `dev memory set app <topic>`):"},
 	} {
-		if got := memoryContextForPane(c, "%1", kind); !strings.Contains(got, want) {
-			t.Errorf("%s got %q, want %q", kind, got, want)
+		t.Setenv(agent.MarkerEnv, tt.marker)
+		if got := memoryContextForPane(c, "%1", tt.kind); !strings.Contains(got, tt.want) {
+			t.Errorf("%s started by %q got %q, want %q", tt.kind, tt.marker, got, tt.want)
 		}
 	}
 }

@@ -138,13 +138,14 @@ func (w MemoryWriter) Save(scope string, t memory.Topic, opts memory.SetOptions,
 	if err != nil {
 		return "", 0, err
 	}
-	if t.ID, err = memory.TopicID(t.ID); err != nil {
-		return "", 0, err
-	}
 	path, warnLines, err = memory.SetTopicWithOptions(root, scope, t, opts, now)
 	if path != "" {
-		if rerr := w.Record(scope, t.ID, now); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, t.ID, rerr))
+		id := strings.TrimSuffix(filepath.Base(path), ".md")
+		if err != nil {
+			err = fmt.Errorf("%s/%s is saved, but its line in %s is not: %w", scope, id, memory.IndexFile, err)
+		}
+		if rerr := w.Record(scope, id, now); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, id, rerr))
 		}
 	}
 	return path, warnLines, err

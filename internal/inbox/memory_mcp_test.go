@@ -66,7 +66,7 @@ func TestServeMemory(t *testing.T) {
 		return fmt.Sprintf(`{"topic":%q,"description":"d","body":"b"%s}`, topic, more)
 	}
 	for _, tt := range []struct{ name, args, want, file string }{
-		{"own", note("a", ""), "Saved to own's memory", "own/a.md"},
+		{"own", note("a.md", ""), "Saved to own's memory", "own/a.md"},
 		{"another project", note("a", `,"project":"other","type":"reference"`), "Saved to other's memory", "other/a.md"},
 		{"the shared memory", note("a", `,"project":"_global"`), "Saved to _global's memory", "_global/a.md"},
 		{"vitay", note("a", `,"project":"vitay"`), "codex never saves to vitay's memory", ""},
@@ -77,6 +77,8 @@ func TestServeMemory(t *testing.T) {
 		{"a password", `{"topic":"p","description":"d","body":"sk-0123456789` + `abcdefghij0123"}`, "API secret key", ""},
 		{"a password as the topic", note("sk-0123456789"+"abcdefghij0123", ""), "API secret key", ""},
 		{"a misspelt argument", note("b", `,"scope":"other"`), "unknown field", ""},
+		{"an empty project", note("c", `,"project":""`), "project needs a name", ""},
+		{"a null project", note("c", `,"project":null`), "project needs a name", ""},
 		{"no body", `{"topic":"c","description":"d"}`, "needs a description and a body", ""},
 	} {
 		// A refusal doesn't end the server
@@ -91,13 +93,22 @@ func TestServeMemory(t *testing.T) {
 		}
 	}
 
+	// An index past Claude's limit is said
+	index := filepath.Join(cfg, "dev", "memory", "own", "MEMORY.md")
+	if err := os.WriteFile(index, []byte(strings.Repeat("- x\n", 200)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := serve(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save","arguments":` + note("a", "") + `}}`); !strings.Contains(got[0].Result.Content[0].Text, "auto-load limit") {
+		t.Errorf("a long index: %+v", got)
+	}
+
 	files, err := filepath.Glob(filepath.Join(cfg, "dev", "memory", "*", "*.md"))
 	if err != nil || len(files) != 6 {
 		t.Errorf("files %q, %v; want three notes and their indexes", files, err)
 	}
 	record, err := os.ReadFile(filepath.Join(state, "dev", MemorySaves))
-	if err != nil || strings.Count(string(record), "\n") != 3 || strings.Count(string(record), `"agent":"codex","session":"own-x"`) != 3 ||
+	if err != nil || strings.Count(string(record), "\n") != 4 || strings.Count(string(record), `"note":"a"}`) != 4 || strings.Count(string(record), `"agent":"codex","session":"own-x"`) != 4 ||
 		!strings.Contains(string(record), `"project":"`+memory.GlobalScope+`","note":"a"`) {
-		t.Errorf("records %s, %v; want a line for each of the three saves", record, err)
+		t.Errorf("records %s, %v; want a line for each of the four saves", record, err)
 	}
 }

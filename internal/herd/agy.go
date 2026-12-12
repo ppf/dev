@@ -5,7 +5,8 @@ import "github.com/ppf/dev/internal/inbox"
 // agyRules follow coordinatorPrompt for a coordinator running on agy (Antigravity CLI).
 const agyRules = `You run on agy (Antigravity CLI), not Claude Code: where these rules name AskUserQuestion, ` +
 	`put the question with dev todo ask` + relayInPane + `/clear and Claude's hooks don't apply — dev's own PreInvocation and ` +
-	`Stop hooks inject these rules, your open to do list, and worker inbox updates automatically.`
+	`Stop hooks inject these rules, your open to do list, and worker inbox updates automatically. ` +
+	`Run dev memory set with BypassSandbox:true at once, for your own project only.`
 
 // agyManagerRules follow managerPrompt for the manager running on agy (Antigravity CLI).
 const agyManagerRules = `You run on agy (Antigravity CLI), not Claude Code: where these rules name AskUserQuestion ` +

@@ -258,6 +258,9 @@ func TestCodexBoss(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg, "dev", "memory", "p", "fact.md")); err != nil {
 		t.Error(err)
 	}
+	if data, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "memory-saves.jsonl")); err != nil || !strings.Contains(string(data), `"agent":"codex","session":"boss-p","project":"p","note":"fact"`) {
+		t.Errorf("save record: %s, %v", data, err)
+	}
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "claude", "--no-serve")
 	check(t, "another agent for it", status+" "+errOut, "1 ❌ boss boss-p runs codex, not claude: --agent only applies to a new boss\n")
 

@@ -374,9 +374,13 @@ func TestRunCodexRules(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add: %v %s", err, out)
 	}
+	var typed string
 	c := tmux.NewFake(func(args []string) (string, error) {
 		if args[0] == "has-session" {
 			return "", &exec.ExitError{}
+		}
+		if args[0] == "send-keys" {
+			typed += strings.Join(args, " ")
 		}
 		return "", nil
 	})
@@ -386,6 +390,12 @@ func TestRunCodexRules(t *testing.T) {
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex worker rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
 		t.Errorf("a worker's start = %v, rules asked for %q; want them for %s and their error", err, dirs, wt)
 	}
+	opts.CodexRules = func(string) (string, error) { return "/rules", nil }
+	// What fails after the typing, on a tmux that answers nothing, is not its subject
+	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
+		t.Errorf("a worker's start = %v typed %q; want its memory server with project x", err, typed)
+	}
+	opts.CodexRules = func(dir string) (string, error) { dirs = append(dirs, dir); return "", nil }
 	opts.Mark, dirs = nil, nil
 	if err := Run(c, opts, &bytes.Buffer{}); dirs != nil || err != nil && strings.Contains(err.Error(), "rules") {
 		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)

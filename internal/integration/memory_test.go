@@ -292,7 +292,7 @@ func TestMemoryWriters(t *testing.T) {
 	if err := errors.Join(os.Remove(index), os.Mkdir(index, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	refused("index line fails", "MEMORY.md", codex, "set", "other", "unindexed", "--desc", "d")
+	refused("index line fails", "other/unindexed is saved, but its line in MEMORY.md is not", codex, "set", "other", "unindexed", "--desc", "d")
 	if data, err := os.ReadFile(record); err != nil || !strings.Contains(string(data), `"note":"unindexed"`) {
 		t.Errorf("a saved note whose index line failed isn't recorded: %v %s", err, data)
 	}
