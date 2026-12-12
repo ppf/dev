@@ -653,6 +653,25 @@ func ClaudeLastModel(path string) string {
 	return ""
 }
 
+// CodexLastModel reads the model of the latest turn in Codex's transcript (path), or "" if unavailable.
+func CodexLastModel(path string) string {
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var entry struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Model string `json:"model"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) == nil && entry.Type == "turn_context" {
+			if m := validModelName(entry.Payload.Model); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
 // validModelName trims raw and skips empty or synthetic placeholder tags (such as Claude's "<synthetic>").
 func validModelName(raw string) string {
 	m := strings.TrimSpace(raw)

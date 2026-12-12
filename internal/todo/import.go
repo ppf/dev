@@ -631,6 +631,9 @@ func buildImportedEvent(boss, project string, it Item, superseded bool) (openbot
 		raw, err := json.Marshal(decisionData{
 			Pick:       journalPick(it, cmp.Or(it.Answer, d.Pick)),
 			Reason:     optionalText(d.Why),
+			OnBehalfOf: behalfOfUser,
+			Agent:      d.Agent,
+			Model:      d.Model,
 			Knew:       optionalText(d.Knew),
 			Basis:      optionalText(d.Basis),
 			Unless:     optionalText(d.Unless),
@@ -661,24 +664,9 @@ func buildImportedEvent(boss, project string, it Item, superseded bool) (openbot
 	}
 
 	via := cmp.Or(it.Via, "baseline")
-	actor, behalf := "user", ""
-	switch it.Via {
-	case ViaManager:
-		actor, behalf = "manager", "user"
-	case ViaBot:
-		actor, behalf = openbot.MessagePeer, "user"
-	}
-	raw, err := json.Marshal(answerData{
-		Pick:       journalPick(it, it.Answer),
-		Reason:     nil,
-		OnBehalfOf: behalf,
-		Snapshot:   snapshot(it, "open"),
-		ItemAdded:  it.Added,
-		ItemDone:   it.Done,
-		Baseline:   true,
-		Imported:   true,
-		Superseded: superseded,
-	})
+	actor, data := answerRow(it)
+	data.Baseline, data.Imported, data.Superseded = true, true, superseded
+	raw, err := json.Marshal(data)
 	if err != nil {
 		return openbot.Event{}, err
 	}

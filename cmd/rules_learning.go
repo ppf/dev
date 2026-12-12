@@ -96,7 +96,7 @@ Pass --refs <project:seq,...> to verify a manager-selected set of similar cases.
 				}
 			}
 
-			records, err := readJournalRecordsForProjects(project, refs, days, true)
+			records, err := readJournalRecordsForProjects(project, refs, days, true, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -251,7 +251,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					if r.Scope != rules.AllScope && ref.Project != r.Scope {
 						return fmt.Errorf("--decision %s:%d is in project %q, outside rule #%d scope %q", ref.Project, ref.Seq, ref.Project, r.Number, r.Scope)
 					}
-					records, err := readJournalRecordsForProjects(ref.Project, []todo.DecisionRef{*ref}, 0, false)
+					records, err := readJournalRecordsForProjects(ref.Project, []todo.DecisionRef{*ref}, 0, false, cmd.ErrOrStderr())
 					if err != nil {
 						return err
 					}
@@ -308,7 +308,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 				if r.Scope != rules.AllScope {
 					projFilter = r.Scope
 				}
-				records, err := readJournalRecordsForProjects(projFilter, refs, 0, true)
+				records, err := readJournalRecordsForProjects(projFilter, refs, 0, true, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -638,7 +638,7 @@ and then its first rule (dev rules approve <rule-number>) in a terminal.`,
 				refs = append(refs, *ref)
 			}
 
-			records, err := readJournalRecordsForProjectList(parsedKind.Projects, 0, true)
+			records, err := readJournalRecordsForProjectList(parsedKind.Projects, 0, true, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -855,7 +855,7 @@ re-enabling requires fresh user approval in a terminal. Refused inside an agent 
 			}
 
 			// List recent decisions made under this custom kind across project journals for review.
-			allDecisions, derr := readJournalRecordsForProjects("", nil, days, false)
+			allDecisions, derr := readJournalRecordsForProjects("", nil, days, false, cmd.ErrOrStderr())
 			if derr != nil {
 				fmt.Fprintf(cmd.ErrOrStderr(), "warning: could not list recent decisions for %q: %v\n", kindName, derr)
 			}
@@ -937,21 +937,21 @@ re-enabling requires fresh user approval in a terminal. Refused inside an agent 
 // readJournalRecordsForProjects loads DecisionRecords from project journals without creating any journal.
 // When project != "", only that project is read; when project == "", all journal projects on the tmux server
 // are read so full chronological streams (including intervening resets across projects) are always evaluated.
-func readJournalRecordsForProjects(project string, refs []todo.DecisionRef, days int, includeAnswers bool) ([]todo.DecisionRecord, error) {
+func readJournalRecordsForProjects(project string, refs []todo.DecisionRef, days int, includeAnswers bool, stderr io.Writer) ([]todo.DecisionRecord, error) {
 	if project != "" {
-		return readJournalRecordsForProjectList([]string{project}, days, includeAnswers)
+		return readJournalRecordsForProjectList([]string{project}, days, includeAnswers, stderr)
 	}
-	return readJournalRecordsForProjectList(nil, days, includeAnswers)
+	return readJournalRecordsForProjectList(nil, days, includeAnswers, stderr)
 }
 
-func readJournalRecordsForProjectList(projects []string, days int, includeAnswers bool) ([]todo.DecisionRecord, error) {
+func readJournalRecordsForProjectList(projects []string, days int, includeAnswers bool, stderr io.Writer) ([]todo.DecisionRecord, error) {
 	socket, err := tmuxEnvSocket()
 	if err != nil {
 		return nil, err
 	}
 	var targetProjects []string
 	if len(projects) == 0 || slices.Contains(projects, rules.AllScope) {
-		targetProjects, err = todo.ListJournalProjects(socket)
+		targetProjects, err = listJournalProjects(socket, stderr)
 		if err != nil {
 			return nil, err
 		}

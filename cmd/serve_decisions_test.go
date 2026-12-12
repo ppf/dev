@@ -149,3 +149,61 @@ func TestManagerDecisionsReadRateAndStreamVersion(t *testing.T) {
 		t.Fatalf("unexpected post-rate decisions: %+v", respAfter)
 	}
 }
+
+func TestManagerRelayedAnswerRatedFromPageAndHiddenJournals(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	relay := func(project, socket string) {
+		t.Helper()
+		s, err := todo.DecisionStore(project, socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := s.Add(todo.Item{Text: "Merge?", Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, now.Add(-time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WithJournalDecider("claude", "opus").AnswerPick(id, "Merge?", "Merge", "Merge", todo.ViaManager, 0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay("alpha", socket)
+	relay("beta", "/tmp/some-other-server")
+
+	c := tmux.NewIsolated("nonexistent-serve-decisions-test", "/dev/null")
+	read := func() serve.ManagerDecisionsResponse {
+		t.Helper()
+		resp, err := readManagerDecisionsWith(c, socket, serve.ManagerDecisionsQuery{Limit: 100}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+	resp := read()
+	if resp.Unrated != 1 || len(resp.Decisions) != 1 || resp.Decisions[0].Kind != "answer" {
+		t.Fatalf("response = %+v, want the relayed answer to rate", resp)
+	}
+	if len(resp.HiddenJournals) != 1 || resp.HiddenJournals[0].Project != "beta" {
+		t.Fatalf("hidden journals = %+v, want beta", resp.HiddenJournals)
+	}
+	dev := &openbot.Device{ID: "pair-web-1"}
+	if _, err := pageManagerRateDecisionWith(c, time.Now, "alpha", resp.Decisions[0].Seq, "agree", "", "", dev); err != nil {
+		t.Fatalf("rating a relayed answer: %v", err)
+	}
+	if got := read(); got.Unrated != 0 || got.Decisions[0].Rating == nil {
+		t.Fatalf("after rating = %+v", got)
+	}
+
+	var stderr strings.Builder
+	if projects, err := listJournalProjects(socket, &stderr); err != nil || len(projects) != 1 || !strings.Contains(stderr.String(), `decisions of "beta" not shown`) {
+		t.Fatalf("projects %v, stderr %q, %v", projects, stderr.String(), err)
+	}
+}

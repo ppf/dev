@@ -911,7 +911,7 @@ func TestBotCaller(t *testing.T) {
 	}
 }
 
-func TestAgyAndClaudeLastModel(t *testing.T) {
+func TestLastModel(t *testing.T) {
 	dir := t.TempDir()
 	agyPath := filepath.Join(dir, "agy.jsonl")
 	if err := os.WriteFile(agyPath, []byte(strings.Join([]string{
@@ -949,6 +949,17 @@ func TestAgyAndClaudeLastModel(t *testing.T) {
 	}
 	if got := ClaudeLastModel(onlySynthetic); got != "" {
 		t.Errorf("ClaudeLastModel(only <synthetic>) = %q, want empty", got)
+	}
+	codexPath := filepath.Join(dir, "codex.jsonl")
+	if err := os.WriteFile(codexPath, []byte(strings.Join([]string{
+		`{"type":"turn_context","payload":{"model":"gpt-6.2-mini"}}`,
+		`{"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}`,
+		`{"type":"response_item","payload":{"type":"message","model":"not-a-turn"}}`,
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CodexLastModel(codexPath); got != "gpt-6.2-sol" {
+		t.Errorf("CodexLastModel = %q, want gpt-6.2-sol", got)
 	}
 	if got := ClaudeLastModel(""); got != "" {
 		t.Errorf("ClaudeLastModel(empty) = %q, want empty", got)

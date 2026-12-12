@@ -115,6 +115,8 @@ type ManagerDecisionsResponse struct {
 	Total     int                   `json:"total"`
 	Unrated   int                   `json:"unrated"`
 	HasMore   bool                  `json:"has_more,omitempty"`
+	// HiddenJournals are the projects whose decisions aren't in it, and why
+	HiddenJournals []todo.HiddenJournal `json:"hidden_journals,omitempty"`
 }
 
 // ManagerDecisionRateResult is returned by POST /v1/manager/decisions/rate.

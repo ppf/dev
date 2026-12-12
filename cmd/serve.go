@@ -708,7 +708,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			if len(parts) > 6 {
 				transcript = strings.TrimSpace(parts[6])
 			}
-			st.Model = activeManagerModel(c, a.Pane, st.Agent, transcript, launchModel)
+			st.Model = activeModel(c, a.Pane, st.Agent, transcript, launchModel)
 		}
 		if raw, err := listsFn(); err == nil {
 			var lists []struct {
@@ -796,7 +796,7 @@ func decisionJournalStamps(c *tmux.Client, socket string) []serve.DecisionJourna
 	if err != nil || stateDir == "" {
 		return nil
 	}
-	projects, err := todo.ListJournalProjects(socket)
+	projects, _, err := todo.ListJournalProjects(socket)
 	if err != nil || len(projects) == 0 {
 		return nil
 	}
@@ -839,6 +839,7 @@ func managerDecisionsFn(c *tmux.Client) func(serve.ManagerDecisionsQuery) (serve
 
 func readManagerDecisionsWith(c *tmux.Client, socket string, q serve.ManagerDecisionsQuery, now time.Time) (serve.ManagerDecisionsResponse, error) {
 	var projects []string
+	var hidden []todo.HiddenJournal
 	var err error
 	if q.Project != "" {
 		if !openbot.ValidProjectName(q.Project) {
@@ -846,7 +847,7 @@ func readManagerDecisionsWith(c *tmux.Client, socket string, q serve.ManagerDeci
 		}
 		projects = []string{q.Project}
 	} else {
-		projects, err = todo.ListJournalProjects(socket)
+		projects, hidden, err = todo.ListJournalProjects(socket)
 		if err != nil {
 			return serve.ManagerDecisionsResponse{}, err
 		}
@@ -858,6 +859,9 @@ func readManagerDecisionsWith(c *tmux.Client, socket string, q serve.ManagerDeci
 		BossRunning:    bossRunningCheck(c),
 	}
 	scrub := homeScrubber()
+	for i := range hidden {
+		hidden[i].Why = scrub(hidden[i].Why)
+	}
 	records := make([]todo.DecisionRecord, 0)
 	for _, project := range projects {
 		s, err := todo.DecisionStore(project, socket)
@@ -883,7 +887,7 @@ func readManagerDecisionsWith(c *tmux.Client, socket string, q serve.ManagerDeci
 	total := len(records)
 	unrated := 0
 	for _, r := range records {
-		if r.Kind == "decision" && r.Rating == nil && r.Overrule == nil {
+		if r.Rateable() && r.Rating == nil && r.Overrule == nil {
 			unrated++
 		}
 	}
@@ -893,10 +897,11 @@ func readManagerDecisionsWith(c *tmux.Client, socket string, q serve.ManagerDeci
 		hasMore = true
 	}
 	return serve.ManagerDecisionsResponse{
-		Decisions: records,
-		Total:     total,
-		Unrated:   unrated,
-		HasMore:   hasMore,
+		Decisions:      records,
+		Total:          total,
+		Unrated:        unrated,
+		HasMore:        hasMore,
+		HiddenJournals: hidden,
 	}, nil
 }
 
@@ -905,6 +910,7 @@ func scrubDecisionRecord(r *todo.DecisionRecord, scrub func(string) string) {
 	r.Pick = scrub(r.Pick)
 	r.Knew = scrub(r.Knew)
 	r.Why = scrub(r.Why)
+	r.Quote = scrub(r.Quote)
 	r.Basis = scrub(r.Basis)
 	r.Unless = scrub(r.Unless)
 	for i := range r.Options {
@@ -989,9 +995,9 @@ func formatLimitLabel(resumeAt string) string {
 	return "limit"
 }
 
-// activeManagerModel resolves the active model for the manager pane, preferring live runtime state
+// activeModel resolves the active model of the agent of kind in pane, preferring live runtime state
 // (agy screen footer / transcript, Claude transcript) over the launch-time @dev_model fallback.
-func activeManagerModel(c *tmux.Client, pane, kind, transcript, launchModel string) string {
+func activeModel(c *tmux.Client, pane, kind, transcript, launchModel string) string {
 	switch kind {
 	case agent.Agy:
 		if capture, err := c.Run("capture-pane", "-p", "-t", pane); err == nil {
@@ -1004,6 +1010,10 @@ func activeManagerModel(c *tmux.Client, pane, kind, transcript, launchModel stri
 		}
 	case agent.Claude:
 		if m := agent.ClaudeLastModel(transcript); m != "" {
+			return m
+		}
+	case agent.Codex:
+		if m := agent.CodexLastModel(transcript); m != "" {
 			return m
 		}
 	}

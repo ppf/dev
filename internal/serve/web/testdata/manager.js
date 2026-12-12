@@ -135,8 +135,8 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.decisions.length;
       const sliced = limit > 0 ? ctx.decisions.slice(0, limit) : ctx.decisions.slice();
-      const unrated = ctx.decisions.filter(d => d.kind === 'decision' && !d.rating && !d.overrule).length;
-      return res(200, { decisions: sliced, total, unrated, has_more: sliced.length < total });
+      const unrated = ctx.decisions.filter(d => (d.kind === 'decision' || d.on_behalf_of === 'user') && !d.rating && !d.overrule).length;
+      return res(200, { decisions: sliced, total, unrated, has_more: sliced.length < total, hidden_journals: ctx.hiddenJournals });
     }
     if (p === '/v1/manager/decisions/rate' && opts.method === 'POST') {
       const body = JSON.parse(opts.body || '{}');
@@ -1266,6 +1266,48 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.overrulePosts[0].option === 'sqlite' &&
     ctx.overrulePosts[0].reason === 'Switch to sqlite now' &&
     !!devAfterOv && hasTagExact(devAfterOv, 'Zmieniono') && !findBtn(devAfterOv, 'Zmień (Overrule)'));
+
+  // 9b. An answer the manager passed on is rated as a decision is; missing reason fields and hidden journals show.
+  const relay = {
+    project: 'dev', seq: 21, at: '2026-12-11T05:00:00Z', kind: 'answer', item: 9, question: 'Merge PR?',
+    options: [{ label: 'Merge', recommended: true }, { label: 'Wait' }], pick: 'Merge', who: 'manager', on_behalf_of: 'user',
+    agent: 'claude', model: 'claude-opus-5-5', quote: 'merge <img src=x>', why: "passed on the user's words in manager chat (typed)",
+    overrulable: false, not_overrulable_reason: "user's answer, passed on by the manager",
+  };
+  const settled = { ...relay, kind: 'decision', quote: '', why: 'cheap', knew: 'CI is green' };
+  ctx.recentHandoffs = [];
+  ctx.decisions = [
+    relay,
+    { ...relay, seq: 22, who: 'user', on_behalf_of: '', quote: '' },
+    { ...settled, seq: 23 },
+    { ...settled, seq: 24, basis: 'plan', unless: 'CI fails' },
+    { ...settled, seq: 25, knew: '', baseline: true },
+  ];
+  ctx.decisionRatePosts = [];
+  fUnrated.on.click();
+  await run('refreshAll(false)');
+  const rowOf = seq => inboxList.children.find(r => r.getAttribute('data-decision-key') === `decision:dev:${seq}`);
+  check('a passed on answer is in Do oceny with the user\'s words, the user\'s own answer is not',
+    !!rowOf(21) && !rowOf(22) && textOf(rowOf(21)).includes('Twoje słowa: „merge <img src=x>”') && !hasTag(rowOf(21), 'img') &&
+    hasTagExact(rowOf(21), 'Do oceny') && hasTagExact(rowOf(21), 'Przekazana przez managera') && !findBtn(rowOf(21), 'Zmień (Overrule)'));
+  check('a decision lacking reason fields warns, a whole, an old or a passed on one does not',
+    hasTagExact(rowOf(23), 'Niepełny powód') && [21, 24, 25].every(s => !hasTagExact(rowOf(s), 'Niepełny powód')));
+  findBtn(rowOf(23), 'Szczegóły').on.click();
+  check('its details name the missing fields', textOf(rowOf(23)).includes('na jakiej podstawie, kiedy inaczej'));
+  findBtn(rowOf(21), 'Zgadzam się').on.click();
+  await settle();
+  check('rating a passed on answer posts it and it leaves Do oceny',
+    ctx.decisionRatePosts.length === 1 && ctx.decisionRatePosts[0].seq === 21 && !rowOf(21));
+  check('no hidden journal, no warning', els['decisions-hidden'].hidden === true);
+  const policyBefore = ctx.handOnPolicy;
+  ctx.decisions = [];
+  ctx.handOnPolicy = null;
+  ctx.hiddenJournals = [{ project: 'vitay', why: 'its journal belongs to list old-boss-vitay.json' }];
+  await run('refreshAll(false)');
+  check('a hidden journal is named, also with nothing else in the inbox',
+    inbox.hidden === false && els['decisions-hidden'].hidden === false && els['decisions-hidden'].textContent.includes('vitay'));
+  ctx.hiddenJournals = undefined;
+  ctx.handOnPolicy = policyBefore;
 
   // 10. #657 Running bosses list in side menu: empty state, all states, live SSE update without reloading chat, XSS-safe
   ctx.bosses = [];

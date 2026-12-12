@@ -30,7 +30,8 @@ func newTodoDecisionsCmd(boss *string) *cobra.Command {
 		Long: `Read recorded decisions from project journals, newest first by timestamp.
 Shows each decision's seq, question, options, pick, who decided, the four reason fields (knew, why, basis, unless),
 optional basis_ref, type, overrule, and last rating (an overrule counts as a disagreement).
---answers adds the user's own answers. --unrated shows only decisions without a rating or overrule.
+An answer the manager passed on for the user (dev todo answer --via manager) is listed and rated too.
+A journal of another tmux server is named on stderr. --answers adds the user's own answers. --unrated shows only decisions without a rating or overrule.
 --days <n> limits output to the last n days. --json prints a JSON array including live overrulable status.
 The user and the manager may read every project; a boss may read only its own project.
 Works with the bot off and the boss closed, and creates no journal.`,
@@ -59,7 +60,7 @@ Works with the bot off and the boss closed, and creates no journal.`,
 				if !canReadAll {
 					return errors.New("a boss may read only its own project's decisions")
 				}
-				projects, err = todo.ListJournalProjects(socket)
+				projects, err = listJournalProjects(socket, cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -76,7 +77,7 @@ Works with the bot off and the boss closed, and creates no journal.`,
 				if !canReadAll {
 					projects = []string{ownProject}
 				} else {
-					projects, err = todo.ListJournalProjects(socket)
+					projects, err = listJournalProjects(socket, cmd.ErrOrStderr())
 					if err != nil {
 						return err
 					}
@@ -131,6 +132,15 @@ Works with the bot off and the boss closed, and creates no journal.`,
 	return cmd
 }
 
+// listJournalProjects is todo.ListJournalProjects naming on stderr each journal it leaves out.
+func listJournalProjects(socket string, stderr io.Writer) ([]string, error) {
+	projects, hidden, err := todo.ListJournalProjects(socket)
+	for _, h := range hidden {
+		fmt.Fprintf(stderr, "⚠ dev: %s\n", h)
+	}
+	return projects, err
+}
+
 func newTodoDecisionsImportCmd(boss *string) *cobra.Command {
 	return &cobra.Command{
 		Use:   "import <folder>",
@@ -181,8 +191,8 @@ func newTodoRateCmd(boss *string) *cobra.Command {
 	var whyNot, pick string
 	cmd := &cobra.Command{
 		Use:   "rate <project> <seq> agree|disagree",
-		Short: "Rate a settled decision in a project's journal (user only)",
-		Long: `Record a user rating (agree or disagree) for settled decision <seq> in <project>'s journal.
+		Short: "Rate a settled decision, or an answer the manager passed on, in a project's journal (user only)",
+		Long: `Record a user rating (agree or disagree) for settled decision or passed on answer <seq> in <project>'s journal.
 --why-not (at most 500 characters) and --pick (the option you would have chosen) are allowed only with disagree.
 The last rating counts; earlier rating rows stay in the journal. Rating changes no item and undoes nothing.
 Works after the item left the list, after 24 hours, and with the boss closed. Refused in an agent's session.`,
@@ -285,6 +295,9 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 			who += fmt.Sprintf(" (%s)", rec.Agent)
 		}
 	}
+	if rec.Kind == "answer" && rec.Rateable() {
+		who += " for the user"
+	}
 	itemPart := ""
 	if rec.Item != 0 {
 		itemPart = fmt.Sprintf(" #%d", rec.Item)
@@ -307,6 +320,9 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 	}
 	if rec.Why != "" {
 		fmt.Fprintf(out, "  why: %s\n", rec.Why)
+	}
+	if rec.Quote != "" {
+		fmt.Fprintf(out, "  quote: %s\n", rec.Quote)
 	}
 	if rec.Basis != "" || rec.BasisRef != nil {
 		line := rec.Basis

@@ -62,6 +62,7 @@ type DecisionRecord struct {
 	Options        []DecisionOption  `json:"options,omitempty"`
 	Pick           string            `json:"pick"`
 	Who            string            `json:"who"`
+	OnBehalfOf     string            `json:"on_behalf_of,omitempty"`
 	Via            string            `json:"via,omitempty"`
 	Agent          string            `json:"agent,omitempty"`
 	Model          string            `json:"model,omitempty"`
@@ -69,6 +70,7 @@ type DecisionRecord struct {
 	Obvious        string            `json:"obvious,omitempty"`
 	Knew           string            `json:"knew,omitempty"`
 	Why            string            `json:"why,omitempty"`
+	Quote          string            `json:"quote,omitempty"` // the user's words a passed on answer rests on
 	Basis          string            `json:"basis,omitempty"`
 	Unless         string            `json:"unless,omitempty"`
 	BasisRef       *DecisionRef      `json:"basis_ref,omitempty"`
@@ -80,6 +82,25 @@ type DecisionRecord struct {
 	Rating         *DecisionRating   `json:"rating,omitempty"`
 	Overrulable    bool              `json:"overrulable"`
 	NotOverrulable string            `json:"not_overrulable_reason,omitempty"`
+}
+
+// Rateable reports whether the user rates r: a settled decision, or an answer the manager passed on for them.
+func (r DecisionRecord) Rateable() bool {
+	return r.Kind == "decision" || r.Kind == "answer" && passedOn(r.Who, r.OnBehalfOf)
+}
+
+// passedOn reports whether an answer row is one the manager passed on for the user.
+func passedOn(actor, onBehalfOf string) bool {
+	return actor == sidebar.Manager && onBehalfOf == behalfOfUser
+}
+
+// rateableEvent is Rateable for a journal row.
+func rateableEvent(ev openbot.Event) bool {
+	if ev.Type == "settle" {
+		return true
+	}
+	var a answerData
+	return ev.Type == "answer" && json.Unmarshal(ev.Data, &a) == nil && passedOn(ev.Actor, a.OnBehalfOf)
 }
 
 // DecisionReadOptions controls filtering and live overrulability checks when reading decision history.
@@ -104,33 +125,48 @@ func DecisionStore(project, socket string) (Store, error) {
 	return BotStore(project, socket)
 }
 
-// ListJournalProjects returns the sorted names of projects that have a decision journal bound to socket's tmux server.
-// Creates no files or directories.
-func ListJournalProjects(socket string) ([]string, error) {
+// HiddenJournal is a project's decision journal ListJournalProjects can't offer, and why.
+type HiddenJournal struct {
+	Project string `json:"project"`
+	Why     string `json:"why"`
+}
+
+func (h HiddenJournal) String() string {
+	return fmt.Sprintf("decisions of %q not shown: %s", h.Project, h.Why)
+}
+
+// ListJournalProjects returns the sorted names of projects that have a decision journal bound to socket's tmux server,
+// and the journals it leaves out. Creates no files or directories.
+func ListJournalProjects(socket string) ([]string, []HiddenJournal, error) {
 	stateDir, err := config.StateDir()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	return listJournalProjectsIn(stateDir, config.ServerKey(socket))
 }
 
-func listJournalProjectsIn(stateDir, serverKey string) ([]string, error) {
+func listJournalProjectsIn(stateDir, serverKey string) ([]string, []HiddenJournal, error) {
 	openbotRoot := filepath.Join(stateDir, "openbot")
 	entries, err := os.ReadDir(openbotRoot)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var projects []string
+	var hidden []HiddenJournal
 	for _, entry := range entries {
 		name := entry.Name()
 		if !entry.IsDir() || strings.HasPrefix(name, ".") || !openbot.ValidProjectName(name) {
 			continue
 		}
 		stored, err := os.ReadFile(filepath.Join(openbotRoot, name, "source"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
+			hidden = append(hidden, HiddenJournal{Project: name, Why: err.Error()})
 			continue
 		}
 		want := serverKey + "-" + sessionKey("boss-"+name) + ".json"
@@ -139,10 +175,12 @@ func listJournalProjectsIn(stateDir, serverKey string) ([]string, error) {
 		}
 		if string(stored) == want {
 			projects = append(projects, name)
+		} else {
+			hidden = append(hidden, HiddenJournal{Project: name, Why: fmt.Sprintf("its journal belongs to list %s, not %s (another tmux server?)", stored, want)})
 		}
 	}
 	slices.Sort(projects)
-	return projects, nil
+	return projects, hidden, nil
 }
 
 // siblingStore opens the store for another project in the same state directory and tmux server as s.
@@ -211,8 +249,8 @@ func CheckRating(verdict, whyNot, pick string) (cleanWhyNot, cleanPick string, e
 	return cleanWhyNot, cleanPick, nil
 }
 
-// Rate appends a user rating row pointing at published settle row decisionSeq in s's project journal.
-// Takes the list lock, then the journal lock. Refuses pending/non-settle rows and returns an error if saving fails.
+// Rate appends a user rating row pointing at published Rateable row decisionSeq in s's project journal.
+// Takes the list lock, then the journal lock. Refuses pending and other rows and returns an error if saving fails.
 func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, device *openbot.Device, now time.Time) (openbot.Event, error) {
 	if decisionSeq == 0 {
 		return openbot.Event{}, errors.New("decision seq must be 1 or more")
@@ -267,7 +305,7 @@ func (s Store) Rate(decisionSeq uint64, verdict, whyNot, pick, via string, devic
 				if target == nil {
 					return fmt.Errorf("decision %s:%d not found", project, decisionSeq)
 				}
-				if target.Type != "settle" {
+				if !rateableEvent(*target) {
 					return fmt.Errorf("row %s:%d is %s, not a settled decision", project, decisionSeq, target.Type)
 				}
 
@@ -396,15 +434,19 @@ func (s Store) ReadDecisions(opts DecisionReadOptions, now time.Time) ([]Decisio
 }
 
 // BuildDecisionRecords projects raw journal events into sorted DecisionRecords, deriving ratings from overrules,
-// applying the last explicit rating, ignoring unknown row types, and computing live overrulable status.
+// applying the last explicit rating, ignoring unknown row types, and computing live overrulable status. Without
+// IncludeAnswers it leaves out the user's own answers and the passed on ones taken back.
 func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now time.Time) []DecisionRecord {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	type entry struct {
-		rec DecisionRecord
+		rec       DecisionRecord
+		takenBack bool // the ask opened again after this passed on answer
 	}
 	var all []*entry
+	// relayed is the latest answer the manager passed on, by ask
+	relayed := make(map[string]*entry)
 	byProjSeq := make(map[string]map[uint64]*entry)
 	put := func(proj string, seq uint64, e *entry) {
 		if byProjSeq[proj] == nil {
@@ -437,6 +479,7 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 					Options:    convertOptions(d.Snapshot.Options),
 					Pick:       d.Pick,
 					Who:        ev.Actor,
+					OnBehalfOf: cmp.Or(d.OnBehalfOf, behalfOfUser),
 					Via:        ev.Via,
 					Agent:      d.Agent,
 					Model:      d.Model,
@@ -457,12 +500,17 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 			put(ev.Project, ev.Seq, e)
 
 		case "answer":
-			if !opts.IncludeAnswers {
-				continue
-			}
 			var a answerData
 			if json.Unmarshal(ev.Data, &a) != nil {
 				continue
+			}
+			relay := passedOn(ev.Actor, a.OnBehalfOf)
+			if !relay && !opts.IncludeAnswers {
+				continue
+			}
+			notOverrulable := "user's own answer"
+			if relay {
+				notOverrulable = "user's answer, passed on by the manager"
 			}
 			e := &entry{
 				rec: DecisionRecord{
@@ -475,18 +523,31 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 					Options:        convertOptions(a.Snapshot.Options),
 					Pick:           a.Pick,
 					Who:            ev.Actor,
+					OnBehalfOf:     a.OnBehalfOf,
 					Via:            ev.Via,
+					Agent:          a.Agent,
+					Model:          a.Model,
 					Type:           derefStr(a.Snapshot.DecisionType),
 					Obvious:        a.Snapshot.Obvious,
 					Why:            derefStr(a.Reason),
+					Quote:          a.Quote,
 					Baseline:       a.Baseline,
 					Imported:       a.Imported,
 					Superseded:     a.Superseded,
 					Overrulable:    false,
-					NotOverrulable: "user's own answer",
+					NotOverrulable: notOverrulable,
 				},
 			}
 			all = append(all, e)
+			if relay {
+				put(ev.Project, ev.Seq, e)
+				relayed[ev.AskKey] = e
+			}
+
+		case "ask", "ask_changed":
+			if e := relayed[ev.AskKey]; e != nil && ev.AskKey != "" {
+				e.takenBack = true
+			}
 
 		case "overrule":
 			var ov overruleData
@@ -565,7 +626,10 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 		if !cutoff.IsZero() && rec.At.Before(cutoff) {
 			continue
 		}
-		if opts.Unrated && (rec.Kind != "decision" || rec.Rating != nil) {
+		if e.takenBack && !opts.IncludeAnswers {
+			continue
+		}
+		if opts.Unrated && (!rec.Rateable() || e.takenBack || rec.Rating != nil) {
 			continue
 		}
 		out = append(out, rec)
