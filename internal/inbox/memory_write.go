@@ -128,6 +128,29 @@ func notLinked(scope string) error {
 	return nil
 }
 
+// Save writes t to scope's memory and records it, when CheckSave lets w. An error with a path: the note is
+// written, its index line or record not. warnLines as memory.SetTopicWithOptions.
+func (w MemoryWriter) Save(scope string, t memory.Topic, opts memory.SetOptions, now time.Time) (path string, warnLines int, err error) {
+	if err := w.CheckSave(scope); err != nil {
+		return "", 0, err
+	}
+	root, err := config.MemoryDir()
+	if err != nil {
+		return "", 0, err
+	}
+	path, warnLines, err = memory.SetTopicWithOptions(root, scope, t, opts, now)
+	if path != "" {
+		id := strings.TrimSuffix(filepath.Base(path), ".md")
+		if err != nil {
+			err = fmt.Errorf("%s/%s is saved, but its line in %s is not: %w", scope, id, memory.IndexFile, err)
+		}
+		if rerr := w.Record(scope, id, now); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("%s/%s is saved, but not recorded for the user's review: %w", scope, id, rerr))
+		}
+	}
+	return path, warnLines, err
+}
+
 // MemorySaves is the file in dev's state directory with a line for each save by Codex, agy or OpenCode, for the user's review.
 const MemorySaves = "memory-saves.jsonl"
 

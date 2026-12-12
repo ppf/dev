@@ -34,42 +34,47 @@ func TestAgentCommand(t *testing.T) {
 			[]string{"claude", "--model", "sonnet", "--effort", "medium", "--settings", settings}},
 		{"effort alone", false, agent.Start{Effort: "low"}, []string{"claude", "--effort", "low", "--remote-control=dev-x"}},
 	} {
-		got, err := agentCommand("claude", "dev-x", "", tt.worker, "", tt.start)
+		got, err := agentCommand("claude", "dev", "dev-x", "", tt.worker, "", tt.start)
 		if want := "export DEV_AGENT= && DEV_AGENT=claude " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
 			t.Errorf("%s: claude = %q, %v; want %q", tt.name, got, err, want)
 		}
 	}
 	plain := t.TempDir()
-	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
-	if got, _ := agentCommand("codex", "dev-x", plain, false, "", agent.Start{}); got != codex {
-		t.Errorf("codex = %q, want it with the marker alone", got)
+	mem, err := agent.CodexMemory("dev", "dev-x")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := agentCommand("agy", "dev-x", plain, true, "", agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high") {
+	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
+	memory := " " + tmux.ShellJoin(mem...)
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{}); got != codex+memory {
+		t.Errorf("codex = %q, want it with the marker and memory server alone", got)
+	}
+	if got, _ := agentCommand("agy", "dev", "dev-x", plain, true, "", agent.Start{Model: "gemini-3.8-flash-low", Effort: "high"}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy", "--model", "gemini-3.8-flash-low", "--effort", "high") {
 		t.Errorf("agy = %q, want it with its model and effort", got)
 	}
-	if got, _ := agentCommand("agy", "dev-x", plain, true, "", agent.Start{}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy") {
+	if got, _ := agentCommand("agy", "dev", "dev-x", plain, true, "", agent.Start{}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy") {
 		t.Errorf("agy without a model or effort = %q, want it bare", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'" {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+memory {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); got != codex+` -c "developer_instructions=$(command cat '/state/rules.toml')"` {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); got != codex+memory+` -c "developer_instructions=$(command cat '/state/rules.toml')"` {
 		t.Errorf("codex worker with rules = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'" {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'"+memory {
 		t.Errorf("codex with an effort = %q", got)
 	}
 	exe, eerr := os.Executable()
 	if eerr != nil {
 		t.Fatal(eerr)
 	}
-	if got, _ := agentCommand("opencode", "dev-x", plain, true, "", agent.Start{Model: "gemini-4-neon"}); got != "export DEV_AGENT= && DEV_AGENT=opencode "+tmux.ShellJoin(exe, "opencode-run", plain, "--model", "gemini-4-neon") {
+	if got, _ := agentCommand("opencode", "dev", "dev-x", plain, true, "", agent.Start{Model: "gemini-4-neon"}); got != "export DEV_AGENT= && DEV_AGENT=opencode "+tmux.ShellJoin(exe, "opencode-run", plain, "--model", "gemini-4-neon") {
 		t.Errorf("opencode worker = %q, want dev opencode-run with its model", got)
 	}
-	if got, err := agentCommand("opencode", "boss-dev", plain, false, "", agent.Start{}); err == nil || got != "" {
+	if got, err := agentCommand("opencode", "dev", "boss-dev", plain, false, "", agent.Start{}); err == nil || got != "" {
 		t.Errorf("opencode non-worker = %q, %v, want an error: workers only", got, err)
 	}
-	if got, err := agentCommand("unknown", "dev-x", plain, false, "", agent.Start{}); err == nil || got != "" {
+	if got, err := agentCommand("unknown", "dev", "dev-x", plain, false, "", agent.Start{}); err == nil || got != "" {
 		t.Errorf("unknown agent command = %q, %v, want an error and no command", got, err)
 	}
 
@@ -94,7 +99,7 @@ func TestAgentCommand(t *testing.T) {
 		{repo, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
 		{wt, false, ""},
 	} {
-		if got, err := agentCommand("codex", "dev-x", tt.dir, tt.worker, "", agent.Start{}); err != nil || got != codex+tt.want {
+		if got, err := agentCommand("codex", "dev", "dev-x", tt.dir, tt.worker, "", agent.Start{}); err != nil || got != codex+memory+tt.want {
 			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
 		}
 	}
@@ -113,14 +118,14 @@ func TestAgentCommand(t *testing.T) {
 	}
 	wantAgySettings := `{"permissions":{"allow":["command(dev)","read_file(` + git + `)","read_file(` + filepath.Join(wt, ".git") + `)"],"deny":["read_file(.env)"]}}`
 	agyPrefix := "export DEV_AGENT= && DEV_AGENT=agy "
-	if got, err := agentCommand("agy", "dev-x", wt, true, "", agent.Start{Model: "gemini-4-neon-medium"}); err != nil ||
+	if got, err := agentCommand("agy", "dev", "dev-x", wt, true, "", agent.Start{Model: "gemini-4-neon-medium"}); err != nil ||
 		got != agyPrefix+tmux.ShellJoin("agy", "--model", "gemini-4-neon-medium", "--settings", wantAgySettings) {
 		t.Errorf("agy worker in worktree = %q, %v; want %q", got, err, agyPrefix+tmux.ShellJoin("agy", "--model", "gemini-4-neon-medium", "--settings", wantAgySettings))
 	}
-	if got, err := agentCommand("agy", "dev-x", repo, true, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
+	if got, err := agentCommand("agy", "dev", "dev-x", repo, true, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
 		t.Errorf("agy worker in main checkout = %q, %v; want bare agy", got, err)
 	}
-	if got, err := agentCommand("agy", "dev-x", wt, false, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
+	if got, err := agentCommand("agy", "dev", "dev-x", wt, false, "", agent.Start{}); err != nil || got != agyPrefix+tmux.ShellJoin("agy") {
 		t.Errorf("agy non-worker in worktree = %q, %v; want bare agy", got, err)
 	}
 
@@ -144,7 +149,7 @@ func TestAgentCommand(t *testing.T) {
 		{"agy manager under DEV_PROOF", "manager", false, "1", agent.Start{}, []string{"agy"}},
 	} {
 		t.Setenv(agent.ProofEnv, tt.proof)
-		got, err := agentCommand("agy", tt.session, plain, tt.worker, "", tt.start)
+		got, err := agentCommand("agy", "dev", tt.session, plain, tt.worker, "", tt.start)
 		if want := agyPrefix + tmux.ShellJoin(tt.want...); err != nil || got != want {
 			t.Errorf("%s: got %q, %v; want %q", tt.name, got, err, want)
 		}
@@ -369,9 +374,13 @@ func TestRunCodexRules(t *testing.T) {
 	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add: %v %s", err, out)
 	}
+	var typed string
 	c := tmux.NewFake(func(args []string) (string, error) {
 		if args[0] == "has-session" {
 			return "", &exec.ExitError{}
+		}
+		if args[0] == "send-keys" {
+			typed += strings.Join(args, " ")
 		}
 		return "", nil
 	})
@@ -381,6 +390,12 @@ func TestRunCodexRules(t *testing.T) {
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex worker rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
 		t.Errorf("a worker's start = %v, rules asked for %q; want them for %s and their error", err, dirs, wt)
 	}
+	opts.CodexRules = func(string) (string, error) { return "/rules", nil }
+	// What fails after the typing, on a tmux that answers nothing, is not its subject
+	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
+		t.Errorf("a worker's start = %v typed %q; want its memory server with project x", err, typed)
+	}
+	opts.CodexRules = func(dir string) (string, error) { dirs = append(dirs, dir); return "", nil }
 	opts.Mark, dirs = nil, nil
 	if err := Run(c, opts, &bytes.Buffer{}); dirs != nil || err != nil && strings.Contains(err.Error(), "rules") {
 		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)

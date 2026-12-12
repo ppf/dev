@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,6 +26,7 @@ type ContextOptions struct {
 	IncludeGlobal   bool
 	LinkedClaude    bool
 	LastSessionPath string
+	Save            string // how the reader saves; "" for dev memory set
 }
 
 type indexItem struct {
@@ -92,9 +94,10 @@ func RenderContext(root, scope string, opts ContextOptions) (string, error) {
 	}
 	tailText := strings.Join(tail, "\n")
 
-	header := fmt.Sprintf("Shared project memory (%s; inspect with `dev memory show %s <topic>` or `dev memory search <q>`; save with `dev memory set %s <topic>`):", dir, scope, scope)
+	save := cmp.Or(opts.Save, fmt.Sprintf("save with `dev memory set %s <topic>`", scope))
+	header := fmt.Sprintf("Shared project memory (%s; inspect with `dev memory show %s <topic>` or `dev memory search <q>`; %s):", dir, scope, save)
 	if len(items) == 0 {
-		header = fmt.Sprintf("Shared memory (%s):", dir)
+		header = fmt.Sprintf("Shared memory (%s; %s):", dir, save)
 	}
 
 	var out strings.Builder

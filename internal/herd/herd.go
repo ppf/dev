@@ -185,7 +185,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`A worker whose merge conditions include a Codex review (unless the project's rules or the user's pick require it before any merge) that hits a usage limit doesn't wait (its brief says so): it merges with every other condition met and owes the review, ` +
 	`an item "Codex review owed: PR #<n>" on your list until it ran; a release and its ask name those still open. ` +
 	`A contract for an open design choice may carry an optional Approaches section: 3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk, the pick and what would move it to a bolder one; ask about it only when the pick is costly. ` +
-	`Shared project memory lives in $XDG_CONFIG_HOME/dev/memory/<project> (default ~/.config/dev/memory/<project>; CLI: dev memory list/show/search/set/context; bosses write durable notes with dev memory set; Codex and agy workers receive automatic hook injection when share_memory = true in projects.toml).`
+	`Shared project memory lives in $XDG_CONFIG_HOME/dev/memory/<project> (default ~/.config/dev/memory/<project>; CLI: dev memory list/show/search/set/context; bosses write durable notes with dev memory set, or as the rules for their agent below say; Codex and agy workers receive automatic hook injection when share_memory = true in projects.toml).`
 
 // settleLists is the line between settling an ask and asking it, by example, in the boss's and the manager's prompts.
 const settleLists = `Settle: rebuild a local dev server, which test key a demo container uses, a workspace or a single file ` +
@@ -652,7 +652,11 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 	}
 	switch kind {
 	case agent.Codex:
-		argv, err := codexArgv(c, dir, prompt, args...)
+		memory, err := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
+		if err != nil {
+			return nil, err
+		}
+		argv, err := codexArgv(c, dir, prompt, slices.Concat(args, memory)...)
 		if err != nil {
 			return nil, err
 		}
