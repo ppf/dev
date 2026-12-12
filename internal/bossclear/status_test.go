@@ -77,7 +77,12 @@ func TestInherited(t *testing.T) {
 	if _, err := Lock("manager"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Inherited("manager", other.Fd()); err == nil || !strings.Contains(err.Error(), "isn't") {
+	// Inherited owns the descriptor it gets: other's own, closed twice, could close a later test's file
+	fd, err := syscall.Dup(int(other.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Inherited("manager", uintptr(fd)); err == nil || !strings.Contains(err.Error(), "isn't") {
 		t.Errorf("another file's descriptor = %v, want it refused", err)
 	}
 }
