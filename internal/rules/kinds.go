@@ -598,7 +598,7 @@ func (s *Store) CheckNewKindFile(name, sha256 string) error {
 	if errors.Is(err, unix.ENOENT) || (err == nil && SHA256Hex(raw) == sha256) {
 		return nil
 	}
-	return fmt.Errorf("%w: %s has no approval of its own: move it away and try again (to use its text, pass that file as --kind-file to dev rules propose-kind)", ErrKindFileExists, path)
+	return fmt.Errorf("%w: %s has no approval of its own: move it away and try again (to use its text, pass the moved file as --kind-file to dev rules propose-kind)", ErrKindFileExists, path)
 }
 
 // DiscardKindProposal removes a staged custom-kind proposal without activating anything.
