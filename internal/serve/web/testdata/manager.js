@@ -1265,6 +1265,56 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('selecting text: the last card going moves nothing', lane.scrollTop === 1618);
   ctx.selection = { isCollapsed: true, anchorNode: null };
 
+  for (const [name, start] of [
+    ['a card', () => questions(['q1', 200], ['q2', 400])],
+    ['a message', () => { questions(['q1', 350]); arrive('h1'); }],
+  ]) {
+    reset();
+    start();
+    typeIn('q1');
+    run('renderFeed(false); renderInbox();');
+    ctx.document.activeElement = null;
+    dialogs(['h2', 150]);
+    check('typing at ' + name + ' the page went to, with nothing new, doesn’t stop the following', onScreen('dialog:h2') >= 0 && onScreen('dialog:h2') <= 250);
+  }
+  reset();
+  scrollAt(500);
+  run(`setView('board')`);
+  els['pair-toggle'].on.click();
+  els['pair-toggle'].on.click();
+  run(`setView('chat'); renderInbox();`);
+  check('the pair card toggled under the board doesn’t lose the reader’s place', lane.scrollTop === 500);
+
+  reset();
+  lane.scrollTop = 500;
+  run(`setView('board'); setView('chat');`);
+  check('a scroll whose event is still to come survives the board', lane.scrollTop === 500);
+  reset();
+  dialogs(['d1', 900], ['d2', 900]);
+  dialogs(['d2', 900]);
+  check('the held card gone, the next unseen one shows its start', onScreen('dialog:d2') === 16 && !dot());
+  reset();
+  questions(['q1', 300]);
+  const q1At = onScreen('ask:boss-a/q1');
+  const q1Node = nodeOf('ask:boss-a/q1');
+  els['questions-list'].parentNode = lane;
+  ctx.selection = { get isCollapsed() { return !q1Node.isConnected; }, anchorNode: q1Node }; // a redraw takes it
+  questions(['q1', 300], ['q2', 300]);
+  check('selecting text in a card: a new card moves nothing', onScreen('ask:boss-a/q1') === q1At);
+  run('renderInbox()');
+  check('nor does the next refresh', onScreen('ask:boss-a/q1') === q1At);
+  reset();
+  dialogs(['d1', 700]);
+  scrollAt(500);
+  heights.tail = 900;
+  ctx.olderMessages = [{ id: 'old', role: 'manager', text: 'x' }, ...run('ui.messages'), { id: 'tail', role: 'manager', text: 'x' }];
+  els['load-older'].on.click();
+  await settle();
+  check('older history that brings a new message: the dot', dot());
+  run('scrollLane("news")');
+  check('and it leads to that message', run('ui.newID') === 'tail');
+  ctx.olderMessages = null;
+
   // Unseen messages and cards, one after another
   reset();
   dialogs(['d1', 700]);

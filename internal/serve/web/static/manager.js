@@ -257,6 +257,7 @@ function setView(nextView) {
   const showBoard = ui.view === 'board';
   const lane = byId('scroll-lane');
   if (!wasBoard && showBoard) {
+    onLaneScroll();
     ui.savedScrollTop = lane.scrollTop;
   }
   byId('board-pane').hidden = !showBoard;
@@ -2244,6 +2245,7 @@ function renderInbox() {
   renderHeader();
   const cards = takeNewCards();
   ui.newCards.push(...cards);
+  if (ui.hold === 'card' && !rowOf(ui.heldCard)) cards.push(...ui.newCards.filter(rowOf));
   if (lane.hidden) {
     if (cards.length && follow) ui.pendingScrollBottom ||= 'card';
   } else if (cards.length && follow) {
@@ -2254,7 +2256,7 @@ function renderInbox() {
   } else if (!busy && ui.followBottom && !cardsOpen()) {
     scrollLane('end');
   } else {
-    keepPlace();
+    keepPlace(busy); // the redraw may have taken the selection
   }
   ui.newsCame = false;
   updateScrollBottomBtn();
@@ -2351,7 +2353,7 @@ function notePlace() {
 
 // keepPlace undoes what a change above the rows in view did to them. The lane has overflow-anchor: none, as
 // browsers differ in it and none follows a redrawn card.
-function keepPlace() {
+function keepPlace(busy = readerBusy()) {
   const lane = byId('scroll-lane');
   const answering = ui.place.filter(p => p.key === answeringCard());
   const p = [...answering, ...ui.place].find(p => p.key && rowOf(p.key));
@@ -2360,8 +2362,8 @@ function keepPlace() {
   if (isNearBottom(lane)) {
     ui.hold = 'end';
     ui.followBottom = true;
-  } else if (readerBusy()) { // the end moved away from them
-    ui.hold = '';
+  } else if (busy) { // the end moved away from them
+    if (ui.hold === 'end') ui.hold = '';
     ui.followBottom &&= cardsOpen();
   }
 }
@@ -2394,7 +2396,8 @@ function onLaneScroll() {
 
 // What the reader opens or closes in the lane moves its end without a scroll
 function onLaneToggle() {
-  if (byId('scroll-lane').scrollHeight === ui.laneHeight) return;
+  const lane = byId('scroll-lane');
+  if (lane.hidden || lane.scrollHeight === ui.laneHeight) return;
   noteReader();
   updateScrollBottomBtn();
 }
@@ -4081,6 +4084,7 @@ byId('load-older').addEventListener('click', async () => {
     mergeFeedMessages(res.data.messages, true);
     const tailIdx = prevTailID ? ui.messages.findIndex(m => m.id === prevTailID) : -1;
     const hasNewTail = ui.messages.length > 0 && (!prevTailID || tailIdx !== ui.messages.length - 1);
+    if (hasNewTail && !ui.unreadBelow) ui.newID = ui.messages[tailIdx + 1].id;
     renderFeed(false, hasNewTail);
   }
 });
