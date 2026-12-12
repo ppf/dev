@@ -63,7 +63,7 @@ func tellWorkDone(c *tmux.Client, name string, items []todo.Shown, result string
 		return
 	}
 	for _, it := range items {
-		if it.Quiet || len(it.Options) > 0 && todo.BotOn(name, socket) {
+		if it.Quiet || len(it.Options) > 0 && todo.Own(it.On, it.Session, name) && todo.BotOn(name, socket) {
 			continue
 		}
 		deliveryID := fmt.Sprintf("workdone:%s:%d:%d", name, it.ID, now.UnixNano())

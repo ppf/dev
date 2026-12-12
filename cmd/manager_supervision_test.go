@@ -73,7 +73,7 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	at := time.Unix(10_000, 0)
-	runCase := func(startedBy, inboxOff string, options ...string) bool {
+	runCase := func(startedBy, inboxOff, on string, options ...string) bool {
 		c := tmux.NewFake(func(args []string) (string, error) {
 			joined := strings.Join(args, " ")
 			switch {
@@ -89,7 +89,7 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 		})
 		var warn bytes.Buffer
 		at = at.Add(time.Second)
-		tellWorkDone(c, "boss-app", []todo.Shown{{ID: 1, Text: "Ship it", Options: options}}, "done", at, &warn)
+		tellWorkDone(c, "boss-app", []todo.Shown{{ID: 1, Text: "Ship it", On: on, Options: options}}, "done", at, &warn)
 		if warn.Len() > 0 {
 			t.Fatalf("unexpected warn: %s", warn.String())
 		}
@@ -103,10 +103,10 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 		return got > 0
 	}
 
-	if runCase("", "off") {
+	if runCase("", "off", "") {
 		t.Error("auto-adopted boss with inbox=off should NOT send WorkDone")
 	}
-	if !runCase("manager", "off") {
+	if !runCase("manager", "off", "") {
 		t.Error("manager-started boss with inbox=off SHOULD still send WorkDone")
 	}
 	// An ask that goes to OpenBot is kept from the manager, its answer too
@@ -119,10 +119,13 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 			os.WriteFile(path, fmt.Appendf(nil, "[[project]]\nname = \"app\"\npath = %q\nbot = %t\n", t.TempDir(), bot), 0o600)); err != nil {
 			t.Fatal(err)
 		}
-		if got := runCase("manager", "", "Yes", "No"); got == bot {
+		if got := runCase("manager", "", "", "Yes", "No"); got == bot {
 			t.Errorf("bot = %t: an ask's tick told the manager: %t", bot, got)
 		}
-		if !runCase("manager", "") {
+		if !runCase("manager", "", "worker-x", "Yes", "No") {
+			t.Errorf("bot = %t: the tick of an ask on a worker SHOULD tell the manager", bot)
+		}
+		if !runCase("manager", "", "") {
 			t.Errorf("bot = %t: a plain item's tick SHOULD tell the manager", bot)
 		}
 	}
