@@ -40,7 +40,7 @@ const ui = {
   drawn: 0, // how many of messages the feed already shows
   unreadBelow: false,
   followBottom: true, // the reader's own scrolling sets it: a card or the queue bar only changes the lane's size
-  newRow: null, // first message row the reader hasn't been taken to
+  newID: '', // first message the reader hasn't been taken to
   savedScrollTop: null,
   pendingScrollBottom: false,
   seenIDs: new Set(),
@@ -2187,7 +2187,7 @@ function renderInbox() {
   renderQuestions();
   renderHeader();
   // The last card gone, or the line on no open questions shown: the lane's bottom moved
-  if (ui.followBottom && !cardsOpen()) scrollLaneTo(null);
+  if (ui.followBottom && !cardsOpen()) scrollLane(false);
   updateScrollBottomBtn();
 }
 
@@ -2224,14 +2224,15 @@ function onLaneScroll() {
   updateScrollBottomBtn();
 }
 
-// scrollLaneTo shows row and what follows it, where cards under it would push it out of view at the lane's bottom.
-function scrollLaneTo(row) {
+// scrollLane goes to the lane's bottom; toNews stops where cards there would push the new messages out of view.
+function scrollLane(toNews) {
   const lane = byId('scroll-lane');
   let top = lane.scrollHeight;
-  if (row && cardsOpen() && !document.activeElement?.dataset?.askKey) {
+  if (toNews && cardsOpen()) {
     const above = lane.getBoundingClientRect().top - lane.scrollTop;
-    const rowTop = row.getBoundingClientRect().top - above - 16;
     const feedEnd = byId('feed').getBoundingClientRect().bottom - above;
+    const row = byId('feed').children[ui.messages.findIndex(m => m.id === ui.newID)];
+    const rowTop = row ? row.getBoundingClientRect().top - above - 16 : 0;
     top = Math.min(top, Math.max(rowTop, feedEnd - lane.clientHeight));
   }
   lane.scrollTop = top;
@@ -2250,7 +2251,7 @@ function updateScrollBottomBtn() {
 }
 
 function scrollToBottomNow() {
-  scrollLaneTo(ui.unreadBelow || ui.pendingScrollBottom ? ui.newRow : null);
+  scrollLane(ui.unreadBelow || ui.pendingScrollBottom);
   ui.followBottom = true;
   ui.pendingScrollBottom = false;
   ui.unreadBelow = false;
@@ -2261,7 +2262,7 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
   const lane = byId('scroll-lane');
   // Typing in a card, the reader is taken nowhere
   const typing = !lane.hidden && document.activeElement?.dataset?.askKey;
-  const follow = scrollToBottom || (typing ? isNearBottom(lane) : ui.followBottom);
+  const follow = scrollToBottom || (!lane.hidden && isNearBottom(lane)) || (!typing && ui.followBottom);
   const feed = byId('feed');
   if (!ui.drawn) feed.replaceChildren();
   byId('load-older').hidden = !ui.hasMore || !ui.sessionID;
@@ -2328,18 +2329,18 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
 
   ui.drawn = ui.messages.length;
   const added = ui.drawn > prevDrawn;
-  if (!prevDrawn) ui.newRow = null;
-  else if (added && !ui.unreadBelow && !ui.pendingScrollBottom) ui.newRow = feed.children[prevDrawn];
+  if (prevDrawn && added && !ui.unreadBelow && !ui.pendingScrollBottom) ui.newID = ui.messages[prevDrawn].id;
   if (follow) {
     if (lane.hidden) {
       ui.pendingScrollBottom = true;
     } else if (added) {
-      scrollLaneTo(ui.newRow);
+      scrollLane(!typing);
     }
     ui.followBottom = true;
     ui.unreadBelow = false;
   } else if (markUnread && added) {
     ui.unreadBelow = true;
+    ui.followBottom = false; // typing in a card, the reader may still be at the feed's old end
   }
   updateScrollBottomBtn();
 }
@@ -2648,12 +2649,12 @@ function queueThumbnails(item, pos, preview) {
   const key = JSON.stringify([pos, preview, item?.images]);
   const kept = ui.queueThumbs.get(item?.id);
   if (kept?.key === key) return kept.node;
-  const node = renderQueueThumbnails(item?.images, pos, preview);
+  const node = renderQueueThumbnails(item?.images, pos, preview, () => ui.queueThumbs.delete(item?.id));
   ui.queueThumbs.set(item?.id, { key, node });
   return node;
 }
 
-function renderQueueThumbnails(rawImages, pos, previewText = '') {
+function renderQueueThumbnails(rawImages, pos, previewText, onExpired) {
   const valid = (Array.isArray(rawImages) ? rawImages : [])
     .map(im => String(im?.id || '').trim())
     .filter(validWebImageID);
@@ -2694,7 +2695,7 @@ function renderQueueThumbnails(rawImages, pos, previewText = '') {
         if (entry.expired) return;
         entry.expired = true;
         replaceNode(tBtn, makeExpiredQueuePill(entry.id));
-        ui.queueThumbs.clear(); // the next redraw asks again
+        onExpired(); // the next redraw asks again
       },
     });
     tBtn.append(imgEl);
