@@ -505,7 +505,7 @@ func TestLostBatchNotDue(t *testing.T) {
 	}
 }
 
-// The user's latest prompt is kept for an answer the manager relays; a batch or ResumePrompt dev sent isn't one.
+// The user's latest prompt is kept for an answer the manager relays; a prompt dev sent isn't one.
 func TestArrivedUserPrompt(t *testing.T) {
 	b := testBox(t)
 	if p, err := b.UserPrompt(); p != nil || err != nil {
@@ -513,7 +513,8 @@ func TestArrivedUserPrompt(t *testing.T) {
 	}
 	at := time.Unix(1700000000, 0)
 	for i, prompt := range []string{"merge 148", Header + " 1 worker update(s):\n- boss-a waits on you: #1 Merge?", ResumePrompt,
-		"Continue where you left off: your last turn stopped because the model could not be reached.", "  "} {
+		"Continue where you left off: your last turn stopped because the model could not be reached.", "[dev agent clear] Read /tmp/handoff.md.",
+		"Your planned wait until 16:30 is over: continue where you left off.", "  "} {
 		if err := b.Arrived(prompt, at.Add(time.Duration(i)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}

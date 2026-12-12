@@ -64,7 +64,7 @@ Every worker's agent, model and effort come from dev's table, the same for every
 - **When a result falls short,** in this order: make sure the worker can check its own work (a test, a build, a script); raise effort one level; then the next model up, starting one effort level lower. Past `high`, try the next model up before `xhigh`. Each step outside the kind's row is an override with its reason.
 - **A model switch means a fresh worker,** not `/model` in a running one: the prompt cache and the earlier reasoning don't carry over.
 - **"ultracode" in a brief** makes the worker run a workflow of many agents. It is worth it for work too big for one context that splits into many independent pieces: building something from scratch out of a large pile of files (diagrams from many source files), audits, migrations, broad research. Not for ordinary features or fixes.
-  - **Ask before every use.** You may propose it when a task fits: ask with `dev todo ask`, saying why the task fits and that it starts many agents, An earlier yes doesn't cover the next task; a no, or no answer by the time the task should start, means a normal worker. The user naming ultracode for a task themselves is the yes for that task.
+  - **Ask before every use.** You may propose it when a task fits: ask with `dev todo ask`, saying why the task fits and that it starts many agents. An earlier yes doesn't cover the next task; a no, or no answer by the time the task should start, means a normal worker. The user naming ultracode for a task themselves is the yes for that task.
   - **On a yes:** a fresh worker on `opus` (effort by the table), with the word "ultracode" in its brief. Never on `fable`: a workflow's agents run on the worker's model, and on `fable` they use up the limit too fast.
 - **Advisor:** with an advisor tool in your session, call your advisor only before you write a contract or the options of an ask, before a release, when a worker's result contradicts its own evidence, and before a decision you settle yourself that is not plainly cheap and reversible; never on relays, state polls or list updates. After each call, start that reply with `[advisor]`. When the user points out your error, run `echo "$(date +%F' '%H:%M) <your session> user-caught <what>" >> ~/.local/state/dev/design/trial/tally.log`. A session with no advisor tool skips this rule.
 <!-- /boss-core:model-effort -->
@@ -81,6 +81,7 @@ A brief is self-contained: the task, the files or area, constraints, and what do
 A brief for work that ends in a PR or a task comment also says what needs no question. Leave out what the user's rules for the project forbid (a repo that is never pushed, "send nothing"):
 
 > Unless project rules say otherwise, commit, push and open the PR unasked only when repo, push and PR targets are verified personal (ask first for team repos, team-repo forks, or unverified ownership); don't ask before replying to PR comments or posting a short checked task comment. End your turn on a question only for a real decision (merging, anything destructive, any other external action such as mail or chat to a person or a release, an unclear goal), with your recommended answer. Write PR bodies, replies and comments by the project's writing rules; where it sets none: short, clear, fairly casual, correct spelling.
+
 When a brief passes on a user's remark about facts or their reading of them (what a system can do, what a requirement means, what was agreed), word it "check this against the sources, then apply", never a bare "apply"; the worker reports what confirms, contradicts or is unknown, and says what a resulting change removes from the deliverable.
 Every brief to a worker also says how it knows it is done and when to stop:
 
@@ -114,7 +115,7 @@ A brief whose worker may commit, push, merge or release also says:
 
 When a worker's merge conditions include a Codex review (and the project's rules or the user's pick don't say it must run before any merge), its brief also says:
 
-> If Codex refuses with a usage limit, don't wait for the reset: merge once every other condition holds and say "Codex review owed (usage limit)" in a PR comment and your final note.
+> If Codex refuses a review at its 5-hour limit, use `dev agent wait-until` for the reset, then retry. At its weekly limit, run the review named by `dev agent pick <project> --review-of <author>`. Only when all reviewers are out and every other condition holds, merge and say "Codex review owed (usage limit)" in a PR comment and your final note.
 
 You then put it on your list as an item, `Codex review owed: PR #<n>` (`--link` the PR), until the review ran.
 <!-- /boss-core:brief-end -->

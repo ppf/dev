@@ -33,6 +33,8 @@ type Entry struct {
 	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a
 	// --from takeover's close, which don't check it; left out for a close by the sidebar, the board or the agent's exit
 	Delivered *bool `json:"delivered,omitempty"`
+	// Cost is a Claude close's estimated USD (control.Agent.CostUSD), of its last conversation; left out when unknown
+	Cost *float64 `json:"cost_usd,omitempty"`
 	// Lost is how many commits on no remote a --local --force close lost
 	Lost int `json:"lost,omitempty"`
 }

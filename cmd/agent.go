@@ -281,15 +281,15 @@ passes through dev's provenance gate: terminal typed/queued messages (including 
 newer ones only lack the words and take nothing back), authenticated /manager web page messages (paired device with manager scope,
 exact text, non-picture, non-uncertain, bound to one transcript UUID), or an accepted suggestion (suggestion_accepted) immediately
 following the manager's own text reply with nothing else in between. dev enforces provenance (rejecting peer, plugin, task-notification,
-hookText, dev-typed prompts, picks, pasted-only/image-only content, web pictures per #652, and non-Claude managers such as
+hookText, dev-typed prompts, picks, pasted-only/image-only content, web pictures, and non-Claude managers such as
 agy whose transcript provenance cannot be verified like Claude's yet), one-shot ClaimGo, and auto-fallback to
 mandatory cards after 3 false starts in the last 20 no-card handoffs or 2 consecutive false starts (or manual dev agent handoffs
 --require-cards); permission prompts and dialogs stay untouched. The manager judges semantic exclusions (cost, access/secrets, sending
-to people, hard-to-reverse steps, large/multi-message scope like #194, and non-orders like conditions/prohibitions/quotes/withdrawals)
+to people, hard-to-reverse steps, large/multi-message scope, and non-orders like conditions/prohibitions/quotes/withdrawals)
 and keeps those on hand-on cards. Every no-card handoff gets an ID (#H<n>) that the user can stop in one move with /stop, /stop <id>,
 dev agent stop [id], or the /manager UI "Zatrzymaj" button. Close an open card with dev todo done <n> --result 'handed on as #H<n>' only after
 the send reaches the boss. A refused send leaves it open.
-With --screenshot, dev uses the user's latest picture-only message once for a draft (refusing web pictures per #652 and accepted
+With --screenshot, dev uses the user's latest picture-only message once for a draft (refusing web pictures and accepted
 suggestions), writing the order and saving the pictures
 to files the boss can open; the text (arguments or stdin, may be empty) is the manager's context. dev appends the boss's list state (open asks, in progress)
 to a work send and prints it once the brief is in its pane; a target with no readable list is refused. The manager's prompt prints
@@ -1129,7 +1129,7 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 		return p.Dir()
 	})
 	if err == nil || errors.Is(err, control.ErrKilled) {
-		logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(false)})
+		logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(false), Cost: a.CostUSD})
 	}
 	stderr := cmd.ErrOrStderr()
 	branch := "detached HEAD"
@@ -1403,7 +1403,7 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			}
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {
-				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Lost: done.Unpushed})
+				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed})
 			}
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {
