@@ -99,9 +99,13 @@ func (c *Client) SignedIn(dir string) error {
 	}
 }
 
-// lockFile waits for the lock at path and returns what frees it.
-func lockFile(path string) (unlock func(), err error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+// lockFile waits for the lock called name in stateDir and returns what frees it.
+func lockFile(name string) (unlock func(), err error) {
+	dir, err := stateDir()
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +129,7 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 		return Service{}, err
 	}
 	// One start at a time: servers migrating the one database at once fail, all but the first
-	unlock, err := lockFile(filepath.Join(dir, "start.lock"))
+	unlock, err := lockFile("start.lock")
 	if err != nil {
 		return Service{}, err
 	}
@@ -244,7 +248,7 @@ func (s Service) Save(id string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(filepath.Join(filepath.Dir(path), recordLock))
+	unlock, err := lockFile(recordLock)
 	if err != nil {
 		return err
 	}
@@ -262,7 +266,7 @@ func (s Service) Forget(id string) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(filepath.Join(filepath.Dir(path), recordLock))
+	unlock, err := lockFile(recordLock)
 	if err != nil {
 		return err
 	}
