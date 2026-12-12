@@ -2,6 +2,7 @@
 package closelist
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -48,7 +49,7 @@ type observation struct {
 	silent    bool
 	forgotten bool
 
-	managerClosed bool
+	inbox string // the running recipient's, "" when it is closed
 }
 
 type session struct {
@@ -106,11 +107,13 @@ func inspect(c *tmux.Client, now time.Time, previous history) ([]observation, er
 	rows := make([]observation, 0, len(sessions))
 	for _, v := range sessions {
 		r := observation{Result: Result{Session: v.Name}, Identity: v.Socket + "/" + v.ID + "/" + v.Created, socket: v.Socket}
-		_, manager := s.agents[sidebar.Manager]
-		r.managerClosed = !manager
 		last := previous.Sessions[v.Name]
 		r.Linked = last.Identity == r.Identity && last.Linked
 		r.Verdict, r.Reason = s.verdict(v, &r)
+		r.recipient = cmp.Or(r.recipient, sidebar.Manager)
+		if to := s.byName[r.recipient]; s.agents[r.recipient].Boss && to.Off != "off" {
+			r.inbox = to.ID + "-" + to.Created
+		}
 		rows = append(rows, r)
 	}
 	return rows, nil

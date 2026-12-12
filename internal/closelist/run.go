@@ -15,7 +15,6 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
-	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -191,14 +190,20 @@ func (r observation) notice(now time.Time) string {
 }
 
 func (r observation) notify(now time.Time, text string) error {
-	recipient := r.recipient
-	if recipient == "" {
-		recipient = sidebar.Manager
-	}
 	key := fmt.Sprintf("close-list/%s/%d/%s", r.Identity, r.IdleSince.Unix(), r.Reason)
-	return inbox.AddPendingNote(r.socket, recipient, inbox.Note{
+	note := inbox.Note{
 		Worker: r.Session, Kind: inbox.IdleRefusal, Text: text, Key: key, DeliveryID: key, At: now.Unix(),
-		// No reason to start a closed manager
-		Quiet: recipient == sidebar.Manager && r.managerClosed,
-	})
+	}
+	if r.inbox == "" {
+		// For its next start: no reason to start a closed manager
+		note.Quiet = true
+		return inbox.AddPendingNote(r.socket, r.recipient, note)
+	}
+	// A pending note would reach a resting boss only with its next turn
+	b, err := inbox.Open(r.socket, r.inbox)
+	if err != nil {
+		return err
+	}
+	_, err = b.Add(note, now)
+	return err
 }

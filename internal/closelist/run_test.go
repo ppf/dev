@@ -69,7 +69,7 @@ func TestTwoServersOneObservationAndNoClose(t *testing.T) {
 }
 
 func TestRefusalNotes(t *testing.T) {
-	isolate(t)
+	dir := isolate(t)
 	m, b := sessionFields("manager", "1", ""), sessionFields("boss-test", "2", "manager")
 	m["@dev_herd"], b["@dev_herd"], b["@agent_background"] = "1", "1", "1"
 	c := server(t, m, b)
@@ -88,16 +88,17 @@ func TestRefusalNotes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	path, err := inbox.PendingPath(socket, "manager")
+	// In the running manager's own inbox, where its watch delivers it while it rests
+	box, err := inbox.Open(socket, "$1-1799980000")
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(dir, "inbox", box.Base()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var notes []inbox.Note
-	if err := json.Unmarshal(data, &notes); err != nil || len(notes) != 2 || notes[0].Quiet || !strings.Contains(notes[0].Text, "background") || !strings.Contains(notes[1].Text, "typed") {
+	var got struct{ Notes []inbox.Note }
+	if err := json.Unmarshal(data, &got); err != nil || len(got.Notes) != 2 || got.Notes[0].Quiet || !strings.Contains(got.Notes[0].Text, "background") || !strings.Contains(got.Notes[1].Text, "typed") {
 		t.Fatalf("want one per reason, got %s, %v", data, err)
 	}
 }
