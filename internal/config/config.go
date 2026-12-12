@@ -242,6 +242,9 @@ type file struct {
 // DefaultManagerAutoStartAgents is the default preference order when auto-starting the manager.
 var DefaultManagerAutoStartAgents = []string{agent.Claude, agent.Agy}
 
+// ManagerRunsOn reports whether the manager can run on agent kind.
+func ManagerRunsOn(kind string) bool { return kind == agent.Claude || kind == agent.Agy }
+
 // ManagerAutoStartConfig holds top-level manager auto-start settings from projects.toml.
 type ManagerAutoStartConfig struct {
 	Enabled bool
@@ -292,6 +295,9 @@ func ManagerAutoStart(path string) (ManagerAutoStartConfig, error) {
 			if !slices.Contains(out, a) {
 				out = append(out, a)
 			}
+		}
+		if !slices.ContainsFunc(out, ManagerRunsOn) {
+			return ManagerAutoStartConfig{}, fmt.Errorf("config: %s: manager_auto_start_agents names no agent the manager runs on: add claude or agy", path)
 		}
 		cfg.Agents = out
 	}

@@ -928,7 +928,10 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 	}
 	// One per wait: a dialog read or not, its Notification and PermissionRequest are one question
 	n.Of, n.Key = b.Name, Decision+"\x00"+w.Since
-	if _, err := m.Box.Add(n, clk.Now()); err != nil {
+	if gone, err := m.admit(c, func() error {
+		_, err := m.Box.Add(n, clk.Now())
+		return err
+	}); gone || err != nil {
 		return false, err
 	}
 	return true, errors.Join(b.Box.update(func(s *state) error {
@@ -1014,7 +1017,14 @@ func deliverNote(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note
 		// Record already moved @agent_since into this wait: two dialogs alike in one turn are two notes
 		n.Key += "\x00" + w.Since
 	}
-	added, err := b.Box.Add(n, clk.Now())
+	var added bool
+	gone, err := b.admit(c, func() (aerr error) {
+		added, aerr = b.Box.Add(n, clk.Now())
+		return aerr
+	})
+	if gone && err == nil {
+		return AddPendingNote(b.socket, Manager, n)
+	}
 	if !added || err != nil {
 		return err
 	}
@@ -1058,7 +1068,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 		if todo.BotOn(w.Session, socket) {
 			return false, nil, nil
 		}
-		now, gist := clk.Now(), todo.Gist(text, options)
+		now, gist, raw := clk.Now(), todo.Gist(text, options), text
 		state, noState := itemState(c, pane, id, text, now)
 		askText := text + askOptions + strings.Join(options, " / ") + ")"
 		if state != "" {
@@ -1079,6 +1089,9 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 			Item:       itemAsk,
 			DeliveryID: deliveryID,
 		}
+		if noState == nil {
+			n.AskText = raw
+		}
 		f, _, derr := DeliverOnce(socket, Manager, "", deliveryID, func() (Fate, error) {
 			aerr := AddPendingNote(socket, Manager, n)
 			return Fate{Queued: aerr == nil}, aerr
@@ -1088,7 +1101,7 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	if b.Name == Manager && len(options) > 0 && todo.BotOn(w.Session, b.Box.socket) {
 		return false, nil, nil
 	}
-	now, gist := clk.Now(), todo.Gist(text, options)
+	now, gist, raw := clk.Now(), todo.Gist(text, options), text
 	// Still sent without its state: the item is on the list
 	state, noState := itemState(c, pane, id, text, now)
 	item := itemWork
@@ -1103,7 +1116,19 @@ func WaitsOn(c *tmux.Client, clk control.Clock, pane string, id int, text string
 	text = fmt.Sprintf("#%d %s", id, state) + clean(text)
 	// Each its own: an item given back with the same text is news again
 	key := WaitsOnYou + "\x00" + strconv.FormatInt(now.UnixNano(), 10)
-	repeat, err := b.Box.Tell(Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != "", Item: item}, id, gist, news, now)
+	n := Note{Worker: w.Session, Kind: WaitsOnYou, Text: text, Key: key, Outside: w.Outside != "", Item: item}
+	if item == itemAsk && noState == nil {
+		n.AskText = raw
+	}
+	var repeat bool
+	gone, err := b.admit(c, func() (aerr error) {
+		repeat, aerr = b.Box.Tell(n, id, gist, news, now)
+		return aerr
+	})
+	if gone && err == nil {
+		err = AddPendingNote(b.socket, Manager, n)
+		return err == nil, noState, err
+	}
 	if repeat || err != nil {
 		return false, nil, err
 	}

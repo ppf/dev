@@ -446,3 +446,47 @@ func buildGoStub(srcDir, outBin string) ([]byte, error) {
 	cmd := exec.Command("go", "build", "-o", outBin, filepath.Join(srcDir, "main.go"))
 	return cmd.CombinedOutput()
 }
+
+// TestClosedManagerGetsOpenAsksOnly: each next session of a closed manager gets the asks open by then: not a question
+// replaced since, one told before again once it is changed back, and none the user answered, also on a closed boss's list.
+func TestClosedManagerGetsOpenAsksOnly(t *testing.T) {
+	r := newCardRig(t, "set -g @dev_notify off\n")
+	ask := func(args ...string) {
+		t.Helper()
+		r.must("boss-dev", append(append([]string{"todo", "ask"}, args...), "--option", "Yes (Recommended)", "--option", "No", "--details", "x")...)
+	}
+	closeManager := func() { r.s.T("kill-session", "-t", "=manager:") }
+	// start opens the manager and is all it is given until that has want
+	start := func(want string) string {
+		t.Helper()
+		log := filepath.Join(r.tmp, "manager.log")
+		writeFile(t, log, "")
+		r.boss("manager", "")
+		var given, pasted string
+		waitFor(t, "the manager gets: "+want, func() bool {
+			for _, h := range [][2]string{{stopped, "idle"}, {promptSubmit, "working"}} {
+				out, _, _ := r.dev("manager", h[0], "state", h[1])
+				given += out
+			}
+			data, _ := os.ReadFile(log)
+			pasted = string(data)
+			return strings.Contains(given+pasted, want)
+		})
+		return given + pasted
+	}
+	closeManager()
+	ask("Ship it?")
+	ask("Hold it?", "--replaces", "1")
+	if got := start("Hold it?"); strings.Contains(got, "Ship it?") {
+		t.Errorf("❌ the manager got a replaced question:\n%s", got)
+	}
+	closeManager()
+	ask("Ship it?", "--replaces", "1")
+	ask("Hold it?", "--replaces", "1")
+	ask("Merge it?")
+	r.s.T("kill-session", "-t", "=boss-dev:")
+	r.must("", "todo", "answer", "boss-dev", "2", "Yes", "--question", "Merge it?")
+	if got := start("Hold it?"); strings.Contains(got, "Merge it?") {
+		t.Errorf("❌ the manager got an answered question:\n%s", got)
+	}
+}

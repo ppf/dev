@@ -124,6 +124,8 @@ type Note struct {
 	Quiet bool `json:"quiet,omitempty"`
 	// Item is what a WaitsOnYou note is of: itemAsk or itemWork; "" in one an older dev queued.
 	Item string `json:"item,omitempty"`
+	// AskText is the question an itemAsk note asks, as its list holds it; "" from an older dev, or when the list didn't say.
+	AskText string `json:"ask_text,omitempty"`
 	// Box is the inbox file a pending note went to (Boss.keep); in the pending file only.
 	Box string `json:"box,omitempty"`
 	// Socket and Boss record the exact tmux server and boss owning a pending note; in the pending file only.

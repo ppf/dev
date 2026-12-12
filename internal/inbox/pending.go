@@ -230,6 +230,7 @@ func otherLegacySplits(myBossKey, myServerKey string) []legacySplit {
 type todoSnapshot struct {
 	hasStore   bool
 	unreadable bool
+	moved      bool // taken over by another boss: its open items are on that one's list
 	list       []todo.Item
 	done       []todo.Item
 }
@@ -245,12 +246,13 @@ func readTodoSnapshot(stateDir, serverKey, bossKey string) todoSnapshot {
 	if data, err := os.ReadFile(listPath); err == nil {
 		snap.hasStore = true
 		var f struct {
-			Items []todo.Item `json:"items"`
+			Items   []todo.Item `json:"items"`
+			MovedTo string      `json:"moved_to"`
 		}
 		if json.Unmarshal(data, &f) != nil {
 			snap.unreadable = true
 		} else {
-			snap.list = f.Items
+			snap.list, snap.moved = f.Items, f.MovedTo != ""
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		snap.hasStore = true
@@ -303,6 +305,31 @@ func (snap todoSnapshot) matchesAnswerNote(n Note) bool {
 		}
 	}
 	return false
+}
+
+// pendingObsolete reports a note pending for boss that no longer holds: an answer taken back (pendingAnswerWithdrawn)
+// or an ask no longer open (pendingAskGone).
+func pendingObsolete(stateDir, socket, boss string, n Note, now time.Time) bool {
+	return pendingAnswerWithdrawn(stateDir, socket, boss, n, now) || pendingAskGone(stateDir, socket, n)
+}
+
+// pendingAskGone reports an ask whose worker's list no longer has it open, or has another question under its number.
+// A list that is missing, unreadable or moved says nothing: the ask stays.
+func pendingAskGone(stateDir, socket string, n Note) bool {
+	var id int
+	if socket == "" || n.Worker == "" || !n.ofAsk() {
+		return false
+	}
+	if _, err := fmt.Sscanf(n.Text, "#%d ", &id); err != nil {
+		return false
+	}
+	snap := readTodoSnapshot(stateDir, config.ServerKey(socket), todo.SessionKey(n.Worker))
+	if !snap.hasStore || snap.unreadable || snap.moved {
+		return false
+	}
+	return !slices.ContainsFunc(snap.list, func(it todo.Item) bool {
+		return it.ID == id && it.Done == 0 && len(it.Options) > 0 && (n.AskText == "" || todo.SameAsk(n.AskText, it.Text))
+	})
 }
 
 // pendingAnswerWithdrawn reports whether a pending Answered note n is obsolete according to (socket, boss)'s
@@ -655,7 +682,7 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 	}
 	var sum ManagerPendingSummary
 	for _, n := range notes {
-		if n.quiet() || pendingAnswerWithdrawn(stateDir, socket, Manager, n, now) {
+		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, now) {
 			continue
 		}
 		sum.Total++
@@ -985,7 +1012,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			if n.SkipSession != "" && b.Box.session != "" && n.SkipSession == b.Box.session {
 				continue
 			}
-			if pendingAnswerWithdrawn(stateDir, b.socket, b.Name, n, now) {
+			if pendingObsolete(stateDir, b.socket, b.Name, n, now) {
 				withdrawnIdx[i] = true
 			}
 		}

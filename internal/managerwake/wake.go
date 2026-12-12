@@ -130,10 +130,10 @@ func (w *Waker) stateName() string { return "wake-state-" + w.serverKey() + ".js
 
 // DefaultCanStartAgent reports whether the manager currently supports running on agentKind.
 func DefaultCanStartAgent(agentKind string) error {
-	switch agentKind {
-	case agent.Claude, agent.Agy:
+	switch {
+	case config.ManagerRunsOn(agentKind):
 		return nil
-	case agent.Codex:
+	case agentKind == agent.Codex:
 		return errors.New("manager does not support codex yet")
 	default:
 		return fmt.Errorf("unknown agent %q", agentKind)

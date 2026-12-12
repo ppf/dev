@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -195,6 +196,22 @@ func sameSession(c *tmux.Client, pane string, b Boss) (bool, error) {
 		return false, nil
 	}
 	return true, nil
+}
+
+// admit runs add, which writes to b's inbox. The manager's goes under the activity lock, so its auto-close sees what add
+// wrote or has ended it before: gone reports that, add not run, and the note is for its pending queue.
+func (b Boss) admit(c *tmux.Client, add func() error) (gone bool, err error) {
+	if b.Name != Manager {
+		return false, add()
+	}
+	err = managerwake.WithActivityLock(b.socket, func() error {
+		if same, serr := sameSession(c, tmux.SessionTarget(Manager), b); serr == nil && !same {
+			gone = true
+			return nil
+		}
+		return add()
+	})
+	return gone, err
 }
 
 // deliver is Deliver without withdrawStale; collecting reports a resting coordinator whose notes wait for more
