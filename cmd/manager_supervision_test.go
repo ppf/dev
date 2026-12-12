@@ -3,11 +3,14 @@ package cmd
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -68,7 +71,9 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
 	sock := "/tmp/tmux-test/workdone-scope"
 
-	runCase := func(startedBy, inboxOff string) bool {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	at := time.Unix(10_000, 0)
+	runCase := func(startedBy, inboxOff string, options ...string) bool {
 		c := tmux.NewFake(func(args []string) (string, error) {
 			joined := strings.Join(args, " ")
 			switch {
@@ -83,7 +88,8 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 			return "", nil
 		})
 		var warn bytes.Buffer
-		tellWorkDone(c, "boss-app", []todo.Shown{{ID: 1, Text: "Ship it"}}, "done", time.Unix(10_000, 0), &warn)
+		at = at.Add(time.Second)
+		tellWorkDone(c, "boss-app", []todo.Shown{{ID: 1, Text: "Ship it", Options: options}}, "done", at, &warn)
 		if warn.Len() > 0 {
 			t.Fatalf("unexpected warn: %s", warn.String())
 		}
@@ -102,5 +108,22 @@ func TestTellWorkDoneInboxOffScope(t *testing.T) {
 	}
 	if !runCase("manager", "off") {
 		t.Error("manager-started boss with inbox=off SHOULD still send WorkDone")
+	}
+	// An ask that goes to OpenBot is kept from the manager, its answer too
+	for _, bot := range []bool{false, true} {
+		path, err := config.DefaultPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755),
+			os.WriteFile(path, fmt.Appendf(nil, "[[project]]\nname = \"app\"\npath = %q\nbot = %t\n", t.TempDir(), bot), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		if got := runCase("manager", "", "Yes", "No"); got == bot {
+			t.Errorf("bot = %t: an ask's tick told the manager: %t", bot, got)
+		}
+		if !runCase("manager", "") {
+			t.Errorf("bot = %t: a plain item's tick SHOULD tell the manager", bot)
+		}
 	}
 }

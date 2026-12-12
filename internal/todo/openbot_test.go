@@ -458,10 +458,10 @@ func TestOpenBotAutomaticAndRepeatedTicks(t *testing.T) {
 	if err := boss.Trial().Done([]int{work}, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := boss.NeedAskResult().Done([]int{ask}, now); !errors.As(err, new(Refused)) {
+	if err := boss.NeedAskResult("").Done([]int{ask}, now); !errors.As(err, new(Refused)) {
 		t.Fatalf("a bare tick of an ask: %v, want it refused", err)
 	}
-	if err := boss.NeedAskResult().WithResult("Moot: merged").Done([]int{ask}, now); err != nil {
+	if err := boss.NeedAskResult("").WithResult("Moot: merged").Done([]int{ask}, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := boss.WithResult("First tick").Done([]int{work}, now); err != nil {

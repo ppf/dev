@@ -1149,7 +1149,7 @@ boss is told. --text, the user's tick from a board, is refused in an agent's ses
 				s = s.ByUser().WithJournalActor("user", "cli")
 			} else {
 				target := s.Boss()
-				s = s.NeedAskResult().WithBossTick(func() (bool, error) {
+				s = s.NeedAskResult(*boss).WithBossTick(func() (bool, error) {
 					pane := os.Getenv("TMUX_PANE")
 					if pane == "" {
 						return false, nil

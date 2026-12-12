@@ -443,6 +443,7 @@ type Store struct {
 	path, boss, socket                     string
 	trial                                  bool
 	details, askResult                     bool
+	listFlag                               string
 	result, by, reason                     string
 	name                                   string
 	created                                int64
@@ -486,9 +487,9 @@ func (s Store) NeedDetails() Store {
 }
 
 // NeedAskResult is s refusing, on Done, an open ask ticked without a result (WithResult): an agent's tick must say the
-// user's answer or why the ask is moot.
-func (s Store) NeedAskResult() Store {
-	s.askResult = true
+// user's answer or why the ask is moot. list is the --boss it was run with, "" for none, for the command the refusal names.
+func (s Store) NeedAskResult(list string) Store {
+	s.askResult, s.listFlag = true, list
 	return s
 }
 
@@ -1432,12 +1433,19 @@ func (s Store) refuseBareAsks(f *file, asks []Item) error {
 	if len(asks) > 1 {
 		n, are, each = "<n>", "are open questions", " each on its own"
 	}
-	answer := ""
+	done, result, answer := "dev todo done", "<answer or why>", ""
+	if s.listFlag != "" {
+		done = "dev todo --boss " + s.listFlag + " done"
+	}
 	if s.boss != "" {
+		if s.listFlag != "" {
+			// A result there reaches no boss: the answer goes by the relay
+			result = "<why it is moot>"
+		}
 		answer = fmt.Sprintf("; the manager records the user's answer with dev todo answer %s %s '<option|text>' --via manager --question '<its text>' --chat '<their words>'", s.boss, n)
 	}
-	return Refused{fmt.Errorf("nothing ticked: %s %s, close it%s with the user's answer or why it is moot: dev todo done %s --result '<answer or why>'%s",
-		strings.Join(names, ", "), are, each, n, answer)}
+	return Refused{fmt.Errorf("nothing ticked: %s %s, close it%s with the user's answer or why it is moot: %s %s --result '%s'%s",
+		strings.Join(names, ", "), are, each, done, n, result, answer)}
 }
 
 // DoneText ticks the user's own open item id, by the user, with s's result (WithResult), only while it still reads

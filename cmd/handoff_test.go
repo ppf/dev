@@ -22,7 +22,7 @@ import (
 func TestAgentPromptHandOnHelp(t *testing.T) {
 	help := newAgentPromptCmd().Long
 	for _, want := range []string{
-		"Close an open card with dev todo done <n> --result only after\nthe send reaches the boss. A refused send leaves it open.",
+		"Close an open card with dev todo done <n> --result 'handed on as #H<n>' only after\nthe send reaches the boss. A refused send leaves it open.",
 		"authenticated /manager web page messages",
 		"accepted suggestion (suggestion_accepted)",
 		"auto-fallback to\nmandatory cards after 3 false starts in the last 20 no-card handoffs or 2 consecutive false starts",
