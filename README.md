@@ -496,7 +496,23 @@ dev serve pair --scope all
 ### Running bosses & readable permission prompts on `/manager`
 
 - **Running bosses side menu (`#657`):** `/v1/manager/state` includes a read-only `bosses` array (sorted alphabetically by name, states derived from `dev agent list` / `sidebar.WorkingLabel` so a resting boss with working workers shows `working · N workers`, never `idle`). Boss state changes invalidate `stream_version` and redraw only the sidebar list without reloading the chat.
-- **Full permission prompts (`#656` step 2a):** while tmux's `@agent_question` keeps its compact 300-character preview, `dev question` writes the full untruncated command (preserving spaces, quotes, and newlines) plus `command_sha256` and Claude auto-mode 2-minute countdown timestamps (`opened_at`/`expires_at`) to a `0600` file under `$XDG_STATE_HOME/dev/question-details/` that is deleted as soon as the dialog closes. `/manager` renders the full home-scrubbed command with wrap/expand/copy controls and a live remaining-time badge.
+- **Full permission prompts (`#656` step 2a):** while tmux's `@agent_question` keeps its compact 300-character preview, `dev question` writes the full untruncated command (preserving spaces, quotes, and newlines), its `command_sha256` and what the prompt's lasting option would store to a `0600` file under `$XDG_STATE_HOME/dev/question-details/` that is deleted as soon as the dialog closes. `/manager` renders the full home-scrubbed command with wrap/expand/copy controls. It shows no countdown: Claude Code has none for most prompts.
+
+### Answer permission prompts from the phone
+
+A paired device you gave the right to answers Claude's permission prompts on `/manager` with any option they show, "don't ask again" too:
+
+```bash
+dev serve answers                                  # the paired devices, and which of them may
+dev serve answers on "iPhone (mac.example.ts.net)" # at once, without pairing again
+dev serve answers off "iPhone (mac.example.ts.net)"
+```
+
+- **The right** is one device's: no pairing gives it, `--scope all` neither, and pairing again (under the same name too) starts without it. `on` and `off` are refused in an agent's session and outside a terminal; `on` also for a browser named "… on Mac" (agents drive that one) and for a device that doesn't see prompts (pair it with `--scope all` first). It works through the browser's cookie only, never over a plain LAN address.
+- **What is sent:** `POST /v1/manager/dialogs/reply` reads the prompt on screen again and presses the option's number only when its ID, text and command hash are those the page showed; otherwise it sends nothing and says so. One prompt gets one key. A moment stays between that check and the key: a prompt closed in the terminal right then leaves the digit in the input box.
+- **An option that allows more than the one call** (anything but a plain Yes or No) asks once more, and the server refuses it without that. The question says what Claude Code would store: "don't ask again for …" is a rule for good in the project's `.claude/settings.local.json`, for a worktree in its main checkout's, so for every worktree; "allow reading from … from this project" and the mode switches hold for that session only, whatever the option says.
+- **In the terminal only:** a prompt not wholly on the worker's screen (a long command or file), one with invisible characters, Claude's own questions, and Antigravity's and Codex's prompts.
+- **The log:** every answer, a refused one too, is a line in `~/.local/state/dev/serve/answers.log`: the device, session, option and result, the command as a hash only.
 
 ### Test mode (web checks without pairing)
 
@@ -520,7 +536,8 @@ No ready command or flag of dev answers, starts, reopens, overrules or ticks as 
 - empty the mark that tells dev it runs in an agent's session (the sidebar and the desktop board do so for your own keys and clicks), or pose as the manager;
 - write dev's files itself: the paired devices, the lists, the recorded picks and approvals;
 - type into another agent's session, or into the manager's with tmux;
-- click in your browser where it is paired.
+- click in your browser where it is paired;
+- give a device the right to answer permission prompts in dev's files, or use a phone that has it through iPhone Mirroring on this Mac.
 
 ## Reload on a new release
 
