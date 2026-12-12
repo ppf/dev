@@ -508,7 +508,7 @@ func clipReason(s string) string {
 }
 
 // WithActivityLock serializes auto-close's final check + kill against admission of new manager
-// activity (web sends, manager asks, and closed-manager pending notes) on socket.
+// activity (web sends, manager asks, notes to its inbox, and closed-manager pending notes) on socket.
 // Lock ordering: WithActivityLock is always acquired outside todo, pending, queue and user-sends locks, and inside
 // DeliverOnce's deliveries lock; never take the deliveries lock while holding it.
 func WithActivityLock(socket string, fn func() error) error {

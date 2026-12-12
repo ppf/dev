@@ -280,7 +280,7 @@ func triggerManagerWake(c *tmux.Client, socket string, force bool, reason string
 		return
 	}
 	if err := spawnManagerWake(c, socket, force); err != nil {
-		fmt.Fprintf(os.Stderr, "⚠ dev: manager wake (%s) not started: %v\n", reason, err)
+		managerWarner(os.Stderr)(fmt.Sprintf("wake (%s) not started: %v", reason, err))
 	}
 }
 

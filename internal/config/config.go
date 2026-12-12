@@ -296,7 +296,7 @@ func ManagerAutoStart(path string) (ManagerAutoStartConfig, error) {
 				out = append(out, a)
 			}
 		}
-		if !slices.ContainsFunc(out, ManagerRunsOn) {
+		if cfg.Enabled && !slices.ContainsFunc(out, ManagerRunsOn) {
 			return ManagerAutoStartConfig{}, fmt.Errorf("config: %s: manager_auto_start_agents names no agent the manager runs on: add claude or agy", path)
 		}
 		cfg.Agents = out

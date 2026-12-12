@@ -585,21 +585,28 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			// isn't kept when the inbox can't be read: its sender tries again
 			return Fate{Queued: kept && n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel), Waits: keptForNext}, errors.Join(unread, err)
 		}
-	} else if err := b.Box.update(func(s *state) error {
-		if check != nil {
-			ok, cerr := check()
-			if cerr != nil {
-				return cerr
+	} else if gone, err := b.admit(c, func() error {
+		return b.Box.update(func(s *state) error {
+			if check != nil {
+				ok, cerr := check()
+				if cerr != nil {
+					return cerr
+				}
+				if !ok {
+					return ErrSuperseded
+				}
 			}
-			if !ok {
-				return ErrSuperseded
-			}
-		}
-		s.add(n, now)
-		after(s)
-		return nil
+			s.add(n, now)
+			after(s)
+			return nil
+		})
 	}); err != nil {
 		return Fate{}, err
+	} else if gone {
+		if err := AddPendingNoteIf(b.socket, Manager, n, check); err != nil {
+			return Fate{}, err
+		}
+		return Fate{Queued: true, Waits: keptForNext}, nil
 	}
 	collecting, err := b.flush(c, clk)
 	s, rerr := b.Box.locked()
@@ -903,17 +910,22 @@ func ofClosed(boss string, closed bool) string {
 // SendReopened is Send of UserReopened's note for item id, text, reopened as item newID, queued in the same write that
 // drops the user's tick note of it still queued.
 func (b Boss) SendReopened(c *tmux.Client, clk control.Clock, boss string, id int, text string, newID int, closed bool) (queued bool, err error) {
-	if err := b.Box.update(func(s *state) error {
-		key := tickedKey(boss, text)
-		i := slices.IndexFunc(s.Notes, func(n Note) bool { return n.Kind == User && n.Key == key })
-		dropped := i >= 0
-		if dropped {
-			s.Notes = slices.Delete(s.Notes, i, i+1)
-		}
-		s.add(UserReopened(boss, id, text, newID, closed, dropped), clk.Now())
-		return nil
+	if gone, err := b.admit(c, func() error {
+		return b.Box.update(func(s *state) error {
+			key := tickedKey(boss, text)
+			i := slices.IndexFunc(s.Notes, func(n Note) bool { return n.Kind == User && n.Key == key })
+			dropped := i >= 0
+			if dropped {
+				s.Notes = slices.Delete(s.Notes, i, i+1)
+			}
+			s.add(UserReopened(boss, id, text, newID, closed, dropped), clk.Now())
+			return nil
+		})
 	}); err != nil {
 		return false, err
+	} else if gone {
+		err := AddPendingNote(b.socket, Manager, UserReopened(boss, id, text, newID, closed, false))
+		return err == nil, err
 	}
 	_, _, err = deliver(c, clk, b)
 	return true, err

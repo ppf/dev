@@ -4,11 +4,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -17,7 +20,7 @@ import (
 // closed is called then, as its auto-close ends it between a sender's lookup and its write.
 type closingManager struct {
 	sock   string
-	gone   bool
+	gone   atomic.Bool
 	onView func()
 }
 
@@ -30,7 +33,7 @@ func (m *closingManager) client() *tmux.Client {
 			}
 		}
 		manager := strings.Contains(target, Manager)
-		if manager && m.gone {
+		if manager && m.gone.Load() {
 			return "", errors.New("can't find session: manager")
 		}
 		if args[0] != "display-message" {
@@ -118,10 +121,32 @@ func TestNoteRacingManagerCloseWakes(t *testing.T) {
 			}
 			return deliverNote(c, control.RealClock, b, w, Note{Worker: w.Session, Kind: Asks, Text: "Ship?", Key: "k"}, "Stop")
 		},
+		"reopen": func(c *tmux.Client) error {
+			b, _, _, err := BossOf(c, "%5")
+			if err != nil {
+				return err
+			}
+			queued, err := b.SendReopened(c, control.RealClock, "boss-old", 1, "Ship?", 2, true)
+			if err == nil && !queued {
+				err = errors.New("not queued")
+			}
+			return err
+		},
+		"user's doing": func(c *tmux.Client) error {
+			b, _, _, err := BossOf(c, "%5")
+			if err != nil {
+				return err
+			}
+			queued, err := b.Send(c, control.RealClock, UserDoing("boss-old", 1, "Ship?", "", false, true))
+			if err == nil && !queued {
+				err = errors.New("not queued")
+			}
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m, woken := managerRaceFixture(t)
-			m.onView = func() { m.gone = true }
+			m.onView = func() { m.gone.Store(true) }
 			if err := send(m.client()); err != nil {
 				t.Errorf("send: %v", err)
 			}
@@ -133,6 +158,89 @@ func TestNoteRacingManagerCloseWakes(t *testing.T) {
 				t.Errorf("the next manager gets %q", got)
 			}
 		})
+	}
+}
+
+// A sender that found the manager while its auto-close holds the activity lock writes nothing to the inbox it ends.
+func TestAskWaitsForManagerClose(t *testing.T) {
+	m, woken := managerRaceFixture(t)
+	now := time.Now()
+	c := m.client()
+	s, err := todo.ForPane(c, "%5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "Ship?", Options: []string{"Yes", "No"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	found := make(chan struct{}, 1)
+	m.onView = func() {
+		select {
+		case found <- struct{}{}:
+		default:
+		}
+	}
+	sent := make(chan error, 1)
+	if err := managerwake.WithActivityLock(m.sock, func() error {
+		go func() {
+			_, _, err := WaitsOn(c, control.RealClock, "%5", 1, "Ship?", []string{"Yes", "No"}, true)
+			sent <- err
+		}()
+		<-found
+		select {
+		case err := <-sent:
+			t.Errorf("sent while the close held the lock: %v", err)
+		case <-time.After(300 * time.Millisecond):
+		}
+		m.gone.Store(true)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if t.Failed() {
+		return
+	}
+	if err := <-sent; err != nil {
+		t.Fatal(err)
+	}
+	urgent := func(want int) {
+		t.Helper()
+		if sum, err := ManagerPending(m.sock, now); err != nil || sum.Urgent != want {
+			t.Errorf("ManagerPending = (%+v, %v), want %d urgent", sum, err, want)
+		}
+	}
+	urgent(1)
+	if *woken != 1 {
+		t.Errorf("woken %d times, want 1", *woken)
+	}
+	// It knows its question: a new one queued for the closed manager takes its place
+	replaceAsk(t, s, "Hold?", now)
+	if queued, _, err := WaitsOn(c, control.RealClock, "%5", 1, "Hold?", []string{"Yes", "No"}, true); err != nil || !queued {
+		t.Fatalf("WaitsOn = (%v, %v)", queued, err)
+	}
+	urgent(1)
+}
+
+// Only asks go by their item: other notes naming a number stay, whatever the list says of it.
+func TestPendingNotesOfNoAskStay(t *testing.T) {
+	m, _ := managerRaceFixture(t)
+	s, err := todo.ForPane(m.client(), "%5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "Pay"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []Note{
+		{Worker: "boss-app", Kind: WaitsOnYou, Item: itemWork, Text: "#1 ☐ on you: Pay", Key: "a"},
+		{Worker: "boss-app", Kind: Message, Text: "#7 is merged", Key: "b"},
+	} {
+		if err := AddPendingNote(m.sock, Manager, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := pendingTexts(t, m.sock); len(got) != 2 {
+		t.Errorf("the next manager gets %q, want both", got)
 	}
 }
 
@@ -150,7 +258,7 @@ func TestPendingAskFollowsItsList(t *testing.T) {
 			replaceAsk(t, s, "Hold?", now)
 			ask("Hold?", true)
 		}, []string{"Hold?"}},
-		{"replaced and back", func(t *testing.T, s todo.Store, ask func(string, bool)) {
+		{"replaced and back, told twice rather than never", func(t *testing.T, s todo.Store, ask func(string, bool)) {
 			replaceAsk(t, s, "Hold?", now)
 			ask("Hold?", true)
 			replaceAsk(t, s, "Ship (3 mails)?", now)
@@ -164,11 +272,29 @@ func TestPendingAskFollowsItsList(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, nil},
+		{"no ask any more", func(t *testing.T, s todo.Store, _ func(string, bool)) {
+			writeLists(t, `{"items":[{"id":1,"text":"Ship (3 mails)?"}]}`)
+		}, nil},
 		{"answered days ago", func(t *testing.T, s todo.Store, _ func(string, bool)) {
 			if _, err := s.Answer(1, "Ship (3 mails)?", "Yes", 0, now.Add(-72*time.Hour)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.Add(todo.Item{Text: "Another", On: todo.Boss}, now); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"reworded, the manager not told", func(t *testing.T, s todo.Store, _ func(string, bool)) {
+			replaceAsk(t, s, "Hold?", now)
+		}, []string{"Ship (3 mails)?"}},
+		{"taken over", func(t *testing.T, s todo.Store, _ func(string, bool)) {
+			takeOver(t, s, now)
+		}, []string{"Ship (3 mails)?"}},
+		{"taken over, its boss's list started anew", func(t *testing.T, s todo.Store, _ func(string, bool)) {
+			takeOver(t, s, now)
+			writeLists(t, `{"items":[{"id":1,"text":"Other","on":"boss"}]}`)
+		}, []string{"Ship (3 mails)?"}},
+		{"taken over and answered", func(t *testing.T, s todo.Store, _ func(string, bool)) {
+			if _, err := takeOver(t, s, now).Answer(1, "Ship (3 mails)?", "Yes", 0, now); err != nil {
 				t.Fatal(err)
 			}
 		}, nil},
@@ -181,7 +307,7 @@ func TestPendingAskFollowsItsList(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, _ := managerRaceFixture(t)
-			m.gone = true
+			m.gone.Store(true)
 			c := m.client()
 			s, err := todo.ForPane(c, "%5")
 			if err != nil {
@@ -202,7 +328,19 @@ func TestPendingAskFollowsItsList(t *testing.T) {
 			if err != nil || sum.Urgent != len(tc.want) {
 				t.Errorf("ManagerPending = (%+v, %v), want %d urgent", sum, err, len(tc.want))
 			}
+			var drained []string
+			if err := drainPendingFor(m.sock, Manager, "", func(notes []Note) error {
+				for _, n := range notes {
+					drained = append(drained, n.Text)
+				}
+				return errors.New("left for pull")
+			}); err != nil && len(drained) == 0 {
+				t.Fatal(err)
+			}
 			got := pendingTexts(t, m.sock)
+			if !slices.Equal(drained, got) {
+				t.Errorf("drained %q, pulled %q", drained, got)
+			}
 			if len(got) != len(tc.want) {
 				t.Fatalf("the next manager gets %q, want %q", got, tc.want)
 			}
@@ -250,9 +388,26 @@ func replaceAsk(t *testing.T, s todo.Store, text string, now time.Time) {
 	}
 }
 
+// takeOver moves s's list to boss-b's, which it returns.
+func takeOver(t *testing.T, s todo.Store, now time.Time) todo.Store {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "other.sock")
+	to, err := todo.ForPane(tmux.NewFake(func([]string) (string, error) {
+		return tmux.FormatRow(sock, "boss-b", "1", "$6", "1700000006"), nil
+	}), "%6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := to.TakeOver(s, now); err != nil {
+		t.Fatal(err)
+	}
+	return to
+}
+
 func writeLists(t *testing.T, data string) {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "todo", "*.json"))
+	paths = slices.DeleteFunc(paths, func(p string) bool { return !strings.Contains(p, "boss-app") })
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("lists %v, %v", paths, err)
 	}

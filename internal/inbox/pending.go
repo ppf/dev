@@ -230,7 +230,6 @@ func otherLegacySplits(myBossKey, myServerKey string) []legacySplit {
 type todoSnapshot struct {
 	hasStore   bool
 	unreadable bool
-	moved      bool // taken over by another boss: its open items are on that one's list
 	list       []todo.Item
 	done       []todo.Item
 }
@@ -246,13 +245,12 @@ func readTodoSnapshot(stateDir, serverKey, bossKey string) todoSnapshot {
 	if data, err := os.ReadFile(listPath); err == nil {
 		snap.hasStore = true
 		var f struct {
-			Items   []todo.Item `json:"items"`
-			MovedTo string      `json:"moved_to"`
+			Items []todo.Item `json:"items"`
 		}
 		if json.Unmarshal(data, &f) != nil {
 			snap.unreadable = true
 		} else {
-			snap.list, snap.moved = f.Items, f.MovedTo != ""
+			snap.list = f.Items
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		snap.hasStore = true
@@ -307,28 +305,71 @@ func (snap todoSnapshot) matchesAnswerNote(n Note) bool {
 	return false
 }
 
-// pendingObsolete reports a note pending for boss that no longer holds: an answer taken back or an ask no longer open.
-func pendingObsolete(stateDir, socket, boss string, n Note, now time.Time) bool {
-	return pendingAnswerWithdrawn(stateDir, socket, boss, n, now) || pendingAskGone(stateDir, socket, n)
+// pendingObsolete reports a note of all, pending for boss, that no longer holds: an answer taken back or an ask no longer open.
+func pendingObsolete(stateDir, socket, boss string, n Note, all []Note, now time.Time) bool {
+	return pendingAnswerWithdrawn(stateDir, socket, boss, n, now) || pendingAskGone(stateDir, socket, n, all)
 }
 
-// pendingAskGone reports an ask whose worker's list no longer has it open, or has another question under its number.
-// A list that is missing, unreadable or moved says nothing: the ask stays.
-func pendingAskGone(stateDir, socket string, n Note) bool {
-	if socket == "" || n.Worker == "" || !n.ofAsk() {
+// askList is a list's file as pendingAskGone reads it.
+type askList struct {
+	Items     []todo.Item `json:"items"`
+	MovedTo   string      `json:"moved_to"`
+	TakenFrom string      `json:"taken_from"`
+}
+
+// readAskList is the list key's file, ok=false when it is missing or unreadable.
+func readAskList(stateDir, key string) (l askList, ok bool) {
+	data, err := os.ReadFile(filepath.Join(stateDir, "todo", key+".json"))
+	return l, err == nil && json.Unmarshal(data, &l) == nil
+}
+
+// askID is the number of the item a WaitsOnYou note is of, 0 when it names none.
+func (n Note) askID() (id int) {
+	_, _ = fmt.Sscanf(n.Text, "#%d ", &id)
+	return id
+}
+
+// pendingAskGone reports an ask no list has open: answered, ticked, or reworded with the new question's note in all. On
+// doubt (a list missing or unreadable, a new question nobody told the manager of) the ask stays.
+func pendingAskGone(stateDir, socket string, n Note, all []Note) bool {
+	id := n.askID()
+	if socket == "" || n.Worker == "" || !n.ofAsk() || id == 0 {
 		return false
 	}
-	var id int
-	if _, err := fmt.Sscanf(n.Text, "#%d ", &id); err != nil {
+	key := config.ServerKey(socket) + "-" + todo.SessionKey(n.Worker)
+	l, ok := readAskList(stateDir, key)
+	if !ok {
 		return false
 	}
-	snap := readTodoSnapshot(stateDir, config.ServerKey(socket), todo.SessionKey(n.Worker))
-	if !snap.hasStore || snap.unreadable || snap.moved {
+	isOpen := func(it todo.Item) bool { return it.Done == 0 && len(it.Options) > 0 }
+	if i := slices.IndexFunc(l.Items, func(it todo.Item) bool { return it.ID == id && isOpen(it) }); i >= 0 {
+		text := l.Items[i].Text
+		return n.AskText != "" && !todo.SameAsk(n.AskText, text) && slices.ContainsFunc(all, func(q Note) bool {
+			return q.Worker == n.Worker && q.ofAsk() && q.askID() == id && q.AskText != "" && todo.SameAsk(q.AskText, text)
+		})
+	}
+	// A take-over tells the manager nothing, and may renumber: the taker's list has the ask by its text
+	paths, err := filepath.Glob(filepath.Join(stateDir, "todo", "*.json"))
+	if err != nil {
 		return false
 	}
-	return !slices.ContainsFunc(snap.list, func(it todo.Item) bool {
-		return it.ID == id && it.Done == 0 && len(it.Options) > 0 && (n.AskText == "" || todo.SameAsk(n.AskText, it.Text))
-	})
+	followed := l.MovedTo == ""
+	for _, p := range paths {
+		k := strings.TrimSuffix(filepath.Base(p), ".json")
+		if k == key {
+			continue
+		}
+		t, ok := readAskList(stateDir, k)
+		if k != l.MovedTo && t.TakenFrom != key {
+			continue
+		}
+		if !ok || t.MovedTo != "" || n.AskText == "" ||
+			slices.ContainsFunc(t.Items, func(it todo.Item) bool { return isOpen(it) && todo.SameAsk(n.AskText, it.Text) }) {
+			return false
+		}
+		followed = followed || k == l.MovedTo
+	}
+	return followed
 }
 
 // pendingAnswerWithdrawn reports whether a pending Answered note n is obsolete according to (socket, boss)'s
@@ -681,7 +722,7 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 	}
 	var sum ManagerPendingSummary
 	for _, n := range notes {
-		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, now) {
+		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
 			continue
 		}
 		sum.Total++
@@ -1011,7 +1052,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			if n.SkipSession != "" && b.Box.session != "" && n.SkipSession == b.Box.session {
 				continue
 			}
-			if pendingObsolete(stateDir, b.socket, b.Name, n, now) {
+			if pendingObsolete(stateDir, b.socket, b.Name, n, all, now) {
 				withdrawnIdx[i] = true
 			}
 		}

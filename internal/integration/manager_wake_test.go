@@ -484,9 +484,13 @@ func TestClosedManagerGetsOpenAsksOnly(t *testing.T) {
 	ask("Ship it?", "--replaces", "1")
 	ask("Hold it?", "--replaces", "1")
 	ask("Merge it?")
+	ask("Last one?") // what came before it was given by then
 	r.s.T("kill-session", "-t", "=boss-dev:")
 	r.must("", "todo", "answer", "boss-dev", "2", "Yes", "--question", "Merge it?")
-	if got := start("Hold it?"); strings.Contains(got, "Merge it?") {
-		t.Errorf("❌ the manager got an answered question:\n%s", got)
+	got := start("Last one?")
+	for question, want := range map[string]bool{"Hold it?": true, "Ship it?": false, "Merge it?": false} {
+		if strings.Contains(got, question) != want {
+			t.Errorf("❌ the manager got %q: %v, want %v:\n%s", question, !want, want, got)
+		}
 	}
 }
