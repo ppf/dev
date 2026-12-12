@@ -427,7 +427,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerDialogs:        dialogsFn,
 		MayAnswerDialogs:      auth.MayAnswer,
 		ManagerDialogReply:    dialogs.reply,
-		ScrubHome:             homeScrubber(),
+		ScrubHome:             screenHomeScrubber(),
 		ManagerSend:           drainer.Send,
 		ManagerQueueRemove:    drainer.Remove,
 		ManagerQueueClear:     drainer.Clear,
@@ -453,12 +453,22 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	}
 }
 
-func homeScrubber() func(string) string {
+func homeScrubber() func(string) string { return scrubHome("") }
+
+// screenHomeScrubber is homeScrubber for text off the screen, which may wrap home anywhere.
+func screenHomeScrubber() func(string) string { return scrubHome(`(?:\n[\s│]*)?`) }
+
+// scrubHome shortens home to ~, also with between (a regexp) between its characters.
+func scrubHome(between string) func(string) string {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		return func(s string) string { return s }
 	}
-	re := regexp.MustCompile(regexp.QuoteMeta(filepath.Clean(home)) + `(/|$|[^\w.-])`)
+	var chars []string
+	for _, r := range filepath.Clean(home) {
+		chars = append(chars, regexp.QuoteMeta(string(r)))
+	}
+	re := regexp.MustCompile(strings.Join(chars, between) + `(/|$|[^\w.-])`)
 	return func(s string) string { return re.ReplaceAllString(s, "~$1") }
 }
 

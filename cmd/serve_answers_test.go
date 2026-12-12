@@ -253,3 +253,20 @@ func TestSetAnswersAtOnce(t *testing.T) {
 		t.Errorf("devices %+v %v", devices, err)
 	}
 }
+
+// Home cut by the screen's wrap is shortened too for a device without the right.
+func TestScrubHomeWrapped(t *testing.T) {
+	t.Setenv("HOME", "/Users/anna")
+	scrub := screenHomeScrubber()
+	for text, want := range map[string]string{
+		"rm /Users/anna/x":             "rm ~/x",
+		"rm /Users/an\n      na/x":     "rm ~/x",
+		"│ rm /Us\n│ ers/anna/x":       "│ rm ~/x",
+		"rm /Users/anna":               "rm ~",
+		"rm /Users/annabel/x\nls /tmp": "rm /Users/annabel/x\nls /tmp",
+	} {
+		if got := scrub(text); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+}
