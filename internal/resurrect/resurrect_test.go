@@ -457,6 +457,8 @@ func TestPreRestore(t *testing.T) {
 func restoreFixture(t *testing.T, state string) string {
 	t.Helper()
 	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	writeFile(t, filepath.Join(tmp, "dev/projects.toml"), "")
 	dir := filepath.Join(tmp, "resurrect")
 	writeFile(t, filepath.Join(dir, "snap.txt"), "")
 	if state != "" {
@@ -1390,5 +1392,22 @@ func saveScript(t *testing.T, home, body string) {
 	}
 	if err := os.WriteFile(filepath.Join(scripts, "save.sh"), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClosedRestore(t *testing.T) {
+	restoreFixture(t, "box\tbox\t1.1\nboss-box\tbox\t1.1\n:boss\tboss-box\t1.2\t1.3\tcodex\n:agent\tbox\t1.2\tclaude\tid\t/file\t/dir\n")
+	file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev/projects.toml")
+	writeFile(t, file, "[[project]]\nname='box'\npath='/dir'\nclosed_codex=true\n")
+	f := &fakeServer{replies: map[string]any{"show-option -gv default-shell": "zsh"}}
+	if err := Restore(f.client()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"show-option -gv default-shell"}
+	for _, s := range []string{"box", "boss-box"} {
+		want = append(want, warned(s+": closed project, restore refused: start a fresh Codex worker")...)
+	}
+	if !slices.Equal(f.calls, want) {
+		t.Fatalf("restore calls %q", f.calls)
 	}
 }

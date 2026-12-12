@@ -403,3 +403,16 @@ func TestAgyWorkerSessionStartNoDuplicate(t *testing.T) {
 		t.Fatalf("PreInvocation #0 after SessionStart = %q, %v; want empty", out, err)
 	}
 }
+
+func TestClosedWorkerContext(t *testing.T) {
+	root, dir, _, sock := setupMemoryHookEnv(t, true, true)
+	cfg := fmt.Sprintf("[[project]]\nname='app'\npath=%q\nclosed_codex=true\nshare_memory=true\n", dir)
+	if err := os.WriteFile(filepath.Join(root, "dev/projects.toml"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agent.MarkerEnv, agent.Codex)
+	c := fakeStartedBy(fakeMemoryTmux(sock, "app", "app", "", agent.Codex, nil, nil, nil), "boss-app\t\n", nil)
+	if out, err := WorkerContext(c, "%2", agent.Codex); err != nil || out != "" {
+		t.Fatalf("context %q %v", out, err)
+	}
+}

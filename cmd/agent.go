@@ -1073,6 +1073,13 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	if err != nil {
 		return err
 	}
+	projects, _, err := loadProjects(cmd)
+	if err != nil {
+		return err
+	}
+	if p, _ := config.Find(projects, a.Project); p.ClosedCodex {
+		return errors.New("closed project: --from cannot verify a previous session, start a fresh worker")
+	}
 	if a.Outside && !outsideBoss(boss) {
 		return fmt.Errorf("%s was started by a coordinator outside tmux (--boss): leave it to that coordinator", a.Session)
 	}

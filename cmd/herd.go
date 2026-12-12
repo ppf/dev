@@ -146,6 +146,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if !ok {
 				return errors.New("project " + args[0] + " not found")
 			}
+			if p.ClosedCodex {
+				return errClosedWorker
+			}
 			dir, err := p.Dir()
 			if err != nil {
 				return err

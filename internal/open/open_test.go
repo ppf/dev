@@ -401,3 +401,24 @@ func TestRunCodexRules(t *testing.T) {
 		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)
 	}
 }
+
+func TestClosedLaunch(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Name: "box", Agent: agent.Codex, Mark: func(string) error { return nil }, CodexRules: func(string) (string, error) { return "/rules", nil }}
+	ordinary, err := opts.launch("box", dir)
+	mem, merr := agent.CodexMemory("box", "box")
+	want := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex' " + tmux.ShellJoin(mem...) + ` -c "developer_instructions=$(command cat '/rules')"`
+	if err != nil || merr != nil || ordinary != want {
+		t.Fatalf("ordinary worker %q %v %v", ordinary, err, merr)
+	}
+	opts.ClosedCodex = true
+	got, err := opts.launch("box", dir)
+	exe, _ := os.Executable()
+	if err != nil || got != "export DEV_AGENT= && DEV_AGENT=codex "+tmux.ShellJoin(exe, "closed-codex-run", "box") {
+		t.Fatalf("closed worker %q %v", got, err)
+	}
+	opts.Mark = nil
+	if _, err := opts.launch("box", dir); err == nil {
+		t.Fatal("reused session")
+	}
+}

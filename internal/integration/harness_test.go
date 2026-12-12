@@ -61,7 +61,12 @@ func newServer(t *testing.T, conf string, env ...string) *server {
 		return false
 	}
 	if !hasEnv("XDG_CONFIG_HOME=") {
-		baseEnv = append(baseEnv, "XDG_CONFIG_HOME="+filepath.Join(t.TempDir(), "config"))
+		dir := filepath.Join(t.TempDir(), "config")
+		if strings.Contains(conf, "@resurrect-hook-post-restore-all") {
+			// Restore checks the server's registry before restarting saved agents.
+			writeFile(t, filepath.Join(dir, "dev/projects.toml"), "")
+		}
+		baseEnv = append(baseEnv, "XDG_CONFIG_HOME="+dir)
 	}
 	if !hasEnv("CLAUDE_CONFIG_DIR=") {
 		baseEnv = append(baseEnv, "CLAUDE_CONFIG_DIR="+filepath.Join(t.TempDir(), "claude"))

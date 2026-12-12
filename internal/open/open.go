@@ -37,9 +37,10 @@ type Options struct {
 	// user's own and a reused one.
 	Mark func(session string) error
 	// CodexRules writes the file holding a Codex worker's developer_instructions, as a TOML value, for its directory.
-	CodexRules func(dir string) (file string, err error)
-	Boss       string      // dev agent start --boss: the boss session whose window sizes a new session
-	Start      agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
+	CodexRules  func(dir string) (file string, err error)
+	ClosedCodex bool
+	Boss        string      // dev agent start --boss: the boss session whose window sizes a new session
+	Start       agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
 }
 
 // ensureSidebar makes sure an existing session shows its sidebar before it is attached.
@@ -103,13 +104,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		// The caller saw none: neither its worker nor checked for its agent
 		return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
 	}
-	rules := ""
-	if opts.Agent == agent.Codex && opts.Mark != nil {
-		if rules, err = opts.CodexRules(path); err != nil {
-			return fmt.Errorf("codex worker rules: %w", err)
-		}
-	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), opts.Name, session, path, opts.Mark != nil, rules, opts.Start)
+	agentCmd, err := opts.launch(session, path)
 	if err != nil {
 		return err
 	}
@@ -130,6 +125,27 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		return err
 	}
 	return attach(c, session, inTmux)
+}
+
+func (opts Options) launch(session, path string) (string, error) {
+	if opts.ClosedCodex {
+		if opts.Mark == nil || opts.Agent != agent.Codex {
+			return "", errors.New("closed project requires a fresh Codex worker")
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			return "", err
+		}
+		return agent.Marked(agent.Codex, tmux.ShellJoin(exe, "closed-codex-run", opts.Name)), nil
+	}
+	rules := ""
+	if opts.Agent == agent.Codex && opts.Mark != nil {
+		var err error
+		if rules, err = opts.CodexRules(path); err != nil {
+			return "", fmt.Errorf("codex worker rules: %w", err)
+		}
+	}
+	return agentCommand(cmp.Or(opts.Agent, agent.Claude), opts.Name, session, path, opts.Mark != nil, rules, opts.Start)
 }
 
 // detachedWidth and detachedHeight are the least a session nobody attaches to is made with: with no client the size

@@ -369,6 +369,33 @@ func Restore(c *tmux.Client) error {
 
 	liveSessions := strings.Split(string(liveData), "\n")
 	entries, agents, startedBy, bosses, starts, waits := parseState(string(data))
+	// Codex workers have no resume record. Also exclude old snapshots from
+	// before a project was closed, including bosses and other agents.
+	path, err := config.DefaultPath()
+	if err != nil {
+		return fail(c, "cannot check closed projects, restore refused", err)
+	}
+	projects, err := config.Load(path, nil)
+	if err != nil {
+		return fail(c, "cannot check closed projects, restore refused", err)
+	}
+	closed := map[string]bool{}
+	for _, p := range projects {
+		if !p.ClosedCodex {
+			continue
+		}
+		closed[p.Name], closed[herd.SessionName(p.Name)] = true, true
+	}
+	for _, e := range entries {
+		p, _ := config.Find(projects, e.Project)
+		if p.ClosedCodex || closed[e.Session] {
+			closed[e.Session] = true
+			if !slices.Contains(liveSessions, e.Session) {
+				warn(c, e.Session+": closed project, restore refused: start a fresh Codex worker")
+			}
+		}
+	}
+	liveSessions = append(liveSessions, slices.Collect(maps.Keys(closed))...)
 	var errs []error
 	// First: rebuilding a sidebar renumbers its window's panes, and agents and bosses are saved by position.
 	// A coordinator restarts with its boss, or as a plain agent when the saved agent can resume on its own.
@@ -385,7 +412,9 @@ func Restore(c *tmux.Client) error {
 		}
 		adopted[slot{b.Session, b.Coordinator}] = tried
 	}
-	agents = slices.DeleteFunc(agents, func(a agentEntry) bool { return adopted[slot{a.Session, a.Pos}] })
+	agents = slices.DeleteFunc(agents, func(a agentEntry) bool {
+		return adopted[slot{a.Session, a.Pos}] || closed[a.Session]
+	})
 	// Before its agent starts: a fresh one's first hook reads it
 	for _, w := range startedBy {
 		if slices.Contains(liveSessions, w.Session) {
