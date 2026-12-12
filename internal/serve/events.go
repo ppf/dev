@@ -99,7 +99,8 @@ func (cfg Config) boardTag(was string) string {
 }
 
 // events is GET /v1/events, a server-sent event stream: "board" with the board's ETag at once and on each change,
-// "manager" with the manager's stream version likewise (none while it can't be read), and "ping" every beatEvery.
+// "manager" with the manager's stream version likewise (none while it can't be read), also when the device gets or loses
+// the right to answer prompts, and "ping" every beatEvery.
 // ?manager=0 (the board page) leaves "manager" out, and its state unbuilt. It ends when the Guard refuses it (a session
 // gone) or the server shuts down (the request's context).
 func (cfg Config) events() http.Handler {
@@ -132,6 +133,13 @@ func (cfg Config) events() http.Handler {
 		beat := time.NewTicker(beatEvery)
 		defer beat.Stop()
 		var lastManager string
+		right := func() string {
+			if cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r) {
+				return "+answers"
+			}
+			return ""
+		}
+		lastRight := right()
 		for {
 			select {
 			case <-r.Context().Done():
@@ -142,13 +150,19 @@ func (cfg Config) events() http.Handler {
 				}
 				lastBoard = tag
 			case tag := <-manager:
-				if tag != "" && tag != lastManager && !send("manager", tag) {
+				if tag != "" && tag != lastManager && !send("manager", tag+lastRight) {
 					return
 				}
 				lastManager = tag
 			case <-beat.C:
 				if !cfg.paired(r) || !send("ping", "") {
 					return
+				}
+				if now := right(); now != lastRight && lastManager != "" {
+					if !send("manager", lastManager+now) {
+						return
+					}
+					lastRight = now
 				}
 			}
 		}

@@ -79,7 +79,7 @@ const ctx = {
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
-  bosses: [],
+  bosses: [], answersPrompts: false, replyPosts: [], onReply: null,
   managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
@@ -93,7 +93,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -187,6 +187,12 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
     if (p === '/v1/manager/dialogs') return res(dialogsStatus, dialogsBody);
+    if (p === '/v1/manager/dialogs/reply' && opts.method === 'POST') {
+      ctx.replyPosts.push(JSON.parse(opts.body));
+      const reply = ctx.onReply();
+      if (reply === 'down') throw new TypeError('Failed to fetch');
+      return res(...reply);
+    }
     if (p === '/v1/manager/transcribe' && opts.method === 'POST') {
       ctx.transcribePosts.push({ entries: opts.body?.entries || [], headers: opts.headers || {} });
       return res(ctx.transcribeStatus, ctx.transcribeBody);
@@ -1937,7 +1943,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     els['bosses-list'].children.length === 1 && els['bosses-pill'].textContent === '1 active boss' &&
     els['feed'].children[0] === feedNodeBeforeBossUpdate);
 
-  // 10. #656 Step 2a: Full >300-char permission prompt with spaces/newlines, countdown, expand/wrap/copy, no PR 2 buttons
+  // Permission prompts: the whole command, and an answer only from a device with the right
   const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';
   dialogsStatus = 200;
   dialogsBody = [{
@@ -1947,13 +1953,14 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     tool: 'Bash',
     nonce: 'n-656-1',
     key: 'k-656-1',
-    title: 'Allow Bash command?',
-    what: 'Auto mode paused before rm',
+    boss: 'manager',
+    title: 'Do you want to proceed?',
+    note: 'A nested command can’t be checked before it runs',
+    options: [{ num: 1, label: 'Yes' }, { num: 2, label: 'Yes, and don’t ask again for rm commands', permanent: true, keeps: 'project', rules: ['Bash(rm:*)'] }, { num: 3, label: 'No' }],
+    no_right: true,
     command: longCmd,
     command_sha256: 'deadbeef01234567',
     truncated: false,
-    opened_at: Math.floor(Date.now() / 1000) - 20,
-    expires_at: Math.floor(Date.now() / 1000) + 100,
     read_only: true,
     goto_cmd: 'dev goto boss-dev',
   }];
@@ -1973,25 +1980,102 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     return null;
   };
   const preEl = findByTag(dlgCard, 'pre');
-  check('#656 2a renders full >300-char command with preserved whitespace, countdown, and no Truncated or Raz/Nie buttons',
-    preEl && textOf(preEl) === longCmd &&
-    !dlgFullText.includes('Truncated') &&
-    dlgFullText.includes('Pełna treść (bez obcinania)') &&
-    /⏱ Pozostało \d+:\d{2}/.test(dlgFullText) &&
-    !dlgFullText.includes('Raz') && !dlgFullText.includes('allow_once'));
+  const all = (n, ok) => !n || typeof n !== 'object' ? [] : [...(ok(n) ? [n] : []), ...(n.children || []).flatMap(c => all(c, ok))];
+  const dlgBox = els['dialogs-list'];
+  const btn = words => all(dlgBox, n => n.tag === 'button' && textOf(n).includes(words))[0];
+  const optBtns = () => all(dlgBox, n => n.className === 'opt-btn');
+  check('a prompt shows its whole command, who asks and why, with no countdown',
+    preEl && textOf(preEl) === longCmd && dlgFullText.includes('Pełna treść') && !dlgFullText.includes('⏱') &&
+    dlgFullText.includes('Pyta boss-dev, worker bossa manager') && dlgFullText.includes('A nested command can’t be checked'));
+  check('without the right: the options to read, no buttons for them, and where to answer',
+    optBtns().length === 0 && dlgFullText.includes('Stąd nie odpowiesz. Zrób to na urządzeniu, które ma to prawo') && dlgFullText.includes('dev goto boss-dev'));
 
-  const expandBtn = findByAttr(dlgCard, 'data-cmd-action', 'expand');
-  const wrapBtn = findByAttr(dlgCard, 'data-cmd-action', 'wrap');
-  const copyCmdBtn = findByAttr(dlgCard, 'data-cmd-action', 'copy');
-  check('#656 2a renders expand, wrap, and copy buttons', !!(expandBtn && wrapBtn && copyCmdBtn));
-  expandBtn.on.click();
-  const expandedPre = findByTag(els['dialogs-list'].children[0], 'pre');
-  check('#656 2a expand toggles is-expanded class', expandedPre && expandedPre.className.includes('is-expanded'));
-  findByAttr(els['dialogs-list'].children[0], 'data-cmd-action', 'wrap').on.click();
-  const nowrapPre = findByTag(els['dialogs-list'].children[0], 'pre');
-  check('#656 2a wrap toggles is-nowrap class', nowrapPre && nowrapPre.className.includes('is-nowrap'));
-  await findByAttr(els['dialogs-list'].children[0], 'data-cmd-action', 'copy').on.click({ currentTarget: copyCmdBtn });
-  check('#656 2a copy button copies full command', ctx.navigator.clipboard.copied === longCmd);
+  const moreBtn = () => btn('Widać tylko początek');
+  check('a command that fits says nothing of a hidden part', moreBtn().hidden === true);
+  preEl.scrollHeight = 300; preEl.clientHeight = 185;
+  run('markCutCommands()');
+  check('a taller one says so', moreBtn().hidden === false);
+  moreBtn().on.click();
+  check('and opens whole', findByTag(dlgBox, 'pre').className.includes('is-expanded') && !!btn('Zwiń'));
+  btn('Bez zawijania').on.click();
+  check('wrapping goes off', findByTag(dlgBox, 'pre').className.includes('is-nowrap'));
+  const copyCmdBtn = btn('Kopiuj');
+  await copyCmdBtn.on.click({ currentTarget: copyCmdBtn });
+  check('the copy is the whole command', ctx.navigator.clipboard.copied === longCmd);
+
+  // Answering
+  const prompt = { ...dialogsBody[0], read_only: false, no_right: undefined };
+  const inboxNote = run("byId('inbox-banner')");
+  const later = () => run('for (const k of ui.dialogDrawn.keys()) ui.dialogDrawn.set(k, 0)');
+  const showPrompt = async d => { dialogsBody = d; await run('refreshAll(false)'); later(); };
+  ctx.answersPrompts = true;
+  await showPrompt([prompt]);
+  check('the right given: said, and a button per option in Claude’s words',
+    !inboxNote.hidden && inboxNote.textContent.includes('możesz teraz odpowiadać') &&
+    optBtns().map(textOf).join('|') === '1. Yes|2. Yes, and don’t ask again for rm commandsZanim wyślę, zapytam jeszcze raz|3. No');
+
+  run('ui.dialogDrawn.clear(); renderDialogs()');
+  optBtns()[0].on.click();
+  await settle();
+  check('a tap on a button that only just came there sends nothing', ctx.replyPosts.length === 0);
+  later();
+
+  optBtns()[1].on.click();
+  let cardText = textOf(dlgBox);
+  check('an option for good is asked about once more, nothing sent',
+    ctx.replyPosts.length === 0 && optBtns().length === 0 && cardText.includes('Nie pytać więcej?') && cardText.includes('Bash(rm:*)') &&
+    cardText.includes('Na stałe i na projekt dev, także w innych worktree') && cardText.includes('To coś więcej niż zgoda na ten jeden raz.'));
+  btn('Tak, nie pytaj więcej').on.click();
+  await settle();
+  check('a double tap doesn’t confirm it', ctx.replyPosts.length === 0);
+  later();
+  btn('Wróć').on.click();
+  check('back: the options again', optBtns().length === 3 && ctx.replyPosts.length === 0);
+  later();
+  optBtns()[1].on.click();
+  later();
+  ctx.onReply = () => { dialogsBody = []; return [200, { result: 'sent' }]; };
+  btn('Tak, nie pytaj więcej').on.click();
+  check('while it is on its way the buttons are off', all(dlgBox, n => n.tag === 'button' && n.dataset.dialogBtn).every(b => b.getAttribute('disabled') === '') && textOf(dlgBox).includes('Wysyłam…'));
+  await settle();
+  check('confirmed: the prompt as shown is sent, once',
+    JSON.stringify(ctx.replyPosts) === JSON.stringify([{ session: 'boss-dev', nonce: 'n-656-1', key: 'k-656-1', command_sha256: 'deadbeef01234567', option: 2, confirmed: true }]));
+  check('and the card says what was sent', /^Wysłane.*boss-dev.*don’t ask again/.test(textOf(dlgBox)) && optBtns().length === 0);
+
+  const answer = async (reply, after) => {
+    await showPrompt([prompt]);
+    ctx.replyPosts = [];
+    ctx.onReply = () => { dialogsBody = after; return reply; };
+    optBtns()[0].on.click();
+    await settle();
+    return textOf(dlgBox);
+  };
+  const next = { ...prompt, nonce: 'n-next', command: 'ls' };
+  cardText = await answer([409, { result: 'changed' }], [next]);
+  check('changed meanwhile: not sent, the new prompt under it',
+    ctx.replyPosts[0].confirmed === false && cardText.startsWith('Nie wysłane') && cardText.indexOf('Nowe pytanie jest niżej') < cardText.indexOf('Pyta ') && optBtns().length === 3);
+  check('gone: says so', (await answer([409, { result: 'gone' }], [])).includes('Tego pytania już nie ma'));
+  check('refused: not sent, with the reason', /^Nie wysłane.*no right/.test(await answer([403, { error: 'no right' }], [prompt])) && optBtns().length === 3);
+  check('the Mac failed: it may have been sent', (await answer([500, { error: 'the log' }], [prompt])).startsWith('Nie wiadomo, czy wysłane'));
+  check('no reply: it may have been sent', (await answer('down', [prompt])).startsWith('Nie wiadomo, czy wysłane'));
+  cardText = await answer([200, { result: 'open' }], [{ ...prompt, read_only: true, answered: true }]);
+  check('sent, the prompt still there: no second answer', cardText.includes('Wysłane, ale prompt nadal wisi. Sprawdź w terminalu') && optBtns().length === 0);
+
+  for (const [keeps, words] of [['session', 'Do końca tej sesji workera.'], ['mode', 'do kolejnej zmiany trybu'], [undefined, 'dev tego nie wie']]) {
+    await showPrompt([{ ...prompt, nonce: 'n-' + keeps, options: [{ num: 1, label: 'Yes, and x', permanent: true, keeps }] }]);
+    optBtns()[0].on.click();
+    check('how long it holds: ' + keeps, textOf(dlgBox).includes(words) && !textOf(dlgBox).includes('Na stałe i'));
+  }
+  await showPrompt([next]);
+  check('another prompt: its second question is closed', optBtns().length === 3);
+  await showPrompt([{ ...prompt, read_only: true, cut: true }]);
+  check('not wholly seen by dev: no buttons', optBtns().length === 0 && textOf(dlgBox).includes('dev nie widzi całego pytania'));
+  await showPrompt([{ ...prompt, command: undefined, body: '1 hi there', file: '/p/notes.txt' }]);
+  check('a file’s new content is shown', textOf(findByTag(dlgBox, 'pre')) === '1 hi there' && textOf(dlgBox).includes('/p/notes.txt'));
+  ctx.answersPrompts = false;
+  await showPrompt([{ ...prompt, read_only: true, no_right: true }]);
+  check('the right taken: said, no buttons', inboxNote.textContent.includes('nie może już odpowiadać') && optBtns().length === 0);
+  run('setInboxBanner("")');
 
   // Voice dictation (#816): plain-HTTP degradation, Secure Context visibility, MIME priority (iOS Safari audio/mp4 first),
   // start() without timeslice, track cleanup on stop/error/throw, cursor insert & append WITHOUT auto-send, and 5:00 auto-stop.

@@ -68,7 +68,9 @@ type LiveDialog struct {
 	Note string `json:"note,omitempty"`
 	// ReadOnly: no option can be sent from this device's page. Cut: from none, as dev doesn't see the whole prompt;
 	// Answered: from none any more, a key was sent
-	ReadOnly bool   `json:"read_only"`
+	ReadOnly bool `json:"read_only"`
+	// NoRight: read-only only as this device has no right to answer
+	NoRight  bool   `json:"no_right,omitempty"`
 	Cut      bool   `json:"cut,omitempty"`
 	Answered bool   `json:"answered,omitempty"`
 	GotoCmd  string `json:"goto_cmd"`

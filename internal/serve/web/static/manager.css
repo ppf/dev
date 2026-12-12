@@ -940,17 +940,6 @@ body.lb-open {
 .tag.act { background: var(--act-wash); color: var(--act); }
 .tag.wait { background: var(--wait-wash); color: var(--wait); }
 .tag.ok { background: var(--ok-wash); color: var(--ok); }
-.tag.timer {
-  font-variant-numeric: tabular-nums;
-  background: var(--wait-wash);
-  color: var(--wait);
-  border: 1px solid color-mix(in srgb, var(--wait) 30%, transparent);
-}
-.tag.timer.is-urgent {
-  background: var(--hot);
-  color: var(--hot-ink);
-  border-color: transparent;
-}
 
 /* Readable full-command box for permission prompts (#656 step 2a) */
 .cmd-block {
@@ -1059,6 +1048,31 @@ body.lb-open {
 }
 .custom-reply input:focus { outline: 2px solid color-mix(in srgb, var(--act) 45%, transparent); border-color: var(--act); }
 
+.ask-who { margin: 0; font-size: 13px; color: var(--ink2); }
+.ask-who b { font-weight: 600; color: var(--ink); }
+.opt-label { font-weight: 600; font-size: 13.5px; }
+.cmd-more {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  border: 0;
+  border-top: 1px solid var(--edge);
+  background: var(--well);
+  color: var(--act);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 12px;
+  text-align: left;
+}
+.confirm { display: flex; flex-direction: column; gap: 10px; }
+.confirm .qtitle:focus { outline: none; }
+.confirm dl { margin: 0; display: grid; gap: 8px; font-size: 13.5px; }
+.confirm dt { color: var(--meta); font-size: 12.5px; }
+.confirm dd { margin: 0; color: var(--ink); }
+.confirm-rule { display: block; font-size: 12.5px; }
+.confirm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ro-line { margin: 0; font-size: 13px; color: var(--ink2); }
+.ro-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dialog-ro-opts { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink2); line-height: 1.55; }
 .dialog-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .goto-code { font-size: 12px; background: var(--surface); padding: 4px 8px; border-radius: 7px; border: 1px solid var(--edge); }
@@ -2292,6 +2306,11 @@ body.lb-open {
   .opt-btn { min-height: 44px; padding: 10px 12px; }
   .brief-box { max-height: 160px; font-size: 13px; }
   .cmd-pre { font-size: 12px; max-height: 185px; }
+  .cmd-mini-btn { min-height: 32px; font-size: 12px; }
+  .ask-who, .ro-line { font-size: 14px; }
+  .confirm dl { font-size: 15px; }
+  .confirm dt { font-size: 13px; }
+  .confirm-actions .btn { min-height: 44px; flex: 1 1 130px; }
   .composer-card textarea, .custom-reply input, .field input { font-size: 16px; }
   .custom-reply button, .btn, .send-btn { min-height: 40px; }
   .composer-foot { flex-wrap: wrap; row-gap: 6px; }

@@ -562,7 +562,7 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if may := cfg.MayAnswerDialogs; may == nil || !may(r) {
 		for i := range dialogs {
-			dialogs[i].ReadOnly = true
+			dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
 		}
 	}
 	w.Header().Set("Cache-Control", "no-cache")
