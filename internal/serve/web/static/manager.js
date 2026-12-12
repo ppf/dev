@@ -36,7 +36,8 @@ const ui = {
   board: null,
   dialogs: null, // null: not read yet
   dialogsDenied: false,
-  dialogsSeq: 0,
+  dialogsSeq: 0, // the last list of prompts asked for
+  dialogsRead: 0, // lists up to this one are out of date
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
   dialogResults: [],
@@ -1089,7 +1090,7 @@ async function replyDialog(d, o) {
     else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
   } catch {} // no answer: unknown
   ui.pendingReply.delete(id);
-  ui.dialogsSeq++; // a list asked for before this has the prompt still open
+  ui.dialogsRead = ui.dialogsSeq; // a list asked for before this has the prompt still open
   if (ui.confirming?.id === id) ui.confirming = null;
   const shown = () => (ui.dialogs || []).find(x => dialogID(x) === id); // a refresh may have replaced d
   if (result === 'open') {
@@ -2773,7 +2774,8 @@ async function fetchBoardAndDialogs() {
     return;
   }
   if (bRes.ok && bRes.data) ui.board = bRes.data;
-  if (seq !== ui.dialogsSeq) return;
+  if (seq <= ui.dialogsRead) return;
+  if (dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
   if (dRes.status === 403) {
     ui.dialogs = [];
     ui.dialogsDenied = true;

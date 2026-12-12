@@ -2118,6 +2118,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await slow;
   run('renderInbox()');
   check('a list read before the answer, come after it: the prompt stays gone', optBtns().length === 0 && textOf(dlgBox).startsWith('Wysłane'));
+  const late = [];
+  for (const asks of [[next], [prompt, next]]) {
+    dialogsBody = asks;
+    ctx.dialogsSlow = new Promise(done => late.push(done));
+    late.push(run('fetchBoardAndDialogs()'));
+    await settle();
+  }
+  ctx.dialogsSlow = null;
+  late[0]();
+  await late[1];
+  check('a list that came while a newer one is asked for counts', run('ui.dialogs.length') === 1);
+  late[2]();
+  await late[3];
+  check('and then the newer one', run('ui.dialogs.length') === 2);
   check('gone: says so', (await answer([409, { result: 'gone' }], [])).includes('Tego pytania już nie ma'));
   check('refused: not sent, with the reason', /^Nie wysłane.*no right/.test(await answer([403, { error: 'no right' }], [prompt])) && optBtns().length === 3);
   check('the Mac failed: it may have been sent', (await answer([500, { error: 'the log' }], [prompt])).startsWith('Nie wiadomo, czy wysłane'));

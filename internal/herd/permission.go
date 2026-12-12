@@ -157,8 +157,8 @@ func (p Permission) Asks(q agent.QuestionDetail) bool {
 	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File, q.Cwd))
 }
 
-// plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen.
-var plainVariant = regexp.MustCompile(`[\x00-\x7f]\x{fe0f}`)
+// plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen; a keycap (1, selector, U+20E3) can.
+var plainVariant = regexp.MustCompile(`[\x00-\x7f]\x{fe0f}(?:[^\x{20e3}]|$)`)
 
 // unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
 func unseen(r rune) bool {
@@ -186,9 +186,12 @@ func wraps(body, text string) bool {
 	return rest == ""
 }
 
-// fetches is whether p's frame starts with url and has only barred lines (the fetch's prompt) after it.
+// fetches is whether p's frame starts with url and has only the fetch's prompt after it: one line, or more with a bar.
 func (p Permission) fetches(url string) bool {
 	lines := strings.Split(p.Body, "\n")
+	if len(lines) == 2 && strings.HasPrefix(lines[1], "prompt: ") {
+		return lines[0] == "url: "+url
+	}
 	return lines[0] == "url: "+url && !slices.ContainsFunc(lines[1:], func(l string) bool { return !strings.HasPrefix(l, "│") })
 }
 

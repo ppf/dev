@@ -22,7 +22,7 @@ func TestDisplayThen(t *testing.T) {
 		return out, nil
 	})
 	whole, cut := FormatRow("%1", "a\nb")+screen, "%1"+Sep+"\n"+screen
-	outs = []string{cut, "%1\n" + screen, whole}
+	outs = []string{cut, "%1" + Sep + "a\n" + screen, whole}
 	if row, rest, err := DisplayThen[pane](c, "%1", "capture-pane", "-p"); err != nil || row != (pane{"%1", "a\nb"}) || rest != screen {
 		t.Errorf("%+v %q %v", row, rest, err)
 	}

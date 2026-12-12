@@ -284,7 +284,7 @@ func ParseDialogView(capture string) (DialogView, bool) {
 		out.Key += "\x00" + strings.Join(asks, "\n")
 	}
 	for _, o := range d.opts {
-		out.Key += "\x00" + o.desc
+		out.Key += "\x00" + strings.Join(o.rest, "\n")
 	}
 	return out, true
 }

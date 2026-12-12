@@ -62,8 +62,8 @@ func DisplayThen[T any](c *Client, target string, then ...string) (row T, rest s
 		if err != nil {
 			return row, "", err
 		}
-		head, rest, _ := strings.Cut(out, rowEnd)
-		if rows, err := Parse[T](head + rowEnd); err == nil {
+		head, rest, whole := strings.Cut(out, rowEnd)
+		if rows, err := Parse[T](head + rowEnd); whole && err == nil {
 			return rows[0], rest, nil
 		}
 	}

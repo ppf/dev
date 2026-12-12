@@ -80,9 +80,8 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)
-		if err != nil { // maybe still open: its record stays
-			q, _ := agent.ParseQuestion(r.Question)
-			active[r.Pane] = q.Nonce
+		if err != nil { // maybe still open: its record stays, of whichever prompt
+			active[r.Pane] = ""
 		}
 		if err != nil || !ok {
 			continue

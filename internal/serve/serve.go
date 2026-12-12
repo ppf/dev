@@ -565,7 +565,8 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	}
 	if !cfg.mayAnswer(r) {
 		for i := range dialogs {
-			if dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true; dialogs[i].NoRight && cfg.ScrubHome != nil {
+			dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
+			if cfg.ScrubHome != nil {
 				dialogs[i].scrub(cfg.ScrubHome)
 			}
 		}

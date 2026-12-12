@@ -113,6 +113,8 @@ func TestPermissionAsks(t *testing.T) {
 		{"an empty braille cell", screen("ls \u2800"), command("ls \u2800"), false},
 		{"an emoji's selector after a letter", screen("git\ufe0f status"), command("git\ufe0f status"), false},
 		{"a space that is none", screen("rm a b"), command("rm a\u00a0b"), false},
+		{"a letter with a selector at the end", screen("git\ufe0f"), command("git\ufe0f"), false},
+		{"a keycap emoji", screen("echo 1\ufe0f\u20e3 x"), command("echo 1\ufe0f\u20e3 x"), true},
 		{"an emoji", screen("echo \u2714\ufe0f"), command("echo \u2714\ufe0f"), true},
 		{"a filler in an option", Permission{Body: "ls", Options: []PermissionOption{{DialogOption: DialogOption{Label: "Yes\u3164"}}}}, command("ls"), false},
 		{"a filler in an option's rest", Permission{Body: "ls", Options: []PermissionOption{{DialogOption: DialogOption{Desc: "\u115f"}}}}, command("ls"), false},
@@ -131,6 +133,9 @@ func TestPermissionAsks(t *testing.T) {
 		{"a path that differs in a space", file("a b.txt", "1 hi"), agent.QuestionDetail{File: "/p/ab.txt"}, false},
 		{"no path on screen", Permission{Head: "Create file"}, agent.QuestionDetail{File: "/p/notes.txt"}, false},
 		{"url", screen("url: " + url + "\n│ prompt: title"), agent.QuestionDetail{URL: url}, true},
+		{"url, a prompt of one line", screen("url: " + url + "\nprompt: title"), agent.QuestionDetail{URL: url}, true},
+		{"another url, a prompt of one line", screen("url: " + url + "evil\nprompt: title"), agent.QuestionDetail{URL: url}, false},
+		{"a line after a prompt of one line", screen("url: " + url + "\nprompt: title\nevil"), agent.QuestionDetail{URL: url}, false},
 		{"another url", screen("url: " + url), agent.QuestionDetail{URL: url + "evil"}, false},
 		{"a url the screen's begins with", screen("url: " + url + "evil"), agent.QuestionDetail{URL: url}, false},
 		{"a url cut at the edge", screen("url: " + url + "\nevil"), agent.QuestionDetail{URL: url}, false},
@@ -188,6 +193,7 @@ func TestDialogViewKey(t *testing.T) {
 	}
 	keys := map[string]string{}
 	for name, s := range map[string]string{"a": screen("rm a", "/p"), "another first line": screen("rm b", "/p"), "another folder": screen("rm a", "/q"),
+		"a path cut elsewhere": screen("rm a", "/p x"), "the same with a line more": screen("rm a", "/p\n      x"),
 		"a space less": screen("rma", "/p"), "another indent": screen(" rm a", "/p"), "a space more": screen("rm  a", "/p")} {
 		v, ok := ParseDialogView(s)
 		if !ok {

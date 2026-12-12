@@ -303,7 +303,6 @@ func TestDialogNotAnswerable(t *testing.T) {
 		{"a record of an earlier prompt", "claude-permission-read-dir", readDir(), func(_ *testing.T, p *promptPane) {
 			p.question = strings.Replace(p.question, `"n1"`, `"n2"`, 1)
 		}, false},
-		{"another Claude since", "claude-permission-read-dir", func() agent.QuestionDetail { q := readDir(); q.OpenedAt = 1; return q }(), nil, false},
 		{"a question of Claude's", "claude-ask-single", agent.QuestionDetail{Tool: agent.AskUserQuestion, Nonce: "n1", Event: "PreToolUse"}, nil, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -523,6 +522,14 @@ func TestDialogListKeepsRecord(t *testing.T) {
 		p.fails = map[string]error{failing: errors.New("boom")}
 		if dlgs, err := p.d.list(); err != nil || len(dlgs) > 0 {
 			t.Errorf("%s: %+v %v", failing, dlgs, err)
+		}
+		next := q
+		next.Nonce = "n2" // its hook may have written since the panes were listed
+		if err := agent.WriteQuestionDetail(dir, "/tmp/s", "%9", next); err != nil {
+			t.Fatal(err)
+		}
+		if dlgs, _ := p.d.list(); len(dlgs) > 0 {
+			t.Error("read after all")
 		}
 		if _, ok := agent.ReadQuestionDetail(dir, "/tmp/s", "%9"); !ok {
 			t.Fatalf("%s: the record is gone", failing)
