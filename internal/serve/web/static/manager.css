@@ -523,6 +523,7 @@ code, pre { font-family: var(--f-mono); }
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none; /* manager.js keeps the reader's place */
   padding: 16px 20px 20px;
 }
 .scroll-lane.is-locked {
